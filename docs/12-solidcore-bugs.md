@@ -108,6 +108,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
 - [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
 - [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
+- [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 
 **Wrong intersections, projections and sections**
 
@@ -4049,4 +4050,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 45f4a1dfd5, release probe): refuses with status 1001 (`SM_ERR`) at every such `d`, tilted or not, both orders; it builds `d` 0, 3e-4 and 1e-3 (its full check clean).
 - scx: builds each to the closed form within 1e-7, clean under its contract; its full check lists nothing since PF2766 (before it listed `FacesCross` for the tilted ones).
 - Evidence: research 88, "PF2766 as built (12-16, area-faces-cross-1)". Row PF4839 (X).
+- Seen: pin 45f4a1dfd5.
+
+### `window-round-corners-grown-by-radius-refused`
+
+**Growing a plate with a through window whose corners are rounded to `rho` by exactly `rho` (rounded offset), the pin refuses; the grown body exists and has a closed form.**
+
+- Input: a 40 x 30 x 4 plate less a 20 x 14 window through it, corners rounded 2 (`(10, 8)` to `(30, 22)`), offset by 2, Join::Round (SolidCraft's `offset_solid`).
+- Truth (closed form): the plate grown by a ball of radius 2, less the window moved in by 2 through the plate, less over each rim the space the rounded outset leaves open above the rim's plane; at `d == rho` each corner's tube pinches to a horn at the rim's plane. V 10309.328414187195, A 3950.4611554159137 (`opening_above` in `crates/scx-offset/tests/round_corner_pinch.rs`).
+- solidcore (pin 45f4a1dfd5, release probe of `offset_solid`): refuses, Status 1001. The same corners in a pocket (one rim) build at the closed form (#33289's `tube_pinch`).
+- scx: builds the closed form, Full-clean, 8 horn patches (row PF4824; `scx-offset` `round_corner_pinch::a_windows_round_corners_grown_by_their_radius`). Recorded beyond the pin as row PF4832 (X).
+- Evidence: research 88, "PF4824 as built (12-16, area-offset-pinch-2)" and "PF4833, PF4825, PF4832 as built (12-16, area-dimple-ssi-1)".
 - Seen: pin 45f4a1dfd5.

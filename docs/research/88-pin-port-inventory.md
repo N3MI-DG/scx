@@ -131869,6 +131869,37 @@ retries: none added; the dome now reaches the existing Owed::ScxRetry seam route
 replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
 measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
 exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4833, PF4825, PF4832 as built (12-16, area-dimple-ssi-1): one seamed dimple face per rim, and the check that decides it
+
+**PF4825** (scx-offset `pinch/holes.rs`, the patch from area-offset-pinch-2). A dimple down to an apex above the rim (`d > rho`) is now built as the pin's `dimple_skin`: the top's circle, one seam meridian turned `asin(rho / d)` down to the apex, and one apple face closed at the apex by a collapsed edge. The face's surface is `skin_to_apex`, the revolution of the tube's arc from the top to the apex, so the generator ends on the axis and `Revolution::poles` reads the apex as the pole. The horn (`d == rho`) is the same build with a quarter turn (`pointed` takes both cases; `horned` and the three-piece `apexed` are gone). The face counts now match the pin: through hole 6 -> 2, blind bore 3 -> 1, recess 1 (unchanged). Volumes and areas are unchanged.
+
+**PF4833** (scx-check `cross.rs`, `cross/side.rs`). With one face per rim, the Full check left the pair (grown top plane, dimple face) undecided on the through hole rho 3, d 4 on the 20-wide plate. The intersector refused (`Unresolved` at a piece the size of the hole's radius) because the face is tangent to the plane along the whole rim circle, a critical set that is not isolated. The pin's check (Level2) has no face-face crossing test, so this is scx's own design and there is nothing to port. The fix extends `meets_near_sides_only` (the near-rows-only reading used for a NURBS face against a plane) to a procedural face read as its net. The net lies within the face's certified `pad` (`Procedural::bound`). So a common point is a net point within `pad` of the plane: `homogeneous(pad, ...)` is added to the side heights as `beyond_rims` does. The reach along the face is the net's plus `2 pad`. For the dimple, the net's rows 0 and 1 lie on the plane and row 2 (the apex) lies below it. The near side gives a strip that is a sliver beside the rim, and `boundary_within` decides it. A pair whose procedural side is not decided this way goes on to the intersector as before (no new refusal). Unit test: `a_dimple_leaving_its_top_tangentially_meets_it_only_beside_the_rim` in `side.rs`. It checks rho 3, d 4: the near side is found, the reach fits in the allowance with room to spare, and the strip is a sliver. It also checks that a pad as large as the allowance is refused, that the procedural surface itself is refused, and that a plane lowered 0.1 is refused.
+
+**PF4832** (test only). The through window rho 2, d 2 (corners grown by exactly their radius) builds the closed form V 10309.328414187195, A 3950.4611554159137, Full-clean, with 8 horn patches: `a_windows_round_corners_grown_by_their_radius` in `round_corner_pinch.rs`. The pin refuses it with Status 1001: `bug:window-round-corners-grown-by-radius-refused` (docs/12). The pocket at the same sizes builds in both, with V equal to 1e-15 and the same 4 tori.
+
+| case (plate, t, rho, floor, d) | pin V | scx V | pin dimple faces | scx before | scx after | pin ins/op | scx ins/op before | scx ins/op after |
+|---|---|---|---|---|---|---|---|---|
+| through 20, 4, 3, -, 4 | 8548.447246501722 | 8548.447246501721 | 2 | 6 | 2 | 6.87e9 | 1.224e8 | 1.200e8 |
+| through 20, 4, 3, -, 3 (horn) | 6300.904006357127 | 6300.904006357122 | 2 | 2 | 2 | 1.98e9 | 1.206e8 | 1.202e8 |
+| through 60, 4, 20, -, 20 (horn) | 362114.348369332089 | 362114.348369331972 | 2 | 2 | 2 | 2.51e9 | 1.608e8 | 1.602e8 |
+| bore 20, 10, 3, 2, 4 | 13175.698418612255 | 13175.698418612254 | 1 | 3 | 1 | 6.80e9 | 1.183e8 | 1.170e8 |
+| recess 20, 4, 3, 3, 4 | 8554.149195314043 | 8554.149195314041 | 1 | 1 | 1 | 6.83e9 | 1.174e8 | 1.174e8 |
+| window rho 2, d 2 | refused (1001) | 10309.328414187195 | - | 8 | 8 | 7.83e9 | 2.188e8 | 2.188e8 |
+
+Op costs: `instructions:u`, best of 3, one pinned core, op run minus load run, as for PF4659. The Full check's cost (check run minus op run, same binary) with the near-side reading of a procedural face on and off:
+
+| case | check off | check on |
+|---|---|---|
+| through 20, 4, 3, -, 4 | 1.720e9 (undecided) | 0.836e9 (clean) |
+| through 20, 4, 3, -, 3 | 1.764e9 | 1.404e9 |
+| bore | 0.972e9 | 0.973e9 |
+| recess | 1.062e9 | 1.063e9 |
+| window rho 2, d 2 | 71.46e9 | 71.51e9 |
+
+The added work, where the reading does not decide a pair, is one net's heights and the side walk: +0.1% at most. Where it decides the pair, it saves the intersector's march. The window's check costs 71e9 with or without this change (eight horn patches against the two tops). That cost was already there and is a candidate for a perf row.
+
+Pictures: coord/pictures/PF4825/through-3-4.png, bore.png (scx before, scx after, pin).
 ## PF2766 as built (12-16, area-faces-cross-1): a stretch end within the tilt's reach of a crossing meets neither crescent
 
 Row PF2766 (follow-up of PF2755): the union of the plate and a screw whose shank is tilted in its hole (slope 1e-10 to

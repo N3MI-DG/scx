@@ -101,9 +101,9 @@ fn grown(b: &Brep, d: f64) -> Result<Brep, OffsetError> {
 }
 
 /// Holds `b` (the outset) to `(v, a)` and its dimples: the full check, `faces` spindle-torus
-/// faces of radii `(rho, d)` (horn faces counted with them; the pin's `Torus` faces: scx holds a spindle torus's apple as a
-/// revolution of its tube arc, and a dimple down to an apex above the rim in three faces of a
-/// third of a turn where the pin has one with a seam), and a vertex on the z axis at each of `apexes`.
+/// faces of radii `(rho, d)` (horn faces counted with them; the pin's `Torus` faces: scx holds a
+/// spindle torus's apple as a revolution of its tube arc, one seamed face per dimple as the
+/// pin's), and a vertex on the z axis at each of `apexes`.
 fn assert_pinched(
     case: &str,
     b: &Brep,
@@ -193,9 +193,8 @@ fn a_through_hole_grown_past_its_radius_fills_and_dimples_both_rims() {
         let case = format!("through rho {rho} d {d}");
         let o = grown(&x, d).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         let h = (d * d - rho * rho).sqrt();
-        // three pieces per rim, one face per rim for a horn
-        let faces = if d > rho { 6 } else { 2 };
-        assert_pinched(&case, &o, want, (rho, d), faces, &[t + h, -h]);
+        // one seamed face per rim, as the pin's (PF4825)
+        assert_pinched(&case, &o, want, (rho, d), 2, &[t + h, -h]);
     }
 }
 
@@ -215,7 +214,7 @@ fn a_blind_bore_and_a_recess_grown_past_their_radius() {
         "{want:?}"
     );
     let o = grown(&x, d).unwrap_or_else(|e| panic!("bore: {e:?}"));
-    assert_pinched("bore", &o, want, (rho, d), 3, &[10.0 + h]);
+    assert_pinched("bore", &o, want, (rho, d), 1, &[10.0 + h]);
     let x = holed(20.0, 4.0, rho, 3.0);
     let (v0, a0) = grown_box(20.0, 20.0, 4.0, d);
     let (dv, ta) = dimple(rho, d, Some(d - 1.0));
