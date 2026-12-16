@@ -18234,3 +18234,15 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 17,593 to 17,662.
 
 **Rows.** PF4748-PF4757 (repin-c8). PF4756 holds the test gaps (#33464's large loft and thickened sphere patch; #31571's profile side with a knot, which an scx planar profile cannot carry). PF4757 is the one ported case scx fails: #30393's boss over a block edge with its seam on the overhang's apex stops on a defect where the pin builds (the test is ignored under it).
+
+## repin-c9 as built (12-16)
+
+**What.** The comparison pin moves from 45f4a1dfd5 to 22d4cd3e4c, SolidCraft's main on 12-16, whose `solidcore/` tree (8c04863410) is the public mirror tangency-labs/solidcore at 5ebc253e17. 25 first-parent merges lie between them, 18 touching `solidcore/`: 4 ported in this cycle (#33546, a crossing inside a coincident pair kept unless it is a strip between an edge of each face; #33649, a fold refusal naming the least largest wall over the faces; #33561's slot-end deletions as scx tests; #33417's tooth case held to its closed form, scx's screw walls being the pin's joined form), 7 rows (#33487 PF4852, #33543 PF4853, #32905 PF4854, #30837 PF4855, #33323 PF4856, #33205 PF4857, #33417's own refusal PF4858), #33269 (two ops reads SolidCraft's drawing dimensions call) as PF4859, and 7 that scx does not need (#33739, #33654, #33652, #33667, #33545, #33559, #33354: speed, layout or infrastructure).
+
+**What moved in scx.** The pin edits are repin-c8's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). `sync-pin-cases --pin` adds one case, `kernel_cases/fillets/7053-fillet-boss-foot-touching-its-plate-rim` (#33487's), and changes none. The re-record with `--all` at 22d4cd3e4c moves 1 answer and adds 1: `16404-fillet-foot-circle-of-an-off-centre-boss-touching-the-base-rim-r2#5` is still refused, now for no room rather than a face narrowing to a point where the edge touches another (#33487 goes on past the touch); 7053 is built. Every other row is as it was; only the files' pin lines change. The recorder's lock gains `cad-geom`, now a dependency of the pin's ops.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 71 bodies changed (17 ported rows turn partial), 3 re-keyed, 3 newly stale, 135 new rows left unmapped for their rows or judged with the ports (#33649's `face_fold` and `least_fold_of_faces` ported; #33417's `screw_edge_run` not needed).
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 17,663 to 17,722.
+
+**Rows.** PF4852-PF4859 (repin-c9).
