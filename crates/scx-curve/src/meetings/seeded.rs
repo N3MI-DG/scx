@@ -32,14 +32,18 @@
 //!   pin's guesses (the chords' crossing where one is possible, else the middles and the four
 //!   pairs of ends) to the curves' nearest approach ([`Search::polished`], the pin's
 //!   `local_curve_intersect`), kept within the reach and by the pin's `filter_solution`.
-//! - **Reading.** The meetings within the reach of each other are one, the nearest kept.
+//! - **Combining** ([`combine`]): the pin's phases after its solve, over the points and
+//!   overlaps found, sorted by their first parameter. Where the one-leaf exit or the
+//!   coincidence check answers, the pin returns at once and so does this route.
 //!
 //! Left to later slices of row PF4563: the coincidence check inside a pair
 //! (`simple_coincidence_checker`), the extra tangent guess (`find_additional_cc_tangent_guess`),
 //! the end test's low-degree tangent case, the analytic replacement of NURBS curves that are
 //! lines or arcs (`CreateAnalyticCurve`), the pin's polar box for the coincidence split (here
 //! the tangents' turn at six points), its seam test when merging split parts (here equal
-//! meetings are given once), and the pin's combining phases after its solve.
+//! meetings are given once), and the passes [`combine`] leaves out.
+
+mod combine;
 
 use scx_algo::geom::line::line_line_closest_point;
 use scx_num::cert::{Licence, Unproved};
@@ -52,6 +56,7 @@ use scx_num::tol::are_same;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
+use self::combine::Sol;
 use super::{Pair, Ranged, Route, Search};
 use crate::proximity::{hull_breaks, piece_points, steer_foot};
 use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
@@ -166,27 +171,30 @@ pub(super) fn route(
         return Ok(licence.unproved(with_overlaps(out, overlaps)));
     };
     // the general solve finds the meetings that the check's ends near only
-    let mut roots: Vec<Pair> = found
+    let mut sols: Vec<Sol> = found
         .points
         .into_iter()
         .filter(|x| x.gap <= EFF_ZERO)
+        .map(Sol::bare)
         .collect();
+    sols.extend(overlaps.into_iter().map(|[x, y]| Sol::Range(x, y)));
     let [a, b] = &leaves;
     for &(i, j) in &pairs {
         let (Some(x), Some(y)) = (a.get(i), b.get(j)) else {
             continue;
         };
-        roots.extend(search.local(x, y, within)?);
+        let at = [x.over, y.over];
+        sols.extend(
+            search
+                .local(x, y, within)?
+                .into_iter()
+                .map(|m| Sol::Point(m, Some(at))),
+        );
     }
-    // the nearest of the meetings within the reach of each other
-    roots.sort_by(|x, y| x.gap.total_cmp(&y.gap));
-    let mut kept: Vec<Pair> = Vec::new();
-    for x in roots {
-        if !kept.iter().any(|y| search.same(*y, x)) {
-            kept.push(x);
-        }
-    }
-    out.points = kept;
+    // the pin's combining phases
+    let frame = combine::Frame { whole };
+    let (points, overlaps) = search.combined(licence, sols, &frame)?;
+    out.points = points;
     Ok(licence.unproved(with_overlaps(out, overlaps)))
 }
 

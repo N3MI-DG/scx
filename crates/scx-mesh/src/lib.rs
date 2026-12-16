@@ -34,8 +34,9 @@
 //! - [`reduce`] (task ME7): endpoint collapses under boundary, crease, seam, fold and exact
 //!   crossing guards, towards a [`Target`]; with [`Report::Deviation`] a certified upper
 //!   bound on the Hausdorff distance to the input, else none (ruling J).
-//! - [`levels`] (row PT42a): display levels of detail, one run of [`reduce`] per descending
-//!   target, each level's deviation certified by [`mesh_hausdorff`].
+//! - [`levels`] (row PT42a): display levels of detail, one run of [`reduce`]'s collapses
+//!   through the descending targets, each merged vertex at its quadric's least point (the
+//!   pin's placement, row PF4657), each level's deviation certified by [`mesh_hausdorff`].
 //!   [`Level::smoothed`] lights a level for display: one normal per smoothing fan, creases kept.
 //! - [`stl`] (task ME8): STL read and write, binary and ASCII, each bad facet and a wrong
 //!   count a typed [`stl::StlError`], widening exact.

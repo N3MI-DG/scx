@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0. Ported from solidcore at
 // 03e16c9ee766de5b9b1ced845e5149d62ff493b8, `mesh_reduce/quadric.rs`. Changes: `Vec3`
 // points, `scx_num::fmath::hypot`, and a non-finite point is the caller's to rule out
-// (a mesh's positions are finite).
+// (a mesh's positions are finite). [`Quadric::best`] is ported from solidcore at
+// 1d20f9686b, `cad-geom` `simplify.rs` `Quadric::best` (row PF4657), unchanged but for
+// `Vec3`.
 //! Area-weighted plane quadrics for endpoint-only mesh reduction.
 //!
 //! A face contributes `area * (n · x + d)^2`, with a unit normal `n`. As in Garland and
@@ -12,7 +14,8 @@
 //! All points used with a set of quadrics are relative to one fixed origin of the mesh,
 //! subtracted before construction and evaluation, which keeps a large translation out of
 //! the plane offsets. The score orders candidates; it is not an error bound (the reported
-//! deviation is the distance proof's).
+//! deviation is the distance proof's). Display levels also place a merged vertex at the
+//! quadric's least point ([`Quadric::best`]).
 
 use scx_num::fmath::hypot;
 use scx_num::vector3d::Vec3;
@@ -81,6 +84,30 @@ impl Quadric {
             + ww;
         value.is_finite().then_some(value.max(0.0))
     }
+
+    /// The point of least value, when the quadric's 3×3 part is well conditioned: its
+    /// determinant is more than 1e-12 times the cube of its diagonal's size (the pin's
+    /// `cad-geom` `simplify.rs` `Quadric::best`, constant and all), and the solution is
+    /// finite. Rank below three (one plane, or planes through one line) gives `None`.
+    pub(super) fn best(&self) -> Option<Vec3> {
+        let Self([xx, xy, xz, xw, yy, yz, yw, zz, zw, _]) = *self;
+        let det = xx * (yy * zz - yz * yz) - xy * (xy * zz - yz * xz) + xz * (xy * yz - yy * xz);
+        let size = xx.abs() + yy.abs() + zz.abs();
+        if det.abs().partial_cmp(&(1e-12 * size * size * size))
+            != Some(core::cmp::Ordering::Greater)
+        {
+            return None;
+        }
+        let (r0, r1, r2) = (-xw, -yw, -zw);
+        let x =
+            (r0 * (yy * zz - yz * yz) - xy * (r1 * zz - yz * r2) + xz * (r1 * yz - yy * r2)) / det;
+        let y =
+            (xx * (r1 * zz - yz * r2) - r0 * (xy * zz - yz * xz) + xz * (xy * r2 - r1 * xz)) / det;
+        let z =
+            (xx * (yy * r2 - r1 * yz) - xy * (xy * r2 - r1 * xz) + r0 * (xy * yz - yy * xz)) / det;
+        let p = Vec3::new(x, y, z);
+        p.is_finite().then_some(p)
+    }
 }
 
 #[cfg(test)]
@@ -115,6 +142,22 @@ mod tests {
             q.at(v(origin.x, origin.y, origin.z + 4.0) - origin),
             Some(48.0)
         );
+    }
+
+    #[test]
+    fn best_is_where_three_planes_meet_and_none_below_rank_three() {
+        // Planes z = 2 (area 3), x = 1 and y = -4 meet at (1, -4, 2).
+        let z = Quadric::from_triangle(v(0., 0., 2.), v(3., 0., 2.), v(0., 2., 2.)).unwrap();
+        let x = Quadric::from_triangle(v(1., 0., 0.), v(1., 1., 0.), v(1., 0., 1.)).unwrap();
+        let y = Quadric::from_triangle(v(0., -4., 0.), v(0., -4., 1.), v(1., -4., 0.)).unwrap();
+        let all = z.merge(&x).unwrap().merge(&y).unwrap();
+        let p = all.best().unwrap();
+        assert!((p - v(1., -4., 2.)).length() < 1e-12, "{p:?}");
+        assert!(all.at(p).unwrap() < 1e-20);
+        // One plane, or two: a line or a plane of least points, no one best.
+        assert!(z.best().is_none());
+        assert!(z.merge(&x).unwrap().best().is_none());
+        assert!(Quadric::default().best().is_none());
     }
 
     #[test]
