@@ -55,7 +55,10 @@ fn symmetric(a: &Curve2, b: &Curve2) -> Crossings {
         .sort_by(|x, y| x.a[0].total_cmp(&y.a[0]).then(x.a[1].total_cmp(&y.a[1])));
     assert_eq!(c.meets.len(), s.meets.len(), "{c:?} {s:?}");
     for (x, y) in c.meets.iter().zip(&s.meets) {
-        assert_eq!((x.a, x.b, x.multiplicity, x.exact), (y.a, y.b, y.multiplicity, y.exact));
+        assert_eq!(
+            (x.a, x.b, x.multiplicity, x.exact),
+            (y.a, y.b, y.multiplicity, y.exact)
+        );
     }
     assert_eq!(c.overlaps.len(), s.overlaps.len(), "{c:?} {s:?}");
     c
@@ -116,8 +119,14 @@ fn a_wave_and_its_mirror_meet_at_both_ends_and_cross_at_the_halving_point() {
     assert_eq!(c.meets.len(), 3, "{c:?}");
     let [first, middle, last] = [c.meets[0], c.meets[1], c.meets[2]];
     // corners: the end tangents (1, 2) and (1, -2) are not parallel
-    assert_eq!((first.a, first.b, first.multiplicity, first.exact), ([0.0, 0.0], [0.0, 0.0], 1, true));
-    assert_eq!((last.a, last.b, last.multiplicity, last.exact), ([1.0, 1.0], [1.0, 1.0], 1, true));
+    assert_eq!(
+        (first.a, first.b, first.multiplicity, first.exact),
+        ([0.0, 0.0], [0.0, 0.0], 1, true)
+    );
+    assert_eq!(
+        (last.a, last.b, last.multiplicity, last.exact),
+        ([1.0, 1.0], [1.0, 1.0], 1, true)
+    );
     // the crossing at t = 1/2 on both, the halving point of either range
     assert_eq!((middle.multiplicity, middle.exact), (1, true), "{middle:?}");
     assert!(middle.a[0] <= 0.5 && 0.5 <= middle.a[1], "{middle:?}");
@@ -136,7 +145,11 @@ fn a_wave_over_its_own_first_half_is_one_stretch() {
     assert!((o.a[1] - 0.5).abs() <= RES, "{o:?}");
     assert_eq!(o.b, [0.0, 1.0], "{o:?}");
     // the half reversed runs the other way
-    let Curve2::Bezier { mut points, weights } = half else {
+    let Curve2::Bezier {
+        mut points,
+        weights,
+    } = half
+    else {
         unreachable!()
     };
     points.reverse();
@@ -153,7 +166,10 @@ fn the_two_halves_of_a_wave_meet_once_at_their_tangent_joint() {
     assert_eq!(c.meets.len(), 1, "{c:?}");
     let m = c.meets[0];
     // one carrier: the contact is of higher order than 2, so 2 is not the exact count
-    assert_eq!((m.a, m.b, m.multiplicity, m.exact), ([1.0, 1.0], [0.0, 0.0], 2, false));
+    assert_eq!(
+        (m.a, m.b, m.multiplicity, m.exact),
+        ([1.0, 1.0], [0.0, 0.0], 2, false)
+    );
     assert_eq!(m.at, p(1.5, 0.0));
 }
 
@@ -171,7 +187,10 @@ fn two_parabolas_leaving_one_point_along_one_tangent_are_one_double_meet() {
     assert!(c.overlaps.is_empty(), "{c:?}");
     assert_eq!(c.meets.len(), 1, "{c:?}");
     let m = c.meets[0];
-    assert_eq!((m.a, m.b, m.multiplicity, m.exact), ([0.0, 0.0], [0.0, 0.0], 2, true));
+    assert_eq!(
+        (m.a, m.b, m.multiplicity, m.exact),
+        ([0.0, 0.0], [0.0, 0.0], 2, true)
+    );
 }
 
 #[test]

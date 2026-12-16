@@ -160,7 +160,10 @@ fn two_beziers_or_a_bezier_and_a_flat_conic_cross() {
     };
     let c = cross(&cup(), &cap());
     assert_eq!(c.meets.len(), 1, "{c:?}");
-    assert!(dist(c.meets[0].at, p(FRAC_1_SQRT_2, 0.5)) <= 2.0 * RES, "{c:?}");
+    assert!(
+        dist(c.meets[0].at, p(FRAC_1_SQRT_2, 0.5)) <= 2.0 * RES,
+        "{c:?}"
+    );
     for (a, b) in [(cup(), flat.clone()), (flat, cup())] {
         let c = cross(&a, &b);
         assert_eq!(c.meets.len(), 2, "{c:?}");

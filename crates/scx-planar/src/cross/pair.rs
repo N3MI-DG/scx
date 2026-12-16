@@ -150,15 +150,19 @@ fn value(c: &[H], t: f64) -> H {
 /// Raised by one degree.
 fn elevate(c: &[H]) -> Vec<H> {
     let n = c.len();
-    let inner = c.iter().zip(c.iter().skip(1)).enumerate().map(|(i, (u, v))| {
-        let r = Iv::exact((i + 1) as f64).div(Iv::exact(n as f64));
-        let one = Iv::exact(1.0) - r;
-        [
-            u[0] * r + v[0] * one,
-            u[1] * r + v[1] * one,
-            u[2] * r + v[2] * one,
-        ]
-    });
+    let inner = c
+        .iter()
+        .zip(c.iter().skip(1))
+        .enumerate()
+        .map(|(i, (u, v))| {
+            let r = Iv::exact((i + 1) as f64).div(Iv::exact(n as f64));
+            let one = Iv::exact(1.0) - r;
+            [
+                u[0] * r + v[0] * one,
+                u[1] * r + v[1] * one,
+                u[2] * r + v[2] * one,
+            ]
+        });
     c.first()
         .copied()
         .into_iter()
@@ -188,9 +192,7 @@ fn bbox(c: &[H]) -> Option<[Ivl; 2]> {
 }
 
 fn apart(a: &[Ivl; 2], b: &[Ivl; 2]) -> bool {
-    a.iter()
-        .zip(b)
-        .any(|(x, y)| x.hi < y.lo || y.hi < x.lo)
+    a.iter().zip(b).any(|(x, y)| x.hi < y.lo || y.hi < x.lo)
 }
 
 /// The box's diagonal squared, rounded up.
@@ -212,9 +214,10 @@ fn hull_of(c: &[H]) -> ([Iv; 2], Iv) {
     let Some((first, rest)) = c.split_first() else {
         return ([zero, zero], zero);
     };
-    rest.iter().fold(([first[0], first[1]], first[2]), |(n, w), h| {
-        ([n[0].hull(h[0]), n[1].hull(h[1])], w.hull(h[2]))
-    })
+    rest.iter()
+        .fold(([first[0], first[1]], first[2]), |(n, w), h| {
+            ([n[0].hull(h[0]), n[1].hull(h[1])], w.hull(h[2]))
+        })
 }
 
 /// The hulls of the derivative over a restriction to a range of width `span`: `(N', W')`.
@@ -268,10 +271,7 @@ fn krawczyk(a: &[H], b: &[H], x: [[f64; 2]; 2]) -> Kraw {
     }
     let m = [0.5 * (x[0][0] + x[0][1]), 0.5 * (x[1][0] + x[1][1])];
     let (ha, hb) = (value(a, m[0]), value(b, m[1]));
-    let g = [
-        hb[2] * ha[0] - ha[2] * hb[0],
-        hb[2] * ha[1] - ha[2] * hb[1],
-    ];
+    let g = [hb[2] * ha[0] - ha[2] * hb[0], hb[2] * ha[1] - ha[2] * hb[1]];
     let dx = [
         Iv(Ivl::new(x[0][0], x[0][1])) - Iv::exact(m[0]),
         Iv(Ivl::new(x[1][0], x[1][1])) - Iv::exact(m[1]),
@@ -284,10 +284,7 @@ fn krawczyk(a: &[H], b: &[H], x: [[f64; 2]; 2]) -> Kraw {
             + col([j[0][0], j[1][0]], id[0]) * dx[0]
             + col([j[0][1], j[1][1]], id[1]) * dx[1]
     };
-    let k = [
-        row(y[0], m[0], [1.0, 0.0]).0,
-        row(y[1], m[1], [0.0, 1.0]).0,
-    ];
+    let k = [row(y[0], m[0], [1.0, 0.0]).0, row(y[1], m[1], [0.0, 1.0]).0];
     if !k[0].is_finite() || !k[1].is_finite() {
         return Kraw::Unknown;
     }
@@ -512,7 +509,14 @@ pub(super) fn pair(
     } else {
         (ra, rb, Which::A)
     };
-    let mut out = run(&Bz::new(first), &Bz::new(second), which, res.zone().mm(), budget, stop)?;
+    let mut out = run(
+        &Bz::new(first),
+        &Bz::new(second),
+        which,
+        res.zone().mm(),
+        budget,
+        stop,
+    )?;
     if swap {
         for m in &mut out.meets {
             core::mem::swap(&mut m.a, &mut m.b);
@@ -691,13 +695,10 @@ fn run(
                 .zip(outer)
                 .all(|(i, o)| o[0] <= i[0] && i[1] <= o[1])
         };
-        if proved
-            .iter()
-            .any(|(pk, pw)| {
-                let pkb = [[pk[0].lo, pk[0].hi], [pk[1].lo, pk[1].hi]];
-                within(&kb, pw) || within(&pkb, &wide)
-            })
-        {
+        if proved.iter().any(|(pk, pw)| {
+            let pkb = [[pk[0].lo, pk[0].hi], [pk[1].lo, pk[1].hi]];
+            within(&kb, pw) || within(&pkb, &wide)
+        }) {
             continue;
         }
         proved.push((k, wide));
