@@ -120,9 +120,7 @@ fn a_barrel_shelled_inward_through_its_bottom_keeps_its_inner_wall_facing_in() {
     let want = outer - integral(RADIUS - 5.5, 0.0, 2.0 * HALF_HEIGHT - 5.5);
     let got = vol(&out);
     assert!((want - 10091.003051356).abs() < 1e-6, "closed form {want}");
-    // A gap, row PF4546: the inner wall's margin below the offset of the bottom rim (z 3.07
-    // down to 0) is its fitted meridian continued, up to 5.3e-3 off the arc, where the pin's is
-    // on it; the result is 0.111 too large (measured 10091.1143). Bounded at the measured gap,
-    // so it fails if the gap grows; tighten to 1e-6 once the margin is exact.
-    assert!((got - want).abs() < 0.12, "result {got} against {want}");
+    // Row PF4546: the inner wall is the concentric arc's revolution, its margin below the
+    // bottom rim's offset (z 3.07 down to 0) continuing along the arc, as the pin's does.
+    assert!((got - want).abs() < 1e-6, "result {got} against {want}");
 }

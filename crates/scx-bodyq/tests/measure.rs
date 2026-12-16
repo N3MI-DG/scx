@@ -455,3 +455,37 @@ fn a_cone_s_apex_and_a_rounding_off_it_have_no_normal() {
     let s = 5.0_f64.sqrt();
     assert!((n - v(2.0 / s, 0.0, 1.0 / s)).length() < 1e-12, "{n:?}");
 }
+
+/// A ball's poles have its normal, the axis out of the material, as the pin's exact sphere
+/// normal (radius out to the point) proves it, though `S_u x S_v` vanishes there (PF4735,
+/// SolidCraft's thicken of a cap to its centre: "no normal on the sheet's first face"); so
+/// has a point a rounding off a pole, and one on the equator is radial.
+#[test]
+fn a_ball_s_poles_have_the_axis_as_their_normal() {
+    let c = scx_testkit::bodies::made::sphere(
+        &Frame::WORLD,
+        Length::from_mm(5.0),
+        &Document::default(),
+    )
+    .unwrap();
+    let at = |q| {
+        face_normal_at(
+            &c.body,
+            c.faces.face,
+            q,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap_or_else(|| panic!("no normal at {q:?}"))
+    };
+    for (q, want) in [
+        (p(0.0, 0.0, 5.0), v(0.0, 0.0, 1.0)),
+        (p(0.0, 0.0, -5.0), v(0.0, 0.0, -1.0)),
+        (p(8.881_784_197_001_252e-16, 0.0, 5.0), v(0.0, 0.0, 1.0)),
+        (p(0.0, 5.0, 0.0), v(0.0, 1.0, 0.0)),
+    ] {
+        let n = at(q);
+        assert!((n - want).length() < 1e-12, "{q:?}: {n:?}");
+    }
+}
