@@ -1217,6 +1217,131 @@ fn a_part_smlibs_check_fails_is_reported_at_import_by_name() {
     full_solid(&clean.body, "on its face");
 }
 
+/// The options SolidCraft reads a STEP file with (its `step_in` `Reading::options`): units
+/// assumed, gaps closed, a refused solid kept as surfaces, gaps proved to the source; healed
+/// or not.
+fn solidcraft_opts(heal: bool) -> ReadOptions {
+    let opts = ReadOptions::default()
+        .assuming_units(Units::default())
+        .closing_gaps()
+        .keeping_refused_as_surfaces()
+        .proving_to(scx_step::ProvedTo::Source);
+    if heal { opts.healing() } else { opts }
+}
+
+/// The file's one body read with `opts` under `proofs`, built with no refusal, and the Full
+/// check's verdict on it under the same proofs.
+#[track_caller]
+fn read_one_under(
+    text: &str,
+    opts: &ReadOptions,
+    proofs: scx_brep::op::Proofs,
+    what: &str,
+) -> (Built, scx_check::Findings) {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let imp = import(&ex, opts, &mut cx).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(imp.unbuilt.is_empty(), "{what}: {:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1, "{what}");
+    let b = imp.built.into_iter().next().unwrap();
+    assert!(b.surfaces.is_none(), "{what}: built as surfaces");
+    let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
+    (b, r)
+}
+
+/// Row PF5011 (SolidCraft `a_block_with_an_edge_lifted_off_its_face_reads_as_written` and
+/// `a_read_without_the_check_keeps_the_part_its_check_fails_as_read`): the lifted block read
+/// as SolidCraft reads it, checked or not, healed or not, under Sample and Prove, is the one
+/// valid solid [`a_part_smlibs_check_fails_is_reported_at_import_by_name`] reads: the 1 µm
+/// edge #320, no longer than the 2 µm its curve lies off the bottom face, collapsed and
+/// noted, (6, 12, 8), the Full check clean, 6000 mm³. Nothing is refused. The pin keeps the
+/// edge, (6, 13, 9), and its own check fails the part (docs/12
+/// `step-edge-shorter-than-its-gap-kept`).
+#[test]
+fn the_lifted_block_read_as_solidcraft_reads_it_is_one_valid_solid() {
+    use scx_brep::op::Proofs;
+    let text = lifted_bezier_block(2e-3);
+    let counts = |b: &Brep| (b.faces().len(), b.edges().len(), b.vertices().len());
+    for heal in [false, true] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("heal {heal}, {proofs:?}");
+            let (b, r) = read_one_under(&text, &solidcraft_opts(heal), proofs, &what);
+            assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+            assert_eq!(counts(&b.body), (6, 12, 8), "{what}");
+            assert!(
+                b.notes.iter().any(|n| matches!(
+                    n,
+                    Note::CollapsedWithinAccuracy { edge: 320, accuracy, .. }
+                        if (accuracy - 2e-3).abs() < 1e-5
+                )),
+                "{what}: {:?}",
+                b.notes
+            );
+            assert!(
+                r.list.is_empty() && r.class == Class::Solid,
+                "{what}: {r:?}"
+            );
+            near(vol(&b.body), 6000.0, 1e-6, &what);
+        }
+    }
+}
+
+/// Row PF5011 (SolidCraft `nearly_round_spindle_torus_pin_end_in_halves_imports_whole`): the
+/// nearly round spindle pin end ([`a_nearly_round_spindle_pin_end_in_halves_imports_whole`]
+/// in `tp_kernel`) read as SolidCraft reads it, under Sample and Prove: one closed solid of
+/// four faces, the Full check clean, the apex vertex #18 raised to the 3.62e-5 mm it lies
+/// off its meridians (√(0.005² + 0.345²) − 0.345) and nothing collapsed; volume and area the
+/// closed forms (the pin's `pin_end` with the cylinder and its disc).
+#[test]
+fn the_spindle_pin_end_read_as_solidcraft_reads_it_is_one_valid_solid() {
+    use scx_brep::op::Proofs;
+    let text = include_str!("data/spindle_pin_end_in_halves.step");
+    let (major, minor) = (0.005_f64, 0.345_f64);
+    let outer = major + minor;
+    let c = (minor * minor - major * major).sqrt();
+    let s = |a: f64| {
+        0.5 * (a * (minor * minor - a * a).max(0.0).sqrt() + minor * minor * (a / minor).asin())
+    };
+    let volume = PI
+        * (major * major * c + minor * minor * c - c * c * c / 3.0 + 2.0 * major * s(c))
+        + 4.0 * PI * major * (s(minor) - s(c))
+        + 2.0 * PI * outer * outer;
+    let want_area = 2.0 * PI * minor * (major * (-major / minor).acos() + c)
+        + 4.0 * PI * outer
+        + PI * outer * outer;
+    let gap = major.hypot(minor) - minor;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let what = format!("{proofs:?}");
+        let (b, r) = read_one_under(text, &solidcraft_opts(false), proofs, &what);
+        assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+        assert_eq!(b.body.faces().len(), 4, "{what}");
+        assert!(
+            r.list.is_empty() && r.class == Class::Solid,
+            "{what}: {r:?}"
+        );
+        assert!(
+            !b.notes.iter().any(|n| matches!(
+                n,
+                Note::EdgeCollapsed { .. } | Note::CollapsedWithinAccuracy { .. }
+            )),
+            "{what}: {:?}",
+            b.notes
+        );
+        assert!(
+            b.raised
+                .iter()
+                .any(|x| x.entity == 18 && x.after >= gap && x.after < 1.01 * gap),
+            "{what}: {:?}",
+            b.raised
+        );
+        near(vol(&b.body), volume, 1e-6, &what);
+        near(area(&b.body), want_area, 1e-6, &what);
+    }
+}
+
 /// `a_placement_that_scales_a_part_is_checked_as_placed`: the block lifted 0.2 µm, placed again
 /// stretched 100 times along z: the part reads (6, 13, 9) and 10 high, the second placement
 /// maps it 1000 high. (Which placements SolidCraft runs SMLib's check on is the app's.)
