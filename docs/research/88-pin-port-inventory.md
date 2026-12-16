@@ -134124,6 +134124,19 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
 
+## PF4927 as built (12-16, area-crossed-rings-1): the arc of a section the seams cut into pieces
+
+The pin's crossed-rings cases (second half of `a_ring_offsets_with_its_corners_on_two_planes_and_on_a_plane_and_a_ring`) were refused `TopologyChanges`: the moved edge between the moved ring and the other ring got a reversed interval in `scx_local::replace` `Work::edge` (`GapDoesNotClose`). The two tori meet in a loop that closes on a point.
+
+- Rings 8/6 grown and shrunk: the loop is one traced curve and the edge runs across where it closes. `restarted` (PF4887, the pin's `restarted_curves`, #29694) now builds them; this row only un-ignores their test.
+- Rings 6/8 grown: the surfaces' seams (ring A's at z = 0, ring B's at z = 1) cut the loop into three traced pieces. One piece held both ends: the lower arc, 11 mm from the old edge's middle, which gave the reversed interval.
+  - `Work::other_arc_nearer`: where a piece through both ends and the run across the cuts (`across_joint`, closing on a point) are the loop's two arcs between the ends, the edge takes the arc whose middle is nearer the old edge's middle.
+  - This is the pin's arc choice (`trim_extended_edge`, WR-463) on a section the pin keeps as one curve.
+  - It is read only for an open edge whose section has more than one certified piece and whose through-piece is an open NURBS curve.
+- Results (Solid; volume against the part made again with the tube `8 + d`, to 1e-8, as the pin): rings 8/6 grown 0.5 198834.98266863, rings 8/6 shrunk 0.5 194636.69704036, rings 6/8 grown 0.5 200187.43588015. The pin builds all three with the same volumes (probe at pin 22d4cd3e4c).
+- The pin's #29694 notch case: d -0.5 and -2 build with the pin's volumes (to 1e-12); d > 0 stays `LoopOpen` (PF4974).
+- Tests: `scx-offset/tests/torus_seam_arms.rs` `two_rings_that_cross_in_a_plate_offset_to_the_part_made_with_the_new_tube` no longer ignored (it was written by PF4897 on this row). The notch case (`probe_offset_cases.rs`) stays ignored on PF4974.
+- retries: none. sampled: none new (the joint keeps its pieces' sampled record, as `across_joint` gives). slow-downs: none for one-piece sections. A multi-piece section with a through-piece pays one `across_joint` and five foot inversions. pin-shape: none. solidcore bugs: none.
 ## PF5012 slice 1 as built (12-16, area-step-lenient-1): a product structure the walk cannot follow leaves out what it cannot reach
 
 The pin's kernel walk (SolidCraft `kernel-solidcore` `step_in::node` and `rep_bodies`) never refuses a file for its product structure: it cuts the walk where it meets a cycle or nesting too deep, stops at 100000 instances and 10000 bodies, and leaves out a mapped item whose placement it cannot form, each said once. scx refused the whole read on each. Now:
