@@ -2386,6 +2386,67 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
     );
 }
 
+/// PF4865 (cs-review-2): the same hairpin and ring with the disc leaning out of the path's
+/// plane (its normal `(a, 0, sin theta)`, tilted about the path's start tangent's square in
+/// the plane), `r = q rho a` for `q` 0.995 and 0.999, past where the disc leaning about the
+/// binormal folds. Truth: the frame carrying the profile along a path in one plane turns about
+/// its normal `B`, so a carried point keeps its `f = (B x n0) . (q - p0)`, and the walls cross
+/// the carried plane one way while `kappa |f| < a`. Leaning about `B`, `|B x n0| = 1` and
+/// `max |f| = r`: they fold at `kappa r = a`, and the cubic quarter arc's curvature reaches
+/// `1.0080049671807778 / rho` (at `t` 0.1875), so at `q` 0.9921 (refused `Crossing` above).
+/// Leaning out of the plane, `|B x n0| = a` and `max |f| = r a`: they fold only at `kappa r =
+/// 1`, here `kappa r` at most `1.008 q a`, 0.65. They build Full-clean with the carried volume
+/// `pi r^2 L a`, as the pin builds them (refused `Crossing` before: the fold rule read the
+/// reach over `a` whatever the lean's direction).
+#[test]
+fn an_oblique_skin_leaning_out_of_the_path_s_plane_is_built_past_the_in_plane_fold() {
+    let length = |path: &PointPath| -> f64 {
+        path.segs()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let PathSeg::Bezier(b) = s else {
+                    unreachable!()
+                };
+                let n = 20_000_u32;
+                (0..n)
+                    .map(|i| {
+                        let x = |k: u32| f64::from(k) / f64::from(n);
+                        b.point(x(i)).unwrap().distance(b.point(x(i + 1)).unwrap())
+                    })
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let th = 50.0_f64.to_radians();
+    let a = fmath::cos(th);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(a, 0.0, fmath::sin(th)), Vec3::Y).unwrap();
+    let cases = [
+        (
+            "hairpin",
+            turtle_skin(&[(10.0, 0.0), (4.0, PI), (10.0, 0.0)]),
+            4.0,
+        ),
+        (
+            "ring 350",
+            turtle_skin(&[(10.0, 350.0_f64.to_radians())]),
+            10.0,
+        ),
+    ];
+    for (what, path, rho) in cases {
+        for q in [0.995, 0.999] {
+            let r = q * rho * a;
+            let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
+                Ok((body, ..)) => body,
+                Err(e) => panic!("{what} {q}: {e:?}"),
+            };
+            full(&body, what);
+            let want = PI * r * r * length(&path) * a;
+            near(volume(&body), want, 1e-6, what);
+        }
+    }
+}
+
 /// PF2847: an oblique profile's walls crease at a joint where the path's curvature jumps (the
 /// carrying turn `kappa B` jumps there, and with it the walls' speed along the profile's
 /// normal), and the skin is cut there as the exact sweep's walls are. A disc of radius 1.54
