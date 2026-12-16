@@ -130638,3 +130638,27 @@ Test: `display_plan::a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam` (bo
 - `scx_bodyq::cylinder_edge_projection` now reads an elliptic arc on a cylinder face too; a line and a circle keep their own reading. Beyond the pin: an analytic elliptic rim on a cylinder (a slanted planar cut) seen along the axis now also reads as its circle's arc, where the pin's ops returns None for its `Curve::Ellipse`; the image is the same exact circle.
 - Test: scx-blend `sc_corner_rounds::where_two_rounds_meet_is_read_as_the_arc_of_the_round_seen_along` (the meeting edge is an ellipse, not parallel to the front view, read R2 about (2, 8), a quarter turn).
 - sampled: none. retries: none. slow-downs: none (one `matches!` arm; the certificate now runs on an ellipse rim only when a drawing asks). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF2084 as built (12-16, sc911-g24-1)
+
+The control-net check (`inspect.control_net_check`, pin #26531): near-coincident control
+points, uneven crease runs and removable knots, a read-only diagnostic.
+
+- `scx_nurbs_surface::net_check` ports the pin's `nurbs::net_check` whole as
+  `NurbsSurface::<3>::net_findings(ties, coincident) -> NetFindings`; infallible, since a
+  surface that exists holds every point. Constants, order and every rule are the pin's;
+  `Direction` is `ParamAxis`, points are `[f64; 3]`.
+- `scx_local::face_net_check(body, face, max_points, tol)` ports ops
+  `surface_cvs::face_net_check`, `knot_check` and `removed_knots`. The net is read by
+  `surface_net`, and the coincidence tolerance is the body's zone, where the pin uses
+  `body.tolerance`. Knots go through `NurbsSurface::remove_knots` on both axes. That removal
+  is certified at each step, so its bound is the certificate, and the pin's second step
+  (`certified_distance` of the reduced surface) is not taken. The pin's
+  `KnotSkip::PastTolerance` cannot arise and is not a variant. Rational surfaces and
+  unclamped surfaces are skipped, as the pin skips them.
+- Tests: the pin's 6 `net_check` unit tests in `src/net_check_tests.rs`. Its 3
+  `surface_cvs` knot tests are in `scx-local/tests/net_check.rs`, on a bicubic Bézier with
+  the pin's bent sides, not the pin's Coons-built patch. SolidCraft's two G24 cases are
+  there too: the clean extruded cubic, and two points 0.02 apart.
+- sampled: none, since every number comes from the control points and knots.
+- The SolidCraft adapter (`crates/kernel/src/nets.rs::check_net`) is app-side, in
+  coord's swap-time doc under "sc-911 G24".
