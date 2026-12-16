@@ -402,27 +402,52 @@ impl BlendSurface {
     }
 
     /// The face over a domain covering `to`: along `u` (the spine) the net edited to the
-    /// wider run, only the spans it adds certified; along `v` (the section, whole already)
-    /// refused. `None` where `to` lies in the domain.
+    /// wider run, only the spans it adds certified; along `v` past the section's feet the
+    /// face continued across them ([`BlendSurface::across_by`], module docs "Across"), the
+    /// spine first, as the pin extends a blend's spine sides before its section sides
+    /// (`Surface::extended_sides`). `None` where `to` lies in the domain.
     ///
     /// # Errors
     ///
-    /// [`SurfaceError::NotExtendable`] past `v`'s ends; [`SurfaceError::Procedural`] with
-    /// [`ProceduralError::BlendNet`] where the edit has no station or section at a new end;
-    /// those of [`BlendSurface::placed`].
+    /// [`SurfaceError::NotExtendable`] along `u` on a face continued past its feet already;
+    /// [`SurfaceError::Procedural`] with [`ProceduralError::BlendNet`] where the edit has no
+    /// station or section at a new end; [`SurfaceError::WeightVanishes`] where a weight of
+    /// the net continued across is not positive; those of [`BlendSurface::placed`] and of
+    /// [`BlendSurface::across_by`].
     pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<Self>, SurfaceError> {
         let d = self.net.domain();
         let (have, want) = (d.x_interval(), to.x_interval());
         let (hv, wv) = (d.y_interval(), to.y_interval());
-        if wv.min() < hv.min() || wv.max() > hv.max() {
-            return Err(SurfaceError::NotExtendable {
-                axis: ParamAxis::V,
-                kind: "blend section",
-            });
-        }
-        if have.min() <= want.min() && want.max() <= have.max() {
+        let past_feet = wv.min() < hv.min() || wv.max() > hv.max();
+        let along = !(have.min() <= want.min() && want.max() <= have.max());
+        if !(along || past_feet) {
             return Ok(None);
         }
+        let face = if along {
+            self.along_to(have.union(want))?
+        } else {
+            self.clone()
+        };
+        if !past_feet {
+            return Ok(Some(face));
+        }
+        // the surface's v is the base's t, negated where flipped
+        let v = hv.union(wv);
+        let (lo, hi) = if face.flip[1] {
+            (-v.max(), -v.min())
+        } else {
+            (v.min(), v.max())
+        };
+        let across =
+            Extent1d::new(lo, hi).ok_or(SurfaceError::Procedural(ProceduralError::NotFinite))?;
+        face.across_by(across)?
+            .map(|(s, _)| Some(s))
+            .ok_or(SurfaceError::WeightVanishes { workable: None })
+    }
+
+    /// The face with its spine run over `wide`, the surface's `u` (the net edited, only the
+    /// spans it adds certified).
+    fn along_to(&self, wide: Extent1d) -> Result<Self, SurfaceError> {
         // the spine edit rebuilds the net on the section only (PF1203)
         if self.across.is_some() {
             return Err(SurfaceError::NotExtendable {
@@ -430,7 +455,6 @@ impl BlendSurface {
                 kind: "blend spine, on a face continued past its feet",
             });
         }
-        let wide = have.union(want);
         // The surface's u is the net's, negated where flipped, and the net's is the spine's
         // t through its leader (a revolution net's arcs map)
         let (lo, hi) = if self.flip[0] {
@@ -445,7 +469,7 @@ impl BlendSurface {
             .base
             .edited(along, &mut Budget::unlimited(), &Stop::new())
             .map_err(|e| SurfaceError::Procedural(ProceduralError::BlendNet(e)))?;
-        Self::placed(base, &self.place, self.flip).map(Some)
+        Self::placed(base, &self.place, self.flip)
     }
 }
 
