@@ -147,6 +147,7 @@ mod project;
 mod read;
 mod recognize;
 mod revolution;
+pub mod rim_plane;
 pub mod ruled_strip;
 mod same;
 mod sheet_reach;
