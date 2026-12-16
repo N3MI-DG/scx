@@ -2501,12 +2501,14 @@ fn section(
                     budget,
                     cx.stop,
                 ) {
-                    Ok((Some(c), _)) => crate::size::AtWedge {
-                        size: scx_surface::blend::Size::Offsets(c.offsets.map(Length::from_mm)),
-                        offsets: c.offsets,
-                        setbacks: c.setbacks,
+                    Ok(m) => match m.curved() {
+                        Some(c) => crate::size::AtWedge {
+                            size: scx_surface::blend::Size::Offsets(c.offsets.map(Length::from_mm)),
+                            offsets: c.offsets,
+                            setbacks: c.setbacks,
+                        },
+                        None => at,
                     },
-                    Ok((None, _)) => at,
                     Err(_) => return Ok(Err(RollWhy::Section)),
                 }
             }

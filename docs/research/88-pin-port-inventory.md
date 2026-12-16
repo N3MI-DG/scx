@@ -131615,3 +131615,22 @@ triangles the mesh dropped is still found. Ported at logic level:
 **Tests.** `chamfer_round_wall.rs`: the pin's three #31445 ops tests (ring/sunk ring/ball; by sides and the lying cylinder; the cut ring), with the closed forms. Unit tests: the pin's `offsets_give_back_their_feet` (ported), `a_blocked_chamfer_lands_where_the_straight_section_s_foot_is` (new).
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4823 as built (12-16, area-chamfer-note-1): a chamfer read on the straight section says so
+
+**The ask.** Since `PF3040` a chamfer whose faces bend on an exact section, at sizes the faces' curves hold no chamfer of, is read on the straight section, as the pin reads it (docs/12 `chamfer-section-straight-fallback`): it is built at other sizes than asked, silently. SolidCraft asked for a typed note so it can warn "built at X instead of Y".
+
+**The pin.** Says nothing: `prepare_sized_offsets`'s `Section::NoChamfer` arm returns `None` and the straight section is used; no warning, report or log. So there is no wording or shape to match; scx uses its existing pick warning.
+
+**Built.** `scx_brep::op::NotHonoured::ChamferOnStraightSection { along, asked, built }` under `WarningKind::PickNotHonoured`, on the link's edge, beside `CornerAtLarger` (a pick built at another size than asked). `asked` and `built` are `ChamferSize::Distances { first, second }` or `ChamferSize::DistanceAngle { distance, angle }` (new `Rad`, compared by bits as `Mm` is), the first size along `along`, both measured as an ask on curves is: the chord from the edge to each foot, the angle against `along`'s tangent at its foot, in the plane square to the edge at its middle.
+- `chamfer_section::measured` returns `Measure::{Straight, Exact}`; `Exact` keeps the wedge, bends and sizes asked. `on_chain` returns one warning per link on an exact section whose chain is read straight (the link's own sizes have no chamfer there, or the chain does not take its links' curved offsets), where the built sizes differ from the asked by more than the tolerance (an angle by its turn at the asked distance).
+- `Exact::built`: the straight section's offsets (`offsets` on straight supports) held off the faces' own circles. The point is where the two offset circles meet (`offsets_meet`: each circle as `P.m - r - k (|P|^2 - r^2) / 2 = 0`, well conditioned as `k` goes to 0, one less the other's `|P|^2` term a line, the root nearest the straight section's point), its feet its nearest points on the circles, as the chamfer is built.
+- The trace keeps the chain's warnings (`Trace::straight`), the plan gathers them (`Plan::straight`), and `blend_metered` notes them on the operation (`Scratch::note_warning`), so `blend_picked_once` puts them in the report (deduplicated).
+- Rebased on `PF4822` (12-16): a link whose exact section has no chamfer, a face in the way, and the straight section's foot past that face's end is read on the straight section too, and named the same way.
+
+**Not built.** The crease path (`crease.rs`, a chamfer beside a wall that bends, measured once) takes the straight section the same way and is not named; it has no trace to carry the note.
+
+**Truth.** The sphere-ended pin (SolidCraft's three cases): the built sizes from the closed form of the straight section's point, its foot on the sphere's radius through it and the cylinder's foot `(x, 2)`. 0.3 at 5 degrees is built at 0.320879 at 10.369 degrees, 1 at 5 at 1.322430 at 25.147, 1 at 15 at 1.684030 at 35.586 (all along the sphere); the test compares to 1e-9.
+
+**Tests.** `sc_curved_chamfers.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section` asserts the one note on the rim with its asked and built sizes. Unit tests `offsets_meet_off_each_face_s_circle`, `a_straight_section_s_chamfer_is_built_at_its_curves_sizes`.
+
+retries: none. sampled: none. slow-downs: one offset-circle meeting (a few dozen flops) per link on an exact section read straight; those links did nothing more before. solidcore bugs: none new (`chamfer-section-straight-fallback`, carried, now named on the result). pin-shape: none. forgone: none.
