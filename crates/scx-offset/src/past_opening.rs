@@ -44,8 +44,8 @@
 
 use std::collections::BTreeSet;
 
-use scx_boolean::{BooleanOp, boolean, manifold};
 use scx_bodyq::{ConvexAlong, convex_along};
+use scx_boolean::{BooleanError, BooleanOp, boolean, manifold};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, Origin};
 use scx_curve::Curve;
@@ -96,6 +96,20 @@ fn on_plane(face: Face<'_>, p: Plane, tol: f64) -> Option<bool> {
     (p.height(q.o).abs() <= tol).then_some(q.n.dot(p.n) > 0.0)
 }
 
+/// The most `q · p.n` reaches over the points `q` of `face`: from the closed forms of its
+/// edges ([`extent`]), else from its box (the pin reads any edge's control points; an edge
+/// of another kind, such as two cylinders' meeting, is bounded here by the face's box, which
+/// holds it and only reaches further). `None` for a face that cannot be enclosed.
+fn top(face: Face<'_>, p: Plane) -> Option<f64> {
+    extent(face, p.n).map(|(_, hi)| hi).or_else(|| {
+        let b = face.bounding_box()?;
+        b.corners()
+            .iter()
+            .map(|c| p.n.dot(c.to_vec()))
+            .reduce(f64::max)
+    })
+}
+
 /// The plane of the opening: the open faces' plane, facing out of the body, where every
 /// open face lies on it and no other face of `body` does.
 fn opening_plane(body: &Brep, opened: &BTreeSet<FaceId>, tol: f64) -> Option<Plane> {
@@ -114,7 +128,7 @@ fn reaches_past(body: &Brep, opened: &BTreeSet<FaceId>, p: Plane, tol: f64) -> b
     let mut through: Vec<FaceId> = Vec::new();
     let mut beyond: Vec<FaceId> = Vec::new();
     for f in body.faces().filter(|f| !opened.contains(&f.id())) {
-        let Some((_, hi)) = extent(f, p.n) else {
+        let Some(hi) = top(f, p) else {
             return false;
         };
         if hi - h0 <= tol {
@@ -133,16 +147,17 @@ fn reaches_past(body: &Brep, opened: &BTreeSet<FaceId>, p: Plane, tol: f64) -> b
         }
     }
     let surface = |f: FaceId| body.face(f).map(Face::surface);
-    beyond
-        .iter()
-        .all(|&f| through.iter().any(|&g| surface(f).is_some() && surface(f) == surface(g)))
-        && !through.is_empty()
+    beyond.iter().all(|&f| {
+        through
+            .iter()
+            .any(|&g| surface(f).is_some() && surface(f) == surface(g))
+    }) && !through.is_empty()
 }
 
 /// The surface of face `face` inset by `wall` (> 0) into its material, for a plane, cylinder
 /// or cone (the kinds [`beyond_surface`] proves against); `None` for another kind or where
 /// the inset leaves no surface.
-fn inset_surface(face: Face<'_>, wall: f64, cx: &Cx<'_>) -> Option<Surface> {
+fn inset_surface(face: Face<'_>, wall: f64, aim: f64, cx: &Cx<'_>) -> Option<Surface> {
     if !matches!(
         face.surface(),
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
@@ -150,11 +165,17 @@ fn inset_surface(face: Face<'_>, wall: f64, cx: &Cx<'_>) -> Option<Surface> {
         return None;
     }
     let along = Length::from_mm(-wall * outward_sign(face));
-    let aim = face.body().resolution().approx().mm();
     let mut budget = cx.budget();
-    offset_over(face.surface(), along, || face.uv_extent(), aim, &mut budget, cx.stop)
-        .ok()
-        .map(|o| o.surface)
+    offset_over(
+        face.surface(),
+        along,
+        || face.uv_extent(),
+        aim,
+        &mut budget,
+        cx.stop,
+    )
+    .ok()
+    .map(|o| o.surface)
 }
 
 /// Whether the inset by `wall` of edge `e` of `body`, between the plane face `n1` and `n2`,
@@ -207,8 +228,7 @@ fn inset_passes(
     }
     // `e` runs parallel to `p` and is `n1`'s side towards it
     let h0 = p.n.dot(p.o.to_vec());
-    let behind = nearest - farthest <= tol
-        && extent(f1, p.n).is_some_and(|(_, hi)| hi - h0 <= nearest + tol);
+    let behind = nearest - farthest <= tol && top(f1, p).is_some_and(|hi| hi - h0 <= nearest + tol);
     if !behind {
         return false;
     }
@@ -220,7 +240,7 @@ fn inset_passes(
     ) {
         return false;
     }
-    let Some(inset) = inset_surface(f2, wall, cx) else {
+    let Some(inset) = inset_surface(f2, wall, body.resolution().approx().mm(), cx) else {
         return false;
     };
     let Some((at, outward)) = outward_normal(body, n2) else {
@@ -234,12 +254,7 @@ fn inset_passes(
 
 /// The opening's plane where the inset by `wall` of an edge of `body` passes it (module
 /// docs); `None` where none is proved to.
-fn passes_opening(
-    body: &Brep,
-    opened: &BTreeSet<FaceId>,
-    wall: f64,
-    cx: &Cx<'_>,
-) -> Option<Plane> {
+fn passes_opening(body: &Brep, opened: &BTreeSet<FaceId>, wall: f64, cx: &Cx<'_>) -> Option<Plane> {
     let tol = body.resolution().zone().mm();
     let p = opening_plane(body, opened, tol)?;
     if !reaches_past(body, opened, p, tol) {
@@ -259,6 +274,16 @@ fn passes_opening(
         .map(|_| p)
 }
 
+/// The stop or the budget's end in a Boolean's refusal, passed on; `None` for a refusal of
+/// the Boolean's own, where the construction declines (the pin's `declined`).
+fn halted(e: &BooleanError) -> Option<OffsetError> {
+    match e {
+        BooleanError::Cancelled => Some(OffsetError::Stopped),
+        BooleanError::Exhausted { .. } => Some(OffsetError::Exhausted),
+        _ => None,
+    }
+}
+
 /// A block whose base lies on `p` and that holds every part of `body` beyond it, on the side
 /// its normal points to: its other five planes lie outside the body's face boxes.
 fn cutter_beyond(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Option<Brep> {
@@ -275,20 +300,32 @@ fn cutter_beyond(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Option<Brep> {
     } else {
         Vec3::new(0.0, 0.0, 1.0)
     };
-    let u = p.n.cross(reference).normalized()?;
-    let v = p.n.cross(u).normalized()?;
+    let u = p.n.cross(reference).normalized()?.as_vec();
+    let v = p.n.cross(u).normalized()?.as_vec();
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for i in 0..8 {
         let pick = |bit: usize, a: f64, b: f64| if i & bit == 0 { a } else { b };
         let corner = Point3::new(
-            pick(1, all.min_at(scx_num::vector3d::Axis::X), all.max_at(scx_num::vector3d::Axis::X)),
-            pick(2, all.min_at(scx_num::vector3d::Axis::Y), all.max_at(scx_num::vector3d::Axis::Y)),
-            pick(4, all.min_at(scx_num::vector3d::Axis::Z), all.max_at(scx_num::vector3d::Axis::Z)),
+            pick(
+                1,
+                all.min_at(scx_num::vector3d::Axis::X),
+                all.max_at(scx_num::vector3d::Axis::X),
+            ),
+            pick(
+                2,
+                all.min_at(scx_num::vector3d::Axis::Y),
+                all.max_at(scx_num::vector3d::Axis::Y),
+            ),
+            pick(
+                4,
+                all.min_at(scx_num::vector3d::Axis::Z),
+                all.max_at(scx_num::vector3d::Axis::Z),
+            ),
         );
         let d = corner - p.o;
-        for (k, axis) in [u, v, p.n].iter().enumerate() {
-            lo[k] = lo[k].min(axis.dot(d));
-            hi[k] = hi[k].max(axis.dot(d));
+        for ((l, h), axis) in lo.iter_mut().zip(hi.iter_mut()).zip([u, v, p.n]) {
+            *l = l.min(axis.dot(d));
+            *h = h.max(axis.dot(d));
         }
     }
     let reach = (hi[0] - lo[0]) + (hi[1] - lo[1]) + (hi[2] - lo[2]);
@@ -301,7 +338,7 @@ fn cutter_beyond(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Option<Brep> {
         return None;
     }
     let origin = p.o + u * (lo[0] - reach) + v * (lo[1] - reach);
-    let frame = Frame::new(origin, p.n, u).ok()?;
+    let frame = Frame::new(origin, p.n, u)?;
     scx_make::block(&frame, size.map(Length::from_mm), cx)
         .ok()
         .map(|m| m.body)
@@ -334,8 +371,7 @@ fn sides(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Result<Option<[Side; 2]>, Of
         };
         let part = match boolean(body, &cutter, o, cx) {
             Ok(done) => done.body,
-            Err(e) if e.is_stopped() => return Err(OffsetError::Stopped),
-            Err(_) => return Ok(None),
+            Err(e) => return halted(&e).map_or(Ok(None), Err),
         };
         if manifold(&part).is_err() || part.faces().len() == 0 {
             return Ok(None);
@@ -362,7 +398,12 @@ fn sides(body: &Brep, p: Plane, cx: &mut Cx<'_>) -> Result<Option<[Side; 2]>, Of
 /// each side's every time: the cut is the event that calls for it), then inset by the wall
 /// with its faces on the plane open. `None` where the inset is refused; a stop is returned.
 fn side_cavity(side: Side, wall: f64, cx: &mut Cx<'_>) -> Result<Option<Brep>, OffsetError> {
-    let Side { part, open, beyond, p } = side;
+    let Side {
+        part,
+        open,
+        beyond,
+        p,
+    } = side;
     let turned = crate::seams::clear_features(&part, cx).or_else(|| crate::seams::clear(&part, cx));
     let open = match turned {
         None => open,
@@ -387,7 +428,7 @@ fn side_cavity(side: Side, wall: f64, cx: &mut Cx<'_>) -> Result<Option<Brep>, O
         .collect();
     match offset_faces_opened(&part, &asks, &open, Join::Extend, cx) {
         Ok(gated) => Ok(Some(gated.done.body)),
-        Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
+        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => Err(e),
         Err(_) => Ok(None),
     }
 }
@@ -426,8 +467,7 @@ pub(crate) fn shell_past_opening(
             None => Some(made),
             Some(first) => match boolean(&first, &made, BooleanOp::Union, cx) {
                 Ok(done) => Some(done.body),
-                Err(e) if e.is_stopped() => return Err(OffsetError::Stopped),
-                Err(_) => return Ok(None),
+                Err(e) => return halted(&e).map_or(Ok(None), Err),
             },
         };
     }
@@ -439,8 +479,7 @@ pub(crate) fn shell_past_opening(
     }
     let done = match boolean(body, &united, BooleanOp::Subtract, cx) {
         Ok(done) => done,
-        Err(e) if e.is_stopped() => return Err(OffsetError::Stopped),
-        Err(_) => return Ok(None),
+        Err(e) => return halted(&e).map_or(Ok(None), Err),
     };
     if manifold(&done.body).is_err() {
         return Ok(None);

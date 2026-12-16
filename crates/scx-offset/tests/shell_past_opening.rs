@@ -39,9 +39,13 @@ fn block(lo: [f64; 3], size: [f64; 3]) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::block(&frame, size.map(mm), &mut PlainCx::new().cx(&Document::default()))
-        .unwrap()
-        .body
+    scx_make::block(
+        &frame,
+        size.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// A cylinder framed as SolidCraft frames one on an axis along x (`along_y` false) or y: the
@@ -53,18 +57,35 @@ fn lying(base: [f64; 3], r: f64, h: f64, along_y: bool) -> Brep {
         (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
     };
     let ey = Vec3::new(0.0, 0.0, 1.0);
-    let (s, k) = (0.6131_f64.sin(), 0.6131_f64.cos());
+    let (s, k) = (scx_num::fmath::sin(0.6131), scx_num::fmath::cos(0.6131));
     let frame = Frame::new(Point3::new(base[0], base[1], base[2]), n, ex * k + ey * s).unwrap();
-    scx_make::cylinder(&frame, mm(r), mm(h), &mut PlainCx::new().cx(&Document::default()))
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &frame,
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn part() -> (Brep, FaceId) {
     let b = block([0.0; 3], [27.5, 57.5, 10.0]);
-    let b = op(&b, &lying([25.0, 0.0, -2.5], 5.0, 17.5, false), BooleanOp::Subtract);
-    let b = op(&b, &block([12.5, 25.0, 0.0], [7.5, 22.5, 25.0]), BooleanOp::Union);
-    let b = op(&b, &lying([27.5, 0.0, -2.5], 3.75, 17.5, true), BooleanOp::Union);
+    let b = op(
+        &b,
+        &lying([25.0, 0.0, -2.5], 5.0, 17.5, false),
+        BooleanOp::Subtract,
+    );
+    let b = op(
+        &b,
+        &block([12.5, 25.0, 0.0], [7.5, 22.5, 25.0]),
+        BooleanOp::Union,
+    );
+    let b = op(
+        &b,
+        &lying([27.5, 0.0, -2.5], 3.75, 17.5, true),
+        BooleanOp::Union,
+    );
     let bottom = b
         .faces()
         .find(|f| {
@@ -77,9 +98,15 @@ fn part() -> (Brep, FaceId) {
 }
 
 fn vol(b: &Brep) -> f64 {
-    volume(b, RelAccuracy::new(1e-12).unwrap(), &mut Scratch::new(), &mut Budget::unlimited(), &Stop::new())
-        .unwrap()
-        .value
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
 /// The cavity of [`part`] shelled `t` inward open at its bottom, by the mitred construction:
@@ -89,28 +116,53 @@ fn vol(b: &Brep) -> f64 {
 /// `crossed_cylinders_cavity`). It lies inside the body.
 fn cavity(t: f64) -> Brep {
     let inside = block([t, t, 0.0], [27.5 - 2.0 * t, 57.5 - 2.0 * t, 10.0 - t]);
-    let tower = block([12.5 + t, 25.0 + t, 1.0], [7.5 - 2.0 * t, 22.5 - 2.0 * t, 24.0 - t]);
+    let tower = block(
+        [12.5 + t, 25.0 + t, 1.0],
+        [7.5 - 2.0 * t, 22.5 - 2.0 * t, 24.0 - t],
+    );
     let q = op(&inside, &tower, BooleanOp::Union);
-    let q = op(&q, &lying([25.0 - t, 0.0, -2.5], 5.0 + t, 20.0, false), BooleanOp::Subtract);
-    op(&q, &lying([27.5, t, -2.5], 3.75 - t, 17.5 - 2.0 * t, true), BooleanOp::Union)
+    let q = op(
+        &q,
+        &lying([25.0 - t, 0.0, -2.5], 5.0 + t, 20.0, false),
+        BooleanOp::Subtract,
+    );
+    op(
+        &q,
+        &lying([27.5, t, -2.5], 3.75 - t, 17.5 - 2.0 * t, true),
+        BooleanOp::Union,
+    )
 }
 
 /// Past a wall of 1/8 the offset of the edge between the notch's end wall and the join
 /// cylinder, x = 25 - t, z = -2.5 + sqrt((3.75 - t)^2 - (2.5 + t)^2), passes below the open
-/// plane z = 0: an offset of the whole body changes topology there and was refused. Each wall
-/// from 0.05 to 0.62 (where the two insets stop meeting; the pin builds the same range) shells
-/// to a Full-clean solid whose volume is the body's less the mitred cavity's, in one shell.
+/// plane z = 0: an offset of the whole body changes topology there and was refused. The body
+/// is cut at the plane, each side's cavity made apart (the side below has its insets ended
+/// on the plane, the pin's `opening_cuts_again`) and the two united. Each wall from 0.05 to
+/// 0.62 (where the two insets stop meeting; the pin builds the same range) shells to a
+/// Full-clean solid whose volume is the body's less the mitred cavity's, in one shell.
 #[test]
 fn crossed_cylinders_shell_past_the_wall_where_their_edge_dips_below_the_open_face() {
     let (body, bottom) = part();
-    for t in [0.05, 0.124, 0.126, 0.2, 0.375, 0.5, 0.62] {
+    for t in [0.05, 0.1, 0.124, 0.126, 0.2, 0.3, 0.375, 0.5, 0.62] {
         let expected = vol(&body) - vol(&cavity(t));
         let done = with_cx(|cx| shell(&body, &[bottom], mm(-t), Join::Extend, cx))
             .unwrap_or_else(|e| panic!("wall {t}: {e}"));
         let class = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap().class);
         assert_eq!(class, Class::Solid, "wall {t}");
         let v = vol(&done.body);
-        assert!((v - expected).abs() <= 1e-9 * expected, "wall {t}: {v} against {expected}");
-        assert_eq!(done.body.shells().count(), 2, "wall {t}: the void's and the solid's");
+        assert!(
+            (v - expected).abs() <= 1e-9 * expected,
+            "wall {t}: {v} against {expected}"
+        );
+        // one shell bounds the material: the outer wall and the cavity's meet along the
+        // opening's rim, so the faces form one connected sheet (scx's `shells` also counts
+        // the outside region's side of it, so the body has two in all)
+        let solid: usize = done
+            .body
+            .regions()
+            .filter(|r| r.is_solid())
+            .map(|r| r.shells().count())
+            .sum();
+        assert_eq!(solid, 1, "wall {t}");
     }
 }
