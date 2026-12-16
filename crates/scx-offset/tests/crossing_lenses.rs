@@ -509,8 +509,9 @@ fn leaning_hole_volume(r: f64) -> f64 {
 /// the top's hole loop, a whole ellipse, crosses its outer loop (the pin's
 /// `cut_at_crossings_refusing_touch` finding a line and an ellipse crossing, which scx's
 /// closed-form line and circle meets did not). The pin builds both depths, 8476.001183277564
-/// and 8048.276617573947, the closed form's to 1e-9; widened by 4 the hole also reaches the
-/// bottom's side and both refuse.
+/// and 8048.276617573947, the closed form's to 1e-9. Widened by 4 the hole also reaches the
+/// bottom's side: the pin refuses; scx builds the block less the widened hole (the grown hole
+/// breaks through the side, `crate::breakthrough` in scx-offset), the closed form's to 1e-9.
 #[test]
 fn a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse() {
     let mut failures = Vec::new();
@@ -532,8 +533,13 @@ fn a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse() {
     }
     let (b, hole) = leaning_hole(3.0);
     match with_cx(|cx| offset_faces(&b, &[(hole, mm(-4.0))], Join::Extend, cx)) {
-        Err(OffsetError::Unsupported(_)) => {}
-        other => failures.push(format!("-4: {:?}", other.map(|d| vol(&d.body)))),
+        Ok(done) => {
+            let (got, want) = (vol(&done.body), leaning_hole_volume(7.0));
+            if (got - want).abs() > 1e-9 * want || class(&done.body) != Class::Solid {
+                failures.push(format!("d -4: volume {got} vs {want}"));
+            }
+        }
+        Err(e) => failures.push(format!("d -4: {e:?}")),
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
