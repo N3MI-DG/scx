@@ -1,6 +1,10 @@
-// Derived from solidcore `solidcore/crates/solidcore-kernel/src/boolean/merge/p2.rs`
-// (`copy_face_surface`) and `solidcore/crates/solidcore-kernel/src/nurbs/b_spline_surface/p2.rs`
-// (`BSplineSurface::copy_and_add_analytics`) at the pin.
+// Derived from solidcore `solidcore/crates/solidcore/src/boolean/merge/p2.rs` (the merge's
+// face copy, `copy_face_surface` in later solidcore) and
+// `solidcore/crates/solidcore/src/nurbs/b_spline_surface/p2.rs`
+// (`BSplineSurface::copy_and_add_analytics`) at commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// Upstream record (verbatim from those files): Upstream: `source/SMLib/src/SmMerge.cpp`,
+// `source/SMLib/inc/SmMerge.h`. Upstream: `source/SMLib/src/SmBSplineSurface.cpp`,
+// `source/SMLib/inc/SmBSplineSurface.h`.
 // Changes: the face's loops are written again on the analytic surface (scx's analytic kinds
 // hold no net, so the net's uv is not theirs); a face whose loops cannot be written exactly or
 // by a proved fit with no raise keeps its net, where the pin keeps the copy whose
