@@ -395,9 +395,10 @@ fn a_solid_no_removed_face_bounds_stays() {
 /// face but the ball's taken away (SolidCraft's copy of the sphere face as a sheet). The
 /// sheet's rim is the circle z = -sqrt 11, r = 5, now a free edge: no face lies across it.
 /// The front contour, the circle of radius 6 in y = 0, crosses it at (+-5, 0, -sqrt 11), and
-/// there nothing says which way the faces go on, so `outline_cuts` refuses it as `OneSided`
-/// naming that edge (the pin's "a rim edge without exactly one face across it"), never the
-/// whole turn as if the contour lay on the faces all round.
+/// there nothing says which way the faces go on, so `outline_cuts` refuses as `OneSided`
+/// naming a rim edge (the pin's "a rim edge without exactly one face across it"), never the
+/// whole turn as if the contour lay on the faces all round. scx's ball face also keeps the
+/// collapsed edge at its pole (0, 0, 6), which the face uses once, so it is on the rim too.
 #[test]
 fn a_sphere_face_taken_out_as_a_sheet_refuses_its_contour_at_the_free_rim() {
     use scx_bodyq::{BodyqError, BodyqRefusal, outline_cuts, rim_edges};
@@ -448,21 +449,25 @@ fn a_sphere_face_taken_out_as_a_sheet_refuses_its_contour_at_the_free_rim() {
     assert_eq!(class(&sheet), Class::Sheet);
     let faces = on_ball(&sheet);
     let rim = rim_edges(&sheet, &faces).unwrap();
+    // The rim is the free circle z = -sqrt 11 and the collapsed edge at the pole (0, 0, 6)
+    // the ball's face keeps; each is used by the one face of the sheet.
     let low = 11.0_f64.sqrt();
-    let free: Vec<EdgeId> = rim
-        .iter()
-        .copied()
-        .filter(|&e| {
-            let e = sheet.edge(e).unwrap();
-            e.fins().len() == 1 && (e.start().point().z + low).abs() < 1e-9
-        })
-        .collect();
-    assert_eq!(
-        free.len(),
-        rim.len(),
-        "the rim is the free circle z = -sqrt 11: {rim:?}"
-    );
-    assert!(!free.is_empty());
+    let pole = Point3::new(0.0, 0.0, 6.0);
+    let (mut circle, mut poles) = (Vec::new(), Vec::new());
+    for &id in &rim {
+        let e = sheet.edge(id).unwrap();
+        let (a, b) = (e.start().point(), e.end().point());
+        assert_eq!(e.fins().len(), 1, "{id:?} is a free edge");
+        if (a.z + low).abs() < 1e-9 && (b.z + low).abs() < 1e-9 {
+            circle.push(id);
+        } else if (a - pole).length() < 1e-9 && (b - pole).length() < 1e-9 {
+            poles.push(id);
+        } else {
+            panic!("{id:?} from {a:?} to {b:?} is neither the rim circle nor the pole");
+        }
+    }
+    assert!(!circle.is_empty(), "the free circle is on the rim: {rim:?}");
+    assert!(poles.len() <= 1, "{rim:?}");
     let front = Frame::new(
         Point3::ORIGIN,
         Vec3::new(0.0, -1.0, 0.0),
@@ -481,7 +486,7 @@ fn a_sphere_face_taken_out_as_a_sheet_refuses_its_contour_at_the_free_rim() {
         &Stop::new(),
     );
     assert!(
-        matches!(&got, Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })) if free.contains(edge)),
+        matches!(&got, Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })) if rim.contains(edge)),
         "{got:?}"
     );
 }
