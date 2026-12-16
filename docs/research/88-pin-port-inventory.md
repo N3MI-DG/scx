@@ -131000,6 +131000,39 @@ PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are n
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4621 as built (12-16, area-sc911-g27-3): a shell past an opening (SolidCraft G27)
+
+SolidCraft sc-911 G27 (`fuzz_seed_158_shell`, the pin test `crossed_cut_and_join_cylinders`, solidcore#3454): a box
+notched by a cylinder r 5 along x from x = 25, a tower, and a join cylinder r 3.75 along y through the notch's end wall,
+shelled inward open at the bottom plane P (z = 0). Past a wall of 1/8 the inset edge between the end wall and the join
+cylinder dips below P (z = -2.5 + sqrt(7.8125 - 12.5 t)); past 5/8 the two insets no longer meet.
+
+The pin's route, ported whole: `past_opening::cavity` cuts the body at P into its two sides, insets each with its faces
+on P open (seams turned first), unites the two cavities and takes the union from the body (scx_offset::past_opening,
+sc911-g27-2). The body side's inset is where the pin's `opening_cuts_again` acts: its piecewise merge does not relate an
+open face with a non-plane neighbour whose offset passes the open plane, so the pieces beyond P bound no region. scx
+replaces the faces in one draft, so the same event shows as the front face's loop crossing itself twice with no cavity
+beyond (plane_itself declines). scx_local::cut_past_opening (crossing/past_opening.rs), tried in the offset's gate
+(gate_one_loops) after plane_itself, cuts the draft at P: each edge crossing P ends where its two faces' lines on P meet
+(a plane's line, a cylinder's rulings where its axis lies along P), the vertices beyond go, each touched face's run
+beyond is closed by the new edge on P (a plane face whose run beyond held a piece of the open face's loop parts in two:
+the front face and the join cylinder's cap), and the open face's loop takes the new edges in place of its lost run (the
+rectangular notch c1 (24.8, t), a (24.8, 4.56), b (24.98, 4.56), c2 (24.98, t) at t = 0.2). The gate then runs again.
+
+- Built: walls 0.126, 0.2, 0.3, 0.375, 0.5 and 0.62 (and 0.05-0.124 as before): Full-clean Solid, volume = the body less
+  the mitred cavity to 1e-14 relative, 31 faces / 81 edges / 54 vertices past 1/8 (30 / 76 / 50 below; the pin's record
+  has 34 faces at every wall, scx folds seams), one solid-region shell (scx's `shells` counts both sides of the one
+  connected sheet, 2). Prove and Sample alike. 0.63 is refused, as the pin (docs/12
+  `crossed-cylinders-shell-past-five-eighths-refused`, PF4736 X).
+- Test: scx-offset `shell_past_opening` (the pin's nine walls, the volume derived by Booleans of the mitred cavity, one
+  solid-region shell).
+- Cost (instructions:u, dev profile (opt), op only, load 0.095G removed): 0.1 = 0.97G (unchanged), 0.2 = 1.10G, 0.5 =
+  1.42G; the pin (release, op + volume, load removed): 5.6G, 10.4G, 8.1G. A refused wall past 5/8 pays the two cutting
+  Booleans and the body side's inset before declining: 0.63 = 0.97G against 0.64G without the route (+0.33G); the route
+  stops at the first side refused and runs only where an inset is proved from closed forms to pass the opening, so no
+  decision up front was added (one at 5/8 would read this body's two cylinders only).
+- Left: neighbours other than planes and cylinders with their axis along P decline (no case); the pin's merge relates
+  any surface.
 ## PF4724 slice 1 as built (12-16, move-blendsolve-3): spline walls stand upright
 
 Bucket b1 of the Sample census (9 cases refused `blend_mitre` under Sample where Prove and the pin build). Traced: under

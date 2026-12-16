@@ -43,6 +43,7 @@ mod outline;
 mod overhang;
 mod passed;
 mod passes;
+mod past_opening;
 mod planar;
 mod reach;
 mod read_nets;
