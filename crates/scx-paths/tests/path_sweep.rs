@@ -2268,6 +2268,109 @@ fn an_oblique_profile_near_the_fold_limit_on_a_planar_path_is_built() {
     }
 }
 
+/// A planar path drawn as a turtle from the origin heading +X (a line `(l, 0)`, a left turn
+/// of radius `rho` through `phi`, right where `phi < 0`) as cubic spans: a line degree-raised,
+/// an arc cut into spans of at most a quarter turn (the usual cubic arc, end tangents of
+/// length `4/3 tan(step/4) rho`).
+fn turtle_skin(cmds: &[(f64, f64)]) -> PointPath {
+    let (mut p, mut psi) = (Point3::ORIGIN, 0.0_f64);
+    let mut spans = Vec::new();
+    let dir = |psi: f64| Vec3::new(fmath::cos(psi), fmath::sin(psi), 0.0);
+    for &(a, phi) in cmds {
+        if phi == 0.0 {
+            let q = p + dir(psi) * a;
+            let d = q - p;
+            spans.push(
+                SpaceBezier::cubic([p, p + d * (1.0 / 3.0), p + d * (2.0 / 3.0), q]).unwrap(),
+            );
+            p = q;
+            continue;
+        }
+        let rho = a;
+        let centre = p + Vec3::new(-fmath::sin(psi), fmath::cos(psi), 0.0) * (phi.signum() * rho);
+        let n = (phi.abs() / (0.5 * PI) - 1e-9).ceil().max(1.0);
+        let step = phi / n;
+        let h = 4.0 / 3.0 * fmath::tan(step.abs() / 4.0) * rho;
+        for _ in 0..n as u32 {
+            let v = p - centre;
+            let (c, s) = (fmath::cos(step), fmath::sin(step));
+            let q = centre + Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, 0.0);
+            let (t0, t1) = (dir(psi), dir(psi + step));
+            spans.push(SpaceBezier::cubic([p, p + t0 * h, q - t1 * h, q]).unwrap());
+            p = q;
+            psi += step;
+        }
+    }
+    segs(spans)
+}
+
+/// PF2848 (cs-review-2): a disc leaning about the binormal round a U-turn of radius 4 (50
+/// degrees, `r = 0.99 rho cos 50`) and round 350 degrees of a ring of radius 10, both as
+/// cubic spans: the cubic quarter arc's curvature reaches `1.008 / rho`, so the sections stack
+/// at `kappa R / a` 0.998, a few thousandths short of folding. The guard needs 278K and 358K
+/// pairs of parts to prove them apart (it ran out at 32K and refused `MeetsItself` between
+/// neighbouring fractions); they build Full-clean with the carried volume `pi r^2 L a`, as
+/// the pin builds them. cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
+/// forward 12 at `g = 3 r` off the start) runs its return through its own first turn, so it
+/// meets itself whatever the lean, and stays refused (the pin builds it: docs/12).
+#[test]
+fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
+    let length = |path: &PointPath| -> f64 {
+        path.segs()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let PathSeg::Bezier(b) = s else {
+                    unreachable!()
+                };
+                let n = 20_000_u32;
+                (0..n)
+                    .map(|i| {
+                        let x = |k: u32| f64::from(k) / f64::from(n);
+                        b.point(x(i)).unwrap().distance(b.point(x(i + 1)).unwrap())
+                    })
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let th = 50.0_f64.to_radians();
+    let a = fmath::cos(th);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(a, fmath::sin(th), 0.0), Vec3::Z).unwrap();
+    let cases = [
+        (
+            "hairpin",
+            turtle_skin(&[(10.0, 0.0), (4.0, PI), (10.0, 0.0)]),
+            4.0,
+        ),
+        (
+            "ring 350",
+            turtle_skin(&[(10.0, 350.0_f64.to_radians())]),
+            10.0,
+        ),
+    ];
+    for (what, path, rho) in cases {
+        let r = 0.99 * rho * a;
+        let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
+            Ok((body, ..)) => body,
+            Err(e) => panic!("{what}: {e:?}"),
+        };
+        full(&body, what);
+        let want = PI * r * r * length(&path) * a;
+        near(volume(&body), want, 1e-6, what);
+    }
+    let r = 0.5 * 2.0 * a;
+    let g = 3.0 * r;
+    let clip = turtle_skin(&[(2.0 + 0.5 * g, PI), (6.0, 0.0), (2.0, PI), (12.0, 0.0)]);
+    let e = sweep(&circle(r), &plane, &clip, Shape::PLAIN).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::MeetsItself { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
 /// PF2847: an oblique profile's walls crease at a joint where the path's curvature jumps (the
 /// carrying turn `kappa B` jumps there, and with it the walls' speed along the profile's
 /// normal), and the skin is cut there as the exact sweep's walls are. A disc of radius 1.54

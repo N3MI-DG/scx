@@ -1475,6 +1475,25 @@ The elbows' pairs are apart, so the descent finds no point and costs its few ste
 
 **Ideas left:** the 729 pairs neither met nor halved apart take more than half the halving tries left; halving them is wasted whenever their trial answers them, but which pairs those are is not known before the trial.
 
+### An oblique skin within thousandths of the fold limit (PF4863, scx-make sweep clearance, 2026-12-16)
+
+scx `area-hairpin-refuse-1` against solidcore 45f4a1dfd5 and scx main 42b33ac0e7. Counts are
+user-mode instructions on one pinned core, op only. The scx probe ran in the dev profile
+(optimised, with debug assertions on) and the pin's probe in release. The figures and the probes
+are in docs/research/88, "PF2848 as built".
+
+| case (cubic spans) | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| hairpin rho 4, q 0.99, lean 50 | 1.06e9 built | 3.35e9 refused | 6.54e9 built | 6.2 |
+| ring 350, q 0.99, lean 50 | 1.56e9 built | 6.25e9 refused | 10.29e9 built | 6.6 |
+
+Where it goes: `Stretches::clear_of_itself` tries 278K and 358K pairs of parts, at about 11.5K
+instructions a pair. The sections stack at `kappa R / a` 0.998, so the bent-window and
+planes-apart rules each close only a sliver. The pin skins the body and checks nothing. Main
+refused both cases when it ran out of `MOST_PAIRS`; the branch raises that cap from `1 << 15` to
+`1 << 19`. The idea left (an estimate): PF4864 proposes a certified half-turn rule for planar
+spans, settling these pairs in a few hundred rather than about 10^5.
+
 ### Survey: halving and the trial solve raced (survey-halving-cost-3 slice 1, 2026-12-06, SD288)
 
 scx `area-survey-halving-cost-3-1` against main fccbb2f7e, user-mode instructions on one pinned core, the whole difftest case, built with debug assertions off. Where `Survey::meet`'s descent stops short of a meeting point, the pair no longer pays halving's 64 tries before the trial solve: `Survey::race` runs rounds of halving and of the trial solve, each on a budget doubling from 1 and each going on from where its last round stopped, and keeps whichever answers first (ruled 12-10, option (d)). The descent's stop reason could not choose the order: elbow and crease pairs stop alike (blend-series-cost-3, survey-halving-cost-2). "Trial first" is the order before SSI27-1 (PF700), measured on the same code with halving only after a trial that does not finish.
