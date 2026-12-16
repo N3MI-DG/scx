@@ -134,7 +134,9 @@ Two quantities, never one field serving both.
 - **Meaning.** How close two things must be for the operation to treat them as the same point,
   curve or surface: coincidence, contact, snapping, merging.
 - **Source.** Changed 11-26 (01 §4.3, C7). It is held in the `Document`, chosen at creation from units
-  and a size class, can be overridden, and is changed only by `scx-stitch::rebase`. There is no
+  and a size class, can be overridden, and is changed only by `scx-stitch::rebase`
+  (`scx-stitch::rebase_preview` first lists what a coarser one would hold as under it: walls, gaps,
+  faces, edges and vertex pairs, the 12-10 ruling's clause (g), row PF2790). There is no
   per-operation `resolution_for(size)`. Each `Brep` carries a stamp of the resolution its records were
   made under, a check copy and not a tolerance; an operation or read whose body's stamp differs from
   the document's returns `Refused(ResolutionMismatch)`.

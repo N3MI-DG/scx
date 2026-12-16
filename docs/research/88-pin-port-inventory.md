@@ -132309,3 +132309,33 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+## PF2790 as built (12-16): rebase preview (12-10 sub-resolution ruling, clause (g))
+
+The pin has no rebase and no preview of one (audit: BEYOND-KEEP, pin-route TOOLING), so this is scx design, in scx
+idiom: `scx_stitch::rebase_preview(body, to, cx) -> Result<RebasePreview, StitchError>`, a typed listing, no out-params.
+It reads the body only and changes nothing; `rebase` itself is unchanged (it still keeps the body and refuses vertex
+pairs within the new coincidence).
+
+What it lists, for a `to` coarser than the body's resolution (at or finer lists nothing):
+
+- `walls` / `gaps` / `narrows`: `scx_bodyq::thin_places` at `below = to.zone()`, split by `Across` (material, air,
+  undecided). Each keeps its bracket and `Under` (`Level` = at the zone within the body's coincidence, which clause (e)
+  may keep).
+- `faces`: faces whose unrounded surface box (`Face::surface_box`, new accessor in scx-brep) has a diagonal under
+  `coincident(to, rim accuracy)`.
+- `edges`: edges whose unrounded curve box (`Edge::curve_box`, new accessor) has a diagonal under
+  `coincident(to, edge accuracy)`; collapsed (pole) edges are not listed.
+- `points`: vertex pairs within `coincident(to, acc_a, acc_b)` (docs/09 §3.1), the pairs `rebase` refuses.
+
+The box diagonal bounds every two points, so a listed edge or face is proved under; a curved one just under may go
+unlisted (its neighbours still show as a thin place). A wall the zone reaches only in part is listed where it comes
+within; whether a rebuild opens it or refuses is the operation's decision. An undecided thin pair is
+`StitchUnsupported::Thin` (new variant), never guessed.
+
+Tests (crates/scx-stitch/tests/rebase_preview.rs): the row's plate with a 5e-5 wall rebased to 1e-4 lists the wall
+(Material, Proved, bracket holds 5e-5) and nothing else; the same at 4e-5, 1e-5, 1e-6 lists nothing; a 5e-5 slot is a
+gap with its floor edges and corner pairs; a 5e-5 thick plate lists its wall, four upright edges and their end pairs; a
+3e-5 cube lists 6 faces, 12 edges, 28 pairs; deterministic.
+
+retries: none. slow-downs: none to existing ops (new query only). sampled: none (thin_places certified, box tests
+certified). solidcore bugs: none. pin-shape: none. forgone: none.
