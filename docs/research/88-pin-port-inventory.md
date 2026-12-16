@@ -130018,3 +130018,41 @@ Hand-back lines:
 - New entry `scx_make::revolve_sheet_joined(region, joins, frame, turn, cx)`: the walls `revolve_joined` makes, as a sheet (arcs as given, joins honoured). `revolve_sheet` is unchanged; both go through one private `region_sheet`.
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4610 slice 1 as built (12-16, area-sc911-mesh-1): a cut is not a wall (scx rule, no pin counterpart)
+
+**What failed.** SolidCraft's `a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets`:
+a 2 x 2 square with a 12-gon hole of radius 1.02, 3 high. The hole's flats lie 0.98524 from
+the centre, 0.0148 inside the walls. Its fitted circle crosses the walls, so the mesh is no
+extrusion. scx's shoulder parts then cut at four of the hole's flats. One corner slab
+(x in [-1, -0.985]) ended on the 60 deg cut, which leans 0.0085 across the slab, under the
+0.05 deviation. Read along x, the extrusion predicate took that face as a wall and the
+profile from the x = -1 cap dropped the sliver triangle between them (area 6.28e-5, so
+1.885e-4 over the 3 mm height, exactly the shortfall). The result had 22 planar faces at
+2.63621 against 2.6364, proven at 0.031 and valid. Every flat of the mesh is exact, so the
+faceted body is the exact answer, and that is what SolidCraft expects.
+
+**Why this is not a pin port.** The pin reaches the faceted body only by giving up. It cuts
+once (x = 0.985). At depth 1 it reads the big piece along z with the root's circle hints,
+which gives an r 1.02 arc crossing the walls, and the union then fails `native::is_valid`,
+so parts returns None (instrumented copy of `MR/parts.rs`). The pin's polygon extrusion
+accepts thin tapers too, so no pin rule matches scx's pieces. Ruled by the coordinator
+(option A).
+
+**Rule.** In `scx_mesh::parts`, a piece that lies in one of the cuts bounding it, with that
+cut neither square to the piece's axis (a cap) nor along it (a wall), is not taken
+(`NotParts::SlantedCut`, `slanted_cut`). The test is a triangle of the piece with every
+corner within the zone of the cut's plane and its heights along the axis spread by more
+than the zone. A cut makes its faces exactly in its plane, so the slant is the piece's own
+shape, however thin. One unit of budget per triangle per bounding cut, charged once per
+piece that is found as an extrusion.
+
+Tests: `scx-mesh/tests/reconstruct.rs::a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets`
+(faceted, proven, sound, volume (4 - 6 x 1.02^2 sin 30 deg) x 3 to 1e-9);
+`faceted.rs::a_folded_sliver_cancels_into_its_host` (SolidCraft's folded-sliver input
+builds, 5 faces, (40 - 5e-5) x 2).
+
+Faces: scx's faceted growth gives 20 faces here, not 18. Each cap's annulus comes out as
+two faces, because the no-pinch rule (`faceted::pinches`) leaves two triangles that each
+wait for the other where the growth meets itself round the annulus. That is faceted's
+seed order, not this rule; it is a follow-up for its own row.

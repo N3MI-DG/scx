@@ -404,6 +404,41 @@ fn coplanar_triangles_facing_opposite_ways_stay_separate_faces() {
     }
 }
 
+/// SolidCraft's `a_folded_sliver_refusal_names_the_failed_check` (the pin refuses it): the
+/// pyramid with its fold's corner at (5, 1e-5, 0), so the fold is a sliver 1e-5 high. It
+/// cancels exactly against its host, as the wider fold does: the body is the pyramid on the
+/// quadrilateral (0, 0), (5, 8), (10, 0), (5, 1e-5), of area 40 - 5e-5, apex 6 above, so
+/// 5 faces and volume (40 - 5e-5) x 6 / 3.
+#[test]
+fn a_folded_sliver_cancels_into_its_host() {
+    let v = [
+        p(0.0, 0.0, 0.0),
+        p(5.0, 8.0, 0.0),
+        p(10.0, 0.0, 0.0),
+        p(5.0, 1e-5, 0.0),
+        p(5.0, 4.0, 6.0),
+    ];
+    let soup: Vec<[Point3; 3]> = [
+        [0, 2, 3],
+        [0, 1, 2],
+        [1, 0, 4],
+        [2, 1, 4],
+        [3, 2, 4],
+        [0, 3, 4],
+    ]
+    .iter()
+    .map(|t| t.map(|i: usize| v[i]))
+    .collect();
+    let m = mesh(&soup);
+    let f = run(&m, 0.05, &Settings::new()).unwrap();
+    assert_eq!(f.made.body.faces().len(), 5);
+    let truth = (40.0 - 5e-5) * 2.0;
+    assert!((volume(&f.made.body) - truth).abs() <= 1e-9 * truth);
+    assert_vertices_on(&m, &f.made.body);
+    assert_sources_cover(&f, soup.len());
+    proven(&f);
+}
+
 /// The same pyramid tilted 0.3 about x and moved off the origin: the fold and its host are within the resolution of
 /// one plane but not exactly in one (the turned coordinates are rounded), so the fold is not
 /// cancelled and the mesh is refused, typed.
