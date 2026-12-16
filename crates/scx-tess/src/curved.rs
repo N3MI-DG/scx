@@ -4179,8 +4179,19 @@ fn lattice(
         // seeds of the triangulation), not rows spaced by the tube's own side. A tube far
         // narrower than the chord asks no line across it, and along it lines the face's size
         // apart; its triangles are then refined where the surface leaves them, as the pin's
-        // (PF4487: a 0.001 tube at chord 0.67 seeded 85 735 rows' points, the pin none).
-        Kind::Round { .. } if rules.most.is_finite() && !rules.shaped && !rules.ask.is_set() => {
+        // (PF4487: a 0.001 tube at chord 0.67 seeded 85 735 rows' points, the pin none). The
+        // proved mesh of a sphere is seeded so too (PF4684): its middle lines put a node on a
+        // sphere cap's tip (a drawing view centres the cap's outline on the mesh), where the
+        // staggered rows below missed it by half a row. A proved torus keeps the rows: on its
+        // lines a horn torus failed refinement, a ring torus took the pin's 2,048 triangles
+        // for 1,600, and a placed torus no longer meshed like the original.
+        // perf: PF4684, the proved mesh of a sphere cap (r 10, chord 0.0285) takes 21.6M
+        // instructions (9.3M on staggered rows; the pin 123M).
+        Kind::Round { centre, .. }
+            if !rules.shaped
+                && !rules.ask.is_set()
+                && (rules.most.is_finite() || centre == 0.0) =>
+        {
             division_grid(rules, surface, lo, hi, s);
             return;
         }

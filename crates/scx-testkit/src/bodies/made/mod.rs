@@ -64,7 +64,7 @@ pub use part::{frame_of, grid, part};
 pub use plate::{Hole, plate};
 pub use scx_planar::{Region, Segment};
 pub use sphere::{SphereFaces, sphere};
-pub use sphere_cap::{SphereCapFaces, sphere_cap};
+pub use sphere_cap::{SphereCapFaces, sphere_cap, sphere_cap_across_seam};
 pub use torus::{TorusFaces, torus};
 pub use torus_seat::{TorusSeatFaces, torus_seat};
 pub use wire::wire;

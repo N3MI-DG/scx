@@ -130551,3 +130551,43 @@ The traced branches had kept within half the zone. A line dropped onto a sphere 
 - costs (instructions, line onto the sphere): 139.9M before, 277.4M after; the pin's `sweep::project_curves` is 359.1M.
 - tests: `scx-paths` `project::a_line_dropped_onto_a_sphere_is_a_path_of_few_spans`.
 - retries: none. solidcore bugs: none. pin-shape: none.
+
+## PF4684 as built (12-16, area-sc911-captip-1)
+
+SolidCraft's `an_overall_size_reads_to_the_tangent_of_a_spherical_cap` (a sphere r 10 cut 3 from its centre by a box)
+centres a drawing view on the cap's display mesh. Under `Proofs::Prove` scx's mesh reached 13.987 (0.0128 short of the
+tip; the view's centre 0.0064 off): `curved::lattice` laid a round face's proved points on staggered rows, and no row
+passed the tip. The pin (a10f65bfd5) reaches the tip exactly in both orientations: a cap across the sphere's seam
+through the seam edge's middle sample, a cap beside the seam through its middle division lines (`mesher::division`,
+`cutgrid::cut_grid`). scx's display arms (Defer, Sample) already seeded round faces with the pin's division lines
+(`curved::division_grid`, PF4487) and reached it.
+
+Route evaluation (route rule 12-16):
+- (A) sample the surface's seam line inside a face that crosses it, as the pin's seam edge is sampled. Not built: it
+  reaches only the cap across the seam; the cap beside the seam (no seam in it) still misses under Prove, where the
+  pin reaches it by its division lines. Loses on correctness, so it was not taken to cost.
+- (B) the proved mesh seeds a sphere face with the pin's division lines too (`lattice`: the `Kind::Round`
+  division arm takes a sphere without a display cap). Reaches the tip in both orientations and all three modes. Kept.
+  Every proved sphere mesh changes (its seeds only: every triangle is still refined to the proved bound).
+  A proved torus keeps the staggered rows: seeding it too (the first CI run) failed a horn torus's refinement
+  (`curved::every_primitive_is_closed_on_its_surfaces_and_within_the_chord`), took a ring torus to the pin's 2,048
+  triangles over scx's 1,600 (`a_torus_is_meshed_for_the_turn_of_its_normal`, PF1697) and broke placement
+  invariance (`truth::a_placed_body_meshes_like_the_original_moved`). A torus needs no tip, so it was not pursued.
+
+Cost (op only, `display_plan` under Prove, instructions:u on one pinned core, (10 calls - 0 calls)/10, best of 3,
+debug-assertions off; pin `solidcore_tess::plan` + evaluate, one call per process minus a body-only run, release):
+
+| case | scx Prove base | scx Prove head | scx Sample | pin |
+| cap across the seam, chord 0.0285 (SolidCraft's) | 9.26M, 1106 tris | 21.64M, 1862 tris | 24.31M | 123.05M, 4294 tris |
+| cap across the seam, chord 0.0191 | 16.43M, 1796 tris | 25.04M, 1942 tris | - | 131.09M, 4592 tris |
+| cap beside the seam, chord 0.0191 | 16.43M, 1796 tris | 25.78M, 1942 tris | - | 75.35M, 2686 tris |
+
+Slow-down: Prove up 1.5-2.3x on a sphere's faces, still 0.18-0.34x the pin. Prove-path perf with a
+sampled path present is tier L (12-13): a Q/L row is asked for. `// perf:` comment at the site.
+
+Test: `display_plan::a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam` (both caps, Prove/Defer/Sample, tip to
+1e-9); testkit `sphere_cap_across_seam` (the sphere's seam through the cap's tip). `scx-mesh` quadrics
+`the_mesh_is_within_its_chord_of_the_made_body_to_a_tenth_of_a_micron`: its sphere's new mesh sags 0.0099912 at chord
+0.01, but a bound read to 1e-4 came out 0.010063 over 0.009966; a reading over the chord is now taken again at 1e-8.
+- retries: none. slow-downs: as above. sampled: none (seeds only; Prove still refines to its proved bound).
+  pin-shape: none. solidcore bugs: none. forgone: none (route A set aside on correctness, not for the pin's route).
