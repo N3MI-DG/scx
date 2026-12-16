@@ -1350,6 +1350,8 @@ fn trace_links(
         rims,
         &mut measured,
         tolerance.mm(),
+        budget,
+        stop,
     )?;
     let size_of = |e: EdgeId| {
         links
@@ -2884,6 +2886,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             self.rims,
             &mut measured,
             self.tolerance.mm(),
+            budget,
+            stop,
         )?;
         let Some(m) = measured.get(at).copied() else {
             return Ok(None);
