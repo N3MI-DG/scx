@@ -300,6 +300,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
+- [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
 
 ## Wrong solids
 
@@ -4235,3 +4236,27 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none for the pin's refusal (no scx work beyond PF4874).
 - Evidence: research 88, "PF4874 as built (12-16, area-chorded-bool-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `closed-polyline-turned-frame-refused`
+
+**A square swept by the plain (Follow) frame round a closed polyline that does not lie in a plane, whose frame comes back turned, is refused by the pin; the tube exists.**
+
+- Input: scx-make's `refuses_a_closed_path_that_turns_the_profile` path through scx-paths: the closed polyline (0,0,0), (0,0,10), (10,0,10), (0,10,0), back to the start (corners throughout, closing on one), a 1 mm square about the path's start square to it.
+- Truth: a valid solid whose every section square to a run is the square, mitred at the corners: volume = area x length = 30 + 10 sqrt 3 = 47.3205 (a mitre loses on one side what it gains on the other, the centroid on the path).
+- solidcore (pin 22d4cd3e4c, release probe, `sweep_placed`, Follow, capped): refuses, `Status(1001)`. Its exact closed segments sweep takes only smooth loops; its curve sweep refuses the cornered loop.
+- scx: builds on the skin (each run mitred, the closing turn of 60 degrees spread along the loop), `Solid`, Sampled `Owed::PathSkin`, volume within 1e-3 of the truth (scx-paths `a_closed_polyline_that_turns_the_profile_is_skinned`).
+- Row: none (no scx work; PF4922 built it).
+- Evidence: research 88, "PF4922 as built (12-16, area-closed-sweep-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `open-arc-round-past-its-wall-status-1001`
+
+**solidcore refuses a round on an open top arc whose ball is taller than the wall below the arc, where the round run whole about the arc's axis and cut by the faces that end the arc is a valid solid.**
+
+- Input: SolidCraft's `circle_bite` (row PF4981): a disc r 50, z 0..20, less an r 10 cylinder centred at (49.47097334849989, -7.254157149663473); a round of 22 on the top rim's arc between the bite's corners.
+- Truth: the wall too short for the ball, the ball tangent to the top and through the bottom rim (the pin's outline rule for closed rims) has its centre at rho 50 - sqrt(480), z -2, so the round leaves the top at rho 28.09 and meets the bottom plane at its rim (rho 50), the wall gone. Run whole about the axis and cut by the bite's wall, the solid is the disc of revolution less the bite's part of it: 126673.163685949 by a closed form for the disc and tanh-sinh quadrature over the bite (checked against the lens's closed form to 3e-13).
+- solidcore (pin v0.64): `Status(1001)`; its outline route (`fillet_outline`) takes only closed circle rims.
+- scx: builds 4 faces (top, torus major 28.09 minor 22, the bite's wall, bottom), Full-check clean, the volume to 1e-9 (PF4981, `outline.rs`, open arcs turned whole); radii 20.5 to 25 build at their derived volumes.
+- Row: none for the pin's refusal (PF4981 is the scx work).
+- Evidence: research 88, "PF4981 and PF4988 as built (12-16, area-circle-bite-1)".
+- Seen: pin v0.64.

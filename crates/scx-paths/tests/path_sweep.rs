@@ -3135,3 +3135,146 @@ fn the_exact_sweep_s_removal_reaches_the_caller() {
         assert!(got.contains(w), "{w:?} not in {got:?}");
     }
 }
+
+/// The pin's `rounded_loop` (solidcore-sweep `sweep/segments.rs` tests, a6b0e4fa843): legs
+/// `(direction, length)` from the origin, each line followed by a quarter arc of radius `r`
+/// onto the next leg's direction.
+fn rounded_loop(legs: &[(Vec3, f64)], r: f64) -> PointPath {
+    let mut at = Point3::ORIGIN;
+    let mut out = Vec::new();
+    for (i, &(d, leg)) in legs.iter().enumerate() {
+        let (next, _) = legs[(i + 1) % legs.len()];
+        let end = at + d * leg;
+        out.push(PathSeg::Line { a: at, b: end });
+        let centre = end + next * r;
+        out.push(PathSeg::Arc {
+            a: end,
+            centre,
+            axis: d.cross(next),
+            angle: core::f64::consts::FRAC_PI_2,
+        });
+        at = centre + d * r;
+    }
+    PointPath {
+        pieces: vec![PathPiece::Segs(out)],
+    }
+}
+
+/// The pin's twisted loop (its `a_closed_path_whose_frame_comes_back_turned_is_refused`):
+/// legs +x 6, +y 4, +z 4, +y 4, -z 4, -y 2, -x 6, -y 6 rounded with radius 1, closed and
+/// smooth everywhere but not flat, so the frame carried round it comes back with its y and z
+/// axes turned half a turn. Its length is `36 + 4 pi`.
+fn twisted_loop() -> (PointPath, f64) {
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let legs = [
+        (x, 6.0),
+        (y, 4.0),
+        (z, 4.0),
+        (y, 4.0),
+        (-z, 4.0),
+        (-y, 2.0),
+        (-x, 6.0),
+        (-y, 6.0),
+    ];
+    (rounded_loop(&legs, 1.0), 36.0 + 4.0 * PI)
+}
+
+/// PF4922 (the pin's a6b0e4fa843, #30761 review): round a closed loop of lines and arcs whose
+/// carried frame comes back turned, the pin's exact segments sweep refuses
+/// (`frame_comes_back`) and its curve sweep spreads the closing turn evenly over the loop
+/// (#18117), so the loop builds. scx decides it up front (`scx_make::comes_back_turned`) and
+/// takes the skin, which spreads the turn the same way (`spread_closing`): Sampled, a valid
+/// solid, and a profile whose centroid is on the path sweeps its area times the loop's length
+/// (Cavalieri: every section square to the path is the profile). The pin (22d4cd3e4c, its
+/// curve sweep) gives 7.769256471 for the 0.4 square, 1.8e-4 under `0.16 L`. A rectangle off
+/// the path (the pin's own profile, `0 <= u <= 0.5`, `|v| <= 0.15`) builds too: no closed
+/// form for its volume (the spread turn moves its centroid about the path); the pin's
+/// 7.024935541. The exact walls themselves still refuse the loop (`Refusal::ClosedTurned`, as
+/// the pin's segments sweep refuses it: scx-make's `a_closed_loop_whose_frame_comes_back_turned_is_refused`).
+#[test]
+fn a_closed_loop_of_lines_and_arcs_whose_frame_comes_back_turned_is_skinned() {
+    let (path, length) = twisted_loop();
+    let start = plane(Point3::ORIGIN, Vec3::X);
+    let sq = Region::new(square(0.2), Vec::new(), doc().resolution()).unwrap();
+    let (b, basis, stations) = sweep(&sq, &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    assert!(stations > 0);
+    solid(&b);
+    near(volume(&b), 0.16 * length, 1e-3, "square tube");
+    let (b, _, _) = sweep(&circle(0.2), &start, &path, Shape::PLAIN).unwrap();
+    solid(&b);
+    near(volume(&b), PI * 0.04 * length, 1e-3, "round tube");
+    let off = Region::new(
+        {
+            let c = [(0.0, -0.15), (0.5, -0.15), (0.5, 0.15), (0.0, 0.15)];
+            (0..4)
+                .map(|i| {
+                    Segment::line(
+                        Point2::new(c[i].0, c[i].1),
+                        Point2::new(c[(i + 1) % 4].0, c[(i + 1) % 4].1),
+                    )
+                })
+                .collect()
+        },
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let (b, basis, _) = sweep(&off, &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&b);
+    near(
+        volume(&b),
+        7.024_935_541,
+        2e-3,
+        "rectangle off the path (the pin's)",
+    );
+    // an open chain round it: one sheet, closing on its seam
+    let (_, basis, _) = sheet_of(&strip(0.2), &start, &path);
+    assert_eq!(basis, SAMPLED);
+}
+
+/// The pin's flat control (the same test): a rounded square in `z = 0`, whose turns add up to
+/// one whole turn about `z`, brings the frame back, so it stays on the exact walls: Pappus,
+/// `0.16 (16 + 2 pi)` (the pin's segments sweep: 3.565309649).
+#[test]
+fn a_flat_closed_loop_of_lines_and_arcs_stays_exact() {
+    let (x, y) = (Vec3::X, Vec3::Y);
+    let path = rounded_loop(&[(x, 4.0), (y, 4.0), (-x, 4.0), (-y, 4.0)], 1.0);
+    let start = plane(Point3::ORIGIN, Vec3::X);
+    let sq = Region::new(square(0.2), Vec::new(), doc().resolution()).unwrap();
+    let (b, basis, stations) = sweep(&sq, &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!((basis, stations), (None, 0));
+    near(volume(&b), 0.16 * (16.0 + 2.0 * PI), 1e-9, "flat loop");
+}
+
+/// scx-make's `refuses_a_closed_path_that_turns_the_profile`: a closed polyline out of its
+/// plane (corners throughout, closing on one) brings the plain frame back turned by 60
+/// degrees, which the exact walls refuse. Here it takes the skin, each run mitred and the
+/// closing turn spread along the loop: a valid solid of the square's area times the
+/// length, `20 + 10 sqrt 3 + 10` (a mitre loses on one side what it gains on the other).
+/// The pin refuses this loop (status 1001: its curve sweep through the corners); docs/12
+/// `closed-polyline-turned-frame-refused`.
+#[test]
+fn a_closed_polyline_that_turns_the_profile_is_skinned() {
+    let line = |a: Point3, b: Point3| PathSeg::Line { a, b };
+    let p = [
+        Point3::ORIGIN,
+        p3(0.0, 0.0, 10.0),
+        p3(10.0, 0.0, 10.0),
+        p3(0.0, 10.0, 0.0),
+        Point3::ORIGIN,
+    ];
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(
+            p.windows(2).map(|w| line(w[0], w[1])).collect(),
+        )],
+    };
+    let start = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let sq = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let (b, basis, _) = sweep(&sq, &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&b);
+    let length = 30.0 + 10.0 * scx_num::vector3d::sqrt(3.0);
+    near(volume(&b), length, 1e-3, "polyline tube");
+}

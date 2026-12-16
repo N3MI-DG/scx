@@ -1010,6 +1010,44 @@ pub fn has_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
     }
 }
 
+/// Whether the plain sweep's frame (`frame`, after a profile kept upright along a path square
+/// to its direction is read as perpendicular, as [`has_walls`] reads it), carried round the
+/// closed `path`, comes back turned: a profile in `plane` reaching `reach` from the path
+/// would end more than the zone off where it starts, which the exact walls refuse
+/// ([`Refusal::ClosedTurned`]). PF4922, the pin's `frame_comes_back` (solidcore-sweep
+/// `sweep/segments.rs`, a6b0e4fa843): the pin then sweeps the loop by its curve sweep, which
+/// spreads the closing turn evenly along the path (#18117); `scx_paths::sweep_point_path`
+/// takes such a path on its skin (`spread_closing`), decided up front by this. The turn is
+/// read as the walls read it (the same stations and closing corner, against the zone, not the
+/// pin's 1e-8 per axis), so a loop the exact walls close stays on them. False for an open
+/// path, any other frame, or a path whose frame the walls refuse by name.
+#[must_use]
+pub fn comes_back_turned(
+    path: &Path,
+    frame: &PathFrame,
+    plane: &Frame,
+    reach: f64,
+    res: Resolution,
+) -> bool {
+    let frame = upright_square(frame, path).unwrap_or_else(|| frame.clone());
+    if frame != PathFrame::Shaped(Shape::PLAIN) || !path.is_closed(res) {
+        return false;
+    }
+    let Ok(stations) = frames(path, &[Stop::At(0.0), Stop::At(1.0)]) else {
+        return false;
+    };
+    let ([first, last], zone) = (stations.as_slice(), res.zone().mm()) else {
+        return false;
+    };
+    match walls::closing_turn(first, last) {
+        Ok((back, _)) => {
+            let off = walls::closing_off(&back, reach, (*plane.x(), *plane.y()));
+            off.is_nan() || off > zone
+        }
+        Err(_) => false,
+    }
+}
+
 /// Whether [`sweep`] builds the walls of a region carried along `path` by `frame`:
 /// [`has_walls`]'s, and a region translated round corners, run by run on the exact walls
 /// (`along::build_runs`: PF1961 for a pinched region, which the skin cannot hold, since it

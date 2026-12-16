@@ -133648,6 +133648,40 @@ Built cases unchanged within 2% (the middles scan is one sorted pass); the newly
   their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
   pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
 
+## PF4922 as built (12-16, area-closed-sweep-1): a closed loop whose frame comes back turned takes the skin
+
+A closed path of lines and arcs swept by the plain (Follow) frame, whose frame carried round the loop comes back turned about the path, was refused `Refusal::ClosedTurned` by the exact walls (`walls.rs`), and `scx_paths` never tried its skin. The pin's `sweep_placed` (solidcore-ops sweep.rs:1354) runs the exact segments sweep (`sweep_round_closed_segments`, which refuses such a loop by `frame_comes_back`, segments.rs:512, a6b0e4fa843, #30761) and then falls back to its curve sweep, which spreads the closing turn (#18117).
+
+**As built.** One route, chosen up front (no retry):
+- `scx_make::comes_back_turned(path, frame, plane, reach, res)` (new, public): for a plain frame on a closed path, the walls' own closing turn (`walls::closing_turn`: the stations' turn, then the closing corner when the end tangents differ; `walls::closing_off`: how far the profile's reach moves under it) against the zone. The walls now use the same two helpers, so the dispatch and the refusal cannot disagree.
+- `scx_paths::path_sweep::swept`: the region and chain arms take the exact walls only when `has_region_walls` / `has_walls` and not `comes_back_turned`; a turned loop goes to the skin (`spread_closing`, Sampled `Owed::PathSkin`, the existing site).
+- The test is the walls' zone at the profile's reach, not the pin's 1e-8 per axis: a loop the exact walls close stays exact (route-tradeoffs 12-16 PF4922).
+- Other exact closed-path refusals checked: the pin's segments route never takes a cornered closed path (it needs `segments_close`, G1 joins), so cornered loops always go to its curve sweep, which refuses tight arcs past a corner as scx's `TightArc` does. `ClosedTurned` is the only closed-path refusal that the pin's fallback builds.
+
+**Truth and results.** A profile whose centroid is on the path sweeps to area x length (Cavalieri; mitres lose on one side what they gain on the other).
+- Twisted loop (the pin's test path: legs 6, 4, 4, 4, 4, 2, 6, 6 along x, y, z, y, -z, -y, -x, -y, bends of radius 1, length 36 + 4 pi), 0.4 square: truth 7.770619; scx skin within 1e-3 (CI test), 735 stations; pin curve sweep 7.769256. Round tube r 0.2: pi 0.04 L within 1e-3. The pin's off-path 0.5 x 0.3 rectangle: pin 7.024935541, scx within 2e-3 of it.
+- scx-make's turned closed polyline (0,0,0), (0,0,10), (10,0,10), (0,10,0), 1 mm square: truth 30 + 10 sqrt 3 = 47.3205; scx skin within 1e-3, 20 stations; pin refuses `Status(1001)` (docs/12 `closed-polyline-turned-frame-refused`, beyond the pin on the row's own case).
+- Flat loop (legs 6, 6, 6, 6 in a plane): stays exact (no basis, no stations), 0.16 (16 + 2 pi) to 1e-9.
+- Pictures: coord pictures PF4922 (twisted-loop, polyline).
+
+**Cost** (release probe, taskset one core, instructions:u, op only = op run minus load run, best of 3-5):
+
+| case | before (main) | after | pin |
+|---|---|---|---|
+| twisted loop, 0.4 square | refused `ClosedTurned`, 0.25M | 3.49G (skin) | 12.42G (segments refused, curve sweep) |
+| turned closed polyline, 1 mm square | refused `ClosedTurned`, 0.10M | 116M (skin) | refused, 0.18M |
+| flat loop, 0.4 square (exact, unchanged route) | 7.365M | 7.374M (+0.1%: the two-station closing check) | not measured |
+
+- Tests: scx-make `a_closed_loop_whose_frame_comes_back_turned_is_refused` (the pin's test: the walls refuse the twisted loop as solid and as sheet, `comes_back_turned` says so, the flat control sweeps exact); `refuses_a_closed_path_that_turns_the_profile` keeps the walls' refusal and asserts `comes_back_turned`. scx-paths `a_closed_loop_of_lines_and_arcs_whose_frame_comes_back_turned_is_skinned` (square and round tubes at area x length, the pin's off-path rectangle against the pin's volume, an open chain's sheet), `a_flat_closed_loop_of_lines_and_arcs_stays_exact`, `a_closed_polyline_that_turns_the_profile_is_skinned`.
+- retries: none (route chosen up front). slow-downs: none on the exact route (+0.1% on a closed plain sweep for the closing check); turned loops now build (skin) instead of refusing. sampled: no new site; turned loops take the existing skin site (`Owed::PathSkin`). solidcore bugs: `closed-polyline-turned-frame-refused`. pin-shape: none. forgone: the pin's 1e-8 dispatch threshold (loops turned by less than the zone at the reach stay exact; route-tradeoffs).
+## PF4956 slice 2 as built (12-16, unclear-probe-2)
+
+Test run of 14 UNCLEAR pin PRs of the ledger-recent-1 triage (blend, kernel, STEP, mesh): no kernel change. Each PR's own cases are scx tests (pin values in their comments); CI run on tip a5b9585c8 passes with the failing ones `#[ignore]`d under their rows. The per-PR table is coord/notes/unclear-probe-2216.md.
+
+- Pass: #29627 (scx-offset probe_far_chamfer_shell), #28352 (scx-make probe_ridge_peak, 2 of 3 pin tests), #28516 (scx-blend probe_knife_decide), #31319's elliptical-rim extent (scx-blend probe_cylinder_extent), #30403's far-held lines (scx-step tp_step), #32465 (tp_step wedge cases, sc_b20_step round trip 6 of 9), #31455 and #30875's crescent (scx-boolean probe_thin_and_touching_meshes), #25720 held (scx refuses to finish the pin's defective body, EdgeTooShort; scx-repair probe_far_arcs).
+- Fail (ignored): #29406 PF4984 (round of a cut near-parallel to a cone side not smooth in e) and PF4985 (collar tangent-chain round refused), #30479 PF4986 (thicken of the circle-to-rectangle loft sheet refused, Crease), #32044 PF4983 (whole-turn torus round's normal-angle interval too loose), #32466 PF4987 (STEP ball with seam and a touch-point VERTEX_LOOP).
+- Not ported: #29961 (app-level, needs fit-point splines; test-gaps.md), the private-function unit tests of #28352, #28516, #30403, #30875, #32466, and #31319's hand-made hole records (test-gaps.md).
+- Ledger: the UNCLEAR rows of these PRs carry a PF4956 note; passes are replaced or not-needed with their scx target (fn-level mapping is the PR's route, not checked line by line).
 ## PF4924 as built (12-16, area-shell-room-1): an inward shell refused without room names the pin's room measurement
 
 The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before an inward shell and refuses `WallLeavesNoRoom { wall, needs, deepest, unproved }` when no cavity is shown. scx refused the same shells `NoSolid` (no measurement); PR #16 (@jyviko) named a wall by bisection over whole shells (14x and 64x on the two cases), left out of its landing.
@@ -133727,3 +133761,42 @@ Choice (both shapes alike, so one rule; decided up front from the geometry): a s
 Route trade-off: the seam-free reading is given up on tangent-ended runs (coord route-tradeoffs line; follow-up row asked). Cost: up to two tangent readings per split run of two or more links (not measured; at most two `read` calls per run, once per chain measurement), and a tangent-ended run skips the run's middle reading.
 
 retries: none. slow-downs: up to two edge readings per split run of 2+ links (not measured). sampled: none. pin-shape: per-piece wedge on tangent-ended runs (the pin's), the run-middle alternative is the follow-up. solidcore bugs: `chamfer-wedge-at-link-middle` third input, carried. forgone: run-middle reading for tangent-ended runs (row asked).
+## PF4981 and PF4988 as built (12-16, area-circle-bite-1): rounds past a short wall
+
+Two SolidCraft user cases where a top rim's round is taller than the wall under it.
+
+**PF4988 (pin parity, `circle_overfillet`).** A cylinder r 25, z 0..19, top rim rounded r 20. The rolling ball,
+tangent to the top and the wall, has its centre at rho 5, z -1. That is nearer the axis than its radius, so the round
+is a spindle torus's apple band (`ExactRound::Spindle`), not a ring torus. The crease rim route (`overflow.rs` `rim`,
+BL36) took only `ExactRound::Torus`, so the chain fell through to the crease trim, which refused it. `rim` now reads the
+centre circle and radius from either form. The result is 3 faces at V 26233.37523373773 (pin 26233.375233737712,
+closed form 26233.375233737723), Full-check clean. The pin's route is the same (its torus of major radius under its
+minor). The default (keep edges) and roll-past options both build it this way: the outline route does not take this
+rim.
+
+**PF4981 (beyond the pin, `circle_bite`).** A disc r 50, z 0..20, less an r 10 bite at (49.471, -7.254); the top arc
+between the bite's corners rounded r 22. The pin refuses (`Status(1001)`; its `fillet_outline` takes closed circle
+rims only). scx now takes an open circular arc on the outline route (`outline.rs`, `touch` and `rims_of_face`) when:
+
+- both ends of the arc stop on one face `g` (the bite's wall);
+- every other edge of the rolled-off wall has a fin on `g`;
+- every other edge of the body is clear of the turned section's box (`open_arc_clear`).
+
+The section is then turned whole about the arc's axis and subtracted, so `g` cuts the round where it meets it. The
+ball is the closed-rim outline's: tangent to the top, through the bottom rim (centre rho 50 - sqrt(480), z -2), as
+scx and the pin build for the whole disc (3 faces, torus major 28.09). The result is 4 faces (top, torus, the bite's
+wall, bottom) at 126673.16368594929, matching an independent derivation to 1e-9 (a closed form for the disc of
+revolution, minus the bite's part by tanh-sinh quadrature checked against the lens's closed form to 3e-13). Radii
+20.5, 24 and 25 build at their derived volumes. An arc ended by two different faces (two bites) is still refused.
+
+- **Tests:** `scx-blend` `circle_bite::` `the_quadrature_reads_the_bite_s_lens`,
+  `the_user_s_bite_rounded_past_its_wall_keeps_the_bottom_rim`,
+  `rounds_past_the_wall_keep_the_bottom_rim_at_the_derived_volume`, `an_arc_between_two_bites_is_not_turned_whole`,
+  `a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom` (PF4988).
+- **Cost** (instructions, the blend op alone): PF4988 88M; PF4981 3.99G (the torus/cylinder intersection of the
+  subtract, and the room check's face-pair crossings); the whole disc 24M. The pin refuses PF4981, so it has no number
+  there.
+
+retries: none. slow-downs: none on existing paths (new capability). sampled: none. solidcore bugs:
+`open-arc-round-past-its-wall-status-1001`. pin-shape: none. forgone: none.
+
