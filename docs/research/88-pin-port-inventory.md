@@ -131553,6 +131553,32 @@ that stops before it. Best of 3, one pinned core, same host, release builds on b
 retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape:
 none. forgone: none.
 
+## PF4809 as built (12-16, area-coil-rim-fit-1): a sampled face-face branch as the pin's Hermite spans
+
+SolidCraft G35 [134] (`a_design_saved_with_two_projected_coil_rims_keeps_its_picked_profiles`): a rod r 6.5 less two coils (a circle r 10.5 centred 12 from the axis, pitch 80, 2 turns, the second half a turn on). The rim each coil cuts on the rod's end was a different curve form from the pin's.
+
+**The pin's route.** `p4::trace_curve_with` marches the plane/tube crossing in Hermite cubic spans. Its first step is 100 `approx_tol_3d` (`compute_step_size`). The step grows by 1.5 after an easy span and shrinks by 1.5 until `test_span_accuracy` passes. It emits each span with tripled knots. The pin's rim: 109 controls (36 spans).
+
+**As built.** `faceface::Found::traced`: under `Proofs::Sample`, a transversal branch the march took on its sampled arm (`DecisionSite::MarchCert`, PF3302) is re-traced by `scx_ssi::general::refit_keeping`. That is the pin's Hermite spans within `Resolution::approx`, judged by the pin's span test, as PF4627 did for projections. The record stays `Basis::Decided { owed: MarchCert }`, at the refit's sampled deviation.
+- fallback (declared): where the spans fail the pin's test, the march's own spans, as before. No retry.
+- Prove and Defer are unchanged (290 controls on this rim).
+- Spans are found by halving the whole branch, not by the trace's step growth. So the rim is 136 controls (45 spans): was 288, the pin 109. Porting the step growth itself would be a second route through the same span test; not done (forgone below).
+
+**Truth over pin at the rim's end.** The rim's end on the rod circle is in closed form. At the rod's end the tube's section is the coil's circle carried back along the helix, and it meets r 6.5 at the angle 2 pi sqrt(10.5^2 - 5.5^2) / 80 = 0.7024815 rad, the point (4.9610680, 4.1997386). scx's ends are there to 2e-6, under both proofs. The pin's ends are 3.08e-3 off, (4.9630595, 4.1973850), because SolidCraft gives the pin the coil's walls as B-spline nets within pitch * 1e-4 = 8e-3 (`smlib_sweeps.rs` `screw`). It is the adapter's tolerance, not a kernel bug, so there is no docs/12 entry. [134] still fails on the fork: `saved_spline_copies` keeps an id only for knots bit-identical to the pin's march on the pin's nets. The adapter change is written in the swap-time doc (sc-911 G35 part a, [134]).
+
+**Measured** (instructions:u, best of 3, one pinned core, release; both booleans, the run with them less the run without):
+
+| case (both booleans) | before | after | pin |
+|---|---|---|---|
+| Sample | 10.42G | 8.83G | 2.03G (on its 8e-3 nets) |
+| Prove | 16.33G | 16.32G | 2.03G |
+
+Under Sample the rim's fewer spans make the later stages cheaper than the refit costs, so the change is 15% faster. scx is still 4.3 times the pin under Sample (8.0 under Prove), on exact screw walls where the pin has nets. That gap was there before; it is reported as a follow-up and not taken on here.
+
+- Test: scx-make `sc_b13::coil::a_rod_less_two_coils_rims_its_end_as_the_pin_traces`. Under Sample the rims are cubic with tripled knots, at most 150 controls, and end at the closed form to 1e-5. Under Prove they are the march's (over 200 controls) with the same ends.
+- sampled: no new site. The refit runs inside MarchCert's sampled arm (Owed::MarchCert). retries: none. slow-downs: none (one refit per sampled branch, `// perf:` marked; net faster here). pin-shape: none. solidcore bugs: none.
+- forgone: the pin's step growth (`compute_step_size`, the 1.5 growth loop) that would take the span count from 45 to about 36. The halving refit is shared with BO40 and PF4627, and the knots would still not be bit-identical to the pin's (its walls are nets).
+- Ledger: `p4::trace_curve_with`, `p1::SurfaceIntersector::compute_step_size`, `p1::SurfaceIntersector::test_span_accuracy` notes.
 ## PF4820 as built (12-16, area-loft-dense-1): a rail certificate's cut off its rail is not halved (pin #25084)
 
 **The case.** SolidCraft's railed loft between rounded rectangles (#18091's sections) along parabola rails drawn as 201-point polylines cost 4.4 times the pin. The pin's SolidCraft path places 15 even stations and does not certify; scx keeps its certified adaptive stations (decision D13).

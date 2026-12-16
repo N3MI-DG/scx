@@ -3862,7 +3862,9 @@ impl Found {
     /// the whole zone as the bar the later stages built wrong or undecided bodies (73
     /// §25.2, §27). `surfaces` are the two the branches were traced on. With `owed`, the answer
     /// is sampled ([`general::intersect_sampled`]): every branch is kept Sampled at what its
-    /// certificate bounds.
+    /// certificate bounds. With `decided` (the march's sampled arm), a transversal branch
+    /// within the bar is re-traced as the pin's Hermite spans too (PF4809), the march's own
+    /// spans kept where those fail the pin's test.
     fn traced(
         t: Traced,
         res: Resolution,
@@ -3896,6 +3898,8 @@ impl Found {
                 OnSurface::Within(w) => *w <= tol,
             });
             let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
+            // Whether the branch was re-traced as the pin's marcher emits it (PF4809).
+            let mut pin_form = false;
             let sampled = if loose && !speck {
                 // Spans proved against the walls in a crossing strip stay as traced (PF3006,
                 // ruling 12-12 option (A)); the rest is re-traced between them.
@@ -3947,6 +3951,40 @@ impl Found {
                     }
                     None => return Err(uncertified(&b.curve)),
                 }
+            } else if decided.is_some() && contact == Contact::Transversal && !speck {
+                // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
+                // pin's marcher does: Hermite cubic spans within the approximation tolerance,
+                // judged by the pin's span test (`trace_curve_with`, `test_span_accuracy`; row
+                // PF4809, as PF4627 for a projection), where the march's chords keep within
+                // half of it (a coil's rim on a rod's end: 288 controls, now 136, the pin
+                // 109). The record stays the march's decision, at the refit's sampled
+                // deviation.
+                // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
+                let walls = c.walls.clone();
+                match refit_keeping(
+                    &b.curve,
+                    &b.pcurves,
+                    contact,
+                    walls.as_deref().unwrap_or(&[]),
+                    surfaces,
+                    tol.mm(),
+                    None,
+                    budget,
+                    stop,
+                )? {
+                    Some((curve, pcurves, dev)) => {
+                        b.curve = Arc::new(curve);
+                        b.pcurves = general::within_domains(&pcurves, surfaces);
+                        pin_form = true;
+                        Some(dev)
+                    }
+                    // fallback (declared, PF4809): where the Hermite spans do not pass the
+                    // pin's test, the march's own spans, as before
+                    None => owed.map(|owed| Taken {
+                        dev: stated_dev(c),
+                        owed,
+                    }),
+                }
             } else {
                 owed.map(|owed| Taken {
                     dev: stated_dev(c),
@@ -3963,6 +4001,7 @@ impl Found {
             // owes a proof besides, the section keeps that debt's name and the decision is
             // recorded beside it, never in its place (PF3627 D: `Imprint::decided`).
             let sampled = match (decided, sampled) {
+                (Some(basis), Some(m)) if pin_form => Some(Measured { acc: m.acc, basis }),
                 (Some(_), Some(m)) => Some(m),
                 (Some(basis), None) => {
                     let acc = Accuracy::new(Length::from_mm(stated_dev(c)))
