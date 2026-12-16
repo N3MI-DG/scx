@@ -56,32 +56,39 @@ fn extruded(outer: &[[f64; 2]], holes: &[&[[f64; 2]]], h: f64) -> made::Made<mad
 }
 
 /// A 10 x 10 x 2 plate with a pocket through it whose side at x = `wall` leaves a wall
-/// `wall` thick against the plate's side at x = 0. Returns the body and the two faces of
-/// the wall (the plate's side, the pocket's side), lower id first.
-fn plate_with_wall(wall: f64) -> (Brep, [FaceId; 2]) {
+/// `wall` thick against the plate's side at x = 0. Returns the body, the two faces of the
+/// wall (the plate's side, the pocket's side), lower id first, and the plate's side.
+fn plate_with_wall(wall: f64) -> (Brep, [FaceId; 2], FaceId) {
     let outer = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
     let hole = [[wall, 1.0], [wall, 9.0], [5.0, 9.0], [5.0, 1.0]];
     let m = extruded(&outer, &[&hole], 2.0);
     // outer segment 3 runs (0,10) -> (0,0); the hole's segment 0 runs along x = wall
     let a = m.faces.walls[0][3];
     let b = m.faces.walls[1][0];
-    (m.body, [a.min(b), a.max(b)])
+    (m.body, [a.min(b), a.max(b)], a)
 }
 
 #[test]
 fn a_plate_with_a_5e_5_wall_rebased_to_1e_4_lists_the_wall() {
-    let (b, wall) = plate_with_wall(5.0e-5);
+    let (b, wall, side) = plate_with_wall(5.0e-5);
     let p = preview(&b, 1.0e-4);
     assert_eq!(p.from, Document::default().resolution());
     assert_eq!(p.to, res(1.0e-4));
-    assert_eq!(p.walls.len(), 1, "{p:?}");
-    let w = &p.walls[0];
-    assert_eq!(w.faces, wall);
+    // the wall itself, and the pocket's two ends against the plate's side: their faces
+    // come within 5e-5 of it at the pocket's corners
+    assert_eq!(p.walls.len(), 3, "{p:?}");
+    let w = p
+        .walls
+        .iter()
+        .find(|w| w.faces == wall)
+        .expect("the wall is listed");
     assert_eq!(w.across, Across::Material);
     assert_eq!(w.under, Under::Proved);
     assert!(w.closest.gap.lower() <= 5.0e-5 && 5.0e-5 <= w.closest.gap.upper());
-    // nothing else falls under: the wall's edges are 8 and 2 long, its corners 5e-5 from
-    // nothing
+    for w in &p.walls {
+        assert_eq!(w.across, Across::Material);
+        assert!(w.faces.contains(&side), "{p:?}");
+    }
     assert!(p.gaps.is_empty() && p.narrows.is_empty(), "{p:?}");
     assert!(p.faces.is_empty() && p.edges.is_empty() && p.points.is_empty());
     assert!(!p.is_empty());
@@ -89,7 +96,7 @@ fn a_plate_with_a_5e_5_wall_rebased_to_1e_4_lists_the_wall() {
 
 #[test]
 fn the_wall_above_the_new_resolution_is_not_listed() {
-    let (b, _) = plate_with_wall(5.0e-5);
+    let (b, _, _) = plate_with_wall(5.0e-5);
     // clause (e): nothing at or above the resolution is removed
     assert!(preview(&b, 4.0e-5).is_empty());
     // the body's own resolution and a finer one list nothing
@@ -172,6 +179,6 @@ fn a_tiny_block_is_a_face_list() {
 
 #[test]
 fn the_preview_is_deterministic() {
-    let (b, _) = plate_with_wall(5.0e-5);
+    let (b, _, _) = plate_with_wall(5.0e-5);
     assert_eq!(preview(&b, 1.0e-4), preview(&b, 1.0e-4));
 }
