@@ -133969,6 +133969,43 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
 - Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
 - sampled: none. retries: none. pin-shape: none.
 
+## PF4911 as built (12-16, area-pinched-wall-1): rounds through a point where their wall has no height, in turns (pin #27832)
+
+- **Case:** the pin's `issue_27832_round_past_touching_ridge.rs`: a block whose front wall a joined ridge just reaches at
+  the top edge, so the wall is two plane parts (or one face whose outline touches itself) meeting only at one point of the
+  top edge, five edges there. Rounding the top edge's two pieces together, scx main refused `Corner { Join(Cliff) }` at
+  that vertex (r 0.5, 2, 10, 25, foot 2 and 0); the pin builds r 0.5 and 2, refuses r 10 as too large (7.49) and r 25 as
+  no room.
+- **Port:** pin `solidcore-blend` `pinched_wall.rs` (`two_faces`, `pinched_at`, `plan`; `angle` shared with
+  `touching_faces::angle`) as `scx_blend::pinched_wall`, and ops `pinched_wall_in_turns` as
+  `insert::pinched_wall_in_turns`, tried in `blend_uncut` after `blend_seams` refuses `Corner`, before the run-out (the
+  pin's order: after `CornerUnsupported`, before `blend_running_out`). Conditions as the pin: circular rounds of constant
+  radius, no setbacks, no swept turn. The two sides are built by `in_turns`, plan order then reversed (the pin's retry:
+  RD101, `Owed::PinRetry` on each made face). Neither order building: each side alone (`blend_seams`, carried on past its
+  ends where it refuses so, as the pin's `blend_impl_in` of a turn); the smaller-size `TooLarge`, else `NoRoom`, else the
+  new `InsertError::NoHeight { vertex, at }` (the pin's `CornerUnsupported` naming the vertex). Plane faces via
+  `touching_faces::outward` (proved planes), convexity via `plan::character` at the round's radius (the pin's
+  `is_concave_edge` on a copy). Route evaluation: none needed; scx had no route at this site.
+- **Closing the pinch (scx's own step):** the second turn's end on its ridge face, carried on behind the wall, cuts the wall
+  along the line the first turn already cut (`W`/`L`), leaving an edge `W`/`T` on the same line, a vertex of its own on the
+  same point 7e-15 off, and a tongue of the wall of no width between them (the full check: `VerticesWithinCoincidence`).
+  The pin's kernel imprints onto the edge that is there; scx closes it after the turns
+  (`pinched_wall::closed_at_pinch`): the out-and-back pair leaves the wall's loop, the first edge takes the second's
+  place on its ridge face (pcurves rewritten), and the second edge and its far vertex merge into the first's (lineage
+  `absorbed`).
+- **Tests:** `tests/pinched_wall.rs`, the pin's six tests ported: `the_wall_has_no_height_where_the_ridge_reaches_the_top`,
+  `a_round_through_the_point_where_its_wall_has_no_height_builds` (pin's `made` 4/2 count replaced by the two round faces:
+  scx reports only the faces it makes), `the_rounds_in_turns_are_the_rounds_of_each_side`, `a_ridge_below_or_above_the_top_is_rounded_or_refused_as_before`
+  (these two passed on main), and `a_refused_round_names_the_size_a_search_for_the_largest_builds` ignored for PF4423 (scx
+  names the estimate 0.9943, not the search's candidate under the bound, 1.004: a separate cause, the issue's second part).
+  `a_round_too_large_through_that_point_is_refused_as_too_large` ignored for a follow-up row: past the ridge's foot (r >=
+  7.49) the right side alone goes to the roll over the strip (`overflow`), which refuses `Unrolled` (`Crowded`: the
+  pinch has five edges) where the pin's kernel refuses `TooLarge` 7.49 (`RunsIntoMaterial`) and r 25 `NoRoom`; the pin
+  builds both sides at 7.49 (probe on the pin, 12-16). So r 10 and r 25 end as `NoHeight`.
+
+retries: RD101 (insert.rs pinched_wall_in_turns, Owed::PinRetry). slow-downs: work added only after a `Corner` refusal (a
+topology read per picked-edge vertex, plane and convexity reads at five-edge vertices); not measured: no corpus case reaches
+it. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF5011 as built (12-16, area-step-acc-1)
 
 Row PF5011 (SolidCraft ignored K tests at 964, cause F2): four `step_in` tests ignored as "scx raises the accuracy then refuses its own edge; a 5.3e-7 mm edge refused". Run against scx main 3874c19a44 (SolidCraft fork r988-integ built on it), the ignore reasons are stale: scx refuses nothing in any of them.
