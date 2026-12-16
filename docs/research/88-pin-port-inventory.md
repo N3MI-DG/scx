@@ -133947,3 +133947,25 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
 - SolidCraft [131]: the vertex the test wants is where the junction's slit (not an operand of the flat's union) meets the arc. The flat's DXF now splits its outline at the slits' ends (adapter, swap-time doc "sc-911 G1"), green on the fork.
 - Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
 - sampled: none. retries: none. pin-shape: none.
+## PF4976 as built (12-16)
+
+Pin #31523 (solidcraft#29710): a closed inward shell of a block with a threaded post narrower than two walls. scx
+refused it `Faces(Surface(Screwed(Fold)))`: the flank's offset folds, and that refusal never reached the thin-feature
+route, whose certificate also took no procedural face. Ported:
+
+- `thin_features::shell_brep` / `refused_for_a_thin_feature` (`Folds`): a screw flank's fold, with no face open, goes
+  to `scx_offset::thin::shell_without_pins` (`shell::screw_folds`); the pin's own retry, noted `Owed::PinRetry`.
+- `consumed::hull` for the sweep's own net: a procedural face is read by its net over its uv box, each hull point
+  widened by `Procedural::net_pad` (the net's certified gap from the definition).
+- `consumed::boundary_before`, `one_way`, `boundary_hull`: where the net's depth below the base is monotone along one
+  parameter (neighbours of one weight stepping one way beyond `gamma(32)` rounding), the face's floor is read from
+  its edges (`thin::boundary_floor`), less twice the pad. The flank running out on the block's top no longer
+  reads as reaching below it.
+- `feature_from` (concave edges between non-planes): already covered, scx's walk crosses every edge but the base's.
+  `take_off`'s cap choice and room-test skip: replaced, scx takes off by the width certificate and `delete_faces`.
+
+Test: scx-paths `probe_thread_shell::a_threaded_post_narrower_than_two_walls_stays_solid` (the pin's test: plain and
+threaded, top at z = 0, 40, 350, 1000; volume = part less 40.8^2 x 20.8, 6 faces more, 2 shells, Full-clean) and
+`a_thread_that_goes_on_below_the_foot_is_still_refused_or_built_sound`. Not ported here: the same `boundary_before`
+in `scx_offset::consumed::protrusion` (the pin's `beyond_shoulder` serves both routes; scx's consumed route has no
+case needing it yet). sampled: none. pin-shape: none. forgone: none.

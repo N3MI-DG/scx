@@ -38,7 +38,16 @@
 //! surface). A NURBS edge with positive weights on a face of another kind (a loft's rim kept
 //! as a NURBS circle on the cone a Boolean reads its wall as, row `PF4669`) lies in the hull
 //! of its control points over its interval, cut into as many pieces along it (the pin's
-//! `boundary_hull`). Any other face or edge kind is not certified.
+//! `boundary_hull`). A procedural face (a thread's flank and root on a post, row `PF4976`,
+//! the pin's #31523) is read the same way by its net over its uv box, each hull point
+//! widened by how far the surface stands from the net ([`scx_surface::Procedural::net_pad`]).
+//! Any other face or edge kind is not certified.
+//!
+//! **A face that runs out on the base** (the pin's `boundary_before`, #31523): a thread's
+//! flank meets the face its post stands on, and its uv box goes on below it, so the net over
+//! the box reaches below the base where the face does not. Where the net's depth below the
+//! base is monotone along one parameter, the face's lowest point is on its boundary, and its
+//! edges are read instead ([`boundary_floor`]).
 //!
 //! This covers the cylinder pins of `OF8` (width `2r`), the convex prism bosses of `OF9`
 //! (two opposite sides), and (`OF13`) bosses of planes that are not convex, cones and
@@ -63,7 +72,7 @@
 //! refused by name before any offset ([`voids_touch`], [`OffsetError::VoidsTouch`]).
 //!
 //! Not built (research 80 `OF13 as built`): features on curved bases or on an open face,
-//! faces of other kinds (a dome of several faces, a torus, a procedural surface), outward
+//! faces of other kinds (a dome of several faces, a torus), outward
 //! shells (an outward wall
 //! never fills a convex feature).
 
@@ -198,11 +207,8 @@ fn thin_feature(
         across(c);
     }
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
-    // The NURBS faces, read by their control nets (module docs).
-    let mut nets: Vec<(
-        &scx_nurbs_surface::NurbsSurface<3>,
-        scx_num::extent2d::Extent2d,
-    )> = Vec::new();
+    // The NURBS faces and the procedural ones, read by their control nets (module docs).
+    let mut nets: Vec<NetFace<'_>> = Vec::new();
     // A dome's radius: the feature one sphere face holding its material inside, its centre
     // on the base's inner side.
     let mut dome: Option<f64> = None;
@@ -227,7 +233,31 @@ fn thin_feature(
                 if !positive {
                     return None;
                 }
-                nets.push((s, uv));
+                nets.push(NetFace {
+                    face: f,
+                    net: s,
+                    uv,
+                    pad: 0.0,
+                });
+            }
+            // A procedural face (a thread's flank and root, a screw sweep) lies within its
+            // net's pad of the net over the face's uv box (the pin reads its sweep's own net:
+            // `consumed.rs` `hull`, #31523).
+            Surface::Procedural(p) => {
+                let uv = face.uv_box()?;
+                let (net, pad) = p.net_over(&uv)?;
+                let positive = net
+                    .weights()
+                    .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
+                if !positive || !pad.is_finite() {
+                    return None;
+                }
+                nets.push(NetFace {
+                    face: f,
+                    net,
+                    uv,
+                    pad,
+                });
             }
             _ => return None,
         }
@@ -312,6 +342,13 @@ fn thin_feature(
     if dirs.iter().all(|&u| spread(u) > wall) {
         return None;
     }
+    // Where a face's net over its uv box reaches below the base, its trimmed part may still
+    // stand on it: the floor its boundary shows (the pin's `boundary_before`, #31523), read
+    // once per face.
+    let floors: Vec<Option<f64>> = nets
+        .iter()
+        .map(|g| boundary_floor(body, g, (o, n)))
+        .collect();
     // Each NURBS face lies in the hull of its net over its uv box (positive weights), and
     // in the union of its pieces' hulls when the box is cut: cut finer until a direction
     // shows the feature thin (the pin's 1, 2, 4, 8 pieces). Each NURBS edge read by its own
@@ -320,8 +357,22 @@ fn thin_feature(
     while pieces <= MAX_PIECES {
         let (mut lo, mut hi, mut low) = (lo.clone(), hi.clone(), low);
         let mut hulls: Vec<Point3> = Vec::new();
-        for (s, uv) in &nets {
-            hulls.extend(net_hull(s, *uv, pieces)?);
+        for (g, floor) in nets.iter().zip(&floors) {
+            let mut below = f64::INFINITY;
+            for p in net_hull(g.net, g.uv, pieces)? {
+                for (i, &u) in dirs.iter().enumerate() {
+                    let m = u.dot(p.to_vec());
+                    if let (Some(l), Some(h)) = (lo.get_mut(i), hi.get_mut(i)) {
+                        *l = l.min(m - g.pad);
+                        *h = h.max(m + g.pad);
+                    }
+                }
+                below = below.min(n.dot(p - o) - g.pad);
+            }
+            low = low.min(match floor {
+                Some(f) if below < -tol => *f,
+                _ => below,
+            });
         }
         // perf: a split per piece of each NURBS edge read by its own hull, only on a feature
         // that edge refused before (not measured)
@@ -352,10 +403,133 @@ const MAX_PIECES: u32 = 8;
 /// The most directions read across a feature.
 const MAX_DIRECTIONS: usize = 64;
 
-/// Whether the face `f` of `body` lies on a NURBS surface.
+/// Whether the face `f` of `body` is read by a net: on a NURBS or a procedural surface.
 fn on_net(body: &Brep, f: FaceId) -> bool {
     body.face(f)
-        .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+        .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+}
+
+/// A face of a feature read by a control net ([`thin_feature`]).
+struct NetFace<'a> {
+    /// The face.
+    face: FaceId,
+    /// The net: the NURBS surface itself, or a procedural surface's net.
+    net: &'a scx_nurbs_surface::NurbsSurface<3>,
+    /// The face's uv box, within the net's domain.
+    uv: scx_num::extent2d::Extent2d,
+    /// How far the face's surface stands from the net at the same `uv` (0 for a NURBS face;
+    /// [`scx_surface::Procedural::net_pad`]).
+    pad: f64,
+}
+
+/// The lowest the face `g` reaches along the base's outward normal `n` from the base point
+/// `o`, read from its boundary (the pin's `boundary_before`, `consumed.rs`, #31523): `None`
+/// where that is not shown. The whole uv box may cross the base where the face does not: a
+/// thread's flank runs out along the plane it stands on, and its box goes on below. Where the
+/// net's depth along `n` is monotone along one parameter over the whole net, the trimmed
+/// region has no interior minimum: from any point of it that parameter line falls until it
+/// leaves the region, at its boundary. The depth is monotone there when every two neighbours
+/// of the net along that direction step the same way, beyond their rounding, and have one
+/// positive weight, for then the weights factor out of the derivative in that direction.
+/// The face's own points stand within its pad of the net's, so its floor is its edges' less
+/// twice the pad. Its edges are read by their extents (a line's ends, a circle's or ellipse's
+/// whole curve) or, for a NURBS curve with positive weights, by the control points over its
+/// interval; any other edge shows nothing.
+fn boundary_floor(body: &Brep, g: &NetFace<'_>, (o, n): (Point3, Vec3)) -> Option<f64> {
+    let pts = g.net.points();
+    let (rows, cols) = (pts.nrows(), pts.ncols());
+    let weight = |i: usize, j: usize| g.net.weights().map_or(Some(1.0), |w| w.get(i, j).copied());
+    let at = |i: usize, j: usize| Some((Point3::from_array(*pts.get(i, j)?), weight(i, j)?));
+    let pairs = |down: bool| {
+        let (a, b) = if down { (rows, cols) } else { (cols, rows) };
+        (0..a)
+            .flat_map(|x| (1..b).map(move |y| (x, y)))
+            .map(|(x, y)| {
+                let (i0, j0, i1, j1) = if down {
+                    (x, y - 1, x, y)
+                } else {
+                    (y - 1, x, y, x)
+                };
+                Some((at(i0, j0)?, at(i1, j1)?))
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    // along a row (`v`), then across the rows (`u`)
+    let monotone = one_way(&pairs(true)?, n) || one_way(&pairs(false)?, n);
+    if !monotone {
+        return None;
+    }
+    let face = body.face(g.face)?;
+    let mut floor = f64::INFINITY;
+    for u in face.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            floor = floor.min(n.dot(edge.start().point() - o));
+            continue;
+        };
+        let lowest = match curve {
+            Curve::Line(_) => n
+                .dot(edge.start().point() - o)
+                .min(n.dot(edge.end().point() - o)),
+            Curve::Circle(c) => {
+                let fz = c.frame().z().as_vec();
+                n.dot(c.frame().origin() - o) - c.radius().mm() * (n - fz * fz.dot(n)).length()
+            }
+            Curve::Ellipse(c) => {
+                let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+                n.dot(c.frame().origin() - o)
+                    - scx_num::fmath::hypot(
+                        c.semi_x().mm() * fx.dot(n),
+                        c.semi_y().mm() * fy.dot(n),
+                    )
+            }
+            Curve::Nurbs(c) if c.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0)) => {
+                curve_hull(c, *interval, 1)?
+                    .into_iter()
+                    .map(|p| n.dot(p - o))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            _ => return None,
+        };
+        floor = floor.min(lowest);
+    }
+    let floor = floor - 2.0 * g.pad;
+    floor.is_finite().then_some(floor)
+}
+
+/// A control point and its weight.
+type Weighted = (Point3, f64);
+
+/// Whether every step between two control points (each with its weight) changes the depth
+/// along `n` in one sense, beyond its rounding, between two points of one positive weight
+/// (the pin's `one_way`). Coincident points do not change it; `false` for no step.
+fn one_way(steps: &[(Weighted, Weighted)], n: Vec3) -> bool {
+    let (mut rises, mut falls) = (false, false);
+    for &((q, wq), (r, wr)) in steps {
+        #[allow(clippy::float_cmp)]
+        let same = wq == wr;
+        if !same || wq.is_nan() || wq <= 0.0 || wq.is_infinite() {
+            return false;
+        }
+        if q == r {
+            continue;
+        }
+        let step = n.dot(r - q);
+        let magnitude = n.x.abs() * (q.x.abs() + r.x.abs())
+            + n.y.abs() * (q.y.abs() + r.y.abs())
+            + n.z.abs() * (q.z.abs() + r.z.abs());
+        // a step that is not a number shows no sense
+        if step
+            .abs()
+            .partial_cmp(&(scx_num::certified::gamma(32) * magnitude))
+            != Some(core::cmp::Ordering::Greater)
+        {
+            return false;
+        }
+        rises |= step > 0.0;
+        falls |= step < 0.0;
+    }
+    rises != falls
 }
 
 /// The control points of `c` over its interval `over` cut into `pieces` equal parts (the pin's
