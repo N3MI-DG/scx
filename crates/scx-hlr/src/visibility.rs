@@ -151,7 +151,10 @@ pub enum Visibility {
         /// The occluder.
         face: FaceId,
     },
-    /// The budget ran out before the span was classified.
+    /// The span could not be classified: the budget ran out first, or the ray from its point
+    /// toward the eye only grazes a face (the pin's grazing root: a plane or spline square
+    /// to the sight, a quadric's double root, a torus touched without a crossing), which
+    /// decides nothing, and no face hides it for certain.
     Uncertain,
     /// The span's visibility waits on what is named.
     Pending(Pending),
@@ -1065,6 +1068,9 @@ enum Ray {
     Hit(f64),
     Pending,
     Unplaced,
+    /// The ray only grazes the face inside it (the pin's grazing root, [`grazes`]): it
+    /// decides nothing, and leaves the point uncertain unless another face hides it.
+    Grazes,
 }
 
 /// A span while it is classified.
@@ -1079,6 +1085,8 @@ struct Open {
     best: Option<(f64, usize, usize, FaceId)>,
     pending: Option<Pending>,
     unplaced: Option<(usize, FaceId)>,
+    /// Whether the point's ray only grazes some face ([`Ray::Grazes`]).
+    grazed: bool,
     /// The outline not known exactly whose box the span lies in, behind its nearest depth: a
     /// span left visible by the faces known is [`Pending::Outline`] (a hidden one stays
     /// hidden, since an outline can only hide more).
@@ -1820,6 +1828,7 @@ impl<'a> Work<'a, '_> {
             sp.best = None;
             sp.pending = None;
             sp.unplaced = None;
+            sp.grazed = false;
         }
         let tree = Tree::new(points.iter().enumerate().map(|(n, a)| (a.2, n)).collect());
         // The scene-order place of the face that named each point's pending or unplaced, so the
@@ -1869,6 +1878,7 @@ impl<'a> Work<'a, '_> {
                             });
                         }
                     }
+                    Ray::Grazes => at_mut(spans, s)?.grazed = true,
                     Ray::Unplaced => {
                         let k = &mut at_mut(&mut first, n)?[1];
                         if occ.k < *k {
@@ -1879,7 +1889,17 @@ impl<'a> Work<'a, '_> {
                 }
             }
         }
-        for &(s, ..) in &points {
+        for &(s, world, ..) in &points {
+            // The pin's rescue of an uncertain point (solidcore hlr `classify_point_counted`):
+            // a point a ray only grazes is still hidden where its ray runs inside its own body.
+            let inside = {
+                let sp = at(spans, s)?;
+                if sp.grazed && sp.best.is_none() && sp.pending.is_none() && sp.unplaced.is_none() {
+                    self.runs_inside(sp.item, world)?
+                } else {
+                    None
+                }
+            };
             let sp = at_mut(spans, s)?;
             sp.done = if let Some((_, _, body, face)) = sp.best {
                 Some(Visibility::Hidden { body, face })
@@ -1890,6 +1910,10 @@ impl<'a> Work<'a, '_> {
                     .then_some(Visibility::Pending(Pending::Unplaced { body, face }))
             } else if let Some(p) = sp.shadow {
                 Some(Visibility::Pending(p))
+            } else if let Some((body, face)) = inside {
+                Some(Visibility::Hidden { body, face })
+            } else if sp.grazed {
+                Some(Visibility::Uncertain)
             } else {
                 Some(Visibility::Visible)
             };
@@ -1910,6 +1934,158 @@ impl<'a> Work<'a, '_> {
                 .is_some_and(|edge| edge.fins().any(|f| f.face == id)),
             Source::Silhouette { face, .. } => face == id,
         })
+    }
+
+    /// Whether the ray toward the eye from `world`, a point of item `n`, certainly runs
+    /// inside the item's own body for a while, and if so the face of that body it leaves
+    /// through first: the pin's `runs_inside_its_body` (#31049), asked only of a point whose
+    /// rays only grazed faces. A point a short step toward the eye is inside the body by the
+    /// parity of the body's faces a ray from it crosses. The body must be closed (every
+    /// edge between two faces) and every face a plane, quadric or torus (crossed in closed
+    /// form, with all its roots); each of three fixed directions is tried, and the first in
+    /// which no crossing grazes, lies within half the step of the point, lies near a face's
+    /// boundary or cannot be placed answers. `None` wherever anything is unsure.
+    ///
+    /// The step is the pin's `(1e3 eps).min(1e-3 size).max(10 eps)`, with the point's
+    /// coincidence distance as `eps` (stated coverage, research 74, for the pin's 1e-6 of
+    /// the scene).
+    fn runs_inside(
+        &mut self,
+        n: usize,
+        world: Point3,
+    ) -> Result<Option<(usize, FaceId)>, HlrError> {
+        let item = at(&self.items, n)?;
+        let (b, acc) = (item.body, item.accuracy);
+        let body: &'a Brep = at(&self.bodies, b)?;
+        let closed = body.edges().len() > 0 && body.edges().all(|e| e.fins().count() == 2);
+        let exact = body.faces().all(|f| {
+            matches!(
+                f.surface(),
+                Surface::Plane(_)
+                    | Surface::Cylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
+            )
+        });
+        if !closed || !exact {
+            return Ok(None);
+        }
+        let mut eps = 0.0_f64;
+        let mut boxes = Vec::new();
+        let mut whole: Option<scx_num::extent3d::Extent3d> = None;
+        for f in body.faces() {
+            eps = eps.max(self.coincidence(acc, f));
+            let Some(fb) = f.bounding_box() else {
+                return Ok(None);
+            };
+            whole = Some(whole.map_or(fb, |w| w.union(fb)));
+            boxes.push((f, fb));
+        }
+        let Some(whole) = whole else {
+            return Ok(None);
+        };
+        let size = whole.size().length();
+        let step = (1e3 * eps).min(1e-3 * size).max(10.0 * eps);
+        let lens = at(&self.lenses, b)?;
+        let toward = -*lens.local.d();
+        let inside = lens.body(world) + toward * step;
+        let res = body.resolution();
+        let reach = 2.0 * whole.max_distance_to_point(inside) + 2.0 * step;
+        // Directions no face of a modelled body is likely to run along (the pin's).
+        let directions = [
+            Vec3::new(0.537_7, 0.329_1, 0.776_1),
+            Vec3::new(-0.612_3, 0.701_9, -0.363_8),
+            Vec3::new(0.243_6, -0.857_2, 0.453_9),
+        ];
+        let mut parity = None;
+        'dirs: for d in directions {
+            let Some(d) = d.normalized() else {
+                continue;
+            };
+            let Ok(line) = Line::new(inside, *d) else {
+                continue;
+            };
+            let ext = span(-step, reach)?;
+            let mut crossings = 0usize;
+            for (f, _) in &boxes {
+                let Some(uv) = f.uv_box() else {
+                    continue 'dirs;
+                };
+                self.stop.check()?;
+                self.budget.charge(1)?;
+                let Ok(hits) = intersect_curve(
+                    &Curve::Line(line),
+                    &ext,
+                    f.surface(),
+                    &uv,
+                    res,
+                    self.budget,
+                    self.stop,
+                ) else {
+                    continue 'dirs;
+                };
+                for h in hits {
+                    let CurveSurfaceHit::Point { t, uv, contact, .. } = h else {
+                        continue 'dirs;
+                    };
+                    // Nearer than half the step, the point may be on either side.
+                    if contact != Contact::Crossing
+                        || grazes(f.surface(), *d, uv)
+                        || t.abs() <= 0.5 * step
+                    {
+                        continue 'dirs;
+                    }
+                    if t < 0.0 {
+                        continue;
+                    }
+                    match f.contains_uv(uv) {
+                        Some(UvSide::Inside) => crossings += 1,
+                        Some(UvSide::Outside) => {}
+                        Some(UvSide::Near) | None => continue 'dirs,
+                    }
+                }
+            }
+            parity = Some(crossings % 2 == 1);
+            break;
+        }
+        if parity != Some(true) {
+            return Ok(None);
+        }
+        // The face the ray toward the eye leaves the body through: the nearest crossing
+        // inside a face past the step's point.
+        let Ok(line) = Line::new(inside, toward) else {
+            return Ok(None);
+        };
+        let ext = span(0.0, reach)?;
+        let mut best: Option<(f64, FaceId)> = None;
+        for (f, _) in &boxes {
+            let Some(uv) = f.uv_box() else {
+                continue;
+            };
+            self.stop.check()?;
+            self.budget.charge(1)?;
+            let Ok(hits) = intersect_curve(
+                &Curve::Line(line),
+                &ext,
+                f.surface(),
+                &uv,
+                res,
+                self.budget,
+                self.stop,
+            ) else {
+                continue;
+            };
+            for h in hits {
+                if let CurveSurfaceHit::Point { t, uv, .. } = h
+                    && matches!(f.contains_uv(uv), Some(UvSide::Inside | UvSide::Near))
+                    && best.is_none_or(|(bt, _)| t < bt)
+                {
+                    best = Some((t, f.id()));
+                }
+            }
+        }
+        Ok(best.map(|(_, face)| (b, face)))
     }
 
     /// The ray from the world point `world` towards the eye, over `(c, reach]`, against
@@ -1967,6 +2143,7 @@ impl<'a> Work<'a, '_> {
         };
         let mut answer = Ray::Miss;
         let mut unplaced = false;
+        let mut grazed = false;
         for h in hits {
             let got = match h {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => {
@@ -1980,6 +2157,9 @@ impl<'a> Work<'a, '_> {
                         continue;
                     }
                     match face.contains_uv(uv) {
+                        Some(UvSide::Inside | UvSide::Near) if grazes(&surface, dir, uv) => {
+                            Ray::Grazes
+                        }
                         Some(UvSide::Inside | UvSide::Near) => Ray::Hit(t),
                         Some(UvSide::Outside) => Ray::Miss,
                         None => Ray::Unplaced,
@@ -2007,11 +2187,15 @@ impl<'a> Work<'a, '_> {
                     }
                 }
                 Ray::Unplaced => unplaced = true,
+                Ray::Grazes => grazed = true,
                 Ray::Miss => {}
             }
         }
         if unplaced && matches!(answer, Ray::Miss) {
             answer = Ray::Unplaced;
+        }
+        if grazed && matches!(answer, Ray::Miss) {
+            answer = Ray::Grazes;
         }
         Ok(answer)
     }
@@ -2252,6 +2436,7 @@ impl<'a> Work<'a, '_> {
             best: None,
             pending: None,
             unplaced: None,
+            grazed: false,
             shadow,
             done,
         }
@@ -2460,10 +2645,7 @@ fn probe(k: u32) -> f64 {
 /// ray passes off the surface, and the pin finds no hit there. The 1e-9 is the pin's
 /// constant.
 ///
-/// The pin's grazing flag (a root with no crossing, which decides nothing) is not ported
-/// here: the pin raises it by surface kind (a plane or spline normal square to the ray
-/// within 1e-6, a quadric's double root, a torus dip), and a flag on the normal alone
-/// leaves the torus drawing's spans uncertain where the pin draws them.
+/// Whether a root kept here grazes the surface is [`grazes`].
 fn pin_root(surface: &Surface, uv: Point2, at: Point3, contact: Contact, face: &Face<'_>) -> bool {
     if contact == Contact::Crossing {
         return true;
@@ -2471,6 +2653,26 @@ fn pin_root(surface: &Surface, uv: Point2, at: Point3, contact: Contact, face: &
     // the face's size, as the pin's `size_hint` (its patch grid's diagonal) scales a root
     let size = face.bounding_box().map_or(0.0, |b| b.size().length());
     surface.point(uv).distance(at) <= 1e-9 * (1.0 + size)
+}
+
+/// Whether the root at `t` of the ray `q + t dir` (`dir` a unit vector, body coordinates)
+/// with `surface`, at `uv` on it, grazes the surface: the pin's grazing flag for a plane
+/// and a spline (solidcore hlr `surface.rs`, `S3::ray` and `Nurbs::ray`: the normal square
+/// to the ray within 1e-6 at the root, the pin's constant). A grazing root decides nothing
+/// (`classify_point_counted`). A procedural face is read through its net, a spline.
+///
+/// The pin's flags for quadrics (a double root, `quadratic`) and tori (a dip without a sign
+/// change, `torus_roots`) are not taken: re-derived on scx's exact roots they leave
+/// spans uncertain that scx decides against closed-form truth (a torus seen along its
+/// equator plane, whose back contour lies exactly behind its front one; a thin tube on a
+/// 1e6 ring), so a quadric's or torus's root decides as before (route trade-off, PF4721).
+fn grazes(surface: &Surface, dir: Vec3, uv: Point2) -> bool {
+    match surface {
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => false,
+        _ => surface
+            .normal(uv, [scx_nurbs::Approach::Above; 2])
+            .is_none_or(|n| n.dot(dir).abs() < 1e-6),
+    }
 }
 
 /// An analytic surface's normal at `uv` (a NURBS face never reaches here: its ray is
@@ -2642,6 +2844,31 @@ fn query(points: &[(Point2, usize)], axis: usize, b: &[f64; 4], out: &mut Vec<us
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    // ---- the pin's grazing roots (solidcore hlr `surface.rs` `S3::ray`) ----
+
+    /// A plane nearly along the sight (normal within 1e-6 of square to the ray) grazes; one
+    /// a little steeper, or square to the sight, does not; a quadric's root never does here.
+    #[test]
+    fn a_plane_along_the_sight_grazes_and_a_quadric_root_does_not() {
+        let any = Point2::new(0.0, 0.0);
+        let plane = |n: Vec3| {
+            let f = Frame::new(Point3::new(0.0, 0.0, 0.0), n, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+            Surface::Plane(Plane::new(f))
+        };
+        let d = Vec3::new(1.0, 0.0, 0.0);
+        assert!(grazes(&plane(Vec3::new(5e-7, 0.0, 1.0)), d, any));
+        assert!(!grazes(&plane(Vec3::new(2e-6, 0.0, 1.0)), d, any));
+        assert!(!grazes(&plane(Vec3::new(1.0, 0.0, 0.0)), d, any));
+        let r = scx_num::units::Length::from_mm(5.0);
+        let sense = scx_num::frame::Sense::Forward;
+        let sphere = Surface::Sphere(scx_surface::Sphere::new(Frame::WORLD, r, sense).unwrap());
+        assert!(!grazes(
+            &sphere,
+            Vec3::new(0.0, 1.0, 0.0),
+            Point2::new(0.0, 0.0)
+        ));
+    }
 
     /// A piece of image `image`, sag `sag` (box and depth are not read by the grouping).
     fn piece(image: Curve2, sag: f64) -> Piece {
