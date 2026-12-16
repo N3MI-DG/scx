@@ -883,8 +883,13 @@ fn contact_hulls(
 /// decided by their pieces' control hulls ([`contact_hulls`]); every other pair by the
 /// pieces' interval enclosures.
 pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
+    contact_within(a, b, reach(a, res).max(reach(b, res)), joints, res)
+}
+
+/// [`contact`] with `r`, the larger [`reach`] of `a` and `b`, already known: a caller testing
+/// one segment against many finds each segment's reach once.
+pub(crate) fn contact_within(a: &Shape, b: &Shape, r: f64, joints: &[Point2], res: f64) -> Contact {
     let (pa, pb) = (param_of_shape(a), param_of_shape(b));
-    let r = reach(a, res).max(reach(b, res));
     let rho = crate::contact::joint_reach(r, res);
     let rho2 = Iv::exact(rho * rho);
     let ires = Iv::exact(res);
@@ -892,15 +897,18 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
     if let (Some(ha), Some(hb)) = (Hull::of(&pa), Hull::of(&pb)) {
         return contact_hulls((ha, hb), joints, rho2, ires, small);
     }
-    let mut stack = vec![((0.0, 1.0), (0.0, 1.0))];
+    // Each piece carries its box, so the half not split keeps its box rather than enclosing
+    // it again.
+    let mut stack = vec![(
+        ((0.0, 1.0), pa.enclose(0.0, 1.0)),
+        ((0.0, 1.0), pb.enclose(0.0, 1.0)),
+    )];
     let mut count = 0usize;
-    while let Some(((a0, a1), (b0, b1))) = stack.pop() {
+    while let Some((((a0, a1), ba), ((b0, b1), bb))) = stack.pop() {
         count += 1;
         if count > MAX_PIECE_PAIRS {
             return Contact::Touching;
         }
-        let ba = pa.enclose(a0, a1);
-        let bb = pb.enclose(b0, b1);
         if boxes_apart(&ba, &bb, ires) {
             continue;
         }
@@ -923,15 +931,15 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
             if m <= a0 || m >= a1 {
                 return Contact::Touching;
             }
-            stack.push(((a0, m), (b0, b1)));
-            stack.push(((m, a1), (b0, b1)));
+            stack.push((((a0, m), pa.enclose(a0, m)), ((b0, b1), bb)));
+            stack.push((((m, a1), pa.enclose(m, a1)), ((b0, b1), bb)));
         } else {
             let m = b0 + 0.5 * (b1 - b0);
             if m <= b0 || m >= b1 {
                 return Contact::Touching;
             }
-            stack.push(((a0, a1), (b0, m)));
-            stack.push(((a0, a1), (m, b1)));
+            stack.push((((a0, a1), ba), ((b0, m), pb.enclose(b0, m))));
+            stack.push((((a0, a1), ba), ((m, b1), pb.enclose(m, b1))));
         }
     }
     Contact::Apart

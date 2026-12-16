@@ -36,6 +36,7 @@ mod loop_offset;
 mod loose_back;
 mod loose_checked;
 mod loose_contract;
+mod many_chords;
 mod near_conics;
 mod nurbs_segments;
 mod offset;
