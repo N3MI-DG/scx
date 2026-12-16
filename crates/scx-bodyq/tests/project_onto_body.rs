@@ -47,6 +47,7 @@ fn project(
         c,
         Extent1d::new(e.0, e.1).unwrap(),
         along,
+        body.resolution().approx(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )

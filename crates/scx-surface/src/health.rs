@@ -51,6 +51,7 @@
 //! the proof fails there and the flag stays. Cleared, the net goes on to test 5, as the
 //! pin's gating runs it on a net without a degenerate row.
 
+use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::consts::ZONE_DEFAULT;
@@ -548,8 +549,11 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
 /// which clears a degenerate interior row (PF2123): the row pinches nothing.
 // perf: runs only on a net test 3 flags (one in the rig, the r20-r10-r20 loft); the
 // per-patch `X'^4` forms of `certify_regular`, as test 5's clearing (PF1532).
+// The surface health check takes no stop (as before PF4625): the proof runs to its patch cap
+// under a stop never set.
 fn proved_regular(s: &NurbsSurface<3>) -> bool {
-    s.certify_regular().is_ok_and(|r| r == Regularity::Regular)
+    s.certify_regular(&Stop::new())
+        .is_ok_and(|r| r == Regularity::Regular)
 }
 
 /// Whether `s` is proved to turn back nowhere ([`NurbsSurface::certify_unfolded`]), the
@@ -564,7 +568,8 @@ fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool
         .into_iter()
         .filter_map(|(a, closed)| closed.then_some(a))
         .collect();
-    s.certify_unfolded(&seams)
+    // No stop here either, as in `proved_regular`.
+    s.certify_unfolded(&seams, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
 }
 

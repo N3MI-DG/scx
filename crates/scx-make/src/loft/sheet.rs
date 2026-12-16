@@ -1175,7 +1175,7 @@ fn written(
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
-                made = left(&wires, &v, &made.surface, leaves)?;
+                made = left(&wires, &v, &made.surface, leaves, cx.stop)?;
             }
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round) | None => {}
@@ -1694,6 +1694,7 @@ fn free_sheet(
         },
         (chord_ends && !across && square.is_none() && corners.is_empty())
             .then_some(&mut leave as &mut ChordEnds<'_>),
+        stop,
     )?;
     Ok(FreeSheet {
         wires,

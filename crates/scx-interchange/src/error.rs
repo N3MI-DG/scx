@@ -149,6 +149,9 @@ pub enum RepairRefusal {
     Limit,
     /// The caller stopped the repair.
     Cancelled,
+    /// The caller's work budget ran out: one unit is charged at each of the repair's polls of
+    /// its stop, between steps and between holes (as the pin asked its `cancelled`).
+    Exhausted(scx_num::budget::Exhausted),
 }
 
 impl fmt::Display for RepairRefusal {
@@ -159,6 +162,7 @@ impl fmt::Display for RepairRefusal {
             }
             Self::Limit => "the mesh is too large to repair",
             Self::Cancelled => "the repair was cancelled",
+            Self::Exhausted(_) => "the repair ran out of its work budget",
         })
     }
 }
