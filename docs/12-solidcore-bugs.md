@@ -4002,3 +4002,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: decides them all (Hidden where the tube covers them): the quadric and torus grazing flags are left out, the plane's kept (PF4721 slice 1, move-hlr-1).
 - Evidence: research 88, "PF4721 slices 2-3 as built (12-16, area-move-hlr-2)" (pin probe); row PF4711.
 - Seen: pin a10f65bfd5.
+
+### `crossed-cylinders-shell-past-five-eighths-refused`
+
+**Shelling SolidCraft's `fuzz_seed_158_shell` (a box notched by one lying cylinder, a tower, and a second lying cylinder joined across the notch's end wall through the open bottom plane) inward by 1.5, the pin refuses. Whether a valid shell exists there is not yet derived.**
+
+- Input: the naming corpus design `fuzz_seed_158_shell`, step 8, `face.shell` of the bottom face (z = 0) by 1.5, Join::Extend; and the pin test's reduced body (`crossed_cut_and_join_cylinders`, solidcore#3454) from 0.75 up.
+- Truth: not derived. Past 5/8 the join cylinder's inset (r 3.75 - t) no longer meets the notch's end wall's inset, so the pin's `past_opening` construction does not apply; the mitred cavity of the reduced body would leave the join cylinder's cavity wholly below the open plane.
+- solidcore (pin a10f65bfd5, release probe): refuses the full design at 0.5 and 1.5, and the reduced body from 0.75 up (`OffsetRefused`, "a gap in its offset's loops cannot be bridged").
+- scx: refuses too ("a wall of 1.5 mm does not fit") and the reduced body from 0.63 up; it builds 0.05-0.62 as the pin (row PF4621). Recorded beyond the pin as row PF4736 (X).
+- Evidence: research 88, "PF4621 as built (12-16, area-sc911-g27-3)".
+- Seen: pin a10f65bfd5.

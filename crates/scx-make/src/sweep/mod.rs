@@ -90,7 +90,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Polycurve, Region, Segment};
+use scx_planar::{Polycurve, Region};
 
 use crate::Made;
 use crate::error::{JoinedRoute, MakeError, Refusal, Unsupported};
@@ -1531,13 +1531,10 @@ fn joined_along(
     // crosses its plane at one angle, read against the least crossing as `along::carry` reads
     // it over a path.
     let zone = doc.resolution().zone().mm();
-    // Only a profile of lines (a plane for each): a circle has no oblique wall of its own
-    // (`walls::oblique_wall`), so a curved profile keeps the procedural walls.
-    let lines = std::iter::once(profile.outer())
-        .chain(profile.holes())
-        .flat_map(scx_planar::Loop::segments)
-        .all(|s| matches!(s, Segment::Line { .. }));
-    let on_line = walls::straight(path, *doc).filter(|_| lines && profile.pinches().is_empty());
+    // Any profile (PF4644): a line sweeps a plane, a curve the oblique extrusion of its exact
+    // form (`walls::oblique_wall`; a whole circle's from its seam), as the pin's
+    // `create_linear_sweep` extrudes the profile's own NURB.
+    let on_line = walls::straight(path, *doc).filter(|_| profile.pinches().is_empty());
     let translated_line;
     let mut linear_translate = false;
     let frame = match (frame, on_line) {

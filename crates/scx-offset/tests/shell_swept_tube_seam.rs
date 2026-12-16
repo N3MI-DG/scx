@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! PF4402: a shell of a swept tube, its wall a whole turn held as a procedural sweep. The
-//! shell reads the wall on its net (`read_nets`), a net closed across its ends with no period
-//! recorded; the wall's new seam is the offset net's line at the start of the direction it
-//! closes across, as on a net that records its period.
+//! PF4402: a shell of a swept tube, its wall a whole turn on a net closed across its ends; the
+//! wall's new seam is the offset net's line at the start of the direction it closes across.
+//! Since PF4644 the wall is the pin's exact oblique extrusion of the circle (a rational net,
+//! `create_linear_sweep`), not a procedural sweep read on its net.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -83,10 +83,7 @@ fn start_cap(b: &Brep) -> scx_brep::FaceId {
 #[test]
 fn a_swept_tube_shells_with_its_seam_on_the_wall_net() {
     let b = tube();
-    assert!(
-        b.faces()
-            .any(|f| matches!(f.surface(), Surface::Procedural(_)))
-    );
+    assert!(b.faces().any(|f| matches!(f.surface(), Surface::Nurbs(_))));
     let doc = Document::default();
     let done = shell(
         &b,
@@ -101,17 +98,25 @@ fn a_swept_tube_shells_with_its_seam_on_the_wall_net() {
         done.body.edges().count(),
         done.body.vertices().count(),
     ];
-    // The pin's counts on the same tube (read from STEP): five faces, six edges, four vertices.
+    // The pin's counts on its own tube: five faces, six edges, four vertices.
     assert_eq!(n, [5, 6, 4]);
-    // The cavity, the solid less the shell, is the pin's to its digits: the pin's
-    // 2356.194392698197 - 490.8476215696857 (its read of the wall's net is 1e-4 under the
-    // tube's 750 pi, and its shell by the same).
     let solid = vol(&b);
     assert!(
         (solid - 750.0 * std::f64::consts::PI).abs() < 1e-9 * solid,
         "{solid}"
     );
+    // The cavity, the solid less the shell, is the tube's offset: a cylinder along the path
+    // whose section square to it is the ellipse (semi-axes 5 and 5 cos t, cos t = 30 /
+    // sqrt(1000)) offset 0.5 inward, area pi a b - 0.5 P + pi 0.25 (P its perimeter), over the
+    // height 29.5 (the far cap moved in), read on horizontal sections: area / cos t * 29.5 =
+    // 1865.3468448103. Both kernels fit the inner wall: the pin's shell of its own exact tube
+    // gives 1865.3455815008, 1.3e-3 under (1e-6 mm over the inner wall's ~990 mm2); scx's
+    // must be no further from the truth than the pin's.
     let cavity = solid - vol(&done.body);
-    let pin = 2_356.194_392_698_197 - 490.847_621_569_685_7;
-    assert!((cavity - pin).abs() < 1e-9 * pin, "{cavity} vs {pin}");
+    let truth = 1_865.346_844_810_317_6;
+    let pin = 1_865.345_581_500_811;
+    assert!(
+        (cavity - truth).abs() <= (pin - truth).abs(),
+        "{cavity} vs {truth} (pin {pin})"
+    );
 }
