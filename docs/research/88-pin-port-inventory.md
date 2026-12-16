@@ -130842,3 +130842,25 @@ points, uneven crease runs and removable knots, a read-only diagnostic.
 
 - mapping: solidcore::eval::outline::pieces::flat_conic -> scx_planar::tidy::flat_conic (whole); ::open_ends, ::interior_line_indexes -> scx_planar::tidy::interior_line_indexes (whole); ::round_conics -> scx_planar::tidy::round_conics (whole: + held conic test); solidcore_ops::outline::{tidy_stretch, tidy_silhouette, near, meet_at_shared_ends, interior_line_indexes} -> scx_planar::tidy::{tidy_stretch, tidy_silhouette, near_curve, meet_curves_at_shared_ends, interior_line_indexes} (whole).
 - retries: none. slow-downs: none (new calls; no existing scx caller changes route). sampled: none (the pin's sampled reach is replaced by the closed form). pin-shape: none. solidcore bugs: edge-on-arc-line-short (fixed in scx, not carried). forgone: none.
+## PF4746 as built (12-16, area-sc911-planar-2)
+
+SolidCraft sc-911 G26 [45] `an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`: a zone piece's cubic (SolidCraft's
+refit of an ellipse arc) lies 3.9e-6 to 1.47e-5 outside the elliptical cut-out's cubic. The pin's `planar_regions_boolean`
+answers the cut empty; scx answered undecided (the two chord chains ran side by side past the zone and came within it,
+nearly tangent, at the piece's ends). Pin probe: empty at every call tolerance 1e-7..1e-4; with the piece moved 5e-6
+farther out (gap at most 1.97e-5) still empty, 6e-6 out (2.07e-5) a piece is kept. So the pin takes edges within its
+kernel's `xsect_tol_3d` (`Tolerances::default`, 2 x zone, independent of the call's tolerance) as one edge (coordinator
+ruling 12-16, replacing the read-scale reading).
+
+Ported in scx-planar `boolean::chord_cuts` (the PF4070 chord coincidence reading, Owed ChordArrangement): a chord end of
+the other operand's chorded curve lying past the zone but within `Resolution::xsect` of this curve is a cut, and the
+chords meet at that end itself; the other operand does the same, so both chains run through the same points and group as
+one curve. An end within the zone of an even end is left to it (point distance, the same test on both sides). Vertices of
+lines and arcs stay at the zone. Crossings and vertex clustering stay at res. `profiles::on_chords` keeps a traced line on
+the previous run's piece where that run continues onto it, so a stretch lying on both operands' chords is restored as one
+curve (it alternated, leaving runs of the two curves that did not meet: Intersect undecided).
+
+- Test: scx-planar `one_curve_overlap` (the dump's cubic pair, `b` cut down to its one cubic; gaps derived in the test;
+  shift 0 and 5e-6: `a - b` empty, `a` and `b` share `a` within the sliver's area).
+- Not covered: past 2e-5 (shift 6e-6 and on) scx stays undecided where the pin keeps a piece (its 6e-6/8e-6 answers are
+  not the sliver: area 1.3e-4 in 2 segments; 1e-5 it errs; 2e-5 and 5e-5 a sliver 3.46e-6/7.35e-6); row asked.
