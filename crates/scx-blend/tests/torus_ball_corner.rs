@@ -133,6 +133,7 @@ fn three_rounds_beside_a_torus_meet_on_the_ball() {
     let body = box_in_torus();
     let rs = [0.09, 0.095, 0.0958];
     let truth = rs.map(|r| taken_off(r, 300, 600));
+    let whole = vol(&body);
     for (near, high) in [(LOW, -1.0), (HIGH, 1.0)] {
         for (r, want) in rs.into_iter().zip(truth) {
             let got = round(&body, near, r).unwrap_or_else(|e| panic!("{near:?} r {r}: {e:?}"));
@@ -146,7 +147,7 @@ fn three_rounds_beside_a_torus_meet_on_the_ball() {
                 _ => false,
             });
             assert!(ball, "{near:?} r {r}: no ball about {c:?}");
-            let taken = vol(&body) - vol(out);
+            let taken = whole - vol(out);
             assert!(
                 (taken - want).abs() < 1e-3 * want,
                 "{near:?} r {r}: took {taken}, truth {want}"
