@@ -72,6 +72,26 @@ pub struct Draft {
     touched: Touched,
 }
 
+/// How a finish settles the sides of the closed shells.
+#[derive(Debug, Clone, Copy)]
+enum Sides {
+    /// By the orientation check.
+    Checked,
+    /// Taken from the bodies the draft was made of, unchecked; `held` where every one of
+    /// them had its sides hold.
+    Carried { held: bool },
+}
+
+impl Sides {
+    /// Whether the finished body's sides hold, for its next edit.
+    const fn hold(self) -> bool {
+        match self {
+            Self::Checked => true,
+            Self::Carried { held } => held,
+        }
+    }
+}
+
 impl Default for Draft {
     fn default() -> Self {
         Self::new()
@@ -93,8 +113,9 @@ impl Draft {
 
     /// A draft of the finished body `t`, stamped `resolution`, with its body cells.
     ///
-    /// A body whose orientation `finish` never checked ([`Draft::finish_unoriented`]) is
-    /// drafted as a whole: the next `finish` has nothing proved to build on.
+    /// A body whose sides do not hold ([`Draft::finish_unoriented`], or
+    /// [`Draft::finish_sides_carried`] from such a body) is drafted as a whole: the next
+    /// `finish` has nothing proved to build on.
     pub(crate) fn from_body(
         t: Tables,
         resolution: Resolution,
@@ -133,15 +154,45 @@ impl Draft {
     ///
     /// [`Unfinished`], holding the draft unchanged and the [`FinishCause`](crate::FinishCause).
     pub fn finish(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        let res = doc.resolution();
+        self.finish_with(doc.resolution(), Sides::Checked)
+    }
+
+    /// [`finish`](Self::finish) for an operation whose closed shells take their sides from
+    /// the bodies `from` it was made of, as a Boolean's do (each kept face keeps its
+    /// operand's side; the pin's Boolean measures no volume after it builds): every check
+    /// but the orientation's, which is the caller's (ops don't self-check, Brett 12-08;
+    /// `scx_check::contract` proves it). The body's sides hold, for the next edit's
+    /// [`finish`](Self::finish), where every body of `from` has them held; otherwise it is
+    /// as one from [`finish_unoriented`](Self::finish_unoriented), and its next edit is
+    /// checked whole. `from` must hold the body the draft was made from.
+    ///
+    /// # Errors
+    ///
+    /// As [`finish`](Self::finish), but never an orientation cause.
+    pub fn finish_sides_carried(
+        self,
+        doc: &Document,
+        from: &[&Brep],
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        let held = from.iter().all(|b| b.sides_hold());
+        self.finish_with(doc.resolution(), Sides::Carried { held })
+    }
+
+    fn finish_with(
+        self,
+        res: Resolution,
+        sides: Sides,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
         if !self.touched.applies(res) {
-            return self.finish_checking_all(doc);
+            return self.finish_whole(res, sides);
         }
-        match check::run_touched(&self.t, &self.pending, res, &self.touched) {
+        let check = matches!(sides, Sides::Checked);
+        match check::run_touched(&self.t, &self.pending, res, &self.touched, check) {
             Ok(dirty) => {
                 let seed = self.touched.seed(dirty);
                 let changes = self.log.changes(&self.t);
-                Ok((Brep::from_tables_seeded(self.t, res, seed), changes))
+                let held = sides.hold();
+                Ok((Brep::from_tables_seeded(self.t, res, seed, held), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
@@ -155,7 +206,7 @@ impl Draft {
     /// As [`finish`](Self::finish).
     #[doc(hidden)]
     pub fn finish_checking_all(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_whole(doc.resolution(), true)
+        self.finish_whole(doc.resolution(), Sides::Checked)
     }
 
     /// [`finish`](Self::finish) without the orientation check of closed shells
@@ -170,18 +221,19 @@ impl Draft {
     ///
     /// As [`finish`](Self::finish), but never an orientation cause.
     pub fn finish_unoriented(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_whole(doc.resolution(), false)
+        self.finish_whole(doc.resolution(), Sides::Carried { held: false })
     }
 
     fn finish_whole(
         self,
         res: Resolution,
-        oriented: bool,
+        sides: Sides,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
-        match check::run(&self.t, &self.pending, res, oriented) {
+        let check = matches!(sides, Sides::Checked);
+        match check::run(&self.t, &self.pending, res, check) {
             Ok(()) => {
                 let changes = self.log.changes(&self.t);
-                Ok((Brep::from_tables(self.t, res, oriented), changes))
+                Ok((Brep::from_tables(self.t, res, sides.hold()), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }

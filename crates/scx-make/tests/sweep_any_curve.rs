@@ -21,8 +21,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document, FaceSide};
-use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, Wall, sweep};
+use scx_brep::{Brep, Document, EdgeShape, FaceSide};
+use scx_make::{MakeError, Path, PathFrame, Piece, Shape, Wall, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -110,11 +110,15 @@ struct Made {
     walls: Vec<Vec<Vec<Wall>>>,
 }
 
-/// Every edge with two fins of opposite senses, every face's front outside, and the BR8
-/// oracle silent.
+/// Every edge with two fins of opposite senses (a pole, where a wall meets the arc's axis,
+/// with one), every face's front outside, and the BR8 oracle silent.
 fn assert_sound(b: &Brep) {
     for e in b.edges() {
         let f: Vec<_> = e.fins().collect();
+        if *e.shape() == EdgeShape::Collapsed {
+            assert_eq!(f.len(), 1, "{:?}", e.id());
+            continue;
+        }
         assert_eq!(f.len(), 2, "{:?}", e.id());
         assert_ne!(f[0].sense, f[1].sense, "{:?}", e.id());
     }
@@ -324,18 +328,49 @@ fn a_general_hole_lines_a_mitred_tube() {
 }
 
 #[test]
-fn a_general_curve_past_an_arcs_axis_is_a_tight_arc() {
+fn a_general_curve_past_an_arcs_axis_sweeps_through_it() {
     // The cubic bulges to `x = 2.25` between ends on `x = 0`: the arc's axis at `x = 1.5`
-    // cuts it, where the loop's vertices alone would pass.
+    // cuts it, where the loop's vertices alone would pass. The bend cut keeps the part past
+    // the axis as its own wall (the pin's `halves_across`, PF4794): the pin builds 9 faces.
     let bulge = vec![
         Segment::cubic(q(0.0, -2.0), q(3.0, -1.0), q(3.0, 1.0), q(0.0, 2.0)),
         Segment::line(q(0.0, 2.0), q(0.0, -2.0)),
     ];
-    let e = run(bulge.clone(), Vec::new(), &bent(5.0, 1.5, 5.0)).unwrap_err();
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::TightArc { piece: 1, .. })),
-        "{e:?}"
-    );
-    // off the axis by more than its reach, it builds
+    let made = run(bulge.clone(), Vec::new(), &bent(5.0, 1.5, 5.0)).unwrap();
+    assert_sound(&made.body);
+    assert_eq!(made.body.faces().count(), 9);
+    // At height `y` the profile is `0 <= x <= w`. In the path's plane the two arms are the
+    // rectangles `w` by 5, the near side turns a quarter disc of radius 1.5 (an annulus from
+    // `1.5 - w` while `w < 1.5`), and the part past the axis turns back inside the first
+    // arm; the arms overlap in the square `(w - 1.5)^2`. Integrated over the cubic's `t`
+    // (`w = 9 t (1 - t)`), split where `w = 1.5`.
+    let rho: f64 = 1.5;
+    let slice = |t: f64| {
+        let w = 9.0 * t * (1.0 - t);
+        let dy = 6.0 * (1.0 - t) * (1.0 - t) - 3.0 * ((1.0 - t) * (1.0 - t) - 2.0 * (1.0 - t) * t)
+            + 3.0 * (2.0 * (1.0 - t) * t - t * t)
+            + 6.0 * t * t;
+        let area = if w >= rho {
+            10.0 * w + PI * rho * rho / 4.0 - (w - rho) * (w - rho)
+        } else {
+            10.0 * w + PI * (rho * rho - (rho - w) * (rho - w)) / 4.0
+        };
+        area * dy
+    };
+    let r = (1.0 - 4.0 * rho / 9.0).sqrt();
+    let knots = [0.0, (1.0 - r) / 2.0, (1.0 + r) / 2.0, 1.0];
+    let want: f64 = knots.windows(2).map(|k| simpson(slice, k[0], k[1])).sum();
+    assert_near(volume(&made.body), want, "bulge");
+    // off the axis by more than its reach, it builds as before
     assert!(run(bulge, Vec::new(), &bent(5.0, 2.5, 5.0)).is_ok());
+}
+
+/// Simpson's rule on 20000 panels.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let n = 20_000;
+    let h = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| f64::from(if i % 2 == 1 { 4 } else { 2 }) * f(a + f64::from(i) * h))
+        .sum();
+    (f(a) + f(b) + inner) * h / 3.0
 }

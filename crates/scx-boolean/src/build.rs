@@ -1436,10 +1436,13 @@ fn selected(
                 how: Removal::Opened,
             },
         }));
+        // PF4881: a pair proved one place within its reach, not under the zone, holds a
+        // solid up to its proved depth thick.
+        let depth = thin.at_reach.get(faces).map_or(zone, |&d| d.max(zone));
         m.draft.note_removed(Removed {
             how: Removal::Opened,
             area,
-            bound: area * zone,
+            bound: area * depth,
         });
     }
 
@@ -1825,12 +1828,21 @@ fn selected(
     // of an operand edge between crossings within the reach is gone before this, at stage 3
     // (PF3679, `points::shortened_in`); what reaches here is a body the draft holds whole,
     // where no edge can be taken out without rebuilding its faces.
-    let (body, changes) = m.draft.finish(&doc).map_err(|e| match e.cause {
-        scx_brep::FinishCause::Geometry(scx_brep::GeometryCause::EdgeTooShort { .. }) => {
-            BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
-        }
-        _ => defect(),
-    })?;
+    // PF4800: the shells' sides are the operands' (each kept face keeps its operand's side,
+    // turned where the rule keeps its back; [`shells`] groups them), as in the pin's
+    // Boolean, which measures no volume after it builds: finish takes them as carried and
+    // does not integrate the result's volume (24.5 s of the 150-cut aircraft chain's
+    // 129 s). The orientation check is the caller's (`scx_check::contract`), as for every
+    // op (ops don't self-check).
+    let (body, changes) = m
+        .draft
+        .finish_sides_carried(&doc, &[ops.a, ops.b])
+        .map_err(|e| match e.cause {
+            scx_brep::FinishCause::Geometry(scx_brep::GeometryCause::EdgeTooShort { .. }) => {
+                BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
+            }
+            _ => defect(),
+        })?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
     if body.bounding_box().is_none() && body.faces().next().is_some() {

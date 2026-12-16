@@ -2225,21 +2225,37 @@ fn an_opened_mouths_records_hold_every_point_of_its_curves() {
 /// top, two thirds of the way along (`L = 2 zone / (3 g)`), and the pin's circle there between
 /// them. Each curve's record holds every point of it and is the zone within its rounding;
 /// the circle's arc ends at the lines' ends, which are the two corners the answer lists.
+/// The pin's seam is beside the slot or on its touch line (PF4843: there the arc's distance
+/// from the plane turns at the seam, its angle on `atan2`'s cut, and its record was the far
+/// side's `2 r`).
 #[test]
 fn a_plane_along_a_pin_leaning_half_the_zone_opens_a_slot() {
     let zone = 1e-5;
     let acc = Accuracy::new(Length::from_mm(zone)).unwrap();
     let res = Resolution::new(Length::from_mm(zone)).unwrap();
     let r = 3.7;
-    for (pivot, sign) in [(-9.0, 1.0), (9.0, -1.0)] {
-        let name = format!("pivot {pivot}");
+    for (pivot, sign, down) in [
+        (-9.0, 1.0, false),
+        (9.0, -1.0, false),
+        (-9.0, 1.0, true),
+        (9.0, -1.0, true),
+    ] {
+        let name = format!("pivot {pivot} seam on the touch line {down}");
         // the axis along x leaning `t` toward +z; its gap over the plane z = 0 is 0 at `pivot`
         // and `18 t / sqrt(1 + t^2)` = the zone at the far end
         let t = sign * zone / (18.0 * 18.0 - zone * zone).sqrt();
         let c = 1.0 / (1.0 + t * t).sqrt();
         let oz = (r - pivot * t) * c;
         let pin = cylinder(
-            frame(p(0.0, 0.0, oz), v(c, 0.0, t * c), v(0.0, 1.0, 0.0)),
+            frame(
+                p(0.0, 0.0, oz),
+                v(c, 0.0, t * c),
+                if down {
+                    v(t * c, 0.0, -c)
+                } else {
+                    v(0.0, 1.0, 0.0)
+                },
+            ),
             r,
             Sense::Forward,
             [0.0, TAU],

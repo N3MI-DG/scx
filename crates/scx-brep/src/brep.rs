@@ -36,8 +36,9 @@ pub struct Brep {
     t: Tables,
     resolution: Resolution,
     cells: Arc<BodyCells>,
-    /// Whether `finish` checked the orientation of its closed shells
-    /// ([`Draft::finish_unoriented`] does not).
+    /// Whether its closed shells' sides hold: checked by `finish`, or carried by
+    /// [`Draft::finish_sides_carried`] from bodies whose sides hold
+    /// ([`Draft::finish_unoriented`] neither checks nor carries them).
     oriented: bool,
 }
 
@@ -56,13 +57,19 @@ impl Brep {
         t: Tables,
         resolution: Resolution,
         seed: Option<Seed>,
+        oriented: bool,
     ) -> Self {
         Self {
             t,
             resolution,
             cells: Arc::new(BodyCells::seeded(seed)),
-            oriented: true,
+            oriented,
         }
+    }
+
+    /// Whether its closed shells' sides hold, checked or carried (the `oriented` field).
+    pub(crate) const fn sides_hold(&self) -> bool {
+        self.oriented
     }
 
     fn at(&self) -> At<'_, Finished> {

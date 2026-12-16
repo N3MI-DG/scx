@@ -1009,8 +1009,8 @@ fn the_caps_of_a_sweep_stand_at_the_paths_stations() {
         for (piece, want) in m.faces.walls.iter().zip(&kinds) {
             let got: Vec<_> = piece[0]
                 .iter()
-                .map(|w| match *w {
-                    scx_make::Wall::Face(f) => kind(&m.body, f),
+                .map(|w| match w {
+                    scx_make::Wall::Face(f) => kind(&m.body, *f),
                     other => panic!("{name}: {other:?}"),
                 })
                 .collect();

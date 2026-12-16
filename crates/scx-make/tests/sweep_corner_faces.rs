@@ -66,13 +66,14 @@ fn plane() -> Frame {
 fn named(f: &SweepFaces) -> (BTreeSet<FaceId>, Vec<FaceId>) {
     let mut all: BTreeSet<FaceId> = f.start.iter().chain(f.end.iter()).copied().collect();
     for w in f.walls.iter().flatten().flatten() {
-        match *w {
+        match w {
             Wall::Face(x) => {
-                all.insert(x);
+                all.insert(*x);
             }
             Wall::Split { before, after } => {
-                all.extend([before, after]);
+                all.extend([*before, *after]);
             }
+            Wall::Pieces(fs) => all.extend(fs.iter().copied()),
             Wall::OnAxis | Wall::Buried => {}
         }
     }

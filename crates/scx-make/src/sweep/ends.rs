@@ -332,14 +332,19 @@ fn carried(
         for lp in side {
             let mut row = Vec::with_capacity(lp.len());
             for w in lp {
-                row.push(match *w {
+                row.push(match w {
                     Wall::OnAxis => Wall::OnAxis,
                     Wall::Buried => Wall::Buried,
-                    Wall::Face(f) => Wall::Face(map(f).ok_or_else(lost)?),
+                    Wall::Face(f) => Wall::Face(map(*f).ok_or_else(lost)?),
                     Wall::Split { before, after } => Wall::Split {
-                        before: map(before).ok_or_else(lost)?,
-                        after: map(after).ok_or_else(lost)?,
+                        before: map(*before).ok_or_else(lost)?,
+                        after: map(*after).ok_or_else(lost)?,
                     },
+                    Wall::Pieces(fs) => Wall::Pieces(
+                        fs.iter()
+                            .map(|&f| map(f).ok_or_else(lost))
+                            .collect::<Result<_, _>>()?,
+                    ),
                 });
             }
             piece.push(row);

@@ -238,6 +238,15 @@ impl Face<'_, Finished> {
     pub fn bounding_box(self) -> Option<Extent3d> {
         face_box(self.at.t, self.rec, Finished::look(self.at.body).resolution)
     }
+
+    /// A box holding the face's surface over its uv region, not grown by any accuracy or
+    /// the resolution (the box [`Face::bounding_box`] grows); `None` for a face that reaches
+    /// infinity or cannot be enclosed. For a test of the face's own size, as a rebase's
+    /// preview reads it (row `PF2790`).
+    #[must_use]
+    pub fn surface_box(self) -> Option<Extent3d> {
+        SurfaceBox::of(self.rec).get()
+    }
 }
 
 impl Edge<'_, Finished> {
@@ -250,6 +259,15 @@ impl Edge<'_, Finished> {
             self.geom,
             Finished::look(self.at.body).resolution,
         )
+    }
+
+    /// A box holding the edge's curve over its interval, not grown by any accuracy or the
+    /// resolution (the box [`Edge::bounding_box`] grows); `None` for a collapsed edge or a
+    /// curve that cannot be enclosed. For a test of the edge's own size, as a rebase's
+    /// preview reads it (row `PF2790`).
+    #[must_use]
+    pub fn curve_box(self) -> Option<Extent3d> {
+        curve_box(self.geom)
     }
 }
 

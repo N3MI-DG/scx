@@ -295,6 +295,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 - [`countersink-on-tangent-plane-sub-res-wall-silent`](#countersink-on-tangent-plane-sub-res-wall-silent): a countersunk hole sketched a hair inside a large cylinder's side leaves a wall thinner than the resolution over its rim with no warning.
+- [`law-round-closed-shell-invalid`](#law-round-closed-shell-invalid): a closed inward shell of a cone whose rim has a varying rolling-ball law round gives the right volume in a body that fails solidcore's own check.
+
+- [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 
 ## Wrong solids
 
@@ -2532,6 +2535,15 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
 
+### `parameter-line-knot-meeting-sliver`
+
+**The exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.** `parameter_line::extract` (solidcore-nurbs) computes each crossing's parameter `(knot - a) / d` by direction and cuts at every distinct value. A line that passes through the point where a `u` knot meets a `v` knot gets two values when either knot is a few ulps off its even value, as an offset's net divides its box (scx's net of the thickened hill in `scx-offset` `thicken_off_iso`: `v` knot 0.37500000000000017, the diagonal `u = 1 - t, v = 1/4 + t/2` crossing `u = 0.75` at t = 0.25 and that knot at 0.25000000000000033).
+- The truth: on a polynomial net the restriction is smooth across the meeting (one break there, of the patch's continuity); a piece 3.3e-16 long has no geometry, and its Bézier controls, formed over an interval of a few ulps, are noise.
+- solidcore (45f4a1dfd5): the same code (cuts at every distinct parameter; only two crossings of one direction rounding together are refused). Not run on such a line: the pin's thicken fits the rim's image (its net along the line is an approximated curve of 80 knots, no sliver) and does not reach `extract` here. Read from the code.
+- scx: crossings of the two directions within their rounding (`CROSSING_ULPS`) are one cut (PF4845). Before, the thickened diagonal hill's rim image and its ruled wall carried the sliver and failed the Full check (`CurveShape` InnerPoles, `SurfaceFlaw` Crease at knot 0.25).
+
+Evidence: research 88, "PF4845 as built". Current pin, by reading.
+
 ### `self-crossing-outline-extruded`
 
 **An outline whose cubic crosses its own closing line is extruded as drawn: its lobe is counted negative.** SolidCraft sc-911 [83] (`io svg::tests::imported_cubic_outlines_extrude_to_valid_solids`, path h): its second cubic `C 900 1450, 1100 1600, 1000 1499.99` leaves (1000, 1500) and crosses the closing line `L200 1500` twice, at x 999.979 and x 977.768 (SVG px), so the outline crosses itself in a lobe about 22 px (5.9 mm) wide. Moving the end to 1500.01 or 1500 still crosses at x 977.8.
@@ -4066,4 +4078,51 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 45f4a1dfd5, release probe of `offset_solid`): refuses, Status 1001. The same corners in a pocket (one rim) build at the closed form (#33289's `tube_pinch`).
 - scx: builds the closed form, Full-clean, 8 horn patches (row PF4824; `scx-offset` `round_corner_pinch::a_windows_round_corners_grown_by_their_radius`). Recorded beyond the pin as row PF4832 (X).
 - Evidence: research 88, "PF4824 as built (12-16, area-offset-pinch-2)" and "PF4833, PF4825, PF4832 as built (12-16, area-dimple-ssi-1)".
+
+### `law-round-closed-shell-invalid`
+
+**A closed inward shell of a cone whose top rim has a varying rolling-ball law round gives the right volume, in a body that fails solidcore's own check.**
+
+- Input: SolidCraft's `shell_regressions` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged`. A cone runs from r 2 at z 0 to r 1 at z 3. Its top rim is rounded by a degree-1 rolling-ball radius law, 0.14 / 0.28 / 0.14 (knots 0 0 0.5 1 1) from the rim's vertex. It is then shelled 0.12 inward with no face open.
+- Truth: the inward offset of a rolling-ball round is the round about the same ball centres, with radius less the wall. The rounded solid holds 21.964164063 and its cavity 16.963968498, so the hollow is 5.000195565. Each figure is a meridian-section integral (the corner triangle less the union of the ball sections), converged to 1e-9.
+- solidcore (pin 45f4a1dfd5, kernel run alone, `Contract::Closed`): 5.000196 in two shells, which its check refuses (`check(CheckLevel::All)` not valid). Under `Contract::Proved` it refuses the input (`NotSolidBecause(PointersInvalid)`). SolidCraft at the pin refuses the shell, naming the lost cavity.
+- scx: 5.000195565 in two shells. The Full check finds nothing, and its undecided list holds only the law pieces' crease, as for the input round. The wall is 0.12 at the law's 0.14 and 0.28 stations (`crates/scx-offset/tests/closed_shell_no_cavity.rs`).
+- Row: PF4819.
+- Evidence: research 88, "PF4819 as built (12-16, area-law-shell-1)".
 - Seen: pin 45f4a1dfd5.
+
+### `touch-within-zone-union-not-manifold`
+
+**Uniting a block, a pin (cylinder or cone) and a rib whose side the pin's wall touches within the resolution along a line, the pin's union is not manifold, and an offset of the block's bottom then refuses (`Argument`).**
+
+- Input: the PF111 rib and pin (`scx-local` tests `block_on_pins`, `block_on_a_cone_beside_a_leaning_rib`): a 4 x 4 x 1 block over z 0..1; a pin r 0.07 over z -0.14..0 with its wall `k` resolutions off the rib's side x = 1 (k 0 to 1), or a cone r 0.07 narrowing by 0.02 over 0.15 whose generator stands `k` resolutions off a rib leaning to follow it; the bottom offset by d 0.07, -0.05, -0.5 (cylinder) or 0.07, -0.05, -0.1 (cone).
+- Truth (closed form, cylinder): `16 (1 + d) + (0.14 - d)(0.8 + pi r^2)`, one solid; cone: the union of the same operands with the block's bottom at the moved plane (an independent boolean of exact operands), one solid.
+- solidcore (pin 45f4a1dfd5, all fixes, release probe): the union has 14 faces and 29 edges and `check_solid` reads it NotManifold; `offset_faces` refuses `Argument` under Proved and Closed at every d for k 0 to 1 (also on a10f65bfd5). At k 2 and 20 it builds the closed form. The refusals cost 13.1M (cylinder) and 12.3M (cone) instructions:u per op.
+- scx: the union reads the touch as one four-fin line, a valid solid; the replace builds every case to the closed form or the union's volume (cylinder rel error under 1e-9, cone exact), class Solid (row PF3021).
+- Row: PF4842 (X).
+- Evidence: research 88, "PF3021 as built (12-16, area-replace-record-2)".
+- Seen: pin 45f4a1dfd5.
+
+### `offset-leaning-hole-through-both-sides-refused`
+
+**A leaning hole near a block's side, widened by 4 so that it breaks through the side at both the top and the bottom, is refused by solidcore's face offset.**
+
+- Input: scx-offset `crossing_lenses` `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse` (`leaning_hole(3.0)`: a 9000 block with a leaning hole of radius 3 near its side), the hole's face offset by -4 with `Join::Extend`.
+- Truth: the block less the leaning hole of radius 7, `leaning_hole_volume(7.0)` = 7560.56977396558 (closed-form sections by Gauss quadrature; a 200k-step midpoint sum agrees), one solid.
+- solidcore (pin 22d4cd3e4c): refuses. At widenings 1 and 2.5, where the hole reaches only the top's side, it builds the closed form to 1e-9.
+- scx: 7560.569773965774, the closed form to 1e-9, class Solid (the grown hole breaks through the side, `scx_offset::breakthrough`).
+- Row: PF4854 (beyond pin on that row's case).
+- Evidence: research 88, "PF4854 as built (12-16, area-offset-breakthrough-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `hair-wedge-just-over-resolution-empty`
+
+**A cube cut by a plane a hair steep through its top's middle comes back empty when the wedge it leaves is a little thicker than the resolution at its end.**
+
+- Input: the cube (-5,-5,-10)-(5,5,0) less the block (-20,-20,-30)+(40,40,30) turned atan(s) about x, so its top is z = s·y (the pin's #33546 test `a_wedge_a_hair_steep_is_cut_or_empty_never_refused`), for s just over 2e-6.
+- Truth (closed form): the wedge under the half of the top where y < 0, volume 125 s, 5 s thick at its end. At s = 2.0000001e-6 and 2.000001e-6 it is 1.00000005e-5 and 1.000005e-5 thick there, above the 1e-5 resolution, so it stays (Brett 12-10, ruling (e): nothing at or above the resolution is removed).
+- solidcore (pin 22d4cd3e4c, all fixes, release probe): empty (`None`) up to and including s = 2.000001e-6. It builds the wedge, manifold and at 125 s, from 2.00001e-6 on.
+- scx: empty, with a FeatureRemoved warning and a record, up to s = 2e-6, where the wedge is no thicker than the resolution and its faces are within the coincidence reach (PF4881). From 2.0000001e-6 on it builds the exact wedge, at 125 s.
+- Row: PF4898 (X).
+- Evidence: research 88, "PF4881 as built (12-16, area-hair-wedge-1)".
+- Seen: pin 22d4cd3e4c.

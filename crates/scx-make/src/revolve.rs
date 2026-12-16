@@ -83,7 +83,7 @@ pub enum Turn {
 }
 
 /// What one profile segment revolved to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wall {
     /// The segment lies on the axis: it sweeps no face.
     OnAxis,
@@ -103,6 +103,26 @@ pub enum Wall {
         /// The part from the touch to the segment's end.
         after: FaceId,
     },
+    /// More than two faces: a sweep's bend cut (module `sweep::bent`) leaves the segment in
+    /// pieces on a side, each piece its own face named by the segment, as the pin's
+    /// `smlib_sweeps::halves_across` names each piece of the cut by the profile piece it lies
+    /// on (any number of faces a segment); the side nearer the path first, each side's in the
+    /// order its loop runs. A revolve itself never names one.
+    Pieces(Vec<FaceId>),
+}
+
+impl Wall {
+    /// The wall's faces in order: none on the axis or buried, the one face, a split's
+    /// `before` then `after`, or the pieces'.
+    #[must_use]
+    pub fn faces(&self) -> Vec<FaceId> {
+        match self {
+            Wall::OnAxis | Wall::Buried => Vec::new(),
+            Wall::Face(f) => vec![*f],
+            Wall::Split { before, after } => vec![*before, *after],
+            Wall::Pieces(fs) => fs.clone(),
+        }
+    }
 }
 
 /// The faces of a [`revolve`], by role.
@@ -1813,7 +1833,10 @@ impl<'p, 'd> Build<'p, 'd> {
         }
         for (w, same) in walls.iter_mut().zip(&self.plan.shared) {
             for &(i, of) in same {
-                let wall = *w.get(of).ok_or(MakeError::Defect(Defect::Interval))?;
+                let wall = w
+                    .get(of)
+                    .cloned()
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
                 *w.get_mut(i).ok_or(MakeError::Defect(Defect::Interval))? = wall;
             }
         }

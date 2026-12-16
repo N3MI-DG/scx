@@ -379,6 +379,37 @@ impl EdgeLaw {
             .then_some(first)
     }
 
+    /// The same law with its first value at the vertex `from` instead, unplaced: a law read
+    /// off a body's round and asked again on the edge an edit made in its place (an offset's
+    /// moved rim, row `PF4819`).
+    #[must_use]
+    pub fn starting_at(mut self, from: VertexId) -> Self {
+        self.from = from;
+        self.place.clear();
+        self
+    }
+
+    /// The same law run the other way along its edge, unplaced: its last value first, each
+    /// piece's Bernstein values in reverse and its breaks mirrored (`b -> 1 - b`), so its value
+    /// at share `s` is this law's at `1 - s`. The start vertex is kept; give the other end
+    /// with [`EdgeLaw::starting_at`].
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        self.values.reverse();
+        let n = self.count;
+        for row in &mut self.values {
+            if let Some(used) = row.get_mut(..n) {
+                used.reverse();
+            }
+        }
+        self.breaks.reverse();
+        for b in &mut self.breaks {
+            *b = 1.0 - *b;
+        }
+        self.place.clear();
+        self
+    }
+
     /// The vertex the first value is at.
     #[must_use]
     pub const fn from(&self) -> VertexId {
@@ -1253,5 +1284,35 @@ mod tests {
     fn a_size_carries_no_law_storage() {
         assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
         assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
+    }
+
+    /// A law run the other way is its own mirror (row `PF4819`): pieces and values reversed,
+    /// breaks at `1 - b`, the same corners; twice, the law itself; `starting_at` moves only
+    /// the start vertex.
+    #[test]
+    fn a_reversed_law_is_the_mirror_of_the_law() {
+        use scx_brep::VertexId;
+        use scx_num::units::Length;
+        use scx_surface::blend::{LawRound, Measure};
+        let mm = Length::from_mm;
+        let (v0, v1) = (VertexId::from_raw(0), VertexId::from_raw(1));
+        let law = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            1,
+            &[0.0, 0.0, 0.25, 1.0, 1.0],
+            &[mm(0.1), mm(0.3), mm(0.2)],
+            v0,
+        )
+        .unwrap();
+        let back = law.clone().reversed();
+        assert_eq!(back.breaks(), &[0.0, 0.75, 1.0]);
+        assert_eq!(back.values(0), &[0.2, 0.3]);
+        assert_eq!(back.values(1), &[0.3, 0.1]);
+        assert_eq!(back.corner(1), law.corner(1));
+        assert_eq!(back.from(), v0);
+        assert_eq!(back.clone().reversed(), law);
+        let moved = back.starting_at(v1);
+        assert_eq!((moved.from(), moved.values(1)), (v1, &[0.3, 0.1][..]));
     }
 }

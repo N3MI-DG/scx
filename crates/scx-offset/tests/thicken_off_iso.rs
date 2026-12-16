@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, UseGeom};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_check::{Class, Scope, Undecided};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_make::{BodyKind, Bound, SplineBody, SplineEdge, SplineFace, SplinePcurve};
 use scx_mass::{RelAccuracy, volume};
@@ -24,7 +24,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{Join, Thicken, thicken};
 use scx_surface::{Plane, Surface};
 
@@ -130,15 +130,59 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-fn sound(b: &Brep) {
-    let class = scx_check::check(
-        b,
-        &mut PlainCx::new().cx(&Document::default()),
-        Scope::Import,
-    )
-    .unwrap()
-    .class;
-    assert_eq!(class, Class::Solid);
+/// `b` checked in full: a solid with no finding. The face pairs whose crossing the check
+/// cannot settle (`Undecided::SsiRefused`, the walls against the nets) are the only items
+/// left undecided; they are owed under Sample (PF4322). The diagonal's image once carried a
+/// sliver piece a few ulps long where the line crosses a knot of each direction, its poles
+/// noise (`CurveShape`, `SurfaceFlaw` on the wall; PF4845).
+fn sound(name: &str, b: &Brep) -> scx_check::Findings {
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+    assert_eq!(r.class, Class::Solid, "{name}");
+    assert!(r.list.is_empty(), "{name}: {:?}", r.list);
+    assert!(
+        r.undecided
+            .iter()
+            .all(|u| matches!(u, Undecided::SsiRefused { .. })),
+        "{name}: {:?}",
+        r.undecided
+    );
+    r
+}
+
+/// The knot values of `b`'s edge curves and face nets, each group a few ulps long or more:
+/// none is a sliver (PF4845).
+fn no_sliver_spans(name: &str, b: &Brep) {
+    let sliver = |knots: &[f64]| {
+        knots
+            .windows(2)
+            .any(|w| w[0] < w[1] && w[1] - w[0] <= 64.0 * f64::EPSILON * w[1].abs().max(1.0))
+    };
+    for e in b.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(c),
+            ..
+        } = e.shape()
+        {
+            assert!(
+                !sliver(c.knots()),
+                "{name}: edge {:?} {:?}",
+                e.id(),
+                c.knots()
+            );
+        }
+    }
+    for f in b.faces() {
+        if let Surface::Nurbs(n) = f.surface() {
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                assert!(
+                    !sliver(n.knots(axis)),
+                    "{name}: face {:?} {:?}",
+                    f.id(),
+                    n.knots(axis)
+                );
+            }
+        }
+    }
 }
 
 /// The volume swept by the normals of `s` from height 0 to `t` (negative against the natural
@@ -207,7 +251,9 @@ fn a_hill_trimmed_on_a_diagonal_thickens_out_and_in() {
         ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
     ] {
         let made = thick(&sheet, how);
-        sound(&made);
+        // exact images: nothing left undecided either (the sliver also left a pair unsettled)
+        assert!(sound(name, &made).undecided.is_empty(), "{name}");
+        no_sliver_spans(name, &made);
         assert_eq!(made.faces().len(), 6, "{name}");
         let want = steiner(&s, t, diagonal, 16);
         // the net is within its aim (half the zone) of the offset over the area (about 60)
@@ -242,7 +288,8 @@ fn a_hill_trimmed_on_a_spline_pcurve_thickens_out_and_in() {
         ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
     ] {
         let made = thick(&sheet, how);
-        sound(&made);
+        sound(name, &made);
+        no_sliver_spans(name, &made);
         assert_eq!(made.faces().len(), 6, "{name}");
         let fitted = made
             .faces()
@@ -289,7 +336,8 @@ fn a_hill_cut_by_a_plane_thickens_out_and_in() {
         ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
     ] {
         let made = thick(&sheet, how);
-        sound(&made);
+        sound(name, &made);
+        no_sliver_spans(name, &made);
         assert_eq!(made.faces().len(), 6, "{name}");
         let want = steiner(&s, t, cut, 16);
         close(name, vol(&made), want, 1e-6 * 60.0);
