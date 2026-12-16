@@ -130944,6 +130944,34 @@ curve (it alternated, leaving runs of the two curves that did not meet: Intersec
 - [42] (PF4747): adapter-only (coordinator ruling A 12-16). scx opens the mouth (PF2786) where the pin keeps the pinch.
   Test scx-boolean `mouth_at_walls_end`. SolidCraft item in swap-time-solidcraft.md "sc-911 G26 [42]".
 
+## PF4704 as built (12-16, area-sc911-mesh-2): faceted groups as the pin does
+
+**What failed.** SolidCraft's `a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets`
+(G14 [179]) wants 18 faces; after PF4610 scx's faceted body had 20. Each cap is a square
+annulus round the 12-gon hole, and scx's growth split it in two. Its no-pinch rule refused a
+triangle that would give the growing face a second wedge at a corner it already had. Where
+the growth met itself round the annulus, two triangles each waited for the other and were
+never retried, so they seeded a second coplanar face.
+
+**Pin route.** The pin's `faceted::build` has no such rule. A face is the run of triangles
+reached through shared sides that lie within its seed's plane and face the same way.
+`faceted::face_loops` chains each face's boundary by turning round each boundary vertex
+through the face's own triangles to the boundary side that leaves it. A loop ends at its
+first vertex. scx now does the same: `grow` drops `pinches` (and the corner marks it read),
+and `loops` turns through the face's triangles (`leaving`) instead of taking the first
+boundary side from the vertex. Plane test and turn stay scx's (resolution, exact orient2d);
+no tolerance changed. A face that really meets itself at a corner is now one face whose
+boundary passes that vertex twice, as in the pin. Before, it was split into two coplanar faces.
+
+**Route evaluation.** One route: the pin's grouping replaces the no-pinch growth. There is no
+merge pass on top. The two routes give the same faces wherever the no-pinch growth did not
+hold a triangle back. Where it did, the pin's route gives the face a user expects (one
+annulus, one top). Volume is unchanged; it is exact on both routes.
+
+Tests: `reconstruct.rs::a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets` now
+asserts 18 faces (was 18 to 20). New `faceted.rs::a_face_that_meets_itself_at_a_corner_is_one_face`:
+a 4 x 4 x 1 block with a 45 deg square pit whose corner lies on the top's front edge. Both
+triangle orders give 10 faces, volume 16 - 1/3, proven, every vertex on the body.
 ## PF4772 (PF4722 unit move 2 slice 2) as built (12-16, area-move-hlr-slice2): drop_coincident's spline rule in scx-hlr
 
 - `scx_hlr::outline::drop_coincident` now carries the pin's spline arm (solidcore-kernel `eval/outline/pieces.rs`
@@ -131177,3 +131205,35 @@ The row's "pin 6.0G" was the pin unioning scx's 1500-pole nets. On its own exact
   end to 1e-6 on the screen, and both its ends lie on a rim to 1e-9 (SolidCraft allows its 0.01 mm chords).
 - Ledger: `contact_splits` replaced (target named), `nearest_param` not needed.
 - retries: none. slow-downs: none (no code change). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4748 as built (12-16, area-blend-seam-1): a rim blends past where a neighbour's rim is only split (pin #32757)
+
+The pin's #32757 (merge 775d02e09b8) adds 552 lines to `blend/seam_pieces.rs`: eight new functions and five changed ones. They let a blend of one round form's rim, cut by a second form, run past the points where the second form's rim is split. The rim can be split by its seam, or at the plain start of a closed intersection curve, which the pin's Boolean leaves as a vertex.
+
+**Census first.** The PR's tests (`blend_seam_band.rs`, `issue_32240_tests.rs`) were ported to `crates/scx-blend/tests/rim_split_points.rs` and run on main before any change. scx built 67 of the 72 cases at the pin's closed-form volume (tolerance 1e-3 mm3):
+- all 23 of #32239's cases (a rim cut by a smaller cylinder);
+- all 33 of #32240's cases (rims cut by a ball);
+- 11 of 15 of #32241's cases (a ball pocket's rim cut by a bore).
+
+Two reasons cover most of the PR here:
+- scx's Boolean leaves no vertex at the plain start of a closed curve, so the split points the pin walks across do not occur.
+- Where a ball's seam cuts off a short piece of the rim, scx's `off_short_pieces` turns the seam to the widest gap the face's features leave (180 degrees on #32241). The pin turns it to the middle of the chain's longest edge (about 210 degrees). The result is the same: two rim edges and the same blend.
+
+**Ported.** `split_beside_end` (the end rule of `splits_beside`, solidcraft#21939) changes in two ways:
+- It asks whether the blend reaches the side edge's far end by distance (the pin's `reaches`, solidcraft#32239), not by the side edge's length.
+- It walks on across a seam split to the side edge's next piece, at most `SEAM_STEPS` (the pin's `SIDE_EDGE_CHAIN_STEPS`) pieces.
+
+The foot is scx's certified `Curve::invert_within`, where the pin takes a sampled closest point. A Budget and Stop are now threaded through `seam_splits`.
+
+**Not built, rows filed (P):**
+- `PF4802`: a chamfer 3 on #32241's pocket rim, at 4 of the 5 bore places. Its foot on the ball passes behind the bore and closes there, and it refuses with `Geom RunOut` from the crest cap, which `crest_at` builds for Circle sections only.
+- `PF4803`: #26082's rod tongue end rounded by the rod's radius, which should give a hemisphere. It refuses with `Trace StandsStill`.
+
+Both are `#[ignore]`d in the test file under their rows.
+
+**Ledger.** 13 rows of `solidcore::blend::seam_pieces`:
+- `reaches`: ported.
+- `far_end`, `section_cut`, `ball_turned_mid_chain`: replaced.
+- `join_point`, `across_split_point`, `ends_meet`, `on_ball`: not needed. scx's Boolean leaves no plain split vertex; a STEP body that carries one is not handled.
+- The five changed functions keep their state, with a note.
+
+retries: none. sampled: none (the pin's sampled foot is certified here). solidcore bugs: none. slow-downs: one foot on the chain edge's curve per side edge at a chain end that ends on a seam split (`// perf:` at the site); on the ported tests there is no change in the built cases. forgone: the pin's `section_cut` test of a ball piece; scx keeps its length test (they agree on every known case). pin-shape: none.
