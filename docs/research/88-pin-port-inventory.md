@@ -133052,6 +133052,27 @@ holds, `off_judge` leaves an IntoMaterial reading to the build (`None`), as the 
 Not ported: the rest of `plan` (`tangent_end`, `runs_under`, `goes_on`), so where the gate holds and the pin's plan
 does not, the pin's executives refuse what scx's build decides. Test: `wall_carried_down.rs`
 `a_round_under_a_taller_wall_builds_under_every_proofs_mode` (Prove, Defer, Sample at the closed form, 1e-6).
+## PF4724 16936 r5 #7 as built (12-16, area-move-blendsolve-8): the Sample mitre trace lands on the rails' crossing
+
+Case 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5 #7 refused `blend_mitre` under Sample; Prove and
+the pin build it. Each of its four turn mitres (rail_x not read) was traced from the side point toward the shared rails'
+crossing `c`, to end on A's shared row (v = -1). Both rounds are tangent to the shared face, so their nets meet nearly
+tangent at `c`: the trace came within 7e-4 mm of `c` at v = -0.9992, turned back short of the row and ran to a singular
+point (Miss). The general intersector's branch then reached the row only at that far end (off both rails), so no rib.
+
+Pin (instrumented recorder, 22d4cd3e4c): `calc_fillet_int_fillet_with_context` calls `srf_srf_intersection` from the
+other vertex (`c`, no end, two_pnts skipped); the general intersector over the natural domains returns the curve from
+the side point to `c` itself (ends equal to 1e-13): its trace ends on its table's boundary point (A's domain edge
+meeting B) by `TestPoint`.
+
+Built: `scx_ssi::two_point::between` takes `known`, the feet of a point on both surfaces on the end row; a step that
+holds and passes it lands on it (`on_span`, as a given end point). The Sample turn mitre gives `c` as that point where it
+lies on both nets to the tolerance; otherwise the row end is as before. 16936 r5 builds all four mitres on the trace.
+Prove unchanged. Test: scx-ssi `two_point::tests::a_curve_touching_its_end_row_lands_on_the_known_point_there` (a curve that comes to its
+known point and turns back 1e-3 short of the row: misses without it, lands with it).
+
+retries: none. sampled: none new (the trace is the existing MitreTwoPointTrace / TwoPointDirect arm). solidcore bugs:
+none. pin-shape: none. forgone: none.
 ## PF4890 as built (12-16): the step round of pin #30837 (area-step-round-1 slice 1)
 
 - **Case.** Pin #30837's Delete Face tests build a pocket + slot block, R5 on the slot's floor edge (its
@@ -133983,3 +134004,33 @@ case. Costs: not measured.
 Rebased on PF4958 (area-chorded-bool-3): `ring` joins by shape (PF4958) except where either piece is a chord of a
 chorded curve, which joins only a piece on the same curves. `Group::curves` / `Kept::curves` are back, filled only in
 a chorded boolean (`arrange`'s `curves` flag); an exact boolean builds no curve lists, as on main.
+## PF4997 / PF4702 as built (12-16)
+
+SolidCraft test `cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim` ([68]): after
+PF4608 the band less the sleeve builds 12 faces, 1 shell, volume 0.42186, contract proved,
+under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
+
+- Cause. SolidCraft plans the validity check's coarse mesh with `scx_tess::display_plan` under
+  `Proofs::Prove`. That plan leaves the pocket's four NURBS arc walls out, as
+  `Defect(Refinement)`.
+  - Each wall is a crescent between the rim and the chamfer edge. It is 9e-4 wide at the
+    straight walls and closes tangentially at the arc's apex.
+  - The rim's segment from the apex to the first point where the strip is a zone wide is kept
+    whole (`curved::unresolved`). That segment is 0.186 long, and its chord dips 0.0087 into a
+    strip at most 1.2e-4 wide.
+  - `side_folds` finds that the side folds, but the side is not cuttable. The centroids added
+    each round therefore fall onto the rim (v shrinks threefold a round), until the 32 rounds
+    end.
+- The pin. Its validity check counts faces on its mesher's plan, which is sampled. scx's
+  counterpart is the plan under Defer or Sample, and that plan meshes all 12 faces.
+- What was done.
+  - The [68] fix is an adapter item: the coarse plan of the validity check is made under the
+    sampled plan, as the pin's is.
+  - The proved plan's refusal is PF5048 (tier L).
+- Test (PF4702). `scx-boolean` `band_less_debossed_sleeve`, on the two operands SolidCraft
+  hands the boolean, saved as records in `tests/data/pf4702`:
+  - 12 faces, one solid, one shell, volume in SolidCraft's bounds, contract proved, under
+    Prove and Sample;
+  - the coarse plan whole under Defer and Sample;
+  - the proved plan whole, ignored until PF5048.
+- Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.

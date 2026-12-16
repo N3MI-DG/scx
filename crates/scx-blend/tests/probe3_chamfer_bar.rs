@@ -1,0 +1,62 @@
+// Written for solidcorex. Apache-2.0.
+//! Pin #29384 (chamfer: a chamfer as wide as a thin wall no longer deletes a part joined on top
+//! of it), the pin's own case (T-5609 of SolidCraft's `kernel-solidcore` tests).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_precision_loss
+)]
+
+use scx_brep::Brep;
+
+use crate::probe3_support::{at, block, chamfer, cut, edge_at, inside, mm, union, vol, with_cx};
+
+fn cylinder(base: [f64; 3], r: f64, h: f64) -> Brep {
+    with_cx(|cx| {
+        scx_make::cylinder(&at(base), mm(r), mm(h), cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A thin tube (walls 4 to 5, 10 high) with a bar joined across its top: the bar rests on the
+/// rim.
+fn tube_with_a_bar_on_top() -> Brep {
+    let tube = cut(
+        &cylinder([0.0; 3], 5.0, 10.0),
+        &cylinder([0.0, 0.0, -1.0], 4.0, 12.0),
+    );
+    union(&tube, &block([-4.3, -2.4, 10.0], [8.6, 1.6, 4.0]))
+}
+
+/// #29384, the pin's `chamfer_never_removes_a_joined_bar` (SolidCraft's
+/// `crates/kernel-solidcore/src/tests.rs`, T-5609): a chamfer of the tube's outer top rim
+/// (the edge through (0, 5, 10)) narrower than the wall builds with the bar joined on the rim
+/// kept; one as wide as the wall (or wider) leaves the bar touching the tube along a line and
+/// is refused naming why, never built with the bar taken away.
+///
+/// The pin asserts for d in 0.5 and 0.99: the body's top is still z = 14, the point
+/// (0, -1.6, 12) in the bar is inside, and the volume is below the body's and above it less the
+/// triangle d^2/2 round the rim (`0.5 d^2 2 pi 5`); for d in 1.0 and 1.2 an error saying "would
+/// take off part of the body beyond its sheet" (scx's refusal is only asserted to be one).
+#[test]
+fn probe3_chamfer_never_removes_a_joined_bar() {
+    let body = tube_with_a_bar_on_top();
+    let before = vol(&body);
+    let rim = edge_at(&body, [0.0, 5.0, 10.0]);
+    for d in [0.5, 0.99] {
+        let b = chamfer(&body, &[rim], d).unwrap_or_else(|e| panic!("{d}: {e}"));
+        let top = b.vertices().map(|v| v.point().z).fold(f64::MIN, f64::max);
+        assert!((top - 14.0).abs() < 1e-6, "{d}: the bar is gone: top {top}");
+        assert!(inside(&b, [0.0, -1.6, 12.0]), "{d}: the bar is gone");
+        let most = 0.5 * d * d * 2.0 * std::f64::consts::PI * 5.0;
+        let v = vol(&b);
+        assert!(v < before && v > before - most, "{d}: {v} of {before}");
+    }
+    for d in [1.0, 1.2] {
+        let made = chamfer(&body, &[rim], d);
+        assert!(made.is_err(), "{d}: built, the pin refuses it");
+    }
+}

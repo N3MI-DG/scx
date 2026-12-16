@@ -49,6 +49,8 @@ scx-record = { path = "../scx-record" }
 scx-local = { path = "../scx-local" }
 # The mesh of a round that closes to a point (PF535).
 scx-tess = { path = "../scx-tess" }
+# The drafted boss of the probe3 tests: a tapered extrusion (#27335).
+scx-taper = { path = "../scx-taper" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 

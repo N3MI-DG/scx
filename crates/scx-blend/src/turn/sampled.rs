@@ -144,9 +144,10 @@ pub(super) fn first_meeting(
 /// threshold for touching nets is its rounding (`EFF_ZERO_RAD`), not the march's thousandth of
 /// a radian, so a rib whose nets meet nearly tangent at the side point (a crease's chamfers,
 /// `creased_island`) is traced where the march declines. `None` where the rails do not cross
-/// within `reach`, a foot is undecided, the trace does not reach A's shared row or its end
-/// there stands off a shared rail by more than `reach`; the budget's
-/// and the stop's refusals ride in the value, refused by the caller as the Prove arm's.
+/// within `reach`, a foot is undecided, the trace neither reaches A's shared row nor lands on
+/// the rails' crossing there (where that is on both nets), or its end there stands off a
+/// shared rail by more than `reach`; the budget's and the stop's refusals ride in the value,
+/// refused by the caller as the Prove arm's.
 // the fork's arm returns its result (research 105 §4, L7); the search's refusal is the value's
 #[allow(clippy::unnecessary_wraps)]
 pub(super) fn two_point_mitre(
@@ -162,7 +163,7 @@ pub(super) fn two_point_mitre(
         Ok(None) => return Ok(lic.unproved(Ok(None))),
         Err(e) => return Ok(lic.unproved(Err(e))),
     };
-    let [(x, from), (c, _)] = ends;
+    let [(x, from), (c, at_c)] = ends;
     // the rib ends on the pin's X where it is read (row PF4598): the one ball both rounds
     // hold, as the pin's `calc_rail_int_rail_with_solvers` solves it; beside a fold the
     // shared rails run nearly together and their fitted crossing `c` stands off it
@@ -177,14 +178,19 @@ pub(super) fn two_point_mitre(
         )
     } else {
         // else it ends where it reaches A's shared row, as the intersector's branch is cut
-        // there (`traced_mitre`), `c` only heading the trace
+        // there (`traced_mitre`), `c` heading the trace; where `c` lies on both nets to the
+        // tolerance it is the pin's tsect point on that row (A's domain edge meeting B), which
+        // the pin's trace ends on by `TestPoint`: the nets, both tangent to the shared face
+        // there, meet nearly tangent at `c`, and the curve may pass within the widened
+        // tolerance of it and turn back short of the row (16936 r5, row PF4724)
         let row = Row {
             side: 0,
             axis: 1,
             at: n.row_a,
         };
+        let known = (n.s[0].point(at_c[0]).distance(n.s[1].point(at_c[1])) <= tol).then_some(at_c);
         two_point::between(
-            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, c, row, tol, budget, stop,
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, c, row, known, tol, budget, stop,
         )
     };
     let traced = match traced {
