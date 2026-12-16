@@ -1080,6 +1080,8 @@ pub(crate) fn interferences(
         }
         let unnamed = unnamed_crossings(ops, &touched, found, budget, stop)?;
         found.contacts.extend(unnamed);
+        let on_lying = touches_on_lying(ops, found, budget, stop)?;
+        found.contacts.extend(on_lying);
         // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
         let held: BTreeSet<(Side, VertexId)> = found
             .contacts
@@ -1143,6 +1145,67 @@ pub(crate) fn interferences(
     found.touched = touched;
     found.readings = readings;
     Ok(found)
+}
+
+/// A touch of an edge on a face within coincidence of another edge of the same side lying on
+/// that face (PF4608): the touch is on that edge too, as the pin classifies the point against
+/// its own body's topology (`IIREdgeBrep`, an `Edge` point within the edge's tolerance) and
+/// splits the edge there. A tangent hit of `e` (side `s`) inside face `f` (the other side)
+/// within coincidence of a stage-2 span of `g` (side `s`, `g` not `e`) on `f` adds a touching
+/// contact of `g`, at the hit's foot on it, with `f`; stage 3 merges it with the hit, so `g`'s
+/// lying piece is cut at the touch and the touch is on the kept pieces' boundary. A pocket's
+/// chamfer edge rising to the rim it is chamfered up to, `6.5e-7` under the band the rim lies
+/// on: the touch on the band was on the chamfer edge alone, inside the rim's lying piece, and
+/// the build refused it as no lone point (`NonManifold`).
+///
+/// perf: a pass over the tangent edge-face contacts; per such contact, one foot per span of its
+/// side on its face.
+fn touches_on_lying(
+    ops: Operands<'_>,
+    found: &Found,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Contact>, BooleanError> {
+    let mut out = Vec::new();
+    for c in found.contacts.iter().filter(|c| c.tangent) {
+        for (side, [mine, theirs]) in [
+            (Side::A, c.members),
+            (Side::B, [c.members[1], c.members[0]]),
+        ] {
+            let (On::Edge { edge: e, .. }, On::Face { face: f, .. }) = (mine.on, theirs.on) else {
+                continue;
+            };
+            let Some(ed) = ops.of(side).edge(e) else {
+                continue;
+            };
+            for s in found
+                .spans
+                .iter()
+                .filter(|s| s.side == side && s.face == f && s.edge != e)
+            {
+                stop.check()?;
+                let Some(gd) = ops.of(side).edge(s.edge) else {
+                    continue;
+                };
+                let reach = ops.coincidence(recorded(gd.accuracy()), recorded(ed.accuracy()));
+                let Some(foot) = edge_foot(gd, side, mine.point, reach, budget, stop)? else {
+                    continue;
+                };
+                if foot.distance > reach || !(s.t.min() <= foot.t && foot.t <= s.t.max()) {
+                    continue;
+                }
+                let on = Member {
+                    on: On::Edge {
+                        edge: s.edge,
+                        t: foot.t,
+                    },
+                    point: foot.point,
+                };
+                out.push(Contact::of(side, on, theirs, reach, true).owing(foot.owed, side, s.edge));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The crossings no edge-face hit names (PF1876): an edge `e` lying on a face `f` of the other
