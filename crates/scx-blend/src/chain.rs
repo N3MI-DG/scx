@@ -1342,7 +1342,9 @@ pub(crate) fn measure_chain(
 /// links joined to the one before only by a split, a vertex where the next link carries the
 /// same curve on between the same two faces past a seam's end or a bare vertex
 /// ([`seam_step`]'s join, as [`side_chain`] steps across it). On a closed chain the last
-/// link's run carries on into the first's.
+/// link's run carries on into the first's, and a closed chain that is all one run (a ring
+/// split only by seams, as a sphere's and a cylinder's intersection loop) keeps one run per
+/// link: it has no middle of its own.
 pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
     let links = chain.links();
     let joined = |k: usize, next: usize| -> bool {
@@ -1366,7 +1368,13 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
             _ => runs.push(vec![k]),
         }
     }
-    if chain.is_closed() && runs.len() > 1 && joined(links.len() - 1, 0) {
+    if chain.is_closed() && joined(links.len() - 1, 0) {
+        if runs.len() == 1 {
+            // a ring that only splits part: a run with no ends, so no middle of its own. Its
+            // links keep their own readings, and the closed chain's own rules (pin #25530's
+            // narrowest station, #30528) measure it, as the pin does
+            return (0..links.len()).map(|k| vec![k]).collect();
+        }
         let first = runs.remove(0);
         if let Some(last) = runs.last_mut() {
             last.extend(first);
