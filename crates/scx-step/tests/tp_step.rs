@@ -10002,14 +10002,6 @@ fn a_box_on_lines_held_from_1_km_is_the_box() {
     near(vol(&far), 6000.0);
 }
 
-fn cross3(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 /// Pin `a_ball_less_a_wedge_through_its_spheres_poles_keeps_its_part` (#32465, solidcraft
 /// #31934): a ball whose centre is on an edge of a block, less the block's part of it: what is
 /// left once a wedge of angle `w` about one of the ball's diameters is taken out, (1 - w / 2 pi)
