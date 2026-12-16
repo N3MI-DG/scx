@@ -320,6 +320,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-record",
  "scx-ssi",
  "scx-surface",
 ]
