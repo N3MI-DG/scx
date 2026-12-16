@@ -41,11 +41,13 @@
 //! the end test's low-degree tangent case, the analytic replacement of NURBS curves that are
 //! lines or arcs (`CreateAnalyticCurve`), the pin's polar box for the coincidence split (here
 //! the tangents' turn at six points), its seam test when merging split parts (here equal
-//! meetings are given once), and the passes [`combine`] leaves out.
+//! meetings are given once; the parts are joined as the pin joins them), and the passes [`combine`] leaves out.
 
 mod combine;
 
 use scx_algo::geom::line::line_line_closest_point;
+use scx_algo::global_solve::{Accumulator, Join, Operation, SolveOptions};
+use scx_algo::solution::{Solution, SolutionEnd, SolutionKind, SortKey};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -56,10 +58,11 @@ use scx_num::tol::are_same;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use self::combine::Sol;
+use self::combine::{Sol, natural};
 use super::{Pair, Ranged, Route, Search};
 use crate::proximity::{hull_breaks, piece_points, steer_foot};
 use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
+use crate::shape_check::Named;
 use crate::{Curve, CurveError};
 
 /// The pin's curve-cache angular tolerance, in degrees: the most a leaf turns
@@ -841,21 +844,50 @@ impl Search<'_, '_> {
         Ok(out)
     }
 
-    /// The pin's `merge_split_solutions`: the parts' answers, sorted by parameters, and more
-    /// work needed unless the leading run of ranges covers all of either range of `ivl`.
+    /// The pin's `merge_split_solutions`: the parts' answers added one by one to a sorted list
+    /// as the pin's `MergeSolver` adds them (`add_sorted_solution` by all parameters, touching
+    /// ranges joined: [`Accumulator::add_sorted`] with [`Join::Touching`]), so that ranges that
+    /// touch or overlap become one, a point at or inside a range is taken into it, and
+    /// duplicates (parameters within a ten-thousandth of the curves' natural intervals) are
+    /// given once; and more work needed unless the leading run of ranges covers all of either
+    /// range of `ivl`. The pin skips a point named at the wrong end of a closed seam; here a
+    /// point that is one meeting with a point already taken is skipped ([`Search::same`]
+    /// names seams both ways).
     fn merged(&self, parts: Vec<Coincidence>, ivl: [Extent1d; 2]) -> Coincidence {
-        let mut out = Coincidence::default();
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        // the pin's MergeSolver reads the curves' natural intervals (`IdenticalSolutions`)
+        let objects = [
+            Some(Named(natural(a).unwrap_or(self.c[0].over))),
+            Some(Named(natural(b).unwrap_or(self.c[1].over))),
+        ];
+        // an intersection with no tolerance (`tolerance_3d = 0`): no best is kept
+        let mut sols = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+        let mut taken: Vec<Pair> = Vec::new();
         for part in parts {
             for x in part.points {
-                if !out.points.iter().any(|y| self.same(*y, x)) {
-                    out.points.push(x);
+                if taken.iter().any(|y| self.same(*y, x)) {
+                    continue;
                 }
+                taken.push(x);
+                let s = Solution::point(x.gap, x.t).with_objects(objects);
+                sols.add_sorted(&s, SortKey::ByAllParameters, Join::Touching);
             }
-            out.ranges.extend(part.ranges);
+            for [s, e] in part.ranges {
+                let r = Solution::range((s.gap, s.t), (e.gap, e.t)).with_objects(objects);
+                sols.add_sorted(&r, SortKey::ByAllParameters, Join::Touching);
+            }
         }
-        let key = |x: &Pair, y: &Pair| x.t[0].total_cmp(&y.t[0]).then(x.t[1].total_cmp(&y.t[1]));
-        out.points.sort_by(key);
-        out.ranges.sort_by(|x, y| key(&x[0], &y[0]));
+        let mut out = Coincidence::default();
+        let pair = |x: &SolutionEnd| Pair {
+            t: [x.param(0), x.param(1)],
+            gap: x.value,
+        };
+        for s in sols.solutions() {
+            match s.kind() {
+                SolutionKind::Range => out.ranges.push([pair(s.start()), pair(s.end())]),
+                _ => out.points.push(pair(s.start())),
+            }
+        }
         let mut run: Option<[[f64; 2]; 2]> = None;
         for [s, e] in &out.ranges {
             let (lo, hi) = (s.t[1].min(e.t[1]), s.t[1].max(e.t[1]));
@@ -922,9 +954,15 @@ impl Search<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use scx_num::extent1d::Extent1d;
+    use std::sync::Arc;
 
-    use super::{Pair, trimmed};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{Coincidence, Pair, trimmed};
+    use crate::Curve;
+    use crate::meetings::{Ranged, Search};
 
     fn e(a: f64, b: f64) -> Extent1d {
         Extent1d::new(a, b).unwrap()
@@ -959,5 +997,59 @@ mod tests {
         // all but a sliver of the first
         let short = 4.0 - 1e-13;
         assert_eq!(trimmed(whole, &[range([0.0, 0.5], [short, 1.5])]), None);
+    }
+
+    /// Row PF5053: the pin's `merge_split_solutions` adds the split parts' answers through
+    /// `add_sorted_solution` joining touching ranges. Ranges that touch on both curves become
+    /// one, a point at a range's end or inside it is taken in, a point apart stays, and a
+    /// duplicate point is given once. The joined run covers the first curve's whole range, so
+    /// no more work is needed; with the middle part missing, the run stops at the gap.
+    #[test]
+    fn split_parts_join_touching_ranges_and_take_in_their_points() {
+        let line = || {
+            let knots = vec![0.0, 0.0, 1.0, 1.0];
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (a, b) = (line(), line());
+        let whole = e(0.0, 1.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let search = Search {
+            c: [Ranged::new(&a, whole, 1e-5), Ranged::new(&b, whole, 1e-5)],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let at = |t: f64| Pair {
+            t: [t, t],
+            gap: 0.0,
+        };
+        let part = |points: Vec<Pair>, ranges: Vec<[Pair; 2]>| Coincidence {
+            points,
+            ranges,
+            more: true,
+        };
+        let parts = || {
+            vec![
+                part(vec![at(0.0), at(0.2)], vec![[at(0.0), at(0.375)]]),
+                part(vec![at(0.2)], vec![[at(0.375), at(0.625)]]),
+                part(vec![], vec![[at(0.625), at(1.0)]]),
+            ]
+        };
+        let joined = search.merged(parts(), [whole, whole]);
+        assert!(joined.points.is_empty(), "{joined:?}");
+        assert_eq!(joined.ranges.len(), 1, "{joined:?}");
+        assert_eq!(joined.ranges[0][0].t, [0.0, 0.0]);
+        assert_eq!(joined.ranges[0][1].t, [1.0, 1.0]);
+        assert!(!joined.more);
+        // the middle part gone: two ranges, the run stops at the gap, a point apart stays
+        let mut gapped = parts();
+        gapped[1] = part(vec![at(0.5)], vec![]);
+        let split = search.merged(gapped, [whole, whole]);
+        assert_eq!(split.ranges.len(), 2, "{split:?}");
+        assert_eq!(split.points.len(), 1, "{split:?}");
+        assert_eq!(split.points[0].t, [0.5, 0.5]);
+        assert!(split.more);
     }
 }
