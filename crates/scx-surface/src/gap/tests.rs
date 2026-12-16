@@ -3643,8 +3643,8 @@ fn both_ways(p: Point3, c: &Curve, o: (f64, f64), w: f64) -> [(Bracket, u64); 2]
     let (mut all, mut few) = (Budget::unlimited(), Budget::unlimited());
     let field = Nearest { p: q, curve: c };
     let cuts = cuts_of(o.0, o.1, &knots3(c));
-    let a = nearest_from(&field, &[cuts], None, o.0, w, &mut all, &stop).unwrap();
-    let b = nearest(q, c, o, w, None, &mut few, &stop).unwrap();
+    let a = nearest_from(&field, &[cuts], None, o.0, Ask::width(w), &mut all, &stop).unwrap();
+    let b = nearest(q, c, o, Ask::width(w), None, &mut few, &stop).unwrap();
     assert!(b.1 >= o.0 && b.1 <= o.1);
     [(a.0, all.used()), (b.0, few.used())]
 }
@@ -3730,7 +3730,15 @@ fn walking_the_span_tree_charges_and_stops() {
     let o = over(0.0, 4000.0);
     let _ = c.invert_within(p, Some(&o), &mut foot, &stop).unwrap();
     let mut all = Budget::unlimited();
-    let got = nearest(q, &c, (0.0, 4000.0), 1e-9, None, &mut all, &stop);
+    let got = nearest(
+        q,
+        &c,
+        (0.0, 4000.0),
+        Ask::width(1e-9),
+        None,
+        &mut all,
+        &stop,
+    );
     assert!(got.is_ok(), "{got:?}");
     assert!(
         all.used() > foot.used() + levels,
@@ -3740,8 +3748,57 @@ fn walking_the_span_tree_charges_and_stops() {
     );
     stop.set();
     let mut b = Budget::unlimited();
-    let got = nearest(q, &c, (0.0, 4000.0), 1e-9, None, &mut b, &stop);
+    let got = nearest(q, &c, (0.0, 4000.0), Ask::width(1e-9), None, &mut b, &stop);
     assert!(matches!(got, Err(Short::Stopped)), "{got:?}");
+}
+
+/// PF4804: a point decided against a tolerance (`Aim::Decide`, a rim point against a
+/// stretch) ends once its bracket is on one side, with the decision the bracket narrowed to
+/// the width gives, for a circle of few spans and of many, at points on it, either side of
+/// the tolerance and far off. Narrowed to the width as well, the off points cost more.
+#[test]
+fn a_point_decided_against_a_tolerance_stops_once_decided() {
+    let f = tilted();
+    let tol = 1e-5;
+    let aim = Aim::Decide {
+        allowance: tol,
+        width: 1e-3 * tol,
+    };
+    // What the search narrowed a decided point to before: the same inner width.
+    let narrowed = Aim::Width(1e-3 * tol);
+    for spans in [1, 64] {
+        let c = Curve::Nurbs(rational_circle(&f, spans).into());
+        let o = over(0.0, 4.0);
+        let mut saved = 0;
+        for off in [0.0, 0.5 * tol, 0.9 * tol, 1.1 * tol, 2.0 * tol, 1e-2, 1.0] {
+            let p = at(
+                &f,
+                (3.0 + off) * fmath::cos(0.3),
+                (3.0 + off) * fmath::sin(0.3),
+                0.0,
+            );
+            let run = |aim: Aim| {
+                let mut budget = Budget::unlimited();
+                let b = point_curve_gap(p, &c, &o, aim, &mut budget, &Stop::new()).unwrap();
+                (b, budget.used())
+            };
+            let ((decided, cheap), (full, dear)) = (run(aim), run(narrowed));
+            holds_within(decided, off, decided.width());
+            assert_eq!(
+                decided.exceeds(tol),
+                Some(off > tol),
+                "{spans} {off}: {decided:?}"
+            );
+            assert_eq!(
+                decided.exceeds(tol),
+                full.exceeds(tol),
+                "{spans} {off}: {full:?}"
+            );
+            assert!(cheap <= dear, "{spans} {off}: {cheap} > {dear}");
+            saved += dear - cheap;
+        }
+        assert!(saved > 0, "{spans}: nothing saved");
+    }
 }
 
 #[test]

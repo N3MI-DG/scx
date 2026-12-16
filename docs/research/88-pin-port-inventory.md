@@ -35757,7 +35757,7 @@ Ledger: `torus_slit` note (horn tori taken; a slit from the pinch goes to the se
 
 **Where the gap is asked (pf10, same branch).** Asking the certified gap over the whole part cost t_offset_replay 5.1x. `unbounded` now decides first, from the samples, where the curves can part. Between neighbouring samples `s` runs linearly through the feet; at each knot of the branch between them, and at each split, Newton takes it onto the edge's nearest point (any point bounds the gap, so this needs no proof). Cut there and at the edge's knots, `g(t) = c(t) - on(s(t))` is smooth on each piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |c'' - s'^2 on''|`, from both curves' second-derivative enclosures over the piece; the centres cancel where the curves run together. A piece whose bound is above `tol` is halved, up to 12 times. `curve_curve_gap` is asked only over the runs still above `tol`, and the whole interval is a run when the feet leave a closed NURBS edge's domain. No run, no gap asked: the samples' verdict is then proved, not sampled.
 
-**Cost** (`instructions:u`, one pinned core, main box): t_offset_replay 18.44G on main, 30.50G with the whole-part gap (first cut of this pass; pf7 measured 5.1x), 18.62G now (+1%).
+**Cost** (`instructions:u`, one pinned core): t_offset_replay 18.44G on main, 30.50G with the whole-part gap (first cut of this pass; pf7 measured 5.1x), 18.62G now (+1%).
 
 **Tests** (`faces_cross_shared.rs`). `a_crossing_beside_a_shared_edge_between_its_samples_is_found` builds a sheet folded nearly flat: two planes at 1e-3 rad sharing a cubic edge 8 long. The edge's x is its parameter (control points at the Greville abscissae).
 - A bow of 5e-4 toward the planes' meeting line, wholly between samples 3/8 and 4/8, is now found. It fails on main with no finding.
@@ -131371,6 +131371,25 @@ arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.
   the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
 - Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
 
+## PF4804 as built (12-16, area-sweep-union-perf-4): a point decided against an allowance stops once decided
+
+**What was slow.** After PF4644 the union of SolidCraft's two parallel-circle sweeps (sc-calls `boolean-b11b7977175b`, operands built as SolidCraft builds them) was 3.41G instructions under Sample and 4.14G under Prove against the pin's 1.10G. 62% of it (Sample; 53% Prove) was one place: `scx_ssi::general::rims::rims_on`'s last step, which drops the rim points that lie on a stretch found after them (`on_stretch`, a certified `point_curve_gap` under `Aim::Decide`). The two tubes share their bottom circle, which is a stretch; two rim points sit at (0, 0, 24), on that circle's axis, 25.6 from every point of it. `point_curve_gap` handed the nearest-point search a plain width (`Aim::inner`: 2.5e-9 here), not the allowance, so the search cut every span of the circle until the bracket of a tied nearest was 2.5e-9 wide: 16385 units for each of those two points, against 17 for the points on the circle. The interval NURBS jets in PF4804's profile (`jet_over_with<Ivl>`, `derivs_over<Ivl>`) were those cuts.
+
+**The pin's route.** The pin's matching check is `SurfaceIntersector::is_point_on_curve` (surface_intersector/p1.rs), two sampled drops of the point onto the curve. The pin's 1.10G is mostly its marcher (`p5::do_intersection_with_context`, 52%: boundary start points by certified line-surface intersection, tangent curves) and its tolerance update after the boolean.
+
+**As built.** Not a port: scx's certified search was asked a question it then over-answered. `gap::nearest`, `nearest_of_many` and `nearest_from` take an `Ask` (a width, and the allowance where the caller decides one). The search's aim is then `Aim::Decide` on `sup -d` at the float just under `-allowance`, which reads both sides exactly as `Bracket::exceeds(allowance)` reads `d`'s bracket; a bracket on the allowance itself still narrows to the width. `nearest_of_many`'s first foot ends the search when it is already within the allowance. The decision is the one the narrowed bracket gives (both brackets hold the nearest distance); only the bracket's width differs. Width and Against callers are unchanged. `Aim::Decide` callers of `point_curve_gap` (`rims::on_stretch`, `rim_curves::on_branch`, scx-check `clearance` and `loops`) read only the decision; a call that ran out of budget before may now decide.
+
+**Measured** (union op only, instructions:u, best of 3, call minus load, release, one pinned core):
+
+| | before | after | pin |
+|---|---|---|---|
+| Sample | 3.42G | 1.23G (1.11x pin) | 1.10G |
+| Prove | 4.14G | 1.97G (1.79x pin) | 1.10G |
+
+Result unchanged: [7, 12, 8] in both modes (volume and Full check by PF4403's `sweep_two_of_one_circle.rs` on CI).
+
+- Tests: `gap::tests::a_point_decided_against_a_tolerance_stops_once_decided` (a rational circle of 4 and of 256 spans, points on it, either side of a 1e-5 tolerance and far off: the decided bracket holds the truth and decides as the narrowed one, never costing more, and less in all).
+- sampled: none. retries: none. pin-shape: none. forgone: none.
 ## PF3040 as built (12-16)
 
 **Case.** SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3 in a circle at x = 2 + sqrt 5, wedge `acos(-2/3)`), its rim chamfered along the sphere at a shallow angle: 0.3 at 5 degrees, 1 at 5, 1 at 15 (SolidCraft `blend.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`, PF3018 batch B3). On the faces' curves these sizes have no chamfer: at 0.3/5 and 1/15 the offsets' setbacks on the straight section fold (the cylinder's is behind the edge), at 1/5 the line misses the cylinder. scx refused them (`NoSectionChamfer`, `AngleMissesFace`; coordinator ruling 12-08 on PF2094). The pin reads the sizes on the straight section instead and builds one valid solid, which SolidCraft's test expects.

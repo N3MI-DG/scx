@@ -3283,6 +3283,43 @@ pub(crate) fn point_point_gap(a: Point3, b: Point3) -> Result<Bracket, GapError>
     }
 }
 
+/// What [`nearest`] narrows its bracket to: `width`, or, given an `allowance`, until the
+/// bracket is on one side of it ([`Aim::Decide`], row PF4804). A point's search against a
+/// stretch or branch ([`point_curve_gap`] under `Aim::Decide`) wants only that side: narrowed
+/// to the width as well, a point the tolerance off a rational circle cut its pieces until the
+/// bracket was a few nanometres wide, 62% of a union of two swept tubes. The decision is the
+/// one the narrowed bracket gives (both hold the nearest distance), and a bracket on the
+/// allowance itself still narrows to the width, as before.
+#[derive(Clone, Copy, Debug)]
+struct Ask {
+    width: f64,
+    allowance: Option<f64>,
+}
+
+impl Ask {
+    /// Narrowed to `width` alone.
+    const fn width(width: f64) -> Self {
+        Self {
+            width,
+            allowance: None,
+        }
+    }
+
+    /// The search's aim on `sup -d`. `d`'s bracket exceeds `a` (`lower > a`) where `-d`'s
+    /// upper end is below `-a`, and is within it (`upper <= a`) where `-d`'s lower end is at
+    /// or above `-a`: [`Bracket::exceeds`] at the float just under `-a` reads both the same
+    /// way.
+    fn aim(self) -> Aim {
+        match self.allowance {
+            Some(a) => Aim::Decide {
+                allowance: (-a).next_down(),
+                width: self.width,
+            },
+            None => Aim::Width(self.width),
+        }
+    }
+}
+
 /// The nearest distance from the points of a box `p` to `curve` over its parameters, as
 /// `sup -d`: a mark is the parameter, so the nearest's place comes back with it.
 struct Nearest<'a> {
@@ -3363,7 +3400,7 @@ fn nearest(
     p: [Ivl; 3],
     curve: &Curve,
     (lo, hi): (f64, f64),
-    width: f64,
+    ask: Ask,
     seed: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
@@ -3372,7 +3409,7 @@ fn nearest(
     if let Curve::Nurbs(n) = curve
         && n.span_tree().spans().len() >= MANY
     {
-        return nearest_of_many(&field, n, (lo, hi), width, budget, stop);
+        return nearest_of_many(&field, n, (lo, hi), ask, budget, stop);
     }
     let cuts = cuts_of(lo, hi, &knots3(curve));
     // A guess at the nearest parameter is one more point, not a cut: a point near the
@@ -3382,7 +3419,7 @@ fn nearest(
         Some(s) => Some((s, field.at(s, budget, stop)?.0)),
         None => None,
     };
-    nearest_from(&field, &[cuts], given, lo, width, budget, stop)
+    nearest_from(&field, &[cuts], given, lo, ask, budget, stop)
 }
 
 /// [`nearest`]'s search over `runs` of cuts; `lo` is the parameter given where floating
@@ -3392,7 +3429,7 @@ fn nearest_from<C: AsRef<[f64]>>(
     runs: &[C],
     given: Option<(f64, Bracket)>,
     lo: f64,
-    width: f64,
+    ask: Ask,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
@@ -3400,7 +3437,7 @@ fn nearest_from<C: AsRef<[f64]>>(
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
     };
-    match search_from(field, runs, given, Aim::Width(width), budget, stop) {
+    match search_from(field, runs, given, ask.aim(), budget, stop) {
         Ok((b, t)) => Ok((flip(b), t)),
         Err(GapError::Undecided {
             reached,
@@ -3420,7 +3457,7 @@ fn nearest_of_many(
     field: &Nearest<'_>,
     n: &NurbsCurve<3>,
     (lo, hi): (f64, f64),
-    width: f64,
+    ask: Ask,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
@@ -3442,8 +3479,9 @@ fn nearest_of_many(
     };
     let (known, _) = field.at(at, budget, stop)?;
     let reached = -known.lower;
-    if reached <= width {
-        // The nearest is in `[0, reached]`, which is as narrow as was asked.
+    if reached <= ask.width || ask.allowance.is_some_and(|a| reached <= a) {
+        // The nearest is in `[0, reached]`, which is as narrow as was asked, or decided
+        // within the allowance.
         let b = Bracket {
             lower: 0.0,
             upper: reached,
@@ -3491,7 +3529,7 @@ fn nearest_of_many(
             }
         }
     }
-    nearest_from(field, &runs, Some((at, known)), at, width, budget, stop)
+    nearest_from(field, &runs, Some((at, known)), at, ask, budget, stop)
 }
 
 /// A lower bound on the distance from the points of `p` to the piece of a curve whose
@@ -3552,7 +3590,12 @@ pub fn point_curve_gap(
             };
         }
     }
-    let (b, _) = nearest(p, curve, r, width, None, budget, stop).map_err(|why| {
+    let allowance = match aim {
+        Aim::Decide { allowance, .. } => Some(allowance),
+        Aim::Width(_) | Aim::Against(_) | Aim::Bound { .. } => None,
+    };
+    let ask = Ask { width, allowance };
+    let (b, _) = nearest(p, curve, r, ask, None, budget, stop).map_err(|why| {
         undecided(
             Bracket {
                 lower: 0.0,
@@ -3681,7 +3724,15 @@ impl Field for CurveCurve<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
-        nearest(p, self.b, self.b_range, self.width, None, budget, stop)
+        nearest(
+            p,
+            self.b,
+            self.b_range,
+            Ask::width(self.width),
+            None,
+            budget,
+            stop,
+        )
     }
 
     /// The inner search seeded with the nearest parameter of `a(t)` guessed from the
@@ -3698,7 +3749,15 @@ impl Field for CurveCurve<'_> {
     ) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
         let seed = self.foot(t, sa + (sb - sa) * ((t - ta) / (tb - ta)));
-        nearest(p, self.b, self.b_range, self.width, seed, budget, stop)
+        nearest(
+            p,
+            self.b,
+            self.b_range,
+            Ask::width(self.width),
+            seed,
+            budget,
+            stop,
+        )
     }
 
     /// The smallest of three correspondences' bounds: `s` linear between the ends'
