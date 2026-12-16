@@ -71,11 +71,38 @@ pub(crate) fn clear_features(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
     clear_of(body, &Region::Features, cx).filter(|c| c.turned.iter().any(Turned::slid))
 }
 
+/// `body` with the sphere faces whose rims run round another axis placed about it
+/// ([`scx_local::poles_off_rims`], the pin's `Clearance::SpherePoles`), and every other
+/// wrapping face's seam turned clear of its loops and its rims' features, as the pin turns them
+/// beside a placed sphere (`seams_clear_of_loops`); `None` where no sphere is placed. The placed
+/// spheres are not put back (the pin's too: put back, the poles would be on the rim again);
+/// the other faces kept turn back as after [`clear_features`].
+pub(crate) fn poles_placed(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
+    let (placed, changes, faces) = scx_local::poles_off_rims(body, cx)?;
+    let Some(more) = clear_skipping(&placed, &Region::Features, &faces, cx) else {
+        return Some(Cleared {
+            body: placed,
+            changes,
+            turned: Vec::new(),
+        });
+    };
+    Some(Cleared {
+        changes: changes.then(more.changes, &more.body, |o| o),
+        body: more.body,
+        turned: more.turned,
+    })
+}
+
 fn clear_of(body: &Brep, region: &Region, cx: &Cx<'_>) -> Option<Cleared> {
+    clear_skipping(body, region, &[], cx)
+}
+
+/// [`clear_of`], the faces `skip` left as they are.
+fn clear_skipping(body: &Brep, region: &Region, skip: &[FaceId], cx: &Cx<'_>) -> Option<Cleared> {
     let mut draft = None;
     let mut turned = Vec::new();
     for f in body.faces() {
-        if !wraps(f) {
+        if !wraps(f) || skip.contains(&f.id()) {
             continue;
         }
         let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f.id(), region) else {

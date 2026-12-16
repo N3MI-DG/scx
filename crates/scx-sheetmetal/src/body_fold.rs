@@ -4,10 +4,10 @@
 //!
 //! | pin (`solidcore-ops/src/develop.rs`) | here |
 //! |---|---|
-//! | `fold(development, region, at, tolerance) -> Body` | [`fold_region`]`(&Laid, &Region, at, tolerance, cx) -> Brep` |
+//! | `fold(development, region, at, tolerance) -> Body` | [`fold_region`]`(&Laid, &Region, at, cx) -> Brep`: the bend's fits are within the resolution's approximation, so no tolerance is asked |
 //! | the plane's arm: `flat_frame`, then `sweep::planar_faces` of the region's curves | [`flat_frame`], then [`scx_make::face`] of the region on the plane of that frame (the flat's coordinates are the plane's uv) |
-//! | the cylinder's arm: `fold_face`, then `sheet_record` and `canonical` (a record written by hand: vertices, edges and their uses, NURBS forms, pcurves fitted) | [`fold_face`] proves every edge a ruling or a parallel within half the tolerance and every join closed; the region's corners then go to the cylinder's uv by the chart, each ruling's ends given one `u` and each parallel's one `v` (`snapped`), and [`scx_make::face`] builds the sheet on the folded cylinder. scx-make writes the body, so no record is written here |
-//! | `placeholder` (a dummy pcurve before the fit) | not needed: scx-make writes exact pcurves |
+//! | the cylinder's arm: `fold_face`, then `sheet_record` and `canonical` (a record written by hand: vertices, edges and their uses, NURBS forms, pcurves fitted) | the region laid on the plane its chart's points lie in, in the frame of the bend that folds the chart (`ChartBend`), as one sheet ([`scx_make::face`]), then that bend of the sheet ([`scx_deform::deform`]): a ruling folds to a line, a parallel to a circle and a slanted line to its helix, the bend's certified fit within the resolution with its pcurve on the folded cylinder; an arc to the bend's fit of its image |
+//! | `placeholder` (a dummy pcurve before the fit) | not needed: the deformation writes the pcurves |
 //! | `fold_sew(pieces, at, tolerance) -> Sewn` | [`fold_sew`]: the pieces folded, joined ([`compound`]) and sewn within `tolerance` ([`sew_within`], [`Want::Sheets`]) |
 //! | `at_face` naming a piece | [`FoldError::Piece`] |
 //!
@@ -20,34 +20,36 @@ use core::fmt;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, PartError, compound};
+use scx_deform::{DeformError, deform};
 use scx_make::{Bound, MakeError, face};
+use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
-use scx_planar::{PlanarError, Region, Segment};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_planar::{Loop, Region};
 use scx_stitch::{Sewn, StitchError, Want, sew_within};
 use scx_surface::{Plane, Surface};
 
 use crate::face_chart::{ChartRefusal, FaceChart};
-use crate::folded::{FoldRefusal, flat_frame, fold_face};
+use crate::folded::{ChartBend, FoldRefusal, flat_frame, mirror};
 use crate::laid::Laid;
 
 /// Why a flat region is not folded into a sheet, or the pieces not sewn.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum FoldError {
-    /// `at` not finite, or `tolerance` not finite and above 0.
+    /// `at` not finite, or the sewing's `tolerance` not finite and above 0.
     NotFinite,
     /// No piece to fold.
     NoPieces,
     /// The development's surface has no chart.
     Chart(ChartRefusal),
-    /// The kernel's fold refuses (a segment that folds to no exact curve, a depth past the
-    /// axis, a join that opens).
+    /// The kernel's fold refuses (a surface with no fold, a depth past the axis).
     Fold(FoldRefusal),
-    /// The region's corners in the surface's uv are no region.
-    Uv(PlanarError),
     /// scx-make refuses the face.
     Make(MakeError),
+    /// The bend of the flat sheet onto the cylinder refuses (a region past half a turn either
+    /// way of its middle, an image not fitted within the resolution).
+    Deform(DeformError),
     /// Piece `piece` of [`fold_sew`] refuses.
     Piece {
         /// The piece.
@@ -68,8 +70,8 @@ impl fmt::Display for FoldError {
             Self::NoPieces => f.write_str("no piece to fold"),
             Self::Chart(r) => write!(f, "the surface has no chart: {r}"),
             Self::Fold(r) => write!(f, "the fold refuses: {r}"),
-            Self::Uv(r) => write!(f, "the folded region's uv is no region: {r}"),
             Self::Make(r) => write!(f, "the folded face is not made: {r}"),
+            Self::Deform(r) => write!(f, "the flat sheet is not bent onto the cylinder: {r}"),
             Self::Piece { piece, why } => write!(f, "piece {piece}: {why}"),
             Self::Join(r) => write!(f, "the folded pieces are not joined: {r}"),
             Self::Sew(r) => write!(f, "the folded pieces are not sewn: {r}"),
@@ -80,123 +82,80 @@ impl fmt::Display for FoldError {
 impl core::error::Error for FoldError {}
 
 /// The flat `region` (in the flat frame) folded onto `laid`'s surface `at` along its natural
-/// normal, as a one-face sheet. A plane's flat lies on one frame ([`flat_frame`]); on a
-/// cylinder each edge must fold to a ruling or a parallel within half of `tolerance`, and each
-/// join close within half of it ([`fold_face`]); any other surface is refused
+/// normal, as a one-face sheet. A plane's flat lies on one frame ([`flat_frame`]). A cylinder's
+/// is the bend of the chart ([`ChartBend`], turned to the region's angles where it must be): the
+/// region is laid as one sheet on the plane its chart's points lie in, in the bend's frame, and
+/// bent ([`deform`]). Each edge is its bend's image: a ruling a line, a parallel a circle, a
+/// slanted line its helix and any other curve the bend's certified fit within the resolution,
+/// each fit's bound recorded on its edge. Any other surface is refused
 /// ([`FoldRefusal::NoExactImage`]).
 ///
 /// # Errors
 /// [`FoldError::NotFinite`]; [`FoldError::Chart`] for a surface with no chart at the
-/// development's depth; [`FoldError::Fold`] for the kernel's refusal; [`FoldError::Uv`] and
-/// [`FoldError::Make`] where the folded face's uv region or the sheet is refused.
+/// development's depth; [`FoldError::Fold`] for a depth past the axis or a surface with no
+/// fold; [`FoldError::Make`] where the flat sheet is refused; [`FoldError::Deform`] where the
+/// bend refuses it (a region past half a turn either way of its middle, an image not fitted).
 pub fn fold_region(
     laid: &Laid,
     region: &Region,
     at: f64,
-    tolerance: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, FoldError> {
-    if !(at.is_finite() && tolerance.is_finite() && tolerance > 0.0) {
+    if !at.is_finite() {
         return Err(FoldError::NotFinite);
     }
     let chart = FaceChart::of(&laid.surface, laid.depth).map_err(FoldError::Chart)?;
     let (placement, mirrored) = (&laid.placement, laid.mirrored);
-    if let Surface::Plane(_) = laid.surface {
-        let frame = flat_frame(&chart, placement, mirrored, at).map_err(FoldError::Fold)?;
-        let plane = Surface::Plane(Plane::new(frame));
-        return face(&plane, &Bound::Region(region.clone()), cx)
-            .map(|m| m.body)
-            .map_err(FoldError::Make);
-    }
-    let loops: Vec<Vec<Segment>> = core::iter::once(region.outer())
-        .chain(region.holes())
-        .map(|l| l.segments().to_vec())
-        .collect();
-    let folded =
-        fold_face(&chart, placement, mirrored, &loops, at, tolerance).map_err(FoldError::Fold)?;
-    // Each loop's corners in the folded cylinder's uv, each near the corner before it. The
-    // folded cylinder is coaxial and its `v` the chart's; its `u` runs by arc length over
-    // `[0, 2 pi r]`, so the chart's `u` is scaled by the ratio of the radii.
-    let scale = match (&laid.surface, &folded.surface) {
-        (Surface::Cylinder(from), Surface::Cylinder(to)) => to.radius().mm() / from.radius().mm(),
+    let cylinder = match &laid.surface {
+        Surface::Plane(_) => {
+            let frame = flat_frame(&chart, placement, mirrored, at).map_err(FoldError::Fold)?;
+            let plane = Surface::Plane(Plane::new(frame));
+            return face(&plane, &Bound::Region(region.clone()), cx)
+                .map(|m| m.body)
+                .map_err(FoldError::Make);
+        }
+        Surface::Cylinder(c) => c,
         _ => return Err(FoldError::Fold(FoldRefusal::NoExactImage)),
     };
-    let mut uv_loops = Vec::with_capacity(loops.len());
-    let mut near_u = 0.0;
-    for l in &loops {
-        let mut corners = Vec::with_capacity(l.len());
-        for s in l {
-            let p = placement.inverse().point(s.start());
-            let q = if mirrored { Point2::new(p.x, -p.y) } else { p };
-            let uv = chart.param(q, near_u).map_err(FoldError::Chart)?;
-            near_u = uv.x;
-            corners.push(Point2::new(uv.x * scale, uv.y));
-        }
-        uv_loops.push(snapped(corners));
+    let sense = cylinder.sense().sign();
+    let neutral = cylinder.radius().mm() + sense * chart.depth();
+    let r_at = cylinder.radius().mm() + sense * at;
+    // The flat's points in the chart: the placement undone, then mirrored.
+    let inv = placement.inverse();
+    let to_chart = |p: Point2| mirror(inv.point(p), mirrored);
+    let (lo, hi) = core::iter::once(region.outer())
+        .chain(region.holes())
+        .flat_map(Loop::segments)
+        .flat_map(|s| [s.start(), s.end()])
+        .map(|p| to_chart(p).x)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+    if !(lo.is_finite() && hi.is_finite()) {
+        return Err(FoldError::NotFinite);
     }
-    let mut lines = uv_loops.into_iter().map(|c| {
-        (0..c.len())
-            .filter_map(|i| {
-                Some(Segment::Line {
-                    start: *c.get(i)?,
-                    end: *c.get((i + 1) % c.len())?,
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-    let outer = lines.next().unwrap_or_default();
-    let uv = Region::new(outer, lines.collect(), cx.doc.resolution()).map_err(FoldError::Uv)?;
-    face(&folded.surface, &Bound::Region(uv), cx)
-        .map(|m| m.body)
-        .map_err(FoldError::Make)
-}
-
-/// A loop's corners in a cylinder's uv with each edge made exactly a ruling (one `u`) or a
-/// parallel (one `v`), whichever its corners are nearer to ([`fold_face`] proved each within
-/// half the tolerance of one): the corners an edge joins in that coordinate take the first's
-/// value, through runs of edges of one kind.
-fn snapped(mut c: Vec<Point2>) -> Vec<Point2> {
-    let n = c.len();
-    // Each corner's class in each coordinate: the corner whose value it takes.
-    let mut u_of: Vec<usize> = (0..n).collect();
-    let mut v_of: Vec<usize> = (0..n).collect();
-    for i in 0..n {
-        let j = (i + 1) % n;
-        let (Some(a), Some(b)) = (c.get(i).copied(), c.get(j).copied()) else {
-            continue;
-        };
-        let of = if (b.x - a.x).abs() <= (b.y - a.y).abs() {
-            &mut u_of
-        } else {
-            &mut v_of
-        };
-        let (ri, rj) = (root(of, i), root(of, j));
-        let (lo, hi) = (ri.min(rj), ri.max(rj));
-        if let Some(slot) = of.get_mut(hi) {
-            *slot = lo;
-        }
-    }
-    let original = c.clone();
-    for (i, p) in c.iter_mut().enumerate() {
-        if let Some(q) = original.get(root(&u_of, i)) {
-            p.x = q.x;
-        }
-        if let Some(q) = original.get(root(&v_of, i)) {
-            p.y = q.y;
-        }
-    }
-    c
-}
-
-/// The corner whose value corner `i`'s class takes.
-fn root(of: &[usize], mut i: usize) -> usize {
-    while let Some(&j) = of.get(i) {
-        if j == i {
-            break;
-        }
-        i = j;
-    }
-    i
+    let fold = ChartBend::new(
+        cylinder,
+        neutral,
+        r_at,
+        ChartBend::mid_for(lo / neutral, hi / neutral),
+    )
+    .map_err(FoldError::Fold)?;
+    // The flat frame's origin and axes in the bend's frame: the flat's coordinates are the
+    // plane's uv there.
+    let axis = |v: Vec2| fold.along(mirror(inv.vector(v).to_point(), mirrored).to_vec());
+    let (ax, ay) = (axis(Vec2::new(1.0, 0.0)), axis(Vec2::new(0.0, 1.0)));
+    let origin = fold.local(to_chart(Point2::ORIGIN));
+    let frame = Frame::new(origin, ax.cross(ay), ax).ok_or(FoldError::NotFinite)?;
+    let flat = face(
+        &Surface::Plane(Plane::new(frame)),
+        &Bound::Region(region.clone()),
+        cx,
+    )
+    .map_err(FoldError::Make)?;
+    deform(&flat.body, &fold.map, cx)
+        .map(|d| d.body)
+        .map_err(FoldError::Deform)
 }
 
 /// The pieces, each folded ([`fold_region`]), joined into one body and sewn within `tolerance`:
@@ -204,25 +163,29 @@ fn root(of: &[usize], mut i: usize) -> usize {
 /// [`Want::Sheets`]). A piece's refusal names it.
 ///
 /// # Errors
-/// [`FoldError::NoPieces`]; [`FoldError::Piece`] with [`fold_region`]'s refusal; [`FoldError::Join`]
-/// and [`FoldError::Sew`] for the join's and the sewing's.
+/// [`FoldError::NotFinite`] for `at` not finite or `tolerance` not finite and above 0;
+/// [`FoldError::NoPieces`]; [`FoldError::Piece`] with [`fold_region`]'s refusal;
+/// [`FoldError::Join`] and [`FoldError::Sew`] for the join's and the sewing's.
 pub fn fold_sew(
     pieces: &[(Laid, Region)],
     at: f64,
     tolerance: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Sewn, FoldError> {
+    if !(at.is_finite() && tolerance.is_finite() && tolerance > 0.0) {
+        return Err(FoldError::NotFinite);
+    }
     if pieces.is_empty() {
         return Err(FoldError::NoPieces);
     }
     let mut bodies = Vec::with_capacity(pieces.len());
     for (piece, (laid, region)) in pieces.iter().enumerate() {
-        bodies.push(fold_region(laid, region, at, tolerance, cx).map_err(|why| {
-            FoldError::Piece {
+        bodies.push(
+            fold_region(laid, region, at, cx).map_err(|why| FoldError::Piece {
                 piece,
                 why: Box::new(why),
-            }
-        })?);
+            })?,
+        );
     }
     let refs: Vec<&Brep> = bodies.iter().collect();
     let (joined, _) = compound(&refs, cx.doc).map_err(FoldError::Join)?;

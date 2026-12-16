@@ -442,9 +442,9 @@ impl Brep {
     /// both directions, not a seam's period), and which had a fin on a removed face, goes:
     /// its uses are taken out where the run between them runs out and back (a spur, or
     /// nothing), as [`Draft::take_out_slits`] takes them (`crate::slit`). A slit across a
-    /// face's loop from one side to another is left as it is (which run is outer is not read
-    /// from the uses, and the check names it). Returns the edges taken out; they and their
-    /// ends then go with the other unused entities.
+    /// face's loop from one side to another comes out where the runs' areas say which is the
+    /// outer, and is left as it is otherwise, for the check to name. Returns the edges taken
+    /// out; they and their ends then go with the other unused entities.
     fn close_parted_slits(&self, d: &mut Draft, gone: &BTreeSet<FaceId>) -> BTreeSet<EdgeId> {
         let mut closed = BTreeSet::new();
         // Only edges a removed face used can have been parted: walk those faces alone. Such
@@ -485,7 +485,7 @@ impl Brep {
             };
             // Every slit of the face comes out whole, or none does: an edge no out-and-back
             // run parts must not go while the face still uses it.
-            let Some(loops) = crate::slit::without(&rec.loops, &slits) else {
+            let Some(loops) = crate::slit::without(rec, &slits) else {
                 continue;
             };
             if let Some(face) = d.face_mut(f) {

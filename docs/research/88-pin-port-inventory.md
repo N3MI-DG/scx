@@ -133187,6 +133187,57 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-sh
 retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
 offset-parted-ball-face-refused. pin-shape: none. forgone: none.
 
+## PF4887 as built (12-16, area-ring-topo-1): the seam pin with a ring, an edge whose arc crosses a section's seam
+
+The pin's #33543 `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius` with the ring
+(the side moved -0.2, -0.25, -0.29) refused `TopologyChanges` in scx after PF4886: the side's edges with the ball and
+with the ring met a gap that did not close (`GapDoesNotClose`) in `Work::edge`, the run's end before its start.
+
+- **Cause** (probe): two edges whose own arc crosses where their section is cut or starts.
+  - The side and the ring (-0.2): the section is found in two pieces cut at the side's seam; the long piece holds both
+    of the edge's ends with the other arc between them, and `Work::edge` took the first piece through both ends (the
+    pin's own route before #33543, which built 543 mm3 too large there). Ported: such a piece, one that goes on in
+    other pieces at both its ends and runs the other arc (leaves the one end and reaches the other against the old
+    edge, not inverted in its middle), is no candidate (`goes_on_at_both_ends`, `runs_the_other_arc`); the short
+    piece, the edge's own arc, is taken.
+  - The side and the ball (-0.2): the traced section closes on itself (no period) at a point inside the edge's arc,
+    so the run from the start vertex reaches the end vertex only across the closure. Ported the pin's
+    `trim_extended_edge_ends` `across_seam` arm with `restarted_curves` (#29694): the curve is started again in the
+    middle of the other arc (`scx_local::replace::restarted`, trim + join of the NURBS, the pin's same-interval check
+    with its `EFF_ZERO`), and the run read on it. The pin chooses the arc by the middles' distances to the old edge's
+    middle; scx's run direction rule (old tangent at the start, the faces' sides) already fixes the arc, so only the
+    restart is ported.
+  - From -0.25 the side and the ball's section is cut by the side's seam as well: the long piece is now no candidate,
+    the first try is refused `GapDoesNotClose`, and PF4886's `SeamsTurnedClear` retry (Owed::PinRetry, RD99) builds
+    with the seam turned clear, as the pin does (its commit names the same order: refused, then the next attempt).
+- **Result** (probe, scx and pin 22d4cd3e4c on the same bodies): all three build, Solid, volume equal to the part made
+  again: -0.2 4335.0650894249, -0.25 4288.8489319647, -0.29 4252.2987914036 (scx rel <= 1.3e-15; the pin gives the
+  same values to 1e-10). Unchanged on the other #33543 cases: balls +-0.5, ring of three +-0.5, ball of three +-0.5,
+  the seam pin alone -0.2/-0.25/-0.5 and parted +0.1 build (same volumes); parted +0.15/+0.2 (`Winds`, PF4888) and
+  +0.38/+0.42 (`TopologyChanges`) as before.
+- **Mapping:** `offset_geometry_creation::goes_on_at_both_ends` -> `scx_local::replace::goes_on_at_both_ends` (whole);
+  `runs_the_other_arc` -> `scx_local::replace::runs_the_other_arc` (whole, `trim_points_inverted`'s middle test inline);
+  `restarted_curves` -> `scx_local::replace::restarted` (partial: the 3D curve only; scx writes the pcurves on the new
+  surfaces after).
+- **Tests:** `a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius` un-ignored
+  (the pin PR's test, ring half). Unit tests in `replace/closure_tests.rs`:
+  `a_closed_curve_started_again_keeps_its_points_a_period_on`,
+  `a_start_outside_the_domain_or_another_curve_is_not_restarted`,
+  `a_piece_goes_on_at_both_ends_where_others_start_there`,
+  `a_run_leaving_and_reaching_its_ends_against_the_old_edge_is_the_other_arc`.
+- **Sampled:** none new (the -0.25/-0.29 results owe PF4886's PinRetry).
+- **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
+  profile with debug assertions on, about a third high; pin 22d4cd3e4c release). Before, all three were refusals.
+
+  | case | scx Sample | scx Prove | pin |
+  | --- | --- | --- | --- |
+  | seam pin with ring -0.2 | 173.1G | 64.2G | 45.1G |
+  | seam pin with ring -0.25 (retry) | 113.4G | 175.0G | 92.7G |
+  | seam pin with ring -0.29 (retry) | 112.6G | 172.3G | 94.3G |
+
+  Sample at -0.2 is 3.8x the pin, Prove at -0.25/-0.29 about 1.9x. The profile (Sample, -0.2) is the traced
+  section's interval boxes against its surfaces (`Arcs::cos_sin_at`, `direction_series`, `interval::point_times`,
+  `zeros::root1`), as PF4886 found; the new candidate test and restart are not visible in it.
 ## PF4914 as built (12-06, area-split-rejoin-1): deleted split plane pieces join the piece that stays
 
 - **Case:** SolidCraft #32212, engine test `deleting_one_piece_of_a_split_face_leaves_the_neighbours_split_lines_where_they_are`
@@ -133418,6 +133469,117 @@ retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none
 - Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
 - Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
 - Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.
+
+## PF4928 as built (12-16, area-ball-shell-1): a ball on the side of a block shells as on the pin
+
+- **Case:** the pin's #31454 tests (`solidcore-ops` offset tests): a ball r 5 on a side of the 60 x 40 x 30 block, joined
+  or cut, its centre on the side (y = -20 or x = 30) or 0.01 to 4 inside it, shelled 0.2, 1 or 2 inward, closed or open at
+  the top: 28 shells. scx main built only the two with the centre 4 inside; with the centre on the side it refused
+  `Replace(Collapsed)` (the sphere's poles are vertices of the rim, the rim's offset passes beside them), and with it
+  0.01 to 0.5 inside it ended in the draft's `Finish(LoopOrientation)` defect (the rim's offset passes over a pole of the
+  face). Also PF4921 (the same pin retry, filed by pin-retry-inv-4).
+- **Pin route:** `shell_with_rim_clearance` (p2), its last try `Clearance::SpherePoles` on a fresh copy:
+  `poles_clear_of_rims` places each sphere face again about the axis along its rims' area vector, where both new poles
+  lie clear of every rim, the other wrapping faces turned as with `Clearance::Features` (`turn_faces`, the placed spheres
+  skipped); the shell is kept where its full check passes.
+- **Port:** `scx_local::poles_off_rims` (`seams/poles.rs`): the rim read of `clear_sphere_poles`' cap
+  (`Cap::rims`: every edge but the seam and the poles' collapsed edges, on one loop, on one circle; the loose pole and
+  seam-end vertices of a rim that is an inner loop go too) and its exact placement (`Cap::place`), now shared by the
+  replacement's cap and the shell; an axis within the parallel angle of the sphere's own is left (`AlreadyClear`).
+  `scx_offset::seams::poles_placed` adds the Features turns of the other wrapping faces (`clear_skipping`), and
+  `shell::hollowed_once_or_twice` tries it last, from the input, after any refusal but a stop or an exhausted budget
+  (the pin retries any refusal; scx's first try here is a `LoopOrientation` defect, the pin's an unmanifold body or a
+  failed pointer check). Not ported: the full check of that shell (ops do not self-check, Brett 12-08: the pin's check
+  is for a ball on a corner, whose rim of three arcs on three planes `poles_off_rims` does not place, so its first
+  refusal stands, as the pin's does) and the Features shell kept as a fallback where it ran a sphere's seam to a pole
+  (`pole_on_rim`: no case reaches it here). `runs_round_same_side` is not needed: scx's first try ends in the same
+  defect with or without `lone_closed_start`.
+- **Result:** all 28 build their closed forms (rel at most 1.6e-14), `Solid` on the full check, also read back from the
+  record; the corner ball is refused `Replace(Collapsed)` as on main (the pin: "a gap in its offset's loops").
+- **Tests:** `tests/ball_side_shell.rs`: `a_ball_on_the_side_of_a_block_shells_to_its_closed_form`,
+  `a_shell_moves_a_balls_rim_past_its_poles`, `a_ball_on_the_corner_of_a_block_is_refused` (the pin's three, ported) and
+  `a_balls_sphere_is_placed_about_its_rims_axis` (the pin's `shell_seams` SpherePoles unit test: axis along the side's
+  normal, same volume, placed once; the pin's ball on x = 30 is two faces, scx's one). The pin's
+  `a_half_ball_dimple_on_a_side_turns_its_seam_onto_the_face` (Features on a dimple) is already covered by
+  `seams::clear_features`. torus-clear-1's ignored `torus_seam_arms.rs` ball test is the same set: un-ignore or drop it
+  when both are in.
+- **Cost** (instructions:u, op only = op run minus build run, best of 3, one pinned core, release probes on server
+  hardware; the pin's `shell_with(.., Contract::Closed)`): newly built, scx (first try refused + the retry) vs pin:
+  union on y 0.0269G vs 16.08G, on x 0.0267G vs 56.38G, inside 0.1 0.0225G vs 43.26G, inside 0.5 0.0240G vs 40.65G; cut on
+  y 0.0218G vs 47.05G, on x 0.0238G vs 49.26G, inside 0.1 0.0300G vs 39.45G, inside 0.5 0.0296G vs 24.68G (wall 1,
+  closed). Refused corner ball: main 5.145M, tip 5.139M (`poles_off_rims` leaves its rim at once). Built on main and tip
+  (centre 4 inside, union / cut): 10.550M / 10.543M and 70.979M / 70.971M.
+
+retries: shell.rs `hollowed_once_or_twice` SpherePoles try, Owed::PinRetry (RD102), also after the first try's
+LoopOrientation defect. slow-downs: a shell refused otherwise whose sphere's rims run round another axis pays one more
+placement and shell before it refuses (no such case measured; the corner ball is not placed). sampled: none (the
+placement is exact: the same point set, every pcurve written by the exact writer). solidcore bugs: none. pin-shape:
+none. forgone: none.
+## PF4889 slice 1 as built (12-16, area-corner-perf-2): a shared edge over a closed branch's start is bounded by its samples
+
+- **Step D (no code).** The offset does not re-trace the shared edge. `replace` sections only the edges of
+  moved faces; an edge of two unmoved faces whose end moves (the ring of three's cylinder-sphere edge 8)
+  keeps its curve and record, only re-trimmed, as the pin's executive does. The looser edge seen under
+  Sample (4.9e-6 against 2.4e-6) is the input's: the probe built its operands with the Boolean under the
+  same proofs as the op. With the operands built under Prove, the Sample op costs what Prove does
+  (case 2: 54.4G Sample op against 56.3G Prove op; case 3 49.3G/50.4G; case 12 81.5G/82.2G). So the
+  Sample/Prove gap is the gate reading a looser input edge, and step C is where it is paid.
+- **Cause (step C).** In the gate's pair (cylinder 0, sphere 5), the check's own trace of the pair is a
+  closed branch (1318 knots), and the shared edge runs over its start. `followed_at` unwraps the edge's
+  feet past the branch's domain end; `unbounded` then made every sample interval whose feet left the domain
+  a run, without bounding it. Three quarters of the edge (parameter 9.05 to 36.2 of 36.2) went to the
+  certified one-sided `curve_curve_gap`: 1.39 s under Prove, 2.38 s under Sample (its bracket ended at
+  2.09e-5 against the allowance 2.093e-5, the true gap about 1e-7 / 4.9e-6).
+- **Fix.** `unbounded` cuts such an interval where its `s` passes the domain's end and moves each part by
+  whole turns into the domain (`in_turn`); any `s(t)` bounds the distance and need not be continuous at a
+  node, and the two ends of a closed `on` lie within `tol` of each other. Feet are unwrapped to within half
+  a turn, so an interval passes at most one end; anything else stays a run as before. No pair is skipped
+  and the certified distance is still asked wherever the samples do not bound the edge.
+- **Cost** (instructions:u, op only = op run minus build run, best of 3, one P-core, release, operands and
+  op under the same proofs; pin from corner-perf-1, pin 22d4cd3e4c):
+
+  | case | pin | Sample main | Sample tip | x pin | Prove main | Prove tip | x pin |
+  | ring of three +0.5 (2) | 19.87G | 81.19G | 43.78G | 2.20 | 56.28G | 38.50G | 1.94 |
+  | ring of three -0.5 (3) | 19.04G | 74.50G | 37.11G | 1.95 | 50.35G | 31.68G | 1.66 |
+  | parted +0.1 (12) | 26.68G | 135.60G | 131.84G | 4.94 | 82.20G | 79.89G | 2.99 |
+
+  Case 12's dear pair (sphere 6, torus 12) is another cause, not this one (next slice).
+- **What is left in case 2/3.** The same pair's band proof (`band::banded`) proves no band on either shared
+  edge and costs 1.5 s (Prove) / 3.4 s (Sample input) before the pair is asked whole.
+- **Test.** `an_edge_over_a_closed_branchs_start_is_bounded_by_its_samples` (scx-check cross.rs): a half
+  turn over a closed ring's start leaves no run; the same lifted 1e-3 off the ring is a run whole. No tests
+  removed.
+- No pin function is ported (scx-own check code): no ledger rows. retries: none. slow-downs: none (fewer
+  instructions only). sampled: none. pin-shape: none. forgone: none. solidcore bugs: none.
+
+## PR13 as built (12-16, area-pr13-land-1): outside PR #13 by @jyviko, exact spline paths, a slanted line folded as a helix, a sheet sewn along its own cut
+
+Landed from tangency-labs/scx PR #13 (four commits by @jyviko, kept as written; summary in the PR body). `scx-paths` `curve_segs` / `edge_segs` (now taking the resolution) read a NURBS span that is a line or an arc as an exact `PathSeg::Line` / `Arc`, so a spline path of lines and arcs sweeps exact instead of as a sampled skin (`Owed::PathSkin` still owed for real free-form spans). `scx-sheetmetal` folds a slanted line onto a bend as a certified helix (`fold_face`, within half the tolerance), the region laid on a plane then moved by `scx_deform::deform`. `scx-stitch`'s own pass takes the slit its cut join leaves out of the face (`Draft::take_out_slits`), the runs of a cut-to-hole slit parted by the signs of their uv areas (`slit::kept_by_area`).
+
+- Vetting. Arc reading: certified (`Curve::as_arc_within`). Helix: certified fit, the test checks it against the closed form. Ring stitch: area pi (225 - 100), Full check clean.
+- Fixed in our commits (each with a test):
+  - A span was read as a line by an absolute bound, so at large coordinates a bulged span passed. Now the bound is half the zone along the chord (`point_path::stored`). Test `a_span_is_read_as_a_line_only_within_the_zone`.
+  - A slit sewn back to its tip left the tip vertex loose (the finish would name `LooseVertex`). Now the stitch removes ends no edge uses after the take-out. Test `a_slit_sewn_back_to_its_tip_leaves_no_loose_vertex` (sew.rs).
+  - The area rule ran on periodic faces too. On a torus face across its seam it kept the wrong run, and scx-boolean `pole_ball_union::a_wall_holed_across_its_seam_joins_the_body_below_a_floor` refused (CI). Now the rule is applied only on a surface with no periodic direction. Test `a_cut_to_a_hole_on_a_periodic_surface_is_left`.
+  - The helix refusal's message no longer prints Debug.
+- Pin (22d4cd3e4c):
+  - The slanted fold: the pin refuses it (`NoExactImage`), so building it is beyond the pin.
+  - The slit: the pin keeps it (docs/12 stitch-own-cut-left-as-slit).
+  - The spline path: the pin samples it.
+- Cost (instructions:u, release, one core, best of 3, op = run minus load-only run, base b12712c9bc vs branch, Sample / Prove):
+
+  | case | base | branch | pin |
+  |---|---|---|---|
+  | fold strip | 1.08M / 1.54M | 1.66M / 1.64M | 16.4M |
+  | fold slant | refused | 113.5M / 113.5M (built) | refused, 1.5M |
+  | spline path of lines and arcs | 85.8G / 86.9G | 4.64M / 4.00M | not measured |
+  | cubic path (PathSkin) | 5.97G / 1.06G | 5.97G / 1.05G | not measured |
+  | sew ring (the PR's case) | 0.63M / 0.62M (slit left) | 0.82M / 1.45M | not measured |
+  | sew 54-face block | 21.6M / 41.6M | 17.3M / 35.0M | not measured |
+  | sew cylinder | 6.28M / 16.4M | 6.45M / 16.6M | not measured |
+
+  The fold strip costs +0.58M under Sample because of the route through `deform`; it is still a tenth of the pin. The ring's added work is the take-out that was missing. The pin has no simple stitch or spline-sweep case to compare.
+- retries: none. slow-downs: fold strip Sample +54% (0.58M, a tenth of the pin); sew ring Prove 2.3x (the new take-out on the PR's own case). sampled: none new; no Owed kind removed. pin-shape: none. solidcore bugs: the pin refuses a slanted fold line (beyond pin, built here); the pin's slit is already docs/12. forgone: the area rule on periodic faces (a run there can wrap; such slits stay for the check, as before).
 ## PF4874 as built (12-16, area-chorded-bool-1 slice 1): chord lines deeper than xsect keep their slivers
 
 The PF4840 sweep (coord sweep planar-common-1: a trapezoid with the ellipse centred at (80, 0), 20 by 10, drawn as `n`
