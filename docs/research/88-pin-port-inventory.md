@@ -134183,3 +134183,10 @@ The pin's figures are lower than research 88's PF4865 table (1.46G there for the
   9b76fbdac93 (u32::MAX fan overflow on 32-bit) is not needed: scx has no fan lookup. Ledger:
   `cad_geom::simplify::Surface::farthest_from`, `Fans::of` notes.
 - sampled: none. solidcore bugs: none. retries: none. slow-downs: none (test only).
+- Reframed 12-16 (Brett): the target is kernel-abstract feature crates over small capability
+  traits (research 107 §9). The families are classified there, the gears and splines pilot is
+  named, and decision 5 (a new interface crate) is for review. The capability list waits on the
+  SolidCraft session's call matrix. 107 §8 reconciles the plan with the SolidCraft survey.
+  Decision 4 (`scx-profile` and `scx-planar` join `[base]`) is also for review.
+- S2's test uses a box with each face gridded 6 x 6: scx's reduction keeps a 12-triangle box
+  closed, so it makes no level of it.

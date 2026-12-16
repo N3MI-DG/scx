@@ -215,14 +215,17 @@ fn a_flat_sheet_keeps_its_outline_at_no_deviation() {
     );
 }
 
-/// A box's 12 triangles, each face's corners its own points, counter-clockwise seen from
-/// outside (the pin's `boxed`).
-fn boxed(size: Vec3) -> Vec<[Point3; 3]> {
-    let at = |i: u32| {
+/// A box with each face an `n` x `n` grid of quads, two triangles each, counter-clockwise
+/// seen from outside (the pin's `boxed` at `n` 1). Points come from an integer lattice, so
+/// faces meeting at an edge share its points exactly.
+fn boxed(size: Vec3, n: i32) -> Vec<[Point3; 3]> {
+    let corner = |c: i32| [c & 1, (c >> 1) & 1, (c >> 2) & 1].map(|b| b * n);
+    let at = |l: [i32; 3]| {
+        let n = f64::from(n);
         p(
-            if i & 1 != 0 { size.x } else { 0.0 },
-            if i & 2 != 0 { size.y } else { 0.0 },
-            if i & 4 != 0 { size.z } else { 0.0 },
+            size.x * f64::from(l[0]) / n,
+            size.y * f64::from(l[1]) / n,
+            size.z * f64::from(l[2]) / n,
         )
     };
     let faces = [
@@ -234,9 +237,23 @@ fn boxed(size: Vec3) -> Vec<[Point3; 3]> {
         [1, 3, 7, 5],
     ];
     let mut soup = Vec::new();
-    for [a, b, c, d] in faces {
-        soup.push([at(a), at(b), at(c)]);
-        soup.push([at(a), at(c), at(d)]);
+    for [a, b, _, d] in faces {
+        let (a, b, d) = (corner(a), corner(b), corner(d));
+        // Along a-b by i and along a-d by j, one lattice step at a time.
+        let step = |k: usize, e: [i32; 3]| (e[k] - a[k]) / n;
+        let grid = |i: i32, j: i32| at([0, 1, 2].map(|k| a[k] + step(k, b) * i + step(k, d) * j));
+        for i in 0..n {
+            for j in 0..n {
+                let (q0, q1, q2, q3) = (
+                    grid(i, j),
+                    grid(i + 1, j),
+                    grid(i + 1, j + 1),
+                    grid(i, j + 1),
+                );
+                soup.push([q0, q1, q2]);
+                soup.push([q0, q2, q3]);
+            }
+        }
     }
     soup
 }
@@ -284,10 +301,10 @@ fn to_triangle(q: Point3, [a, b, c]: [Point3; 3]) -> f64 {
 /// level leaves out, as the pin's fix now does.
 #[test]
 fn a_level_that_leaves_out_part_of_a_thin_plate_reports_the_part_left_out() {
-    let soup = boxed(Vec3::new(1200.0, 3.0, 2400.0));
+    let soup = boxed(Vec3::new(1200.0, 3.0, 2400.0), 6);
     let m = mesh(&soup);
     let made = run(&m, &[soup.len() / 4]);
-    assert!(!made.is_empty(), "the box simplifies to a quarter");
+    assert!(!made.is_empty(), "the plate simplifies towards a quarter");
     for l in &made {
         let dev = l.deviation.expect("proven").mm();
         let pos = l.mesh.positions();
