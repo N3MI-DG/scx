@@ -43,16 +43,16 @@ use crate::join::{Join, Offset, offset_faces_by};
 use crate::shell::{offset_origins, operands_as, solid_boolean};
 
 /// One cavity: its void region, its shell, and the material's shell across its faces.
-struct Cavity {
-    region: RegionId,
+pub(crate) struct Cavity {
+    pub(crate) region: RegionId,
     shell: ShellId,
     inner: ShellId,
-    faces: BTreeSet<FaceId>,
+    pub(crate) faces: BTreeSet<FaceId>,
 }
 
 /// The cavities of `body` when it is one lump with voids this takes (module docs); empty
 /// otherwise.
-fn cavities(body: &Brep) -> Vec<Cavity> {
+pub(crate) fn cavities(body: &Brep) -> Vec<Cavity> {
     let mut material = 0_usize;
     let mut voids = Vec::new();
     for r in body.regions() {
@@ -145,7 +145,11 @@ fn drop_unused(draft: &mut scx_brep::Draft, body: &Brep, faces: &BTreeSet<FaceId
 }
 
 /// The solid `body`'s outer shell bounds: every cavity's faces, shells and region removed.
-fn outer(body: &Brep, cavities: &[Cavity], cx: &Cx<'_>) -> Result<(Brep, Changes), OffsetError> {
+pub(crate) fn outer(
+    body: &Brep,
+    cavities: &[Cavity],
+    cx: &Cx<'_>,
+) -> Result<(Brep, Changes), OffsetError> {
     let mut d = body.edit();
     let gone: BTreeSet<FaceId> = cavities
         .iter()
@@ -171,7 +175,7 @@ fn outer(body: &Brep, cavities: &[Cavity], cx: &Cx<'_>) -> Result<(Brep, Changes
 
 /// Cavity `c` of `body` as a solid of its own: its faces alone, its void made material and
 /// the material's shell across it a shell of the outside.
-fn cavity_solid(body: &Brep, c: &Cavity, cx: &Cx<'_>) -> Result<Brep, OffsetError> {
+pub(crate) fn cavity_solid(body: &Brep, c: &Cavity, cx: &Cx<'_>) -> Result<Brep, OffsetError> {
     let mut d = body.edit();
     for f in body.faces() {
         if !c.faces.contains(&f.id()) {

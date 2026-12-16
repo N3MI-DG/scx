@@ -24,6 +24,7 @@ use scx_fates::{
 use scx_make::loft::{Loft, Section, loft};
 use scx_make::{Path, PathFrame, Piece, Shape, Span, Turn, Wall, extrude, revolve, sweep};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -163,7 +164,7 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
                         Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                         Wall::Face(f) => SegmentFaces::Whole(f),
                         Wall::Split { before, after } => SegmentFaces::Split { before, after },
-                        Wall::Pieces(_) => panic!("no bend cut here: {w:?}"),
+                        Wall::Pieces(ref fs) => SegmentFaces::Pieces(fs.clone()),
                     })
                     .collect()
             })
@@ -285,7 +286,7 @@ fn a_sweeps_walls_by_piece_and_its_caps() {
                             Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                             Wall::Face(f) => SegmentFaces::Whole(f),
                             Wall::Split { before, after } => SegmentFaces::Split { before, after },
-                            Wall::Pieces(_) => panic!("no bend cut here: {w:?}"),
+                            Wall::Pieces(ref fs) => SegmentFaces::Pieces(fs.clone()),
                         })
                         .collect()
                 })
@@ -515,7 +516,7 @@ fn a_lone_bends_two_face_caps_are_one_cap_role_each() {
                             Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                             Wall::Face(f) => SegmentFaces::Whole(f),
                             Wall::Split { before, after } => SegmentFaces::Split { before, after },
-                            Wall::Pieces(_) => panic!("no bend cut here: {w:?}"),
+                            Wall::Pieces(ref fs) => SegmentFaces::Pieces(fs.clone()),
                         })
                         .collect()
                 })
@@ -534,5 +535,90 @@ fn a_lone_bends_two_face_caps_are_one_cap_role_each() {
     // every face of a cap lies in the cap's plane (z = 0 at the start)
     for &c in &f.start {
         near(span(&m.body, c, Axis::Z), [0.0, 0.0]);
+    }
+}
+
+/// PF4892: a sweep's bend cut that keeps more than two faces of one segment names them
+/// [`Wall::Pieces`]; the roles give each its own place in the segment's list. The arc cut twice
+/// past a lone bend's axis (a circle drawn as one arc with a V notch): the arc's wall is three
+/// faces, the notch's two lines one each.
+#[test]
+fn a_bend_cut_that_keeps_every_piece_of_a_segment_names_each_one() {
+    let (big, r, e, th, tip) = (
+        2.0_f64,
+        1.0_f64,
+        0.5_f64,
+        core::f64::consts::PI / 6.0,
+        2.2_f64,
+    );
+    let cx = big - r + e;
+    let (s, c) = (fmath::sin(th), fmath::cos(th));
+    let a0 = Point2::new(cx + r * c, r * s);
+    let a1 = Point2::new(cx + r * c, -r * s);
+    let tip = Point2::new(tip, 0.0);
+    let outer = vec![
+        Segment::arc(Point2::new(cx, 0.0), a0, a1, Sense::Forward),
+        Segment::line(a1, tip),
+        Segment::line(tip, a0),
+    ];
+    let path = Path::new(
+        &[Piece::Arc {
+            centre: Point3::new(big, 0.0, 0.0),
+            axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
+            start: Point3::ORIGIN,
+            angle: 1.0,
+        }],
+        doc().resolution(),
+    )
+    .unwrap();
+    let m = sweep(
+        &region(outer, vec![]),
+        &level(0.0),
+        &path,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let f = &m.faces;
+    let Wall::Pieces(arcs) = &f.walls[0][0][0] else {
+        panic!("{:?}", f.walls[0][0]);
+    };
+    assert_eq!(arcs.len(), 3);
+    let rows: Vec<Vec<Vec<SegmentFaces>>> = f
+        .walls
+        .iter()
+        .map(|lps| {
+            lps.iter()
+                .map(|l| {
+                    l.iter()
+                        .map(|w| match *w {
+                            Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
+                            Wall::Face(f) => SegmentFaces::Whole(f),
+                            Wall::Split { before, after } => SegmentFaces::Split { before, after },
+                            Wall::Pieces(ref fs) => SegmentFaces::Pieces(fs.clone()),
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    let roles = Roles::swept(&rows, &f.start, &f.end).unwrap();
+    // every face of the body has a role: no piece is left out
+    partitions(&m.body, &roles);
+    for (k, face) in arcs.iter().enumerate() {
+        let role = Role::Wall {
+            piece: 0,
+            lp: 0,
+            segment: 0,
+            part: Part::Piece(u32::try_from(k).unwrap()),
+        };
+        assert_eq!(roles.role(*face), Some(role));
+        assert_eq!(roles.face(role), Some(*face));
+    }
+    // the segment as a whole is not a role: only its pieces are
+    assert_eq!(roles.face(wall(0, 0, 0)), None);
+    // the notch's lines keep their one face each
+    for seg in 1..3 {
+        assert!(roles.face(wall(0, 0, seg)).is_some());
     }
 }

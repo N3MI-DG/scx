@@ -1436,10 +1436,13 @@ fn selected(
                 how: Removal::Opened,
             },
         }));
+        // PF4881: a pair proved one place within its reach, not under the zone, holds a
+        // solid up to its proved depth thick.
+        let depth = thin.at_reach.get(faces).map_or(zone, |&d| d.max(zone));
         m.draft.note_removed(Removed {
             how: Removal::Opened,
             area,
-            bound: area * zone,
+            bound: area * depth,
         });
     }
 

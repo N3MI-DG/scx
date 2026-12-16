@@ -4135,14 +4135,22 @@ fn run<R: Reach>(
             .map_err(size_err)?,
     };
     // a round's setbacks only seed its first station; where the chain's wedge (a chamfer's
-    // measure, row BL54a) is not the link's own, the feet at its own wedge seed it again
+    // measure, row BL54a) is not the link's own, the feet at its own wedge seed it: up front
+    // where a chain's setback lies past the link's own reach there (row PF4848), else again
     // should the first seeds not solve (`march_run`)
     let own_nears = match (section, law, curved, m.wedge) {
         (Section::Circle, None, None, Some(wedge)) if cusp.is_none() && wedge != theta => asked
             .at_wedge(e, reading.faces, theta, section)
             .ok()
-            .map(|own| {
-                [(b0, own.setbacks[0]), (b1, own.setbacks[1])].map(|(w, d)| reading.p + w * d)
+            .map(|own| OwnSeeds {
+                nears: [(b0, own.setbacks[0]), (b1, own.setbacks[1])]
+                    .map(|(w, d)| reading.p + w * d),
+                first: at
+                    .setbacks
+                    .iter()
+                    .zip(own.setbacks)
+                    .zip(at.offsets)
+                    .any(|((chain, own), r)| *chain > 2.0 * own + r),
             }),
         _ => None,
     };
@@ -4187,7 +4195,8 @@ fn run<R: Reach>(
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces)
-        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()));
+        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()))
+        .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
         .into_iter()
@@ -6005,17 +6014,17 @@ enum Pieces {
     Unsolved([f64; 2]),
 }
 
-/// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
-/// feet of the points `again` where given. Where no section is found, a ball wider than a
-/// face by its definition is named (the pin's `ball_wider_than_a_face_along_the_edge`), else
-/// [`TraceError::Station`].
+/// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, or at the
+/// feet of the points `own` where given ([`first_solved`]). Where no section is found, a
+/// ball wider than a face by its definition is named (the pin's
+/// `ball_wider_than_a_face_along_the_edge`), else [`TraceError::Station`].
 #[allow(clippy::too_many_arguments)]
 fn first_station(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    again: Option<[Point3; 2]>,
+    own: Option<OwnSeeds>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
@@ -6025,7 +6034,7 @@ fn first_station(
         reading,
         tm,
         seeds,
-        again,
+        own,
         size,
         budget,
         stop,
@@ -6035,14 +6044,14 @@ fn first_station(
 
 /// [`first_station`] read without its proof ([`SectionAt`]): Newton's root where it settles
 /// to the share [`sections::SETTLED`] of the tolerance, else not found
-/// ([`StationError::Undecided`] with its residual), on the same seeds and reseeded alike.
+/// ([`StationError::Undecided`] with its residual), on the same seeds.
 #[allow(clippy::too_many_arguments)]
 fn first_near(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    again: Option<[Point3; 2]>,
+    own: Option<OwnSeeds>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
@@ -6053,7 +6062,7 @@ fn first_near(
         reading,
         tm,
         seeds,
-        again,
+        own,
         size,
         budget,
         stop,
@@ -6071,23 +6080,57 @@ fn first_near(
     )
 }
 
+/// The feet at a link's own wedge ([`first_solved`]): the points `nears` at its own
+/// setbacks, and whether they seed its first station up front.
+#[derive(Clone, Copy, Debug)]
+struct OwnSeeds {
+    nears: [Point3; 2],
+    first: bool,
+}
+
 /// [`first_station`]'s order of work with the station solved by `solve` (the blend, the
 /// spine parameter and the seeds).
+///
+/// Where the link's own wedge differs from the chain's, `own` holds the points at its own
+/// setbacks. The chain's setbacks are measured at the chain's wedge (row `BL54a`), which can
+/// be far narrower than the link's. Where a chain's setback lies past the link's own reach
+/// there (twice its own setback and the offset, as WR-609's reach), its point is off any
+/// ball the link holds, and the own points seed the station up front (row PF4848): on the
+/// knife-tip loop with the sphere's seam at 90 degrees, the chain's 4-degree wedge set them
+/// 164 mm off at r 6, and the short link's first station took the ball mirrored across
+/// the sphere, a whole run on the wrong branch. The pin seeds at the
+/// edge's own point (`seed_guesses`). Otherwise the chain's seeds go first, and the own
+/// points seed the station again where they find none (an existing retry, row PF4849).
 #[allow(clippy::too_many_arguments)]
 fn first_solved<S>(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    again: Option<[Point3; 2]>,
+    own: Option<OwnSeeds>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
     solve: impl Fn(&Blend, f64, [Point2; 2]) -> Result<S, StationError>,
 ) -> Result<S, TraceError> {
     let e = tracer.edge;
+    let feet = |nears: [Point3; 2], budget: &mut Budget| {
+        let mut at = seeds;
+        for ((s, near), slot) in tracer.blend.supports().iter().zip(nears).zip(&mut at) {
+            budget.charge(1)?;
+            match s.surface().invert(near, Some(*slot), None, budget, stop) {
+                Ok(f) => *slot = f.foot().at,
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok::<_, TraceError>(Some(at))
+    };
+    let first = match own.filter(|o| o.first) {
+        Some(o) => feet(o.nears, budget)?.unwrap_or(seeds),
+        None => seeds,
+    };
     budget.charge(1)?;
-    match solve(&tracer.blend, tm, seeds) {
+    match solve(&tracer.blend, tm, first) {
         Ok(first) => Ok(first),
         Err(cause) => {
             // no section found at all: a ball wider than a face by its definition is named
@@ -6102,18 +6145,13 @@ fn first_solved<S>(
                 },
                 None => TraceError::Station { edge: e, cause },
             };
-            let Some(nears) = again else {
+            let Some(o) = own.filter(|o| !o.first) else {
                 return Err(refused);
             };
-            let mut seeds = seeds;
-            for ((s, near), slot) in tracer.blend.supports().iter().zip(nears).zip(&mut seeds) {
-                budget.charge(1)?;
-                match s.surface().invert(near, Some(*slot), None, budget, stop) {
-                    Ok(f) => *slot = f.foot().at,
-                    Err(_) => return Err(refused),
-                }
-            }
-            solve(&tracer.blend, tm, seeds).map_err(|_| refused)
+            let Some(again) = feet(o.nears, budget)? else {
+                return Err(refused);
+            };
+            solve(&tracer.blend, tm, again).map_err(|_| refused)
         }
     }
 }
@@ -7927,6 +7965,69 @@ fn seam_at_joint(
                                     joins.iter().flatten().any(|v| {
                                         (*v == xe.start().id() || *v == xe.end().id())
                                             && leans_toward(body, x, e, *v, size)
+                                    })
+                                })
+                        })
+                })
+        })
+    })
+}
+
+/// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
+/// face turns from `e` (row `PF4882`: a cylinder's rim chamfered whole under a ridge roof, its
+/// seam at the ridge's end), leaning back along `e` there ([`leans_toward`] `e`, at the blend's
+/// `size`): a NURBS face with no period that closes exactly along one axis, as
+/// [`seam_at_joint`] reads it at a joined end. The rail beside `e` on that face meets the cut
+/// before the turn's vertex and runs on across it to the turn's mitre, which cuts it back
+/// where the two rails cross; the pin traces it so on the face's domain continued past its
+/// seam. Topology, the surface's kind, its exact closing and the tangents at the vertex only,
+/// decided before the march.
+fn seam_at_turn(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    joins: [Option<VertexId>; 2],
+    rims: &closed::Rims<'_>,
+    size: f64,
+) -> Option<FaceId> {
+    let edge = body.edge(e)?;
+    let turns: Vec<VertexId> = edge
+        .ends()
+        .into_iter()
+        .filter(|v| !joins.contains(&Some(*v)) && rims.runs_on(*v, e))
+        .collect();
+    if turns.is_empty() {
+        return None;
+    }
+    faces.into_iter().find(|&f| {
+        body.face(f).is_some_and(|face| {
+            let d = face.surface().domain();
+            let Surface::Nurbs(n) = face.surface() else {
+                return false;
+            };
+            // another asked edge on `f` at `v`: the turn's two blends share `f`
+            let turns_on_f = |v: VertexId| {
+                body.vertex(v).is_some_and(|vx| {
+                    vx.edges().any(|x| {
+                        x.id() != e && rims.is_asked(x.id()) && x.fins().any(|fin| fin.face == f)
+                    })
+                })
+            };
+            d.u.period().is_none()
+                && d.v.period().is_none()
+                && unroll::closed_axis(n).is_some()
+                && face.loops().any(|lp| {
+                    let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
+                    lp.uses().any(|u| u.record().edge == e)
+                        && lp.uses().any(|u| {
+                            let x = u.record().edge;
+                            x != e
+                                && twice(x)
+                                && body.edge(x).is_some_and(|xe| {
+                                    turns.iter().any(|&v| {
+                                        (v == xe.start().id() || v == xe.end().id())
+                                            && turns_on_f(v)
+                                            && leans_toward(body, x, e, v, size)
                                     })
                                 })
                         })

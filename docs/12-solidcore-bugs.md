@@ -4103,3 +4103,27 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF4842 (X).
 - Evidence: research 88, "PF3021 as built (12-16, area-replace-record-2)".
 - Seen: pin 45f4a1dfd5.
+
+### `offset-leaning-hole-through-both-sides-refused`
+
+**A leaning hole near a block's side, widened by 4 so that it breaks through the side at both the top and the bottom, is refused by solidcore's face offset.**
+
+- Input: scx-offset `crossing_lenses` `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse` (`leaning_hole(3.0)`: a 9000 block with a leaning hole of radius 3 near its side), the hole's face offset by -4 with `Join::Extend`.
+- Truth: the block less the leaning hole of radius 7, `leaning_hole_volume(7.0)` = 7560.56977396558 (closed-form sections by Gauss quadrature; a 200k-step midpoint sum agrees), one solid.
+- solidcore (pin 22d4cd3e4c): refuses. At widenings 1 and 2.5, where the hole reaches only the top's side, it builds the closed form to 1e-9.
+- scx: 7560.569773965774, the closed form to 1e-9, class Solid (the grown hole breaks through the side, `scx_offset::breakthrough`).
+- Row: PF4854 (beyond pin on that row's case).
+- Evidence: research 88, "PF4854 as built (12-16, area-offset-breakthrough-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `hair-wedge-just-over-resolution-empty`
+
+**A cube cut by a plane a hair steep through its top's middle comes back empty when the wedge it leaves is a little thicker than the resolution at its end.**
+
+- Input: the cube (-5,-5,-10)-(5,5,0) less the block (-20,-20,-30)+(40,40,30) turned atan(s) about x, so its top is z = s·y (the pin's #33546 test `a_wedge_a_hair_steep_is_cut_or_empty_never_refused`), for s just over 2e-6.
+- Truth (closed form): the wedge under the half of the top where y < 0, volume 125 s, 5 s thick at its end. At s = 2.0000001e-6 and 2.000001e-6 it is 1.00000005e-5 and 1.000005e-5 thick there, above the 1e-5 resolution, so it stays (Brett 12-10, ruling (e): nothing at or above the resolution is removed).
+- solidcore (pin 22d4cd3e4c, all fixes, release probe): empty (`None`) up to and including s = 2.000001e-6. It builds the wedge, manifold and at 125 s, from 2.00001e-6 on.
+- scx: empty, with a FeatureRemoved warning and a record, up to s = 2e-6, where the wedge is no thicker than the resolution and its faces are within the coincidence reach (PF4881). From 2.0000001e-6 on it builds the exact wedge, at 125 s.
+- Row: PF4898 (X).
+- Evidence: research 88, "PF4881 as built (12-16, area-hair-wedge-1)".
+- Seen: pin 22d4cd3e4c.
