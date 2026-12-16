@@ -38,7 +38,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
-- [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
+- [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
@@ -510,9 +510,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a chamfer whose faces' section is exactly a circle or a line (pin #25592's `exact_section`), at sizes for which the chamfer's line misses the curved face, or its feet fold past each other, or a setback is longer than the face's circle is across. The solver's own case: a flat face beside one curving away at curvature 10, a distance with an angle of 0.5 (`crates/scx-blend/src/chamfer_section.rs`, `sizes_with_no_chamfer_on_the_section_are_not_refused_here`).
 - Truth: there is no chamfer of those sizes measured on the faces: the line from the first foot at the asked angle never meets the second face's circle.
 - solidcore: `chamfer_section::offsets` gives `NoChamfer` and `prepare_chamfers_along` falls back to the straight section's offsets, so the body has a chamfer whose distances are not the ones asked (and, at a distance and angle, whose angle is not either).
-- scx: refuses by name: `SizeError::AngleMissesFace` where the line misses the face, `SizeError::NoSectionChamfer` otherwise (coordinator ruling, 12-08, on `PF2094`).
+- scx: carries the pin's answer since row `PF3040` (12-16; parity first, a pin bug carried by the port): the sizes are read on the straight section as the pin reads them. Where a face that bends away from the other is in the way of the line asked (the pin's `blocked_by`, #31445) scx still refuses by name, `SizeError::AngleMissesFace` where the line misses the face and `SizeError::NoSectionChamfer` otherwise; the pin refuses those too where the straight section's foot lands on that face (`NoRoom(RailLeavesFace)`) and builds them where it runs past the face's end (`face_reaches`, not yet ported). From 12-08 to 12-16 scx refused every such size (coordinator ruling, 12-08, on `PF2094`).
+- Case: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3), its rim chamfered along the sphere 0.3 at 5 degrees, 1 at 5 and 1 at 15: SolidCraft's test expects the straight section's chamfer, and scx and the pin both take off its closed form (`crates/scx-blend/tests/sc_curved_chamfers.rs`, `a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`).
 - Evidence: the unit test above; the t_fillets cases that part are listed in its DIFFERS block under `PF2094` once the re-pin to ba1011fe0d lands.
-- Seen: pin ba1011fe0d.
+- Seen: pin ba1011fe0d, 45f4a1dfd5.
 
 ### `shell-notch-wall-ends-at-step`
 
