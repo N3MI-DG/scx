@@ -3714,12 +3714,18 @@ fn a_band_bounded_by_its_own_seam_off_a_closed_splines_start_is_the_whole_band()
 /// The pin's `extend` (`extended`, `MAX_EXTENSION`): a face whose edges run a little past
 /// its spline patch's knot range (the open half tube, the face from just before its start, or
 /// to just past its end) is built on the patch continued by its end pieces, with a note,
-/// and has the area of the same patch on the closed tube, which reaches it. Past five percent
-/// of the end span (a quarter turn) the patch is not continued and the face is refused, as
-/// the pin's record refuses a pcurve past the knot range.
+/// and has the area of the same patch on the closed tube, which reaches it. Past ten percent
+/// of the end span (a quarter turn; five percent before the pin's #30048) the patch is not
+/// continued and the face is refused, as the pin's record refuses a pcurve past the knot range.
 #[test]
 fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
-    for (t0, t1) in [(-0.001, 0.4), (-0.05, 0.4), (PI - 0.4, PI + 0.01)] {
+    // -0.1 is 6.4% of the quarter turn: refused before #30048, continued since
+    for (t0, t1) in [
+        (-0.001, 0.4),
+        (-0.05, 0.4),
+        (-0.1, 0.4),
+        (PI - 0.4, PI + 0.01),
+    ] {
         let s = built(&elliptic_patch(0.5, t0, t1));
         let truth = sheet_area(&built(&elliptic_patch(1.0, t0, t1)));
         let x = sheet_area(&s);
@@ -3741,7 +3747,8 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
             .iter()
             .any(|n| matches!(n, Note::PatchContinued { .. }))
     );
-    let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
+    // -0.2 is 12.7% of the quarter turn
+    let past = try_built(&elliptic_patch(0.5, -0.2, 0.4)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
 
