@@ -325,21 +325,30 @@ fn arrange_boolean(
         // Each operand's even chord ends, which the other's curves are also cut at where
         // they pass within the zone of one (PF4070).
         let (ends_a, ends_b) = (ChordEnds::of(a, res), ChordEnds::of(b, res));
-        let mut one =
-            |rs: &[&Region], other: &ChordEnds| -> Result<Vec<Region>, RegionBooleanError> {
-                rs.iter()
-                    .map(|r| {
-                        let mut at = Chording {
-                            piece: &mut piece,
-                            origins: &mut origins,
-                            source: &mut source,
-                            cut_from: &mut cut_from,
-                        };
-                        chorded_region(r, res, other, &mut at)
-                    })
-                    .collect()
-            };
-        let (ca, cb) = (one(a, &ends_b)?, one(b, &ends_a)?);
+        // Each operand's lines read against the other, and its vertices read onto the
+        // other's lines (PF4970).
+        let (lines_a, moved_b) = read_lines(a, &ends_b, b, res);
+        let (lines_b, moved_a) = read_lines(b, &ends_a, a, res);
+        let mut one = |rs: &[&Region],
+                       other: &ChordEnds,
+                       read: Read<'_>|
+         -> Result<Vec<Region>, RegionBooleanError> {
+            rs.iter()
+                .map(|r| {
+                    let mut at = Chording {
+                        piece: &mut piece,
+                        origins: &mut origins,
+                        source: &mut source,
+                        cut_from: &mut cut_from,
+                    };
+                    chorded_region(r, res, (other, read), &mut at)
+                })
+                .collect()
+        };
+        let (ca, cb) = (
+            one(a, &ends_b, (&lines_a, &moved_a))?,
+            one(b, &ends_a, (&lines_b, &moved_b))?,
+        );
         Some([ca, cb])
     } else {
         None
@@ -371,8 +380,28 @@ fn arrange_boolean(
     } else {
         Vec::new()
     };
-    let arrangement = arrange(&atoms, &cuts, &sides, (res, points), table.len())?;
-    let kept = select(&arrangement, op);
+    let arrangement = arrange(
+        &atoms,
+        &cuts,
+        &sides,
+        (res, points),
+        (table.len(), chorded.is_some()),
+    )?;
+    let mut kept = select(&arrangement, op);
+    if chorded.is_some() {
+        // The operand segments drawn as chords, numbered as `cut_from` numbers them.
+        let chord_srcs: BTreeSet<u32> = a
+            .iter()
+            .chain(b)
+            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+            .flat_map(super::region::Loop::segments)
+            .zip(0u32..)
+            .filter_map(|(s, i)| self::chorded(s).then_some(i))
+            .collect();
+        for k in &mut kept {
+            k.chord = k.curves.iter().any(|c| chord_srcs.contains(c));
+        }
+    }
     let loops = trace(&kept, Touches::Crossings, res.zone().mm(), &|_, _| None)?;
     // A loop passing a vertex of the arrangement twice is cut there, and the point is a pinch
     // of the answer: the pin's brep boolean keeps a face whose loops meet at one vertex
@@ -613,6 +642,16 @@ fn chorded(seg: &Segment) -> bool {
     }
 }
 
+/// One operand's lines as [`read_lines`] reads them, and its vertices moved onto the other's
+/// lines.
+type Read<'a> = (&'a LineCuts, &'a Moved);
+
+/// The lines [`read_lines`] reads, by their ends' bits, with their cuts.
+type LineCuts = BTreeMap<[u64; 4], Vec<Cut>>;
+
+/// The vertices [`read_lines`] moves, by their bits, with where they move to.
+type Moved = BTreeMap<[u64; 2], Point2>;
+
 /// Where [`chorded_region`] records what it cuts: `piece` counts curves over both operands,
 /// `source` operand segments; each chord's [`Origin`] and source segment are pushed.
 struct Chording<'a> {
@@ -698,6 +737,13 @@ impl ChordEnds {
         ends.sort_by(|(p, _), (q, _)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
         mids.sort_by(|(p, _), (q, _)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
         Self { ends, curves, mids }
+    }
+
+    /// Whether `p` is a vertex of the line [`ChordEnds::curves`] holds at `c`.
+    fn line_vertex(&self, c: usize, p: Point2) -> bool {
+        self.curves.get(c).is_some_and(
+            |(s, _)| matches!(*s, Segment::Line { start, end } if start == p || end == p),
+        )
     }
 
     /// The lines' middles within `b` (by `x`, then checked in `y`), each with its line.
@@ -850,16 +896,103 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
                 v
             };
             if is_one {
-                cuts.push((t, p));
+                // A vertex of the other's line read onto this line is cut at its foot: the
+                // line keeps its own geometry, and the vertex moves there ([`read_lines`],
+                // PF4970).
+                let onto_line = matches!(seg, Segment::Line { .. }) && other.line_vertex(c, p);
+                cuts.push((t, if onto_line { foot } else { p }));
             }
         }
     }
     if n > 1 {
         below_lines(seg, n, other, near, res, &mut cuts);
     }
-    cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    // At one parameter, the curve's own point wins (a vertex read onto the line, PF4970).
+    cuts.sort_by(|x, y| {
+        x.0.total_cmp(&y.0)
+            .then_with(|| (x.1 != at(seg, x.0)).cmp(&(y.1 != at(seg, y.0))))
+    });
     cuts.dedup_by(|x, y| x.0 == y.0);
     spaced(seg, cuts, zone)
+}
+
+/// Each line of `rs` read against the other operand's ends `other` ([`chord_cuts`], one
+/// chord) where it is drawn through a point it reads past the zone, by the line's ends' bits;
+/// and each vertex of the other's lines (`others`' segments) read onto one of those lines past
+/// the zone, by its bits, with the foot on the line it moves to (PF4970). The pin's
+/// `test_and_split_two_edges` splits an edge where a vertex of the other lies within its
+/// tolerance and glues the two new vertices, each split edge keeping its own curve; two lines
+/// that lie along each other (a chord line of one drawing straddling the other's joint of a
+/// cubic and a chord line, SolidCraft-like sweep) are one edge between the two glued vertices,
+/// and each keeps its own line beyond them. Drawn through the other's vertex instead, the line
+/// would leave its geometry over the stretch before the vertex, and the chord there lies
+/// within the section tolerance of the other's curve though the line does not, gluing a sliver
+/// the pin keeps. The vertex moves to the foot (by less than [`Resolution::xsect`], as the
+/// pin's glue moves it); a vertex an arc or a conic ends at stays. The first line that reads a
+/// vertex moves it.
+fn read_lines(
+    rs: &[&Region],
+    other: &ChordEnds,
+    others: &[&Region],
+    res: Resolution,
+) -> (LineCuts, Moved) {
+    let zone = res.zone().mm();
+    let overlap = res.xsect().mm();
+    let segs = |rs: &[&Region]| -> Vec<Segment> {
+        rs.iter()
+            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+            .flat_map(super::region::Loop::segments)
+            .copied()
+            .collect()
+    };
+    // The other's vertices an arc or a conic ends at: they stay.
+    let fixed: BTreeSet<[u64; 2]> = segs(others)
+        .iter()
+        .filter(|s| !matches!(s, Segment::Line { .. }) && !chorded(s))
+        .flat_map(|s| [point_key(s.start()), point_key(s.end())])
+        .collect();
+    let mut lines = BTreeMap::new();
+    let mut moved = BTreeMap::new();
+    for seg in segs(rs) {
+        let Segment::Line { start, end } = seg else {
+            continue;
+        };
+        let cuts = chord_cuts(&seg, 1, other, res);
+        let mut read = false;
+        for &(s, f) in cuts.iter().filter(|&&(s, _)| s > 0.0 && s < 1.0) {
+            if f != at(&seg, s) {
+                read = true;
+                continue;
+            }
+            let Some(near) = Extent2d::from_point(f).and_then(|b| b.expanded(overlap)) else {
+                continue;
+            };
+            for (p, c) in other.within(near) {
+                if c.is_some_and(|c| other.line_vertex(c, p))
+                    && dist(p, f) > zone
+                    && !fixed.contains(&point_key(p))
+                    && seg.closest_param(p).is_some_and(|t| at(&seg, t) == f)
+                {
+                    read = true;
+                    moved.entry(point_key(p)).or_insert(f);
+                }
+            }
+        }
+        if read {
+            lines.insert(line_key(start, end), cuts);
+        }
+    }
+    (lines, moved)
+}
+
+/// The key of the point `p` in [`read_lines`]' moved vertices.
+fn point_key(p: Point2) -> [u64; 2] {
+    [p.x.to_bits(), p.y.to_bits()]
+}
+
+/// The key of the line from `a` to `b` in [`read_lines`]' lines.
+fn line_key(a: Point2, b: Point2) -> [u64; 4] {
+    [a.x.to_bits(), a.y.to_bits(), b.x.to_bits(), b.y.to_bits()]
 }
 
 /// Cuts of the chorded curve `seg` at its own point below the middle of each line of the
@@ -956,33 +1089,32 @@ fn spaced(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Cut> {
 fn chorded_region(
     r: &Region,
     res: Resolution,
-    other: &ChordEnds,
+    (other, (lines, moved)): (&ChordEnds, Read<'_>),
     rec: &mut Chording<'_>,
 ) -> Result<Region, RegionBooleanError> {
+    // A vertex read onto a line of the other moves to its foot there ([`read_lines`]).
+    let mv = |p: Point2| moved.get(&point_key(p)).copied().unwrap_or(p);
     let mut flat = |segs: &[Segment]| -> Vec<Segment> {
         let mut out = Vec::with_capacity(segs.len());
         for seg in segs {
             let before = out.len();
             // A line the other operand's curve or line lies along past the zone (PF4840) is
-            // drawn as chords through the other's chord ends and vertices, as a chorded curve
-            // is, and kept so: no exact run is put back over them (they are no curve's chords,
-            // and each lies within the section tolerance of the line, as the pin's glued
-            // vertices move its edges). Elsewhere it stays the one line.
+            // drawn as chords through the other's chord ends and the feet of its vertices
+            // ([`read_lines`]), as a chorded curve is, and kept so: no exact run is put back
+            // over them (they are no curve's chords, and each lies within the section
+            // tolerance of the line, as the pin's glued vertices move its edges). Elsewhere
+            // it stays the one line, between its vertices as moved.
             let line = matches!(seg, Segment::Line { .. });
             let cuts = match *seg {
-                Segment::Line { .. } => {
-                    // Chorded where a kept cut lies at the other's end past the zone: within
-                    // the zone a cut is the line's own point, and so is each end.
-                    let cuts = chord_cuts(seg, 1, other, res);
-                    cuts.iter().any(|&(s, p)| p != at(seg, s)).then_some(cuts)
-                }
+                Segment::Line { start, end } => lines.get(&line_key(start, end)).cloned(),
                 _ if chorded(seg) => Some(chord_cuts(seg, chords(seg), other, res)),
                 _ => None,
             };
             if let Some(cuts) = cuts {
-                let mut from = seg.start();
+                let mut from = mv(seg.start());
                 for (&(s0, _), &c1) in cuts.iter().zip(cuts.iter().skip(1)) {
                     let (s1, to) = c1;
+                    let to = if s1 >= 1.0 { mv(to) } else { to };
                     out.push(Segment::line(from, to));
                     if line {
                         from = to;
@@ -1000,6 +1132,8 @@ fn chorded_region(
                 if !line {
                     *rec.piece += 1;
                 }
+            } else if line && (mv(seg.start()) != seg.start() || mv(seg.end()) != seg.end()) {
+                out.push(Segment::line(mv(seg.start()), mv(seg.end())));
             } else {
                 out.push(*seg);
             }
@@ -2154,6 +2288,9 @@ struct Group {
     right: Pair<Vec<usize>>,
     /// The operand segments of its pieces, where sources are asked for.
     srcs: Vec<u32>,
+    /// The operand segments of its pieces, least first, in a chorded boolean (empty
+    /// otherwise): the curves it lies on, which [`ring`] reads for chords (PF4970).
+    curves: Vec<u32>,
 }
 
 struct Arrangement {
@@ -2274,7 +2411,7 @@ fn arrange(
     cuts: &Cuts,
     sides: &Pair<Vec<&Region>>,
     (res, points): (Resolution, Option<Resolution>),
-    sources: usize,
+    (sources, curves): (usize, bool),
 ) -> Result<Arrangement, RegionBooleanError> {
     let zone = res.zone().mm();
     // Each region's box, from its atoms': a point outside it is outside the region.
@@ -2301,7 +2438,15 @@ fn arrange(
             left: Pair::default(),
             right: Pair::default(),
             srcs: Vec::new(),
+            curves: Vec::new(),
         };
+        if curves {
+            for sub in &members {
+                if let Err(at) = g.curves.binary_search(&sub.src) {
+                    g.curves.insert(at, sub.src);
+                }
+            }
+        }
         if sources > 0 {
             for sub in &members {
                 if let Some(n) = pieces_of.get_mut(sub.src as usize) {
@@ -2374,6 +2519,12 @@ pub(crate) struct Kept {
     pub(crate) faces: Pair<Vec<usize>>,
     /// The operand segments it lies on, where sources are asked for.
     pub(crate) srcs: Vec<u32>,
+    /// The operand segments it lies on, least first, in a chorded boolean: its curves. A chord
+    /// piece continues one curve only on the same ones (see [`ring`]); empty elsewhere.
+    pub(crate) curves: Vec<u32>,
+    /// Whether it lies on a chord of a chorded curve ([`chorded`]): it joins only pieces on
+    /// the same curves (see [`ring`], PF4970).
+    pub(crate) chord: bool,
 }
 
 /// Where piece `rep` lies against region `p`, given `at`, where its midpoint lies: where the
@@ -2428,6 +2579,8 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
             geo: geo(false),
             faces: g.left.clone(),
             srcs: g.srcs.clone(),
+            curves: g.curves.clone(),
+            chord: false,
         };
         let backward = || Kept {
             from: g.to,
@@ -2435,6 +2588,8 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
             geo: geo(true),
             faces: g.right.clone(),
             srcs: g.srcs.clone(),
+            curves: g.curves.clone(),
+            chord: false,
         };
         if op == RegionOp::Merge {
             // A cell's boundary wherever the faces on the two sides differ: each covered
@@ -2825,12 +2980,17 @@ pub(crate) fn ring(
     // arc of the same circle, a user sees one arc, and gets one (Brett 12-16, PF4958). The
     // pin keeps a vertex between two segments' curves there (`vertex::is_topological_vertex`
     // joins edges other than lines only at one parameter of one curve):
-    // docs/12 bug:planar-boolean-keeps-a-vertex-between-arcs-of-one-circle.
+    // docs/12 bug:planar-boolean-keeps-a-vertex-between-arcs-of-one-circle. A chord of a
+    // chorded curve ([`Kept::chord`]) joins only a piece on the same curves: otherwise a cubic's
+    // chord, a line and another cubic's chord whose vertices lie within the zone of one line
+    // merge into one straight segment, and the exact restore cannot put the cubics back
+    // (PF4970).
     let joined: Vec<bool> = lp
         .iter()
         .zip(lp.iter().cycle().skip(n.saturating_sub(1)))
         .map(|(cur, prev)| {
             through.contains(&cur.from.id)
+                && ((!cur.chord && !prev.chord) || prev.curves == cur.curves)
                 && same_curve(
                     prev.geo,
                     cur.geo,
@@ -3310,7 +3470,7 @@ pub(crate) fn directed_regions(
         &cuts,
         &Pair::<Vec<&Region>>::default(),
         (res, None),
-        0,
+        (0, false),
     )?;
     let kept = select(&arrangement, RegionOp::Union);
     let loops = trace(&kept, Touches::Decided, zone, &|_, _| None)?;
