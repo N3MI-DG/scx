@@ -38,7 +38,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
-- [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
+- [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
@@ -510,9 +510,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a chamfer whose faces' section is exactly a circle or a line (pin #25592's `exact_section`), at sizes for which the chamfer's line misses the curved face, or its feet fold past each other, or a setback is longer than the face's circle is across. The solver's own case: a flat face beside one curving away at curvature 10, a distance with an angle of 0.5 (`crates/scx-blend/src/chamfer_section.rs`, `sizes_with_no_chamfer_on_the_section_are_not_refused_here`).
 - Truth: there is no chamfer of those sizes measured on the faces: the line from the first foot at the asked angle never meets the second face's circle.
 - solidcore: `chamfer_section::offsets` gives `NoChamfer` and `prepare_chamfers_along` falls back to the straight section's offsets, so the body has a chamfer whose distances are not the ones asked (and, at a distance and angle, whose angle is not either).
-- scx: refuses by name: `SizeError::AngleMissesFace` where the line misses the face, `SizeError::NoSectionChamfer` otherwise (coordinator ruling, 12-08, on `PF2094`).
+- scx: carries the pin's answer since row `PF3040` (12-16; parity first, a pin bug carried by the port): the sizes are read on the straight section as the pin reads them. Where a face that bends away from the other is in the way of the line asked (the pin's `blocked_by`, #31445) scx still refuses by name, `SizeError::AngleMissesFace` where the line misses the face and `SizeError::NoSectionChamfer` otherwise; the pin refuses those too where the straight section's foot lands on that face (`NoRoom(RailLeavesFace)`) and builds them where it runs past the face's end (`face_reaches`, not yet ported). From 12-08 to 12-16 scx refused every such size (coordinator ruling, 12-08, on `PF2094`).
+- Case: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3), its rim chamfered along the sphere 0.3 at 5 degrees, 1 at 5 and 1 at 15: SolidCraft's test expects the straight section's chamfer, and scx and the pin both take off its closed form (`crates/scx-blend/tests/sc_curved_chamfers.rs`, `a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`).
 - Evidence: the unit test above; the t_fillets cases that part are listed in its DIFFERS block under `PF2094` once the re-pin to ba1011fe0d lands.
-- Seen: pin ba1011fe0d.
+- Seen: pin ba1011fe0d, 45f4a1dfd5.
 
 ### `shell-notch-wall-ends-at-step`
 
@@ -3977,20 +3978,19 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `planar-boolean-refit-past-zone-wrong-region`
 
-**Cutting a planar region by another whose boundary runs 6e-6 to 1e-5 outside one of its curves, the pin's planar regions Boolean answers a wrong region at 6e-6 and 8e-6, and an error at 1e-5.**
+**Not reproduced (12-16, PF4769): cutting a planar region by another whose boundary runs 6e-6 to 1e-5 outside one of its curves, the pin's planar regions Boolean was recorded answering a wrong region at 6e-6 and 8e-6; with the test's operands it answers the true sliver at the case's call tolerance, and errs only at smaller tolerances.**
 
-- Input: SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`): a = a zone piece (one cubic, SolidCraft's refit of an ellipse arc, plus two lines), b = the ellipse (124 cubics). a's cubic lies 3.9e-6 to 1.47e-5 outside b's ellipse. The operation is a - b, with a moved a further distance d outward along the cubic's mean normal (`scx-planar` test `one_curve_overlap`).
-- Truth: a - b is the sliver between the two curves, of area about d times the cubic's length. For edges within the section tolerance (2 x zone) the sliver is empty within that tolerance.
-- solidcore (pin a10f65bfd5, `planar_regions_boolean`, `Tolerances::default`):
-  - empty for d from 0 to 5e-6 (correct within its section tolerance);
-  - at 6e-6 and 8e-6, a region of area 1.3e-4 with 2 segments: nearly 40 times the true sliver, which is under the pin's own 3.462e-6 at 2e-5;
-  - an error at 1e-5;
-  - the true sliver from 2e-5 (area 3.462e-6) and at 5e-5 (7.348e-6).
-- scx:
-  - empty for d up to 5e-6, as the pin (row PF4746);
-  - Undecided from 6e-6 up, rather than wrong. Row PF4769 is for building the sliver where the pin does (2e-5 and up). Recorded as row PF4770 (X).
-- Evidence: research 88, "PF4746 as built (12-16, area-sc911-planar-2)".
-- Seen: pin a10f65bfd5.
+- Input: SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`): a = a zone piece (one cubic, SolidCraft's refit of an ellipse arc, plus two lines), b = the elliptical cut-out. a's cubic lies 3.9e-6 to 1.47e-5 outside b's cubic. The operation is a - b, with a moved a further distance d outward along the cubic's mean normal (`scx-planar` test `one_curve_overlap`, b cut down to its one cubic and lines clear of a).
+- Truth: a - b is the sliver between the two curves, its area growing by the cubic's length (0.1296) per unit of d: 2.3276e-6 at 6e-6, 2.5867e-6 at 8e-6, 2.8459e-6 at 1e-5, 4.1416e-6 at 2e-5, 8.0286e-6 at 5e-5 (a numeric integral across the curves). For edges within the section tolerance (2 x zone) the sliver is empty within that tolerance (d up to 5e-6).
+- solidcore (pin 45f4a1dfd5, `planar_regions_boolean`, the test's operands), by call tolerance:
+  - d 0 and 5e-6: empty at every tolerance from 1e-7 to 1e-4 (correct within its section tolerance);
+  - 6e-6 and 8e-6: an error ("an edge not read exactly in the plane") at 1e-5 and below; at 1.887e-5 (the case's own call tolerance) and 1e-4 the true sliver, two cubics, 2.327237e-6 and 2.586259e-6;
+  - 1e-5: the error at 1.887e-5 and below, the sliver at 1e-4 (2.845263e-6);
+  - 2e-5 and 5e-5: the sliver at every tolerance (4.141561e-6, 8.028595e-6).
+- The first record (pin a10f65bfd5, a region of area 1.3e-4 with 2 segments at 6e-6 and 8e-6; slivers of 3.462e-6 and 7.348e-6 at 2e-5 and 5e-5) was taken with b the whole ellipse of 124 cubics from the case's dump, which is no longer kept. Its slivers are 0.68e-6 under the truth for the test's operands at both shifts, so it measured other operands; the pin's planar Boolean is unchanged between a10f65bfd5 and 45f4a1dfd5. The wrong region is not reproduced with the test's operands at any tolerance; a refusal below the call tolerance is all that stands.
+- scx: empty for d up to 5e-6, as the pin (row PF4746); the sliver from 5.5e-6 out (PF4769, research 88 "PF4769 as built"), within 0.53% of the truth at 6e-6 and 3e-10 from 8e-6 out.
+- Evidence: research 88, "PF4746 as built (12-16, area-sc911-planar-2)" and "PF4769 as built (12-16, area-sliver-45-1)".
+- Seen: pin a10f65bfd5 (first record); 45f4a1dfd5 (not reproduced).
 
 ### `torus-edge-on-views-left-uncertain`
 
@@ -4002,3 +4002,27 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: decides them all (Hidden where the tube covers them): the quadric and torus grazing flags are left out, the plane's kept (PF4721 slice 1, move-hlr-1).
 - Evidence: research 88, "PF4721 slices 2-3 as built (12-16, area-move-hlr-2)" (pin probe); row PF4711.
 - Seen: pin a10f65bfd5.
+
+### `crossed-cylinders-shell-past-five-eighths-refused`
+
+**Shelling SolidCraft's `fuzz_seed_158_shell` (a box notched by one lying cylinder, a tower, and a second lying cylinder joined across the notch's end wall through the open bottom plane) inward by 1.5, the pin refuses. Whether a valid shell exists there is not yet derived.**
+
+- Input: the naming corpus design `fuzz_seed_158_shell`, step 8, `face.shell` of the bottom face (z = 0) by 1.5, Join::Extend; and the pin test's reduced body (`crossed_cut_and_join_cylinders`, solidcore#3454) from 0.75 up.
+- Truth: not derived. Past 5/8 the join cylinder's inset (r 3.75 - t) no longer meets the notch's end wall's inset, so the pin's `past_opening` construction does not apply; the mitred cavity of the reduced body would leave the join cylinder's cavity wholly below the open plane.
+- solidcore (pin a10f65bfd5, release probe): refuses the full design at 0.5 and 1.5, and the reduced body from 0.75 up (`OffsetRefused`, "a gap in its offset's loops cannot be bridged").
+- scx: refuses too ("a wall of 1.5 mm does not fit") and the reduced body from 0.63 up; it builds 0.05-0.62 as the pin (row PF4621). Recorded beyond the pin as row PF4736 (X).
+- Evidence: research 88, "PF4621 as built (12-16, area-sc911-g27-3)".
+- Seen: pin a10f65bfd5.
+
+### `thread-groove-arcs-not-helix-volume`
+
+**A modelled thread's groove is swept by the pin as walls of 16 rational-quadratic arcs per turn, not as helices. Where a chamfer leaves the stock at a radius with a height that is not a whole number of pitches, the threaded body's volume is off the closed form, by an amount that depends on the groove's phase.**
+
+- Input: SolidCraft's `revolve-360-cut.sc` (sc-911 G12 [67], `a_whole_turn_revolve_cut_from_a_whole_turn_revolve_body_builds`). Thread1 is M27 x 3, modelled, with no class and `tip: start`, on the flange (radius 13, z 0 to 12, kept as drawn under the basic major radius 13.5). Its start is chamfered at 45 degrees from r_f = 13.5 - 17H/24, and the basic groove is swept 6 turns from z = -3 (`scx-make` test `thread_chamfered_start`).
+- Truth: a screw sweep of a section that lies in a plane through the axis takes the share w(r)/P of every circle it crosses. The removed volume is therefore 2 pi/P times the integral of r w(r) h(r) dr, with h(r) the stock's height at r. After Thread1 the body holds 13955.215819726393. The polynomial antiderivative and `thread_cov.py`'s helix integration agree on this to 1e-12.
+- solidcore (pin 45f4a1dfd5): the groove walls are rational quadratics, 16 arcs per turn.
+  - Integrated exactly by `thread_cov.py`'s method for 017, they give 13955.215802054568.
+  - The pin's own body after Thread1 measures 13955.215802037379. That is 1.7e-8 from the arcs value and 1.769e-5 under the closed form.
+  - The design's final volume differs by the same amount, 1.768e-5: the pin gives 8854.30886576782 and scx gives 8854.308883448. The later features add nothing to the gap.
+- scx: its screw is exact, and its body after Thread1 measures 13955.215819697114, 2.9e-8 from the closed form (the same as Revolve1 measures from its own closed form, 3.1e-8).
+- Row: PF4798 (X).

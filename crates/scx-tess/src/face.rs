@@ -25,7 +25,7 @@ use scx_surface::{Plane, Surface, SurfaceKind};
 use scx_tess_model::{EdgeIndex, FaceIndex};
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
-use crate::cdt::{CdtError, Lenient, triangulate_as};
+use crate::cdt::{CdtError, Lenient, Refine, Triangulation};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
@@ -489,7 +489,14 @@ pub(crate) fn plan_run(
             stop,
         );
     }
-    let (mesh, round, written, _) = made?;
+    let (mut mesh, round, written, _) = made?;
+    // A collapsed edge (a sphere's or a cone's pole) is not drawn: a display mesh has no
+    // polyline for it, as the pin's plan has none (PF4707). It stays in the topology, and its
+    // vertex is the mesh's point all the same.
+    mesh.edges.retain(|line| {
+        body.edge(edge_id(line.edge))
+            .is_none_or(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
+    });
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
@@ -608,7 +615,7 @@ fn plan_all(
                 Ok(()) => {
                     ids.push(face.id());
                     match work {
-                        Work::Plane(_) => round.planar += 1,
+                        Work::Plane(..) => round.planar += 1,
                         Work::Curved(_) => round.curved += 1,
                         Work::Grid(..) => round.grid += 1,
                     }
@@ -732,7 +739,7 @@ fn plan_all(
                 .find(|(f, _)| f.id() == face_id(face))
                 .map(|(_, w)| w)
             {
-                Some(Work::Plane(_)) => round.planar -= 1,
+                Some(Work::Plane(..)) => round.planar -= 1,
                 Some(Work::Curved(_)) => round.curved -= 1,
                 Some(Work::Grid(..)) => round.grid -= 1,
                 None => {}
@@ -768,7 +775,7 @@ fn plan_all(
 fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work<'b>> {
     let surface = face.surface();
     if let Surface::Plane(plane) = surface {
-        Some(Work::Plane(plane))
+        Some(Work::Plane(plane, grids.plane_fill()))
     } else if let Some(rules) = Rules::of(surface, spec) {
         // perf: a display mesh spaces the lattice at the pin's size (PF2607): fewer triangles
         // and less work on most bodies, but the notched block's rounds
@@ -1223,7 +1230,7 @@ fn mesh_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     match work {
-        Work::Plane(plane) => {
+        Work::Plane(plane, fill) => {
             let from = mesh.triangles.len();
             if points.shape.is_some() || spec.size_field().is_some() {
                 shaped_plane_face(
@@ -1248,6 +1255,7 @@ fn mesh_face(
                     &mut points.written,
                     &mut points.corners,
                     points.lenient,
+                    (*fill, spec.chord().mm()),
                     budget,
                 )?;
             }
@@ -1346,7 +1354,7 @@ fn meet<T>(
     // A point in a plane would leave its two triangles where they were: curved faces alone.
     let curved = |face: &FaceId| {
         let work = jobs.iter().find(|(f, _)| f.id() == *face);
-        work.is_some_and(|(_, w)| !matches!(w, Work::Plane(_)))
+        work.is_some_and(|(_, w)| !matches!(w, Work::Plane(..)))
     };
     // A chord along an edge is split in its face, as a chord two faces share is (below); in a
     // plane it is a crack.
@@ -2025,7 +2033,7 @@ fn off_edges(mesh: &Mesh, chords: &mut Vec<[u32; 2]>) {
 
 /// How one face is triangulated.
 enum Work<'b> {
-    Plane(&'b Plane),
+    Plane(&'b Plane, PlaneFill),
     Curved(Rules),
     /// Under its grid, with the display guides it holds.
     Grid(&'b Grid, Option<&'b FaceGuides>),
@@ -2272,6 +2280,36 @@ fn shaped_plane_face(
     )
 }
 
+/// How a display plan fills a planar face with no size asked of it ([`plane_face`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaneFill {
+    /// The constrained Delaunay triangulation of its boundary alone (a certified mesh, and a
+    /// proved display plan).
+    Boundary,
+    /// That triangulation refined to [`FLAT_MIN_ANGLE`] with its boundary kept whole, at most
+    /// as many points added as it has boundary points, triangles under
+    /// [`flat_least_area`] left as they are: the pin's flat fill of a sampled display plan
+    /// (`solidcore_tess::mesher::plan_face`, `cdt::Flat`, spade's refinement). A plane's
+    /// triangles are exact whatever their points, so no proof is owed: only the placement
+    /// is the pin's.
+    Flat,
+}
+
+/// The smallest angle (degrees) the pin's flat fill keeps where the boundary allows (its
+/// `FLAT_MIN_ANGLE_DEG`).
+const FLAT_MIN_ANGLE: f64 = 15.0;
+
+/// The smallest triangle (mm²) the flat fill still refines: a side a thousandth of the chord,
+/// squared (the pin's `cdt::smallest_area`).
+fn flat_least_area(chord: f64) -> f64 {
+    if chord.is_finite() && chord > 0.0 {
+        let side = 1e-3 * chord;
+        side * side
+    } else {
+        0.0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plane_face(
     mesh: &mut Mesh,
@@ -2282,13 +2320,27 @@ fn plane_face(
     written: &mut Option<Vec<Written>>,
     captured: &mut Option<Vec<TriCorners>>,
     lenient: Lenient,
+    (fill, tol): (PlaneFill, f64),
     budget: &mut Budget,
 ) -> Result<(), TessError> {
     let id = face.id();
     let defect = |d: TessDefect| TessError::Defect(d);
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
 
-    let tris = triangulate_as(&s.uv, &s.segments, lenient, budget).map_err(|f| match f {
+    let made = Triangulation::new(&s.uv, &s.segments, lenient, budget).and_then(|mut t| {
+        // The pin's flat fill, not on a lenient fill (its `lenient == Lenient::No`).
+        if fill == PlaneFill::Flat && lenient == Lenient::No {
+            let rule = Refine {
+                angle: FLAT_MIN_ANGLE.to_radians(),
+                least_area: flat_least_area(tol),
+                most: s.ring.len(),
+            };
+            t.refine_kept(&rule, budget)?;
+        }
+        let tris = t.triangles()?;
+        Ok((tris, t))
+    });
+    let (tris, t) = made.map_err(|f| match f {
         CdtError::Duplicate { .. } => defect(TessDefect::Duplicate {
             face: face_index(id),
         }),
@@ -2303,6 +2355,21 @@ fn plane_face(
             face: face_index(id),
         }),
     })?;
+    // The points the fill added, after the boundary's: their places on the plane, their
+    // mesh indices after the mesh's.
+    let frame = plane.frame();
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let uv = t.points();
+    for q in uv.get(s.uv.len()..).unwrap_or_default() {
+        let at = u32::try_from(mesh.positions.len()).map_err(|_| {
+            TessError::Refused(TessRefusal::FaceTooFine {
+                face: face_index(id),
+                needed: (mesh.positions.len() + uv.len() - s.uv.len()) as f64,
+            })
+        })?;
+        s.locals.push(at);
+        mesh.positions.push(o + x * q.x + y * q.y);
+    }
 
     let flip = flipped(face);
     let n: Vec3 = plane.normal(Point2::new(0.0, 0.0)).as_vec();
@@ -2323,7 +2390,7 @@ fn plane_face(
         mesh.normals.push([n; 3]);
         mesh.face_of.push(face_index(id));
         if let Some(k) = captured.as_mut() {
-            let local = tri.map(|l| s.uv.get(l as usize).copied());
+            let local = tri.map(|l| uv.get(l as usize).copied());
             let [Some(p), Some(q), Some(r)] = local else {
                 return Err(defect(TessDefect::Triangulation {
                     face: face_index(id),
@@ -2335,7 +2402,7 @@ fn plane_face(
             });
         }
         if let Some(w) = written.as_mut() {
-            let local = tri.map(|l| s.uv.get(l as usize).copied());
+            let local = tri.map(|l| uv.get(l as usize).copied());
             let [Some(p), Some(q), Some(r)] = local else {
                 return Err(defect(TessDefect::Triangulation {
                     face: face_index(id),

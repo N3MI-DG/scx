@@ -101,49 +101,67 @@ fn volume(b: &Brep) -> f64 {
     .volume
 }
 
+/// Joins the band of width `w` under the band on its top section, `top` and `bottom` the
+/// (quarter, fraction) where the lower band's top and the upper band's bottom start (the lower
+/// band's bottom starts at the outline's end), and checks the union: the two solids joined
+/// across the section, clean under the Full check.
+fn joins_across(w: f64, top: (usize, f64), bottom: (usize, f64)) {
+    let doc = Document::default();
+    let lower = band(
+        doc,
+        (0.0, &outline(55.0, 1.1 * w, 0, 0.0)),
+        (0.6, &outline(50.0, w, top.0, top.1)),
+    );
+    let upper = band(
+        doc,
+        (0.6, &outline(50.0, w, bottom.0, bottom.1)),
+        (20.0, &outline(40.0, 0.8 * w, bottom.0, bottom.1)),
+    );
+    let want = volume(&lower) + volume(&upper);
+    let got = boolean(
+        &lower,
+        &upper,
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{w} {top:?} {bottom:?}: {e}"))
+    .body;
+    let v = volume(&got);
+    assert!(
+        (v - want).abs() <= 1e-7 * want,
+        "{w} {top:?} {bottom:?}: volume {v} vs {want}"
+    );
+    // The shared section goes: the lower band's top and the upper band's bottom.
+    assert_eq!(got.faces().len(), 4, "{w} {top:?} {bottom:?}");
+    let found =
+        scx_check::check(&got, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "{w} {top:?} {bottom:?}: {:?} {:?}",
+        found.list,
+        found.undecided
+    );
+}
+
 #[test]
 fn two_lofted_bands_on_one_oblique_section_join_across_it() {
-    let doc = Document::default();
-    // (quarter, fraction) where the lower band's top and the upper band's bottom start; the
-    // lower band's bottom starts at the outline's end (quarter 0 at 0).
     for (top, bottom) in [
         ((0, 0.02), (0, 0.04)),
         ((3, 0.98), (0, 0.02)),
         ((0, 0.0), (0, 0.03)),
     ] {
-        let lower = band(
-            doc,
-            (0.0, &outline(55.0, 1.65, 0, 0.0)),
-            (0.6, &outline(50.0, 1.5, top.0, top.1)),
-        );
-        let upper = band(
-            doc,
-            (0.6, &outline(50.0, 1.5, bottom.0, bottom.1)),
-            (20.0, &outline(40.0, 1.2, bottom.0, bottom.1)),
-        );
-        let want = volume(&lower) + volume(&upper);
-        let got = boolean(
-            &lower,
-            &upper,
-            BooleanOp::Union,
-            &mut PlainCx::new().cx(&doc),
-        )
-        .unwrap_or_else(|e| panic!("{top:?} {bottom:?}: {e}"))
-        .body;
-        let v = volume(&got);
-        assert!(
-            (v - want).abs() <= 1e-7 * want,
-            "{top:?} {bottom:?}: volume {v} vs {want}"
-        );
-        // The shared section goes: the lower band's top and the upper band's bottom.
-        assert_eq!(got.faces().len(), 4, "{top:?} {bottom:?}");
-        let found =
-            scx_check::check(&got, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
-        assert!(
-            found.is_clean(),
-            "{top:?} {bottom:?}: {:?} {:?}",
-            found.list,
-            found.undecided
-        );
+        joins_across(1.5, top, bottom);
     }
+}
+
+/// PF3699: a thinner fin, its two seams far apart along the shared rim. Near the lower band's
+/// seam the two walls leave the rim nearly in line and no band along the rim is proved; the
+/// Full check used to ask the general intersector there and leave the pair undecided
+/// (`SsiRefused` `Unresolved`). The lower wall's rim row lies in the section plane, its far
+/// row 0.6 below, and the upper wall lies beyond the plane, so every common point lies in a
+/// thin strip beside the lower wall's boundary: the pair meets only along the rim
+/// (`side::meets_near_sides_only`, "Beyond a rim's plane").
+#[test]
+fn thin_fin_with_seams_apart_checks_clean() {
+    joins_across(0.6, (0, 0.1), (0, 0.3));
 }

@@ -113,6 +113,7 @@ use crate::error::{
     ShellWhy,
 };
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
+use crate::pinch::Pinched;
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
@@ -482,6 +483,15 @@ pub(crate) fn hollow(
     // against the resolution, before any offset (row PF3289), for either join (PF3334).
     if let Some(answer) = decided(body, body, &opened, pair.region, t, join, Some(&mut *cx)) {
         return answer;
+    }
+    // An inset whose edge passes the opening's plane, the body reaching past it: each side's
+    // cavity is made apart and the two united (the pin's `past_opening`, row PF4621),
+    // decided up front from the faces' closed forms.
+    if t < 0.0
+        && join == Join::Extend
+        && let Some(done) = crate::past_opening::shell_past_opening(body, &opened, -t, cx)?
+    {
+        return Ok(done);
     }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
@@ -985,11 +995,25 @@ pub(crate) fn by_boolean(
     };
     let done =
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
+    if lost_cavity(body, &done.body, opened, t) {
+        return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+            ShellWhy::NoCavity,
+        )));
+    }
     manifold(&done.body).map_err(OffsetError::Boolean)?;
     let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
     // The steps before, the offset's and the Boolean's reports all stand (row `PF3482`).
     let report = before.then(other_report).then(done.report.kind());
     Ok(Done::new(done.body, changes, report))
+}
+
+/// Whether the shell of `body` by `t` with the faces `opened` open, made as `made`, lost its
+/// cavity: an inward wall with no face open bounds a cavity of its own, a region more than the
+/// body had, so a result with no more regions than the body lost the offset's walls and is
+/// refused ([`ShellWhy::NoCavity`]), never given back as the solid (the pin's `shell_with`,
+/// #29729, issue #29727, row `PF4751`). O(1): two region counts.
+fn lost_cavity(body: &Brep, made: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> bool {
+    t < 0.0 && opened.is_empty() && made.regions().len() <= body.regions().len()
 }
 
 /// The changes of the shell's Boolean of the body and its offset (an edit of the body,
@@ -2371,6 +2395,31 @@ fn add_fins(draft: &mut Draft, f: FaceId, l: &LoopRecord) {
     }
 }
 
+/// Every face of solid `body` moved by `distance` away from its material, joined by `join`,
+/// its wrapping faces' seams turned clear of their loops first and back after where the
+/// offset kept the face (research 80 `SE1b`).
+fn solid_outset(
+    body: &Brep,
+    distance: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    match crate::seams::clear(body, cx) {
+        None => {
+            let asks: Vec<(FaceId, Length)> = body.faces().map(|f| (f.id(), distance)).collect();
+            let done = offset_body_by(body, &asks, join, cx)?;
+            crate::apex::capped(body, &asks, join, done, cx)
+        }
+        Some(cleared) => {
+            let asks: Vec<(FaceId, Length)> =
+                cleared.body.faces().map(|f| (f.id(), distance)).collect();
+            let done = offset_body_by(&cleared.body, &asks, join, cx)?;
+            let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
+            Ok(crate::seams::back(cleared, done, cx))
+        }
+    }
+}
+
 /// Every face of `body` moved by `distance`: for a solid, away from the material on every
 /// face ([`offset_faces`](crate::offset_faces) of all of them, joined by `join`); for a sheet of one plane face,
 /// along its natural normal, its edges and vertices with it. (Not [`offset_sheets`](crate::offset_sheets),
@@ -2387,28 +2436,37 @@ pub fn offset_sheet(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    match pair(body) {
-        // The seams of the wrapping faces turned clear of their loops first, and turned
-        // back after where the offset kept the face (research 80 `SE1b`).
+    let paired = pair(body);
+    let mark = cx.scratch.owed_mark();
+    // Round holes and corners whose rim tubes pinch at their axes first (the pin's
+    // `offset_with_pinched_rims`, rows PF4659 and PF4749), on a solid of any number of shells
+    // as there: a blocked hole or corner is refused before the shells are counted.
+    if join == Join::Round
+        && matches!(
+            paired,
+            Ok(_)
+                | Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::Shells
+                )))
+        )
+    {
+        let mut plain = |b: &Brep, cx: &mut Cx<'_>| solid_outset(b, distance, join, cx);
+        match crate::pinch::with_pinched_rims(body, distance, &mut plain, cx)? {
+            Pinched::Built(done) => {
+                let mut done = *done;
+                done.settle(cx.scratch, mark);
+                return Ok(done);
+            }
+            // The pin's own fallback to the join (`offset_with_pinched_rims`' `or_none`;
+            // RD97), recorded on a result the join builds.
+            Pinched::FellBack => cx.scratch.owe(Owed::PinRetry, None),
+            Pinched::No => {}
+        }
+    }
+    match paired {
         Ok(_) => {
-            let mark = cx.scratch.owed_mark();
-            let made = match crate::seams::clear(body, cx) {
-                None => {
-                    let asks: Vec<(FaceId, Length)> =
-                        body.faces().map(|f| (f.id(), distance)).collect();
-                    let done = offset_body_by(body, &asks, join, cx)?;
-                    crate::apex::capped(body, &asks, join, done, cx)
-                }
-                Some(cleared) => {
-                    let asks: Vec<(FaceId, Length)> =
-                        cleared.body.faces().map(|f| (f.id(), distance)).collect();
-                    let done = offset_body_by(&cleared.body, &asks, join, cx)?;
-                    let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
-                    Ok(crate::seams::back(cleared, done, cx))
-                }
-            };
             // The join's retries (RD54) recorded on the result.
-            made.map(|mut done| {
+            solid_outset(body, distance, join, cx).map(|mut done| {
                 done.settle(cx.scratch, mark);
                 done
             })
@@ -2443,6 +2501,44 @@ mod tests {
     use scx_brep::op::PlainCx;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
+
+    /// #29729 (row PF4751): a closed inward shell whose result has no region more than the
+    /// body (the body itself) lost its cavity; one with the cavity did not, and neither an
+    /// opened shell nor an outward one is judged by the count.
+    #[test]
+    fn a_closed_inward_shell_without_a_region_more_than_the_body_lost_its_cavity() {
+        let doc = Document::default();
+        let block = |cx: &mut Cx<'_>| {
+            scx_make::block(
+                &Frame::WORLD,
+                [
+                    Length::from_mm(4.0),
+                    Length::from_mm(4.0),
+                    Length::from_mm(4.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body
+        };
+        let body = block(&mut PlainCx::new().cx(&doc));
+        let none = BTreeSet::new();
+        assert!(lost_cavity(&body, &body, &none, -1.0));
+        let hollow = shell(
+            &body,
+            &[],
+            Length::from_mm(-1.0),
+            Join::Extend,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        assert_eq!(hollow.regions().len(), body.regions().len() + 1);
+        assert!(!lost_cavity(&body, &hollow, &none, -1.0));
+        let top: BTreeSet<FaceId> = body.faces().take(1).map(scx_brep::Face::id).collect();
+        assert!(!lost_cavity(&body, &body, &top, -1.0));
+        assert!(!lost_cavity(&body, &body, &none, 1.0));
+    }
 
     #[test]
     fn a_surface_is_the_same_object_by_value_or_by_allocation_never_by_equal_nets() {

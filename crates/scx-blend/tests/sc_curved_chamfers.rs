@@ -209,18 +209,36 @@ fn a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_th
 
 /// SolidCraft `blend.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`:
 /// a distance on the sphere at a shallow angle to it (0.3 at 5 degrees, 1 at 5 and at 15)
-/// builds one valid solid that takes material off.
+/// builds one valid solid that takes material off (row `PF3040`). On the faces' curves these
+/// sizes have no chamfer (the setbacks the offsets stand for fold at this wedge, or the line
+/// misses the cylinder), and no face bends away into the line's path, so the sizes are read on
+/// the straight section, as the pin reads them (docs/12 `chamfer-section-straight-fallback`):
+/// at the wedge `w = acos(-2/3)` the cylinder's setback is `d sin a / sin(w + a)`, the offsets
+/// `r_s = (d_c - d cos w) / sin w` off the sphere and `r_c = (d - d_c cos w) / sin w` off the
+/// cylinder; the point that stands off both, `(x, 2 - r_c)` at `3 - r_s` from the sphere's
+/// centre, has its feet `(x, 2)` on the cylinder and on the sphere's radius through it. What
+/// that chamfer takes off is the section's closed form (`pin_removed`).
 #[test]
-#[ignore = "PF3040: refused: a setback on the straight section (0.3 at 5, 1 at 15), the angle misses the face (1 at 5)"]
 fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section() {
     let pin = sphere_ended_pin();
     let (rim, _, sph) = pin_rim(&pin);
     let before = vol(&pin);
+    let wedge = fmath::acos(-2.0 / 3.0);
+    let (s, c) = fmath::sin_cos(wedge);
     for (d, angle) in [(0.3, 5.0_f64), (1.0, 5.0), (1.0, 15.0)] {
         let what = format!("{d} at {angle} degrees");
-        let out = blend(&pin, &[angle_ask(vec![rim], d, angle.to_radians(), sph)])
+        let a = angle.to_radians();
+        let on_cylinder = d * fmath::sin(a) / fmath::sin(wedge + a);
+        let (r_s, r_c) = ((on_cylinder - d * c) / s, (d - on_cylinder * c) / s);
+        let height = 2.0 - r_c;
+        let x = 2.0 + ((3.0 - r_s) * (3.0 - r_s) - height * height).sqrt();
+        let out_to = 3.0 / (3.0 - r_s);
+        let want = pin_removed([x, 2.0], [2.0 + (x - 2.0) * out_to, height * out_to]);
+        let out = blend(&pin, &[angle_ask(vec![rim], d, a, sph)])
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(shells(&out) == 1 && vol(&out) < before, "{what}");
+        let got = before - vol(&out);
+        assert!((got - want).abs() < 1e-6, "{what}: took {got} of {want}");
         full_clean(&out, &what);
     }
 }

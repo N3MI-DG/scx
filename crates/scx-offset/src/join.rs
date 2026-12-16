@@ -755,7 +755,15 @@ fn gate_one_loops(
             .map_err(|e| replaced(body, asks, e, budget))?
         {
             Some(r) => done = done.then(r.kind()),
-            None => return Err(refused),
+            // A clockwise chain whose far side is no cavity: where an open face's neighbour
+            // passes its plane, the region lies beyond the opening, and the offset is cut
+            // there (the pin's `opening_cuts_again`, row PF4621).
+            None => match scx_local::cut_past_opening(&done.body, cavity, cx)
+                .map_err(|e| replaced(body, asks, e, budget))?
+            {
+                Some(r) => done = done.then(r.kind()),
+                None => return Err(refused),
+            },
         }
     }
 }

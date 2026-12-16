@@ -49,6 +49,14 @@ fn spec(chord: f64) -> TessSpec {
     TessSpec::new(mm(chord), Resolution::DEFAULT).unwrap()
 }
 
+/// `mesh` as the display family draws it: a collapsed edge (its vertex twice) has no
+/// polyline there (PF4707), so a certified mesh compares with a plan without them.
+fn drawn(mut mesh: Mesh) -> Mesh {
+    mesh.edges
+        .retain(|line| !line.points.windows(2).all(|w| w[0] == w[1]));
+    mesh
+}
+
 fn mesh_of(body: &Brep, spec: &TessSpec) -> Mesh {
     tessellate(body, spec, &mut Budget::unlimited(), &Stop::new()).unwrap()
 }
@@ -208,7 +216,7 @@ fn a_plan_of_a_whole_body_is_its_mesh() {
         for (name, body) in bodies() {
             let s = spec_for(&MeshTolerance::display(c), &body).unwrap();
             let (mesh, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
-            assert_eq!(mesh, mesh_of(&body, &s), "{name} at {c}");
+            assert_eq!(mesh, drawn(mesh_of(&body, &s)), "{name} at {c}");
             assert!(stats.unmeshed.is_empty() && stats.unsampled_edges.is_empty());
             assert_eq!(stats.meshed(), body.faces().len(), "{name}");
             let planes = body

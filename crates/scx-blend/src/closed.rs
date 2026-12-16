@@ -762,7 +762,9 @@ pub(crate) fn run(
             own = cs;
             own.iter().collect()
         };
-        let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, ridden, budget, stop)?
+        let Some(hits) = crossings(
+            ask, face, rail, &reach, &cands, bound, &ridden, budget, stop,
+        )?
         else {
             return Ok(None);
         };
@@ -1014,8 +1016,9 @@ struct Shape {
     bound: f64,
     round: Option<ExactRound>,
     pole: Option<Pole>,
-    /// The closed edge a rail whose foot is not inside its face runs on ([`onto_rim`]).
-    rim: Option<EdgeId>,
+    /// The edges a rail whose foot is not inside its face runs on ([`onto_rim`]): one closed
+    /// edge, or open arcs that end to end are the rail's whole reach.
+    rim: Vec<EdgeId>,
 }
 
 /// The rolling ball's rails (steps 1 to 3): about a line or a circle's axis, or, a ball
@@ -1092,7 +1095,7 @@ fn ball(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
-        rim: None,
+        rim: Vec::new(),
     }))
 }
 
@@ -1298,13 +1301,13 @@ fn dome(
         rails3.push(Rail3::Curve(rail));
     }
     let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
-    let mut ridden = None;
+    let mut ridden = Vec::new();
     if let Some(j) = rim {
-        let Some((on, edge)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
+        let Some((on, edges)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
             return Ok(None);
         };
         bound = on;
-        ridden = Some(edge);
+        ridden = edges;
     }
     Ok(Some(Shape {
         rails: rails3,
@@ -1396,13 +1399,13 @@ fn apex(
         rails3.push(Rail3::Curve(rail));
     }
     let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
-    let mut ridden = None;
+    let mut ridden = Vec::new();
     if let Some(j) = rim {
-        let Some((on, edge)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
+        let Some((on, edges)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
             return Ok(None);
         };
         bound = on;
-        ridden = Some(edge);
+        ridden = edges;
     }
     Ok(Some(Shape {
         rails: rails3,
@@ -1645,7 +1648,7 @@ fn chord(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
-        rim: None,
+        rim: Vec::new(),
     }))
 }
 
@@ -1909,7 +1912,7 @@ fn every_lap(rail: &Curve, reach: &Extent1d, hits: Vec<CurveSurfaceHit>) -> Vec<
 }
 
 /// The rail's crossings of its face's boundary edges over `reach` (step 4), passing over
-/// `ridden`, the whole closed edge the rail runs on ([`onto_rim`]); `None` where a contact
+/// `ridden`, the edges the rail runs on whole ([`onto_rim`]); `None` where a contact
 /// is tangent, another overlap or not decided.
 #[allow(clippy::too_many_arguments)]
 fn crossings(
@@ -1919,12 +1922,17 @@ fn crossings(
     reach: &Extent1d,
     cands: &[&Candidate<'_>],
     bound: f64,
-    ridden: Option<EdgeId>,
+    ridden: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Crossing>>, TraceError> {
     let res = ask.body.resolution();
     let mut out = Vec::new();
+    let ridden_across: Vec<FaceId> = cands
+        .iter()
+        .filter(|c| ridden.contains(&c.edge))
+        .map(|c| c.onto)
+        .collect();
     for (k, c) in cands.iter().enumerate() {
         let Some(across) = ask.body.face(c.onto) else {
             return Ok(None);
@@ -1954,10 +1962,12 @@ fn crossings(
                 // PF4293, [`on_smooth_seam`]): it crosses nothing there
                 continue;
             }
-            if matches!(h, CurveSurfaceHit::Overlap { .. }) && ridden == Some(c.edge) {
-                // the rail runs on a whole closed edge of its face ([`rides_rim`], PF1937): it
-                // crosses nothing there, and the face between it and that edge is a ring of
-                // no width (row `BL57`)
+            if matches!(h, CurveSurfaceHit::Overlap { .. }) && ridden_across.contains(&c.onto) {
+                // the rail runs on a whole closed edge of its face ([`onto_rim`], PF1937), or
+                // on arcs that are its whole reach (PF4803): it crosses nothing there, and the
+                // face between it and those edges is a ring of no width (row `BL57`). Its
+                // overlap with the face across those edges is theirs, read with any other
+                // edge of the face onto that one
                 continue;
             }
             let CurveSurfaceHit::Point {
@@ -2230,6 +2240,11 @@ fn seam_at_end(ask: &Ask<'_, '_>, face: FaceId, rail: &Curve, c: &Candidate<'_>)
 /// cylinder's radius and height: the rail on the side is the base's rim). The face between
 /// the rail and that edge is then a ring of no width, which the insert takes out (row
 /// `BL57`).
+///
+/// A circle rail may instead run on open arcs of its face that end to end are its whole reach
+/// ([`on_arcs`], PF4803, the pin's #26082 rod end rounded by the rod's radius: the rail on the
+/// rod's side is the rod's foot, split into the arcs the rod's faces leave). The rail is then
+/// left where it is, the arcs on it within the bound.
 fn onto_rim(
     ask: &Ask<'_, '_>,
     j: usize,
@@ -2237,7 +2252,7 @@ fn onto_rim(
     bound: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, EdgeId)>, TraceError> {
+) -> Result<Option<(f64, Vec<EdgeId>)>, TraceError> {
     let (Some(Rail3::Curve(rail)), Some(&face)) = (rails.get(j), ask.faces.get(j)) else {
         return Ok(None);
     };
@@ -2256,7 +2271,11 @@ fn onto_rim(
         }
     }
     let Some(c) = on else {
-        return Ok(None);
+        let Curve::Circle(circle) = rail else {
+            return Ok(None);
+        };
+        budget.charge(1)?;
+        return Ok(on_arcs(circle, &reach, cands, ask.edge, bound).map(|edges| (bound, edges)));
     };
     let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
         return Ok(None);
@@ -2271,7 +2290,77 @@ fn onto_rim(
     if let Some(r) = rails.get_mut(j) {
         *r = Rail3::Curve(moved);
     }
-    Ok(Some((up(bound + 2.0 * (p - q).length()), c.edge)))
+    Ok(Some((up(bound + 2.0 * (p - q).length()), vec![c.edge])))
+}
+
+/// The open arcs of a face (`cands`, not `own`) that lie on the circle `rail` and end to end
+/// cover its `reach` once, in order along it, where there are such: each arc on the rail's
+/// circle by [`circle_gap`]'s closed form, its ends on the rail's parameter, and each arc's
+/// start the last one's end (the first's the reach's start, the last's its end) within the
+/// bound over the radius. `None` where the arcs on the circle leave a gap or overlap.
+fn on_arcs(
+    rail: &Circle,
+    reach: &Extent1d,
+    cands: &[Candidate<'_>],
+    own: EdgeId,
+    bound: f64,
+) -> Option<Vec<EdgeId>> {
+    let r = rail.radius().mm();
+    let frame = rail.frame();
+    let (o, x, z) = (frame.origin(), frame.x().as_vec(), frame.z().as_vec());
+    let y = z.cross(x);
+    let scale = 1.0 + r + o.to_vec().length();
+    // the rail's parameter of a point on its circle, turned into the reach
+    let tau = core::f64::consts::TAU;
+    let at = |p: Point3| {
+        let d = p - o;
+        let mut t = fmath::atan2(d.dot(y), d.dot(x));
+        while t < reach.min() - 0.5 * tau {
+            t += tau;
+        }
+        while t > reach.max() + 0.5 * tau {
+            t -= tau;
+        }
+        t
+    };
+    let mut arcs = Vec::new();
+    for c in cands.iter().filter(|c| c.edge != own) {
+        let [(a, pa), (b, pb)] = c.ends;
+        let Curve::Circle(e) = c.curve else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        let within = up(bound + c.accuracy);
+        if !(up(circle_gap(e, rail) + ROUNDING * scale) <= within) {
+            continue;
+        }
+        let eps = within / r;
+        let (ta, tb) = (at(pa), at(pb));
+        let inside = |t: f64| reach.min() - eps <= t && t <= reach.max() + eps;
+        if !(inside(ta) && inside(tb)) {
+            continue;
+        }
+        // the arc's own run from its start to its end, along the rail or against it
+        let mid = c.curve.point(0.5 * (c.interval[0] + c.interval[1]));
+        let tm = at(mid);
+        let (lo, hi) = (ta.min(tb), ta.max(tb));
+        if !(lo - eps <= tm && tm <= hi + eps) {
+            continue;
+        }
+        arcs.push((lo, hi, c.edge, eps));
+    }
+    arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut end = reach.min();
+    for &(lo, hi, _, eps) in &arcs {
+        if !((lo - end).abs() <= eps) {
+            return None;
+        }
+        end = hi;
+    }
+    let last = arcs.last()?;
+    ((end - reach.max()).abs() <= last.3).then(|| arcs.iter().map(|a| a.2).collect())
 }
 
 /// Whether `rail` over `reach` lies on the candidate's edge, a closed edge (one vertex at

@@ -4700,6 +4700,10 @@ fn stage(
     let mut seeds: Vec<EdgeEnd> = Vec::new();
     // The second pass asks the general intersector what the first asked (SD361 slice 3).
     let mut asked = Asked::default();
+    // Each face's cells, box tree, knotted extent and moves into a pair's frame, kept for
+    // its later pairs in both passes (PF4814): the pin keeps one cache a face for the stage
+    // (`solve_with_face_caches`). The same bits and units as made afresh.
+    let mut kept = general::KeptCells::new();
     // Vertices of the two operands a section holds at one place ([`pole_join`], PF3559) are
     // joined into one merged point, and the stage read again from the start with it, as the
     // seeds are: only cases with such a pair pay the second pass.
@@ -4721,7 +4725,7 @@ fn stage(
             (&mut added, &mut spreads, &mut joins, &mut moved),
             (&seeds, &besides),
             (sampled, proofs),
-            &mut asked,
+            (&mut asked, &mut kept),
             budget,
             stop,
         )?;
@@ -6012,8 +6016,8 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
-fn pairs(
-    ops: Operands<'_>,
+fn pairs<'o>(
+    ops: Operands<'o>,
     found: &Interference,
     (added, spreads, joins, moved): (
         &mut Vec<Point>,
@@ -6023,7 +6027,7 @@ fn pairs(
     ),
     (seeds, besides): (&[EdgeEnd], &[crate::weld::Beside]),
     (sampled, proofs): (bool, Proofs),
-    asked: &mut Asked,
+    (asked, kept): (&mut Asked, &mut general::KeptCells<'o>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
@@ -6315,6 +6319,13 @@ fn pairs(
                 // net by what the tracing states, and off the face's definition by the net's
                 // gap too, where that is a bound.
                 let read = matches!(ta.0, Cow::Owned(_)) || matches!(tb.0, Cow::Owned(_));
+                // The faces' own surfaces live as long as the operands, so what the
+                // intersector makes of them is kept for their later pairs (PF4814); a net read
+                // for one pair is not.
+                let own = match (&ta.0, &tb.0) {
+                    (Cow::Borrowed(x), Cow::Borrowed(y)) => Some([*x, *y]),
+                    _ => None,
+                };
                 let gaps = [gap_of(sa, &ta), gap_of(sb, &tb)];
                 let route = match gaps {
                     [ga, gb] if read && ga.certified && gb.certified => {
@@ -6347,12 +6358,19 @@ fn pairs(
                         // here and recorded on what the pair builds (`FaceFace::decided`). A
                         // sampled arm's refusal refuses the operation as the Prove arm's does.
                         let mut decided = None;
-                        let (traced, owed) = general::intersect_crossing_under(
-                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, proofs,
-                            budget, stop,
-                        )
-                        .map_err(|r| r.error)?
-                        .settle_with(|m| decided = Some(m.site().basis()));
+                        let decision = match own {
+                            Some([x, y]) => general::intersect_crossing_kept(
+                                x, &wa, y, &wb, acc, gaps, &crossings, res, within, sampled,
+                                proofs, kept, budget, stop,
+                            ),
+                            None => general::intersect_crossing_under(
+                                na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled,
+                                proofs, budget, stop,
+                            ),
+                        };
+                        let (traced, owed) = decision
+                            .map_err(|r| r.error)?
+                            .settle_with(|m| decided = Some(m.site().basis()));
                         Ok((traced, owed, decided))
                     })
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
@@ -11237,24 +11255,72 @@ fn bridged(
                 .map(move |k| (c + k * period.unwrap_or(0.0), i))
         })
         .collect();
-    let (open, beyond) = match ends {
-        [Some(_), None] => (
-            t.max(),
-            cuts.iter()
-                .filter(|c| c.0 > t.max())
-                .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))),
-        ),
-        [None, Some(_)] => (
-            t.min(),
-            cuts.iter()
-                .filter(|c| c.0 < t.min())
-                .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1))),
-        ),
-        _ => return Ok(None),
+    // The nearest cut past `open` the way the piece runs on (`up`), or back before it.
+    let beyond = |open: f64, up: bool| -> Option<(f64, usize)> {
+        let past = cuts
+            .iter()
+            .filter(|c| if up { c.0 > open } else { c.0 < open });
+        if up {
+            past.min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))
+        } else {
+            past.max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)))
+        }
+        .copied()
     };
-    let Some(&(at, i)) = beyond else {
-        return Ok(None);
-    };
+    let gap =
+        |open: f64, up: bool, budget: &mut Budget| -> Result<Option<(f64, usize)>, BooleanError> {
+            let Some((at, i)) = beyond(open, up) else {
+                return Ok(None);
+            };
+            let held = gap_on_edge(ops, ix, of, curve, (open, at, i), acc, budget, stop)?;
+            Ok(held.then_some((at, i)))
+        };
+    Ok(match ends {
+        [Some(j), None] => gap(t.max(), true, budget)?
+            .and_then(|(at, i)| Extent1d::new(t.min(), at).map(|t| (t, [j, i]))),
+        [None, Some(j)] => gap(t.min(), false, budget)?
+            .and_then(|(at, i)| Extent1d::new(at, t.max()).map(|t| (t, [i, j]))),
+        // Both ends open on a closed curve whose one touch the merge holds lies in the gap
+        // between them, a period apart (PF4757: a boss's foot circle over a block's side by the
+        // contact tolerance, its seam vertex at the overhang's apex, held on the block's top
+        // edge; the window leaves the circle either side of it): each end is carried to that
+        // point, the way it runs, and the piece is the whole loop from it back to it. Where
+        // the ends reach two points (the seam vertex a hair off the touch, both held on the
+        // edge), the stretch between them round the rest of the period must be one such gap
+        // too, by the same tests; else the ends lie in two gaps, and closing both would drop
+        // the strip between them unrecorded (a bore's end circle over a pocket's top within
+        // the resolution, tangent to both its sides: `api_cases`, left to stage 2).
+        [None, None] if let Some(period) = period => {
+            let (Some((lo, i)), Some((hi, j))) =
+                (gap(t.min(), false, budget)?, gap(t.max(), true, budget)?)
+            else {
+                return Ok(None);
+            };
+            if hi > lo + period
+                || (i != j
+                    && !gap_on_edge(ops, ix, of, curve, (hi, lo + period, i), acc, budget, stop)?)
+            {
+                return Ok(None);
+            }
+            Extent1d::new(lo, hi).map(|t| (t, [i, j]))
+        }
+        _ => None,
+    })
+}
+
+/// Whether the gap of `curve` from its open end `open` to the cut at `at` (the merged point
+/// `i`) lies on a boundary edge of `of`, as [`bridged`] reads it.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn gap_on_edge(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    curve: &Curve,
+    (open, at, i): (f64, f64, usize),
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let on = |p: Point3, budget: &mut Budget| -> Result<Vec<EdgeId>, BooleanError> {
         Ok(match place(ops, ix, of, p, acc, Want::All, budget, stop)? {
             Place::Boundary(edges) => edges.into_iter().map(|(e, _)| e).collect(),
@@ -11263,7 +11329,7 @@ fn bridged(
     };
     let first = on(curve.point(open), budget)?;
     if first.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     let second = on(curve.point(at), budget)?;
     let body = ops.of(of.side);
@@ -11312,11 +11378,7 @@ fn bridged(
                 })
         });
         if arc {
-            return Ok(match ends {
-                [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
-                [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
-                _ => None,
-            });
+            return Ok(true);
         }
     }
     let straight: Vec<EdgeId> = first
@@ -11336,7 +11398,7 @@ fn bridged(
         })
         .collect();
     if straight.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     // A circle or ellipse: where the edge's line lies in the conic's plane, the gap's
     // distance from that line is a sinusoid of the angle, so its farthest is at an end or at
@@ -11351,10 +11413,10 @@ fn bridged(
         let (frame, sx, sy) = match curve {
             Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
             Curve::Ellipse(e) => (e.frame(), e.semi_x().mm(), e.semi_y().mm()),
-            _ => return Ok(None),
+            _ => return Ok(false),
         };
         if sweep > PI {
-            return Ok(None);
+            return Ok(false);
         }
         let sagitta = sx.max(sy) * (1.0 - fmath::cos(sweep / 2.0));
         let (p, q) = (curve.point(open), curve.point(at));
@@ -11385,15 +11447,9 @@ fn bridged(
                 .mm()
             })
         });
-        if !held {
-            return Ok(None);
-        }
+        return Ok(held);
     }
-    Ok(match ends {
-        [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
-        [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
-        _ => None,
-    })
+    Ok(true)
 }
 
 /// A bound on how far the conic `o + sx cos t x + sy sin t y` (`frame`'s axes) strays over

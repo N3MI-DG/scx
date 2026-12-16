@@ -14,7 +14,8 @@
 //! surface shares them (SD48: a boolean asks the same faces' hulls for every edge and face
 //! pair, 16 to 28 times a face on the twisted strip).
 
-use std::sync::{Arc, OnceLock};
+use core::any::Any;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -30,6 +31,9 @@ pub struct Hull {
     uv: Extent2d,
     pts: Vec<[Ivl; 3]>,
     axis: Option<Vec3>,
+    /// The control points' box ([`Hull::bbox`]), taken once with the hull: a search over the
+    /// surface reads every patch's box for each curve it meets (row PF4799).
+    bbox: Option<Extent3d>,
 }
 
 impl Hull {
@@ -58,7 +62,13 @@ impl Hull {
         }
         let uv = Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)?;
         let axis = mean_normal(&pts, p.degrees);
-        Some(Self { uv, pts, axis })
+        let bbox = points_box(&pts);
+        Some(Self {
+            uv,
+            pts,
+            axis,
+            bbox,
+        })
     }
 
     /// The uv rectangle of the Bézier patch (its knot span).
@@ -88,18 +98,11 @@ impl Hull {
         Ivl::new(lo, hi)
     }
 
-    /// A box holding the surface over the whole rectangle: the control points' box.
+    /// A box holding the surface over the whole rectangle: the control points' box, taken
+    /// when the hull is made.
     #[must_use]
-    pub fn bbox(&self) -> Option<Extent3d> {
-        let mut m: Option<[Ivl; 3]> = None;
-        for &[x, y, z] in &self.pts {
-            m = Some(match m {
-                None => [x, y, z],
-                Some([a, b, c]) => [a.hull(x), b.hull(y), c.hull(z)],
-            });
-        }
-        let [x, y, z] = m?;
-        Extent3d::from_bounds(x.lo, y.lo, z.lo, x.hi, y.hi, z.hi)
+    pub const fn bbox(&self) -> Option<Extent3d> {
+        self.bbox
     }
 
     /// A direction for slabs across the piece: the mean of the unit normals of its control
@@ -120,6 +123,38 @@ pub struct Hulls {
     vs: Vec<f64>,
     /// `u` spans outer.
     cells: Vec<Arc<Hull>>,
+    /// The indexes callers built over these hulls ([`Hulls::index`]).
+    indexes: Indexes,
+}
+
+/// The most indexes one [`Hulls`] keeps ([`Hulls::index`]); past it the oldest goes. A face's
+/// uv box is one key, and a seam-crossing face's two parts are two: the cap holds the faces of
+/// one surface a boolean meets many times over, and bounds what a surface split into many
+/// faces keeps.
+const INDEX_CAP: usize = 32;
+
+/// A key of [`Hulls::index`]: the caller's words, compared bit for bit.
+type IndexKey = [u64; 5];
+
+/// What [`Hulls::index`] keeps: each key with its value, oldest first. A clone of the hulls
+/// starts with none (a cache, rebuilt on demand to the same bits). Behind an uncontended lock
+/// so the hulls stay `Sync`; a poisoned lock builds afresh and keeps nothing.
+#[derive(Default)]
+struct Indexes {
+    held: Mutex<Vec<(IndexKey, Arc<dyn Any + Send + Sync>)>>,
+}
+
+impl Clone for Indexes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl core::fmt::Debug for Indexes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let n = self.held.lock().map_or(0, |h| h.len());
+        f.debug_struct("Indexes").field("held", &n).finish()
+    }
 }
 
 impl Hulls {
@@ -142,6 +177,33 @@ impl Hulls {
         self.cells.get(k).map(|h| &**h)
     }
 
+    /// The index a caller builds over these hulls for `key` (its own words: a search's uv box
+    /// and tolerance, bit for bit), built by `build` on the first ask and kept, so a later ask
+    /// with the same key reads the same value (row PF4799, the pin's one surface cache that
+    /// `smsurf_GetSurfaceCache` hands every curve-surface call). The value is a function of
+    /// the hulls and the key alone, so whether it was kept changes no result; at most
+    /// [`INDEX_CAP`] are kept, the oldest going first.
+    pub fn index<T: Any + Send + Sync>(&self, key: IndexKey, build: impl FnOnce() -> T) -> Arc<T> {
+        let kept = self.indexes.held.lock().ok().and_then(|held| {
+            held.iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| Arc::clone(v).downcast::<T>().ok())
+        });
+        if let Some(v) = kept {
+            return v;
+        }
+        let v = Arc::new(build());
+        if let Ok(mut held) = self.indexes.held.lock()
+            && !held.iter().any(|(k, _)| *k == key)
+        {
+            if held.len() >= INDEX_CAP {
+                held.remove(0);
+            }
+            held.push((key, Arc::clone(&v) as Arc<dyn Any + Send + Sync>));
+        }
+        v
+    }
+
     /// The hulls of `n`'s patches, each control point's box widened by `pad` (a procedural
     /// surface's net bound, so the hulls hold its definition; zero for the net's own, which
     /// [`NurbsSurface::hulls`] keeps); `None` where a patch has none.
@@ -155,7 +217,12 @@ impl Hulls {
             }
         }
         let cells = cells.into_iter().collect::<Option<Vec<_>>>()?;
-        Some(Self { us, vs, cells })
+        Some(Self {
+            us,
+            vs,
+            cells,
+            indexes: Indexes::default(),
+        })
     }
 
     /// [`Hulls::of_net`] over the knot-span rectangles that meet `uv` (closed) only, each
@@ -170,8 +237,26 @@ impl Hulls {
             .iter()
             .map(|p| Hull::of(p, pad).map(Arc::new))
             .collect::<Option<Vec<_>>>()?;
-        Some(Self { us, vs, cells })
+        Some(Self {
+            us,
+            vs,
+            cells,
+            indexes: Indexes::default(),
+        })
     }
+}
+
+/// The box of the control points `pts`; `None` for no points or a box not had.
+fn points_box(pts: &[[Ivl; 3]]) -> Option<Extent3d> {
+    let mut m: Option<[Ivl; 3]> = None;
+    for &[x, y, z] in pts {
+        m = Some(match m {
+            None => [x, y, z],
+            Some([a, b, c]) => [a.hull(x), b.hull(y), c.hull(z)],
+        });
+    }
+    let [x, y, z] = m?;
+    Extent3d::from_bounds(x.lo, y.lo, z.lo, x.hi, y.hi, z.hi)
 }
 
 /// The index in a grid on the knot lines `us`, `vs` (`u` outer) of the patch `p`, by its
@@ -276,6 +361,7 @@ impl Kept {
                     us: us.clone(),
                     vs: vs.clone(),
                     cells,
+                    indexes: Indexes::default(),
                 }))
             })
             .clone()
@@ -297,6 +383,7 @@ impl Kept {
             us: lines_u,
             vs: lines_v,
             cells,
+            indexes: Indexes::default(),
         })
     }
 }
@@ -372,4 +459,70 @@ fn mean_normal(pts: &[[Ivl; 3]], (p, q): (usize, usize)) -> Option<Vec3> {
     }
     let len = sum.length();
     (len > 1e-9 && len.is_finite()).then(|| sum * (1.0 / len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+
+    use crate::Net;
+
+    /// A bilinear patch with an interior knot each way: four Bézier patches.
+    fn four() -> NurbsSurface<3> {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for i in 0..3_u32 {
+            for j in 0..3_u32 {
+                let (x, y) = (f64::from(i), f64::from(j));
+                points.push([x, y, f64::from((i + j) % 2)]);
+            }
+        }
+        NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None).unwrap()
+    }
+
+    /// An index is built once for a key and read again after others (row PF4799); past
+    /// [`INDEX_CAP`] keys the oldest goes and is built again when asked; a clone of the hulls
+    /// keeps none of them.
+    #[test]
+    fn an_index_is_built_once_a_key_and_the_oldest_goes_past_the_cap() {
+        let hulls = four().hulls().unwrap();
+        let mut built = 0_u32;
+        let ask = |k: u64, built: &mut u32| {
+            hulls.index([k, 0, 0, 0, 0], || {
+                *built += 1;
+                k
+            })
+        };
+        let first = ask(0, &mut built);
+        assert_eq!((*first, built), (0, 1));
+        assert_eq!(*ask(1, &mut built), 1);
+        assert!(Arc::ptr_eq(&first, &ask(0, &mut built)));
+        assert_eq!(built, 2);
+        for k in 2..=INDEX_CAP as u64 {
+            ask(k, &mut built);
+        }
+        assert_eq!(built, INDEX_CAP as u32 + 1);
+        // key 0 went to make room for the last; key 1 is still kept
+        assert_eq!(*ask(1, &mut built), 1);
+        assert_eq!(built, INDEX_CAP as u32 + 1);
+        assert_eq!(*ask(0, &mut built), 0);
+        assert_eq!(built, INDEX_CAP as u32 + 2);
+        let copy = (*hulls).clone();
+        let again = copy.index([1, 0, 0, 0, 0], || 7_u64);
+        assert_eq!(*again, 7);
+    }
+
+    /// A hull's box is its control points' box, taken when it is made (row PF4799).
+    #[test]
+    fn a_hull_keeps_its_control_points_box() {
+        let hulls = four().hulls().unwrap();
+        let mut seen = 0;
+        while let Some(h) = hulls.get(seen) {
+            assert_eq!(h.bbox(), points_box(h.points()));
+            assert!(h.bbox().is_some());
+            seen += 1;
+        }
+        assert_eq!(seen, 4);
+    }
 }

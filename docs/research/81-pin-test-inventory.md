@@ -1725,6 +1725,17 @@ tests pass with it.
   than equal to the input drawing.
   - For: one curve gives one edge, so downstream faces and edges do not carry false vertices.
   - Against: an app that kept its own two-arc vertex ids sees them go.
+  - Superseded 12-16 (PF4628, SolidCraft sc-911 [131]; parity first): every planar
+    boolean entry keeps the pin's vertex between two segments' curves
+    (`vertex::is_topological_vertex`), joining only pieces of one segment, one rule for every
+    caller; the hole, notch and half-circle tests assert the pin's answers read on them. A
+    SolidCraft sheet unfold unites two panels each holding part of one round cut and needs
+    the vertex where its junction slit meets the arc. The pin's sweep bend cut
+    (`smlib_sweeps::halves_across`) uses the same boolean and never rejoins: each piece takes
+    the numbers of the profile piece nearest its midpoint, any number of faces a segment.
+    scx's `revolve::Wall` holds at most two faces a segment, so `sweep::bent` rejoins a side's
+    pieces of one curve after the cut (interim pin-shape, research 93; PF4794 widens `Wall`
+    and deletes the rejoin).
 
 - *No canonical order of regions.* Three pin tests (`shuffled_operands…`,
   `leftmost_points…keep_one_order` ×2) asserted one output order whatever the input order.

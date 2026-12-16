@@ -386,7 +386,13 @@ fn arrange_boolean(
                     from: None,
                 }
             } else {
-                exact_loop_on(&segs, &origins, res.zone().mm(), breaks)
+                exact_loop_on(
+                    &segs,
+                    &origins,
+                    res.zone().mm(),
+                    breaks,
+                    Some(res.xsect().mm()),
+                )
             }
         },
         &given,
@@ -572,38 +578,54 @@ struct Chording<'a> {
 /// off the chorded curve by the chord's sag (SolidCraft sc-911 G9 [43], a notch's straight
 /// side 0.48 long between two points of a spline outline, its sag 1.8e-3, undecided).
 ///
-/// Each end is marked `true` where it is a chord end of a chorded curve (not a vertex of a
-/// line or an arc): only those are read onto the other operand's curve past the zone, up to
-/// [`Resolution::xsect`] ([`chord_cuts`]).
-struct ChordEnds(Vec<(Point2, bool)>);
+/// Each end is marked with its curve (an index into [`ChordEnds::curves`]) where it is a chord
+/// end of a chorded curve (not a vertex of a line or an arc): only those are read onto the
+/// other operand's curve past the zone, up to [`Resolution::xsect`] ([`chord_cuts`]), and only
+/// where the two curves are one curve all along ([`one_curve`]).
+struct ChordEnds {
+    ends: Vec<(Point2, Option<usize>)>,
+    /// Each chorded curve with its even chord ends.
+    curves: Vec<(Segment, Vec<Point2>)>,
+}
+
+/// The even chord ends of the chorded curve `seg` (`i / n`, ends included), less those
+/// [`spaced`] leaves out.
+fn even_ends(seg: &Segment, zone: f64) -> Vec<Point2> {
+    let n = chords(seg);
+    let even = (0..=n).map(|i| (i as f64 / n as f64, None)).collect();
+    spaced(seg, even, zone)
+        .into_iter()
+        .map(|(s, _)| at(seg, s))
+        .collect()
+}
 
 impl ChordEnds {
     fn of(rs: &[&Region], res: Resolution) -> Self {
         let zone = res.zone().mm();
-        let mut ends: Vec<(Point2, bool)> = rs
+        let mut ends: Vec<(Point2, Option<usize>)> = Vec::new();
+        let mut curves: Vec<(Segment, Vec<Point2>)> = Vec::new();
+        for seg in rs
             .iter()
             .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
             .flat_map(super::region::Loop::segments)
-            .flat_map(|seg| {
-                let curve = chorded(seg);
-                let cuts = if curve {
-                    let n = chords(seg);
-                    let even = (0..=n).map(|i| (i as f64 / n as f64, None)).collect();
-                    spaced(seg, even, zone)
-                } else {
-                    vec![(0.0, None)]
-                };
-                cuts.into_iter().map(move |(s, _)| (at(seg, s), curve))
-            })
-            .collect();
+        {
+            if chorded(seg) {
+                let pts = even_ends(seg, zone);
+                let c = curves.len();
+                ends.extend(pts.iter().map(|&p| (p, Some(c))));
+                curves.push((*seg, pts));
+            } else {
+                ends.push((at(seg, 0.0), None));
+            }
+        }
         ends.sort_by(|(p, _), (q, _)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
-        Self(ends)
+        Self { ends, curves }
     }
 
     /// Those within `b` (by `x`, then checked in `y`).
-    fn within(&self, b: Extent2d) -> impl Iterator<Item = (Point2, bool)> + '_ {
-        let from = self.0.partition_point(|(p, _)| p.x < b.x_min());
-        self.0
+    fn within(&self, b: Extent2d) -> impl Iterator<Item = (Point2, Option<usize>)> + '_ {
+        let from = self.ends.partition_point(|(p, _)| p.x < b.x_min());
+        self.ends
             .get(from..)
             .unwrap_or(&[])
             .iter()
@@ -611,6 +633,27 @@ impl ChordEnds {
             .filter(move |(p, _)| p.y >= b.y_min() && p.y <= b.y_max())
             .copied()
     }
+}
+
+/// Whether the chorded curves `p` and `q` (each with its even chord ends) are one curve at
+/// `overlap`: every chord end of each whose foot on the other lies inside the other (not at
+/// one of its ends) is within `overlap` of it. The pin's coplanar Boolean takes two edges as
+/// one only as a whole: `boolean_2d` splits edges where a vertex or an isolated meet lies within
+/// its tolerance of the other (`test_and_split_two_edges`, range solutions skipped), and edges
+/// between the same two vertices are one (`common_edges`) only where they lie within the
+/// tolerance all along; two curves that meet at their ends and part by more than that between
+/// them bound a sliver (SolidCraft sc-911 G26 [45], PF4769: a refit 6e-6 farther out than the
+/// cut-out at its ends, 2.07e-5 off it at the middle). Read at the chord ends, as the rest of
+/// the chord coincidence (sampled, [`Owed::ChordArrangement`]).
+fn one_curve(p: (&Segment, &[Point2]), q: (&Segment, &[Point2]), overlap: f64) -> bool {
+    let alongside = |ends: &[Point2], curve: &Segment| {
+        ends.iter().all(|&e| match curve.closest_param(e) {
+            Some(t) if t > 0.0 && t < 1.0 => dist(at(curve, t), e) <= overlap,
+            Some(_) => true,
+            None => false,
+        })
+    };
+    alongside(p.1, q.0) && alongside(q.1, p.0)
 }
 
 /// A cut of a chorded curve: its parameter, and the point its chords meet at there where that
@@ -656,6 +699,12 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
     let Some(near) = seg.bounds().and_then(|b| b.expanded(overlap)) else {
         return cuts;
     };
+    // Whether each of the other's curves met past the zone is one curve with `seg`, decided
+    // once per curve. perf: a closest point per chord end of each curve of the pair, once per
+    // pair, where an end lies past the zone within the section tolerance: 2e6 instructions an op
+    // on SolidCraft sc-911 G26 [45]'s operands (8.0e6 to 1.0e7, the answer unchanged).
+    let mut one: Vec<(usize, bool)> = Vec::new();
+    let own = even_ends(seg, zone);
     for (p, curve) in other.within(near) {
         let Some(t) = seg.closest_param(p) else {
             continue;
@@ -669,8 +718,23 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
             if even.iter().all(|&e| dist(e, foot) > zone) {
                 cuts.push((t, None));
             }
-        } else if curve && d <= overlap && even.iter().all(|&e| dist(e, p) > zone) {
-            cuts.push((t, Some(p)));
+        } else if let Some(c) = curve
+            && d <= overlap
+            && even.iter().all(|&e| dist(e, p) > zone)
+        {
+            let is_one = if let Some(&(_, v)) = one.iter().find(|(k, _)| *k == c) {
+                v
+            } else {
+                let v = other
+                    .curves
+                    .get(c)
+                    .is_some_and(|(q, ends)| one_curve((seg, &own), (q, ends), overlap));
+                one.push((c, v));
+                v
+            };
+            if is_one {
+                cuts.push((t, Some(p)));
+            }
         }
     }
     cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -1886,6 +1950,8 @@ struct Group {
     right: Pair<Vec<usize>>,
     /// The operand segments of its pieces, where sources are asked for.
     srcs: Vec<u32>,
+    /// The operand segments of its pieces, least first, always: the curves it lies on.
+    curves: Vec<u32>,
 }
 
 struct Arrangement {
@@ -2033,7 +2099,13 @@ fn arrange(
             left: Pair::default(),
             right: Pair::default(),
             srcs: Vec::new(),
+            curves: Vec::new(),
         };
+        for sub in &members {
+            if let Err(at) = g.curves.binary_search(&sub.src) {
+                g.curves.insert(at, sub.src);
+            }
+        }
         if sources > 0 {
             for sub in &members {
                 if let Some(n) = pieces_of.get_mut(sub.src as usize) {
@@ -2106,6 +2178,10 @@ pub(crate) struct Kept {
     pub(crate) faces: Pair<Vec<usize>>,
     /// The operand segments it lies on, where sources are asked for.
     pub(crate) srcs: Vec<u32>,
+    /// The operand segments it lies on, least first: its curves. Two pieces other than lines
+    /// continue one curve only on the same ones (see [`ring`]); empty where the caller does
+    /// not tell them apart.
+    pub(crate) curves: Vec<u32>,
 }
 
 /// Where piece `rep` lies against region `p`, given `at`, where its midpoint lies: where the
@@ -2160,6 +2236,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
             geo: geo(false),
             faces: g.left.clone(),
             srcs: g.srcs.clone(),
+            curves: g.curves.clone(),
         };
         let backward = || Kept {
             from: g.to,
@@ -2167,6 +2244,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
             geo: geo(true),
             faces: g.right.clone(),
             srcs: g.srcs.clone(),
+            curves: g.curves.clone(),
         };
         if op == RegionOp::Merge {
             // A cell's boundary wherever the faces on the two sides differ: each covered
@@ -2551,12 +2629,18 @@ pub(crate) fn ring(
 ) -> Result<Ring, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
     let n = lp.len();
-    // Whether each piece continues the one before it (cyclically) as one curve.
+    // Whether each piece continues the one before it (cyclically) as one curve. Two lines on
+    // one line join whatever they were cut from; two pieces of another curve join only where
+    // they lie on the same operand segments: the pin joins two edges other than lines only
+    // where they meet at the same parameter of their curves (`vertex::is_topological_vertex`),
+    // and two input arcs of one circle each hold their own curve, so where the answer's
+    // boundary runs from one onto the other it keeps the vertex (sc-911 [131]).
     let joined: Vec<bool> = lp
         .iter()
         .zip(lp.iter().cycle().skip(n.saturating_sub(1)))
         .map(|(cur, prev)| {
             through.contains(&cur.from.id)
+                && (matches!(cur.geo, Geo::Line) || prev.curves == cur.curves)
                 && same_curve(
                     prev.geo,
                     cur.geo,
@@ -2628,7 +2712,7 @@ pub(crate) fn ring(
     let mut runs: Vec<Vec<&Kept>> = Vec::new();
     for (k, &j) in lp.iter().zip(&joined).cycle().skip(first).take(n) {
         match runs.last_mut() {
-            Some(run) if j => run.push(k),
+            Some(run) if j && stays_straight(run, k, zone) => run.push(k),
             _ => runs.push(vec![k]),
         }
     }
@@ -2673,12 +2757,39 @@ pub(crate) fn ring(
             }
         }
     }
-    let area = loop_area(&segs);
+    let pieces: Vec<Segment> = lp
+        .iter()
+        .map(|k| segment_of(k.geo, k.from.at, k.to.at))
+        .collect();
+    let area = loop_area(&pieces);
     Ok(Ring {
         segs,
         faces,
         area,
         provs,
+    })
+}
+
+/// Whether the run of lines `run`, each continuing the one before ([`line_continues`]), and
+/// `next` after it still lie within the `zone` of the one line from the run's start to `next`'s
+/// end, which the ring traces them as: each vertex it passes. Pieces of other kinds are one
+/// curve whatever their number.
+fn stays_straight(run: &[&Kept], next: &Kept, zone: f64) -> bool {
+    let Some(head) = run.first() else {
+        return true;
+    };
+    if next.geo != Geo::Line || head.geo != Geo::Line {
+        return true;
+    }
+    let (p, q) = (head.from.at, next.to.at);
+    let d = q - p;
+    let len = fmath::hypot(d.x, d.y);
+    if len <= zone {
+        return run.iter().all(|k| dist(k.to.at, p) <= zone);
+    }
+    run.iter().all(|k| {
+        let v = k.to.at - p;
+        (d.x * v.y - d.y * v.x).abs() / len <= zone
     })
 }
 
