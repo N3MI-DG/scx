@@ -134123,3 +134123,31 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the coarse plan whole under Defer and Sample;
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
+
+## PF4917 as built (12-16, area-skin-perf-1): the skin's points by length, cheap
+
+The free-form skin route (`scx-paths` `swept`, the oblique hairpins and rings of PF4865) cost 2.4-2.5x the pin under Sample. A profile (release, Sample, hairpin `rho` 4, `q` 0.9915, 50 degrees, `Z`) put about 83% of the op in `SpaceBezier::param_along`: every station and each of its 8 frame steps (`Walk::at`), and each station pair of the self-clearance guard, rebuilt the span's 16-piece length table (128 speed evaluations) and then halved its piece 60 times (480 more).
+
+**Route.** The pin has no such inversion: its curve sweep (`srf_adv::p6::sweep_scale`) places its stations and frame sub-samples in the curve's parameter, with a projection-normal frame (`create_b_vectors_closing`, `frame_subsampling`). Porting that would change Sample's frame and station walk; the >2x rule is met without it, so scx keeps its arc-length stations and double-reflection frame (coordinator OK 12-16; coord/notes/route-tradeoffs.md).
+
+**Built.**
+- `SpaceBezier::param_along_in`: the root of the length less the share wanted, on the same piece of the table, by Newton's method (the length's derivative is the speed), kept inside the halving's bracket (a halving step where Newton would leave it), stopped at the last bit. About five steps for sixty.
+- `ArcTable` (`SpaceBezier::arc_table`, `PathSeg::arc_table`): the length table made once per span; `Walk` (path_sweep) and `pin_stations` read every point by length through it (`along_in`, `length_to_in`, `param_along_in`). The lengths are the same sums as before, bit for bit.
+- Test `space_path::tests::the_newton_inversion_lands_where_the_halving_did`: on the hairpins' and rings' cubic arcs (`rho` 4, 1.5, 10; quarter and 87.5-degree spans), a straight cubic, an uneven one and a rational quarter circle, 2001 shares each, Newton's parameter is the old halving's to within 8 units of the last place of the [0, 1] parameter, scaled by whole length over speed where the span is slow (the length is summed to an ulp of the whole, so the root is pinned no finer; at share 0 Newton lands on 0 exactly where the halving stops 1e-20 short), and the cached table reads as the per-call one.
+
+**Costs** (instructions:u, op only (op run less load-only run), best of 3, release, one core; pin 22d4cd3e4c's `sweep` through the same probe input):
+
+| case | Sample before | Sample after | Prove before | Prove after | pin |
+|---|---|---|---|---|---|
+| hairpin rho 4, q 0.9915, th 50, Y | 2.765G | 1.095G | 1.186G | 0.701G | 1.130G |
+| hairpin rho 4, q 0.9915, th 50, Z | 2.806G | 1.136G | 1.228G | 0.739G | 1.119G |
+| ring 350, q 0.9915, th 70, Y | 3.105G | 1.429G | 2.307G | 1.245G | 2.721G |
+| hairpin rho 4, q 0.995, th 50, Y | 2.764G | 1.098G | 1.193G | 0.700G | 1.111G |
+| ring 350, q 0.999, th 50, Y | 3.189G | 1.494G | 2.368G | 1.291G | 2.446G |
+| ring 350, q 0.9915, th 50, Z | 3.225G | 1.546G | 2.418G | 1.337G | 1.672G |
+| hairpin rho 1.5, q 0.999, th 70, Y | 1.558G | 0.716G | 1.148G | 0.666G | 1.148G |
+| ring 180, q 0.995, th 85, Y | 1.439G | 0.564G | 1.066G | 0.485G | 1.578G |
+
+The pin's figures are lower than research 88's PF4865 table (1.46G there for the first case): that table's pin side was measured another way; these are one call per process, op less load, the same host and core as the scx side. Every case now costs at most 1.02x the pin under Sample and less than the pin under Prove.
+
+- retries: none. slow-downs: none (every skin with a free-form span gets cheaper). sampled: none new. pin-shape: none. solidcore bugs: none. forgone: the pin's parameter-space stations and projection-normal frame (route-tradeoffs line, PF4917).

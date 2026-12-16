@@ -40,4 +40,6 @@ pub use point_path::{
     edge_path, edge_segs, face_section_along,
 };
 pub use project::{ProjectCause, Projection, project_onto_face};
-pub use space_path::{MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, PathSeg, SpaceBezier, catmull_rom};
+pub use space_path::{
+    ArcTable, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, PathSeg, SpaceBezier, catmull_rom,
+};
