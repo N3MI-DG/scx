@@ -669,15 +669,23 @@ fn swept(
         }
         PathFrame::Railed { .. } => false,
     };
+    // Round a closed path the plain frame carried along it comes back turned where the path
+    // does not lie in a plane: the exact walls would end on a section turned from the first
+    // (`Refusal::ClosedTurned`), so such a path takes the skin below, which spreads the
+    // closing turn along the path (`spread_closing`), decided up front
+    // (`scx_make::comes_back_turned`; PF4922, the pin's `frame_comes_back`, after which the
+    // pin's `sweep_placed` takes its curve sweep).
+    let turned =
+        |p: &scx_make::Path| scx_make::comes_back_turned(p, frame, plane, profile.reach(), res);
     let exact = match (free || tilted_laws, profile) {
         (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
-            scx_make::has_region_walls(&p, frame, res).then_some(p)
+            (scx_make::has_region_walls(&p, frame, res) && !turned(&p)).then_some(p)
         }
         (false, Carried::Chain(_)) => {
             let p = scx_make::sweep_path_reaching(&path.pieces()?, profile.reach(), res)
                 .map_err(PathCause::from)?;
-            scx_make::has_walls(&p, frame, res).then_some(p)
+            (scx_make::has_walls(&p, frame, res) && !turned(&p)).then_some(p)
         }
         _ => None,
     };

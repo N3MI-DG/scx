@@ -1207,25 +1207,14 @@ impl Plan {
         let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
         let mut closing: Option<(UnitVec3, f64)> = None;
         if closed {
-            let mut back = last.turn;
-            if (t_end - t_start).length() > G1_TANGENTS {
-                if is_arc(0) || is_arc(n - 1) {
-                    return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
-                        corner: corners,
-                    }));
-                }
-                let cross = t_end.cross(t_start);
-                let axis = cross.normalized().ok_or(MakeError::Refused(Refusal::Path(
-                    FrameError::DoublesBack { index: 0 },
-                )))?;
-                let angle = fmath::atan2(cross.length(), t_end.dot(t_start));
-                back = Rotation::about(axis, angle).after(&back);
-                closing = Some((axis, angle));
+            if (t_end - t_start).length() > G1_TANGENTS && (is_arc(0) || is_arc(n - 1)) {
+                return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
+                    corner: corners,
+                }));
             }
-            let off = farthest
-                * (back.apply(x) - x)
-                    .length()
-                    .max((back.apply(y) - y).length());
+            let back;
+            (back, closing) = closing_turn(&first, &last)?;
+            let off = closing_off(&back, farthest, (x, y));
             if off.is_nan() || off > zone {
                 return Err(MakeError::Refused(Refusal::ClosedTurned { off }));
             }
@@ -3600,6 +3589,48 @@ pub(super) fn reach(segments: &[Segment], d: (f64, f64), zone: f64) -> f64 {
         }
     }
     most
+}
+
+/// Round a closed path from station `first` (its start) to `last` (its end), the rotation
+/// the plain sweep's frame comes back by: the rotation-minimising frame's turn along the
+/// path, then, where the path closes on a corner, the corner's turn of the last tangent onto
+/// the first (returned as its axis and angle, the closing mitre's). The pin's
+/// `frame_comes_back` (solidcore-sweep `sweep/segments.rs`, a6b0e4fa843) carries its frame
+/// the same way along lines and arcs; it reads a closed path's smooth joins only.
+///
+/// # Errors
+///
+/// [`Refusal::Path`] ([`FrameError::DoublesBack`]) for a closing corner that doubles back.
+pub(super) fn closing_turn(
+    first: &Station,
+    last: &Station,
+) -> Result<(Rotation, Option<(UnitVec3, f64)>), MakeError> {
+    let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
+    if (t_end - t_start).length() <= G1_TANGENTS {
+        return Ok((last.turn, None));
+    }
+    let cross = t_end.cross(t_start);
+    let axis =
+        cross
+            .normalized()
+            .ok_or(MakeError::Refused(Refusal::Path(FrameError::DoublesBack {
+                index: 0,
+            })))?;
+    let angle = fmath::atan2(cross.length(), t_end.dot(t_start));
+    Ok((
+        Rotation::about(axis, angle).after(&last.turn),
+        Some((axis, angle)),
+    ))
+}
+
+/// How far the frame turned by `back` round a closed path leaves a profile reaching
+/// `farthest` from the path, its plane's axes `x, y`, from itself where the path closes:
+/// [`Refusal::ClosedTurned`] past the zone.
+pub(super) fn closing_off(back: &Rotation, farthest: f64, (x, y): (Vec3, Vec3)) -> f64 {
+    farthest
+        * (back.apply(x) - x)
+            .length()
+            .max((back.apply(y) - y).length())
 }
 
 /// The farthest a point of the loop `segments` is from the profile's origin: exactly for
