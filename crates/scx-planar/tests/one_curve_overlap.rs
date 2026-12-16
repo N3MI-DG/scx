@@ -283,3 +283,40 @@ fn chord_lines_deeper_than_the_section_tolerance_leave_their_slivers() {
         }
     }
 }
+
+/// As [`chord_lines_deeper_than_the_section_tolerance_leave_their_slivers`] at 128 x 120, phase
+/// 0.003 (PF4970): at eight places a chord line of one drawing straddles the other's joint of a
+/// cubic and a chord line, the joint `1.1e-5` to `1.8e-5` from the line (past the zone, within the
+/// section tolerance), and the other's line runs on along this one. The pin splits each line
+/// where the other's vertex lies within its tolerance, each split edge keeping its line, so the
+/// stretch of the line before the joint still parts from the other's cubic by the line's
+/// `2.2e-5` and bounds a sliver; drawn through the joint, the line was a chord within the
+/// section tolerance of the cubic and the sliver was glued (scx answered undecided). The truth
+/// (as above, 4000 steps a line): 120 slivers of 1.013686e-4. The pin answers `a and b` and
+/// `a or b` 1.018318e-4 and 1.002940e-4 off `a` and `b`, and refuses `a - b` (docs/12
+/// chord-line-slivers-subtract-status-1001).
+#[test]
+fn chord_lines_straddling_the_other_joint_keep_their_slivers() {
+    let (sag, truth) = (2.2e-5, 1.013_686e-4);
+    let (a, b) = (
+        sheet_with_hole(128, 0.0, sag),
+        sheet_with_hole(120, 0.003, sag),
+    );
+    let left = op(&a, &b, RegionOp::Subtract);
+    assert_eq!(left.len(), 120, "a - b");
+    let cut: f64 = left.iter().map(|p| p.region.area()).sum();
+    assert!(
+        (cut - truth).abs() <= 0.02 * truth,
+        "a - b {cut:e} vs {truth:e}"
+    );
+    let both = op(&a, &b, RegionOp::Intersect);
+    assert_eq!(both.len(), 1, "a and b");
+    let either = op(&a, &b, RegionOp::Union);
+    assert_eq!(either.len(), 1, "a or b");
+    for (got, want) in [
+        (a.area() - both[0].region.area(), truth),
+        (either[0].region.area() - b.area(), truth),
+    ] {
+        assert!((got - want).abs() <= 0.02 * truth, "{got:e} vs {want:e}");
+    }
+}
