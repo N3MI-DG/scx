@@ -13,11 +13,12 @@
 )]
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::fmath::hypot;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{CrossError, Crossings, Curve2, Pending, crossings};
+use scx_planar::{CrossError, Crossings, Curve2, Pending, crossings, crossings_under};
 
 const RES: f64 = 1e-6;
 
@@ -217,4 +218,99 @@ fn two_cubics_on_one_line_wait() {
     let e = crossings(&a, &b, res(), &mut Budget::unlimited(), &Stop::new()).unwrap_err();
     assert_eq!(e, CrossError::Pending(Pending::BezierPair));
     assert_eq!(e.kind(), ErrorKind::Unsupported);
+}
+
+/// The seven pairs above, as `(a, b)`.
+fn pairs() -> Vec<(&'static str, Curve2, Curve2)> {
+    let (first, second) = halves();
+    let (half, _) = halves();
+    vec![
+        ("cup/cap", cup(), cap()),
+        (
+            "wave/mirror",
+            wave(),
+            bezier(&[p(0.0, 0.0), p(1.0, -2.0), p(2.0, 2.0), p(3.0, 0.0)]),
+        ),
+        ("wave/half", wave(), half),
+        ("halves", first, second),
+        ("cup/steep", cup(), steep()),
+        (
+            "s1/s2",
+            bezier(&[p(0.0, 0.0), p(1.0, 1.0), p(2.0, -1.0), p(3.0, 0.0)]),
+            bezier(&[p(0.0, 0.25), p(1.0, -1.0), p(2.0, 1.25), p(3.0, -0.25)]),
+        ),
+        (
+            "cap/flat",
+            cap(),
+            Curve2::Conic {
+                start: p(0.0, 0.0),
+                apex: p(1.0, 1.0),
+                end: p(2.0, 2.0),
+                weight: 0.7,
+            },
+        ),
+    ]
+}
+
+/// `y = 2 x^2` over `[0, 1]`, raised to a cubic.
+fn steep() -> Curve2 {
+    bezier(&[
+        p(0.0, 0.0),
+        p(1.0 / 3.0, 0.0),
+        p(2.0 / 3.0, 2.0 / 3.0),
+        p(1.0, 2.0),
+    ])
+}
+
+#[test]
+fn the_pins_route_gives_the_same_meets_under_sample() {
+    // PF4960: under Sample the pin's seeded search (global_curve_intersect) meets the pairs;
+    // its meets are the certified ones, each within the resolution, with the same
+    // multiplicities, and the answer owes CrossPairSeeded. Under Prove it owes nothing.
+    for (name, a, b) in pairs() {
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let proved = cross(x, y);
+            assert_eq!(proved.owed, None, "{name}");
+            let sampled = crossings_under(
+                Proofs::Sample,
+                x,
+                y,
+                res(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(sampled.owed, Some(Owed::CrossPairSeeded), "{name}");
+            assert_eq!(sampled.meets.len(), proved.meets.len(), "{name}: {sampled:?} {proved:?}");
+            for (s, c) in sampled.meets.iter().zip(&proved.meets) {
+                assert!(dist(s.at, c.at) <= 2.0 * RES, "{name}: {s:?} {c:?}");
+                assert_eq!(s.multiplicity, c.multiplicity, "{name}: {s:?} {c:?}");
+                let near = |t: [f64; 2], r: [f64; 2]| r[0] - RES <= t[0] && t[1] <= r[1] + RES;
+                assert!(near(s.a, c.a) && near(s.b, c.b), "{name}: {s:?} {c:?}");
+            }
+            assert_eq!(sampled.overlaps.len(), proved.overlaps.len(), "{name}");
+            for (s, c) in sampled.overlaps.iter().zip(&proved.overlaps) {
+                for (u, v) in s.a.iter().chain(&s.b).zip(c.a.iter().chain(&c.b)) {
+                    assert!((u - v).abs() <= RES, "{name}: {s:?} {c:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The most ranges the pairs at a tangent end may take (set from the measured counts).
+const LIMIT: u64 = 100_000;
+
+#[test]
+fn the_pairs_at_a_tangent_end_stop_short_of_the_resolution() {
+    // PF4960: two parabolas leaving one point along one tangent (curvatures 2 and 4), and the
+    // two halves of one wave at their joint (leaving opposite ways): the pairs beside the end
+    // are cleared of other meets a few halvings from it, not halved to the resolution there.
+    let (first, second) = halves();
+    for (a, b) in [(cup(), steep()), (first, second)] {
+        let mut budget = Budget::unlimited();
+        let c = crossings(&a, &b, res(), &mut budget, &Stop::new()).unwrap();
+        assert_eq!(c.meets.len(), 1, "{c:?}");
+        assert!(budget.used() <= LIMIT, "{} ranges", budget.used());
+    }
 }

@@ -522,9 +522,11 @@ pub(super) fn pair(
     let decided = proofs.fork_decision(
         DecisionSite::CrossPairSeeded,
         &mut (budget, stop),
-        (),
-        |(budget, stop), ()| run(&a, &b, which, res.zone().mm(), budget, stop),
-        |(budget, stop), licence, ()| sampled::run(licence, &a, &b, which, res, budget, stop),
+        proofs,
+        |(budget, stop), _| run(&a, &b, which, res.zone().mm(), budget, stop),
+        |(budget, stop), licence, proofs| {
+            sampled::run(licence, proofs, &a, &b, which, res, budget, stop)
+        },
     )?;
     let mut owed = None;
     let mut out = decided.settle_with(|m| owed = Some(m.site().owed()));
