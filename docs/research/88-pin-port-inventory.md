@@ -134210,6 +134210,24 @@ The pin's figures are lower than research 88's PF4865 table (1.46G there for the
 - Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
 - Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
 - sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.
+## PF4995 plan and slice S2 as built (12-16)
+
+- Plan: research 107 (app geometry onto scx maths): every `cad-geom` module's scx home, the
+  rules the homes keep, and slices S1-S13 ordered by main's churn since the port's base.
+- S2 (`simplify`): main's two changes since 12-10 are covered by scx's design. ee69ef8a306
+  (#32627, a level's error measured both ways) is `scx_mesh::levels`' two-sided certified
+  Hausdorff bound; its test is ported as `a_level_that_leaves_out_part_of_a_thin_plate_reports_the_part_left_out`
+  (scx-mesh `tests/levels.rs`, exact point-to-triangle distance by Ericson's Voronoi regions).
+  9b76fbdac93 (u32::MAX fan overflow on 32-bit) is not needed: scx has no fan lookup. Ledger:
+  `cad_geom::simplify::Surface::farthest_from`, `Fans::of` notes.
+- sampled: none. solidcore bugs: none. retries: none. slow-downs: none (test only).
+- Reframed 12-16 (Brett): the target is kernel-abstract feature crates over small capability
+  traits (research 107 §9). The families are classified there, the gears and splines pilot is
+  named, and decision 5 (a new interface crate) is for review. The capability list waits on the
+  SolidCraft session's call matrix. 107 §8 reconciles the plan with the SolidCraft survey.
+  Decision 4 (`scx-profile` and `scx-planar` join `[base]`) is also for review.
+- S2's test uses a box with each face gridded 6 x 6: scx's reduction keeps a 12-triangle box
+  closed, so it makes no level of it.
 ## PF5053 as built (12-17, area-range-join-1): the seeded search joins its split parts as the pin does
 
 Follows PF4960. The seeded search's coincidence check (`scx_curve::meetings::seeded`, Search::coincidence) splits a
