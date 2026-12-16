@@ -3552,8 +3552,14 @@ fn followed_at(
 /// piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |g''|`, with `g'' = c'' - s'^2
 /// on''` from both curves' derivative enclosures over the piece (their centres cancel where
 /// the curves run together). A piece left above `tol` is halved, up to [`FOLLOW_SPLITS`]
-/// times; one still above it is a run (adjacent ones joined), as is a whole interval whose
-/// feet leave a closed NURBS `on`'s domain (`closed`).
+/// times; one still above it is a run (adjacent ones joined).
+///
+/// On a closed NURBS `on` (`closed`) the feet are unwrapped past its domain's ends
+/// ([`followed_at`]): each interval is cut where its `s` passes an end, and each part moved
+/// by whole turns into the domain ([`in_turn`]), so an edge that runs over a closed branch's
+/// start is bounded there as anywhere else. It was a run, and the certified one-sided distance
+/// was asked over the rest of the edge (row PF4889: 1.4-2.4 s of a ring of three's offset
+/// gate, on a pair of faces the offset did not move).
 ///
 /// Each knot node's Newton start and each piece bounded charge one unit of `budget` and poll
 /// `stop` (PF1434): a knot-dense pair of curves makes up to [`FOLLOW_SPLITS`] halvings per
@@ -3575,30 +3581,84 @@ fn unbounded(
         if ta >= tb || ta.is_nan() || tb.is_nan() {
             continue;
         }
-        if closed
-            && let Curve::Nurbs(n) = on
-            && !(n.domain().min() <= sa.min(sb) && sa.max(sb) <= n.domain().max())
-        {
+        let parts = if closed {
+            in_turn(c, on, (ta, sa), (tb, sb))
+        } else {
+            Some(vec![((ta, sa), (tb, sb))])
+        };
+        let Some(parts) = parts else {
             join(&mut runs, ta, tb);
             continue;
-        }
-        let sigma = (sb - sa) / (tb - ta);
-        let mut nodes = vec![(ta, sa)];
-        for k in knots_in(c, ta, tb) {
-            spend(budget, stop)?;
-            let guess = sa + sigma * (k - ta);
-            nodes.push((k, toward(on, c.point(k), guess)));
-        }
-        nodes.push((tb, sb));
-        let follow = Follow { c, on, tol };
-        for n in nodes.windows(2) {
-            let [a, b] = *n else {
+        };
+        for ((ta, sa), (tb, sb)) in parts {
+            if ta >= tb {
                 continue;
-            };
-            follow.pieces(a, b, &mut runs, budget, stop)?;
+            }
+            let sigma = (sb - sa) / (tb - ta);
+            let mut nodes = vec![(ta, sa)];
+            for k in knots_in(c, ta, tb) {
+                spend(budget, stop)?;
+                let guess = sa + sigma * (k - ta);
+                nodes.push((k, toward(on, c.point(k), guess)));
+            }
+            nodes.push((tb, sb));
+            let follow = Follow { c, on, tol };
+            for n in nodes.windows(2) {
+                let [a, b] = *n else {
+                    continue;
+                };
+                follow.pieces(a, b, &mut runs, budget, stop)?;
+            }
         }
     }
     Ok(runs)
+}
+
+/// An interval of [`unbounded`] from `(ta, sa)` to `(tb, sb)`: `c`'s parameter and `on`'s.
+type Part = ((f64, f64), (f64, f64));
+
+/// The interval from `(ta, sa)` to `(tb, sb)` of feet unwrapped along a closed `on`
+/// ([`followed_at`]), as parts each within one turn of a NURBS `on`'s domain: cut where `s`
+/// passes an end of the domain (at the `t` where `c` comes nearest it), and each
+/// part moved by whole turns into the domain. Any `s(t)` bounds the distance, and it need not
+/// be continuous at a node ([`unbounded`]): the parts either side of a cut read `on`'s own
+/// points at the two ends of its domain, within `tol` of each other ([`turn`]). Any other `on`
+/// comes round in its own parameter, and the interval is one part. Neighbouring feet are
+/// unwrapped to within half a turn of each other, so an interval passes at most one end.
+/// `None` where the domain's turn is not finite and above zero, or an interval passes more
+/// than one end: a run, as before.
+fn in_turn(c: &Curve, on: &Curve, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> Option<Vec<Part>> {
+    let Curve::Nurbs(n) = on else {
+        return Some(vec![((ta, sa), (tb, sb))]);
+    };
+    let (lo, hi) = (n.domain().min(), n.domain().max());
+    let turn = hi - lo;
+    if !(turn.is_finite() && turn > 0.0) {
+        return None;
+    }
+    let k = |s: f64| ((s - lo) / turn).floor();
+    let (ka, kb) = (k(sa), k(sb));
+    let into = |s: f64, k: f64| (s - k * turn).clamp(lo, hi);
+    if ka == kb {
+        return Some(vec![((ta, into(sa, ka)), (tb, into(sb, ka)))]);
+    }
+    if !(ka.is_finite() && kb.is_finite() && (ka - kb).abs() == 1.0) {
+        return None;
+    }
+    // The end of the domain `s` passes: `lo` of the higher turn, `hi` of the lower. The cut is
+    // where `c` comes nearest `on`'s point there (Newton's method from the linear guess), as
+    // at a knot of `c` ([`toward`]): at the guess `c` may lie further than `tol` from it, and
+    // no halving lowers a part's bound below its ends' gaps.
+    let s = lo + ka.max(kb) * turn;
+    let guess = (ta + (s - sa) * (tb - ta) / (sb - sa)).clamp(ta, tb);
+    if !guess.is_finite() {
+        return None;
+    }
+    let t = toward(c, on.jet::<2>(hi, Approach::Below).point, guess).clamp(ta, tb);
+    Some(vec![
+        ((ta, into(sa, ka)), (t, into(s, ka))),
+        ((t, into(s, kb)), (tb, into(sb, kb))),
+    ])
 }
 
 /// One unit of `budget` charged and `stop` polled: a turn of a loop whose own work (a few jet
@@ -6697,6 +6757,42 @@ mod tests {
             Ok(runs) => runs,
             Err(h) => panic!("{h:?}"),
         }
+    }
+
+    /// Row PF4889: an edge that runs over a closed branch's start has its feet unwrapped past
+    /// the branch's domain; the samples still bound it there, so nothing is left for the
+    /// certified distance (it was a run from the first foot past the end on). Off the ring by
+    /// more than the allowance, every part is a run.
+    #[test]
+    fn an_edge_over_a_closed_branchs_start_is_bounded_by_its_samples() {
+        with_rim(|_, at| {
+            let on = quarters(at, 0.0, 4);
+            let feet = |c: &Curve| -> Vec<(f64, f64)> {
+                let mut prev: Option<f64> = None;
+                (0..FOLLOW_SAMPLES)
+                    .map(|i| {
+                        let t = 2.0 * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
+                        let guess = (2.4 + t).rem_euclid(4.0);
+                        let foot = toward(&on, c.point(t), guess);
+                        let s = prev.map_or(foot, |p| p + (foot - p + 2.0).rem_euclid(4.0) - 2.0);
+                        prev = Some(s);
+                        (t, s)
+                    })
+                    .collect()
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut runs = |c: &Curve, pairs: &[(f64, f64)]| {
+                unbounded(c, &on, pairs, true, 1e-7, &mut budget, &stop).unwrap()
+            };
+            let c = quarters(at, 0.6, 2);
+            let pairs = feet(&c);
+            assert!(pairs.last().is_some_and(|&(_, s)| s > 4.0), "{pairs:?}");
+            assert!(runs(&c, &pairs).is_empty());
+            let lifted = |x: f64| at(x) + Vec3::new(0.0, 0.0, 1e-3);
+            let off = quarters(&lifted, 0.6, 2);
+            let left = runs(&off, &feet(&off));
+            assert!(length(&left) > 2.0 - 1e-9, "{left:?}");
+        });
     }
 
     /// A line with `spans` equal knot spans, from the origin 8 along x.

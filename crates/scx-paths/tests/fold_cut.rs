@@ -104,7 +104,7 @@ fn rim_halves(body: &Brep) -> Vec<Vec<PathSeg>> {
             let p = curve.point(interval.mid());
             (p.z - H).abs() < 1e-9 && p.x.abs() < A + 0.01 && p.y.abs() < B + 0.01
         })
-        .map(|e| edge_segs(body, e.id()).unwrap())
+        .map(|e| edge_segs(body, e.id(), Document::default().resolution()).unwrap())
         .collect();
     assert_eq!(halves.len(), 2);
     let end = |s: &[PathSeg]| s.last().unwrap().end();
