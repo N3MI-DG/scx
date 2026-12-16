@@ -129337,3 +129337,9 @@ step short closes here, because a net's period is proved to the rounding scale
 (`NurbsSurface::with_period`), and a net closed in `v` is never a seam here.
 `the_seam_turn_preserves_an_oblique_screw_axis` is not portable: scx turns the net by half its
 `u` period and builds no frame about the screw's axis.
+
+**Census** (12-16, thread-corner-3, against main 060ef05fdf). `t_offset_replay` (86 cases) and
+`t_offset_inputs` under Prove and under Sample: every case line is the same as on main in both
+modes and all 14 tests pass. The only change is the rod R2 +0.05 case above, which now builds.
+Branch CI passed (19159 tests, difftest 801/801, rig, wasm, aarch64), so the scx-make
+seam_turn and thread tests pass too.
