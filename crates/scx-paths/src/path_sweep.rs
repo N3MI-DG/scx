@@ -179,8 +179,8 @@ use scx_make::loft::{
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
-    Unsupported, chain_reach, corner_turn, halves_chain, is_smooth_joint, placement_at,
-    placement_at_corner, profile_reach, sheet,
+    Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain, is_smooth_joint,
+    placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, DecisionSite, Owed};
@@ -534,6 +534,15 @@ impl<'a> Carried<'a> {
             Carried::Chain(c) => chain_reach(c),
         }
     }
+
+    /// Its least and most `d . q` (rounded outward), `d` a direction in its plane's own
+    /// coordinates.
+    fn extent_along(self, d: Vec2) -> (f64, f64) {
+        match self {
+            Carried::Region(r) => profile_extent_along(r, d),
+            Carried::Chain(c) => chain_extent_along(c, d),
+        }
+    }
 }
 
 /// [`sweep_point_path`] and [`sweep_point_path_open`]: `profile`'s body, `joins` its runs as
@@ -764,19 +773,31 @@ fn swept(
     // through its lean ([`Walk::lean`]), refused as the exact sweep refuses an oblique
     // profile that folds (`LawFault::Crossing`, at the piece's start), under
     // `SweepFold::Allow` too (the fold route cuts square sections)
+    // on a path in one plane a plain profile's sections are read across that plane (PF4865,
+    // [`across_one_plane`]): its walls fold only where the curvature times its reach across
+    // `B x n0` reaches the lean
+    let across = match frame {
+        PathFrame::Shaped(shape) if lean > 1.0 && *shape == Shape::PLAIN => {
+            across_one_plane(&segs, profile, plane, start.0)
+        }
+        _ => None,
+    };
     let (folds, curvature) = match frame {
         PathFrame::Shaped(_) if lean > 1.0 => {
+            let fold_reach = across.map_or(reach * lean, |(most, _)| {
+                (most * lean * (1.0 + gamma(4))).min(reach * lean)
+            });
             let crossing = |piece: usize| -> PathSweepCause {
                 let before = walk.lengths.iter().take(piece).fold(0.0, |a, l| a + l);
                 let stop = Stop::At(before / walk.total);
                 MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing { stop })).into()
             };
-            if let Some(piece) = crate::bend::tight_at_a_start(&segs, reach * lean, zone) {
+            if let Some(piece) = crate::bend::tight_at_a_start(&segs, fold_reach, zone) {
                 return Err(crossing(piece));
             }
             let bends = crate::bend::clear_of_bends(
                 &segs,
-                reach * lean,
+                fold_reach,
                 zone,
                 SweepFold::Refuse,
                 budget,
@@ -870,7 +891,8 @@ fn swept(
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
     if lean > 1.0 && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN) {
-        walk.clear_of_itself(&runs, plane, start, (reach, &curvature), zone)?;
+        let spread = across.map(|(_, spread)| spread);
+        walk.clear_of_itself(&runs, plane, start, (reach, &curvature, spread), zone)?;
     }
     // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
     let smooth = walk.closed && !walk.closes_on_corner();
@@ -1432,7 +1454,7 @@ impl<'a> Walk<'a> {
         runs: &[Vec<Placed>],
         plane: &Frame,
         (p0, t0): (Point3, UnitVec3),
-        (reach, curvature): (f64, &[f64]),
+        (reach, curvature, spread): (f64, &[f64], Option<scx_make::Spread>),
         zone: f64,
     ) -> Result<(), PathSweepCause> {
         let n0 = plane.z().as_vec();
@@ -1443,7 +1465,8 @@ impl<'a> Walk<'a> {
             width: reach + offset,
             off: n0.dot(p0 - plane.origin()),
             lean: n0.dot(t0.as_vec()).abs(),
-            spread: None,
+            // on a path in one plane, the offsets across it (PF4865, [`across_one_plane`])
+            spread,
         };
         let normal = |p: &Placed| {
             p.x.cross(p.y)
@@ -2558,4 +2581,54 @@ fn sides(p: &Placed, loop_sides: &[Side]) -> Result<Vec<PatchSide>, PathSweepCau
             Side::Plain(s) => plain(s),
         })
         .collect()
+}
+
+/// How a plain profile's sections lie across the plane a path lies in (PF4865), `None` for a
+/// path not in one plane ([`crate::bend::one_plane`]): the most `|(B x n0) . (q - p0)|` over the
+/// profile's points `q` (`B` the path's plane's unit normal, `n0` the profile's, `p0` the path's
+/// start), and the box of the offsets `w` of its points from the foot of `p0` on its plane,
+/// along the unit `x` along `B x n0` and `y = n0 x x` ([`scx_make::Spread`]).
+///
+/// The frame carrying the profile rigidly along a path in one plane turns about `B` with the
+/// tangent (`M(s) B = B`), so `(B x n(s)) . (X - p(s)) = (B x n0) . (q - p0)`, the carried
+/// point's `f` of `scx_make::Stretches`'s bent window, stays put. The walls cross the carried
+/// plane one way while `kappa |f| < a` (`h' = kappa f - a`), so the fold rule reads the reach
+/// `max |f| / a` in place of `R / a`. The two agree for a profile leaning about `B` (`|B x n0|
+/// = 1`, its farthest point across it); a profile leaning out of the plane (`B . n0 = c`) has
+/// `|B x n0| = sqrt(1 - c^2)`, and a disc of radius `r` about the start folds only at `kappa r
+/// = 1` where `R / a` read `kappa r = a`. The exact sweep reads its arcs' sections by their
+/// carried points (`scx_make`'s `crosses_one_way`) and builds these; the pin skins them unchecked.
+fn across_one_plane(
+    segs: &[PathSeg],
+    profile: Carried<'_>,
+    plane: &Frame,
+    p0: Point3,
+) -> Option<(f64, scx_make::Spread)> {
+    let b = crate::bend::one_plane(segs)?;
+    let n0 = plane.z().as_vec();
+    let u = b.as_vec().cross(n0);
+    let size = u.length();
+    let x = u.normalized()?.as_vec();
+    let y = n0.cross(x);
+    let (ex, ey) = (plane.x().as_vec(), plane.y().as_vec());
+    // a profile point `q = origin + qx ex + qy ey`: `v . (q - p0) = v . (origin - p0) + (v .
+    // ex) qx + (v . ey) qy` for `v` in its plane
+    let read = |v: Vec3| {
+        let (lo, hi) = profile.extent_along(Vec2::new(v.dot(ex), v.dot(ey)));
+        let shift = v.dot(plane.origin() - p0);
+        (lo + shift, hi + shift)
+    };
+    let ((lx, hx), (ly, hy)) = (read(x), read(y));
+    // the unit axes' and the shift's own rounding, the box's corners
+    let pad = gamma(16) * (lx.abs().max(hx.abs()).max(ly.abs()).max(hy.abs()));
+    let most = size * lx.abs().max(hx.abs()) * (1.0 + gamma(8)) + pad;
+    Some((
+        most,
+        scx_make::Spread {
+            x,
+            y,
+            lo: [lx - pad, ly - pad],
+            hi: [hx + pad, hy + pad],
+        },
+    ))
 }

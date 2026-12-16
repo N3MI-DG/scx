@@ -216,9 +216,8 @@ impl BlendFace {
     /// `Owed::FarNetSpan`), or one in place that stopped there with its sampled distance within
     /// the fit tolerance (the pin's #2406, `Owed::NetSpanFloor`), a run across its face's seam built by the pin's sampled fit
     /// (research 80 `SE1j`, `Owed::TraceAtSeam`) or traced sampled where its box test held
-    /// the march (row `BB1b`, `Owed::TraceContraction`), or a run beside a mitre of two net rounds
-    /// built so (row `BL61b`, `Owed::MitreNet`), as the [`Basis::Sampled`] the rails' uses
-    /// record. `None` where certified.
+    /// the march (row `BB1b`, `Owed::TraceContraction`), as the [`Basis::Sampled`] the rails'
+    /// uses record. `None` where certified.
     #[must_use]
     pub const fn sampled(&self) -> Option<Basis> {
         self.sampled
@@ -1358,12 +1357,10 @@ fn least_over_end(
 /// nets are fitted otherwise whatever it asks.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NetPlan<'a> {
-    /// The runs at a mitre of two net rounds (`turn::round_mitre`, row `BL61b`): their nets
-    /// are the pin's sampled fit.
-    pub(crate) mitred: &'a [EdgeId],
     /// The runs at a turn mitre whose solve reads their nets as surfaces (`corner::mitre`:
     /// the nets' general intersection and its certificate, the rails' feet on a shared
-    /// support against the zone): their nets are proved under [`Proofs::Prove`] and
+    /// support against the zone; a mitre of two net rounds, whose rib is marched on the
+    /// nets, row `BL61`): their nets are proved under [`Proofs::Prove`] and
     /// [`Proofs::Defer`] (row PF2539), as that solve decides on the net itself, and a sampled
     /// net (within the allowance but not as near as a certified one) has turned its
     /// decisions (`blend_mitre`, `blend_corner_solve`, a marched rib in place of the
@@ -1379,16 +1376,13 @@ impl NetPlan<'_> {
     /// Every net proved and fitted to the allowance: for callers that read the faces'
     /// bounds to decide.
     pub(crate) const PROVED: NetPlan<'static> = NetPlan {
-        mitred: &[],
         turned: &[],
         proofs: Proofs::Prove,
     };
 
     /// How the net of the run of `edge` is fitted, and under which proofs.
     fn of(&self, edge: EdgeId) -> (NetBy, Proofs) {
-        if self.mitred.contains(&edge) {
-            (NetBy::MitreSampled, self.proofs)
-        } else if self.turned.contains(&edge) {
+        if self.turned.contains(&edge) {
             (NetBy::Turn, self.proofs)
         } else {
             (NetBy::Fit, self.proofs)
@@ -2931,9 +2925,6 @@ enum NetBy {
     /// Certified to the fit's allowance, or across its face's own seam the pin's sampled
     /// fit (research 80 `SE1j`).
     Fit,
-    /// The pin's sampled fit: the run ends at a mitre of two net rounds, whose rib is
-    /// sampled already (`turn::round_mitre`, row `BL61b`, `Owed::MitreNet`).
-    MitreSampled,
     /// The run is at any other turn mitre, whose solve reads its net as a surface
     /// (`corner::mitre`, rows PF2539, PF3747): the certified net, or under
     /// [`Proofs::Sample`] the pin's sampled fit, through the
@@ -6831,8 +6822,7 @@ impl Ctx<'_> {
     /// Where the net is the pin's sampled fit whatever its proof would give, the proof it
     /// owes: across a face's own seam (research 80 `SE1j`, [`Owed::TraceAtSeam`]), on a
     /// trace its box test held under the rails' steps (row `BB1b`,
-    /// [`Owed::TraceContraction`]), beside a mitre of two net rounds (row `BL61b`,
-    /// [`Owed::MitreNet`]), traced sampled because the caller samples (row PF3742,
+    /// [`Owed::TraceContraction`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), or up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]). Each is read from the run and
     /// its supports, before any net is built.
@@ -6843,7 +6833,6 @@ impl Ctx<'_> {
             // a decision site's kind (only the fork's sampled arm writes one on a run)
             Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),
-            None if self.net == NetBy::MitreSampled => Some(Owed::MitreNet),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
     }
@@ -9404,26 +9393,19 @@ mod tests {
 
     /// Rows PF2539, PF3747: a run whose net a turn mitre's solve reads goes through the
     /// `TurnNet` fork under the caller's proofs (proved under Prove and Defer, the pin's
-    /// sampled fit under Sample: [`Ctx::closing_net`]); a run at a mitre of two net rounds
-    /// keeps the pin's sampled fit under the caller's proofs; any other run takes the caller's
+    /// sampled fit under Sample: [`Ctx::closing_net`]); any other run takes the caller's
     /// proofs.
     #[test]
     fn a_turn_mitre_s_nets_are_proved_under_defer() {
         use super::{NetBy, NetPlan};
         use scx_brep::EdgeId;
         use scx_num::cert::Proofs;
-        let (round, turn, other) = (
-            EdgeId::from_raw(1),
-            EdgeId::from_raw(2),
-            EdgeId::from_raw(3),
-        );
+        let (turn, other) = (EdgeId::from_raw(2), EdgeId::from_raw(3));
         for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let nets = NetPlan {
-                mitred: &[round],
                 turned: &[turn],
                 proofs,
             };
-            assert_eq!(nets.of(round), (NetBy::MitreSampled, proofs));
             assert_eq!(nets.of(turn), (NetBy::Turn, proofs));
             assert_eq!(nets.of(other), (NetBy::Fit, proofs));
         }
