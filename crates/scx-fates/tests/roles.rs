@@ -163,6 +163,7 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
                         Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                         Wall::Face(f) => SegmentFaces::Whole(f),
                         Wall::Split { before, after } => SegmentFaces::Split { before, after },
+                        Wall::Pieces(_) => panic!("no bend cut here: {w:?}"),
                     })
                     .collect()
             })
@@ -284,6 +285,7 @@ fn a_sweeps_walls_by_piece_and_its_caps() {
                             Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                             Wall::Face(f) => SegmentFaces::Whole(f),
                             Wall::Split { before, after } => SegmentFaces::Split { before, after },
+                            Wall::Pieces(_) => panic!("no bend cut here: {w:?}"),
                         })
                         .collect()
                 })
@@ -513,6 +515,7 @@ fn a_lone_bends_two_face_caps_are_one_cap_role_each() {
                             Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                             Wall::Face(f) => SegmentFaces::Whole(f),
                             Wall::Split { before, after } => SegmentFaces::Split { before, after },
+                            Wall::Pieces(_) => panic!("no bend cut here: {w:?}"),
                         })
                         .collect()
                 })

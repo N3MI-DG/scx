@@ -25,9 +25,10 @@
 //! turned at most half way they meet only along the axis, so the result is two solids
 //! touching there (the swept point set), each with its own caps, all named. A profile
 //! segment the axis cuts names both its walls ([`Wall::Split`], the side nearer the path
-//! first) where both are faces of the result; a segment lying on the axis sweeps nothing
-//! ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is [`Wall::Buried`]
-//! (the side past the axis usually is: it sweeps round inside both legs).
+//! first) where both are faces of the result, and every piece's where the cut leaves it in
+//! more ([`Wall::Pieces`], the pin's `halves_across`, PF4794); a segment lying on the axis
+//! sweeps nothing ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is
+//! [`Wall::Buried`] (the side past the axis usually is: it sweeps round inside both legs).
 //!
 //! Exact for lines, arcs, circles, ellipse and hyperbola arcs (the planar Boolean's exact
 //! atoms); a cubic or a Bezier is cut as chords and put back exact, the sweep's basis then
@@ -732,11 +733,6 @@ fn sides(
             Some(slots) => resourced(cut, slots),
             None => cut,
         };
-        // PF4794: a side's pieces of one curve joined again (interim pin-shape, research 93)
-        let cut = cut
-            .into_iter()
-            .map(|p| rejoined(p, res))
-            .collect::<Result<Vec<_>, _>>()?;
         // a lone bend's side past the axis, turned less than half way: a fin within its reach
         // of the axis, thinner than the resolution or a hair off the near side (`Fin`)
         // nothing past the axis is left by the cut: the arrangement read it all as within the
@@ -855,7 +851,10 @@ fn sides(
                 (Arcs::Join, lens),
                 cx,
             )?;
-            // the profile's walls, each segment's face on this side or none
+            // the profile's walls, each segment's faces on this side or none: each piece of
+            // the cut names the profile segments it lies on (its sources), as the pin's
+            // `halves_across` names each piece by the profile piece nearest its midpoint, any
+            // number of pieces a segment (PF4794)
             let mut walls: Vec<Vec<Option<Wall>>> = core::iter::once(profile.outer())
                 .chain(profile.holes())
                 .map(|l| vec![None; l.segments().len()])
@@ -863,7 +862,7 @@ fn sides(
             let loops = core::iter::once(&src.outer).chain(src.holes.iter());
             for (l, segs) in loops.enumerate() {
                 for (j, from) in segs.iter().enumerate() {
-                    let Some(w) = made.faces.walls.get(l).and_then(|w| w.get(j)).copied() else {
+                    let Some(w) = made.faces.walls.get(l).and_then(|w| w.get(j)) else {
                         return Err(MakeError::Defect(Defect::Interval));
                     };
                     for s in from.iter().filter(|s| s.operand == Which::A) {
@@ -875,11 +874,10 @@ fn sides(
                         else {
                             return Err(MakeError::Defect(Defect::Interval));
                         };
-                        // a segment in two pieces on one side is not named by one wall
-                        if slot.is_some() {
-                            return Err(tight());
-                        }
-                        *slot = Some(w);
+                        *slot = Some(match slot.take() {
+                            None => w.clone(),
+                            Some(had) => joined(&[had, w.clone()]),
+                        });
                     }
                 }
             }
@@ -975,20 +973,14 @@ fn thin_at_a_cap(
 /// counter-clockwise, as the circle is), then the line back up the axis. Each crossing is
 /// `s = sqrt(e (2 rho - e))` from the centre's height, `e` from `rho + x` of the centre
 /// exactly. The arc keeps the circle's sources (its wall), the line has none (on the axis it
-/// sweeps nothing). A piece already cut, or another, is as it was.
+/// sweeps nothing). The cut may leave the circle as its arcs all round, met where the cut's
+/// line touched it (the planar boolean keeps a vertex there, as the pin's does: PF4794); they
+/// are read as the circle. A piece already cut, or another, is as it was.
 fn lens_cut(
     piece: scx_planar::RegionPiece,
     res: Resolution,
 ) -> Result<scx_planar::RegionPiece, MakeError> {
-    let &[
-        Segment::Circle {
-            centre,
-            radius,
-            sense,
-            ..
-        },
-    ] = piece.region.outer().segments()
-    else {
+    let Some((centre, radius, sense)) = whole_circle(piece.region.outer().segments(), res) else {
         return Ok(piece);
     };
     let e = radius + centre.x;
@@ -1016,11 +1008,14 @@ fn lens_cut(
         return Err(MakeError::Defect(Defect::Interval));
     }
     let sources = piece.sources.map(|mut src| {
-        // the arc is a part of the circle, no longer the whole of it
-        let mut circle = src.outer.pop().unwrap_or_default();
+        // the arc is a part of the circle, no longer the whole of it; it names what the
+        // circle's arcs named
+        let mut circle: Vec<scx_planar::SegmentSource> = src.outer.drain(..).flatten().collect();
         for c in &mut circle {
             c.whole = false;
         }
+        circle.sort_unstable();
+        circle.dedup();
         src.outer = vec![circle, Vec::new()];
         src
     });
@@ -1029,6 +1024,54 @@ fn lens_cut(
         sources,
         ..piece
     })
+}
+
+/// The circle `segs` is all round: one circle, or arcs of one circle (one sense, centres and
+/// radii within the zone) each starting where the one before ends; its centre, radius and
+/// sense (the first arc's).
+fn whole_circle(segs: &[Segment], res: Resolution) -> Option<(Point2, f64, scx_planar::Sense)> {
+    let zone = res.zone().mm();
+    match *segs {
+        [
+            Segment::Circle {
+                centre,
+                radius,
+                sense,
+                ..
+            },
+        ] => Some((centre, radius, sense)),
+        [
+            Segment::Arc {
+                centre,
+                start,
+                sense,
+                ..
+            },
+            ..,
+        ] => {
+            let radius = (start - centre).length();
+            let n = segs.len();
+            segs.iter()
+                .zip(segs.iter().cycle().skip(1))
+                .take(n)
+                .all(|(a, b)| match *a {
+                    Segment::Arc {
+                        centre: c,
+                        start: s,
+                        sense: w,
+                        ..
+                    } => {
+                        w == sense
+                            && (c - centre).length() <= zone
+                            && ((s - c).length() - radius).abs() <= zone
+                            && (a.end() - b.start()).length() <= zone
+                    }
+                    _ => false,
+                })
+                .then_some((centre, radius, sense))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a closed fin's side past the axis, `far` (the cut's pieces), lies within the near
@@ -1192,185 +1235,6 @@ fn within_zone_of(line: (Point2, Point2), to: Point2, zone: f64) -> bool {
     let (ex, ey) = (to.x - line.1.x, to.y - line.1.y);
     let n = fmath::hypot(dx, dy);
     dx * ex + dy * ey > 0.0 && ((to.x - line.0.x) * dy - (to.y - line.0.y) * dx).abs() / n <= zone
-}
-
-/// Interim (PF4794, research 93 PS62): `piece`, a side of the cut, with each run of its
-/// loops' consecutive arcs (or ellipse arcs) of one curve made one segment where they meet
-/// at a point that is no pinch, naming every profile segment its parts name; a loop that
-/// is one circle all round is that circle. The planar boolean keeps the vertex between two
-/// segments' curves, as the pin's does; the pin's cut (`smlib_sweeps::halves_across`) keeps
-/// the pieces and names each by the profile piece nearest its midpoint, any number of faces
-/// a segment, but [`Wall`] holds at most two faces a segment, so a side here holds each
-/// segment in one piece. PF4794 widens [`Wall`] to the pin's naming and deletes this step.
-///
-/// # Errors
-///
-/// A [`Defect`] where the joined loops do not make a region.
-fn rejoined(
-    piece: scx_planar::RegionPiece,
-    res: Resolution,
-) -> Result<scx_planar::RegionPiece, MakeError> {
-    let zone = res.zone().mm();
-    let Some(src) = piece.sources.as_ref() else {
-        return Ok(piece);
-    };
-    let pinches = piece.region.pinches().to_vec();
-    let one_curve = |a: &Segment, b: &Segment| -> bool {
-        let at = a.end();
-        if pinches.iter().any(|q| (*q - at).length() <= zone) {
-            return false;
-        }
-        match (*a, *b) {
-            (
-                Segment::Arc {
-                    centre: c1,
-                    start: s1,
-                    sense: w1,
-                    ..
-                },
-                Segment::Arc {
-                    centre: c2,
-                    start: s2,
-                    sense: w2,
-                    ..
-                },
-            ) => {
-                w1 == w2
-                    && (c1 - c2).length() <= zone
-                    && ((s1 - c1).length() - (s2 - c2).length()).abs() <= zone
-            }
-            (
-                Segment::Ellipse {
-                    centre: c1,
-                    major: m1,
-                    ratio: r1,
-                    sense: w1,
-                    ..
-                },
-                Segment::Ellipse {
-                    centre: c2,
-                    major: m2,
-                    ratio: r2,
-                    sense: w2,
-                    ..
-                },
-            ) => {
-                w1 == w2
-                    && (c1 - c2).length() <= zone
-                    && (m1 - m2).length() <= zone
-                    && (r1 - r2).abs() * m1.length() <= zone
-            }
-            _ => false,
-        }
-    };
-    let join_loop = |segs: &[Segment],
-                     from: &[Vec<scx_planar::SegmentSource>]|
-     -> Option<(Vec<Segment>, Vec<Vec<scx_planar::SegmentSource>>)> {
-        let n = segs.len();
-        if n < 2 || from.len() != n {
-            return None;
-        }
-        let joins = |i: usize| match (segs.get(i), segs.get((i + 1) % n)) {
-            (Some(a), Some(b)) => one_curve(a, b),
-            _ => false,
-        };
-        if !(0..n).any(joins) {
-            return None;
-        }
-        let names = |run: &[usize]| {
-            let mut all: Vec<scx_planar::SegmentSource> = run
-                .iter()
-                .filter_map(|&k| from.get(k))
-                .flatten()
-                .copied()
-                .collect();
-            all.sort_unstable();
-            all.dedup();
-            all
-        };
-        let all: Vec<usize> = (0..n).collect();
-        if (0..n).all(joins) {
-            // one circle all round, seamed where its first piece starts
-            let Segment::Arc {
-                centre,
-                start,
-                sense,
-                ..
-            } = *segs.first()?
-            else {
-                return None;
-            };
-            let circle =
-                Segment::circle_seamed_at(centre, (start - centre).length(), start, sense)?;
-            return Some((vec![circle], vec![names(&all)]));
-        }
-        // start after a break, so no run wraps round the loop's start
-        let first = (0..n).find(|&i| !joins(i))? + 1;
-        let order: Vec<usize> = (0..n).map(|k| (first + k) % n).collect();
-        let (mut out, mut names_out) = (Vec::new(), Vec::new());
-        let mut run: Vec<usize> = Vec::new();
-        for &i in &order {
-            run.push(i);
-            if joins(i) {
-                continue;
-            }
-            let (a, b) = (*segs.get(*run.first()?)?, *segs.get(i)?);
-            let seg = match (a, b) {
-                _ if run.len() == 1 => a,
-                (Segment::Arc { centre, sense, .. }, _) => {
-                    Segment::arc(centre, a.start(), b.end(), sense)
-                }
-                (
-                    Segment::Ellipse {
-                        centre,
-                        major,
-                        ratio,
-                        sense,
-                        ..
-                    },
-                    _,
-                ) => Segment::ellipse(centre, major, ratio, [a.start(), b.end()], sense),
-                _ => return None,
-            };
-            out.push(seg);
-            names_out.push(names(&run));
-            run.clear();
-        }
-        Some((out, names_out))
-    };
-    let region = &piece.region;
-    let outer = join_loop(region.outer().segments(), &src.outer);
-    let holes: Vec<_> = region
-        .holes()
-        .iter()
-        .zip(&src.holes)
-        .map(|(h, f)| join_loop(h.segments(), f))
-        .collect();
-    if outer.is_none() && holes.iter().all(Option::is_none) {
-        return Ok(piece);
-    }
-    let (outer_segs, outer_src) =
-        outer.unwrap_or_else(|| (region.outer().segments().to_vec(), src.outer.clone()));
-    let (mut hole_segs, mut hole_src) = (Vec::new(), Vec::new());
-    for ((joined, h), f) in holes.into_iter().zip(region.holes()).zip(&src.holes) {
-        let (segs, from) = joined.unwrap_or_else(|| (h.segments().to_vec(), f.clone()));
-        hole_segs.push(segs);
-        hole_src.push(from);
-    }
-    let built = if pinches.is_empty() {
-        Region::new(outer_segs, hole_segs, res)
-    } else {
-        Region::with_pinches(outer_segs, hole_segs, res)
-    }
-    .map_err(|_| MakeError::Defect(Defect::Interval))?;
-    Ok(scx_planar::RegionPiece {
-        region: built,
-        sources: Some(scx_planar::Sources {
-            outer: outer_src,
-            holes: hole_src,
-        }),
-        ..piece
-    })
 }
 
 /// For each segment of a loop [`tips`] made, the profile segment it lies on (`None`: on the
@@ -1679,12 +1543,35 @@ fn side_joins(
         .collect()
 }
 
-/// The walls a bend's sides name, merged: a segment's faces on the sides that keep one, the
-/// nearer side's first (two make a split); on the axis where neither has a face but one
-/// lies on it; [`Wall::Buried`] where no side keeps a face; `None` past two faces.
+/// One segment's walls on the pieces that name it, as one: their faces in order, each once
+/// (pieces of one run of a circle revolve to one face, [`ArcRuns::Join`](crate::extrude)),
+/// [`Wall::Split`] for two, [`Wall::Pieces`] past two; on the axis where none has a face but
+/// one lies on it; [`Wall::Buried`] where none has a face.
+fn joined(ws: &[Wall]) -> Wall {
+    let mut faces: Vec<FaceId> = Vec::new();
+    for w in ws {
+        for f in w.faces() {
+            if !faces.contains(&f) {
+                faces.push(f);
+            }
+        }
+    }
+    match faces[..] {
+        [] if ws.contains(&Wall::OnAxis) => Wall::OnAxis,
+        [] => Wall::Buried,
+        [f] => Wall::Face(f),
+        [before, after] => Wall::Split { before, after },
+        _ => Wall::Pieces(faces),
+    }
+}
+
+/// The walls a bend's sides name, merged ([`joined`]): a segment's faces on the sides that
+/// keep one, the nearer side's first, any number of them (the pin's `halves_across`, PF4794);
+/// [`Wall::Buried`] where no side keeps a face (every segment has a part on some side);
+/// `None` where there are no sides.
 fn merged(sides: &[Vec<Vec<Option<Wall>>>]) -> Option<Vec<Vec<Wall>>> {
     let first = sides.first()?;
-    first
+    let walls = first
         .iter()
         .enumerate()
         .map(|(l, lp)| {
@@ -1692,29 +1579,14 @@ fn merged(sides: &[Vec<Vec<Option<Wall>>>]) -> Option<Vec<Vec<Wall>>> {
                 .map(|k| {
                     let ws: Vec<Wall> = sides
                         .iter()
-                        .filter_map(|s| s.get(l).and_then(|lp| lp.get(k)).copied().flatten())
+                        .filter_map(|s| s.get(l).and_then(|lp| lp.get(k)).cloned().flatten())
                         .collect();
-                    let mut faces: Vec<FaceId> = Vec::new();
-                    for w in &ws {
-                        match *w {
-                            Wall::Face(f) => faces.push(f),
-                            Wall::Split { before, after } => faces.extend([before, after]),
-                            Wall::OnAxis | Wall::Buried => {}
-                        }
-                    }
-                    faces.dedup();
-                    match faces[..] {
-                        [] if ws.contains(&Wall::OnAxis) => Some(Wall::OnAxis),
-                        // every segment has a part on some side: none kept is buried
-                        [] => Some(Wall::Buried),
-                        [f] => Some(Wall::Face(f)),
-                        [before, after] => Some(Wall::Split { before, after }),
-                        _ => None,
-                    }
+                    joined(&ws)
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    Some(walls)
 }
 
 /// The pieces after `i` the reached bend there turns with as one: the last piece of its run,
@@ -1785,8 +1657,7 @@ fn refuse_curves_round_bends_in_a_row(
 /// # Errors
 ///
 /// The stretches' plain sweep's, [`revolve`]'s for a side, [`Unsupported::BendCut`] where
-/// the cut is not decided, [`Refusal::TightArc`] where a side holds a segment in two
-/// pieces, [`Unsupported::CornerJoin`] where a union fails, [`Unsupported::CornerWallLost`]
+/// the cut is not decided, [`Unsupported::CornerJoin`] where a union fails, [`Unsupported::CornerWallLost`]
 /// where a wall has no face left, or a [`Defect`].
 pub(super) fn plain(
     profile: &Region,

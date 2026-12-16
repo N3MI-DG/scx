@@ -273,6 +273,7 @@ fn kinds(b: &Brep, walls: &[Wall]) -> Vec<&'static str> {
             Wall::OnAxis => "on axis",
             Wall::Buried => "buried",
             Wall::Split { .. } => "split",
+            Wall::Pieces(_) => "pieces",
         })
         .collect()
 }
@@ -8621,5 +8622,76 @@ fn a_tip_whose_crossings_are_the_zone_apart_stays_within_its_records_bound() {
                 }
             }
         }
+    }
+}
+
+/// PF4794 (the pin's `smlib_sweeps::halves_across`): a lone bend whose axis cuts the profile's
+/// one arc so that the side past the axis holds two pieces of it, either side of a V notch.
+/// The cut keeps every piece, each a face named by the arc: the arc's wall is
+/// [`Wall::Pieces`], the near side's face first, then the far side's two; the notch's lines
+/// each name their one face. The pin builds 9 faces at both turns (probe on the same input),
+/// as here. The sides meet only along the axis (turned under a half turn), so the volume is
+/// Pappus over each side about the axis: `angle * integral |x - big| dA` over the disc less the
+/// segment past the notch's chord and the notch's triangle, in closed form (the pin's volume
+/// agrees to 1e-15).
+#[test]
+fn an_arc_cut_twice_past_a_lone_bend_s_axis_names_each_piece() {
+    let (big, r, e, th, tip) = (2.0, 1.0, 0.5, PI / 6.0, 2.2);
+    let cx = big - r + e;
+    let (s, c) = (fmath::sin(th), fmath::cos(th));
+    let a0 = [cx + r * c, r * s];
+    let a1 = [cx + r * c, -r * s];
+    // a segment of the circle past `u = h` from its centre: area and first moment about the
+    // centre's line `u = 0`
+    let seg = |h: f64| {
+        let q = r * r - h * h;
+        (
+            r * r * fmath::acos(h / r) - h * q.sqrt(),
+            2.0 / 3.0 * q * q.sqrt(),
+        )
+    };
+    let h = big - cx;
+    let (a, m) = seg(h);
+    let disc = h * PI * r * r + 2.0 * (m - h * a);
+    let (a2, m2) = seg(r * c);
+    let cap = m2 + (cx - big) * a2;
+    let x0 = cx + r * c;
+    let tri = r * s * (x0 - tip) * ((2.0 * x0 + tip) / 3.0 - big);
+    for angle in [1.0, 2.4] {
+        let what = format!("notch past a lone bend of {angle}");
+        let made = sweep(
+            &region(&[vec![
+                arc([cx, 0.0], a0, a1, true),
+                ln(a1, [tip, 0.0]),
+                ln([tip, 0.0], a0),
+            ]]),
+            &plain(),
+            &path(&[Piece::Arc {
+                centre: p3(big, 0.0, 0.0),
+                axis: unit(0.0, 1.0, 0.0),
+                start: Point3::ORIGIN,
+                angle,
+            }]),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+        assert_full(&made.body, &what);
+        assert_eq!(made.body.faces().count(), 9, "{what}: the pin's face count");
+        let walls = &made.faces.walls[0][0];
+        let Wall::Pieces(arcs) = &walls[0] else {
+            panic!("{what}: {walls:?}");
+        };
+        assert_eq!(arcs.len(), 3, "{what}: {walls:?}");
+        for f in arcs {
+            assert!(made.body.face(*f).is_some(), "{what}: {f:?}");
+        }
+        assert!(
+            matches!(walls[1..], [Wall::Face(_), Wall::Face(_)]),
+            "{what}: {walls:?}"
+        );
+        let v = measure_to(&made.body, 1e-13).unwrap().volume;
+        let want = angle * (disc - cap - tri);
+        assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");
     }
 }

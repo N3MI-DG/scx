@@ -105,7 +105,7 @@ pub(super) fn named(mut faces: SweepFaces, from: &[Vec<usize>]) -> SweepFaces {
     let spread_walls = |per_loop: &[Vec<Wall>]| -> Vec<Vec<Wall>> {
         from.iter()
             .zip(per_loop)
-            .map(|(map, walls)| map.iter().filter_map(|&m| walls.get(m).copied()).collect())
+            .map(|(map, walls)| map.iter().filter_map(|&m| walls.get(m).cloned()).collect())
             .collect()
     };
     faces.walls = faces.walls.iter().map(|p| spread_walls(p)).collect();

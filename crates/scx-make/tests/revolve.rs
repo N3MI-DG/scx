@@ -287,7 +287,7 @@ fn kind(b: &Brep, f: FaceId) -> &'static str {
 fn wall_kinds(b: &Brep, walls: &[Wall]) -> Vec<&'static str> {
     walls
         .iter()
-        .map(|w| match *w {
+        .map(|w| match w.clone() {
             Wall::OnAxis => "axis",
             Wall::Buried => "buried",
             Wall::Face(f) => kind(b, f),
@@ -295,6 +295,7 @@ fn wall_kinds(b: &Brep, walls: &[Wall]) -> Vec<&'static str> {
                 assert_eq!(kind(b, before), kind(b, after));
                 kind(b, before)
             }
+            Wall::Pieces(_) => panic!("a revolve names no pieces: {w:?}"),
         })
         .collect()
 }
