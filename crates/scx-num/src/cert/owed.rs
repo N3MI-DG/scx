@@ -181,5 +181,5 @@ owed_kinds! {
     TraceOnFoundCurve = 255, "trace_on_found_curve", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     NodeNotCrossing = 57, "node_not_crossing", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     SeededNearest = 64, "seeded_nearest", "none", decision;
-    CrossPairSeeded = 256, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
+    CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
 }
