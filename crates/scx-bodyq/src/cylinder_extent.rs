@@ -54,7 +54,11 @@ pub fn cylinder_extent(
         .ok_or(BodyqError::Refused(BodyqRefusal::Tolerance))?;
     // Each edge once: a seam is used twice by the face's loops.
     let mut seen = BTreeSet::new();
-    for edge in f.loops().flat_map(scx_brep::Loop::uses).map(scx_brep::Use::edge) {
+    for edge in f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(scx_brep::Use::edge)
+    {
         if !seen.insert(edge.id()) {
             continue;
         }
