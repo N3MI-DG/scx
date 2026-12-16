@@ -131351,3 +131351,15 @@ Two cases take 21 of the blend seconds: a pocket r 3 at (-6, -1) and a pocket r 
 | Pin (same host) | 9.5 s | - |
 
 **Not built.** The Prove arm's cost is row `PF4815` (tier L, Prove-path perf after the swap).
+
+## PF4803 as built (12-16, area-blend-seam-2): a rod's end rounded by its radius (pin #26082)
+
+**The case.** A rod made by rounding a tongue is as long as its radius. When its end is rounded by that radius, the result is half a ball. The still ball's rail on each rod face lies exactly on the rod face's far boundary arcs. scx refused this with `Trace StandsStill`. It refused because `onto_rim` let a rail ride only one whole closed edge. Here the rail's reach (a run over two rod faces, joined across their smooth seam) covers two open arcs.
+
+**Built, in scx's own route.** The pin reaches the same body through its general point-spine ball triangle, so there is no one pin function to port.
+- `closed::on_arcs`: when no closed edge carries the rail, a circle rail rides the face's open arcs. They must lie on its circle (`circle_gap`) and, end to end, cover its reach once. `crossings` passes over the rail's overlap with the faces across those arcs.
+- `Insert::arc_ring`: the face left between the rail and the arcs is a ring of no width in arcs, and it is removed. The new ends merge with the old vertices. A new edge is cut at each old vertex inside it, and each piece merges into its old arc. This generalises `rings` (row `BL57`, one closed edge per loop). It runs for faces that take a circle rail, and charges one budget unit per edge of the face.
+
+**Result.** The volume is the pin's closed form, and the body passes the Full check. The pin gives four quarter-ball faces, one per rod face. scx gives three: a half and two quarters, because its runs join across the rod's smooth seams. It is the same solid. The test asserts nine faces.
+
+retries: none. sampled: none. solidcore bugs: none. slow-downs: one scan of the face's edges per face that takes a circle rail (`arc_ring` returns at the first edge that is not an arc of one circle). forgone: none. pin-shape: none.

@@ -84,7 +84,7 @@ use scx_brep::{
     FaceRecord, FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom,
     VertexId, VertexRecord, between_samples, between_sections, undecided, within_reach,
 };
-use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -12713,7 +12713,9 @@ impl Insert<'_> {
                 } else if news.len() > 1 {
                     self.splits
                         .push((r.face(), slot.iter().map(|p| p.0).collect()));
-                } else if closed {
+                } else if closed || matches!(r.curve(), Curve::Circle(_)) {
+                    // a circle rail may leave a ring of no width: whole, or (PF4803) in arcs
+                    // on the arcs of the face it rides ([`Insert::rings`])
                     self.rings.push(r.face());
                 }
                 // row PF2489: a piece back on its link's own face, whose run lay on a smooth
@@ -18359,8 +18361,8 @@ impl Insert<'_> {
                 let centre = o + z * z.dot(pl.frame().origin() - o);
                 let frame = scx_num::frame::Frame::new(centre, z, cy.frame().x().into())
                     .ok_or_else(|| bad.clone())?;
-                let circle = scx_curve::Circle::new(frame, cy.radius(), Sense::Forward)
-                    .map_err(|_| bad.clone())?;
+                let circle =
+                    Circle::new(frame, cy.radius(), Sense::Forward).map_err(|_| bad.clone())?;
                 let rr = cy.radius().mm();
                 let angle = |q: Point3| {
                     let d = q - centre;
@@ -19889,6 +19891,7 @@ impl Insert<'_> {
                 continue;
             }
             let Some(pair) = self.ring_pair(face) else {
+                self.arc_ring(face, corners, touched, new_edges, budget)?;
                 continue;
             };
             if !self
@@ -19937,6 +19940,166 @@ impl Insert<'_> {
             self.gone.push(face);
             let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
+            new_edges.push(keep);
+        }
+        Ok(())
+    }
+
+    /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
+    /// face is a ring of no width in arcs. Every edge of the face is an arc of one circle,
+    /// and the new ones (`new_edges`) and the old ones each go once round it. Such a ring
+    /// is removed:
+    /// - each new edge's ends merge with the old vertices within the reach (as [`Insert::rings`]
+    ///   ranks them);
+    /// - a new edge is cut at each old vertex left inside it;
+    /// - each new piece merges with the old arc on its ends ([`Insert::merge_edge`]), the old
+    ///   edge kept.
+    ///
+    /// Nothing changes where the face is not such a ring; [`InsertError::Ring`] where an
+    /// old vertex is on no new edge or a new piece has no old arc.
+    fn arc_ring(
+        &mut self,
+        face: FaceId,
+        corners: &[VertexId],
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(());
+        };
+        let mut edges: Vec<EdgeId> = rec
+            .loops
+            .iter()
+            .flat_map(|l| l.uses.iter().map(|u| u.edge))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let circle = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|x| &x.geometry().shape) {
+            Some(EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            }) => Some((*c, *interval)),
+            _ => None,
+        };
+        let Some(arcs) = edges
+            .iter()
+            .map(|&e| circle(self.draft, e))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(());
+        };
+        let Some((first, _)) = arcs.first() else {
+            return Ok(());
+        };
+        budget.charge(edges.len() as u64)?;
+        let reach = self.reach;
+        if arcs.iter().any(|(c, _)| !(same_circle(first, c) <= reach)) {
+            return Ok(());
+        }
+        let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
+            edges.iter().partition(|e| new_edges.contains(e));
+        let turn = |arcs: &[(Circle, Extent1d)]| arcs.iter().map(|(_, i)| i.length()).sum::<f64>();
+        let pick = |set: &[EdgeId]| {
+            set.iter()
+                .filter_map(|&e| circle(self.draft, e))
+                .collect::<Vec<_>>()
+        };
+        let whole = |set: &[EdgeId]| {
+            let a = pick(set);
+            !set.is_empty()
+                && a.len() == set.len()
+                && (turn(&a) - TAU).abs() * first.radius().mm() <= reach
+        };
+        if !(whole(&new) && whole(&old)) {
+            return Ok(());
+        }
+        let ring = InsertError::Ring { face };
+        let point = |draft: &Draft, v: VertexId| draft.vertex(v).map(scx_brep::Vertex::point);
+        let ends_of = |draft: &Draft, set: &[EdgeId]| {
+            let mut vs: Vec<VertexId> = set
+                .iter()
+                .filter_map(|&e| draft.edge(e))
+                .flat_map(scx_brep::Edge::ends)
+                .collect();
+            vs.sort_unstable();
+            vs.dedup();
+            vs
+        };
+        // each new end onto the old vertex within the reach
+        let rank = |me: &Self, v: VertexId| {
+            if corners.contains(&v) {
+                2
+            } else {
+                u8::from(me.verts.iter().any(|n| n.id == v))
+            }
+        };
+        for v in ends_of(self.draft, &new) {
+            let olds = ends_of(self.draft, &old);
+            if olds.contains(&v) {
+                continue;
+            }
+            let pv = point(self.draft, v).ok_or_else(|| ring.clone())?;
+            let Some(&w) = olds
+                .iter()
+                .find(|&&w| point(self.draft, w).is_some_and(|pw| (pw - pv).length() <= reach))
+            else {
+                continue;
+            };
+            let (keep, gone) = if (rank(self, w), w) < (rank(self, v), v) {
+                (v, w)
+            } else {
+                (w, v)
+            };
+            self.merge_vertex(gone, keep)?;
+        }
+        // each old vertex left inside a new edge cuts it there
+        let mut new = new;
+        for w in ends_of(self.draft, &old) {
+            budget.charge(1)?;
+            if ends_of(self.draft, &new).contains(&w) {
+                continue;
+            }
+            let pw = point(self.draft, w).ok_or_else(|| ring.clone())?;
+            let mut cut = None;
+            for &e in &new {
+                let (c, i) = circle(self.draft, e).ok_or_else(|| ring.clone())?;
+                let curve = Curve::Circle(c);
+                if let Some(Inversion::Inside(foot)) = invert_on(&curve, &i, pw, budget, self.stop)?
+                    && (curve.point(foot.at) - pw).length() <= reach
+                    && foot.at > i.min()
+                    && foot.at < i.max()
+                {
+                    cut = Some((e, foot.at));
+                    break;
+                }
+            }
+            let (e, t) = cut.ok_or_else(|| ring.clone())?;
+            let (mid, piece) = self.draft.split_edge(e, t).map_err(|_| ring.clone())?;
+            new.push(piece);
+            new_edges.push(piece);
+            self.merge_vertex(mid, w)?;
+        }
+        // the ring goes; each new piece merges into the old arc on its ends
+        let mut pairs = Vec::new();
+        for &e in &new {
+            let mut found = None;
+            for &o in &old {
+                if self.coincident([o, e], budget)? == Some(true) {
+                    found = Some(o);
+                    break;
+                }
+            }
+            pairs.push((e, found.ok_or_else(|| ring.clone())?));
+        }
+        self.draft
+            .remove_face(face)
+            .ok_or(InsertError::Loop { face })?;
+        self.gone.push(face);
+        for (gone, keep) in pairs {
+            let beside = self.merge_edge(face, gone, keep, budget)?;
+            touched.extend(beside);
+            new_edges.retain(|&e| e != gone);
             new_edges.push(keep);
         }
         Ok(())
@@ -22434,4 +22597,14 @@ mod fit_named {
         assert_eq!(named_fit(&grazes, FitIn::ChordWidth, 0.5), None);
         assert_eq!(named_fit(&grazes, FitIn::Distance, 0.5), None);
     }
+}
+
+/// How far circle `b` lies from circle `a` at most: their centres apart, plus the radii
+/// apart, plus `b`'s radius times the sine of the angle between their planes.
+fn same_circle(a: &Circle, b: &Circle) -> f64 {
+    let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let sin = na.cross(nb).length();
+    (a.frame().origin() - b.frame().origin()).length()
+        + (a.radius().mm() - b.radius().mm()).abs()
+        + b.radius().mm() * sin
 }
