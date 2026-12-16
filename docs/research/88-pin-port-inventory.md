@@ -131459,3 +131459,30 @@ Tests: `crates/scx-offset/tests/round_hole_pinch.rs`, the pin PR's four tests: t
 Costs: op only, `instructions:u`, best of 3, one pinned core, op run minus load run. scx is release and the pin is `offset_solid` with its fixes on. Before this change scx refused every case (Collapses). An offset with nothing pinched pays +1.5e4 for the hole scan: through hole d 1, 1.3294e8 before and after; bore d 2, 1.2162e8 before and after.
 
 Found while porting: PF4749's corner build falls back at `d == rho` exactly (pocket corners rho 2 grown by 2: Collapses, the join's refusal). The holes' horn builds. The test for it is not on this branch; a row is asked for.
+
+## PF3052 as built (12-16, area-capsule-holder-1): the holder's lip chamfer already builds on main
+
+SolidCraft's `chamfer_the_top_lip_at_a_tangent_wall_junction` (#2408, the curved holder) was
+ignored under PF3052: the holder's cut refused `ThinnerThanResolution`. On main (ffea67df1a) the
+test passes as written, so the ignore is lifted and nothing else changes. The cut builds since
+the line-touch work (PF3057/PF3084, LM3): the cutter of radius 60 also touches the floor along
+y = 70, z = 0, so the cut is two solids that meet along that line, kept as an edge of four fins.
+The pin keeps it the same way.
+
+| | scx (main) | pin (45f4a1dfd5) |
+|---|---|---|
+| cut | V 24908.949746355116, 9 faces, 12 edges | V 24908.949746355196, 9 faces, 12 edges, valid |
+| lip chamfer 2 | removed 39.640543764050, 10 faces, 17 edges, Full clean | removed 39.640543764101, 10 faces, 17 edges, valid |
+
+The truth is the test's `expected_removed(2.0)` = 39.6405437641, a closed form across the width
+with Simpson in height. Both kernels agree with it to 1e-11. The SolidCraft test's comment "meshes
+converge on 37.76" is an old figure, and the test's doc no longer repeats it.
+
+Cost, instructions:u. Each op is measured alone, one call per process, as a run minus the run
+that stops before it. Best of 3, one pinned core, same host, release builds on both sides.
+- The pin runs SolidCraft's blend options (`blend_with_turns`, Turn::Mitre, EdgeOverflow::RollPast).
+- cut: scx 161.2M, pin 1033.6M (0.16x).
+- chamfer: scx 14.8M, pin 498.2M (0.03x).
+
+retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape:
+none. forgone: none.
