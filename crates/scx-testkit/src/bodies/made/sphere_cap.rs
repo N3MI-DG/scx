@@ -39,6 +39,35 @@ pub fn sphere_cap(
     offset: Length,
     doc: &Document,
 ) -> Result<Made<SphereCapFaces>, MakeError> {
+    cap(frame, *frame, radius, offset, *doc)
+}
+
+/// [`sphere_cap`] with the sphere's seam through the cap's tip: its poles on the frame's z
+/// axis and its seam the meridian through its `+y` axis, so the cap lies across the seam,
+/// its tip at the seam's middle (SolidCraft's sphere cut by a box: PF4684).
+///
+/// # Errors
+///
+/// As [`sphere_cap`].
+pub fn sphere_cap_across_seam(
+    frame: &Frame,
+    radius: Length,
+    offset: Length,
+    doc: &Document,
+) -> Result<Made<SphereCapFaces>, MakeError> {
+    let seam = Frame::new(frame.origin(), *frame.z(), *frame.y())
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    cap(frame, seam, radius, offset, *doc)
+}
+
+/// The cap beyond `y = offset` in `frame`, on the sphere about `about`.
+fn cap(
+    frame: &Frame,
+    about: Frame,
+    radius: Length,
+    offset: Length,
+    doc: Document,
+) -> Result<Made<SphereCapFaces>, MakeError> {
     let floor = doc.resolution().zone();
     let r = error::size(Dimension::Radius, radius, floor)?;
     let d = offset.mm();
@@ -47,9 +76,9 @@ pub fn sphere_cap(
         Length::from_mm((r * r - d * d).sqrt()),
         floor,
     )?;
-    let surface = Surface::Sphere(Sphere::new(*frame, Length::from_mm(r), Sense::Forward)?);
+    let surface = Surface::Sphere(Sphere::new(about, Length::from_mm(r), Sense::Forward)?);
     let o = frame.origin();
-    let mut asm = Assembly::new(doc)?;
+    let mut asm = Assembly::new(&doc)?;
     // The cut circle: about the frame's y axis, counter-clockwise seen from `+y`, from the
     // frame's x direction.
     let cut = Frame::new(o + *frame.y() * d, *frame.y(), *frame.x())
