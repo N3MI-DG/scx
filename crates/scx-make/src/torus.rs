@@ -68,11 +68,11 @@ pub fn torus(
         Sense::Forward,
     )?);
     let mut asm = Assembly::new(doc)?;
-    // The outer equator (v = 0), from the vertex counter-clockwise about z.
-    let (equator, v) = asm.circle(*frame, big + small)?;
+    // The meridian first, then the equator: the pin's order (PF4812).
+    let (x, y) = (*frame.x(), *frame.y());
+    let v = asm.vertex(frame.origin() + x * (big + small))?;
     // The meridian (u = 0) about the tube's centre on the x axis, from the vertex upward:
     // its x is the frame's and its z is -y, so its y is the frame's z.
-    let (x, y) = (*frame.x(), *frame.y());
     let plane =
         Frame::new(frame.origin() + x * big, -y, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let meridian = asm.edge(
@@ -80,6 +80,8 @@ pub fn torus(
         Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?,
         [v, v],
     )?;
+    // The outer equator (v = 0), from the vertex counter-clockwise about z.
+    let equator = asm.circle_on(*frame, big + small, v)?;
     // Along the equator, up the meridian a period on in u, back along the equator a period
     // on in v, down the meridian: counter-clockwise over one period each way.
     let face = asm.face(

@@ -6728,8 +6728,14 @@ fn blend_after(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
+    // the warnings a refused blend noted go with it: its result is not kept, and a caller that
+    // builds another route names only what that one built (row PF4830)
+    let noted = cx.scratch.owed_mark();
     let done = blend_metered(body, asks, opts, earlier, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
+    if done.is_err() {
+        drop(cx.scratch.take_warnings(noted));
+    }
     done
 }
 
@@ -6773,6 +6779,11 @@ fn blend_metered(
     // a run's trace that fell back to the edge's own march (row PF1616, `Run::retried`)
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
+    }
+    // a chamfer read on the straight section where its faces' curves hold none of the sizes
+    // asked is built at other sizes, named on its edge (row PF4823)
+    for w in plan.straight() {
+        cx.scratch.note_warning(w);
     }
     // a convex blend that would take all of the part between its rails somewhere along its
     // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,

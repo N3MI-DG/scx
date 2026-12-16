@@ -241,7 +241,8 @@ fn the_finest_export_meshes_every_face() {
 /// Every step's sampled display (`Defer`, SolidCraft's) meshes every face, none lenient, and
 /// so does `Sample` at Ultra's fourth step (the two take the same route at every other step).
 /// SolidCraft gives up on a step whose sampled display takes past its 5 s budget; Ultra's
-/// fourth step cost 20.8G instructions here against the pin's 7.6G at the same tolerance.
+/// fourth step cost 20.8G instructions here against the pin's 7.6G at the same tolerance;
+/// 13.4G once the sampled display stopped mending folds (PF4723).
 #[test]
 fn solidcrafts_display_ladder_meshes_every_face_at_every_refinement() {
     let body = rounded();
@@ -281,4 +282,37 @@ fn solidcrafts_display_ladder_meshes_every_face_at_every_refinement() {
             }
         }
     }
+}
+
+/// PF4723: SolidCraft's finest display step of this body (Ultra, refined 4 times: a chord of
+/// 1e-4 of its size and 7 degrees, halved and over `sqrt 2` four times) through the sampled
+/// display plan: every face meshed, none lenient, and the corner patches' folds kept as the
+/// pin's display plan keeps them (`mesher::plan_face` reads no fold), named in
+/// `folds_held`. Mended, each mend took a patch's whole triangulation again (11 times each, 13k
+/// points), past SolidCraft's sampled time budget.
+#[test]
+fn the_finest_display_step_keeps_its_folds_unmended() {
+    let body = rounded();
+    // The body's size as SolidCraft measures it (as in the PF4768 ladder above).
+    let size: f64 = 117.805_104_343_180_5;
+    let tolerance = MeshTolerance {
+        chord: size * 1e-4 / 16.0,
+        angle: Some(7f64.to_radians() / 4.0),
+    };
+    let spec = tolerance.spec(size, body.resolution()).unwrap();
+    let (_, stats) = display_plan(
+        &body,
+        &spec,
+        Proofs::Sample,
+        &mut Budget::new(1 << 32),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(
+        stats.unmeshed.is_empty() && stats.lenient.is_empty(),
+        "unmeshed {:?} lenient {:?}",
+        stats.unmeshed,
+        stats.lenient
+    );
+    assert!(!stats.folds_held.is_empty() && stats.folds_basis.is_some());
 }

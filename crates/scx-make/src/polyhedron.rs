@@ -195,6 +195,19 @@ pub fn polyhedron<R: AsRef<[usize]>>(
     rings: &[R],
     cx: &mut Cx<'_>,
 ) -> Result<Made<PolyhedronFaces>, MakeError> {
+    polyhedron_edged(corners, rings, &[], cx)
+}
+
+/// [`polyhedron`] whose edges listed in `edges` (each from corner to corner, every one an
+/// edge the rings run) are made first, in that order and running that way: a primitive's
+/// edges numbered and directed as the pin numbers its own (PF4812). The rest are made as
+/// [`polyhedron`] makes them.
+pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
+    corners: &[Point3],
+    rings: &[R],
+    edges: &[[usize; 2]],
+    cx: &mut Cx<'_>,
+) -> Result<Made<PolyhedronFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let zone = doc.resolution().zone().mm();
@@ -313,18 +326,19 @@ pub fn polyhedron<R: AsRef<[usize]>>(
     for &p in corners {
         vertices.push(asm.vertex(p)?);
     }
+    let vertex = |i: usize| {
+        vertices
+            .get(i)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    };
+    for &[a, b] in edges {
+        asm.line_along(vertex(a)?, vertex(b)?)?;
+    }
     let mut faces = Vec::with_capacity(rings.len());
     for (ring, &normal) in rings.iter().zip(&normals) {
         let ring = ring.as_ref();
-        let ids: Vec<_> = ring
-            .iter()
-            .map(|&i| {
-                vertices
-                    .get(i)
-                    .copied()
-                    .ok_or(MakeError::Defect(Defect::Interval))
-            })
-            .collect::<Result<_, _>>()?;
+        let ids: Vec<_> = ring.iter().map(|&i| vertex(i)).collect::<Result<_, _>>()?;
         let mut uses = Vec::with_capacity(ids.len());
         for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
             uses.push(asm.line(a, b)?);

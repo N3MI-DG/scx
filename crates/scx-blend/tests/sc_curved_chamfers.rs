@@ -24,7 +24,9 @@ use crate::sc::b3::{
     angle_ask, blend, chamfer, chamfer_ask, edge_at, face_of, frame, full_clean, p2, p3, shells,
     sides_ask, vol, with_cx,
 };
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_blend::BlendOptions;
+use scx_brep::op::{ChamferSize, Mm, NotHonoured, Rad, WarningKind};
+use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_make::{Turn, revolve};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -218,6 +220,11 @@ fn a_distance_and_angle_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_on_th
 /// cylinder; the point that stands off both, `(x, 2 - r_c)` at `3 - r_s` from the sphere's
 /// centre, has its feet `(x, 2)` on the cylinder and on the sphere's radius through it. What
 /// that chamfer takes off is the section's closed form (`pin_removed`).
+///
+/// The result names the rim, chamfered at other sizes than asked (row `PF4823`): its
+/// `ChamferOnStraightSection` warning gives the asked sizes and the built ones measured the
+/// same way, the chord from the edge to the sphere's foot and the chamfer's angle to the
+/// sphere's tangent there (towards the edge).
 #[test]
 fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section() {
     let pin = sphere_ended_pin();
@@ -233,13 +240,68 @@ fn a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_sect
         let height = 2.0 - r_c;
         let x = 2.0 + ((3.0 - r_s) * (3.0 - r_s) - height * height).sqrt();
         let out_to = 3.0 / (3.0 - r_s);
-        let want = pin_removed([x, 2.0], [2.0 + (x - 2.0) * out_to, height * out_to]);
-        let out = blend(&pin, &[angle_ask(vec![rim], d, a, sph)])
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
-        assert!(shells(&out) == 1 && vol(&out) < before, "{what}");
-        let got = before - vol(&out);
+        let on_sphere = [2.0 + (x - 2.0) * out_to, height * out_to];
+        let want = pin_removed([x, 2.0], on_sphere);
+        let made = with_cx(|cx| {
+            scx_blend::blend_with(
+                &pin,
+                &[angle_ask(vec![rim], d, a, sph)],
+                &BlendOptions::default(),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let out = &made.done.body;
+        assert!(shells(out) == 1 && vol(out) < before, "{what}");
+        let got = before - vol(out);
         assert!((got - want).abs() < 1e-6, "{what}: took {got} of {want}");
-        full_clean(&out, &what);
+        full_clean(out, &what);
+        // the sizes built: the chord from the rim (END, 2) to the sphere's foot, and the line
+        // to the cylinder's foot (x, 2) against the sphere's tangent towards the rim
+        let built_d = fmath::hypot(on_sphere[0] - END, on_sphere[1] - 2.0);
+        let phi = fmath::atan2(on_sphere[1], on_sphere[0] - 2.0);
+        let (sp, cp) = fmath::sin_cos(phi);
+        let line = [x - on_sphere[0], 2.0 - on_sphere[1]];
+        let built_a = fmath::atan2(-(line[0] * cp + line[1] * sp), -line[0] * sp + line[1] * cp);
+        let notes: Vec<_> = made
+            .done
+            .report
+            .warnings
+            .iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::PickNotHonoured {
+                    why:
+                        NotHonoured::ChamferOnStraightSection {
+                            along,
+                            asked,
+                            built,
+                        },
+                } => Some((w.entity, along, asked, built)),
+                _ => None,
+            })
+            .collect();
+        let [(entity, along, asked, built)] = notes[..] else {
+            panic!("{what}: one note on the rim: {notes:?}");
+        };
+        assert_eq!((entity, along), (Entity::Edge(rim), sph), "{what}");
+        assert_eq!(
+            asked,
+            ChamferSize::DistanceAngle {
+                distance: Mm::new(d),
+                angle: Rad::new(a),
+            },
+            "{what}"
+        );
+        let ChamferSize::DistanceAngle { distance, angle } = built else {
+            panic!("{what}: {built:?}");
+        };
+        assert!(
+            (distance.mm() - built_d).abs() < 1e-9 && (angle.rad() - built_a).abs() < 1e-9,
+            "{what}: built {} at {} degrees, wants {built_d} at {} degrees",
+            distance.mm(),
+            angle.rad().to_degrees(),
+            built_a.to_degrees()
+        );
     }
 }
 

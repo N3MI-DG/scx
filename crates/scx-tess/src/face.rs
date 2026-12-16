@@ -645,10 +645,12 @@ fn plan_all(
                     }
                     // The display fold's decision site (PF4501): a face that kept a triangle
                     // facing away, held by its sag under the site's Sample arm.
-                    if let Work::Curved(rules) = work
-                        && points.folded
-                        && rules.folds
-                    {
+                    let keeps_folds = match work {
+                        Work::Curved(rules) => rules.folds,
+                        Work::Grid(grid, _) => grid.folds().is_some(),
+                        Work::Plane(..) => false,
+                    };
+                    if points.folded && keeps_folds {
                         round.folds_held.push(face_index(face.id()));
                     }
                     // The side middle's bound site (PF4310 (b)): a sampled grid's sides read at
@@ -2103,6 +2105,7 @@ fn grid_face(
         grid.zone,
         None,
         cap.as_ref(),
+        grid.folds().is_some(),
         budget,
         stop,
     )?;
@@ -2275,6 +2278,7 @@ fn shaped_plane_face(
         zone,
         None,
         None,
+        false,
         budget,
         stop,
     )

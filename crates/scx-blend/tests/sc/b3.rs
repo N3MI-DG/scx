@@ -156,7 +156,7 @@ pub fn edge_at(b: &Brep, q: Point3) -> EdgeId {
 /// The edge of `b` nearest `q`, which must lie within `tol` of it (a pick on the screen,
 /// near an edge rather than on it).
 pub fn edge_near(b: &Brep, q: Point3, tol: f64) -> EdgeId {
-    let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let edges = crate::sc::pick_edges(b, q);
     let near =
         scx_bodyq::closest_to_point(b, &[], &edges, q, &mut Budget::unlimited(), &Stop::new())
             .unwrap()

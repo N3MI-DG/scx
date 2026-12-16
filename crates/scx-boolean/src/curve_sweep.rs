@@ -33,6 +33,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -196,7 +197,9 @@ pub struct Swept {
 /// across the box `reach`: one [`Swept`] per piece, in order, and for an open chain whose end
 /// piece is not a line a line before it or after it. A circle or ellipse extruded over more
 /// than a turn of quarter arcs gives one per turn; one whose plane holds `dir` gives one plane
-/// strip per part between its folds ([`flat_strips`]). An open chain's ends run on along their
+/// strip per part between its folds ([`flat_strips`]; an end part thinner than the zone of
+/// `res`, the document's resolution, inside its neighbour's band is left out). An open
+/// chain's ends run on along their
 /// tangents until they have passed the box across the sweep (an end line is lengthened);
 /// a chain whose last end is within a billionth of its size of its start ([`closes`]) is
 /// closed.
@@ -206,7 +209,12 @@ pub struct Swept {
 /// [`SweepRefusal`] (`Refused`): no pieces, numbers not finite, a piece of no length or along
 /// `dir`, an open end whose tangent runs along `dir`. [`SweepUnsupported::Generator`] is not
 /// reached: a parabola or hyperbola piece is extruded as its exact form.
-pub fn sweep(pieces: &[Piece], dir: UnitVec3, reach: &Extent3d) -> Result<Vec<Swept>, SweepError> {
+pub fn sweep(
+    pieces: &[Piece],
+    dir: UnitVec3,
+    reach: &Extent3d,
+    res: Resolution,
+) -> Result<Vec<Swept>, SweepError> {
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
         return Err(SweepRefusal::NoPieces.into());
     };
@@ -257,7 +265,7 @@ pub fn sweep(pieces: &[Piece], dir: UnitVec3, reach: &Extent3d) -> Result<Vec<Sw
             (Some(s), _) => out.push(s),
             // Decided up front from the conic's plane: the extrusion would be refused as flat.
             (None, Some((_, a, b))) if Extrusion::conic_runs_flat(a, b, d) => {
-                flat_strips(p, (a, b), d, i, &mut out)?;
+                flat_strips(p, (a, b), d, res, i, &mut out)?;
             }
             (None, _) => match &p.curve {
                 Curve::Parabola(_) | Curve::Hyperbola(_) => {
@@ -389,7 +397,10 @@ fn conic_axes(curve: &Curve) -> Option<(Point3, Vec3, Vec3)> {
 /// rounding. Only a part ending at a fold can be so thin (the parts between two folds run
 /// `2 |a.w, b.w|` across), and its band then lies inside its neighbour's past the same fold
 /// where that part runs longer (`g` runs monotone away from a fold, so the longer part runs
-/// further across), and otherwise passes it by less than its own width.
+/// further across), and otherwise passes it by less than its own width. An end part that runs
+/// across no more than the zone of `res` and no more than its neighbour past the same fold
+/// is left out too: its band lies inside the neighbour's, so the swept point set is the same,
+/// and its strip would be a sheet whose sides are shorter than the resolution (PF2810).
 ///
 /// # Errors
 ///
@@ -400,6 +411,7 @@ fn flat_strips(
     p: &Piece,
     (a, b): (Vec3, Vec3),
     dir: Vec3,
+    res: Resolution,
     i: usize,
     out: &mut Vec<Swept>,
 ) -> Result<(), SweepError> {
@@ -425,16 +437,17 @@ fn flat_strips(
         let (mid, half) = (0.5 * (from + to), 0.5 * (to - from));
         (2.0 * r * fmath::sin(mid - fold) * fmath::sin(half)).abs()
     };
+    // The parts with area, each with its run across.
     let (mut from, mut k) = (t0, k0);
-    let mut any = false;
+    let mut parts: Vec<(f64, f64, f64)> = Vec::new();
     loop {
         let to = if k <= k1 { fold + k * PI } else { t1 };
         // A turn computed past the span's end, by rounding, is no turn inside it.
         if to > from && to <= t1 {
             let (s, e) = (p.curve.point(from), p.curve.point(to));
-            if across(from, to) > 1e-9 * (1.0 + s.distance(e)) {
-                out.push(line_strip(s, e, dir).ok_or(SweepRefusal::AlongSweep(i))?);
-                any = true;
+            let w = across(from, to);
+            if w > 1e-9 * (1.0 + s.distance(e)) {
+                parts.push((from, to, w));
             }
             from = to;
         }
@@ -443,11 +456,38 @@ fn flat_strips(
         }
         k += 1.0;
     }
-    if any {
-        Ok(())
-    } else {
-        Err(SweepRefusal::AlongSweep(i).into())
+    if parts.is_empty() {
+        return Err(SweepRefusal::AlongSweep(i).into());
     }
+    // An end part no wider across than the zone whose band lies inside its neighbour's past
+    // the same fold (its run across no more than the neighbour's) adds nothing to the swept
+    // point set: it is left out (PF2810), so no strip thinner than the resolution is written
+    // (its sheet's sides would be shorter than the resolution). The first end is decided
+    // first; a part left out is no neighbour.
+    let zone = res.zone().mm();
+    let thin_inside = |w: f64, neighbour: Option<&(f64, f64, f64)>| {
+        w <= zone && neighbour.is_some_and(|n| w <= n.2)
+    };
+    if parts.len() > 1
+        && parts
+            .first()
+            .is_some_and(|f| thin_inside(f.2, parts.get(1)))
+    {
+        parts.remove(0);
+    }
+    let n = parts.len();
+    if n > 1
+        && parts
+            .last()
+            .is_some_and(|l| thin_inside(l.2, parts.get(n - 2)))
+    {
+        parts.pop();
+    }
+    for (from, to, _) in parts {
+        let (s, e) = (p.curve.point(from), p.curve.point(to));
+        out.push(line_strip(s, e, dir).ok_or(SweepRefusal::AlongSweep(i))?);
+    }
+    Ok(())
 }
 
 /// A parabola or hyperbola piece as its exact form over its span (row PF2962, the pin's

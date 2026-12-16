@@ -2188,6 +2188,15 @@ impl Plan {
         seen
     }
 
+    /// The warnings on its chains' links chamfered at other sizes than asked, read on the
+    /// straight section ([`Trace::straight`], row `PF4823`).
+    pub(crate) fn straight(&self) -> impl Iterator<Item = scx_brep::op::Warning> + '_ {
+        self.chains
+            .iter()
+            .filter_map(|c| c.trace())
+            .flat_map(|t| t.straight().iter().copied())
+    }
+
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {

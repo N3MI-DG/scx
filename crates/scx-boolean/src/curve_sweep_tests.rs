@@ -11,12 +11,15 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 
 use super::*;
+
+/// The default document's resolution, which every sweep here is written for.
+const RES: Resolution = Resolution::DEFAULT;
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
@@ -174,7 +177,7 @@ fn a_closed_line_loop_is_plane_strips_on_its_left() {
     ];
     let pieces: Vec<Piece> = (0..4).map(|i| line(c[i], c[(i + 1) % 4])).collect();
     let reach = boxed(p(-1.0, -1.0, -1.0), p(11.0, 11.0, 5.0));
-    let s = sweep(&pieces, UnitVec3::Z, &reach).unwrap();
+    let s = sweep(&pieces, UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(s.len(), 4, "closed: no run-on lines");
     for (i, w) in s.iter().enumerate() {
         assert!(matches!(w.surface, Surface::Plane(_)));
@@ -198,6 +201,7 @@ fn a_slanting_line_sweeps_its_run_across_the_sweep() {
         &[line(Point3::ORIGIN, p(10.0, 0.0, 10.0))],
         UnitVec3::Z,
         &reach,
+        RES,
     )
     .unwrap();
     assert_eq!(open.len(), 1, "an end line is lengthened, not added to");
@@ -219,7 +223,8 @@ fn a_slanting_line_sweeps_its_run_across_the_sweep() {
         sweep(
             &[line(Point3::ORIGIN, p(0.0, 0.0, 3.0))],
             UnitVec3::Z,
-            &reach
+            &reach,
+            RES
         ),
         Err(SweepError::Refused(SweepRefusal::EndAlongSweep(0)))
     );
@@ -246,7 +251,7 @@ fn an_arc_about_the_sweep_is_a_cylinder_strip_on_its_left() {
         );
         let ends = (a.curve.point(0.0), a.curve.point(FRAC_PI_2));
         // Closed with a chord so no run-on lines are added.
-        let s = sweep(&[a.clone(), line(ends.1, ends.0)], d, &reach).unwrap();
+        let s = sweep(&[a.clone(), line(ends.1, ends.0)], d, &reach, RES).unwrap();
         let Surface::Cylinder(cyl) = &s[0].surface else {
             panic!("{:?}", s[0].surface)
         };
@@ -281,7 +286,7 @@ fn only_an_exactly_parallel_axis_gets_a_cylinder() {
         FRAC_PI_2,
     );
     let (s0, s1) = (a.curve.point(0.0), a.curve.point(FRAC_PI_2));
-    let s = sweep(&[a.clone(), line(s1, s0)], UnitVec3::Z, &reach).unwrap();
+    let s = sweep(&[a.clone(), line(s1, s0)], UnitVec3::Z, &reach, RES).unwrap();
     let w = &s[0];
     assert!(matches!(w.surface, Surface::Procedural(_)));
     // u is the quarter-arc parameter of the angle: a quarter turn over [0, 1/4].
@@ -310,7 +315,7 @@ fn a_tilted_open_arc_extrudes_and_runs_on_by_lines() {
     let k = Vec3::new(0.0, 1.0, 1.0);
     let a = arc(p(1.0, 2.0, 3.0), k, Vec3::X, 4.0, Sense::Forward, 0.0, PI);
     let reach = boxed(p(-6.0, -6.0, -6.0), p(6.0, 8.0, 8.0));
-    let s = sweep(std::slice::from_ref(&a), UnitVec3::Z, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&a), UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(s.len(), 3, "a line before, the arc, a line after");
     assert!(matches!(s[0].surface, Surface::Plane(_)));
     assert!(matches!(s[1].surface, Surface::Procedural(_)));
@@ -346,7 +351,7 @@ fn an_ellipse_arc_extrudes_exactly() {
         span: span(0.0, TAU),
     };
     let reach = boxed(p(-5.0, -5.0, -5.0), p(5.0, 5.0, 5.0));
-    let s = sweep(std::slice::from_ref(&piece), UnitVec3::Z, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&piece), UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(s.len(), 1, "a whole ellipse closes");
     assert_eq!(s[0].u, Some(span(0.0, 1.0)));
     for t in [0.0, 1.0, 4.0] {
@@ -383,7 +388,7 @@ fn ends_closes_and_turns() {
     assert_eq!(turn_about(&square, Vec3::Z), 1.0);
     assert_eq!(turn_about(&square, -Vec3::Z), -1.0);
     assert_eq!(
-        sweep(&[], UnitVec3::Z, &reach),
+        sweep(&[], UnitVec3::Z, &reach, RES),
         Err(SweepError::Refused(SweepRefusal::NoPieces))
     );
 }
@@ -497,7 +502,7 @@ fn an_arc_off_the_quarters_is_trimmed_from_whole_quarter_arcs() {
         0.3 + TAU,
     );
     let reach = boxed(p(-3.0, -3.0, -3.0), p(3.0, 3.0, 3.0));
-    let s = sweep(std::slice::from_ref(&a), UnitVec3::Z, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&a), UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(s.len(), 2, "closed, two turns of quarter arcs");
     let arcs = Arcs::turn(1.0);
     let (u0, u1) = (s[0].u.unwrap(), s[1].u.unwrap());
@@ -564,7 +569,7 @@ fn an_arc_in_a_plane_that_holds_the_sweep_is_its_chords_plane_strip() {
         PI / 3.0,
     );
     let reach = boxed(p(-6.0, -6.0, -1.0), p(6.0, 6.0, 1.0));
-    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach, RES).unwrap();
     assert_eq!(s.len(), 3, "a line before, the arc's strip, a line after");
     holds_part(&s[1], &a.curve, -PI / 3.0, PI / 3.0, Vec3::X);
     let v = s[1].v.unwrap();
@@ -584,7 +589,7 @@ fn an_arc_in_a_plane_that_holds_the_sweep_is_its_chords_plane_strip() {
         -PI / 3.0,
         PI / 3.0,
     );
-    let s = sweep(std::slice::from_ref(&r), UnitVec3::X, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&r), UnitVec3::X, &reach, RES).unwrap();
     holds_part(&s[1], &r.curve, -PI / 3.0, PI / 3.0, Vec3::X);
     assert!((strip_axes(&s[1]).1 + Vec3::Z).length() < 1e-15);
 }
@@ -605,7 +610,7 @@ fn a_fold_parts_an_in_plane_arc_into_strips_of_opposite_fronts() {
         t1,
     );
     let reach = boxed(p(-6.0, -6.0, -1.0), p(6.0, 6.0, 1.0));
-    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach, RES).unwrap();
     assert_eq!(s.len(), 4, "a line, two strips, a line");
     holds_part(&s[1], &a.curve, t0, FRAC_PI_2, Vec3::X);
     holds_part(&s[2], &a.curve, FRAC_PI_2, t1, Vec3::X);
@@ -642,7 +647,7 @@ fn a_whole_circle_in_the_sweeps_plane_is_two_strips_across_its_diameter() {
         TAU,
     );
     let reach = boxed(p(-6.0, -6.0, -1.0), p(6.0, 6.0, 1.0));
-    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach, RES).unwrap();
     assert_eq!(s.len(), 2, "closed, two halves");
     holds_part(&s[0], &a.curve, 0.0, PI, Vec3::X);
     holds_part(&s[1], &a.curve, PI, TAU, Vec3::X);
@@ -660,7 +665,7 @@ fn a_whole_circle_in_the_sweeps_plane_is_two_strips_across_its_diameter() {
         0.0,
         TAU,
     );
-    let s = sweep(std::slice::from_ref(&b), UnitVec3::X, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&b), UnitVec3::X, &reach, RES).unwrap();
     let widths: Vec<f64> = s.iter().map(|w| w.v.unwrap().max()).collect();
     assert_eq!(widths.len(), 3, "{widths:?}");
     for (w, want) in widths.iter().zip([5.0, 10.0, 5.0]) {
@@ -684,7 +689,7 @@ fn a_part_beside_a_fold_with_no_strip_is_left_out() {
     );
     let reach = boxed(p(-6.0, -6.0, -1.0), p(6.0, 6.0, 1.0));
     let (s0, s1) = (a.curve.point(a.span.min()), a.curve.point(a.span.max()));
-    let s = sweep(&[a.clone(), line(s1, s0)], UnitVec3::X, &reach).unwrap();
+    let s = sweep(&[a.clone(), line(s1, s0)], UnitVec3::X, &reach, RES).unwrap();
     assert_eq!(s.len(), 2, "one strip for the arc, one for its chord");
     holds_part(&s[0], &a.curve, -PI / 3.0, FRAC_PI_2 + 1e-10, Vec3::X);
     // A piece that is all hair has no sweep.
@@ -699,9 +704,48 @@ fn a_part_beside_a_fold_with_no_strip_is_left_out() {
     );
     let ends = (b.curve.point(b.span.min()), b.curve.point(b.span.max()));
     assert_eq!(
-        sweep(&[b, line(ends.1, ends.0)], UnitVec3::X, &reach),
+        sweep(&[b, line(ends.1, ends.0)], UnitVec3::X, &reach, RES),
         Err(SweepError::Refused(SweepRefusal::AlongSweep(0)))
     );
+}
+
+#[test]
+fn an_end_part_thinner_than_the_zone_inside_its_neighbour_is_left_out() {
+    // PF2810: 1e-3 radians past the fold, the last part runs 5 (1 - cos 1e-3) = 2.5e-6
+    // across, under the zone and inside the band of the part before the fold: left out, so
+    // no strip thinner than the resolution is written. At 1e-2 (2.5e-4 across) it stays.
+    let reach = boxed(p(-6.0, -6.0, -1.0), p(6.0, 6.0, 1.0));
+    let past = |eps: f64| {
+        arc(
+            Point3::ORIGIN,
+            Vec3::Z,
+            Vec3::X,
+            5.0,
+            Sense::Forward,
+            -PI / 3.0,
+            FRAC_PI_2 + eps,
+        )
+    };
+    let a = past(1e-3);
+    let s = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach, RES).unwrap();
+    assert_eq!(s.len(), 3, "a line, the strip up to the fold, a line");
+    holds_part(&s[1], &a.curve, -PI / 3.0, FRAC_PI_2, Vec3::X);
+    let b = past(1e-2);
+    let s = sweep(std::slice::from_ref(&b), UnitVec3::X, &reach, RES).unwrap();
+    assert_eq!(s.len(), 4, "a line, two strips, a line");
+    // The same hair before the fold at the start: the first part is left out.
+    let c = arc(
+        Point3::ORIGIN,
+        Vec3::Z,
+        Vec3::X,
+        5.0,
+        Sense::Forward,
+        FRAC_PI_2 - 1e-3,
+        2.0 * PI / 3.0,
+    );
+    let s = sweep(std::slice::from_ref(&c), UnitVec3::X, &reach, RES).unwrap();
+    assert_eq!(s.len(), 3, "a line, the strip from the fold, a line");
+    holds_part(&s[1], &c.curve, FRAC_PI_2, 2.0 * PI / 3.0, Vec3::X);
 }
 
 #[test]
@@ -721,7 +765,7 @@ fn an_ellipse_arc_in_the_sweeps_plane_is_strips_between_its_folds() {
         span: span(0.0, PI),
     };
     let reach = boxed(p(-4.0, -2.0, 0.0), p(4.0, 2.0, 3.0));
-    let s = sweep(std::slice::from_ref(&piece), UnitVec3::X, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&piece), UnitVec3::X, &reach, RES).unwrap();
     assert_eq!(s.len(), 4, "a line, two strips, a line");
     holds_part(&s[1], &piece.curve, 0.0, FRAC_PI_2, Vec3::X);
     holds_part(&s[2], &piece.curve, FRAC_PI_2, PI, Vec3::X);
@@ -744,13 +788,25 @@ fn the_plane_route_is_the_extrusions_flat_refusal_exactly() {
             1.5,
         )
     };
-    let s = sweep(std::slice::from_ref(&tilted(1e-17)), UnitVec3::X, &reach).unwrap();
+    let s = sweep(
+        std::slice::from_ref(&tilted(1e-17)),
+        UnitVec3::X,
+        &reach,
+        RES,
+    )
+    .unwrap();
     assert!(
         matches!(s[1].surface, Surface::Plane(_)),
         "{:?}",
         s[1].surface
     );
-    let s = sweep(std::slice::from_ref(&tilted(1e-12)), UnitVec3::X, &reach).unwrap();
+    let s = sweep(
+        std::slice::from_ref(&tilted(1e-12)),
+        UnitVec3::X,
+        &reach,
+        RES,
+    )
+    .unwrap();
     assert!(
         matches!(s[1].surface, Surface::Procedural(_)),
         "{:?}",
@@ -774,7 +830,7 @@ fn an_open_conic_is_swept_as_its_exact_form() {
     assert!(parabola.curve.point(2.0).distance(p(2.0, 2.0, 0.0)) < 1e-12);
     let reach = boxed(p(-5.0, -5.0, -1.0), p(5.0, 5.0, 1.0));
     let chain = [parabola.clone(), line(p(2.0, 2.0, 0.0), p(2.0, -2.0, 0.0))];
-    let s = sweep(&chain, UnitVec3::Z, &reach).unwrap();
+    let s = sweep(&chain, UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(s.len(), 2, "{s:?}");
     assert_eq!(s[0].u, Some(span(-2.0, 2.0)));
     assert_eq!(s[0].v, Some(span(-1.0, 1.0)));
@@ -800,7 +856,7 @@ fn an_open_conic_is_swept_as_its_exact_form() {
         curve: Curve::Hyperbola(h),
         span: span(-1.0, 1.5),
     };
-    let s = sweep(std::slice::from_ref(&piece), UnitVec3::Z, &reach).unwrap();
+    let s = sweep(std::slice::from_ref(&piece), UnitVec3::Z, &reach, RES).unwrap();
     let ex = s
         .iter()
         .find(|w| matches!(w.surface, Surface::Procedural(_)))
