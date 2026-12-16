@@ -193,6 +193,13 @@ pub enum StitchUnsupported {
     },
     /// More sheets than an [`Operand`] numbers, or more entities than a body's ids hold.
     TooLarge,
+    /// A preview of a rebase ([`rebase_preview`](crate::rebase_preview)) could not decide
+    /// whether two faces come within the new resolution (their gap's bracket cannot be cut
+    /// finer), or what lies between them; `None` when the query failed before naming a pair.
+    Thin {
+        /// The two faces, the lower id first.
+        faces: Option<[FaceId; 2]>,
+    },
 }
 
 /// The part of the edge stage a proved join or split waits on.
@@ -360,6 +367,7 @@ impl StitchError {
             Self::Unsupported(StitchUnsupported::Loose { .. }) => "loose",
             Self::Unsupported(StitchUnsupported::Turn { .. }) => "turn",
             Self::Unsupported(StitchUnsupported::TooLarge) => "too_large",
+            Self::Unsupported(StitchUnsupported::Thin { .. }) => "thin_undecided",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
             Self::Defect(StitchDefect::Draft) => "draft",
@@ -459,6 +467,17 @@ impl fmt::Display for StitchError {
             ),
             Self::Unsupported(StitchUnsupported::TooLarge) => {
                 f.write_str("more sheets or entities than ids hold")
+            }
+            Self::Unsupported(StitchUnsupported::Thin {
+                faces: Some([a, b]),
+            }) => {
+                write!(
+                    f,
+                    "{a} and {b}: their gap against the new resolution is undecided"
+                )
+            }
+            Self::Unsupported(StitchUnsupported::Thin { faces: None }) => {
+                f.write_str("the thin places under the new resolution could not be read")
             }
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
