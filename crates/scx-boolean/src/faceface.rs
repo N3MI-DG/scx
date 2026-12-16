@@ -11237,24 +11237,61 @@ fn bridged(
                 .map(move |k| (c + k * period.unwrap_or(0.0), i))
         })
         .collect();
-    let (open, beyond) = match ends {
-        [Some(_), None] => (
-            t.max(),
-            cuts.iter()
-                .filter(|c| c.0 > t.max())
-                .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))),
-        ),
-        [None, Some(_)] => (
-            t.min(),
-            cuts.iter()
-                .filter(|c| c.0 < t.min())
-                .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1))),
-        ),
-        _ => return Ok(None),
+    // The nearest cut past `open` the way the piece runs on (`up`), or back before it.
+    let beyond = |open: f64, up: bool| -> Option<(f64, usize)> {
+        let past = cuts
+            .iter()
+            .filter(|c| if up { c.0 > open } else { c.0 < open });
+        if up {
+            past.min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))
+        } else {
+            past.max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)))
+        }
+        .copied()
     };
-    let Some(&(at, i)) = beyond else {
-        return Ok(None);
-    };
+    let gap =
+        |open: f64, up: bool, budget: &mut Budget| -> Result<Option<(f64, usize)>, BooleanError> {
+            let Some((at, i)) = beyond(open, up) else {
+                return Ok(None);
+            };
+            let held = gap_on_edge(ops, ix, of, curve, (open, at, i), acc, budget, stop)?;
+            Ok(held.then_some((at, i)))
+        };
+    Ok(match ends {
+        [Some(j), None] => gap(t.max(), true, budget)?
+            .and_then(|(at, i)| Extent1d::new(t.min(), at).map(|t| (t, [j, i]))),
+        [None, Some(j)] => gap(t.min(), false, budget)?
+            .and_then(|(at, i)| Extent1d::new(at, t.max()).map(|t| (t, [i, j]))),
+        // Both ends open on a closed curve whose one touch the merge holds lies in the gap
+        // between them, a period apart (PF4757: a boss's foot circle over a block's side by the
+        // contact tolerance, its seam vertex at the overhang's apex, held on the block's top
+        // edge; the window leaves the circle either side of it): each end is carried to that
+        // point, the way it runs, and the piece is the whole loop from it back to it.
+        [None, None] if period.is_some() => {
+            let (Some((lo, i)), Some((hi, j))) =
+                (gap(t.min(), false, budget)?, gap(t.max(), true, budget)?)
+            else {
+                return Ok(None);
+            };
+            Extent1d::new(lo, hi).map(|t| (t, [i, j]))
+        }
+        _ => None,
+    })
+}
+
+/// Whether the gap of `curve` from its open end `open` to the cut at `at` (the merged point
+/// `i`) lies on a boundary edge of `of`, as [`bridged`] reads it.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn gap_on_edge(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    curve: &Curve,
+    (open, at, i): (f64, f64, usize),
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let on = |p: Point3, budget: &mut Budget| -> Result<Vec<EdgeId>, BooleanError> {
         Ok(match place(ops, ix, of, p, acc, Want::All, budget, stop)? {
             Place::Boundary(edges) => edges.into_iter().map(|(e, _)| e).collect(),
@@ -11263,7 +11300,7 @@ fn bridged(
     };
     let first = on(curve.point(open), budget)?;
     if first.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     let second = on(curve.point(at), budget)?;
     let body = ops.of(of.side);
@@ -11312,11 +11349,7 @@ fn bridged(
                 })
         });
         if arc {
-            return Ok(match ends {
-                [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
-                [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
-                _ => None,
-            });
+            return Ok(true);
         }
     }
     let straight: Vec<EdgeId> = first
@@ -11336,7 +11369,7 @@ fn bridged(
         })
         .collect();
     if straight.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     // A circle or ellipse: where the edge's line lies in the conic's plane, the gap's
     // distance from that line is a sinusoid of the angle, so its farthest is at an end or at
@@ -11351,10 +11384,10 @@ fn bridged(
         let (frame, sx, sy) = match curve {
             Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
             Curve::Ellipse(e) => (e.frame(), e.semi_x().mm(), e.semi_y().mm()),
-            _ => return Ok(None),
+            _ => return Ok(false),
         };
         if sweep > PI {
-            return Ok(None);
+            return Ok(false);
         }
         let sagitta = sx.max(sy) * (1.0 - fmath::cos(sweep / 2.0));
         let (p, q) = (curve.point(open), curve.point(at));
@@ -11385,15 +11418,9 @@ fn bridged(
                 .mm()
             })
         });
-        if !held {
-            return Ok(None);
-        }
+        return Ok(held);
     }
-    Ok(match ends {
-        [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
-        [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
-        _ => None,
-    })
+    Ok(true)
 }
 
 /// A bound on how far the conic `o + sx cos t x + sy sin t y` (`frame`'s axes) strays over
