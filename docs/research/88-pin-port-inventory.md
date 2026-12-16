@@ -134145,3 +134145,40 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
 - Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
 - Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
 - sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.
+## PF5053 as built (12-17, area-range-join-1): the seeded search joins its split parts as the pin does
+
+Follows PF4960. The seeded search's coincidence check (`scx_curve::meetings::seeded`, Search::coincidence) splits a
+range that turns half a turn in three and merges the parts' answers (`Search::merged`, the pin's
+`merge_split_solutions`). The merge only concatenated the parts, so a stretch the split cut came back in touching pieces.
+It now adds each part's points and ranges as the pin's `MergeSolver` does, through `add_sorted_solution` by all
+parameters with touching ranges joined: `scx_algo::global_solve::Accumulator::add_sorted` (the existing port of
+`add_sorted_solution` / `combine_min_max` / `classify_solution_end`), an intersection at tolerance 0, `Join::Touching`,
+the solutions naming both curves by their natural intervals (`shape_check::Named`, now crate-visible) so duplicates are
+read as `IdenticalSolutions` reads them. Ranges that touch or overlap on both curves become one; a point at or inside a
+range is taken in (or, as the pin, splits it there when tighter than its ends). The pin's skip of a point named at the
+wrong end of a closed seam stays scx's dedupe by `Search::same` (seams named both ways). The run check after the merge
+is unchanged.
+
+- wave/half (a cubic wave over its own first half): under Sample one overlap, wave `[0, 0.5]`, half `[0, 1]`, as the
+  pin; main gave `[0, 0.375] x [0, 0.75]` and `[0.375, 0.5] x [0.75, 1]`.
+- Tests: scx-curve `meetings::tests::a_wave_and_its_first_half_share_one_stretch_under_sample` (both orders);
+  `meetings::seeded::tests::split_parts_join_touching_ranges_and_take_in_their_points` (touching ranges joined, points
+  at a range's end or inside taken in, a duplicate given once, a point apart kept, the run stopping at a gap); scx-planar
+  `cubic_pairs::the_pins_route_gives_the_same_meets_under_sample` compares the Sample stretches as given (its
+  `joined` helper removed). The pin has no tests of `merge_split_solutions`.
+- Cost (`meetings_under(Sample)` alone, reach 1e-6, release, instructions:u on one pinned core, best of 3, op minus a
+  load-only run; main and branch on one host). The pin's column is PF4960's `global_curve_intersect` figure (another
+  host, same method):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wave/half | 2.63M | 2.59M | 1.16M |
+| half/wave | 2.61M | 2.42M | (not measured this order) |
+| wave/mirror | 2.72M | 2.72M | 2.55M |
+| halves | 0.80M | 0.80M | 0.41M |
+| cup/cap | 0.72M | 0.72M | 0.31M |
+
+  The joined stretch is read once at the pin's samples instead of twice, so the merge costs nothing net. The
+  remaining gap to the pin on these cases is PF4960's follow-up (the seeded search itself), not this merge.
+- Pin functions: `Curve::merge_split_solutions` (ported, the seam skip replaced by `Search::same`). Retries: none.
+  Slow-downs: none. Sampled: no new site (runs inside `MeetingsSeeded`). Solidcore bugs: none.
