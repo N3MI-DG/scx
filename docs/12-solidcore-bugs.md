@@ -288,6 +288,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
+- [`self-crossing-outline-extruded`](#self-crossing-outline-extruded): an outline whose cubic crosses its closing line twice is extruded as drawn, its lobe counted negative, where scx refuses it as crossing itself.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 
@@ -2496,6 +2497,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `self-crossing-outline-extruded`
+
+**An outline whose cubic crosses its own closing line is extruded as drawn: its lobe is counted negative.** SolidCraft sc-911 [83] (`io svg::tests::imported_cubic_outlines_extrude_to_valid_solids`, path h): its second cubic `C 900 1450, 1100 1600, 1000 1499.99` leaves (1000, 1500) and crosses the closing line `L200 1500` twice, at x 999.979 and x 977.768 (SVG px), so the outline crosses itself in a lobe about 22 px (5.9 mm) wide. Moving the end to 1500.01 or 1500 still crosses at x 977.8.
+- The truth: a loop crossing itself bounds no one region; a solid from it is the region it winds round once (lobe included as material, or refused as no profile), never the signed integral.
+- solidcore (1d20f9686b, through SolidCraft's test): builds it with no touch check; the test's expected volume is the signed integral, the lobe negative. Read from the test and the reader (`check_regions` has no crossing check); the pin's solid was not checked for validity.
+- scx: refuses it (`Region::drawn`, "segment 1 touches segment 2"). The test's outline is listed for SolidCraft as a test-expectation item.
+- Row: PF4670 (tier X).
+
+Evidence: research 88, "PF4662 slice 1 as built". Current pin, through SolidCraft's test.
 
 ### `cci-trim-wrong-interval`
 

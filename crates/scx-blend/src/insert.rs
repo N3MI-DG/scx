@@ -123,8 +123,9 @@ const PIECE_WORK: u64 = 100_000;
 
 /// The pin's `TOL_FACTOR` (`fillet_executive/p2.rs:525`): its solvers approximate a blend this
 /// many times as finely as the blend's edge is known, and its band test (`band_rails`) takes
-/// the largest such tolerance as its own. Used only by the band test (`bands_clear`).
-const TOL_FACTOR: f64 = 4.0;
+/// the largest such tolerance as its own: the band test (`bands_clear`); a turn's corner
+/// takes the tightest ([`crate::turn::corner_tol`]).
+pub(crate) const TOL_FACTOR: f64 = 4.0;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -13688,12 +13689,13 @@ impl Insert<'_> {
     /// point `p`), one function for the pin's two shared rail-end vertices:
     /// - where the end is cut by another link's Join section (row PF4403,
     ///   [`Self::joined_foot`]), the vertex at that section's foot;
-    /// - where a turn mitre's sampled side rails share one vertex at the side edge
-    ///   ([`BlendFace::side_meet`], row `PF1955`, the pin's `RailXEdgeuse` vertex), that
-    ///   vertex, made at the crossing by the first of them.
+    /// - where a turn mitre's side rails share one vertex at the side edge
+    ///   ([`BlendFace::side_meet`], the pin's `RailXEdgeuse` vertex: sampled rails standing
+    ///   off the edge, row `PF1955`, or rails reaching it apart within the corner tolerance,
+    ///   row `PF4528`), that vertex, made at the crossing by the first of them.
     ///
     /// The rail end's distance from it is recorded on it (as the face's sampled basis owes
-    /// it, else, at a Join, certified once the edges are in, [`cover_ends`]); elsewhere
+    /// it), and certified once the edges are in ([`cover_ends`]); elsewhere
     /// [`Self::vertex_within`] within `reach`.
     fn rail_end_vertex(
         &mut self,
@@ -13708,7 +13710,7 @@ impl Insert<'_> {
         let basis = f.sampled();
         let joined = self.joined_foot(f, j, k);
         let meet = (f.side_meet.get(k).copied().flatten())
-            .filter(|m| m.0 == j && basis.is_some())
+            .filter(|m| m.0 == j)
             .map(|(_, x)| x);
         let Some(x) = joined.or(meet) else {
             return self.vertex_within(at, p, face, reach);
@@ -13719,9 +13721,11 @@ impl Insert<'_> {
             self.owe(id, gap, owed);
         } else if let Some(b) = basis.filter(|b| b.owes().is_some()) {
             mark_vertex(self.draft, id, gap, b);
-        } else if joined.is_some() {
-            self.joined_ends.push(id);
         }
+        // the edges' ends covered once they are in, sampled or not: a vertex already
+        // recorded (a rib's end made first within the reach of `x`, row PF4528) keeps its
+        // own accuracy where it is marked
+        self.joined_ends.push(id);
         Ok(id)
     }
 

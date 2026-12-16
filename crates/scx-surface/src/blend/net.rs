@@ -113,7 +113,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use super::breaks;
 use super::section::SectionMemo;
 use super::spine::Spine;
-use super::station::{self, Over, SizeAt};
+use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
 use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
 };
@@ -1326,10 +1326,11 @@ fn section_controls(
 
 /// The surface `s` and its first partials as series, at the feet's series `u`, `v`; `None`
 /// where the box leaves the home piece or the kind has no formula over a ring.
-fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
-    if !station::in_piece(s, near, u.value(), v.value()) {
+fn surface_series(s: &Surface, home: Home, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
+    if !home.holds(s, u.value(), v.value()) {
         return None;
     }
+    let near = home.at;
     let (du, dv) = (D1::variable(u, 0), D1::variable(v, 1));
     let p: [D1<Ser>; 3] = match s {
         Surface::Plane(k) => k.eval(du, dv, near).to_array(),
@@ -1337,7 +1338,7 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => taylor::point(n, near, u, v)?,
+        Surface::Nurbs(n) => taylor::point(n, near, home.sides, u, v)?,
         Surface::Procedural(p) => return Some(procedural_series(p, near, u, v)),
     };
     let [x, y, z] = p;
@@ -1444,15 +1445,15 @@ pub(super) enum Unenclosed {
 /// [`Unenclosed`] where a series is not finite.
 fn system_series(
     blend: &Blend,
-    homes: [Point2; 2],
+    homes: [Home; 2],
     x: &[Ser; 4],
     spine: &SpineSer,
 ) -> Result<([Ser; 4], Feet<Ser>), Unenclosed> {
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
-    let foot = |s: &super::Support, near, u, v| -> Option<(Vec3<Ser>, Vec3<Ser>)> {
-        let [p, su, sv] = surface_series(s.surface(), near, u, v)?;
+    let foot = |s: &super::Support, home, u, v| -> Option<(Vec3<Ser>, Vec3<Ser>)> {
+        let [p, su, sv] = surface_series(s.surface(), home, u, v)?;
         let n = su.cross(sv);
         let k = Ser::lift(s.side().sign()) / n.dot(n).sqrt();
         Some((p, n * k))
@@ -1553,17 +1554,30 @@ fn station_solved(
     ov: &Over,
     order: usize,
 ) -> Option<Solved> {
-    let [a, b, c, d] = home;
-    let homes = [Point2::new(a, b), Point2::new(c, d)];
+    station_solved_on(blend, ts, side, home, OFF_LINES, ov, order)
+}
+
+/// [`station_solved`] with the feet on `lines` read on their sides
+/// ([`station::homes_on`]), from the box `ov` [`station::over_met_on`] proved on them.
+fn station_solved_on(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    home: [f64; 4],
+    lines: Lines,
+    ov: &Over,
+    order: usize,
+) -> Option<Solved> {
+    let on = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    let x = feet_series(blend, homes, &spine, ov, order).ok()?;
-    system_series(blend, homes, &x, &spine)
+    let x = feet_series(blend, on, &spine, ov, order).ok()?;
+    system_series(blend, on, &x, &spine)
         .ok()
         .map(|(_, feet)| Solved {
             x,
             feet,
             spine,
-            homes,
+            homes: on.map(|h| h.at),
         })
 }
 
@@ -1580,8 +1594,7 @@ pub(super) fn feet_coefficients(
     side: Approach,
     order: usize,
 ) -> Result<[[Ivl; K]; 4], Unenclosed> {
-    let [a, b, c, d] = home;
-    let homes = [Point2::new(a, b), Point2::new(c, d)];
+    let homes = station::homes_on(home, OFF_LINES);
     let spine = spine_series(blend, ts, side);
     feet_series(blend, homes, &spine, ov, order)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
@@ -1591,8 +1604,7 @@ pub(super) fn feet_coefficients(
 /// enclosed for every `t` of `ts`: the slope of the centred form a span's box test reads
 /// the system over its run by (row BL6).
 pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
-    let [a, b, c, d] = x;
-    let homes = [Point2::new(a, b), Point2::new(c, d)];
+    let homes = station::homes_on(x, OFF_LINES);
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
     let (f, _) = system_series(blend, homes, &xs, &spine).ok()?;
@@ -1602,7 +1614,7 @@ pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 
 /// The feet's parameters as series (module docs, step 2).
 fn feet_series(
     blend: &Blend,
-    homes: [Point2; 2],
+    homes: [Home; 2],
     spine: &SpineSer,
     ov: &Over,
     order: usize,
@@ -1748,6 +1760,17 @@ fn feet_x(s: &FeetNear) -> [f64; 4] {
 
 /// The span end at `t`: from the station's series at the point where it is reached, else
 /// the section's control points with central differences.
+///
+/// At an interior knot of the spine each side's series is solved on its own: the spine read
+/// from that side, and a foot standing on a knot line of its support read on the piece of
+/// that side (the pin's `solve_before` with `sm_FeetOnKnots`' sides, 3bc54a4/c5b6bb7, row
+/// PF4559), in every mode: the pin's sampled net solves the same series by Newton, with no
+/// proof ([`point_over`]). Sampled, only where a foot is on a line: elsewhere the knot is
+/// differenced as before, as a proved knot is where its box fails (a point's series stands
+/// where no box would, and over cylinders touching at a point the net then failed). Before PF4559 a foot on a line failed the box test there and the
+/// knot was differenced instead, whose two sides differ from the true ones by the
+/// differences' error, so the net was not `C1` across the knot (`1e-10` to `2e-9` on a
+/// round's rim over an extruded wall fitted to the rim's own knots).
 fn knot(
     blend: &Blend,
     layout: Layout,
@@ -1755,43 +1778,77 @@ fn knot(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
+    let at_spine = breaks::at_spine_knot(blend.spine(), t);
     if how.samples() {
         let s = station::sampled(blend, t).map_err(NetError::Station)?;
-        return sampled_knot(blend, layout, t, &s, feet_x(&s), memo, how);
+        let x = feet_x(&s);
+        let lines = at_spine.then(|| knot_lines(blend, t, Approach::Above, x));
+        let below = at_spine.then(|| knot_lines(blend, t, Approach::Below, x));
+        if let (Some(la), Some(lb)) = (lines, below)
+            && (on_a_line(la) || on_a_line(lb))
+        {
+            let origin = s.centre - Point3::ORIGIN;
+            if let (Some((q, after)), Some((_, before))) = (
+                series_side(
+                    blend,
+                    layout,
+                    t,
+                    x,
+                    origin,
+                    Approach::Above,
+                    la,
+                    false,
+                    memo,
+                ),
+                series_side(
+                    blend,
+                    layout,
+                    t,
+                    x,
+                    origin,
+                    Approach::Below,
+                    lb,
+                    false,
+                    memo,
+                ),
+            ) {
+                return Ok(Knot {
+                    t,
+                    x,
+                    q,
+                    after,
+                    before: Some(before),
+                });
+            }
+        }
+        return sampled_knot(blend, layout, t, &s, x, memo, how);
     }
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
-    let ts = Ivl::from(t);
     // enclosed about the station's centre (row `MR1z`): an enclosure about the world's origin
     // carries each weight's width times the distance, so far out it is wider than any
     // allowance; the stored points are the middles moved back by their weights
     let origin = s.centre() - Point3::ORIGIN;
-    let world = |h: &Hom<Ivl>| -> Hom<f64> {
-        let [x, y, z, w] = h.map(Ivl::mid);
-        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
-    };
-    let mut side = |approach: Approach| -> Option<(Vec<Hom<f64>>, Side)> {
-        let ov = station::over(blend, ts, approach, x)?;
-        let sol = station_solved(blend, ts, approach, x, &ov, KNOT_ORDER)?;
-        let c = exact_controls(blend, layout, &sol, origin, memo).ok()?;
-        if c.len() != layout.controls() {
-            return None;
+    let lines = |a| {
+        if at_spine {
+            knot_lines(blend, t, a, x)
+        } else {
+            OFF_LINES
         }
-        let e = Enclosed {
-            origin,
-            root: ov.root,
-            q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
-            dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
-            high: c
-                .iter()
-                .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
-                .collect(),
-        };
-        let dq = e.dq.iter().map(world).collect();
-        Some((e.q.iter().map(world).collect(), Side { dq, exact: Some(e) }))
     };
-    if let Some((q, after)) = side(Approach::Above) {
-        if !breaks::at_spine_knot(blend.spine(), t) {
+    let above = lines(Approach::Above);
+    if let Some((q, after)) = series_side(
+        blend,
+        layout,
+        t,
+        x,
+        origin,
+        Approach::Above,
+        above,
+        true,
+        memo,
+    ) {
+        if !at_spine {
             return Ok(Knot {
                 t,
                 x,
@@ -1800,7 +1857,18 @@ fn knot(
                 before: None,
             });
         }
-        if let Some((_, before)) = side(Approach::Below) {
+        let below_lines = lines(Approach::Below);
+        if let Some((_, before)) = series_side(
+            blend,
+            layout,
+            t,
+            x,
+            origin,
+            Approach::Below,
+            below_lines,
+            true,
+            memo,
+        ) {
             return Ok(Knot {
                 t,
                 x,
@@ -1811,6 +1879,103 @@ fn knot(
         }
     }
     sampled_knot(blend, layout, t, &s.near(), x, memo, how)
+}
+
+/// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
+/// side: the control points and what the span on that side reads. A foot on one of `lines`
+/// (at a knot of the spine, [`knot_lines`]) is read on that side's piece.
+/// `proved`: the series about the box Krawczyk's test proves there
+/// ([`station::over_met_on`]), with what it encloses; else about the point
+/// ([`point_over`]), enclosing nothing. `None` where the series is not reached.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one side of `knot`, read as it reads them"
+)]
+fn series_side(
+    blend: &Blend,
+    layout: Layout,
+    t: f64,
+    x: [f64; 4],
+    origin: Vec3,
+    approach: Approach,
+    lines: Lines,
+    proved: bool,
+    memo: &mut SectionMemo,
+) -> Option<(Vec<Hom<f64>>, Side)> {
+    let ts = Ivl::from(t);
+    let ov = if proved {
+        station::over_met_on(blend, ts, approach, x, lines).ok()?
+    } else {
+        point_over(blend, t, approach, x, lines)?
+    };
+    let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
+    let c = exact_controls(blend, layout, &sol, origin, memo).ok()?;
+    if c.len() != layout.controls() {
+        return None;
+    }
+    let world = |h: &Hom<Ivl>| -> Hom<f64> {
+        let [x, y, z, w] = h.map(Ivl::mid);
+        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
+    };
+    let e = Enclosed {
+        origin,
+        root: ov.root,
+        q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
+        dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
+        high: c
+            .iter()
+            .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
+            .collect(),
+    };
+    let q = e.q.iter().map(world).collect();
+    let dq = e.dq.iter().map(world).collect();
+    Some((
+        q,
+        Side {
+            dq,
+            exact: proved.then_some(e),
+        },
+    ))
+}
+
+/// The feet of the station `x` at `t` on a knot line of their support, with the side each is
+/// read on from `approach` ([`station::feet_on_lines`] to the knot's series order): the
+/// side the feet's derivative along `t` there moves them into, read from the series about
+/// the point ([`point_over`]); none where that is not reached.
+fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
+    station::feet_on_lines(blend, x, approach, KNOT_ORDER, || {
+        let ov = point_over(blend, t, approach, x, OFF_LINES)?;
+        let homes = station::homes_on(x, OFF_LINES);
+        let spine = spine_series(blend, Ivl::from(t), approach);
+        let rate = feet_series(blend, homes, &spine, &ov, 2).ok()?;
+        Some(rate.map(|s| s.at(1).mid()))
+    })
+}
+
+/// Whether some foot of `lines` stands on a knot line.
+fn on_a_line(lines: Lines) -> bool {
+    lines.iter().flatten().any(Option::is_some)
+}
+
+/// The station's system at the feet `x` (on `lines`, read on their sides) and `t`, the spine
+/// read from `approach`, as a box test's answer at the point: the root the point itself and
+/// the Jacobian there. The series about it is the series Newton's root reads (the pin's
+/// sampled net's, `solve_before`), proved nothing: `None` where the system is not finite
+/// there.
+fn point_over(
+    blend: &Blend,
+    t: f64,
+    approach: Approach,
+    x: [f64; 4],
+    lines: Lines,
+) -> Option<Over> {
+    let at = x.map(Ivl::from);
+    let columns = station::columns_at(blend, t, approach, x, lines)?;
+    Some(Over {
+        root: at,
+        region: at,
+        columns,
+    })
 }
 
 /// The span end at `t` from the station `s` there in `f64`: the section's control points,

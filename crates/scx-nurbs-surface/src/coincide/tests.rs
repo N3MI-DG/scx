@@ -8,7 +8,9 @@
 // here). Written here: `a_letter_wall_and_its_taller_twin_are_one_where_both_are`,
 // `a_letter_wall_and_its_reversed_taller_twin_are_one_where_both_are`,
 // `apart_surfaces_are_not_certified`,
-// `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical`.
+// `the_grid_disproof_skips_a_map_only_where_no_cell_can_be_identical`,
+// `the_exact_work_budget_answers_not_certified_once_spent`,
+// `the_probes_and_the_cell_witness_disprove_only_surfaces_apart`.
 //! Tests of the certified coincidence.
 
 use scx_num::fmath::{cos, sin};
@@ -118,12 +120,14 @@ fn transform_nurb_dihedral(
     }
 }
 
-/// The pin's `certify_bspline_coincidence` (the identity map, no prefilters, the certificate
-/// before it is asked to qualify).
+/// The pin's `certify_bspline_coincidence` as the boolean asks it (the identity map, no
+/// prefilters, no budget, the certificate before it is asked to qualify).
 fn cert(a: &Surf, b: &Surf) -> Option<Coincidence> {
-    let a = ExactNet::from_raw(&RawNet::of(a)?)?;
-    let b = ExactNet::from_raw(&RawNet::of(b)?)?;
-    exact_certify_with_map(&a, &b, &ExactAffineMap::identity(false))
+    let (ra, rb) = (RawNet::of(a)?, RawNet::of(b)?);
+    let a = ExactNet::from_raw(&ra)?;
+    let b = ExactNet::from_raw(&rb)?;
+    let map = ExactAffineMap::identity(false);
+    exact_certify_with_map((&ra, &rb), &a, &b, &map, None, &mut Work::unlimited())
 }
 
 #[test]
@@ -259,9 +263,9 @@ fn cached_proposal_boxes_preserve_affine_candidate_order() {
 fn partial_coincidence_c2_peel_fixture_preserves_peel_line_and_rejects_full_coincidence() {
     // S1(u, v) = (u, v, 0.2 u^3 - 0.1 u v + 0.15 v^3) on [0, 1]^2;
     // S2(u, v) = S1(u, v) + (0, 0, (u - 0.5)_+^3) (a C^2 peel at u = 0.5): adding 0.125 to z
-    // of control row 4 gives exactly (u - 0.5)_+^3. Moved: neither mode qualifies as full,
-    // and the certificate is a partial one (not every overlap cell identical). Not moved:
-    // the pin's peel verdicts and boundary segments.
+    // of control row 4 gives exactly (u - 0.5)_+^3. Moved: neither mode qualifies as full.
+    // Not moved: the partial certificate, the pin's peel verdicts and boundary segments (the
+    // boolean's question, the only one scx asks, has none).
     let uk = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
     let vk = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
     let gu = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0];
@@ -285,15 +289,17 @@ fn partial_coincidence_c2_peel_fixture_preserves_peel_line_and_rejects_full_coin
     let s2 = make_nurb(3, 3, uk, vk, &pts2).expect("s2");
     assert!(full(&s1, &s2, false).is_none());
     assert!(full(&s1, &s2, true).is_none());
-    let c = cert(&s1, &s2).expect("a partial certificate");
-    assert!(!c.all_overlap_identical);
+    // The boolean's question (pin #32774) stops at the first cell that is not identical:
+    // no partial certificate.
+    assert!(cert(&s1, &s2).is_none());
 }
 
 #[test]
 fn interior_exact_overlap_survives_different_face_corners() {
     // A and B disagree at all four corners but agree exactly on the middle span [1/4, 3/4]:
-    // rejecting each nonmatching span must not reject the map. Moved: the partial
-    // certificate is found; not moved: the pin's peel verdicts of the outer spans.
+    // rejecting each nonmatching span must not reject the map. Moved: not full. Not moved:
+    // the partial certificate and the pin's peel verdicts of the outer spans (the boolean's
+    // question has none).
     let u = [0.0, 0.25, 0.75, 1.0];
     let uk = vec![0.0, 0.0, 0.25, 0.75, 1.0, 1.0];
     let vk = vec![0.0, 0.0, 1.0, 1.0];
@@ -307,8 +313,9 @@ fn interior_exact_overlap_survives_different_face_corners() {
     };
     let a = make([0.0; 4]).expect("a");
     let b = make([1.0, 0.0, 0.0, 1.0]).expect("b");
-    let c = cert(&a, &b).expect("a partial certificate");
-    assert!(!c.all_overlap_identical);
+    // The boolean's question (pin #32774) stops at the first cell that is not identical:
+    // no partial certificate.
+    assert!(cert(&a, &b).is_none());
     assert!(full(&a, &b, false).is_none());
 }
 
@@ -730,4 +737,91 @@ fn raw_p8_witness_nonuniform_rational_point_has_independent_exact_value() {
             Some(expected.clone())
         );
     }
+}
+
+/// The pin's `ExactWork` (#32774): the check stops once its exact work is spent, one unit
+/// per Bézier piece decomposed and per grid cell restricted. A bilinear saddle of one piece
+/// and the same saddle with a knot inserted at `u = 1/2` (two pieces, so Stage 0's structural
+/// shortcut does not answer): three units go to decomposing the nets, then one per cell of
+/// the certifying map's grid. A budget one unit short answers not certified, as does one short
+/// of the pieces.
+#[test]
+fn the_exact_work_budget_answers_not_certified_once_spent() {
+    let a = make_nurb(
+        1,
+        1,
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+        &[
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[1.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+        ],
+    )
+    .expect("a");
+    let b = make_nurb(
+        1,
+        1,
+        vec![0.0, 0.0, 0.5, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+        &[
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[0.5, 0.0, 0.0], [0.5, 1.0, 0.5]],
+            vec![[1.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+        ],
+    )
+    .expect("b");
+    let pieces = |s: &Surf| RawNet::of(s).expect("net").pieces();
+    assert_eq!((pieces(&a), pieces(&b)), (1, 2));
+    let within = |units: usize| {
+        let mut work = Work::within(units);
+        asked(&a, &b, false, &mut work)
+    };
+    assert!(full(&a, &b, false).is_some(), "no budget without one asked");
+    let least = (0..64)
+        .find(|&n| within(n).is_some())
+        .expect("certified within 64 units");
+    // The three pieces and the identity's two grid cells.
+    assert_eq!(least, 5, "certified on {least} units");
+    assert!(within(least - 1).is_none(), "one unit short");
+    assert!(within(2).is_none(), "the pieces are past the budget");
+    assert_eq!(
+        within_budget(&a, &b, false).map(|c| c.is_some()),
+        Some(true),
+        "within the pin's budget"
+    );
+}
+
+/// The pin's `fp_map_has_point_mismatch` and `fp_cell_clearly_apart`, their witnesses
+/// enclosed: a wall and its copy `1e-3` off are apart at the probes and at a cell's midpoint;
+/// the twin is not, nor is a copy within the pin's tolerance (the exact check decides).
+#[test]
+fn the_probes_and_the_cell_witness_disprove_only_surfaces_apart() {
+    let wall = |y: f64| {
+        let rows: Vec<Vec<[f64; 3]>> = (0..5)
+            .map(|i| {
+                let x = f64::from(i);
+                vec![[x, y, 0.0], [x, y + 0.5 * x * x, 1.0]]
+            })
+            .collect();
+        let net = make_nurb(
+            3,
+            1,
+            vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            &rows,
+        );
+        RawNet::of(&net.expect("wall")).expect("net")
+    };
+    let (a, near, close) = (wall(0.0), wall(1e-3), wall(1e-7));
+    let id = ExactAffineMap::identity(false);
+    let tol = 1e-6 * 4.5;
+    assert!(raw_map_probes_apart(&a, &near, &id, tol));
+    assert!(!raw_map_probes_apart(&a, &a.clone(), &id, tol));
+    assert!(!raw_map_probes_apart(&a, &close, &id, tol));
+    let m = (enclose_map(&id).expect("map"), false);
+    let (zero, half, one) = (rat(0.0), rat(0.5), rat(1.0));
+    let cell = [&zero, &half, &zero, &one];
+    assert!(cell_apart((&a, &near), m, cell, tol));
+    assert!(!cell_apart((&a, &a), m, cell, tol));
+    assert!(!cell_apart((&a, &close), m, cell, tol));
 }
