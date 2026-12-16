@@ -52,9 +52,9 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     .unwrap()
 }
 
-fn zcyl(r: f64, z: [f64; 2], doc: &Document) -> Brep {
+fn zcyl(r: f64, z: [f64; 2], doc: Document) -> Brep {
     let f = frame([0.0, 0.0, z[0]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    cylinder(&f, mm(r), mm(z[1] - z[0]), doc).unwrap().body
+    cylinder(&f, mm(r), mm(z[1] - z[0]), &doc).unwrap().body
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Done<NoItems>, BooleanError> {
@@ -96,7 +96,7 @@ fn sleeve(delta: f64) -> Brep {
     let tool = run_in(doc, &wall, &floor, BooleanOp::Subtract)
         .unwrap()
         .body;
-    let fine = run_in(doc, &zcyl(R, [0.0, 20.0], &doc), &tool, BooleanOp::Subtract)
+    let fine = run_in(doc, &zcyl(R, [0.0, 20.0], doc), &tool, BooleanOp::Subtract)
         .unwrap()
         .body;
     // Read into the default document, as a design saved and opened again: the pinch, under
@@ -108,8 +108,8 @@ fn sleeve(delta: f64) -> Brep {
 fn band() -> Brep {
     let doc = Document::default();
     run(
-        &zcyl(R, [4.0, 10.0], &doc),
-        &zcyl(21.0, [3.0, 11.0], &doc),
+        &zcyl(R, [4.0, 10.0], doc),
+        &zcyl(21.0, [3.0, 11.0], doc),
         BooleanOp::Subtract,
     )
     .unwrap()
