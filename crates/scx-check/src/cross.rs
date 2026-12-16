@@ -2234,22 +2234,42 @@ fn pair<'n, 'b: 'n>(
         // never for a procedural surface asked as itself, which is refused at its first ask.
         let reach = allowed.max(coincident(res, asked_accs[0], asked_accs[1]).mm());
         let mut all = Vec::with_capacity(asked.len());
+        // The asks are every piece of one face's box against every piece of the other's, so a
+        // piece comes up in as many asks as the other face has pieces: each piece's image and
+        // whether it is spent (below) are worked out once, at its first ask, and kept for the
+        // rest, the same answers (row PF4980: the parted pin's ball and ring were asked over
+        // 59272 such pairs of pieces, each enclosing both pieces' images again).
+        let mut images: [BTreeMap<BoxKey, Option<Extent3d>>; 2] = Default::default();
+        let mut spent_kept: [BTreeMap<BoxKey, bool>; 2] = Default::default();
+        let mut sides = [a.cell_sides(), b.cell_sides()];
         for (ea, eb) in asked {
-            if !refused_at_once && boxes_apart([sa, sb], [&ea, &eb], reach) {
-                continue;
+            if !refused_at_once {
+                let [image_a, image_b] = [(0, sa, ea), (1, sb, eb)].map(|(k, s, bx)| {
+                    images
+                        .get_mut(k)
+                        .and_then(|m| *m.entry(box_key(bx)).or_insert_with(|| s.box_over(bx)))
+                });
+                if boxes_apart(image_a, image_b, reach) {
+                    continue;
+                }
             }
             // A box whose image lies in a proved ball (module doc, "Corners decided first"),
             // or that holds no point of its face (module doc, "Outside the face"), leaves no
             // common point to find.
-            // perf: an image enclosure per ask and ball, and a cell's side per ask (row
+            // perf: an image enclosure per piece and ball, and a cell's side per piece (row
             // PF2378, docs/research/88 "split-gaps-1 slice 2").
-            let spent = [(a, charted[0], ea), (b, charted[1], eb)]
-                .into_iter()
-                .any(|(f, s, bx)| {
+            let mut spent = |k: usize, bx: Extent2d| {
+                let (Some(kept), Some(side), Some(&s)) =
+                    (spent_kept.get_mut(k), sides.get_mut(k), charted.get(k))
+                else {
+                    return false;
+                };
+                *kept.entry(box_key(bx)).or_insert_with(|| {
                     balls.iter().any(|&(at, r)| corner::within(s, bx, at, r))
-                        || f.side_of_cell(bx) == Some(UvSide::Outside)
-                });
-            if !refused_at_once && spent {
+                        || side.side_of(bx) == Some(UvSide::Outside)
+                })
+            };
+            if !refused_at_once && (spent(0, ea) || spent(1, eb)) {
                 continue;
             }
             // The crease proof where it was not tried before the strips (above).
@@ -2725,13 +2745,13 @@ fn dropped_at(body: &Brep, bands: &[(EdgeId, [band::Strip; 2])], vertex: VertexI
         .fold(0.0, f64::max)
 }
 
-/// Whether the certified boxes of `s[0]` over `e[0]` and `s[1]` over `e[1]`
-/// ([`Surface::box_over`]) lie further apart than `reach` along some axis, the gap rounded
+/// Whether `a` and `b`, the certified boxes of two surfaces over uv boxes
+/// ([`Surface::box_over`]), lie further apart than `reach` along some axis, the gap rounded
 /// down: no point of one surface there is within `reach` of a point of the other, so the
 /// pair holds no common point and no contact within the coincidence (module doc, "Asks
-/// apart"). `false` where a box cannot be enclosed.
-fn boxes_apart(s: [&Surface; 2], e: [&Extent2d; 2], reach: f64) -> bool {
-    let (Some(a), Some(b)) = (s[0].box_over(*e[0]), s[1].box_over(*e[1])) else {
+/// apart"). `false` where a box could not be enclosed.
+fn boxes_apart(a: Option<Extent3d>, b: Option<Extent3d>, reach: f64) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
         return false;
     };
     let (lo_a, hi_a, lo_b, hi_b) = (a.min(), a.max(), b.min(), b.max());
@@ -2747,6 +2767,14 @@ fn boxes_apart(s: [&Surface; 2], e: [&Extent2d; 2], reach: f64) -> bool {
             .max((Ivl::from(a0) - Ivl::from(b1)).lo);
         gap > reach
     })
+}
+
+/// A uv box as a key: its bounds' bits, so two boxes share a key only where they are the same.
+type BoxKey = [u64; 4];
+
+/// `bx`'s [`BoxKey`].
+fn box_key(bx: Extent2d) -> BoxKey {
+    [bx.x_min(), bx.y_min(), bx.x_max(), bx.y_max()].map(f64::to_bits)
 }
 
 /// What a pair of faces of shells apart adds to the crossing (module doc, shells touching):
@@ -6189,15 +6217,32 @@ mod tests {
             panic!("box")
         };
         let (a, b) = (plane(0.0), plane(1e-3));
-        assert!(boxes_apart([&a, &b], [&uv, &uv], 0.9e-3));
-        assert!(!boxes_apart([&a, &b], [&uv, &uv], 1.1e-3));
-        assert!(!boxes_apart([&a, &a], [&uv, &uv], 0.0));
+        let apart = |s: [&Surface; 2], e: [&Extent2d; 2], reach: f64| {
+            boxes_apart(s[0].box_over(*e[0]), s[1].box_over(*e[1]), reach)
+        };
+        assert!(apart([&a, &b], [&uv, &uv], 0.9e-3));
+        assert!(!apart([&a, &b], [&uv, &uv], 1.1e-3));
+        assert!(!apart([&a, &a], [&uv, &uv], 0.0));
         // Apart sideways: the second box 1.5 past the first along x.
         let Some(side) = Extent2d::from_bounds(2.5, -1.0, 3.0, 1.0) else {
             panic!("box")
         };
-        assert!(boxes_apart([&a, &a], [&uv, &side], 1.4));
-        assert!(!boxes_apart([&a, &a], [&uv, &side], 1.6));
+        assert!(apart([&a, &a], [&uv, &side], 1.4));
+        assert!(!apart([&a, &a], [&uv, &side], 1.6));
+    }
+
+    /// Row PF4980: the asks keep each piece's image and spent reading by its box's bits, so
+    /// one box asked again shares its key and a box one bit off any bound does not.
+    #[test]
+    fn asked_pieces_share_a_key_only_with_the_same_box() {
+        let bx =
+            |x1: f64| Extent2d::from_bounds(-1.0, -1.0, x1, 1.0).unwrap_or_else(|| unreachable!());
+        assert_eq!(box_key(bx(1.0)), box_key(bx(1.0)));
+        assert_ne!(
+            box_key(bx(1.0)),
+            box_key(bx(f64::from_bits(1.0f64.to_bits() + 1)))
+        );
+        assert_ne!(box_key(bx(1.0)), box_key(bx(0.5)));
     }
 
     /// PF1620 (module doc, "Procedural faces as their nets"): a face read on its net takes

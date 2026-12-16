@@ -133701,6 +133701,47 @@ The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before a
 - slow-downs: these refusals cost 10x (prism) and 33x (ell) main's, the one room search (up to 2048 samples' closest-point climbs), refusal path only (`// perf:` at `shell::no_room`); 20x under the pin. Shells that build: unchanged (the search never runs). retries: none. sampled: no new site (the room search is the PF4474 sampled search; a NotShown claims nothing and only names a refusal). pin-shape: none. solidcore bugs: none. forgone: none.
 - Tests: `shell_gist_1207::pf1699_closed_prism_past_its_room_refuses` (NoRoom, needs = wall + zone/2, deepest within 1e-2 under the inradius closed form), `offset_shell::an_ell_shells_round_its_inside_corner` (-6: NoRoom, needs = wall + 5 zones, deepest within 1e-2 under the medial-axis closed form). Pin tests: the pin's room cases are the PF4474 ports; nothing new to port.
 
+## PF4980 / PF4979 slice 1 as built (12-16, area-corner-perf-3): the offset gate's crossing asks work each piece out once
+
+Successor to PF4889 (corner-perf-2). The #33543 offsets' cost is scx's result gate (`scx_check::faces_cross`) on pairs of
+faces the offset did not move; the pin's equivalent is its whole-body proof (`finish_proved`), a different design
+(corner-perf-1 handoff, route D then C ruled). Both causes here are work repeated for the same answer in scx's own
+check; no pin route is involved and no result moves.
+
+- **Asks (PF4980).** A pair's asks are every piece of one face's box (less bands, corner holes and joint ends) against
+  every piece of the other's. The parted pin at +0.1, ball 6 against ring 12: 59272 asks, each enclosing both pieces'
+  images (`boxes_apart`) and reading each piece's spent test (ball images, `side_of_cell`) again; 1.2 s of the pair's
+  2.2 s. Now `cross::pair` keeps each piece's image and spent reading by its box's bits (`box_key`) for the pair's
+  other asks; the cell sides through `Face::cell_sides` (the same answer bit for bit, its enclosures kept).
+- **Image link (PF4979).** A closed edge whose band no count proves is laid and searched again narrowed (PF2986). Its
+  sides read the same pcurves on the same surfaces at the same accuracies and pads, so the image link
+  (`Images::of`, a halving over the edge: 42564 pieces, about 0.3 s, on the ring of three's cylinder-sphere crease,
+  edge 8) is now kept from the first search (`band::KeptLinks`, keyed by edge and the sides' accuracy and pad bits).
+- **Results:** all probe cases (ring of three +-0.5, seam pin -0.2/-0.25/-0.5 with and without the ring, parted
+  +0.1) give the same verdict, volume, counts and class as main, both modes.
+- **Cost** (instructions:u, op only = op run less build run, best of 3, one pinned core, one host; scx release, operands
+  built under Prove; pin 22d4cd3e4c release probe, op run less build run):
+
+| case | pin | main Sample | main Prove | branch Sample | branch Prove |
+|---|---|---|---|---|---|
+| ring of three +0.5 | 19.87G | 36.22G | 37.40G | 22.54G (1.13x) | 23.72G (1.19x) |
+| ring of three -0.5 | 19.04G | 29.80G | 30.65G | 21.17G (1.11x) | 22.02G (1.16x) |
+| parted +0.1 | 26.68G | 79.06G | 79.90G | 44.13G (1.65x) | 44.97G (1.69x) |
+| seam pin -0.2 | 10.49G | 48.79G | 70.77G | 25.08G (2.39x) | 47.04G (4.48x) |
+| seam pin -0.25 | 34.07G | 54.33G | 76.41G | 31.15G (0.91x) | 53.23G (1.56x) |
+| seam pin -0.5 | 36.22G | 52.69G | 74.36G | 30.75G (0.85x) | 52.43G (1.45x) |
+| seam pin + ring -0.2 | 46.03G | 167.86G | 61.93G | 50.93G (1.11x) | 49.77G (1.08x) |
+| seam pin + ring -0.25 | 94.61G | 108.70G | 171.31G | 42.78G (0.45x) | 59.67G (0.63x) |
+| seam pin + ring -0.29 | 96.27G | 108.06G | 168.53G | 42.99G (0.45x) | 59.43G (0.62x) |
+
+  The ring cases are PF4978 (re-measured in release here: main 3.6x the pin at -0.2 Sample, now 1.1x). Left over 2x:
+  the seam pin alone at -0.2 (Sample 2.39x, Prove 4.48x; the pin's -0.2 needs no retry, scx's does).
+- Tests: scx-check `cross::tests::asked_pieces_share_a_key_only_with_the_same_box`,
+  `cross::band::tests::an_edges_image_link_is_worked_out_once_for_its_narrowed_search` (the kept link equals
+  `Images::of` bit for bit, charges nothing the second time, other accuracies linked afresh). The verdicts are the
+  existing suites' (CI).
+- retries: none. slow-downs: none (memory: one image and one flag per distinct piece of a pair, two floats per edge).
+  sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4968 as built (12-16, area-sc-asks-1): the neutral model's own JSON form
 
 SolidCraft (round 26 ask) kept its own `kernel::cadir::json` writer to put a body in its export
