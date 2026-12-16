@@ -34,9 +34,9 @@ const RIDGE: [f64; 6] = [0.2, 2.8, 0.2, 0.2, 2.2, 1.2];
 fn ridge_face_top(g: [f64; 6], corners: &[(f64, f64)]) -> (f64, f64) {
     let tent = [0.0, 1.0, 0.0];
     let mut pts = Vec::new();
-    for i in 0..3 {
-        for j in 0..6 {
-            pts.push([0.5 * i as f64, j as f64 / 5.0, tent[i] * g[j]]);
+    for (i, t) in tent.iter().enumerate() {
+        for (j, h) in g.iter().enumerate() {
+            pts.push([0.5 * i as f64, j as f64 / 5.0, t * h]);
         }
     }
     let ku = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
