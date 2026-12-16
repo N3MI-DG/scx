@@ -132355,3 +132355,34 @@ lie within xsect of each other; scx's is the true intersection there.
   sag 1.4e-5: `a - b` and `b - a` empty, `a AND b` one piece within the slivers of `a`).
 - sampled: `one_curve` stays under Owed::ChordArrangement (the same proof owed: certified coincidence of two curves
   within xsect), prove arm pending as before. retries: none. pin-shape: none. forgone: none.
+
+### PF4840 rebase onto PF4791 (12-16, area-planar-common-2)
+
+Rebased onto main fd34ec727c (PF4791 merged); one conflict, in `boolean.rs`, resolved keeping both:
+- `Cut = (f64, Point2)` (PF4791) stays. The even cuts are evaluated once: `spaced_even` keeps them, `ChordEnds::of` takes a
+  curve's ends and `samples` from the same kept cuts, and `chord_cuts` builds its own `samples` lazily from its even cuts'
+  points (PF4791's `spaced_ends` / PF4840's `even_ends` / `even_params` are folded into `spaced_even` + `samples(seg, kept)`).
+  `samples` evaluates only the chord middles.
+- A line is chorded where a kept cut is not its own point (`p != at(seg, s)`): within the zone a cut is the line's foot, as
+  are its ends, so only a past-zone cut at the other's end differs; the same test as the old `Cut`'s `Some`.
+- PF4791's cross-region pairs, far-line prefilter and `contact_hulls` are untouched.
+
+CI PASS acfe3978d2 (tree 80b59e0a770f): 19442 tests, difftest 801, rig, xplat, lint.
+
+All 115 planar calls of SolidCraft G26 [45] (the PF4791 hook dumps) give identical output on main and the branch; the [45]
+failing call (fail-0) goes Undecided -> empty, as the pin.
+
+| case | main | branch | pin | main op | branch op | pin op |
+|---|---|---|---|---|---|---|
+| [45] dump (fail-0) | Undecided | empty | empty | 2.46e9 | 2.76e9 | 3.32e10 |
+| generated 64 x 72 cells, sag 1.4e-5 (Cut) | Undecided | empty | empty | 3.99e8 | 4.32e8 | 1.38e9 |
+| PF4746 test operands (shift 0) | empty | empty | empty | 7.09e6 | 9.18e6 | 1.68e7 |
+| PF4769 test operands (shift 6e-6) | 1 piece | 1 piece | 1 piece | 6.85e6 | 7.57e6 | 3.12e7 |
+| a45 (dump 0110, cut) | empty | empty | empty | 8.73e7 | 1.07e8 | 1.24e8 |
+| r45i-0 (dump 0080, intersect) | 1 piece | 1 piece | 1 piece | 7.75e8 | 8.44e8 | 8.35e8 |
+
+Op only, instructions:u (cpu_atom + cpu_core), one pinned core, best of 3, release with debug-assertions off; scx Sample
+(no Prove arm: Owed ChordArrangement); small cases (51 - 1 ops)/50, the others one op minus load; the pin one call minus
+load (pin 45f4a1dfd5). The first four use `Region::from_loose_drawn` at the default resolution, the a45/r45i-0 dumps
+`Region::from_loose` at the call tol (as SolidCraft). Slow-down on main (PF4791 in): +8% to +30%, from the chord middles
+and the lines' `one_curve` reads; all at or under the pin except r45i-0 at 1.01x.
