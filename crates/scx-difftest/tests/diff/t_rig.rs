@@ -595,9 +595,6 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
     ("loft", "FacesCross,RadialOrder", "PF2124"),
-    // The stitch's own pass leaves a sheet's glued cut as a slit (the flat ring's), as the
-    // pin does; the truth has no edge there (PF3668 found it).
-    ("stitch", "Slit", "PF3689"),
 ];
 
 /// The case's result bodies that a call made, each checked as SolidCraft checks it
@@ -933,6 +930,42 @@ fn rig_3437_ring_joined_on_its_seam_builds_the_closed_form() {
     let v = scx_volume(&joined).unwrap();
     assert!((v - 4_127_166.217_041_8).abs() <= 1e-7 * v, "{v}");
     let verdict = checked(&joined, &doc);
+    assert!(matches!(verdict, Verdict::Clean), "{verdict:?}");
+}
+
+/// A ruled strip off a cylinder's top rim continuing the top face (the flat ring r 10..15 at
+/// z = 10), cut open along one line, stitched back to itself: one plane face bounded by its
+/// two circles, area pi (225 - 100), clean under the full check (the pin keeps the cut as a
+/// slit its one face uses twice, docs/12 `stitch-own-cut-left-as-slit`).
+#[test]
+fn rig_flat_ring_sewn_along_its_cut_is_one_face_with_no_slit() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let doc = Document::default();
+    let recs = records(path.parent().unwrap(), &case);
+    let strip = tree(&recs["b2"])
+        .and_then(|t| crate::proofs::open_record(&t, &doc))
+        .unwrap();
+    let step = &case["calls"][1];
+    assert_eq!(step["op"], "stitch");
+    let mut got = call(
+        "stitch",
+        &step["params"],
+        &[Operand::opened(&strip.body, &strip.index)],
+        &doc,
+    )
+    .unwrap_or_else(|l| panic!("the stitch builds: {}", land_text(&l)));
+    assert_eq!(got.len(), 1);
+    let ring = got.remove(0);
+    let faces: Vec<_> = ring.faces().collect();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].loops().count(), 2, "the outer circle and the hole");
+    assert_eq!(ring.edges().count(), 2, "two circles, no cut");
+    let area = super::t_booleans::scx_area(&ring).unwrap();
+    let want = core::f64::consts::PI * (225.0 - 100.0);
+    assert!((area - want).abs() <= 1e-9 * want, "{area} vs {want}");
+    let verdict = checked(&ring, &doc);
     assert!(matches!(verdict, Verdict::Clean), "{verdict:?}");
 }
 

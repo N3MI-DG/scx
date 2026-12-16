@@ -235,11 +235,14 @@ fn a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radi
 }
 
 /// The same pin with the ring of radii 8.26 and 2.5 about (-1.42, 30.3, -3.36): the pin was
-/// 543 mm3 too large before #33543 and builds the part made again since. scx refuses
-/// `TopologyChanges`: the side's offset and the ball's leave a gap that does not close
-/// (`GapDoesNotClose`), with the side's seam where it is or turned clear.
+/// 543 mm3 too large before #33543 and builds the part made again since, as scx does (row
+/// PF4887): the section of the side and the ring is cut at the side's seam, and its long piece,
+/// which holds both of the edge's ends but runs the other arc between them, is no candidate
+/// (the pin's `goes_on_at_both_ends` and `runs_the_other_arc`); the section of the side and
+/// the ball closes on itself inside the edge's arc, which is then read on it started again in
+/// the other arc (the pin's `restarted_curves`). From 0.25 the side and the ball's section is
+/// cut by the side's seam too and builds with the seam turned clear (PF4886's retry).
 #[test]
-#[ignore = "PF4887: the side and the ball leave a gap that does not close (TopologyChanges)"]
 fn a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius() {
     for d in [-0.2, -0.25, -0.29] {
         let what = format!("ring, d {d}");

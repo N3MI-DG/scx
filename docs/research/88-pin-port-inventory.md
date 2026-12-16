@@ -133187,6 +133187,57 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-sh
 retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
 offset-parted-ball-face-refused. pin-shape: none. forgone: none.
 
+## PF4887 as built (12-16, area-ring-topo-1): the seam pin with a ring, an edge whose arc crosses a section's seam
+
+The pin's #33543 `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius` with the ring
+(the side moved -0.2, -0.25, -0.29) refused `TopologyChanges` in scx after PF4886: the side's edges with the ball and
+with the ring met a gap that did not close (`GapDoesNotClose`) in `Work::edge`, the run's end before its start.
+
+- **Cause** (probe): two edges whose own arc crosses where their section is cut or starts.
+  - The side and the ring (-0.2): the section is found in two pieces cut at the side's seam; the long piece holds both
+    of the edge's ends with the other arc between them, and `Work::edge` took the first piece through both ends (the
+    pin's own route before #33543, which built 543 mm3 too large there). Ported: such a piece, one that goes on in
+    other pieces at both its ends and runs the other arc (leaves the one end and reaches the other against the old
+    edge, not inverted in its middle), is no candidate (`goes_on_at_both_ends`, `runs_the_other_arc`); the short
+    piece, the edge's own arc, is taken.
+  - The side and the ball (-0.2): the traced section closes on itself (no period) at a point inside the edge's arc,
+    so the run from the start vertex reaches the end vertex only across the closure. Ported the pin's
+    `trim_extended_edge_ends` `across_seam` arm with `restarted_curves` (#29694): the curve is started again in the
+    middle of the other arc (`scx_local::replace::restarted`, trim + join of the NURBS, the pin's same-interval check
+    with its `EFF_ZERO`), and the run read on it. The pin chooses the arc by the middles' distances to the old edge's
+    middle; scx's run direction rule (old tangent at the start, the faces' sides) already fixes the arc, so only the
+    restart is ported.
+  - From -0.25 the side and the ball's section is cut by the side's seam as well: the long piece is now no candidate,
+    the first try is refused `GapDoesNotClose`, and PF4886's `SeamsTurnedClear` retry (Owed::PinRetry, RD99) builds
+    with the seam turned clear, as the pin does (its commit names the same order: refused, then the next attempt).
+- **Result** (probe, scx and pin 22d4cd3e4c on the same bodies): all three build, Solid, volume equal to the part made
+  again: -0.2 4335.0650894249, -0.25 4288.8489319647, -0.29 4252.2987914036 (scx rel <= 1.3e-15; the pin gives the
+  same values to 1e-10). Unchanged on the other #33543 cases: balls +-0.5, ring of three +-0.5, ball of three +-0.5,
+  the seam pin alone -0.2/-0.25/-0.5 and parted +0.1 build (same volumes); parted +0.15/+0.2 (`Winds`, PF4888) and
+  +0.38/+0.42 (`TopologyChanges`) as before.
+- **Mapping:** `offset_geometry_creation::goes_on_at_both_ends` -> `scx_local::replace::goes_on_at_both_ends` (whole);
+  `runs_the_other_arc` -> `scx_local::replace::runs_the_other_arc` (whole, `trim_points_inverted`'s middle test inline);
+  `restarted_curves` -> `scx_local::replace::restarted` (partial: the 3D curve only; scx writes the pcurves on the new
+  surfaces after).
+- **Tests:** `a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius` un-ignored
+  (the pin PR's test, ring half). Unit tests in `replace/closure_tests.rs`:
+  `a_closed_curve_started_again_keeps_its_points_a_period_on`,
+  `a_start_outside_the_domain_or_another_curve_is_not_restarted`,
+  `a_piece_goes_on_at_both_ends_where_others_start_there`,
+  `a_run_leaving_and_reaching_its_ends_against_the_old_edge_is_the_other_arc`.
+- **Sampled:** none new (the -0.25/-0.29 results owe PF4886's PinRetry).
+- **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
+  profile with debug assertions on, about a third high; pin 22d4cd3e4c release). Before, all three were refusals.
+
+  | case | scx Sample | scx Prove | pin |
+  | --- | --- | --- | --- |
+  | seam pin with ring -0.2 | 173.1G | 64.2G | 45.1G |
+  | seam pin with ring -0.25 (retry) | 113.4G | 175.0G | 92.7G |
+  | seam pin with ring -0.29 (retry) | 112.6G | 172.3G | 94.3G |
+
+  Sample at -0.2 is 3.8x the pin, Prove at -0.25/-0.29 about 1.9x. The profile (Sample, -0.2) is the traced
+  section's interval boxes against its surfaces (`Arcs::cos_sin_at`, `direction_series`, `interval::point_times`,
+  `zeros::root1`), as PF4886 found; the new candidate test and restart are not visible in it.
 ## PF4914 as built (12-06, area-split-rejoin-1): deleted split plane pieces join the piece that stays
 
 - **Case:** SolidCraft #32212, engine test `deleting_one_piece_of_a_split_face_leaves_the_neighbours_split_lines_where_they_are`
@@ -133454,3 +133505,87 @@ retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none
   removed.
 - No pin function is ported (scx-own check code): no ledger rows. retries: none. slow-downs: none (fewer
   instructions only). sampled: none. pin-shape: none. forgone: none. solidcore bugs: none.
+
+## PR13 as built (12-16, area-pr13-land-1): outside PR #13 by @jyviko, exact spline paths, a slanted line folded as a helix, a sheet sewn along its own cut
+
+Landed from tangency-labs/scx PR #13 (four commits by @jyviko, kept as written; summary in the PR body). `scx-paths` `curve_segs` / `edge_segs` (now taking the resolution) read a NURBS span that is a line or an arc as an exact `PathSeg::Line` / `Arc`, so a spline path of lines and arcs sweeps exact instead of as a sampled skin (`Owed::PathSkin` still owed for real free-form spans). `scx-sheetmetal` folds a slanted line onto a bend as a certified helix (`fold_face`, within half the tolerance), the region laid on a plane then moved by `scx_deform::deform`. `scx-stitch`'s own pass takes the slit its cut join leaves out of the face (`Draft::take_out_slits`), the runs of a cut-to-hole slit parted by the signs of their uv areas (`slit::kept_by_area`).
+
+- Vetting. Arc reading: certified (`Curve::as_arc_within`). Helix: certified fit, the test checks it against the closed form. Ring stitch: area pi (225 - 100), Full check clean.
+- Fixed in our commits (each with a test):
+  - A span was read as a line by an absolute bound, so at large coordinates a bulged span passed. Now the bound is half the zone along the chord (`point_path::stored`). Test `a_span_is_read_as_a_line_only_within_the_zone`.
+  - A slit sewn back to its tip left the tip vertex loose (the finish would name `LooseVertex`). Now the stitch removes ends no edge uses after the take-out. Test `a_slit_sewn_back_to_its_tip_leaves_no_loose_vertex` (sew.rs).
+  - The area rule ran on periodic faces too. On a torus face across its seam it kept the wrong run, and scx-boolean `pole_ball_union::a_wall_holed_across_its_seam_joins_the_body_below_a_floor` refused (CI). Now the rule is applied only on a surface with no periodic direction. Test `a_cut_to_a_hole_on_a_periodic_surface_is_left`.
+  - The helix refusal's message no longer prints Debug.
+- Pin (22d4cd3e4c):
+  - The slanted fold: the pin refuses it (`NoExactImage`), so building it is beyond the pin.
+  - The slit: the pin keeps it (docs/12 stitch-own-cut-left-as-slit).
+  - The spline path: the pin samples it.
+- Cost (instructions:u, release, one core, best of 3, op = run minus load-only run, base b12712c9bc vs branch, Sample / Prove):
+
+  | case | base | branch | pin |
+  |---|---|---|---|
+  | fold strip | 1.08M / 1.54M | 1.66M / 1.64M | 16.4M |
+  | fold slant | refused | 113.5M / 113.5M (built) | refused, 1.5M |
+  | spline path of lines and arcs | 85.8G / 86.9G | 4.64M / 4.00M | not measured |
+  | cubic path (PathSkin) | 5.97G / 1.06G | 5.97G / 1.05G | not measured |
+  | sew ring (the PR's case) | 0.63M / 0.62M (slit left) | 0.82M / 1.45M | not measured |
+  | sew 54-face block | 21.6M / 41.6M | 17.3M / 35.0M | not measured |
+  | sew cylinder | 6.28M / 16.4M | 6.45M / 16.6M | not measured |
+
+  The fold strip costs +0.58M under Sample because of the route through `deform`; it is still a tenth of the pin. The ring's added work is the take-out that was missing. The pin has no simple stitch or spline-sweep case to compare.
+- retries: none. slow-downs: fold strip Sample +54% (0.58M, a tenth of the pin); sew ring Prove 2.3x (the new take-out on the PR's own case). sampled: none new; no Owed kind removed. pin-shape: none. solidcore bugs: the pin refuses a slanted fold line (beyond pin, built here); the pin's slit is already docs/12. forgone: the area rule on periodic faces (a run there can wrap; such slits stay for the check, as before).
+## PF4874 as built (12-16, area-chorded-bool-1 slice 1): chord lines deeper than xsect keep their slivers
+
+The PF4840 sweep (coord sweep planar-common-1: a trapezoid with the ellipse centred at (80, 0), 20 by 10, drawn as `n`
+cells of a 4/3-tan cubic and a chord line `sag` deep, two drawings against each other) left 13 cases at sag 2.2e-5 that
+scx refused undecided and the pin builds. One cause in all 13: a line of one drawing whose ends lie on the other's
+cubic and whose middle lies 2.2e-5 inside it, past the section tolerance 2e-5, bounds a sliver. The pin keeps it
+(`boolean_2d`: `test_and_split_two_edges` splits the cubic where the line's ends lie on it, `common_edges` leaves the
+two edges apart as they part by more than `xsect_tol_3d`). scx draws the cubic by its 24 even chords, whose sag there
+is about 5e-5, deeper than the sliver: the chain ran within the zone of the line's middle (no point test decides it),
+and where an even cut lay within the zone of the line it glued the two there and cut the sliver short (4% of the area
+lost on 64 x 72 before the second rule below).
+
+Ported in scx-planar `boolean.rs` `below_lines` (called from `chord_cuts` for chorded curves): for each line of the
+other operand with an end on the curve within the zone and its middle past xsect of it, the curve is cut at its own
+point below the line's middle, and its even cuts within the zone of the line's interior are left out (the pin's curve
+has no vertex there). The answer's runs are restored from the chords' origins as before. No layering: scx had no route
+for these (it refused).
+
+| case (sag 2.2e-5) | main | branch | pin | truth (quadrature) |
+|---|---|---|---|---|
+| 64 x 72 / 0.037 `a - b` | Undecided | 64, 5.435678e-5 | 64, 5.435665e-5 | 64, 5.435802e-5 |
+| 48 x 80 / 0.2 `a - b` | Undecided | 48, 4.076754e-5 | 48, 4.076748e-5 | 48, 4.076851e-5 |
+| 32 x 40 / 0.05 `a - b` | Undecided | 32, 2.718110e-5 | 32, 2.717832e-5 | 32, 2.717901e-5 |
+| 100 x 90 / 0.013 `a - b` | Undecided | 90, 7.644e-5 | Status(1001) | 100 (90 thicker than xsect) |
+| the four above, `a AND b`, `a OR b` | Undecided | 1 region each | 1 region each | |
+| 128 x 120 / 0.003, all three ops | Undecided | Undecided | Common/Union 1, Cut Status(1001) | open: 120 slivers, 8 at straddles |
+
+Sweep (105 cases): 12 move (11 to the pin's answer, 1 the pin refuses: docs/12 `chord-line-slivers-subtract-status-1001`),
+3 stay undecided (128 x 120, a line of one drawing straddling the other's joint of its cubic and its line; open, see below), 90
+unchanged. SolidCraft G26 [45]'s 115 planar hook dumps: output identical main vs branch (115 of 115).
+
+Costs (op only, instructions:u, release, one core, best of 3; scx Sample, the chorded boolean has no Prove arm):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| [45] dump fail-0 | 2.763e9 | 2.812e9 | 3.481e10 |
+| generated 64 x 72, sag 1.4e-5 | 4.407e8 | 4.335e8 | 1.448e9 |
+| PF4746 test operands (per op of 50) | 9.30e6 | 8.98e6 | 1.74e7 |
+| PF4769 test operands, shift 6e-6 (per op of 50) | 7.66e6 | 7.64e6 | 3.37e7 |
+| 64 x 72, sag 2.2e-5, `a - b` | refused 4.17e8 | 1.380e9 | 1.815e10 |
+| 64 x 72, sag 2.2e-5, `a AND b` | refused 4.09e8 | 2.976e9 | 1.810e10 |
+| 32 x 40, sag 2.2e-5, `a - b` | refused 2.21e8 | 4.85e8 | 5.98e9 |
+
+Built cases unchanged within 2% (the middles scan is one sorted pass); the newly built ones are 6x to 13x under the pin.
+
+- Test: scx-planar `one_curve_overlap::chord_lines_deeper_than_the_section_tolerance_leave_their_slivers` (three cell
+  pairs: `a - b` piece count and area against the truth, `a AND b` = `a` less them, `a OR b` = `b` with them).
+- sampled: `below_lines` is part of the chord coincidence under Owed::ChordArrangement (same proof owed), prove arm
+  pending as before. retries: none. slow-downs: none measured over 2%. pin-shape: none. forgone: none.
+- Open (128 x 120 / 0.003): a line of one drawing straddles the other's joint of its cubic and its line. PF4840 draws
+  it through the other's joint (one curve with the other's line past it), and the chord from its end to that joint is
+  about 1.4e-5 below the other's cubic: inside the section tolerance, glued, and the sliver under the line (2.2e-5
+  deep, which the pin keeps, its split edge keeping the line) is lost or the piece is undecided. Reading lines as
+  their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
+  pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
