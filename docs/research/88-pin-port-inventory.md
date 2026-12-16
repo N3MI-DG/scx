@@ -131435,3 +131435,27 @@ Two cases take 21 of the blend seconds: a pocket r 3 at (-6, -1) and a pocket r 
 **Result.** The volume is the pin's closed form, and the body passes the Full check. The pin gives four quarter-ball faces, one per rod face. scx gives three: a half and two quarters, because its runs join across the rod's smooth seams. It is the same solid. The test asserts nine faces.
 
 retries: none. sampled: none. solidcore bugs: none. slow-downs: one scan of the face's edges per face that takes a circle rail (`arc_ring` returns at the first edge that is not an arc of one circle). forgone: none. pin-shape: none.
+
+## PF4659 as built (12-16, area-offset-hole-1): round holes grown past their radius
+
+The pin's #33289 (`offset_executive::tube_pinch`, the hole half of `offset_with_pinched_rims`) ported in `scx-offset/src/pinch/holes.rs`, beside the corners of PF4749 (`pinch.rs`). The entry is now `pinch::with_pinched_rims` (was `with_pinched_corners`), called from `offset_sheet` for `Join::Round` as before, and runs as the pin's: holes found first, a blocked hole refused, then corners found, a blocked corner refused, then both built.
+
+- **Detection** (`pinched_holes`, `pinched_hole`, `clear`, `column_box`) is the pin's, read with scx queries: the wall's faces gathered across their edges on one cylinder (`scx_bodyq::cylinder_face`, material away from the axis), the two planes square to the axis (`outward_plane`), each a rim or a floor (one loop, meeting only the wall), the rim a closed edge, and `clear` from face boxes (`Face::bounding_box`) with the pin's tight `column_box`.
+- **Filling** (pin `filled`: copy, delete the walls, cap each rim with a planar disc, stitch) is `scx_local::delete_faces` of the walls and floors, in the same call as the corners' walls (pin `sharpened`): the rims' loops drop from their planes. No disc face and no stitch; ids are stable, so the pin's re-find on the copy is not needed.
+- **Dimpling** (pin `moved_disc`, `dimple_skin`, `dimpled`: delete the moved disc, merge a revolved sheet, stitch) is a Draft edit of the outset (`dimpled`): the moved plane over each rim is found by its plane, height and `face_contains` of the moved centre and rim point (`moved_top`), and gets an inner loop of radius `rho` at height `d`. The skin is the apple of the spindle torus (`SpindlePart`, major `rho`, minor `d`). Down to the apex (`apexed`) it is three faces of a third of a turn each, with meridians turned `asin(rho/d)` down to the apex and a collapsed edge there, the way a round corner's patch is built. The pin has one face with a seam: scx's pcurve writer reads a pole only at an end of a revolution's generator range (`Revolution::poles`), and the apple's range runs on in whole quarter arcs past the apex, so a seamed loop through the apex winds (`PcurveWriteError::Winds`). Two half-turn faces wind too. Each piece must be short of half a turn. A horn (`d == rho`, `horned`) is the pin's one face with a seam: its generator range ends on the axis, so the apex is a pole there. The pieces built for a horn too, but the full check left their contact with the top undecided at rho = d = 20. Down to a floor raised to `u > h*` (`floored`) it is the pin's shape: one band with a seam meridian turned `acos(u/d)`, plus the floor's circle and disc. `finish` checks the body.
+- **Fallback** as for corners: a step that does not come off falls back to the join (the pin's `or_none`), recorded as `Owed::PinRetry` (RD97).
+
+Tests: `crates/scx-offset/tests/round_hole_pinch.rs`, the pin PR's four tests: through holes (spindle 3/4, horn 3/3, horn 20/20), the blind bore (floor buried) and the recess (floor kept), volume and area against the pin's closed forms to 1e-9 with the Full check, spindle face counts (3 per rim with an apex above it, 1 per horn or floored rim, where the pin has 1) and apex vertices; the boss refused as `TubeFolds` with `largest` in `(rho - 1e-3, rho)`; the elliptic rim stays refused.
+
+| case | pin V | scx V | pin ins/op | scx before (refused) | scx after |
+|---|---|---|---|---|---|
+| through 3/4 | 8548.447246501724 | 8548.44724650172 | 6.87e9 | 9.0e4 | 1.18e8 |
+| through 3/3 (horn) | 6300.904006357127 | 6300.904006357123 | 1.98e9 | 8.9e4 | 1.16e8 |
+| wide 20/20 (horn) | 362114.34836933203 | 362114.348369332 | 2.50e9 | 9.0e4 | 1.17e8 |
+| bore | 13175.698418612255 | 13175.698418612254 | 6.80e9 | 8.9e4 | 1.13e8 |
+| recess | 8554.149195314043 | 8554.149195314041 | 6.83e9 | 9.0e4 | 1.12e8 |
+| boss (refused) | WallFolds 2.99999 | TubeFolds 2.99998 | 7.3e5 | 1.4e5 | 2.0e4 |
+
+Costs: op only, `instructions:u`, best of 3, one pinned core, op run minus load run. scx is release and the pin is `offset_solid` with its fixes on. Before this change scx refused every case (Collapses). An offset with nothing pinched pays +1.5e4 for the hole scan: through hole d 1, 1.3294e8 before and after; bore d 2, 1.2162e8 before and after.
+
+Found while porting: PF4749's corner build falls back at `d == rho` exactly (pocket corners rho 2 grown by 2: Collapses, the join's refusal). The holes' horn builds. The test for it is not on this branch; a row is asked for.

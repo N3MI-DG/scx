@@ -2438,9 +2438,9 @@ pub fn offset_sheet(
 ) -> Result<Done<Offset>, OffsetError> {
     let paired = pair(body);
     let mark = cx.scratch.owed_mark();
-    // Round corners whose rim tubes pinch at their axes first (the pin's
-    // `offset_with_pinched_rims`, row PF4749), on a solid of any number of shells as there:
-    // a blocked corner is refused before the shells are counted.
+    // Round holes and corners whose rim tubes pinch at their axes first (the pin's
+    // `offset_with_pinched_rims`, rows PF4659 and PF4749), on a solid of any number of shells
+    // as there: a blocked hole or corner is refused before the shells are counted.
     if join == Join::Round
         && matches!(
             paired,
@@ -2451,7 +2451,7 @@ pub fn offset_sheet(
         )
     {
         let mut plain = |b: &Brep, cx: &mut Cx<'_>| solid_outset(b, distance, join, cx);
-        match crate::pinch::with_pinched_corners(body, distance, &mut plain, cx)? {
+        match crate::pinch::with_pinched_rims(body, distance, &mut plain, cx)? {
             Pinched::Built(done) => {
                 let mut done = *done;
                 done.settle(cx.scratch, mark);
