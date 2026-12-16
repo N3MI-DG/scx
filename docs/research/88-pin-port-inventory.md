@@ -133195,3 +133195,18 @@ Follows PF4819. A closed inward shell of a law round whose law drops to the wall
 - Tests: `closed_shell_no_cavity.rs`: `a_closed_shell_of_a_cone_whose_rim_law_dips_under_the_wall_is_sharp_there` (both laws: truth volume, two shells, no findings, wall and cavity points at the law's least (sharp) and most (rounded)), `a_closed_shell_of_a_cone_whose_rim_law_stays_under_the_wall_has_a_sharp_cavity` (closed form, three cavity faces, stations). Unit tests in `law_wall`: one stretch zero at its cuts, a stretch through a closed edge's start (two on an open edge), none under / whole above, a cubic's root and de Casteljau cuts.
 - retries: none. sampled: none new. slow-downs: none for bodies without a law round under the wall; the root search is a few dozen polynomial evaluations per law piece. pin-shape: none. solidcore bugs: `law-round-shell-wall-folds`, `law-round-low-at-vertex-refused`. forgone: none.
 - Open: an open law edge stays refused (`law_stations_kept` needs a closed moved edge); a law that only touches the wall at a point inside the run gives two stretches meeting at one vertex, which scx-blend refuses unless their rails are proved apart.
+## PF4910 as built (12-16)
+
+SolidCraft's `a_free_edge_across_the_contour_is_refused_with_its_cause` (gate 911 list, still failing at 948 with
+`Ok(Some((0, 2 pi)))`). Cause: those gates ran scx from before PF4628 (G35b), when `scx_bodyq::rim_edges` left a
+sheet's free edge off the rim, so `outline_cuts` read past it and the whole contour counted as on the faces. PF4628
+(the pin's `measure::rim_edges`, `on_set == 1`) is on main and `outline_cuts` refuses the free rim as `OneSided`;
+SolidCraft's adapter already maps that to the pin's words. With current main and the fork tip, the SolidCraft test
+passes (run once against the branch). No scx code changes; no pin function ported here (the ledger rows are
+PF4628's).
+
+- **Test:** `scx-local` `remove::a_sphere_face_taken_out_as_a_sheet_refuses_its_contour_at_the_free_rim`: the
+  SolidCraft case as kernel calls (ball r 6 on the boss r 5 united, every face but the ball's removed, front contour
+  cut against the sheet), asserting the rim is the free circle z = -sqrt 11 and the refusal names it.
+
+retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
