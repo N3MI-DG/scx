@@ -133,6 +133,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Hidden lines**
 
 - [`hidden-line-sliver-missed`](#hidden-line-sliver-missed): a short visible or hidden stretch of a curved edge is missed.
+- [`edge-on-arc-line-short`](#edge-on-arc-line-short): an arc seen edge-on in a projected outline is drawn as a line that stops short of the arc's reach.
 
 **Files in and out**
 
@@ -1453,6 +1454,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: exact where the edge's faces have closed forms. An edge of a face with none (NURBS, procedural) takes the pin's 32 samples (`scx_hlr::outline::sampled`, `Owed::OutlineSampled`, PF4680), so this bug is carried there until the Owed proof (PF4691) lands.
 - Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`, `eval/outline.rs`.
 - Seen: earlier pin. The 32 samples are still in the current source.
+
+### `edge-on-arc-line-short`
+
+**An arc seen edge-on in a projected outline is drawn as a line that stops short of the arc's reach.**
+
+- Input: a conic piece of an outline (a rim of a partial cylinder, a silhouette) whose control lies on its chord's line, and which runs past an end and back; e.g. a unit circle's arc seen edge-on with its extreme between two samples.
+- Truth: the line from the conic's least to its greatest reach along the chord, at the zeros of its hodograph (closed form).
+- solidcore: `flat_conic` takes the reach at 65 even parameter samples, short by up to 4.3e-4 of the radius (0.043 mm on a radius of 100; 1.4e-5 on the pin's own test conic).
+- scx: exact (`scx_planar::tidy::flat_conic`, PF4722).
+- Evidence: solidcore `eval/outline/pieces.rs` `flat_conic`; scx test `tidy::tests::a_conic_seen_edge_on_is_the_line_it_covers`.
+- Seen: pin a10f65bfd5.
 
 ## Files in and out
 
