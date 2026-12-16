@@ -74,7 +74,7 @@ fn flank(z: impl Fn(f64) -> f64) -> Vec<Segment> {
     scx_planar::nurbs_segments(&curve).unwrap()
 }
 
-fn reversed(segments: Vec<Segment>) -> Vec<Segment> {
+fn reversed(segments: &[Segment]) -> Vec<Segment> {
     segments.iter().rev().map(Segment::reversed).collect()
 }
 
@@ -85,7 +85,7 @@ fn fine() -> Vec<Segment> {
         Segment::line(at(4.4, -0.55), at(4.5, -0.55)),
     ];
     s.extend(flank(|phi| -0.55 + phi / TAU));
-    s.extend(reversed(flank(|phi| -0.45 - phi / TAU)));
+    s.extend(reversed(&flank(|phi| -0.45 - phi / TAU)));
     s.push(Segment::line(at(4.5, -0.45), at(4.4, -0.45)));
     s
 }
