@@ -132338,3 +132338,44 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
 
 - Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
 - retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
+
+## PF3021 as built (12-16, area-replace-record-2)
+
+Row PF3021 (P): scx-local's replace answered `Defect(Pcurves(NeedsFit))` for a kept touch line with no
+record. Continued from replace-record-1 (draft fix carried and reworked). The cylinder cases (pin 0.5 / 0.9
+res off the PF111 rib) already built on main; the cone cases (a cone's generator 0.5 / 1 res off a rib
+leaning to follow it) did not. The pin refuses all of them (`Argument`, its union is not manifold; docs/12
+`touch-within-zone-union-not-manifold`, PF4842), so these are beyond the pin, built for this row's own
+cases (Brett 12-16).
+
+- `replace::kept_record`: a kept edge with no record and more than two fins (a touch's line), not a spline,
+  on analytic walls, is asked the exact pcurve writer's own question up front (`pcurve_standing`, its
+  samples against the approximation tolerance). Where the writer would not lift it (`NotOnSurface`,
+  `Inexact`, `NoClosedForm`), the edge is recorded as a recorded one is (certified CurveOnSurfaces to
+  `record_aim`, `KeptEdgeUnproved` past the ratio limit) and `needs_fit` sends its faces to the fitting
+  writer. Replaces the draft's certified near-gap against the approximation tolerance: at 0.5 res the line
+  stands exactly that far off, the certified gap read it within and the writer's samples past (the PF3558
+  situation); asking the writer's own test decides it the way the writer reads it. Edges of two fins, and
+  any line the writer lifts, take main's route unchanged.
+- `loops::Lobes::of`: a lobe that runs along each of its edges both ways (a slit: the rib's side runs down
+  the touch line and back, k 1) bounds nothing and is left out of the touching-loops region check. Before,
+  its two segments read `Degenerate { Short }` and the face `LoopsUnchecked`. The slit's own crossing of the
+  other lobes is not read there (only faces holding a slit reach this; each refused before).
+- Cases (bottom out 0.07, in 0.05, in 0.1), cone k 0 / 0.5 / 1: all build the union's volume at the moved
+  bottom (bit-exact), class Solid; main: k 0.5 / 1 `NeedsFit` (0.5 in 0.1 built). Cylinder k 0.25 / 0.5 /
+  0.9 / 1 at 0.07, -0.05, -0.5: unchanged, closed form within 8.4e-10 relative.
+- Tests: `a_bottom_moved_past_a_pin_within_the_resolution_off_a_ribs_flat_side_builds_to_its_closed_form`
+  (cylinder guard, k 0.5 / 0.9), `a_bottom_moved_past_a_cone_within_the_resolution_off_a_leaning_rib_builds_the_union`
+  (cone k 0 / 0.5 / 1). No pin tests (the pin refuses).
+- Costs (instructions:u per op, op N=20 minus 0 in one process, scx-local test profile, best of 3, one
+  host): plain block top moved 870,873 -> 875,582 (+0.54%, code not reached: layout noise); cylinder k 1
+  4,229,964 -> 4,239,868 (+0.23%); cylinder k 0.5 3,060,740 -> 3,072,364 (+0.38%); cone k 0.5 refused
+  1,284,006 -> built 5,306,112; cone k 1 refused 1,288,154 -> built 5,314,767. Pin (release probe, another
+  host, one call per process, op minus load): refuses at 13.1M (cylinder k 0.5 / 1) and 12.3M (cone).
+  Asking every unrecorded kept edge (the first version) cost the block +3.8%; limited to touch lines.
+- retries: none (the up-front test picks the writer route; a cause other than a miss or no form is left to
+  the writer to state, as before). slow-downs: the lifting test once more per wall of each kept unrecorded
+  touch line (`// perf:` at the site), +0.23-0.38% on the cylinder cases. sampled: none. solidcore bugs:
+  `touch-within-zone-union-not-manifold` (PF4842, X). pin-shape: none. forgone: none.
+- Pin-route recipe (pin-route out-sp1): did not hold; it says the pin builds 0 / 0.5 / 1 res, the pin at
+  45f4a1dfd5 refuses (`Argument`).

@@ -4079,3 +4079,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF4819.
 - Evidence: research 88, "PF4819 as built (12-16, area-law-shell-1)".
 - Seen: pin 45f4a1dfd5.
+
+### `touch-within-zone-union-not-manifold`
+
+**Uniting a block, a pin (cylinder or cone) and a rib whose side the pin's wall touches within the resolution along a line, the pin's union is not manifold, and an offset of the block's bottom then refuses (`Argument`).**
+
+- Input: the PF111 rib and pin (`scx-local` tests `block_on_pins`, `block_on_a_cone_beside_a_leaning_rib`): a 4 x 4 x 1 block over z 0..1; a pin r 0.07 over z -0.14..0 with its wall `k` resolutions off the rib's side x = 1 (k 0 to 1), or a cone r 0.07 narrowing by 0.02 over 0.15 whose generator stands `k` resolutions off a rib leaning to follow it; the bottom offset by d 0.07, -0.05, -0.5 (cylinder) or 0.07, -0.05, -0.1 (cone).
+- Truth (closed form, cylinder): `16 (1 + d) + (0.14 - d)(0.8 + pi r^2)`, one solid; cone: the union of the same operands with the block's bottom at the moved plane (an independent boolean of exact operands), one solid.
+- solidcore (pin 45f4a1dfd5, all fixes, release probe): the union has 14 faces and 29 edges and `check_solid` reads it NotManifold; `offset_faces` refuses `Argument` under Proved and Closed at every d for k 0 to 1 (also on a10f65bfd5). At k 2 and 20 it builds the closed form. The refusals cost 13.1M (cylinder) and 12.3M (cone) instructions:u per op.
+- scx: the union reads the touch as one four-fin line, a valid solid; the replace builds every case to the closed form or the union's volume (cylinder rel error under 1e-9, cone exact), class Solid (row PF3021).
+- Row: PF4842 (X).
+- Evidence: research 88, "PF3021 as built (12-16, area-replace-record-2)".
+- Seen: pin 45f4a1dfd5.

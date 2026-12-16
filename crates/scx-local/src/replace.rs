@@ -1874,10 +1874,10 @@ type Walls<'a> = (
 /// exact miss past the zone was a defect. The same for an edge whose faces the rigid map
 /// moves together (`carried`, [`Carry`]): its curve is the old one's image, which stands off
 /// the new walls as the old did up to the map's rounding, so it is proved afresh against the
-/// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). An edge
-/// with no record is recorded so only where its run stands past the approximation tolerance
-/// off an analytic wall (PF3021). `None` for an edge with no record within that tolerance of
-/// its walls (or on a spline), or one a replaced face holds where the map does not carry every
+/// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). A touch's
+/// line with no record is recorded so only where the exact pcurve writer would not lift it
+/// onto an analytic wall (PF3021). `None` for an edge with no record that it lifts (or of two
+/// fins, or on a spline), or one a replaced face holds where the map does not carry every
 /// face of it (its curve is a section met anew, recorded by its own route).
 ///
 /// # Errors
@@ -1924,9 +1924,12 @@ fn kept_record(
     // before (no record); where it would not (a line standing the tolerance itself off,
     // where the samples' rounding decides, as the certified gap cannot), the edge is
     // recorded as a recorded one is, so its faces' pcurves go to the fitting writer
-    // ([`needs_fit`]). A spline curve or wall is left to its own route, as before.
+    // ([`needs_fit`]). A spline curve or wall is left to its own route, as before, and so is
+    // an edge of two fins.
     if edge.accuracy().is_none() {
-        if matches!(curve, Curve::Nurbs(_)) {
+        // Only a touch's line (more than two fins) is asked: an edge of two faces with no
+        // record is their section, which the writer lifts onto both (main's route, unasked).
+        if matches!(curve, Curve::Nurbs(_)) || edge.fins().len() <= 2 {
             return Ok(None);
         }
         let mut lifts = true;
@@ -1936,7 +1939,8 @@ fn kept_record(
                 return Ok(None);
             }
             // perf: the exact writer's sampled lifting test, once more per wall of each kept
-            // edge with no record (a closed form and its samples).
+            // touch line with no record (a closed form and its samples; PF3021 cylinder cases
+            // +1.6-2.2% of the op).
             match pcurve_standing(curve, s, interval, body.resolution()) {
                 Ok(_) => {}
                 Err(
