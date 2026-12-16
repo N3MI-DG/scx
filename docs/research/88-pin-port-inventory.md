@@ -132861,6 +132861,38 @@ The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's 
 - retries: none. sampled: none. pin-shape: none. forgone: none. solidcore bugs:
   `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
   carried bug).
+
+## PF4890 as built (12-16): the step round of pin #30837 (area-step-round-1 slice 1)
+
+- **Case.** Pin #30837's Delete Face tests build a pocket + slot block, R5 on the slot's floor edge (its
+  end a low step on the pocket floor, 0.417 tall where the R8 round meets it, 0 at its far end), R8 on the
+  pocket's floor edge, R2 on the pocket's upright, then a round of 0.37 along the step's foot, up the R8
+  round and into the R2 foot (3 links: the foot line, R8's arc, the R8/R2 crossing curve). scx refused it
+  `Unrolled { Off, NotLine }`: the foot link's feet are off the step at its middle and both quarters (the
+  step is lower than 0.37 from 0.11 mm past the join on), so the plan read the chain off its face from the
+  start and sent it to the crease trim, which takes no NURBS link.
+- **Pin route.** `fillet_solver::p4::c3_trace_start`: the pin traces each edge of a smooth sequence from
+  its end section; the foot link's run starts at the join with the R8 arc (foot on the step there) and its
+  rail leaves the step over its rim near the far end (cut by the smooth end's cap, as scx's `past_cap`
+  already does for the whole slot edge). scx started a link at a join (closed form only) and marched from
+  there only at a split of its faces (PF1906) or where the link across ran on its own two faces (PF101,
+  `trace::on_beside`).
+- **Port.** `trace::on_beside` also takes a link across that shares one of the link's faces at a plain
+  Join (`Chain::plain_at`: the side edge between the other two faces read smooth), joined there and
+  running on smoothly: the run starts at the join's section and marches. One condition added, no new
+  constant, no retry; the start is tried only after the middle and the quarters fail, as before.
+- **Answers** (scx Full-clean; pin `volume_at(1e-8)`):
+
+  | body | scx faces / volume | pin faces / volume |
+  |---|---|---|
+  | R2 body + step round (the PR's input) | 19 / 74096.07462708744 | 19 / 74096.0746321651 |
+  | R8 body + the same round (the PR's expected) | 18 / 74075.28076997389 | 18 / 74075.2807699739 |
+  | window cut + step round (window test's input) | CI | 24 / 73819.8246321651 |
+
+- **Tests.** scx-blend `sc_step_round` (three bodies against the pin's faces and volume, Full-clean).
+  The PR's Delete Face tests themselves are PF4855/PF4891's (scx_local delete; not ported here). No tests
+  removed.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4835 as built (12-16, area-short-side-1): a face's side under the resolution among longer ones is left out
 
 **The rule** (FDF1 decision 2, D18 option b). `scx_make::face` refused any box or region side no longer than the zone (`Refusal::SideTooShort`, PF2810). The sub-resolution rule wants such a side removed with a warning. Now a side of a region, or of a box clear of seams and poles, that the check would find too short (`scx_brep::edge_too_short`) among longer sides is left out: the ends of each run of short sides are made one vertex, on the surface at the middle of the run's ends in uv, and the long sides keep their exact iso-line curves (each end within half the side, inside the check's two-zone edge-to-vertex budget). The body records one `Removed { how: Collapsed }` per run (area: the disc of the run's spread, bound area x spread), and `Made`'s warnings give one `FeatureRemoved` per record at body level (the outside region) when the maker's own record names none (`face` returns `Made<FaceId>`, which holds no warnings; changing its record would touch 86 caller files). Still refused `SideTooShort`: a loop left with fewer than two sides, two sides whose middles are within the zone (a lens thinner than the resolution across), a run whose ends spread past the zone, and a box at a seam or a pole with a short side (unchanged path).

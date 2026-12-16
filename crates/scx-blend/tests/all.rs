@@ -280,6 +280,7 @@ mod sc_round_fit;
 mod sc_sides;
 mod sc_size;
 mod sc_smlib_blend;
+mod sc_step_round;
 mod sc_variable;
 mod sc_vertex_chamfer;
 mod seam_at_joint;
