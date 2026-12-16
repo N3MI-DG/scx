@@ -133186,6 +133186,46 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-sh
 
 retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
 offset-parted-ball-face-refused. pin-shape: none. forgone: none.
+
+## PF4865 as built (12-16, area-qeff-band-1): oblique skins in the q 0.9915-0.999 band are decided by the truth
+
+cs-review-2's skin hairpins (U-turns of radius `rho` 4 and 1.5) and rings (180, 270, 330 and 350 degrees of radius 10), all as cubic quarter-arc spans, with a disc of radius `r = q rho cos theta` leaning `theta` 50, 70 or 85 degrees, `q` 0.99 to 0.999, either about the binormal (`Z`) or out of the path's plane (`Y`): 216 cases.
+
+**Truth.**
+- The cubic quarter arc (`h = 4/3 tan(phi/4) rho`) has its greatest curvature `1.0080049671807778 / rho` at `t` 0.1875 (least 0.97855 / rho). Spans under 90 degrees (the 330 and 350 rings' four) reach less.
+- Along a path in one plane of unit normal `B`, the frame carrying the profile turns about `B` with the tangent. So a carried point keeps `f = (B x n0) . (q - p0)`, and the walls cross the carried plane one way while `kappa |f| < a` (`a = |n0 . t0|`).
+- Leaning about `B` (`Z`): `|B x n0| = 1` and `max |f| = r`, so the walls fold at `kappa r = a`, that is `q >= 1 / 1.008 = 0.99206` on a full quarter span.
+- Leaning out of the plane (`Y`): `|B x n0| = a` and `max |f| = r a`, so the walls fold only at `kappa r = 1`. Here `kappa r` is at most `1.008 q a`, 0.65 at most: no case folds.
+
+**Before.**
+- On main, 14 of the cases at `q` 0.9915 and 26 at 0.992 refused `MeetsItself`. Those were neighbouring tiny parts near the span's tightest point: the bent window was too short and the planes rule was one order short.
+- On half-turn-1's quarter-turn rule (PF4864, 6fd011818c), every case through `q` 0.992 builds.
+- From `q` 0.9925, though, every `Y` case still refused `Crossing`, 12 of 18 at 0.9925 and all 18 at 0.995 and at 0.999. The fold rule (`bend::clear_of_bends`, `tight_at_a_start`) read the reach over `a` whatever the lean's direction, so it took `Y` to fold at `kappa r = a`. The pin builds all 180 band cases `Valid`.
+
+**Built.**
+- `scx-paths` `across_one_plane`: on a path in one plane (`bend::one_plane`) with a plain profile, the fold rule reads `max |(B x n0) . (q - p0)| / a`, never more than `R / a`. The profile's extent along a direction comes from `scx_make::profile_extent_along` / `chain_extent_along` (`walls::extent_along`): a line's ends, an arc's extremes in its range, an ellipse's longer semi-axis, a curve's control points.
+- The section offsets' box along `B x n0` and `n0 x` that is passed to the self-clearance guard as its `Spread`.
+- `scx-make` `clear.rs` `spans_across`: for a path with free-form spans in one plane with a `Spread` given, the bent window's and the quarter turn's leading `R` reads the spread's most along `B x n0`, plus `R` times the spans' most `slack` (the stations' frames off the frame turning with the tangent). Before, that was the reach.
+
+**After.**
+- All 216 cases agree with the truth (`truth.py` over the probe's run). Every `Y` builds Full-clean, its volume `pi r^2 L a` within 6.5e-8 rel.
+- `Z` builds while `1.008 q < 1` (all rings 330/350, whose spans are shorter, at 0.9925 too). It refuses `Crossing` past that (hairpins and rings 180/270 from 0.9925, every case from 0.995).
+- The pin builds those folded `Z` bodies and calls them Valid: docs/12 `oblique-skin-folded-past-the-cubic-curvature-built-valid` (Row: none).
+
+**Costs** (instructions:u, the op alone):
+
+| case | half-turn tip | this branch | pin 22d4cd3e4c |
+|---|---|---|---|
+| hairpin rho 4, q 0.9915, th 50, Y | 5.02G | 4.74G | 1.46G |
+| hairpin rho 4, q 0.9915, th 50, Z | 4.83G | 4.47G | 1.47G |
+| ring 350, q 0.9915, th 70, Y | 9.13G | 6.07G | 3.94G |
+| hairpin rho 4, q 0.995, th 50, Y | 0.73G (refused) | 4.80G | 1.90G |
+| ring 350, q 0.999, th 50, Y | 1.01G (refused) | 9.02G | 3.44G |
+
+These are the least of 3 runs, with the load subtracted. The counts vary by about 10% from run to run.
+
+- The cases already built cost no more than before: the guard reads the narrower spread.
+- The newly built cases cost 2.3-2.6x the pin. That is the same ratio as the skin route's existing builds (3.0x on the `Z` hairpin), so it is the skin route's own cost, not this change: row PF4917.
 ## PR15 as built (12-16, area-pr15-land-1): outside PR #15 by @jyviko, band closed forms and certified mitre nets
 
 Landed from tangency-labs/scx PR #15 (three commits by @jyviko, rebased, kept as written; summary in the PR body): `touch::straight_band_clear` reads a straight band as the strip of its stations, and the new `touch::reach_band_clear` reads a band of lines and circles by its reach, so a pair either proves clear owes no `RailBand`; the rounds at a mitre of two net rounds go through the `TurnNet` fork like every other turn mitre's nets, and `Owed::MitreNet` (code 8) is removed with `NetBy::MitreSampled` and `turn::round_mitre`.
