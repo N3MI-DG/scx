@@ -642,6 +642,16 @@ fn gated(
     };
     match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
         Ok(done) => Ok(Gated::passed(done)),
+        // A hole grown out through a face it shares no edge with is read by winding number
+        // as the filled body less the grown hole (the pin's breakthrough merge, #32905,
+        // `crate::breakthrough`): the route is chosen from the gate's crossing, as the pin
+        // chooses it from its own reading of the stitched offset.
+        Err(e) if matches!(offsetting, Offsetting::Faces) => {
+            match crate::breakthrough::opened(body, asks, &e, cx)? {
+                Some(done) => Ok(Gated::unpassed(done)),
+                None => resolve(body, asks, e, &mut budget, cx).map(Gated::unpassed),
+            }
+        }
         Err(e) => resolve(body, asks, e, &mut budget, cx).map(Gated::unpassed),
     }
 }

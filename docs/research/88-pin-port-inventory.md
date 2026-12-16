@@ -132639,3 +132639,36 @@ keep their own recipe because it sets each accuracy separately.
 - Result: r 6 builds at all four seams, clean, within the round's stated accuracy of the opening's volume (-7.8e-9, +6.4e-4, +5.3e-4, +6.3e-4 from 29812.247815); r 3 still builds at all four (+4.2e-5, +8.3e-5, +8.8e-5, +8.3e-5).
 - Tests: + `knife_tip_loop::the_round_at_6_does_not_depend_on_the_seam_s_quarter_turn` (four seams at r 6, against `opened_volume`); `the_round_at_3_...` shares the seam list. None removed.
 - retries: none added; the existing `first_solved` reseed (PF4849) is unchanged where the rule does not fire. sampled: none. solidcore bugs: none. pin-shape: none. forgone: the pin's edge-point seed (above).
+
+## PF4854 as built (12-16, area-offset-breakthrough-1): a grown pocket or cavity opens the wall it breaks through
+
+Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a local offset whose moved face crosses the inside of a face it shares no edge with is merged, and the regions of positive winding kept. On scx main 11 of the pin test's 15 cases refused `TopologyChanges` (the gate's crossing of the moved ball with the far wall); the pin builds all 15.
+
+- **Route** (`scx_offset::breakthrough::opened`, from `join::gated` on the gate's refusal, `Offsetting::Faces` only): the pin's detection is the gate's crossing pair (a moved face, a face sharing no edge with it); every ask moves into the material at one distance; some asked face is curved (planes keep `planar`'s winding route). The winding number of the stitched offset `S` is `[F] − [V']`, so the result is the Boolean `F − V'`: a cavity asked whole is `by_shell::outer` less `cavity_solid` offset alone; a pocket is `delete_faces(body, asks)` less (`F − body`) offset alone. A pocket its neighbours cannot close keeps the gate's refusal. Lineage: the grown face is `Offset(asked face)` (test `the_opened_pocket_names_its_ball_as_the_offset_of_the_face_asked`).
+- **Route evaluation**: a literal port needs a merge of one self-crossing body (the pin's `piecewise_merge` imprints every offset face against every other); scx has none (ledger maps piecewise merge to Booleans over operands). Coordinator approved 12-16; trade-off in coord/notes/route-tradeoffs.md.
+- **Not taken, as the pin**: a boss grown through a non-neighbour (L step + ball (15,16,10) r 3.8, +0.4 into the riser): the pin refuses `OffsetRefused LoopsCross Unmerged`, scx `TopologyChanges`; beyond-pin, no row.
+- **Tests**: `tests/offset_breakthrough.rs` ports `issue_32412_offset_face_ball_pocket_and_cavity_breakthrough` whole (15 cases, closed-form or Boolean volumes within 1e-4, Full clean, the slot cut after); split into 10 tests plus a lineage test. Pin unit test `winding_refuses_untagged_face_with_typed_error`: not portable (no tags). Gaps in coord/test-gaps.md.
+- **Ledger**: the 16 `offset_executive::breakthrough::*` keys (replaced / not-needed).
+- retries: none. The route is chosen from the gate's crossing check (as the pin chooses it from its reading of the built offset), declared as a route chosen from a check, not a retry (coordinator 12-16); `delete_faces` refusing leaves the gate's refusal standing (route precondition).
+- slow-downs: none on cases main builds (the route runs only on a gate refusal); added work on the 11 cases main refused: deletion + 2 Booleans + the hole's offset (costs below).
+- sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+- **Costs** (instructions:u, op − base, best of 3, one call per process; scx release, pin release 22d4cd3e4c; main refuses the 11 marked *):
+
+| case | scx branch | pin |
+|---|---|---|
+| pocket R3.8 d=-0.2 | 6M | 2847M |
+| pocket R3.8 d=-0.25 * | 44M | 13238M |
+| pocket R3.8 d=-0.4 * (+slot) | 44M | 5953M |
+| pocket R3.9 d=-0.2 * | 44M | 13032M |
+| pocket R3.8 d=-0.8 | 13M | 5086M |
+| pocket R3.8 d=-1.1 | 13M | 5074M |
+| cavity R4.8 d=-0.1 | 2M | 1012M |
+| cavity R4.8 d=-0.3 * | 12M | 991M |
+| cavity R4.8 d=-1.0 * | 12M | 939M |
+| pocket -Y side * | 44M | 5934M |
+| pocket +X side * | 45M | 9783M |
+| pocket -X side * | 44M | 5693M |
+| cavity single-side top * | 9M | 930M |
+| untouched cavity + pocket * | 54M | 6619M |
+| pocket through curved cylinder wall * | 537M | 18844M |
+- **Changed expectation**: crossing_lenses `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse`, widened by 4 (r 7, reaches the bottom's side too): was a refusal (pin refuses); scx now builds 7560.569773965774, the closed form (`leaning_hole_volume(7.0)`, 7560.56977396558 by a 200k-step midpoint check) to 1e-9, Solid. Pin limitation, beyond pin: docs/12 entry owed (coordinator).
