@@ -364,10 +364,62 @@ fn params_near(
             } else if r[1] == 1.0 {
                 1.0
             } else {
-                0.5 * (r[0] + r[1])
+                nearest(c, p, r)
             }
         })
         .collect())
+}
+
+/// The point and the derivative at `t`, in floating point.
+fn point_and_slope(c: &[H], t: f64) -> (Point2, Point2) {
+    let mut q: Vec<[f64; 3]> = c.iter().map(|h| h.map(|v| v.0.mid())).collect();
+    let n = q.len().saturating_sub(1);
+    while q.len() > 2 {
+        q = q
+            .windows(2)
+            .map(|w| core::array::from_fn(|k| w[0][k] + t * (w[1][k] - w[0][k])))
+            .collect();
+    }
+    let (u, v) = match q.as_slice() {
+        [u, v] => (*u, *v),
+        _ => return (Point2::new(f64::NAN, f64::NAN), Point2::new(0.0, 0.0)),
+    };
+    let h: [f64; 3] = core::array::from_fn(|k| u[k] + t * (v[k] - u[k]));
+    let d: [f64; 3] = core::array::from_fn(|k| n as f64 * (v[k] - u[k]));
+    let w2 = h[2] * h[2];
+    (
+        Point2::new(h[0] / h[2], h[1] / h[2]),
+        Point2::new(
+            (d[0] * h[2] - h[0] * d[2]) / w2,
+            (d[1] * h[2] - h[1] * d[2]) / w2,
+        ),
+    )
+}
+
+/// The parameter in `r` whose point is nearest `p`: Gauss-Newton from the middle, kept in
+/// `r`, while the steps shrink. Only a candidate: the stretch it starts is checked after.
+fn nearest(c: &[H], p: Point2, r: [f64; 2]) -> f64 {
+    let mut t = 0.5 * (r[0] + r[1]);
+    let mut last = f64::INFINITY;
+    for _ in 0..MAX_DEPTH {
+        let (q, d) = point_and_slope(c, t);
+        let dd = d.x * d.x + d.y * d.y;
+        if dd.is_nan() || dd <= 0.0 {
+            break;
+        }
+        let step = ((q.x - p.x) * d.x + (q.y - p.y) * d.y) / dd;
+        let next = (t - step).clamp(r[0], r[1]);
+        let moved = (next - t).abs();
+        if moved.is_nan() || moved >= last {
+            break;
+        }
+        last = moved;
+        t = next;
+        if moved == 0.0 {
+            break;
+        }
+    }
+    t
 }
 
 /// Whether the two polynomial restrictions are within `res` of each other everywhere: their
