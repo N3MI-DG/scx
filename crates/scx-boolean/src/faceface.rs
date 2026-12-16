@@ -11266,13 +11266,24 @@ fn bridged(
         // between them, a period apart (PF4757: a boss's foot circle over a block's side by the
         // contact tolerance, its seam vertex at the overhang's apex, held on the block's top
         // edge; the window leaves the circle either side of it): each end is carried to that
-        // point, the way it runs, and the piece is the whole loop from it back to it.
-        [None, None] if period.is_some() => {
+        // point, the way it runs, and the piece is the whole loop from it back to it. Where
+        // the ends reach two points (the seam vertex a hair off the touch, both held on the
+        // edge), the stretch between them round the rest of the period must be one such gap
+        // too, by the same tests; else the ends lie in two gaps, and closing both would drop
+        // the strip between them unrecorded (a bore's end circle over a pocket's top within
+        // the resolution, tangent to both its sides: `api_cases`, left to stage 2).
+        [None, None] if let Some(period) = period => {
             let (Some((lo, i)), Some((hi, j))) =
                 (gap(t.min(), false, budget)?, gap(t.max(), true, budget)?)
             else {
                 return Ok(None);
             };
+            if hi > lo + period
+                || (i != j
+                    && !gap_on_edge(ops, ix, of, curve, (hi, lo + period, i), acc, budget, stop)?)
+            {
+                return Ok(None);
+            }
             Extent1d::new(lo, hi).map(|t| (t, [i, j]))
         }
         _ => None,

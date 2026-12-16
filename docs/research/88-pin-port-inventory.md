@@ -130999,7 +130999,10 @@ Route: the pin's interval classification (`CurveClassification::ends_on_edge` an
 `faceface::along_ends` / `judge` / `bridged` (ledger 16292); the fix stays in that route. `bridged` now also takes a
 closed curve's piece open at both ends: each end is carried to the cut beyond it, the way it runs, under the same gap
 tests as a one-open-ended piece (`gap_on_edge`, the old body, unchanged), and the piece becomes the loop from the touch
-back to it. Pieces with one open end read exactly as before; nothing is sampled.
+back to it. Where the two ends reach two different points (seam a hair off the apex: seam vertex and tangent point),
+the stretch between them round the rest of the period must pass the same gap tests; otherwise (a bore end circle over a
+pocket top within the resolution, tangent to both sides: api_cases, CI run 1 of this branch) the piece is left to stage
+2 as before. Pieces with one open end read exactly as before; nothing is sampled.
 
 - Tests: the #30393 test un-ignored and run at both seams (apex and the pin's far side) with face counts;
   `a_boss_touching_a_block_edge_at_its_seam_vertex_joins` (seam 0, +-1e-3, 0.6131 at 1e-5).
