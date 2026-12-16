@@ -4139,3 +4139,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (no scx work; Brett 12-16, pin bugs with no scx work are recorded here only). PF4851 closed.
 - Evidence: research 88, "PF4705 as built (12-16, area-sc948-pole-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `face-on-short-side-merge-bad-gap`
+
+**solidcore's `face_on` merges a side shorter than the resolution into a vertex at one end of the run, and the result fails its own Level2 check.**
+
+- Input: scx-make `tests/region_short_side.rs` boxes (a sphere ring near the pole, a lune with both rings short, a region thinner than the resolution across), made as faces.
+- Truth: one face whose sub-resolution side is a single vertex, edges meeting within the resolution; the thin region has no valid face (thinner than the resolution).
+- solidcore (pin 22d4cd3e4c): merges at one end of the short run; its own check then fails with Bad Gap 6.0e-6 > 5e-6 (ring), 2 Bad Gaps (lune); the thin region builds 2 edges with a Bad Gap and Coincident Edges.
+- scx: merges at the run's uv middle, Full-check clean, Removed{Collapsed} + FeatureRemoved warning; the thin region is refused (PF4835).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4835 as built (12-16, area-short-side-1)".
+- Seen: pin 22d4cd3e4c.
