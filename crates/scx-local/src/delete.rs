@@ -349,14 +349,6 @@ pub enum DeleteUnsupported {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
     },
-    /// A band's blend side whose own extension to the cap owes a proof (row PF2431): the
-    /// extension was read at samples, and the band is not closed on an uncertified side.
-    BlendSideOwed {
-        /// The blend face.
-        face: FaceId,
-        /// The proofs its extension owes.
-        owed: Vec<scx_num::cert::Owed>,
-    },
     /// A band's blend side whose own extension to the cap is refused or not supported
     /// (row PF2431): the band is not closed on a side it cannot grow.
     BlendSideUnextended {
@@ -629,6 +621,10 @@ fn closed_facing(
     };
     let calls = work.calls;
     let (made, changes, raised, turned) = made?;
+    // what the plan's continuations owe (a band's blend side, [`continue_blend`])
+    for o in std::mem::take(&mut work.owed) {
+        cx.scratch.owe(o, None);
+    }
     Ok((
         Done::new(
             made,
@@ -8695,17 +8691,28 @@ fn is_blend(s: &Surface) -> bool {
     matches!(s, Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Blend(_)))
 }
 
-/// A blend side of a band continued past its face's box by its own extension (its spine and
-/// sections, [`scx_surface::extend_sides_over`], as the extended closure grows a procedural
-/// face) by the body's size each way, into [`Work::wide`], so the band's meets read the side
-/// where it grows to the cap (PF2431: a rim ring over a hole whose walls meet in rounds).
+/// A blend side of a band continued past its face's box by its own extension along its spine
+/// ([`scx_surface::extend_sides_over_by`], as the extended closure grows a procedural face)
+/// by the body's size each way, into [`Work::wide`], so the band's meets read the side where
+/// it grows to the cap (PF2431: a rim ring over a hole whose walls meet in rounds).
+///
+/// Only the spine's two sides (`u`) grow (row PF2414). Across its section the face already
+/// runs from rail to rail, foot to foot: its two junctions' spokes are those rails, so the
+/// band meets it on the cap between them, inside the section. Continuing the section past a
+/// foot by the body's size was refused (a circle of radius 1 continued tangent past the
+/// feet: `extension_not_exact`, the holed block's round 11) though nothing reads it there.
+///
+/// What the extension owes (the pin's sampled closure test, `Owed::SurfaceClosure`, as on
+/// every side the extended closure grows; the pin's own retry, `Owed::PinRetry`) goes into
+/// [`Work::owed`] and is noted on the operation, sampled, never refused (Prove|Sample rule,
+/// 12-12).
 ///
 /// # Errors
 ///
-/// [`LocalCause::NoUvBox`] for a face with no box; [`DeleteUnsupported::BlendSideOwed`] where
-/// the extension owes a proof; [`DeleteUnsupported::BlendSideUnextended`] where it is refused
-/// or not supported (a side that cannot grow is not taken for "not this closure"); the
-/// extension's stop, exhaustion and defects as they are.
+/// [`LocalCause::NoUvBox`] for a face with no box;
+/// [`DeleteUnsupported::BlendSideUnextended`] where the extension is refused or not supported
+/// (a side that cannot grow is not taken for "not this closure"); the extension's stop,
+/// exhaustion and defects as they are.
 fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
     if work.wide.contains_key(&f) {
         return Ok(());
@@ -8719,11 +8726,12 @@ fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
         .bounding_box()
         .ok_or(LocalError::Defect(LocalDefect::NoBox))?;
     let reach = b.min().distance(b.max());
-    let grown = match scx_surface::extend_sides_over(
+    // along the spine only (`u`, the box's first two sides; docs above)
+    let grown = match scx_surface::extend_sides_over_by(
         face.surface(),
         uv,
         scx_surface::ContinueAs::Tangent,
-        reach,
+        [Some(reach), Some(reach), None, None],
         work.budget,
         work.stop,
     ) {
@@ -8737,13 +8745,7 @@ fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
         }
         Err(e) => return Err(e.into()),
     };
-    if !grown.owed.is_empty() {
-        return Err(DeleteUnsupported::BlendSideOwed {
-            face: f,
-            owed: grown.owed,
-        }
-        .into());
-    }
+    work.owed.extend(grown.owed);
     work.wide.insert(f, grown.surface);
     Ok(())
 }

@@ -870,3 +870,231 @@ fn an_open_conic_is_swept_as_its_exact_form() {
         assert!((q.z + 0.5).abs() < 1e-12, "{q:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// NURBS pieces in a plane that holds the sweep (PF2792): plane strips between their folds,
+// as a flat conic's (PF2694), never the folded extrusion.
+
+/// The polynomial NURBS of `degree` on the control points `points`, uniform knots on
+/// `[0, 1]`, as a piece over its whole domain.
+fn spline(degree: usize, points: &[Point3]) -> Piece {
+    let n = points.len();
+    let inner = n - degree - 1;
+    let mut knots = vec![0.0; degree + 1];
+    #[allow(clippy::cast_precision_loss)]
+    knots.extend((1..=inner).map(|k| k as f64 / (inner + 1) as f64));
+    knots.extend(vec![1.0; degree + 1]);
+    let net = NurbsCurve::new(
+        scx_nurbs::KnotVector::new(degree, knots).unwrap(),
+        points.iter().map(|q| q.to_array()).collect(),
+        None,
+    )
+    .unwrap();
+    Piece {
+        curve: Curve::Nurbs(Arc::new(net)),
+        span: span(0.0, 1.0),
+    }
+}
+
+/// The plane strips among `s` (the run-on lines included), in order.
+fn planes(s: &[Swept]) -> Vec<&Swept> {
+    s.iter()
+        .filter(|w| matches!(w.surface, Surface::Plane(_)))
+        .collect()
+}
+
+/// The cubic `(-5, 0, 10)`, `(70, 0, 25)`, `(-30, 0, 30)`, `(45, 0, 35)` in the plane `y = 0`,
+/// swept along z: its run across, `x(t)`, has the derivative `3 (75 - 350 t + 350 t^2)`, whose
+/// roots `t = 1/2 -+ sqrt(17500) / 700` are its two folds. Three strips (up, back, up), each
+/// its part's chord's, fronts alternating, between the run-on lines.
+#[test]
+fn a_flat_spline_is_strips_between_its_folds() {
+    let pts = [
+        p(-5.0, 0.0, 10.0),
+        p(70.0, 0.0, 25.0),
+        p(-30.0, 0.0, 30.0),
+        p(45.0, 0.0, 35.0),
+    ];
+    let s = spline(3, &pts);
+    let reach = boxed(p(-40.0, -40.0, -40.0), p(80.0, 40.0, 80.0));
+    let got = sweep(std::slice::from_ref(&s), UnitVec3::Z, &reach, RES).unwrap();
+    assert_eq!(got.len(), 5, "a line, three strips, a line: {got:?}");
+    assert!(got.iter().all(|w| matches!(w.surface, Surface::Plane(_))));
+    let r = 17500.0_f64.sqrt() / 700.0;
+    let (f1, f2) = (0.5 - r, 0.5 + r);
+    holds_part(&got[1], &s.curve, 0.0, f1, Vec3::Z);
+    holds_part(&got[2], &s.curve, f1, f2, Vec3::Z);
+    holds_part(&got[3], &s.curve, f2, 1.0, Vec3::Z);
+    let fronts: Vec<Vec3> = got[1..4].iter().map(|w| strip_axes(w).1).collect();
+    assert!((fronts[0] - Vec3::Y).length() < 1e-15, "{fronts:?}");
+    assert!((fronts[1] + Vec3::Y).length() < 1e-15, "{fronts:?}");
+    assert!((fronts[2] - Vec3::Y).length() < 1e-15, "{fronts:?}");
+}
+
+/// A flat arc's exact rational form sweeps as the arc does: the arc of radius 5 about z from
+/// -60 to 120 degrees, along x, folds at 90 degrees; its NURBS form (rational quadratics)
+/// gives the same strips, the same planes and runs across, to rounding.
+#[test]
+fn a_flat_arcs_rational_form_sweeps_as_the_arc() {
+    let (t0, t1) = (-PI / 3.0, 2.0 * PI / 3.0);
+    let a = arc(
+        Point3::ORIGIN,
+        Vec3::Z,
+        Vec3::X,
+        5.0,
+        Sense::Forward,
+        t0,
+        t1,
+    );
+    let form = a.curve.nurbs_over(a.span).unwrap();
+    assert!(form.weights().is_some(), "rational");
+    let n = Piece {
+        span: form.domain(),
+        curve: Curve::Nurbs(Arc::new(form)),
+    };
+    let reach = boxed(p(-6.0, -6.0, -1.0), p(6.0, 6.0, 1.0));
+    let by_arc = sweep(std::slice::from_ref(&a), UnitVec3::X, &reach, RES).unwrap();
+    let by_form = sweep(std::slice::from_ref(&n), UnitVec3::X, &reach, RES).unwrap();
+    assert_eq!(by_arc.len(), 4);
+    assert_eq!(by_form.len(), 4, "{by_form:?}");
+    for (x, y) in by_arc.iter().zip(&by_form) {
+        let ((o1, n1, v1), (o2, n2, v2)) = (strip_axes(x), strip_axes(y));
+        assert!(
+            o1.distance(o2) < 1e-12 && (n1 - n2).length() < 1e-12 && (v1 - v2).length() < 1e-12
+        );
+        let (w1, w2) = (x.v.unwrap(), y.v.unwrap());
+        assert!((w1.max() - w2.max()).abs() < 1e-12, "{w1:?} {w2:?}");
+    }
+}
+
+/// A parabola in a plane that holds the sweep: `(t^2 / 2, t, 0)` swept along y folds at its
+/// vertex (two strips); along x its run across, `t`, only grows (one strip).
+#[test]
+fn a_flat_parabola_folds_at_its_vertex() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let parabola = Piece {
+        curve: Curve::Parabola(Parabola::new(frame, Length::from_mm(0.5), Sense::Forward).unwrap()),
+        span: span(-2.0, 2.0),
+    };
+    let reach = boxed(p(-5.0, -5.0, -1.0), p(5.0, 5.0, 1.0));
+    let s = sweep(std::slice::from_ref(&parabola), UnitVec3::Y, &reach, RES).unwrap();
+    assert_eq!(s.len(), 4, "a line, two strips, a line: {s:?}");
+    holds_part(&s[1], &parabola.curve, -2.0, 0.0, Vec3::Y);
+    holds_part(&s[2], &parabola.curve, 0.0, 2.0, Vec3::Y);
+    let s = sweep(std::slice::from_ref(&parabola), UnitVec3::X, &reach, RES).unwrap();
+    assert_eq!(s.len(), 3, "a line, one strip, a line: {s:?}");
+    holds_part(&s[1], &parabola.curve, -2.0, 2.0, Vec3::X);
+}
+
+/// A polyline of degree one turns back only at its knots: `(0, 0, 0)`, `(10, 0, 1)`,
+/// `(3, 0, 2)`, `(12, 0, 3)` swept along z is three strips, one per span; `(0, 0, 0)`,
+/// `(5, 0, 1)`, `(10, 0, 0)` runs one way across, one strip over both spans.
+#[test]
+fn a_flat_polyline_turns_back_at_its_knots() {
+    let reach = boxed(p(-5.0, -5.0, -5.0), p(15.0, 5.0, 5.0));
+    let zig = spline(
+        1,
+        &[
+            p(0.0, 0.0, 0.0),
+            p(10.0, 0.0, 1.0),
+            p(3.0, 0.0, 2.0),
+            p(12.0, 0.0, 3.0),
+        ],
+    );
+    let s = sweep(std::slice::from_ref(&zig), UnitVec3::Z, &reach, RES).unwrap();
+    let k = 1.0 / 3.0;
+    assert_eq!(s.len(), 5, "{s:?}");
+    holds_part(&s[1], &zig.curve, 0.0, k, Vec3::Z);
+    holds_part(&s[2], &zig.curve, k, 2.0 * k, Vec3::Z);
+    holds_part(&s[3], &zig.curve, 2.0 * k, 1.0, Vec3::Z);
+    let tent = spline(1, &[p(0.0, 0.0, 0.0), p(5.0, 0.0, 1.0), p(10.0, 0.0, 0.0)]);
+    let s = sweep(std::slice::from_ref(&tent), UnitVec3::Z, &reach, RES).unwrap();
+    assert_eq!(planes(&s).len(), 3, "{s:?}");
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert_eq!(s[1].v, Some(span(0.0, 10.0)));
+}
+
+/// The NURBS plane route has the extrusion's flat bound: the cubic of
+/// [`a_flat_spline_is_strips_between_its_folds`] in the plane `y = e z` is strips for
+/// `e = 1e-17` (within 16 roundings) and its extrusion for `e = 1e-12`.
+#[test]
+fn the_nurbs_plane_route_is_the_flat_bound() {
+    let reach = boxed(p(-40.0, -40.0, -40.0), p(80.0, 40.0, 80.0));
+    let tilted = |e: f64| {
+        let pts =
+            [(-5.0, 10.0), (70.0, 25.0), (-30.0, 30.0), (45.0, 35.0)].map(|(x, z)| p(x, e * z, z));
+        spline(3, &pts)
+    };
+    let s = sweep(
+        std::slice::from_ref(&tilted(1e-17)),
+        UnitVec3::Z,
+        &reach,
+        RES,
+    )
+    .unwrap();
+    assert_eq!(planes(&s).len(), s.len(), "{s:?}");
+    let s = sweep(
+        std::slice::from_ref(&tilted(1e-12)),
+        UnitVec3::Z,
+        &reach,
+        RES,
+    )
+    .unwrap();
+    assert!(
+        s.iter()
+            .any(|w| matches!(w.surface, Surface::Procedural(_))),
+        "{s:?}"
+    );
+}
+
+/// A NURBS piece whose control points all lie on a line along the sweep has no sweep, the
+/// pin's `extruded_rows` test: refused `AlongSweep` (main built its extrusion of no area).
+#[test]
+fn a_nurbs_along_the_sweep_is_refused() {
+    let reach = boxed(p(-5.0, -5.0, -5.0), p(15.0, 5.0, 5.0));
+    let up = spline(2, &[p(0.0, 0.0, 0.0), p(0.0, 0.0, 1.0), p(0.0, 0.0, 3.0)]);
+    let chain = [
+        line(p(5.0, 0.0, 0.0), p(0.0, 0.0, 0.0)),
+        up,
+        line(p(0.0, 0.0, 3.0), p(5.0, 0.0, 3.0)),
+    ];
+    assert_eq!(
+        sweep(&chain, UnitVec3::Z, &reach, RES),
+        Err(SweepError::Refused(SweepRefusal::AlongSweep(1)))
+    );
+}
+
+/// PF2810 for a NURBS: the rational form of an arc of radius 10 run 1e-3 radians past a fold
+/// sweeps as the arc does. Its last part runs `10 (1 - cos 1e-3)`, under the zone, inside the
+/// band of the part before the fold: it is left out, two strips as the arc's (and its run-on
+/// lines).
+#[test]
+fn a_flat_spline_a_hair_past_a_fold_drops_the_thin_end() {
+    let a = arc(
+        Point3::ORIGIN,
+        Vec3::Z,
+        Vec3::X,
+        10.0,
+        Sense::Forward,
+        -PI / 2.0,
+        PI + 1e-3,
+    );
+    let form = a.curve.nurbs_over(a.span).unwrap();
+    let n = Piece {
+        span: form.domain(),
+        curve: Curve::Nurbs(Arc::new(form)),
+    };
+    let reach = boxed(p(-11.0, -11.0, -1.0), p(11.0, 11.0, 1.0));
+    let by_arc = sweep(std::slice::from_ref(&a), UnitVec3::Y, &reach, RES).unwrap();
+    let by_form = sweep(std::slice::from_ref(&n), UnitVec3::Y, &reach, RES).unwrap();
+    // Two strips and the two run-on lines past the ends.
+    assert_eq!(by_arc.len(), 4, "{by_arc:?}");
+    assert_eq!(by_form.len(), 4, "{by_form:?}");
+    for (x, y) in by_arc.iter().zip(&by_form) {
+        let ((o1, n1, _), (o2, n2, _)) = (strip_axes(x), strip_axes(y));
+        assert!(
+            o1.distance(o2) < 1e-9 && (n1 - n2).length() < 1e-12,
+            "{x:?} {y:?}"
+        );
+    }
+}

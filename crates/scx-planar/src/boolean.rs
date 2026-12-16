@@ -355,7 +355,16 @@ fn arrange_boolean(
         },
     };
     let atoms = atoms(&sides, chorded.is_some().then_some(cut_from.as_slice()));
-    let cuts = cut(&atoms, res, Touches::Crossings, &|_, _| None, budget, stop)?;
+    let pairs = across_regions(&atoms, &sides, res);
+    let cuts = cut_pairs(
+        &atoms,
+        &pairs,
+        res,
+        Touches::Crossings,
+        &|_, _| None,
+        budget,
+        stop,
+    )?;
     // Each operand segment, in the order the atoms are numbered by.
     let table: Vec<SegmentSource> = if tracked {
         source_table(a, b)
@@ -422,6 +431,49 @@ fn arrange_boolean(
             basis: general.then_some(CHORDED),
         })
         .collect())
+}
+
+/// The pairs of [`near_pairs`] whose two atoms are not of one region checked at a zone at
+/// least `res`'s: the only pairs whose crossings can cut anything.
+///
+/// A [`Region`] is proved, at its resolution, to have no contact between two of its segments
+/// other than the joints neighbours share (and its pinches), so two atoms of one region meet
+/// only at their shared ends, which are already vertices of the arrangement, and no end of one
+/// lies within the zone of the other. The pin's Boolean of two sheets (`boolean_2d`) likewise
+/// intersects the edges of one face with those of the other, never a face's edges with each
+/// other. Regions of one operand may overlap each other, so their pairs stay. A chorded
+/// region is checked at `res` ([`chorded_region`]); a region checked at a finer zone than
+/// `res` keeps its pairs, as a contact within `res` is not ruled out there.
+fn across_regions(
+    atoms: &[Atom],
+    sides: &Pair<Vec<&Region>>,
+    res: Resolution,
+) -> Vec<(usize, usize)> {
+    let zone = res.zone().mm();
+    let checked: Pair<Vec<bool>> = Pair {
+        a: sides
+            .a
+            .iter()
+            .map(|r| r.resolution().zone().mm() >= zone)
+            .collect(),
+        b: sides
+            .b
+            .iter()
+            .map(|r| r.resolution().zone().mm() >= zone)
+            .collect(),
+    };
+    let one_region = |p: &Atom, q: &Atom| {
+        p.side == q.side
+            && p.face == q.face
+            && checked.get(p.side).get(p.face).copied().unwrap_or(false)
+    };
+    near_pairs(atoms, zone)
+        .into_iter()
+        .filter(|&(i, j)| match (atoms.get(i), atoms.get(j)) {
+            (Some(p), Some(q)) => !one_region(p, q),
+            _ => true,
+        })
+        .collect()
 }
 
 /// `segs` with each whole circle seamed where the first operand circle on it (`a`'s, then
@@ -591,11 +643,14 @@ struct ChordEnds {
 /// The even chord ends of the chorded curve `seg` (`i / n`, ends included), less those
 /// [`spaced`] leaves out.
 fn even_ends(seg: &Segment, zone: f64) -> Vec<Point2> {
-    let n = chords(seg);
-    let even = (0..=n).map(|i| (i as f64 / n as f64, None)).collect();
-    spaced(seg, even, zone)
+    spaced_ends(seg, even_cuts(seg, chords(seg)), zone)
+}
+
+/// The points of `cuts` (even cuts of `seg`) that [`spaced`] keeps.
+fn spaced_ends(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Point2> {
+    spaced(seg, cuts, zone)
         .into_iter()
-        .map(|(s, _)| at(seg, s))
+        .map(|(_, p)| p)
         .collect()
 }
 
@@ -656,14 +711,19 @@ fn one_curve(p: (&Segment, &[Point2]), q: (&Segment, &[Point2]), overlap: f64) -
     alongside(p.1, q.0) && alongside(q.1, p.0)
 }
 
-/// A cut of a chorded curve: its parameter, and the point its chords meet at there where that
-/// is not the curve's own point (`None`): the other operand's chord end, where the two curves
-/// are one curve ([`chord_cuts`]).
-type Cut = (f64, Option<Point2>);
+/// A cut of a chorded curve: its parameter, and the point its chords meet at there: the
+/// curve's own point, or the other operand's chord end, where the two curves are one curve
+/// ([`chord_cuts`]). Each point is evaluated once, where the cut is made.
+type Cut = (f64, Point2);
 
-/// The point of `seg`'s chords at `cut`.
-fn cut_point(seg: &Segment, (s, p): Cut) -> Point2 {
-    p.unwrap_or_else(|| at(seg, s))
+/// The `n + 1` even cuts of `seg`, `0` to `1`, each at the curve's own point.
+fn even_cuts(seg: &Segment, n: usize) -> Vec<Cut> {
+    (0..=n)
+        .map(|i| {
+            let s = i as f64 / n as f64;
+            (s, at(seg, s))
+        })
+        .collect()
 }
 
 /// The chord ends of the chorded curve `seg` in `n` even chords, `0` to `1`, with the foot on
@@ -694,8 +754,8 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
     // within its kernel's `xsect_tol_3d` (`Tolerances::default`: twice the zone, whatever the
     // call's tolerance) of each other as one edge.
     let overlap = res.xsect().mm();
-    let mut cuts: Vec<Cut> = (0..=n).map(|i| (i as f64 / n as f64, None)).collect();
-    let even: Vec<Point2> = cuts.iter().map(|&(s, _)| at(seg, s)).collect();
+    let mut cuts: Vec<Cut> = even_cuts(seg, n);
+    let even: Vec<Point2> = cuts.iter().map(|&(_, p)| p).collect();
     let Some(near) = seg.bounds().and_then(|b| b.expanded(overlap)) else {
         return cuts;
     };
@@ -704,7 +764,8 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
     // pair, where an end lies past the zone within the section tolerance: 2e6 instructions an op
     // on SolidCraft sc-911 G26 [45]'s operands (8.0e6 to 1.0e7, the answer unchanged).
     let mut one: Vec<(usize, bool)> = Vec::new();
-    let own = even_ends(seg, zone);
+    // `seg`'s own spaced even ends, from the even cuts' points, only once a curve is read.
+    let mut own: Option<Vec<Point2>> = None;
     for (p, curve) in other.within(near) {
         let Some(t) = seg.closest_param(p) else {
             continue;
@@ -716,7 +777,7 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
         let d = dist(foot, p);
         if d <= zone {
             if even.iter().all(|&e| dist(e, foot) > zone) {
-                cuts.push((t, None));
+                cuts.push((t, foot));
             }
         } else if let Some(c) = curve
             && d <= overlap
@@ -725,15 +786,18 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
             let is_one = if let Some(&(_, v)) = one.iter().find(|(k, _)| *k == c) {
                 v
             } else {
+                let own = own.get_or_insert_with(|| {
+                    spaced_ends(seg, cuts.get(..=n).unwrap_or(&[]).to_vec(), zone)
+                });
                 let v = other
                     .curves
                     .get(c)
-                    .is_some_and(|(q, ends)| one_curve((seg, &own), (q, ends), overlap));
+                    .is_some_and(|(q, ends)| one_curve((seg, own), (q, ends), overlap));
                 one.push((c, v));
                 v
             };
             if is_one {
-                cuts.push((t, Some(p)));
+                cuts.push((t, p));
             }
         }
     }
@@ -758,7 +822,7 @@ fn spaced(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Cut> {
             kept.push(c);
             continue;
         }
-        let p = cut_point(seg, c);
+        let p = c.1;
         if dist(p, last) > zone && dist(p, end) > zone {
             kept.push(c);
             last = p;
@@ -784,7 +848,7 @@ fn chorded_region(
                 let cuts = chord_cuts(seg, chords(seg), other, res);
                 let mut from = seg.start();
                 for (&(s0, _), &c1) in cuts.iter().zip(cuts.iter().skip(1)) {
-                    let (s1, to) = (c1.0, cut_point(seg, c1));
+                    let (s1, to) = c1;
                     out.push(Segment::line(from, to));
                     rec.origins.push(Origin::Chord {
                         piece: *rec.piece,

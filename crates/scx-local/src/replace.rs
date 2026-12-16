@@ -2311,6 +2311,17 @@ type Carried = (
     Vec<Arc<Procedural>>,
 );
 
+/// A blend's surface as its placed net, which its points are exactly
+/// ([`Procedural::exact_net`]); `None` for any other surface.
+fn net_of_blend(s: &Surface) -> Option<Surface> {
+    match s {
+        Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Blend(_)) => {
+            p.exact_net().map(|n| Surface::Nurbs(Arc::new(n.clone())))
+        }
+        _ => None,
+    }
+}
+
 /// A certified traced section ([`Work::trace`]).
 pub(crate) enum Trace {
     /// The surfaces are one where they meet, and no branch leaves the overlap.
@@ -3558,6 +3569,11 @@ impl Work<'_, '_> {
         // `general::intersect`, bit for bit (no gaps, no rim crossings, not sampled). Only the
         // replacement's own sections, which record what they take (`Work::sampled`).
         let proofs = self.sampled.as_ref().map_or(Proofs::Prove, |s| s.proofs);
+        // A blend's points are its placed net's exactly, on the same parameters
+        // ([`Procedural::exact_net`]): the general method, which reads no procedural surface,
+        // traces the net (a band's blend side grown to its cap, row PF2414).
+        let (na, nb) = (net_of_blend(sa), net_of_blend(sb));
+        let (sa, sb) = (na.as_ref().unwrap_or(sa), nb.as_ref().unwrap_or(sb));
         let mut mark = None;
         let (t, _) = general::intersect_crossing_under(
             sa,
