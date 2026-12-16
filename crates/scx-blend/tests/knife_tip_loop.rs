@@ -337,18 +337,37 @@ fn the_round_does_not_depend_on_the_sphere_s_seam() {
 /// the centre curve (row `PF1724`), and its middle station on that spine was seeded from the
 /// edge's feet, 23 mm from the centre's at r 3, and refused undecided. Seeded from the
 /// spine's own centre it builds. The pin builds all four seams at 3 and 6, the opening's
-/// volume at each (35461.9375, 29812.2478); so does scx at 3, clean, at the volume
-/// [`opened_volume`] derives within the round's stated accuracy. At 6 the seams at +Y and
-/// -Y now trace but the split rail's pieces do not close the hole's loop (a row of its own).
+/// volume at each (35461.9375, 29812.2478); so does scx, clean, at the volume
+/// [`opened_volume`] derives within the round's stated accuracy.
 #[test]
 fn the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn() {
-    for seam in [
+    for seam in quarter_turns() {
+        rounds_to_the_opening_by(seam, 3.0);
+    }
+}
+
+/// The sphere's seam meridian at +X, +Y, -X and -Y.
+fn quarter_turns() -> [Vec3; 4] {
+    [
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
         Vec3::new(-1.0, 0.0, 0.0),
         Vec3::new(0.0, -1.0, 0.0),
-    ] {
-        rounds_to_the_opening_by(seam, 3.0);
+    ]
+}
+
+/// Row `PF4848`: at 6 with the seam at +Y or -Y the loop's short link, from the cylinder's
+/// seam to the sphere's, was seeded at the chain's setbacks, 164 mm at the knife tips'
+/// 4-degree wedge; their feet lay across the sphere, and its first station took the ball
+/// mirrored in the plane `y = 0`, whose run ended at the seam's other ball (its sphere foot
+/// `(0, -+20.48, -14.34)`). Its rails then lay over the long link's and left the sphere's
+/// loop open (`Loop` on face 1). The chain's setback lies past the link's own reach there,
+/// so its own setbacks seed it up front and it takes the ball beside the edge. Each seam
+/// rounds to the opening's volume, as the pin does.
+#[test]
+fn the_round_at_6_does_not_depend_on_the_seam_s_quarter_turn() {
+    for seam in quarter_turns() {
+        rounds_to_the_opening_by(seam, 6.0);
     }
 }
 
