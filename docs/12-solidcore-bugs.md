@@ -4232,3 +4232,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none for the pin's refusal (no scx work beyond PF4874).
 - Evidence: research 88, "PF4874 as built (12-16, area-chorded-bool-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `closed-polyline-turned-frame-refused`
+
+**A square swept by the plain (Follow) frame round a closed polyline that does not lie in a plane, whose frame comes back turned, is refused by the pin; the tube exists.**
+
+- Input: scx-make's `refuses_a_closed_path_that_turns_the_profile` path through scx-paths: the closed polyline (0,0,0), (0,0,10), (10,0,10), (0,10,0), back to the start (corners throughout, closing on one), a 1 mm square about the path's start square to it.
+- Truth: a valid solid whose every section square to a run is the square, mitred at the corners: volume = area x length = 30 + 10 sqrt 3 = 47.3205 (a mitre loses on one side what it gains on the other, the centroid on the path).
+- solidcore (pin 22d4cd3e4c, release probe, `sweep_placed`, Follow, capped): refuses, `Status(1001)`. Its exact closed segments sweep takes only smooth loops; its curve sweep refuses the cornered loop.
+- scx: builds on the skin (each run mitred, the closing turn of 60 degrees spread along the loop), `Solid`, Sampled `Owed::PathSkin`, volume within 1e-3 of the truth (scx-paths `a_closed_polyline_that_turns_the_profile_is_skinned`).
+- Row: none (no scx work; PF4922 built it).
+- Evidence: research 88, "PF4922 as built (12-16, area-closed-sweep-1)".
+- Seen: pin 22d4cd3e4c.
