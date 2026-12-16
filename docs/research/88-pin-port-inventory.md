@@ -134281,3 +134281,33 @@ and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sa
   under Sample only). sampled: `scx-offset/src/join.rs` pairs_asked, GateLiftSampled (65), prove+sample.
   pin-shape: none. solidcore bugs: none. forgone: none.
 - Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).
+
+
+## PF5050 as built (12-16): the wall scan (end-plate mating), also PF4941
+
+- What. SolidCraft's end-plate mating asks the kernel for a wall scan of the member's mating
+  face (rays square to it: flat wall, root or corner radius, web behind, hole, off, proud,
+  tube). The adapter stopped with `Gap::Queries`. The pin's `solidcore_ops::wall_scan`
+  (#26292, 726 lines) is ported whole as `scx_bodyq::wall_scan`.
+- Route. The pin's steps, caps and constants unchanged (back faces by a 12 x 12 grid over
+  each face's tight box; columns; line runs sampled in 64 and bisected to 0.01). The pin's
+  `Probe` reads map to scx_bodyq: `ray_hits` = `pick` faces within the body's zone (the pin's
+  `face_hits` rules), `outward_normal` = `face_uv` + `outward_normal`, `principal_curvatures`
+  (same convex-positive sign), `lies_on_face` = `point_on_face`, `within_outline` =
+  `point_within_face_outline`, `face_box` = the inner box of the new `tight_boxes_charged`
+  (the pin's tight face box). The plane crossing is `scx_algo::geom::line::line_plane_intersect`
+  (the pin's `line_plane_intersect`), the frame normal `scx_forms::curves::selection_normal`.
+- Errors. The pin's whole-scan `None` is a typed error: `BodyqRefusal::WallQuery { part }`
+  for the caps, `NotFinite`, `NoEntity`, `NoDirection`. Where the pin read a probe `None` as
+  "no answer here", a refusal of the read is that answer; Exhausted, Cancelled, Unsupported
+  and Defect end the scan (outline reads: Unsupported is "cannot say", the route's own
+  fallback to rays along the plane).
+- Not needed: `segment_clear_of_cylinder`, `Cone::segment_misses_by`/`orthonormal_axes`
+  (a saving inside the pin's iterative face solves; `pick` solves a ray and a cylinder in
+  closed form); the `minus`/`sum`/`less` lint wrappers; `cad_geom::plate_samples` (app-side,
+  SolidCraft keeps `solidcraft_math::plate_samples`).
+- Tests. `scx-bodyq` `tests/wall_scan.rs`: the pin's 15 cases on members drawn as extruded
+  sections (the pin joins boxes and rounds edges; the solids are the same). The window case of
+  `each_scan_line_reads_the_same_alone_or_after_others` is not an extrusion: a weaker
+  line-independence check on the box section stands in (test gap).
+- Sampled: none. Retries: none. Solidcore bugs: none.

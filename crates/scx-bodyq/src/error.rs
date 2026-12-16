@@ -200,6 +200,14 @@ pub enum BodyqRefusal {
         /// The face.
         face: FaceId,
     },
+    /// A wall scan's query part outside what the scan takes ([`wall_scan`](crate::wall_scan),
+    /// the pin's caps): no faces or more than [`WALL_MAX_FACES`](crate::WALL_MAX_FACES), more
+    /// points or lines than its caps, or a reach or front outside `0..=`
+    /// [`WALL_MAX_REACH`](crate::WALL_MAX_REACH) (a reach of 0 too).
+    WallQuery {
+        /// The part of the query: `faces`, `points`, `lines`, `reach` or `front`.
+        part: &'static str,
+    },
 }
 
 /// What this method does not answer yet.
@@ -397,6 +405,7 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::IsoOutside { .. }) => "iso_outside",
             Self::Refused(BodyqRefusal::IsoCount { .. }) => "iso_count",
             Self::Refused(BodyqRefusal::NoExtent { .. }) => "no_extent",
+            Self::Refused(BodyqRefusal::WallQuery { .. }) => "wall_query",
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
@@ -599,6 +608,9 @@ impl fmt::Display for BodyqError {
             ),
             Self::Refused(BodyqRefusal::NoExtent { face }) => {
                 write!(f, "{face}: its boundary reaches no length along its axis")
+            }
+            Self::Refused(BodyqRefusal::WallQuery { part }) => {
+                write!(f, "the wall scan's `{part}` is outside what the scan takes")
             }
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { face }) => {
                 write!(
