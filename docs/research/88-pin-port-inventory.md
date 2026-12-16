@@ -132862,6 +132862,51 @@ The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's 
   `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
   carried bug).
 
+## PF4855 as built (12-16, area-delete-later-1): Delete Face through a later round (pin #30837)
+
+- **Pin.** #30837 (pin 22d4cd3e4c, SolidCraft `kernel-solidcore/src/delete_face/later_round.rs`
+  and `delete_face.rs` `heal_selection_joining`): a round that ends in a later round's
+  free-form corner patch comes off by taking the later round off, then the selection, then
+  rounding the later round's edges of the sharp body again at its radius. Its other pieces:
+  `fillet_removal::find_side_edge_extensions` runs a side curve on (doubling reach) and a
+  circular side edge on along its circle; the timeline undo (`knowing_earlier_bodies`,
+  `undo_near`, `past_later_neighbour`, the bounded-cut guard).
+- **Probe** (scx main fd34ec727c against the pin, the PR's six situations):
+
+  | case | pin | scx main | this branch |
+  |---|---|---|---|
+  | block, upright R3 under a later R1 | 10 faces, 23780.5689533540 (3.19 s) | refused Surface (patch) | refused at step 1 (PF4899) |
+  | pocket, the same concave | 15 faces, 72219.4310466460 (2.50 s) | refused Surface (patch) | refused at step 1 (PF4899) |
+  | pocket, upright alone (circle run-on) | 12 faces, 72214.6018366026 (2.1 ms) | same body and volume | unchanged |
+  | step round 0.37, thinning patch | built with the timeline (11.6 s); refused without | step round refused (PF4890) | not reachable |
+  | the same with a window cut | built with the timeline (11.5 s) | step round refused (PF4890) | not reachable |
+  | notch through the upright's top | refused, the corner-patch refusal | refused MixedLoops | refused LaterRoundCorner, as the pin |
+
+- **Built.** `scx_blend::delete_faces_past_later_round` (scx-blend `delete_later.rs`; scx-blend
+  holds it because the re-blend needs scx-blend, which depends on scx-local): the pin's
+  `corner_patch` and `later_round` read on the records, the later round off and the selection
+  off by `scx_local::delete_faces`, the later round's edges found on the sharp body by its
+  marks and rails (traced through both deletions' changes), rounded mitred at the radius, and
+  the result taken only where each mark's nearest face is the later round's surface. A
+  refusal is the new `DeleteRefusal::LaterRoundCorner { face, by }` (the pin's
+  `corner_patch_refusal`). The second route runs only after `delete_faces` refuses and owes
+  `Owed::PinRetry` (RD98).
+- **Gap found.** Step 1 (the later round alone off) is refused by scx's
+  `delete_faces` (`GapDoesNotClose { TangentNeighbours }`, `delete/extended.rs`); the pin
+  takes it off by its fillet-chain removal: 8 faces, 23732.8194076832, 3.47 s, the body
+  before the round. Row PF4899; the two building tests are ignored on it.
+- **Not ported.** The timeline undo, PF4891 (after PF4890). The pin's own validity check of
+  the result (ops do not check themselves). The pin's `same_round` compare of free-form
+  later-round faces' blend definitions: such a face is compared by its record only.
+- **Tests.** scx-blend `delete_later_round`: `a_notched_upright_round_is_refused_by_the_later_round`,
+  `an_upright_round_without_a_later_round_comes_off_by_its_neighbours` (the pin's volume);
+  `an_upright_round_comes_off_through_a_later_round_on_a_block` and `..._in_a_pocket`
+  (the pin's volumes, ignored on PF4899). No tests removed.
+- **Costs.** Nothing added where `delete_faces` builds (the second route runs only after
+  its refusal). Where it refuses with no free-form face beside the selection: one walk of
+  the selection's edges. Pin numbers above (release, wall clock).
+- retries: RD98 (Owed::PinRetry, the pin's fallback order). sampled: none. slow-downs: none.
+  solidcore bugs: none. pin-shape: none. forgone: the timeline undo (PF4891).
 ## PF4886 as built (12-16, area-closed-traced-1): a closed traced edge whose section a seam cuts short
 
 `scx-offset`'s `offset_faces` refused `ReplaceUnsupported::ClosedTraced` on five of pin #33543's cases where the pin
