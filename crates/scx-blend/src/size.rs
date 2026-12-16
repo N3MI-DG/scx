@@ -1030,24 +1030,18 @@ pub enum SizeError {
         /// The edge that does not run on.
         edge: EdgeId,
     },
-    /// A chamfer's sizes measured on its faces' own curves, on a section that is exactly
-    /// lines or circles (row `PF2094`, `crate::chamfer_section`), have no chamfer: the
-    /// distances' feet leave the wedge, or a distance is longer than its face's circle is
-    /// across. The pin measures such a size on the straight section instead, a chamfer of
-    /// other sizes than asked (docs/12 `chamfer-section-straight-fallback`).
-    NoSectionChamfer {
+    /// A chamfer's line would run through a face beside its edge (row `PF4822`, #31445): on a
+    /// section that is exactly lines or circles (row `PF2094`, `crate::chamfer_section`),
+    /// `face` bends away from the other face into the line's path before the line's foot on
+    /// it. Either the sizes have offsets on the faces' curves whose line crosses `face` (the
+    /// pin refuses these in its fillet solver), or they have none there and the chamfer of
+    /// the straight section (docs/12 `chamfer-section-straight-fallback`) would land on that
+    /// face all the same (the pin's `larger_than_face`, `NoRoom(RailLeavesFace)` at the face).
+    ChamferThroughFace {
         /// The edge.
         edge: EdgeId,
-        /// Why.
-        why: &'static str,
-    },
-    /// A distance-and-angle chamfer's line never meets the other face's curved section
-    /// inside the wedge.
-    AngleMissesFace {
-        /// The edge.
-        edge: EdgeId,
-        /// The angle asked, radians.
-        angle: f64,
+        /// The face in the way.
+        face: FaceId,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that
     /// keeps the section the same along the edge: the true chamfer is not one pair of
@@ -1111,8 +1105,7 @@ impl SizeError {
             Self::LawValues { .. } => "size_law_values",
             Self::LawBreaks { .. } => "size_law_breaks",
             Self::LawChain { .. } => "size_law_chain",
-            Self::NoSectionChamfer { .. } => "size_no_section_chamfer",
-            Self::AngleMissesFace { .. } => "size_angle_misses_face",
+            Self::ChamferThroughFace { .. } => "size_chamfer_through_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
             Self::ConicNotStraight { .. } => "size_conic_not_straight",
             Self::ConicNoRoom { .. } => "size_conic_no_room",
@@ -1216,13 +1209,10 @@ impl fmt::Display for SizeError {
                 "a size law's chain of edges does not run on through the edge as one \
                  open tangent chain from its start"
             ),
-            Self::NoSectionChamfer { why, .. } => write!(
+            Self::ChamferThroughFace { .. } => write!(
                 f,
-                "no chamfer of the sizes asked at the edge, measured on its faces' curves: {why}"
-            ),
-            Self::AngleMissesFace { angle, .. } => write!(
-                f,
-                "the chamfer's line at angle {angle} at the edge never meets the other face"
+                "the chamfer's line would run through a face beside its edge: the chamfer is \
+                 larger than that face"
             ),
             Self::AngleNotHeld { .. } => write!(
                 f,

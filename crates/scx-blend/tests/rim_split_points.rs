@@ -15,9 +15,12 @@
 //! square, as a round leaves the plate's top tangentially. The pin's tolerance on them is 1e-3
 //! mm3.
 //!
+//! A ball pocket's rim chamfered 3, where the chamfer's foot on the ball passes behind the
+//! bore, builds as the pin's #32020 meeting ends (row `PF4802`): each end's foot rail runs out
+//! short of the ball's edge on the bore, and the two ends meet on one section where that edge
+//! comes nearest them, with no cap.
+//!
 //! The cases scx still refuses where the pin builds them are left out, under their rows.
-//! `PF4802`: a ball pocket's rim chamfered 3, where the chamfer's foot on the ball passes behind
-//! the bore and closes there (`Geom RunOut`: the foot rail never crosses the bore's edge).
 //! `PF4803`: a rod's end rounded by the rod's radius (`Trace StandsStill`).
 
 #![allow(
@@ -298,7 +301,7 @@ fn pocket_cases(at: &[[f64; 2]], blends: &[Blend]) -> Vec<(String, Result<f64, S
 /// The pin's `a_ball_pockets_rim_cut_just_past_its_split_point_blends` (solidcraft#32241): a
 /// ball pocket's rim cut by a bore just past the ball's seam, the piece left there shorter
 /// than the blend reaches. The chamfer 3 that closes behind the bore at four of the five
-/// places is left out (`PF4802`, below).
+/// places is its own test (`PF4802`, below).
 #[test]
 fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
     let mut got = pocket_cases(
@@ -316,10 +319,11 @@ fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
     all_near(got);
 }
 
-/// The rest of the pin's test: a chamfer 3 whose foot on the ball passes behind the bore and
-/// closes there. The pin builds it; scx refuses (`Geom RunOut`).
+/// The rest of the pin's test (row `PF4802`): a chamfer 3 whose foot on the ball passes
+/// behind the bore (its foot circle, radius `5 cos(2 asin(0.3))` = 4.1, inside the bore's
+/// nearest point, 4.21 from the axis), the chain's two ends meeting there on one section
+/// (the pin's #32020); the first body is checked.
 #[test]
-#[ignore = "PF4802: the chamfer's foot passes behind the bore (RunOut)"]
 fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
     all_near(pocket_cases(
         &[[10.0, 7.0], [10.0, -7.0], [-7.0, 10.0], [-10.0, 7.0]],
