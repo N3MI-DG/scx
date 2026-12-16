@@ -131037,3 +131037,35 @@ The row's "pin 6.0G" was the pin unioning scx's 1500-pole nets. On its own exact
 - `scx-offset` `shell_swept_tube_seam` (PF4402) shelled this same kind of tube, a circle kept parallel along one line, on its procedural wall. It now shells the exact rational wall: [5,6,4] as before. Its cavity is checked against the truth (the inner wall is the cylinder of the ellipse section offset 0.5, giving 1865.3468448103), no further off than the pin's own shell of its exact tube (1865.3455815, 1.3e-3 under); scx gives 1865.3457621. It was the pin's figure on scx's procedural net. The procedural closed-net shell path keeps no test of its own here.
 - sampled: none added. retries: none. pin-shape: none.
 - Not covered: a PLAIN (perpendicular) profile drawn off the path's start and carried back (`carry_back`, the `oblique` procedural route) still sweeps procedural walls along a straight line.
+## PF4748 as built (12-16, area-blend-seam-1): a rim blends past where a neighbour's rim is only split (pin #32757)
+
+The pin's #32757 (merge 775d02e09b8) adds 552 lines to `blend/seam_pieces.rs`: eight new functions and five changed ones. They let a blend of one round form's rim, cut by a second form, run past the points where the second form's rim is split. The rim can be split by its seam, or at the plain start of a closed intersection curve, which the pin's Boolean leaves as a vertex.
+
+**Census first.** The PR's tests (`blend_seam_band.rs`, `issue_32240_tests.rs`) were ported to `crates/scx-blend/tests/rim_split_points.rs` and run on main before any change. scx built 67 of the 72 cases at the pin's closed-form volume (tolerance 1e-3 mm3):
+- all 23 of #32239's cases (a rim cut by a smaller cylinder);
+- all 33 of #32240's cases (rims cut by a ball);
+- 11 of 15 of #32241's cases (a ball pocket's rim cut by a bore).
+
+Two reasons cover most of the PR here:
+- scx's Boolean leaves no vertex at the plain start of a closed curve, so the split points the pin walks across do not occur.
+- Where a ball's seam cuts off a short piece of the rim, scx's `off_short_pieces` turns the seam to the widest gap the face's features leave (180 degrees on #32241). The pin turns it to the middle of the chain's longest edge (about 210 degrees). The result is the same: two rim edges and the same blend.
+
+**Ported.** `split_beside_end` (the end rule of `splits_beside`, solidcraft#21939) changes in two ways:
+- It asks whether the blend reaches the side edge's far end by distance (the pin's `reaches`, solidcraft#32239), not by the side edge's length.
+- It walks on across a seam split to the side edge's next piece, at most `SEAM_STEPS` (the pin's `SIDE_EDGE_CHAIN_STEPS`) pieces.
+
+The foot is scx's certified `Curve::invert_within`, where the pin takes a sampled closest point. A Budget and Stop are now threaded through `seam_splits`.
+
+**Not built, rows filed (P):**
+- `PF4802`: a chamfer 3 on #32241's pocket rim, at 4 of the 5 bore places. Its foot on the ball passes behind the bore and closes there, and it refuses with `Geom RunOut` from the crest cap, which `crest_at` builds for Circle sections only.
+- `PF4803`: #26082's rod tongue end rounded by the rod's radius, which should give a hemisphere. It refuses with `Trace StandsStill`.
+
+Both are `#[ignore]`d in the test file under their rows.
+
+**Ledger.** 13 rows of `solidcore::blend::seam_pieces`:
+- `reaches`: ported.
+- `far_end`, `section_cut`, `ball_turned_mid_chain`: replaced.
+- `join_point`, `across_split_point`, `ends_meet`, `on_ball`: not needed. scx's Boolean leaves no plain split vertex; a STEP body that carries one is not handled.
+- The five changed functions keep their state, with a note.
+
+retries: none. sampled: none (the pin's sampled foot is certified here). solidcore bugs: none. slow-downs: one foot on the chain edge's curve per side edge at a chain end that ends on a seam split (`// perf:` at the site); on the ported tests there is no change in the built cases. forgone: the pin's `section_cut` test of a ball piece; scx keeps its length test (they agree on every known case). pin-shape: none.

@@ -228,6 +228,7 @@ mod rim_onto_spline_round;
 mod rim_ring_on_nurbs;
 mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
+mod rim_split_points;
 mod ring_end;
 mod roll_end_off_face;
 mod roll_on;

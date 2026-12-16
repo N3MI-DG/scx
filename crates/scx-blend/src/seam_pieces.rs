@@ -68,9 +68,10 @@ use scx_brep::seam::{
     seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
 use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, VertexId};
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -1383,7 +1384,12 @@ fn chain_end(
 }
 
 /// The seam splits [`off_seam_splits`] joins, each read on the body as given.
-fn seam_splits(body: &Brep, asks: &[BlendAsk]) -> Result<Vec<SeamSplit>, InsertError> {
+fn seam_splits(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<SeamSplit>, InsertError> {
     let owner = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     // joined, the pieces at each of the split's ends are one edge, which takes one ask (the
     // pin's `asked_at_one_size`)
@@ -1406,7 +1412,7 @@ fn seam_splits(body: &Brep, asks: &[BlendAsk]) -> Result<Vec<SeamSplit>, InsertE
             };
             for v in edge.ends() {
                 // a split of the face an end of the chain ends on, beside it (#21939)
-                for split in split_beside_end(body, e, v, asks, reach) {
+                for split in split_beside_end(body, (i, e, v), asks, reach, budget, stop)? {
                     if !splits.iter().any(|s| s.edge == split.edge) && one_ask(body, &split) {
                         splits.push(split);
                     }
@@ -1444,75 +1450,158 @@ fn seam_splits(body: &Brep, asks: &[BlendAsk]) -> Result<Vec<SeamSplit>, InsertE
 
 /// The pin's `seam_pieces::splits_beside` at an end of the chain, for a split of the face the
 /// blend ends on (solidcraft#21939): where no other asked edge ends at `at`, each side edge S
-/// at `at` (not asked, not closed) proved no longer than `reach`, and at S's far end each seam
-/// split X ([`seam_split`]) between two faces of which one is S's face that is not asked edge
-/// `e`'s: the face the blend's end runs on along, past S. A channel whose seam lies 0.02 past
-/// where it leaves the face a socket's rim lies on is a sliver there, its edge on the socket
-/// 0.025 long, and the rim's round runs on along the channel past it: joined, the channel is
-/// one face again and S runs on to the next edge, so the round ends on it.
+/// at `at` (not asked, not closed) whose far end the blend reaches ([`reaches`]), and at S's
+/// far end each seam split X ([`seam_split`]) between two faces of which one is S's face that
+/// is not asked edge `e`'s: the face the blend's end runs on along, past S. A channel whose
+/// seam lies 0.02 past where it leaves the face a socket's rim lies on is a sliver there, its
+/// edge on the socket 0.025 long, and the rim's round runs on along the channel past it:
+/// joined, the channel is one face again and S runs on to the next edge, so the round ends on
+/// it. Where S runs on across such a split ([`across_seam_split`]), the same is asked of its
+/// next piece at that piece's far end, at most [`SEAM_STEPS`](crate::chain::SEAM_STEPS)
+/// pieces on (the pin's `SIDE_EDGE_CHAIN_STEPS`, #32757).
+///
+/// What the blend reaches is told from the distance, not from S's length (#32757,
+/// solidcraft#32239): a side edge that leaves the chain at a slant is longer than its far end
+/// is away.
 ///
 /// The pin's other rules there are scx's by other routes: a split that narrows the face the
 /// blend rolls on (at a corner of the chain, #20980, or running up to the chain, #26811) is
 /// crossed by the rail as it is (`crate::handoff`, row `BL9o`). The pin also reads a sphere's
 /// split here (its `sphere_seam_split`); [`seam_split`] reads cones and cylinders only, so a
-/// sphere's split beside an end is left as it is.
+/// sphere's split beside an end is left as it is. The pin's walk also passes the plain start
+/// of a closed intersection curve on S (its `across_split_point`, #32757); scx's booleans
+/// leave no vertex there, so S ends at a feature or a seam.
+///
+/// # Errors
+///
+/// Those of the tangent test at a split's vertex ([`across_seam_split`]) and of the foot on
+/// `e`'s curve ([`reaches`]).
 fn split_beside_end(
     body: &Brep,
-    e: EdgeId,
-    at: VertexId,
+    (ask, e, at): (usize, EdgeId, VertexId),
     asks: &[BlendAsk],
     reach: f64,
-) -> Vec<SeamSplit> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<SeamSplit>, InsertError> {
     let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
     let faces_of = |x: EdgeId| -> Vec<FaceId> {
         body.edge(x)
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
     };
     let Some(vx) = body.vertex(at) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let through: Vec<EdgeId> = vx.edges().map(Edge::id).collect();
     // a corner of the chain: the pin's other rule (scx: the rail handed across, BL9o)
     if through.iter().any(|&x| x != e && asked(x)) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let on_e = faces_of(e);
     let mut found = Vec::new();
-    for side in through {
-        let Some(s) = body.edge(side) else {
-            continue;
-        };
-        let [p, q] = s.ends();
-        if side == e || asked(side) || p == q {
+    for first in through {
+        if first == e {
             continue;
         }
-        let far = if p == at { q } else { p };
-        let on_side = faces_of(side);
-        let Some(fv) = body.vertex(far) else {
-            continue;
-        };
-        let mut beside = Vec::new();
-        for x in fv.edges().map(Edge::id) {
-            if x == side || asked(x) {
-                continue;
+        let (mut side, mut near) = (first, at);
+        for _ in 0..crate::chain::SEAM_STEPS {
+            let Some(s) = body.edge(side) else {
+                break;
+            };
+            let [p, q] = s.ends();
+            if asked(side) || p == q {
+                break;
             }
-            let ends_on = faces_of(x)
-                .iter()
-                .any(|f| !on_e.contains(f) && on_side.contains(f));
-            if !ends_on {
-                continue;
+            let far = if p == near { q } else { p };
+            let on_side = faces_of(side);
+            let Some(fv) = body.vertex(far) else {
+                break;
+            };
+            let mut beside = Vec::new();
+            for x in fv.edges().map(Edge::id) {
+                if x == side || asked(x) {
+                    continue;
+                }
+                let ends_on = faces_of(x)
+                    .iter()
+                    .any(|f| !on_e.contains(f) && on_side.contains(f));
+                if !ends_on {
+                    continue;
+                }
+                if let Some(split) = seam_split(body, x) {
+                    beside.push(split);
+                }
             }
-            if let Some(split) = seam_split(body, x) {
-                beside.push(split);
+            // perf: PF3897, PF4748: at each side edge at an end of the chain that ends on a seam
+            // split of the face the blend ends on, one foot on the chain edge's curve and, where
+            // that does not reach, one length enclosure of the side edge
+            if beside.is_empty()
+                || !reaches(body, (e, at), fv.point(), s.shape(), reach, budget, stop)?
+            {
+                break;
             }
-        }
-        // perf: PF3897: one length enclosure of each side edge at an end of the chain that
-        // ends on a seam split of the face the blend ends on
-        if !beside.is_empty() && no_longer_than(s.shape(), reach) {
             found.extend(beside);
+            let Some((next, _)) = across_seam_split(body, side, far)
+                .map_err(|cause| InsertError::Plan(PlanError::Trace { ask, cause }))?
+            else {
+                break;
+            };
+            (side, near) = (next, far);
         }
     }
-    found
+    Ok(found)
+}
+
+/// The pin's `seam_pieces::reaches` (#32757, solidcraft#32239): whether a blend of asked edge
+/// `e` that reaches `reach` from it reaches `v`, the far end of a side edge (of shape `side`)
+/// at `e`'s end `at` or of a piece of it further on: `v` no farther than `reach` from `e`'s
+/// curve (over the whole curve where it goes round, over the edge otherwise), or from the way
+/// `e` runs on past `at` along its tangent there where its curve does not go round, as the
+/// blend's rails run on; or the side edge proved no longer than `reach`. The pin takes the
+/// foot by its sampled closest point; here it is the certified foot ([`Curve::invert_within`]).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] / [`InsertError::Stopped`] from the foot's search,
+/// [`InsertError::Foot`] where `e`'s curve cannot be inverted.
+fn reaches(
+    body: &Brep,
+    (e, at): (EdgeId, VertexId),
+    v: Point3,
+    side: &EdgeShape,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    if let Some(edge) = body.edge(e)
+        && let EdgeShape::Curve { curve, interval } = edge.shape()
+    {
+        let round = matches!(curve.domain(), ParamDomain::Periodic { .. });
+        let within = if round { None } else { Some(interval) };
+        let inv = match curve.invert_within(v, within, budget, stop) {
+            Ok(inv) => inv,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(x) => return Err(InsertError::Foot(crate::Unread::Curve(x))),
+        };
+        let foot = if round {
+            *inv.foot()
+        } else {
+            curve.foot_within(interval, v, inv)
+        };
+        if foot.distance <= reach {
+            return Ok(true);
+        }
+        if !round && let (Some(t), Some(w)) = (crate::runout::leaving(body, e, at), body.vertex(at))
+        {
+            let d = v - w.point();
+            let along = d.dot(t);
+            if along <= 0.0 && (d - t * along).length() <= reach {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(no_longer_than(side, reach))
 }
 
 /// The pin's `seam_pieces::across_seam_split`: asked edge `e` continued across its end `at`
@@ -1606,7 +1695,8 @@ pub(crate) fn off_seam_splits(
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Off>, InsertError> {
-    let splits = seam_splits(body, asks)?;
+    let mut budget = cx.budget();
+    let splits = seam_splits(body, asks, &mut budget, cx.stop)?;
     if splits.is_empty() {
         return Ok(None);
     }
