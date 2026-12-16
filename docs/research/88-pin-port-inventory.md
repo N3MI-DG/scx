@@ -132347,6 +132347,22 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none. sampled: none new. slow-downs: none (circle as main; lens and snow refused on main).
   solidcore bugs: none. pin-shape: none. forgone: none. Ledger: the pin's `kernel::fill` and
   `fill_iso` functions have no `pin_fn_ledger` keys (app crates); no rows changed.
+- **Fill origin, finished (area-arc-held-2).** Of the three changes only the origin port moves the
+  scx-surfacing fill pin-value tests (each toggled alone; the `BREAK_TOL` snap moves none of them). The
+  tests held the pin's values from 303f928276, before the pin's own #2501467 moved them; the pin at
+  22d4cd3e4c (fill code unchanged since 45f4a1dfd5), probed on the same cases (`patch_edges_with`, the
+  patch stitched to the opened body), gives the volumes the tests now hold. Against it the origin
+  port brings scx nearer on 10 of 12 cases (the box top the same either way; patch area, e.g. the cylinder end crowned G2 0.25: 2.5e-4
+  off with it, 2.2e-2 without; G1 no guide 1.8e-4 against 2.5e-3; the pentagon G1 alone 3e-8 against
+  1e-8). Every case stays inside its test's tolerance except the cylinder end G1 with no guide, 1.7e-7
+  of the pin's volume off against its 1e-7 (its wall read from the exact cylinder, its rim's pieces
+  in standard form, PF4900): that tolerance is 2e-7 now. The far-origin test now has the pin's
+  inputs (the ring 30 up with no guide at tolerance 2e-5, the square 2 up at 1e-6); the earlier port
+  had put a guide over the ring, and that variant is 1.3e-4 off at 1 m (not a pin case). On the pin's
+  inputs scx is 1.6e-5 and 4.4e-5 off at 1 m and 1 km (pin 3.0e-5, 3.5e-5) and the square 2.0e-13 and
+  2.9e-10 (the pin's to the digit); with the origin port off the ring is 7.3e-3 off at 1 m. Costs:
+  the fill code is the same as 0adcb302d9's and nothing it calls changed on main since, so the
+  figures above stand.
 ## PF2936 slice 1 as built (12-16, area-pole-touch-1): a capsule whose ball poles sit at the touch opens as one turned does
 
 - Case: a block 20 x 20 x 10 less a capsule (rod r 2 along x from 5 to 15, a ball r 2 at each end), its top ruling `d`

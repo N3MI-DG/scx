@@ -921,21 +921,40 @@ fn a_crown_that_misses_its_point_or_has_no_room_is_refused() {
 }
 
 /// A fill is the same wherever the loop is (the pin's #2501467, its test
-/// `a_fill_far_from_the_origin_is_the_fill_near_it_moved`): the circle's quarters G1 to an
-/// upright wall and the flat square through a point over it, built about the origin and again
-/// a metre and a kilometre away, are the same surfaces moved. Solved about the world origin,
-/// the pin's far tube ends came out 0.005 mm and 7 mm off.
+/// `a_fill_far_from_the_origin_is_the_fill_near_it_moved`, its inputs): the tube end 30 up,
+/// the circle's quarters G1 to an upright wall with no guide (tolerance 2e-5), and the square
+/// 2 up through a point over it (tolerance 1e-6), built about the origin and again a metre and
+/// a kilometre away, are the same surfaces moved. Solved about the world origin, the pin's far
+/// tube ends came out 0.005 mm and 7 mm off.
 #[test]
 fn a_fill_far_from_the_origin_is_the_fill_near_it_moved() {
+    let at_tol =
+        |sides: &[PatchSide], st: &mut MatchedStationsFn<'_>, points: &[Point3], tol: f64| {
+            let spec = IsoSpec {
+                tol,
+                angle_tol: ANGLE,
+                corner_turn: 1f64.to_radians(),
+                points,
+                crown: 0.0,
+                arcs: ArcForm::Exact,
+            };
+            iso_fill(
+                sides,
+                st,
+                &spec,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+        };
     let fill_at = |shift: Vec3, guided: bool| -> scx_make::Made<scx_make::IsoFaces> {
         if guided {
-            let c = flat_square().map(|p| p + shift);
+            let c = flat_square().map(|p| p + Vec3::new(0.0, 0.0, 2.0) + shift);
             let sides: Vec<PatchSide> = (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect();
             let point = Point3::new(5.7, 4.6, 3.0) + shift;
             let mut st = plain(&sides);
-            fill(&sides, &mut st, &[point]).unwrap()
+            at_tol(&sides, &mut st, &[point], 1e-6)
         } else {
-            let centre = Point3::ORIGIN + shift;
+            let centre = Point3::new(0.0, 0.0, 30.0) + shift;
             let sides: Vec<PatchSide> = (0..4)
                 .map(|k| {
                     let a = f64::from(k) * FRAC_PI_2;
@@ -966,7 +985,7 @@ fn a_fill_far_from_the_origin_is_the_fill_near_it_moved() {
                     })
                     .collect())
             };
-            fill(&sides, &mut st, &[centre + Vec3::new(0.0, 0.0, 5.0)]).unwrap()
+            at_tol(&sides, &mut st, &[], 2e-5)
         }
     };
     let surface = |m: &scx_make::Made<scx_make::IsoFaces>, f: FaceId| {
