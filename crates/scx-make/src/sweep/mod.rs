@@ -64,6 +64,7 @@ mod cornered;
 mod merged;
 pub(crate) use cornered::stitched_face;
 mod gap;
+mod in_plane;
 mod placed;
 mod started;
 pub use placed::{
@@ -288,6 +289,12 @@ pub enum LawFault {
         /// Where.
         stop: Stop,
     },
+    /// The plain sweep's path runs in the profile's own plane all the way (within the
+    /// zone), the profile off the path: carried along it, the profile stays in that plane
+    /// and sweeps no volume (PF5046, the pin adapter's `in_path_plane_check`, #29057). A
+    /// profile the path starts in is [`LawFault::Crossing`], as the pin's `turning_check`
+    /// answers it first.
+    InPathPlane,
 }
 
 impl LawFault {
@@ -303,6 +310,7 @@ impl LawFault {
             Self::AlongDirection { .. } => "along_direction",
             Self::Rail { .. } => "rail",
             Self::RailsMeet { .. } => "rails_meet",
+            Self::InPathPlane => "in_path_plane",
         }
     }
 }
@@ -335,6 +343,10 @@ impl fmt::Display for LawFault {
             Self::RailsMeet { stop } => write!(
                 f,
                 "a rail meets the path, or the two rails meet, at {stop}: the profile shrinks to nothing"
+            ),
+            Self::InPathPlane => write!(
+                f,
+                "the path runs in the profile's own plane, the profile off the path: carried along it, the profile stays in that plane and sweeps no volume"
             ),
         }
     }
@@ -1394,7 +1406,9 @@ fn screwed(
 ///   its tangent and its plane neither crosses the path (a plane that does carries the profile
 ///   back to the start, KC-2) nor, along a smooth open path, holds the start (a profile tilted
 ///   there is carried from where it lies, refused [`Refusal::Law`] crossing where a piece
-///   carries it along its own plane or across it both ways, PF1046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
+///   carries it along its own plane or across it both ways, PF1046, and
+///   [`LawFault::InPathPlane`] where the whole path runs in the plane of a profile it does not
+///   start in, PF5046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
 ///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
@@ -1459,16 +1473,22 @@ pub fn sweep_joined(
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let reads = |f: &PathFrame| lawless_parallel(f) || *f == PathFrame::Shaped(Shape::PLAIN);
-    if (reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)))
+    let made = if (reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)))
         && let Some(m) = merged::merged(profile, joins)?
     {
-        let made = joined_region(&m.region, &m.joins, plane, path, frame, cx)?;
-        return Ok(Made {
+        joined_region(&m.region, &m.joins, plane, path, frame, cx).map(|made| Made {
             body: made.body,
             faces: merged::named(made.faces, &m.from),
-        });
+        })
+    } else {
+        joined_region(profile, joins, plane, path, frame, cx)
+    };
+    // the plain sweep's crossing refusal of a path in the profile's own plane, named (PF5046)
+    if *frame == PathFrame::Shaped(Shape::PLAIN) {
+        let zone = cx.doc.resolution().zone().mm();
+        return made.map_err(|e| in_plane::named(e, profile, plane, path, zone));
     }
-    joined_region(profile, joins, plane, path, frame, cx)
+    made
 }
 
 /// The gap a sweep path's pieces are read as arcs about one axis within: the pin's

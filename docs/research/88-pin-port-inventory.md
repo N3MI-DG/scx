@@ -133968,6 +133968,28 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
 - SolidCraft [131]: the vertex the test wants is where the junction's slit (not an operand of the flat's union) meets the arc. The flat's DXF now splits its outline at the slits' ends (adapter, swap-time doc "sc-911 G1"), green on the fork.
 - Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
 - sampled: none. retries: none. pin-shape: none.
+## PF4976 as built (12-16)
+
+Pin #31523 (solidcraft#29710): a closed inward shell of a block with a threaded post narrower than two walls. scx
+refused it `Faces(Surface(Screwed(Fold)))`: the flank's offset folds, and that refusal never reached the thin-feature
+route, whose certificate also took no procedural face. Ported:
+
+- `thin_features::shell_brep` / `refused_for_a_thin_feature` (`Folds`): a screw flank's fold, with no face open, goes
+  to `scx_offset::thin::shell_without_pins` (`shell::screw_folds`); the pin's own retry, noted `Owed::PinRetry`.
+- `consumed::hull` for the sweep's own net: a procedural face is read by its net over its uv box, each hull point
+  widened by `Procedural::net_pad` (the net's certified gap from the definition).
+- `consumed::boundary_before`, `one_way`, `boundary_hull`: where the net's depth below the base is monotone along one
+  parameter (neighbours of one weight stepping one way beyond `gamma(32)` rounding), the face's floor is read from
+  its edges (`thin::boundary_floor`), less twice the pad. The flank running out on the block's top no longer
+  reads as reaching below it.
+- `feature_from` (concave edges between non-planes): already covered, scx's walk crosses every edge but the base's.
+  `take_off`'s cap choice and room-test skip: replaced, scx takes off by the width certificate and `delete_faces`.
+
+Test: scx-paths `probe_thread_shell::a_threaded_post_narrower_than_two_walls_stays_solid` (the pin's test: plain and
+threaded, top at z = 0, 40, 350, 1000; volume = part less 40.8^2 x 20.8, 6 faces more, 2 shells, Full-clean) and
+`a_thread_that_goes_on_below_the_foot_is_still_refused_or_built_sound`. Not ported here: the same `boundary_before`
+in `scx_offset::consumed::protrusion` (the pin's `beyond_shoulder` serves both routes; scx's consumed route has no
+case needing it yet). sampled: none. pin-shape: none. forgone: none.
 
 ## PF4911 as built (12-16, area-pinched-wall-1): rounds through a point where their wall has no height, in turns (pin #27832)
 
@@ -134116,3 +134138,10 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
 - **Pin.** docs/12 `check-passes-a-slit` (scx is right; no row).
 - **SolidCraft.** `bad()` in [118]/[119] (and the other readers of `STEP_BLOCK_EDGE_OFF_ITS_FACE` that want a body the check fails) can read `scx_check::faulty::STEP_BLOCK_WITH_A_SLIT`; the kept check then fails it with the slit.
 - pin functions: none. retries: none. slow-downs: none. sampled: none. solidcore bugs: `check-passes-a-slit` (docs/12). pin-shape: none. forgone: none.
+## PF5046 as built (12-16)
+
+- The plain sweep's `LawFault::Crossing` refusal gets a typed reason, `LawFault::InPathPlane` ("in_path_plane"), for a profile off the path in the plane the whole path runs in: carried along it, the profile stays in that plane and sweeps no volume. The pin's adapter refused this up front with its own words (`kernel-solidcore` `smlib_sweeps::in_path_plane_check`, #29057, after `turning_check`); scx decides the refusal as before (the oblique walls' one-way crossing test) and `sweep::in_plane::named` only names it, in `sweep_joined` for `Shape::PLAIN`. No outcome changes: a case main builds is never read.
+- The test is in closed form against the resolution's zone, not the pin's 32 samples a segment at sine 1e-6: every point of the path within the zone of the plane through its start parallel to the profile (a line's ends; an arc's height `k + c cos t + s sin t` at its ends and its extremes `atan2(s, c) + j pi`; a helix never). A path that starts in the profile (its start within the zone of the plane and not proved outside the region by `Region::classify`) keeps `LawFault::Crossing`, the pin's `turning_check` order.
+- Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
+- Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
+- sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.

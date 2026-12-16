@@ -710,6 +710,19 @@ pub(crate) fn hollow(
             };
             return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
         }
+        // A screw flank's offset folds (a thread on a post the wall reaches through): with no
+        // face open the pin takes its thin features off and shells what is left
+        // (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature` reads `Folds`;
+        // #31523). The pin's own retry: Owed::PinRetry.
+        Err(e) if opened.is_empty() && t < 0.0 && screw_folds(&e) => {
+            return match shell_without_pins(body, &opened, thickness, cx)? {
+                Some(done) => {
+                    cx.scratch.owe(Owed::PinRetry, None);
+                    Ok(done)
+                }
+                None => Err(wall(e, thickness, body)),
+            };
+        }
         Err(e) => return Err(wall(e, thickness, body)),
     };
     // A cone's apex the wall moves away from its axis is capped by the ball about it (the
@@ -1233,6 +1246,20 @@ fn reshapes(e: &OffsetError) -> bool {
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. }
             )))
+    )
+}
+
+/// Whether the offset's refusal is a screw sweep's offset reaching a focal fold of its flank
+/// (the pin's `OffsetFailure::Folds`, one of `refused_for_a_thin_feature`'s causes).
+const fn screw_folds(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Faces(OffsetFacesError::Face {
+            cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Screwed(
+                scx_surface::ScrewedError::Fold { .. }
+            )),
+            ..
+        })
     )
 }
 
