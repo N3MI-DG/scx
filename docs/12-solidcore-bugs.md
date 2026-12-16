@@ -4220,3 +4220,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (no scx work).
 - Evidence: research 88, "PF4894 as built (12-16, area-cubic-cross-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `chord-line-slivers-subtract-status-1001`
+
+**solidcore's planar Boolean refuses `a - b` of two drawings of one elliptical hole whose chord lines lie deeper than its section tolerance, where it builds the same pair at other cell counts.**
+
+- Input: the PF4874 sweep (coord sweep planar-common-1): a trapezoid with the ellipse centred at (80, 0), 20 by 10, drawn as `n` cells of a 4/3-tan cubic and a chord line 2.2e-5 deep; `a` 100 cells against `b` 90 from 0.013, and `a` 128 against `b` 120 from 0.003; `a - b` at 1.887e-5.
+- Truth: `a`'s slivers between each line and the ellipse less `b`'s deeper ones, by quadrature: 100 pieces (7.963e-5) and 120 pieces thicker than the zone; 90 of the first are thicker than the section tolerance 2e-5, the other ten 1e-5 to 2e-5 thick.
+- solidcore (pin 22d4cd3e4c): `Status(1001)` on both; `a AND b` and `a OR b` build one region, and `a - b` builds at 64/72, 48/80 and 32/40 cells.
+- scx: 100 against 90 builds 90 slivers, 7.644e-5 (PF4874; the ten within the section tolerance are one edge with `b`'s, as the pin's whole-edge rule reads them); 128 against 120 is still undecided (PF4874 slice 2).
+- Row: none for the pin's refusal (no scx work beyond PF4874).
+- Evidence: research 88, "PF4874 as built (12-16, area-chorded-bool-1)".
+- Seen: pin 22d4cd3e4c.

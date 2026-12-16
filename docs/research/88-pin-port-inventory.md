@@ -133418,3 +133418,58 @@ retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none
 - Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
 - Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
 - Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.
+## PF4874 as built (12-16, area-chorded-bool-1 slice 1): chord lines deeper than xsect keep their slivers
+
+The PF4840 sweep (coord sweep planar-common-1: a trapezoid with the ellipse centred at (80, 0), 20 by 10, drawn as `n`
+cells of a 4/3-tan cubic and a chord line `sag` deep, two drawings against each other) left 13 cases at sag 2.2e-5 that
+scx refused undecided and the pin builds. One cause in all 13: a line of one drawing whose ends lie on the other's
+cubic and whose middle lies 2.2e-5 inside it, past the section tolerance 2e-5, bounds a sliver. The pin keeps it
+(`boolean_2d`: `test_and_split_two_edges` splits the cubic where the line's ends lie on it, `common_edges` leaves the
+two edges apart as they part by more than `xsect_tol_3d`). scx draws the cubic by its 24 even chords, whose sag there
+is about 5e-5, deeper than the sliver: the chain ran within the zone of the line's middle (no point test decides it),
+and where an even cut lay within the zone of the line it glued the two there and cut the sliver short (4% of the area
+lost on 64 x 72 before the second rule below).
+
+Ported in scx-planar `boolean.rs` `below_lines` (called from `chord_cuts` for chorded curves): for each line of the
+other operand with an end on the curve within the zone and its middle past xsect of it, the curve is cut at its own
+point below the line's middle, and its even cuts within the zone of the line's interior are left out (the pin's curve
+has no vertex there). The answer's runs are restored from the chords' origins as before. No layering: scx had no route
+for these (it refused).
+
+| case (sag 2.2e-5) | main | branch | pin | truth (quadrature) |
+|---|---|---|---|---|
+| 64 x 72 / 0.037 `a - b` | Undecided | 64, 5.435678e-5 | 64, 5.435665e-5 | 64, 5.435802e-5 |
+| 48 x 80 / 0.2 `a - b` | Undecided | 48, 4.076754e-5 | 48, 4.076748e-5 | 48, 4.076851e-5 |
+| 32 x 40 / 0.05 `a - b` | Undecided | 32, 2.718110e-5 | 32, 2.717832e-5 | 32, 2.717901e-5 |
+| 100 x 90 / 0.013 `a - b` | Undecided | 90, 7.644e-5 | Status(1001) | 100 (90 thicker than xsect) |
+| the four above, `a AND b`, `a OR b` | Undecided | 1 region each | 1 region each | |
+| 128 x 120 / 0.003, all three ops | Undecided | Undecided | Common/Union 1, Cut Status(1001) | open: 120 slivers, 8 at straddles |
+
+Sweep (105 cases): 12 move (11 to the pin's answer, 1 the pin refuses: docs/12 `chord-line-slivers-subtract-status-1001`),
+3 stay undecided (128 x 120, a line of one drawing straddling the other's joint of its cubic and its line; open, see below), 90
+unchanged. SolidCraft G26 [45]'s 115 planar hook dumps: output identical main vs branch (115 of 115).
+
+Costs (op only, instructions:u, release, one core, best of 3; scx Sample, the chorded boolean has no Prove arm):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| [45] dump fail-0 | 2.763e9 | 2.812e9 | 3.481e10 |
+| generated 64 x 72, sag 1.4e-5 | 4.407e8 | 4.335e8 | 1.448e9 |
+| PF4746 test operands (per op of 50) | 9.30e6 | 8.98e6 | 1.74e7 |
+| PF4769 test operands, shift 6e-6 (per op of 50) | 7.66e6 | 7.64e6 | 3.37e7 |
+| 64 x 72, sag 2.2e-5, `a - b` | refused 4.17e8 | 1.380e9 | 1.815e10 |
+| 64 x 72, sag 2.2e-5, `a AND b` | refused 4.09e8 | 2.976e9 | 1.810e10 |
+| 32 x 40, sag 2.2e-5, `a - b` | refused 2.21e8 | 4.85e8 | 5.98e9 |
+
+Built cases unchanged within 2% (the middles scan is one sorted pass); the newly built ones are 6x to 13x under the pin.
+
+- Test: scx-planar `one_curve_overlap::chord_lines_deeper_than_the_section_tolerance_leave_their_slivers` (three cell
+  pairs: `a - b` piece count and area against the truth, `a AND b` = `a` less them, `a OR b` = `b` with them).
+- sampled: `below_lines` is part of the chord coincidence under Owed::ChordArrangement (same proof owed), prove arm
+  pending as before. retries: none. slow-downs: none measured over 2%. pin-shape: none. forgone: none.
+- Open (128 x 120 / 0.003): a line of one drawing straddles the other's joint of its cubic and its line. PF4840 draws
+  it through the other's joint (one curve with the other's line past it), and the chord from its end to that joint is
+  about 1.4e-5 below the other's cubic: inside the section tolerance, glued, and the sliver under the line (2.2e-5
+  deep, which the pin keeps, its split edge keeping the line) is lost or the piece is undecided. Reading lines as
+  their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
+  pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
