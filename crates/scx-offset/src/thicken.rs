@@ -1071,10 +1071,10 @@ impl Read {
                 let (mut face, mut cause) = (f, cause);
                 if let Some(mut least) = wall(&cause) {
                     for &g in group.get(i + 1..).unwrap_or_default() {
-                        if let Some(Err(c)) = check(g, h)? {
-                            if let Some(w) = wall(&c).filter(|&w| w < least) {
-                                (least, face, cause) = (w, g, c);
-                            }
+                        if let Some(Err(c)) = check(g, h)?
+                            && let Some(w) = wall(&c).filter(|&w| w < least)
+                        {
+                            (least, face, cause) = (w, g, c);
                         }
                     }
                 }

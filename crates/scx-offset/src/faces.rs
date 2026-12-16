@@ -166,10 +166,10 @@ fn least_fold<T>(
         if stop.check().is_err() {
             return OffsetFacesError::Stopped;
         }
-        if let Err(c) = make(f, along) {
-            if let Some(wall) = fold_wall(&c).filter(|&w| w < least) {
-                (least, face, cause) = (wall, f.id(), c);
-            }
+        if let Err(c) = make(f, along)
+            && let Some(wall) = fold_wall(&c).filter(|&w| w < least)
+        {
+            (least, face, cause) = (wall, f.id(), c);
         }
     }
     OffsetFacesError::Face { face, cause }
