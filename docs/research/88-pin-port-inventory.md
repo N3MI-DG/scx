@@ -133800,3 +133800,12 @@ revolution, minus the bite's part by tanh-sinh quadrature checked against the le
 retries: none. slow-downs: none on existing paths (new capability). sampled: none. solidcore bugs:
 `open-arc-round-past-its-wall-status-1001`. pin-shape: none. forgone: none.
 
+## PF4958 as built (12-16, area-arc-join-1)
+
+Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where two operands' arcs of one circle meet; a vertex stays only where another edge ends at the junction. This reverses PF4628's rule in `scx_planar::boolean::ring` (join pieces other than lines only when they lie on the same operand segments) back to the join by shape at a vertex nothing else of the answer meets (`single_exits`, unchanged). `Kept::curves` / `Group::curves` are gone.
+
+- Pin (22d4cd3e4c, probe of `prism::planar_regions_boolean`): keeps the vertex on every circle case run (the [131] union, notch, bump, disc with half disc, plate less a circle drawn as two arcs): docs/12 `planar-boolean-keeps-a-vertex-between-arcs-of-one-circle`. A deliberate difference: same areas, one segment fewer per junction.
+- In a regular boolean's answer, another edge ends at a vertex only at a pinch (four ends); the rule keeps those, as before.
+- SolidCraft [131]: the vertex the test wants is where the junction's slit (not an operand of the flat's union) meets the arc. The flat's DXF now splits its outline at the slits' ends (adapter, swap-time doc "sc-911 G1"), green on the fork.
+- Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
+- sampled: none. retries: none. pin-shape: none.

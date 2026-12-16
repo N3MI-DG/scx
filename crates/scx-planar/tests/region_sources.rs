@@ -194,10 +194,9 @@ fn a_hole_of_an_operand_is_named_by_its_loop() {
 }
 
 /// An ellipse arc is an exact atom (PF1378): a square over the upper half cuts the lower arc
-/// at `y = -1`; the answer keeps the whole upper arc and the lower arc's two pieces either
-/// side of the square, a vertex between the two segments' curves as the pin keeps one
-/// (`vertex::is_topological_vertex`, as a circle's arcs are): the upper arc whole, each
-/// lower piece a part.
+/// at `y = -1`; the answer's ellipse runs from one cut to the other through the whole upper
+/// arc (one curve, joined where nothing else meets, as a circle's arcs are), so it lies on
+/// both operand arcs and is all of neither.
 #[test]
 fn an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse() {
     let (ea, eb) = (4.0, 2.0);
@@ -215,9 +214,13 @@ fn an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].basis, None);
     let s = out[0].sources.as_ref().unwrap();
-    assert!(s.outer.contains(&vec![src(A, 0, Outer, 0, true)]), "{s:?}");
-    let lower = vec![src(A, 0, Outer, 1, false)];
-    assert_eq!(s.outer.iter().filter(|f| **f == lower).count(), 2, "{s:?}");
+    assert!(
+        s.outer.contains(&vec![
+            src(A, 0, Outer, 0, false),
+            src(A, 0, Outer, 1, false)
+        ]),
+        "{s:?}"
+    );
     assert!(s.outer.contains(&vec![src(B, 0, Outer, 0, false)]), "{s:?}");
     // the area: the ellipse above y = -1, pi a b less the cap below it,
     // a b (acos(y/b) - (y/b) sqrt(1 - (y/b)^2)) at y/b = 1/2
@@ -346,12 +349,11 @@ fn the_pins_clipped_merged_boundary_names_only_the_kept_region() {
     assert_eq!(outer_from(r, p(0.0, 10.0)), vec![src(A, 0, Outer, 3, true)]);
 }
 
-/// The pin's `circular_readback_pieces_never_claim_the_other_authored_half`: the two
-/// co-circular halves stay two arcs (the pin keeps the vertex between two segments' curves,
-/// `vertex::is_topological_vertex`; its answer read on this case), each naming its own half
-/// whole and never the other.
+/// The pin's `circular_readback_pieces_never_claim_the_other_authored_half`. scx joins the
+/// two co-circular halves into one circle (nothing else meets them), so its one segment
+/// names both halves, each a part: neither half is claimed whole.
 #[test]
-fn the_pins_two_half_circles_read_back_as_two_halves_each_whole() {
+fn the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves() {
     let c = p(0.0, 0.0);
     let circle = Region::new(
         vec![
@@ -372,10 +374,7 @@ fn the_pins_two_half_circles_read_back_as_two_halves_each_whole() {
     assert!((r.region.area() - 25.0 * core::f64::consts::PI).abs() < 1e-7);
     assert_eq!(
         r.sources.as_ref().unwrap().outer,
-        vec![
-            vec![src(A, 0, Outer, 0, true)],
-            vec![src(A, 0, Outer, 1, true)]
-        ]
+        vec![vec![src(A, 0, Outer, 0, false), src(A, 0, Outer, 1, false)]]
     );
 }
 
