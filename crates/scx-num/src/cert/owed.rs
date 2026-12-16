@@ -180,4 +180,5 @@ owed_kinds! {
     ExitPastEnd = 237, "exit_past_end", "solidcore::blend::fillet_intersector::FilletIntersector::compute_next_point", decision;
     CoincideBudget = 59, "coincide_budget", "solidcore::surface::bspline_coincide::certify_nurbs_full_coincidence_cancellable", decision;
     TwoPointDirect = 61, "two_point_direct", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
+    OutlineSampled = 63, "outline_sampled", "solidcore::eval::outline::stretches", pending;
 }

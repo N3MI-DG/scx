@@ -75,7 +75,7 @@ pub struct Unsupported {
 pub enum Why {
     /// A NURBS surface that is no analytic surface within the recognition accuracy: its
     /// silhouette is a traced curve. [`silhouettes`](crate::silhouettes) traces it instead
-    /// (research 74 HL4); the outline still names it until it uses the trace.
+    /// (research 74 HL4); the outline samples its edges (`outline::sampled`).
     Freeform,
     /// The face reaches infinity or has no box, so its curves have no finite extent.
     Unbounded,

@@ -130273,3 +130273,21 @@ vertex):
     undecided LoopsCross where main's section mitre was clean. The pin refuses all three
     (CalcFilletIntFillet), so they are beyond the pin.
 - Wall time: Sample 8.1 s against main's 16.0 s; Prove 25.4 s against 40.6 s.
+
+## sc911-outline slice 1 as built (12-16, area-sc911-outline-1): an edge of a freeform face is placed on the outline by the pin's samples (PF4680)
+
+**Gap.** SolidCraft's `sketch_project::tests::a_projected_spline_shows_its_ends_but_not_its_control_points` and `a_revolved_fit_spline_projects_its_outline_as_one_lean_spline_per_side` (G4 [136], [137]) project a revolved fit spline. `scx_hlr::outline` refused every edge of a face with no closed form (`OutlineUndecided::Face { why: Freeform }`), so SolidCraft's `outline_stretches` failed and fell back to the mesh.
+
+**Pin route.** solidcore-kernel `eval/outline.rs::stretches`: 32 even samples of the edge's faces' normals against the view (a face edge-on at a sample is stepped across by a hair, 1e-5 of the size), 60 bisections at each change, ends accepted within 4·max(tolerance, 1e-7) plus 1e-7 of the size, point stretches dropped.
+
+**Port.** `scx_hlr::outline::sampled` (`Edge::stretches`) is the pin's route, as written, as the Sample arm of a fork chosen up front by face kind: an edge with any face of no closed form takes it; an edge whose faces all have closed forms keeps the exact route (splitting-plane cuts). A closed-form face beside a freeform one is read by its closed form at each sample. Each sampled outline owes `Owed::OutlineSampled` (63, pending: every Proofs mode runs the sampled arm and records the debt). The Prove arm (the zeros of n·v along the edge, certified complete) is not built: on a revolution it needs the profile's tangent roots on each parallel and the revolution recognition of the unmerged sc911-sketch-2 branch, so it is not cheap.
+
+**Result.** The pod (fit spline closed on the axis): no edge on the outline in four views, as the pin. The capped pod (flat ends): the same arcs as the pin's on both cap rims in the four views, ends within 1e-6 mm (`revolve_outline` tests). `nurbs_rims_are_cut_exactly_and_freeform_faces_sampled` (scx-hlr) now expects the polynomial net's four rims whole, owing the debt.
+
+**Costs** (instructions:u, release, one core; the pod seen along -y, body building subtracted): scx 0.089G (99.0M with the outline, 10.2M without; two runs agree within 0.3%), the pin 0.242G (`Query::outline_stretches`, 688.7M with, 447.0M without, on the pin probe): scx is 2.7 times faster. Before this branch scx refused the edges.
+- retries: none.
+- slow-downs: none (main refused these edges; scx is faster than the pin, figures above).
+- sampled: `scx_hlr::outline::sampled::Edge::stretches`, `Owed::OutlineSampled` (63), pending.
+- pin-shape: none (the sampling is the Sample arm; its constants are named).
+- forgone: the Prove arm (above), PF4691 (tier L).
+- solidcore bugs: `hidden-line-sliver-missed` is carried on freeform edges (docs/12), fixed by PF4691.
