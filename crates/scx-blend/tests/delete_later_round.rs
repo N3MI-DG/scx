@@ -1,0 +1,161 @@
+// Written for solidcorex. Apache-2.0.
+//! Delete Face of an upright round a later round runs into (row `PF4855`, pin #30837):
+//! `scx_blend::delete_faces_past_later_round`. The pin's PR adds no solidcore test; these are
+//! its situations, built from the faces up, each against the body made as if the deleted round
+//! had never been there (the later round put on the sharp edges), with the pin's volumes.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::sc::b4::base::{block, chain, cut, faces, round_ask, vol, with_cx};
+use crate::sc::b4::{blend_turn, pick};
+use scx_blend::{TurnChoice, delete_faces_past_later_round};
+use scx_brep::op::WarningKind;
+use scx_brep::{Brep, Entity, FaceId};
+use scx_check::Scope;
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::vector3d::Point3;
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+/// `b` with the edges nearest `picks` rounded at `r`, mitred (SolidCraft's `fillet`).
+fn fillet(b: &Brep, picks: &[Point3], r: f64) -> Brep {
+    let edges: Vec<_> = picks.iter().map(|&q| pick(b, q, 1e-3).unwrap()).collect();
+    blend_turn(b, &[round_ask(edges, r)], TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body
+}
+
+fn face_near(b: &Brep, q: Point3) -> FaceId {
+    let fs: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let n = scx_bodyq::closest_to_point(b, &fs, &[], q, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
+    match n.member {
+        Entity::Face(f) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A 40 x 20 x 30 block, or the same pocket in a larger block, its bottom-front edge rounded
+/// at 5, its front-left upright at 3, and a later round of 1 along the left bottom edge
+/// running round the upright's foot: the upright round, the never-rounded body and the input.
+fn later_round_case(pocket: bool) -> (Brep, FaceId, Brep) {
+    let base = if pocket {
+        let outer = block([-10.0, -10.0, -10.0], [50.0, 30.0, 30.0]);
+        cut(&outer, &block([0.0, 0.0, 0.0], [40.0, 20.0, 40.0]))
+    } else {
+        block([0.0; 3], [40.0, 20.0, 30.0])
+    };
+    let bottom = fillet(&base, &[p(20.0, 0.0, 0.0)], 5.0);
+    let upright = fillet(&bottom, &[p(0.0, 0.0, 15.0)], 3.0);
+    let ch = chain(&upright, &[p(0.0, 12.5, 0.0)]);
+    let input = blend_turn(&upright, &[round_ask(ch, 1.0)], TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body;
+    let round = face_near(&input, p(0.879, 0.879, 15.0));
+    let never = fillet(&bottom, &[p(0.0, 4.0, 0.101), p(0.0, 12.5, 0.0)], 1.0);
+    (input, round, never)
+}
+
+fn later_round_deletes_to_never(pocket: bool, pin_volume: f64) {
+    let (input, round, never) = later_round_case(pocket);
+    // the round alone does not come off: it ends in the later round's corner patch
+    let refused = with_cx(|cx| delete_faces(&input, &[round], cx)).unwrap_err();
+    assert!(matches!(refused, LocalError::Unsupported(_)), "{refused:?}");
+    let done = with_cx(|cx| delete_faces_past_later_round(&input, &[round], cx)).unwrap();
+    let b = &done.body;
+    assert!(
+        with_cx(|cx| scx_check::check(b, cx, Scope::Full))
+            .unwrap()
+            .is_clean()
+    );
+    assert_eq!(faces(b), faces(&never));
+    let (got, want) = (vol(b), vol(&never));
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    assert!(
+        (got - pin_volume).abs() <= 1e-6 * pin_volume,
+        "{got} vs pin {pin_volume}"
+    );
+    // the round put back owes the pin's retry (RD98)
+    assert!(
+        done.report.warnings.iter().any(|w| w.kind
+            == WarningKind::Sampled {
+                owed: Owed::PinRetry
+            }),
+        "{:?}",
+        done.report.warnings
+    );
+}
+
+/// The pin's block case: 11 faces less the upright round leaves the block with the bottom
+/// round and the later round on the sharp corner, 10 faces.
+#[test]
+#[ignore = "PF4899: delete_faces refuses the later round off (GapDoesNotClose TangentNeighbours); the pin builds it"]
+fn an_upright_round_comes_off_through_a_later_round_on_a_block() {
+    later_round_deletes_to_never(false, PIN_BLOCK);
+}
+
+/// The same inside a pocket (the rounds concave).
+#[test]
+#[ignore = "PF4899: delete_faces refuses the later round off (GapDoesNotClose TangentNeighbours); the pin builds it"]
+fn an_upright_round_comes_off_through_a_later_round_in_a_pocket() {
+    later_round_deletes_to_never(true, PIN_POCKET);
+}
+
+/// Without the later round the round comes off by its neighbours alone, the first route, as
+/// before: nothing is retried.
+#[test]
+fn an_upright_round_without_a_later_round_comes_off_by_its_neighbours() {
+    let outer = block([-10.0, -10.0, -10.0], [50.0, 30.0, 30.0]);
+    let pk = cut(&outer, &block([0.0, 0.0, 0.0], [40.0, 20.0, 40.0]));
+    let bottom = fillet(&pk, &[p(20.0, 0.0, 0.0)], 5.0);
+    let input = fillet(&bottom, &[p(0.0, 0.0, 15.0)], 3.0);
+    let round = face_near(&input, p(0.879, 0.879, 15.0));
+    let done = with_cx(|cx| delete_faces_past_later_round(&input, &[round], cx)).unwrap();
+    assert_eq!(faces(&done.body), faces(&bottom));
+    let (got, want) = (vol(&done.body), vol(&bottom));
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    assert!((got - PIN_POCKET_UPRIGHT).abs() <= 1e-6 * got, "{got}");
+    assert!(done.report.warnings.iter().all(|w| w.kind
+        != WarningKind::Sampled {
+            owed: Owed::PinRetry
+        }));
+}
+
+/// A notch cut through the upright round's top before the later round: the later round's
+/// corner patch is beside it, but with the round gone the selection does not come off either.
+/// The pin refuses it by its corner-patch refusal ("ends in face …, the corner of a round made
+/// after it"), and so does this.
+#[test]
+fn a_notched_upright_round_is_refused_by_the_later_round() {
+    let blk = block([0.0; 3], [40.0, 20.0, 30.0]);
+    let bottom = fillet(&blk, &[p(20.0, 0.0, 0.0)], 5.0);
+    let upright = fillet(&bottom, &[p(0.0, 0.0, 15.0)], 3.0);
+    let notched = cut(&upright, &block([-1.0, -1.0, 15.0], [2.0, 2.0, 20.0]));
+    let ch = chain(&notched, &[p(0.0, 12.5, 0.0)]);
+    let input = blend_turn(&notched, &[round_ask(ch, 1.0)], TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body;
+    let round = face_near(&input, p(0.879, 0.879, 10.0));
+    let past = with_cx(|cx| delete_faces_past_later_round(&input, &[round], cx)).unwrap_err();
+    assert!(
+        matches!(
+            past,
+            LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LaterRoundCorner { by, .. }))
+                if by == round
+        ),
+        "{past:?}"
+    );
+}
+
+// The pin's volumes (kernel-solidcore at 22d4cd3e4c, `delete_faces`): the block and pocket
+// cases' results, and the pocket's upright alone; each the never-rounded body's to 1e-10.
+const PIN_BLOCK: f64 = 23_780.568_953_354;
+const PIN_POCKET: f64 = 72_219.431_046_646;
+const PIN_POCKET_UPRIGHT: f64 = 72_214.601_836_602_6;

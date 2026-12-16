@@ -1206,38 +1206,19 @@ fn discs_overlap(r1: f64, r2: f64, d: f64) -> f64 {
 ///
 /// A notch 20 degrees from the seam leaves the seam on the rim (the arc between them is
 /// longer than what the notch took), so the body is built to that closed form. One 9 degrees
-/// from it grows over the seam's top end: the arc between them has its ends passed, and the
-/// seam's end is named in the refusal (`SeamPassed { vertex }`) on either side of the seam.
+/// from it grows over the seam's top end: the first try is refused (`SeamPassed`), and the
+/// wall is tried again with its seam turned clear of the notch, its new surface with it (the
+/// pin's `Attempt::SeamsTurnedClear`, row PF4886): built to the same closed form on either
+/// side of the seam, as the pin's #23976 hollows the notched cylinder at every angle.
 #[test]
-fn a_notch_grown_over_a_seams_end_names_that_end() {
+fn a_notch_grown_over_a_seams_end_builds_with_the_seam_turned_clear() {
     let want = PI * 81.0 * 50.0 - 10.0 * discs_overlap(9.0, 2.2, 10.0);
-    let b = notched(&[20.0]);
-    let done = replace(&b, &offset_walls(&b)).unwrap();
-    close(vol(&done.body), want);
-    assert_eq!(class(&done.body), Class::Solid);
-    for at in [9.0, -9.0, 7.0, -11.0] {
+    for at in [20.0, 9.0, -9.0, 7.0, -11.0] {
         let b = notched(&[at]);
-        let e = replace(&b, &offset_walls(&b)).unwrap_err();
-        let LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::SeamPassed { vertex })) = e
-        else {
-            panic!("notch at {at}: {e:?}");
-        };
-        // the seam's end on the rim: its edge is the one the wall uses twice, and the vertex
-        // is at x = 10 on the top
-        let p = b.vertex(vertex).unwrap().point();
-        assert!(
-            p.distance(Point3::new(10.0, 0.0, 50.0)) < 1e-9,
-            "notch at {at}: {p:?}"
-        );
-        assert!(
-            b.edges().any(|x| {
-                x.ends().contains(&vertex) && {
-                    let mut on = x.fins().map(|f| f.face);
-                    matches!((on.next(), on.next(), on.next()), (Some(f), Some(g), None) if f == g)
-                }
-            }),
-            "notch at {at}: the vertex is no seam's end"
-        );
+        let done =
+            replace(&b, &offset_walls(&b)).unwrap_or_else(|e| panic!("notch at {at}: {e:?}"));
+        close(vol(&done.body), want);
+        assert_eq!(class(&done.body), Class::Solid, "notch at {at}");
     }
 }
 

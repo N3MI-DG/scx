@@ -638,3 +638,45 @@ pub fn nurbs_twin_but(body: &Brep, keep: &[FaceId]) -> Brep {
     );
     t.body
 }
+
+/// The square sheet [0, 2] x [0, 2] in z = 0, its one face's both sides the outside: the face
+/// and its four free edges, from (0, 0) round counter-clockwise.
+pub fn square_sheet() -> (Brep, FaceId, Vec<EdgeId>) {
+    let doc = Document::default();
+    let mut draft = Draft::new();
+    let outside = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+    let v: Vec<_> = corners
+        .iter()
+        .map(|c| {
+            draft
+                .add_vertex(VertexRecord::new(Point3::new(c[0], c[1], 0.0)))
+                .unwrap()
+        })
+        .collect();
+    let edges: Vec<_> = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let (p, q) = (Point3::new(a[0], a[1], 0.0), Point3::new(b[0], b[1], 0.0));
+            draft
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                    [v[i], v[(i + 1) % 4]],
+                ))
+                .unwrap()
+        })
+        .collect();
+    let surface = Surface::Plane(Plane::new(Frame::WORLD));
+    let ring: Vec<_> = edges.iter().map(|&e| (e, Sense::Forward)).collect();
+    let loops = draft.exact_loops(&surface, &[ring], &doc).unwrap();
+    let face = draft
+        .add_face(FaceRecord::new(surface, [outside, outside], loops))
+        .unwrap();
+    let sheet = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (sheet, face, edges)
+}

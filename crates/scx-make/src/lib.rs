@@ -42,8 +42,8 @@ mod extrude;
 mod face;
 mod face_nurbs;
 // MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
-use scx_brep::op::{Outcome, Warning, marked};
-use scx_brep::{Brep, Changes};
+use scx_brep::op::{Outcome, Warning, WarningKind, marked};
+use scx_brep::{Brep, Changes, Entity, RegionId};
 use scx_surface::frames;
 use std::borrow::Cow;
 pub mod loft;
@@ -260,9 +260,24 @@ impl<R: Record> Outcome for Made<R> {
 
     /// The record's warnings ([`Record::warnings`]) with the body's Sampled and Decided
     /// records read off it ([`marked`]), as [`Done::new`](scx_brep::op::Done::new) gives an
-    /// operation's: built when asked, one pass over the body's edges and vertices.
+    /// operation's: built when asked, one pass over the body's edges and vertices. A record
+    /// that names nothing left out while its body records features left out
+    /// ([`Brep::removed`]: a face's side thinner than the resolution, PF4835) gives one
+    /// [`WarningKind::FeatureRemoved`] per record, on the outside region (the body as a
+    /// whole), so no removal goes unwarned.
     fn warnings(&self) -> Cow<'_, [Warning]> {
-        Cow::Owned(marked(self.faces.warnings().to_vec(), &self.body))
+        let mut given = self.faces.warnings().to_vec();
+        let named = given
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+        if !named {
+            let outside = Entity::Region(RegionId::OUTSIDE);
+            given.extend(self.body.removed().iter().map(|r| Warning {
+                entity: outside,
+                kind: WarningKind::FeatureRemoved { how: r.how },
+            }));
+        }
+        Cow::Owned(marked(given, &self.body))
     }
 
     fn into_body(self) -> Brep {
