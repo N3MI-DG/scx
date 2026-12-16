@@ -130999,3 +130999,24 @@ Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and 
 PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4724 slice 1 as built (12-16, move-blendsolve-3): spline walls stand upright
+
+Bucket b1 of the Sample census (9 cases refused `blend_mitre` under Sample where Prove and the pin build). Traced: under
+Sample the turn mitre follows the pin's upright gate (`section_pair`, decision site TwoPointDirect), and scx's `upright`
+lacked the pin's `BSpline` arm of `upright_round` (`blend_corner/section_mitre.rs`): a wall written as an extrusion's net
+(`SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` at scale 1) stands upright in the pin. So scx read the spline walls
+as leaning, took the two-point trace (no rib) and then the intersector, which refused (`Untraced` at the rails' tangent
+crossing, `Unresolved` 9e-6 across). The arm is ported: `turn::net_extrusion`, degree 1 with two points in exactly one
+direction, every ruling's translation within the pin's `100 EFF_ZERO (1 + |S(min)| + |S(max)|)` of the first
+(`NurbsSurface::extrusion_within`, no new recognition). Those turns now take the section mitre under Sample, as in the pin
+and as Prove already did.
+
+- Moved under Sample: fillets 3779-fillet-all-spline-spans#3; pin tests pt-1e2d8e1f, pt-5a695c98, pt-79c0cfdf,
+  pt-a07a0ddc (built, as Prove); pt-a3ca5c9d built (owed RailMeetings where Prove owes MitreNet, same rank).
+- Not moved (other causes): pt-c74a6bf1 and pt-df526fda (a loft's walls, not extrusions; the pin's gate turns them away
+  too: two-point trace finds no rib at one vertex, the intersector `Untraced`), 16936 r5#7 (another mitre route).
+- Test: unit `a_net_swept_straight_is_an_extrusion_to_the_pins_tolerance` (turn.rs). The corpus cases are in the count
+  files (Sample census, CI job sample-census).
+- retries: none. slow-downs: none added (one more match arm; the net test reads two corners and the rulings once per
+  turn on a NURBS wall). sampled: none new (the section mitre's own sites). pin-shape: none.
