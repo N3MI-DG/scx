@@ -884,7 +884,7 @@ fn spline(degree: usize, points: &[Point3]) -> Piece {
     #[allow(clippy::cast_precision_loss)]
     knots.extend((1..=inner).map(|k| k as f64 / (inner + 1) as f64));
     knots.extend(vec![1.0; degree + 1]);
-    let net = scx_nurbs::NurbsCurve::new(
+    let net = NurbsCurve::new(
         scx_nurbs::KnotVector::new(degree, knots).unwrap(),
         points.iter().map(|q| q.to_array()).collect(),
         None,
@@ -920,7 +920,7 @@ fn a_flat_spline_is_strips_between_its_folds() {
     let got = sweep(std::slice::from_ref(&s), UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(got.len(), 5, "a line, three strips, a line: {got:?}");
     assert!(got.iter().all(|w| matches!(w.surface, Surface::Plane(_))));
-    let r = fmath::sqrt(17500.0) / 700.0;
+    let r = 17500.0_f64.sqrt() / 700.0;
     let (f1, f2) = (0.5 - r, 0.5 + r);
     holds_part(&got[1], &s.curve, 0.0, f1, Vec3::Z);
     holds_part(&got[2], &s.curve, f1, f2, Vec3::Z);
@@ -959,7 +959,9 @@ fn a_flat_arcs_rational_form_sweeps_as_the_arc() {
     assert_eq!(by_form.len(), 4, "{by_form:?}");
     for (x, y) in by_arc.iter().zip(&by_form) {
         let ((o1, n1, v1), (o2, n2, v2)) = (strip_axes(x), strip_axes(y));
-        assert!(o1.distance(o2) < 1e-12 && (n1 - n2).length() < 1e-12 && (v1 - v2).length() < 1e-12);
+        assert!(
+            o1.distance(o2) < 1e-12 && (n1 - n2).length() < 1e-12 && (v1 - v2).length() < 1e-12
+        );
         let (w1, w2) = (x.v.unwrap(), y.v.unwrap());
         assert!((w1.max() - w2.max()).abs() < 1e-12, "{w1:?} {w2:?}");
     }
@@ -1019,14 +1021,16 @@ fn a_flat_polyline_turns_back_at_its_knots() {
 fn the_nurbs_plane_route_is_the_flat_bound() {
     let reach = boxed(p(-40.0, -40.0, -40.0), p(80.0, 40.0, 80.0));
     let tilted = |e: f64| {
-        let pts = [(-5.0, 10.0), (70.0, 25.0), (-30.0, 30.0), (45.0, 35.0)].map(|(x, z)| p(x, e * z, z));
+        let pts =
+            [(-5.0, 10.0), (70.0, 25.0), (-30.0, 30.0), (45.0, 35.0)].map(|(x, z)| p(x, e * z, z));
         spline(3, &pts)
     };
     let s = sweep(std::slice::from_ref(&tilted(1e-17)), UnitVec3::Z, &reach, RES).unwrap();
     assert_eq!(planes(&s).len(), s.len(), "{s:?}");
     let s = sweep(std::slice::from_ref(&tilted(1e-12)), UnitVec3::Z, &reach, RES).unwrap();
     assert!(
-        s.iter().any(|w| matches!(w.surface, Surface::Procedural(_))),
+        s.iter()
+            .any(|w| matches!(w.surface, Surface::Procedural(_))),
         "{s:?}"
     );
 }

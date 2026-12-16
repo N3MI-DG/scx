@@ -716,7 +716,9 @@ fn a_flat_spline_folding_inside_the_sheet_halves_it() {
     let s = flat_cubic([[-5.0, 10.0], [70.0, 25.0], [-30.0, 30.0], [45.0, 35.0]]);
     let strips = sweep(std::slice::from_ref(&s), UnitVec3::Z, &reach(), RES).unwrap();
     assert!(
-        strips.iter().all(|w| matches!(w.surface, Surface::Plane(_))),
+        strips
+            .iter()
+            .all(|w| matches!(w.surface, Surface::Plane(_))),
         "{strips:?}"
     );
     halved(&split_flat(&[s], UnitVec3::Z).unwrap());
