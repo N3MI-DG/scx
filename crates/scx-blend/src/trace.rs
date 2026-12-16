@@ -6117,8 +6117,9 @@ fn first_near(
 /// as the peg's front edge run on up the concave arc's round, the link's own setbacks are
 /// the farther and its station is not found from them.
 ///
-/// The own feet are taken in the period of the chain's (a torus's seam: their foot read
-/// one period off sent 31207's march across the seam's copy, `trace_stalled`).
+/// The own feet are found from the chain's seeds (Newton, then the nearest foot) and taken
+/// into their period, so they continue the chain's chart: a foot read one period off sent
+/// 31207's march across the seam's copy (`trace_stalled`).
 #[allow(clippy::too_many_arguments)]
 fn first_solved<S>(
     tracer: &Tracer<'_>,
@@ -6137,12 +6138,13 @@ fn first_solved<S>(
         let each = tracer.blend.supports().iter().zip(nears).zip(reading.faces);
         for (((s, near), face), slot) in each.zip(&mut first) {
             budget.charge(1)?;
+            // Newton from the chain's seed, so the foot continues its chart: on a surface
+            // extended past its period (a revolve's NURBS on `v` in [-1, 2]) the nearest foot
+            // may lie one period off the chain's (31207, `trace_stalled`)
             let foot = s
                 .surface()
-                .invert(near, Some(*slot), None, budget, stop)
-                .map_err(|_| TraceError::NoFoot { edge: e, face })?
-                .foot()
-                .at;
+                .foot_near(near, *slot, budget, stop)
+                .map_err(|_| TraceError::NoFoot { edge: e, face })?;
             let d = s.surface().domain();
             let near_period = |x: f64, at: f64, period: Option<f64>| match period {
                 Some(q) if q > 0.0 => x - ((x - at) / q).round() * q,
