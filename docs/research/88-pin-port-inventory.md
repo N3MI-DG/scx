@@ -132044,3 +132044,74 @@ row PF4839 (X).
 - sampled: none. retries: none. slow-downs: the six cases now build (0.003G refusal -> 0.022G build, 0.31x the pin);
   refused cases do the same work as before plus one fin scan per found edge. solidcore bugs: none. pin-shape: none.
   forgone: none.
+## shell-inward-1 port slice 1 as built (12-06): PF2414, the rounded holed block shells inward by 2
+
+- **What:** `scx-offset` `shell` of the PF2410 body (the holed block, every edge rounded 1) by -2 builds. It refused `BlendSideUnextended { face 11, extension_not_exact }` (PF2431's named refusal) on main. Two changes, both in `scx-local`:
+  - `delete::continue_blend` grows a band's blend side along its spine only (`u`, the box's first two sides, `scx_surface::extend_sides_over_by`), by the body's size as before. Across its section the face already runs foot to foot: its junctions' spokes are its rails, so the band meets it on the cap between them. Grown across by the body's size, the r1 round's section was refused (workable only to about 2.7). What the growth owes (`Owed::SurfaceClosure`, the pin's sampled closure test, as on every side the extended closure grows; any `Owed::PinRetry` from the spine growth) goes into `Work::owed` and is noted on the operation after the plan, not refused. `DeleteUnsupported::BlendSideOwed` is removed (it refused every grown blend side, since the growth always owes the closure test; the Prove|Sample rule of 12-12 marks sampled results instead of refusing them).
+  - `replace::Work::trace_with` traces a blend's placed net in place of the procedural blend (`net_of_blend`, `Procedural::exact_net`: the blend's points are its net's exactly, on the same parameters). The general method reads no procedural surface (`SsiError::Procedural`), and the band's section of the grown round with the cap failed there next.
+- **Result:** 64 faces (the pin's 64). Cavity 1784.6930688871 under Prove and 1784.6930775611 under Sample, against the pin's (45f4a1dfd5) 1784.6930194884: 2.8e-8 and 3.3e-8 apart, relatively. Shell volume 3641.1700162897 (pin 3641.1700656855). Full check clean under both.
+- **Route:** the pin's shell does not delete the collapsed rounds; its offset executive mates the faces beside a collapsed face across it (WR-346, `offset_executive/p2.rs`), each offset surface extended by `record_extension_reach`'s margin. scx's route (`crate::drop`: delete the collapsed rounds, offset, Boolean) is the ledger's `replaced` form of that; this slice makes it close here rather than port the executive's mating. The pin's own delete (`ext_surface_rebuild`) grows a side on all four sides by twice the loop's box and refuses when that is refused.
+- **Tests:** `scx-offset` `holed_block_reblend::the_rounded_holed_block_shells_inward_by_2` now asserts the build under Prove and Sample (cavity within 1e-7 of the pin's, 64 faces, Full clean) in place of the refusal it pinned. Removed: none.
+- **Costs** (instructions:u, one core, best of 3; op = shell run less the load-only run): scx (dev profile, opt-level 2 with debug assertions on, so scx reads high) Prove 13.77e9, Sample 12.29e9; the pin (release) 46.06e9 (48.83e9 less 2.77e9); main refused at 21.9e9 (SD372, 12-12).
+- **sampled:** `scx-local/src/delete.rs` `continue_blend`, `Owed::SurfaceClosure` (existing tag, the pin's `base_is_closed`), arms: as the extended closure's growth (pending), cases: the holed block. **retries:** none new (the spine growth's existing RD4 back-off may note `Owed::PinRetry`; it did not run here). **slow-downs:** none (a refusal became a build, under the pin's cost). **solidcore bugs:** none. **pin-shape:** none.
+
+## PF2792 as built (12-16, area-sweep-planar-1): a NURBS piece in a plane that holds the sweep is plane strips
+
+- **Row.** PF2792 (tier P, from PF2694): `curve_sweep::sweep` sent a NURBS piece (and a
+  parabola's or hyperbola's exact form) lying in a plane that holds the sweep direction to
+  `extruded`. `Extrusion::new` reads no flat case for a NURBS generator, so it built the
+  extrusion, folded where the curve's tangent runs along the sweep (`S_u x S_v = 0` on that
+  ruling, the normal turning over across it). Still so on main a57d32bc.
+- **The pin.** `geom::curve_sweep::extruded_rows` translates every such piece's Bezier along
+  the sweep, so it writes the same folded patch, and Split Face (SolidCraft's
+  `kernel-solidcore` `curves3d_tool` + `split_faces_with_map`) hands it to SMLib. On a block
+  top `[0, 40] x [0, 30]` at `z = 20` split by a Bezier in `y = 15` swept along `+z`, the pin
+  halves the top (600 and 600, SMLib Valid) for a cubic folding twice inside the top
+  (control `(x, z)`: `(-5, 10)`, `(70, 25)`, `(-30, 30)`, `(45, 35)`), a monotone cubic and a
+  quadratic folding outside it. Its only test of its own here is the no-area refusal (all
+  control points on a line along the sweep).
+- **Route.** Decided up front from the net (`nurbs_piece`): `flat_across` finds the plane
+  holding the sweep that every control point of the piece's net over its span lies in (within
+  16 roundings of the net's size, the extrusion's flat bound), and `fold_strips` writes one
+  chord's `line_strip` per part on which the run across, `g = C.w`, is monotone. On each
+  Bezier span `g' ` has the sign of `N' W - N W'` (exact Bernstein products of the net's
+  runs across and weights); its roots (`bernstein_roots`) and the knots (a C0 net may turn
+  back there) part the span, and consecutive pieces running the same way join into one
+  part. A piece of no run across (within the PF2694 no-area band) is left out and joins the
+  next part its way. An end part running across no more than the resolution's zone and no
+  more than its neighbour past the same fold is left out, PF2810's rule for conics (merged
+  while this was built): its band lies inside the neighbour's. Not isolated roots (a tangent along the sweep where the curve does not
+  turn back, roots closer than the finder resolves) are a typed `SweepUnsupported::Folds`.
+  A net on a line along the sweep is refused `AlongSweep`, the pin's `extruded_rows` test
+  (main built its extrusion of no area). Same point set as the pin's patch, unfolded; same
+  exactness argument as PF2694's conics. The pin's folded patch is not ported: the row
+  forbids it, and a split along it needs SMLib's handling of a degenerate ruling.
+- **Truth.** Rational form of the PF2694 arc gives the conic route's strips to 1e-12; a cubic's
+  folds at its closed-form roots `1/2 -+ sqrt(17500)/700`; a parabola folds at its vertex;
+  a degree-1 zigzag turns back at its knots and a tent joins its two spans; the rational
+  form of an arc 1e-3 rad past a fold drops the thin end as the arc route does. Block/sheet
+  splits halve the sheet (600/600, Full clean), as the pin.
+- **Tests.** scx-boolean `curve_sweep::tests`: `a_flat_spline_is_strips_between_its_folds`,
+  `a_flat_arcs_rational_form_sweeps_as_the_arc`, `a_flat_parabola_folds_at_its_vertex`,
+  `a_flat_polyline_turns_back_at_its_knots`, `the_nurbs_plane_route_is_the_flat_bound`,
+  `a_nurbs_along_the_sweep_is_refused`, `a_flat_spline_a_hair_past_a_fold_drops_the_thin_end`. scx-make `split_strip`:
+  `a_flat_spline_folding_inside_the_sheet_halves_it`,
+  `random_flat_spline_splits_build_or_refuse_by_name` (300 random flat cubics, at up to 54
+  degrees within the plane: built halves or whole, or refused by name; none a defect). No
+  pin tests to port beyond the no-area refusal (ported). No tests removed.
+- **Main before this** (same probe, `y = 15`, sweep `+z`): every case extruded. Two folds
+  inside the top: built, but the Full check finds 1 defect and 2 undecided (the folded
+  rulings). Monotone cubic and a quadratic folding outside the top: built clean.
+- **Costs** (release, one core, `instructions:u` best of 3, op = run minus a
+  load-only run; the pin's op includes SolidCraft's Split Face wrapper and SMLib):
+
+  | case | pin | main before | this branch |
+  |---|---|---|---|
+  | two folds inside | 119.2M | 753.9M (check fails) | 2.70M |
+  | monotone | 48.0M | 3.17M | 1.91M |
+  | quadratic, fold outside | 53.9M | 52.2M | 2.20M |
+  | non-flat cubic (`z = 0` plane, extruded either way) | n/a | 98.05M | 98.06M (+2.4k, the `flat_across` read) |
+
+- retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
+  none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
+  none. forgone: none.

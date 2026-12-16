@@ -18,15 +18,16 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
+use scx_local::TANGENT_ANGLE;
 use scx_local::blend::stored_supports;
-use scx_local::{DeleteUnsupported, LocalCause, LocalError, TANGENT_ANGLE};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -35,8 +36,13 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_proofs(Proofs::Prove, f)
+}
+
+fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
@@ -108,26 +114,27 @@ fn vol(b: &Brep) -> f64 {
 /// chain); a tighter enclosure of the net does not move that (row PF2475).
 ///
 /// Past the drop, the ring of rounds round the hole's rim needs the band closure over the
-/// hole's walls, two of which are procedural rounds. The band grows each by its own
-/// extension and refuses by name where it cannot: round 11's is refused as not exact (row
-/// PF2431). This test pins that refusal, and moves to the cavity's check against the pin
-/// with that row.
+/// hole's walls, two of which are procedural rounds (11 and 12, the line-to-cubic corners).
+/// The band grows each along its spine to the cap (row PF2414; across its section, past its
+/// feet, it was refused as not exact, row PF2431, and nothing reads it there) and meets the
+/// cap on the round's net, which its points are exactly. The shell then builds, under Prove
+/// and Sample alike: 64 faces, as the pin's, and a cavity of 1784.69306889 against the pin's
+/// 1784.6930194884 (2.8e-8 apart, relatively; the pin's offset of the rounds is a fitted
+/// net), Full clean.
 #[test]
 fn the_rounded_holed_block_shells_inward_by_2() {
     let b = holed_block_rounded();
     let body = vol(&b);
     assert!((body - 5_425.863_085_173_9).abs() <= 1e-8 * body, "{body}");
-    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx));
-    match made {
-        Err(OffsetError::Local(LocalError::Unsupported(LocalCause::Delete(
-            DeleteUnsupported::BlendSideUnextended { face, cause },
-        )))) => {
-            assert_eq!((face.raw(), cause), (11, "extension_not_exact"));
-        }
-        Ok(_) => {
-            panic!("the shell builds (row PF2431): check its cavity, the pin's 1784.6930194884")
-        }
-        Err(e) => panic!("{e:?}"),
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = with_proofs(proofs, |cx| shell(&b, &[], mm(-2.0), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        let cavity = body - vol(&made.body);
+        let pin = 1_784.693_019_488_4;
+        assert!((cavity - pin).abs() <= 1e-7 * pin, "{proofs:?}: {cavity}");
+        assert_eq!(made.body.faces().count(), 64, "{proofs:?}");
+        let r = with_cx(|cx| scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap());
+        assert!(r.is_clean(), "{proofs:?}: {r:?}");
     }
     // the rim round at the cubic's end is a round by its stored definition, between the cap 9
     // and round 11 (on its net) (row PF3022); its number follows the order the blend makes
