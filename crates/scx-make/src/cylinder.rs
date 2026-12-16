@@ -58,6 +58,10 @@ pub fn cylinder(
 /// Writes the wall on `surface` between the rims of `radii` at `z = 0` and `z = h`, and the
 /// two caps: the faces bottom, top, wall.
 ///
+/// Made in the pin's order (PF4812, measured by a pin probe on solidcore's cylinder and cone
+/// and SolidCraft's cylinder): the vertices on the bottom rim then the top, the edges the
+/// seam, the bottom rim then the top rim, and the faces the wall, the top then the bottom.
+///
 /// The wall's loop runs along the bottom rim, up the seam, back along the top rim and down
 /// the seam, counter-clockwise in uv over one period, so its front is the outside.
 pub(crate) fn walled(
@@ -67,10 +71,12 @@ pub(crate) fn walled(
     radii: [f64; 2],
     h: f64,
 ) -> Result<[FaceId; 3], MakeError> {
-    let (low, b) = asm.circle(*frame, radii[0])?;
     let lifted = rim(frame, h, 1.0)?;
-    let (high, t) = asm.circle(lifted, radii[1])?;
+    let b = asm.vertex(frame.origin() + *frame.x() * radii[0])?;
+    let t = asm.vertex(lifted.origin() + *lifted.x() * radii[1])?;
     let (seam, up) = asm.line(b, t)?;
+    let low = asm.circle_on(*frame, radii[0], b)?;
+    let high = asm.circle_on(lifted, radii[1], t)?;
     let wall = asm.face(
         surface,
         &[vec![
@@ -80,13 +86,13 @@ pub(crate) fn walled(
             (seam, up.reversed()),
         ]],
     )?;
-    let bottom = asm.face(
-        Surface::Plane(Plane::new(rim(frame, 0.0, -1.0)?)),
-        &[vec![(low, Sense::Reversed)]],
-    )?;
     let top = asm.face(
         Surface::Plane(Plane::new(lifted)),
         &[vec![(high, Sense::Forward)]],
+    )?;
+    let bottom = asm.face(
+        Surface::Plane(Plane::new(rim(frame, 0.0, -1.0)?)),
+        &[vec![(low, Sense::Reversed)]],
     )?;
     Ok([bottom, top, wall])
 }
