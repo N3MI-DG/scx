@@ -131000,6 +131000,37 @@ PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are n
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4757 as built (12-16, area-boss-edge-1)
+
+scx-boolean `boss_over_edge::a_boss_overhanging_a_block_edge_resolves_its_bottom_sliver` (the pin's #30393 test, ignored
+by repin-c8) differs from the pin's test in one way: its boss has its seam on the overhang's apex (seam 0), the pin's on
+the far side. On current main only over = 1e-5 (the contact tolerance) failed, `Defect(LooseSpan)` on the boss's foot
+circle; 2e-5 had been fixed meanwhile. Cause: the foot circle lies on the block's top face except a 0.004 rad gap round
+its seam vertex, which the merge holds on the block's top edge (a tangent point); stage 2's window leaves the circle's
+piece open at both ends, and the only cut on the edge (the seam vertex, t = 0 and 2 pi) lies in that gap, so `lying` had
+no rule for it. With the seam a little off the apex the same touch is cut inside the piece and `bridged` carries each
+one-open-ended piece to it.
+
+Pin probe (45f4a1dfd5, `make_cylinder` seam +X): both seams, every overhang of the test, are valid solids of volume
+60000 + 250 pi (apex at 1e-5: 8 faces, 16 edges; scx now the same). At 2e-5 with the seam at the apex the pin drops the
+sliver (8 faces); scx keeps it (9), the 12-10 sub-resolution ruling, as the other tests in the file already state.
+
+Route: the pin's interval classification (`CurveClassification::ends_on_edge` and its neighbours) is replaced in scx by
+`faceface::along_ends` / `judge` / `bridged` (ledger 16292); the fix stays in that route. `bridged` now also takes a
+closed curve's piece open at both ends: each end is carried to the cut beyond it, the way it runs, under the same gap
+tests as a one-open-ended piece (`gap_on_edge`, the old body, unchanged), and the piece becomes the loop from the touch
+back to it. Where the two ends reach two different points (seam a hair off the apex: seam vertex and tangent point),
+the stretch between them round the rest of the period must pass the same gap tests; otherwise (a bore end circle over a
+pocket top within the resolution, tangent to both sides: api_cases, CI run 1 of this branch) the piece is left to stage
+2 as before. Pieces with one open end read exactly as before; nothing is sampled.
+
+- Tests: the #30393 test un-ignored and run at both seams (apex and the pin's far side) with face counts;
+  `a_boss_touching_a_block_edge_at_its_seam_vertex_joins` (seam 0, +-1e-3, 0.6131 at 1e-5).
+- Sweep (coord notes, boss-edge-1): seams 0.0005-0.001 off the apex at overhang 1.0001e-5 to 1.001e-5 build on main
+  with an `EdgeOffFace` Full-check finding (gap = the overhang, allowed 1e-5; 8 faces, 18 edges) where the pin builds a
+  valid 8-face solid; not this slice, row asked for.
+- sampled: none. retries: none. slow-downs: none on cases that built before (the one-open-end path is the same code);
+  the newly built case is measured in the hand-back.
 ## PF4723 slice 3 / PF4707 / PF4708 as built (12-16, area-move-tess-2): the pin's flat fill (Sample arm), no drawn collapsed edge, levels lit smoothly
 
 **What differed.** The pin's display plan (`solidcore_tess::plan`, `Purpose::Display`, the plan SolidCraft draws at `display_tolerance`) fills a planar face by spade's `refine` on the boundary's CDT: constraint edges kept (never split), outer faces excluded, a 15 degree angle limit, least area `(1e-3 chord)^2`, at most as many new points as the boundary has. On the round bar (r10 h40, chord 0.0462) its caps have 94 and 96 triangles, the wall 1232, total 1422. scx filled a plane with the boundary's CDT alone (Prove: 62 triangles a cap). The `mesh()` spec route (lattice seeds, `cdt::mesh`, 3D shaping) is not the display route; the earlier reading that the caps differ by mesh seeds was wrong.

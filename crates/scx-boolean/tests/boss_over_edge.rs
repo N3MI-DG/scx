@@ -191,18 +191,41 @@ fn a_boss_overhanging_a_block_edge_by_the_tolerance_sum_is_valid() {
 }
 
 /// The pin's `a_boss_overhanging_a_block_edge_resolves_its_bottom_sliver` (#30393): a boss
-/// r 5, 10 high (its seam on +X) over a block's edge by -2e-5 to 1e-4 joins as one valid solid
-/// whose volume is the two added (they touch only at the top face). The boss's seam lies on
-/// the apex of its overhang here; the union stops on a defect (`LooseSpan` on the boss's
-/// first edge) where the pin builds.
+/// r 5, 10 high over a block's edge by -2e-5 to 1e-4 joins as one valid solid whose volume is
+/// the two added (they touch only at the top face): 8 faces up to the contact tolerance (the
+/// foot touches the side), 9 past it (the sliver under the overhang is a face of its own). The
+/// pin's boss has its seam on the far side (seam `pi` here); with the seam on the overhang's
+/// apex (seam 0) the foot circle's seam vertex is the touch, held on the block's top edge, and
+/// the window leaves the circle open either side of it (PF4757: the union stopped on
+/// `Defect(LooseSpan)` at 1e-5).
 #[test]
-#[ignore = "PF4757: the union stops on Defect(LooseSpan) with the boss's seam on the overhang's apex; the pin builds"]
 fn a_boss_overhanging_a_block_edge_resolves_its_bottom_sliver() {
     let want = 60000.0 + 250.0 * PI;
-    for over in [2e-5, -2e-5, 0.0, 1e-5, 3e-5, 5e-5, 1e-4] {
-        let label = format!("{over:e}");
-        let done = union_scaled(1.0, 5.0, 10.0, 0.0, over);
+    for seam in [0.0, PI] {
+        for over in [2e-5, -2e-5, 0.0, 1e-5, 3e-5, 5e-5, 1e-4] {
+            let label = format!("seam {seam} over {over:e}");
+            let done = union_scaled(1.0, 5.0, 10.0, seam, over);
+            passes(&done.body, &label);
+            let faces = if over > 1e-5 { 9 } else { 8 };
+            assert_eq!(done.body.faces().count(), faces, "{label}");
+            let v = volume(&done.body);
+            assert!((v - want).abs() <= 1e-9 * want, "{label}: {v} {want}");
+        }
+    }
+}
+
+/// PF4757: a boss r 5 over a block's edge by exactly the contact tolerance touches it whatever
+/// its seam: on the overhang's apex (the seam vertex is the touch), a hair either side of it
+/// (the touch inside the foot circle's edge, by its seam vertex) or well away.
+#[test]
+fn a_boss_touching_a_block_edge_at_its_seam_vertex_joins() {
+    let want = 60000.0 + 250.0 * PI;
+    for seam in [0.0, 1e-3, -1e-3, 0.6131] {
+        let label = format!("seam {seam}");
+        let done = union_scaled(1.0, 5.0, 10.0, seam, 1e-5);
         passes(&done.body, &label);
+        assert_eq!(undersides(&done.body), 0, "{label}");
+        assert_eq!(done.body.faces().count(), 8, "{label}");
         let v = volume(&done.body);
         assert!((v - want).abs() <= 1e-9 * want, "{label}: {v} {want}");
     }
