@@ -1725,6 +1725,13 @@ tests pass with it.
   than equal to the input drawing.
   - For: one curve gives one edge, so downstream faces and edges do not carry false vertices.
   - Against: an app that kept its own two-arc vertex ids sees them go.
+  - Superseded 12-16 (PF4628, SolidCraft sc-911 [131]; parity first): `boolean`,
+    `boolean_chorded` and `boolean_with_sources` keep the pin's vertex between two segments'
+    curves (`vertex::is_topological_vertex`), joining only pieces of one segment; the hole,
+    notch and half-circle tests assert the pin's answers read on them. A SolidCraft sheet
+    unfold unites two panels each holding part of one round cut and needs the vertex where
+    its junction slit meets the arc. `boolean_with_sources_points` (the sweep's bend cut)
+    still joins pieces of one curve: the sweep names a wall per profile segment.
 
 - *No canonical order of regions.* Three pin tests (`shuffled_operands…`,
   `leftmost_points…keep_one_order` ×2) asserted one output order whatever the input order.
