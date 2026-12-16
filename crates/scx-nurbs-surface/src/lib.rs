@@ -38,6 +38,8 @@
 //! - [`net_edit`]: control-point editing (PT22): the points tied in one surface
 //!   ([`NurbsSurface::net_ties`]) and across a seam ([`net_edit::seam_twins`]), points moved
 //!   to places and soft moves with a falloff;
+//! - [`net_check`]: findings on a control net for a client's hints, nearly coincident points
+//!   and uneven crease runs ([`NurbsSurface::net_findings`], the pin's `nurbs::net_check`);
 //! - [`NurbsSurface::bernstein_over`]: the Bernstein form of one polynomial piece, for the
 //!   certificates;
 //! - [`NurbsSurface::collapse`], [`NurbsSurface::collapsed`]: the directions an iso-line is
@@ -102,6 +104,9 @@ mod iso;
 mod jets;
 pub mod matching;
 mod net;
+pub mod net_check;
+#[cfg(test)]
+mod net_check_tests;
 pub mod net_edit;
 pub mod parameter_line;
 pub mod patch_tree;
