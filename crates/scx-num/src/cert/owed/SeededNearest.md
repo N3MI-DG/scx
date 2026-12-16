@@ -1,6 +1,6 @@
 The nearest points of two bodies' faces (row `PF4730`; `scx_bodyq::faces_nearest`, its arm in
 `scx-bodyq` `contact/sampled.rs`), found under `Proofs::Sample` as SolidCraft's distance finds
-them with the pin (its app adapter, `kernel-solidcore/src/distance.rs`,
+them with the pin (its app adapter, no solidcore method, so the pin method is `none`: `kernel-solidcore/src/distance.rs`,
 `body_distance_from_mesh`): from the caller's seeds (the nearest triangles of the two display
 meshes), the 128 nearest face pairs, each side's face and its edges within twice its chord of
 the seed, each pair of those settled by alternating projections (closed forms on analytic
