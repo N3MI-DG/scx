@@ -1,0 +1,278 @@
+// Written for solidcorex. Apache-2.0.
+//! A round along a wall's top edge, through the point where a ridge joined in front of the
+//! wall just reaches the top face (the pin's #27832, `issue_27832_round_past_touching_ridge.rs`,
+//! row `PF4911`). The wall is left in two plane faces that only touch at that point (it has no
+//! height there), or one face whose outline touches itself there, and five edges meet at it,
+//! two of them rounded: a vertex no corner kind builds, at any radius. The rounds either side
+//! of the point are built in turns, each ending there on the ridge's face on its side, carried
+//! on behind the wall (the pin's `pinched_wall_in_turns`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::FRAC_PI_4;
+
+use scx_blend::fit_search::{FIT_CANDIDATES, FitRefusal, largest_that_fits};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, NamedFit, Size, blend_with};
+use scx_brep::{Brep, EdgeId};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+use crate::sc::{
+    block, edge_at, extrude_xy, mm, polygon, rel, sound, union, vertex_at, vol, with_cx,
+};
+
+/// The ridge's slopes either side of its top: it rises 2 per unit of x up to x = 25, and
+/// falls 0.3 per unit past it.
+const RISE: f64 = 2.0;
+const FALL: f64 = 0.3;
+
+/// A block 60 x 20 x 30 behind the plane z = 15 (its top y = 20, its front wall z = 15),
+/// joined with a ridged prism in front of the wall (z 0 to 15): the ridge along z at x = 25,
+/// its top at y = 20 + `dy`, its faces rising [`RISE`] per unit and falling [`FALL`] per unit
+/// to x = 50, the prism's foot at y = `foot` + `dy` (the pin's `part_on`). With `dy` = 0 the
+/// ridge lies in the plane of the block's top: the wall left and right of x = 25 only touches
+/// at (25, 20, 15). With the foot 2 up the wall is one face, whose outline touches itself
+/// there; with the foot on the block's bottom (0) the prism cuts the wall in two faces.
+fn part_on(dy: f64, foot: f64) -> Brep {
+    let blk = block([0.0, 0.0, 15.0], [60.0, 20.0, 30.0]);
+    let ridge = extrude_xy(
+        polygon(&[
+            [25.0 - (20.0 - foot) / RISE, foot + dy],
+            [50.0, foot + dy],
+            [50.0, 12.5 + dy],
+            [25.0, 20.0 + dy],
+        ]),
+        vec![],
+        0.0,
+        15.0,
+    );
+    union(&blk, &ridge)
+}
+
+/// [`part_on`] with the prism's foot 2 above the block's bottom: the wall is one face.
+fn part(dy: f64) -> Brep {
+    part_on(dy, 2.0)
+}
+
+/// Points on the wall's top edge left and right of the ridge's top.
+const LEFT: [f64; 3] = [10.0, 20.0, 15.0];
+const RIGHT: [f64; 3] = [40.0, 20.0, 15.0];
+
+/// The ridge's top on the wall.
+const TOP: [f64; 3] = [25.0, 20.0, 15.0];
+
+/// Whether `s` is a plane square to z through z = 15.
+fn on_wall_plane(s: &Surface) -> bool {
+    match s {
+        Surface::Plane(p) => {
+            p.frame().z().as_vec().z.abs() > 1.0 - 1e-12
+                && (p.frame().origin().z - 15.0).abs() < 1e-9
+        }
+        _ => false,
+    }
+}
+
+/// The faces of `b` on the wall's plane z = 15 that hold the vertex at the ridge's top.
+fn wall_faces_at_the_ridge(b: &Brep) -> usize {
+    let v = b.vertex(vertex_at(b, TOP)).unwrap();
+    let mut walls = Vec::new();
+    for e in v.edges() {
+        for f in e.fins().map(|f| f.face) {
+            let face = b.face(f).unwrap();
+            if on_wall_plane(face.surface()) && !walls.contains(&f) {
+                walls.push(f);
+            }
+        }
+    }
+    walls.len()
+}
+
+/// What a round of `r` along the whole top edge (60 long, between the top and the wall, at
+/// right angles) takes off with the ridge's top in the plane of the block's top: the round's
+/// section (1 - pi/4) r^2 along the edge, less what the ridge's two faces, carried on behind
+/// the wall, keep. In the section square to the edge, with h the depth below the top and d
+/// the depth behind the wall, the round takes the square 0..r by 0..r less the quarter disc
+/// about (r, r); a ridge face falling m per unit along the edge keeps, at depth h, the length
+/// h / m of it. So it keeps (1 / m) times the section's first moment in h,
+/// r^3 / 2 - (pi r^3 / 4 - r^3 / 3) = r^3 (5/6 - pi/4), for each of the two slopes.
+fn removed(r: f64) -> f64 {
+    (1.0 - FRAC_PI_4) * r * r * 60.0
+        - r * r * r * (5.0 / 6.0 - FRAC_PI_4) * (1.0 / RISE + 1.0 / FALL)
+}
+
+/// The round of `edges` at `r`, with `opts`.
+fn round_with(
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    opts: &BlendOptions,
+) -> Result<Blended, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend_with(b, &[ask], opts, cx))
+}
+
+fn round(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Blended, InsertError> {
+    round_with(b, edges, r, &BlendOptions::default())
+}
+
+/// The pin's `the_wall_has_no_height_where_the_ridge_reaches_the_top`: the part has the
+/// vertex the issue names, five edges at the ridge's top, the wall's top edge in two pieces
+/// there.
+#[test]
+fn the_wall_has_no_height_where_the_ridge_reaches_the_top() {
+    let b = part(0.0);
+    let v = b.vertex(vertex_at(&b, TOP)).unwrap();
+    assert_eq!(v.edges().count(), 5);
+    assert_ne!(edge_at(&b, LEFT), edge_at(&b, RIGHT));
+    assert_eq!(b.faces().count(), 11);
+    assert_eq!(wall_faces_at_the_ridge(&b), 1);
+    assert_eq!(wall_faces_at_the_ridge(&part_on(0.0, 0.0)), 2);
+}
+
+/// The pin's `a_round_through_the_point_where_its_wall_has_no_height_builds`: the round
+/// through that vertex builds, at a radius the wall has room for elsewhere (0.5) and at the
+/// issue's (2), with the wall in one face or in two: one solid the full check accepts, two
+/// faces more (the two rounds; the ridge's faces are carried on in place), less the closed
+/// form's volume.
+#[test]
+fn a_round_through_the_point_where_its_wall_has_no_height_builds() {
+    for foot in [2.0, 0.0] {
+        for r in [0.5, 2.0] {
+            let at = format!("foot {foot} r {r}");
+            let b = part_on(0.0, foot);
+            let before = vol(&b);
+            let faces = b.faces().count();
+            let edges = [edge_at(&b, LEFT), edge_at(&b, RIGHT)];
+            let made = round(&b, &edges, r).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            let after = &made.done.body;
+            sound(&at, after);
+            assert_eq!(after.faces().count(), faces + 2, "{at}");
+            let rounds = made
+                .made
+                .iter()
+                .filter(|m| !matches!(after.face(m.face()).unwrap().surface(), Surface::Plane(_)))
+                .count();
+            assert_eq!(rounds, 2, "{at}: {} made", made.made.len());
+            let v = vol(after);
+            assert!(
+                rel(v, before - removed(r)) < 1e-9,
+                "{at}: removed {} for {}",
+                before - v,
+                removed(r)
+            );
+        }
+    }
+}
+
+/// The pin's `a_round_too_large_through_that_point_is_refused_as_too_large`: a round through
+/// that vertex too large for the wall elsewhere (it is 7.5 high over the ridge's foot at
+/// x = 50) is refused as too large, as that side's round alone is, not as a corner that
+/// cannot be built: the size named is one the round through the vertex builds at. One too
+/// large for the block's top (15 deep) on both sides is refused as each side is.
+#[test]
+fn a_round_too_large_through_that_point_is_refused_as_too_large() {
+    let b = part(0.0);
+    let edges = [edge_at(&b, LEFT), edge_at(&b, RIGHT)];
+    let refused = round(&b, &edges, 10.0).map(|_| ()).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = refused else {
+        panic!("{refused:?}")
+    };
+    assert!((fits - 7.49).abs() < 1e-9, "{fits}");
+    let built = round(&b, &edges, fits).unwrap_or_else(|e| panic!("{fits}: {e:?}"));
+    sound("fits", &built.done.body);
+    let refused = round(&b, &edges, 25.0).map(|_| ()).unwrap_err();
+    assert!(matches!(refused, InsertError::NoRoom { .. }), "{refused:?}");
+}
+
+/// The pin's `the_rounds_in_turns_are_the_rounds_of_each_side`: each side's round alone
+/// already ends at the vertex on the ridge's face (the End of one edge): the two turns are
+/// those, and together they take off what the sides take off apart.
+#[test]
+fn the_rounds_in_turns_are_the_rounds_of_each_side() {
+    let r = 2.0;
+    let mut apart = 0.0;
+    for pick in [LEFT, RIGHT] {
+        let b = part(0.0);
+        let before = vol(&b);
+        let e = edge_at(&b, pick);
+        let made = round(&b, &[e], r).unwrap_or_else(|e| panic!("{pick:?}: {e:?}"));
+        sound(&format!("{pick:?}"), &made.done.body);
+        apart += before - vol(&made.done.body);
+    }
+    assert!(
+        (apart - removed(r)).abs() < 1e-6,
+        "{apart} for {}",
+        removed(r)
+    );
+}
+
+/// The pin's `a_ridge_below_or_above_the_top_is_rounded_or_refused_as_before`: away from
+/// that case nothing changes. With the ridge's top 1 below the block's top the wall is one
+/// face 1 high at its lowest, the edge is one edge, and a round of 2 is refused as too large;
+/// with the top 1 above, the ridge breaks the edge in two, and both pieces round.
+#[test]
+fn a_ridge_below_or_above_the_top_is_rounded_or_refused_as_before() {
+    let below = part(-1.0);
+    let e = edge_at(&below, LEFT);
+    assert_eq!(e, edge_at(&below, RIGHT));
+    let refused = round(&below, &[e], 2.0).map(|_| ()).unwrap_err();
+    assert!(
+        matches!(refused, InsertError::TooLarge { .. }),
+        "{refused:?}"
+    );
+    let above = part(1.0);
+    let edges = [edge_at(&above, LEFT), edge_at(&above, RIGHT)];
+    let made = round(&above, &edges, 2.0).unwrap_or_else(|e| panic!("{e:?}"));
+    sound("above", &made.done.body);
+}
+
+/// The pin's `a_refused_round_names_the_size_a_search_for_the_largest_builds`: with the
+/// ridge's top a little below the block's top, a round too large for the wall is refused
+/// naming the size a search for the largest that builds (the pin's `largest_that_fits`, as a
+/// fillet's reduce-to-fit runs it) builds: the search's own size next under the bound. The
+/// kernel's estimate alone names the bound less its fit margin of 0.01.
+#[test]
+#[ignore = "PF4423: scx names the estimate 0.9943, not the search's candidate under the bound (1.004)"]
+fn a_refused_round_names_the_size_a_search_for_the_largest_builds() {
+    // the wall is 1.0043 high under the ridge's top: the round's rail on it reaches the ridge
+    // at that radius
+    let low = 1.0043;
+    let b = part(-low);
+    let e = [edge_at(&b, LEFT)];
+    let refused = round(&b, &e, 2.0).map(|_| ()).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = refused else {
+        panic!("{refused:?}")
+    };
+    assert!((fits - 1.004).abs() < 1e-12, "{fits}");
+    round(&b, &e, fits).unwrap_or_else(|e| panic!("{fits}: {e:?}"));
+    assert!(round(&b, &e, fits + 0.001).is_err());
+    // the kernel's estimate alone, as a search reads it: the bound less the margin
+    let estimated = BlendOptions {
+        named_fit: NamedFit::Estimated,
+        ..BlendOptions::default()
+    };
+    let refused = round_with(&b, &e, 2.0, &estimated).map(|_| ()).unwrap_err();
+    let InsertError::TooLarge { fits: estimate, .. } = refused else {
+        panic!("{refused:?}")
+    };
+    assert!((estimate - (low - 0.01)).abs() < 1e-9, "{estimate}");
+    let search = largest_that_fits(
+        2.0,
+        Some(estimate),
+        FIT_CANDIDATES,
+        |r| round_with(&b, &e, r, &estimated).map(|_| ()),
+        FitRefusal::of,
+    )
+    .unwrap();
+    let found = search.found.map(|(found, ())| found);
+    assert_eq!(found, Some(fits), "after {} blends", search.tried);
+}

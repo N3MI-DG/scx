@@ -165,7 +165,7 @@ pub(crate) struct Touching {
 /// The plane `face` is on, as its unit outward normal (away from the solid): a plane, or a
 /// NURBS surface proved one within the document's approximation (the pin's `outward_plane`
 /// on `plane_of`, `is_planar`). `None` for another surface.
-fn outward(
+pub(crate) fn outward(
     body: &Brep,
     face: FaceId,
     acc: Accuracy,
@@ -191,10 +191,10 @@ fn outward(
 
 /// One end of an edge at a vertex: a closed edge through the vertex has two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct End {
-    edge: EdgeId,
+pub(crate) struct End {
+    pub(crate) edge: EdgeId,
     /// Its start (else its end).
-    start: bool,
+    pub(crate) start: bool,
 }
 
 /// The ends of the edges at `v` (a closed edge's two ends both there), in the order the
@@ -222,7 +222,7 @@ fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
 }
 
 /// The unit tangent of `end`'s edge leaving the vertex there.
-fn leaving(body: &Brep, end: End) -> Option<Vec3> {
+pub(crate) fn leaving(body: &Brep, end: End) -> Option<Vec3> {
     let edge = body.edge(end.edge)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -330,7 +330,7 @@ fn four_ends(
 }
 
 /// The angle between unit vectors, radians.
-fn angle(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn angle(a: Vec3, b: Vec3) -> f64 {
     fmath::atan2(a.cross(b).length(), a.dot(b))
 }
 

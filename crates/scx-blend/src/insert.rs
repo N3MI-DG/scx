@@ -595,6 +595,17 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
+    /// Rounds whose chain passes a vertex at which its side wall has no height, built in turns
+    /// in neither order, neither side refused as too large or for room alone (row `PF4911`,
+    /// the pin's `pinched_wall_in_turns` and its `CornerUnsupported` there,
+    /// [`crate::pinched_wall`]): the wall's two plane parts only touch at the vertex, where
+    /// five edges meet, two of them rounded, a corner no kind builds.
+    NoHeight {
+        /// The vertex.
+        vertex: VertexId,
+        /// Its point.
+        at: Point3,
+    },
     /// A closed concave round at a tangent cliff `cliff` (row `FC12-1`,
     /// [`crate::crease::tangent_ring`]) one of whose rails lies within rounding of the
     /// tolerance from the cliff's plane: neither proved clear of it (the round's region cut
@@ -1021,6 +1032,7 @@ impl InsertError {
             | Self::Unrolled { .. }
             | Self::LoopSense { .. }
             | Self::Corner { .. }
+            | Self::NoHeight { .. }
             | Self::CliffTouch { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
@@ -1119,6 +1131,7 @@ impl InsertError {
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
+            Self::NoHeight { .. } => "blend_no_height",
             Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
@@ -1259,6 +1272,11 @@ impl fmt::Display for InsertError {
                 f,
                 "a face beside the blend's edge narrows to a point at the vertex, where the edge \
                  touches another edge of that face tangentially, so no blend of any size fits there"
+            ),
+            Self::NoHeight { .. } => write!(
+                f,
+                "the face beside the rounded edges has no height at the vertex (its parts only \
+                 touch there), and the rounds either side of it do not build in turns"
             ),
             Self::RailsCross { rolled, .. } => {
                 write!(
@@ -2997,6 +3015,15 @@ fn blend_uncut(
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
+            // rounds refused at a corner, where their chain passes a vertex at which its side
+            // wall has no height: the rounds either side of the vertex in turns (the pin's
+            // `pinched_wall_in_turns`, #27832, tried where the pin tries it: before the
+            // run-out); where such a vertex is planned, its answer is the blend's
+            if corner_refusal(&refused)
+                && let Some(answer) = pinched_wall_in_turns(body, asks, opts, cx)?
+            {
+                return answer;
+            }
             // an equal chamfer or a constant round refused or not built: carried on past its
             // edges' ends until it leaves the part, where every edge is straight between
             // planes and the part falls away past its ends (the pin's `blend_running_out`,
@@ -3017,6 +3044,12 @@ fn blend_uncut(
         }
         done => done,
     }
+}
+
+/// Whether a blend's refusal `e` is one at a corner no kind builds, after which the pin tries
+/// the rounds at a pinched wall in turns (its `CornerUnsupported`, [`pinched_wall_in_turns`]).
+const fn corner_refusal(e: &InsertError) -> bool {
+    matches!(e, InsertError::Corner { .. })
 }
 
 /// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
@@ -3825,6 +3858,170 @@ fn crossing_in_turns(
         )));
     }
     Ok(None)
+}
+
+/// (pin #27832, `pinched_wall_in_turns`) Rounds refused at a corner where their chain passes
+/// a vertex at which its side wall has no height ([`crate::pinched_wall::plan`]): a wall that
+/// a joined ridge just reaches, so the wall is left in two plane parts (two faces, or one
+/// whose outline touches itself) that only touch at a point of the edge the round follows.
+/// Five edges meet there, two of them rounded, a vertex no corner kind builds, and no smaller
+/// radius fits, since the room on the wall goes to nothing at the vertex. Each side of the
+/// chain alone ends at the vertex as the End of one edge does: its rail on the wall stops
+/// where it meets the face standing in front of the wall, and that face, carried on behind the
+/// wall, closes the round. So the chain either side of the vertex is a blend of its own
+/// ([`in_turns`]), the second on what the first left. The turns are tried in the plan's order,
+/// then the other way round (the pin's own retry after the blend's refusal: every face the
+/// turns make owes [`Owed::PinRetry`], RD row of `PF4911`): which End builds on the body as it
+/// is depends on the faces there.
+///
+/// `None` where the asks are not all circular rounds of constant radius, a setback is asked, a
+/// turn may be swept, or no vertex is planned. `Some(Err)` where one is and the turns build in
+/// neither order: the refusal of a side that is too large alone (of the two sides', the one
+/// naming the smaller size, one that names none only where neither names one), else a side's
+/// [`InsertError::NoRoom`], else [`InsertError::NoHeight`] naming the first planned vertex.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the plan or a turn.
+fn pinched_wall_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Result<Blended, InsertError>>, InsertError> {
+    let round = |a: &BlendAsk| {
+        matches!(a.size, crate::Size::Radius(_)) && a.section == scx_surface::blend::Section::Circle
+    };
+    if !opts.setbacks.is_empty() || opts.any_swept() || !asks.iter().all(round) {
+        return Ok(None);
+    }
+    let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
+        return Ok(None);
+    };
+    // the picked edges in the asks' order, each with its ask and radius
+    let mut picked: Vec<(EdgeId, usize, f64)> = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let r = a.size.scale().mm();
+        for &e in &a.edges {
+            if !picked.iter().any(|x| x.0 == e) {
+                picked.push((e, i, r));
+            }
+        }
+    }
+    let edges: Vec<(EdgeId, f64)> = picked.iter().map(|&(e, _, r)| (e, r)).collect();
+    let mut budget = cx.budget();
+    let planned = crate::pinched_wall::plan(
+        body,
+        &edges,
+        crate::touching_faces::TANGENT,
+        acc,
+        &mut budget,
+        cx.stop,
+    );
+    cx.scratch.note_charged(budget.used());
+    let planned = match planned {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        // a vertex whose plan cannot be read: the blend's refusal stands, as the pin's
+        Err(_) => return Ok(None),
+    };
+    let Some(crate::pinched_wall::PinchedWall { pinches, turn_of }) = planned else {
+        return Ok(None);
+    };
+    let Some(first) = pinches.first() else {
+        return Ok(None);
+    };
+    // each turn's asks: the edges of one ask that the turn takes, as one ask
+    let side = |t: usize| -> Vec<BlendAsk> {
+        let mut out: Vec<(usize, BlendAsk)> = Vec::new();
+        for (&(e, i, _), _) in picked.iter().zip(&turn_of).filter(|(_, x)| **x == t) {
+            match out.iter_mut().find(|(j, _)| *j == i) {
+                Some((_, a)) => a.edges.push(e),
+                None => {
+                    if let Some(a) = asks.get(i) {
+                        out.push((
+                            i,
+                            BlendAsk {
+                                edges: vec![e],
+                                size: a.size.clone(),
+                                section: a.section,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        out.into_iter().map(|(_, a)| a).collect()
+    };
+    let sides = [side(0), side(1)];
+    let mark = cx.scratch.owed_mark();
+    for sequence in [[0, 1], [1, 0]] {
+        let turns: Vec<Vec<BlendAsk>> = sequence
+            .iter()
+            .filter_map(|&t| sides.get(t).cloned())
+            .collect();
+        let done = match in_turns(body, asks, &turns, budget.used(), false, opts, cx) {
+            Ok(Some(done)) => done,
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+            Ok(None) | Err(_) => continue,
+        };
+        let Blended { done, made, fills } = done;
+        // the pin's rounds in turns, tried after the blend's refusal (RD row of PF4911)
+        let mut out = done.body;
+        for m in &made {
+            cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+        }
+        let _ = record_owed(&mut out, cx.scratch, mark);
+        let report = reported(&out, done.report.work);
+        return Ok(Some(Ok(Blended::new(
+            Done::new(out, done.changes, report),
+            made,
+            fills,
+        ))));
+    }
+    // Neither order builds. Where a side alone is refused as too large, the rounds together
+    // are too (they are that side's and more): that refusal, of the two sides' the one naming
+    // the smaller size (one that names none only where neither names one), so a caller that
+    // reduces the size to fit has a size to look under.
+    let mut too_large: Option<(f64, InsertError)> = None;
+    let mut no_room: Option<InsertError> = None;
+    for side in &sides {
+        // each side as the blend builds it alone: at once, carried on past its ends where
+        // refused so (the pin's `blend_impl_in` of a turn)
+        let refused = match blend_seams(body, side, opts, cx) {
+            Ok(_) => continue,
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+            Err(refused) => refused,
+        };
+        if carries_on(&refused) && crate::carry_on::carry_on(body, side, opts, cx)?.is_some() {
+            continue;
+        }
+        match refused {
+            InsertError::TooLarge { fits, .. } => {
+                // a refusal that names no size (0) is past any that names one
+                let named = if fits > 0.0 { fits } else { f64::INFINITY };
+                if too_large.as_ref().is_none_or(|&(least, _)| named < least) {
+                    too_large = Some((named, refused));
+                }
+            }
+            e @ InsertError::NoRoom { .. } => {
+                no_room.get_or_insert(e);
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, refused)) = too_large {
+        return Ok(Some(Err(refused)));
+    }
+    if let Some(refused) = no_room {
+        return Ok(Some(Err(refused)));
+    }
+    Ok(Some(Err(InsertError::NoHeight {
+        vertex: first.vertex,
+        at: first.at,
+    })))
 }
 
 /// `turns` of `asks` built one after another, each on what the one before left, as

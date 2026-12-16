@@ -137,6 +137,7 @@ mod outline;
 mod overflow;
 mod own_splits;
 mod past_ends;
+mod pinched_wall;
 mod plan;
 mod planar_bands;
 mod planar_fill;
