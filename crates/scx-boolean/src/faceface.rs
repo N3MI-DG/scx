@@ -2013,11 +2013,15 @@ const fn along(proved: bool) -> RunProof {
 ///   paired path ([`Curve::proved_along`], the pin's `curves_stay_within`; the pin's own
 ///   `curve_runs_along` bounds the two as sets, which the paired path implies). The feet only
 ///   choose the stretch: their gaps to the piece's ends are part of the bound. A piece whose
-///   two ends are one point runs along a closed edge all the way round, and no other. On a
-///   closed edge a piece may run through its seam, where the feet fall on either side of the
-///   edge's parameter seam: a foot at one end of the edge's interval is taken at the other,
-///   else the piece is cut at the seam's foot on it and each part proved against the edge up
-///   to its end of the interval (the pin's `runs_through_seam`).
+///   two ends are one point (one merged point at both, or, with an end at none, two within
+///   the reach) runs along a closed edge all the way round, and no other; a piece between
+///   two merged points is never one point, however short. On a closed edge a piece may run
+///   through its seam, where the feet fall on either side of the edge's parameter seam: a
+///   foot at one end of the edge's interval is taken at the other, else the piece is cut at
+///   the seam's foot on it and each part proved against the edge up to its end of the
+///   interval (the pin's `runs_through_seam`).
+/// - **A circle round a closed circular edge** ([`round_closed`]): every point of the arc
+///   within the reach of the edge's circle, the arc runs along the edge, in closed form.
 ///
 /// The distance proved is the edge's coincidence, or more where the merge holds an end of
 /// the piece on the edge farther off: `ends` are the points cut at the piece's ends, and one
@@ -2094,6 +2098,26 @@ pub(crate) fn runs_along(
     let (e0, e1) = (interval.min(), interval.max());
     let [v, w] = ed.ends();
     let closed = v == w;
+    // A piece is one point where its ends are one merged point; between two merged points it
+    // is cut at both, however short. With an end at no point, two ends within the reach are
+    // one.
+    let apart = p.distance(q);
+    if apart.is_nan() {
+        return Ok(RunProof::Unproved);
+    }
+    let one_point = match ends {
+        [Some(m), Some(n)] => core::ptr::eq(m, n),
+        _ => apart <= reach,
+    };
+    // A NURBS edge's arc proof is read through `arcs`: made once per edge and reach, and read
+    // again by the closed form below where this does not prove the piece.
+    if closed
+        && round_closed(curve, edge, interval, reach, || {
+            arcs.arc_of(side, e, edge, *interval, reach)
+        })
+    {
+        return Ok(RunProof::Proved);
+    }
     // the proof by the pair's kinds: closed forms for lines and for circles; otherwise the
     // paired path, whose steering drops fall on an analytic side where there is one
     let drops_on_piece = match (curve, edge) {
@@ -2108,6 +2132,7 @@ pub(crate) fn runs_along(
             return circles_run_along(
                 a,
                 [p, q],
+                one_point,
                 (b, 0.0),
                 edge,
                 interval,
@@ -2133,6 +2158,7 @@ pub(crate) fn runs_along(
             return circles_run_along(
                 a,
                 [p, q],
+                one_point,
                 (&b, h),
                 edge,
                 interval,
@@ -2160,12 +2186,8 @@ pub(crate) fn runs_along(
     };
     let proved =
         |from: [f64; 2], to: [f64; 2], budget: &mut Budget| proved_within(from, to, reach, budget);
-    let apart = p.distance(q);
-    if apart.is_nan() {
-        return Ok(RunProof::Unproved);
-    }
-    if apart <= reach {
-        // one point: all the way round a closed edge, either way
+    if one_point {
+        // all the way round a closed edge, either way
         return Ok(along(
             closed && (proved([t0, e0], [t1, e1], budget)? || proved([t0, e1], [t1, e0], budget)?),
         ));
@@ -2261,7 +2283,11 @@ pub(crate) fn runs_along(
 /// one rim, each paying the whole proof again. The proof reads only the edge, its interval
 /// and the reach, so every ask gets the answer the first one did, whichever asks first.
 #[derive(Default)]
-pub(crate) struct EdgeArcs(Mutex<BTreeMap<ArcKey, Option<(scx_curve::Circle, f64)>>>);
+pub(crate) struct EdgeArcs(Mutex<BTreeMap<ArcKey, Option<ProvedArc>>>);
+
+/// An edge's circle, the angle range of it the edge runs over and the distance proved
+/// ([`Curve::as_arc_within`]).
+type ProvedArc = (scx_curve::Circle, Extent1d, f64);
 
 /// An [`EdgeArcs`] entry's key: the side, the edge and the reach's bits.
 type ArcKey = (Side, EdgeId, u64);
@@ -2277,6 +2303,19 @@ impl EdgeArcs {
         interval: Extent1d,
         reach: f64,
     ) -> Option<(scx_curve::Circle, f64)> {
+        self.arc_of(side, e, edge, interval, reach)
+            .map(|(b, _, h)| (b, h))
+    }
+
+    /// [`EdgeArcs::of`] with the angle range of the circle the edge runs over.
+    pub(crate) fn arc_of(
+        &self,
+        side: Side,
+        e: EdgeId,
+        edge: &Curve,
+        interval: Extent1d,
+        reach: f64,
+    ) -> Option<ProvedArc> {
         let key = (side, e, reach.to_bits());
         if let Some(known) = self
             .0
@@ -2286,7 +2325,7 @@ impl EdgeArcs {
         {
             return *known;
         }
-        let arc = edge.as_arc_within(interval, reach).map(|(b, _, h)| (b, h));
+        let arc = edge.as_arc_within(interval, reach);
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2396,12 +2435,13 @@ fn straight_run_on_line(
 /// a map that keeps the order round the circle. So the arc is within `D` of its image, and the
 /// image's ends lie within `2D + g` of the feet of the arc's ends on the edge (`g` their
 /// gaps): the arc and the edge's stretch between the feet are within `2D + 2g` of each other,
-/// and `2D + 2g + 2h` through `b` for an edge `h` off it. A whole circle (its ends one point)
-/// runs round a closed edge within `D + h`.
+/// and `2D + 2g + 2h` through `b` for an edge `h` off it. A whole circle (`one_point`: its
+/// ends one point) runs round a closed edge within `D + h`.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn circles_run_along(
     a: &scx_curve::Circle,
     [p, q]: [Point3; 2],
+    one_point: bool,
     (b, h): (&scx_curve::Circle, f64),
     edge: &Curve,
     interval: &Extent1d,
@@ -2418,7 +2458,7 @@ fn circles_run_along(
     if !d.is_finite() {
         return Ok(false);
     }
-    if p.distance(q) <= reach {
+    if one_point {
         return Ok(closed && d <= reach);
     }
     let mut gap = 0.0_f64;
@@ -2429,16 +2469,78 @@ fn circles_run_along(
     Ok((2.0 * d + 2.0 * gap) * (1.0 + gamma(2)) <= reach)
 }
 
+/// Whether the piece of the circle `curve` runs along the closed edge `edge` over `interval`
+/// within `reach`, in closed form: the edge a circle `b`, or a NURBS curve proved within `h`
+/// of one in order round it ([`Curve::as_arc_within`]), every point of the circle within
+/// `D + h <= reach` of `b` ([`circles_apart`]), and the circle's foot map onto `b` monotone
+/// ([`foot_map_monotone`]). The piece's feet on `b` are then an arc of `b`, each point of the
+/// piece within `D` of its own foot and each foot within `D` of its point; a closed edge holds
+/// every arc of `b` (through `h`; where the proved range falls short of a whole turn, the arc
+/// of `b` it misses is within its length of the edge's vertex), so the piece runs along it
+/// within `D + h`, the feet of its ends read only to their rounding's place. A circle edge
+/// whose interval falls short of a whole turn (its two ends one vertex within the vertex's
+/// accuracy) misses an arc of `b` the same way, added to `h`. `false` for any other kinds.
+/// `nurbs_arc` gives a NURBS edge's arc proof ([`EdgeArcs::arc_of`]).
+fn round_closed(
+    curve: &Curve,
+    edge: &Curve,
+    interval: &Extent1d,
+    reach: f64,
+    nurbs_arc: impl FnOnce() -> Option<ProvedArc>,
+) -> bool {
+    let Curve::Circle(a) = curve else {
+        return false;
+    };
+    let proved;
+    let (b, h) = match edge {
+        Curve::Circle(b) => {
+            let short = (TAU - interval.length()).max(0.0) * b.radius().mm();
+            (b, scx_num::interval::round_up(short))
+        }
+        Curve::Nurbs(_) => {
+            let Some((b, range, h)) = nurbs_arc() else {
+                return false;
+            };
+            let short = (TAU - range.length()).max(0.0) * b.radius().mm();
+            proved = b;
+            (&proved, scx_num::interval::round_up(h + short))
+        }
+        _ => return false,
+    };
+    foot_map_monotone(a, b) && scx_num::interval::round_up(circles_apart(a, b) + h) <= reach
+}
+
+/// Whether the foot map of the circle `a` onto the circle `b` (each point to its nearest point
+/// of `b`) is continuous and strictly monotone round `b`. The foot of a point is `b`'s point in
+/// the direction of its projection onto `b`'s plane from `cB`; `a` projects to an ellipse of
+/// half axes `rA` and `rA cos θ` about the projection of `cA` (`θ` the planes' angle), which
+/// winds once about `cB` where `|cA - cB| < rA cos θ` (the ellipse's inscribed circle holds
+/// `cB`). `sin θ` is `|nA × nB|`, rounded as in [`circles_apart`].
+fn foot_map_monotone(a: &scx_curve::Circle, b: &scx_curve::Circle) -> bool {
+    let (fa, fb) = (a.frame(), b.frame());
+    let sin = fa.z().as_vec().cross(fb.z().as_vec()).length() * (1.0 + gamma(3)) + gamma(4);
+    if sin.is_nan() || sin >= 1.0 {
+        return false;
+    }
+    let cos = (1.0 - sin * sin).sqrt();
+    fa.origin().distance(fb.origin()) * (1.0 + gamma(5)) < a.radius().mm() * cos * (1.0 - gamma(4))
+}
+
 /// The bound `D` of [`circles_run_along`] with its rounding: every point of `a` is within it
-/// of `b`, along a map that keeps the order round the circle.
+/// of `b`, along a map that keeps the order round the circle. Each centre coordinate's
+/// difference and the radii's difference round relative to themselves, the norm by `gamma(5)`
+/// in all; the cross product of the two unit normals rounds by `gamma(4)` absolute (each
+/// component a difference of two products of coordinates at most one) and its norm by
+/// `gamma(3)`; the sum by `gamma(2)`.
 fn circles_apart(a: &scx_curve::Circle, b: &scx_curve::Circle) -> f64 {
     let (fa, fb) = (a.frame(), b.frame());
     let (ca, cb) = (fa.origin(), fb.origin());
     let (ra, rb) = (a.radius().mm(), b.radius().mm());
-    let tilt = fa.z().as_vec().cross(fb.z().as_vec()).length();
-    let size = ca.to_vec().length() + cb.to_vec().length() + ra + rb;
-    (ca.distance(cb) + (ra - rb).abs() + core::f64::consts::SQRT_2 * rb * tilt) * (1.0 + gamma(8))
-        + gamma(8) * size
+    let tilt = fa.z().as_vec().cross(fb.z().as_vec()).length() * (1.0 + gamma(3)) + gamma(4);
+    let centres = ca.distance(cb) * (1.0 + gamma(5));
+    let radii = (ra - rb).abs() * (1.0 + gamma(1));
+    let turn = core::f64::consts::SQRT_2 * rb * tilt * (1.0 + gamma(2));
+    (centres + radii + turn) * (1.0 + gamma(2))
 }
 
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
@@ -11981,10 +12083,56 @@ mod mixed_tests {
 
 #[cfg(test)]
 mod run_along_tests {
-    use scx_curve::Line;
+    use core::f64::consts::TAU;
+
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::straight_run_on_line;
+    use super::{round_closed, straight_run_on_line};
+
+    /// The circle of radius `r` about the z axis in the plane `z = -6`.
+    fn rim(r: f64) -> Curve {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, -6.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    /// A circle of radius `7.99999` runs round a closed rim of radius `8` (`1e-5 + 6.6e-17`
+    /// apart) at a reach `3.6e-14` past `1e-5`, and not at `1e-5`; one `1e-4` inside does not.
+    #[test]
+    fn a_circle_the_coincidence_inside_a_closed_rim_runs_round_it() {
+        let full = Extent1d::new(0.0, TAU).unwrap();
+        let (edge, piece) = (rim(8.0), rim(7.99999));
+        assert!(round_closed(
+            &piece,
+            &edge,
+            &full,
+            1.000_000_003_552_717_3e-5,
+            || None
+        ));
+        assert!(!round_closed(&piece, &edge, &full, 1e-5, || None));
+        assert!(!round_closed(&rim(7.9999), &edge, &full, 1e-5, || None));
+    }
+
+    /// A closed circle edge whose interval falls `2e-6` short of a whole turn (its ends one
+    /// vertex, `1.6e-5` apart on the rim of `8`) does not hold the arc it misses within the
+    /// reach: the same circle runs round it only at a reach that holds the miss.
+    #[test]
+    fn a_closed_rim_short_of_a_turn_holds_its_missing_arc_only_within_its_length() {
+        let edge = rim(8.0);
+        let short = Extent1d::new(0.0, TAU - 2e-6).unwrap();
+        let full = Extent1d::new(0.0, TAU).unwrap();
+        assert!(round_closed(&edge, &edge, &full, 1e-5, || None));
+        assert!(!round_closed(&edge, &edge, &short, 1e-5, || None));
+        assert!(round_closed(&edge, &edge, &short, 2e-5, || None));
+    }
 
     fn edge() -> Line {
         Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)).unwrap()

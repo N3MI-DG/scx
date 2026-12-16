@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -2114,7 +2113,9 @@ fn node_cases() -> Vec<(Case, Point3)> {
 /// march's certifier concedes such a span its distance to the node once it is within 256
 /// coincidences, `certify.rs` `near`: no Krawczyk test runs at a node), so the
 /// certificates may reach that far; the curve itself is held on both closed-form surfaces
-/// within the accuracy (the torus's: 1.04e-7 at worst, away from the node).
+/// within the accuracy (the torus's: 1.04e-7 at worst, away from the node). Viviani's node
+/// squares, read on fields remade within their exact band, lie within the reach of the
+/// proved crossing tangency at `(2, 0, 0)`, so its branch count is proved: nothing is owed.
 #[test]
 fn the_field_path_answers_the_sm0_nodes() {
     let near = 256.0 * zone().mm();
@@ -2123,11 +2124,7 @@ fn the_field_path_answers_the_sm0_nodes() {
             Ok(t) => t,
             Err(e) => panic!("{}: {e:?}", case.name),
         };
-        // Viviani's node is read on fields made again about its squares that lie within their
-        // exact band (row PF2450): Sampled, owing the branch count at the node. The tori's
-        // nodes are proved crossing touches (PF1102), no remade field.
-        let owed = (case.name == "viviani").then_some(Owed::BandNode);
-        assert_eq!(t.owed, owed, "{}", case.name);
+        assert_eq!(t.owed, None, "{}", case.name);
         let crossings: Vec<_> = t
             .nodes
             .iter()
