@@ -1072,7 +1072,7 @@ impl Read {
                 if let Some(mut least) = wall(&cause) {
                     for &g in group.get(i + 1..).unwrap_or_default() {
                         if let Some(Err(c)) = check(g, h)?
-                            && let Some(w) = wall(&c).filter(|&w| w < least)
+                            && let Some(w) = wall(&c).filter(|&w| crate::faces::below(w, least))
                         {
                             (least, face, cause) = (w, g, c);
                         }

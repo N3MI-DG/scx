@@ -139,7 +139,7 @@ fn offsets_naming<T>(
 /// strips of apex radii 10 and 2.5, found in that order: a wall of 3 is under the first's 10
 /// and still folds the second). The faces before `id` made their offsets at this distance,
 /// so none of them folds below it: only the faces after it (`rest`) are made, in order, the
-/// first of equals kept. A face of `rest` refused for any other reason is passed over (it
+/// first of equals kept (equal to within rounding, [`below`]). A face of `rest` refused for any other reason is passed over (it
 /// would be refused for its own); any other refusal of `id` is returned as it is.
 // perf: on the fold refusal path only, every later face's offset is made once more (the pin
 // tests them beside one another; scx serially, core crates serial).
@@ -167,10 +167,17 @@ fn least_fold<T>(
             return OffsetFacesError::Stopped;
         }
         if let Err(c) = make(f, along)
-            && let Some(wall) = fold_wall(&c).filter(|&w| w < least)
+            && let Some(wall) = fold_wall(&c).filter(|&w| below(w, least))
         {
             (least, face, cause) = (wall, f.id(), c);
         }
     }
     OffsetFacesError::Face { face, cause }
+}
+
+/// Whether fold wall `w` is below `least` by more than rounding: two faces of one least
+/// radius (the folding form wall's faces 0 and 2) read it in different last bits, and the
+/// first of them keeps the name.
+pub(crate) fn below(w: f64, least: f64) -> bool {
+    w < least * (1.0 - 1e-9)
 }
