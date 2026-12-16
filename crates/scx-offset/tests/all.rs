@@ -12,6 +12,7 @@ mod cavity_rim_chamfer;
 mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod closed_shell_no_cavity;
+mod cone_notch_chamfer;
 mod crevice_parting;
 mod crossing_lenses;
 mod crossing_loops;
