@@ -924,7 +924,9 @@ type Parted = (Done<Replaced>, BTreeSet<FaceId>);
 /// found whole. `None` where no replaced face turns or the second try is refused too (the
 /// first refusal stands); a result it builds owes [`Owed::PinRetry`]. A stop is passed on.
 /// The pin's torus arms (`clear_torus_gap_seams` round the axis, `clear_torus_rim_seams`) and
-/// its open-band cone arm are not ported here (ledger: partial; row PF4897).
+/// its open-band cone arm are not needed (PF4897): [`crate::seams::clear`] turns every wrapping
+/// neighbour clear of its loops before the first try, and a section that closes on a point is
+/// read across its closure, so each of the pin's cases builds on the first try.
 /// perf: a refused replacement whose replaced cylinders or cones turn pays one more seam
 /// placement per such face and a second replacement.
 fn seams_turned_clear(
@@ -4299,7 +4301,7 @@ impl Work<'_, '_> {
     /// place within the tolerance ([`closure`]); `None` for any other vertex or curve. The
     /// pin's `whole_standalone_closed_edge` (`offset_geometry_creation.rs`, solidcraft#32528)
     /// also asks that the curve run round the same side of each face's uv as the edge did
-    /// (`runs_round_same_side`, a rim moved past a pole; row PF4897): [`Self::edge`]'s pcurves are
+    /// (`runs_round_same_side`, a rim moved past a pole; row PF4928): [`Self::edge`]'s pcurves are
     /// written on the faces' new surfaces after it, and the draft's check refuses a loop that
     /// does not close on its face.
     fn lone_closed_start(

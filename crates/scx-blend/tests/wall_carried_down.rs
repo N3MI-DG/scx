@@ -44,6 +44,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -213,6 +214,19 @@ fn rounded(b: &Brep, edges: &[EdgeId], r: f64) -> Brep {
     out
 }
 
+/// [`rounded`] under `proofs`.
+fn rounded_in(b: &Brep, edges: &[EdgeId], r: f64, proofs: Proofs) -> Brep {
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(b, &[ask(edges, r)], &mut cx).unwrap().done.body;
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    out
+}
+
 /// The removed volume of the module docs at radius `r`.
 fn closed_form(r: f64) -> f64 {
     let (c, t) = centre_touch();
@@ -284,6 +298,27 @@ fn a_round_whose_contact_line_stays_under_the_taller_wall_past_the_last_edge_end
     assert!((removed - want).abs() < 1e-6, "{removed} against {want}");
     // the two rounds and the cylinder's wall carried down beside them
     assert_eq!(out.faces().count(), body.faces().count() + 2);
+}
+
+/// Row PF4759 (24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc #5): under
+/// `Proofs::Sample` the sampled judgement of the arc's rail (the pin's executive judgement,
+/// `crate::off_judge`) reads it nowhere on the arm's top, nearest the cylinder's concave
+/// foot, and refused the round as into the material; the pin reads the round ending under the
+/// taller wall before its executives run (`wall_carried_down::may_apply`, `ground_of`) and
+/// builds it, as Prove does here. Every mode builds the closed form.
+#[test]
+fn a_round_under_a_taller_wall_builds_under_every_proofs_mode() {
+    let want = closed_form(1.0);
+    let body = arm_under_a_cylinder_proud_by(0.0, &Frame::WORLD);
+    let edges = arc_and_line(&body, &Frame::WORLD);
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let out = rounded_in(&body, &edges, 1.0, proofs);
+        let removed = vol(&body) - vol(&out);
+        assert!(
+            (removed - want).abs() < 1e-6,
+            "{proofs:?}: {removed} against {want}"
+        );
+    }
 }
 
 /// The pin's `a_round_whose_contact_line_comes_out_within_the_touching_edge_is_the_executives_own`:

@@ -15,6 +15,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::motion2::Rigid2;
 use scx_num::units::Length;
@@ -22,8 +23,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_sheetmetal::{
-    AxisSide, FaceChart, FlatEdge, FoldError, FoldRefusal, Laid, flatten, flatten_faces,
-    fold_point, fold_region, fold_sew, tangent_cylinder,
+    AxisSide, FaceChart, FlatEdge, FoldError, Laid, flatten, flatten_faces, fold_point,
+    fold_region, fold_sew, tangent_cylinder,
 };
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -93,7 +94,7 @@ fn counts(b: &Brep) -> [usize; 3] {
 
 fn fold1(laid: &Laid, r: &Region, at: f64) -> Result<Brep, FoldError> {
     let doc = Document::default();
-    fold_region(laid, r, at, 1e-6, &mut PlainCx::new().cx(&doc))
+    fold_region(laid, r, at, &mut PlainCx::new().cx(&doc))
 }
 
 /// The signed area of a loop of lines (the shoelace over its ends).
@@ -148,20 +149,67 @@ fn folded_faces_sew_into_one_sheet() {
     ));
 }
 
-/// A slanted line across the bend folds to a helix: refused, naming the piece.
+/// A slanted line across the bend, from its far end on the first plane's side up to the
+/// near end 20 along the axis, folds to its helix: every point of the edge lies within the
+/// resolution's approximation of `r = 5`, `h = 20 (1 - 2 phi / pi)` about the bend's axis, the
+/// bend's face is the triangle's area at radius 5 (`(5 / 5.5) W 20 / 2 = 25 pi`), and the
+/// sheet sewn from it and the first plane is clean under the full check.
 #[test]
-fn a_slanted_edge_across_a_cylinder_is_refused() {
+fn a_line_slanted_over_a_bend_folds_as_its_helix() {
     let mut s = strip();
     s[1].1 = region(&[[30.0, 0.0], [30.0 + W, 0.0], [30.0, 20.0]]);
+    s.truncate(2);
     let doc = Document::default();
-    let err = fold_sew(&s, 0.0, 1e-6, &mut PlainCx::new().cx(&doc)).unwrap_err();
-    let FoldError::Piece { piece: 1, why } = err else {
-        panic!("{err:?}");
-    };
-    assert!(
-        matches!(*why, FoldError::Fold(FoldRefusal::NoExactImage)),
-        "{why:?}"
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let sewn = fold_sew(&s, 0.0, 1e-6, &mut cx).unwrap();
+    let body = &sewn.done.body;
+    assert_eq!(body.faces().len(), 2);
+    let bend = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let area = scx_mass::face_area(
+        bend,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((area - 25.0 * PI).abs() <= 1e-9 * 25.0 * PI, "{area}");
+    // The bend's frame: origin (0, 20, 5), x along -z, y along x, z along -y.
+    let (o, x, y, z) = (
+        Point3::new(0.0, 20.0, 5.0),
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
     );
+    let aim = doc.resolution().approx().mm();
+    let mut helices = 0;
+    for u in bend.uses() {
+        let edge = u.edge();
+        let scx_brep::EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            continue;
+        };
+        if !matches!(curve, scx_curve::Curve::Nurbs(_)) {
+            continue;
+        }
+        helices += 1;
+        for k in 0..=500 {
+            let t = interval.min() + interval.length() * f64::from(k) / 500.0;
+            let q = curve.point(t) - o;
+            let (cx_, cy) = (q.dot(x), q.dot(y));
+            let (r, phi, h) = (fmath::hypot(cx_, cy), fmath::atan2(cy, cx_), q.dot(z));
+            assert!((r - 5.0).abs() <= aim, "t {t}: r {r}");
+            let want = 20.0 * (1.0 - 2.0 * phi / PI);
+            assert!((h - want).abs() <= aim, "t {t}: h {h} vs {want}");
+        }
+    }
+    assert_eq!(helices, 1);
+    let checked = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(checked.list.is_empty(), "{:?}", checked.list);
 }
 
 /// The sewn strip unfolds to one rectangle 20 wide, its length the two planes and the bend's

@@ -3650,6 +3650,67 @@ pub(super) fn farthest(segments: &[Segment]) -> f64 {
     most
 }
 
+/// The least and the most `d . p` over the points `p` of `segments` (rounded outward; bounds
+/// for a curve held by its control points or an ellipse by its longer semi-axis, as
+/// [`farthest`] reads them), `d` a direction in the plane (PF4865: the oblique skin's fold rule
+/// and guard read the profile across the path's plane). `(0, 0)` for no segments.
+pub(super) fn extent_along(segments: &[Segment], d: Vec2) -> (f64, f64) {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut add = |v: f64| {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    };
+    let dot = |p: Point2| d.x * p.x + d.y * p.y;
+    let size = fmath::hypot(d.x, d.y);
+    for s in segments {
+        add(dot(s.start()));
+        add(dot(s.end()));
+        if let Some(g) = arc2(s) {
+            let (c, phi) = (dot(g.centre), fmath::atan2(d.y, d.x));
+            if within(phi, g.a0, g.sweep) {
+                add(c + g.radius * size);
+            }
+            if within(phi + PI, g.a0, g.sweep) {
+                add(c - g.radius * size);
+            }
+        }
+        match *s {
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                ..
+            } => {
+                let semi = fmath::hypot(major.x, major.y) * ratio.max(1.0) * size;
+                add(dot(centre) + semi);
+                add(dot(centre) - semi);
+            }
+            Segment::Cubic { c1, c2, end, .. } => {
+                for q in [c1, c2, end] {
+                    add(dot(q));
+                }
+            }
+            Segment::Conic { apex, end, .. } => {
+                for q in [apex, end] {
+                    add(dot(q));
+                }
+            }
+            Segment::Bezier(b) => {
+                for q in b.controls() {
+                    add(dot(*q));
+                }
+            }
+            _ => {}
+        }
+    }
+    if lo > hi {
+        return (0.0, 0.0);
+    }
+    // each value a dot of two (an arc's sum of three) rounded terms
+    let pad = gamma(8) * lo.abs().max(hi.abs());
+    (lo - pad, hi + pad)
+}
+
 /// The body being written from a plan.
 struct Build<'p, 'd> {
     plan: &'p Plan,

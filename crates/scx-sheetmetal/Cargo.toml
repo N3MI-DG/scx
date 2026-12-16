@@ -30,8 +30,16 @@ scx-brep = { path = "../scx-brep" }
 # boxes, cylinders and spheres body_flat's tests lay flat.
 scx-make = { path = "../scx-make" }
 scx-stitch = { path = "../scx-stitch" }
+# scx-deform (layers.txt): a cylinder's flat region folded as the bend of its flat sheet
+# (body_fold), every edge the bend's exact image or certified fit.
+scx-deform = { path = "../scx-deform" }
 # Lengths and 2-D vectors (scx-planar and scx-algo's own base).
 scx-num = { path = "../scx-num" }
+
+[dev-dependencies]
+# A folded sheet's face area and its full check (tests/body_fold.rs).
+scx-mass = { path = "../scx-mass" }
+scx-check = { path = "../scx-check" }
 
 [lints]
 workspace = true
