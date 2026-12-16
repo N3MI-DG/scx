@@ -489,7 +489,14 @@ pub(crate) fn plan_run(
             stop,
         );
     }
-    let (mesh, round, written, _) = made?;
+    let (mut mesh, round, written, _) = made?;
+    // A collapsed edge (a sphere's or a cone's pole) is not drawn: a display mesh has no
+    // polyline for it, as the pin's plan has none (PF4707). It stays in the topology, and its
+    // vertex is the mesh's point all the same.
+    mesh.edges.retain(|line| {
+        body.edge(edge_id(line.edge))
+            .is_none_or(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
+    });
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
