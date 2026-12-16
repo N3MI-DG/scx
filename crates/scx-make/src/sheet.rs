@@ -75,6 +75,7 @@ pub fn sheet(
                     0.0,
                     [from, to],
                     given(in_loop, turned, n, i),
+                    turned,
                 )?);
             }
             loops.push(uses);

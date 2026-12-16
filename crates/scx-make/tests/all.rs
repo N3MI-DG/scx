@@ -115,6 +115,7 @@ mod revolve_options;
 mod revolve_outline;
 mod revolve_runs;
 mod revolve_sheet_tp;
+mod rim_line_direction;
 mod rod_into_thread;
 mod round;
 mod sc_764_join_probe;

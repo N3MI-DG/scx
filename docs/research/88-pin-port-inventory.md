@@ -129938,6 +129938,19 @@ Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_s
 - sampled: none.
 - pin-shape: none.
 - solidcore bugs: none.
+## PF4602 sketch-3 slice 1 as built (12-16, area-sc911-sketch-3): straight rims run as their segments
+
+**Cause.** [139] (a saved offset of a shelled major arc reopens with its sources) reopened its inner bottom line reversed. `Assembly::line` made a straight edge's curve run from the lower vertex id to the higher, so the line closing a profile loop ran against its segment, and the shell's inner rim followed it. The sketch link compares the fresh projection's direction with the saved one, so the source came back reversed.
+
+**Port.** The pin's `create_repeated_linear_sweep` (and `create_linear_sweep`) take each profile curve as its edge's curve: the edge runs as the segment was given. `Assembly::line_along(a, b)` makes a new line edge from `a` to `b` (a shared line keeps the run it was made with); `extrude`'s rims and `sheet`'s edges call it; where the region turned a loop round, the rim runs against the turned segment, as the loop was drawn. `Assembly::line` is unchanged for the other makers (revolve meridians, sweep rims and rails).
+
+Test: `rim_line_direction::a_straight_rim_runs_as_its_segment_was_given` (both turns of a four-sided profile, both caps).
+- retries: none.
+- slow-downs: none (the same edges, one more vertex id stored per line).
+- sampled: none.
+- pin-shape: none.
+- solidcore bugs: none.
+- forgone: none.
 ## KS-57 slice 3 as built (12-16, area-sc911-ks57-3): the revolve's arc joining as separate entries (PF4679)
 
 - `RevolveOptions { join_arcs }` was the bool mode flag the 12-16 idiom ruling removed from the extrusion. It is gone, with `revolve_with`. The entries are now: `revolve` (no joins, runs of arcs of one circle joined: the pin's Revolve feature, `join_profile_arcs`, unchanged), `revolve_joined` (profile joins, each arc its own wall: the pin's `Brep::revolve`, which SolidCraft's revolve calls) and `revolve_arcs_joined` (profile joins and arc runs joined). Internally the plan takes the extrusion's `Arcs` (`Join`, `AsGiven`). `revolve_sheet`, `revolve_open` and the swept bends keep joining, as before.
