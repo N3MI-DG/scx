@@ -296,3 +296,42 @@ fn a_blend_pick_takes_the_rim_over_the_seam_at_their_vertex() {
         Err(BodyqError::Refused(BodyqRefusal::Tolerance))
     );
 }
+
+/// A pick at a cone's apex (a drill point's tip, SolidCraft's fuzz seed 20 chamfer): the
+/// apex's collapsed edge is no candidate, so the seam ruling ending there is the pick, under
+/// the pin's ops rule (no tie with the collapsed edge) and under SolidCraft's blend rule (no
+/// refusal from asking whether the collapsed edge is smooth). The pin picks the seam too and
+/// its blend then refuses it as smooth.
+#[test]
+fn a_pick_at_a_cone_s_apex_takes_the_seam_not_the_collapsed_edge() {
+    let m = scx_testkit::bodies::made::cone(
+        &Frame::WORLD,
+        [Length::from_mm(3.0), Length::ZERO],
+        Length::from_mm(7.0),
+        &Document::default(),
+    )
+    .unwrap();
+    let body = &m.body;
+    let collapsed = body
+        .edges()
+        .find(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .expect("the apex's collapsed edge");
+    let apex = [0.0, 0.0, 7.0];
+    let e = EntityKind::Edge;
+    let blend = PickRule {
+        tie: Tie::First,
+        smooth: Some(0.5_f64.to_radians()),
+    };
+    for rule in [PickRule::default(), blend] {
+        let got = each(&ruled(body, &[apex], e, 0.1, rule).unwrap());
+        assert_eq!(got.len(), 1, "{rule:?}");
+        assert_ne!(got[0], Entity::Edge(collapsed.id()), "{rule:?}");
+        let Entity::Edge(seam) = got[0] else { panic!() };
+        let ends = body.edge(seam).unwrap().ends();
+        assert!(
+            ends.iter()
+                .any(|v| body.vertex(*v).unwrap().point().distance(pts(&[apex])[0]) < 1e-9),
+            "{rule:?}: the seam ends at the apex"
+        );
+    }
+}

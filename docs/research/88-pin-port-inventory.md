@@ -129878,6 +129878,12 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - Tests: scx-make `extrude_sheet::a_circle_of_two_half_arcs_extruded_open_joined_is_one_tube`, `extrude_sheet::an_open_half_circle_of_two_arcs_and_a_line_joined_is_two_walls`, `drawn_profiles::a_lobed_profile_extruded_with_its_arcs_joined_sweeps_one_wall_per_circle_run` (each also checks the as-given entry keeps a wall per arc).
 - Cost: the as-given entries are unchanged (one extra branch per ring). The joined entries do one `join_circle_runs` walk per loop or chain.
 - sampled: none. retries: none. slow-downs: none (not measured: no op changes on the as-given entries). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4611 slice 1 as built (12-06, area-sc911-blendmisc-1): picks by points pass over collapsed edges
+
+- `scx_bodyq::pick_points::pick_by_points` drops edges of `EdgeShape::Collapsed` (a cone's apex, a pole) from the nearest row before the tie rule runs. The pin's ops `pick::edges` measures no distance to such an edge, and SolidCraft's blend picks (`blend_smlib::resolve`) measure none to its mesh polyline of no segment, so neither picks one or counts it as a tie. Before, a blend pick at a drill point's apex reached `sharp_first` with the collapsed edge and refused `Collapsed`; now it takes the seam, as the pin does, and the blend then refuses or builds as the pin's does.
+- Test: `scx-bodyq/tests/pick_by_points.rs` `a_pick_at_a_cone_s_apex_takes_the_seam_not_the_collapsed_edge` (default rule and the blend rule).
+- Cost: one filter over the candidate row per pick; no retry, nothing sampled.
+- G15 findings that are not kernel gaps: the arc-corner fillet volumes (removed 67.0503 by exact volume on both kernels, to 1e-9) differ only in mesh volume; the grazing cut at diameter 15.10 builds a closed valid body on scx (846.063 mm3, between the 15.09 and 15.11 volumes, which match the pin's to 1e-12) where the pin's check reports a curve cusp; the hole-callout start-face check reads its ray side from a mesh triangle (adapter).
 
 ## PF4602 slice 1 as built (12-15, area-sc911-sketch-1): sketch projection keeps the pin's exact kinds
 
@@ -129934,3 +129940,10 @@ Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_s
 
 **Tests.** `scx-planar` `edge_projection::a_rational_spline_past_a_conic_reaches_the_sketch_as_a_cubic_within_the_zone` (a rational cubic, weights 1, 2, 0.5, 1: one polynomial cubic, ends exact, within 1e-5 at 201 samples, area within 1e-4) and `edge_projection::a_raised_conic_reaches_the_sketch_as_its_conic` (a quarter circle raised to degree 3 comes back as a rational quadratic within 1e-12); `scx-blend` `sc_g2::a_g2_rounded_boxs_bottom_edges_project_as_cubics_bounding_its_volume` (test 49's box: four cubic splines, the extruded profile within 1e-6 of the rounded box's volume, pin 7785.398163398).
 - retries: none. slow-downs: one certified fit per rational section edge projected (see the hand-back costs); the pin never runs this route. sampled: none (certified fit). pin-shape: none. solidcore bugs: none. forgone: exact rational profiles (PF4671, L).
+
+## KS-57 slice 4 as built (12-16, area-sc911-ks57-3-2): the uncapped revolve keeps arcs as given (PF4682)
+
+- The pin's SolidCraft `revolve_curves` (kernel-solidcore `backend/profiles.rs`) calls `solidcore_ops::sweep::revolve` capped or not with no `join_profile_arcs`, so an uncapped part turn makes a wall per arc. scx's `revolve_sheet` joins runs of arcs of one circle (as `revolve`) and takes no joins, so the adapter refused a profile with joins there.
+- New entry `scx_make::revolve_sheet_joined(region, joins, frame, turn, cx)`: the walls `revolve_joined` makes, as a sheet (arcs as given, joins honoured). `revolve_sheet` is unchanged; both go through one private `region_sheet`.
+- Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
+- Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.

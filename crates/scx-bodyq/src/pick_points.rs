@@ -30,7 +30,7 @@
 //! first; two at one distance are always ambiguous (the coincidence is never below the
 //! resolution).
 
-use scx_brep::{Brep, Entity, EntityKind};
+use scx_brep::{Brep, EdgeShape, Entity, EntityKind};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::Point3;
@@ -150,11 +150,28 @@ pub fn pick_by_points(
             stop,
         )?;
         let row = near.first().map_or(&[][..], Vec::as_slice);
+        let row = without_collapsed(body, row);
         let smooth = rule.smooth.filter(|_| want == EntityKind::Edge);
-        let row = sharp_first(body, row, smooth, budget, stop)?;
+        let row = sharp_first(body, &row, smooth, budget, stop)?;
         picks.push(i, chosen(body, &row, rule.tie, want, i)?);
     }
     Ok(picks)
+}
+
+/// `row` without the edges collapsed to a point (an apex's, a pole's): they are no edge to pick,
+/// and the edges that end there are as near. The pin's ops `pick::edges` measures no distance
+/// to such an edge, and SolidCraft's blend picks (the pin's `blend_smlib::resolve`) none to its
+/// mesh polyline of no segment, so neither ever picks one or counts it as a tie.
+fn without_collapsed(body: &Brep, row: &[Picked]) -> Vec<Picked> {
+    row.iter()
+        .filter(|p| match p.entity {
+            Entity::Edge(e) => body
+                .edge(e)
+                .is_none_or(|edge| !matches!(edge.shape(), EdgeShape::Collapsed)),
+            _ => true,
+        })
+        .copied()
+        .collect()
 }
 
 /// `row` with the edges tied with its nearest that are proved smooth to within `smooth`

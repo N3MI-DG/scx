@@ -22,8 +22,8 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_make::{
-    Made, MakeError, RevolveFaces, Turn, Unsupported, Wall, revolve, revolve_arcs_joined,
-    revolve_joined,
+    Made, MakeError, RevolveFaces, RevolveSheetFaces, Turn, Unsupported, Wall, revolve,
+    revolve_arcs_joined, revolve_joined, revolve_sheet, revolve_sheet_joined,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -393,4 +393,80 @@ fn arcs_of_one_circle_drawn_as_one_curve_join_only_as_join_arcs_says() {
     .unwrap();
     assert_eq!(m.body.faces().len(), 5);
     assert_ne!(m.faces.walls[0][1], m.faces.walls[0][2]);
+}
+
+/// The walls of a sheet revolve: one sheet, each face with the outside on both sides, and the
+/// kernel's check clean.
+fn sheet_walls(m: &Made<RevolveSheetFaces>) -> Vec<Wall> {
+    assert_eq!(m.body.regions().len(), 1);
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    m.faces.walls[0].clone()
+}
+
+#[test]
+fn an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls() {
+    // SolidCraft's uncapped part turn: the pin's `sweep::revolve` with `cap` false joins no
+    // arcs, so the half disc's two quarter arcs of one circle are two walls (PF4682), even
+    // where the profile marks them as one curve; `revolve_sheet` joins them, as `revolve`.
+    let (segs, _) = half_disc_slot();
+    let r = region(segs);
+    let turn = Turn::Partial {
+        from: 0.0,
+        to: FRAC_PI_2,
+    };
+    for frame in frames() {
+        for joins in [vec![], vec![vec![false, false, true, false, false]]] {
+            let m = revolve_sheet_joined(
+                &r,
+                &joins,
+                &frame,
+                turn,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap();
+            let w = sheet_walls(&m);
+            assert_eq!(m.body.faces().len(), 5);
+            assert_ne!(w[1], w[2]);
+        }
+        let joined = revolve_sheet(
+            &r,
+            &frame,
+            turn,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        let w = sheet_walls(&joined);
+        assert_eq!(joined.body.faces().len(), 4);
+        assert_eq!(w[1], w[2]);
+    }
+}
+
+#[test]
+fn an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall() {
+    // The joins are honoured: the two cubics drawn as one curve are one wall, as
+    // `revolve_joined` makes it, and two walls without the join.
+    let (segs, _) = two_cubics();
+    let r = region(segs);
+    let frame = frames()[1];
+    let sheet = |joins: &[Vec<bool>]| {
+        revolve_sheet_joined(
+            &r,
+            joins,
+            &frame,
+            Turn::Full,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+    };
+    let one = sheet(&[vec![false, true, false]]);
+    let w = sheet_walls(&one);
+    assert_eq!(one.body.faces().len(), 2);
+    assert_eq!(w[0], w[1]);
+    let solid = made(&r, &[vec![false, true, false]], &frame, Turn::Full);
+    assert_eq!(solid.body.faces().len(), one.body.faces().len());
+    let two = sheet(&[]);
+    let w = sheet_walls(&two);
+    assert_eq!(two.body.faces().len(), 3);
+    assert_ne!(w[0], w[1]);
 }

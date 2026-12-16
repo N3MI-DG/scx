@@ -278,17 +278,49 @@ pub fn revolve_sheet(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    region_sheet(region, &[], ArcRuns::Join, frame, turn, cx)
+}
+
+/// [`revolve_sheet`] with the region's segments known by the curves they were drawn as
+/// (`joins` as [`revolve_joined`] reads them: a run of one curve's pieces turns as one wall)
+/// and each arc turned as a wall of its own: the walls [`revolve_joined`] makes, as a sheet.
+/// It is the pin's `sweep::revolve` with `cap` false, which SolidCraft's uncapped revolve
+/// calls with no arc joining (row PF4682). [`revolve_sheet`] joins runs of arcs of one circle
+/// as [`revolve`] does.
+///
+/// # Errors
+///
+/// As [`revolve_joined`].
+pub fn revolve_sheet_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    turn: Turn,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    region_sheet(region, joins, ArcRuns::AsGiven, frame, turn, cx)
+}
+
+/// [`revolve_sheet`] or [`revolve_sheet_joined`], arcs as `arcs` says.
+fn region_sheet(
+    region: &Region,
+    joins: &[Vec<bool>],
+    arcs: ArcRuns,
+    frame: &Frame,
+    turn: Turn,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveSheetFaces>, MakeError> {
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     let plan = Plan::new(
         &Loops::of_region(region),
-        &[],
+        joins,
         frame,
         turn,
         false,
-        (ArcRuns::Join, Lens::Horn),
+        (arcs, Lens::Horn),
         *doc,
     )?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
