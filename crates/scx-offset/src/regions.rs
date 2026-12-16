@@ -484,10 +484,9 @@ pub(crate) fn by_section(
     let loops = core::iter::once(piece.outer()).chain(piece.holes());
     for (lp, walls) in loops.zip(&turned.faces.walls) {
         for (seg, wall) in lp.segments().iter().zip(walls) {
-            let ids = match *wall {
-                Wall::Face(f) => vec![f],
-                Wall::Split { before, after } => vec![before, after],
+            let ids = match wall {
                 Wall::OnAxis | Wall::Buried => continue,
+                w => w.faces(),
             };
             let from = traced(body, &reading, seg, d, &flat, tol);
             for f in ids {

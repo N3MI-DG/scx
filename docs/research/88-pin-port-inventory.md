@@ -132364,3 +132364,26 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
 
 - Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
 - retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
+## PF4794 as built (12-16, area-wall-halves-1): a bend cut names every piece of a segment
+
+- The pin's sweep bend cut, SolidCraft's `smlib_sweeps::halves_across` (kernel-solidcore, not solidcore, so it has no `pin_fn_ledger` key), keeps every piece the planar cut leaves and names each by the profile piece nearest its midpoint. A profile segment can therefore name any number of faces on a side. It never rejoins pieces.
+- scx before: `revolve::Wall` held at most two faces a segment, and a side's slot refused a second piece of one segment (`TightArc`). Since G35A3 the planar boolean keeps the vertex between two segments' curves, so `sweep::bent::rejoined` joined a side's arcs of one curve back into one segment (interim, research 93 PS62).
+- Built:
+  - `revolve::Wall::Pieces(Vec<FaceId>)`: more than two faces, the near side's first, each side's in its loop's order. `Wall` is `Clone`, no longer `Copy`. A revolve itself never names one.
+  - `sweep::bent::joined`: a segment's walls on the pieces that name it, as one (each face once; `Face`, `Split` for two, `Pieces` past two). Used for a side's pieces and for the two sides (`merged`). A piece is named by its boolean sources, the exact form of the pin's nearest-midpoint test.
+  - `sweep::bent::rejoined` deleted (PS62 removed from research 93). Pieces of one run of a circle on a side still revolve to one face (`Arcs::Join`, as before); ellipse arcs are each their own face, as in the pin.
+  - `lens_cut` reads a near side whose loop is arcs of one circle all round (the cut keeps a vertex where its line touched the circle) as that circle (`whole_circle`).
+  - `ends` and `cornered` (`moved`, `united`, `faces_of`) carry `Pieces` through unions; `united` drops lost pieces as it does a split's.
+- Pin probe (`solidcraft_kernel_solidcore::sweep` at pin 45f4a1dfd5): the V-notch case (circle r 1 at 1.5 drawn as one arc with a notch to x 2.2, lone bend about x 2, turns 1.0 and 2.4) builds 9 faces, check ok, volume the closed form to 1e-15. scx builds the same 9 faces, the arc's wall `Pieces` of 3.
+- Test: `sweep::an_arc_cut_twice_past_a_lone_bend_s_axis_names_each_piece` (face count, the arc's three pieces, the lines' faces, Full check, volume in closed form).
+- Cost (instructions:u, op only, best of 3, scx dev profile with debug assertions, pin release; base e83e7d65 / branch / pin): stretch and spindle end (disc r 3) 6.416G / 6.417G / 1.031G; stadium r 3 from f0 35.72G / 35.71G / 2.170G; stadium r 2.5 57.31G / 57.32G / 2.250G; lone bend past the axis by 9e-6, half turn 9.49M / 9.48M / 263M; by 9.99e-6, 2.4 rad 8.60M / 8.59M / 532M; circle past the axis by 0.5, turn 1.0 14.07G / 14.07G / 0.535G; the notch at turns 1.0 and 2.4: refused at 12.1M and 13.4M on base, built at 152M and 258M (pin 568M and 514M). No change on the cases main built. The stadium and spindle-end cases were already 6x to 26x the pin on main (not from this row).
+- Two tests that asserted `TightArc` now build, because the pin builds both. The probe matched the pin's faces and volumes, and a closed form checks each one:
+  - `sweep_on_its_edge::a_half_disc_past_the_axis_is_still_refused` is now `a_half_disc_past_the_axis_names_both_tips_of_its_arc`:
+    - 12 faces, as in the pin; the arc's wall `Pieces` of 3.
+    - Volume 213.9320820739224. The closed form gives the same; the pin gives 213.93208207392226.
+  - `sweep_any_curve::a_general_curve_past_an_arcs_axis_is_a_tight_arc` is now `a_general_curve_past_an_arcs_axis_sweeps_through_it`:
+    - 9 faces, as in the pin.
+    - Volume 68.59123597152443. The closed form gives 68.59123597152436; the pin gives 68.59123597152652.
+  - main refused both because a segment had two pieces on one side.
+- Face counts against the pin: equal on the notch (9). On the full disc round the stadium scx has 4 faces, the pin 12 (stretch and end: 4 against 7; circle past the axis by 0.5: 6 against 7), the same before and after this row: scx revolves a run of arcs of one circle to one face (`Arcs::Join`) and its unions merge faces of one surface; the pin keeps a face per piece.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none (PS62 removed). forgone: none.

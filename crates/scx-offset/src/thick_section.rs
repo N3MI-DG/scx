@@ -128,10 +128,9 @@ pub(crate) fn revolved(
     let loops = core::iter::once(region.outer()).chain(region.holes());
     for (lp, walls) in loops.zip(&turned.faces.walls) {
         for (seg, wall) in lp.segments().iter().zip(walls) {
-            let ids = match *wall {
-                Wall::Face(f) => vec![f],
-                Wall::Split { before, after } => vec![before, after],
+            let ids = match wall {
                 Wall::OnAxis | Wall::Buried => continue,
+                w => w.faces(),
             };
             let from = lineage(body, &pieces, seg, [lo, hi], &flat, tol);
             for f in ids {

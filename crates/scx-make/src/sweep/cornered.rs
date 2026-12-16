@@ -2114,6 +2114,7 @@ fn moved(w: Wall, map: &impl Fn(FaceId) -> Option<FaceId>) -> Option<Wall> {
             before: map(before)?,
             after: map(after)?,
         },
+        Wall::Pieces(fs) => Wall::Pieces(fs.into_iter().map(map).collect::<Option<_>>()?),
     })
 }
 
@@ -2152,6 +2153,16 @@ fn united(w: Wall, map: &dyn Fn(FaceId) -> Option<FaceId>) -> Wall {
             (Some(f), None) | (None, Some(f)) => Wall::Face(f),
             (None, None) => Wall::Buried,
         },
+        // the pieces left, as a bend's sides name them (`bent::joined`)
+        Wall::Pieces(fs) => {
+            let left: Vec<FaceId> = fs.into_iter().filter_map(map).collect();
+            match left[..] {
+                [] => Wall::Buried,
+                [f] => Wall::Face(f),
+                [before, after] => Wall::Split { before, after },
+                _ => Wall::Pieces(left),
+            }
+        }
     }
 }
 
@@ -3308,7 +3319,7 @@ fn swept(
             };
             for (l, segs) in loops.iter().enumerate() {
                 for (g, w) in segs.iter().enumerate() {
-                    for face in faces_of(w) {
+                    for face in w.faces() {
                         leads.push(AtCorner {
                             corner: m.corner,
                             lead: Some((l, g)),
@@ -3456,7 +3467,7 @@ fn swept(
                     let mut at_corners = Vec::new();
                     for (l, segs) in lead.faces.walls.first().into_iter().flatten().enumerate() {
                         for (g, w) in segs.iter().enumerate() {
-                            for f in faces_of(w) {
+                            for f in w.faces() {
                                 at_corners.extend(kept_all(ch, f).into_iter().map(|face| {
                                     AtCorner {
                                         corner: m.corner,
@@ -3796,15 +3807,6 @@ fn swept(
     })
 }
 
-/// The faces of a [`Wall`].
-fn faces_of(w: &Wall) -> Vec<FaceId> {
-    match *w {
-        Wall::Face(f) => vec![f],
-        Wall::Split { before, after } => vec![before, after],
-        Wall::OnAxis | Wall::Buried => Vec::new(),
-    }
-}
-
 /// The corner of `cuts` on whose mitre plane the face `face` of `body`, made of a cutter box,
 /// lies: the one whose plane is nearest the face's plane when the run is cut at both ends (a
 /// box leaves faces on its mitre plane only).
@@ -3846,7 +3848,7 @@ fn corner_faces(
         .iter()
         .flatten()
         .flatten()
-        .flat_map(faces_of)
+        .flat_map(Wall::faces)
         .chain(caps.iter().copied())
         .collect();
     let mut by: BTreeMap<usize, CornerFaces> = BTreeMap::new();

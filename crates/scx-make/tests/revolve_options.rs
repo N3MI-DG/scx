@@ -106,7 +106,7 @@ fn arcs_not_joined_turn_as_walls_of_their_own() {
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(apart.body.faces().len(), 2 + caps);
         let w = &apart.faces.walls[0];
-        assert_ne!(face(w[0]), face(w[1]));
+        assert_ne!(face(w[0].clone()), face(w[1].clone()));
         let v = volume(&apart.body);
         assert!((v - share * want).abs() <= 1e-8 * want, "{v}");
 
@@ -115,7 +115,7 @@ fn arcs_not_joined_turn_as_walls_of_their_own() {
                 .unwrap();
         assert_eq!(joined.body.faces().len(), 1 + caps);
         let w = &joined.faces.walls[0];
-        assert_eq!(face(w[0]), face(w[1]));
+        assert_eq!(face(w[0].clone()), face(w[1].clone()));
         let plain = revolve(&region, &frame(), turn, &mut PlainCx::new().cx(&doc())).unwrap();
         assert!(joined.body.same_content(&plain.body));
     }
