@@ -131190,6 +131190,20 @@ The row's "pin 6.0G" was the pin unioning scx's 1500-pole nets. On its own exact
 - sampled: none added. retries: none. pin-shape: none.
 - Not covered: a PLAIN (perpendicular) profile drawn off the path's start and carried back (`carry_back`, the `oblique` procedural route) still sweeps procedural walls along a straight line.
 
+## PF4749 as built (12-06, area-offset-corner-1): round corners grown past their radius
+
+The pin's #33343 (`offset_executive::tube_pinch::corners`) ported in `scx-offset/src/pinch.rs`, hooked into `offset_sheet` (SolidCraft's `offset_solid`) for `Join::Round` and a positive distance, before the plain outset, as the pin's `offset_with_pinched_rims` runs before `outset`.
+
+- **Detection** (`pinched_corners`, `pinched_corner`, `clear` and helpers) is the pin's, read with scx queries. The wall is a hole wall: `scx_bodyq::cylinder_face`'s `material_toward_axis` is false. Its four neighbours are planes, read with `outward_plane`. Then the pin's checks: the side normals match, each end is a rim or a floor under the apex, the arc is minor (a teardrop's major arc is blocked), and `clear` uses face boxes from `Face::bounding_box`.
+- **Blocked corners.** As in the pin, any blocked corner refuses the whole outset with `OffsetError::TubeFolds { largest: rho - xsect }`. Also as in the pin, the event runs on a body of several shells, so the boss test's detached boss is refused here and not as `Shell(Shells)`.
+- **Sharpening** (pin `sharpened` + `rebuild`) is `scx_local::delete_faces` of the walls. Each wall's four neighbours close to the line the sides meet in.
+- **Cornering** (pin `cornered` + `rebuild`) is a Draft edit of the sharpened body's outset in place of rebuilding faces from curves and stitching. At each rim's `K'`, the two top lines and the cylinders' common edge are cut (`split_edge`) at the arc's ends and at the apex. The top's two pieces become the arc (radius `rho`), and each cylinder's two pieces become its end meridian (radius `d`): `edit_face` + `write_pcurves_kept`. The torus patch is added with a collapsed edge at its apex pole, exact pcurves, and `finish` checks the body.
+- **Torus surface.** The torus has `rho < d`, which is a spindle torus. scx's `Torus` refuses `minor >= major`, so the patch lies on the apple's `SpindlePart` (a `Revolution` of the tube arc, exact). The ported test counts these faces through `Revolution::spindle` (major `rho`, minor `d`) where the pin counts `Torus` faces.
+- **scx-surface.** `rim_params` gains the height roots of a conic generator (`conic_heights`). Without them a rim of a revolved conic (the apple's top circle, where the two roots meet) had no closed-form pcurve (`NeedsFit`). Unit test `a_spindle_apples_rims_have_closed_form_pcurves`.
+- **Fallback.** Any build step that does not come off falls back to the join (the pin's `or_none`). That is the pin's own fallback, so a result the join then builds records `Owed::PinRetry` (RD97).
+- **Not built here.** Holes (`torus_grown_past_its_hole`, #33289) share the entry and stay PF4659.
+
+Tests: `crates/scx-offset/tests/round_corner_pinch.rs`, the pin PR's five tests. The pocket, window and L cases check volume and area against the pin's closed forms to `1e-9` relative, with the Full check and the spindle face counts (4, 8, 2). The boss and the teardrop are refused with `largest` in `(rho - 1e-3, rho)`. Before this change scx refused the first three: `Faces(Collapses)`, from the extended join's moved faces.
 ## PF4799 as built (12-16, area-a463-search-1): the curve-surface search's patches and tree kept on the surface's hulls
 
 Part of PF4340 (SolidCraft aircraft feature 463, 150 subtracts from the fuselage). `contact::ef` asks `nurbs_hits` for every edge against every NURBS face, and each call rebuilt the search's setup in `Search::new`: every patch's `Hull::bbox`, the clip and span of each patch, `merge_slivers`, and the box tree. The pin keeps one cache per surface, its tree built, and hands it to every curve-surface call (`surface/surface/p8.rs` `Surface::global_curve_intersect_in`, `smsurf_GetSurfaceCache`; the face's trimmed cache where the face is known).
