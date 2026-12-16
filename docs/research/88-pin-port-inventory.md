@@ -134302,6 +134302,11 @@ and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sa
   "no answer here", a refusal of the read is that answer; Exhausted, Cancelled, Unsupported
   and Defect end the scan (outline reads: Unsupported is "cannot say", the route's own
   fallback to rays along the plane).
+- Differs (scx choice). A ray through an edge meets both faces at one distance; the pin keeps
+  whichever its sort puts first, so a line sample landing on a tangent seam could read the
+  curved face (not flat: `Behind`) or the plane (`Flat`) by face order. scx reads the crossing
+  on the plane when one of the tied faces is one (the box-section line gave a 0.007 mm
+  `Behind` sliver at one seam and none at the mirror seam before this).
 - Not needed: `segment_clear_of_cylinder`, `Cone::segment_misses_by`/`orthonormal_axes`
   (a saving inside the pin's iterative face solves; `pick` solves a ray and a cylinder in
   closed form); the `minus`/`sum`/`less` lint wrappers; `cad_geom::plate_samples` (app-side,

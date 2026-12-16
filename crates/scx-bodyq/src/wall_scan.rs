@@ -703,9 +703,32 @@ fn crossings(p: &mut Probe<'_>, f: &mut Frame, from: Point3) -> Result<Vec<Cross
         let Some(cos) = normal.direction_cosine(dir, COSINE_LENGTH) else {
             continue;
         };
-        let inside = out.last().is_some_and(|c| c.entering);
         let entering = cos < -GRAZE_COS;
         let leaving = cos > GRAZE_COS;
+        // a ray through an edge meets both its faces at one distance, in no set order: the
+        // crossing there is read on the plane when one of them is (at a tangent seam the
+        // plane is the wall's own tangent), so a line's verdict at a seam does not hang on
+        // face order (an scx choice; the pin keeps the first)
+        if let Some(last) = out.last_mut()
+            && (h.distance - last.distance).abs() <= f.tol
+            && entering == last.entering
+            && (entering || leaving)
+        {
+            if !matches!(f.planes.get(&last.face), Some(Some(_)))
+                && matches!(f.planes.get(&h.face), Some(Some(_)))
+            {
+                *last = Crossing {
+                    face: h.face,
+                    point: h.point,
+                    distance: h.distance,
+                    entering,
+                    cos,
+                    normal,
+                };
+            }
+            continue;
+        }
+        let inside = out.last().is_some_and(|c| c.entering);
         // the first crossing may leave: the ray started in the material
         if (entering && !inside) || (leaving && (inside || out.is_empty())) {
             out.push(Crossing {
