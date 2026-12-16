@@ -828,6 +828,93 @@ fn a_convex_chain_of_arc_walls_runs_on_across_its_plain_joins() {
     }
 }
 
+/// `body` with its faces laid again in the order `order` gives (by their ids): the same solid,
+/// each edge's faces listed in that order, so its blends' supports may come the other way.
+fn faces_relaid(body: &Brep, order: &[u32]) -> Brep {
+    let doc = Document::default();
+    let mut d = body.edit();
+    let records: Vec<_> = order
+        .iter()
+        .map(|&f| d.remove_face(FaceId::from_raw(f)).unwrap())
+        .collect();
+    for r in records {
+        d.add_face(r).unwrap();
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// The kinds of `b`'s face surfaces, sorted.
+fn kinds(b: &Brep) -> Vec<String> {
+    let mut k: Vec<String> = b
+        .faces()
+        .map(|f| {
+            let s = format!("{:?}", f.surface());
+            s.split('(').next().unwrap_or_default().to_owned()
+        })
+        .collect();
+    k.sort();
+    k
+}
+
+/// Row PF5047: the arc walls' round takes the same route whichever order the plate's faces
+/// and edges were laid in: as made here, with its faces laid again reversed, and as PF4826's
+/// extrude lays it (`tests/data/arc_walls_plate_laid_top_first.txt`, that branch's
+/// `plate_drawn` for r 1 n 2 written as a record: the top face first, each top edge run the
+/// other way). Laid that last way, the first arc wall's rail is its run's second, its march
+/// stopped 3e-12 inside the line wall's end cap, and the leave read from there widened past the
+/// rail's middle to the far join (the wall stands within the tolerance of the next one's
+/// cylinder all along): the crease trim rebuilt the round as general surfaces, which the full
+/// check left undecided. Read on its own end's side, every order builds the same exact round.
+#[test]
+fn a_round_takes_the_same_route_whichever_way_its_supports_are_listed() {
+    let (r, n) = (1.0, 2);
+    let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
+    let mut segs = vec![Seg {
+        len: 50.0,
+        big: f64::INFINITY,
+        convex: false,
+        kink: 0.0,
+    }];
+    for i in 0..=n {
+        segs.push(Seg {
+            len: if i < n { 5.0 * r } else { 20.0 },
+            big: 50.0,
+            convex: i < n,
+            kink: 0.6 * bound,
+        });
+    }
+    let (part, edges) = plate_drawn(&segs, 2.0 * r + 1.0, false);
+    let text = include_str!("data/arc_walls_plate_laid_top_first.txt");
+    let laid =
+        scx_record::read_text(text, &Document::default(), scx_record::Limits::default()).unwrap();
+    let laid_edges = [0, 6, 5, 4].map(EdgeId::from_raw).to_vec();
+    let bodies = [
+        (part.clone(), edges.clone()),
+        (faces_relaid(&part, &[8, 7, 6, 5, 4, 3, 2, 1, 0]), edges),
+        (laid, laid_edges),
+    ];
+    let want = plate_want(&segs, r, true);
+    let built = bodies.map(|(body, edges)| {
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(r)),
+            section: BlendSection::Circle,
+        }];
+        let out = with_cx(|cx| blend_with(&body, &asks, &BlendOptions::default(), cx))
+            .unwrap()
+            .done
+            .body;
+        let off = vol(&body).0 - vol(&out).0;
+        (out, off)
+    });
+    for (k, (out, off)) in built.iter().enumerate() {
+        let what = format!("laid {k}");
+        assert_clean(out, &what);
+        assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+        assert_eq!(kinds(out), kinds(&built[0].0), "{what}");
+    }
+}
+
 /// `b`'s volume moved by `v`.
 fn vol_at(b: &Brep, v: Vec3) -> f64 {
     let doc = Document::default();

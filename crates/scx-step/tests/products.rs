@@ -618,9 +618,11 @@ fn a_body_listed_where_the_length_unit_is_missing_is_unplaced_unless_assumed() {
     );
 }
 
+/// A part that uses itself is no root, so nothing places it, and the file is still read: the
+/// pin's walk cuts a cycle where it meets it (row PF5012; before, a structure error).
 #[test]
-fn an_assembly_that_uses_itself_is_a_structure_error() {
-    let err = tree_with(
+fn an_assembly_that_uses_itself_is_read_and_places_nothing() {
+    let t = tree_with(
         &[
             solid(101),
             at(300, [0.0; 3]),
@@ -630,8 +632,9 @@ fn an_assembly_that_uses_itself_is_a_structure_error() {
         .concat(),
         &ReadOptions::default(),
     )
-    .unwrap_err();
-    assert!(matches!(err, StepError::Structure(_)), "{err:?}");
+    .unwrap();
+    assert_eq!(t.parts.len(), 1);
+    assert!(t.instances.is_empty() && t.placed.is_empty(), "{t:?}");
 }
 
 #[test]

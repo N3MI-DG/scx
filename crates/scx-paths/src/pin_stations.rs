@@ -34,7 +34,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::lines::MODEL_TOL;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
-use crate::space_path::PathSeg;
+use crate::space_path::{ArcTable, PathSeg};
 
 /// The pin's `MAXPTS` (`srf_adv::p6`): the most chords a run's polyline keeps before the
 /// tolerance is raised tenfold.
@@ -264,7 +264,7 @@ fn polyline(run: &[Piece], tol: f64) -> Option<Vec<(usize, f64)>> {
 }
 
 /// The fraction of segment `seg`'s length at `x` on its piece.
-fn along_seg(seg: &PathSeg, piece: &Piece, x: f64) -> Option<f64> {
+fn along_seg(seg: &PathSeg, table: Option<&ArcTable>, piece: &Piece, x: f64) -> Option<f64> {
     let f = match *seg {
         PathSeg::Line { .. } => x,
         PathSeg::Arc { centre, angle, .. } => {
@@ -277,9 +277,10 @@ fn along_seg(seg: &PathSeg, piece: &Piece, x: f64) -> Option<f64> {
             (piece.k as f64 + turned / phi.abs()) / piece.of as f64
         }
         PathSeg::Bezier(b) => {
-            let whole = b.length()?;
+            let table = table?;
+            let whole = table.whole();
             if whole > 0.0 {
-                b.length_to(x)? / whole
+                b.length_to_in(table, x)? / whole
             } else {
                 x
             }
@@ -328,6 +329,8 @@ pub(crate) fn pin_stations(
         }))
         .collect();
     let last_seg = segs.len().checked_sub(1)?;
+    // each span's arc-length table, made once (PF4917)
+    let tables: Vec<Option<ArcTable>> = segs.iter().map(PathSeg::arc_table).collect();
     let fraction = |piece: &Piece, x: f64| -> Option<f64> {
         let seg = segs.get(piece.seg)?;
         if x >= 1.0 && piece.k + 1 == piece.of {
@@ -338,7 +341,7 @@ pub(crate) fn pin_stations(
                 starts.get(piece.seg + 1)? / total
             });
         }
-        let f = along_seg(seg, piece, x)?;
+        let f = along_seg(seg, tables.get(piece.seg)?.as_ref(), piece, x)?;
         Some((starts.get(piece.seg)? + f * lengths.get(piece.seg)?) / total)
     };
     let mut at = vec![0.0];

@@ -8,7 +8,8 @@
 //! of its loops before the replacement (`scx_local::seams::clear`), and a traced section that
 //! closes on a point is read across its closure. Each result is checked against the part made
 //! again (the pin's volume bound) and the checker's `Solid`. The same pin test's rings that
-//! cross in a plate (PF4927) are here ignored on their row. The pin's ball on the side of a
+//! cross in a plate build too (PF4927): where the seams cut the rings' section into pieces,
+//! the moved edge takes the arc nearer its old middle. The pin's ball on the side of a
 //! block shelled, its rim moved past the ball's poles (`runs_round_same_side`,
 //! `Clearance::SpherePoles`), is in `ball_side_shell.rs` (PF4928).
 
@@ -235,11 +236,11 @@ fn crossed(first: f64, second: f64) -> Brep {
 
 /// The second half of the pin's
 /// `a_ring_offsets_with_its_corners_on_two_planes_and_on_a_plane_and_a_ring`: the faces of
-/// tube 8 moved by `d` give the part made with that tube `8 + d`. The pin builds all three;
-/// scx refuses (`TopologyChanges`) with the plate's top on the rings' seams or moved off them,
-/// so not a seam's cause.
+/// tube 8 moved by `d` give the part made with that tube `8 + d`, as the pin builds all three.
+/// The moved edge between the rings runs across where their section closes (`restarted`); in
+/// the last case the rings' seams cut that section into three pieces, and the piece through
+/// both of the edge's ends is the other arc (`Work::other_arc_nearer`, row PF4927).
 #[test]
-#[ignore = "PF4927: two rings that cross in a plate refuse (TopologyChanges)"]
 fn two_rings_that_cross_in_a_plate_offset_to_the_part_made_with_the_new_tube() {
     for (first, second, d) in [(8.0, 6.0, 0.5), (8.0, 6.0, -0.5), (6.0, 8.0, 0.5)] {
         let what = format!("rings {first} {second}, d {d}");

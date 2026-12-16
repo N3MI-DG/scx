@@ -1250,6 +1250,46 @@ fn a_vertex_off_its_curves_does_not_widen_the_body() {
     );
 }
 
+/// SolidCraft `faces_with_too_many_bounds_are_refused` (row PF5012): a face listing its one
+/// loop 100000 times is refused before any bound is read (the pin's `MAX_BOUNDS`), and left out
+/// of the solid read as surfaces; the can's faces come in.
+#[test]
+fn a_face_with_too_many_bounds_is_left_out() {
+    let bounds = vec!["#900001"; 100_000].join(",");
+    let extra = format!(
+        "#900000=ADVANCED_FACE('',({bounds}),#900010,.T.);\n#900001=FACE_OUTER_BOUND('',#900002,.T.);\n\
+         #900002=EDGE_LOOP('',(#900003));\n#900003=ORIENTED_EDGE('',*,*,#900004,.T.);\n\
+         #900004=EDGE_CURVE('',#900005,#900005,#900007,.T.);\n#900005=VERTEX_POINT('',#900006);\n\
+         #900006=CARTESIAN_POINT('',(0.,0.,0.));\n#900007=LINE('',#900006,#900008);\n\
+         #900008=VECTOR('',#900009,1.);\n#900009=DIRECTION('',(1.,0.,0.));\n\
+         #900010=PLANE('',#900011);\n#900011=AXIS2_PLACEMENT_3D('',#900006,#900012,#900009);\n\
+         #900012=DIRECTION('',(0.,0.,1.));\n"
+    );
+    let shell = "#21=CLOSED_SHELL('',(#15,#20,#45));";
+    let text = can_data(10.0, 1e-7);
+    assert_eq!(text.matches(shell).count(), 1);
+    let text = text.replace(shell, "#21=CLOSED_SHELL('',(#900000,#15,#20,#45));") + &extra;
+    let imp = imported_as_surfaces(&exchange(&text));
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let s = imp.built[0].surfaces.as_ref().unwrap();
+    assert_eq!(s.left_out.len(), 1, "{:?}", s.left_out);
+    assert_eq!(s.left_out[0].entity, 900_000);
+    let why = &s.left_out[0].why;
+    assert_eq!(
+        why,
+        &BuildError::Malformed(Box::new(scx_p21::P21Error::Exhausted(
+            scx_p21::Limit::TooManyItems {
+                id: 900_000,
+                what: scx_p21::error::Counted::Bounds,
+                count: 100_000,
+                limit: scx_step::MAX_BOUNDS,
+            }
+        )))
+    );
+    assert!(why.to_string().contains("100000 bounds"), "{why}");
+    assert_eq!(imp.built[0].faces.len(), 3);
+}
+
 /// A block 0.08 by 0.06 by 0.005 mm in a file that states 0.01 mm, each face's plane
 /// written `lift` outward of the edges, which stay on the block.
 fn thin_block_with_its_faces_lifted(lift: f64) -> Exchange {
