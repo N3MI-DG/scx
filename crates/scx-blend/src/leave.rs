@@ -1198,6 +1198,19 @@ impl<'l> Leaver<'_, 'l> {
         let [t_in, t_out] = bracket;
         let back = if t_out >= t_in { -1.0 } else { 1.0 };
         let width = (t_out - t_in).abs().max(f64::EPSILON * (1.0 + t_in.abs()));
+        // row PF5047: widened back no further than the rail's middle. The march reads each
+        // end from the middle out, so a crossing past it is the other end's: a wall meeting
+        // the next across a kink far below the bound stands within the tolerance of that
+        // wall's surface all along, and the shallow window (#2358) read from an inside end
+        // a hair inside the cap reached the far end's join and took it as this end's leave.
+        // Where the inside end lies on the far side of the middle (a rail stopped partway),
+        // the window widens as before
+        let room = self
+            .run
+            .rails()
+            .get(self.j)
+            .map_or(f64::INFINITY, |[a, b]| back * (0.5 * (a + b) - t_in));
+        let room = if room > width { room } else { f64::INFINITY };
         let mut s_out = self.station(t_out, budget)?;
         let mut g_out = self.signs(forms, &s_out);
         let mut reach = width;
@@ -1214,7 +1227,7 @@ impl<'l> Leaver<'_, 'l> {
             if round == 0 {
                 reach = reach.max(self.shallow(candidates, forms, &s_in, &s_out));
             }
-            s_in = self.station(t_in + back * reach, budget)?;
+            s_in = self.station(t_in + back * reach.min(room), budget)?;
             // the outside end too, while a sign there is unproved: where the rail meets the
             // surface across at the spine's own end (an end face square to the edge), the
             // trace's outside parameter holds the crossing within its bound
