@@ -33,6 +33,7 @@ mod faces;
 mod features;
 mod holes;
 mod join;
+mod law_wall;
 mod lens;
 mod margin;
 mod meeting;

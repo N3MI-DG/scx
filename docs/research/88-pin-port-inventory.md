@@ -133177,3 +133177,29 @@ Landed from tangency-labs/scx PR #15 (three commits by @jyviko, rebased, kept as
 - Vetting, cost. The forms first ran their box halving to full depth on rails they could not prove, before the samples: Sample op 854 disc rims 0.131 to 0.138G, 12342 0.006 to 0.009G. Our commit reads a box's middle point before halving it and the reach at 17 points of each rail first; one halving loop (`halves_clear`) serves both. Op only, instructions:u, release, Sample, main 97eb4c7b29 / branch / pin: 1191 tube top 0.034 / 0.031 / 0.454; 23831 #8 0.336 / 0.336 / 3.769; 854 0.131 / 0.131 / 0.572; 12342 0.006 / 0.006 / 0.062; 1080 r7 0.111 / 0.111 / 0.174; 3779 #3 1.559 / 1.559 / 5.092; 12034 #0 1.538 / 1.538 / 36.761. Prove (the certified nets, Prove arm only): 3779 #3 4.094 / 4.237 / 5.093; 12034 #0 4.901 / 16.037 / 36.764 (3.3x main, under the pin).
 - Since the PR's base, main moved: the window rim round at d 0.2 owes `RailMeetings` on its certified nets (main owed `MitreNet`; same rank); the other 23 `MitreNet` rows and the 10 `RailBand` rows move as the PR says.
 - retries: none. slow-downs: Prove only, 12034 #0 +11.1G (certified nets where main fitted the sampled net under every mode); Sample none. sampled: RailBand site unchanged (pending, fewer cases), MitreNet site removed. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4879 as built (12-16, area-law-collapse-1): a law round under the wall collapses to a sharp edge there
+
+Follows PF4819. A closed inward shell of a law round whose law drops to the wall `s0 d` or below somewhere was refused `BlendWhy::Size` before any Boolean. Beyond the pin for the row's own cases (12-16 rule): the pin refuses the shell `WallFolds` (docs/12 `law-round-shell-wall-folds`), and cannot round the law 0.28 / 0.08 / 0.28 at all (`law-round-low-at-vertex-refused`). Recipe: none ported; the design is scx's own.
+
+**As built.**
+- `scx_offset::law_wall` (new): the law less the wall as Bernstein pieces over shares of its run. `stretches` finds where it is above zero: each piece's roots by subdivision of its control values (no more roots than sign changes), each bisected to the last bit; each stretch's law is its pieces cut there by de Casteljau, exactly zero at the cuts. On a closed edge a stretch to the law's end runs on into one from its start.
+- `blends::law_round` returns `Again`: `Whole` (above zero all along: PF4819's law, the same arithmetic as before), `Stretches` (above zero on some stretches), `Gone` (nowhere above zero: pieces and balls go `Route::Exact(None)`, the moved edge left sharp, as a constant round of `r <= s0 d`). A closed law that only touches zero at its vertex (a round running to zero at both ends of one vertex) stays `BlendWhy::Size`.
+- `follow` → `stretch_asks`: after `law_stations_kept` (unchanged), the moved closed rim is cut (`scx_local::split_edge`) where each stretch ends, mapped the edge's way (reversed where it runs against the spine), and each stretch is asked on its piece(s): a law zero at both ends, its round closing to a point on the edge (scx-blend's zero ends, PF535). A stretch through the rim's vertex is one ask on the two pieces either side, the law `placed` on each by the edge's parameter.
+- Why it is the truth: a ball of radius `r - s0 d <= 0` at a centre `r` off each support lies on the moved supports' meet; the cavity is the erosion, sharp where the ball is gone. Near a zero the envelope's characteristic circles lean towards the zero by `ρ ρ'`, never past it, so the round ends exactly where the law meets the wall.
+
+**Truth.** Meridian-section integrals (PF4819's script, balls of no radius dropped, the angle integral split where `r = t`), converged to 1e-9: law 0.08/0.28/0.08 (and 0.28/0.08/0.28) at 0.12: solid 21.970048126, cavity 16.965552792, hollow 5.004495334. Law 0.06/0.10/0.06: solid 21.987232916, cavity 16.969267602 (= the moved frustum's closed form `π ∫ ((6 - t√10 - z)/3)² dz`), hollow 5.017965314.
+
+**Results** (release probe): 0.08/0.28/0.08 Prove 5.0044953339, Sample 5.0044939378; 0.28/0.08/0.28 the same; 0.06/0.10/0.06 Prove 5.0179653140, Sample 5.0179646080. Two shells, Full check: no findings (undecided only the input round's crease pairs). Sample's figures carry the input round's sampled error (rounded solid 1.6e-6 under truth in Sample).
+
+**Cost** (release probe, taskset one core, instructions:u summed over both core types, op only = shell run minus round-only run, best of 3):
+
+| case | before (main) | Sample | Prove | pin |
+|---|---|---|---|---|
+| law 0.08/0.28/0.08, shell -0.12 | refused `BlendWhy::Size`, before any Boolean | 18.92G | 117.65G | refused `WallFolds`, 1.70G |
+| law 0.06/0.10/0.06, shell -0.12 | refused `BlendWhy::Size` | 0.167G | 0.390G | refused `WallFolds`, 3.79G |
+| law 0.14/0.28/0.14 (PF4819, unchanged path) | 11.67G / 64.36G on this branch | 11.67G | 64.36G | 214.07G |
+
+- Tests: `closed_shell_no_cavity.rs`: `a_closed_shell_of_a_cone_whose_rim_law_dips_under_the_wall_is_sharp_there` (both laws: truth volume, two shells, no findings, wall and cavity points at the law's least (sharp) and most (rounded)), `a_closed_shell_of_a_cone_whose_rim_law_stays_under_the_wall_has_a_sharp_cavity` (closed form, three cavity faces, stations). Unit tests in `law_wall`: one stretch zero at its cuts, a stretch through a closed edge's start (two on an open edge), none under / whole above, a cubic's root and de Casteljau cuts.
+- retries: none. sampled: none new. slow-downs: none for bodies without a law round under the wall; the root search is a few dozen polynomial evaluations per law piece. pin-shape: none. solidcore bugs: `law-round-shell-wall-folds`, `law-round-low-at-vertex-refused`. forgone: none.
+- Open: an open law edge stays refused (`law_stations_kept` needs a closed moved edge); a law that only touches the wall at a point inside the run gives two stretches meeting at one vertex, which scx-blend refuses unless their rails are proved apart.
