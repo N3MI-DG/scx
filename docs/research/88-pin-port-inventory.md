@@ -131190,6 +131190,29 @@ The row's "pin 6.0G" was the pin unioning scx's 1500-pole nets. On its own exact
 - sampled: none added. retries: none. pin-shape: none.
 - Not covered: a PLAIN (perpendicular) profile drawn off the path's start and carried back (`carry_back`, the `oblique` procedural route) still sweeps procedural walls along a straight line.
 
+## PF4799 as built (12-16, area-a463-search-1): the curve-surface search's patches and tree kept on the surface's hulls
+
+Part of PF4340 (SolidCraft aircraft feature 463, 150 subtracts from the fuselage). `contact::ef` asks `nurbs_hits` for every edge against every NURBS face, and each call rebuilt the search's setup in `Search::new`: every patch's `Hull::bbox`, the clip and span of each patch, `merge_slivers`, and the box tree. The pin keeps one cache per surface, its tree built, and hands it to every curve-surface call (`surface/surface/p8.rs` `Surface::global_curve_intersect_in`, `smsurf_GetSurfaceCache`; the face's trimmed cache where the face is known).
+
+- `scx_nurbs_surface::hull::Hull` takes its control points' box when it is made; `Hull::bbox` reads it (it was 15% of cut 58).
+- `Hulls::index(key, build)` keeps a caller's index per key (at most 32, oldest out; a clone starts empty). `nurbs_hits::Patches::of` (the old setup, moved unchanged) is kept there per clip and `tol`, bit for bit, and `Search` holds it behind an `Arc`.
+- Route choice: the pin filters one whole-surface tree by the uv domain at each leaf. Keyed by clip instead, because a whole-surface tree visits other branches, which changes the budget's branch count (one unit a branch), and the per-call patch loop and `merge_slivers` would stay. With the key, every search, budget included, is the uncached one.
+- Results: all 150 bodies of the chain hash the same before and after (scx-record bytes).
+
+**Measured** (release probe, one pinned core, Sample; op only = cut run minus load-only run, instructions:u):
+
+| case | before | after |
+|---|---|---|
+| cut 20 alone | 18.89G, 1.16 s | 16.43G, 0.95 s |
+| cut 58 alone | 52.59G, 3.61 s | 36.06G, 2.40 s |
+| cut 100 alone | 16.15G, 0.97 s | 14.53G, 0.85 s |
+| 150-cut chain (sum of op times; whole-run instructions) | 103.9 s, 1506G | 83.6 s, 1221G |
+
+No pin figure: the pin cannot read scx's STEP of these operands (PF4801). The peer's only pin figure is that the pin opens the whole aircraft in about 18 minutes.
+
+- Tests: `nurbs_hits::tests::a_search_over_kept_patches_answers_as_a_fresh_one` (clips asked again after others answer as on a surface that never searched: hits and budget), `hull::tests::an_index_is_built_once_a_key_and_the_oldest_goes_past_the_cap`, `hull::tests::a_hull_keeps_its_control_points_box`.
+- sampled: none. retries: none. slow-downs: none (one lock and a short scan per search; memory at most 32 indexes per surface). pin-shape: none.
+- Left in this profile (cut 58): `scx_ssi` box-tree builds (`BoxTree::build`, `Keys::select`, `SideCells::new`, about 15% before this change) per face pair. Not this row's files.
 ## PF4755 as built (12-16, area-hlr-contact-1): a rim is cut where its own face's silhouette ends on it (test only)
 
 - Pin #33538 adds `contact_splits` to solidcore-hlr: each edge is cut at the ends of the silhouettes of its own faces that
