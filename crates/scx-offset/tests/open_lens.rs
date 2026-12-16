@@ -452,14 +452,11 @@ fn nurbs_part(big: f64, r: f64) -> Brep {
         .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9))
         .unwrap();
     let id = wall.id();
-    let image = wall
-        .surface()
-        .to_nurbs(&wall.uv_box().unwrap())
-        .unwrap()
-        .with_smooth_periods();
+    let image =
+        Arc::new(wall.surface().to_nurbs(&wall.uv_box().unwrap()).unwrap()).with_smooth_periods();
     let doc = Document::default();
     let mut d = joined.clone().into_draft();
-    d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(image);
     d.write_pcurves_fitting(
         id,
         &doc,
