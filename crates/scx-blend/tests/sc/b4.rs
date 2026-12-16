@@ -343,7 +343,7 @@ pub fn is_edge(e: Entity) -> bool {
 /// The edge of `b` nearest `q` when it lies within `reach` of it (SolidCraft's
 /// `nearest_edge(p, reach)`), else `None`: a pick that takes nothing.
 pub fn pick(b: &Brep, q: Point3, reach: f64) -> Option<EdgeId> {
-    let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let edges = crate::sc::pick_edges(b, q);
     let near =
         scx_bodyq::closest_to_point(b, &[], &edges, q, &mut Budget::unlimited(), &Stop::new())
             .unwrap()?;

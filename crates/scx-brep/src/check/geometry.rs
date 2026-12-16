@@ -320,6 +320,33 @@ pub(crate) fn ends_on_vertices(
     Ok(())
 }
 
+/// The length of the polygon through the check's samples of `curve` over `interval`: its
+/// measure of an edge's length (the pin's Edge 7).
+fn polygon_length(curve: &scx_curve::Curve, interval: Extent1d) -> f64 {
+    params(interval)
+        .map(|s| curve.point(s))
+        .windows(2)
+        .map(|w| match w {
+            [a, b] => dist(*a, *b),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// `Some(length)` when an edge along `curve` over `interval` recording no accuracy of its own
+/// would be refused by the check as too short at `res` (the pin's Edge 7): its sampled length
+/// is no more than the zone, or not a number. A constructor asks this before it makes such an
+/// edge, so it refuses the input rather than failing to finish.
+#[must_use]
+pub fn edge_too_short(
+    curve: &scx_curve::Curve,
+    interval: Extent1d,
+    res: Resolution,
+) -> Option<Length> {
+    let length = polygon_length(curve, interval);
+    (length.is_nan() || length <= reach(None, res)).then(|| Length::from_mm(length))
+}
+
 fn edge_check(
     t: &Tables,
     res: Resolution,
@@ -331,14 +358,7 @@ fn edge_check(
     };
     let re = reach(edge.accuracy.as_ref(), res);
     ends_on_vertices(t, res, id, edge)?;
-    let ps = params(*interval).map(|s| curve.point(s));
-    let length: f64 = ps
-        .windows(2)
-        .map(|w| match w {
-            [a, b] => dist(*a, *b),
-            _ => 0.0,
-        })
-        .sum();
+    let length = polygon_length(curve, *interval);
     if length.is_nan() || length <= re {
         return Err(GeometryCause::EdgeTooShort {
             edge: id,

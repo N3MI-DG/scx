@@ -580,9 +580,13 @@ fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 /// guard #32757 keeps): a square tongue rounded to a rod as thick as it is long, its end
 /// rounded by the rod's radius: half a ball. Row PF4803: the ball's rail on the rod lies on
 /// the rod's far arcs, which the blend rides, and the ring of no width between is removed.
-/// The pin splits the half ball in four, a quarter from each rod face; scx's runs join across
-/// the rod's smooth seams, so one piece is a half and two are quarters (nine faces, not ten;
-/// the same solid).
+/// The pin splits the half ball in four, a quarter from each rod face. scx first takes out the
+/// rod's four seams (one cylinder: `own_splits`, the pin's `without_splits_at_picks`), keeps
+/// one as the tube's own seam, and joins the end's quarter arcs where their circle records
+/// are equal: here two pairs, so the ball comes in two halves (eight faces, not ten; the same
+/// solid). Row PF4827: how many arcs join rests on which seam is kept and on the arcs' circles
+/// being two records an ulp apart, so the count followed the primitives' order (nine before
+/// PF4812); a follow-up row makes it independent of order.
 #[test]
 fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     let r = 0.85;
@@ -618,6 +622,6 @@ fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     assert!(report.list.is_empty(), "{:?}", report.list.first());
     let (v, want) = (vol(&b), 4.6 * 6.4 * 3.0 + 2.0 / 3.0 * PI * r * r * r);
     assert!((v - want).abs() < 1e-6, "{v} for {want}");
-    // the flat end and the rod's faces are gone: the box's six and the ball's three pieces
-    assert_eq!((rod.faces().len(), b.faces().len()), (11, 9));
+    // the flat end and the rod's faces are gone: the box's six and the ball's two halves
+    assert_eq!((rod.faces().len(), b.faces().len()), (11, 8));
 }

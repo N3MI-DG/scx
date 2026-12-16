@@ -248,7 +248,7 @@ fn pocket(offset: bool) {
         if back {
             pieces.reverse();
         }
-        let strips = sweep(&pieces, dir, &reach).unwrap();
+        let strips = sweep(&pieces, dir, &reach, tube.resolution()).unwrap();
         let split = with_cx(|cx| {
             let sheets: Vec<Made<FaceId>> = strips
                 .iter()
