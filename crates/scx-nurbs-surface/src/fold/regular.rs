@@ -19,7 +19,8 @@
 //! `X'^2 = N' · N'`, less its running error bound, is above 0, and so is every coefficient of
 //! `X'^4` past `gamma(8)` of itself. A patch not proved whole is quartered (its forms split,
 //! not formed again), the quarter with the least middle first, until [`MAX_REGULARITY_PATCHES`]
-//! patches have been examined; past that the answer is [`Regularity::NotCertified`].
+//! patches past the surface's own have been examined (each of those is examined whole, however
+//! many: the pin's #33464); past that the answer is [`Regularity::NotCertified`].
 //!
 //! **Beside a pole.** On a smooth pole's band ([`crate::PoleFactor`]) `N'` vanishes on the
 //! side, so the patch there is read from the factor: with `H = (P_x, P_y, λ Z)` the factor's
@@ -51,7 +52,8 @@ use scx_num::extent2d::Extent2d;
 
 use crate::{BernsteinForm, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Result};
 
-/// The most patches [`NurbsSurface::certify_regular`] examines.
+/// The most patches [`NurbsSurface::certify_regular`] examines past the surface's own Bezier
+/// patches (each examined whole, however many: the pin's #33464).
 pub const MAX_REGULARITY_PATCHES: usize = 20_000;
 
 /// The answer of [`NurbsSurface::certify_regular`].
@@ -452,6 +454,9 @@ impl NurbsSurface<3> {
             };
             stack.push((forms.middle(), forms));
         }
+        // The search's budget: each of the surface's patches whole, and the splits past them
+        // (the pin's #33464: an imported loft of 869 x 515 points has 446,152 patches).
+        let budget = stack.len().saturating_add(MAX_REGULARITY_PATCHES);
         let mut examined = 0usize;
         while let Some((_, forms)) = stack.pop() {
             stopped()?;
@@ -459,7 +464,7 @@ impl NurbsSurface<3> {
             if forms.certified() {
                 continue;
             }
-            if examined > MAX_REGULARITY_PATCHES {
+            if examined > budget {
                 return Ok(Regularity::NotCertified);
             }
             let mut quarters: Vec<(f64, Forms)> = forms
@@ -546,6 +551,8 @@ impl NurbsSurface<3> {
                 stack.push((forms.middle(), forms));
             }
         }
+        // The search's budget: each patch whole, and the splits past them (the pin's #33464).
+        let budget = stack.len().saturating_add(MAX_REGULARITY_PATCHES);
         let mut examined = 0usize;
         while let Some((_, forms)) = stack.pop() {
             examined += 1;
@@ -553,7 +560,7 @@ impl NurbsSurface<3> {
                 continue;
             }
             // Not above 0 at a point: never certified (see above).
-            if forms.not_above_zero_at_a_point() || examined > MAX_REGULARITY_PATCHES {
+            if forms.not_above_zero_at_a_point() || examined > budget {
                 return Ok((Regularity::NotCertified, examined));
             }
             let mut quarters: Vec<(f64, OffsetForms)> = forms
