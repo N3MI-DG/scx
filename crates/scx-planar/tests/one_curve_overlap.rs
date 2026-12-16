@@ -15,6 +15,10 @@
 //! The truth within the data's accuracy agrees: the difference is a sliver no thicker than the
 //! refit's error. Before PF4746 scx answered undecided: the two chord chains ran side by side
 //! past the zone, nearly tangent where they came within it at `a`'s ends.
+//!
+//! Moved 6e-6 out or farther, `a - b` is the sliver between the cubics (PF4769): the pin keeps it
+//! at the case's call tolerance (1.887e-5), 2.327237e-6 at 6e-6, the truth's 2.3276e-6 within its
+//! readback, and scx refused it undecided at every shift from 6e-6 to 5e-5.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_num::budget::{Budget, Stop};
@@ -120,6 +124,37 @@ fn a_refit_within_the_section_tolerance_of_a_cut_out_is_cut_away_whole() {
             "{out}: a and b {} vs a {}",
             both[0].region.area(),
             a.area()
+        );
+    }
+}
+
+/// `a` moved 6e-6 to 5e-5 out: the cubics part by more than the section tolerance between their
+/// ends, so `a - b` is the sliver between them, one piece (PF4769).
+///
+/// The truth is the area between `a`'s cubic and `b`'s, cut off by `a`'s lines: in the frame
+/// along and across `n` (both curves single-valued over it), the trapezoid rule over 400000 steps
+/// of the height between `a`'s top boundary and the higher of `b`'s cubic and `a`'s lower line,
+/// each curve tabulated at 200000 to 800000 points; it grows by the cubic's length, 0.1296, per
+/// unit of shift, as a strip that wide should. Within 1%: at 6e-6 the sliver's tip at `c3` is
+/// 9.9e-6 wide, inside the zone, and `b`'s curve is carried to `c3` over the stretch where the
+/// sliver is narrower than 1.1 zones (a cubic part moved at its end, the curve by up to the gap
+/// times `(1 - t)^3`), 1.2e-8 of area (0.53%); from 8e-6 out the answers are within 3e-10.
+#[test]
+fn a_refit_past_the_section_tolerance_of_a_cut_out_leaves_the_sliver() {
+    for (out, truth) in [
+        (6e-6, 2.327_600e-6),
+        (8e-6, 2.586_738e-6),
+        (1e-5, 2.845_876e-6),
+        (2e-5, 4.141_561e-6),
+        (5e-5, 8.028_595e-6),
+    ] {
+        let (a, b) = (zone_piece(out), cut_out());
+        let left = op(&a, &b, RegionOp::Subtract);
+        assert_eq!(left.len(), 1, "{out}: a - b");
+        let area = left[0].region.area();
+        assert!(
+            (area - truth).abs() <= 0.01 * truth,
+            "{out}: a - b {area:e} vs {truth:e}"
         );
     }
 }

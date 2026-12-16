@@ -131027,6 +131027,16 @@ Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and 
 PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4628 [131] as built (12-16, area-sc911-g35a-3): a boolean keeps the vertex between two segments' arcs
+
+- SolidCraft gate 911 G35 [131] engine `a_round_notch_over_a_junctions_far_edge_ends_the_cut_on_the_arc`: a round notch drawn over the junction of two flat panels. scx's region trace joined the notch's arcs of one circle at the junction's far edge, so the cut lost the vertex where it ends.
+- Pin: `vertex::is_topological_vertex` joins two non-line edges only where they meet at the same parameter of one curve. Two operand segments on one circle each hold their own curve, so the vertex between them stays. Read back on the dumped unions with a pin probe: two arcs each (`lllllllaall`, `lllaall`), and on four synthetic unions (tests/arc_joins.rs).
+- Built: `scx_planar` boolean pieces record the operand segments they lie on (`Group::curves`, `Kept::curves`). `ring` joins arcs, ellipse arcs and hyperbola pieces only on the same ones. Lines join as before (PF4453). This is one rule for every entry. Research 81 §10's "pieces of one curve are joined" decision is superseded.
+- Sweep bend cut: `revolve::Wall` holds at most two faces for a profile segment. So `sweep::bent::rejoined` joins a side's consecutive arcs (or ellipse arcs) of one curve after the cut, naming all their profile segments. A loop of one circle all round becomes that circle. This is interim pin-shape PS62 (research 93). The pin's `smlib_sweeps::halves_across` keeps the pieces and names each one by the profile piece nearest its midpoint. PF4794 widens `Wall` to that and deletes the rejoin.
+- Ledger: `solidcore::topology::vertex::is_topological_vertex` -> `scx_planar::boolean` `ring` (the same-segments join); `smlib_sweeps::halves_across` -> `scx_make::sweep::bent` cut + `rejoined` (PS62).
+- Tests: scx-planar `arc_joins` (4, the pin's answers). Moved to the pin's answers: `region_sources` (2), `region_boolean::a_round_notch_drawn_as_two_arcs_keeps_their_vertices_on_its_outline`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_drawn_arc`.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: PS62 (interim). forgone: none.
+- Cost (instructions:u, whole test, debug test build, base 7952fa7d21 vs branch, one run each): the seven bend-cut tests that go through the rejoin total 1640.5G before and 1642.5G after (+0.12%, within run-to-run spread). Per test the range is -0.15% to +1.31%, the largest in the two smallest tests (8.65G -> 8.77G, 33.7G -> 34.1G). `pin-cost.sh` has no pin figure for these: they are scx sweep tests, not corpus calls.
 ## PF4618 as built (12-16): a ray along a face has no hit there
 
 SolidCraft's weld tool reads a tab-in-slot plate's thickness with a ray down from a pick on the slot's rim. The ray lies in the slot's wall. `scx_bodyq::pick` gave the wall a hit at the start of its overlap with the ray (depth 1 less 4e-15), ahead of the top face's crossing at depth 1, so the first hit was not the top and the read refused. The pin's `query::brep::face_hits` gives a face the ray lies along no hit along that stretch, its ends included, except where the ray passes over an edge onto another face it also lies along. `pick`'s face hits now follow the same rule: an `Overlap` adds no hit and does not fall back to the boundary's nearest approach, and `rim_grazed` keeps the coplanar-edge exception. `ray_hits.rs` now asserts that the block's top has no hit for a ray in its plane (this was optional before), and it adds the tab-slot shape: a ray down a block's wall meets only the top (depth 1) and the bottom (depth 11).
@@ -131284,3 +131294,116 @@ retries: none. sampled: none (the pin's sampled foot is certified here). solidco
 
 - Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` (ported from SolidCraft `shell_regressions`, asserting scx's typed refusal and the input's volume); unit test `shell::tests::a_closed_inward_shell_without_a_region_more_than_the_body_lost_its_cavity` (the predicate on a block, its closed hollow, an opened and an outward shell). The pin PR added no kernel test.
 - retries: none. slow-downs: two region counts per Boolean shell (O(1)). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF4814 as built (12-16, area-a463-ssi-1): the face-face stage keeps each face's cells for its later pairs
+
+Part of PF4340 (SolidCraft aircraft feature 463, 150 subtracts from the fuselage). After PF4799, cut 58 was led by `BoxTree::build`, `Keys::select` and `SideCells::new` (about 21%). The Boolean's face-face stage (`faceface::pairs`) asked `general::intersect_crossing_under` for each face pair with nothing kept, so each pair worked out each face's Bézier cells, their certified boxes and box tree, its extent on its knots and its move into the pair's frame again. A fuselage face is in many pairs. The pin keeps one cache a face for the whole solve (`boolean/topology_intersector/p1.rs` `with_face_caches`, `solve_with_face_caches`), built once and read by every pair.
+
+- `scx_ssi::general::intersect_crossing_kept` is `intersect_crossing_under` with a `KeptCells` store (the PF3428 store scx-check's cross check already uses: cells and box tree by surface and extent, PF3625's knotted extents and frame moves). `march_cert` now hands its arms a context, so the kept and plain asks share the one MarchCert fork.
+- `faceface::stage` holds one `KeptCells` for both passes; a pair whose two faces are read as their own surfaces (borrowed from the operands, so their addresses hold for the stage) asks through it. A pair with a procedural face read through a net made for that pair asks as before (the net does not outlive the pair).
+- What is kept depends on the surface, the extent and the frame alone, and a kept entry charges the units its making charged, so answers and budgets are the bits made afresh: all 150 bodies of the chain hash the same before and after (scx-record bytes), and the same as PF4799's.
+
+**Measured** (release probe, one pinned core, instructions:u, op only = cut run minus load-only run, best of 3):
+
+| case | before (main) | after |
+|---|---|---|
+| cut 20, Sample | 16.43G | 13.95G |
+| cut 58, Sample | 36.06G | 21.80G |
+| cut 58, Prove (one run) | 36.78G | 22.50G |
+| cut 100, Sample | 14.53G | 12.83G |
+| 150-cut chain, Sample (sum of op times; whole-run instructions; both runs at once on two cores) | 98.3 s, 1221.5G | 63.5 s, 949.2G |
+
+No pin figure: the pin cannot read scx's STEP of these operands (PF4801).
+
+- After this change cut 58's profile is led by `Implicit::local` interval work, `interval::point_times` and NURBS evaluation; no box-tree build above 2%.
+- Test: scx-ssi `general::tests::kept_crossing_asks_give_the_same_answer_work_mark_and_cut` (each marched pair, in place and far off, under Prove and Sample, twice in both orders on one store: bits, units, mark, owed and the one-unit-short cut as the plain ask; one entry a surface).
+- Ledger: `with_face_caches`, `solve_with_face_caches`, `surface_solve_with_face_caches` target `faceface::stage` with the kept cells.
+- sampled: none. retries: none. slow-downs: none (memory: one `SideCells` a face surface, extent and frame for one Boolean's stage). pin-shape: none. forgone: none. solidcore bugs: none.
+## PF4769 as built (12-16, area-sliver-45-1)
+
+SolidCraft sc-911 G26 [45] past PF4746: the zone piece's cubic moved 6e-6 to 5e-5 farther outside the elliptical
+cut-out's cubic (gap at most 2.07e-5 at 6e-6, past the section tolerance) so `a - b` is the sliver between them. scx
+answered Undecided at every such shift. Pin probe (45f4a1dfd5, the test's operands): the sliver ("CC", the two cubics
+meeting at shared vertices) at the case's call tolerance 1.887e-5 and at 1e-4 for 6e-6 and 8e-6 (2.327237e-6,
+2.586259e-6), an error ("an edge not read exactly in the plane") at 1e-5 and below; 1e-5 errs up to 1.887e-5; 2e-5 and
+5e-5 the sliver at every tolerance. The pin's route: `boolean_2d`'s `test_and_split_two_edges` splits an edge where a
+vertex of the other lies within its tolerance of it, skips edges sharing a vertex, keeps only isolated meets;
+`common_edges` takes two edges between the same vertices as one only within the tolerance all along.
+
+Ported in scx-planar, in the chorded boolean's own stages (no layering; scx refused every one of these cases):
+
+- `boolean::chord_cuts`: the PF4746 past-zone chord-end snap applies only where the two curves are one curve all along
+  (`one_curve`, the whole-edge rule, read at the chord ends); else it built half a lens (a 2e-5 open gap).
+- `boolean::ring`: the loop's area from its pieces, and a run of chord lines merged only while every vertex stays within
+  the zone of the one line it becomes (`stays_straight`); pairwise continuation merged a whole curve's 24 chords into
+  its chord and turned the sliver into a hole (2e-5, 5e-5).
+- `profiles::exact_loop_on` (region Boolean only, `glue` = xsect): `glue_vertices`. A line from where one curve crossed
+  a vertex's edge to the vertex, the vertex within xsect (past the zone) of that curve, now runs from the vertex's foot
+  (the crossing's 4e-5 hairline along the curve pinched against the other curve); a run meeting another piece's run
+  short of that piece's end vertex (the zone cut the vertex made) is carried to the vertex over a short part (`led`:
+  from the end to where the two curves are 1.1 zones apart, the part's end moved, handles kept), not by `Region::new`'s
+  closing, which moves a whole curve's end and with it the area along it (0.32e-6, 14%, at 6e-6).
+- `general::contact`: `apart_across`, pieces proved more than res apart across the normal of the first at its middle
+  (mean-value enclosure of the projection); the axis boxes of two curves slanted across the axes 1.2e-5 apart overlap
+  down to pieces a fraction of the gap long (MAX_PIECE_PAIRS, Touching).
+
+| shift | gap (along a's cubic) | truth a - b | scx before | scx after | pin @1.887e-5 | scx before ins/op | scx after | pin |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 3.9e-6..1.48e-5 | empty (within xsect) | empty | empty | empty | 8.0e6 | 1.00e7 | 1.31e7 |
+| 5e-6 | 8.9e-6..1.98e-5 | empty (within xsect) | empty | empty | empty | 8.2e6 | 1.02e7 | 1.39e7 |
+| 6e-6 | 9.9e-6..2.08e-5 | 2.3276e-6 | Undecided | 2.315226e-6 (-0.53%) | 2.327237e-6 | 9.1e6 | 7.51e7 | 2.64e7 |
+| 8e-6 | | 2.586738e-6 | Undecided | 2.586920e-6 | 2.586259e-6 | 8.8e6 | 6.93e7 | 2.95e7 |
+| 1e-5 | 1.39e-5..2.48e-5 | 2.845876e-6 | Undecided | 2.846082e-6 | error (sliver at 1e-4) | 8.7e6 | 6.16e7 | 2.88e7 |
+| 2e-5 | | 4.141561e-6 | Undecided | 4.141561e-6 | 4.141561e-6 | 7.9e6 | 5.03e7 | 9.8e6 |
+| 5e-5 | | 8.028595e-6 | Undecided | 8.028595e-6 | 8.028595e-6 | 7.9e6 | 3.22e7 | 9.7e6 |
+
+Truth: the area between the cubics cut off by a's lines, integrated across the curves (it grows 0.1296 per unit of
+shift). Costs: op only, instructions:u per op (200 ops minus none, one core), Sample (the chorded boolean has no Prove
+arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.5e-6 builds too (2.240371e-6, -1.0%).
+
+- Test: scx-planar `one_curve_overlap::a_refit_past_the_section_tolerance_of_a_cut_out_leaves_the_sliver` (6e-6, 8e-6,
+  1e-5, 2e-5, 5e-5 within 1% of the truth; the 6e-6 tip, 9.9e-6 wide, is carried over the stretch narrower than 1.1
+  zones).
+- Slow-downs: shifts 0 and 5e-6 (same answer) +2.0e6 (the `one_curve` gate's closest points, 25%), still under the pin.
+  The built slivers cost 2.1x to 5.2x the pin, about 85% in `Region::new`'s contact of the two near-parallel cubics (the
+  pin checks no contact): follow-up row asked for.
+- PF4770 (docs/12 `planar-boolean-refit-past-zone-wrong-region`): the pin's wrong 1.3e-4 region is not reproduced with
+  the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
+- Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
+
+## PF4813 as built (12-16, area-blend-seam-2): #32240's ball-beside cases run under Sample
+
+**The problem.** On CI, rim_split_points' #32240 cases took 101.7 s, against 18.1 s for the pin's `issue_32240_tests`.
+
+**Where the time goes.** Measured on one host, test profile, best of 3. The two #32240 tests took 36.7 s in all:
+
+| Stage | Time |
+| --- | --- |
+| Booleans | 0.28 s |
+| Volumes | 0.36 s |
+| Blends | 24.7 s |
+| Full checks (8 bodies) | 10.6 s |
+
+Two cases take 21 of the blend seconds: a pocket r 3 at (-6, -1) and a pocket r 6 at (-5, -2), each with a chamfer 2. In each, the chamfer's cut by the ball face is traced in `geom::cut_through_on`, and the trace's Prove arm (`Owed::MarchCert`) certifies the march. That takes about 10-11 s per case. The sampled arm, which is the pin's route, takes 0.17 s.
+
+**Built.** The two #32240 tests blend under `Proofs::Sample`, the mode the app runs. Every body is still Full-checked under `Proofs::Prove`, so no case loses its check. The seam rules these tests port are decided before the trace and are the same in every mode. The other tests in the file still blend under Prove.
+
+| Run | Time | Against the pin |
+| --- | --- | --- |
+| Before | 36.7 s | 3.9x |
+| After | 16.7 s | 1.75x |
+| Pin (same host) | 9.5 s | - |
+
+**Not built.** The Prove arm's cost is row `PF4815` (tier L, Prove-path perf after the swap).
+
+## PF4803 as built (12-16, area-blend-seam-2): a rod's end rounded by its radius (pin #26082)
+
+**The case.** A rod made by rounding a tongue is as long as its radius. When its end is rounded by that radius, the result is half a ball. The still ball's rail on each rod face lies exactly on the rod face's far boundary arcs. scx refused this with `Trace StandsStill`. It refused because `onto_rim` let a rail ride only one whole closed edge. Here the rail's reach (a run over two rod faces, joined across their smooth seam) covers two open arcs.
+
+**Built, in scx's own route.** The pin reaches the same body through its general point-spine ball triangle, so there is no one pin function to port.
+- `closed::on_arcs`: when no closed edge carries the rail, a circle rail rides the face's open arcs. They must lie on its circle (`circle_gap`) and, end to end, cover its reach once. `crossings` passes over the rail's overlap with the faces across those arcs.
+- `Insert::arc_ring`: the face left between the rail and the arcs is a ring of no width in arcs, and it is removed. The new ends merge with the old vertices. A new edge is cut at each old vertex inside it, and each piece merges into its old arc. This generalises `rings` (row `BL57`, one closed edge per loop). It runs for faces that take a circle rail, and charges one budget unit per edge of the face.
+
+**Result.** The volume is the pin's closed form, and the body passes the Full check. The pin gives four quarter-ball faces, one per rod face. scx gives three: a half and two quarters, because its runs join across the rod's smooth seams. It is the same solid. The test asserts nine faces.
+
+retries: none. sampled: none. solidcore bugs: none. slow-downs: one scan of the face's edges per face that takes a circle rail (`arc_ring` returns at the first edge that is not an arc of one circle). forgone: none. pin-shape: none.

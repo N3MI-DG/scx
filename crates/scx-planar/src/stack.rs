@@ -704,6 +704,7 @@ impl Stack {
                     b: Vec::new(),
                 },
                 srcs: Vec::new(),
+                curves: Vec::new(),
             });
         }
         let mut outer: Vec<(Vec<Vec<Directed>>, Vec<Segment>)> = Vec::new();

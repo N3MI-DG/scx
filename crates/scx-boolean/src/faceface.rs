@@ -4700,6 +4700,10 @@ fn stage(
     let mut seeds: Vec<EdgeEnd> = Vec::new();
     // The second pass asks the general intersector what the first asked (SD361 slice 3).
     let mut asked = Asked::default();
+    // Each face's cells, box tree, knotted extent and moves into a pair's frame, kept for
+    // its later pairs in both passes (PF4814): the pin keeps one cache a face for the stage
+    // (`solve_with_face_caches`). The same bits and units as made afresh.
+    let mut kept = general::KeptCells::new();
     // Vertices of the two operands a section holds at one place ([`pole_join`], PF3559) are
     // joined into one merged point, and the stage read again from the start with it, as the
     // seeds are: only cases with such a pair pay the second pass.
@@ -4721,7 +4725,7 @@ fn stage(
             (&mut added, &mut spreads, &mut joins, &mut moved),
             (&seeds, &besides),
             (sampled, proofs),
-            &mut asked,
+            (&mut asked, &mut kept),
             budget,
             stop,
         )?;
@@ -6012,8 +6016,8 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
-fn pairs(
-    ops: Operands<'_>,
+fn pairs<'o>(
+    ops: Operands<'o>,
     found: &Interference,
     (added, spreads, joins, moved): (
         &mut Vec<Point>,
@@ -6023,7 +6027,7 @@ fn pairs(
     ),
     (seeds, besides): (&[EdgeEnd], &[crate::weld::Beside]),
     (sampled, proofs): (bool, Proofs),
-    asked: &mut Asked,
+    (asked, kept): (&mut Asked, &mut general::KeptCells<'o>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
@@ -6315,6 +6319,13 @@ fn pairs(
                 // net by what the tracing states, and off the face's definition by the net's
                 // gap too, where that is a bound.
                 let read = matches!(ta.0, Cow::Owned(_)) || matches!(tb.0, Cow::Owned(_));
+                // The faces' own surfaces live as long as the operands, so what the
+                // intersector makes of them is kept for their later pairs (PF4814); a net read
+                // for one pair is not.
+                let own = match (&ta.0, &tb.0) {
+                    (Cow::Borrowed(x), Cow::Borrowed(y)) => Some([*x, *y]),
+                    _ => None,
+                };
                 let gaps = [gap_of(sa, &ta), gap_of(sb, &tb)];
                 let route = match gaps {
                     [ga, gb] if read && ga.certified && gb.certified => {
@@ -6347,12 +6358,19 @@ fn pairs(
                         // here and recorded on what the pair builds (`FaceFace::decided`). A
                         // sampled arm's refusal refuses the operation as the Prove arm's does.
                         let mut decided = None;
-                        let (traced, owed) = general::intersect_crossing_under(
-                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, proofs,
-                            budget, stop,
-                        )
-                        .map_err(|r| r.error)?
-                        .settle_with(|m| decided = Some(m.site().basis()));
+                        let decision = match own {
+                            Some([x, y]) => general::intersect_crossing_kept(
+                                x, &wa, y, &wb, acc, gaps, &crossings, res, within, sampled,
+                                proofs, kept, budget, stop,
+                            ),
+                            None => general::intersect_crossing_under(
+                                na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled,
+                                proofs, budget, stop,
+                            ),
+                        };
+                        let (traced, owed) = decision
+                            .map_err(|r| r.error)?
+                            .settle_with(|m| decided = Some(m.site().basis()));
                         Ok((traced, owed, decided))
                     })
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
