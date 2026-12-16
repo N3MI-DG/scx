@@ -160,7 +160,7 @@ pub fn extrude_on(
 /// The edge of `b` nearest `q` (SolidCraft's pick by a point), which must lie within 1e-6
 /// of it.
 pub fn edge_at(b: &Brep, q: Point3) -> EdgeId {
-    let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let edges = crate::sc::part_edges(b);
     let near =
         scx_bodyq::closest_to_point(b, &[], &edges, q, &mut Budget::unlimited(), &Stop::new())
             .unwrap()

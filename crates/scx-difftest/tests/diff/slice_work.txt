@@ -9,8 +9,8 @@ sphere-and-box 32
 coplanar-union 203
 torus-minus-box 45
 tangent-sphere-box 17
-seam-sphere-box 35
-seam-box-sphere 29
+seam-sphere-box 39
+seam-box-sphere 33
 off-seam-sphere-box 41
 seam-sphere-sphere 12
 seam-box-minus-sphere 452
@@ -25,7 +25,7 @@ coplanar-offset-0.1c 329
 coplanar-offset-0.5c 329
 coplanar-offset-4c 208
 coplanar-offset-10c 207
-crease-0.3c 77
+crease-0.3c 90
 crease-3c 152
 crease-10c 142
 corner-contact-union 88
