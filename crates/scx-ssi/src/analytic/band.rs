@@ -167,20 +167,28 @@ fn gap(r1: f64, r2: f64, c: Point2, x: f64) -> f64 {
 /// or at one of those two; each crescent holds one of the two, so every crescent `over` meets
 /// has a candidate in it.
 ///
-/// A candidate whose gap is within `rounding` (the closed forms' own, [`rounding_of`]) of
-/// zero lies on a crossing as far as the closed forms tell, and joins neither crescent: a
-/// face trimmed at the crossing has its box end there, and the gap's sign at that end is the
-/// rounding's (row PF2755: the hole wall of a screw 2.2e-5 off its hole, cut at the crossing,
-/// met the shank's other crescent by 2e-16 and read unresolved, so the check read the exact
-/// crossings as a band and listed the body's own walls as crossing). Since the gap is
-/// monotone between candidates, the part of a crescent a piece holds past such an end parts
-/// by no more than that end's gap. Where no candidate is off the crossing the widest is that
-/// within-rounding gap, never resolved.
-fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], rounding: f64) -> f64 {
+/// A candidate whose gap is within `slack` of zero lies on a crossing as far as the closed
+/// forms tell, and joins neither crescent. `slack` is what [`resolved`] already takes off
+/// every parting: the closed forms' rounding ([`rounding_of`]) and the tilt's reach `delta`
+/// (the gap read in one cross-section moves by up to `delta` over the heights). A face
+/// trimmed at the crossing has its box end there, and the gap's sign at that end is noise:
+/// - row PF2755: the hole wall of a screw 2.2e-5 off its hole, cut at the crossing, met the
+///   shank's other crescent by 2e-16 (the rounding) and read unresolved, so the check read
+///   the exact crossings as a band and listed the body's own walls as crossing;
+/// - row PF2766: with the shank tilted by 1e-10 to 1e-8, the shared stretch (the faces'
+///   boxes, padded by `2 delta / near`) ends up to 1e-7 rad past the section's crossing,
+///   where the walls part by up to 2e-12 in the other crescent: under the tilt's reach (6e-10
+///   to 6e-8), and the same listing followed.
+///
+/// Since the gap is monotone between candidates, the part of a crescent a piece holds past
+/// such an end parts by no more than that end's gap, no more than [`resolved`] discounts
+/// anyway. Where no candidate is off the crossing the widest is that within-slack gap,
+/// never resolved.
+fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], slack: f64) -> f64 {
     let xc = fmath::atan2(c.y, c.x);
     // The widest |gap| met on each sign: `(outside, inside)`, `None` where unmet.
     let (mut out, mut inn): (Option<f64>, Option<f64>) = (None, None);
-    // The widest gap read on a crossing (within the rounding).
+    // The widest gap read on a crossing (within the slack).
     let mut on: f64 = 0.0;
     for &[x0, x1] in over {
         let extremes = [xc, xc + PI]
@@ -189,7 +197,7 @@ fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], rounding: f64) -
             .filter(|&x| x <= x1);
         for x in [x0, x1].into_iter().chain(extremes) {
             let g = gap(r1, r2, c, x);
-            if g.abs() <= rounding {
+            if g.abs() <= slack {
                 on = on.max(g.abs());
                 continue;
             }
@@ -236,7 +244,7 @@ fn resolved(
     let rounding = rounding_of(r1, r2, c);
     let parting = c.to_vec().length() - (r1 - r2).abs() - delta - rounding;
     let over = shared.map_or(f64::INFINITY, |over| {
-        parting_over(r1, r2, c, over, rounding) - delta - rounding
+        parting_over(r1, r2, c, over, rounding + delta) - delta - rounding
     });
     parting.min(over) > 2.0 * tol
 }
@@ -545,6 +553,30 @@ mod tests {
         let at = parting_over(r, r, c, &[[q, q]], rounding);
         assert!(at <= rounding, "{at}");
         assert!(!resolved(r, r, c, tol, 0.0, Some(&[[q, q]])));
+    }
+
+    #[test]
+    fn a_stretch_ending_within_the_tilts_reach_of_a_crossing_meets_only_its_own_crescent() {
+        // PF2766: the hole wall of a screw 2.2 zones off its hole, the shank tilted 1e-8
+        // (reach 5.5e-8 over its extent): the stretch runs from the crossing near 0 to 1e-7
+        // rad past the one near pi, where the walls part by 2e-12 in the other crescent.
+        let (r, d, tol, delta) = (1.5, 2.196e-5, 1e-5, 5.5e-8);
+        let c = Point2::new(0.0, d);
+        let q = fmath::asin(0.5 * d / r);
+        let rounding = rounding_of(r, r, c);
+        let over = [[2.0 * q, PI - q + 1e-7]];
+        let end = gap(r, r, c, over[0][1]);
+        assert!(end > 100.0 * rounding && end < 1e-11, "{end}");
+        let parting = parting_over(r, r, c, &over, rounding + delta);
+        assert!((parting - d).abs() < 1e-12, "{parting}");
+        assert!(resolved(r, r, c, tol, delta, Some(&over)));
+        // Read with no tilt, that end meets the other crescent.
+        assert!(parting_over(r, r, c, &over, rounding) <= end);
+        assert!(!resolved(r, r, c, tol, 0.0, Some(&over)));
+        // A stretch a hundredth of a radian into the other crescent, where the walls part by
+        // 2e-7, past the tilt's reach, still meets it.
+        let far = [[2.0 * q, PI - q + 1e-2]];
+        assert!(!resolved(r, r, c, tol, delta, Some(&far)));
     }
 
     #[test]

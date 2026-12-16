@@ -464,6 +464,43 @@ fn the_union_of_a_screw_off_its_hole_past_two_zones_checks_clean() {
     }
 }
 
+/// The screw of [`seated`] with its shank tilted by slope `s` toward +y, `d` off its hole at
+/// the head (row PF2766), unioned screw first. The tilt's reach widens the shared stretch the
+/// check reads each hole-wall pair over past the crossings, where the walls part by about
+/// `d` times that widening in the other crescent: read as met, the pair was unresolved and
+/// the full check listed the exact crossings as `FacesCross` (faces 0 x 14, depth 0.59 to
+/// 2.1), on main at 1e-10, 1e-8 and -1e-8 with d 2.2e-5 and 1e-8 with d 5e-5. Each union is
+/// within 1e-7 of the crescents' closed form at the plate's mid-height offset, and checks
+/// clean.
+#[test]
+fn a_tilted_screw_off_its_hole_past_two_zones_checks_clean() {
+    let doc = Document::default();
+    let (plate, _) = seated(0.0);
+    for (s, d) in [(1e-10_f64, 2.2e-5), (-1e-8, 2.2e-5), (1e-8, 5e-5)] {
+        let n = (1.0 + s * s).sqrt();
+        let o = Point3::new(0.0, -d - 5.0 * s, -5.0);
+        let f = Frame::new(o, Vec3::new(0.0, s / n, 1.0 / n), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let shank = cylinder(&f, mm(SHANK), mm(6.0 * n), &doc).unwrap().body;
+        let head = cylinder(&at(0.0, 0.0, 0.0), mm(HEAD), mm(2.0), &doc)
+            .unwrap()
+            .body;
+        let screw = built(&head, &shank, BooleanOp::Union);
+        let union = built(&screw, &plate, BooleanOp::Union);
+        // The shank's offset at height z is d - s z; over the plate (z in [-3, 0]) the lens
+        // area is linear in it to 1e-13, so its mean is the mid-height's.
+        let m = d + 1.5 * s;
+        let (r, h) = (SHANK, m / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - m * (r * r - h * h).sqrt();
+        let want = volume(&plate) + volume(&screw) - 3.0 * (PI * r * r - lens);
+        let got = volume(&union);
+        assert!((got - want).abs() <= 1e-7, "{s} {d}: {got}, {want}");
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&union, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{s} {d}: {:?}", found.list);
+    }
+}
+
 /// A plain shank off its hole by 1.5 and 2 zones (1e-5, PF670): the walls part by at most 1.5 and
 /// 2 zones. At 1.5 zones the plate less the shank is built (as on main); at 2 zones the plate less
 /// the shank and their union, in both orders. Each within the bands' area times the zone of the
