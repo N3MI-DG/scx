@@ -81,9 +81,12 @@ pub fn cone(
     let faces = if r1 == 0.0 {
         // The apex on top: along the rim, up the seam, round the apex backwards in u (the
         // face lies below it), down the seam.
-        let (base, b) = asm.circle(*frame, r0)?;
+        // In the pin's order (PF4812): the rim's vertex, the apex; the seam, the rim (then
+        // the apex's collapsed edge, which the pin does not have); the wall, the base.
+        let b = asm.vertex(frame.origin() + *frame.x() * r0)?;
         let apex = asm.vertex(frame.origin() + *frame.z() * h)?;
         let (seam, up) = asm.line(b, apex)?;
+        let base = asm.circle_on(*frame, r0, b)?;
         let pole = asm.collapsed(apex)?;
         let wall = asm.face(
             wall,

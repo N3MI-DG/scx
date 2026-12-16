@@ -131704,3 +131704,70 @@ retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 **Tests.** `chamfer_round_wall.rs`: the pin's three #31445 ops tests (ring/sunk ring/ball; by sides and the lying cylinder; the cut ring), with the closed forms. Unit tests: the pin's `offsets_give_back_their_feet` (ported), `a_blocked_chamfer_lands_where_the_straight_section_s_foot_is` (new).
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4812 as built (12-16, area-face-order-1): the primitives in the pin's order
+
+SolidCraft picks faces, edges and vertices of a body by index, so a design saved on the pin that picks a box face
+landed on another face on scx (the pin's box: 0 +z, 1 +y, 2 -x, 3 -y, 4 +x, 5 -z; scx's block: -z, +z, -y, +x, +y,
+-x). The pin's index is its record's: faces through the shells, edges by first use through the faces' loops (a
+reversed face walked backwards), vertices through the edges' ends. A pin probe read every primitive SolidCraft builds
+(`box_solid`, `cylinder`, `wedge`) and solidcore-ops' `make_cylinder`, `make_cone`, `make_sphere`, `make_torus`,
+`make_wedge`; scx's makers now create their vertices, edges and faces in that order (ids run in the order made), so
+no remap sits on top.
+
+- Block: corners, the twelve edges in the pin's order and direction (`line_along`), then the faces top, +y, -x, -y,
+  +x, bottom. The plane frames are the old ones; `BlockFaces` is unchanged.
+- Cylinder and frustum: the vertices bottom then top, the seam, the bottom rim, the top rim (`Assembly::circle_on`,
+  a circle on a vertex already made); the faces wall, top, bottom. Cone to an apex: seam, rim, then scx's collapsed
+  apex edge (the pin has none, so it is last and every pin index holds).
+- Torus: the meridian before the equator. Sphere: already the pin's (its two collapsed pole edges come last).
+- Wedge: faces +x side, -x side, z = 0, base, top, z = size, with the pin's corners and edges (`polyhedron_edged`
+  makes the listed edges first). A wedge whose top is a line numbers its faces, edges and vertices as the pin; five
+  of its nine edges run the other way (the pin's degenerate route; no pick reads a direction).
+- Not followed: solidcore-ops `make_box`'s order (+y, -y, -x, -z, +x, +z), which no SolidCraft pick reads; the pin
+  refuses `make_cone` with its apex at the base, so scx's apex-at-base cone keeps its order.
+- Not changed: extrude (and prism). The pin numbers an extruded rectangle +z, +y, -x, -y, +x, -z; scx -y, +x, +y, -x,
+  +z, -z. Follow-up row asked for (sketch extrudes are what SolidCraft designs pick most).
+- Costs, instructions:u per make, 2000 makes: box 391k -> 390k, cylinder 483k -> 483k, cone 1.084M -> 1.084M, torus
+  308k -> 308k, wedge 410k -> 420k (+2.4%, the edge list made up front). The pin: box 8.36M, cylinder 25.9M, cone
+  49.9M, torus 91.1M, wedge 8.44M (SolidCraft's builders and ops' cone/torus, with their histories).
+- Tests: scx-make `pin_order` checks each primitive's faces, edges (ends, in direction) and vertices against the pin
+  probe's. The SolidCraft ports' edge picks leave a seam out (as `sc::edge_at` did): a pick where a seam meets a rim
+  read the seam first once the seam was edge 0. Table: coord notes `face-order-1-table.md`.
+- Exposed, not fixed (order dependences the pin does not have): shell_open_smooth's slot (block plus a cylinder end,
+  shelled open at the end) refuses `GapDoesNotClose` on the +y face and the cylinder in the local replace with the
+  block in the pin's order and builds with the old order; the two-half-balls dome's second union refuses `Pcurve`.
+
+## PF4827 as built (12-16, area-face-order-2): the order dependences PF4812's pin order exposed
+
+PF4812 numbers the primitives as the pin does. Three scx reads then gave other answers on the same geometry, because each
+rested on the order of faces, edges or loop starts. Two are fixed; one count is re-expected.
+
+- **scx-local replace, a section picked by a tie** (`Work::vertex`, `nearest_piece_toward`). The slot (block 20 x 10 x 10
+  united with the cylinder r 5 at x = 20) shelled open at its round end: the side wall y = 5 moves to y = 4 and meets the
+  kept half cylinder in two rulings, x = 17 and x = 23, as near the old edge (20, 5) as each other. The vertex's candidate
+  was the nearest piece, the first in the pieces' order, so the bottom corner took x = 17 (off the round) and the edge
+  refused `GapDoesNotClose`. The vertex's hits already broke such ties toward the round's side (`prefer`: the mean of the
+  kept curved faces' corners, then of their edges' middles, #25032); the piece pick now uses the same rule, so the
+  corner takes x = 23 whichever edge or piece comes first. `prefer` is computed before the candidates (it reads only the
+  faces round the vertex). Guards: `shell_open_smooth::a_slot_open_at_its_round_end_keeps_the_round_up_to_its_inner_walls`,
+  `a_slot_moved_in_but_its_round_end_keeps_the_round_up_to_its_inner_walls` (both seams), unit test
+  `piece_tie_tests::two_pieces_as_near_the_old_point_go_to_the_rounds_side_in_either_order`.
+- **scx-boolean splice, a pole-only cycle** (`spliced`). Two quarter balls united across the meridian through their pole:
+  the joined walk leaves the outer loop (the whole equator) and a cycle of the two pieces' own pole edges, a whole turn
+  of the pole's line. Both say the merged face covers the pole and needs its seam. With the old order the writer met the
+  equator first (`Winds`) and went on to the seam routes; with the pin's order the pole cycle came first, the writer
+  refused it as a loop with no curve use, and the union was refused `Pcurve`. The walk now reads such a cycle (two or
+  more collapsed uses at one pole, beside other loops) as `Winds` itself, wherever it lies, so the routes after it run as
+  before. Guard: `shell_open_smooth::a_dome_of_two_half_balls_opens_as_one_does`.
+- **scx-blend rod tongue end, the ball's piece count** (re-expected, decision below). `own_splits` takes out the rod's
+  four seams (one cylinder), keeps one as the tube's own seam, then joins the end's quarter arcs where their circle
+  records are equal. The four arcs are two records an ulp apart (18.8 vs 18.799999999999997 for the axis), so arcs join
+  only within a pair and never at the kept seam: the ball comes in 4 minus the joins made, 3 on main (one join), 2 with
+  the pin's order (two). Volume and Full check unchanged. The pin gives 4 quarters (its #26082 test). The count is
+  re-expected to (11, 8); making it independent of order (join circle records within their rounding, or keep all four
+  arcs as the pin does) is a follow-up row.
+
+retries: none added; the dome now reaches the existing Owed::ScxRetry seam routes (PF1251) as main did. slow-downs: the
+replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
+measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
+exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.

@@ -66,10 +66,10 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// The edge of `b` nearest `p`.
+/// The edge of `b` nearest `p` (a pick where the seam meets the rim is the rim's).
 fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
-    let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
     let at = Point3::new(p[0], p[1], p[2]);
+    let edges = crate::sc::pick_edges(b, at);
     let near = closest_to_point(b, &[], &edges, at, &mut Budget::unlimited(), &Stop::new())
         .unwrap()
         .unwrap();
