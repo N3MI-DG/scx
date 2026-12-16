@@ -130881,7 +130881,7 @@ The coordinator's 12-16 G25 ruling: a warning needs a real removal; a touch the 
   a span another line covers. Visibility of a run is its longest span's: on paper the more
   visible of a point's two preimages, as the pin draws it.
 - **seam_is_a_crease (#31051)**: `visibility::seam_is_a_crease`, read from the seam's two uses'
-  pcurves (normals one-sided into the domain at its ends), the pin's 1e-4 rad; such a seam is
+  pcurves (normals one-sided, the side read from the pair of uses: the higher coordinate takes Below, the lower Above), the pin's 1e-4 rad; such a seam is
   drawn. Test in scx-make (`seam_crease_drawn`: the pin's teardrop wall, one B-spline sheet face
   built by `spline_body`, its seam at the 77 degree corner drawn, at the smooth end not;
   `extrude_joined` cuts a run at such a corner, so it gives no seam there).
