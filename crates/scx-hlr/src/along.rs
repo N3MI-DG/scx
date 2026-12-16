@@ -530,6 +530,9 @@ pub fn sweep_rim(tool: &Brep, along: UnitVec3, cx: &mut Cx<'_>) -> Result<SweepR
     let mut states = Faces::new(tool);
     let silhouettes = silhouette::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
     let outline = outline::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
+    for &o in &outline.owed {
+        cx.scratch.owe(o, None);
+    }
     cx.trace.event(Event::Phase("hlr.lean"));
     let mut faces = Vec::with_capacity(tool.faces().len());
     for face in tool.faces() {

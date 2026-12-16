@@ -132,6 +132,9 @@ impl Scene<'_> {
                 cx.stop,
                 cx.trace,
             )?;
+            for &o in &found.owed {
+                cx.scratch.owe(o, None);
+            }
             out.push(found.placed(frame));
         }
         Ok(out)

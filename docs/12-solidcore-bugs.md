@@ -1449,8 +1449,8 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Input: a face that turns towards the viewer within a 32nd of an edge.
 - Truth: the exact turning points on the edge.
 - solidcore: samples each curved edge at 32 points, and loses a sliver of 1.4% of a rim.
-- scx: exact.
-- Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`.
+- scx: exact where the edge's faces have closed forms. An edge of a face with none (NURBS, procedural) takes the pin's 32 samples (`scx_hlr::outline::sampled`, `Owed::OutlineSampled`, PF4680), so this bug is carried there until the Owed proof (PF4691) lands.
+- Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`, `eval/outline.rs`.
 - Seen: earlier pin. The 32 samples are still in the current source.
 
 ## Files in and out
