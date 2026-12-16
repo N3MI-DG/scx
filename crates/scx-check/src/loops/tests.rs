@@ -700,3 +700,89 @@ fn an_offset_crossing_in_the_face_is_not_cleared_along_the_normal() {
     }
     assert!(cleared.is_empty(), "{} cleared: {cleared:?}", cleared.len());
 }
+
+/// Two circles of the plane `z = 0` touching from outside at the origin, radius 4 about
+/// `(-4, 0)` and 24 about `(24, 0)`, each over a whole turn from its seam on its `x` axis
+/// (`x` along `+x` for `seam_on_small`, else along `-x`), as two loops of one face, each
+/// reaching the zone 1e-5 (allowance 2e-5): the crossings found and what is left open.
+fn circles_touching(seam_on_small: bool) -> Told {
+    let mut d = Draft::new();
+    let at = |d: &mut Draft, x: f64| {
+        d.add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
+            .unwrap()
+    };
+    let (dir, small_seam, big_seam) = if seam_on_small {
+        (1.0, 0.0, 48.0)
+    } else {
+        (-1.0, -8.0, 0.0)
+    };
+    let (v, w) = (at(&mut d, small_seam), at(&mut d, big_seam));
+    let e = d.add_edge_pending([v, v]).unwrap();
+    let f = d.add_edge_pending([w, w]).unwrap();
+    let circle = |x: f64, r: f64| -> &'static Curve {
+        let frame = Placed::new(
+            Point3::new(x, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(dir, 0.0, 0.0),
+        )
+        .unwrap();
+        let c = scx_curve::Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
+            .unwrap();
+        Box::leak(Box::new(Curve::Circle(c)))
+    };
+    let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
+        Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+    )));
+    let turn = std::f64::consts::TAU;
+    let bound = |id, end, curve: &'static Curve| Bound {
+        id,
+        curve,
+        spans: Rc::new(Spans::new(curve, 0.0, turn)),
+        uv: vec![(0, uv)],
+        lo: 0.0,
+        hi: turn,
+        ends: [end, end],
+        bx: Curve::enclose_over(curve, 0.0, turn),
+        reach: 1e-5,
+        stated: 1e-5,
+        smooth: smooth(curve, 0.0, turn),
+        stops: [false; 2],
+    };
+    let (a, b) = (
+        bound(e, v, circle(-4.0, 4.0)),
+        bound(f, w, circle(24.0, 24.0)),
+    );
+    let surface = Surface::Plane(Plane::new(Placed::WORLD));
+    let mut told = Vec::new();
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let pair = Pair {
+            surface: &surface,
+            a,
+            b,
+            joint: FREE,
+            allowed: 2e-5,
+            same: 1e-5,
+            end: 2e-5,
+            slack: Some(2e-5),
+        };
+        told.push(pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24)));
+    }
+    let [ab, ba] = <[Told; 2]>::try_from(told).unwrap();
+    assert_eq!(ab.0.len(), ba.0.len());
+    assert_eq!(ab.1.is_some(), ba.1.is_some());
+    ab
+}
+
+/// Two loops touching where one edge has its seam vertex and the other runs on (a round's rail
+/// just reaching a hole's rim): no crossing and nothing undecided (the pieces beside the vertex
+/// once met it at one `x` only, read as [`Why::Precision`]).
+#[test]
+fn circles_touching_at_one_seam_vertex_do_not_cross() {
+    for seam_on_small in [true, false] {
+        let (found, open) = circles_touching(seam_on_small);
+        assert!(
+            found.is_empty() && open.is_none(),
+            "seam on the small circle {seam_on_small}: {found:?} {open:?}"
+        );
+    }
+}
