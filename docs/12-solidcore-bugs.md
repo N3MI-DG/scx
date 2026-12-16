@@ -4220,3 +4220,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (no scx work).
 - Evidence: research 88, "PF4894 as built (12-16, area-cubic-cross-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `planar-boolean-keeps-a-vertex-between-arcs-of-one-circle`
+
+**solidcore's planar boolean keeps a vertex where its answer runs from one operand's arc onto another arc of the same circle, though no other edge of the answer meets that point: the outline has two arcs where a user sees one.**
+
+- Input: the union of two panels side by side along x = 50, each with a quarter of a round notch (centre (50, -20), r 5) cut from its far corner; also the same with a bump, a disc with the half disc on its circle, a plate less a circle drawn as two arcs (scx-planar `tests/arc_joins.rs`, `region_boolean.rs`), and SolidCraft sc-911 [131]'s flat union of two flange panels.
+- Truth: the outline is the plate less a half disc; at (50, -15) only the two arcs meet, which lie on one circle and continue each other, so the boundary there is one arc (45, -20) to (55, -20); same area either way (400 - 12.5 pi).
+- solidcore (pin 22d4cd3e4c, probe of `prism::planar_regions_boolean`): `laallll`, two quarter arcs meeting at (50, -15); the disc with a half disc gives two half arcs; the plate less the two-arc circle three arcs. Its brep join (`vertex::is_topological_vertex`) joins edges other than lines only at one parameter of one curve, and each operand arc holds its own curve.
+- scx: one arc in each case (pieces of one curve join by shape where nothing else of the answer meets them; Brett 12-16 on decision D2, PF4958).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4958 as built (12-16, area-arc-join-1)".
+- Seen: pin 22d4cd3e4c.
