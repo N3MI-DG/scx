@@ -119,6 +119,7 @@ mod continuity;
 mod convex_along;
 mod crease;
 mod curvature;
+mod cylinder_extent;
 mod cylinder_wall;
 mod edge_chain;
 mod edge_contacts;
@@ -212,6 +213,7 @@ pub use edge_projection::{
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
+pub use cylinder_extent::{CylinderExtent, cylinder_extent};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_pair::{

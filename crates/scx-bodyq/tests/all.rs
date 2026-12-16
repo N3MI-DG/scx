@@ -17,6 +17,7 @@ mod convex_along;
 mod curvature;
 mod curve_contact;
 mod curve_on_face;
+mod cylinder_extent;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;

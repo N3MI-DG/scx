@@ -194,6 +194,12 @@ pub enum BodyqRefusal {
         /// The count asked for.
         given: usize,
     },
+    /// A cylindrical face whose boundary reaches no length along its axis, or cannot be read
+    /// along it ([`cylinder_extent`](crate::cylinder_extent), PF4754).
+    NoExtent {
+        /// The face.
+        face: FaceId,
+    },
 }
 
 /// What this method does not answer yet.
@@ -258,6 +264,13 @@ pub enum BodyqUnsupported {
         face: FaceId,
         /// The intersector's cause, by its stable name.
         cause: &'static str,
+    },
+    /// A cylindrical face's boundary whose extent along the axis the halving budget left
+    /// wider than the tolerance asked ([`cylinder_extent`](crate::cylinder_extent): the pin's
+    /// `cylinder_face` answers nothing there either).
+    ExtentUndecided {
+        /// The face.
+        face: FaceId,
     },
 }
 
@@ -383,6 +396,8 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::OffFace { .. }) => "off_face",
             Self::Refused(BodyqRefusal::IsoOutside { .. }) => "iso_outside",
             Self::Refused(BodyqRefusal::IsoCount { .. }) => "iso_count",
+            Self::Refused(BodyqRefusal::NoExtent { .. }) => "no_extent",
+            Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
@@ -582,6 +597,12 @@ impl fmt::Display for BodyqError {
                 f,
                 "{face}: projecting a {curve} onto its {surface} needs the fitter"
             ),
+            Self::Refused(BodyqRefusal::NoExtent { face }) => {
+                write!(f, "{face}: its boundary reaches no length along its axis")
+            }
+            Self::Unsupported(BodyqUnsupported::ExtentUndecided { face }) => {
+                write!(f, "{face}: its extent along its axis was not read to the tolerance")
+            }
             Self::Unsupported(BodyqUnsupported::Fitter { face, cause }) => {
                 write!(
                     f,

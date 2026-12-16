@@ -18,6 +18,8 @@
 //! - [`OnChart`]: an exact 3-D curve through an analytic surface's closed-form [`Chart`]
 //!   inverse at its own parameter, the exact pcurve of any exact curve on that surface
 //!   (research 73 SM1);
+//! - [`AxialRange`]: how far curves reach along an axis (a cylinder face's boundary,
+//!   PF4754);
 //! - [`arcs`]: that uv's angle directions, shared with the surfaces (63 D13);
 //! - [`Curve`] and [`Curve2`]: any of these or a NURBS curve, dispatched by `match`, with the batched
 //!   [`Curve::eval_many`];
@@ -43,6 +45,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod angle_line;
+mod axial;
 pub mod arc_def;
 pub mod arcs;
 mod area;
@@ -90,6 +93,7 @@ mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
 pub use area::AreaPart;
+pub use axial::{AxialExtent, AxialRange};
 pub use blend::{BlendEnd, BlendError, Contact, End, HermiteScales, Side, fair_hermite};
 pub use boost_line::{BoostLine2, Boosts};
 pub use chart::{Chart, ChartKind, OnChart};
