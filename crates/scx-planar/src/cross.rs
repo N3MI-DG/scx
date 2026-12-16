@@ -326,8 +326,8 @@ impl From<Stopped> for CrossError {
 ///
 /// # Errors
 ///
-/// [`CrossError`]: the input refused, a Bézier past [`MAX_BEZIER_DEGREE`], a pair with
-/// no implicit side or a flat pair pending, a cluster undecided, the budget exhausted or the call stopped.
+/// [`CrossError`]: the input refused, a Bézier past [`MAX_BEZIER_DEGREE`], two Béziers
+/// on one line or a flat pair pending, a cluster undecided, the budget exhausted or the call stopped.
 pub fn crossings(
     a: &Curve2,
     b: &Curve2,
