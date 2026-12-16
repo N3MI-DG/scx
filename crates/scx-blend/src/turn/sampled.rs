@@ -6,13 +6,15 @@
 //! by the pin's seeds and Newton; and of [`DecisionSite::MitreTwoPointTrace`] (row PF4352): a
 //! net turn mitre's rib traced between its ends as the pin's two-point intersection traces it;
 //! and of [`DecisionSite::SideCutTwoPoint`] (row PF4526): a side-face turn's cut traced between
-//! its two given ends as the pin's two-point intersection traces it with an end point. Every
+//! its two given ends as the pin's two-point intersection traces it with an end point; and of
+//! [`DecisionSite::TwoPointDirect`] (row PF4656): a turn mitre found by the pin's route. Every
 //! function takes the fork's licence (research 105 §3.1, R4).
 //!
 //! [`DecisionSite::MitreTrace`]: scx_num::cert::DecisionSite::MitreTrace
 //! [`DecisionSite::StepRailMeet`]: scx_num::cert::DecisionSite::StepRailMeet
 //! [`DecisionSite::MitreTwoPointTrace`]: scx_num::cert::DecisionSite::MitreTwoPointTrace
 //! [`DecisionSite::SideCutTwoPoint`]: scx_num::cert::DecisionSite::SideCutTwoPoint
+//! [`DecisionSite::TwoPointDirect`]: scx_num::cert::DecisionSite::TwoPointDirect
 
 use core::convert::Infallible;
 
@@ -28,11 +30,21 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::two_point::{self, BetweenMiss, Row};
-use scx_surface::Surface;
+use scx_surface::{Aim, GapError, Short, Surface, pcurve_edge_gap};
 
 use super::{MeetAsk, Meeting, Mitre, MitreAsk, Nets, Retraced};
 use crate::corner::CornerError;
 use crate::rib_march::Marched;
+
+/// The Sample arm of the turn mitre's route (row PF4656, [`Owed::TwoPointDirect`]): the pin's
+/// route, its upright gate on the section mitre (`section_mitre::section_pair` takes two
+/// rounds only where their other faces stand square to the plane) and its two-point trace
+/// before any intersector (`two_pnts_intersection` first, `srf_srf` where it finds no curve).
+/// Its `Result` is the fork's arm shape.
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn pin_route(lic: &Licence<'_>) -> Result<Unproved<bool>, Infallible> {
+    Ok(lic.unproved(true))
+}
 
 /// The branch over the rib's interval as the pin's intersector emits it with "Certify
 /// geometry" off (`sm_SrfSrfIntersection` traces by `sm_TraceCurve`, its spans held by
@@ -151,27 +163,31 @@ pub(super) fn two_point_mitre(
         Err(e) => return Ok(lic.unproved(Err(e))),
     };
     let [(x, from), (c, _)] = ends;
-    // the rib ends where it reaches A's shared row, as the intersector's branch is cut there
-    // (`traced_mitre`): beside a fold the shared rails run nearly together, and their crossing
-    // `c` only heads the trace
-    let row = Row {
-        side: 0,
-        axis: 1,
-        at: n.row_a,
+    // the rib ends on the pin's X where it is read (row PF4598): the one ball both rounds
+    // hold, as the pin's `calc_rail_int_rail_with_solvers` solves it; beside a fold the
+    // shared rails run nearly together and their fitted crossing `c` stands off it
+    let rail_x = match super::rail_x(n, budget, stop) {
+        Ok(x) => x,
+        Err(e) => return Ok(lic.unproved(Err(e))),
     };
-    let traced = match two_point::between(
-        lic,
-        n.s[0],
-        &n.d[0],
-        n.s[1],
-        &n.d[1],
-        from,
-        c,
-        row,
-        res.approx().mm(),
-        budget,
-        stop,
-    ) {
+    let tol = res.approx().mm();
+    let traced = if let Some((_, to)) = rail_x {
+        two_point::between_points(
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, tol, budget, stop,
+        )
+    } else {
+        // else it ends where it reaches A's shared row, as the intersector's branch is cut
+        // there (`traced_mitre`), `c` only heading the trace
+        let row = Row {
+            side: 0,
+            axis: 1,
+            at: n.row_a,
+        };
+        two_point::between(
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, c, row, tol, budget, stop,
+        )
+    };
+    let traced = match traced {
         Ok(t) => t,
         Err(BetweenMiss::Miss) => return Ok(lic.unproved(Ok(None))),
         Err(BetweenMiss::Exhausted(x)) => return Ok(lic.unproved(Err(CornerError::Exhausted(x)))),
@@ -192,8 +208,34 @@ pub(super) fn two_point_mitre(
         }
         let (sa, _) = super::rail_foot(a1, x, budget, stop)?;
         let (sb, _) = super::rail_foot(b1, x, budget, stop)?;
-        let acc =
-            Accuracy::new(Length::from_mm(t.gap.max(f64::EPSILON))).ok_or(CornerError::Shape)?;
+        // the rib's pcurves stand off it where the nets part (their fits apart near X by more
+        // than the trace's gap, row PF4598), most toward the ends, which stand halfway between
+        // the nets' points: the certified gap's upper end, to a hundredth of the zone, both of
+        // the rib's uses record (as the pin's edge tolerance takes it)
+        let mut ends_gap = 0.0_f64;
+        if rail_x.is_some() {
+            let curve = Curve::Nurbs(Arc::clone(&t.curve));
+            let aim = Aim::Width(0.01 * res.zone().mm());
+            for (s, pc) in n.s.into_iter().zip(&t.pcurves) {
+                let pc = Curve2::Nurbs(Arc::clone(pc));
+                let b = match pcurve_edge_gap(s, &pc, &curve, &over, aim, budget, stop) {
+                    Ok(b) => b,
+                    Err(GapError::Undecided {
+                        why: Short::Exhausted(e),
+                        ..
+                    }) => return Err(CornerError::Exhausted(e)),
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(CornerError::Stopped),
+                    Err(GapError::Undecided { reached, .. }) => reached,
+                    Err(_) => return Err(CornerError::Shape),
+                };
+                ends_gap = ends_gap.max(b.upper());
+            }
+        }
+        let acc = Accuracy::new(Length::from_mm(t.gap.max(ends_gap).max(f64::EPSILON)))
+            .ok_or(CornerError::Shape)?;
         let [pa, pb] = t.pcurves;
         Ok(Some(Mitre {
             curve: Curve::Nurbs(t.curve),
@@ -204,6 +246,8 @@ pub(super) fn two_point_mitre(
                 acc,
                 basis: lic.site().basis(),
             })),
+            stands: (ends_gap > t.gap && ends_gap > res.zone().mm())
+                .then(|| Length::from_mm(ends_gap)),
         }))
     }))
 }

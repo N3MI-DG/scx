@@ -178,4 +178,5 @@ owed_kinds! {
     SampledDisplayFold = 250, "sampled_display_fold", "solidcore_tess::mesher::sag::refine", decision;
     RadialOrderAtPoint = 242, "radial_order_at_point", "solidcore::topology::brep::validation::assert_valid::edge::radial_order", bound(in_place);
     ExitPastEnd = 237, "exit_past_end", "solidcore::blend::fillet_intersector::FilletIntersector::compute_next_point", decision;
+    TwoPointDirect = 61, "two_point_direct", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
 }

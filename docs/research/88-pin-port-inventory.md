@@ -129935,3 +129935,147 @@ Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_s
 - New entry `scx_make::revolve_sheet_joined(region, joins, frame, turn, cx)`: the walls `revolve_joined` makes, as a sheet (arcs as given, joins honoured). `revolve_sheet` is unchanged; both go through one private `region_sheet`.
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+
+## PF4528 slice 1 as built (12-15, area-plate-poles-1): nets' turn side rails within the corner tolerance share one vertex
+
+**Cause.** On the leaning plate of `join_across_leaning_side_edge` (PF4403) rounded on both
+sloped top arcs, a turn of a few degrees left the two links' side rails reaching the vertical
+side edge 2.6e-5 to 3.1e-5 apart: more than scx's reach (four approximations and the runs'
+bound), so scx took the pin's bevel-gap patch (`turn::net_side_turn`, PF4342) and built
+edge 38, along the side edge 3.1e-5 long with all 11 poles inside the zone (Full
+`CurveShape InnerPoles`; Sampled `SideFaceTurn`). The pin's `adjust_concave_corner_topology`
+(`fillet_corner/p2.rs`) makes that gap only where the rails are at least the corner's
+`approx_tol_3d` apart (the least over its solvers, `TOL_FACTOR` 4 times each edge's
+accuracy); nearer, both rails stay on one `SM_FV_RAIL_X_EDGEUSE` vertex at the first
+geometry's rail crossing (`calc_rail_int_edgeuse`), the vertex's tolerance taking the
+other's gap. The pin builds 8/17/11, valid.
+
+**scx.** `turn::corner_tol` gives the pin's corner tolerance (the zone floor for
+`chain::accuracy`, as the band test reads it). Two nets on one plane support whose side rails
+are that close close (`turn::closes`, `Sides::merged`) and go through `net_mitre`, which takes
+the first rail's crossing as the one vertex and records it as the second rail's end
+(`BlendFace::ends_at`, read by `Insert::joined_foot`). Every rail end Insert moves onto a
+joined vertex now has its edges' ends covered (`cover_ends`) once they are in, sampled or not,
+since a vertex a rib's end made first can lie off a rail's moved end.
+
+**Results.** Both repros build the pin's 8/17/11. Sample is Full-clean: (3, 0.003, 0.2) V
+3984.150920639, (0.5, 0.003, 1) V 4008.180452981 (pin 3984.150948205, 4008.180541753, within
+1e-6 of the rounds' area: the mitre nets' fit). Prove builds both (main: InnerPoles, and a
+Mitre Uncertified refusal on (0.5, 0.003, 1)); the two rounds' faces stay undecided at the top
+vertex, as on main and on 6 other grid cases (PF4549, L). Over the 72-case grid
+(coord/notes/sweeps/plate-poles-1.md), no case is lost: Prove 17 Full-clean before and after,
+Sample 33 to 34. Test `join_across_leaning_side_edge::side_rails_within_the_corner_tolerance_share_one_vertex`.
+
+**Costs** (instructions:u, op only, release, one P-core; scx the example less its
+plate-only run, the pin's probe likewise; scx main from the sweep's op time):
+
+| case | scx main | scx Prove | scx Sample | pin |
+|---|---|---|---|---|
+| (3, 0.003, 0.2) | Prove 1602 ms / Sample 130 ms | 1.50 G | 0.44 G | 0.53 G |
+| (0.5, 0.003, 1) | Prove refused 2065 ms / Sample 1308 ms | 1.23 G | 0.45 G | 0.50 G |
+
+- retries: none. slow-downs: none (cheaper than main on both). sampled: the merged turn uses
+  `net_mitre`'s existing Sample arm (Owed::MitreNet, RailMeetings), no new site. pin-shape:
+  none. solidcore bugs: none.
+
+## PF4598 as built (12-15, area-plate-poles-2): the pin's rail crossing X ends the two-point mitre
+
+**Cause.** The Sample two-point mitre (`sampled::two_point_mitre`, PF4352/PF4524) traced from
+the side point toward the fitted shared rails' crossing `c`. Beside a near-tangent turn the two
+rails run together over a long stretch, so where their fits cross is ill-conditioned: on the
+leaning plate `(1, 0.01, 0.2)` `c` stood `1.2e-4` off the pin's vertex X, and plate-noends-2
+measured up to `0.0107` beside the folds. The trace toward `c`, or a rib cut at the shared row,
+missed or ended off the rails, and 18 NoEnds cases refused.
+
+**Pin.** `FilletBrep::calc_rail_int_rail_with_solvers` (`fillet_geom/p2.rs:3612`) solves X with
+both fillet solvers together (`rail_rail_intersect`): the one ball that touches the shared
+support and both rounds' other faces. It starts from the midpoint of the points twice the radius
+along each rounded edge. Where an edge is shorter than that (`past_end`, #17511), or the edges
+meet within `-0.996` (`near_tangent`), it starts from the second-order crossing
+(`second_order_rail_guess` / `rails_crossing`) instead. Otherwise it also solves from the
+second-order guess and keeps that ball only where it is another one (farther than the edges'
+largest tolerance) nearer the vertex (solidcore#3453).
+
+**scx.** `turn::rail_x`:
+- `guesses` ports the guesses as above, with arc length by Simpson's rule over the edge.
+  `closing::rails_crossing` adds the pin's closing-`None` arm beside `crossing_ahead`.
+- `ball_foot` is the constant-radius case of the joint solve: Newton on the ball's centre
+  against the three faces' feet, with `AGREE = 1e-12` and the section mitre's step count.
+  For one constant radius the two solvers' system reduces to this.
+- `two_point_mitre` traces between given points to X's feet on the two nets
+  (`two_point::between_points`) where X is read. Elsewhere it keeps main's row end.
+
+The nets part by about `5e-5` at X, so the rib's pcurves stand up to `2.8e-5` off it. Its
+record takes the certified `pcurve_edge_gap` upper end on both nets, to a hundredth of the zone,
+and both uses record it (`Rib::stands`). The pin's edge there carries `8e-5`.
+
+A section mitre that missed fell through to the intersector here at first (RD96). That
+fall-through is replaced by a route chosen up front (plate-poles-3, below): under Sample the
+pin's upright gate (`upright_round`) sends a leaning turn to the pin's trace; Prove keeps the
+section mitre first, proved or refused (the general gate drops Prove 23 -> 11,
+plate-noends-2).
+
+On `(1, 0.01, 0.2)`, X is `(-0.0037457122, 0.2000000306, 1.4999625429)`. The pin's vertex 0 is
+`(-0.0037457, 0.2000000306, 1.4999625)`, so they agree to `1e-9`. The case builds Full-clean
+at V `3952.18628`, against the pin's `3952.18631`.
+
+Grid (72 cases, base main 5c20423fb9; pin-built = valid with counts [8, ..]):
+
+| | main built / clean | branch built / clean | of the pin's 61 built |
+|---|---|---|---|
+| Prove | 29 / 17 | 29 / 17 | 28 -> 28 |
+| Sample | 36 / 34 | 58 / 55 | 33 -> 53 |
+
+There are no losses. The largest volume difference from the pin over the built cases is
+`4.4e-8` relative.
+
+Of the cases the pin refuses, Sample newly builds `(0.005, 0.001, 1)` and `(0.005, 0.01, 1)`.
+Main refused both with NoEnds. Both are Solid with only an undecided `LoopsCross` on the mitre's
+face.
+
+Eight Sample cases the pin builds still refuse:
+- seven `ViaSetback NotPlanar` at r 1, slope 0.03 to 0.1 (the same on main);
+- `(1, 0.1, 0.2)`, `Unrolled` overflow.
+
+Ported functions are in the ledger:
+- `calc_rail_int_rail_with_solvers` and `FilletSolver::rail_rail_intersect`: partial. Constant
+  radius only; `hold_end_radii` and the mates' points are not ported.
+- `second_order_rail_guess` and `rails_crossing`: ported.
+
+## PF4528 / PF4598 / PF4656 as built (12-16, area-plate-poles-3): the turn mitre's route chosen up front
+
+**Loft chamfer.** PF4528's one-vertex merge (side rails within the pin's corner tolerance)
+refused the two-circle loft's bottom-loop chamfer at 0.05 (`Corner { VertexId(0), Turn }`):
+the side rails stand 2.5e-5 apart, inside the tolerance, but the chamfer nets meet 1.5e-4 off
+the side point and no trace from it reaches them. The merge is now taken for circle-section
+rounds only; chords and chamfers keep the bevel-gap patch they built on main. Choosing by
+section kind is our rule, not the pin's: the pin builds that corner as one vertex (row
+PF4664). The pin builds the loft chamfer at 0.03, 0.05, 0.08, 0.09 and 0.1; scx builds all
+five, as on main.
+
+**Route (RD96 not used).** The section-mitre-miss fall-through is gone. A new decision site,
+Owed 61 `TwoPointDirect` (`turn::pin_route`), chooses the route before anything is built:
+- under Sample, the pin's route: the upright gate on the section mitre (`upright_round`), then
+  the pin's two-point trace with no certified intersector before it, and the general
+  intersector only where the trace finds no rib (the pin's `two_pnts_intersection` fallback);
+- under Prove and Defer: the section mitre on every pair, proved or refused, then the
+  certified intersector, with the march where it declines (RD48).
+
+The gate could not read the mode directly (site-lint L3), so it is the site's answer. The
+trace-first route is taken only for a pair the gate turns away. Every other turn keeps the
+certified intersector first. Applied to every turn, the ported two-point trace gave a kinked rib
+(CurveShape:Radius, TrimShape:Sharp) on blend-track 18653's tilted crease, where the two nets
+meet nearly tangent at their rails' crossing; the pin's rib there is clean. Branch CI caught
+it (t_fillets PF4442).
+
+**Census** (leaning plate grid, 72 cases, against main 102acb822d, which has PF1955's side
+vertex):
+- Prove: 50 built, 17 clean, the same cases as main. The volumes are main's except
+  (3,0.003,0.2), which is 2.3e-5 mm3 smaller (6e-9 relative; main and the pin agree there).
+- Sample: 58 built, 55 clean, against main's 57 and 56.
+  - Gained: (0.1,0.1,0.2) builds clean, and (0.5,0.003,1) is clean now.
+  - Lost: (0.005, 0.0003/0.001/0.01, 1) build at main's volume, but the trace's rib leaves an
+    undecided LoopsCross where main's section mitre was clean. The pin refuses all three
+    (CalcFilletIntFillet), so they are beyond the pin.
+- Wall time: Sample 8.1 s against main's 16.0 s; Prove 25.4 s against 40.6 s.
