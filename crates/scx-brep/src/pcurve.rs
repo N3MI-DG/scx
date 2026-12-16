@@ -1124,8 +1124,11 @@ impl Draft {
                                 Standing::Exact if bound.is_none() && proof.is_none() => match held
                                 {
                                     Some(r) => Some(r),
-                                    None => between_bound(
-                                        edge, surface, &pc, curve, interval, zone, re,
+                                    None => between_bound_under(
+                                        proofs,
+                                        (edge, surface, &pc, curve, interval),
+                                        zone,
+                                        re,
                                     )?,
                                 },
                                 _ => bound,
@@ -2537,6 +2540,65 @@ fn between_bound(
         Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),
         Between::Undecided => Ok(undecided(reach)),
     }
+}
+
+/// What [`between_bound_under`]'s arms give: the Prove arm's record, or the gap the sampled
+/// arm states.
+enum ExactGap {
+    /// [`between_bound`]'s record.
+    Proved(Option<Arc<Recorded>>),
+    /// Twice the largest distance seen, at least the fine width of an exact use.
+    Seen(Length),
+}
+
+/// The record of an exact form's use whose curve is on its pcurve at the samples: the sample
+/// site [`BoundSite::PcurveEdgeGap`](scx_num::cert::BoundSite::PcurveEdgeGap)
+/// ([`pcurve_gap_under`], rows PF3758, PF4844), as [`standing_off_under`] takes it for a use
+/// standing off.
+///
+/// - Prove arm: [`between_bound`], the gap searched between the samples.
+/// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry" off
+///   (`solidcore::topology::edgeuse::p3::sampled_trim_raise_distance`): a use whose largest
+///   distance seen at the pin's samples, twice over, is within the edge's reach records that
+///   twice, at least the fine width of an exact use (a thousandth of the zone), with the
+///   stamp's basis, `Deferred { PcurveEdgeGap }`. The pin searches no trim with the setting
+///   off. Any other use is searched as under Prove, so a [`PcurveWriteError::PastReach`]
+///   refusal is always proved. Row PF4844: a rod less two coils spent half its Booleans
+///   here, the coils' walls' rims searched through the screw's enclosures.
+///
+/// [`Proofs::Defer`] and [`Proofs::Prove`] run the Prove arm, as before.
+///
+/// # Errors
+///
+/// As [`between_bound`], where the Prove arm runs.
+fn between_bound_under(
+    proofs: Proofs,
+    (edge, surface, pc, curve, interval): (EdgeId, &Surface, &Curve2, &Curve, Extent1d),
+    zone: f64,
+    re: f64,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    let est = pcurve_gap_under(
+        proofs,
+        (surface, pc, curve, &interval),
+        Length::from_mm(re),
+        || {
+            Ok::<_, core::convert::Infallible>(
+                between_bound(edge, surface, pc, curve, interval, zone, re).map(ExactGap::Proved),
+            )
+        },
+        |twice| Ok(ExactGap::Seen(twice.max(Length::from_mm(zone / 1024.0)))),
+    );
+    let Ok(est) = est;
+    let (gap, stamp) = est.into_parts();
+    Ok(match gap? {
+        ExactGap::Proved(r) => r,
+        ExactGap::Seen(gap) => {
+            let basis = stamp.into_basis().unwrap_or(Basis::Deferred {
+                owed: Owed::PcurveEdgeGap,
+            });
+            Accuracy::new(gap).map(|acc| Arc::new(Recorded { acc, basis }))
+        }
+    })
 }
 
 /// The record of a use whose curve was seen within `reach` of its pcurve at samples and
