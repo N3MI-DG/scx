@@ -153,9 +153,11 @@ pub struct BlendFace {
     /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
     /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
     /// topology and placed at the rails' crossing with the side edge,
-    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set only for sampled
-    /// rails ([`crate::turn::net_mitre`]), whose ends stand off the edge within their bounds;
-    /// insert makes the vertex there and records each rail end's distance on it.
+    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set for sampled rails,
+    /// whose ends stand off the edge within their bounds, and for the second link's side rail
+    /// where the two reach the edge apart within the pin's corner tolerance (row `PF4528`,
+    /// the crossing then the first's) ([`crate::turn::net_mitre`]); insert makes the vertex
+    /// there and records each rail end's distance on it.
     pub(crate) side_meet: [Option<(usize, Point3)>; 2],
     /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
     /// member read backwards on the joined spine its shared net is built on, its ends then in

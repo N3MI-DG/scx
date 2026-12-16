@@ -365,18 +365,13 @@ fn arrange_boolean(
     let arrangement = arrange(&atoms, &cuts, &sides, (res, points), table.len())?;
     let kept = select(&arrangement, op);
     let loops = trace(&kept, Touches::Crossings, res.zone().mm(), &|_, _| None)?;
-    // A loop passing a vertex twice is cut there only at an operand's pinch, where the
-    // operand's loops already meet exactly. Any other is a meet within the resolution the
-    // crossings found: undecided, as before profiles learnt touches.
-    let loops = if given.is_empty() {
-        loops
-    } else {
-        let (split, repeats) = split_at_repeats(loops);
-        if !repeats.iter().all(|p| given.contains(p)) {
-            return Err(RegionBooleanError::Undecided);
-        }
-        split
-    };
+    // A loop passing a vertex of the arrangement twice is cut there, and the point is a pinch
+    // of the answer: the pin's brep boolean keeps a face whose loops meet at one vertex
+    // (an operand's pinch, or a tool touching the material at a point, PF4662).
+    let (loops, repeats) = split_at_repeats(loops);
+    given.extend(repeats);
+    given.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    given.dedup();
     let built = regions(
         &loops,
         &single_exits(&kept),

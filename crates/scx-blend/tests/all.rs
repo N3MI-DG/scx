@@ -17,6 +17,7 @@ mod bands_rolled_off;
 mod basin_walls;
 mod bend_ends;
 mod bevel_split_ends;
+mod blob_rim_knots;
 mod boss_past_disc_rim;
 mod boss_past_rim;
 mod boss_round_fit;

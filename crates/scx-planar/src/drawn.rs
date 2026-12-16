@@ -180,6 +180,19 @@ impl Region {
         res: Resolution,
     ) -> Result<Drawn, PlanarError> {
         let r = res.zone().mm();
+        Self::drawn_reading(outer, holes, Reading { tol: r, near: r }, res)
+    }
+
+    /// [`Region::drawn`] with the loops read at `read` ([`Reading`]): each loop closed within
+    /// `read.near` and split where it passes a point twice by `read`'s rule; the region's
+    /// checks are at `res`.
+    pub(crate) fn drawn_reading(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        read: Reading,
+        res: Resolution,
+    ) -> Result<Drawn, PlanarError> {
+        let r = res.zone().mm();
         let given: Vec<(LoopId, Vec<Segment>)> = core::iter::once((LoopId::Outer, outer))
             .chain(
                 holes
@@ -217,9 +230,9 @@ impl Region {
                 if circles == n || next_is_circle {
                     return Err(PlanarError::CircleWithOthers { at });
                 }
-                // each joint within the resolution, made exact: the segment before a circle
-                // now ends at its seam; the one after starts there too
-                close(&mut l, r)?;
+                // each joint within the reading's closure, made exact: the segment before a
+                // circle now ends at its seam; the one after starts there too
+                close(&mut l, read.near)?;
                 let mut segs = l.segments;
                 for i in 0..n {
                     if let Some(&c @ Segment::Circle { .. }) = segs.get(i)
@@ -246,7 +259,7 @@ impl Region {
                 }
                 loops.push(kept);
             } else if n > 2
-                && let Some(split) = split_at_repeats(&l, r)
+                && let Some(split) = split_at_repeats(&l, read)
             {
                 // a loop passing a point twice: its simple pieces, pinched there
                 seams.extend(split.at);
@@ -256,6 +269,9 @@ impl Region {
                 }
                 extra.extend(pieces);
             } else {
+                // each joint within the reading's closure made exact, so the checks at the
+                // resolution see the loop closed as it was read
+                close(&mut l, read.near)?;
                 let from = (0..n)
                     .map(|segment| SegmentRef {
                         in_loop: id,
@@ -413,18 +429,29 @@ struct Split {
 /// a hole of pieces all turning its way. `None` where the loop passes no point twice, or
 /// where its pieces are none of those (material touching material, an island in a hole, a
 /// piece whose turning is undecided): the loop is then kept whole and refused as before.
-fn split_at_repeats(l: &Pending, r: f64) -> Option<Split> {
+fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
     // closing moves only ends, so the starts read here are the pieces' starts
-    if !passes_twice(&l.segments, r) {
+    if !passes_twice(&l.segments, read.near) {
         return None;
     }
+    let runs = short_runs(&l.segments, read.near);
     let mut closed = Pending {
         id: l.id,
         segments: l.segments.clone(),
         open: false,
     };
-    close(&mut closed, r).ok()?;
-    let near = |a: Point2, b: Point2| a.distance(b) <= r;
+    close(&mut closed, read.near).ok()?;
+    // the pin's rule: starts of one run of short segments are one point within `tol`, any
+    // other two within `near`
+    let near = |(a, i): (Point2, usize), (b, j): (Point2, usize)| {
+        let run = |k: usize| runs.get(k).copied().flatten();
+        let within = if run(i).is_some() && run(i) == run(j) {
+            read.tol
+        } else {
+            read.near
+        };
+        a.distance(b) <= within
+    };
     let given: Vec<(Segment, SegmentRef)> = closed
         .segments
         .into_iter()
@@ -447,10 +474,14 @@ fn split_at_repeats(l: &Pending, r: f64) -> Option<Split> {
         let m = segs.len();
         // neighbours share their joint; a piece of two segments is a lens, no split
         let repeat = (0..m).find_map(|i| {
-            let a = segs.get(i)?.0.start();
+            let (s, from) = segs.get(i)?;
+            let a = s.start();
             (i + 2..m)
                 .filter(|&j| !(i == 0 && j + 1 == m))
-                .find(|&j| segs.get(j).is_some_and(|(s, _)| near(a, s.start())))
+                .find(|&j| {
+                    segs.get(j)
+                        .is_some_and(|(s, to)| near((a, from.segment), (s.start(), to.segment)))
+                })
                 .map(|j| (i, j, a))
         });
         let Some((i, j, p)) = repeat else {
@@ -509,6 +540,48 @@ fn split_at_repeats(l: &Pending, r: f64) -> Option<Split> {
         })
         .collect();
     Some(Split { pieces, at })
+}
+
+/// How near two points of a loop are read as one: the pin's reader
+/// (`prism::sheet::region_loops_with_data`) closes each joint within `near` (its `tol * 10`,
+/// the closure `check_regions` allows) and takes two starts within `near` as one point, but two
+/// starts of one run of segments no longer than `near` (`short_runs`) only within `tol`, the
+/// caller's tolerance: along such a run the loop runs between its two ends rather than
+/// passing a point twice. [`Region::drawn`] reads at the resolution, both the zone.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reading {
+    pub(crate) tol: f64,
+    pub(crate) near: f64,
+}
+
+/// For each segment of the closed loop `segs`, the run of segments no longer than `near`
+/// ([`crate::is_short`]) its start belongs to, if any: a short segment's start and end share
+/// the run, as do a chain of them (the pin's `prism::sheet::short_runs`).
+fn short_runs(segs: &[Segment], near: f64) -> Vec<Option<usize>> {
+    let n = segs.len();
+    let mut runs: Vec<Option<usize>> = vec![None; n];
+    if n < 2 {
+        return runs;
+    }
+    for (k, s) in segs.iter().enumerate() {
+        if !crate::is_short(s, near) {
+            continue;
+        }
+        let next = (k + 1) % n;
+        let run = runs.get(k).copied().flatten().unwrap_or(k);
+        let old = runs.get(next).copied().flatten();
+        for r in &mut runs {
+            if r.is_some() && *r == old {
+                *r = Some(run);
+            }
+        }
+        for i in [k, next] {
+            if let Some(r) = runs.get_mut(i) {
+                *r = Some(run);
+            }
+        }
+    }
+    runs
 }
 
 /// Whether two segments of `segs` that are not neighbours start within `r` of each other: the
