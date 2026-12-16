@@ -132985,6 +132985,27 @@ holds, `off_judge` leaves an IntoMaterial reading to the build (`None`), as the 
 Not ported: the rest of `plan` (`tangent_end`, `runs_under`, `goes_on`), so where the gate holds and the pin's plan
 does not, the pin's executives refuse what scx's build decides. Test: `wall_carried_down.rs`
 `a_round_under_a_taller_wall_builds_under_every_proofs_mode` (Prove, Defer, Sample at the closed form, 1e-6).
+## PF4724 16936 r5 #7 as built (12-16, area-move-blendsolve-8): the Sample mitre trace lands on the rails' crossing
+
+Case 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5 #7 refused `blend_mitre` under Sample; Prove and
+the pin build it. Each of its four turn mitres (rail_x not read) was traced from the side point toward the shared rails'
+crossing `c`, to end on A's shared row (v = -1). Both rounds are tangent to the shared face, so their nets meet nearly
+tangent at `c`: the trace came within 7e-4 mm of `c` at v = -0.9992, turned back short of the row and ran to a singular
+point (Miss). The general intersector's branch then reached the row only at that far end (off both rails), so no rib.
+
+Pin (instrumented recorder, 22d4cd3e4c): `calc_fillet_int_fillet_with_context` calls `srf_srf_intersection` from the
+other vertex (`c`, no end, two_pnts skipped); the general intersector over the natural domains returns the curve from
+the side point to `c` itself (ends equal to 1e-13): its trace ends on its table's boundary point (A's domain edge
+meeting B) by `TestPoint`.
+
+Built: `scx_ssi::two_point::between` takes `known`, the feet of a point on both surfaces on the end row; a step that
+holds and passes it lands on it (`on_span`, as a given end point). The Sample turn mitre gives `c` as that point where it
+lies on both nets to the tolerance; otherwise the row end is as before. 16936 r5 builds all four mitres on the trace.
+Prove unchanged. Test: scx-ssi `two_point::tests::a_curve_touching_its_end_row_lands_on_the_known_point_there` (a curve that comes to its
+known point and turns back 1e-3 short of the row: misses without it, lands with it).
+
+retries: none. sampled: none new (the trace is the existing MitreTwoPointTrace / TwoPointDirect arm). solidcore bugs:
+none. pin-shape: none. forgone: none.
 ## PF4890 as built (12-16): the step round of pin #30837 (area-step-round-1 slice 1)
 
 - **Case.** Pin #30837's Delete Face tests build a pocket + slot block, R5 on the slot's floor edge (its
