@@ -8579,6 +8579,15 @@ fn crest_at(
         .edges()
         .find(|x| x.fins().any(|g| g.face == sk) && x.fins().any(|g| g.face == f))
         .ok_or(refused)?;
+    // a chamfer's crest whose side edge runs on across a seam's vertex: the pin takes the
+    // nearest approach over all the edge's pieces (#32020's `side_edge_pieces`) and meets the
+    // facing end beyond them; that walk is not ported for a crest (row PF4802), so such an
+    // end refuses here, as every chord section did before
+    if run.blend().section() == Section::Chord
+        && crate::chain::side_chain(body, ek.id(), vertex).is_ok_and(|s| !s.is_empty())
+    {
+        return Err(refused);
+    }
     let scx_brep::EdgeShape::Curve {
         curve: ek_curve,
         interval,

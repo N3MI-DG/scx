@@ -11211,24 +11211,38 @@ const SEAM_RIB: Option<usize> = Some(usize::MAX);
 /// (row PF4802, the pin's #32020 `facing_end`): where the rails of a blend's two ends both
 /// run out short of the same edge, which they each come nearest, the pin runs each on to
 /// the middle of the gap between them and builds no cap there, the two blends meeting on
-/// one section. Each such end's vertex, `e_k`, and the other end's vertex.
-fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
-    let ends: Vec<(VertexId, EdgeId)> = all
+/// one section. The pin's rule (`calc_rail_int_edgeuse_with_solvers`, `fillet_geom/p2.rs`):
+/// the side edge's far vertex is another End of the same open chain, so `e_k` runs from one
+/// end's vertex to the other's, and both are ends of one chain (`ends_of` gives an edge's
+/// two vertices). Each such end's vertex, `e_k`, and the other end's vertex.
+fn facing_crests(
+    all: &[Vec<BlendFace>],
+    ends_of: impl Fn(EdgeId) -> Option<[VertexId; 2]>,
+) -> Vec<(VertexId, EdgeId, VertexId)> {
+    let ends: Vec<(usize, VertexId, EdgeId)> = all
         .iter()
-        .flatten()
-        .flat_map(BlendFace::ends)
-        .filter_map(|end| match end {
-            FaceEnd::Crest { vertex, crest, .. } => Some((*vertex, crest.edge)),
+        .enumerate()
+        .flat_map(|(c, got)| {
+            got.iter()
+                .flat_map(BlendFace::ends)
+                .map(move |end| (c, end))
+        })
+        .filter_map(|(c, end)| match end {
+            FaceEnd::Crest { vertex, crest, .. } => Some((c, *vertex, crest.edge)),
             _ => None,
         })
         .collect();
     ends.iter()
-        .filter_map(|&(v, e)| {
-            let mut others = ends.iter().filter(|&&(w, f)| f == e && w != v);
-            match (others.next(), others.next()) {
-                (Some(&(w, _)), None) => Some((v, e, w)),
-                _ => None,
-            }
+        .filter_map(|&(c, v, e)| {
+            let [a, b] = ends_of(e)?;
+            let far = match (a == v, b == v) {
+                (true, false) => b,
+                (false, true) => a,
+                _ => return None,
+            };
+            ends.iter()
+                .any(|&(d, w, f)| d == c && w == far && f == e)
+                .then_some((v, e, far))
         })
         .collect()
 }
@@ -11380,7 +11394,7 @@ impl Insert<'_> {
         let mut crests = Vec::new();
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
-        let facing = facing_crests(all);
+        let facing = facing_crests(all, |e| self.draft.edge(e).map(scx_brep::Edge::ends));
         // each met edge's shared section, made at the first of its two ends
         let mut met_sections: Vec<(EdgeId, EdgeId)> = Vec::new();
         // the lenses past chains' ends (row PF997)
@@ -11648,20 +11662,24 @@ impl Insert<'_> {
                                 .find(|(e, _)| met.is_some() && *e == crest.edge)
                                 .map(|&(_, sec)| sec);
                             let sec = if let Some(sec) = made {
-                                let ends = self.draft.edge(sec).map(scx_brep::Edge::ends);
-                                let a = self.vertex_at(
-                                    *vertex,
-                                    section.curve().point(section.over().min()),
-                                    None,
-                                );
-                                let b = self.vertex_at(
-                                    *vertex,
-                                    section.curve().point(section.over().max()),
-                                    None,
-                                );
-                                match (ends, a, b) {
-                                    (Some(ends), Ok(a), Ok(b))
-                                        if a != b && ends.contains(&a) && ends.contains(&b) =>
+                                // the pin compares both points within the End's corner
+                                // tolerance (`approx_tol_3d`, [`crate::turn::corner_tol`])
+                                let tol = crate::turn::corner_tol(self.body, [f.edge(); 2]);
+                                let at = |me: &Self, v: VertexId| {
+                                    me.draft.vertex(v).map(scx_brep::Vertex::point)
+                                };
+                                let made_at = self
+                                    .draft
+                                    .edge(sec)
+                                    .map(scx_brep::Edge::ends)
+                                    .and_then(|[a, b]| Some([at(self, a)?, at(self, b)?]));
+                                let own = [section.over().min(), section.over().max()]
+                                    .map(|t| section.curve().point(t));
+                                let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+                                match made_at {
+                                    Some([a, b])
+                                        if (near(a, own[0]) && near(b, own[1]))
+                                            || (near(a, own[1]) && near(b, own[0])) =>
                                     {
                                         sec
                                     }
