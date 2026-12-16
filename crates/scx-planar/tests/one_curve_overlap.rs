@@ -234,3 +234,49 @@ fn two_drawings_of_a_hole_with_chord_lines_are_one_curve() {
         a.area()
     );
 }
+
+/// The two drawings with chord lines 2.2e-5 deep, past the section tolerance (PF4874): each of
+/// `a`'s lines bounds a sliver with `b`'s cubic below it, which the pin keeps (its
+/// `test_and_split_two_edges` splits the cubic where the line's ends lie on it, and the two edges
+/// part by more than its `xsect_tol_3d`, so `common_edges` leaves them two). `a - b` is `a`'s
+/// slivers, one piece per line; the pin (`planar_regions_boolean` at 1.887e-5) answers 64, 48
+/// and 32 pieces of 5.435665e-5, 4.076748e-5 and 2.717832e-5. The truth is the area between each
+/// of `a`'s lines and the ellipse less where one of `b`'s lines lies deeper still, by the
+/// midpoint rule over 4000 steps of the ellipse's angle per line: 5.435802e-5, 4.076851e-5 and
+/// 2.717901e-5. scx answered undecided: drawn by its even chords, whose sag is about 5e-5 there,
+/// `b`'s cubic ran within the zone of the line's middle.
+#[test]
+fn chord_lines_deeper_than_the_section_tolerance_leave_their_slivers() {
+    let sag = 2.2e-5;
+    for (na, nb, phase, truth) in [
+        (64, 72, 0.037, 5.435_802e-5),
+        (48, 80, 0.2, 4.076_851e-5),
+        (32, 40, 0.05, 2.717_901e-5),
+    ] {
+        let (a, b) = (
+            sheet_with_hole(na, 0.0, sag),
+            sheet_with_hole(nb, phase, sag),
+        );
+        let left = op(&a, &b, RegionOp::Subtract);
+        assert_eq!(left.len(), na, "{na} x {nb}: a - b");
+        let cut: f64 = left.iter().map(|p| p.region.area()).sum();
+        assert!(
+            (cut - truth).abs() <= 1e-3 * truth,
+            "{na} x {nb}: a - b {cut:e} vs {truth:e}"
+        );
+        let both = op(&a, &b, RegionOp::Intersect);
+        assert_eq!(both.len(), 1, "{na} x {nb}: a and b");
+        let either = op(&a, &b, RegionOp::Union);
+        assert_eq!(either.len(), 1, "{na} x {nb}: a or b");
+        // a and b is a less its slivers, a or b is b with them.
+        for (got, want) in [
+            (both[0].region.area(), a.area() - cut),
+            (either[0].region.area(), b.area() + cut),
+        ] {
+            assert!(
+                (got - want).abs() <= 1e-3 * truth,
+                "{na} x {nb}: {got} vs {want}"
+            );
+        }
+    }
+}
