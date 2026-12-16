@@ -133418,3 +133418,39 @@ retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none
 - Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
 - Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
 - Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.
+## PF4889 slice 1 as built (12-16, area-corner-perf-2): a shared edge over a closed branch's start is bounded by its samples
+
+- **Step D (no code).** The offset does not re-trace the shared edge. `replace` sections only the edges of
+  moved faces; an edge of two unmoved faces whose end moves (the ring of three's cylinder-sphere edge 8)
+  keeps its curve and record, only re-trimmed, as the pin's executive does. The looser edge seen under
+  Sample (4.9e-6 against 2.4e-6) is the input's: the probe built its operands with the Boolean under the
+  same proofs as the op. With the operands built under Prove, the Sample op costs what Prove does
+  (case 2: 54.4G Sample op against 56.3G Prove op; case 3 49.3G/50.4G; case 12 81.5G/82.2G). So the
+  Sample/Prove gap is the gate reading a looser input edge, and step C is where it is paid.
+- **Cause (step C).** In the gate's pair (cylinder 0, sphere 5), the check's own trace of the pair is a
+  closed branch (1318 knots), and the shared edge runs over its start. `followed_at` unwraps the edge's
+  feet past the branch's domain end; `unbounded` then made every sample interval whose feet left the domain
+  a run, without bounding it. Three quarters of the edge (parameter 9.05 to 36.2 of 36.2) went to the
+  certified one-sided `curve_curve_gap`: 1.39 s under Prove, 2.38 s under Sample (its bracket ended at
+  2.09e-5 against the allowance 2.093e-5, the true gap about 1e-7 / 4.9e-6).
+- **Fix.** `unbounded` cuts such an interval where its `s` passes the domain's end and moves each part by
+  whole turns into the domain (`in_turn`); any `s(t)` bounds the distance and need not be continuous at a
+  node, and the two ends of a closed `on` lie within `tol` of each other. Feet are unwrapped to within half
+  a turn, so an interval passes at most one end; anything else stays a run as before. No pair is skipped
+  and the certified distance is still asked wherever the samples do not bound the edge.
+- **Cost** (instructions:u, op only = op run minus build run, best of 3, one P-core, release, operands and
+  op under the same proofs; pin from corner-perf-1, pin 22d4cd3e4c):
+
+  | case | pin | Sample main | Sample tip | x pin | Prove main | Prove tip | x pin |
+  | ring of three +0.5 (2) | 19.87G | 81.19G | 43.78G | 2.20 | 56.28G | 38.50G | 1.94 |
+  | ring of three -0.5 (3) | 19.04G | 74.50G | 37.11G | 1.95 | 50.35G | 31.68G | 1.66 |
+  | parted +0.1 (12) | 26.68G | 135.60G | 131.84G | 4.94 | 82.20G | 79.89G | 2.99 |
+
+  Case 12's dear pair (sphere 6, torus 12) is another cause, not this one (next slice).
+- **What is left in case 2/3.** The same pair's band proof (`band::banded`) proves no band on either shared
+  edge and costs 1.5 s (Prove) / 3.4 s (Sample input) before the pair is asked whole.
+- **Test.** `an_edge_over_a_closed_branchs_start_is_bounded_by_its_samples` (scx-check cross.rs): a half
+  turn over a closed ring's start leaves no run; the same lifted 1e-3 off the ring is a run whole. No tests
+  removed.
+- No pin function is ported (scx-own check code): no ledger rows. retries: none. slow-downs: none (fewer
+  instructions only). sampled: none. pin-shape: none. forgone: none. solidcore bugs: none.
