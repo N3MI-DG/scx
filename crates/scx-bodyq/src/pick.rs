@@ -45,11 +45,13 @@
 //!
 //! **A ray along a face** (the pin's `query::brep::face_hits`). Where the ray lies along a
 //! face's surface (a plane it runs in, a cylinder's ruling), that face has no hit along the
-//! stretch, its ends included: a ray down a wall from the top's rim meets the top there and
-//! the bottom where it leaves, never the wall, however rounding orders the wall's stretch
-//! against the top's crossing. The one exception is the pin's too: where the ray passes over
-//! one of the face's edges onto another face it lies along (a rim grazed, coplanar faces),
-//! the face has a hit there.
+//! stretch, its ends on its boundary included: a ray down a wall from the top's rim meets the
+//! top there and the bottom where it leaves, never the wall, however rounding orders the
+//! wall's stretch against the top's crossing, and a ray up a block's corner edge meets only the
+//! bottom and the top. The exceptions are the pin's too: a stretch's end inside the face (a
+//! curved face grazed: its ends are hits), and where the ray passes over one of the face's
+//! edges onto another face it lies along (a rim grazed, coplanar faces). The pin's seam and
+//! pole ends are not told apart here: an end on a seam is on the boundary.
 
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
@@ -249,7 +251,7 @@ fn face_hits(
     let reach = aperture + coincidence(body, face.accuracy());
     let found = ray_meets(body, face, ray, budget, stop)?;
     let before = out.len();
-    let mut along = false;
+    let mut runs: Vec<Extent1d> = Vec::new();
     for h in found {
         match h {
             CurveSurfaceHit::Point { t, uv, point, .. } => {
@@ -262,12 +264,30 @@ fn face_hits(
                     });
                 }
             }
-            CurveSurfaceHit::Overlap { .. } => along = true,
+            CurveSurfaceHit::Overlap { t } => runs.push(t),
         }
     }
-    if along {
+    if !runs.is_empty() {
         // The ray lies along the face: no hit along the stretch, its ends included, but where
-        // it passes onto a face it lies along too (the pin's `query::brep::face_hits`).
+        // it goes into or out of the face inside it (a curved face grazed), or passes onto a
+        // face it lies along too (the pin's `query::brep::face_hits`).
+        let edge_room = coincidence(body, None);
+        for t in runs {
+            for end in [t.min(), t.max()] {
+                if end <= edge_room || end >= ray.len - edge_room {
+                    continue;
+                }
+                let foot = face_foot(face, ray.at(end), budget, stop)?;
+                if foot.side == Some(UvSide::Inside) && foot.distance <= reach {
+                    out.push(RayPicked {
+                        entity,
+                        depth: end,
+                        distance: foot.distance,
+                        at: foot.point,
+                    });
+                }
+            }
+        }
         return rim_grazed(body, face, ray, aperture, out, budget, stop);
     }
     if out.len() > before {
@@ -331,11 +351,11 @@ fn ray_meets(
         .map_err(|e| face_error(e, face))
 }
 
-/// The hits of a face the ray lies along (the pin's `query::brep::face_hits`): none along the
-/// stretch, its ends included (a ray down a wall from the top face's rim meets the top face
-/// there, not the wall), except where the ray passes over one of the face's edges onto
-/// another face it lies along too (a rim grazed, two coplanar faces): a hit of this face
-/// there. An edge running along the ray is no such place.
+/// The hits on its boundary of a face the ray lies along (the pin's `query::brep::face_hits`):
+/// none (a ray down a wall from the top's rim meets the top face there, not the wall), except
+/// where the ray passes over one of the face's edges onto another face it lies along too (a
+/// rim grazed, two coplanar faces): a hit of this face there. An edge running along the ray
+/// is no such place (its end is a vertex, which the pin passes over too).
 fn rim_grazed(
     body: &Brep,
     face: Face<'_>,
