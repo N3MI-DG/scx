@@ -199,15 +199,7 @@ pub fn boolean(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(
-        a,
-        b,
-        op,
-        (res, None),
-        budget,
-        stop,
-        (Ask::Exact, Joins::Segment),
-    )
+    arrange_boolean(a, b, op, (res, None), budget, stop, Ask::Exact)
 }
 
 /// [`boolean`] for operands that may have cubics and Béziers.
@@ -234,15 +226,7 @@ pub fn boolean_chorded(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(
-        a,
-        b,
-        op,
-        (res, None),
-        budget,
-        stop,
-        (Ask::Chorded, Joins::Segment),
-    )
+    arrange_boolean(a, b, op, (res, None), budget, stop, Ask::Chorded)
 }
 
 /// [`boolean_chorded`] with the source of every answer segment ([`RegionPiece::sources`]):
@@ -263,15 +247,7 @@ pub fn boolean_with_sources(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(
-        a,
-        b,
-        op,
-        (res, None),
-        budget,
-        stop,
-        (Ask::Sources, Joins::Segment),
-    )
+    arrange_boolean(a, b, op, (res, None), budget, stop, Ask::Sources)
 }
 
 /// [`boolean_with_sources`] whose point tests the resolution leaves on a boundary are decided
@@ -286,11 +262,6 @@ pub fn boolean_with_sources(
 /// past the axis wider than the zone has its stretch of the axis inside it by less than the
 /// zone and is cut off there (PF4089).
 ///
-/// Unlike the other entries, pieces of one curve from different segments of the operands
-/// join where nothing else meets them: the sweep names a wall per profile segment, so a
-/// side holds each in one piece (a full disc drawn as two arcs, cut across one of them).
-/// The pin's cut keeps a vertex there, a curve per segment (pin-shape).
-///
 /// # Errors
 ///
 /// As [`boolean_with_sources`].
@@ -302,15 +273,7 @@ pub fn boolean_with_sources_points(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(
-        a,
-        b,
-        op,
-        (res, Some(points)),
-        budget,
-        stop,
-        (Ask::Sources, Joins::Curve),
-    )
+    arrange_boolean(a, b, op, (res, Some(points)), budget, stop, Ask::Sources)
 }
 
 /// What an entry asks of [`arrange_boolean`].
@@ -331,7 +294,7 @@ fn arrange_boolean(
     (res, points): (Resolution, Option<Resolution>),
     budget: &mut Budget,
     stop: &Stop,
-    (ask, joins): (Ask, Joins),
+    ask: Ask,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
     // The operands' pinches (`Region::with_pinches`): the pin joins each into one loop
     // passing it twice (`p2::join_touching_loops`) and arranges that.
@@ -400,7 +363,7 @@ fn arrange_boolean(
         Vec::new()
     };
     let arrangement = arrange(&atoms, &cuts, &sides, (res, points), table.len())?;
-    let kept = select(&arrangement, op, joins);
+    let kept = select(&arrangement, op);
     let loops = trace(&kept, Touches::Crossings, res.zone().mm(), &|_, _| None)?;
     // A loop passing a vertex of the arrangement twice is cut there, and the point is a pinch
     // of the answer: the pin's brep boolean keeps a face whose loops meet at one vertex
@@ -2197,27 +2160,9 @@ fn label(faces: &Pair<Vec<usize>>) -> Pair<Vec<usize>> {
     l
 }
 
-/// Which kept pieces of one curve (not a line's: lines always join) [`ring`] joins where
-/// nothing else meets them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Joins {
-    /// Only pieces of one operand segment: the pin's planar boolean builds a curve per
-    /// segment and keeps a vertex between two curves (`vertex::is_topological_vertex`), so
-    /// two arcs of one circle drawn as two segments stay two (SolidCraft sc-911 [131]).
-    Segment,
-    /// Pieces of any segments on one curve: a bend's cut ([`boolean_with_sources_points`]),
-    /// whose sides the sweep names a wall per profile segment, one wall a piece, and an
-    /// offset's moved loops, pieces of the loop they move.
-    Curve,
-}
-
-fn select(arr: &Arrangement, op: RegionOp, joins: Joins) -> Vec<Kept> {
+fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
     let mut out = Vec::new();
     for g in &arr.groups {
-        let curves = || match joins {
-            Joins::Segment => g.curves.clone(),
-            Joins::Curve => Vec::new(),
-        };
         let l = keeps(op, !g.left.a.is_empty(), !g.left.b.is_empty());
         let r = keeps(op, !g.right.a.is_empty(), !g.right.b.is_empty());
         let geo = |flip: bool| if flip { g.geo.reversed() } else { g.geo };
@@ -2227,7 +2172,7 @@ fn select(arr: &Arrangement, op: RegionOp, joins: Joins) -> Vec<Kept> {
             geo: geo(false),
             faces: g.left.clone(),
             srcs: g.srcs.clone(),
-            curves: curves(),
+            curves: g.curves.clone(),
         };
         let backward = || Kept {
             from: g.to,
@@ -2235,7 +2180,7 @@ fn select(arr: &Arrangement, op: RegionOp, joins: Joins) -> Vec<Kept> {
             geo: geo(true),
             faces: g.right.clone(),
             srcs: g.srcs.clone(),
-            curves: curves(),
+            curves: g.curves.clone(),
         };
         if op == RegionOp::Merge {
             // A cell's boundary wherever the faces on the two sides differ: each covered
@@ -3086,7 +3031,7 @@ pub(crate) fn directed_regions(
         (res, None),
         0,
     )?;
-    let kept = select(&arrangement, RegionOp::Union, Joins::Curve);
+    let kept = select(&arrangement, RegionOp::Union);
     let loops = trace(&kept, Touches::Decided, zone, &|_, _| None)?;
     let built = regions(
         &loops,

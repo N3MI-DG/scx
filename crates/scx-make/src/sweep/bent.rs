@@ -732,6 +732,11 @@ fn sides(
             Some(slots) => resourced(cut, slots),
             None => cut,
         };
+        // PF4794: a side's pieces of one curve joined again (interim pin-shape, research 93)
+        let cut = cut
+            .into_iter()
+            .map(|p| rejoined(p, res))
+            .collect::<Result<Vec<_>, _>>()?;
         // a lone bend's side past the axis, turned less than half way: a fin within its reach
         // of the axis, thinner than the resolution or a hair off the near side (`Fin`)
         // nothing past the axis is left by the cut: the arrangement read it all as within the
@@ -1187,6 +1192,185 @@ fn within_zone_of(line: (Point2, Point2), to: Point2, zone: f64) -> bool {
     let (ex, ey) = (to.x - line.1.x, to.y - line.1.y);
     let n = fmath::hypot(dx, dy);
     dx * ex + dy * ey > 0.0 && ((to.x - line.0.x) * dy - (to.y - line.0.y) * dx).abs() / n <= zone
+}
+
+/// Interim (PF4794, research 93 PS62): `piece`, a side of the cut, with each run of its
+/// loops' consecutive arcs (or ellipse arcs) of one curve made one segment where they meet
+/// at a point that is no pinch, naming every profile segment its parts name; a loop that
+/// is one circle all round is that circle. The planar boolean keeps the vertex between two
+/// segments' curves, as the pin's does; the pin's cut (`smlib_sweeps::halves_across`) keeps
+/// the pieces and names each by the profile piece nearest its midpoint, any number of faces
+/// a segment, but [`Wall`] holds at most two faces a segment, so a side here holds each
+/// segment in one piece. PF4794 widens [`Wall`] to the pin's naming and deletes this step.
+///
+/// # Errors
+///
+/// A [`Defect`] where the joined loops do not make a region.
+fn rejoined(
+    piece: scx_planar::RegionPiece,
+    res: Resolution,
+) -> Result<scx_planar::RegionPiece, MakeError> {
+    let zone = res.zone().mm();
+    let Some(src) = piece.sources.as_ref() else {
+        return Ok(piece);
+    };
+    let pinches = piece.region.pinches().to_vec();
+    let one_curve = |a: &Segment, b: &Segment| -> bool {
+        let at = a.end();
+        if pinches.iter().any(|q| (*q - at).length() <= zone) {
+            return false;
+        }
+        match (*a, *b) {
+            (
+                Segment::Arc {
+                    centre: c1,
+                    start: s1,
+                    sense: w1,
+                    ..
+                },
+                Segment::Arc {
+                    centre: c2,
+                    start: s2,
+                    sense: w2,
+                    ..
+                },
+            ) => {
+                w1 == w2
+                    && (c1 - c2).length() <= zone
+                    && ((s1 - c1).length() - (s2 - c2).length()).abs() <= zone
+            }
+            (
+                Segment::Ellipse {
+                    centre: c1,
+                    major: m1,
+                    ratio: r1,
+                    sense: w1,
+                    ..
+                },
+                Segment::Ellipse {
+                    centre: c2,
+                    major: m2,
+                    ratio: r2,
+                    sense: w2,
+                    ..
+                },
+            ) => {
+                w1 == w2
+                    && (c1 - c2).length() <= zone
+                    && (m1 - m2).length() <= zone
+                    && (r1 - r2).abs() * m1.length() <= zone
+            }
+            _ => false,
+        }
+    };
+    let join_loop = |segs: &[Segment],
+                     from: &[Vec<scx_planar::SegmentSource>]|
+     -> Option<(Vec<Segment>, Vec<Vec<scx_planar::SegmentSource>>)> {
+        let n = segs.len();
+        if n < 2 || from.len() != n {
+            return None;
+        }
+        let joins = |i: usize| match (segs.get(i), segs.get((i + 1) % n)) {
+            (Some(a), Some(b)) => one_curve(a, b),
+            _ => false,
+        };
+        if !(0..n).any(joins) {
+            return None;
+        }
+        let names = |run: &[usize]| {
+            let mut all: Vec<scx_planar::SegmentSource> = run
+                .iter()
+                .filter_map(|&k| from.get(k))
+                .flatten()
+                .copied()
+                .collect();
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
+        let all: Vec<usize> = (0..n).collect();
+        if (0..n).all(joins) {
+            // one circle all round, seamed where its first piece starts
+            let Segment::Arc {
+                centre,
+                start,
+                sense,
+                ..
+            } = *segs.first()?
+            else {
+                return None;
+            };
+            let circle =
+                Segment::circle_seamed_at(centre, (start - centre).length(), start, sense)?;
+            return Some((vec![circle], vec![names(&all)]));
+        }
+        // start after a break, so no run wraps round the loop's start
+        let first = (0..n).find(|&i| !joins(i))? + 1;
+        let order: Vec<usize> = (0..n).map(|k| (first + k) % n).collect();
+        let (mut out, mut names_out) = (Vec::new(), Vec::new());
+        let mut run: Vec<usize> = Vec::new();
+        for &i in &order {
+            run.push(i);
+            if joins(i) {
+                continue;
+            }
+            let (a, b) = (*segs.get(*run.first()?)?, *segs.get(i)?);
+            let seg = match (a, b) {
+                _ if run.len() == 1 => a,
+                (Segment::Arc { centre, sense, .. }, _) => {
+                    Segment::arc(centre, a.start(), b.end(), sense)
+                }
+                (
+                    Segment::Ellipse {
+                        centre,
+                        major,
+                        ratio,
+                        sense,
+                        ..
+                    },
+                    _,
+                ) => Segment::ellipse(centre, major, ratio, [a.start(), b.end()], sense),
+                _ => return None,
+            };
+            out.push(seg);
+            names_out.push(names(&run));
+            run.clear();
+        }
+        Some((out, names_out))
+    };
+    let region = &piece.region;
+    let outer = join_loop(region.outer().segments(), &src.outer);
+    let holes: Vec<_> = region
+        .holes()
+        .iter()
+        .zip(&src.holes)
+        .map(|(h, f)| join_loop(h.segments(), f))
+        .collect();
+    if outer.is_none() && holes.iter().all(Option::is_none) {
+        return Ok(piece);
+    }
+    let (outer_segs, outer_src) =
+        outer.unwrap_or_else(|| (region.outer().segments().to_vec(), src.outer.clone()));
+    let (mut hole_segs, mut hole_src) = (Vec::new(), Vec::new());
+    for ((joined, h), f) in holes.into_iter().zip(region.holes()).zip(&src.holes) {
+        let (segs, from) = joined.unwrap_or_else(|| (h.segments().to_vec(), f.clone()));
+        hole_segs.push(segs);
+        hole_src.push(from);
+    }
+    let built = if pinches.is_empty() {
+        Region::new(outer_segs, hole_segs, res)
+    } else {
+        Region::with_pinches(outer_segs, hole_segs, res)
+    }
+    .map_err(|_| MakeError::Defect(Defect::Interval))?;
+    Ok(scx_planar::RegionPiece {
+        region: built,
+        sources: Some(scx_planar::Sources {
+            outer: outer_src,
+            holes: hole_src,
+        }),
+        ..piece
+    })
 }
 
 /// For each segment of a loop [`tips`] made, the profile segment it lies on (`None`: on the
