@@ -94,9 +94,11 @@ fn check(dir: Vec3, d: f64) {
     }
 }
 
+/// 1.778e-5 (PF2898, under twice the resolution): every op failed `build` (12-11); the pin
+/// builds all three valid at the closed-form lens.
 #[test]
 fn balls_a_little_apart_square_to_their_axes_are_built() {
-    for d in [3.162e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1] {
+    for d in [1.778e-5, 3.162e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1] {
         check(Vec3::new(1.0, 0.0, 0.0), d);
     }
 }
