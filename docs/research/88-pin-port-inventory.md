@@ -131651,3 +131651,34 @@ retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 **Tests.** `chamfer_round_wall.rs`: the pin's three #31445 ops tests (ring/sunk ring/ball; by sides and the lying cylinder; the cut ring), with the closed forms. Unit tests: the pin's `offsets_give_back_their_feet` (ported), `a_blocked_chamfer_lands_where_the_straight_section_s_foot_is` (new).
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
+
+
+## PF4791 as built (12-16, area-planar-perf-1): the chorded Boolean's cost on G26 [45]
+
+SolidCraft G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`) cuts a zone piece (1 cubic, 2 lines) by an ellipse of 124 cubics. Before this change scx spent 363M instructions:u on the call, 129M of it reading the operands and 234M on the Boolean. The pin spent 128.6M. A profile showed scx's extra in three places:
+
+- intersecting the chords of one region with each other (about 3000 chords for the ellipse);
+- re-evaluating chord points;
+- Region::new's contact proof re-enclosing the same curve pieces.
+
+What changed:
+
+- **Only cross-region pairs are cut** (`boolean::across_regions`). The pairs given to `cut_pairs` are the `near_pairs` whose two atoms do not come from one region that was checked at a zone at least the call's. A Region is proved, at its resolution, to have no contact between two of its own segments other than shared joints and pinches. Such a pair can therefore cut nothing. This is the pin's route: `boolean_2d` intersects one face's edges with the other face's, never a face's edges with each other. Regions of one operand may overlap, so pairs between them stay.
+- **Each chord point is evaluated once.** `Cut` now carries its point, and `even_cuts` makes the even cuts.
+- **`Region::classify_within` prefilters lines.** It skips the certified point test for a line whose box is more than `2r` (plus rounding) away from the point on one axis.
+- **Region::new's contact test does less repeated work.** Each general segment's reach is found once per region, through `general::contact_within`. In the subdivision, the half that is not split keeps its box.
+
+Results are identical to main on all 163 planar Boolean calls dumped from G26 [45], [38] and [42]. a45 stays empty.
+
+Costs below are instructions:u from release builds with debug-assertions off. "Read" means building the operand Regions; the pin does that inside its call, and its figure includes process start (about 5M).
+
+| case | scx main: read + op | scx branch: read + op | pin (whole call) |
+|---|---|---|---|
+| a45 (cut, 124 cubics) | 129M + 234M | 82M + 96M | 128.6M |
+| r45i-0 (intersect, 217 cubics) | 198M + 564M | 126M + 298M | 841M |
+| c38 (two calls) | 0.53M, 0.60M op | 0.23M, 0.29M op | 12.2M, 12.3M |
+| c42 (two calls) | 1.12M, 0.78M op | 0.47M, 0.47M op | 12.7M, 16.0M |
+
+a45 is still 1.39x the pin in total (178M against 128.6M). Most of what is left is Region::new validating the 124 cubics, plus the chorded region's own validation.
+
+Tests: `scx-planar` `tests/many_chords.rs`, which checks a band across an ellipse of 124 cubics and two overlapping ellipses: the pieces must add up to the whole.
