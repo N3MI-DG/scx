@@ -131552,6 +131552,25 @@ that stops before it. Best of 3, one pinned core, same host, release builds on b
 
 retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape:
 none. forgone: none.
+
+## PF4820 as built (12-16, area-loft-dense-1): a rail certificate's cut off its rail is not halved (pin #25084)
+
+**The case.** SolidCraft's railed loft between rounded rectangles (#18091's sections) along parabola rails drawn as 201-point polylines cost 4.4 times the pin. The pin's SolidCraft path places 15 even stations and does not certify; scx keeps its certified adaptive stations (decision D13).
+
+**Cause.** `span_bound` cuts each piece at the skin's knot lines and the rail's knots, with the cut's node on the line between the span's nodes. Between stations that line slides off the rail, so a cut node can lie farther than the tolerance from its rail point. That end stays an end of one half, so no halving can bring the piece within the tolerance, yet it was halved twelve deep, with a projection at each halving. Every rail knot is a cut, so the waste grew with the rail's point count: 58 506 pieces bounded and 28 368 projections on the 201-point rails, against 4 756 and 2 282 on the 51-point rails.
+
+**Ported.** The pin's `bound_reaching` rule (solidcore#25084, commit "a piece with an end off the rail is not halved"): a piece with an end farther than the tolerance from its rail point keeps its bound (`span::off_rail`). The rule changes no decision. Such a piece's bound is above the tolerance whether it is halved or not, so the same spans fail each round, the same stations are added and the body is bit-identical: 26 wires on the 201-point rails and 20 on SolidCraft's 51-point rails, compared record to record. Only the reported bound of a failing piece can be larger (the pin's value). The same holds for the other `span_bound` callers (patches, sheet blends, Gordon). Now 2 460 pieces and no projections on the 201-point rails.
+
+**Not ported.** The other half of #25084 (one Bezier decomposition of the skin per round, shared by every span) is not needed for the target and would move the bounds slightly (patches split at the skin's knots rather than at the wires). It is left out.
+
+| Case (op only, instructions:u, release, one host) | scx before | scx after | pin |
+| --- | --- | --- | --- |
+| 201-point parabola rails | 4.416G | 0.310G (0.34x the pin) | 0.916G |
+| SolidCraft's 51-point rails (#18091 inputs) | 0.605G | 0.125G (0.17x the pin) | 0.750G |
+
+Tests: `scx-surface` certificate `a_piece_with_an_end_off_its_rail_point_is_not_halved`; `scx-make` loft_rails `a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved` (the PF4820 case: 26 wires, certified, rails on the walls, the pin's volume within the tolerance times the walls' area, work at most 6 000 units, 2 887 now). The pin commit has no test.
+
+retries: none. sampled: none. solidcore bugs: none. slow-downs: none (two point evaluations per wide piece, against the halvings they save).
 ## PF4754 as built (12-16, area-tapped-extent-1): a cylinder face's extent along its axis from its exact rims
 
 Pin #33023 has SolidCraft read a tapped hole's wall with `Query::cylinder_face` (frame, radius, side and

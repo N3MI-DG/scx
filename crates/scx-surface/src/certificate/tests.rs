@@ -709,3 +709,43 @@ fn span_bound_refuses_nodes_off_the_domains() {
         })
     ));
 }
+
+/// A span whose end node is off its rail point by more than the tolerance keeps the bound of
+/// each piece that end bounds: that end stays an end of one half, so no halving brings the
+/// piece within (the pin's `bound_reaching`, solidcore#25084; PF4820, where a dense polyline
+/// rail's cuts slid off the skin and each was halved twelve deep). Rail on the cylinder, its
+/// last node lifted 0.5 along the axis: the bound is at least that 0.5, and the span is not
+/// halved (one budget unit for the span and one for each piece its cut at the cylinder's
+/// middle knot line makes).
+#[test]
+fn a_piece_with_an_end_off_its_rail_point_is_not_halved() {
+    let (_, n) = wall();
+    let rail = rail_arc(10.0, 3.0);
+    let a = node(&n, &rail, 0.0);
+    let b = node(&n, &rail, 1.0);
+    let lifted = Node {
+        uv: Point2::new(b.uv.x, b.uv.y + 0.5),
+        ..b
+    };
+    let mut budget = Budget::unlimited();
+    let got = span_bound(&n, &rail, a, lifted, acc(1e-3), &mut budget, &Stop::new()).unwrap();
+    let SpanBound::Bounded(at) = got else {
+        panic!("a bound holds: {got:?}");
+    };
+    assert!(at.mm() >= 0.5, "{at:?}");
+    assert!(budget.used() <= 3, "halved: {} units", budget.used());
+    // The same nodes on the rail: proved within the tolerance, halving as it needs.
+    let on = span_bound(
+        &n,
+        &rail,
+        a,
+        b,
+        acc(1e-3),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(on, Ok(SpanBound::Bounded(x)) if x.mm() <= 1e-3),
+        "{on:?}"
+    );
+}
