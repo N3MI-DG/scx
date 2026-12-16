@@ -4,6 +4,7 @@
 
 mod along_common;
 mod betti;
+mod boundary_ends;
 mod cap;
 mod classify;
 mod classify_walls;

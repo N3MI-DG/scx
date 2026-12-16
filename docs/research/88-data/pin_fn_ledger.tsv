@@ -27982,7 +27982,7 @@ solidcore_ops::measure::classify_with_normals	solidcore-ops	measure.rs	3617	66	o
 solidcore_ops::measure::solid_outer_faceuse	solidcore-ops	measure.rs	3686	15	ops	replaced	scx_bodyq::measure::material_sides_at	JUDGED	PI-ops	area-ops-2: faces with one solid side only
 solidcore_ops::measure::solid_face_normal_in_body	solidcore-ops	measure.rs	3705	23	ops	ported	scx_bodyq::measure::material_sides_at	JUDGED	PI-ops	area-ops-2: whole (normal_on)
 solidcore_ops::measure::material_sides_in_body	solidcore-ops	measure.rs	3731	108	ops	ported	scx_bodyq::measure::material_sides_at	JUDGED	PI-ops	area-ops-2: whole
-solidcore_ops::measure::across	solidcore-ops	measure.rs	3846	24	ops	partial	scx_bodyq::outline_cuts::outline_cuts	JUDGED	PI-ops	area-ops-7: the one face across a rim edge; none is BodyqRefusal::OneSided, more is BodyqUnsupported::NonManifold (the pin: Unsupported for both); PF1000: target path corrected; changed at pin 22d4cd3e4c (repin-c9): port of the old behaviour, #33269
+solidcore_ops::measure::across	solidcore-ops	measure.rs	3846	24	ops	ported	scx_bodyq::outline_cuts::across	JUDGED	PI-ledger	area-ops-7: the one face across a rim edge; none is BodyqRefusal::OneSided, more is BodyqUnsupported::NonManifold (the pin: Unsupported for both); drawing-reads-1 (12-16, PF4859, #33269): Option for a free rim under FreeRims::Bound
 solidcore_ops::measure::unit_direction	solidcore-ops	measure.rs	3982	4	ops	replaced	scx_num Vec3::length_and_unit	JUDGED	PI-ops	area-ops-2
 solidcore_ops::measure::nearer_line_meeting	solidcore-ops	measure.rs	3991	3	ops	replaced	direct call of `nearer_line_meeting` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::measure::point_along_line	solidcore-ops	measure.rs	3998	10	ops	replaced	scx_num Point3 + Vec3 * t	JUDGED	PI-ops	area-ops-2
@@ -41823,7 +41823,7 @@ solidcore::boolean::screw_edge_run::lies_on	solidcore-kernel	boolean/screw_edge_
 solidcore::curve::curve::turning::coordinate	solidcore-kernel	curve/curve/turning.rs	652	3	curve	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore::curve::curve::turning::projected	solidcore-kernel	curve/curve/turning.rs	658	22	curve	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore::curve::curve::turning::mid_and_error	solidcore-kernel	curve/curve/turning.rs	681	6	curve	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
-solidcore::curve::curve::turning::Curve::directional_ends	solidcore-kernel	curve/curve/turning.rs	857	68	curve	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
+solidcore::curve::curve::turning::Curve::directional_ends	solidcore-kernel	curve/curve/turning.rs	857	68	curve	ported	scx_curve::extent::Curve::ends_along	JUDGED	PI-ledger	drawing-reads-1 (12-16, PF4859, #33269): ends, closed-form stationary angles of a circle/ellipse (the pin: perpendicular points), certified search on the projected derivative for parabola/hyperbola/NURBS (the pin: Bernstein isolation; scx route of turning.rs is extent_over, extended to a direction), projection taken from the curve start as the pin recentres; None past the cell cap instead of a point not proved extreme; tests extent::tests a_backtracking_cubic_reaches_its_inner_projected_maximum, a_spline_reaches_its_inner_projected_maximum (pin tests)
 solidcore::query::brep::<KeptRays as Debug>::fmt	solidcore-kernel	query/brep.rs	1049	7	bodyq	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore::query::brep::face_hits_kept	solidcore-kernel	query/brep.rs	1065	139	bodyq	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore::query::contact::penetration_decided	solidcore-kernel	query/contact.rs	799	3	bodyq	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
@@ -41916,9 +41916,9 @@ solidcore::sweep::swept_volume::slide_onto	solidcore-sweep	sweep/swept_volume.rs
 solidcore::hlr::silhouette_sets	solidcore-hlr	hlr.rs	1948	50	hlr	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore::hlr::trace_silhouette_set	solidcore-hlr	hlr.rs	2002	51	hlr	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore_ops::curve_fit::ep_curve_uniform	solidcore-ops	curve_fit.rs	82	18	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
-solidcore_ops::measure::Body::face_boundary_ends	solidcore-ops	measure.rs	2184	37	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
-solidcore_ops::measure::Body::cylinder_generator_meets_faces	solidcore-ops	measure.rs	2231	47	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
-solidcore_ops::measure::Body::outline_cuts_in_plane	solidcore-ops	measure.rs	2315	80	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
+solidcore_ops::measure::Body::face_boundary_ends	solidcore-ops	measure.rs	2184	37	ops	ported	scx_bodyq::boundary_ends::face_boundary_ends	JUDGED	PI-ledger	drawing-reads-1 (12-16, PF4859): whole; a collapsed edge gives its vertex point where the pin refuses an edge with no curve (beyond pin); tests/boundary_ends.rs
+solidcore_ops::measure::Body::cylinder_generator_meets_faces	solidcore-ops	measure.rs	2231	47	ops	ported	scx_bodyq::boundary_ends::cylinder_generator_meets_faces	JUDGED	PI-ledger	drawing-reads-1 (12-16, PF4859): whole: chord over the body box, plane cuts with free rims bound, dedup, point_on_face at middles then cuts; tolerance checked up front; tests/boundary_ends.rs
+solidcore_ops::measure::Body::outline_cuts_in_plane	solidcore-ops	measure.rs	2315	80	ops	ported	scx_bodyq::outline_cuts::cuts_in_plane	JUDGED	PI-ledger	drawing-reads-1 (12-16, PF4859): allow_free_edges is the FreeRims enum (Refused for outline_cuts, Bound for the generator read)
 solidcore_ops::session::map_parallel	solidcore-ops	session.rs	296	78	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore_ops::sweep::screw_call	solidcore-ops	sweep.rs	3629	7	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore_ops::sweep::screw_swept	solidcore-ops	sweep.rs	3638	64	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
@@ -41937,10 +41937,10 @@ solidcore_ops::swept_volume::stock_reach	solidcore-ops	swept_volume.rs	1421	15	o
 solidcore_ops::swept_volume::chain	solidcore-ops	swept_volume.rs	1439	16	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore_ops::swept_volume::Shadow::placed	solidcore-ops	swept_volume.rs	1470	31	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 solidcore_ops::swept_volume::shadow_curve	solidcore-ops	swept_volume.rs	1507	58	ops	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
-cad_geom::affine::line_covering_box	cad-geom	affine.rs	136	16	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
+cad_geom::affine::line_covering_box	cad-geom	affine.rs	136	16	bodyq	ported	scx_bodyq::boundary_ends::line_covering_box	JUDGED	PI-ledger	drawing-reads-1 (12-16, PF4859): private to its one caller
 cad_geom::affine::direction_cosine	cad-geom	affine.rs	197	3	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 cad_geom::affine::directions_parallel	cad-geom	affine.rs	210	3	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
-cad_geom::cylinder::generator	cad-geom	cylinder.rs	9	3	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
+cad_geom::cylinder::generator	cad-geom	cylinder.rs	9	3	bodyq	not-needed		JUDGED	PI-ledger	drawing-reads-1 (12-16, PF4859): SolidCraft app helper (point at radius, axis x way); stays app-side, see coord/swap-time-solidcraft.md PF4859
 cad_geom::endpoint_incidence::EndpointIncidence2::degree_two	cad-geom	endpoint_incidence.rs	52	26	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 cad_geom::polyline::pieces	cad-geom	polyline.rs	11	3	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)
 cad_geom::polyline::polyline_point_at	cad-geom	polyline.rs	18	16	?	unmapped			PI-ledger	new at pin 22d4cd3e4c (repin-c9)

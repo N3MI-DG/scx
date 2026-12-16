@@ -70,6 +70,43 @@ pub fn outline_cuts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<f64>, BodyqError> {
+    cuts_in_plane(
+        body,
+        faces,
+        outline,
+        interval,
+        on,
+        normal,
+        FreeRims::Refused,
+        budget,
+        stop,
+    )
+}
+
+/// What [`cuts_in_plane`] does at a rim edge with no face across it (a sheet's free edge).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FreeRims {
+    /// Refused ([`BodyqRefusal::OneSided`]): which way the faces go on past it is not known
+    /// ([`outline_cuts`], the pin's `allow_free_edges` false).
+    Refused,
+    /// Cut at the outline's nearest point: the edge's curve itself bounds the sheet (the
+    /// pin's `allow_free_edges` true, for `cylinder_generator_meets_faces`, #33269).
+    Bound,
+}
+
+/// [`outline_cuts`] with free rims as `free` says (the pin's
+/// `outline_cuts_in_plane`, #33269).
+pub(crate) fn cuts_in_plane(
+    body: &Brep,
+    faces: &[FaceId],
+    outline: &Curve,
+    interval: &Extent1d,
+    on: Point3,
+    normal: Vec3,
+    free: FreeRims,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, BodyqError> {
     finite_point(on)?;
     let n = unit3(normal)?;
     if !(interval.min().is_finite() && interval.max().is_finite()) {
@@ -147,8 +184,13 @@ pub fn outline_cuts(
                 let at = if stretch || meet.vertex.is_some() {
                     near
                 } else {
-                    let face = across(body, e, faces)?;
-                    on_face(body, e, face, outline, interval, near, tol, budget, stop)?
+                    match across(body, e, faces, free)? {
+                        Some(face) => {
+                            on_face(body, e, face, outline, interval, near, tol, budget, stop)?
+                        }
+                        // On a free rim the edge's curve itself bounds the sheet.
+                        None => near,
+                    }
                 };
                 cuts.push(interval.clamp_value(at));
                 cut_vertices.extend(meet.vertex);
@@ -159,8 +201,14 @@ pub fn outline_cuts(
     Ok(cuts)
 }
 
-/// The face across rim edge `e` from the faces `set`: the one face of its fins not in the set.
-fn across(body: &Brep, e: EdgeId, set: &[FaceId]) -> Result<FaceId, BodyqError> {
+/// The face across rim edge `e` from the faces `set`: the one face of its fins not in the set;
+/// `None` for a free rim where `free` is [`FreeRims::Bound`].
+fn across(
+    body: &Brep,
+    e: EdgeId,
+    set: &[FaceId],
+    free: FreeRims,
+) -> Result<Option<FaceId>, BodyqError> {
     let mut found: Vec<FaceId> = Vec::new();
     if let Some(edge) = body.edge(e) {
         for fin in edge.fins() {
@@ -170,7 +218,8 @@ fn across(body: &Brep, e: EdgeId, set: &[FaceId]) -> Result<FaceId, BodyqError> 
         }
     }
     match found.as_slice() {
-        [f] => Ok(*f),
+        [f] => Ok(Some(*f)),
+        [] if free == FreeRims::Bound => Ok(None),
         [] => Err(BodyqError::Refused(BodyqRefusal::OneSided { edge: e })),
         _ => Err(BodyqError::Unsupported(BodyqUnsupported::NonManifold {
             at: Entity::Edge(e),
