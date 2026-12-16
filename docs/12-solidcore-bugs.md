@@ -3977,20 +3977,19 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `planar-boolean-refit-past-zone-wrong-region`
 
-**Cutting a planar region by another whose boundary runs 6e-6 to 1e-5 outside one of its curves, the pin's planar regions Boolean answers a wrong region at 6e-6 and 8e-6, and an error at 1e-5.**
+**Not reproduced (12-16, PF4769): cutting a planar region by another whose boundary runs 6e-6 to 1e-5 outside one of its curves, the pin's planar regions Boolean was recorded answering a wrong region at 6e-6 and 8e-6; with the test's operands it answers the true sliver at the case's call tolerance, and errs only at smaller tolerances.**
 
-- Input: SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`): a = a zone piece (one cubic, SolidCraft's refit of an ellipse arc, plus two lines), b = the ellipse (124 cubics). a's cubic lies 3.9e-6 to 1.47e-5 outside b's ellipse. The operation is a - b, with a moved a further distance d outward along the cubic's mean normal (`scx-planar` test `one_curve_overlap`).
-- Truth: a - b is the sliver between the two curves, of area about d times the cubic's length. For edges within the section tolerance (2 x zone) the sliver is empty within that tolerance.
-- solidcore (pin a10f65bfd5, `planar_regions_boolean`, `Tolerances::default`):
-  - empty for d from 0 to 5e-6 (correct within its section tolerance);
-  - at 6e-6 and 8e-6, a region of area 1.3e-4 with 2 segments: nearly 40 times the true sliver, which is under the pin's own 3.462e-6 at 2e-5;
-  - an error at 1e-5;
-  - the true sliver from 2e-5 (area 3.462e-6) and at 5e-5 (7.348e-6).
-- scx:
-  - empty for d up to 5e-6, as the pin (row PF4746);
-  - Undecided from 6e-6 up, rather than wrong. Row PF4769 is for building the sliver where the pin does (2e-5 and up). Recorded as row PF4770 (X).
-- Evidence: research 88, "PF4746 as built (12-16, area-sc911-planar-2)".
-- Seen: pin a10f65bfd5.
+- Input: SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`): a = a zone piece (one cubic, SolidCraft's refit of an ellipse arc, plus two lines), b = the elliptical cut-out. a's cubic lies 3.9e-6 to 1.47e-5 outside b's cubic. The operation is a - b, with a moved a further distance d outward along the cubic's mean normal (`scx-planar` test `one_curve_overlap`, b cut down to its one cubic and lines clear of a).
+- Truth: a - b is the sliver between the two curves, its area growing by the cubic's length (0.1296) per unit of d: 2.3276e-6 at 6e-6, 2.5867e-6 at 8e-6, 2.8459e-6 at 1e-5, 4.1416e-6 at 2e-5, 8.0286e-6 at 5e-5 (a numeric integral across the curves). For edges within the section tolerance (2 x zone) the sliver is empty within that tolerance (d up to 5e-6).
+- solidcore (pin 45f4a1dfd5, `planar_regions_boolean`, the test's operands), by call tolerance:
+  - d 0 and 5e-6: empty at every tolerance from 1e-7 to 1e-4 (correct within its section tolerance);
+  - 6e-6 and 8e-6: an error ("an edge not read exactly in the plane") at 1e-5 and below; at 1.887e-5 (the case's own call tolerance) and 1e-4 the true sliver, two cubics, 2.327237e-6 and 2.586259e-6;
+  - 1e-5: the error at 1.887e-5 and below, the sliver at 1e-4 (2.845263e-6);
+  - 2e-5 and 5e-5: the sliver at every tolerance (4.141561e-6, 8.028595e-6).
+- The first record (pin a10f65bfd5, a region of area 1.3e-4 with 2 segments at 6e-6 and 8e-6; slivers of 3.462e-6 and 7.348e-6 at 2e-5 and 5e-5) was taken with b the whole ellipse of 124 cubics from the case's dump, which is no longer kept. Its slivers are 0.68e-6 under the truth for the test's operands at both shifts, so it measured other operands; the pin's planar Boolean is unchanged between a10f65bfd5 and 45f4a1dfd5. The wrong region is not reproduced with the test's operands at any tolerance; a refusal below the call tolerance is all that stands.
+- scx: empty for d up to 5e-6, as the pin (row PF4746); the sliver from 5.5e-6 out (PF4769, research 88 "PF4769 as built"), within 0.53% of the truth at 6e-6 and 3e-10 from 8e-6 out.
+- Evidence: research 88, "PF4746 as built (12-16, area-sc911-planar-2)" and "PF4769 as built (12-16, area-sliver-45-1)".
+- Seen: pin a10f65bfd5 (first record); 45f4a1dfd5 (not reproduced).
 
 ### `torus-edge-on-views-left-uncertain`
 

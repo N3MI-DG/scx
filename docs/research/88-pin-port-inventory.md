@@ -131274,3 +131274,55 @@ Both are `#[ignore]`d in the test file under their rows.
 - The five changed functions keep their state, with a note.
 
 retries: none. sampled: none (the pin's sampled foot is certified here). solidcore bugs: none. slow-downs: one foot on the chain edge's curve per side edge at a chain end that ends on a seam split (`// perf:` at the site); on the ported tests there is no change in the built cases. forgone: the pin's `section_cut` test of a ball piece; scx keeps its length test (they agree on every known case). pin-shape: none.
+
+## PF4769 as built (12-16, area-sliver-45-1)
+
+SolidCraft sc-911 G26 [45] past PF4746: the zone piece's cubic moved 6e-6 to 5e-5 farther outside the elliptical
+cut-out's cubic (gap at most 2.07e-5 at 6e-6, past the section tolerance) so `a - b` is the sliver between them. scx
+answered Undecided at every such shift. Pin probe (45f4a1dfd5, the test's operands): the sliver ("CC", the two cubics
+meeting at shared vertices) at the case's call tolerance 1.887e-5 and at 1e-4 for 6e-6 and 8e-6 (2.327237e-6,
+2.586259e-6), an error ("an edge not read exactly in the plane") at 1e-5 and below; 1e-5 errs up to 1.887e-5; 2e-5 and
+5e-5 the sliver at every tolerance. The pin's route: `boolean_2d`'s `test_and_split_two_edges` splits an edge where a
+vertex of the other lies within its tolerance of it, skips edges sharing a vertex, keeps only isolated meets;
+`common_edges` takes two edges between the same vertices as one only within the tolerance all along.
+
+Ported in scx-planar, in the chorded boolean's own stages (no layering; scx refused every one of these cases):
+
+- `boolean::chord_cuts`: the PF4746 past-zone chord-end snap applies only where the two curves are one curve all along
+  (`one_curve`, the whole-edge rule, read at the chord ends); else it built half a lens (a 2e-5 open gap).
+- `boolean::ring`: the loop's area from its pieces, and a run of chord lines merged only while every vertex stays within
+  the zone of the one line it becomes (`stays_straight`); pairwise continuation merged a whole curve's 24 chords into
+  its chord and turned the sliver into a hole (2e-5, 5e-5).
+- `profiles::exact_loop_on` (region Boolean only, `glue` = xsect): `glue_vertices`. A line from where one curve crossed
+  a vertex's edge to the vertex, the vertex within xsect (past the zone) of that curve, now runs from the vertex's foot
+  (the crossing's 4e-5 hairline along the curve pinched against the other curve); a run meeting another piece's run
+  short of that piece's end vertex (the zone cut the vertex made) is carried to the vertex over a short part (`led`:
+  from the end to where the two curves are 1.1 zones apart, the part's end moved, handles kept), not by `Region::new`'s
+  closing, which moves a whole curve's end and with it the area along it (0.32e-6, 14%, at 6e-6).
+- `general::contact`: `apart_across`, pieces proved more than res apart across the normal of the first at its middle
+  (mean-value enclosure of the projection); the axis boxes of two curves slanted across the axes 1.2e-5 apart overlap
+  down to pieces a fraction of the gap long (MAX_PIECE_PAIRS, Touching).
+
+| shift | gap (along a's cubic) | truth a - b | scx before | scx after | pin @1.887e-5 | scx before ins/op | scx after | pin |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 3.9e-6..1.48e-5 | empty (within xsect) | empty | empty | empty | 8.0e6 | 1.00e7 | 1.31e7 |
+| 5e-6 | 8.9e-6..1.98e-5 | empty (within xsect) | empty | empty | empty | 8.2e6 | 1.02e7 | 1.39e7 |
+| 6e-6 | 9.9e-6..2.08e-5 | 2.3276e-6 | Undecided | 2.315226e-6 (-0.53%) | 2.327237e-6 | 9.1e6 | 7.51e7 | 2.64e7 |
+| 8e-6 | | 2.586738e-6 | Undecided | 2.586920e-6 | 2.586259e-6 | 8.8e6 | 6.93e7 | 2.95e7 |
+| 1e-5 | 1.39e-5..2.48e-5 | 2.845876e-6 | Undecided | 2.846082e-6 | error (sliver at 1e-4) | 8.7e6 | 6.16e7 | 2.88e7 |
+| 2e-5 | | 4.141561e-6 | Undecided | 4.141561e-6 | 4.141561e-6 | 7.9e6 | 5.03e7 | 9.8e6 |
+| 5e-5 | | 8.028595e-6 | Undecided | 8.028595e-6 | 8.028595e-6 | 7.9e6 | 3.22e7 | 9.7e6 |
+
+Truth: the area between the cubics cut off by a's lines, integrated across the curves (it grows 0.1296 per unit of
+shift). Costs: op only, instructions:u per op (200 ops minus none, one core), Sample (the chorded boolean has no Prove
+arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.5e-6 builds too (2.240371e-6, -1.0%).
+
+- Test: scx-planar `one_curve_overlap::a_refit_past_the_section_tolerance_of_a_cut_out_leaves_the_sliver` (6e-6, 8e-6,
+  1e-5, 2e-5, 5e-5 within 1% of the truth; the 6e-6 tip, 9.9e-6 wide, is carried over the stretch narrower than 1.1
+  zones).
+- Slow-downs: shifts 0 and 5e-6 (same answer) +2.0e6 (the `one_curve` gate's closest points, 25%), still under the pin.
+  The built slivers cost 2.1x to 5.2x the pin, about 85% in `Region::new`'s contact of the two near-parallel cubics (the
+  pin checks no contact): follow-up row asked for.
+- PF4770 (docs/12 `planar-boolean-refit-past-zone-wrong-region`): the pin's wrong 1.3e-4 region is not reproduced with
+  the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
+- Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
