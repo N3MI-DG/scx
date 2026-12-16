@@ -701,57 +701,48 @@ fn an_offset_crossing_in_the_face_is_not_cleared_along_the_normal() {
     assert!(cleared.is_empty(), "{} cleared: {cleared:?}", cleared.len());
 }
 
-/// Two circles of the plane `z = 0` touching from outside at the origin, radius 4 about
-/// `(-4, 0)` and 24 about `(24, 0)`, each over a whole turn from its seam on its `x` axis
-/// (`x` along `+x` for `seam_on_small`, else along `-x`), as two loops of one face, each
-/// reaching the zone 1e-5 (allowance 2e-5): the crossings found and what is left open.
-fn circles_touching(seam_on_small: bool) -> Told {
+/// A circle of the plane `z = 0` over a whole turn from its seam: its centre, its radius and
+/// the direction of its seam (a unit vector) from the centre.
+type Round = ([f64; 2], f64, [f64; 2]);
+
+/// Two circles as two loops of one face, each reaching the zone 1e-5 (allowance 2e-5), searched
+/// both ways round: the crossings found and what is left open.
+fn two_circles(circles: [Round; 2]) -> Told {
     let mut d = Draft::new();
-    let at = |d: &mut Draft, x: f64| {
-        d.add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
-            .unwrap()
-    };
-    let (dir, small_seam, big_seam) = if seam_on_small {
-        (1.0, 0.0, 48.0)
-    } else {
-        (-1.0, -8.0, 0.0)
-    };
-    let (v, w) = (at(&mut d, small_seam), at(&mut d, big_seam));
-    let e = d.add_edge_pending([v, v]).unwrap();
-    let f = d.add_edge_pending([w, w]).unwrap();
-    let circle = |x: f64, r: f64| -> &'static Curve {
-        let frame = Placed::new(
-            Point3::new(x, 0.0, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(dir, 0.0, 0.0),
-        )
-        .unwrap();
-        let c = scx_curve::Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
-            .unwrap();
-        Box::leak(Box::new(Curve::Circle(c)))
-    };
+    let mut bounds = Vec::new();
     let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
         Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
     )));
     let turn = std::f64::consts::TAU;
-    let bound = |id, end, curve: &'static Curve| Bound {
-        id,
-        curve,
-        spans: Rc::new(Spans::new(curve, 0.0, turn)),
-        uv: vec![(0, uv)],
-        lo: 0.0,
-        hi: turn,
-        ends: [end, end],
-        bx: Curve::enclose_over(curve, 0.0, turn),
-        reach: 1e-5,
-        stated: 1e-5,
-        smooth: smooth(curve, 0.0, turn),
-        stops: [false; 2],
-    };
-    let (a, b) = (
-        bound(e, v, circle(-4.0, 4.0)),
-        bound(f, w, circle(24.0, 24.0)),
-    );
+    for ([x, y], r, [dx, dy]) in circles {
+        let seam = Point3::new(x + r * dx, y + r * dy, 0.0);
+        let v = d.add_vertex(VertexRecord::new(seam)).unwrap();
+        let e = d.add_edge_pending([v, v]).unwrap();
+        let frame = Placed::new(
+            Point3::new(x, y, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(dx, dy, 0.0),
+        )
+        .unwrap();
+        let c = scx_curve::Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
+            .unwrap();
+        let curve: &'static Curve = Box::leak(Box::new(Curve::Circle(c)));
+        bounds.push(Bound {
+            id: e,
+            curve,
+            spans: Rc::new(Spans::new(curve, 0.0, turn)),
+            uv: vec![(0, uv)],
+            lo: 0.0,
+            hi: turn,
+            ends: [v, v],
+            bx: Curve::enclose_over(curve, 0.0, turn),
+            reach: 1e-5,
+            stated: 1e-5,
+            smooth: smooth(curve, 0.0, turn),
+            stops: [false; 2],
+        });
+    }
+    let [a, b] = <[Bound<'_>; 2]>::try_from(bounds).ok().unwrap();
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
     let mut told = Vec::new();
     for (a, b) in [(&a, &b), (&b, &a)] {
@@ -773,6 +764,17 @@ fn circles_touching(seam_on_small: bool) -> Told {
     ab
 }
 
+/// Two circles of the plane `z = 0` touching from outside at the origin, radius 4 about
+/// `(-4, 0)` and 24 about `(24, 0)`, each over a whole turn from its seam on its `x` axis
+/// (`x` along `+x` for `seam_on_small`, else along `-x`) ([`two_circles`]).
+fn circles_touching(seam_on_small: bool) -> Told {
+    let dir = if seam_on_small { 1.0 } else { -1.0 };
+    two_circles([
+        ([-4.0, 0.0], 4.0, [dir, 0.0]),
+        ([24.0, 0.0], 24.0, [dir, 0.0]),
+    ])
+}
+
 /// Two loops touching where one edge has its seam vertex and the other runs on (a round's rail
 /// just reaching a hole's rim): no crossing and nothing undecided (the pieces beside the vertex
 /// once met it at one `x` only, read as [`Why::Precision`]).
@@ -785,4 +787,35 @@ fn circles_touching_at_one_seam_vertex_do_not_cross() {
             "seam on the small circle {seam_on_small}: {found:?} {open:?}"
         );
     }
+}
+
+/// The touch above pushed into a crossing: the large circle moved `1e-3` towards the small one,
+/// fifty allowances, so the seam vertex at the touch lies that far inside the other loop and the
+/// circles cross at `y = +-0.083`. The pieces dropped beside the vertex hold neither crossing:
+/// both are found, with the seam of either circle there.
+#[test]
+fn circles_overlapping_past_the_allowance_at_a_seam_vertex_cross() {
+    for dir in [1.0, -1.0] {
+        let (found, _) = two_circles([
+            ([-4.0, 0.0], 4.0, [dir, 0.0]),
+            ([24.0 - 1e-3, 0.0], 24.0, [dir, 0.0]),
+        ]);
+        assert_eq!(found.len(), 2, "seam along {dir} x: {found:?}");
+    }
+}
+
+/// Circles of radius 5 about the origin and `(6, 0)` cross at `(3, +-4)`. Each one's seam is
+/// `1e-3` round from a crossing (fifty allowances): one at `(3, 4)` on the first, one at
+/// `(3, -4)` on the second. Both crossings are found beside the seam vertices.
+#[test]
+fn circles_crossing_beside_their_seam_vertices_cross() {
+    let turned = |[x, y]: [f64; 2], a: f64| {
+        let (s, c) = fmath::sin_cos(a / 5.0);
+        [(x * c - y * s) / 5.0, (x * s + y * c) / 5.0]
+    };
+    let (found, _) = two_circles([
+        ([0.0, 0.0], 5.0, turned([3.0, 4.0], 1e-3)),
+        ([6.0, 0.0], 5.0, turned([-3.0, -4.0], 1e-3)),
+    ]);
+    assert_eq!(found.len(), 2, "{found:?}");
 }
