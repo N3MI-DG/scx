@@ -603,8 +603,9 @@ const MAX_CURVE_POINTS: usize = 100_000;
 const STORED_ROUNDINGS: usize = 64;
 
 /// What a span's control data stores, decided in closed form to its rounding: a line where
-/// every control point lies on the chord (each cross product with it within the rounding) in
-/// order along it, or a circular arc where the span is a rational quadratic whose control
+/// every control point lies on the chord in order along it, each within half of `zone` of it
+/// across and along, every rounding counted (the span lies in its control points' hull, so it
+/// and the chord are within `zone` of each other both ways), or a circular arc where the span is a rational quadratic whose control
 /// triangle is isosceles and whose weight in standard form, `w1 / sqrt(w0 w2)`, is the cosine
 /// of the base angle (Piegl and Tiller, *The NURBS Book*, 2nd ed., §7.2). Every weight must be
 /// positive, so the span lies in its control points' hull.
@@ -614,7 +615,7 @@ enum Stored {
     Arc,
 }
 
-fn stored(ctrl: &[(Point3, f64)]) -> Option<Stored> {
+fn stored(ctrl: &[(Point3, f64)], zone: f64) -> Option<Stored> {
     let (&(a, _), &(b, _)) = (ctrl.first()?, ctrl.last()?);
     if ctrl.iter().any(|&(_, w)| !(w > 0.0 && w.is_finite())) {
         return None;
@@ -628,14 +629,20 @@ fn stored(ctrl: &[(Point3, f64)]) -> Option<Stored> {
         return None;
     }
     let chord = b - a;
-    let on_chord = ctrl.iter().all(|&(q, _)| {
-        let c = (q - a).cross(chord);
-        c.x.abs().max(c.y.abs()).max(c.z.abs()) <= slack
-    });
+    let long = chord.dot(chord);
+    // half the zone, in the units of a product with the chord, less the products' rounding:
+    // nothing at coordinates so large that the rounding alone is past it
+    let near = 0.5 * zone * long.sqrt() - slack;
+    let on_chord = ctrl
+        .iter()
+        .all(|&(q, _)| (q - a).cross(chord).length() <= near);
+    let within = ctrl
+        .iter()
+        .all(|&(q, _)| (q - a).dot(chord) >= -near && (q - b).dot(chord) <= near);
     let in_order = ctrl
         .windows(2)
         .all(|w| matches!(w, [(p, _), (q, _)] if (*q - *p).dot(chord) >= -slack));
-    if on_chord && in_order && chord.dot(chord) > slack {
+    if near > 0.0 && on_chord && within && in_order && long > slack {
         return Some(Stored::Line);
     }
     let [(p0, w0), (p1, w1), (p2, w2)] = *ctrl else {
@@ -656,7 +663,7 @@ fn stored(ctrl: &[(Point3, f64)]) -> Option<Stored> {
 /// ([`Curve::as_arc_within`]).
 fn line_or_arc(piece: NurbsCurve<3>, ctrl: &[(Point3, f64)], zone: f64) -> Option<PathSeg> {
     let (&(a, _), &(b, _)) = (ctrl.first()?, ctrl.last()?);
-    match stored(ctrl)? {
+    match stored(ctrl, zone)? {
         Stored::Line => Some(PathSeg::Line { a, b }),
         Stored::Arc => {
             let over = piece.domain();

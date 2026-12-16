@@ -115,15 +115,30 @@ pub(crate) fn own(
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices()?;
-        let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, stop)?;
+        let (mut warnings, mut raised, mut identified) = b.accuracy(zone, budget, stop)?;
         squeeze(b, s, &squeezed, zone, budget, &mut warnings, &mut raised)?;
         let mut edges = b.edges(zone, doc, budget, stop, &mut warnings, &mut raised)?;
         // A join whose two edges bounded one face at one place of its surface (a sheet cut
         // open and sewn back along the cut) is a slit, not a seam: the face runs on across it.
+        let ends: Vec<VertexId> = edges
+            .joined
+            .iter()
+            .filter_map(|j| b.draft.edge(j.edge))
+            .flat_map(scx_brep::Edge::ends)
+            .collect();
         let gone = b.draft.take_out_slits(edges.joined.iter().map(|j| j.edge));
         edges
             .joined
             .retain(|j| gone.binary_search(&j.edge).is_err());
+        if !gone.is_empty() {
+            // A cut's end inside the sheet (its tip, or a vertex between two of its edges) is
+            // left on no edge once the cut is out: it goes, and with it its merge's entry.
+            let loose = loose_ends(&b.draft, ends);
+            for &v in &loose {
+                b.draft.remove_vertex(v);
+            }
+            identified.retain(|id| loose.binary_search(&id.vertex).is_err());
+        }
         Ok::<_, StitchError>((warnings, raised, identified, edges))
     };
     let (warnings, raised, identified, edges) =
@@ -142,6 +157,21 @@ pub(crate) fn own(
         raised,
         marks: b.marks,
     }))
+}
+
+/// Of `ends`, the vertices no edge of `draft` ends at and no shell holds alone, in id order.
+fn loose_ends(draft: &scx_brep::Draft, mut ends: Vec<VertexId>) -> Vec<VertexId> {
+    ends.sort_unstable();
+    ends.dedup();
+    let mut used: std::collections::BTreeSet<VertexId> = draft
+        .shells()
+        .flat_map(|s| s.record().lone_vertices.clone())
+        .collect();
+    for e in draft.edges() {
+        used.extend(e.ends());
+    }
+    ends.retain(|v| !used.contains(v));
+    ends
 }
 
 /// The common edges the pass squeezes away, by the pin's `glue_or_squeeze` for two members

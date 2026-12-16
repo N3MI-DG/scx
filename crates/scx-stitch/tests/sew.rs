@@ -1054,6 +1054,94 @@ fn each_sheets_own_cut_is_sewn_and_named_in_the_result() {
     );
 }
 
+/// The square `[0, 10]²` in `z = 0` slit from the middle of its right side, `(10, 5)`, to
+/// its centre `(5, 5)` and back along the same line: the side's two halves end at two
+/// vertices at `(10, 5)`, and the slit's two edges meet at one vertex at the centre, its tip.
+fn slit_square() -> Brep {
+    use scx_brep::{Draft, EdgeUse, LoopRecord, RegionId, UseGeom};
+    use scx_num::vector2d::Point2;
+    let doc = Document::default();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    // the loop's corners in order: the side's upper half, round the square, the lower half,
+    // in along the slit to its tip, and out again
+    let pts = [
+        p(10.0, 5.0),
+        p(10.0, 10.0),
+        p(0.0, 10.0),
+        p(0.0, 0.0),
+        p(10.0, 0.0),
+    ];
+    let mut vs: Vec<_> = pts
+        .iter()
+        .map(|&q| d.add_vertex(VertexRecord::new(q)).unwrap())
+        .collect();
+    let lower = d.add_vertex(VertexRecord::new(p(10.0, 5.0))).unwrap();
+    let tip = d.add_vertex(VertexRecord::new(p(5.0, 5.0))).unwrap();
+    vs.extend([lower, tip]);
+    let at = [
+        pts[0],
+        pts[1],
+        pts[2],
+        pts[3],
+        pts[4],
+        p(10.0, 5.0),
+        p(5.0, 5.0),
+    ];
+    let uses = (0..7)
+        .map(|i| {
+            let (a, b) = (at[i], at[(i + 1) % 7]);
+            let e = d
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(a, b - a).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                    [vs[i], vs[(i + 1) % 7]],
+                ))
+                .unwrap();
+            EdgeUse::new(e, Sense::Forward, UseGeom::Point(Point2::ORIGIN))
+        })
+        .collect();
+    let f = d
+        .add_face(FaceRecord::new(
+            Surface::Plane(Plane::new(frame)),
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+    d.write_pcurves(f, &doc).unwrap();
+    finish(d)
+}
+
+/// A slit cut into a sheet to an inner tip and sewn back (a review finding on PR 13): the
+/// join is taken out of the face, and the tip, then on no edge, goes with it, so the sheet
+/// finishes as the whole square, its loop the five edges round it, area 100.
+#[test]
+fn a_slit_sewn_back_to_its_tip_leaves_no_loose_vertex() {
+    let sheet = slit_square();
+    assert_eq!(open_edges(&sheet).len(), 7);
+    let s = with_cx(|cx| sew(&sheet, Want::Sheets, cx)).unwrap_or_else(|e| panic!("{e:?}"));
+    let b = &s.done.body;
+    assert_eq!(counts(b), [1, 1, 5, 5]);
+    assert!(s.report.joined.is_empty());
+    assert_eq!(s.report.identified.len(), 1);
+    assert!(b.vertex(s.report.identified[0].vertex).is_some());
+    assert!(
+        b.vertices()
+            .all(|v| v.point().distance(Point3::new(5.0, 5.0, 0.0)) > 1.0)
+    );
+    close(surface_area(b), 100.0, "square area");
+    let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Stitched)).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+}
+
 /// The square `[0, 10]²` in `z = 0` with its corner at `(10, 0)` cut by a short edge from
 /// `(10, 0)` to `(10, d)`, a 200-degree arc bulging out of the square: `1.77 d` long, its
 /// farthest point `d / sin(100 deg)` from either end. (A line that short is no edge a

@@ -360,6 +360,45 @@ fn a_spline_stored_from_lines_and_an_arc_is_the_exact_sweep() {
     near(volume(&b), PI * (25.0 + 2.5 * PI), 1e-9, "tube");
 }
 
+/// A quadratic span is read as a line only where it and its chord are within the zone of
+/// each other, at whatever coordinates: a bulge of 1 over a chord of 10 (the span's middle
+/// 0.5 off the chord) stays its Bezier near the origin and at 1e8, where the rounding of the
+/// coordinates alone is larger than the zone (a review finding on PR 13: the rounding slack
+/// alone once read the far bulge as a line); a span whose middle control point is 1e-7 off
+/// the chord (the span 5e-8 off, under the zone) is the line, at 1e3 as at the origin.
+#[test]
+fn a_span_is_read_as_a_line_only_within_the_zone() {
+    let segs = |x0: f64, bulge: f64| {
+        let points = vec![
+            [x0, 0.0, 0.0],
+            [x0 + 5.0, bulge, 0.0],
+            [x0 + 10.0, 0.0, 0.0],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let wire = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+        scx_paths::curve_segs(
+            &scx_curve::Curve::Nurbs(Arc::new(wire)),
+            [0.0, 1.0],
+            doc().resolution(),
+        )
+        .unwrap()
+    };
+    for x0 in [0.0, 1e8] {
+        let got = segs(x0, 1.0);
+        assert!(
+            matches!(got.as_slice(), [PathSeg::Bezier(_)]),
+            "{x0}: {got:?}"
+        );
+    }
+    for x0 in [0.0, 1e3] {
+        let got = segs(x0, 1e-7);
+        assert!(
+            matches!(got.as_slice(), [PathSeg::Line { .. }]),
+            "{x0}: {got:?}"
+        );
+    }
+}
+
 #[test]
 fn what_a_free_form_path_refuses_is_named() {
     let span = SpaceBezier::cubic([
