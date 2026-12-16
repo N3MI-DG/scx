@@ -134141,3 +134141,11 @@ The pin refuses a face that lists more than `MAX_BOUNDS` (10000) bounds before i
 
 - Test: `tp_kernel::a_face_with_too_many_bounds_is_left_out` (SolidCraft `faces_with_too_many_bounds_are_refused`, on the can).
 - sampled: none. retries: none. pin-shape: none.
+
+## PF5012 slice 3 as built (12-16, area-step-lenient-1): a CADIR region refused on its faces comes in as a sheet of the others
+
+The pin's CADIR reader reads a region its assembly refuses again without the faces the refusal names (`solidcore_cadir::Model::without_named_faces`, up to `MAX_LEFT_OUT_ROUNDS`), as an open surface of the faces that read. scx_cadir refused faces alone only in its decide phase (phase 1); a refusal of the finishing step (an edge farther off its face than the body's size carries, `GapPastBody`) refused the whole region. Now, under `Gaps::Closing`, `Reader::as_surfaces` reads it as `scx_step::build_as_surfaces` reads a refused STEP solid: each face built alone, held to the region's size (`Assembler::within_body`, now public), is left out where refused; so is the face the refusal names (`named_plan`, typed, in place of the pin's message parsing); the rest are built a sheet each and sewn, a face the sew's refusal names left out and the rest built again, each build after the first owed `PinRetry`. Each face left out is in the region's `refused` with its cause. `Gaps::AsWritten` is unchanged.
+
+- Test: `read.rs::a_region_refused_on_one_face_comes_in_as_a_sheet_of_the_others` (a cube with its top plane 0.5 mm above its edges; SolidCraft cadmpeg `a_part_whose_solid_came_in_open_is_said_not_checked`).
+- retries: the left-out rounds (`Owed::PinRetry`, the pin's own, as in scx_step's as-surfaces rounds). sampled: none. pin-shape: none.
+- slow-downs: only a region the finishing step refuses pays it: one build per face alone, then the kept faces together (as scx_step's as-surfaces read).
