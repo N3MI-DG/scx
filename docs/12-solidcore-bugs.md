@@ -4114,3 +4114,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF4854 (beyond pin on that row's case).
 - Evidence: research 88, "PF4854 as built (12-16, area-offset-breakthrough-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `hair-wedge-just-over-resolution-empty`
+
+**A cube cut by a plane a hair steep through its top's middle comes back empty when the wedge it leaves is a little thicker than the resolution at its end.**
+
+- Input: the cube (-5,-5,-10)-(5,5,0) less the block (-20,-20,-30)+(40,40,30) turned atan(s) about x, so its top is z = s·y (the pin's #33546 test `a_wedge_a_hair_steep_is_cut_or_empty_never_refused`), for s just over 2e-6.
+- Truth (closed form): the wedge under the half of the top where y < 0, volume 125 s, 5 s thick at its end. At s = 2.0000001e-6 and 2.000001e-6 it is 1.00000005e-5 and 1.000005e-5 thick there, above the 1e-5 resolution, so it stays (Brett 12-10, ruling (e): nothing at or above the resolution is removed).
+- solidcore (pin 22d4cd3e4c, all fixes, release probe): empty (`None`) up to and including s = 2.000001e-6. It builds the wedge, manifold and at 125 s, from 2.00001e-6 on.
+- scx: empty, with a FeatureRemoved warning and a record, up to s = 2e-6, where the wedge is no thicker than the resolution and its faces are within the coincidence reach (PF4881). From 2.0000001e-6 on it builds the exact wedge, at 125 s.
+- Row: PF4898 (X).
+- Evidence: research 88, "PF4881 as built (12-16, area-hair-wedge-1)".
+- Seen: pin 22d4cd3e4c.

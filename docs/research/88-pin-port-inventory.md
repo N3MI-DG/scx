@@ -132664,3 +132664,34 @@ Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a loca
 | untouched cavity + pocket * | 54M | 6619M |
 | pocket through curved cylinder wall * | 537M | 18844M |
 - **Changed expectation**: crossing_lenses `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse`, widened by 4 (r 7, reaches the bottom's side too): was a refusal (pin refuses); scx now builds 7560.569773965774, the closed form (`leaning_hole_volume(7.0)`, 7560.56977396558 by a 200k-step midpoint check) to 1e-9, Solid. Pin limitation, beyond pin: docs/12 entry owed (coordinator).
+## PF4881 as built (12-16, area-hair-wedge-1): the hair wedge at the zone is gone, not refused
+
+- **Case.** The pin's #33546 test (scx-boolean `hair_slope_wedge`): the cube less the half-space under
+  z = s·y. At s = 2e-6 the wedge is 5 s = 1e-5 thick at its end, exactly the resolution. Stage 4 reads the
+  cube's top and the turned block's top as one coincident pair, because they are within the coincidence
+  reach. The guard (`thin_at_contacts`) still wanted the pair's film proved under the zone: `pair_depth`
+  read 1.0000000070e-5, which is the zone plus 4 roundings. So it refused `ThinnerThanResolution`. The
+  sheet check (`sheets`, `Sheet::proved`) read 1.0000000016e-5 and would have refused too. The pin
+  returns the cut empty.
+- **Fix.** For a whole coincident pair (`paired`) whose film is proved within the pair's coincidence reach
+  (`Operands::coincidence(None, None)`, the reach stage 4 used), the guard now treats the pair as one place,
+  even though the film is not proved under the zone. It is held in `Thin::at_reach` at the depth proved.
+  A sheet dropped on such a pair counts as proved by the reach. Its record is bounded by area x that depth,
+  not area x zone. Past the reach, and at every other contact, the zone bar is unchanged (ruling (e)).
+  A pair is still one place up to the reach in the guard, just as it is in stage 4. Precedent:
+  `tilted_film` already drops a top that reaches exactly the resolution.
+- **Sweep** (scx vs pin, s from 1e-6 to 3e-6; coord/notes/sweeps/hair-wedge-1.md): up to 2e-6, both give
+  an empty result, and scx warns FeatureRemoved{Opened}. Before this fix scx refused at exactly 2e-6 and
+  gave an empty result below it. For 2.0000001e-6 and 2.000001e-6, scx builds the exact wedge (5 faces,
+  125 s) and the pin gives an empty result. That is beyond the pin: docs/12
+  `hair-wedge-just-over-resolution-empty`, PF4898 (X). From 2.00001e-6 up, both build 125 s.
+- **Tests.** `hair_slope_wedge::a_wedge_a_hair_steep_is_cut_or_empty_never_refused` now expects an empty
+  result with the FeatureRemoved warning at s <= 2e-6. It no longer accepts the refusal. It adds the
+  slopes 1.999e-6, 2.0000001e-6 and 2.001e-6, and the built ones keep the contract and volume checks.
+  The pin test is already ported (repin-c9). No tests removed.
+- **Pin route.** No pin function is ported. The pin's answer comes from its coincident-strip reading
+  (`crossing_inside_coincident_pair`, already ported as `strip_crossing`), which treats the at-zone
+  pair as one place. scx's guard now agrees with stage 4's own reach. No ledger rows change.
+- retries: none. sampled: none. pin-shape: none. forgone: none. solidcore bugs:
+  `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
+  carried bug).
