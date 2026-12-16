@@ -132329,3 +132329,94 @@ Left (Sample, profile after): the face-face stage is about 60%: the field path (
 - Test: scx-brep `pcurve::an_exact_spline_use_under_sample_states_what_it_saw` (a spline edge exactly on its plane: no bound under Prove and Defer, `Deferred { PcurveEdgeGap }` at zone / 1024 under Sample).
 - sampled: no new site or tag; the existing fork `pcurve_gap_under` (BoundSite::PcurveEdgeGap, prove+sample) gains a caller. retries: none (the gate is decided up front from the samples; nothing runs twice). slow-downs: none (the 16-per-span sampling replaces a search; Prove/Defer unchanged). pin-shape: none. solidcore bugs: none. forgone: none.
 - Ledger: `topology::edgeuse::p3::sampled_trim_raise_distance` note and target.
+## PF2790 as built (12-16): rebase preview (12-10 sub-resolution ruling, clause (g))
+
+The pin has no rebase and no preview of one (audit: BEYOND-KEEP, pin-route TOOLING), so this is scx design, in scx
+idiom: `scx_stitch::rebase_preview(body, to, cx) -> Result<RebasePreview, StitchError>`, a typed listing, no out-params.
+It reads the body only and changes nothing; `rebase` itself is unchanged (it still keeps the body and refuses vertex
+pairs within the new coincidence).
+
+What it lists, for a `to` coarser than the body's resolution (at or finer lists nothing):
+
+- `walls` / `gaps` / `narrows`: `scx_bodyq::thin_places` at `below = to.zone()`, split by `Across` (material, air,
+  undecided). Each keeps its bracket and `Under` (`Level` = at the zone within the body's coincidence, which clause (e)
+  may keep).
+- `faces`: faces whose unrounded surface box (`Face::surface_box`, new accessor in scx-brep) has a diagonal under
+  `coincident(to, rim accuracy)`.
+- `edges`: edges whose unrounded curve box (`Edge::curve_box`, new accessor) has a diagonal under
+  `coincident(to, edge accuracy)`; collapsed (pole) edges are not listed.
+- `points`: vertex pairs within `coincident(to, acc_a, acc_b)` (docs/09 §3.1), the pairs `rebase` refuses.
+
+The box diagonal bounds every two points, so a listed edge or face is proved under; a curved one just under may go
+unlisted (its neighbours still show as a thin place). A wall the zone reaches only in part is listed where it comes
+within; whether a rebuild opens it or refuses is the operation's decision. An undecided thin pair is
+`StitchUnsupported::Thin` (new variant), never guessed.
+
+Tests (crates/scx-stitch/tests/rebase_preview.rs): the row's plate with a 5e-5 wall rebased to 1e-4 lists the wall
+(Material, Proved, bracket holds 5e-5), plus the pocket's two end faces against the plate's side (they come within
+5e-5 of it at the pocket's corners), and nothing else; the same at 4e-5, 1e-5, 1e-6 lists nothing; a 5e-5 slot is a
+gap with its floor edges and corner pairs; a 5e-5 thick plate lists its wall, four upright edges and their end pairs; a
+3e-5 cube lists 6 faces, 12 edges, 28 pairs; deterministic.
+
+Cost (instructions:u, one P-core, test profile, op only = N calls minus 0 calls, per call): the row's plate (10 faces)
+3.3M; testkit Holed size 8 (17 faces) 0.28M; testkit Torus size 6 (36 curved faces) 309M, nearly all in
+`thin_places` (torus patches' boxes overlap, so most pairs run the certified contact search). The pin has no
+counterpart. The torus figure is a candidate tier-Q row (prune pairs whose faces are proved apart by a cheaper bound).
+
+retries: none. slow-downs: none to existing ops (new query only). sampled: none (thin_places certified, box tests
+certified). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4836 as built (12-16, area-rod-joins-1): the rod end's arcs stay apart whatever the order
+
+A rod tongue (a block's four long edges rounded by half its side) ends in four quarter arcs on one circle, written by
+scx as two circle records an ulp apart (axis x 18.8 and 18.799999999999997: corner minus radius, corner plus radius).
+`own_splits::joined` joined the equal pairs only (`join_edges_at`, `join_curves_at`; `splice` refuses two exact edges
+an ulp apart), so the half ball came in pieces that followed the primitives' order: 9 (old order), 8 (pin order, 5 of 6
+orders probed), 9 again with the union's operands swapped and the blocks made from their far corners. The pin keeps
+four quarters (probe at 45f4a1dfd5: `without_splits_at_picks` takes edges 24 to 22, faces 11 to 9, joins no arc; the end
+round gives 10 faces, through SolidCraft's reblend and on a bare record). Its arcs never meet at one parameter
+(`vertex::is_topological_vertex` asks same parameter + G1; SMLib's per-round frames differ), which scx cannot copy: its
+round arcs share one frame, so the pin's rule ported as such would join them.
+
+Routes (route rule: correct first, then fast, one route):
+- **Join within rounding (forgone).** Put the later arc on the earlier arc's record when `circle_gap::one_circle` says
+  they are one circle to `ROUND_OFF` of the farthest coordinate, then join. All three arc vertices join, the end is one
+  closed edge, and the end round stands still on the rod's axis: refused `Plan(Trace { cause: StandsStill })` in every
+  order. Wrong (a refusal of valid input); kept on local branch only, not published.
+- **Hold the group (built).** `own_splits::circles_held`: the arcs of `at`'s two-edge vertices are grouped by the same
+  one-circle test; where a group holds two records, none of its vertices is joined. Every probed order (plain, operands
+  swapped, tongue turned, both turned, asks reversed, all three) gives 10 faces, 4 sphere quarters, volume exact
+  (2.8e-14), Full clean: the pin's result. One circle on one record (a tube's rim a Boolean split, #16654) joins as
+  before.
+
+Re-expected: `rim_split_points::a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces` (11, 8) to (11, 10),
+the pin's count. New guard `a_rod_tongues_quarter_ball_does_not_follow_the_primitives_order` (three other orders).
+Picture coord/pictures/PF4836/rod-tongue-order.png.
+
+## PF4819 as built (12-16, area-law-shell-1): a law round's offset is the law less the wall
+
+Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_shell_no_cavity.rs`). SolidCraft's `shell_regressions` case is a cone r 2 to r 1, 3 tall. Its top rim is rounded by a degree-1 rolling-ball law, 0.14 / 0.28 / 0.14, and the body is shelled 0.12 inward with no face open. scx refused this before any Boolean, because a radius law had no offset as a blend (`BlendWhy::Size`).
+
+**The pin.** `procedural_offset` returns `None` for a law, so the pin offsets the round as its net (`Definition::Offset`). Its kernel run gives 5.000196 mm³ in two shells, which its own `check(CheckLevel::All)` rejects (docs/12 `law-round-closed-shell-invalid`). SolidCraft at the pin refuses the shell. Recipe: none ported. The pin's route builds an invalid body, so the design is scx's own.
+
+**As built.**
+- `scx_offset::blends::found`: a stored law blend whose face and both supports are asked at one distance `d` (`law_in_place`) is taken off whole. That means every piece `law_split` cut it into (`law_pieces`: one law along one spine, end to end, the same kind and degree) and the corner balls beside them.
+- The law is asked again on the moved edge as one `EdgeLaw` B-spline (`law_round`). Its control values are the pieces' Bernstein values less `s0 d`, with each interior break repeated to the degree.
+- This works because a rolling-ball round is the envelope of its balls, and the offset of an envelope is the envelope of the balls' offsets. That gives the same centres with radius `r(t) - s0 d`, the law form of a constant round's `r - s0 d`.
+- `follow` puts the law's start on the moved edge's vertex once the moved edge keeps the old spine's stations (`law_stations_kept`). The edge must be closed. At eight shares of its run, it must lie in the spine's normal plane at the same share, within the zone. Where it runs against the spine, the law is `EdgeLaw::reversed`.
+- Anything else stays the `BlendWhy::Size` refusal, as before: a law value not above `s0 d`, a cross-section round of a varying law, an open edge, or stations not kept.
+- New on `scx_blend::EdgeLaw`: `starting_at` and `reversed`, with a unit test that a reversed law is its mirror.
+- Law-sized blends are exempt from the chain check of `found`, since their pieces and balls meet each other and come off together.
+
+**Truth.** Meridian-section integrals give: rounded solid 21.964164063, cavity 16.963968498, hollow 5.000195565 (the corner triangle less the union of the ball sections, converged to 1e-9). scx gives 5.000195565 in two shells. The Full check finds nothing. Its undecided list is only the law pieces' crease, one pair in each skin; the input round has the same (`SsiRefused`, Unresolved, size 1e-5).
+
+**The wall.** On the corner's bisector, a point 0.06 inside the outer round is material and a point 0.16 inside is cavity. This holds at angle 0 (law 0.14) and at pi (law 0.28). A law carried round the wrong way fails the pi station.
+
+**Cost** (release probe, one pinned core, instructions:u, shell op only = shell run minus round-only run, best of 3):
+
+| case | before (main) | after | pin |
+|---|---|---|---|
+| shell -0.12, Prove | refused (`BlendWhy::Size`, no Boolean) | 75.6G | 221.2G |
+| shell -0.12, Sample | refused | 18.8G (5.000196229 mm³, 6.6e-7 over truth, as the pin's) | 221.2G |
+
+- Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
+- retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
