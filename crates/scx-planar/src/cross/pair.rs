@@ -73,10 +73,6 @@ impl<'a> Bz<'a> {
         Self { rat, h, polynomial }
     }
 
-    fn degree(&self) -> usize {
-        self.h.len().saturating_sub(1)
-    }
-
     fn end(&self, t: f64) -> Point2 {
         let p = if t == 0.0 {
             self.rat.points.first()
@@ -87,7 +83,7 @@ impl<'a> Bz<'a> {
     }
 
     /// The control points from the end at `t` (0 or 1) inward.
-    fn from_end(&self, t: f64) -> Vec<Point2> {
+    fn points_from(&self, t: f64) -> Vec<Point2> {
         let mut p = self.rat.points.clone();
         if t != 0.0 {
             p.reverse();
@@ -118,18 +114,23 @@ fn mix(u: &H, v: &H, r: f64) -> H {
 /// with a parameter each.
 fn blossom(c: &[H], params: impl Iterator<Item = f64>) -> H {
     let mut q = c.to_vec();
-    let mut len = q.len();
     for r in params {
-        if len < 2 {
+        if q.len() < 2 {
             break;
         }
-        for j in 0..len - 1 {
-            let (u, v) = (q[j], q[j + 1]);
-            q[j] = mix(&u, &v, r);
-        }
-        len -= 1;
+        q = step(&q, r);
     }
-    q.first().copied().unwrap_or([Iv::exact(0.0); 3])
+    q.first().copied().unwrap_or_else(|| [Iv::exact(0.0); 3])
+}
+
+/// One de Casteljau step at `r`.
+fn step(q: &[H], r: f64) -> Vec<H> {
+    q.windows(2)
+        .filter_map(|w| match w {
+            [u, v] => Some(mix(u, v, r)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The control points of the curve over `[a, b]` (outside `[0, 1]` the polynomial's
@@ -149,20 +150,21 @@ fn value(c: &[H], t: f64) -> H {
 /// Raised by one degree.
 fn elevate(c: &[H]) -> Vec<H> {
     let n = c.len();
-    let mut out = Vec::with_capacity(n + 1);
-    out.push(c[0]);
-    for i in 1..n {
-        let r = Iv::exact(i as f64).div(Iv::exact(n as f64));
-        let (u, v) = (c[i - 1], c[i]);
+    let inner = c.iter().zip(c.iter().skip(1)).enumerate().map(|(i, (u, v))| {
+        let r = Iv::exact((i + 1) as f64).div(Iv::exact(n as f64));
         let one = Iv::exact(1.0) - r;
-        out.push([
+        [
             u[0] * r + v[0] * one,
             u[1] * r + v[1] * one,
             u[2] * r + v[2] * one,
-        ]);
-    }
-    out.push(c[n - 1]);
-    out
+        ]
+    });
+    c.first()
+        .copied()
+        .into_iter()
+        .chain(inner)
+        .chain(c.last().copied())
+        .collect()
 }
 
 /// The box of the control points (each `w x / w`), `None` unless every weight is
@@ -206,13 +208,13 @@ fn widened(r: [f64; 2]) -> [f64; 2] {
 
 /// The hulls over a restriction: `(N, W)` of its control points.
 fn hull_of(c: &[H]) -> ([Iv; 2], Iv) {
-    let mut n = [c[0][0], c[0][1]];
-    let mut w = c[0][2];
-    for h in &c[1..] {
-        n = [n[0].hull(h[0]), n[1].hull(h[1])];
-        w = w.hull(h[2]);
-    }
-    (n, w)
+    let zero = Iv::exact(0.0);
+    let Some((first, rest)) = c.split_first() else {
+        return ([zero, zero], zero);
+    };
+    rest.iter().fold(([first[0], first[1]], first[2]), |(n, w), h| {
+        ([n[0].hull(h[0]), n[1].hull(h[1])], w.hull(h[2]))
+    })
 }
 
 /// The hulls of the derivative over a restriction to a range of width `span`: `(N', W')`.
@@ -220,12 +222,9 @@ fn d_hull_of(c: &[H], span: f64) -> ([Iv; 2], Iv) {
     let k = Iv::exact((c.len() - 1) as f64).div(Iv::exact(span));
     let d: Vec<H> = c
         .windows(2)
-        .map(|p| {
-            [
-                (p[1][0] - p[0][0]) * k,
-                (p[1][1] - p[0][1]) * k,
-                (p[1][2] - p[0][2]) * k,
-            ]
+        .filter_map(|p| match p {
+            [u, v] => Some([(v[0] - u[0]) * k, (v[1] - u[1]) * k, (v[2] - u[2]) * k]),
+            _ => None,
         })
         .collect();
     hull_of(&d)
@@ -273,25 +272,30 @@ fn krawczyk(a: &[H], b: &[H], x: [[f64; 2]; 2]) -> Kraw {
         hb[2] * ha[0] - ha[2] * hb[0],
         hb[2] * ha[1] - ha[2] * hb[1],
     ];
-    let dx = [0, 1].map(|c| Iv(Ivl::new(x[c][0], x[c][1])) - Iv::exact(m[c]));
-    let mut k = [Ivl::new(0.0, 0.0); 2];
-    for r in 0..2 {
-        let yr = [Iv::exact(y[r][0]), Iv::exact(y[r][1])];
-        let mut v = Iv::exact(m[r]) - (yr[0] * g[0] + yr[1] * g[1]);
-        for (c, dxc) in dx.iter().enumerate() {
-            let id = Iv::exact(if r == c { 1.0 } else { 0.0 });
-            let cc = id - (yr[0] * j[0][c] + yr[1] * j[1][c]);
-            v = v + cc * *dxc;
-        }
-        if !v.0.is_finite() {
-            return Kraw::Unknown;
-        }
-        k[r] = v.0;
+    let dx = [
+        Iv(Ivl::new(x[0][0], x[0][1])) - Iv::exact(m[0]),
+        Iv(Ivl::new(x[1][0], x[1][1])) - Iv::exact(m[1]),
+    ];
+    // row r of K: m_r - Y_r g + sum_c (I - Y J)_rc dx_c
+    let row = |yr: [f64; 2], mr: f64, id: [f64; 2]| {
+        let yr = [Iv::exact(yr[0]), Iv::exact(yr[1])];
+        let col = |jc: [Iv; 2], idc: f64| Iv::exact(idc) - (yr[0] * jc[0] + yr[1] * jc[1]);
+        Iv::exact(mr) - (yr[0] * g[0] + yr[1] * g[1])
+            + col([j[0][0], j[1][0]], id[0]) * dx[0]
+            + col([j[0][1], j[1][1]], id[1]) * dx[1]
+    };
+    let k = [
+        row(y[0], m[0], [1.0, 0.0]).0,
+        row(y[1], m[1], [0.0, 1.0]).0,
+    ];
+    if !k[0].is_finite() || !k[1].is_finite() {
+        return Kraw::Unknown;
     }
-    if (0..2).any(|r| k[r].hi < x[r][0] || k[r].lo > x[r][1]) {
+    let pairs = [(k[0], x[0]), (k[1], x[1])];
+    if pairs.iter().any(|(k, x)| k.hi < x[0] || k.lo > x[1]) {
         return Kraw::None;
     }
-    if (0..2).all(|r| k[r].lo > x[r][0] && k[r].hi < x[r][1]) {
+    if pairs.iter().all(|(k, x)| k.lo > x[0] && k.hi < x[1]) {
         return Kraw::One(k);
     }
     Kraw::Unknown
@@ -377,15 +381,27 @@ fn point_and_slope(c: &[H], t: f64) -> (Point2, Point2) {
     while q.len() > 2 {
         q = q
             .windows(2)
-            .map(|w| core::array::from_fn(|k| w[0][k] + t * (w[1][k] - w[0][k])))
+            .filter_map(|w| match w {
+                [u, v] => Some([
+                    u[0] + t * (v[0] - u[0]),
+                    u[1] + t * (v[1] - u[1]),
+                    u[2] + t * (v[2] - u[2]),
+                ]),
+                _ => None,
+            })
             .collect();
     }
     let (u, v) = match q.as_slice() {
         [u, v] => (*u, *v),
         _ => return (Point2::new(f64::NAN, f64::NAN), Point2::new(0.0, 0.0)),
     };
-    let h: [f64; 3] = core::array::from_fn(|k| u[k] + t * (v[k] - u[k]));
-    let d: [f64; 3] = core::array::from_fn(|k| n as f64 * (v[k] - u[k]));
+    let h = [
+        u[0] + t * (v[0] - u[0]),
+        u[1] + t * (v[1] - u[1]),
+        u[2] + t * (v[2] - u[2]),
+    ];
+    let nf = n as f64;
+    let d = [nf * (v[0] - u[0]), nf * (v[1] - u[1]), nf * (v[2] - u[2])];
     let w2 = h[2] * h[2];
     (
         Point2::new(h[0] / h[2], h[1] / h[2]),
@@ -446,7 +462,7 @@ fn same_stretch(a: &[H], s: [f64; 2], b: &[H], t: [f64; 2], res: f64) -> bool {
 /// The signed curvature at the end `t` (0 or 1) of a curve, as the curve runs away from
 /// that end, enclosed; `None` where the first control leg has no length.
 fn end_curvature(c: &Bz<'_>, t: f64) -> Option<Iv> {
-    let p = c.from_end(t);
+    let p = c.points_from(t);
     let w = c.weights_from_end(t);
     let n = p.len().checked_sub(1)?;
     let (p0, p1, p2) = (*p.first()?, *p.get(1)?, *p.get(2)?);
@@ -459,14 +475,17 @@ fn end_curvature(c: &Bz<'_>, t: f64) -> Option<Iv> {
     let cross = ax * by - ay * bx;
     let len2 = ax * ax + ay * ay;
     let len3 = len2 * len2.sqrt();
-    let (w0, w1, w2) = (Iv::exact(w[0]), Iv::exact(w[1]), Iv::exact(w[2]));
+    let [w0, w1, w2, ..] = w.as_slice() else {
+        return None;
+    };
+    let (w0, w1, w2) = (Iv::exact(*w0), Iv::exact(*w1), Iv::exact(*w2));
     let k = Iv::exact((n - 1) as f64).div(Iv::exact(n as f64)) * w0 * w2;
     Some(k.div(w1 * w1) * cross.div(len3))
 }
 
 /// Whether two closed boxes of parameters meet.
 fn boxes_meet(x: &[[f64; 2]; 2], y: &[[f64; 2]; 2]) -> bool {
-    (0..2).all(|i| x[i][0] <= y[i][1] && y[i][0] <= x[i][1])
+    x.iter().zip(y).all(|(x, y)| x[0] <= y[1] && y[0] <= x[1])
 }
 
 fn sorted(r: [f64; 2]) -> [f64; 2] {
@@ -551,7 +570,7 @@ fn run(
         }
         let mut found: Vec<Overlap> = Vec::new();
         for (i, p) in cands.iter().enumerate() {
-            for q in &cands[i + 1..] {
+            for q in cands.iter().skip(i + 1) {
                 let (p, q) = if p[0] <= q[0] { (p, q) } else { (q, p) };
                 if p[0] == q[0] || p[1] == q[1] {
                     continue;
@@ -635,20 +654,24 @@ fn run(
             leaves.push(x);
             continue;
         }
-        let i = usize::from(sb > sa);
-        if depth[i] >= MAX_DEPTH {
+        // halve the range of the larger image
+        let halve = |r: [f64; 2]| {
+            let m = 0.5 * (r[0] + r[1]);
+            ([r[0], m], [m, r[1]])
+        };
+        let (lo, hi, d) = if sb > sa {
+            let (l, h) = halve(x[1]);
+            ([x[0], l], [x[0], h], [depth[0], depth[1] + 1])
+        } else {
+            let (l, h) = halve(x[0]);
+            ([l, x[1]], [h, x[1]], [depth[0] + 1, depth[1]])
+        };
+        if d[0] > MAX_DEPTH || d[1] > MAX_DEPTH {
             return Err(CrossError::Undecided {
                 curve: which,
                 range: x[0],
             });
         }
-        let m = 0.5 * (x[i][0] + x[i][1]);
-        let mut lo = x;
-        let mut hi = x;
-        lo[i][1] = m;
-        hi[i][0] = m;
-        let mut d = depth;
-        d[i] += 1;
         todo.push((hi, d));
         todo.push((lo, d));
     }
@@ -663,7 +686,10 @@ fn run(
             continue;
         }
         let within = |inner: &[[f64; 2]; 2], outer: &[[f64; 2]; 2]| {
-            (0..2).all(|i| outer[i][0] <= inner[i][0] && inner[i][1] <= outer[i][1])
+            inner
+                .iter()
+                .zip(outer)
+                .all(|(i, o)| o[0] <= i[0] && i[1] <= o[1])
         };
         if proved
             .iter()
@@ -688,35 +714,7 @@ fn run(
         });
     }
     // 4. leaves: each group joined to an exact meet or a stretch is part of it
-    let mut group: Vec<usize> = (0..leaves.len()).collect();
-    fn root(g: &mut [usize], mut i: usize) -> usize {
-        while g[i] != i {
-            g[i] = g[g[i]];
-            i = g[i];
-        }
-        i
-    }
-    for i in 0..leaves.len() {
-        for j in i + 1..leaves.len() {
-            if boxes_meet(&leaves[i], &leaves[j]) {
-                let (ri, rj) = (root(&mut group, i), root(&mut group, j));
-                group[ri] = rj;
-            }
-        }
-    }
-    let roots: Vec<usize> = (0..leaves.len()).map(|i| root(&mut group, i)).collect();
-    let mut held = vec![false; leaves.len()];
-    for (l, r) in leaves.iter().zip(&roots) {
-        if corners.iter().chain(&ov_boxes).any(|c| boxes_meet(c, l)) {
-            held[*r] = true;
-        }
-    }
-    if let Some(r) = roots.iter().copied().find(|r| !held[*r]) {
-        let span = leaves
-            .iter()
-            .zip(&roots)
-            .filter(|(_, q)| **q == r)
-            .fold([1.0_f64, 0.0_f64], |s, (l, _)| [s[0].min(l[0][0]), s[1].max(l[0][1])]);
+    if let Some(span) = loose_group(&leaves, &corners, &ov_boxes) {
         return Err(CrossError::Undecided {
             curve: which,
             range: span,
@@ -730,7 +728,7 @@ fn run(
 /// The exact meet of two ends that are one point `p`.
 fn end_meet(a: &Bz<'_>, b: &Bz<'_>, ea: f64, eb: f64, p: Point2) -> Meet {
     // the first control point off the end gives the end's tangent
-    let off = |c: &Bz<'_>, e: f64| c.from_end(e).into_iter().find(|q| *q != p);
+    let off = |c: &Bz<'_>, e: f64| c.points_from(e).into_iter().find(|q| *q != p);
     let (multiplicity, exact) = match (off(a, ea), off(b, eb)) {
         (Some(qa), Some(qb)) if orient(p, qa, qb) != 0 => (1, true),
         (Some(_), Some(_)) => {
@@ -761,4 +759,39 @@ fn end_meet(a: &Bz<'_>, b: &Bz<'_>, ea: f64, eb: f64, p: Point2) -> Meet {
         multiplicity,
         exact,
     }
+}
+
+/// The first range of `a` of a group of leaves (joined where their boxes meet) that no
+/// exact meet or stretch holds.
+fn loose_group(
+    leaves: &[[[f64; 2]; 2]],
+    corners: &[[[f64; 2]; 2]],
+    stretches: &[[[f64; 2]; 2]],
+) -> Option<[f64; 2]> {
+    let mut seen = vec![false; leaves.len()];
+    for (start, l) in leaves.iter().enumerate() {
+        if seen.get(start).copied().unwrap_or(true) {
+            continue;
+        }
+        if let Some(s) = seen.get_mut(start) {
+            *s = true;
+        }
+        let mut todo = vec![*l];
+        let mut held = false;
+        let mut span = [l[0][0], l[0][1]];
+        while let Some(x) = todo.pop() {
+            held |= corners.iter().chain(stretches).any(|c| boxes_meet(c, &x));
+            span = [span[0].min(x[0][0]), span[1].max(x[0][1])];
+            for (y, s) in leaves.iter().zip(seen.iter_mut()) {
+                if !*s && boxes_meet(&x, y) {
+                    *s = true;
+                    todo.push(*y);
+                }
+            }
+        }
+        if !held {
+            return Some(span);
+        }
+    }
+    None
 }
