@@ -1199,7 +1199,8 @@ mod tests {
         let arched = vec![
             conic(v(0.0, 0.0), v(5.0, 5.0), v(10.0, 0.0), 0.5),
             line(v(0.0, -3.0), v(10.0, -3.0)),
-            line(v(5.0, -3.0), v(5.0, 2.5)),
+            // The conic's top: its middle at weight 0.5 is 5/3 high.
+            line(v(5.0, -3.0), v(5.0, 5.0 / 3.0)),
         ];
         assert_eq!(
             interior_line_indexes(&arched, 1e-6, &mut budget),
@@ -1229,7 +1230,7 @@ mod tests {
         let dot = line(v(1.0, 1.0), v(1.0, 1.0));
         let l = line(v(0.0, 0.0), v(1.0, 0.0));
         assert_eq!(
-            tidy_stretch(vec![dot, l], COINCIDE).unwrap(),
+            tidy_stretch(vec![dot, l.clone()], COINCIDE).unwrap(),
             vec![Segment::line(v(0.0, 0.0), v(1.0, 0.0))]
         );
         let rational = Curve2::Bezier {

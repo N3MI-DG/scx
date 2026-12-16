@@ -33,7 +33,7 @@ fn letter(rho: f64, r: f64, cx: f64, cz: f64) -> Brep {
     }
     let doc = Document::default();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
     extrude(
         &region,
         &frame,
