@@ -132309,6 +132309,32 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+## PF4836 as built (12-16, area-rod-joins-1): the rod end's arcs stay apart whatever the order
+
+A rod tongue (a block's four long edges rounded by half its side) ends in four quarter arcs on one circle, written by
+scx as two circle records an ulp apart (axis x 18.8 and 18.799999999999997: corner minus radius, corner plus radius).
+`own_splits::joined` joined the equal pairs only (`join_edges_at`, `join_curves_at`; `splice` refuses two exact edges
+an ulp apart), so the half ball came in pieces that followed the primitives' order: 9 (old order), 8 (pin order, 5 of 6
+orders probed), 9 again with the union's operands swapped and the blocks made from their far corners. The pin keeps
+four quarters (probe at 45f4a1dfd5: `without_splits_at_picks` takes edges 24 to 22, faces 11 to 9, joins no arc; the end
+round gives 10 faces, through SolidCraft's reblend and on a bare record). Its arcs never meet at one parameter
+(`vertex::is_topological_vertex` asks same parameter + G1; SMLib's per-round frames differ), which scx cannot copy: its
+round arcs share one frame, so the pin's rule ported as such would join them.
+
+Routes (route rule: correct first, then fast, one route):
+- **Join within rounding (forgone).** Put the later arc on the earlier arc's record when `circle_gap::one_circle` says
+  they are one circle to `ROUND_OFF` of the farthest coordinate, then join. All three arc vertices join, the end is one
+  closed edge, and the end round stands still on the rod's axis: refused `Plan(Trace { cause: StandsStill })` in every
+  order. Wrong (a refusal of valid input); kept on local branch only, not published.
+- **Hold the group (built).** `own_splits::circles_held`: the arcs of `at`'s two-edge vertices are grouped by the same
+  one-circle test; where a group holds two records, none of its vertices is joined. Every probed order (plain, operands
+  swapped, tongue turned, both turned, asks reversed, all three) gives 10 faces, 4 sphere quarters, volume exact
+  (2.8e-14), Full clean: the pin's result. One circle on one record (a tube's rim a Boolean split, #16654) joins as
+  before.
+
+Re-expected: `rim_split_points::a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces` (11, 8) to (11, 10),
+the pin's count. New guard `a_rod_tongues_quarter_ball_does_not_follow_the_primitives_order` (three other orders).
+Picture coord/pictures/PF4836/rod-tongue-order.png.
 
 ## PF4819 as built (12-16, area-law-shell-1): a law round's offset is the law less the wall
 

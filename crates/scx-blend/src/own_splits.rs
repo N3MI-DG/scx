@@ -58,8 +58,11 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_curve::circle_gap::one_circle;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
@@ -502,7 +505,11 @@ fn joined(
     let none = BTreeSet::new();
     let mut gone: BTreeSet<EdgeId> = BTreeSet::new();
     let mut turns = turns.to_vec();
+    let held = circles_held(&draft, at);
     for &v in at {
+        if held.contains(&v) {
+            continue;
+        }
         let far = |draft: &Draft, e: EdgeId| {
             draft
                 .edge(e)
@@ -570,6 +577,80 @@ fn joined(
         places,
         turns,
     })
+}
+
+/// The vertices of `at` whose two edges stay apart because their arcs lie on one circle
+/// written as more than one record (row PF4836): the arcs of all of `at`'s two-edge vertices
+/// that are one point set to the records' rounding ([`ROUND_OFF`] of the farthest coordinate,
+/// the rounding faces are put on one surface within, [`one_point_set`]; the kernel's test of
+/// two circles being one, [`one_circle`]) are one group, and where a group holds two records
+/// none of its arcs is joined. A rod's four rounds leave its end in four quarter arcs on two
+/// circle records an ulp apart (corner minus radius, corner plus radius): joining only the
+/// equal pairs made the half ball's pieces follow the primitives' order (three or two), and
+/// putting all on one record makes the end one closed edge, whose round stands still on the
+/// rod's axis and is refused. Kept apart, the end has the pin's four quarter arcs, a quarter
+/// ball from each rod face (the pin's arcs are never at one parameter, its
+/// `is_topological_vertex`, and its rod's rim holds its pieces, `seam_pieces`, solidcraft#26082).
+/// One circle on one record (a tube's rim a Boolean split, #16654) joins as before.
+fn circles_held(draft: &Draft, at: &BTreeSet<VertexId>) -> BTreeSet<VertexId> {
+    let arc = |e: EdgeId| match draft.edge(e).and_then(|x| x.shape().cloned()) {
+        Some(EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        }) => Some((c, interval)),
+        _ => None,
+    };
+    // each two-edge vertex's two arcs
+    let mut pairs: Vec<(VertexId, [(Circle, Extent1d); 2])> = Vec::new();
+    for &v in at {
+        let Some(edges) = draft
+            .vertex(v)
+            .map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
+        else {
+            continue;
+        };
+        let &[e0, e1] = edges.as_slice() else {
+            continue;
+        };
+        if let (Some(a), Some(b)) = (arc(e0), arc(e1))
+            && e0 != e1
+        {
+            pairs.push((v, [a, b]));
+        }
+    }
+    let one = |(a, ta): &(Circle, Extent1d), (b, tb): &(Circle, Extent1d)| {
+        if a == b {
+            return true;
+        }
+        let far = (a.frame().origin().to_vec().length() + a.radius().mm()).max(1.0);
+        let normal = |c: &Circle| c.frame().z().as_vec() * c.sense().sign();
+        normal(a).dot(normal(b)) > 0.0 && one_circle(a, *ta, b, *tb, ROUND_OFF * far)
+    };
+    // the groups of arcs on one circle, each with whether it holds two records
+    let mut groups: Vec<(Vec<(Circle, Extent1d)>, bool)> = Vec::new();
+    for arc in pairs.iter().flat_map(|(_, p)| p.iter()) {
+        match groups
+            .iter_mut()
+            .find(|(g, _)| g.iter().any(|x| one(x, arc)))
+        {
+            Some((g, two)) => {
+                *two |= g.iter().any(|x| x.0 != arc.0);
+                g.push(*arc);
+            }
+            None => groups.push((vec![*arc], false)),
+        }
+    }
+    pairs
+        .iter()
+        .filter(|(_, p)| {
+            p.iter().any(|x| {
+                groups
+                    .iter()
+                    .any(|(g, two)| *two && g.iter().any(|y| y.0 == x.0 && y.1 == x.1))
+            })
+        })
+        .map(|(v, _)| *v)
+        .collect()
 }
 
 /// The turn rules once `absorbed` is joined onto `survivor` at `v` (the pin's `EdgeEndTurns`
