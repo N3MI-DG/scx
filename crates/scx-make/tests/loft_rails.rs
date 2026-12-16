@@ -1284,3 +1284,105 @@ fn a_rail_leaving_the_slab_between_two_sections_is_refused_up_front() {
         );
     }
 }
+
+/// The rectangle `x0..x1` by `y0..y1` with its corners rounded by `r`, counter-clockwise from
+/// its lowest side (SolidCraft's `sketch.rectangle.rounded`).
+fn rounded(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Segment> {
+    let p = Point2::new;
+    let arc = |cx: f64, cy: f64, start: f64| {
+        let at = |a: f64| p(cx + r * fmath::cos(a), cy + r * fmath::sin(a));
+        let quarter = core::f64::consts::FRAC_PI_2;
+        Segment::arc(p(cx, cy), at(start), at(start + quarter), Sense::Forward)
+    };
+    let pi = core::f64::consts::PI;
+    vec![
+        Segment::line(p(x0 + r, y0), p(x1 - r, y0)),
+        arc(x1 - r, y0 + r, -pi / 2.0),
+        Segment::line(p(x1, y0 + r), p(x1, y1 - r)),
+        arc(x1 - r, y1 - r, 0.0),
+        Segment::line(p(x1 - r, y1), p(x0 + r, y1)),
+        arc(x0 + r, y1 - r, pi / 2.0),
+        Segment::line(p(x0, y1 - r), p(x0, y0 + r)),
+        arc(x0 + r, y0 + r, pi),
+    ]
+}
+
+/// The polyline through `points`, of degree 1 with knots by chord length on `[0, 1]`
+/// (SolidCraft-on-scx's `rail_curve`).
+fn chorded(points: &[[f64; 3]]) -> NurbsCurve<3> {
+    let mut at = vec![0.0];
+    for w in points.windows(2) {
+        let d = Point3::from_array(w[0]).distance(Point3::from_array(w[1]));
+        at.push(at[at.len() - 1] + d);
+    }
+    let total = at[at.len() - 1];
+    let mut knots = vec![0.0];
+    knots.extend(at.iter().map(|t| t / total));
+    knots.push(1.0);
+    NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None).unwrap()
+}
+
+/// PF4820: SolidCraft's railed loft between rounded rectangles (`shell_regressions`, #18091's
+/// sections: 100 x 50 at z = 0, 120 x 70 at z = 100, corners r 5) along the parabola rails
+/// `x = +-(z^2 / 150 - 17 z / 30 + 50)` drawn as 201-point polylines, at SolidCraft's
+/// tolerance (1e-4 of the sections' box diagonal). Each of the polylines' 200 knots cuts the
+/// certificate's pieces with a node placed by the line between two wires, which slides off
+/// the rail between stations; such a piece was halved twelve deep, a projection a halving,
+/// before it kept its bound (58 506 pieces bounded, 28 368 projections; 4.4 times the pin's
+/// even-station loft). A piece with an end off its rail point now keeps its bound at once
+/// (the pin's `bound_reaching`, solidcore#25084): the same 26 wires and walls, certified
+/// within the tolerance, the rails on the walls when sampled, the volume the pin's within
+/// the tolerance over the walls' area, and the work a small fraction of what it was.
+#[test]
+fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
+    let sections = [
+        Section::new(level(0.0), rounded(-50.0, -25.0, 50.0, 25.0, 5.0)),
+        Section::new(level(100.0), rounded(-60.0, -35.0, 60.0, 35.0, 5.0)),
+    ];
+    let rail = |s: f64| {
+        let points: Vec<[f64; 3]> = (0..=200)
+            .map(|i| {
+                let z = f64::from(i) * 0.5;
+                [s * (z * z / 150.0 - 17.0 * z / 30.0 + 50.0), 0.0, z]
+            })
+            .collect();
+        chorded(&points)
+    };
+    let rails = [rail(1.0), rail(-1.0)];
+    let tolerance = 1e-4 * (120.0_f64 * 120.0 + 70.0 * 70.0 + 100.0 * 100.0).sqrt();
+    let mut cx = PlainCx::new();
+    let m = loft_rails(
+        &sections,
+        &Loft::new(),
+        &rails,
+        RailFit::Scale,
+        tol(tolerance),
+        &mut cx.cx(&Document::default()),
+    )
+    .unwrap();
+    assert_valid(&m.body);
+    assert_certified(&m, 2, tolerance);
+    assert_eq!(m.faces.certificate.wires, 26);
+    for r in &rails {
+        let off = sampled_off(&m, r, 400);
+        assert!(off <= tolerance, "{off}");
+    }
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap()).with_about(Point3::ORIGIN);
+    let v = mass(
+        &m.body,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume;
+    // The pin's (45f4a1dfd5) volume of the same loft, and its walls' area: its whole area
+    // less the two rounded rectangles.
+    let corners = (4.0 - core::f64::consts::PI) * 25.0;
+    let caps = 100.0 * 50.0 + 120.0 * 70.0 - 2.0 * corners;
+    let (pin, walls) = (427_578.748, 41_168.082 - caps);
+    assert!((v - pin).abs() <= tolerance * walls, "{v} vs {pin}");
+    // 2 887 units at PF4820 (the 58 506 pieces bounded before it alone are 20 times that).
+    assert!(cx.charged() <= 6_000, "{}", cx.charged());
+}

@@ -70,8 +70,11 @@ pub enum SpanBound {
 /// quotient bounded by its coefficients' (positive weights), and the distance by their
 /// norm. A piece whose bound is above `tol` is halved at the rail's middle parameter, the
 /// new node the rail's point there found on the surface (not trusted: the bound holds for
-/// any correspondence), at most 12 times; a piece whose rail point is itself farther than
-/// `tol` from the surface keeps its bound (no correspondence brings it within). The node is
+/// any correspondence), at most 12 times; a piece with an end farther than `tol` from its
+/// rail point (a cut placed by the line where the correspondence slides) keeps its bound,
+/// since that end stays an end of one half (the pin's `bound_reaching`, PF4820), and so
+/// does a piece whose rail point is itself farther than `tol` from the surface (no
+/// correspondence brings it within). The node is
 /// found by Newton from the line's middle; where that finds no point within `tol`, a
 /// branch and bound over the patches decides whether the rail point is farther than `tol`
 /// from the whole surface (certified lower bounds, at most 256 pieces), and only where it
@@ -306,6 +309,20 @@ impl<'a> SpanCertificate<'a> {
             let bound = segment_bound(piece, span, seg, binomials)?;
             let wide = bound.is_none_or(|b| b > tol);
             if wide && seg.depth < MAX_HALVINGS && segments < MAX_SEGMENTS {
+                // An end farther than `tol` from its rail point (a cut's node placed by the
+                // line where the correspondence slides, or a span's own node) stays an end of
+                // one half, and the distance there is the first or last coefficient of that
+                // half's bound: no halving brings it within `tol`, so the piece's bound
+                // stands (the pin's `bound_reaching`). The distance only steers: an end that
+                // does not evaluate is taken as on the rail, and the piece is halved. A piece
+                // with no bound (weights not proved positive) is halved as before.
+                if let Some(b) = bound.filter(|_| {
+                    off_rail(surface, rail, seg.uv0, seg.t0, tol)
+                        || off_rail(surface, rail, seg.uv1, seg.t1, tol)
+                }) {
+                    worst = worst.max(b);
+                    continue;
+                }
                 // The rail's middle found on the surface: the new node (the line's middle where
                 // the foot is off the surface's domain).
                 let q = rail
@@ -366,6 +383,19 @@ impl<'a> SpanCertificate<'a> {
             }
         }
         Ok(SpanBound::Bounded(Length::from_mm(worst)))
+    }
+}
+
+/// Whether the surface's point at `uv` is farther than `tol` from the rail's point at `t`
+/// (the pin's `off` in `bound_reaching`); `false` where either does not evaluate. It only
+/// steers [`SpanCertificate::bound`]'s halving, never the bound.
+fn off_rail(surface: &NurbsSurface<3>, rail: &NurbsCurve<3>, uv: Point2, t: f64, tol: f64) -> bool {
+    match (
+        surface.point(uv.to_array(), [Approach::Above; 2]),
+        rail.point(t, Approach::Above),
+    ) {
+        (Ok(s), Ok(r)) => Point3::from_array(s).distance(Point3::from_array(r)) > tol,
+        _ => false,
     }
 }
 
