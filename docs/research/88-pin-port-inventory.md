@@ -132780,3 +132780,56 @@ Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a loca
 - retries: none. sampled: none. pin-shape: none. forgone: none. solidcore bugs:
   `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
   carried bug).
+
+## PF4886 as built (12-16, area-closed-traced-1): a closed traced edge whose section a seam cuts short
+
+`scx-offset`'s `offset_faces` refused `ReplaceUnsupported::ClosedTraced` on five of pin #33543's cases where the pin
+builds the part made again: the ball of the pin, ball and ring moved ±0.5 (`curved_corners.rs`, ball of three), and the
+side of a pin whose seam the ball moves across, moved -0.2, -0.25 and -0.5 (seam pin alone). Two causes, two ports:
+
+- **A section that closes away from the vertex** (ball of three, seam -0.2): the closed edge's new curve is one traced
+  piece closing on itself, but the trace starts where a surface's seam is, not at the edge's lone vertex, so the
+  vertex's foot is mid-curve and the edge's two ends did not both land on it. The pin's
+  `whole_standalone_closed_edge` (`offset_geometry_creation.rs`, solidcraft#32528): a closed edge whose one vertex
+  meets no other edge keeps a closed candidate whole over its natural interval, the vertex at its start. Ported as
+  `Work::lone_closed_start` in `scx_local::replace`'s vertex placement (one edge at the vertex, closed, a traced
+  curve with no period whose ends meet within the tolerance: the vertex goes to the curve's start). The pin's
+  `runs_round_same_side` guard (a rim moved past a pole) is not ported: the draft's pcurve check refuses a loop that does
+  not close on its face; row PF4897.
+- **A section the moving face's seam cuts in two** (seam -0.25, -0.5): the side's own seam crosses the ball's new
+  meeting, so the tracer ends two pieces at the seam rim. The pin's `local_operation_for_thread` retries a refused
+  local operation as `Attempt::SeamsTurnedClear` (`clear_cone_seams`' arm for a moving face: the replaced cylinder or
+  cone turned by `shell_seams::placement` clear of its features, the given coaxial surface aligned by
+  `align_replacement`). Ported as `scx_local::replace::seams_turned_clear` with `scx_local::seams::clear_moving`
+  (`seam_room(.., Region::Features)`, `turn_seam_fitting`, the new surface's frame turned to the face's seam), only
+  after a refusal, owing `Owed::PinRetry` (RD99). `scx_brep::seam::turn_seam_fitting` writes a traced edge's pcurve by
+  the fitting writer, every fitted use proved with no raise. The pin's torus arms (`clear_torus_gap_seams`,
+  `clear_torus_rim_seams`) are not ported: row PF4897.
+
+Route evaluation: scx had no route of its own at either site (a refusal), so each is the pin's, no layering.
+
+- **Result** (probe, scx and pin 22d4cd3e4c on the same cases): all five build Solid, volumes equal to the part made
+  again (scx rel ≤ 3e-15, pin ≤ 1.2e-14): 2505.1632549071, 2193.5956380282, 3611.7999206662, 3561.1795953565,
+  3318.0331251514. Unchanged: balls ±0.5, ring of three ±0.5 and parted +0.1 build as before; parted +0.15/+0.2
+  (`Winds`, PF4853 cause 3) and +0.38/+0.42 refuse as before. The seam pin with the ring (-0.2/-0.25/-0.29, PF4887)
+  still refuses: the side's and the ball's offsets leave a gap that does not close (`GapDoesNotClose`, faces 0 and 4),
+  with the side's seam where it is or turned clear (the retry runs and is refused too), so a different cause.
+- **Tests:** `a_ball_among_three_curved_faces_offsets_to_the_part_made_at_its_new_radius` and
+  `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius` (now the seam pin alone) un-ignored;
+  the ring cases split into
+  `a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius`, ignored on PF4887.
+- **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
+  profile with debug assertions on, about a third high; pin release):
+
+  | case | scx Sample | scx Prove | pin |
+  | --- | --- | --- | --- |
+  | ball of three +0.5 | 28.3G | 29.7G | 17.6G |
+  | ball of three -0.5 | not run | 22.1G | 17.0G |
+  | seam pin -0.2 | 50.1G | 72.8G | 10.5G |
+  | seam pin -0.25 (retry) | 52.3G | 78.8G | 34.1G |
+  | seam pin -0.5 (retry) | not run | 76.6G | 36.2G |
+
+  Before, all five were refusals. Refused cases that now pay the retry: the seam pin with the ring at -0.2, 3.74G ->
+  7.45G (Prove; the side turns, the second replacement is refused too). The parted pin's refusals are unchanged
+  (8.34G, 7.20G). The seam pin at -0.2 is 4.8x the pin under Sample; most of the work is interval boxes of the
+  traced section against its surfaces (`Arcs::cos_sin_at`, `eval_over`, `gap::on_arcs`), not the new code.
