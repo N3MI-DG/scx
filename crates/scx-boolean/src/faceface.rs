@@ -6096,14 +6096,19 @@ fn pairs(
         if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
             out.crossed.insert([fa, fb]);
         }
-        let mut closed = ops.closed_form_lens(
-            [sa, sb],
-            [&ua, &ub],
-            pa_acc,
-            pb_acc,
-            touched.rims(ops, Side::A, face_a, face_b),
-            lens,
-        )?;
+        // The decision site CoincideBudget (PF4645): two nets certified one surface within the
+        // pin's budget of exact work under Sample; its mark is recorded on what the pair builds.
+        let mut closed = ops
+            .closed_form_under(
+                proofs,
+                [sa, sb],
+                [&ua, &ub],
+                pa_acc,
+                pb_acc,
+                touched.rims(ops, Side::A, face_a, face_b),
+                lens,
+            )?
+            .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
         let mut welded = false;

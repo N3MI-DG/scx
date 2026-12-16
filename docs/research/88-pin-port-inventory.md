@@ -129928,6 +129928,77 @@ Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_s
 - `revolve_joined` changes meaning: it used to take the options; callers that passed the default now call `revolve_arcs_joined`. The adapter's `route/profiles.rs` `revolve_curves` calls `revolve_joined` without the options (swap-time doc, sc-911 G6).
 - Tests: scx-make `revolve_options` (both entries on a circle of arcs: walls, check, Pappus volume, `revolve` the same body as `revolve_arcs_joined`), `revolve_runs` (`joins_nothing` takes the entry), `fusion_arc`; scx-weld `fusion_cap`; scx-blend `pot_handle_round` (calls `revolve`, the same body).
 - Cost: no op change (the same plan, the flag now an enum). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4645 slice 2 as built (12-16, lens-regress-1): the boolean's coincidence question as the pin asks it (#31553, #32774)
+
+**Pin route.** At pin 1d20f9686b, `base_coincidence_check` asks `certify_nurbs_full_coincidence_cancellable`, the yes/no question `BooleanQuestion`. It differs from the plain certificate in five ways:
+1. Four floating point probes of the overlap (`fp_map_has_point_mismatch`, #31553) with no knot limit. They defer a map as the exact point mismatch does.
+2. A knot bound of 16384 for the raw witnesses (`MAX_RAW_WITNESS_KNOTS_BOOLEAN`); the plain certificate uses 256.
+3. `stop_at_mismatch`: the first cell that is not identical answers `None`, so no partial certificate and no peel products.
+4. A floating per-cell disproof before each exact restriction (`fp_cell_clearly_apart`).
+5. `ExactWork`: at most `MAX_EXACT_WORK` (16384) units, one per Bézier piece decomposed and one per cell restricted, then the boolean falls back to its tolerance checks. The pin also polls a cancellation per unit.
+
+**Port.** scx asks only the boolean's question, so items 2 and 3 apply on every route:
+- `MAX_RAW_WITNESS_KNOTS` is 16384.
+- `exact_certify_with_map` returns `None` at the first non-identical cell. The partial-certificate step (the products formed before the pin's peel) is gone, and `Coincidence::all_overlap_identical` is always true.
+
+Items 1 and 4 are certified witnesses in every mode, with no fork and no Owed code:
+- `raw_map_probes_apart` is the pin's four probes. Each pair is enclosed by the interval de Boor (`eval_raw_interval_point`) through the exact map's enclosed coefficients, and is apart past the pin's tolerance.
+- `cell_apart` is the pin's midpoint gap. The midpoint is rounded to a double and checked inside the exact cell, then both surfaces are enclosed there. The pin's floating test of the pieces' boxes is not moved (not certified).
+- Both share `points_apart` with slice 1's grid disproof.
+
+Item 5 is the decision site `CoincideBudget` (Owed code 59, class decision; doc `cert/owed/CoincideBudget.md`):
+- `coincide::within_budget` is the pin's budgeted check, within its 16384 units (`Work`; once a charge is refused, every later one is too). Under Sample the fork asks it first (`fork_decision_when`): a pair within the budget is answered as Prove answers it, with no mark. Only a pair past the budget takes the Sample arm (`coincide::sampled::spent`: not certified, marked).
+- `coincide::full` is the Prove arm, with no budget; Prove never runs the budgeted check.
+- The fork is in `scx_ssi::analytic::intersect_lens_under`. It runs only where a NURBS pair reaches the certificate (`lens_by` takes the certifier).
+- scx-boolean's face pairs (`faceface::pairs`, through `Operands::closed_form_under`) record the mark in `FaceFace::decided`. Both peer profiles (Sweep1 and the thicken-skin timeout) reach the certificate only through this site.
+- The other `closed_form` sites (points, build, reading, planes, weld) keep the certified route with no budget. They have no `Proofs` in hand, and no profile shows them.
+- The cancellation is not moved: scx's lens has no stop.
+
+Why only past the budget: a first build forked every NURBS pair, so under Sample every such pair carried a `CoincideBudget` mark even where the budget changed nothing. On a pair whose edge already owed `CoincidentPatches`, the mark joined over that debt (PF3627 D), and `curved_walls_that_coincide_over_part_of_each_under_sample` (two regions, Subtract swapped) caught it.
+
+`find_exact_piece_covering` starts its scan at the last piece found. The answer is the pin's, because the pieces partition the domain. A net of n pieces is now read in about n comparisons rather than n²/2, which brought Prove on a 17k-piece pair from 36 s to 16-27 s.
+
+**Rows.** These ledger rows are mapped in this slice:
+- `ExactWork::charge`
+- `fp_map_has_point_mismatch`
+- `fp_cell_clearly_apart` (partial: box test)
+- `certify_nurbs_full_coincidence_cancellable` (partial: cancellation)
+- `full_coincidence_map`
+- `exact_certify_with_map`
+- `raw_map_has_point_mismatch`
+- `raw_dihedral_fp_mismatch`
+
+These are the post-pin changes of PF4495 (#31553, #32774); with slice 1 (LRG1) PF4495 is done.
+
+**Costs.** Sweep1 of `hell.sc` (the peer's capture `boolean-c870acc50820`, 48-face body minus a swept tool) was timed with `sc_calls --reps 5`, best of three alternating rounds, pinned to one core on a shared host:
+
+| build | Sample | Prove |
+|---|---:|---:|
+| base (da4e21d288) | 2949 ms | 4426 ms |
+| slice 1 (LRG1) | 382 ms | 1771 ms |
+| slice 2 | 374 ms | 1727 ms |
+| pin v0.64 (peer) | 600 ms | 600 ms |
+
+Prove's remaining time is outside the certificate; Prove-path perf is tier L.
+
+The thicken-skin case (the peer's capture `boolean-295065d7aebe`, the Union of two coincident twin vanes, 10 + 10 faces, run in Prove; it timed out at 300 s inside a SolidCraft test at gate 928) was timed with `sc_calls --reps 1` on the same host: base 84861 ms, slice 1 (LRG1) 15861 ms, slice 2 1079 ms. Prove never reaches the budget, so slice 2's gain there is the stop at the first non-identical cell, the per-cell witness and the hinted piece lookup. The pin was not timed on this case.
+
+**Census.** sc-calls (1833 cases) under Sample and under Prove, base da4e21d288 against slice 2: the same verdicts in both modes (1832 pass; `blend_with-edc6f5e1f6cf` fails on both, unchanged). No builds lost.
+
+Tests:
+- `the_exact_work_budget_answers_not_certified_once_spent`: a saddle and its knot-refined twin certify on exactly 5 units (3 pieces and 2 cells); 4 units and 2 units answer not certified.
+- `the_probes_and_the_cell_witness_disprove_only_surfaces_apart`.
+- Twin `scx-ssi::analytic::coincide_budget_tests::a_coincidence_past_the_budget_is_read_by_the_general_method_under_sample`: a 75x75 saddle and its refined twin, 16875 pieces. Prove certifies with no mark; Sample does not certify and is marked.
+- Two pin tests now assert no partial certificate (`partial_coincidence_c2_peel_fixture_...`, `interior_exact_overlap_survives_different_face_corners`). They still check that neither qualifies as full.
+
+Hand-back lines:
+- retries: none.
+- slow-downs: none measured.
+- sampled: CoincideBudget (prove+sample).
+- pin-shape: none.
+- forgone: the pin's pieces-box test in `fp_cell_clearly_apart` (not certified) and the cancellation poll.
+- solidcore bugs: none.
 ## PF4655 as built (12-16, area-sc911-knots-2): a rational spline past a conic reaches the sketch as a proved cubic
 
 **What failed.** SolidCraft gate 911, group G13, test 49 `a_free_form_edge_projects_as_one_spline_with_its_own_knots`: a 40 x 20 x 10 box, its four upright edges rounded G2 5, the bottom face's edges projected into a sketch and the profile extruded 10. The prism came out 7784.348 where the pin gives 7785.398163398 (the rounded box). scx's G2 section is an exact rational Bézier of degree 7 (`Section::Smooth { G2, EqualArea }`); the pin's is SMLib's polynomial cubic B-spline. `projected_edge` handed the degree-7 rational to the sketch; SolidCraft's `exact_segs` (`Nurbs::segs`) holds a rational span only as a conic, so it fell back to `Sketch::segs`, 24 chords per span, and the prism lost 1.05 mm3.
