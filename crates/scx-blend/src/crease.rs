@@ -2491,8 +2491,16 @@ fn section(
         // there are refused as the trace refuses them
         match (law, walls.iter().any(Option::is_some)) {
             (None, true) => {
-                match crate::chamfer_section::measured(body, edge, &reading, wedge, size, |_| None)
-                {
+                match crate::chamfer_section::measured(
+                    body,
+                    edge,
+                    &reading,
+                    wedge,
+                    size,
+                    |_| None,
+                    budget,
+                    cx.stop,
+                ) {
                     Ok((Some(c), _)) => crate::size::AtWedge {
                         size: scx_surface::blend::Size::Offsets(c.offsets.map(Length::from_mm)),
                         offsets: c.offsets,
