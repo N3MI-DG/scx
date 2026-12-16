@@ -1475,24 +1475,40 @@ The elbows' pairs are apart, so the descent finds no point and costs its few ste
 
 **Ideas left:** the 729 pairs neither met nor halved apart take more than half the halving tries left; halving them is wasted whenever their trial answers them, but which pairs those are is not known before the trial.
 
-### An oblique skin within thousandths of the fold limit (PF4863, scx-make sweep clearance, 2026-12-16)
+### An oblique skin within thousandths of the fold limit (PF4863, scx-paths sweep, 2026-12-16)
 
-scx `area-hairpin-refuse-1` against solidcore 45f4a1dfd5 and scx main 42b33ac0e7. Counts are
-user-mode instructions on one pinned core, op only. The scx probe ran in the dev profile
-(optimised, with debug assertions on) and the pin's probe in release. The figures and the probes
-are in docs/research/88, "PF2848 as built".
+Resolved by `area-half-turn-1` (PF4864 and PF4863), against solidcore 45f4a1dfd5 and scx main
+fd34ec727c. Counts are user-mode instructions on one pinned core, op only (the probe's own
+setup subtracted), best of three. The scx probe ran in the dev profile (optimised, with debug
+assertions on) and the pin's probe in release. The figures and the probes are in
+docs/research/88, "PF4864 as built".
 
-| case (cubic spans) | pin op | scx main | scx branch | branch / pin |
-|---|---|---|---|---|
-| hairpin rho 4, q 0.99, lean 50 | 1.06e9 built | 3.35e9 refused | 6.54e9 built | 6.2 |
-| ring 350, q 0.99, lean 50 | 1.56e9 built | 6.25e9 refused | 10.29e9 built | 6.6 |
+| case (cubic spans) | pin op | scx main | area-hairpin-refuse-1 | scx branch | branch / pin |
+|---|---|---|---|---|---|
+| hairpin rho 4, q 0.99, lean 50 | 1.06e9 built | 3.35e9 refused | 6.54e9 built | 1.41e9 built | 1.33 |
+| ring 350, q 0.99, lean 50 | 1.56e9 built | 6.25e9 refused | 10.29e9 built | 2.78e9 built | 1.78 |
 
-Where it goes: `Stretches::clear_of_itself` tries 278K and 358K pairs of parts, at about 11.5K
-instructions a pair. The sections stack at `kappa R / a` 0.998, so the bent-window and
-planes-apart rules each close only a sliver. The pin skins the body and checks nothing. Main
-refused both cases when it ran out of `MOST_PAIRS`; the branch raises that cap from `1 << 15` to
-`1 << 19`. The idea left (an estimate): PF4864 proposes a certified half-turn rule for planar
-spans, settling these pairs in a few hundred rather than about 10^5.
+Three changes, in order of what they saved:
+
+- **Quarter-turn rule** (`scx-make` `sweep/clear.rs`, PF4864): a certified rule for planar
+  paths settles the self-clearance guard in 606 and 1,740 pairs, where it took 278K and 358K.
+  `MOST_PAIRS` goes back to `1 << 15`.
+- **No allocation in span evaluation** (`scx-paths` `space_path.rs`): `h_point` and the
+  hodographs ran de Casteljau through a new `Vec` at each level. Placing the stations calls them
+  about 600 times a station, through the arc-length inversion. They now work in place on a
+  fixed array, with the same sums, so every result is bitwise the same. This saved 1.27e9 on the
+  hairpin, and the probe's setup dropped from 0.16e9 to 0.06e9.
+- **Coarse curvature search first** (`scx-paths` `bend.rs`): the fold check searched each span's
+  greatest curvature to a quarter of the zone. A cubic quarter turn bending at 0.998 of the limit
+  took 1,859 enclosures, because its curvature barely changes along it. A first search to
+  `2^-13` of the limit is just as much a proof, and clears the span when its bound is under the
+  limit. Only a span it does not clear is searched again to the fine gap. This saved 0.28e9 on
+  the hairpin and 0.66e9 on the ring.
+
+**Ideas left:** what remains is about half the curvature search and half the station placement.
+`SpaceBezier::param_along` builds the length table again on every call, and bisects 60 times
+where Newton's method would take about 5. Newton would move the stations by rounding, so it
+was not done here.
 
 ### Survey: halving and the trial solve raced (survey-halving-cost-3 slice 1, 2026-12-06, SD288)
 

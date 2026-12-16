@@ -21,6 +21,11 @@
 //!   The gap is a quarter of the zone, read as a radius at the limit, so a span refused
 //!   without being proved tight reaches within a quarter of the zone of the limit, a tie at
 //!   the resolution. No sample decides: the answer is certified, and owes nothing.
+//!   The search runs first to a coarse gap, [`COARSE_GAP`] of the limit: its value plus that
+//!   gap is as much a proved bound as the fine one's, and clears the span when it is under the
+//!   limit (PF4863: a cubic quarter turn bending at 0.998 of the limit took 1,859 enclosures
+//!   to the fine gap, on a curvature that barely changes along it). Only a span the coarse
+//!   bound does not clear is searched again to the fine gap, which decides it as before.
 //!
 //! The reach is the profile's farthest point from the path at its largest scale, the same
 //! isotropic reach the exact sweep reads (a twist or a turning frame may point it any way).
@@ -40,6 +45,10 @@ use crate::fold::{Fold, SweepFold};
 use crate::path_sweep::PathSweepCause;
 use crate::point_path::PathCause;
 use crate::space_path::{PathSeg, SpaceBezier};
+
+/// The first search's gap, as a part of the curvature limit (module docs): `2^-13`, so a span
+/// bending at 0.999 of the limit is cleared without the fine search.
+const COARSE_GAP: f64 = 1.0 / 8192.0;
 
 /// What [`clear_of_bends`] found: the folds let through, and each piece's curvature bound.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,11 +120,18 @@ pub(crate) fn clear_of_bends(
             PathSeg::Bezier(b) => {
                 let curve = curve_of(&b).ok_or(PathCause::Interval)?;
                 // a quarter of the zone, as a radius at the limit
-                let gap = 0.25 * zone * limit * limit;
+                let fine = 0.25 * zone * limit * limit;
                 let over = Extent1d::new(0.0, 1.0).ok_or(PathSweepCause::Station)?;
-                let found = curve
-                    .greatest(over, Measure::Curvature, gap, budget, stop)
-                    .map_err(PathSweepCause::Bend)?;
+                let mut greatest = |gap: f64| {
+                    curve
+                        .greatest(over, Measure::Curvature, gap, budget, stop)
+                        .map_err(PathSweepCause::Bend)
+                        .map(|found| (found, gap))
+                };
+                let (found, gap) = match greatest((COARSE_GAP * limit).max(fine))? {
+                    (found, gap) if found.value + gap < limit => (found, gap),
+                    _ => greatest(fine)?,
+                };
                 most.push(found.value + gap);
                 if found.value.is_nan() || found.value + gap >= limit {
                     let jet = curve.jet::<2>(found.at, Approach::Above);

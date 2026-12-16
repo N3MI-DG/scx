@@ -132146,6 +132146,73 @@ row PF4839 (X).
 
 retries: none. sampled: none. solidcore bugs: the paperclip instance added to docs/12
 `oblique-sweep-runs-into-its-return`. pin-shape: none. forgone: the two routes above.
+## PF4864 and PF4863 as built (12-16, area-half-turn-1): the quarter-turn rule
+
+- **Case.** These are PF2848's near-fold skins: cs-review-2's hairpins and rings as cubic
+  spans, at `q = kappa R / a` 0.99, where the sections stack at `q_eff` 0.998. The guard took
+  79K to 358K pairs, about 11.5K instructions each, for 6 to 7 times the pin's cost.
+- **Rule.** This is a certified rule for planar paths, `Stretches::quarter_turn` in `scx-make`
+  `sweep/clear.rs`; the full proof is in the module docs.
+  - Set-up: the path lies in a plane with normal B. The frame turns about B, so the profile
+    normal keeps its coordinates `(a, beta, c)` in `(t, B x t, B)`. Let `gamma = atan2(beta, a)`.
+  - Statement: two sections of a stretch don't meet if `kappa R' < a` and the tangent turns
+    less than `pi/2 - |gamma|`. Here kappa is the stretch's proved greatest curvature and R' is
+    the guard's `across`.
+  - Proof: read the chord between the two sections along the bisector of their in-plane
+    directions. The terms along the section cancel, and the rest is at least
+    `(2/kappa) sin(Delta/2) cos gamma`, which is more than R' allows.
+  - Margins: the stations' slack is taken off both sides (`a - S` and `|gamma| + S`), and every
+    product is rounded outward.
+  - Review: an adversarial reviewer found the proof sound, with five points. Tangent jumps at
+    smooth joints are held within PathSkin's sampled accuracy, as the Local and Bent rules are.
+    Slack and rounding are now counted. The rule proves the sections don't meet, not that they
+    clear by the zone, and the docs say so. One smooth run is a precondition the guard already
+    holds.
+  - Wider rules checked numerically and not built: the exact limit for any monotone curve is a
+    tangent range under `pi`, at every lean, and one-signed curvature allows `pi - 2|gamma|`.
+- **Pairs.** `MOST_PAIRS` goes back to `1 << 15`.
+  - The rule settles hairpin rho 4 (theta 50) in 606 pairs, hairpin rho 1.5 (theta 70) in 1,340,
+    and ring 350 in 1,740. These took 278,175, 79,163 and 358,445.
+  - Over the 477 skin and exact cases of groups 1 to 6 (cs2_probe), against the same build
+    without the rule, 51 verdicts change, every one from refused to built. They are the q 0.99
+    cubic hairpins, rings, S and SS curves. Total pairs drop from 3.16M to 0.35M; the most for
+    one case is 23,610.
+  - The crossing paperclips and back-loops still refuse.
+  - The 4 exact-route `S rho 3 240` Y cases fail the Full check, undecided at a `RadialOrder`
+    precision. They fail the same way without the rule, so the rule did not cause them.
+- **PF4865.** At q 0.9915 (`q_eff` 0.9994), the hairpins and ring 350 now build Full-clean,
+  with volume within 6e-8, in 606, 1,342 and 1,750 pairs. At q 0.995 and 0.999, `q * 1.008`
+  passes 1 and the cubic truly folds. The fold law refuses these as `Crossing`, which is
+  correct; the pin builds them (PF4901, area-qeff-band-1).
+- **Station placement.** `h_point` and the hodographs (`scx-paths` `space_path.rs`) now run de
+  Casteljau in place, with no `Vec` at each level. The sums are the same, so results are bitwise
+  the same.
+- **Fold check.** `clear_of_bends` (`scx-paths` `bend.rs`) first searches each span's greatest
+  curvature to a gap of `2^-13` of the limit. That bound is as much a proof as the fine one.
+  Only a span it does not clear is searched again to the fine gap (a quarter of the zone).
+  - A cubic quarter turn at 0.998 of the limit took 1,859 enclosures to the fine gap.
+  - The guard's pair counts were unchanged at the coarse gap (606 and 1,740).
+- **Costs.** Measured with instructions:u on one pinned core, op only, best of three. The scx
+  probe ran in the dev profile (optimised, debug assertions on) and the pin's probe in release.
+
+  | case (skin) | pin | scx main | PF2848 | + rule | + in place | + coarse (branch) | branch / pin |
+  |---|---|---|---|---|---|---|---|
+  | hairpin rho 4 q 0.99 th 50 Z | 1.06e9 | 3.35e9 ref | 6.54e9 | 2.96e9 | 1.69e9 | 1.41e9 | 1.33 |
+  | ring 350 q 0.99 th 50 Z | 1.56e9 | 6.25e9 ref | 10.29e9 | 5.89e9 | 3.44e9 | 2.78e9 | 1.78 |
+
+  - Where the rest goes, for ring 350: 44% in the fold check's curvature search, 42% in placing
+    the stations (`param_along`'s 60-step bisection and the length table it builds on each
+    call), and 11% in the guard.
+- **Tests.** In `scx-paths`
+  `path_sweep::an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`:
+  - q 0.99 and 0.9915 build Full-clean, with volume within 1e-6;
+  - q 0.995 is refused as the fold law's `Crossing`;
+  - the paperclip still refuses.
+
+retries: none. sampled: none (the rule rests on the PathSkin model, as the Bent rule does).
+solidcore bugs: none new (true folds at q 0.995 and above are PF4901's). pin-shape: none.
+forgone: the `pi` range rule and the one-signed-curvature rule; Newton steps in `param_along`,
+because they move stations by rounding.
 ## PF4837 as built (12-16, ball-gap-1)
 
 Two r5 balls 1.778e-5 apart along x (PF2898's case, `close_balls`): under `Proofs::Sample` the union and the
