@@ -133647,3 +133647,22 @@ Built cases unchanged within 2% (the middles scan is one sorted pass); the newly
   deep, which the pin keeps, its split edge keeping the line) is lost or the piece is undecided. Reading lines as
   their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
   pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
+
+## PF4924 as built (12-16, area-shell-room-1): an inward shell refused without room names the pin's room measurement
+
+The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before an inward shell and refuses `WallLeavesNoRoom { wall, needs, deepest, unproved }` when no cavity is shown. scx refused the same shells `NoSolid` (no measurement); PR #16 (@jyviko) named a wall by bisection over whole shells (14x and 64x on the two cases), left out of its landing.
+- `scx_offset::room::shell_room`: the room test as `shell_with` asks it: `Margin::cavity_width` (ported; one zone across) with no face open, `Margin::resolution` (now `cavity_width` of ten zones, as the pin) with faces open. `search` takes the margin.
+- `scx_offset::shell::no_room`: an inward shell refused otherwise runs the test once and is refused `OffsetError::NoRoom { wall, needs, deepest }`; kept names: `WallTooThin` (names the wall that fits), `ContinuationUndefined`, defects, argument refusals (`NotSolid`, `AllOpen`, `Faces`, `ShellWhy::Shells`), cancel/exhausted. An unproved `NotShown` keeps the shell's own refusal (as `join::no_room`). Order as the pin: room, then crossing bosses, then meeting insets.
+- Route: refusal path only (the PF4474/PF4533 precedent): no shell that builds pays for the search or is refused by it. Trade-off line in coord/notes/route-tradeoffs.md.
+- Cases: PF1699 prism closed -5 / -4.5: NoSolid -> NoRoom (pin: needs 5.000005 / 4.500005, deepest 4.451516; truth inradius 100/(9+sqrt 181) = 4.4537). Ell 20x20 arm 10, 10 high, top open, -6: NoSolid -> NoRoom (pin: needs 6.00005, deepest 5.857863; truth 10 sqrt2/(1+sqrt2) = 5.8579).
+- Ledger: wall_room::shell_wall_room_of_proved, wall_room::Margin::cavity_width, ops offset::room_of_proved, ops offset::room_answer -> ported.
+- Results: scx needs equal the pin's to the bit (5.000005, 4.500005, 6.00005); deepest: prism 4.453620 (pin 4.451516, truth 4.453624), ell 5.857863 (pin the same, truth 5.857864).
+- Cost (instructions:u, op only = op run minus no-op run, best of 3, one core, test profile with debug assertions; pin: release probe, op run minus build-only run, includes its record and face pick):
+
+| case | main | branch Sample | branch Prove | PR #16 bisection | pin |
+|---|---|---|---|---|---|
+| PF1699 prism closed -5 | NoSolid 14.55M | NoRoom 149.26M | 148.14M | 237.4M (whole run) | WallLeavesNoRoom 2.995G |
+| ell top open -6 | NoSolid 6.22M | NoRoom 202.65M | 202.65M | 553.1M (whole run) | WallLeavesNoRoom 4.056G |
+
+- slow-downs: these refusals cost 10x (prism) and 33x (ell) main's, the one room search (up to 2048 samples' closest-point climbs), refusal path only (`// perf:` at `shell::no_room`); 20x under the pin. Shells that build: unchanged (the search never runs). retries: none. sampled: no new site (the room search is the PF4474 sampled search; a NotShown claims nothing and only names a refusal). pin-shape: none. solidcore bugs: none. forgone: none.
+- Tests: `shell_gist_1207::pf1699_closed_prism_past_its_room_refuses` (NoRoom, needs = wall + zone/2, deepest within 1e-2 under the inradius closed form), `offset_shell::an_ell_shells_round_its_inside_corner` (-6: NoRoom, needs = wall + 5 zones, deepest within 1e-2 under the medial-axis closed form). Pin tests: the pin's room cases are the PF4474 ports; nothing new to port.
