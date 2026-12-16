@@ -4153,22 +4153,21 @@ fn run<R: Reach>(
             .map_err(size_err)?,
     };
     // a round's setbacks only seed its first station; where the chain's wedge (a chamfer's
-    // measure, row BL54a) is not the link's own, the feet at its own wedge seed it: up front
-    // where a chain's setback lies past the link's own reach there (row PF4848), else again
-    // should the first seeds not solve (`march_run`)
+    // measure, row BL54a) is not the link's own, the seeds are the feet at whichever of the
+    // two wedges' setbacks lie nearer the edge, chosen here, up front ([`first_solved`],
+    // rows PF4848, PF4849)
     let own_nears = match (section, law, curved, m.wedge) {
         (Section::Circle, None, None, Some(wedge)) if cusp.is_none() && wedge != theta => asked
             .at_wedge(e, reading.faces, theta, section)
             .ok()
-            .map(|own| OwnSeeds {
-                nears: [(b0, own.setbacks[0]), (b1, own.setbacks[1])]
-                    .map(|(w, d)| reading.p + w * d),
-                first: at
-                    .setbacks
+            .filter(|own| {
+                own.setbacks
                     .iter()
-                    .zip(own.setbacks)
-                    .zip(at.offsets)
-                    .any(|((chain, own), r)| *chain > 2.0 * own + r),
+                    .zip(at.setbacks)
+                    .all(|(own, chain)| *own < chain)
+            })
+            .map(|own| {
+                [(b0, own.setbacks[0]), (b1, own.setbacks[1])].map(|(w, d)| reading.p + w * d)
             }),
         _ => None,
     };
@@ -6044,7 +6043,7 @@ fn first_station(
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    own: Option<OwnSeeds>,
+    own: Option<[Point3; 2]>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
@@ -6071,7 +6070,7 @@ fn first_near(
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    own: Option<OwnSeeds>,
+    own: Option<[Point3; 2]>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
@@ -6100,80 +6099,76 @@ fn first_near(
     )
 }
 
-/// The feet at a link's own wedge ([`first_solved`]): the points `nears` at its own
-/// setbacks, and whether they seed its first station up front.
-#[derive(Clone, Copy, Debug)]
-struct OwnSeeds {
-    nears: [Point3; 2],
-    first: bool,
-}
-
 /// [`first_station`]'s order of work with the station solved by `solve` (the blend, the
 /// spine parameter and the seeds).
 ///
-/// Where the link's own wedge differs from the chain's, `own` holds the points at its own
-/// setbacks. The chain's setbacks are measured at the chain's wedge (row `BL54a`), which can
-/// be far narrower than the link's. Where a chain's setback lies past the link's own reach
-/// there (twice its own setback and the offset, as WR-609's reach), its point is off any
-/// ball the link holds, and the own points seed the station up front (row PF4848): on the
-/// knife-tip loop with the sphere's seam at 90 degrees, the chain's 4-degree wedge set them
-/// 164 mm off at r 6, and the short link's first station took the ball mirrored across
-/// the sphere, a whole run on the wrong branch. The pin seeds at the
-/// edge's own point (`seed_guesses`). Otherwise the chain's seeds go first, and the own
-/// points seed the station again where they find none (an existing retry, row PF4849).
+/// Where the link's own wedge differs from the chain's and its setbacks lie nearer the
+/// edge than the chain's on both sides, `own` holds the points at its own setbacks and the
+/// station is seeded at their feet; otherwise at `seeds`, the feet at the chain's setbacks.
+/// The choice is made up front, from the two readings, and a station not found from the
+/// chosen seeds is refused (row PF4849: the own feet were tried again where the chain's
+/// found none, a retry the pin does not have). The pin seeds at the edge's own point
+/// (`fillet_solver::edge_section`, `seed_guesses`), with no second seed; in scx's solver that
+/// seed builds none of the knife-tip loop's eight cases (row PF4848), so the nearer of the
+/// two setback readings stands in for it. The chain's setbacks are measured at the chain's
+/// wedge (row `BL54a`): where that is far narrower than the link's they lie far off its
+/// balls (the knife-tip loop's 4-degree wedge set them 164 mm off at r 6, and the short
+/// link took the ball mirrored across the sphere), and where it is wider than the link's,
+/// as the peg's front edge run on up the concave arc's round, the link's own setbacks are
+/// the farther and its station is not found from them.
+///
+/// The own feet are taken in the period of the chain's (a torus's seam: their foot read
+/// one period off sent 31207's march across the seam's copy, `trace_stalled`).
 #[allow(clippy::too_many_arguments)]
 fn first_solved<S>(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    own: Option<OwnSeeds>,
+    own: Option<[Point3; 2]>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
     solve: impl Fn(&Blend, f64, [Point2; 2]) -> Result<S, StationError>,
 ) -> Result<S, TraceError> {
     let e = tracer.edge;
-    let feet = |nears: [Point3; 2], budget: &mut Budget| {
-        let mut at = seeds;
-        for ((s, near), slot) in tracer.blend.supports().iter().zip(nears).zip(&mut at) {
+    let mut first = seeds;
+    if let Some(nears) = own {
+        let each = tracer.blend.supports().iter().zip(nears).zip(reading.faces);
+        for (((s, near), face), slot) in each.zip(&mut first) {
             budget.charge(1)?;
-            match s.surface().invert(near, Some(*slot), None, budget, stop) {
-                Ok(f) => *slot = f.foot().at,
-                Err(_) => return Ok(None),
-            }
-        }
-        Ok::<_, TraceError>(Some(at))
-    };
-    let first = match own.filter(|o| o.first) {
-        Some(o) => feet(o.nears, budget)?.unwrap_or(seeds),
-        None => seeds,
-    };
-    budget.charge(1)?;
-    match solve(&tracer.blend, tm, first) {
-        Ok(first) => Ok(first),
-        Err(cause) => {
-            // no section found at all: a ball wider than a face by its definition is named
-            // (the pin's `ball_wider_than_a_face_along_the_edge`)
-            let refused = match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size) {
-                Some((face, offset, fits, sampled)) => TraceError::TooTight {
-                    edge: e,
-                    face,
-                    offset,
-                    fits,
-                    sampled,
-                },
-                None => TraceError::Station { edge: e, cause },
+            let foot = s
+                .surface()
+                .invert(near, Some(*slot), None, budget, stop)
+                .map_err(|_| TraceError::NoFoot { edge: e, face })?
+                .foot()
+                .at;
+            let d = s.surface().domain();
+            let near_period = |x: f64, at: f64, period: Option<f64>| match period {
+                Some(q) if q > 0.0 => x - ((x - at) / q).round() * q,
+                _ => x,
             };
-            let Some(o) = own.filter(|o| !o.first) else {
-                return Err(refused);
-            };
-            let Some(again) = feet(o.nears, budget)? else {
-                return Err(refused);
-            };
-            solve(&tracer.blend, tm, again).map_err(|_| refused)
+            *slot = Point2::new(
+                near_period(foot.x, slot.x, d.u.period()),
+                near_period(foot.y, slot.y, d.v.period()),
+            );
         }
     }
+    budget.charge(1)?;
+    solve(&tracer.blend, tm, first).map_err(|cause| {
+        // no section found at all: a ball wider than a face by its definition is named
+        // (the pin's `ball_wider_than_a_face_along_the_edge`)
+        match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size) {
+            Some((face, offset, fits, sampled)) => TraceError::TooTight {
+                edge: e,
+                face,
+                offset,
+                fits,
+                sampled,
+            },
+            None => TraceError::Station { edge: e, cause },
+        }
+    })
 }
 
 /// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
