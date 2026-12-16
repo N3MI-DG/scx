@@ -451,6 +451,47 @@ fn assert_faceted(soup: &[[Point3; 3]], truth: f64, faces: Option<usize>) -> Rec
     r
 }
 
+/// SolidCraft's `a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets` (PF4610):
+/// a 2 x 2 square with a 12-gon hole of radius 1.02 (corners at 15 deg + k 30 deg), 3 high.
+/// The hole's flats lie 1.02 cos 15 deg = 0.98524 from the centre, 0.0148 inside the walls,
+/// and its fitted circle crosses them, so it is no extrusion. Cut at the flats as shoulders,
+/// the corner slabs end on a slanted cut ([`NotParts::SlantedCut`]) and are not prisms: the
+/// mesh is faceted, its flats exactly, volume (4 - 6 x 1.02^2 sin 30 deg) x 3.
+#[test]
+fn a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets() {
+    let corner = |i: usize| {
+        let a = (i as f64 + 0.5) * TAU / 12.0;
+        [1.02 * cos(a), 1.02 * sin(a)]
+    };
+    let hole: Vec<Seg> = (0..12)
+        .rev()
+        .map(|i| line(corner((i + 1) % 12), corner(i)))
+        .collect();
+    let (mesh, _) = tessellated(
+        &[vec![rect([-1.0, -1.0], [1.0, 1.0]), hole]],
+        &frames()[0],
+        3.0,
+    );
+    let r = rebuild(&mesh);
+    assert!(
+        matches!(r.form, Form::Faceted { .. }),
+        "not faceted: {:?}",
+        r.form
+    );
+    proven(&r);
+    assert_sound(&r, &mesh);
+    // The 16 walls are one face each; each cap's annulus can come out as two faces (the
+    // growth's no-pinch rule meets itself round the annulus, PF4610 note), so 18 to 20.
+    let faces = r.body.faces().len();
+    assert!((18..=20).contains(&faces), "{faces} faces");
+    let truth = (4.0 - 6.0 * 1.02 * 1.02 * sin(PI / 6.0)) * 3.0;
+    let v = faceted_volume(&r.body).unwrap();
+    assert!(
+        (v - truth).abs() <= 1e-9 * truth,
+        "volume {v}, truth {truth}"
+    );
+}
+
 #[test]
 fn radial_damage_past_the_fit_is_faceted() {
     let mut soup = stepped(96, &TWO_STEPS);
