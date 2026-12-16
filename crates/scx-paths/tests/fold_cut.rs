@@ -93,7 +93,8 @@ fn rim(body: &Brep) -> Vec<PathSeg> {
     rim_halves(body).concat()
 }
 
-/// The hole's top rim's two half ellipses, the first starting at (A, 0, H).
+/// The hole's top rim's two half ellipses, end to end, the first starting at (A, 0, H) when
+/// the rim is cut there.
 fn rim_halves(body: &Brep) -> Vec<Vec<PathSeg>> {
     let mut halves: Vec<Vec<PathSeg>> = body
         .edges()
@@ -116,6 +117,11 @@ fn rim_halves(body: &Brep) -> Vec<Vec<PathSeg>> {
         (end(&halves[0]) - start(&halves[1])).length() < 1e-9,
         "the halves do not meet"
     );
+    // by geometry, not by the edges' order: the first half starts at (A, 0, H) where one does
+    // (a rim cut at the major axis)
+    if (start(&halves[1]) - Point3::new(A, 0.0, H)).length() < 1e-9 {
+        halves.swap(0, 1);
+    }
     halves
 }
 
