@@ -9,7 +9,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
-use scx_num::units::Resolution;
+use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -320,4 +320,58 @@ fn walls_of_one_ellipse_traced_both_ways_share_a_region() {
             }
         },
     );
+}
+
+/// A patch cut from a degree-7 sheet near its end, its net rounded by the cut (row PF4718,
+/// a notch a hair from a folded sheet's seam): one region, not the fitted form's empty answer,
+/// in both orders.
+#[test]
+fn a_patch_cut_from_a_sheet_shares_a_region_with_it() {
+    let section: [[f64; 2]; 8] = [
+        [0.0, 0.0],
+        [1.5, 0.8],
+        [3.0, -0.6],
+        [4.5, 1.1],
+        [6.0, -0.4],
+        [7.5, 0.9],
+        [9.0, -0.2],
+        [10.0, 0.5],
+    ];
+    let mut points = Vec::new();
+    for [x, z] in section {
+        for j in 0..4 {
+            points.push([x, 5.0 * f64::from(j) / 3.0, z]);
+        }
+    }
+    let sheet = NurbsSurface::new(
+        KnotVector::new(7, [[0.0; 8], [1.0; 8]].concat()).unwrap(),
+        KnotVector::new(3, [[0.0; 4], [5.0; 4]].concat()).unwrap(),
+        Net::new(8, 4, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let ae = Extent2d::from_bounds(0.0, 0.0, 1.0, 5.0).unwrap();
+    let be = Extent2d::from_bounds(0.99, 0.5, 0.999_999_76, 4.5).unwrap();
+    let cut = sheet.restrict(&be).unwrap();
+    let (a, b) = (
+        Surface::Nurbs(Arc::new(sheet)),
+        Surface::Nurbs(Arc::new(cut)),
+    );
+    for [(p, pe), (q, qe)] in [[(&a, &ae), (&b, &be)], [(&b, &be), (&a, &ae)]] {
+        let (t, owed) = intersect_sampled(
+            p,
+            pe,
+            q,
+            qe,
+            [Accuracy::new(mm(TOL)).unwrap(); 2],
+            Resolution::new(mm(TOL)).unwrap(),
+            mm(1e-3),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(owed, Some(Owed::CoincidentPatches));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        assert_eq!(t.coincident.len(), 1, "{t:?}");
+    }
 }

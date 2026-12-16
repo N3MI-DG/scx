@@ -973,16 +973,50 @@ fn read_draft(draft: &Draft, face: FaceId, zone: f64) -> Result<FaceRead, SeamEr
 }
 
 /// Whether `curve` is a circle about `frame`'s axis: its centre on it, its plane square
-/// to it, within `reach`.
+/// to it, within `reach` ([`circle_about`]).
 fn about_axis(curve: &Curve, frame: &Frame, reach: f64) -> bool {
-    let Curve::Circle(c) = curve else {
-        return false;
+    circle_about(curve, frame, reach).is_some()
+}
+
+/// The circle about `frame`'s axis that `curve`, an edge of a face of revolution about that
+/// axis, runs on: its height along the axis and its radius. A circle whose centre lies on the
+/// axis and whose plane is square to it, within `reach`; or a NURBS curve with positive
+/// weights whose control points stand within `reach` of one plane square to the axis (row
+/// `PF4669`: a rim kept as the exact rational circle a Boolean copied, the pin's merge
+/// copying edge curves as they are). Such a curve lies in that slab (the strong convex hull
+/// property), and on the face's surface within its accuracy, whose section by a plane square
+/// to its axis is circles about the axis; the curve is connected, so it runs on one of them,
+/// whose radius its start gives. `None` for any other curve.
+fn circle_about(curve: &Curve, frame: &Frame, reach: f64) -> Option<(f64, f64)> {
+    let (o, z) = (frame.origin(), frame.z().as_vec());
+    let radial = |p: Point3| {
+        let w = p - o;
+        (w - z * w.dot(z)).length()
     };
-    let z = frame.z().as_vec();
-    let w = c.frame().origin() - frame.origin();
-    let off = (w - z * w.dot(z)).length();
-    let tilt = c.frame().z().as_vec().cross(z).length() * c.radius().mm();
-    off <= reach && tilt <= reach
+    match curve {
+        Curve::Circle(c) => {
+            let off = radial(c.frame().origin());
+            let tilt = c.frame().z().as_vec().cross(z).length() * c.radius().mm();
+            (off <= reach && tilt <= reach)
+                .then(|| ((c.frame().origin() - o).dot(z), c.radius().mm()))
+        }
+        Curve::Nurbs(n) => {
+            if n.weights().is_some_and(|w| w.iter().any(|&w| !(w > 0.0))) {
+                return None;
+            }
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &[x, y, h] in n.points() {
+                let t = (Point3::new(x, y, h) - o).dot(z);
+                lo = lo.min(t);
+                hi = hi.max(t);
+            }
+            let start = curve.point(n.domain().min());
+            let radius = radial(start);
+            (hi - lo <= reach && radius > reach && radius.is_finite())
+                .then_some((0.5 * (lo + hi), radius))
+        }
+        _ => None,
+    }
 }
 
 /// A face's edges sorted for the turn: its seam edges in `u`, the closed circles about the
@@ -1072,23 +1106,22 @@ fn partner<'r>(
         return None;
     }
     let reach = arc.reach.max(other.reach);
-    let (
-        EdgeShape::Curve {
-            curve: ca @ Curve::Circle(a),
-            ..
-        },
-        EdgeShape::Curve {
-            curve: cb @ Curve::Circle(b),
-            ..
-        },
-    ) = (&arc.shape, &other.shape)
+    let (EdgeShape::Curve { curve: ca, .. }, EdgeShape::Curve { curve: cb, .. }) =
+        (&arc.shape, &other.shape)
     else {
         return None;
     };
-    let one = about_axis(ca, frame, reach)
-        && about_axis(cb, frame, reach)
-        && (a.frame().origin() - b.frame().origin()).length() <= reach
-        && (a.radius().mm() - b.radius().mm()).abs() <= reach;
+    // Two circles, or two NURBS curves on one circle about the axis (row `PF4669`).
+    if matches!(ca, Curve::Circle(_)) != matches!(cb, Curve::Circle(_)) {
+        return None;
+    }
+    let (Some((ha, ra)), Some((hb, rb))) = (
+        circle_about(ca, frame, reach),
+        circle_about(cb, frame, reach),
+    ) else {
+        return None;
+    };
+    let one = (ha - hb).abs() <= reach && (ra - rb).abs() <= reach;
     one.then_some((other, v))
 }
 
@@ -2005,6 +2038,21 @@ fn moves(
                 .find(|(w, _, _)| *w == v)
                 .is_some_and(|&(_, _, to)| (curve.point(t) - to).length() <= e.reach)
         };
+        if let Curve::Nurbs(n) = curve {
+            // Row `PF4669`: a rim the Boolean kept as a NURBS curve on its circle about the
+            // axis, as the pin's merge copies an edge's curve.
+            let moved = nurbs_rim_moved(read, frame, lay, e, n, *interval, &vertices, &affine)
+                .ok_or_else(|| shape_err(e.id))?;
+            edges.push((e.id, e.shape.clone(), moved));
+            if let Some(v) = draft.edge(e.id) {
+                for f in v.fins() {
+                    if f.face != face && !neighbours.contains(&f.face) {
+                        neighbours.push(f.face);
+                    }
+                }
+            }
+            continue;
+        }
         let (lo, hi) = (interval.min(), interval.max());
         let (at, t, iv) = if e.ends[0] == e.ends[1] {
             // The circle runs with or against the axis: try both shifts, keep the one that
@@ -2051,6 +2099,116 @@ fn moves(
         }
     }
     Ok((edges, vertices, neighbours))
+}
+
+/// The work a NURBS rim's inversion of the seam's new end may take ([`nurbs_rim_moved`]):
+/// the bound the closed B-spline's rim joins take (`spline::JOIN_FIT_WORK`).
+const RIM_INVERT_WORK: u64 = 1_000_000;
+
+/// The parameter of `curve` over `over` at `p`: the foot of `p` inside `over` within `reach`
+/// of it, and more than `reach` from either end. `None` where `p` is off the curve, at or
+/// past an end, or the search runs out of its work ([`RIM_INVERT_WORK`]).
+fn nurbs_at(curve: &Curve, over: Extent1d, p: Point3, reach: f64) -> Option<f64> {
+    let (mut budget, stop) = (Budget::new(RIM_INVERT_WORK), Stop::new());
+    let inv = curve
+        .invert_within(p, Some(&over), &mut budget, &stop)
+        .ok()?;
+    let scx_num::invert::Inversion::Inside(foot) = inv else {
+        return None;
+    };
+    let inside = foot.distance <= reach
+        && (curve.point(over.min()) - p).length() > reach
+        && (curve.point(over.max()) - p).length() > reach;
+    inside.then_some(foot.at)
+}
+
+/// A rim of `lay` that is a NURBS curve `n` over `interval` on its circle about the axis,
+/// moved with the seam (row `PF4669`), as the pin's `turn_seam` leaves it: its
+/// `complete_merged_face_seam` splits the rim where the turned seam meets it, and
+/// `delete_topological_vertex_joining` joins the two pieces at the vertex the seam left.
+/// - A closed rim (both ends at the seam's vertex) is turned rigidly about the axis with the
+///   vertex: a circle about the axis turned about it is the same point set, started at the
+///   turned vertex (the split and the join, done at once).
+/// - An arc of a broken rim, its end at the moved vertex `v` between it and its [`partner`],
+///   is cut back to the turned vertex where that lies on it, or run on along the partner's
+///   piece from `v` to it ([`NurbsCurve::joined`](scx_nurbs::NurbsCurve::joined), the joint a
+///   knot of full multiplicity). The turned vertex must lie on one of the two, inside it by
+///   more than the reach from either end.
+///
+/// The moved edge's shape, its interval the new curve's domain; `None` where the rim is
+/// neither, the turned vertex lies on neither arc, or a cut or join refuses.
+#[allow(clippy::too_many_arguments)]
+fn nurbs_rim_moved(
+    read: &FaceRead,
+    frame: &Frame,
+    lay: &Layout,
+    e: &FaceEdge,
+    n: &scx_nurbs::NurbsCurve<3>,
+    interval: Extent1d,
+    vertices: &[(VertexId, Point3, Point3)],
+    affine: &Affine,
+) -> Option<EdgeShape> {
+    let to = |v: VertexId| {
+        vertices
+            .iter()
+            .find(|(w, _, _)| *w == v)
+            .map(|&(_, _, to)| to)
+    };
+    if e.ends[0] == e.ends[1] {
+        let to = to(e.ends[0])?;
+        let (c, shift) = Curve::Nurbs(n.clone().into()).transformed(affine).ok()?;
+        let iv = shift.extent(interval)?;
+        return ((c.point(iv.min()) - to).length() <= e.reach).then_some(EdgeShape::Curve {
+            curve: c,
+            interval: iv,
+        });
+    }
+    let (other, v) = partner(read, frame, lay, e)?;
+    let p = to(v)?;
+    let EdgeShape::Curve {
+        curve: Curve::Nurbs(m),
+        interval: over,
+    } = &other.shape
+    else {
+        return None;
+    };
+    let reach = e.reach.max(other.reach);
+    let own = n.trimmed(interval).ok()?;
+    let theirs = m.trimmed(*over).ok()?;
+    // `own` and `theirs` run as a chain far -> v -> far: `own` ending at `v`, `theirs`
+    // leaving it.
+    let own_ends_at_v = e.ends[1] == v;
+    let theirs_leaves_v = other.ends[0] == v;
+    let chain_own = if own_ends_at_v { own } else { own.reversed() };
+    let chain_theirs = if theirs_leaves_v {
+        theirs
+    } else {
+        theirs.reversed()
+    };
+    let on = |c: &scx_nurbs::NurbsCurve<3>| {
+        nurbs_at(&Curve::Nurbs(c.clone().into()), c.domain(), p, reach)
+    };
+    let chain_new = if let Some(t) = on(&chain_own) {
+        // The turned vertex lies on this arc: cut back to it.
+        chain_own.split(t).ok()?.0
+    } else {
+        // On the partner: run on along its piece from `v` to it.
+        let t = on(&chain_theirs)?;
+        let piece = chain_theirs.split(t).ok()?.0;
+        chain_own.joined(&piece, reach).ok()?
+    };
+    let new = if own_ends_at_v {
+        chain_new
+    } else {
+        chain_new.reversed()
+    };
+    let iv = new.domain();
+    let curve = Curve::Nurbs(new.into());
+    let landed = if own_ends_at_v { iv.max() } else { iv.min() };
+    ((curve.point(landed) - p).length() <= reach).then_some(EdgeShape::Curve {
+        curve,
+        interval: iv,
+    })
 }
 
 /// Why [`turn_back`] keeps a face's turned seam, decided before anything is written.

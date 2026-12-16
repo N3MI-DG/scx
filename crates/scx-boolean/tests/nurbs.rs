@@ -711,7 +711,9 @@ fn slits(f: &scx_brep::Face<'_>) -> usize {
 /// `PF872b`: a closed net with no period is one surface on both sides of its seam, and the seam
 /// is no edge inside a merged face. Two bodies on a pipe of radius 5, its wall one such net with
 /// its seam along `+x` or turned off every axis, each united with a block standing in its top:
-/// - the half about the seam, whose wall is two faces that meet only there, stays two;
+/// - the half about the seam, whose wall is two faces that meet only there, stays two (by
+///   default; once the Boolean reads the wall as its cylinder, `PF4669`, the merge across the
+///   operand's edges joins them over the seam);
 /// - the whole pipe with its wall split by two planes, a closed ring of pieces all on the net,
 ///   becomes one wall again with the seam in its loop once each way, where the merge across
 ///   the operand's own edges is asked (`PF1686`); by default its pieces stay apart.
@@ -750,9 +752,11 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
                 .unwrap()
                 .body;
         }
+        // The wall's faces, on the net or (PF4669) on the cylinder a Boolean reads it as, as the
+        // pin's merge copies each kept face through `CopyAndAddAnalytics`.
         let on_net = |b: &Brep| {
             b.faces()
-                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Cylinder(_)))
                 .map(|f| slits(&f))
                 .collect::<Vec<_>>()
         };
@@ -766,7 +770,11 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         .unwrap()
         .body;
         for (name, body, want, wall, faces) in [
-            ("half", &half, 125.0 * PI + 4.0, vec![0, 0], 10),
+            // PF4669: the half's two wall pieces are on the one cylinder the Boolean reads
+            // the net as, a periodic surface, so the merge across the operands' edges joins
+            // them over the seam into one face (a half turn, no slit): 9 faces, the volume
+            // unchanged. By default they stay apart, as the pin keeps them (`kept` above).
+            ("half", &half, 125.0 * PI + 4.0, vec![0], 9),
             ("ring", &ring, 250.0 * PI + 4.0, vec![1], 8),
         ] {
             for (a, b) in [(body, &boss), (&boss, body)] {

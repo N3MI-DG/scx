@@ -440,9 +440,32 @@ fn nurbs_part(big: f64, r: f64) -> Brep {
         .map_err(|u| u.cause)
         .unwrap()
         .0;
-    with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
+    let joined = with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
         .unwrap()
-        .body
+        .body;
+    // The Boolean writes a NURBS wall that is its cylinder as that cylinder (row PF4669, the
+    // pin's merge copy `copy_and_add_analytics`), so the boss's wall, the one cylinder of
+    // radius `r`, is turned into its exact NURBS image again after it (periodic, closed across
+    // its seam), pcurves fitted: the column these tests read.
+    let wall = joined
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9))
+        .unwrap();
+    let id = wall.id();
+    let image =
+        Arc::new(wall.surface().to_nurbs(&wall.uv_box().unwrap()).unwrap()).with_smooth_periods();
+    let doc = Document::default();
+    let mut d = joined.clone().into_draft();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(image);
+    d.write_pcurves_fitting(
+        id,
+        &doc,
+        scx_brep::op::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
 /// [`nurbs_part`] with its column's edges on the top one closed NURBS curve, the circle's

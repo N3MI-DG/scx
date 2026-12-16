@@ -1,0 +1,219 @@
+// Derived from solidcore `solidcore/crates/solidcore/src/boolean/merge/p2.rs` (the merge's
+// face copy, `copy_face_surface` in later solidcore) and
+// `solidcore/crates/solidcore/src/nurbs/b_spline_surface/p2.rs`
+// (`BSplineSurface::copy_and_add_analytics`) at commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// Upstream record (verbatim from those files): Upstream: `source/SMLib/src/SmMerge.cpp`,
+// `source/SMLib/inc/SmMerge.h`. Upstream: `source/SMLib/src/SmBSplineSurface.cpp`,
+// `source/SMLib/inc/SmBSplineSurface.h`.
+// Changes: the face's loops are written again on the analytic surface (scx's analytic kinds
+// hold no net, so the net's uv is not theirs); a face whose loops cannot be written exactly or
+// by a proved fit with no raise keeps its net, where the pin keeps the copy whose
+// parameterisation is not the analytic's. Errors are typed.
+
+//! The result's NURBS faces that are a plane, a cone (or cylinder) or a sphere, written as
+//! that surface (row `PF4669`, the pin's `CopyAndAddAnalytics` at the merge's face copy).
+//!
+//! The pin copies every face its Boolean keeps through `copy_face_surface`, which reads a
+//! B-spline face as the analytic surface it is (a plane, then a cone, sphere, surface of
+//! revolution or extrusion) and takes it where that surface gives the net's points at the
+//! net's parameters. So a loft's wall between two coaxial circles, a rational net of degree 1
+//! across two rows, comes out of any Boolean as its cone, and a body cut once counts that
+//! face as a cone.
+//!
+//! Here each NURBS face of the result whose net has a kind's structure (the pin's recognisers
+//! read that structure first) is read by [`scx_surface::recognize_kinds`] over the net's whole
+//! domain, within the result's zone (the pin's `same_parameterization` bound):
+//! - a **plane**: a net of degree 1 both ways on two rows each, a rectangle (the pin's plane
+//!   test: perpendicular derivatives at the corners, the net its affine parametrisation);
+//! - a **cone or cylinder**: rational, of degree 1 on two rows one way and 2 the other (the
+//!   pin's `Cone::is_nurb_surface_cone`);
+//! - a **sphere**: rational, of degree 2 both ways (`Sphere::is_nurb_surface_sphere`).
+//!
+//! The face's loops are then written on the analytic surface ([`Draft::fitted_loops`]: exact
+//! pcurves where they exist, else a fit); a face whose fit is not proved or raises an edge
+//! keeps its net, decided before the face is changed. A surface of revolution or of extrusion
+//! the pin also reads is not read here (scx writes those as procedural surfaces from their
+//! definitions, and no net is read back as one): those faces keep their nets.
+
+use scx_brep::op::Proofs;
+use scx_brep::{Document, Draft, EdgeId, FaceId, FitCause, PcurveWriteError};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::frame::Sense;
+use scx_num::units::Accuracy;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Cone, Cylinder, RecognizeKinds, Surface, SurfaceError, recognize_kinds};
+
+use crate::error::BooleanError;
+
+/// Each NURBS face of `draft` that is a plane, cone, cylinder or sphere, written as that surface
+/// with its loops written again on it.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop; nothing else (a face not read or not written keeps its
+/// net).
+pub(crate) fn add(
+    draft: &mut Draft,
+    doc: Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let Some(acc) = Accuracy::new(doc.resolution().zone()) else {
+        return Ok(());
+    };
+    let faces: Vec<FaceId> = draft.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        stop.check()?;
+        let Some(view) = draft.face(f) else {
+            continue;
+        };
+        let Some(found) = read(view.surface(), acc, budget, stop)? else {
+            continue;
+        };
+        let loops: Vec<Vec<(EdgeId, Sense)>> = view
+            .record()
+            .loops
+            .iter()
+            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+            .collect();
+        let written = match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
+            Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
+            Err(PcurveWriteError::Fit {
+                cause: FitCause::Exhausted(x),
+                ..
+            }) => return Err(BooleanError::of_budget(x)),
+            Err(PcurveWriteError::Fit {
+                cause: FitCause::Stopped,
+                ..
+            }) => return Err(BooleanError::Cancelled),
+            Ok(_) | Err(_) => continue,
+        };
+        draft.edit_face(f, |r| {
+            r.surface = found;
+            r.loops = written;
+        });
+    }
+    Ok(())
+}
+
+/// The analytic surface a Boolean writes `surface` as ([`add`]): for a NURBS surface whose net
+/// has a plane's, cone's (or cylinder's) or sphere's structure and is that surface over its
+/// whole domain within `res`'s zone, the surface (a cone or cylinder with its seam at the net's
+/// first corner); `None` for any other. A caller that compares a Boolean's result faces with a
+/// NURBS surface it handed in reads that surface as the Boolean wrote it.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+pub fn analytic_reading(
+    surface: &Surface,
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, BooleanError> {
+    let Some(acc) = Accuracy::new(res.zone()) else {
+        return Ok(None);
+    };
+    read(surface, acc, budget, stop)
+}
+
+/// [`analytic_reading`] within `acc`.
+fn read(
+    surface: &Surface,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, BooleanError> {
+    let Surface::Nurbs(net) = surface else {
+        return Ok(None);
+    };
+    let Some(kinds) = structure(net) else {
+        return Ok(None);
+    };
+    let found = match recognize_kinds(surface, &net.domain(), acc, kinds, budget, stop) {
+        Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r.surface,
+        Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+        Ok(_) | Err(_) => return Ok(None),
+    };
+    Ok(kind_kept(kinds, &found).then(|| at_net_seam(found, net)))
+}
+
+/// The kinds `net`'s structure may be, as the pin's recognisers read it before any geometry:
+/// a bilinear patch on four points a plane, a rational net of degree 1 on two rows one way and
+/// 2 the other a cone or cylinder, a rational net of degree 2 both ways a sphere. `None` for any
+/// other net.
+fn structure(net: &NurbsSurface<3>) -> Option<RecognizeKinds> {
+    let (du, dv) = (net.degree(ParamAxis::U), net.degree(ParamAxis::V));
+    let (nu, nv) = (net.points().nrows(), net.points().ncols());
+    if !net.is_rational() && (du, dv, nu, nv) == (1, 1, 2, 2) {
+        return square_corners(net).then_some(RecognizeKinds::Plane);
+    }
+    if !net.is_rational() {
+        return None;
+    }
+    let ruled = (du == 1 && nu == 2 && dv == 2) || (dv == 1 && nv == 2 && du == 2);
+    if ruled {
+        return Some(RecognizeKinds::All);
+    }
+    (du == 2 && dv == 2).then_some(RecognizeKinds::UpToCylinder)
+}
+
+/// Whether a bilinear patch's first derivatives are square at its corners `(0, 0)` and
+/// `(1, 1)`, within the pin's angle of `1e-4` degrees (`IsNurbSurfacePlane`): a rectangle, whose
+/// plane's parameterisation is the patch's.
+fn square_corners(net: &NurbsSurface<3>) -> bool {
+    let at = |i: usize, j: usize| {
+        net.points()
+            .get(i, j)
+            .map(|&[x, y, z]| Point3::new(x, y, z))
+    };
+    let (Some(p00), Some(p01), Some(p10), Some(p11)) = (at(0, 0), at(0, 1), at(1, 0), at(1, 1))
+    else {
+        return false;
+    };
+    // The cosine of an angle within 1e-4 degrees of square.
+    let tol = scx_num::fmath::sin(1e-4_f64.to_radians());
+    let square = |a: Vec3, b: Vec3| {
+        let n = a.length() * b.length();
+        n > 0.0 && a.dot(b).abs() <= tol * n
+    };
+    square(p10 - p00, p01 - p00) && square(p11 - p01, p11 - p10)
+}
+
+/// `found`, a cone or cylinder turned about its axis so its seam (its frame's x axis) runs
+/// through the net's first corner: where the net's own seam is, as the pin's analytic keeps the
+/// net's parameterisation. The point set is the same, so the bound is. Any other surface, or a
+/// corner on the axis, as it is.
+fn at_net_seam(found: Surface, net: &NurbsSurface<3>) -> Surface {
+    let Some(&[x, y, z]) = net.points().get(0, 0) else {
+        return found;
+    };
+    let corner = Point3::new(x, y, z);
+    let turned = |f: &Frame| Frame::new(f.origin(), f.z().as_vec(), corner - f.origin());
+    match &found {
+        Surface::Cylinder(c) => turned(c.frame())
+            .and_then(|f| Cylinder::new(f, c.radius(), c.sense()).ok())
+            .map_or(found, Surface::Cylinder),
+        Surface::Cone(c) => turned(c.frame())
+            .and_then(|f| Cone::new(f, c.radius(), c.half_angle(), c.sense()).ok())
+            .map_or(found, Surface::Cone),
+        _ => found,
+    }
+}
+
+/// Whether `found` is a kind the structure read stands for: a plane for the bilinear patch;
+/// a cone or cylinder for the ruled net (the pin refuses the flat annulus a ruled net between
+/// coplanar circles is, and a torus or sphere has no such net); a sphere for the net of degree
+/// 2 both ways.
+const fn kind_kept(kinds: RecognizeKinds, found: &Surface) -> bool {
+    match kinds {
+        RecognizeKinds::Plane => matches!(found, Surface::Plane(_)),
+        RecognizeKinds::All => matches!(found, Surface::Cone(_) | Surface::Cylinder(_)),
+        RecognizeKinds::UpToCylinder => matches!(found, Surface::Sphere(_)),
+        _ => false,
+    }
+}

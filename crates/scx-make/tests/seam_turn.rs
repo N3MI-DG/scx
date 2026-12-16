@@ -935,7 +935,9 @@ fn a_closed_spline_walls_seam_is_not_slid_past_its_arcs() {
 /// off the floor onto the top rim's arc at its new place, as a cone's seam leaves a dip. The
 /// body stays valid with the same measures and its seam clear; the turn back carries the
 /// end back to the floor and joins the rim's arc again: the input's ids and measures, the
-/// seam on the floor. [`Region::Loops`] still refuses such a face.
+/// seam on the floor. [`Region::Loops`] still refuses such a face. Since `PF4669` the closed
+/// wall is read as its cylinder by the notch Boolean, and a seam in the middle of a notch
+/// floor (the notch at 0) is clear where it is, as on the analytic cylinder.
 #[test]
 fn a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back() {
     lifts_onto_the_rim_and_back(false);
@@ -965,10 +967,39 @@ fn lifts_onto_the_rim_and_back(extruded: bool) {
             "{what}"
         );
         let room = seam_room(&b, face, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+        if !extruded && at.contains(&0.0) {
+            // PF4669: the notch Boolean reads the closed wall as its cylinder, so the room is
+            // the cylinder's: a seam in the middle third of the notch, the floor's two arcs a
+            // broken rim it may slide along, is clear where it is, as on the analytic
+            // cylinder notched alike (the same angles; the gap within 1e-4 of a turn, the
+            // hulls' margins being the zone in mm on radii 5 and 10).
+            let (c, cf) = notched(&at);
+            let cyl =
+                seam_room(&c, cf, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+            match (&room, &cyl) {
+                (SeamRoom::Clear { gap: a }, SeamRoom::Clear { gap: b }) => assert!(
+                    (a.start() - b.start()).abs() < 1e-4 && (a.width() - b.width()).abs() < 1e-4,
+                    "{what}: {room:?} {cyl:?}"
+                ),
+                _ => panic!("{what}: {room:?} {cyl:?}"),
+            }
+            continue;
+        }
         assert!(matches!(room, SeamRoom::Turn { .. }), "{what}: {room:?}");
         let mut d = b.edit();
         let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
-        assert!(t.lifted() && t.slid() && !t.carried_whole(), "{what}");
+        // The closed wall turns as the analytic cylinder notched alike does (`PF4669`): the
+        // floor's arcs are a broken rim there, so its seam end slides along them.
+        let want = if extruded {
+            (true, true, false)
+        } else {
+            let (c, cf) = notched(&at);
+            let r = seam_room(&c, cf, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let mut dc = c.edit();
+            let tc = turn_seam(&mut dc, cf, &r, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            (tc.lifted(), tc.slid(), tc.carried_whole())
+        };
+        assert_eq!((t.lifted(), t.slid(), t.carried_whole()), want, "{what}");
         let (turned, _) = d
             .finish_checking_all(&doc())
             .unwrap_or_else(|u| panic!("{what}: {}", u.cause));

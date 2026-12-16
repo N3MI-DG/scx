@@ -1788,6 +1788,9 @@ fn selected(
         .filter(|(_, k)| !near.contains(&(k.side, k.of)))
         .map(|(&f, _)| f)
         .collect();
+    // PF4669: each kept NURBS face that is a plane, cone or sphere is written as it, as the
+    // pin's merge copies every face through `CopyAndAddAnalytics` ([`crate::analytics`]).
+    crate::analytics::add(&mut m.draft, doc, m.proofs, budget, stop)?;
     // PF801: every stage has decided on the loops as written; the result's uses meeting at
     // a vertex that records an accuracy now end at one uv, as the pin trims each pcurve
     // to the vertex.

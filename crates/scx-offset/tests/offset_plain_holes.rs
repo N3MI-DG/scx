@@ -334,21 +334,19 @@ fn frustum_with_nurbs_hole(c: f64) -> Brep {
         .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
         .map(scx_brep::Face::id)
         .collect();
-    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
-    let mut d = drill.edit();
-    for &f in &side {
-        let face = drill.face(f).unwrap();
-        let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
-        d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(n).with_smooth_periods());
-    }
-    for &f in &side {
-        d.write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
-            .unwrap();
-    }
-    let drill = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let drill = as_nurbs(&drill, &side);
     let body = with_cx(|cx| boolean(&rounded, &drill, BooleanOp::Subtract, cx))
         .unwrap()
         .body;
+    // The Boolean writes a NURBS wall that is its cylinder as that cylinder (row PF4669, the
+    // pin's merge copy `copy_and_add_analytics`), so the hole's wall, the one cylinder of
+    // radius 0.12, is turned into its NURBS image again after it: the face these tests read.
+    let wall: Vec<FaceId> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(s) if (s.radius().mm() - 0.12).abs() < 1e-9))
+        .map(scx_brep::Face::id)
+        .collect();
+    let body = as_nurbs(&body, &wall);
     assert_eq!(class(&body), Class::Solid, "c {c}: the drilled frustum");
     assert_eq!(
         body.faces()
@@ -358,6 +356,23 @@ fn frustum_with_nurbs_hole(c: f64) -> Brep {
         "c {c}: the hole's wall is NURBS"
     );
     body
+}
+
+/// `body` with the faces `faces` turned into the exact NURBS images of their surfaces
+/// (periodic where closed, as scx makes and reads every closed NURBS face), pcurves fitted.
+fn as_nurbs(body: &Brep, faces: &[FaceId]) -> Brep {
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let mut d = body.edit();
+    for &f in faces {
+        let face = body.face(f).unwrap();
+        let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(n).with_smooth_periods());
+    }
+    for &f in faces {
+        d.write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
 /// PF1841 with a NURBS bore: the frustum's hole at x = 0.50, clear of the round, its wall a

@@ -162,7 +162,9 @@ fn near_coplanar_fronts_merge_as_two_planes_do() {
         for (x, y) in [(&a, &b), (&b, &a)] {
             let u = run(x, y, BooleanOp::Union);
             assert_eq!(u.faces().count() == 6, one, "dy {dy}: {:?}", counts(&u));
-            assert_eq!(splines(&u) == 0, one, "dy {dy}");
+            // PF4669: merged or apart, the patch is a rectangle the pin's face copy reads as
+            // its plane (`IsNurbSurfacePlane`), so no face of the union is a spline.
+            assert_eq!(splines(&u), 0, "dy {dy}");
             near(volume(&u), 1500.0 + 50.0 * dy, 1e-6 + 100.0 * dy.min(1e-5));
         }
     }
@@ -211,7 +213,8 @@ fn a_slightly_tilted_patch_stays_apart() {
         for (a, b) in [(&l, &r), (&r, &l)] {
             let u = run(a, b, BooleanOp::Union);
             assert_eq!(counts(&u), [7, 15, 10], "t {t}");
-            assert_eq!(splines(&u), 1, "t {t}");
+            // The patch, apart, is a rectangle: written as its own plane (PF4669).
+            assert_eq!(splines(&u), 0, "t {t}");
             near(volume(&u), 2000.0 + 50.0 * t, 1e-8);
         }
     }
@@ -227,7 +230,8 @@ fn material_on_opposite_sides_stays_apart() {
     for (a, b) in [(&patch, &below), (&below, &patch)] {
         let u = run(a, b, BooleanOp::Union);
         assert_eq!(u.faces().count(), 12);
-        assert_eq!(splines(&u), 1);
+        // The patch, apart, is a rectangle: written as its own plane (PF4669).
+        assert_eq!(splines(&u), 0);
         near(volume(&u), 2000.0, 1e-8);
     }
 }
@@ -274,7 +278,8 @@ fn an_operands_own_edge_stays() {
     let behind = slab([2.0, 8.0], [10.0, 15.0]);
     for (a, b) in [(&own, &behind), (&behind, &own)] {
         let u = run(a, b, BooleanOp::Union);
-        assert_eq!(splines(&u), 1);
+        // The patch, apart, is a rectangle: written as its own plane (PF4669).
+        assert_eq!(splines(&u), 0);
         assert_eq!(u.faces().filter(|f| on_y(*f, 0.0)).count(), 2);
         near(volume(&u), 1300.0, 1e-8);
     }

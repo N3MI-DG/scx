@@ -42,7 +42,7 @@ use scx_brep::OnSurface;
 
 /// The farthest an end is continued, as a share of its end span as given (the pin's
 /// `MAX_EXTENSION`).
-pub(super) const MAX_EXTENSION: f64 = 0.05;
+pub(super) const MAX_EXTENSION: f64 = 0.1;
 
 /// An edge of a face that the gap pass found off it: its entity, id, curve, interval and gap
 /// (mm).
