@@ -895,18 +895,55 @@ fn replace_placed(
     // (the pin's `clear_sphere_poles`); the placement is kept.
     let placed = crate::seams::poles::clear(body, with, replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = match crate::seams::clear(body, with, replaced, cx) {
-        None => replace_parting(body, with, known, cx)?,
-        Some(cleared) => {
-            let (done, touched) = replace_parting(&cleared.body, with, known, cx)?;
-            (crate::seams::back(cleared, done, cx), touched)
+    let first = match crate::seams::clear(body, with, replaced, cx) {
+        None => replace_parting(body, with, known, cx),
+        Some(cleared) => replace_parting(&cleared.body, with, known, cx)
+            .map(|(done, touched)| (crate::seams::back(cleared, done, cx), touched)),
+    };
+    let (done, touched) = match first {
+        Err(refused @ (LocalError::Refused(_) | LocalError::Unsupported(_))) => {
+            seams_turned_clear(body, with, replaced, known, cx)?.ok_or(refused)?
         }
+        other => other?,
     };
     let Some((_, first)) = placed else {
         return Ok((done, touched));
     };
     let changes = first.then(done.changes, &done.body, |o| o);
     Ok((Done::new(done.body, changes, done.report), touched))
+}
+
+/// A replacement made and the faces whose loops were met again ([`replace_parting`]).
+type Parted = (Done<Replaced>, BTreeSet<FaceId>);
+
+/// The pin's own retry of a refused replacement (`local_operation_for_thread`, its
+/// `Attempt::SeamsTurnedClear` after `Attempt::AsGiven`; row PF4886, retry RD99): the replaced
+/// cylinders and cones turned clear of their loops' features, their new surfaces with them
+/// ([`crate::seams::clear_moving`]), and the replacement run again on that body. A closed
+/// section that a moved face's seam cuts in two (a pin whose seam a ball moves across) is then
+/// found whole. `None` where no replaced face turns or the second try is refused too (the
+/// first refusal stands); a result it builds owes [`Owed::PinRetry`]. A stop is passed on.
+/// The pin's torus arms (`clear_torus_gap_seams` round the axis, `clear_torus_rim_seams`) and
+/// its open-band cone arm are not ported here (ledger: partial; row PF4897).
+/// perf: a refused replacement whose replaced cylinders or cones turn pays one more seam
+/// placement per such face and a second replacement.
+fn seams_turned_clear(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Parted>, LocalError> {
+    let Some((cleared, aligned)) = crate::seams::clear_moving(body, with, replaced, cx) else {
+        return Ok(None);
+    };
+    let (done, touched) = match replace_parting(&cleared.body, &aligned, known, cx) {
+        Ok(made) => made,
+        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    cx.scratch.owe(Owed::PinRetry, None);
+    Ok(Some((crate::seams::back(cleared, done, cx), touched)))
 }
 
 /// [`replace_open`] past its seam step. A touch of a replaced face whose walls do not meet
@@ -1226,7 +1263,8 @@ fn replace_core(
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
-        open: std::mem::take(&mut known.open),
+        // kept for another run (the seams' second try, `seams_turned_clear`)
+        open: known.open.clone(),
         inverts: known.inverts,
         cut: BTreeSet::new(),
         wide: BTreeMap::new(),
@@ -4231,9 +4269,18 @@ impl Work<'_, '_> {
             Some(p) => p,
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
-            // point there.
+            // point there. The lone vertex of a closed edge, on a traced section that closes
+            // on itself with no period, goes to where the section closes: the edge is the
+            // whole section, end to end (the pin's `whole_standalone_closed_edge`,
+            // solidcraft#32528: a closed edge whose one vertex meets no other edge has no
+            // neighbour to pin its vertex, and keeps any closed candidate whole over its
+            // natural interval; row PF4886, a section a surface's seam starts away from the
+            // old vertex).
             None => match (all.as_slice(), cands.first()) {
                 ([_, _], Some((3, c, _, _))) => {
+                    if let Some(shut) = self.lone_closed_start(vx, c) {
+                        return self.placed(shut, &all);
+                    }
                     let t = self
                         .feet
                         .invert(c, old, None, self.budget, self.stop)?
@@ -4245,6 +4292,30 @@ impl Work<'_, '_> {
             },
         };
         self.placed(p, &all)
+    }
+
+    /// Where traced section `c` closes on itself, for vertex `vx` whose one edge is closed
+    /// on it: the start of `c`'s domain, where `c` has no period and its two ends are one
+    /// place within the tolerance ([`closure`]); `None` for any other vertex or curve. The
+    /// pin's `whole_standalone_closed_edge` (`offset_geometry_creation.rs`, solidcraft#32528)
+    /// also asks that the curve run round the same side of each face's uv as the edge did
+    /// (`runs_round_same_side`, a rim moved past a pole; row PF4897): [`Self::edge`]'s pcurves are
+    /// written on the faces' new surfaces after it, and the draft's check refuses a loop that
+    /// does not close on its face.
+    fn lone_closed_start(
+        &self,
+        vx: scx_brep::Vertex<'_, scx_brep::Finished>,
+        c: &Curve,
+    ) -> Option<Point3> {
+        let mut edges = vx.edges();
+        let (Some(e), None) = (edges.next(), edges.next()) else {
+            return None;
+        };
+        let [v0, v1] = e.ends();
+        if v0 != v1 || c.domain().period().is_some() {
+            return None;
+        }
+        closure(c, self.tol).map(|d| c.point(d.min()))
     }
 
     /// The point a touch of a replaced face at vertex `v` is kept at, where its walls meet
