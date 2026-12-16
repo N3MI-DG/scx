@@ -1259,7 +1259,10 @@ fn follow<K>(
         }
         let done = made.done;
         gate(&done.body, cx)?;
-        Done::new(moved, changes, report).then(done.kind())
+        let new: Vec<FaceId> = done.changes.faces.created.iter().map(|(f, _)| *f).collect();
+        let mut out = Done::new(moved, changes, report).then(done.kind());
+        restore(body, carried, &new, &mut out);
+        out
     };
     out.settle(cx.scratch, mark);
     // A picked round whose new radius is under the resolution, or under the least its new
@@ -1275,6 +1278,103 @@ fn follow<K>(
         }
     }
     Ok(out)
+}
+
+/// The lineage of the blends made again (the pin's `OffsetFacesExecutive::restore`, step 6 of
+/// `OffsetFaces`, row PF4601): each face of `new` (the faces the reblend made, in `out`'s body)
+/// beside both supports of a blend of `carried` is that blend made again, the first such blend
+/// in `carried`'s order; its edges stand for the blend's old ones: an edge across a support for
+/// the blend's rails on that support, one with the face on both sides for its seam, and one
+/// across another face for its end edges across that face (or, between two blends made again,
+/// for the end edges where those two blends met). `out` is the whole edit from `body`: only the
+/// origins of the faces and edges it made are rewritten, so a reference to the old blend or its
+/// edges finds the new ones, as the pin's tags carry it. A face beside no carried blend's two
+/// supports (a corner patch) keeps what the blend gave it.
+fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K>) {
+    let final_body = &out.body;
+    let changes = &out.changes;
+    // where each face of `body` went, among the faces the reblend did not make
+    let now = |f: FaceId| -> Vec<FaceId> {
+        changes
+            .faces
+            .kept(f)
+            .into_iter()
+            .filter(|g| !new.contains(g) && final_body.face(*g).is_some())
+            .collect()
+    };
+    // the faces across edge `e` of `b` from face `f`
+    let across = |b: &Brep, e: EdgeId, f: FaceId| -> Vec<FaceId> {
+        b.edge(e).map_or_else(Vec::new, |e| {
+            e.fins().map(|n| n.face).filter(|&g| g != f).collect()
+        })
+    };
+    // each new face with the carried blend it is
+    let mut faces: Vec<(FaceId, &Carried)> = Vec::new();
+    for &f in new {
+        let Some(face) = final_body.face(f) else {
+            continue;
+        };
+        let beside: BTreeSet<FaceId> = face
+            .uses()
+            .flat_map(|u| across(final_body, u.edge().id(), f))
+            .collect();
+        let found = carried.iter().find(|c| {
+            c.supports
+                .iter()
+                .all(|&s| now(s).iter().any(|g| beside.contains(g)))
+        });
+        if let Some(c) = found {
+            faces.push((f, c));
+        }
+    }
+    let mut edges: Vec<(EdgeId, Vec<EdgeId>)> = Vec::new();
+    for &(f, c) in &faces {
+        let Some(old) = body.face(c.face) else {
+            continue;
+        };
+        let Some(face) = final_body.face(f) else {
+            continue;
+        };
+        for u in face.uses() {
+            let e = u.edge().id();
+            let others = across(final_body, e, f);
+            let olds: Vec<EdgeId> = old
+                .uses()
+                .map(|u| u.edge().id())
+                .filter(|&o| {
+                    let was = across(body, o, c.face);
+                    match (others.as_slice(), was.as_slice()) {
+                        // the seam for the seam
+                        ([], []) => true,
+                        ([g], [h]) => {
+                            // the end edge where two blends made again met
+                            match faces.iter().find(|(n, _)| n == g) {
+                                Some((_, other)) => *h == other.face,
+                                // a rail for the rail on the same support, an end edge for
+                                // the end edge on the same face
+                                None => now(*h).contains(g),
+                            }
+                        }
+                        _ => false,
+                    }
+                })
+                .collect();
+            if !olds.is_empty() && !edges.iter().any(|(x, _)| *x == e) {
+                edges.push((e, olds));
+            }
+        }
+    }
+    let changes = &mut out.changes;
+    for (f, origins) in &mut changes.faces.created {
+        if let Some((_, c)) = faces.iter().find(|(n, _)| n == f) {
+            *origins = scx_brep::Origins::new(vec![Origin::Face(c.face)]);
+        }
+    }
+    for (e, origins) in &mut changes.edges.created {
+        if let Some((_, olds)) = edges.iter().find(|(x, _)| x == e) {
+            *origins = scx_brep::Origins::new(olds.iter().map(|&o| Origin::Edge(o)).collect());
+        }
+    }
 }
 
 /// The edges of `moved` between the two faces that taking the blends off `body` made: several

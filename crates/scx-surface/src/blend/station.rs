@@ -576,7 +576,18 @@ pub(super) enum Miss {
 /// NURBS support's interior knot line (the test ends there, as on any box its system has
 /// no enclosure for).
 pub(super) fn over_met(blend: &Blend, ts: Ivl, side: Approach, x: [f64; 4]) -> Result<Over, Miss> {
-    let value = system_over(blend, ts, side, x).ok_or(Miss::NoBox)?;
+    over_met_on(blend, ts, side, x, OFF_LINES)
+}
+
+/// [`over_met`] with the feet on `lines` read on their sides ([`homes_on`]).
+pub(super) fn over_met_on(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    x: [f64; 4],
+    lines: Lines,
+) -> Result<Over, Miss> {
+    let value = system_over_on(blend, ts, side, x, lines).ok_or(Miss::NoBox)?;
     let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
@@ -593,6 +604,113 @@ pub(super) fn over_met(blend: &Blend, ts: Ivl, side: Approach, x: [f64; 4]) -> R
         region: proof.region,
         columns,
     })
+}
+
+/// Where each foot of a station stands on a knot line of its NURBS support and which piece
+/// it is read on there (the pin's `sm_FeetOnKnots`, row PF4559): per support, per axis
+/// (`u`, `v`), the line's knot and the side, `None` off a line. [`OFF_LINES`] reads every
+/// foot from its own piece, from above at a line, as [`in_piece`] does.
+pub(super) type Lines = [[Option<(Approach, f64)>; 2]; 2];
+
+/// [`Lines`] with no foot on a line.
+pub(super) const OFF_LINES: Lines = [[None; 2]; 2];
+
+/// A support's patch home: the point, the side its knot spans are taken from where it lies
+/// on a knot line ([`Patch::at_from`]), and along which axes it stands on a line its piece
+/// is read on past ([`breaks::leaves_piece_on`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Home {
+    pub(super) at: Point2,
+    pub(super) sides: [Approach; 2],
+    pub(super) on_line: [bool; 2],
+}
+
+impl Home {
+    /// The patch of `s` homed here.
+    pub(super) fn patch(self, s: &Surface) -> Option<Patch<'_>> {
+        Patch::at_from(s, self.at, self.sides)
+    }
+
+    /// Whether the box `u x v` lies in this home's piece of `s` ([`in_piece`]), read on past
+    /// the line it stands on.
+    pub(super) fn holds(self, s: &Surface, u: Ivl, v: Ivl) -> bool {
+        !breaks::leaves_piece_on(s, self.at, Point2::new(u.lo, v.lo), self.on_line)
+            && !breaks::leaves_piece_on(s, self.at, Point2::new(u.hi, v.hi), self.on_line)
+    }
+}
+
+/// The two supports' homes for the feet's parameters `x`, each foot on a line of `lines`
+/// moved onto it and read on its side.
+pub(super) fn homes_on(x: [f64; 4], lines: Lines) -> [Home; 2] {
+    let [p, q] = uvs(x);
+    let [l1, l2] = lines;
+    [(p, l1), (q, l2)].map(|(at, l)| {
+        let [lu, lv] = l;
+        let pick = |c: f64, line: Option<(Approach, f64)>| line.map_or(c, |(_, k)| k);
+        let side = |line: Option<(Approach, f64)>| line.map_or(Approach::Above, |(a, _)| a);
+        Home {
+            at: Point2::new(pick(at.x, lu), pick(at.y, lv)),
+            sides: [side(lu), side(lv)],
+            on_line: [lu.is_some(), lv.is_some()],
+        }
+    })
+}
+
+/// Which feet of the station `x` stand on a knot line of their support, and the side each is
+/// read on (the pin's `sm_FeetOnKnots`, c5b6bb7): a coordinate within the pin's margin
+/// `1e-9 (1 + |k|)` of an interior knot `k` where the support's partials to `order` differ on
+/// the line's two sides (it is `C^(p - multiplicity)` there) is taken on the piece it moves
+/// into as `t` grows (the sign of `rate`'s, the feet's derivative along `t`, read only where
+/// some foot is on such a line), or with `approach` [`Approach::Below`] the one it comes
+/// from. [`OFF_LINES`] where no foot is, or `rate` gives nothing.
+pub(super) fn feet_on_lines(
+    blend: &Blend,
+    x: [f64; 4],
+    approach: Approach,
+    order: usize,
+    rate: impl FnOnce() -> Option<[f64; 4]>,
+) -> Lines {
+    let mut on = Vec::new();
+    for (s, support) in blend.supports().iter().enumerate() {
+        let Surface::Nurbs(n) = support.surface() else {
+            continue;
+        };
+        for (c, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            let q = 2 * s + c;
+            let Some(xq) = x.get(q).copied() else {
+                continue;
+            };
+            let kv = n.knot_vector(axis);
+            let dom = kv.domain();
+            let all = kv.knots();
+            // the pin's margin, `sm_FeetOnKnots`'s
+            let near = all.iter().copied().find(|&k| {
+                k > dom.min() && k < dom.max() && (xq - k).abs() <= 1.0e-9 * (1.0 + k.abs())
+            });
+            let Some(k) = near else {
+                continue;
+            };
+            let mult = all.iter().filter(|&&kj| kj == k).count();
+            if order + mult > kv.degree() {
+                on.push((s, c, q, k));
+            }
+        }
+    }
+    if on.is_empty() {
+        return OFF_LINES;
+    }
+    let Some(dx) = rate() else {
+        return OFF_LINES;
+    };
+    let mut lines = OFF_LINES;
+    for (s, c, q, k) in on {
+        let up = (dx.get(q).copied().unwrap_or(0.0) >= 0.0) == (approach == Approach::Above);
+        let side = if up { Approach::Above } else { Approach::Below };
+        if let Some(slot) = lines.get_mut(s).and_then(|l| l.get_mut(c)) {
+            *slot = Some((side, k));
+        }
+    }
+    lines
 }
 
 /// Whether the box `u x v` lies in the piece of `s` that holds `home`: always for an
@@ -651,16 +769,40 @@ fn system_over(
     side: Approach,
     x: [f64; 4],
 ) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
+    system_over_on(blend, ts, side, x, OFF_LINES)
+}
+
+/// The station's system's Jacobian (by columns) at the point `x` and `t`, the spine read from
+/// `side`, the feet on `lines` read on their sides: `None` where it is not finite there.
+pub(super) fn columns_at(
+    blend: &Blend,
+    t: f64,
+    side: Approach,
+    x: [f64; 4],
+    lines: Lines,
+) -> Option<[[Ivl; 4]; 4]> {
+    let value = system_over_on(blend, Ivl::from(t), side, x, lines)?;
+    value(x.map(Ivl::from)).ok()?.map(|v| v.columns)
+}
+
+/// [`system_over`] with the feet on `lines` read on their sides ([`homes_on`]).
+fn system_over_on(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    x: [f64; 4],
+    lines: Lines,
+) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
     let (ci, di) = heading_over(blend, ts, side);
-    let [h1, h2] = uvs(x);
-    let (p1, p2) = (Patch::at(surfaces[0], h1)?, Patch::at(surfaces[1], h2)?);
+    let [h1, h2] = homes_on(x, lines);
+    let (p1, p2) = (h1.patch(surfaces[0])?, h2.patch(surfaces[1])?);
     Some(move |y: [Ivl; 4]| -> Tried {
         let [u1, v1, u2, v2] = y;
-        if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
+        if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
             return Err(Miss::KnotLine);
         }
         let (Some(a), Some(b)) = (p1.jet(u1, v1), p2.jet(u2, v2)) else {

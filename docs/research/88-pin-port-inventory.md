@@ -129742,6 +129742,17 @@ Sample op on the stadium sweep, CCI1 -> slice 2: r3 f0 5.695G -> 5.686G, r3 mid 
 
 Left for later slices: `simple_coincidence_checker` inside a pair, `find_additional_cc_tangent_guess`, the end test's low-degree tangent case, `CreateAnalyticCurve` for NURBS lines and arcs, and the combine phases (`decide_combine`, `cull_ranges_near_points`, `cull_spurious_points`, `classify_ranges`).
 
+## PF4559 as built (12-16)
+
+- **Cause.** A round over an extruded wall whose knot lines stand at the rim's own knots (a wall of joined Bézier pieces, the rim its top edge) has, at every knot of the spine, a foot on a knot line of its support. The net's knot there read its series through the box test, which refuses a box that crosses a knot line (`Miss::KnotLine`), so every mode fell to `sampled_knot`'s one-sided differences (PF4398). Their error, `O(h^2)`, put the rail's two pieces' derivatives `1e-10` to `2.3e-9` apart at each knot (SolidCraft keeps the knot copies there: it joins pieces only where they meet `C1` within `1e-12 (1 + size)`).
+- **Pin route ported.** The pin solves each side of a station on its own in every mode, each foot on a line read on the piece of that side: `StationSystem::solve_before` with `sm_FeetOnKnots`' sides and `sm_SidedSpan`'s spans (3bc54a4, c5b6bb7).
+  - `station::feet_on_lines` is `feet_on_knots`: the pin's margin `1e-9 (1 + |k|)`, a line skipped where the support is `C^(p - mult)` to the series order, the side from the sign of the feet's derivative along `t` (flipped for the side before). The derivative is read only where some foot is on a line.
+  - `station::Home` / `homes_on` is `sided_span`: the home moved onto the line, its spans taken from that side (`Patch::at_from`, `taylor::point`'s sides), and its piece read on past that one line (`breaks::leaves_piece_on`); any other line still refuses.
+  - `net::knot` reads both sides through `series_side` at a spine knot. Prove: the series about the box `over_met_on` proves. Sample/Defer: the same series about the point (`point_over`, the Jacobian at Newton's root, nothing enclosed), as the pin's sampled net reads its Newton series, but only where some foot stands on a knot line; elsewhere the knot is differenced as on main (a point's series stands where no box would: over `cov-fillet-exact-cylinders-touching-at-a-point-r1#3` the series at every spine knot lost the build). **Deviation from the earlier ruling** (which had Sample take the series at every such knot and drop `sampled_knot`), accepted by the coordinator 12-16: the gate is a choice from geometry made up front, not a retry, and the census needs it. Off a spine knot nothing changes.
+- **Where the series is not reached** (a Gⁿ layout over a NURBS support, which has no series), the knot keeps `sampled_knot` as on main; under Prove that fallback is main's own, under Sample it is now behind the series.
+- **Mapping.** `solve_before -> scx_surface::blend::net::knot` (whole at net knots); `sided_span -> station::homes_on` (whole); `feet_on_knots -> station::feet_on_lines` (partial: read at net knots on a spine knot only, not at every station).
+- **Proof note.** A sided box may run past its line by the box's width: the series is the sided piece's polynomial continued there, as the pin reads it. That is the pin's reading, so no Owed code (coordinator ruling).
+- **Test.** `scx-blend` `blob_rim_knots`: a seven-piece `C2` blob extruded and its top rim rounded by 2, under Prove and Sample; every rail knot meets `C1` within `1e-12`. On main it fails (Prove `1.5e-9` over 99 knots). On the PF4559 operand the rim rail's worst knot moves from `2.3e-9` to `1.2e-14` in both modes.
 ## PF4563 slice 3 as built (12-16, area-cci-sample-3): the Sample arm takes the pin's combining phases
 
 `meetings/seeded/combine.rs` ports the phases after the pin's solve, over the seeded route's points (each with the leaves it was found in) and overlaps sorted by their first parameter: `decide_combine` (with the pin's own `goes_away_between`), `cull_ranges_near_points`, `cull_spurious_points` and `classify_ranges` with `ClassifyIntersectingRangeSolution` (`Search::tangent_range`: the inside minimum by `Search::polished`, the Normalize drops by `steer_foot` with a normal test). `is_degenerate` carries from one range to the next, as the pin's. The opening's two `Minimize` drops in `decide_combine` are left out: they find a point whenever they run and are read only for a curve met with itself. Sample op on the stadium sweep, slice 2 -> 3: 5.686G -> 5.671G, 5.638G -> 5.626G, 6.494G -> 6.475G, 6.380G -> 6.366G (pin 3.95G / 4.55G / 4.03G / 4.56G); stadium answers unchanged. Difftest progress under Sample, main vs slice 3: no case changed.
@@ -130039,3 +130050,226 @@ Tests (crates/scx-surfacing/tests/sc_g19_network.rs): `a_network_whose_curves_mi
 - pin-shape: none.
 - forgone: kinks between `TANGENT_TOL` and about 1.3 times it that the pin's fit smooths over are refused (the pin builds an approximation; scx would need the pin's kink-fitting fit route).
 - solidcore bugs: none.
+## PF4610 slice 1 as built (12-16, area-sc911-mesh-1): a cut is not a wall (scx rule, no pin counterpart)
+
+**What failed.** SolidCraft's `a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets`:
+a 2 x 2 square with a 12-gon hole of radius 1.02, 3 high. The hole's flats lie 0.98524 from
+the centre, 0.0148 inside the walls. Its fitted circle crosses the walls, so the mesh is no
+extrusion. scx's shoulder parts then cut at four of the hole's flats. One corner slab
+(x in [-1, -0.985]) ended on the 60 deg cut, which leans 0.0085 across the slab, under the
+0.05 deviation. Read along x, the extrusion predicate took that face as a wall and the
+profile from the x = -1 cap dropped the sliver triangle between them (area 6.28e-5, so
+1.885e-4 over the 3 mm height, exactly the shortfall). The result had 22 planar faces at
+2.63621 against 2.6364, proven at 0.031 and valid. Every flat of the mesh is exact, so the
+faceted body is the exact answer, and that is what SolidCraft expects.
+
+**Why this is not a pin port.** The pin reaches the faceted body only by giving up. It cuts
+once (x = 0.985). At depth 1 it reads the big piece along z with the root's circle hints,
+which gives an r 1.02 arc crossing the walls, and the union then fails `native::is_valid`,
+so parts returns None (instrumented copy of `MR/parts.rs`). The pin's polygon extrusion
+accepts thin tapers too, so no pin rule matches scx's pieces. Ruled by the coordinator
+(option A).
+
+**Rule.** In `scx_mesh::parts`, a piece that lies in one of the cuts bounding it, with that
+cut neither square to the piece's axis (a cap) nor along it (a wall), is not taken
+(`NotParts::SlantedCut`, `slanted_cut`). The test is a triangle of the piece with every
+corner within the zone of the cut's plane and its heights along the axis spread by more
+than the zone. A cut makes its faces exactly in its plane, so the slant is the piece's own
+shape, however thin. One unit of budget per triangle per bounding cut, charged once per
+piece that is found as an extrusion.
+
+Tests: `scx-mesh/tests/reconstruct.rs::a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets`
+(faceted, proven, sound, volume (4 - 6 x 1.02^2 sin 30 deg) x 3 to 1e-9);
+`faceted.rs::a_folded_sliver_cancels_into_its_host` (SolidCraft's folded-sliver input
+builds, 5 faces, (40 - 5e-5) x 2).
+
+Faces: scx's faceted growth gives 20 faces here, not 18. Each cap's annulus comes out as
+two faces, because the no-pinch rule (`faceted::pinches`) leaves two triangles that each
+wait for the other where the growth meets itself round the annulus. That is faceted's
+seed order, not this rule; it is a follow-up for its own row.
+## PF4601 slice 1 as built (12-16, area-sc911-names-2): a blend made again after a face beside it moves is that blend
+
+**What failed.** SolidCraft gate 911, group G3 [99] (`a_reference_told_apart_by_a_face_a_blend_replaced_still_finds_its_face`): a block's top front edge rounded 2, its front offset 2 out. scx took the round off, moved the front and rounded the new edge again (`scx_offset::blends::follow`), but the new round came from the new sharp edge only, which came from nothing: SolidCraft's history read it as a new face (`F4:face:6`), so the round's name `blend(side|top)` was gone and a reference told apart through it was asked again.
+
+**Port.** The pin's `OffsetFacesExecutive::restore` (step 6 of `OffsetFaces`): every face the reblend made beside both supports of a carried blend is that blend (the first in the carried order), and its edges stand for the blend's old ones: an edge across a support for the rail on that support, an edge with the face on both sides for the seam, an edge across another face for the end edge across that face (between two blends made again, the end edge where they met). In scx this rewrites the origins of those created faces and edges in the composed `Changes` (`blends::restore`): the face is `[Face(old blend)]`, each edge `[Edge(old edge), ...]`. Geometry unchanged; a corner patch beside no carried blend's two supports keeps what scx-blend gave it. Covers every route through `follow` (offset of faces, draft with blends, thicken/shell where they follow blends).
+
+**Tests.** `reblend_lineage::a_round_made_again_beside_a_moved_face_comes_from_the_round`: the SolidCraft case (front out 2) and the pin's `moved_top_and_a_round_put_back_on_its_sharp_edge` (top up 1; "the new round stands for the old one"): the round's one heir comes from the old round only, its rails from the old rails on the same faces, its end edges from the old end edges on the same side faces. Fails on main (the heir list is empty).
+- retries: none. slow-downs: none measured; the added work is one pass over the reblend's new faces and their edges (neighbour lookups), no geometry. sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4662 slice 1 as built (12-16, area-sc911-touching-2): the pin's two scales, and answers pinched where a cut touches
+
+**What failed.** SolidCraft's planar booleans (sc-911 G9 and G10 [173]) were refused "a meet
+or a point test is undecided", and a strip 0.2 µm thin was dropped (PF4663). The pin's
+`planar_regions_boolean` uses two scales. It reads the operands' loops at the call's tolerance:
+`region_loops_with_data` closes joints within ten tolerances, and starts within ten tolerances
+are one point, but only within one tolerance inside a run of short segments (`short_runs`). It
+then builds and combines the sheets in a kernel at its fixed zone, 1e-5 (`Tolerances::default`).
+The scx adapter read and arranged at the call's tolerance (up to 3.6e-4). Two things went wrong
+at that scale. The middle of a 0.038 mm stretch 9.7e-5 off a line was on the boundary at 1e-4
+([173]). The strip was merged away ([44]). A separate cause: a cut whose tool touches the
+material at one point leaves an answer whose loop passes that vertex twice. scx kept such a
+loop only at an operand's own pinch, while the pin's brep boolean keeps the face with its loops
+meeting there ([39] a triangle's corner on a strip's edge, [43] a hole touching a notch, [46] a
+diamond cut touching a diamond hole).
+
+**Port.**
+- `Region::from_loose_drawn(region, read: Length, res: Resolution)` takes the two scales as
+  typed inputs.
+- `Region::drawn` reads at `drawn_reading(.., Reading { tol, near }, res)`: joints close at
+  `near`, and a loop splits at repeats within `near`, or within `tol` inside one short run
+  (`drawn::short_runs`, the pin's `short_runs`). `Region::drawn` keeps one scale (the zone).
+- Short segments are merged at the zone only (`without_short`), as the pin keeps any segment
+  its zone holds.
+- In `arrange_boolean`, every vertex the answer's loops pass twice is cut there and is a pinch
+  of the answer (`Region::with_pinches`), as operand pinches already were. Every such answer
+  was refused before, so no built case changes.
+- Adapter (swap-time doc, sc-911 G9): booleans read at the tolerance and arranged at
+  `Resolution::DEFAULT`.
+
+Tests:
+- `drawn_loops`: the strip under the tolerance kept at the pin's zone.
+- `pin_zone_boolean`: [173]'s two strip pairs, areas from the quadrilaterals.
+- `cut_touching_at_a_point`: [46] and [39], areas by hand (9600 − 2·50; 471.238898 − 3).
+- The pin builds all of them at the same answers (probe of the SolidCraft dumps).
+
+## PF4528 slice 1 as built (12-15, area-plate-poles-1): nets' turn side rails within the corner tolerance share one vertex
+
+**Cause.** On the leaning plate of `join_across_leaning_side_edge` (PF4403) rounded on both
+sloped top arcs, a turn of a few degrees left the two links' side rails reaching the vertical
+side edge 2.6e-5 to 3.1e-5 apart: more than scx's reach (four approximations and the runs'
+bound), so scx took the pin's bevel-gap patch (`turn::net_side_turn`, PF4342) and built
+edge 38, along the side edge 3.1e-5 long with all 11 poles inside the zone (Full
+`CurveShape InnerPoles`; Sampled `SideFaceTurn`). The pin's `adjust_concave_corner_topology`
+(`fillet_corner/p2.rs`) makes that gap only where the rails are at least the corner's
+`approx_tol_3d` apart (the least over its solvers, `TOL_FACTOR` 4 times each edge's
+accuracy); nearer, both rails stay on one `SM_FV_RAIL_X_EDGEUSE` vertex at the first
+geometry's rail crossing (`calc_rail_int_edgeuse`), the vertex's tolerance taking the
+other's gap. The pin builds 8/17/11, valid.
+
+**scx.** `turn::corner_tol` gives the pin's corner tolerance (the zone floor for
+`chain::accuracy`, as the band test reads it). Two nets on one plane support whose side rails
+are that close close (`turn::closes`, `Sides::merged`) and go through `net_mitre`, which takes
+the first rail's crossing as the one vertex and records it as the second rail's end
+(`BlendFace::ends_at`, read by `Insert::joined_foot`). Every rail end Insert moves onto a
+joined vertex now has its edges' ends covered (`cover_ends`) once they are in, sampled or not,
+since a vertex a rib's end made first can lie off a rail's moved end.
+
+**Results.** Both repros build the pin's 8/17/11. Sample is Full-clean: (3, 0.003, 0.2) V
+3984.150920639, (0.5, 0.003, 1) V 4008.180452981 (pin 3984.150948205, 4008.180541753, within
+1e-6 of the rounds' area: the mitre nets' fit). Prove builds both (main: InnerPoles, and a
+Mitre Uncertified refusal on (0.5, 0.003, 1)); the two rounds' faces stay undecided at the top
+vertex, as on main and on 6 other grid cases (PF4549, L). Over the 72-case grid
+(coord/notes/sweeps/plate-poles-1.md), no case is lost: Prove 17 Full-clean before and after,
+Sample 33 to 34. Test `join_across_leaning_side_edge::side_rails_within_the_corner_tolerance_share_one_vertex`.
+
+**Costs** (instructions:u, op only, release, one P-core; scx the example less its
+plate-only run, the pin's probe likewise; scx main from the sweep's op time):
+
+| case | scx main | scx Prove | scx Sample | pin |
+|---|---|---|---|---|
+| (3, 0.003, 0.2) | Prove 1602 ms / Sample 130 ms | 1.50 G | 0.44 G | 0.53 G |
+| (0.5, 0.003, 1) | Prove refused 2065 ms / Sample 1308 ms | 1.23 G | 0.45 G | 0.50 G |
+
+- retries: none. slow-downs: none (cheaper than main on both). sampled: the merged turn uses
+  `net_mitre`'s existing Sample arm (Owed::MitreNet, RailMeetings), no new site. pin-shape:
+  none. solidcore bugs: none.
+
+## PF4598 as built (12-15, area-plate-poles-2): the pin's rail crossing X ends the two-point mitre
+
+**Cause.** The Sample two-point mitre (`sampled::two_point_mitre`, PF4352/PF4524) traced from
+the side point toward the fitted shared rails' crossing `c`. Beside a near-tangent turn the two
+rails run together over a long stretch, so where their fits cross is ill-conditioned: on the
+leaning plate `(1, 0.01, 0.2)` `c` stood `1.2e-4` off the pin's vertex X, and plate-noends-2
+measured up to `0.0107` beside the folds. The trace toward `c`, or a rib cut at the shared row,
+missed or ended off the rails, and 18 NoEnds cases refused.
+
+**Pin.** `FilletBrep::calc_rail_int_rail_with_solvers` (`fillet_geom/p2.rs:3612`) solves X with
+both fillet solvers together (`rail_rail_intersect`): the one ball that touches the shared
+support and both rounds' other faces. It starts from the midpoint of the points twice the radius
+along each rounded edge. Where an edge is shorter than that (`past_end`, #17511), or the edges
+meet within `-0.996` (`near_tangent`), it starts from the second-order crossing
+(`second_order_rail_guess` / `rails_crossing`) instead. Otherwise it also solves from the
+second-order guess and keeps that ball only where it is another one (farther than the edges'
+largest tolerance) nearer the vertex (solidcore#3453).
+
+**scx.** `turn::rail_x`:
+- `guesses` ports the guesses as above, with arc length by Simpson's rule over the edge.
+  `closing::rails_crossing` adds the pin's closing-`None` arm beside `crossing_ahead`.
+- `ball_foot` is the constant-radius case of the joint solve: Newton on the ball's centre
+  against the three faces' feet, with `AGREE = 1e-12` and the section mitre's step count.
+  For one constant radius the two solvers' system reduces to this.
+- `two_point_mitre` traces between given points to X's feet on the two nets
+  (`two_point::between_points`) where X is read. Elsewhere it keeps main's row end.
+
+The nets part by about `5e-5` at X, so the rib's pcurves stand up to `2.8e-5` off it. Its
+record takes the certified `pcurve_edge_gap` upper end on both nets, to a hundredth of the zone,
+and both uses record it (`Rib::stands`). The pin's edge there carries `8e-5`.
+
+A section mitre that missed fell through to the intersector here at first (RD96). That
+fall-through is replaced by a route chosen up front (plate-poles-3, below): under Sample the
+pin's upright gate (`upright_round`) sends a leaning turn to the pin's trace; Prove keeps the
+section mitre first, proved or refused (the general gate drops Prove 23 -> 11,
+plate-noends-2).
+
+On `(1, 0.01, 0.2)`, X is `(-0.0037457122, 0.2000000306, 1.4999625429)`. The pin's vertex 0 is
+`(-0.0037457, 0.2000000306, 1.4999625)`, so they agree to `1e-9`. The case builds Full-clean
+at V `3952.18628`, against the pin's `3952.18631`.
+
+Grid (72 cases, base main 5c20423fb9; pin-built = valid with counts [8, ..]):
+
+| | main built / clean | branch built / clean | of the pin's 61 built |
+|---|---|---|---|
+| Prove | 29 / 17 | 29 / 17 | 28 -> 28 |
+| Sample | 36 / 34 | 58 / 55 | 33 -> 53 |
+
+There are no losses. The largest volume difference from the pin over the built cases is
+`4.4e-8` relative.
+
+Of the cases the pin refuses, Sample newly builds `(0.005, 0.001, 1)` and `(0.005, 0.01, 1)`.
+Main refused both with NoEnds. Both are Solid with only an undecided `LoopsCross` on the mitre's
+face.
+
+Eight Sample cases the pin builds still refuse:
+- seven `ViaSetback NotPlanar` at r 1, slope 0.03 to 0.1 (the same on main);
+- `(1, 0.1, 0.2)`, `Unrolled` overflow.
+
+Ported functions are in the ledger:
+- `calc_rail_int_rail_with_solvers` and `FilletSolver::rail_rail_intersect`: partial. Constant
+  radius only; `hold_end_radii` and the mates' points are not ported.
+- `second_order_rail_guess` and `rails_crossing`: ported.
+
+## PF4528 / PF4598 / PF4656 as built (12-16, area-plate-poles-3): the turn mitre's route chosen up front
+
+**Loft chamfer.** PF4528's one-vertex merge (side rails within the pin's corner tolerance)
+refused the two-circle loft's bottom-loop chamfer at 0.05 (`Corner { VertexId(0), Turn }`):
+the side rails stand 2.5e-5 apart, inside the tolerance, but the chamfer nets meet 1.5e-4 off
+the side point and no trace from it reaches them. The merge is now taken for circle-section
+rounds only; chords and chamfers keep the bevel-gap patch they built on main. Choosing by
+section kind is our rule, not the pin's: the pin builds that corner as one vertex (row
+PF4664). The pin builds the loft chamfer at 0.03, 0.05, 0.08, 0.09 and 0.1; scx builds all
+five, as on main.
+
+**Route (RD96 not used).** The section-mitre-miss fall-through is gone. A new decision site,
+Owed 61 `TwoPointDirect` (`turn::pin_route`), chooses the route before anything is built:
+- under Sample, the pin's route: the upright gate on the section mitre (`upright_round`), then
+  the pin's two-point trace with no certified intersector before it, and the general
+  intersector only where the trace finds no rib (the pin's `two_pnts_intersection` fallback);
+- under Prove and Defer: the section mitre on every pair, proved or refused, then the
+  certified intersector, with the march where it declines (RD48).
+
+The gate could not read the mode directly (site-lint L3), so it is the site's answer. The
+trace-first route is taken only for a pair the gate turns away. Every other turn keeps the
+certified intersector first. Applied to every turn, the ported two-point trace gave a kinked rib
+(CurveShape:Radius, TrimShape:Sharp) on blend-track 18653's tilted crease, where the two nets
+meet nearly tangent at their rails' crossing; the pin's rib there is clean. Branch CI caught
+it (t_fillets PF4442).
+
+**Census** (leaning plate grid, 72 cases, against main 102acb822d, which has PF1955's side
+vertex):
+- Prove: 50 built, 17 clean, the same cases as main. The volumes are main's except
+  (3,0.003,0.2), which is 2.3e-5 mm3 smaller (6e-9 relative; main and the pin agree there).
+- Sample: 58 built, 55 clean, against main's 57 and 56.
+  - Gained: (0.1,0.1,0.2) builds clean, and (0.5,0.003,1) is clean now.
+  - Lost: (0.005, 0.0003/0.001/0.01, 1) build at main's volume, but the trace's rib leaves an
+    undecided LoopsCross where main's section mitre was clean. The pin refuses all three
+    (CalcFilletIntFillet), so they are beyond the pin.
+- Wall time: Sample 8.1 s against main's 16.0 s; Prove 25.4 s against 40.6 s.
