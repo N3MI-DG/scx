@@ -133418,6 +133418,35 @@ retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none
 - Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
 - Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
 - Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.
+
+## PR13 as built (12-16, area-pr13-land-1): outside PR #13 by @jyviko, exact spline paths, a slanted line folded as a helix, a sheet sewn along its own cut
+
+Landed from tangency-labs/scx PR #13 (four commits by @jyviko, kept as written; summary in the PR body). `scx-paths` `curve_segs` / `edge_segs` (now taking the resolution) read a NURBS span that is a line or an arc as an exact `PathSeg::Line` / `Arc`, so a spline path of lines and arcs sweeps exact instead of as a sampled skin (`Owed::PathSkin` still owed for real free-form spans). `scx-sheetmetal` folds a slanted line onto a bend as a certified helix (`fold_face`, within half the tolerance), the region laid on a plane then moved by `scx_deform::deform`. `scx-stitch`'s own pass takes the slit its cut join leaves out of the face (`Draft::take_out_slits`), the runs of a cut-to-hole slit parted by the signs of their uv areas (`slit::kept_by_area`).
+
+- Vetting. Arc reading: certified (`Curve::as_arc_within`). Helix: certified fit, the test checks it against the closed form. Ring stitch: area pi (225 - 100), Full check clean.
+- Fixed in our commits (each with a test):
+  - A span was read as a line by an absolute bound, so at large coordinates a bulged span passed. Now the bound is half the zone along the chord (`point_path::stored`). Test `a_span_is_read_as_a_line_only_within_the_zone`.
+  - A slit sewn back to its tip left the tip vertex loose (the finish would name `LooseVertex`). Now the stitch removes ends no edge uses after the take-out. Test `a_slit_sewn_back_to_its_tip_leaves_no_loose_vertex` (sew.rs).
+  - The area rule ran on periodic faces too. On a torus face across its seam it kept the wrong run, and scx-boolean `pole_ball_union::a_wall_holed_across_its_seam_joins_the_body_below_a_floor` refused (CI). Now the rule is applied only on a surface with no periodic direction. Test `a_cut_to_a_hole_on_a_periodic_surface_is_left`.
+  - The helix refusal's message no longer prints Debug.
+- Pin (22d4cd3e4c):
+  - The slanted fold: the pin refuses it (`NoExactImage`), so building it is beyond the pin.
+  - The slit: the pin keeps it (docs/12 stitch-own-cut-left-as-slit).
+  - The spline path: the pin samples it.
+- Cost (instructions:u, release, one core, best of 3, op = run minus load-only run, base b12712c9bc vs branch, Sample / Prove):
+
+  | case | base | branch | pin |
+  |---|---|---|---|
+  | fold strip | 1.08M / 1.54M | 1.66M / 1.64M | 16.4M |
+  | fold slant | refused | 113.5M / 113.5M (built) | refused, 1.5M |
+  | spline path of lines and arcs | 85.8G / 86.9G | 4.64M / 4.00M | not measured |
+  | cubic path (PathSkin) | 5.97G / 1.06G | 5.97G / 1.05G | not measured |
+  | sew ring (the PR's case) | 0.63M / 0.62M (slit left) | 0.82M / 1.45M | not measured |
+  | sew 54-face block | 21.6M / 41.6M | 17.3M / 35.0M | not measured |
+  | sew cylinder | 6.28M / 16.4M | 6.45M / 16.6M | not measured |
+
+  The fold strip costs +0.58M under Sample because of the route through `deform`; it is still a tenth of the pin. The ring's added work is the take-out that was missing. The pin has no simple stitch or spline-sweep case to compare.
+- retries: none. slow-downs: fold strip Sample +54% (0.58M, a tenth of the pin); sew ring Prove 2.3x (the new take-out on the PR's own case). sampled: none new; no Owed kind removed. pin-shape: none. solidcore bugs: the pin refuses a slanted fold line (beyond pin, built here); the pin's slit is already docs/12. forgone: the area rule on periodic faces (a run there can wrap; such slits stay for the check, as before).
 ## PF4874 as built (12-16, area-chorded-bool-1 slice 1): chord lines deeper than xsect keep their slivers
 
 The PF4840 sweep (coord sweep planar-common-1: a trapezoid with the ellipse centred at (80, 0), 20 by 10, drawn as `n`

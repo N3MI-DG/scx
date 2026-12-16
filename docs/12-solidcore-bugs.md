@@ -3678,7 +3678,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: rig case `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring`, call #1 stitch (tolerance 3.12e-4): one plane sheet, the ring r 10..15 at z = 10 cut along one line, its two cut edges and their end vertices coincident.
 - Truth: the case's own expected answer, one plane face, the annulus r 10..15 (area 392.699), with two free circles and no other edge.
 - solidcore (ba1011fe0d, `heal/stitch/p2.rs` `do_stitching_body` and `glue_edges_at_vertex`): glues the two cut edges into one line edge the face uses twice (3 edges, 2 vertices). On a plane the two pcurves are one line, so the face lies on both sides of that edge.
-- scx: builds the same body (`scx_stitch::own`, PF1467, the pin's route); the full check reports it as `Finding::Slit` (PF3668), and the rig row is `check-fails #1 stitch Slit PF3689`. The fix (merge the face across the edge and drop it) is row PF3689.
+- scx: the own pass (`scx_stitch::own`, PF1467, the pin's route) joins the two cut edges, then takes the join out of its face (`Draft::take_out_slits`): the face's one loop parts into the outer circle and the hole by the signs of their areas in uv (`scx-brep` `slit`, PF3689). One plane face, two circles, area 392.699, clean under the full check (scx-difftest `rig_flat_ring_sewn_along_its_cut_is_one_face_with_no_slit`). Before PF3689 scx built the pin's body and the full check reported it as `Finding::Slit` (PF3668).
 - Evidence: research 88, "PF3668 as built".
 - Seen: pin ba1011fe0d.
 
