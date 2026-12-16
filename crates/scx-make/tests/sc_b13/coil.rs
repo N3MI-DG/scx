@@ -172,3 +172,97 @@ fn a_coil_cut_square_ends_its_wire_square_to_the_helix() {
         assert!(rel(v, PI * length) < 1e-6, "clockwise {clockwise}: {v}");
     }
 }
+
+/// The cap of SolidCraft `a_design_saved_with_two_projected_coil_rims_keeps_its_picked_profiles`
+/// (`crates/engine/src/cmd/sketch_project_tests.rs`): a rod r 6.5 less two coils of a circle r 10.5
+/// centred 12 from the axis, 2 turns at pitch 80, started half a turn apart; each coil's rim
+/// on the rod's end, at `boolean`'s `Proofs` (row PF4809). Under `Proofs::Sample` the rim is
+/// emitted as the pin's marcher emits it, Hermite cubic spans (each inner break a triple
+/// knot): 136 controls, the pin's 109 (the march's chords alone kept 288; the pin's trace grows
+/// its step by half again after an easy span where the refit only halves the branch, so its
+/// spans are fewer still). Under `Proofs::Prove`
+/// it stays the march's. Either way it ends where the coil's tube meets the rod's circle,
+/// closed form: the tube's section through the end plane is the coil's circle swept back
+/// along the helix, meeting r 6.5 at the turn `sqrt(10.5^2 - 5.5^2) / 80` of a turn (the pin
+/// ends 3.1e-3 along the circle from it: SolidCraft gives it the coil's walls as nets within
+/// 8e-3, the pitch times 1e-4).
+#[test]
+fn a_rod_less_two_coils_rims_its_end_as_the_pin_traces() {
+    use scx_brep::EdgeShape;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_curve::Curve;
+    use scx_num::budget::Stop;
+    use scx_num::cert::Proofs;
+
+    let rod = cylinder([0.0; 3], 6.5, 90.0);
+    let coil_at = |deg: f64| {
+        let a = f64::to_radians(deg);
+        let x = [a.cos(), a.sin(), 0.0];
+        let plane = frame([0.0; 3], [x[1], -x[0], 0.0], x);
+        coil(
+            &region(circle([12.0, 0.0], 10.5), vec![]),
+            &plane,
+            z_axis(),
+            &motion(80.0, 2.0),
+        )
+        .body
+    };
+    let (c0, c1) = (coil_at(0.0), coil_at(180.0));
+    let theta = TAU * (10.5f64 * 10.5 - 5.5 * 5.5).sqrt() / 80.0;
+    let end = [6.5 * theta.cos(), 6.5 * theta.sin()];
+    let doc = super::doc();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut cut = |a: &Brep, b: &Brep| {
+            scx_boolean::boolean(a, b, BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
+                .body
+        };
+        let once = cut(&rod, &c0);
+        let b = cut(&once, &c1);
+        let rims: Vec<_> = b
+            .faces()
+            // the rod's end: the plane z = 0
+            .filter(|f| match f.surface() {
+                Surface::Plane(pl) => {
+                    pl.frame().z().z.abs() > 1.0 - 1e-12 && pl.frame().origin().z.abs() < 1e-9
+                }
+                _ => false,
+            })
+            .flat_map(|f| {
+                f.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .map(scx_brep::Use::edge)
+            })
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval }
+                    if matches!(curve, Curve::Nurbs(_)) =>
+                {
+                    Some((curve.clone(), interval))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rims.len(), 2, "{proofs:?}");
+        for (c, i) in &rims {
+            let Curve::Nurbs(n) = c else {
+                panic!("{proofs:?}: a rim that is not a spline: {c:?}");
+            };
+            let ends = [c.point(i.min()), c.point(i.max())];
+            let far = ends.iter().find(|p| p.x.hypot(p.y) > 6.0).unwrap();
+            let off = (far.x.abs() - end[0]).hypot(far.y.abs() - end[1]);
+            assert!(off < 1e-5, "{proofs:?}: {far:?} is {off:e} off {end:?}");
+            let k = n.knots();
+            let inner = &k[4..k.len() - 4];
+            let hermite = inner.chunks(3).all(|c| c.len() == 3 && c[0] == c[2]);
+            if proofs == Proofs::Sample {
+                assert!(n.degree() == 3 && hermite, "{proofs:?}: {k:?}");
+                assert!(n.points().len() <= 150, "{proofs:?}: {}", n.points().len());
+            } else {
+                assert!(n.points().len() > 200, "{proofs:?}: {}", n.points().len());
+            }
+        }
+    }
+}

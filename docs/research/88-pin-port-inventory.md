@@ -131553,6 +131553,32 @@ that stops before it. Best of 3, one pinned core, same host, release builds on b
 retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape:
 none. forgone: none.
 
+## PF4809 as built (12-16, area-coil-rim-fit-1): a sampled face-face branch as the pin's Hermite spans
+
+SolidCraft G35 [134] (`a_design_saved_with_two_projected_coil_rims_keeps_its_picked_profiles`): a rod r 6.5 less two coils (a circle r 10.5 centred 12 from the axis, pitch 80, 2 turns, the second half a turn on). The rim each coil cuts on the rod's end was a different curve form from the pin's.
+
+**The pin's route.** `p4::trace_curve_with` marches the plane/tube crossing in Hermite cubic spans. Its first step is 100 `approx_tol_3d` (`compute_step_size`). The step grows by 1.5 after an easy span and shrinks by 1.5 until `test_span_accuracy` passes. It emits each span with tripled knots. The pin's rim: 109 controls (36 spans).
+
+**As built.** `faceface::Found::traced`: under `Proofs::Sample`, a transversal branch the march took on its sampled arm (`DecisionSite::MarchCert`, PF3302) is re-traced by `scx_ssi::general::refit_keeping`. That is the pin's Hermite spans within `Resolution::approx`, judged by the pin's span test, as PF4627 did for projections. The record stays `Basis::Decided { owed: MarchCert }`, at the refit's sampled deviation.
+- fallback (declared): where the spans fail the pin's test, the march's own spans, as before. No retry.
+- Prove and Defer are unchanged (290 controls on this rim).
+- Spans are found by halving the whole branch, not by the trace's step growth. So the rim is 136 controls (45 spans): was 288, the pin 109. Porting the step growth itself would be a second route through the same span test; not done (forgone below).
+
+**Truth over pin at the rim's end.** The rim's end on the rod circle is in closed form. At the rod's end the tube's section is the coil's circle carried back along the helix, and it meets r 6.5 at the angle 2 pi sqrt(10.5^2 - 5.5^2) / 80 = 0.7024815 rad, the point (4.9610680, 4.1997386). scx's ends are there to 2e-6, under both proofs. The pin's ends are 3.08e-3 off, (4.9630595, 4.1973850), because SolidCraft gives the pin the coil's walls as B-spline nets within pitch * 1e-4 = 8e-3 (`smlib_sweeps.rs` `screw`). It is the adapter's tolerance, not a kernel bug, so there is no docs/12 entry. [134] still fails on the fork: `saved_spline_copies` keeps an id only for knots bit-identical to the pin's march on the pin's nets. The adapter change is written in the swap-time doc (sc-911 G35 part a, [134]).
+
+**Measured** (instructions:u, best of 3, one pinned core, release; both booleans, the run with them less the run without):
+
+| case (both booleans) | before | after | pin |
+|---|---|---|---|
+| Sample | 10.42G | 8.83G | 2.03G (on its 8e-3 nets) |
+| Prove | 16.33G | 16.32G | 2.03G |
+
+Under Sample the rim's fewer spans make the later stages cheaper than the refit costs, so the change is 15% faster. scx is still 4.3 times the pin under Sample (8.0 under Prove), on exact screw walls where the pin has nets. That gap was there before; it is reported as a follow-up and not taken on here.
+
+- Test: scx-make `sc_b13::coil::a_rod_less_two_coils_rims_its_end_as_the_pin_traces`. Under Sample the rims are cubic with tripled knots, at most 150 controls, and end at the closed form to 1e-5. Under Prove they are the march's (over 200 controls) with the same ends.
+- sampled: no new site. The refit runs inside MarchCert's sampled arm (Owed::MarchCert). retries: none. slow-downs: none (one refit per sampled branch, `// perf:` marked; net faster here). pin-shape: none. solidcore bugs: none.
+- forgone: the pin's step growth (`compute_step_size`, the 1.5 growth loop) that would take the span count from 45 to about 36. The halving refit is shared with BO40 and PF4627, and the knots would still not be bit-identical to the pin's (its walls are nets).
+- Ledger: `p4::trace_curve_with`, `p1::SurfaceIntersector::compute_step_size`, `p1::SurfaceIntersector::test_span_accuracy` notes.
 ## PF4820 as built (12-16, area-loft-dense-1): a rail certificate's cut off its rail is not halved (pin #25084)
 
 **The case.** SolidCraft's railed loft between rounded rectangles (#18091's sections) along parabola rails drawn as 201-point polylines cost 4.4 times the pin. The pin's SolidCraft path places 15 even stations and does not certify; scx keeps its certified adaptive stations (decision D13).
@@ -131704,6 +131730,20 @@ retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 **Tests.** `chamfer_round_wall.rs`: the pin's three #31445 ops tests (ring/sunk ring/ball; by sides and the lying cylinder; the cut ring), with the closed forms. Unit tests: the pin's `offsets_give_back_their_feet` (ported), `a_blocked_chamfer_lands_where_the_straight_section_s_foot_is` (new).
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4831 as built (12-16, area-pocket-chamfer-3): met chamfer ends walk the side edge across a seam's vertex (pin #32020)
+
+**Case.** The pin's kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and `-beside-seam`: a half-ball pocket R 5 on a plate's top, its centre 4 inside the plate's side (open there), the rim chamfered 3.8. The chamfer's foot on the ball (r 3.556 at depth 3.515) passes inside the ball's edge on the side, so both ends of the open chain are crests meeting on one section at the edge's nearest approach `T`. The ball's seam splits that edge at its low point (x-plus) or 0.007 beside it (beside-seam): before, scx refused x-plus (`geom_run_out`, the rail read past the first piece's end) and beside-seam (`geom_past_side_edge`).
+
+**Ported.** The pin's `side_edge_pieces` as `runout::side_pieces` (the End's side edge and the pieces past seams' vertices, `chain::side_chain`, with the vertex the walk ends at); the recursion's `facing_end` in `calc_rail_int_edgeuse_with_solvers` as `geom::faces_chain_end` (the walk ends at the other End of the same open chain); `nearest_approach` over all the pieces as `runout::nearest_on_pieces` (a facing End's rail nearest the side edge's curve past the first piece's end is a crest where that point lies on the later pieces) and in `crest_at` (Q over every piece). The crest records its pieces and far vertex; `insert::facing_crests` pairs ends whose walks share the pieces (`met_key`, the least piece). Topology: each rail cuts the seams the walk passes where it crosses them short of `T` (`seam_crossings`); `meet_crests` removes every piece, re-ends each seam at the rail's new vertex on it (`met_seam_key`: the end whose rail crossed it, or `T`), carries its face's loop across (`carry_seam`) and removes the seams' vertices.
+
+**Outcomes.** Both cases build at the closed form 10386.4278707 (pin built, same), Full-clean, Sample and Prove; the y-plus/y-minus cases unchanged. Side turned 0.1 degrees either way (the seam on one end's rail or the other's) both build.
+
+**Tests.** `rim_split_points.rs`: `a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side` (side square to the seam and turned +-0.1 degrees, Sample and Prove, closed form). Rig rows x-plus and beside-seam now built truth.
+
+**Cost (op only, user instructions, one core, coord/pin-cost.sh; scx / pin).** x-plus #4: Sample 0.029G, Prove 0.029G / pin 2.092G. Beside-seam #4: Sample 0.029G, Prove 0.029G / pin 3.454G. Before, both were refused. Other cases add only the topology reads below, and only at a crest-able End whose side edge continues across a seam's vertex.
+
+retries: none. sampled: none. slow-downs: a crest-able End whose side edge's walk crosses a seam's vertex: one side_chain walk and one chain-ends read per End (topology), and for a facing End one inversion per later piece; elsewhere nothing. solidcore bugs: none. pin-shape: the pin's nearest approach samples each piece (64 steps, golden section); scx reads the crossing scan's least on the side edge's curve, exact for pieces of one curve (the ball x plane circle split at the seam), the least per piece owed if pieces of different curves meet (no case). forgone: none.
 ## PF4823 as built (12-16, area-chamfer-note-1): a chamfer read on the straight section says so
 
 **The ask.** Since `PF3040` a chamfer whose faces bend on an exact section, at sizes the faces' curves hold no chamfer of, is read on the straight section, as the pin reads it (docs/12 `chamfer-section-straight-fallback`): it is built at other sizes than asked, silently. SolidCraft asked for a typed note so it can warn "built at X instead of Y".
@@ -131723,6 +131763,19 @@ retries: none. sampled: none. slow-downs: per link whose exact section has no ch
 **Tests.** `sc_curved_chamfers.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section` asserts the one note on the rim with its asked and built sizes. Unit tests `offsets_meet_off_each_face_s_circle`, `a_straight_section_s_chamfer_is_built_at_its_curves_sizes`.
 
 retries: none. sampled: none. slow-downs: one offset-circle meeting (a few dozen flops) per link on an exact section read straight; those links did nothing more before. solidcore bugs: none new (`chamfer-section-straight-fallback`, carried, now named on the result). pin-shape: none. forgone: none.
+## PF4830 as built (12-16, area-chamfer-note-2): the crease roll's straight-read chamfer named; a refused blend's warnings dropped
+
+**The ask.** Two items `PF4823` left: the crease trim's rounds (`crease::section`, a chamfer beside a wall that bends in the section, measured once at the edge's start) read on the straight section silently; and a warning a `blend_metered` route noted stayed on the scratch when that route refused, so a caller that went on to build another route (e.g. `blend_once` answered `Unsupported` and the caller keeps the body) could report a warning on something it did not build.
+
+**The pin.** Says nothing in either place (no warning exists there); nothing to port.
+
+**Built.**
+- `crease::Round::note`: where `chamfer_section::measured` gives `Measure::Exact { curved: None, .. }` in `crease::section`, the round keeps `Exact::note(tol)` (the same tolerance as the trace's). `crease::take` notes the rounds' notes on the scratch only once the trim is built (after its last refusal), and skips an edge the chain's trace already named (`Plan::straight`), so a link is named once. In practice the new names come from chains with no trace (`Overflow::Off`): a traced chain's links are measured by `on_chain` at the same wedge and already named.
+- `insert::blend_after`: takes a mark before `blend_metered` and, where it refuses, drops the warnings noted since (`Scratch::take_warnings`). Owed notes are not touched (a retry's `Owed` stays recorded as before).
+
+**Tests.** None new: no test body reaches the crease trim with an untraced chamfer chain on an exact section read straight, and the refusal-then-other-route path has no case that notes a warning first. Existing `sc_curved_chamfers` (one note on the sphere-ended pin) guards that a built blend keeps its note. Gaps in coord/test-gaps.md.
+
+retries: none. sampled: none. slow-downs: per crease round on an exact section read straight, one offset-circle meeting (a few dozen flops); per `blend_after`, one mark (three lengths). solidcore bugs: none. pin-shape: none. forgone: none.
 
 ## PF2753 as built (12-16): `tangent_along` proves or says no proof, never refutes
 
@@ -131854,3 +131907,13 @@ row PF4839 (X).
 - Mapping: none (scx's own band rule; the pin has no such reading). Ledger keys: none.
 - sampled: none. retries: none. slow-downs: none (one addition per call). solidcore bugs: PF4839 (pin refuses).
   pin-shape: none. forgone: none.
+
+## PF2842 slice 1 as built (12-16, area-sc911-knife-1): the knife-tip loop at r 3 does not depend on the sphere's seam
+
+- Case: the knife-tip loop (`scx-blend` `knife_tip_loop`: a sphere R 25 cut by the bar cylinder r 15 on `z = 10.1`), the loop rounded at r 3 and r 6 with the sphere's seam meridian at 0, 90, 180 and 270 degrees. Main built 0 and 180 and refused 90 and 270 at both radii (`Plan(Trace{Station{Undecided}})` on the long link). The pin builds all eight, Check All valid, at the opening's volume (r 3: 35461.9375, r 6: 29812.2478).
+- Cause: with the seam at 90 or 270 the loop's vertex sits at the bottom of the opening, `(0, +-24.5, -4.9)`, so the long link (129.6 mm) has its middle at `(-10.26, -+8.78, 21.04)`, over a knife tip. No ball centre at 3 lies in that normal plane near the edge (the centres are the closed curve `y^2 = 262.01 - 20.2 z`, below `z` 12.97); the plane's centre is about 23 mm from the edge point. The link runs on the centre curve (PF1724), but its first station there was seeded from the edge's feet (the chain wedge's setbacks, then the link's own wedge), both a long way from the spine's plane, so Newton stopped undecided.
+- pin -> scx: the pin seeds each section from its own start body (`fillet_standard_solver::p2::cr_initial_body`, PF2640, tier L). scx already seeded the centre-curve run's middle station from the spine's own middle centre between seam balls (PF2076); that seeding now holds for every centre-curve run (`trace::run`, `on_centre`), decided up front, no fallback.
+- Result: r 3 builds at all four seams, clean, within the round's stated accuracy of the opening's volume (+4.2e-5, +8.3e-5, +8.8e-5, +8.3e-5). r 6 at 90 and 270 now traces and is refused later, in the insert, `Loop` on the cylinder: the split rail's pieces on the bar's face do not chain from the seam vertex back to it (one piece duplicates another's span the other way round and one gap has no piece). That is a row of its own.
+- Tests: + `knife_tip_loop::the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn` (four seams at r 3, against `opened_volume`). None removed.
+- `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
+- sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
