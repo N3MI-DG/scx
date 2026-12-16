@@ -2874,6 +2874,42 @@ impl Work<'_, '_> {
         decided.extend(splits.iter().map(|s| s.v));
         let reshape = self.reshape(&changed, &mut vertices, &decided)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
+        // A kept edge between two kept faces, its curve a traced section that stops short of
+        // a moved end (the old cut ended it on the moved face's old surface), is met again
+        // over the work box, as a changed edge is: the pin extends both faces and mates the
+        // edge on the section of their extended surfaces (`mate_edges`, its extended edge;
+        // #31092, a half torus's flat face moved out past a notch across its rim: the torus
+        // and the notch's wall meet below the old face). A curve that reaches both ends
+        // keeps its run, as before.
+        let mut corners = corners;
+        for &e in &touched {
+            if changed.contains(&e)
+                || curves.contains_key(&e)
+                || collapsed.contains(&e)
+                || gone.contains(&e)
+                || !self.falls_short(e, &vertices)?
+            {
+                continue;
+            }
+            let [a, b] = self.fins(e)?;
+            if a == b {
+                continue;
+            }
+            if corners.is_none() {
+                corners = Some(self.work_box(&moved)?);
+            }
+            // perf: one section of the two kept surfaces per such edge; the test above is one
+            // foot per moved end of a kept NURBS edge, the one `Self::edge` reads again
+            // (kept in `Feet`).
+            // Two faces on one surface (an imprint across a plane) have no section to meet
+            // on: the edge keeps its run, as before.
+            match self.edge_section(e, a, b, &boxed(&corners)?)? {
+                NewCurve::Coincident => {}
+                c => {
+                    curves.insert(e, c);
+                }
+            }
+        }
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
         let mut faces: BTreeSet<FaceId> = self.new.keys().copied().collect();
@@ -4878,14 +4914,42 @@ impl Work<'_, '_> {
                 }
             }
         }
+        // The whole loop from piece `i` round the others back into `i`, each piece once.
+        let round = |i: usize| -> Option<Vec<usize>> {
+            let first = pieces.get(i)?;
+            let mut chain = vec![i];
+            let mut cur = i;
+            loop {
+                let a = pieces.get(cur)?;
+                if chain.len() >= 2 && runs_into(a, first) {
+                    return Some(chain);
+                }
+                let next = (0..pieces.len()).find(|&k| {
+                    !chain.contains(&k)
+                        && pieces
+                            .get(k)
+                            .is_some_and(|b| whole(b).is_some() && runs_into(a, b))
+                })?;
+                chain.push(next);
+                cur = next;
+            }
+        };
         let [at0, at1] = at;
         for &i in &at0 {
             for &j in &at1 {
-                if i == j {
-                    continue;
-                }
-                // The run from a to b, or from b to a.
-                let Some(chain) = run(i, j).or_else(|| run(j, i)) else {
+                // Both ends on one piece whose run between them is the other arc (the pick
+                // passed it over, row PF4887): the loop the trace split, joined whole and
+                // closed on a point, which the edge's run then reads across its closure
+                // (`restarted`, the pin's `restarted_curves`, #31092: the torus and the
+                // notch's wall below a half torus's flat face moved out, a loop the torus's
+                // seam splits in two, the edge running over the whole upper piece).
+                let chain = if i == j {
+                    round(i)
+                } else {
+                    // The run from a to b, or from b to a.
+                    run(i, j).or_else(|| run(j, i))
+                };
+                let Some(chain) = chain else {
                     continue;
                 };
                 let nets: Vec<Arc<NurbsCurve<3>>> = chain
@@ -5007,6 +5071,37 @@ impl Work<'_, '_> {
                 })
             })
         })
+    }
+
+    /// Whether kept edge `e`'s curve, a NURBS curve over a bounded domain (a traced
+    /// section), lies farther than the section tolerance from one of its ends' new places in
+    /// `vertices`: the edge runs past where its curve stops. A line runs on as its line and
+    /// an analytic curve on its closed form ([`Self::edge`]); an end not moved stays on it.
+    fn falls_short(
+        &mut self,
+        e: EdgeId,
+        vertices: &BTreeMap<VertexId, Point3>,
+    ) -> Result<bool, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let geom = edge.geometry();
+        let EdgeShape::Curve { curve, .. } = &geom.shape else {
+            return Ok(false);
+        };
+        if !matches!(curve, Curve::Nurbs(_)) || curve.as_line().is_some() {
+            return Ok(false);
+        }
+        for v in geom.ends {
+            let Some(&p) = vertices.get(&v) else {
+                continue;
+            };
+            let found = self
+                .feet
+                .invert(curve, p, None, self.budget, self.stop)?;
+            if found.foot().distance > self.tol {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The new curve and interval of edge `e`.
