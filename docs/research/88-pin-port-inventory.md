@@ -132013,3 +132013,34 @@ row PF4839 (X).
 - Tests: + `knife_tip_loop::the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn` (four seams at r 3, against `opened_volume`). None removed.
 - `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
 - sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
+
+## PF2936 slice 1 as built (12-16, area-pole-touch-1): a capsule whose ball poles sit at the touch opens as one turned does
+
+- Case: a block 20 x 20 x 10 less a capsule (rod r 2 along x from 5 to 15, a ball r 2 at each end), its top ruling `d`
+  past the block's top, the balls' poles up (at the ends of the ruling). Main refused `Unsupported(PoleEdgeAlong)` for
+  `|d| < zone` (d 0, +-1e-6, 5e-6, 9e-6, -5e-6, -9e-6) where the same capsule with its poles turned onto the axis opened
+  its mouth (PF2887). The pin builds all 14 probed cases (a closed cavity touching the top, vol 3840.825972218).
+- Cause: BO32d's guard (`faceface::pole_edge_along`) refuses an edge running from a pole vertex along the other face.
+  Here that edge is the ball's rim, the rod's cap circle, which runs from the pole along the top within the zone: the
+  opened mouth's closing arc (PF2887), built with the mouth. The guard already skipped a pair that is itself opened;
+  it did not see that the edge bounds a face (the rod) opened with the same face.
+- Change: `pole_edge_along` returns its edges (`PoleAlong`); one bounding a face opened with the other face is the
+  mouth's arc and builds. One whose mouth pair comes later in the pair list waits for it and is decided once every pair
+  is read; any other refuses at once, as before.
+- Route: the pin's Boolean is replaced in scx (stages); the guard is scx's own. No pin function ported. The opened
+  result is scx's PF2887 sub-resolution reading of the same point set; the pin's closed cavity touching the top is the
+  difference ruled for the rod (12-10 sub-resolution rulings), unchanged here.
+- Result: the six cases build, volumes identical to the turned capsule's (to the digit), one `Opened` record each
+  (bound 4.0e-7..1.74e-6), f/e/v 9/26/16 (turned 9/26/18); past the zone (+-2e-5) exact, unchanged.
+  Picture: coord pictures PF2936/capsule-d0-poles-at-the-touch.
+- Costs (instructions:u, one P-core, best of 3, op = run minus run stopping before the op; scx test profile with
+  debug-assertions off, pin release): d 0 poles up: main 0.0032G (refusal), branch 0.0216G, pin 0.0698G; d -5e-6:
+  main 0.0027G, branch 0.0221G, pin 0.0811G; d 5e-6: main 0.0030G, branch 0.0221G, pin 0.0890G. Unchanged: d 0
+  turned 0.02610G main and branch (pin 0.0673G); d -2e-5 up 0.00401G both (pin 0.1157G).
+- Tests: + `thin_at_the_zone::a_capsule_whose_ball_poles_sit_at_its_touch_opens_as_one_turned_does` (8 offsets x
+  poles up/turned: Full-check clean, manifold, lost volume against the capsule's closed form within the record's bound,
+  the two capsules' volumes equal). None removed or changed.
+- Mapping: none (scx's own guard). Ledger keys: none.
+- sampled: none. retries: none. slow-downs: the six cases now build (0.003G refusal -> 0.022G build, 0.31x the pin);
+  refused cases do the same work as before plus one fin scan per found edge. solidcore bugs: none. pin-shape: none.
+  forgone: none.
