@@ -13,7 +13,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::{RevolveOptions, Span, Turn};
+use scx_make::{Span, Turn};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -127,15 +127,9 @@ impl Cap {
 
 fn revolve(region: &Region, frame: &Frame, turn: Turn) -> Brep {
     let doc = Document::default();
-    scx_make::revolve_with(
-        region,
-        frame,
-        turn,
-        RevolveOptions { join_arcs: false },
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body
+    scx_make::revolve_joined(region, &[], frame, turn, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
 }
 
 /// The cap's pieces in the order the weld unites them: the three joints' domes, the line's

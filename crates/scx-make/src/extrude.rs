@@ -152,7 +152,8 @@ pub fn extrude_arcs_joined(
     extruded(region, joins, Arcs::Join, frame, span, cx)
 }
 
-/// Whether a ring joins its runs of arcs of one circle ([`extrude_arcs_joined`]).
+/// Whether a profile's runs of arcs of one circle join into one wall each
+/// ([`extrude_arcs_joined`], [`revolve_arcs_joined`](crate::revolve_arcs_joined)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arcs {
     /// Each run of arcs of one circle is one wall (`join_circle_runs`).

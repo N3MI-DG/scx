@@ -129916,3 +129916,9 @@ Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_s
 - sampled: none.
 - pin-shape: none.
 - solidcore bugs: none.
+## KS-57 slice 3 as built (12-16, area-sc911-ks57-3): the revolve's arc joining as separate entries (PF4679)
+
+- `RevolveOptions { join_arcs }` was the bool mode flag the 12-16 idiom ruling removed from the extrusion. It is gone, with `revolve_with`. The entries are now: `revolve` (no joins, runs of arcs of one circle joined: the pin's Revolve feature, `join_profile_arcs`, unchanged), `revolve_joined` (profile joins, each arc its own wall: the pin's `Brep::revolve`, which SolidCraft's revolve calls) and `revolve_arcs_joined` (profile joins and arc runs joined). Internally the plan takes the extrusion's `Arcs` (`Join`, `AsGiven`). `revolve_sheet`, `revolve_open` and the swept bends keep joining, as before.
+- `revolve_joined` changes meaning: it used to take the options; callers that passed the default now call `revolve_arcs_joined`. The adapter's `route/profiles.rs` `revolve_curves` calls `revolve_joined` without the options (swap-time doc, sc-911 G6).
+- Tests: scx-make `revolve_options` (both entries on a circle of arcs: walls, check, Pappus volume, `revolve` the same body as `revolve_arcs_joined`), `revolve_runs` (`joins_nothing` takes the entry), `fusion_arc`; scx-weld `fusion_cap`; scx-blend `pot_handle_round` (calls `revolve`, the same body).
+- Cost: no op change (the same plan, the flag now an enum). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
