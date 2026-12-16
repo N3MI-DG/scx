@@ -553,10 +553,12 @@ pub struct SurfaceNet {
     /// box's sides), or `None` where it is that box: a net edit refuses a trimmed face, though
     /// its net reads.
     pub trimmed: Option<NetUnsupported>,
-    /// Whether the face's normal out of its material is its surface's natural normal (the
-    /// front side void, the back solid); `None` for a face with material on both sides or
-    /// neither (a sheet's: its sense is the natural one by definition). The pin's
-    /// `same_sense`, its first shell use's sense.
+    /// Whether the face's normal in its shell is its surface's natural normal: for a face
+    /// bounding material, whether its front side is the void (the back solid); for a sheet's
+    /// face (no material on either side), `true`, as its sense is the natural one by
+    /// definition. `None` only for a face with material on both sides, which has no one
+    /// sense. The pin's `same_sense`, its first shell use's sense, which a sheet's face has
+    /// too (SolidCraft reads it for every face a shell uses).
     pub same_sense: Option<bool>,
 }
 
@@ -618,7 +620,11 @@ pub fn surface_net(body: &Brep, face: FaceId, max_points: usize) -> Result<Surfa
         clamped: axes.map(|a| surface.knot_vector(a).is_clamped()),
         periodic: axes.map(|a| surface.knot_vector(a).is_periodic()),
         trimmed,
-        same_sense: (front != back).then_some(back),
+        same_sense: match (front, back) {
+            (false, false) => Some(true),
+            (true, true) => None,
+            _ => Some(back),
+        },
     })
 }
 
