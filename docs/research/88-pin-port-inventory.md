@@ -132672,3 +132672,38 @@ Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a loca
 | untouched cavity + pocket * | 54M | 6619M |
 | pocket through curved cylinder wall * | 537M | 18844M |
 - **Changed expectation**: crossing_lenses `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse`, widened by 4 (r 7, reaches the bottom's side too): was a refusal (pin refuses); scx now builds 7560.569773965774, the closed form (`leaning_hole_volume(7.0)`, 7560.56977396558 by a 200k-step midpoint check) to 1e-9, Solid. Pin limitation, beyond pin: docs/12 entry owed (coordinator).
+## PF4882 as built (12-16): a Turn's shared seam is no side edge
+
+**Case.** A cylinder (r 5, z 0-12) under a two-slope roof (slopes 0.6 each way from z 8 over y = 0), its whole rim chamfered 1 (or rounded 1), the side's seam at 0 or 180 degrees: at one ridge end. Main refused: the chamfer with `Corner { kind: Turn }`, the round with `ViaSetback { event: Turn(Mitre), why: NotPlanar }`. The pin builds both, valid: chamfer 501.910445313506 (seam 0; 180: ...528), round 524.833942424847, on the NURBS and the periodic side alike.
+
+**Cause.** The pin's corner ring (`FilletCorner::create`, the walk round the vertex) counts a support's own seam at the vertex once, so the vertex has four edge uses (two rim links, the ridge, the seam), and `blend_corner::classify` with two blended uses and `total_eus` 3|4 gives Turn: the turn is mitred across the ridge, and the seam is re-ended where the rails meet it. scx counted the seam among `Corner::others`; `chord_corner` and `turn::sides` want exactly one other edge at a Turn, so the chamfer refused and the round went to the setback.
+
+**Built.**
+- `scx_blend::plan` `corner_at`: at a Turn, an other edge with both fins on one face that every blended edge also runs along (`shared_seam`) moves to `Corner::turn_seams` where another side edge stays. A seam that is the Turn's only other edge is the crease the mitre runs across and stays (the teardrop prism's tip, `closed_angle`: the first CI run failed its two mitre tests without this rule). The mitre is built across the one sharp edge.
+- `insert`: the corner's other-edge re-end loop also re-ends `turn_seams` at the new rail vertices (without it, `Dangling` at the seam's end).
+- `trace` `seam_at_turn`: on a closed NURBS side with no period (`unroll::closed_axis`), a seam that ends at an un-joined end of a rim link where another asked edge on that face turns, and that leans back along the link (`leans_toward`), unrolls the side for that link, as `seam_at_joint` (PF2742) does at a joined end. The pin traces on the support continued past its seam (`eval_pt_derivs_unbounded`); scx's unrolled route is that route, recorded `Sampled { owed: TraceAtSeam }`.
+
+**Results** (scx Prove, Full-clean, 6 faces):
+
+| case | scx | pin | rel |
+|---|---|---|---|
+| chamfer 1, periodic side, seam 0 / 180 | 501.910445328 | 501.910445313506 / ...528 | 3e-11 |
+| chamfer 1, NURBS side, seam 0 / 180 | 501.910418674 | 501.910445313506 / ...528 | -5.3e-8 (sampled trace across the seam) |
+| round 1, NURBS side, seam 0 / 180 | 524.833923571 | 524.833942424847 / ...860 | -3.6e-8 (scx's seam-90 body to 5e-14; the gap to the pin is the family's, not the seam's) |
+
+The rest of the LEAN seam sweep (chain-wedge-2's 38 seams) is unchanged on the branch. Pictures: coordinator pictures PF4882 (c1-nurbs, c1-periodic, r1-nurbs).
+
+**Tests.** `seam_at_joint::a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge`: seam 0 and 180, periodic and NURBS side, Full-clean, volume the pin's within 1e-9 (periodic) and 1e-7 (NURBS). No pin test to port (the pin has none for this body).
+
+**Cost** (op only, instructions:u, best of 3; scx dev-optimised test profile, pin release probe):
+
+| case | scx main | scx branch Sample | scx branch Prove | same body, seam 90 (branch S / P) | pin seam 0 | pin seam 90 |
+|---|---|---|---|---|---|---|
+| chamfer, NURBS | refused 0.21G / 2.56G | 2.96G | 3.31G | 1.30G / 13.2G | 0.44G | |
+| chamfer, periodic | refused 0.11G / 2.09G | 1.63G | 23.3G | 1.16G / 13.2G | 0.44G | 0.67G |
+| round, NURBS | refused 0.22G / 1.92G | 17.4G | 17.0G | | 0.84G | |
+| round, periodic | refused 0.10G / 1.46G | 15.3G | 17.0G | 14.5G / 16.4G | 0.83G | 0.91G |
+
+The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's built case); the family is 4-26x the pin on main already (chain-wedge-2's figures). No added work on bodies without a seam at a Turn: `shared_seam` reads the fins of a Turn's other edges, `seam_at_turn` runs only where `seam_at_joint` found none on a closed NURBS face.
+
+- mapping: `FilletCorner::create` ring count + `blend_corner::classify` -> `scx_blend::plan` `corner_at` `turn_seams`, `insert` re-end; the continued chart -> `trace` `seam_at_turn` + unroll. retries: none. slow-downs: the built cases above (refused before). sampled: `TraceAtSeam` on the NURBS side (6 per chamfer body). pin-shape: none. solidcore bugs: none. forgone: none.
