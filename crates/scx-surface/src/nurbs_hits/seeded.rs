@@ -305,7 +305,7 @@ impl Search<'_> {
         budget: &mut Budget,
     ) -> Result<Option<(Vec<CurveSurfaceHit>, bool)>, Halt> {
         let mut roots = Vec::new();
-        for job in &self.jobs {
+        for job in &self.patches.jobs {
             let Some(patch_box) = self
                 .hulls
                 .get(job.hull)
@@ -631,7 +631,7 @@ impl Search<'_> {
             }
             let p = self.c.point(t);
             let mut best: Option<Root> = None;
-            for job in &self.jobs {
+            for job in &self.patches.jobs {
                 let held = self
                     .hulls
                     .get(job.hull)

@@ -104,7 +104,7 @@ use core::cmp::Ordering;
 use core::convert::Infallible;
 use core::f64::consts::TAU;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use scx_algo::error::{SolveError, SolveFailure};
 use scx_algo::global_solve::{
@@ -1349,6 +1349,60 @@ struct Enclosed {
     reach: [f64; 3],
 }
 
+/// The patches a search over one clip and tolerance visits, built once for them and kept on
+/// the surface's hulls ([`Hulls::index`], row PF4799), as the pin keeps one cache, its tree
+/// built, on the surface (`smsurf_GetSurfaceCache`, `Surface::global_curve_intersect_in`)
+/// and hands it to every curve-surface call: a boolean asks one face for each edge it
+/// meets, the same patches and tree each time. Nothing in it reads the curve.
+struct Patches {
+    /// Each patch meeting the clip, clipped, slivers merged ([`merge_slivers`]).
+    jobs: Vec<Job>,
+    /// The tree of their boxes, each its hull's grown by `tol`, and the union of those
+    /// boxes; `None` where there are no patches (or no tree of them).
+    found: Option<(SplitTree<Item>, Extent3d)>,
+}
+
+impl Patches {
+    /// The patches of `n` (with its `hulls`) meeting `clip`, their boxes grown by `tol`.
+    fn of(n: &NurbsSurface<3>, hulls: &Hulls, clip: Extent2d, tol: f64) -> Self {
+        let mut jobs = Vec::new();
+        let mut boxes = Vec::new();
+        let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
+        for k in 0.. {
+            let Some(hull) = hulls.get(k) else { break };
+            let uv = hull.uv();
+            let Some(part) = uv.intersect(clip) else {
+                continue;
+            };
+            let m = uv.mid();
+            let (Ok(su), Ok(sv)) = (ku.span(m.x, Approach::Above), kv.span(m.y, Approach::Above))
+            else {
+                continue;
+            };
+            let Some(b) = hull.bbox().and_then(|b| b.expanded(tol)) else {
+                continue;
+            };
+            jobs.push(Job {
+                hull: k,
+                index: 0,
+                clip: [
+                    Ivl::new(part.x_min(), part.x_max()),
+                    Ivl::new(part.y_min(), part.y_max()),
+                ],
+                span: [su, sv],
+            });
+            boxes.push(b);
+        }
+        merge_slivers(n, &mut jobs, &mut boxes);
+        for (i, j) in jobs.iter_mut().enumerate() {
+            j.index = i;
+        }
+        let all = boxes.iter().copied().reduce(Extent3d::union);
+        let found = all.and_then(|all| Some((tree(&boxes)?, all)));
+        Self { jobs, found }
+    }
+}
+
 struct Search<'a> {
     c: &'a Curve,
     ce: Extent1d,
@@ -1364,8 +1418,9 @@ struct Search<'a> {
     step_cost: u64,
     range: Ivl,
     closed: bool,
-    jobs: Vec<Job>,
-    tree: SplitTree<Item>,
+    /// The patches over the clip and their tree, kept on the hulls for the clip and `tol`
+    /// ([`Patches::of`]).
+    patches: Arc<Patches>,
     /// A conic's interval box over the range, a NURBS curve's union of its pieces' (a
     /// line's slab is exact).
     curve_box: Option<Extent3d>,
@@ -1426,40 +1481,16 @@ impl<'a> Search<'a> {
             Ivl::new(clip.x_min(), clip.x_max()),
             Ivl::new(clip.y_min(), clip.y_max()),
         ];
-        let mut jobs = Vec::new();
-        let mut boxes = Vec::new();
-        let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
-        for k in 0.. {
-            let Some(hull) = hulls.get(k) else { break };
-            let uv = hull.uv();
-            let Some(part) = uv.intersect(clip) else {
-                continue;
-            };
-            let m = uv.mid();
-            let (Ok(su), Ok(sv)) = (ku.span(m.x, Approach::Above), kv.span(m.y, Approach::Above))
-            else {
-                continue;
-            };
-            let Some(b) = hull.bbox().and_then(|b| b.expanded(tol)) else {
-                continue;
-            };
-            jobs.push(Job {
-                hull: k,
-                index: 0,
-                clip: [
-                    Ivl::new(part.x_min(), part.x_max()),
-                    Ivl::new(part.y_min(), part.y_max()),
-                ],
-                span: [su, sv],
-            });
-            boxes.push(b);
-        }
-        merge_slivers(n, &mut jobs, &mut boxes);
-        for (i, j) in jobs.iter_mut().enumerate() {
-            j.index = i;
-        }
-        let slack = jobs.iter().map(|_| OnceLock::new()).collect();
-        let all = boxes.iter().copied().reduce(Extent3d::union)?;
+        let key = [
+            clip.x_min().to_bits(),
+            clip.y_min().to_bits(),
+            clip.x_max().to_bits(),
+            clip.y_max().to_bits(),
+            tol.to_bits(),
+        ];
+        let patches = hulls.index(key, || Patches::of(n, hulls, clip, tol));
+        let all = patches.found.as_ref()?.1;
+        let slack = patches.jobs.iter().map(|_| OnceLock::new()).collect();
         let (range, closed) = range(c, ce, &all)?;
         let pieces = nurbs_pieces(c, range);
         let curve_box = match c {
@@ -1476,7 +1507,6 @@ impl<'a> Search<'a> {
                 Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
             }
         };
-        let tree = tree(&boxes)?;
         Some(Self {
             c,
             ce: *ce,
@@ -1493,8 +1523,7 @@ impl<'a> Search<'a> {
                 .product(),
             range,
             closed,
-            jobs,
-            tree,
+            patches,
             curve_box,
             pieces,
             poles: poles(n),
@@ -1519,17 +1548,19 @@ impl<'a> Search<'a> {
     }
 
     fn run(&mut self, budget: &mut Budget) -> Result<(), Halt> {
-        let tree = core::mem::take(&mut self.tree);
+        let patches = Arc::clone(&self.patches);
+        // (a search is made only over patches with a tree: `Search::new`)
+        let empty = SplitTree::new();
+        let tree = patches.found.as_ref().map_or(&empty, |(t, _)| t);
         let options = SolveOptions::new(Operation::Intersect, 0.0);
         let stop = self.stop;
         let out = global_solve::solve(
-            [&tree],
+            [tree],
             Accumulator::<NoObject>::new(options),
             self,
             budget,
             stop,
         );
-        self.tree = tree;
         match out {
             Ok(_) => self.all_feet(budget),
             Err(Unfinished { error, .. }) => Err(match error {
@@ -3487,7 +3518,7 @@ impl<'a> Search<'a> {
             let Some((j, y)) = s.foot else {
                 return Ok(false);
             };
-            let Some(job) = self.jobs.get(j) else {
+            let Some(job) = self.patches.jobs.get(j) else {
                 return Ok(false);
             };
             let band = self.on_clip(job, self.clip);
@@ -3527,7 +3558,7 @@ impl<'a> Search<'a> {
             .iter()
             .find(|s| s.lo - touch <= t && t <= s.hi + touch)?;
         let (j, y) = s.foot?;
-        let job = self.jobs.get(j)?;
+        let job = self.patches.jobs.get(j)?;
         let own = self.foot_at(job, y, t, y.map(Ivl::mid));
         let c = self.c.point_over(Ivl::from(t));
         let [cu, cv] = self.clip;
@@ -3968,6 +3999,7 @@ impl BranchSolver<Item, NoObject, 1> for Search<'_> {
     ) -> Result<Next, SolveError<Halt>> {
         let [node] = branch.nodes();
         let job = *self
+            .patches
             .jobs
             .get(node.item().job)
             .ok_or(SolveError::Eval(Halt::Defect("a patch is missing")))?;
@@ -4210,6 +4242,41 @@ mod tests {
         Curve::Circle(Circle::new(frame, Length::from_mm(radius), Sense::Forward).unwrap())
     }
 
+    /// A search reads its clip's patches and their tree from the surface's hulls, kept there
+    /// for the clip and tolerance (row PF4799, the pin's one cache a surface hands every
+    /// curve-surface call): asked again over a clip, after other clips, it answers as a surface
+    /// that never searched does, hits and budget alike, bit for bit (the aircraft cut's 150
+    /// subtracts give the same bodies).
+    #[test]
+    fn a_search_over_kept_patches_answers_as_a_fresh_one() {
+        let ce = Extent1d::new(0.0, TAU).unwrap();
+        let stop = Stop::new();
+        let clips = [
+            (0.49, 0.49, 0.51, 0.51),
+            (0.0, 0.0, 1.0, 1.0),
+            (0.3, 0.45, 0.6, 0.55),
+        ]
+        .map(|(a, b, c, d)| Extent2d::from_bounds(a, b, c, d).unwrap());
+        let run = |s: &Surface, n: &NurbsSurface<3>, c: &Curve, clip: &Extent2d| {
+            let mut budget = Budget::new(10_000_000);
+            let hits = intersect_fine(c, &ce, s, n, clip, 2e-5, 2e-5, &mut budget, &stop).unwrap();
+            (format!("{hits:?}"), budget.used())
+        };
+        let kept = quarter_wall();
+        let ks = Surface::from(kept.clone());
+        let mut met = 0;
+        for c in [ring(1.5), ring(5.0)] {
+            for clip in clips.iter().chain(&clips) {
+                let fresh = quarter_wall();
+                let fs = Surface::from(fresh.clone());
+                let got = run(&ks, &kept, &c, clip);
+                assert_eq!(got, run(&fs, &fresh, &c, clip));
+                met += usize::from(got.0 != "[]");
+            }
+        }
+        assert!(met >= 2, "{met}");
+    }
+
     /// A patch inside a closed circle and clear of it is dropped whole, for every `t`, by its
     /// distance from the circle (row PF4299): the circle's box over any arc longer than the gap
     /// holds the patch, so `F` and its mean-value form cleared it only arc by arc, and every
@@ -4228,7 +4295,7 @@ mod tests {
         let stop = Stop::new();
         let whole = |c: &Curve| {
             let search = Search::new(c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
-            let job = *search.jobs.first().unwrap();
+            let job = *search.patches.jobs.first().unwrap();
             let [u, v] = job.clip;
             let e = search.system(&job, &[u, v, search.range]).unwrap();
             search.off_circle(&e)
@@ -4282,7 +4349,7 @@ mod tests {
         let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let stop = Stop::new();
         let search = Search::new(&c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
-        let job = *search.jobs.first().unwrap();
+        let job = *search.patches.jobs.first().unwrap();
         let point = |p: [f64; 3]| -> Result<Linearised<3>, Infallible> {
             Ok(search
                 .system(&job, &p.map(Ivl::from))
@@ -4323,7 +4390,7 @@ mod tests {
         let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let stop = Stop::new();
         let mut search = Search::new(&c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
-        let job = *search.jobs.first().unwrap();
+        let job = *search.patches.jobs.first().unwrap();
         let [ju, jv] = job.clip;
         let start = [ju, jv, Ivl::new(0.0, 200.0)];
         // its middle at `v = -1e-6`, past the side
