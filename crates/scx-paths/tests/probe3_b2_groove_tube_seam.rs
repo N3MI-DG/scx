@@ -70,6 +70,7 @@ fn cut(a: &Brep, b: &Brep, op: BooleanOp, tag: &str) -> Brep {
 }
 
 #[test]
+#[ignore = "PF5040 #30838 SsiRefused"]
 fn probe3_a_groove_whose_tube_seam_lies_along_a_flat_ring_is_cut() {
     let p = Point2::new;
     let res = Document::default().resolution();

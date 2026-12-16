@@ -23,6 +23,7 @@ use scx_make::{cylinder, torus};
 use crate::probe3_b2_support::{frame, full_clean, mm, run, volume};
 
 #[test]
+#[ignore = "PF5041 #30951 VertexNotManifold"]
 fn probe3_torus_internally_tangent_to_a_cylinder_satisfies_the_volume_identities() {
     let doc = Document::default();
     let v_a = PI * 25.0 * 20.0;

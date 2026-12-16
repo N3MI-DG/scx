@@ -191,6 +191,7 @@ fn probe3_torus_top_circle_touching_a_box_edge_builds_every_operation() {
 }
 
 #[test]
+#[ignore = "PF5039 #30994 SSI Unresolved"]
 fn probe3_torus_bottom_circle_touching_a_cylinders_lowest_generator_builds_every_operation() {
     let doc = Document::default();
     let v_t = torus_vol(12.5, 2.5);

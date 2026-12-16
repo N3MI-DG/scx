@@ -50,10 +50,8 @@ const PTS: [[f64; 2]; 25] = [
 fn probe3_closed_shell_of_a_filleted_spline_extrusion_near_the_fillet_radius_builds() {
     let spans: Vec<Segment> = (0..8)
         .map(|k| {
-            let c: Vec<_> = (0..4)
-                .map(|i| p2(PTS[3 * k + i][0], PTS[3 * k + i][1]))
-                .collect();
-            Segment::bezier(&c).unwrap()
+            let c = |i: usize| p2(PTS[3 * k + i][0], PTS[3 * k + i][1]);
+            Segment::cubic(c(0), c(1), c(2), c(3))
         })
         .collect();
     let mut joins = vec![true; 8];

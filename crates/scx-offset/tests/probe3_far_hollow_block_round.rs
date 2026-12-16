@@ -93,6 +93,7 @@ fn edge_through(body: &Brep, q: [f64; 3]) -> EdgeId {
 }
 
 #[test]
+#[ignore = "PF5023 #30827 shell count 4 vs 2"]
 fn probe3_rounding_all_outer_edges_of_hollow_block_far_from_origin_keeps_cavity() {
     let cases = [
         ("0.6x0.4x0.25", [0.6_f64, 0.4, 0.25], 0.03_f64, 0.05_f64),

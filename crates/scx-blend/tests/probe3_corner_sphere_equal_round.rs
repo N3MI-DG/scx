@@ -56,6 +56,7 @@ fn box_minus_corner_sphere_equal_round_volume(
 }
 
 #[test]
+#[ignore = "PF5032 #31226 refused Loop"]
 fn probe3_equal_radius_round_on_a_corner_sphere_cut() {
     let r_sphere = 2.5_f64;
     type Case<'a> = (

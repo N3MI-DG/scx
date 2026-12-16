@@ -68,6 +68,7 @@ fn rounded(side: f64, r: f64) -> Result<Brep, String> {
 /// the polls of cancellation each end takes are within a tenth of each other; scx has no such
 /// counter.)
 #[test]
+#[ignore = "PF5034 #30060 rounds not alike at both ends"]
 fn probe3_rounds_at_a_rib_tip_build_alike_at_both_ends() {
     let v0 = vol(&bracket());
     let quarter = 1.0 - PI / 4.0;

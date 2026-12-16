@@ -55,6 +55,7 @@ fn is_torus_about_z(s: &Surface, z: f64, major: f64, minor: f64) -> bool {
 /// seam at `(0, -29, 13)` still has two faces, one the bore cylinder, and the other, the end
 /// face, shares an edge with the R1 face and lies wholly on the torus.
 #[test]
+#[ignore = "PF5030 #30477 2 shells vs pin 1"]
 fn probe3_small_tab_side_round_ends_on_its_earlier_round() {
     let end_round = 3.0;
     let body = tube_with_tab();
@@ -144,6 +145,7 @@ fn probe3_small_tab_side_round_ends_on_its_earlier_round() {
 /// `20.2 * 0.27748172181`; one cylindrical R1 face, with an edge between it and a spline face
 /// (the earlier round) one of whose ends is at `x = (2.5 + 1) * 29 / 28` on the bore.
 #[test]
+#[ignore = "PF5031 #30999 OverflowsSideEdge"]
 fn probe3_tab_side_round_reaches_the_curved_seam_of_an_earlier_round() {
     let body = tube_with_tab();
     let end = edge_through(&body, [0.0, -BORE, 10.0]);

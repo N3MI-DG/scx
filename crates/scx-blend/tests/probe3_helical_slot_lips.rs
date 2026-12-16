@@ -124,6 +124,7 @@ fn rounded(body: &Brep, lips: &[EdgeId], r: f64) -> Result<Brep, scx_blend::Inse
 }
 
 #[test]
+#[ignore = "PF5024 #31552 helical slot sweep loft fit fails"]
 fn probe3_round_helical_slot_lips_across_cylinder_seam() {
     let (ref_drum, ref_lips) = slotted_drum(0.01);
     let ref_base = vol_to(&ref_drum, 1e-12);

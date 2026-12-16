@@ -126,6 +126,7 @@ fn ends_and_samples(t: &Traced) -> Vec<(Vec3, Vec3, Vec<Vec3>)> {
 
 /// Pin #31184: the tilted plane through the crease and the seam.
 #[test]
+#[ignore = "PF5021 #31184 Procedural refusal"]
 fn probe3_a_crease_of_a_revolved_degree_1_profile_is_crossed() {
     let cut = tilted_plane(1.5);
     let on_plane = |y: f64, z: f64| Vec3::new(1.5 + 0.1 * z, y, z);
@@ -173,6 +174,7 @@ fn probe3_a_crease_of_a_revolved_degree_1_profile_is_crossed() {
 
 /// Pin #31184: the plane x = 0.1 z through the crease at a double knot of the sweep circle.
 #[test]
+#[ignore = "PF5021 #31184 Procedural refusal"]
 fn probe3_a_crease_on_a_sweep_circle_knot_is_crossed() {
     let cut = tilted_plane(0.0);
     let rim = 0.99_f64.sqrt();

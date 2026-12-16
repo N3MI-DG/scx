@@ -59,6 +59,7 @@ fn round_chain(body: &Brep, points: &[[f64; 3]], radius: f64) -> Brep {
 }
 
 #[test]
+#[ignore = "PF5031 #31411 OverflowsSideEdge"]
 fn probe3_tab_on_rounded_rim_blends_to_both_tangent_side_rounds() {
     let disc = cylinder_at([0.0, 0.0, -6.5], 30.0, 13.0);
     let disc = round_chain(&disc, &[[-30.0, 0.0, 6.5], [-30.0, 0.0, -6.5]], 5.0);

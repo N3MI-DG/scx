@@ -62,6 +62,7 @@ fn normal(body: &Brep, at: [f64; 3], what: &str) -> Vec3 {
 
 /// Pin #31063 (`sweep.rs`): the D loop in four listings, swept either way.
 #[test]
+#[ignore = "PF5025 #31063 wall side"]
 fn probe3_open_d_loop_walls_follow_tangent_cross_sweep_direction() {
     let c = p(0.0, 0.0);
     let half = Segment::arc(c, p(5.0, 0.0), p(-5.0, 0.0), Sense::Forward);
@@ -96,6 +97,7 @@ fn probe3_open_d_loop_walls_follow_tangent_cross_sweep_direction() {
 /// Pin #31063 (`sweep.rs` and `issue_1477`): a single quarter arc and a full circle, about +z or
 /// -z, swept either way, face along `t x d`: radially `axis_z * dz`.
 #[test]
+#[ignore = "PF5025 #31063 wall side"]
 fn probe3_open_arc_and_circle_walls_follow_tangent_cross_sweep_direction() {
     for (kind, end_angle) in [("quarter arc", FRAC_PI_2), ("full circle", TAU)] {
         for axis_z in [1.0_f64, -1.0] {

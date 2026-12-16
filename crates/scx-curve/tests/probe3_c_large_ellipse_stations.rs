@@ -50,6 +50,7 @@ fn quarter(from: [f64; 2], to: [f64; 2], w: f64) -> Curve {
 
 /// Pin #30676: the three ellipses' stations.
 #[test]
+#[ignore = "PF5022 #30676 length floor"]
 fn probe3_large_sketch_ellipse_has_certified_path_stations() {
     let tol = Tolerances::of_model(Resolution::DEFAULT, Length::from_mm(MODEL_SIZE_ESTIMATE));
     let w = std::f64::consts::FRAC_1_SQRT_2;

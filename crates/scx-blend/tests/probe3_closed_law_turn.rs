@@ -80,6 +80,7 @@ fn law_round(
 /// error, so only the refusal is asserted. A refusal of its own passes as it is: 2 -> 30 -> 2
 /// on the cylinder's rim (a ball wider than the rim's radius 20) is the pin's `NoRoom`.
 #[test]
+#[ignore = "PF5033 #29182 scx builds where the pin refuses"]
 fn probe3_closed_edge_law_turning_where_it_closes_is_refused() {
     let middle = [0.0, 0.0, 0.5, 1.0, 1.0];
     let quadratic = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];

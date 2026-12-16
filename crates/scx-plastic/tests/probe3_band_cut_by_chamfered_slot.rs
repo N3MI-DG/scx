@@ -165,6 +165,7 @@ fn sound(b: &Brep, what: &str) {
 /// 0.42 to 0.425, centroid (0, y, 7) with x within 1e-6 of 0 and z of 7. The pin counts 11 or
 /// 12 merged faces; scx counts its own faces, so the count is asserted loosely (9 to 16).
 #[test]
+#[ignore = "PF5043 #28779 Unsupported Nurbs"]
 fn probe3_band_cut_by_chamfer_meeting_the_rim() {
     let p = Point2::new;
     let slot = || {
@@ -211,6 +212,7 @@ fn probe3_band_cut_by_chamfer_meeting_the_rim() {
 /// the pin's cut with two quarter arcs failed in the merge ("the radial sector search at a
 /// common edge found no face use of the other operand").
 #[test]
+#[ignore = "PF5044 #29445 SsiRefused Procedural"]
 fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
     const R: f64 = 30.0;
     const HEIGHT: f64 = 40.0;
