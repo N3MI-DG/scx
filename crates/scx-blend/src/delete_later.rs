@@ -1,0 +1,462 @@
+// Written for solidcorex. Apache-2.0.
+//! Delete Face of a round that ends in a later round's corner patch (row `PF4855`, pin #30837;
+//! SolidCraft's `kernel-solidcore/src/delete_face/later_round.rs`, `corner_patch`,
+//! `later_round` and `heal_through_later_round`, and `delete_face.rs`
+//! `heal_selection_joining`): [`delete_faces_past_later_round`].
+//!
+//! An upright round whose foot a later round runs round (from a side across a bottom round
+//! and on over the upright's end) ends in that round's free-form corner patch. The patch was
+//! made for the round's own surface: no extension of the neighbours closes the gap
+//! ([`scx_local::delete_faces`] refuses). So the later round comes off first, the patch with
+//! it, then the selection, and the later round goes back on the edges it ran along that are
+//! still there, at its radius: its corner is made anew against the sharp edge, as if the
+//! selected round had never been there.
+//!
+//! **The later round** (the pin's `later_round`): the patch's ends are sections of the round,
+//! arcs of its radius, where it meets the round's next face; the round runs on across every
+//! such arc into faces of that radius (a cylinder, sphere or torus of it, or another free-form
+//! face), never into a selected face or a plane. Its radius is the least radius of the patch's
+//! arcs (its rails may be arcs of larger radii along a support). A free-form face beside a
+//! selected face is a later round's patch (the pin's `corner_patch`) where that round has more
+//! than one face and its radius is not the selected face's own (a round of the same radius
+//! running on from it is the next round of its own chain).
+//!
+//! **Putting it back**: each of the later round's faces not beside the selection is marked by a
+//! point inside it (its middle; else the middle of one of its rails). Each mark's edge on the
+//! sharp body is the crease nearest it between two faces the round ran along (its rails' faces,
+//! traced through the two deletions), within twice the radius; else the nearest crease (the
+//! pin's `nearest(true)` then `nearest(false)`). An edge whose tangency is undecided is taken
+//! only between two rails' faces. Those edges are rounded at the radius, mitred (SolidCraft's
+//! `fillet`). The result is taken only where, at each mark, the nearest face lies within the
+//! zone and on the same surface as the later round's face there
+//! ([`scx_surface::same_surface`]): a later round with other options than this rebuild (its own
+//! radius per edge, a law) differs there and is refused rather than changed. Each such face is
+//! named for the face it replaces ([`Origin::Face`]).
+//!
+//! **Not ported here** (row `PF4891`, after `PF4890`): the pin's undo of a later feature by the
+//! body the timeline had before it (`with_earlier`, `undo_near`, `past_later_neighbour`, the
+//! bounded-cut guard). It needs the application's timeline; scx's blend refuses the pin's own
+//! cases for it today (`PF4890`). Where the later round does not come off by its neighbours,
+//! or the selection does not come off once it is gone, this refuses. scx's `delete_faces`
+//! does not yet take off a later round chain ending in its corner patch (row `PF4899`), so the
+//! pin's block and pocket cases refuse at the first step today.
+//!
+//! **Differences from the pin**: the pin's result check (`passes`, a full validity check) is
+//! not run: an operation does not check itself, its caller does (ruling 12-08). Free-form faces
+//! of the later round are compared by their records only, not by the pin's blend definitions
+//! (`same_round`); such a later round is refused.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use scx_bodyq::{Tangency, closest_to_point, tangent_all_along};
+use scx_brep::op::{Cx, Done};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins};
+use scx_curve::Curve;
+use scx_local::{DeleteRefusal, Deleted, LocalError, delete_faces};
+use scx_num::cert::Owed;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+use crate::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
+
+/// `body` less `faces`, the gap closed ([`scx_local::delete_faces`]), and where that is refused
+/// because a deleted round ends in a later round's corner patch, the later round taken off,
+/// the faces deleted and the later round put back on the sharp edges (module docs).
+///
+/// The second route runs only on the first's refusal: the pin's own order
+/// (`heal_selection_joining`: `delete_rounds`, then `heal_through_later_round`), recorded owing
+/// [`Owed::PinRetry`] where it builds (row `RD98`).
+///
+/// # Errors
+///
+/// [`scx_local::delete_faces`]'s refusal where no later round's corner patch lies beside the
+/// faces; [`DeleteRefusal::LaterRoundCorner`] where one does and the later round cannot be
+/// taken off and put back; [`LocalError::Stopped`] when the stop flag was set.
+pub fn delete_faces_past_later_round(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let refused = match delete_faces(body, faces, cx) {
+        Ok(done) => return Ok(done),
+        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        Err(e) => e,
+    };
+    let del: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let tol = cx.doc.resolution().zone().mm();
+    let Some((patch, by)) = corner_patch(body, &del, tol) else {
+        return Err(refused);
+    };
+    let mark = cx.scratch.owed_mark();
+    match through_later_round(body, &del, patch, tol, cx)? {
+        Some(mut done) => {
+            // retry: the pin's fallback after its round removal refused (RD98)
+            cx.scratch.owe(Owed::PinRetry, None);
+            done.settle(cx.scratch, mark);
+            Ok(done)
+        }
+        None => Err(DeleteRefusal::LaterRoundCorner { face: patch, by }.into()),
+    }
+}
+
+/// The edges of face `f` with the face across each, sorted (a seam's own face left out).
+fn across(body: &Brep, f: FaceId) -> Vec<(EdgeId, FaceId)> {
+    let Some(face) = body.face(f) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        let e = u.record().edge;
+        let Some(edge) = body.edge(e) else { continue };
+        out.extend(
+            edge.fins()
+                .map(|fin| fin.face)
+                .filter(|&g| g != f)
+                .map(|g| (e, g)),
+        );
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The radius of edge `e` where it is a circle (a round's section where it is the round's).
+fn section(body: &Brep, e: EdgeId) -> Option<f64> {
+    match body.edge(e)?.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } => Some(c.radius().mm()),
+        _ => None,
+    }
+}
+
+/// The one radius of a round's surface: a cylinder's, a sphere's, a torus's tube.
+fn round_radius(s: &Surface) -> Option<f64> {
+    match s {
+        Surface::Cylinder(c) => Some(c.radius().mm()),
+        Surface::Sphere(s) => Some(s.radius().mm()),
+        Surface::Torus(t) => Some(t.minor().mm()),
+        _ => None,
+    }
+}
+
+/// Whether `s` is free-form: no analytic kind (the pin's `surf_of` is `None`).
+const fn free_form(s: &Surface) -> bool {
+    matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
+}
+
+fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
+    body.face(f).map(scx_brep::Face::surface)
+}
+
+/// The later round whose corner patch is `patch`: its faces and its radius (module docs, the
+/// pin's `later_round`). `None` where the patch has no arc or the round runs into no face.
+fn later_round(
+    body: &Brep,
+    del: &BTreeSet<FaceId>,
+    patch: FaceId,
+    tol: f64,
+) -> Option<(BTreeSet<FaceId>, f64)> {
+    let radius = across(body, patch)
+        .into_iter()
+        .filter_map(|(e, _)| section(body, e))
+        .reduce(f64::min)?;
+    let carries = |g: FaceId| {
+        !del.contains(&g) && surface(body, g).is_some_and(|s| !matches!(s, Surface::Plane(_)))
+    };
+    let fits = |g: FaceId| {
+        surface(body, g).is_some_and(|s| match round_radius(s) {
+            Some(r) => (r - radius).abs() <= tol,
+            None => free_form(s),
+        })
+    };
+    let mut faces = BTreeSet::from([patch]);
+    let mut queue = VecDeque::from([patch]);
+    while let Some(f) = queue.pop_front() {
+        for (e, g) in across(body, f) {
+            if faces.contains(&g) || !carries(g) || !fits(g) {
+                continue;
+            }
+            if section(body, e).is_some_and(|r| (r - radius).abs() <= tol) {
+                faces.insert(g);
+                queue.push_back(g);
+            }
+        }
+    }
+    (faces.len() > 1).then_some((faces, radius))
+}
+
+/// A free-form face beside a deleted face `by`, not deleted, that is the corner patch of a
+/// later round of another radius than `by`'s, as `(patch, by)` (the pin's `corner_patch`).
+fn corner_patch(body: &Brep, del: &BTreeSet<FaceId>, tol: f64) -> Option<(FaceId, FaceId)> {
+    let mut found = BTreeSet::new();
+    for &by in del {
+        found.extend(
+            across(body, by)
+                .into_iter()
+                .filter(|&(_, f)| !del.contains(&f) && surface(body, f).is_some_and(free_form))
+                .map(|(_, f)| (f, by)),
+        );
+    }
+    found.into_iter().find(|&(f, by)| {
+        let Some((_, radius)) = later_round(body, del, f, tol) else {
+            return false;
+        };
+        surface(body, by)
+            .and_then(round_radius)
+            .is_none_or(|r| (r - radius).abs() > tol)
+    })
+}
+
+/// A point of the later round's face `f` to find it again by: its middle, else the middle of
+/// one of its rails (an edge to a face not of the round). The pin's `mark`.
+fn mark(body: &Brep, later: &BTreeSet<FaceId>, f: FaceId) -> Option<Point3> {
+    if let Some(p) = body.face(f).and_then(scx_brep::Face::inner_point) {
+        return Some(p);
+    }
+    across(body, f)
+        .into_iter()
+        .filter(|(_, g)| !later.contains(g))
+        .find_map(|(e, _)| edge_middle(body, e))
+}
+
+fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
+    match body.edge(e)?.shape() {
+        EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// How the faces across edge `e` meet ([`tangent_all_along`] within the parallel angle, the
+/// pin's `blend::joins` at its `TANGENT`): `Some(true)` smooth, `Some(false)` a crease, `None`
+/// undecided or unread.
+fn join(body: &Brep, e: EdgeId, cx: &Cx<'_>) -> Result<Option<bool>, LocalError> {
+    match tangent_all_along(body, e, PARALLEL_ANGLE_RAD, &mut cx.budget(), cx.stop) {
+        Ok(Tangency::Tangent { .. }) => Ok(Some(true)),
+        Ok(Tangency::NotTangent { .. }) => Ok(Some(false)),
+        Err(_) if cx.stop.check().is_err() => Err(LocalError::Stopped),
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
+/// Face `g` of the body after `done` followed back to the faces of the body before it it came
+/// from: itself while it kept its id (with any faces merged into it), else its face origins.
+/// `None` where it came from no face (a round's face, made along an edge).
+fn back(done: &Done<Deleted>, g: FaceId) -> Option<BTreeSet<FaceId>> {
+    let ch = &done.changes.faces;
+    if let Some(origins) = ch.origins(g) {
+        let faces: BTreeSet<FaceId> = origins
+            .iter()
+            .filter_map(|o| match *o {
+                Origin::Face(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        return (!faces.is_empty()).then_some(faces);
+    }
+    let mut faces = BTreeSet::from([g]);
+    for m in ch.merged.iter().filter(|m| m.survivor == g) {
+        faces.extend(m.absorbed.iter().copied());
+    }
+    Some(faces)
+}
+
+/// The distance from `p` to edge `e` of `body`; `None` where it is not read.
+fn distance_to_edge(body: &Brep, e: EdgeId, p: Point3, cx: &Cx<'_>) -> Option<f64> {
+    closest_to_point(body, &[], &[e], p, &mut cx.budget(), cx.stop)
+        .ok()
+        .flatten()
+        .map(|n| n.distance.mm())
+}
+
+/// The later round off, the faces `del` off, the later round back on (module docs; the pin's
+/// `heal_through_later_round` without its timeline undo). `None` where a step does not go or
+/// the round put back is not the later round.
+fn through_later_round(
+    body: &Brep,
+    del: &BTreeSet<FaceId>,
+    patch: FaceId,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Deleted>>, LocalError> {
+    let Some((later, radius)) = later_round(body, del, patch, tol) else {
+        return Ok(None);
+    };
+    let borders_selection = |f: FaceId| across(body, f).iter().any(|(_, g)| del.contains(g));
+    let Some(marks) = later
+        .iter()
+        .filter(|&&f| !borders_selection(f))
+        .map(|&f| mark(body, &later, f).map(|p| (f, p)))
+        .collect::<Option<Vec<(FaceId, Point3)>>>()
+    else {
+        return Ok(None);
+    };
+    if marks.is_empty() {
+        return Ok(None);
+    }
+    // the faces each marked face ran along: across the edges it meets tangentially
+    let mut rails: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    for &(f, _) in &marks {
+        let mut on = BTreeSet::new();
+        for (e, g) in across(body, f) {
+            if !later.contains(&g) && join(body, e, cx)? == Some(true) {
+                on.insert(g);
+            }
+        }
+        rails.insert(f, on);
+    }
+
+    // 1. The later round off.
+    let whole: Vec<FaceId> = later.iter().copied().collect();
+    let unrounded = match delete_faces(body, &whole, cx) {
+        Ok(d) => d,
+        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        // (the pin then undoes the round by the body before it: PF4891; a later round chain
+        // ending in its corner patch is refused here where the pin takes it off: PF4899)
+        Err(_) => return Ok(None),
+    };
+    // 2. The selection off.
+    let mut picked: Vec<FaceId> = Vec::new();
+    for &d in del {
+        for g in unrounded.changes.faces.kept(d) {
+            if !picked.contains(&g) {
+                picked.push(g);
+            }
+        }
+    }
+    if picked.len() != del.len() {
+        return Ok(None);
+    }
+    let sharp = match delete_faces(&unrounded.body, &picked, cx) {
+        Ok(d) => d,
+        Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+        // (the pin then undoes a later neighbouring feature: PF4891)
+        Err(_) => return Ok(None),
+    };
+    // each face of the sharp body followed back to the input's
+    let to_input = |g: FaceId| -> Option<BTreeSet<FaceId>> {
+        let mut out = BTreeSet::new();
+        for h in back(&sharp, g)? {
+            out.extend(back(&unrounded, h)?);
+        }
+        Some(out)
+    };
+    let traced: BTreeMap<FaceId, BTreeSet<FaceId>> = sharp
+        .body
+        .faces()
+        .filter_map(|f| to_input(f.id()).map(|o| (f.id(), o)))
+        .collect();
+    let sharp_done = unrounded.then(sharp);
+    let sb = &sharp_done.body;
+    // 3. The later round's edges on the sharp body.
+    let mut joins: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
+    for e in sb.edges().map(scx_brep::Edge::id) {
+        joins.insert(e, join(sb, e, cx)?);
+    }
+    let mut edges: Vec<EdgeId> = Vec::new();
+    for &(f, p) in &marks {
+        let on = rails.get(&f).cloned().unwrap_or_default();
+        let between_rails = |e: EdgeId| -> bool {
+            let Some(edge) = sb.edge(e) else { return false };
+            let mut sides: Vec<FaceId> = edge.fins().map(|fin| fin.face).collect();
+            sides.sort_unstable();
+            sides.dedup();
+            let froms: Vec<BTreeSet<FaceId>> = sides
+                .iter()
+                .filter_map(|g| traced.get(g).cloned())
+                .collect();
+            sides.len() == 2
+                && froms.len() == 2
+                && froms.iter().all(|o| o.iter().any(|g| on.contains(g)))
+                && froms.first() != froms.get(1)
+        };
+        let nearest = |only_rails: bool| -> Option<(EdgeId, f64)> {
+            let mut best: Option<(EdgeId, f64)> = None;
+            for (&e, &j) in &joins {
+                let crease = match j {
+                    Some(true) => continue,
+                    Some(false) => true,
+                    None => false,
+                };
+                if (only_rails && !between_rails(e)) || (!only_rails && !crease) {
+                    continue;
+                }
+                if let Some(d) = distance_to_edge(sb, e, p, cx)
+                    && best.is_none_or(|(_, b)| d < b)
+                {
+                    best = Some((e, d));
+                }
+            }
+            best
+        };
+        let Some((e, d)) = nearest(true)
+            .filter(|&(_, d)| d <= 2.0 * radius)
+            .or_else(|| nearest(false))
+        else {
+            return Ok(None);
+        };
+        // A round's middle lies within its radius of its sharp edge unless the faces meet at
+        // less than 60 degrees; well past that, the edge is not this round's (the pin's bound).
+        if d > 2.0 * radius {
+            return Ok(None);
+        }
+        if !edges.contains(&e) {
+            edges.push(e);
+        }
+    }
+    // 4. The later round back on, mitred as SolidCraft's `fillet`.
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(radius)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let rounded = match blend_with(sb, &[ask], &opts, cx) {
+        Ok(b) => b.done.kind::<Deleted>(),
+        Err(_) if cx.stop.check().is_err() => return Err(LocalError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let mut done = sharp_done.then(rounded);
+    // 5. The round put back is the later round done again: at each mark, the nearest face lies
+    // on the later round's face's surface (the pin's `same_surface` / `same_round`).
+    let res = cx.doc.resolution();
+    let all: Vec<FaceId> = done.body.faces().map(scx_brep::Face::id).collect();
+    let mut remade: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    for &(f, p) in &marks {
+        let Some(near) = closest_to_point(&done.body, &all, &[], p, &mut cx.budget(), cx.stop)
+            .ok()
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        let Entity::Face(g) = near.member else {
+            return Ok(None);
+        };
+        let (Some(now), Some(was)) = (done.body.face(g), body.face(f)) else {
+            return Ok(None);
+        };
+        let Some(over) = was.bounding_box() else {
+            return Ok(None);
+        };
+        if near.distance.mm() > tol
+            || !scx_surface::same_surface(now.surface(), was.surface(), &over, res)
+        {
+            return Ok(None);
+        }
+        remade.entry(g).or_insert(f);
+    }
+    // the faces put back are named for the later round's faces they replace
+    for (g, origins) in &mut done.changes.faces.created {
+        if let Some(&f) = remade.get(g) {
+            *origins = Origins::new(vec![Origin::Face(f)]);
+        }
+    }
+    Ok(Some(done))
+}

@@ -63,19 +63,40 @@ fn h_lerp(a: H, b: H, t: f64) -> H {
     h_zip(a, b, |x, y| x * (1.0 - t) + y * t)
 }
 
-/// The point at `x` of the Bezier over homogeneous `c` (de Casteljau).
+/// The point at `x` of the Bezier over homogeneous `c` (de Casteljau, in place: no
+/// allocation, the same sums as level by level). At most [`MAX_BEZIER_CTRL`] points are read.
 fn h_point(c: &[H], x: f64) -> H {
-    let mut work: Vec<H> = c.to_vec();
-    while work.len() > 1 {
-        work = work
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some(h_lerp(*a, *b, x)),
-                _ => None,
-            })
-            .collect();
+    let mut work = [[0.0; 4]; MAX_BEZIER_CTRL];
+    let n = c.len().min(MAX_BEZIER_CTRL);
+    if let (Some(dst), Some(src)) = (work.get_mut(..n), c.get(..n)) {
+        dst.copy_from_slice(src);
     }
-    work.first().copied().unwrap_or([0.0; 4])
+    for len in (1..n).rev() {
+        for i in 0..len {
+            if let (Some(&a), Some(&b)) = (work.get(i), work.get(i + 1))
+                && let Some(o) = work.get_mut(i)
+            {
+                *o = h_lerp(a, b, x);
+            }
+        }
+    }
+    let [first, ..] = work;
+    first
+}
+
+/// The hodograph of the Bezier over homogeneous `c` (its derivative's control points,
+/// `(c[i + 1] - c[i]) * degree`) and their count, without allocation.
+fn h_hodograph(c: &[H]) -> ([H; MAX_BEZIER_CTRL], usize) {
+    let mut out = [[0.0; 4]; MAX_BEZIER_CTRL];
+    let n = c.len().saturating_sub(1) as f64;
+    let mut k = 0;
+    for (o, w) in out.iter_mut().zip(c.windows(2)) {
+        if let [a, b] = w {
+            *o = h_zip(*b, *a, |y, x| (y - x) * n);
+            k += 1;
+        }
+    }
+    (out, k)
 }
 
 fn xyz(h: H) -> Vec3 {
@@ -159,15 +180,8 @@ impl SpaceBezier {
     #[must_use]
     pub fn derivative(&self, x: f64) -> Option<Vec3> {
         let c = self.ctrl();
-        let n = self.degree() as f64;
-        let hodograph: Vec<H> = c
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some(h_zip(*b, *a, |y, x| (y - x) * n)),
-                _ => None,
-            })
-            .collect();
-        let (h, d) = (h_point(c, x), h_point(&hodograph, x));
+        let (hodograph, k) = h_hodograph(c);
+        let (h, d) = (h_point(c, x), h_point(hodograph.get(..k).unwrap_or(&[]), x));
         (h[3].abs() > f64::MIN_POSITIVE)
             .then(|| (xyz(d) * h[3] - xyz(h) * d[3]) * (1.0 / (h[3] * h[3])))
             .filter(|v| v.is_finite())
@@ -179,22 +193,15 @@ impl SpaceBezier {
     #[must_use]
     pub fn curvature(&self, x: f64) -> Option<Vec3> {
         let c = self.ctrl();
-        let n = self.degree();
-        let hodograph = |c: &[H], n: usize| -> Vec<H> {
-            c.windows(2)
-                .filter_map(|w| match w {
-                    [a, b] => Some(h_zip(*b, *a, |y, x| (y - x) * n as f64)),
-                    _ => None,
-                })
-                .collect()
-        };
-        let d1 = hodograph(c, n);
-        let d2 = hodograph(&d1, n.saturating_sub(1));
-        let (h, h1) = (h_point(c, x), h_point(&d1, x));
+        let (d1, k1) = h_hodograph(c);
+        let d1 = d1.get(..k1).unwrap_or(&[]);
+        let (d2, k2) = h_hodograph(d1);
+        let d2 = d2.get(..k2).unwrap_or(&[]);
+        let (h, h1) = (h_point(c, x), h_point(d1, x));
         let h2 = if d2.is_empty() {
             [0.0; 4]
         } else {
-            h_point(&d2, x)
+            h_point(d2, x)
         };
         let w = h[3];
         if w.abs() <= f64::MIN_POSITIVE {

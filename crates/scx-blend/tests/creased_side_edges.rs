@@ -511,6 +511,13 @@ struct Seg {
 /// on the right, closed by a wall square to the last segment and back to (0, -30). Returns the
 /// body and its top edges in order.
 fn curved_plate(segs: &[Seg], h: f64) -> (Brep, Vec<EdgeId>) {
+    plate_drawn(segs, h, false)
+}
+
+/// [`curved_plate`], its outline given to the region the other way round where `back`: the
+/// same body, its rims running the other way, so a chain through its top edges runs from the
+/// last wall back to the line.
+fn plate_drawn(segs: &[Seg], h: f64, back: bool) -> (Brep, Vec<EdgeId>) {
     let p = Point2::new;
     let mut cur = p(0.0, 0.0);
     let mut head = 0.0_f64;
@@ -544,6 +551,9 @@ fn curved_plate(segs: &[Seg], h: f64) -> (Brep, Vec<EdgeId>) {
     out.push(Segment::line(cur, f));
     out.push(Segment::line(f, p(0.0, -30.0)));
     out.push(Segment::line(p(0.0, -30.0), p(0.0, 0.0)));
+    if back {
+        out = out.iter().rev().map(Segment::reversed).collect();
+    }
     let doc = Document::default();
     let region = Region::new(out, vec![], doc.resolution()).unwrap();
     let frame = Frame::new(
@@ -655,30 +665,33 @@ fn two_creases_a_short_wall_apart_share_the_bound() {
                 kink: k2 * bound,
             },
         ];
-        let (part, edges) = curved_plate(&segs, 2.0 * r + 1.0);
-        let what = format!("r {r} R {big} convex {convex} s {s} k {k1} {k2} edges {n}");
-        let (size, section) = if round {
-            (Size::Radius(Length::from_mm(r)), BlendSection::Circle)
-        } else {
-            (
-                Size::Chamfer(Chamfer::Equal(Length::from_mm(r))),
-                BlendSection::Chord,
-            )
-        };
-        let asks = [BlendAsk {
-            edges: edges[..n].to_vec(),
-            size,
-            section,
-        }];
-        let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-            .done
-            .body;
-        assert_clean(&out, &what);
-        let want = plate_want(&segs[..n], r, round);
-        let off = vol(&part).0 - vol(&out).0;
-        // within the zone over a unit of the blend's area (main within 1.6e-12 on these)
-        assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+        for back in [false, true] {
+            let (part, edges) = plate_drawn(&segs, 2.0 * r + 1.0, back);
+            let what =
+                format!("r {r} R {big} convex {convex} s {s} k {k1} {k2} edges {n} back {back}");
+            let (size, section) = if round {
+                (Size::Radius(Length::from_mm(r)), BlendSection::Circle)
+            } else {
+                (
+                    Size::Chamfer(Chamfer::Equal(Length::from_mm(r))),
+                    BlendSection::Chord,
+                )
+            };
+            let asks = [BlendAsk {
+                edges: edges[..n].to_vec(),
+                size,
+                section,
+            }];
+            let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            assert_clean(&out, &what);
+            let want = plate_want(&segs[..n], r, round);
+            let off = vol(&part).0 - vol(&out).0;
+            // within the zone over a unit of the blend's area (main within 1.6e-12 on these)
+            assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+        }
     }
 }
 
@@ -693,24 +706,24 @@ fn two_creases_a_short_wall_apart_share_the_bound() {
 /// refuses: never a body a Full check leaves undecided.
 #[test]
 fn a_chain_of_short_walls_shares_the_bound_along_it() {
-    // (r, n, s, k, alt, R, convex, built on main)
+    // (r, n, s, k, alt, R, convex, built on main, built the same drawn the other way)
     let cases = [
         // Full undecided where main is clean
-        (0.3, 2, 1e-3, 0.34, true, 5.0, true, true),
-        (0.3, 2, 1e-3, 0.49, false, 5.0, false, true),
+        (0.3, 2, 1e-3, 0.34, true, 5.0, true, true, true),
+        (0.3, 2, 1e-3, 0.49, false, 5.0, false, true, true),
         // refused (SsiPair) where main is clean
-        (0.3, 3, 1e-4, 0.3, true, 5.0, false, true),
-        (0.3, 5, 1e-3, 0.3, false, 5.0, false, true),
-        (0.3, 2, 3e-2, 0.34, false, 5.0, true, true),
+        (0.3, 3, 1e-4, 0.3, true, 5.0, false, true, false),
+        (0.3, 5, 1e-3, 0.3, false, 5.0, false, true, false),
+        (0.3, 2, 3e-2, 0.34, false, 5.0, true, true, false),
         // built with Full undecided where main refuses (refused `SsiPair` before the general
         // intersector searched undecided pairs; now built at the closed form with the check's
         // crossing of one wall pair `Unresolved`)
-        (0.3, 2, 9e-2, 0.49, false, 50.0, false, false),
+        (0.3, 2, 9e-2, 0.49, false, 50.0, false, false, true),
         // refused (SsiPair) or Full undecided where main is clean, under a split by the count
-        (1.0, 2, 3e-5, 0.3, false, 5.0, false, true),
-        (1.0, 2, 1e-4, 0.3, true, 5.0, false, true),
+        (1.0, 2, 3e-5, 0.3, false, 5.0, false, true, true),
+        (1.0, 2, 1e-4, 0.3, true, 5.0, false, true, false),
     ];
-    for (r, n, s, k, alt, big, convex, built) in cases {
+    for (r, n, s, k, alt, big, convex, built, both) in cases {
         let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
         let mut segs = vec![Seg {
             len: 50.0,
@@ -727,38 +740,44 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
                 kink: sign * k * bound,
             });
         }
-        let (part, edges) = curved_plate(&segs, 2.0 * r + 1.0);
-        let what = format!("r {r} n {n} s {s} k {k} alt {alt} R {big} convex {convex}");
-        let asks = [BlendAsk {
-            edges,
-            size: Size::Radius(Length::from_mm(r)),
-            section: BlendSection::Circle,
-        }];
-        match with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx)) {
-            Ok(d) => {
-                let out = d.done.body;
-                if built {
-                    assert_clean(&out, &what);
-                } else {
-                    let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
-                    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-                    assert!(
-                        found.undecided.iter().all(|u| matches!(
-                            u,
-                            scx_check::Undecided::SsiRefused {
-                                cause: scx_ssi::SsiError::Unresolved { .. },
-                                ..
-                            }
-                        )),
-                        "{what}: {:?}",
-                        found.undecided
-                    );
+        // drawn the other way the chain runs from the last wall back to the line, and each
+        // Join across a side edge is the other link's section (row PF4846); the cases not
+        // marked `both` are left Full undecided or refused that way (row PF4846's follow-up)
+        for back in [false, true].into_iter().filter(|&b| !b || both) {
+            let (part, edges) = plate_drawn(&segs, 2.0 * r + 1.0, back);
+            let what =
+                format!("r {r} n {n} s {s} k {k} alt {alt} R {big} convex {convex} back {back}");
+            let asks = [BlendAsk {
+                edges,
+                size: Size::Radius(Length::from_mm(r)),
+                section: BlendSection::Circle,
+            }];
+            match with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx)) {
+                Ok(d) => {
+                    let out = d.done.body;
+                    if built {
+                        assert_clean(&out, &what);
+                    } else {
+                        let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                        assert!(
+                            found.undecided.iter().all(|u| matches!(
+                                u,
+                                scx_check::Undecided::SsiRefused {
+                                    cause: scx_ssi::SsiError::Unresolved { .. },
+                                    ..
+                                }
+                            )),
+                            "{what}: {:?}",
+                            found.undecided
+                        );
+                    }
+                    let want = plate_want(&segs, r, true);
+                    let off = vol(&part).0 - vol(&out).0;
+                    assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
                 }
-                let want = plate_want(&segs, r, true);
-                let off = vol(&part).0 - vol(&out).0;
-                assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+                Err(e) => assert!(!built, "{what}: {e:?}"),
             }
-            Err(e) => assert!(!built, "{what}: {e:?}"),
         }
     }
 }
@@ -789,21 +808,23 @@ fn a_convex_chain_of_arc_walls_runs_on_across_its_plain_joins() {
                 kink: k * bound,
             });
         }
-        let (part, edges) = curved_plate(&segs, 2.0 * r + 1.0);
-        let what = format!("r {r} n {n}");
-        let asks = [BlendAsk {
-            edges,
-            size: Size::Radius(Length::from_mm(r)),
-            section: BlendSection::Circle,
-        }];
-        let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-            .done
-            .body;
-        assert_clean(&out, &what);
-        let want = plate_want(&segs, r, true);
-        let off = vol(&part).0 - vol(&out).0;
-        assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+        for back in [false, true] {
+            let (part, edges) = plate_drawn(&segs, 2.0 * r + 1.0, back);
+            let what = format!("r {r} n {n} back {back}");
+            let asks = [BlendAsk {
+                edges,
+                size: Size::Radius(Length::from_mm(r)),
+                section: BlendSection::Circle,
+            }];
+            let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            assert_clean(&out, &what);
+            let want = plate_want(&segs, r, true);
+            let off = vol(&part).0 - vol(&out).0;
+            assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
+        }
     }
 }
 

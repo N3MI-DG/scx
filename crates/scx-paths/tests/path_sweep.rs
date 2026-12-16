@@ -2307,10 +2307,13 @@ fn turtle_skin(cmds: &[(f64, f64)]) -> PointPath {
 /// PF2848 (cs-review-2): a disc leaning about the binormal round a U-turn of radius 4 (50
 /// degrees, `r = 0.99 rho cos 50`) and round 350 degrees of a ring of radius 10, both as
 /// cubic spans: the cubic quarter arc's curvature reaches `1.008 / rho`, so the sections stack
-/// at `kappa R / a` 0.998, a few thousandths short of folding. The guard needs 278K and 358K
-/// pairs of parts to prove them apart (it ran out at 32K and refused `MeetsItself` between
-/// neighbouring fractions); they build Full-clean with the carried volume `pi r^2 L a`, as
-/// the pin builds them. cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
+/// at `kappa R / a` 0.998, a few thousandths short of folding. Without the quarter-turn rule
+/// the guard needed 278K and 358K pairs of parts to prove them apart; with it (PF4864) a few
+/// hundred to 1,750. They build Full-clean with the carried volume `pi r^2 L a`, as the pin
+/// builds them, and so do they at `r = 0.9915 rho cos 50` (`kappa R / a` 0.9995 by the cubic;
+/// PF4865, refused `MeetsItself` before). At `r = 0.995 rho cos 50` the cubic's sections
+/// really fold (`kappa R / a` 1.003): refused `Crossing` by the fold rule (the pin builds
+/// it, unchecked). cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
 /// forward 12 at `g = 3 r` off the start) runs its return through its own first turn, so it
 /// meets itself whatever the lean, and stays refused (the pin builds it: docs/12).
 #[test]
@@ -2349,14 +2352,26 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
         ),
     ];
     for (what, path, rho) in cases {
-        let r = 0.99 * rho * a;
-        let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
-            Ok((body, ..)) => body,
-            Err(e) => panic!("{what}: {e:?}"),
-        };
-        full(&body, what);
-        let want = PI * r * r * length(&path) * a;
-        near(volume(&body), want, 1e-6, what);
+        for q in [0.99, 0.9915] {
+            let r = q * rho * a;
+            let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
+                Ok((body, ..)) => body,
+                Err(e) => panic!("{what} {q}: {e:?}"),
+            };
+            full(&body, what);
+            let want = PI * r * r * length(&path) * a;
+            near(volume(&body), want, 1e-6, what);
+        }
+        let e = sweep(&circle(0.995 * rho * a), &plane, &path, Shape::PLAIN).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                PathSweepCause::Make(MakeError::Refused(Refusal::Law(
+                    scx_make::LawFault::Crossing { .. }
+                )))
+            ),
+            "{what}: {e:?}"
+        );
     }
     let r = 0.5 * 2.0 * a;
     let g = 3.0 * r;

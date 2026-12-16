@@ -40,7 +40,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::patch::Jet;
 
@@ -319,10 +319,15 @@ impl Frame {
 }
 
 impl Sweep<'_> {
+    /// The surface's jet over a box: a net's, or a procedural surface's read from its
+    /// definition ([`scx_surface::Procedural::defining_jet_over`]).
     fn box_over(&self, uv: [Ivl; 2]) -> Option<Jet> {
         let [u, v] = uv;
-        self.surface
-            .jet_over(Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?)
+        let b = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+        match self.surface {
+            Surface::Procedural(p) if p.exact_net().is_none() => p.defining_jet_over(b),
+            s => s.jet_over(b),
+        }
     }
 
     /// The third partials `S_uuu`, `S_uuv`, `S_uvv`, `S_vvv` over a box.
@@ -377,13 +382,21 @@ impl Sweep<'_> {
         self.narrowed(uv, &j, centre.as_ref())
     }
 
+    /// A cell over `uv`. A box whose jet is not enclosed (a definition's over a box too wide
+    /// for its interval forms, where a net's Bernstein form always is) has no frame and is
+    /// halved across its wider side, as one whose frame is not regular is.
     fn cell(&mut self, uv: [Ivl; 2], halvings: u32) -> Option<usize> {
-        let j = self.box_over(uv)?;
-        let (a, b) = (mag(j.su), mag(j.sv));
-        let bends = [
-            half(uv[0]) * (mag(j.suu) / a + mag(j.suv) / b),
-            half(uv[1]) * (mag(j.suv) / a + mag(j.svv) / b),
-        ];
+        let j = self.box_over(uv);
+        let bends = match &j {
+            Some(j) => {
+                let (a, b) = (mag(j.su), mag(j.sv));
+                [
+                    half(uv[0]) * (mag(j.suu) / a + mag(j.suv) / b),
+                    half(uv[1]) * (mag(j.suv) / a + mag(j.svv) / b),
+                ]
+            }
+            None => [half(uv[0]), half(uv[1])],
+        };
         let middle = self.box_over(uv.map(|x| Ivl::from(x.mid())))?;
         let centre = Frame::of(&middle);
         let room = centre.map_or(f64::INFINITY, |f| f.room(self.heights));
@@ -394,7 +407,7 @@ impl Sweep<'_> {
             at: middle.p,
             bends,
             room,
-            over: self.narrowed(uv, &j, Some(&middle)),
+            over: j.and_then(|j| self.narrowed(uv, &j, Some(&middle))),
             up: centre.map(|f| f.normal),
         });
         Some(self.cells.len() - 1)
@@ -698,25 +711,30 @@ fn distinct(x: &[Ivl; 2]) -> &[Ivl] {
     if a == b { core::slice::from_ref(a) } else { x }
 }
 
-/// Whether the sheet on `net`, over its whole domain and closed in the parameters `closed`,
-/// is proved not to meet itself thickened over `heights` along its natural normal (module
-/// docs). `false` where it does and where the proof is not found.
+/// Whether the sheet on `surface` over the box `d`, closed in the parameters `closed`, is
+/// proved not to meet itself thickened over `heights` along its natural normal (module docs).
+/// A net is read over its whole domain, its knots the cells' first cuts; a procedural surface
+/// with no exact net is read from its definition over `d` (its jets,
+/// [`scx_surface::Procedural::defining_jet_over`]), the proof then the definition's own.
+/// `false` where it does and where the proof is not found.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
 pub(crate) fn one_to_one(
-    net: NurbsSurface<3>,
+    surface: &Surface,
+    d: Extent2d,
     closed: [bool; 2],
     heights: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
-    let d = net.domain();
-    let knots = [ParamAxis::U, ParamAxis::V].map(|a| net.knots(a).to_vec());
-    let surface = Surface::Nurbs(std::sync::Arc::new(net));
+    let knots = match surface {
+        Surface::Nurbs(net) => [ParamAxis::U, ParamAxis::V].map(|a| net.knots(a).to_vec()),
+        _ => [Vec::new(), Vec::new()],
+    };
     Sweep {
-        surface: &surface,
+        surface,
         domain: [
             Ivl::new(d.min().x, d.max().x),
             Ivl::new(d.min().y, d.max().y),
@@ -734,7 +752,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 

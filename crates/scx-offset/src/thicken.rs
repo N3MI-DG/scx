@@ -62,7 +62,7 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, BoundSite, Owed, Recorded};
+use scx_num::cert::{Basis, BoundSite, DecisionSite, Mark, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -80,7 +80,7 @@ use crate::error::{
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
-use crate::stations::{Far, near_tangent_meet, parting, sampled_record, station_meet};
+use crate::stations::{Far, Parting, near_tangent_meet, parting, sampled_record, station_meet};
 use crate::surface::{Apex, clamped, fold_on, offset_with};
 use crate::sweep;
 
@@ -415,9 +415,11 @@ fn thickened(
     let mut budget = cx.budget();
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
-    let read = Read::of(sheet_body, how, &mut budget, stop)?;
-    for &e in &read.parted {
-        cx.scratch.owe(Owed::PartingSamples, Some(Entity::Edge(e)));
+    let mut read = Read::of(sheet_body, how, cx.settings.proofs, &mut budget, stop)?;
+    // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
+    // marked on the result.
+    for (e, m) in core::mem::take(&mut read.parted) {
+        cx.settle_mark(m, Some(Entity::Edge(e)));
     }
     let how = read.side(sheet_body, how, &mut budget, stop)?;
     let [lo, hi] = how.span();
@@ -442,8 +444,6 @@ fn thickened(
     // groups are swept over the base extended as far as the farther layer's extension.
     let ended = read.tangent_ended(sheet_body)?;
     let reach = lo.abs().max(hi.abs());
-    // A group proved on a fitted net owes the proof on its surface (`Owed::FittedSweep`).
-    let mut swept_owed = BTreeSet::new();
     for group in &read.splines {
         let creases: Vec<EdgeId> = ended
             .iter()
@@ -480,7 +480,7 @@ fn thickened(
             .unwrap_or_else(|never| match never {});
         let first = group.first().copied().map(Entity::Face);
         let (swept, _stamp) = cx.settle_bound(swept, first);
-        swept_owed.extend(swept?);
+        swept?;
     }
     let mut draft = sheet_body.edit();
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
@@ -582,7 +582,7 @@ fn thickened(
             | Basis::Decided { .. } => None,
         })
         .collect();
-    for o in owed.into_iter().chain(swept_owed) {
+    for o in owed {
         cx.scratch.owe(o, None);
     }
     if let Some(warnings) = record_owed(&mut made, cx.scratch, mark) {
@@ -691,12 +691,13 @@ struct Read {
     one_surface: bool,
     /// The creases of near-G1 joins ([`near_g1`], row `PF4144`): tangent at their ends and
     /// middles, parting between them within the pin's tangent sector; met with their tangent
-    /// stations carried ([`near_tangent_meet`]), each with the widest its faces' offsets part
-    /// across it.
+    /// stations carried ([`near_tangent_meet`]), each with a bound of the widest its faces'
+    /// offsets part across it.
     near: BTreeMap<EdgeId, f64>,
-    /// The edges whose kind, smooth or a near-G1 crease, was decided by the sampled
-    /// [`parting`] read (row `PF4188`): each owes [`Owed::PartingSamples`] on the result.
-    parted: Vec<EdgeId>,
+    /// The edges whose kind, smooth or a near-G1 crease, the sampled parting read decided
+    /// (`DecisionSite::PartingSamples`, under Sample), with the fork's mark: each owes
+    /// [`Owed::PartingSamples`] on the result.
+    parted: Vec<(EdgeId, Mark)>,
     /// The farther layer's height the partings in `near` are read at.
     reach: f64,
 }
@@ -813,26 +814,62 @@ fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
     })
 }
 
-/// How far the offsets part across the edge `e` between two faces, smooth at its ends and
-/// middle, once its faces are moved `reach`, where that is more than the zone `zone` (row
-/// `PF4144`, [`parting`]: read at its breaks and their spans' middles on both pcurves), and
-/// whether every read is within the pin's tangent sector. Two patches joined near G1 only
-/// (SolidCraft's Forms box, normals up to 1.9e-3 rad apart beside the ends) leave their
-/// offsets that far apart across the edge: its image on one face's offset lies off the
-/// other's, so the edge is a crease. Within the sector it is met as a near-G1 join
-/// ([`near_tangent_meet`]); past it, as a crease bent between tangent ends (row `PF1465`).
-/// An edge without two pcurves is read as before (smooth).
+/// How the offsets part across the edge `e` between two faces, tangent at its ends and
+/// middle, once its faces are moved `reach` (rows `PF4144`, `PF4188`, [`parting`]: proved over
+/// the whole edge on both pcurves; the Prove arm of the decision site `PartingSamples`, whose
+/// Sample arm reads the parting at the stations, `crate::sampled::parting`). Two patches joined near G1 only (SolidCraft's Forms box,
+/// normals up to 1.9e-3 rad apart beside the ends) leave their offsets that far apart across
+/// the edge: its image on one face's offset lies off the other's, so the edge is a crease.
+/// Within the sector it is met as a near-G1 join ([`near_tangent_meet`]); past it, as a crease
+/// bent between tangent ends (row `PF1465`). An edge without two pcurves, or with a point
+/// whose normal is not enclosed (a pole), is read as before (smooth); a piece whose normals
+/// are not enclosed over it is halved, and a crease outside the sector if it stays so.
 ///
-/// The result is the edge's parting as read, `None` where none was read (no two pcurves, or no
-/// normal): `Some` marks an edge whose kind rests on the sampled [`parting`] (smooth or crease,
-/// recorded [`Owed::PartingSamples`], row `PF4188`), and its parting is a near-G1 crease's only
-/// where it is more than the zone.
+/// # Errors
+///
+/// As [`parting`].
 fn near_g1(
     e: scx_brep::Edge<'_>,
     (curve, interval): (&Curve, Extent1d),
     reach: f64,
     zone: f64,
-) -> Option<(f64, bool)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Parting>, OffsetError> {
+    let Some(faces) = edge_faces(e) else {
+        return Ok(None);
+    };
+    parting((curve, interval), faces, reach, zone, budget, stop)
+}
+
+/// The decision site `PartingSamples` for the edge `e` (row `PF4188`): under Sample its
+/// parting read at the stations (`crate::sampled::parting`, owed), otherwise proved over the
+/// whole edge ([`near_g1`]); an edge without two pcurves takes the proved arm, which reads
+/// nothing.
+fn parting_site(
+    proofs: Proofs,
+    e: scx_brep::Edge<'_>,
+    span: (&Curve, Extent1d),
+    (reach, zone): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> scx_num::cert::Decision<Result<Option<Parting>, OffsetError>> {
+    let faces = edge_faces(e);
+    proofs
+        .fork_decision_when(
+            DecisionSite::PartingSamples,
+            budget,
+            (),
+            |_, ()| Ok(faces.is_some()),
+            |b, ()| Ok(near_g1(e, span, reach, zone, b, stop)),
+            |_, lic, ()| crate::sampled::parting(lic, span, faces, reach, zone),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+}
+
+/// The edge's two faces' surfaces and its pcurves on them; `None` for an edge without two
+/// uses that are both pcurves.
+fn edge_faces(e: scx_brep::Edge<'_>) -> Option<[(&Surface, &scx_curve::Curve2); 2]> {
     let uses: Vec<_> = e.uses().collect();
     let [ua, ub] = uses[..] else {
         return None;
@@ -842,8 +879,7 @@ fn near_g1(
     else {
         return None;
     };
-    let faces = [(ua.face().surface(), pa), (ub.face().surface(), pb)];
-    parting((curve, interval), faces, reach, zone)
+    Some([(ua.face().surface(), pa), (ub.face().surface(), pb)])
 }
 
 /// The sheet's spline faces, one group per surface in face order: the faces of a group share
@@ -863,6 +899,7 @@ impl Read {
     fn of(
         body: &Brep,
         how: Thicken,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, OffsetError> {
@@ -941,15 +978,23 @@ impl Read {
                             // by more than the zone once moved (row `PF4144`): a near-G1
                             // join, met as a crease tangent at its ends
                             [true, true, true] => {
-                                let read = near_g1(e, (curve, *interval), reach, zone);
-                                if read.is_some() {
-                                    parted.push(id);
-                                }
-                                match read.filter(|&(w, _)| w > zone) {
+                                // The decision site PartingSamples: under Sample the
+                                // parting is read at the stations (the old read, owed);
+                                // otherwise it is proved over the whole edge.
+                                let decided = parting_site(
+                                    proofs,
+                                    e,
+                                    (curve, *interval),
+                                    (reach, zone),
+                                    budget,
+                                    stop,
+                                );
+                                let read = decided.settle_with(|m| parted.push((id, m)))?;
+                                match read.filter(|p| !p.smooth) {
                                     None => Kind::Smooth(a.face),
-                                    Some((wide, sector)) => {
-                                        if sector {
-                                            near.insert(id, wide);
+                                    Some(p) => {
+                                        if p.sector {
+                                            near.insert(id, p.widest);
                                         }
                                         Kind::Crease([a.face, b.face])
                                     }
@@ -1094,7 +1139,7 @@ impl Read {
         extended: Option<(f64, &[EdgeId])>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Owed>, OffsetError> {
+    ) -> Result<(), OffsetError> {
         let first = *group.first().ok_or_else(defect)?;
         let no_net = || sheet(SheetWhy::Net { face: first });
         let own = body.face(first).ok_or_else(defect)?.surface();
@@ -1134,12 +1179,11 @@ impl Read {
         let over = over
             .and_then(|b| clamped(b, &surface.domain()))
             .ok_or_else(no_net)?;
-        let aim = body.resolution().approx().mm();
         let Swept {
-            net,
+            surface: swept,
+            over: swept_over,
             at: moved,
-            owed,
-        } = swept_net(surface, &over, aim).ok_or_else(no_net)?;
+        } = swept_net(surface, &over).ok_or_else(no_net)?;
         // An edge closes the surface where both its uses are on the group's faces.
         let mut closed = [false; 2];
         for e in body.edges() {
@@ -1153,8 +1197,8 @@ impl Read {
             }
         }
         let heights = [lo, hi].map(|h| h + moved);
-        if sweep::one_to_one(net, closed, heights, budget, stop)? {
-            return Ok(owed);
+        if sweep::one_to_one(&swept, swept_over, closed, heights, budget, stop)? {
+            return Ok(());
         }
         // The pin runs its fold test on each face's offset before anything is built
         // (`refuse_singular_or_folding_offset`, WR-718). Here the sweep comes first and the
@@ -2238,48 +2282,36 @@ fn extended_offset(
     Some((net, made.surface, fit))
 }
 
-/// The net [`Read::sweep`] proves the swept sheet one to one on, the height the surface
-/// stands at on it, and the proof owed where the net is a fit (row `PF716`).
+/// The surface [`Read::sweep`] proves the swept sheet one to one on, the box it is read over,
+/// and the height the surface stands at on it (row `PF716`).
 struct Swept {
-    net: scx_nurbs_surface::NurbsSurface<3>,
+    surface: Surface,
+    over: scx_num::extent2d::Extent2d,
     at: f64,
-    owed: Option<Owed>,
 }
 
-/// The net whose sweep along its normal stands for `surface`'s over `over` (row `PF716`):
+/// The surface whose sweep along its normal is `surface`'s over `over` (row `PF716`):
 ///
 /// - exact ([`exact_swept`]): the surface's own exact net, or an unplaced offset's base;
-/// - else, for a procedural surface whose fitted net covers `over` within `aim` (a sweep, an
-///   in-volume surface, a drafted wall, a placed or flipped offset), that net at height 0,
-///   the proof on it owing the proof on the surface (`Owed::FittedSweep`: the net's points
-///   are within its bound, its normals unbounded). The pin reads the same net
-///   (`OffsetExecutive::shell_brep`) and checks the built faces in pairs.
+/// - else, for a procedural surface with no exact net (a sweep, an in-volume surface, a
+///   drafted wall, a placed or flipped offset), the surface itself at height 0, read from its
+///   definition ([`scx_surface::Procedural::defining_jet_over`]): the proof is the
+///   definition's own, not its fitted net's, whose normals are not bounded against it. The
+///   pin reads the net (`OffsetExecutive::shell_brep`) and checks the built faces in pairs.
 ///
 /// `None` where neither holds (`SheetWhy::Net`).
-fn swept_net(surface: &Surface, over: &scx_num::extent2d::Extent2d, aim: f64) -> Option<Swept> {
+fn swept_net(surface: &Surface, over: &scx_num::extent2d::Extent2d) -> Option<Swept> {
     if let Some((net, at)) = exact_swept(surface, over) {
         return Some(Swept {
-            net,
+            over: net.domain(),
+            surface: Surface::Nurbs(Arc::new(net)),
             at,
-            owed: None,
         });
     }
-    let Surface::Procedural(p) = surface else {
-        return None;
-    };
-    let (net, bound) = p.net_over(over)?;
-    if bound.is_nan() || bound > aim {
-        return None;
-    }
-    // Owed::FittedSweep: the proof below runs on the fit, not on the definition.
-    // perf: a placed offset reaches here, and its layers then nest an offset in an offset
-    // (`Surface::offset` folds only an unmoved one): 425.7G against the pin's 14.1G on the
-    // turned offset trough, nearly all in the nested fit (SD row, PF716 slice 2).
-    let net = Surface::Nurbs(Arc::clone(net)).to_nurbs(over).ok()?;
-    Some(Swept {
-        net,
+    matches!(surface, Surface::Procedural(_)).then(|| Swept {
+        surface: surface.clone(),
+        over: *over,
         at: 0.0,
-        owed: Some(Owed::FittedSweep),
     })
 }
 

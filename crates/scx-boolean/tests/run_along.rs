@@ -12,9 +12,10 @@
 //!   edge is proved (`scx_curve::Curve::proved_along`), so nothing owes
 //!   `Owed::RunAlongSampled`.
 //! - A cylinder of radius 5 lying along a block's top, sunk `1e-5` (the coincidence) into
-//!   it: its cap circles cross the block's top edges at the coincidence, where the
-//!   certificate cannot close. The pieces are read along those edges by their samples, as
-//!   the pin reads them by their midpoint, and the union owes `Owed::RunAlongSampled`.
+//!   it: a tie, decided once, so the wall touches the top along its lowest ruling.
+//! - A ball cut at `z = -6` (its rim a circle of radius 8) less a bore of radius `7.99999`
+//!   from the cut up: the bore's rim runs round the ball's closed rim within the reach, in
+//!   closed form, so the annulus between them is no face and nothing owes the run's proof.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -34,7 +35,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude};
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cut_sphere, cylinder, extrude};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     Frame::new(
@@ -154,6 +155,42 @@ fn a_cylinder_sunk_the_coincidence_into_a_block_touches_it() {
     let v = volume(&u);
     assert!((v - want).abs() <= 1e-9 * want, "volume {v}, want {want}");
     assert!(!owes_run_along(&u), "{:?}", sampled_warnings(&u));
+}
+
+/// A ball of radius 10 cut at `z = -6` (its rim of radius 8) less a bore of radius `7.99999`
+/// from the cut to `z = 0`: the bore's rim stands `1e-5 + 6.6e-17` inside the ball's, within
+/// the reach. One solid of the closed-form volume, three faces (the sphere, the bore's wall and
+/// its ceiling: no annulus between the rims), and no edge read along the rim on samples.
+#[test]
+fn a_bore_the_coincidence_inside_a_cut_balls_rim_runs_round_it() {
+    let doc = Document::default();
+    // the frame's y axis is -z, so the cap past y = 6 is the ball below z = -6
+    let ball = cut_sphere(
+        &frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(10.0),
+        Length::from_mm(6.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let r = 7.99999;
+    let bore = cylinder(
+        &frame([0.0, 0.0, -6.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(r),
+        Length::from_mm(6.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let cut = run(&ball, &bore, BooleanOp::Subtract);
+    let pi = core::f64::consts::PI;
+    // the ball, less the cap of height 4 below the cut, less the bore
+    let want = 4000.0 * pi / 3.0 - pi * 16.0 * 26.0 / 3.0 - pi * r * r * 6.0;
+    let v = volume(&cut);
+    assert_eq!(solids(&cut), 1);
+    assert!((v - want).abs() <= 1e-9 * want, "volume {v}, want {want}");
+    assert_eq!(cut.faces().len(), 3);
+    assert!(!owes_run_along(&cut), "{:?}", sampled_warnings(&cut));
 }
 
 /// One tube of WR-580: radius 16, `length` along its axis from `base`, the axis Z turned

@@ -185,11 +185,11 @@ fn a_corner_of_three_curved_faces_offsets_to_the_part_made_at_its_new_radius() {
 }
 
 /// The same test's ball of three: the ball of the pin, ball and ring moved by `d` builds the
-/// part made again at its new radius, as at the pin. scx refuses: the closed edge where the
-/// ball meets the ring is traced, and the sphere's seam cuts the trace short
-/// (`ReplaceUnsupported::ClosedTraced`); the ball's poles turned elsewhere, it builds.
+/// part made again at its new radius, as at the pin. The closed edge where the ball meets the
+/// ring is traced, and the sphere's seam cuts the trace off its vertex; the edge's lone vertex
+/// is placed at the trace's start and the trace taken whole (the pin's
+/// `whole_standalone_closed_edge`, row PF4886).
 #[test]
-#[ignore = "PF4853 cause 1: a closed traced edge cut short by a seam (ClosedTraced)"]
 fn a_ball_among_three_curved_faces_offsets_to_the_part_made_at_its_new_radius() {
     for d in [0.5, -0.5] {
         let body = mixed(6.0, 1.8);
@@ -217,27 +217,35 @@ fn seam_part(r: f64, ring_on: bool) -> Brep {
     b
 }
 
-/// The pin's `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius`:
-/// the ball covers more than half of the pin's side round, the pin's seam 5 degrees inside the
-/// gap it leaves; moved in by 0.25 or more, the side meets the ball across that seam. The pin
-/// lost the solid alone, and was 543 mm3 too large with the ring, before #33543. scx refuses:
-/// alone, the closed edge of the pin and the ball is a trace a seam cuts short
-/// (`ClosedTraced`); with the ring, `TopologyChanges`.
+/// The pin's `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius`
+/// without the ring: the ball covers more than half of the pin's side round, the pin's seam 5
+/// degrees inside the gap it leaves; moved in by 0.25 or more, the side meets the ball across
+/// that seam. The pin lost the solid before #33543. At 0.2 the closed edge of the pin and the
+/// ball is a trace whose lone vertex is placed at its start (as the ball of three); from 0.25
+/// the side's seam cuts the trace in two, and the side is tried again with its seam turned
+/// clear of the ball (the pin's `SeamsTurnedClear`, owing `Owed::PinRetry`; row PF4886).
 #[test]
-#[ignore = "PF4853 causes 1 and 2: ClosedTraced alone, TopologyChanges with the ring"]
 fn a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius() {
-    for (ring_on, d) in [
-        (false, -0.2),
-        (false, -0.25),
-        (false, -0.5),
-        (true, -0.2),
-        (true, -0.25),
-        (true, -0.29),
-    ] {
-        let what = format!("ring {ring_on}, d {d}");
-        let body = seam_part(4.57, ring_on);
+    for d in [-0.2, -0.25, -0.5] {
+        let what = format!("d {d}");
+        let body = seam_part(4.57, false);
         let out = moved(&body, &side_faces(&body), d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        built(&what, &out, &seam_part(4.57 + d, ring_on), 1e-8);
+        built(&what, &out, &seam_part(4.57 + d, false), 1e-8);
+    }
+}
+
+/// The same pin with the ring of radii 8.26 and 2.5 about (-1.42, 30.3, -3.36): the pin was
+/// 543 mm3 too large before #33543 and builds the part made again since. scx refuses
+/// `TopologyChanges`: the side's offset and the ball's leave a gap that does not close
+/// (`GapDoesNotClose`), with the side's seam where it is or turned clear.
+#[test]
+#[ignore = "PF4887: the side and the ball leave a gap that does not close (TopologyChanges)"]
+fn a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius() {
+    for d in [-0.2, -0.25, -0.29] {
+        let what = format!("ring, d {d}");
+        let body = seam_part(4.57, true);
+        let out = moved(&body, &side_faces(&body), d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        built(&what, &out, &seam_part(4.57 + d, true), 1e-8);
     }
 }
 
@@ -255,19 +263,26 @@ fn parted_part(r: f64) -> Brep {
 /// The pin's `a_pin_that_parts_a_ball_face_is_built_right_or_refused`: moved out by 0.15 or
 /// more, the pin's side meets the ring across a narrow face of the ball, whose loop crosses
 /// itself twice. Built right or refused, never a defect; 0.1 builds. The pin refuses from
-/// 0.15 (`LoopsCross`); so does scx at 0.38 and 0.42 (`TopologyChanges`).
+/// 0.15 (`LoopsCross`); scx builds 0.15 and 0.2 (below) and refuses 0.38 and 0.42, where a
+/// lens runs along more than two stretches (`TopologyChanges`).
 #[test]
 fn a_pin_that_parts_a_ball_face_is_built_right_or_refused() {
     parts_a_ball_face(&[0.1, 0.38, 0.42]);
 }
 
-/// The same at 0.15 and 0.2, where scx rebuilds the ball's face round the lens its loop
-/// crosses itself about and the rebuilt face's pcurves wind round the sphere: a defect
-/// (`LocalDefect::Pcurves`, `Winds`), not the pin's refusal.
+/// The same at 0.15 and 0.2, where the ball's face parts into two between the crossings: it
+/// is built, the part made again at its new radius (PF4888). The ball's face holds its south
+/// pole, and its seam runs from the loop to that pole; the rebuilt face once dropped the seam,
+/// left the pole on a face of its own and wound round the sphere (`Pcurves(Winds)`, a defect).
+/// The pin refuses these (`LoopsCross`), beyond the pin (docs/12).
 #[test]
-#[ignore = "PF4853 cause 3: the ball face rebuilt by crossing::itself winds (a defect)"]
-fn a_pin_that_parts_a_ball_face_close_to_its_rim_is_built_right_or_refused() {
-    parts_a_ball_face(&[0.15, 0.2]);
+fn a_pin_that_parts_a_ball_face_close_to_its_rim_builds_the_part_made_at_its_new_radius() {
+    for d in [0.15, 0.2] {
+        let body = parted_part(3.94);
+        let out = moved(&body, &side_faces(&body), d).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        built(&format!("d {d}"), &out, &parted_part(3.94 + d), 1e-9);
+        assert_eq!(out.faces().count(), 6, "d {d}: the ball's face in two");
+    }
 }
 
 /// [`parted_part`] moved out by each of `ds`: built right, or (past 0.1) refused.

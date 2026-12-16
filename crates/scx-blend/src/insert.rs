@@ -9651,23 +9651,16 @@ fn once_routed(
         Some(rolls) => rolls,
         None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
     };
-    // the runs at a mitre of two net rounds, whose rib is sampled (row `BL61b`): their nets
-    // are the pin's sampled fit; at any other turn mitre the solve decides on the nets
-    // themselves, so they are proved under any proofs (row PF2539)
-    let mut mitred: Vec<EdgeId> = Vec::new();
+    // the runs at a turn mitre: its solve decides on the nets themselves (row PF2539), and a
+    // mitre of two net rounds marches its rib on them (row BL61), so they are proved under
+    // Prove and Defer
     let mut turned: Vec<EdgeId> = Vec::new();
     for (c, (_, r)) in plan.corners().iter().zip(routes) {
         if *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) {
-            let into = if crate::turn::round_mitre(body, plan, c) {
-                &mut mitred
-            } else {
-                &mut turned
-            };
-            into.extend(c.blended().iter().copied());
+            turned.extend(c.blended().iter().copied());
         }
     }
     let nets = crate::geom::NetPlan {
-        mitred: &mitred,
         turned: &turned,
         proofs: cx.settings.proofs,
     };
@@ -11706,6 +11699,7 @@ impl Insert<'_> {
                                     crest.point,
                                     Some(crest.support),
                                     Reach::Wide(crest.reach.min(self.reach)),
+                                    None,
                                 )?;
                                 if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
                                     && !n.faces.contains(face)
@@ -12618,6 +12612,7 @@ impl Insert<'_> {
                     ends[0],
                     r.curve().point(over.min()),
                     self.end_reach(chain, f, r, over.min(), is_piece),
+                    None,
                 )?;
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (Cut { t, gap, proved }, v) in cuts {
@@ -12626,6 +12621,7 @@ impl Insert<'_> {
                         r.curve().point(t),
                         Some(r.face()),
                         self.end_reach(chain, f, r, t, is_piece),
+                        None,
                     )?;
                     if !proved {
                         self.owe(id, gap, Owed::RailEnd);
@@ -12666,6 +12662,17 @@ impl Insert<'_> {
                         knots.push((t, id));
                     }
                 }
+                // row PF4846: a rail between two old vertices that never leaves the reach of
+                // its start (a short link's rail between two Join sections, 2e-5 long where
+                // the reach is 2e-5) is a short edge, not a loop: its end is never taken for
+                // its start's vertex. A rail whose ends meet far round (PF2120's rim round
+                // touching one side edge at both ends) still closes there.
+                let apart = (!closed && knots.len() == 1 && {
+                    let o = r.curve().point(over.min());
+                    let mid = r.curve().point(over.mid());
+                    (mid - o).length() <= self.reach
+                })
+                .then_some(first);
                 let last = self.rail_end_vertex(
                     f,
                     j,
@@ -12673,6 +12680,7 @@ impl Insert<'_> {
                     ends[1],
                     r.curve().point(over.max()),
                     self.end_reach(chain, f, r, over.max(), is_piece),
+                    apart,
                 )?;
                 knots.push((over.max(), last));
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
@@ -12981,7 +12989,9 @@ impl Insert<'_> {
     /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
     /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A band whose
     /// rail is a line is then read in closed form ([`crate::touch::straight_band_clear`], row
-    /// `PF2286`): a pair it proves clear is not sampled. A rail read at samples that
+    /// `PF2286`: the strip of its stations), and a band of lines and circles by its reach
+    /// ([`crate::touch::reach_band_clear`]: the rail stands the band's widest chord off its
+    /// run): a pair either proves clear is not sampled. A rail read at samples that
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
@@ -13096,8 +13106,11 @@ impl Insert<'_> {
                         {
                             continue;
                         }
-                        // (PF2286) a straight band's rail: the closed form, no samples owed
-                        if crate::touch::straight_band_clear(ra, rb, &run, tol) {
+                        // (PF2286) a straight band's rail: its strip in closed form; a band
+                        // the rail stands its width off: its reach. No samples owed
+                        if crate::touch::straight_band_clear(ra, rb, &run, own, tol)
+                            || crate::touch::reach_band_clear(ra, rb, &run, own, tol)
+                        {
                             continue;
                         }
                         let inside =
@@ -13820,6 +13833,7 @@ impl Insert<'_> {
         at: VertexId,
         p: Point3,
         reach: Reach,
+        apart: Option<VertexId>,
     ) -> Result<VertexId, InsertError> {
         let face = f.rails().get(j).map(FaceRail::face);
         let basis = f.sampled();
@@ -13828,9 +13842,9 @@ impl Insert<'_> {
             .filter(|m| m.0 == j)
             .map(|(_, x)| x);
         let Some(x) = joined.or(meet) else {
-            return self.vertex_within(at, p, face, reach);
+            return self.vertex_within(at, p, face, reach, apart);
         };
-        let id = self.vertex_within(at, x, face, reach)?;
+        let id = self.vertex_within(at, x, face, reach, apart)?;
         let gap = (p - x).length();
         if let Some(owed) = basis.and_then(|b| b.owed()) {
             self.owe(id, gap, owed);
@@ -16569,16 +16583,19 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
     ) -> Result<VertexId, InsertError> {
-        self.vertex_within(at, p, face, Reach::Wide(self.reach))
+        self.vertex_within(at, p, face, Reach::Wide(self.reach), None)
     }
 
-    /// [`Self::vertex_at`] telling points apart within `reach`.
+    /// [`Self::vertex_at`] telling points apart within `reach`. A new vertex `apart` from
+    /// (the other end of a rail that never leaves the reach of its ends, row PF4846) is not
+    /// taken for another old vertex's: that would close the rail on itself.
     fn vertex_within(
         &mut self,
         at: VertexId,
         p: Point3,
         face: Option<FaceId>,
         reach: Reach,
+        apart: Option<VertexId>,
     ) -> Result<VertexId, InsertError> {
         let whole = self.reach;
         let within = |n: &NewVertex, d: f64| reach.holds(d, n.local, whole);
@@ -16623,7 +16640,7 @@ impl Insert<'_> {
         let other = self
             .verts
             .iter()
-            .filter(|n| n.at != at && n.at != across)
+            .filter(|n| n.at != at && n.at != across && Some(n.id) != apart)
             .map(|n| ((n.point - p).length(), n))
             .filter(|(d, n)| within(n, *d))
             .map(|(d, n)| (d, n.id, n.point))

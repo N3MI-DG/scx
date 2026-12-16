@@ -3168,6 +3168,23 @@ impl Procedural {
         crate::to_nurbs::restrict(&n, over)
     }
 
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, read from the
+    /// definition itself (not its net): a sweep, a drafted wall, an in-volume surface or an
+    /// offset, each cut at its breaks and enclosed as its certified fit encloses it. `None` for
+    /// a revolution, an extrusion and a blend (their enclosures are
+    /// [`Surface::swept_jet_over`](crate::Surface::swept_jet_over)'s and their exact nets'),
+    /// and where a part is not enclosed.
+    #[must_use]
+    pub fn defining_jet_over(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        match &self.def {
+            Definition::Sweep(s) => path::defining_jet(&s.profile, &s.motion, uv),
+            Definition::DraftWall(w) => draft::defining_jet(w, uv),
+            Definition::InVolume(iv) => iv.defining_jet(uv),
+            Definition::Offset(o) => o.defining_jet(uv),
+            Definition::Revolution(_) | Definition::Extrusion(_) | Definition::Blend(_) => None,
+        }
+    }
+
     /// A NURBS image of the definition over `over`, in the same uv, and the certified bound of
     /// its gap from the definition at the same uv: the exact image ([`Procedural::to_nurbs`])
     /// at bound 0 where there is one; for a kind with none (a drafted wall, a sweep, an

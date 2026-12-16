@@ -1261,7 +1261,11 @@ fn first_waiting<A, B>(waiting: &[(usize, A, B, TraceError)], e: TraceError) -> 
 /// Row `PF101`: per join of edge `e` (`joins`, the links across them `beside`), whether the
 /// link across was traced (`traced`) on `e`'s own two faces, joined there, and runs on
 /// smoothly into `e` ([`crate::chain::runs_on`]): the chain's run on those faces goes on past
-/// the join, as at a split of its faces ([`split_on_its_faces`], row `PF1906`).
+/// the join, as at a split of its faces ([`split_on_its_faces`], row `PF1906`). Row `PF4890`:
+/// or on one of `e`'s faces at a plain Join (`plain`, [`Chain::plain_at`]: the side edge
+/// between the other two read smooth), the pin's smooth sequence of edges traced as one spine
+/// from its end section (`c3_trace_start`): pin #30837's step round, whose foot on the step's
+/// wall is on the wall only from the join with the round run up the bottom round.
 ///
 /// # Errors
 ///
@@ -1271,6 +1275,7 @@ fn on_beside<'r>(
     e: EdgeId,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
+    plain: [bool; 2],
     traced: impl Fn(EdgeId) -> Option<&'r Run>,
 ) -> Result<[bool; 2], TraceError> {
     let Some(edge) = body.edge(e) else {
@@ -1279,7 +1284,7 @@ fn on_beside<'r>(
     let mut own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
     own.sort_unstable();
     let mut out = [false; 2];
-    for ((slot, join), x) in out.iter_mut().zip(joins).zip(beside) {
+    for (((slot, join), x), plain) in out.iter_mut().zip(joins).zip(beside).zip(plain) {
         let (Some(v), Some(x)) = (join, x) else {
             continue;
         };
@@ -1288,7 +1293,13 @@ fn on_beside<'r>(
         };
         let mut faces = r.faces();
         faces.sort_unstable();
-        *slot = own == faces && r.joined_at(Some(v)) && crate::chain::runs_on(body, e, x, v)?;
+        // row PF4890: or on one of `e`'s faces, the other two meeting smoothly at the join
+        // (a plain Join, [`Chain::plain_at`]): the pin's smooth sequence, one spine traced
+        // from its end section on (`c3_trace_start`)
+        let shares = faces.iter().filter(|f| own.contains(f)).count();
+        *slot = (own == faces || (plain && shares == 1))
+            && r.joined_at(Some(v))
+            && crate::chain::runs_on(body, e, x, v)?;
     }
     Ok(out)
 }
@@ -1508,7 +1519,14 @@ fn trace_links(
         }
         let ask = LinkAsk {
             waits,
-            on_beside: on_beside(body, link.edge(), joins, beside, traced)?,
+            on_beside: on_beside(
+                body,
+                link.edge(),
+                joins,
+                beside,
+                joins.map(|j| j.is_some_and(|v| chain.plain_at(v))),
+                traced,
+            )?,
             ..ask_of(link.edge(), m, joins, beside, across_of(k, link, joins))
         };
         let begun = match started::<Whole, _>(&ask, n, tv, same, budget) {
@@ -1554,7 +1572,7 @@ fn trace_links(
                 .find(|(r, _)| r.edge() == x)
                 .map(|s| &s.0)
         };
-        let on_beside = on_beside(body, ask.e, ask.joins, ask.beside, traced)?;
+        let on_beside = on_beside(body, ask.e, ask.joins, ask.beside, ask.plain, traced)?;
         let ask = LinkAsk { on_beside, ..ask };
         let Some((t, r)) = started_at_join(&ask, tv, budget)? else {
             return Err(outside);
@@ -4707,7 +4725,9 @@ fn run<R: Reach>(
     // runs on unbroken, and the pin traces the chain as one from its end section. Row
     // PF101: so is one whose link across the join was traced on this link's own two faces,
     // joined there and running on smoothly ([`on_beside`]): the chain's run on those faces
-    // goes on unbroken past the join, as at a split
+    // goes on unbroken past the join, as at a split. Row PF4890: and one whose link across
+    // shares one of its faces, the other two meeting smoothly there (a step's round run up
+    // a bottom round, its foot on the step's wall only from the join)
     let beside_on = |v: VertexId| {
         joins
             .iter()
@@ -10338,14 +10358,21 @@ impl<'a> Tracer<'a> {
     /// of the face's boundary ([`Self::held_on_face`]), else the rail leaves in that quarter:
     /// the certified search reads that quarter alone ([`Self::first_exit`], its cells as fine
     /// as over the whole span; row PF4353), so the exit is the one Prove finds there. A foot
-    /// near the boundary is on the face. A rail that leaves and returns between two samples
-    /// is read as staying on it.
+    /// near the boundary is on the face. A quarter whose two feet read on the face is read
+    /// by the certified search too where its feet's box, grown by a quarter of its size for
+    /// the rail's sag, meets the box of a boundary edge of the face other than the blended
+    /// one ([`Self::quarter_meets_rim`], row PF4759): a rail that leaves and returns between
+    /// two samples (the 5158 plate's round across a hole) is found there. Its gap: a notch
+    /// whose edges' boxes do not reach the quarter's grown box is still read as staying on
+    /// the face (Owed 225 as before).
     ///
     /// perf: on the r 0.1 torus-cone touch-start round (row PF4301) four point tests and
     /// a station only at a foot read off the face, in place of up to fifteen Krawczyk cells
     /// and their boundary walks a span: the op 10.6G to 2.35G instructions under Sample (the
     /// pin 4.57G). perf: the certified search over the exit's quarter (row PF4353) is paid
-    /// only on the span a rail leaves its face in, about one a rail.
+    /// only on the span a rail leaves its face in, about one a rail. perf: the box test of
+    /// a quarter read on the face (row PF4759) is three surface points and a box against
+    /// each boundary edge's cached box; the certified search runs only where they meet.
     #[allow(clippy::too_many_arguments)]
     fn sampled_exit(
         &self,
@@ -10363,6 +10390,14 @@ impl<'a> Tracer<'a> {
             let [p, q] = RailKnot::between(a, b, t);
             if j == 0 { p } else { q }
         };
+        // the exit itself is found by the certified search over the quarter the samples saw
+        // it in (row PF4353), down to the cells the search of the whole span reads at its
+        // depth: a bracket halved from a foot read on the interpolant ended on a graze where
+        // the rail runs along a boundary edge (a round's rail on an earlier round's rim),
+        // 0.07 mm before the end face's corner it leaves by
+        let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
+        let mut rims = None;
+        let mut end = Some(end);
         let mut prev = from;
         for k in 1..=EXIT_SAMPLES {
             let t = if k == EXIT_SAMPLES {
@@ -10371,26 +10406,34 @@ impl<'a> Tracer<'a> {
                 from + (to - from) * f64::from(k) / f64::from(EXIT_SAMPLES)
             };
             let at = if k == EXIT_SAMPLES {
-                end
+                end.take()
             } else if self.point_side(j, between(t))? == UvSide::Outside {
-                self.station_at(a, b, t, budget)?
+                Some(self.station_at(a, b, t, budget)?)
             } else {
-                track.on_face(t);
-                prev = t;
-                continue;
+                None
             };
-            if self.point_side(j, uv(&at))? != UvSide::Outside {
-                track.on_face(t);
-            } else if self.held_on_face(j, &at, budget, stop)? {
-                track.hold(t, at);
-            } else {
-                // the exit itself is found by the certified search over the quarter the samples
-                // saw it in (row PF4353), down to the cells the search of the whole span reads
-                // at its depth: a bracket halved from a foot read on the interpolant ended on
-                // a graze where the rail runs along a boundary edge (a round's rail on an
-                // earlier round's rim), 0.07 mm before the end face's corner it leaves by
-                let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
-                if let Some(x) =
+            let on_face = match &at {
+                None => true,
+                Some(s) => self.point_side(j, uv(s))? != UvSide::Outside,
+            };
+            if on_face {
+                if self.quarter_meets_rim(j, [between(prev), between(t)], &mut rims)? {
+                    let at = match at {
+                        Some(s) => s,
+                        None => self.station_at(a, b, t, budget)?,
+                    };
+                    if let Some(x) =
+                        self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
+                    {
+                        return Ok(Some(x));
+                    }
+                } else {
+                    track.on_face(t);
+                }
+            } else if let Some(at) = at {
+                if self.held_on_face(j, &at, budget, stop)? {
+                    track.hold(t, at);
+                } else if let Some(x) =
                     self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
                 {
                     return Ok(Some(x));
@@ -10399,6 +10442,53 @@ impl<'a> Tracer<'a> {
             prev = t;
         }
         Ok(None)
+    }
+
+    /// Whether the quarter of rail `j` between the feet `uv` (read on the face) may cross a
+    /// boundary edge of the face between them: the box of its feet and of its chord's middle
+    /// on the support, grown by a quarter of its size for the rail's sag and by the
+    /// tolerance, meets the box of a boundary edge other than the blended one. `rims` holds
+    /// the face's edge boxes, read on the first ask. A gate of [`Self::sampled_exit`]
+    /// (row PF4759), sampled: a notch whose edge boxes miss the grown box is not seen.
+    fn quarter_meets_rim(
+        &self,
+        j: usize,
+        uv: [Point2; 2],
+        rims: &mut Option<Vec<Extent3d>>,
+    ) -> Result<bool, TraceError> {
+        if self.past.get(j).copied().unwrap_or(false) {
+            return Ok(false);
+        }
+        let Some(s) = self.blend.supports().get(j) else {
+            return Ok(true);
+        };
+        if rims.is_none() {
+            let face = self.face(j)?;
+            let mut v = Vec::new();
+            for u in face.uses() {
+                let e = u.edge();
+                if e.id() == self.edge {
+                    continue;
+                }
+                match e.bounding_box() {
+                    Some(b) => v.push(b),
+                    // an edge that cannot be boxed: every quarter is searched
+                    None => return Ok(true),
+                }
+            }
+            *rims = Some(v);
+        }
+        let [p, q] = uv;
+        let m = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
+        let pts = [p, m, q].map(|w| s.surface().point(w));
+        let Some(quarter) =
+            Extent3d::hull(pts).and_then(|h| h.expanded(0.25 * h.max_length() + self.tol))
+        else {
+            return Ok(true);
+        };
+        Ok(rims
+            .as_deref()
+            .is_some_and(|r| r.iter().any(|b| !b.are_disjoint(&quarter, 0.0))))
     }
 
     /// The first point of `from..to` (along the march) where rail `j` is proved outside its

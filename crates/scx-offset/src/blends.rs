@@ -77,6 +77,7 @@ use crate::error::{
 };
 use crate::faces::{offset_surfaces, offsets_by};
 use crate::join::{Offset, extend_resolved, gate};
+use crate::law_wall::{self, Piece, Stretch};
 
 /// A blend face the offset carries, and how.
 #[derive(Debug, Clone)]
@@ -91,6 +92,10 @@ struct Carried {
     linked: bool,
     /// A round asked itself, made again at its new radius ([`picked`]).
     picked: bool,
+    /// A law round's pieces whose law less the wall is above zero on some stretches only
+    /// (row `PF4879`): each stretch made again on its own piece of the moved edge, the edge
+    /// sharp between them; `None` for every other blend, asked at `size`.
+    stretches: Option<Arc<[Stretch]>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -198,6 +203,7 @@ fn found(
                     route: Route::Moved(d),
                     linked: false,
                     picked: false,
+                    stretches: None,
                 });
                 continue;
             }
@@ -211,16 +217,22 @@ fn found(
                     }
                     let blend = b.base().blend();
                     if let Some((supports, d)) = law_in_place(body, f, blend, &asked)? {
-                        let (pieces, balls, law) = law_round(body, f, supports, d, cx)?;
+                        let (pieces, balls, again) = law_round(body, f, supports, d, cx)?;
+                        let (law, route, stretches) = match again {
+                            Again::Whole(law) => (law, Route::Reblend, None),
+                            Again::Stretches(law, s) => (law, Route::Reblend, Some(s)),
+                            Again::Gone(law) => (law, Route::Exact(None), None),
+                        };
                         for g in pieces {
                             out.push(Carried {
                                 face: g,
                                 supports,
                                 size: AskSize::Law(Arc::clone(&law)),
                                 section: Section::Circle,
-                                route: Route::Reblend,
+                                route,
                                 linked: false,
                                 picked: false,
+                                stretches: stretches.clone(),
                             });
                         }
                         // a corner ball goes with the pieces and is not made again itself:
@@ -234,6 +246,7 @@ fn found(
                                 route: Route::Exact(None),
                                 linked: false,
                                 picked: false,
+                                stretches: None,
                             });
                         }
                     }
@@ -286,6 +299,7 @@ fn found(
                         route: Route::Exact(None),
                         linked: linked.contains(&f),
                         picked: false,
+                        stretches: None,
                     });
                 }
                 continue;
@@ -347,6 +361,7 @@ fn found(
             route,
             linked: linked.contains(&f),
             picked: false,
+            stretches: None,
         });
     }
     if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
@@ -512,6 +527,7 @@ fn picked(
         route: Route::Exact((radius >= zone).then(|| Length::from_mm(radius))),
         linked: linked.contains(&f),
         picked: true,
+        stretches: None,
     }))
 }
 
@@ -666,12 +682,25 @@ fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, 
     Ok(pieces)
 }
 
-/// A law round taken off: its pieces, its corner balls and the law to ask again ([`law_round`]).
-type TakenLaw = (Vec<FaceId>, Vec<FaceId>, Arc<EdgeLaw>);
+/// A law round taken off: its pieces, its corner balls and what is asked again ([`law_round`]).
+type TakenLaw = (Vec<FaceId>, Vec<FaceId>, Again);
+
+/// What a law round's offset asks again on the moved edge ([`law_round`]).
+#[derive(Debug, Clone)]
+enum Again {
+    /// The law less the wall, above zero all along: asked whole (row `PF4819`).
+    Whole(Arc<EdgeLaw>),
+    /// Above zero on these stretches only (row `PF4879`): each asked on its own piece of the
+    /// moved edge, the edge sharp between them. The first stretch's law stands for the size.
+    Stretches(Arc<EdgeLaw>, Arc<[Stretch]>),
+    /// Nowhere above zero (row `PF4879`): the round collapses and the moved edge stays sharp,
+    /// as a constant round's of `r <= s_0 d`. The recorded law stands for the size.
+    Gone(Arc<EdgeLaw>),
+}
 
 /// The law round `f` lies in, asked at `d` with both its `supports` (row `PF4819`): its pieces,
 /// its corner balls (sphere faces beside a piece other than the supports, which scx-blend's
-/// `law_corner` makes where the touch circles of a law's corner lie apart) and the law to ask
+/// `law_corner` makes where the touch circles of a law's corner lie apart) and what to ask
 /// again on the supports' moved edge, the law less the wall.
 ///
 /// A rolling ball's round is the envelope of its balls; the offset of an envelope is the
@@ -680,9 +709,14 @@ type TakenLaw = (Vec<FaceId>, Vec<FaceId>, Arc<EdgeLaw>);
 /// `r - s_0 d`, [`scx_surface::blend::Blend::offset`]). Asked again on the moved edge,
 /// the law is that round where the moved edge's stations lie on the old spine's (checked in
 /// [`follow`], `law_stations_kept`). The law's values are each less `s_0 d` (the basis sums to
-/// one), `d` along the round's own normal; a law whose least value is not above that, or a
-/// cross-section round of a varying law (whose section's normal is not the ball's), is
-/// [`BlendWhy::Size`], as before.
+/// one), `d` along the round's own normal. Where the law less the wall is zero or less its
+/// balls are gone and the moved supports meet at their sharp edge (row `PF4879`,
+/// [`crate::law_wall`]): a law nowhere above it collapses ([`Again::Gone`]), one above it on
+/// stretches only is asked on each stretch, running to zero at its ends
+/// ([`Again::Stretches`]). A cross-section round of a varying law (whose section's normal is
+/// not the ball's), a stretch's law scx-blend does not take, and a closed edge whose law
+/// touches the wall only at its start (a round running to zero at both its ends on one vertex)
+/// are [`BlendWhy::Size`], as before.
 fn law_round(
     body: &Brep,
     f: FaceId,
@@ -731,46 +765,51 @@ fn law_round(
     };
     let [s0, _] = b.base().blend().supports();
     let by = s0.side().sign() * along.mm();
-    // the B-spline of the pieces: each interior break repeated to the degree, so its control
-    // values are the pieces' Bernstein values, neighbours sharing their end value
-    let degree = first.values().len() - 1;
+    // the pieces over shares of the law's run, each Bernstein value less the wall
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
-    let mut knots = vec![0.0; degree + 1];
-    let mut values: Vec<Length> = Vec::new();
-    for (j, (_, law)) in pieces.iter().enumerate() {
-        if j > 0 {
-            let at = (law.origin() - t0) / (t1 - t0);
-            knots.extend(std::iter::repeat_n(at, degree));
-        }
-        let skip = usize::from(j > 0);
-        for &v in law.values().iter().skip(skip) {
-            let r = v - by;
-            if r <= 0.0 {
-                return Err(bad());
-            }
-            values.push(Length::from_mm(r));
-        }
-    }
-    knots.extend(std::iter::repeat_n(1.0, degree + 1));
-    // a stand-in vertex: `follow` puts the law's start on the moved edge
+    let n = pieces.len();
+    let shares = |by: f64| -> Vec<Piece> {
+        pieces
+            .iter()
+            .enumerate()
+            .map(|(j, (_, law))| {
+                let a = (law.origin() - t0) / (t1 - t0);
+                let b = pieces
+                    .get(j + 1)
+                    .map_or(1.0, |(_, l)| (l.origin() - t0) / (t1 - t0));
+                Piece {
+                    a,
+                    b: if j + 1 == n { 1.0 } else { b },
+                    values: law.values().iter().map(|&v| v - by).collect(),
+                }
+            })
+            .collect()
+    };
+    // a stand-in vertex: `follow` puts each law's start on the moved edge
     let from = body
         .face(f)
         .and_then(|x| x.uses().next())
         .map(|u| u.edge().ends()[0])
         .ok_or_else(bad)?;
-    let law = EdgeLaw::bspline(
-        first.measure(),
-        first.round(),
-        degree,
-        &knots,
-        &values,
-        from,
-    )
-    .map_err(|_| bad())?;
+    let (measure, round) = (first.measure(), first.round());
+    let found = law_wall::stretches(&shares(by), true, measure, round, from).ok_or_else(bad)?;
+    let again = match found.as_slice() {
+        [] => {
+            let recorded = law_wall::law_of(&shares(0.0), measure, round, from).ok_or_else(bad)?;
+            Again::Gone(Arc::new(recorded))
+        }
+        [one] if one.from == 0.0 && one.to == 1.0 => {
+            if one.law.zero_end() {
+                return Err(bad());
+            }
+            Again::Whole(Arc::new(one.law.clone()))
+        }
+        [one, ..] => Again::Stretches(Arc::new(one.law.clone()), found.clone().into()),
+    };
     Ok((
         pieces.into_iter().map(|(g, _)| g).collect(),
         balls.into_iter().collect(),
-        Arc::new(law),
+        again,
     ))
 }
 
@@ -1443,6 +1482,23 @@ fn follow<K>(
                 };
                 let (from, against) = law_stations_kept(body, c.face, &moved, *e)
                     .ok_or_else(|| unsupported(c.face, BlendWhy::Size))?;
+                // above the wall on stretches only: the moved edge cut where they end, one
+                // ask on each, the edge sharp between them (row PF4879)
+                if let Some(stretches) = &c.stretches {
+                    let (cut, asks) = stretch_asks(&moved, *e, against, stretches, cx)
+                        .map_err(OffsetError::Local)?
+                        .ok_or_else(|| unsupported(c.face, BlendWhy::Size))?;
+                    if let Some(cut) = cut {
+                        let done = Done::new(moved, changes, report).then(cut);
+                        (moved, changes, report) = (done.body, done.changes, done.report);
+                    }
+                    for ask in asks {
+                        asks_linked.push(false);
+                        asks_sampled.push(false);
+                        blend_asks.push(ask);
+                    }
+                    continue;
+                }
                 let law = if against {
                     (**law).clone().reversed()
                 } else {
@@ -1586,6 +1642,116 @@ fn follow<K>(
         }
     }
     Ok(out)
+}
+
+/// The moved closed edge `e` of `moved` (the law's run from its vertex, against the law where
+/// `against`) cut where the `stretches` of a law less the wall end, and an ask of each
+/// stretch's law on its pieces of the edge (row `PF4879`): a law zero at both its ends, its
+/// round closing to a point on the edge there (scx-blend's zero ends), the rest of the edge
+/// left sharp. A stretch through the edge's vertex is one ask on the two pieces either side of
+/// it, the law placed on each by the edge's parameter. `None` where a stretch has no piece of
+/// the edge (cut within the vertex's reach of another cut).
+#[allow(clippy::type_complexity)]
+fn stretch_asks<K>(
+    moved: &Brep,
+    e: EdgeId,
+    against: bool,
+    stretches: &[Stretch],
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Option<Done<K>>, Vec<BlendAsk>)>, scx_local::LocalError> {
+    let Some(EdgeShape::Curve { interval, .. }) = moved.edge(e).map(|g| g.shape().clone()) else {
+        return Ok(None);
+    };
+    let (u0, length) = (interval.min(), interval.max() - interval.min());
+    // each stretch as shares of the edge from its vertex, `from` in [0, 1), and its law the
+    // edge's way
+    let on_edge: Vec<(f64, f64, EdgeLaw)> = stretches
+        .iter()
+        .map(|s| {
+            let w = s.to - s.from;
+            if against {
+                let a = 1.0 - s.to;
+                let a = if a < 0.0 { a + 1.0 } else { a };
+                (a, a + w, s.law.clone().reversed())
+            } else {
+                (s.from, s.from + w, s.law.clone())
+            }
+        })
+        .collect();
+    let mut cuts: Vec<f64> = on_edge
+        .iter()
+        .flat_map(|&(a, b, _)| [a, if b > 1.0 { b - 1.0 } else { b }])
+        .filter(|&x| x > 0.0 && x < 1.0)
+        .collect();
+    // from the far end back, so `e` keeps the start and each cut makes one new piece
+    cuts.sort_by(|a, b| b.total_cmp(a));
+    cuts.dedup();
+    let mut done: Option<Done<K>> = None;
+    let mut pieces = vec![e];
+    for t in cuts {
+        let at = done.as_ref().map_or(moved, |d| &d.body);
+        let split = scx_local::split_edge(at, e, u0 + t * length, cx)?;
+        if let scx_local::SplitAt::Made { edge, .. } = split.at {
+            pieces.push(edge);
+        }
+        let next: Done<K> = split.done.kind();
+        done = Some(match done {
+            None => next,
+            Some(d) => d.then(next),
+        });
+    }
+    let body = done.as_ref().map_or(moved, |d| &d.body);
+    // each piece: its id, its start vertex and its share of the edge
+    let mut shares: Vec<(EdgeId, VertexId, f64, f64)> = Vec::with_capacity(pieces.len());
+    for &x in &pieces {
+        let Some(g) = body.edge(x) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { interval: i, .. } = g.shape() else {
+            return Ok(None);
+        };
+        let share = |u: f64| (u - u0) / length;
+        shares.push((x, g.ends()[0], share(i.min()), share(i.max())));
+    }
+    let mut asks = Vec::with_capacity(on_edge.len());
+    for (a, b, law) in on_edge {
+        let w = b - a;
+        // the pieces whose middle lies on the stretch, each with the turn it is read at
+        let mine: Vec<(EdgeId, VertexId, f64, f64)> = shares
+            .iter()
+            .filter_map(|&(x, v, lo, hi)| {
+                let mid = 0.5 * (lo + hi);
+                [0.0, 1.0]
+                    .into_iter()
+                    .find(|&k| mid + k > a && mid + k < b)
+                    .map(|k| (x, v, lo + k, hi + k))
+            })
+            .collect();
+        let law = match mine.as_slice() {
+            [] => return Ok(None),
+            [(_, v, ..)] => law.starting_at(*v),
+            _ => {
+                // through the edge's vertex: the law placed on each piece, its start at the
+                // piece where the stretch starts
+                let Some(&(_, v, ..)) = mine.iter().min_by(|x, y| x.2.total_cmp(&y.2)) else {
+                    return Ok(None);
+                };
+                let mut law = law.starting_at(v);
+                for &(x, _, lo, _) in &mine {
+                    let turn = lo.floor();
+                    let place = [u0 + (a - turn) * length, u0 + (a + w - turn) * length];
+                    law = law.placed(x, place);
+                }
+                law
+            }
+        };
+        asks.push(BlendAsk {
+            edges: mine.iter().map(|m| m.0).collect(),
+            size: AskSize::Law(Arc::new(law)),
+            section: Section::Circle,
+        });
+    }
+    Ok(Some((done, asks)))
 }
 
 /// The lineage of the blends made again (the pin's `OffsetFacesExecutive::restore`, step 6 of
