@@ -129274,6 +129274,53 @@ mode) and `curve_shape::a_warm_curve_check_runs_out_where_the_cold_one_does` (bu
 
 sampled: none new (the curve scan's `Owed::SampledCurveMinimum` mark replays). retries: none. slow-downs:
 cold key writes, as above. pin-shape: none. forgone: none. solidcore bugs: none.
+
+## check-memo port slice 3 as built (12-16, area-check-memo-2, PF4571): trim readings kept in the caller's scratch
+
+The pin's face digest (`check_memo::face_digest`) holds each edge use's trim and its face's surface, and a
+clean digest skips the face's trim tests (`assert_valid` tests 11 and 13 on each UV trim). scx keeps each
+use's reading in the caller's `Scratch` instead (no hidden state).
+
+**Port.** `scx_check::trims::run`/`run_on` take the scratch. A reading reads the trim and the face's
+surface, and asks the use two questions: whether an end may have a zero-speed stretch (`tangent_end`) and
+whether a sharp reading is a true knee (`knee::true_knee`). The key is the surface's bits
+(`health::bits`, the slice 1 key), written and folded once per face and shared by its uses' keys
+(`Arc<[u8]>`), then the trim's record bits, compared in full. The kept `Read` holds the faults, the least true knee and every question asked with its answer. A hit
+is read only when each question, asked again of this use, answers as it did; otherwise the trim is read
+again, as cold. A hit charges the recorded work (the readings, one charge before any is taken), so a warm
+check spends and stops as a cold one. The trims take no sampled decision through the scratch, so one
+entry serves every proofs mode. `trim_shape` (a pcurve offered in place of a use's) stays cold.
+
+**Mapping.** `check_memo::face_clean` -> `scx_check::trims::run` for the face's trim tests (partial: left
+are the loop, seam and tolerance-pass gates); `trim_id` -> the trim's record bits (replaced).
+
+**Costs** (instructions:u, op only, best of 3, release, main box P-core; base = slice 2 (56151f57f0),
+head = slice 3; Sample/Defer/Prove):
+
+| case | cold base -> head | same body checked again, base -> head | base-then-edit warm, base -> head | pin cold / warm |
+|---|---|---|---|---|
+| check_edit-c6260bffe48c | 4290/14634/21336 -> 4347/14689/21395 | 1731/10160/13450 -> 1016/9451/12739 | 4105/14297/21008 -> 4087/14280/20995 | 8155 / 7426 |
+| check_edit-4fef258863d9 | 3236/12984/20271 -> 3261/13012/20305 | 1864/8647/15978 -> 596/7379/14701 | 2359/10188/17491 -> 1531/9359/16666 | 8591 / 3296 |
+| check_edit-000e52442b89 | 763/45865/46024 -> 802/45904/46063 | 470/45451/45654 -> 423/45402/45604 | 763/45996/46112 -> 802/46035/46151 | 6061 / 6089 |
+
+The cold key cost (the faces' surface bits plus the trims' records) is the cold delta: c6260 +57M, 4fef
++25M, 000e +39M, the same in every mode. An earlier build copied the surface bits into every use's key
+and folded them per use, which cost c6260 +123M. Under Sample, 4fef's warm edit is now below the pin's
+(1531 vs 3296). On 000e the trims gain little (-47M checked again) for +39M cold: it has 48 sweep faces,
+whose surface bits are costly (slice 1 left sweeps out of the health memo for that reason). Two
+follow-ups, both small and both left for later:
+- health could hand trims the surface bits it already wrote (38M on c6260);
+- trims could skip the memo for kinds whose reading costs less than the key.
+
+**Tests.** `trim_shape::a_warm_trim_check_gives_the_cold_answer` (Full and Feature, every proofs mode,
+one scratch; the second check adds no entry), `trim_shape::a_warm_trim_check_runs_out_where_the_cold_one_does`
+(budget limits stepped), `trim_shape::a_scratch_filled_by_one_body_gives_another_its_cold_answer`.
+Test gap: no test makes a kept reading's question answer differently (a zero-speed end whose edge changes
+tangency, or a knee whose edge record changes). A trim with coincident end poles on the testkit block
+moves its pcurve off the edge, so the block cannot carry one.
+
+sampled: none new (the trims' findings stay `Basis::Sampled`, owed `TrimShape`, as cold). retries: none.
+slow-downs: the cold key cost above. pin-shape: none. forgone: none. solidcore bugs: none.
 ## PF4605 slice 1 as built (12-15, area-sc911-touching-1): the loose reader splits a loop passing a point twice
 
 **What failed.** SolidCraft's sheet and planar callers hand scx the profile as the pin's
