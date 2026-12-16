@@ -3850,7 +3850,12 @@ const TWIN_COUNT_FILE: &str = concat!(
 
 /// The blend of `c` on `body`, its picks read through the record's `index` (as
 /// [`scx_built_under`] runs it on the recorded body), or how it lands, as text.
-fn blend_on(c: &Call, body: &Brep, index: &scx_import_sc::RecordIndex) -> Result<Brep, String> {
+fn blend_on(
+    c: &Call,
+    body: &Brep,
+    index: &scx_import_sc::RecordIndex,
+    stop: &Stop,
+) -> Result<Brep, String> {
     let doc = Document::default();
     let params = tree(&c.params)?;
     let (asks, opts) = {
@@ -3860,8 +3865,8 @@ fn blend_on(c: &Call, body: &Brep, index: &scx_import_sc::RecordIndex) -> Result
             .map_err(|l| l.why().to_owned())?
     };
     let settings = crate::proofs::settings(BUDGET);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
     scx_blend::blend_with(body, &asks, &opts, &mut cx)
         .map(|b| b.done.body)
         .map_err(|e| landed(&e).why())
@@ -3879,36 +3884,16 @@ fn form_twin_fillets() {
                 .map(|c| (format!("{tag}{}#{}", c.case, c.index), c)),
         );
     }
-    let next = AtomicUsize::new(0);
-    let rows: Mutex<BTreeMap<String, crate::form_twin::Line>> = Mutex::new(BTreeMap::new());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            std::thread::Builder::new()
-                .stack_size(256 << 20)
-                .spawn_scoped(s, || {
-                    while let Some((key, c)) = cs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let plain = format!("{}#{}", c.case, c.index);
-                        if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
-                            continue;
-                        }
-                        let Ok(o) = open(&c.record) else {
-                            continue;
-                        };
-                        let run = |b: &[Brep]| blend_on(c, &b[0], &o.index);
-                        let base = crate::form_twin::guarded(|| run(std::slice::from_ref(&o.body)));
-                        if let Some(l) =
-                            crate::form_twin::judge(base, std::slice::from_ref(&o.body), run)
-                        {
-                            live(&format!("form twin {key} {}", l.text));
-                            rows.lock().unwrap().insert(key.clone(), l);
-                        }
-                    }
-                })
-                .unwrap();
+    let cs = crate::form_twin::in_shard(cs);
+    let rows = crate::form_twin::pass(&cs, |key, c, watch| {
+        let plain = format!("{}#{}", c.case, c.index);
+        if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
+            return None;
         }
+        let o = open(&c.record).ok()?;
+        let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
+        crate::form_twin::judge(key, std::slice::from_ref(&o.body), run, watch)
     });
-    let rows = rows.into_inner().unwrap();
     let report = crate::form_twin::gate("fillets", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
     eprintln!("{report}");
 }
