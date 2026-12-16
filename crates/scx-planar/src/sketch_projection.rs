@@ -1755,10 +1755,15 @@ fn level(l: &NurbsCurve<3>, target: &Frame, tol: f64) -> bool {
     heights.all(|(h, error)| (h - first).abs() + error <= tol)
 }
 
-/// The image of a whole ellipse ([`project_ellipse`]) when `extent` is exactly one turn, else
+/// The image of a whole ellipse ([`project_ellipse`]) when `extent` is one turn, else
 /// `Ok(None)`: a partial one keeps its exact spline form. The pin's
 /// `spline_projection::full_ellipse_projection`; its checks that a separate NURBS form is a
 /// clamped closed turn are not needed, as an scx ellipse is its own angle-parametrised curve.
+///
+/// One turn is `extent`'s length equal to `TAU` up to the rounding of its ends: an edge seamed
+/// off angle 0 runs over `[a, a + TAU]` as rounded (a drafted cylinder's rim), whose length can
+/// be `TAU` and an ulp. The pin reads such an edge whole by its closed NURBS form over the same
+/// interval (sc-911 G4, PF4602); its form-less arm asks for `TAU` exactly, as this did.
 ///
 /// # Errors
 ///
@@ -1769,7 +1774,7 @@ pub fn project_full_ellipse(
     target: &Frame,
     max_coord: f64,
 ) -> Result<Option<SketchImage>, SketchProjectionError> {
-    if extent.max() - extent.min() != core::f64::consts::TAU {
+    if !is_one_turn(extent) {
         return Ok(None);
     }
     project_ellipse(
@@ -1778,6 +1783,14 @@ pub fn project_full_ellipse(
         target,
         max_coord,
     )
+}
+
+/// Whether `extent` is one turn: its length `TAU` within two units in the last place of its
+/// larger end (each end rounded once when the extent was stated as `[a, a + TAU]`).
+fn is_one_turn(extent: Extent1d) -> bool {
+    let (lo, hi) = (extent.min(), extent.max());
+    let end = lo.abs().max(hi.abs()).max(core::f64::consts::TAU);
+    ((hi - lo) - core::f64::consts::TAU).abs() <= 2.0 * f64::EPSILON * end
 }
 
 /// A circular edge projected onto `target` ([`project_arcs`]): a native circle as its arc in

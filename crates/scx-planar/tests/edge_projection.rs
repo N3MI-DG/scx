@@ -429,6 +429,18 @@ fn a_whole_ellipse_keeps_its_image_and_a_partial_one_its_spline() {
         project_full_ellipse(&e, ext(0.5, 0.5 + PI), &xy(0.0), MAX).unwrap(),
         None
     );
+    // A turn seamed off angle 0, its length TAU and an ulp as rounded (a drafted cylinder's
+    // top rim, sc-911 G4), is the whole ellipse; a turn short by a nanoradian is not.
+    let (lo, hi) = (2.183_896_326_794_896_8, 8.467_081_633_974_484);
+    assert_ne!(hi - lo, TAU);
+    assert_eq!(
+        project_full_ellipse(&e, ext(lo, hi), &xy(0.0), MAX).unwrap(),
+        Some(whole[0].clone())
+    );
+    assert_eq!(
+        project_full_ellipse(&e, ext(lo, hi - 1e-9), &xy(0.0), MAX).unwrap(),
+        None
+    );
     let part = project_edge_curve(&curve, ext(0.5, 2.0), &xy(0.0), 1e-6, 64, MAX)
         .unwrap()
         .unwrap();
