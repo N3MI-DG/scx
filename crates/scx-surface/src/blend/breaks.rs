@@ -67,21 +67,34 @@ pub(super) fn past_domain(s: &Surface, u: Ivl, v: Ivl) -> bool {
 /// either axis. The piece is taken from above at a line, as a station's is. Past the domain's
 /// end the end piece is the surface, and a kind with one parametrisation has no pieces.
 pub(super) fn leaves_piece(s: &Surface, from: Point2, to: Point2) -> bool {
+    leaves_piece_on(s, from, to, [false; 2])
+}
+
+/// [`leaves_piece`], except along an axis where `on_line` holds: `from` stands on a knot
+/// line there and its piece is read on past that line, so crossing that one line is not
+/// leaving the piece (a foot on a line, read on the side the pin's `sm_SidedSpan` takes,
+/// row PF4559); any other line still is.
+pub(super) fn leaves_piece_on(s: &Surface, from: Point2, to: Point2, on_line: [bool; 2]) -> bool {
     let Surface::Nurbs(n) = s else {
         return false;
     };
-    [(ParamAxis::U, from.x, to.x), (ParamAxis::V, from.y, to.y)]
-        .into_iter()
-        .any(|(axis, a, b)| {
-            let kv = n.knot_vector(axis);
-            !a.is_finite()
-                || b.is_nan()
-                || if b < a {
-                    knots(kv, b, a.next_up()).next().is_some()
-                } else {
-                    knots(kv, a, b).next().is_some()
-                }
-        })
+    let [on_u, on_v] = on_line;
+    [
+        (ParamAxis::U, from.x, to.x, on_u),
+        (ParamAxis::V, from.y, to.y, on_v),
+    ]
+    .into_iter()
+    .any(|(axis, a, b, on)| {
+        let kv = n.knot_vector(axis);
+        let other = |k: &f64| !(on && *k == a);
+        !a.is_finite()
+            || b.is_nan()
+            || if b < a {
+                knots(kv, b, a.next_up()).any(|k| other(&k))
+            } else {
+                knots(kv, a, b).any(|k| other(&k))
+            }
+    })
 }
 
 /// The net's first span ends strictly between `lo` and `hi`, increasing, each once: the
