@@ -91,6 +91,10 @@ const BAND_PIECES: u32 = 32;
 /// the deepest, each a thousandth of the rail.
 const CLEAR_DEPTH: u32 = 10;
 
+/// The points of each rail [`reach_band_clear`] reads before the boxes: a rail nearer the
+/// run at one of them than the band's rail stands off it at one of its own is refused there.
+const PROBE_POINTS: u32 = 16;
+
 /// The boxes of a band's rail its widest chord is read over ([`reach_band_clear`]): an arc
 /// piece of a 1024th of a turn stands off its chord by under `2e-5` of its radius.
 const REACH_PIECES: u32 = 1024;
@@ -562,24 +566,7 @@ pub(crate) fn straight_band_clear(
         }
         toward >= 0.0 && (Ivl::from(dm.hi.max(0.0)) + h).hi <= tol
     };
-    let over = rail.over();
-    let mut boxes = vec![(over.min(), over.max(), 0_u32)];
-    while let Some((lo, hi, depth)) = boxes.pop() {
-        let x = rail.curve().enclose_over(lo, hi);
-        if !x.x.is_finite() || !x.y.is_finite() || !x.z.is_finite() {
-            return false;
-        }
-        if clear(x) {
-            continue;
-        }
-        let mid = 0.5 * (lo + hi);
-        if depth >= CLEAR_DEPTH || !(lo < mid && mid < hi) {
-            return false;
-        }
-        boxes.push((mid, hi, depth + 1));
-        boxes.push((lo, mid, depth + 1));
-    }
-    true
+    halves_clear(rail, clear)
 }
 
 /// Whether no point of `rail` can lie inside the band of `band` beside `run` as
@@ -648,6 +635,25 @@ pub(crate) fn reach_band_clear(
         return false;
     }
     let kept = band.over();
+    // a cheap refusal before the widest chord (perf): that chord is no shorter than any point
+    // of the band's rail stands off the run, so a point of the rail nearer the run than one
+    // of them leaves the reach unproved, as the boxes would find
+    let point = |c: &Curve, over: Extent1d, k: u32| {
+        let t = over.min() + over.length() * (f64::from(k) / f64::from(PROBE_POINTS));
+        c.enclose_over(t, t)
+    };
+    let mut least_widest = 0.0_f64;
+    for k in 0..=PROBE_POINTS {
+        match from_run(point(band.curve(), kept, k)) {
+            Some(d) if d.is_finite() => least_widest = least_widest.max(d),
+            _ => return false,
+        }
+    }
+    if (0..=PROBE_POINTS)
+        .any(|k| from_run(point(rail.curve(), rail.over(), k)).is_none_or(|d| d < least_widest))
+    {
+        return false;
+    }
     let mut widest = 0.0_f64;
     for i in 0..REACH_PIECES {
         let at = |k: u32| kept.min() + kept.length() * (f64::from(k) / f64::from(REACH_PIECES));
@@ -674,11 +680,25 @@ pub(crate) fn reach_band_clear(
         from_run(x).is_some_and(|d| d >= widest)
             && past.is_none_or(|w| to_band(x).is_some_and(|d| d.lo >= w))
     };
+    halves_clear(rail, clear)
+}
+
+/// Whether `clear` holds on every box of `rail`, its range halved box by box to
+/// [`CLEAR_DEPTH`] halvings ([`straight_band_clear`], [`reach_band_clear`]). A box that is not
+/// clear is read first at its middle point: where `clear` fails there it fails on every box
+/// that holds that point (each form is a bound on the box's enclosure, no looser on a smaller
+/// box), so the rail is left to the samples at once rather than after halving down to the
+/// depth. False where a box cannot be enclosed.
+///
+/// perf: per box one enclosure and one `clear`; a box that is not clear one more of each, at
+/// its middle.
+fn halves_clear(rail: &FaceRail, clear: impl Fn(Point3<Ivl>) -> bool) -> bool {
+    let finite = |x: &Point3<Ivl>| x.x.is_finite() && x.y.is_finite() && x.z.is_finite();
     let over = rail.over();
     let mut boxes = vec![(over.min(), over.max(), 0_u32)];
     while let Some((lo, hi, depth)) = boxes.pop() {
         let x = rail.curve().enclose_over(lo, hi);
-        if !x.x.is_finite() || !x.y.is_finite() || !x.z.is_finite() {
+        if !finite(&x) {
             return false;
         }
         if clear(x) {
@@ -686,6 +706,10 @@ pub(crate) fn reach_band_clear(
         }
         let mid = 0.5 * (lo + hi);
         if depth >= CLEAR_DEPTH || !(lo < mid && mid < hi) {
+            return false;
+        }
+        let at = rail.curve().enclose_over(mid, mid);
+        if !finite(&at) || !clear(at) {
             return false;
         }
         boxes.push((mid, hi, depth + 1));
