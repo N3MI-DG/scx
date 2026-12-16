@@ -4102,3 +4102,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF4842 (X).
 - Evidence: research 88, "PF3021 as built (12-16, area-replace-record-2)".
 - Seen: pin 45f4a1dfd5.
+
+### `offset-leaning-hole-through-both-sides-refused`
+
+**A leaning hole near a block's side, widened by 4 so that it breaks through the side at both the top and the bottom, is refused by solidcore's face offset.**
+
+- Input: scx-offset `crossing_lenses` `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse` (`leaning_hole(3.0)`: a 9000 block with a leaning hole of radius 3 near its side), the hole's face offset by -4 with `Join::Extend`.
+- Truth: the block less the leaning hole of radius 7, `leaning_hole_volume(7.0)` = 7560.56977396558 (closed-form sections by Gauss quadrature; a 200k-step midpoint sum agrees), one solid.
+- solidcore (pin 22d4cd3e4c): refuses. At widenings 1 and 2.5, where the hole reaches only the top's side, it builds the closed form to 1e-9.
+- scx: 7560.569773965774, the closed form to 1e-9, class Solid (the grown hole breaks through the side, `scx_offset::breakthrough`).
+- Row: PF4854 (beyond pin on that row's case).
+- Evidence: research 88, "PF4854 as built (12-16, area-offset-breakthrough-1)".
+- Seen: pin 22d4cd3e4c.
