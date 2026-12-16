@@ -249,6 +249,38 @@ pub fn extrude_sheet_joined(
     span: Span,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SheetWalls>, MakeError> {
+    sheet_extruded(profile, joins, Arcs::AsGiven, frame, span, cx)
+}
+
+/// [`extrude_sheet_joined`] with each run of arcs of one circle, end to end, swept as that
+/// circle's one wall ([`join_circle_runs`](crate::join_circle_runs) at the document's zone),
+/// as [`extrude_arcs_joined`] sweeps a region's: SolidCraft's sheet extrusion is
+/// `smlib_extrude` uncapped, which joins its chain's circle runs before the pin's
+/// `sweep::extrude` (#18538). An open chain's runs end at its ends. [`SheetWalls::walls`]
+/// names a wall for each segment, each segment of a run naming the run's wall.
+///
+/// # Errors
+///
+/// As [`extrude_sheet`].
+pub fn extrude_sheet_arcs_joined(
+    profile: &Polycurve,
+    joins: &[bool],
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetWalls>, MakeError> {
+    sheet_extruded(profile, joins, Arcs::Join, frame, span, cx)
+}
+
+/// [`extrude_sheet_joined`] or [`extrude_sheet_arcs_joined`], as `arcs` says.
+fn sheet_extruded(
+    profile: &Polycurve,
+    joins: &[bool],
+    arcs: Arcs,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetWalls>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     if profile.resolution() != doc.resolution() {
@@ -284,7 +316,7 @@ pub fn extrude_sheet_joined(
         &at,
         profile.closed(),
         Lines::Part,
-        Arcs::AsGiven,
+        arcs,
         &mut Pins::none(),
     )?;
     Ok(Made {
@@ -628,6 +660,34 @@ pub fn extrude_drawn(
     span: Span,
     cx: &mut Cx<'_>,
 ) -> Result<Made<DrawnFaces>, MakeError> {
+    drawn_extruded(drawn, Arcs::AsGiven, frame, span, cx)
+}
+
+/// [`extrude_drawn`] with each run of arcs of one circle in the region's loops swept as that
+/// circle's one wall, as [`extrude_arcs_joined`] sweeps a region's: SolidCraft's straight
+/// extrusion (`smlib_extrude`) joins the circle runs of its whole profile, lobes included,
+/// before the pin's `sweep::extrude` (#18538). A lobe is one whole circle already.
+///
+/// # Errors
+///
+/// As [`extrude_joined`].
+pub fn extrude_drawn_arcs_joined(
+    drawn: &Drawn,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<DrawnFaces>, MakeError> {
+    drawn_extruded(drawn, Arcs::Join, frame, span, cx)
+}
+
+/// [`extrude_drawn`] or [`extrude_drawn_arcs_joined`], as `arcs` says.
+fn drawn_extruded(
+    drawn: &Drawn,
+    arcs: Arcs,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<DrawnFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let region = drawn.region();
@@ -664,7 +724,7 @@ pub fn extrude_drawn(
         &mut asm,
         region,
         &joins,
-        Arcs::AsGiven,
+        arcs,
         &place,
         [lo, hi],
         ascending,
@@ -677,7 +737,7 @@ pub fn extrude_drawn(
             &mut asm,
             lobe,
             &[],
-            Arcs::AsGiven,
+            arcs,
             &place,
             [lo, hi],
             ascending,
@@ -921,7 +981,9 @@ fn ring(
     arcs: Arcs,
     pins: &mut Pins,
 ) -> Result<Ring, MakeError> {
+    // a missing entry is false
     let mut joins = joins.to_vec();
+    joins.resize(segments.len(), false);
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
@@ -940,16 +1002,18 @@ fn ring(
     // Each run of arcs of one circle as its one arc or whole circle, by the run's first
     // segment (`Arcs::Join`). The pin cuts no arc joint above, so these runs meet no other.
     let mut arc_runs: Vec<Option<Segment>> = vec![None; segments.len()];
-    if arcs == Arcs::Join && closed {
+    if arcs == Arcs::Join {
         for run in crate::join_circle_runs(segments, asm.doc().resolution()) {
             let [first, rest @ ..] = run.members.as_slice() else {
                 continue;
             };
-            // a pinch inside the run keeps its arcs as given
+            // a pinch inside the run keeps its arcs as given, and an open chain's runs end at
+            // its ends (`join_circle_runs` reads a chain whose ends meet as closed)
             if rest.is_empty()
                 || rest
                     .iter()
                     .any(|&i| segments.get(i).is_none_or(|s| pins.is(s.start())))
+                || (!closed && rest.iter().any(|&i| i <= *first))
             {
                 continue;
             }

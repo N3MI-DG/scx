@@ -129870,3 +129870,11 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - Tests (scx-make `extrude_runs`): `a_circle_of_two_half_arcs_joined_is_one_cylinder_with_one_seam` (SolidCraft's `arcs_cylinder_app`), `a_slots_end_of_two_quarter_arcs_joined_is_one_cylinder`, `a_run_of_arcs_across_the_loops_start_joined_is_one_cylinder`, `a_hole_of_arcs_the_region_turns_joined_keeps_the_given_numbers` (the pin's `clockwise_loops_and_a_circle_of_arcs_keep_their_numbers` hole).
 - Cost: with the option off, one extra branch per ring. With it on, one `join_circle_runs` walk per loop (a few certified distances per arc), and fewer faces and edges for each joined run.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## KS-57 slice 2 as built (12-16, area-sc911-ks57-2): lobed and sheet extrusions join circle runs (PF4666)
+
+- SolidCraft's straight extrusion is `smlib_extrude` for both the capped solid and the uncapped sheet (`surfaces.rs` `extruded_curves` passes `cap` false), and it runs `join_circle_runs` on the whole curve list first, lobes included. Slice 1 gave the region path the joining (`extrude_arcs_joined`); this slice gives it to the other two paths, as separate entries: `scx_make::extrude_drawn_arcs_joined` (a profile as drawn, its region's loops joined; a lobe is one whole circle already) and `scx_make::extrude_sheet_arcs_joined` (the sheet).
+- An open chain's runs end at its ends, as the pin's loop finder reads an open curve list: a run that `join_circle_runs` reads across the chain's start (a chain whose ends meet within the zone but that the polycurve keeps open) keeps its arcs as given.
+- Tests: scx-make `extrude_sheet::a_circle_of_two_half_arcs_extruded_open_joined_is_one_tube`, `extrude_sheet::an_open_half_circle_of_two_arcs_and_a_line_joined_is_two_walls`, `drawn_profiles::a_lobed_profile_extruded_with_its_arcs_joined_sweeps_one_wall_per_circle_run` (each also checks the as-given entry keeps a wall per arc).
+- Cost: the as-given entries are unchanged (one extra branch per ring). The joined entries do one `join_circle_runs` walk per loop or chain.
+- sampled: none. retries: none. slow-downs: none (not measured: no op changes on the as-given entries). solidcore bugs: none. pin-shape: none. forgone: none.
