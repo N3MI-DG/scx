@@ -45,7 +45,7 @@ fn flat() -> Brep {
 /// centre) and one side (4 from it) are cut off: the closed form, where those caps do not
 /// overlap.
 fn pocket_closed_form(r: f64) -> f64 {
-    45.0 * 28.0 * 22.0 - (4.0 / 3.0 * PI * r.powi(3) - cap(r, r - 2.0) - cap(r, r - 4.0))
+    45.0 * 28.0 * 22.0 - (4.0 / 3.0 * PI * (r * r * r) - cap(r, r - 2.0) - cap(r, r - 4.0))
 }
 
 /// `body` with the ball face through `pick` moved by `d` (negative grows the hole), Full clean
@@ -129,7 +129,7 @@ fn cavity(case: &str, d: f64) {
     let body = cut(&flat(), &sphere(c, r0));
     let (_, got) = grown(case, &body, [c[0], c[1], c[2] - r0], d);
     let r = r0 - d;
-    let want = 30.0 * 30.0 * 10.0 - (4.0 / 3.0 * PI * r.powi(3) - 2.0 * cap(r, r - 5.0));
+    let want = 30.0 * 30.0 * 10.0 - (4.0 / 3.0 * PI * (r * r * r) - 2.0 * cap(r, r - 5.0));
     assert_vol(case, got, want);
 }
 
@@ -170,7 +170,7 @@ fn a_cavity_grown_through_the_top_only() {
     assert_vol(
         case,
         got,
-        30.0 * 30.0 * 10.0 - (4.0 / 3.0 * PI * r.powi(3) - cap(r, r - 4.0)),
+        30.0 * 30.0 * 10.0 - (4.0 / 3.0 * PI * (r * r * r) - cap(r, r - 4.0)),
     );
 }
 
@@ -184,11 +184,7 @@ fn a_pocket_grown_through_beside_an_untouched_cavity() {
         &sphere([-10.0, -4.0, 10.0], 3.0),
     );
     let (_, got) = grown(case, &body, [c[0], c[1], c[2] - 3.8], -0.4);
-    assert_vol(
-        case,
-        got,
-        pocket_closed_form(4.2) - 4.0 / 3.0 * PI * 27.0,
-    );
+    assert_vol(case, got, pocket_closed_form(4.2) - 4.0 / 3.0 * PI * 27.0);
 }
 
 /// A pocket of radius 3.8 about (11, 0, 18) in a cylinder of radius 15 and height 20, grown
