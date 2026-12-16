@@ -341,7 +341,10 @@ pub(crate) enum Missed {
 /// With it, whether the rail ran past the vertex end of a bounded side edge, so crossed
 /// the end face's surface beyond the face (row `TB16`, [`past_vertex`]). Handed up owing
 /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) where a tangent seam's test read a
-/// refused foot as the pin reads it ([`crate::corner::tangent_at`], RD18).
+/// refused foot as the pin reads it ([`crate::corner::tangent_at`], RD18). With `facing`
+/// (an end whose side edge, continued across seams' vertices, runs to the chain's other end:
+/// the pin's `facing_end`, row PF4831), a rail nearest the side edge's curve past its far end,
+/// on one of those pieces ([`nearest_on_pieces`]), is a [`Missed::Crest`] there.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn crossing(
     body: &Brep,
@@ -351,12 +354,80 @@ pub(crate) fn crossing(
     v: VertexId,
     ts: [f64; 3],
     reach: f64,
+    facing: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Retried<Result<(f64, bool), Missed>> {
     let mut retried = None;
-    let value = crossing_owing(body, run, k, f, v, ts, reach, budget, stop, &mut retried);
+    let value = crossing_owing(
+        body,
+        run,
+        (k, f, v),
+        ts,
+        (reach, facing),
+        budget,
+        stop,
+        &mut retried,
+    );
     Retried { value, retried }
+}
+
+/// Side edge `x` at `v` and the pieces that continue it across seams' vertices
+/// ([`crate::chain::side_chain`]), in order from `v`, with the last piece's far vertex: the
+/// pin's `side_edge_pieces` walked from the End's own vertex (#32020, row PF4831). Just `x`
+/// and its far vertex where it continues across none; `None` where `x` is no edge or closed.
+pub(crate) fn side_pieces(body: &Brep, x: EdgeId, v: VertexId) -> Option<(Vec<EdgeId>, VertexId)> {
+    let steps = crate::chain::side_chain(body, x, v).ok()?;
+    let mut pieces = vec![x];
+    pieces.extend(steps.iter().map(|s| s.next));
+    let last = body.edge(*pieces.last()?)?;
+    let from = steps.last().map_or(v, |s| s.at);
+    let [a, b] = last.ends();
+    let far = if a == from {
+        b
+    } else if b == from {
+        a
+    } else {
+        return None;
+    };
+    (far != from).then_some((pieces, far))
+}
+
+/// Whether `p`'s nearest point on the pieces past side edge `x`'s far end
+/// ([`side_pieces`]) is as near as `own`, its foot's distance on `x`'s curve run past that
+/// end, to `reach`: the curve's nearest point lies on those pieces (the pin's nearest approach
+/// taken over all the side edge's pieces, `side_edge_pieces`, #32020, row PF4831).
+fn nearest_on_pieces(
+    body: &Brep,
+    x: EdgeId,
+    v: VertexId,
+    p: Point3,
+    (own, reach): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let Some((pieces, _)) = side_pieces(body, x, v) else {
+        return Ok(false);
+    };
+    for e in pieces.iter().skip(1) {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(*e).map(scx_brep::Edge::shape)
+        else {
+            return Ok(false);
+        };
+        let d = match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(Inversion::Inside(foot)) => foot.distance,
+            Ok(Inversion::Outside(_)) => (p - curve.point(interval.min()))
+                .length()
+                .min((p - curve.point(interval.max())).length()),
+            Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(Missed::Stopped),
+            Err(_) => continue,
+        };
+        if d <= own + reach {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// [`crossing`], noting in `retried` the proof a tangent seam's test owes.
@@ -364,11 +435,9 @@ pub(crate) fn crossing(
 fn crossing_owing(
     body: &Brep,
     run: &Run,
-    k: usize,
-    f: FaceId,
-    v: VertexId,
+    (k, f, v): (usize, FaceId, VertexId),
     [tv, reached, inner]: [f64; 3],
-    reach: f64,
+    (reach, facing): (f64, bool),
     budget: &mut Budget,
     stop: &Stop,
     retried: &mut Option<scx_num::cert::Owed>,
@@ -523,7 +592,9 @@ fn crossing_owing(
         // it, row `PF1246`), the side nearest the edge there: the crossing is at the vertex
         // where the rail's point there is on the edge to the reach (checked below, as any)
         None if span == 0.0 && near.0 == 0 => start,
-        None => return Err(Missed::NoCrossing),
+        None => {
+            return Err(Missed::NoCrossing);
+        }
     };
     // on the edge itself or its extension past the vertex (where the end face runs on over
     // the round's run-out), never past the edge's far end: there the cut is no part of the
@@ -601,6 +672,16 @@ fn crossing_owing(
         }
         // on the curve itself, past the far end
         Some(own) if own <= reach => Err(Missed::PastFar(t)),
+        // row PF4831 (the pin's #32020 `side_edge_pieces`): a facing end's rail nearest the
+        // side edge's curve past its far end, where the edge runs on across seams' vertices
+        // and that nearest point lies on the pieces beyond: a crest on them
+        Some(own)
+            if touches
+                && facing
+                && nearest_on_pieces(body, ek.id(), v, p, (own, reach), budget, stop)? =>
+        {
+            Err(Missed::Crest(t))
+        }
         // row NG4 (#23675): a rail nearest the edge inside it, short of it: the edge dips
         // away from the rail, and the end is capped past the vertex there
         None if touches => Err(Missed::Crest(t)),

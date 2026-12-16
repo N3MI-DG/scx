@@ -4041,6 +4041,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - The refusal costs 48.4G instructions.
 - scx: builds the truth with a band closure, the far wall as the cap (row PF2808; `scx-blend` `delete_corner_round`). Recorded beyond the pin as row PF4828 (X).
 - Evidence: research 88, "PF2808 as built (area-delete-faces-1)".
+### `screw-off-hole-past-two-zones-union-refused`
+
+**The union of a plate and a screw whose shank stands 2.2e-5 to 1e-4 off its hole (tilted or not) is refused by the pin.**
+
+- Input: the plate and screw of `screw-crevice-union-refused-or-invalid`, the shank moved `d` along -y, `d` 2.2e-5, 3e-5, 5e-5 or 1e-4, and optionally tilted by a slope `s` (1e-10 to 1e-6) toward +y about its head (`crates/scx-boolean/tests/interference.rs`, `a_tilted_screw_off_its_hole_past_two_zones_checks_clean`); their union, either order.
+- Truth: past twice the zone the walls cross at two exact lines (curves under a tilt), and the union is the plate and the screw less the shank's crescent in the plate: `V(plate) + V(screw) - 3 (pi 1.5^2 - lens(m))`, `m` the shank's offset at the plate's mid-height (`d + 1.5 s`).
+- solidcore (pin 45f4a1dfd5, release probe): refuses with status 1001 (`SM_ERR`) at every such `d`, tilted or not, both orders; it builds `d` 0, 3e-4 and 1e-3 (its full check clean).
+- scx: builds each to the closed form within 1e-7, clean under its contract; its full check lists nothing since PF2766 (before it listed `FacesCross` for the tilted ones).
+- Evidence: research 88, "PF2766 as built (12-16, area-faces-cross-1)". Row PF4839 (X).
 - Seen: pin 45f4a1dfd5.
 
 ### `window-round-corners-grown-by-radius-refused`

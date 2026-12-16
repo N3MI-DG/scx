@@ -2878,6 +2878,7 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
             v,
             [t_v, reached, inner],
             reach,
+            false,
             &mut budget,
             &stop,
         );

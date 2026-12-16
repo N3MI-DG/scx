@@ -300,17 +300,17 @@ fn rounded_with_bar(body: &Brep, r: f64) -> (f64, f64) {
 /// The loop rounded at `r` with the sphere's seam at `x` times +X: within the round's stated
 /// accuracy ([`rounded_with_bar`]) of the opening's volume.
 fn rounds_to_the_opening(x: f64, r: f64) {
-    let f = Frame::new(
-        Point3::ORIGIN,
-        Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(x, 0.0, 0.0),
-    )
-    .unwrap();
+    rounds_to_the_opening_by(Vec3::new(x, 0.0, 0.0), r);
+}
+
+/// [`rounds_to_the_opening`] with the sphere's seam meridian toward `seam` (horizontal).
+fn rounds_to_the_opening_by(seam: Vec3, r: f64) {
+    let f = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), seam).unwrap();
     let body = cut_with_sphere(&f);
     let ((v, bar), truth) = (rounded_with_bar(&body, r), opened_volume(r));
     assert!(
         (v - truth).abs() <= bar,
-        "seam x {x} r {r}: {v} != {truth} within {bar}"
+        "seam {seam:?} r {r}: {v} != {truth} within {bar}"
     );
 }
 
@@ -326,6 +326,29 @@ fn rounds_to_the_opening(x: f64, r: f64) {
 fn the_round_does_not_depend_on_the_sphere_s_seam() {
     for (x, r) in [(1.0, 2.0), (-1.0, 2.0), (1.0, 3.7), (-1.0, 3.7), (1.0, 6.0)] {
         rounds_to_the_opening(x, r);
+    }
+}
+
+/// Row `PF2842`: with the sphere's seam meridian at +Y or -Y it meets the loop at the bottom
+/// of the hole's opening, `(0, +-24.5, -4.9)`, so the loop's long link runs from there over
+/// a knife tip and its middle lies 26.5 degrees across, at `(-10.26, -+8.78, 21.04)`, where no
+/// ball of radius 3 or 6 stands in the edge's normal plane near the edge (the ball's centres
+/// at 3 are the closed loop `y^2 = 262.01 - 20.2 z`, all below `z` 12.97). The link runs on
+/// the centre curve (row `PF1724`), and its middle station on that spine was seeded from the
+/// edge's feet, 23 mm from the centre's at r 3, and refused undecided. Seeded from the
+/// spine's own centre it builds. The pin builds all four seams at 3 and 6, the opening's
+/// volume at each (35461.9375, 29812.2478); so does scx at 3, clean, at the volume
+/// [`opened_volume`] derives within the round's stated accuracy. At 6 the seams at +Y and
+/// -Y now trace but the split rail's pieces do not close the hole's loop (a row of its own).
+#[test]
+fn the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn() {
+    for seam in [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    ] {
+        rounds_to_the_opening_by(seam, 3.0);
     }
 }
 
