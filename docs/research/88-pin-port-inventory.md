@@ -130030,6 +130030,19 @@ Hand-back lines:
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4608 slice 1 as built (12-16, area-sc911-bool-2): a touch beside a lying edge is on that edge
+
+**What failed.** SolidCraft gate 911, group G12, the debossed band: a cylinder with a stadium debossed 0.2 and chamfered 0.2 (and 0.2 less 1e-12), cut by a revolved band whose outer wall lies on the cylinder's. The chamfer's NURBS edges rise to `6e-8` under the band at the rim, with no vertex there. scx refused the cut as `NonManifold`, where the pin builds one solid of volume 0.4219.
+
+**Cause.** In stage 2 the chamfer edge's tangent hit on the band face was a contact of that edge alone. It sat inside the lying piece of the rim edge, which lies on the same band face within coincidence. `cells::touches` then found the touch Near a kept piece's boundary with no vertex there. The pin classifies such a point against its own body's topology: `IIREdgeBrep` gives an `Edge` class when the point is within the edge's tolerance, and the edge is split there.
+
+**Port.** `contact::touches_on_lying` runs after `unnamed_crossings`. For each tangent edge-face contact, it takes a certified foot (`edge_foot`) on every stage-2 span of the same side on that face, other edges only. A foot within coincidence and inside the span adds a touching contact of that edge with the face. Stage 3 merges it with the hit, so the rim is cut at the touch. The record builds under Prove and Sample: 12 faces, one shell, volume 0.42185983, contract Proved.
+
+**Not ported.** `collapse_proved_coincident_two_edge_faces` (post-boolean sliver collapse) is not needed for this case. Its ledger row stays unmapped.
+
+**Open.** A constructed pocket (round wall over a cylindrical floor, pinched under the rim) still fails. Base refuses it as `NonManifold`. With the port, the wall face's loop does not wind once (`Winds`), and the call is refused as a NURBS imprint at the rim. The test `pocket_pinched_at_rim` holds that case, ignored, as the follow-up PF4701 (L).
+
+- retries: none. sampled: the new foot's `owed` (NurbsEdgeFoot on curved NURBS edges) marks the contact as owed. pin-shape: none. solidcore bugs: none. slow-downs: one pass over the tangent contacts only; see the hand-back.
 ## sc911-surfb port slice 1 as built (12-16, area-sc911-surfb-1): boundary surfaces refuse missing curves first, and cornered curves (PF4615)
 
 **Pin route.** `solidcore-ops` `network::boundary_surface` builds the network (`nurbs::network`) before it reads the built face for flat corners, so curves that miss are refused as `Miss` ("don't meet") even where a flat corner would also be found. Its `fit_direction` breaks at a curve joint turning by more than `TANGENT_TOL` (0.0175 rad); a joint not at a crossing that its fit cannot meet within the fit tolerance refuses the network as `NotFitted`, naming the curve's `sharpest_joint` (point and angle).
@@ -130291,3 +130304,42 @@ vertex):
 - pin-shape: none (the sampling is the Sample arm; its constants are named).
 - forgone: the Prove arm (above), PF4691 (tier L).
 - solidcore bugs: `hidden-line-sliver-missed` is carried on freeform edges (docs/12), fixed by PF4691.
+## PF2941 as built (12-16)
+
+Two commits on area-railed-shell-4-1 (railed-shell-3's slice, then railed-shell-4's Prove follow-up).
+
+**Sample arms (railed-shell-3).** In `scx_ssi::general::march`, after the pin's `trace_curve_with`:
+- `Owed::TraceOnFoundCurve` (255): a trace is dropped when its start (a rim or interior seed) or its first step (from a crossing node, a rim seed or an interior seed) lies on a run already found: `March::on_found` (the pin's `is_point_on_curve`, within the coincidence of a found run's Hermite spans) and `March::joined_to` (`is_point_on_curve_gap_checked`, within ten coincidences where the surfaces do not part between the two points); a step clipped at a rim also needs the span's middle on the run.
+- `Owed::NodeNotCrossing` (57): a survey node whose curve passes further off than the pin's widest on-curve reach (`PIN_ON_CURVE`, ten coincidences) is no crossing; its curves are walked from the seeds through the saddle, as the pin traces them from its start points.
+- The pin's `test_span_accuracy` on every march step (`March::span_reads`, through `sampled::span_reading` and certify's RESIDUAL/DISTANCE bars), under `Owed::MarchCert`'s Sample arm: on the near-flat walls the curvature bound allowed 3-5 mm steps that hopped between pin curves about 1 mm apart.
+
+**Prove follow-up (railed-shell-4, the pending-site rule, proved-sampled-porting rule 2).**
+- TraceOnFoundCurve and NodeNotCrossing have no Prove arm, so Prove takes their sampled arms too; the march's answer owes their codes (`Marched::owed`; not yet carried onto the body, PF4654).
+- Except a seed walk's first-step drop (`March::first_on_found` in `walk`), which stays Sample only: under Prove it dropped `scx-rig ops a_twisted_strip_joins_and_meets_its_turned_copy` at 89.9 degrees (loose_section; main builds it, the pin refuses it). There a seed off every found curve takes its first step onto the end of a found rim-to-rim arc where the surfaces are near tangent, a curve of its own. (The pin then traces back from that start, `trace_back`; scx skips the backward walk when the forward one is dropped. Walking it back did not save the case.)
+- The span test stays MarchCert's Sample arm (Prove certifies its spans).
+- CI of the first commit failed four Sample tests; each was read, none blessed:
+  - `a_queried_sampled_march_is_the_sampled_one_left_uncompacted`, `the_room_checks_sampled_march_seeds_at_the_pins_start_points` (scx-ssi), `sampled_seeding_finds_every_curve_and_owes_the_interior_start` (survey): stalled at a step under the resolution. Cause: the used-seed step halving (a rim exit at a used seed the walk never met was halved as a no-good point). Where two curves of a crossing pair meet at one rim seed (the T pipe, perpendicular cylinders), the second arc's true end is such a seed, so every step was halved until it stalled. The halving was not the pin's (the pin halves on its span test), and the slot loft builds at 1 without it in both modes, so it is removed.
+  - `rod_into_thread::a_far_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled`: a `TrimShape` Sharp finding under Sample. Cause: the span test read at a rim exit, where a curve meeting the rim where the surfaces touch turns back over the step (the case the turn bound already leaves out at rims). The span test is now read at seam exits only, like the turn bound. Its uv samples are also clamped to the extents, as the pin's test clamps them to its domains (`clamp_point`); that alone did not fix the rod.
+- `PIN_ONE_THICK` written `2_229.107_754_700_646` (the lint).
+
+**Results, slot_to_circle loft shelled open at its bottom** (base = main d9f28f079a; truth = the integrated volume plus corner wedges):
+
+| t | base Prove | base Sample | branch Prove | branch Sample | pin |
+|---|---|---|---|---|---|
+| 2 | refused (Stalled, section) | refused (TangentEndOutside) | builds 4187.50818 (truth 4187.50697, rel 2.9e-7), Full clean | refused (Stalled, section) | refuses |
+| 1 | refused (TangentEndOutside) | refused (TangentEndOutside) | builds 2229.10764 (pin rel -5.1e-8), Full clean | builds 2229.10758 (pin rel -7.8e-8), Full clean | 2229.107755 |
+| 0.5 | refused (TangentEndOutside) | refused (TangentEndOutside) | refused (TangentEndOutside) | refused (TangentEndOutside) | refuses |
+
+t 2 under Prove is beyond the pin (the pin refuses); it builds at the truth, so it is kept and tested.
+
+**Census (Prove, the default mode).** Every test of t_{blend_replay, booleans, cadir_replay, defeature_replay, fillets, offset_replay, rig, sketch_replay, step_replay} (rig_corpus_progress included) blessed at main 852874ea56 and at the branch, count files compared: identical, 0 changes (both differ from the committed files in the same lines, main's own drift). The Sample census of the first commit (railed-shell-3) showed 0 changes; the follow-up only narrows Sample (no halving, no span test at rim exits).
+
+**Costs** (instructions:u, one pinned core, release; op = the shell run minus a load-only run of the same test, 5.7 M; best of 3):
+- slot_to_circle t 1, Sample: 29.146 G; Prove: 114.915 G. The pin: 76.25 G (railed-shell-3's probe, op only). Sample is 0.38x the pin; Prove is 1.51x the pin (Prove certifies every span; the pin samples).
+- Base refused t 1 in both modes, so there is no base figure for the op. The refused cases (t 0.5 both modes, t 2 Sample) were not measured against main: not measured (the base release build sat behind the shared lane).
+- Added work: `on_found` (a nearest-span search over the runs found so far) at each seed start and node's first step, now in Prove too (a seed walk's first step under Sample); the span test per Sample step.
+
+- sampled: `March::on_found` at seed starts and `leave_node` (TraceOnFoundCurve 255: pending, Prove runs the sampled arm); `first_on_found` in a seed walk (TraceOnFoundCurve, Sample only); the node skip in `march` (NodeNotCrossing 57: pending, Prove runs the sampled arm); `March::span_reads` (MarchCert's Sample arm; Prove certifies).
+- retries: none (the used-seed halving was removed).
+- slow-downs: Prove t 1 is 1.51x the pin (it was refused on main); the per-walk `on_found` search added to every march in both modes (the census counts are identical; per-op counts on other cases not measured).
+- solidcore bugs: none. pin-shape: none. forgone: node-slot freeing / re-targeted arrivals (railed-shell-3's option B).
