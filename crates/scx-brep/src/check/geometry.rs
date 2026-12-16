@@ -21,6 +21,7 @@
 //! the two are within the sum. A reach is the recorded accuracy, or the resolution's zone
 //! where none is recorded (`None` means within the resolution, 01 §4.1).
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
@@ -1074,6 +1075,8 @@ fn use_check(
         });
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
+        // One whole-arcs box of the use, for every pole it is asked against (PF4907).
+        let whole = OnceCell::new();
         for p in poles(surface).into_iter().flatten() {
             pole_check(
                 surface,
@@ -1083,6 +1086,7 @@ fn use_check(
                 curve,
                 &ts,
                 &uvs,
+                &whole,
                 cause,
             )?;
         }
@@ -1117,9 +1121,17 @@ pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, to
         if !ends.into_iter().any(at) {
             return false;
         }
-        let r = pole_check(surface, p, tol, 0.0, curve, &ts, &uvs, |at| {
-            (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at)
-        });
+        let r = pole_check(
+            surface,
+            p,
+            tol,
+            0.0,
+            curve,
+            &ts,
+            &uvs,
+            &OnceCell::new(),
+            |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at),
+        );
         matches!(r, Err(GeometryCause::DogLeg { .. }))
     })
 }
@@ -1142,13 +1154,14 @@ fn pole_check(
     curve: &Curve2,
     ts: &[f64; SEGMENTS + 1],
     uvs: &[Point2; SEGMENTS + 1],
+    whole: &OnceCell<Option<Extent3d>>,
     cause: impl Fn(f64) -> (FaceId, EdgeId, Sense, f64),
 ) -> Result<(), GeometryCause> {
     let at_pole = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
     if on == [false, false] {
-        return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS]) {
+        return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole) {
             Some(s) => {
                 let (face, edge, sense, at) = cause(s);
                 Err(GeometryCause::PoleNotVertex {
@@ -1229,7 +1242,9 @@ fn pole_check(
 // from it is cleared by its first box. A use that never clears costs `POLE_PIECES` boxes
 // and lifts before it refuses (PF2707 slice 2: the SolidCraft census cases need at most 8).
 // A piece the first box does not clear adds one point and one derivative enclosure (the
-// centred form) before it is halved.
+// centred form) before it is halved. On an analytic kind each piece first tries the box with
+// each arc whole (one evaluation per arc a piece meets); where it does not clear, that is
+// added to the finer box's parts (PF4907).
 fn pole_pass(
     surface: &Surface,
     pole: Point3,
@@ -1237,6 +1252,7 @@ fn pole_pass(
     curve: &Curve2,
     a: f64,
     b: f64,
+    whole: &OnceCell<Option<Extent3d>>,
 ) -> Option<f64> {
     let near = |t: f64| dist(surface.point(curve.point(t)), pole) <= zone;
     // The squared distance from the pole to `bx`, rounded down, against `zone`'s squared,
@@ -1266,6 +1282,9 @@ fn pole_pass(
         let (u, v) = (m.x + d.x * span, m.y + d.y * span);
         Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi).and_then(|uv| surface.box_over(uv))
     };
+    // Coarser than `box_over` only on the analytic kinds; a NURBS or procedural surface
+    // would compute the same box twice.
+    let whole_arcs = !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let mut todo = vec![(a, b)];
     let mut pieces = 0usize;
     while let Some((lo, hi)) = todo.pop() {
@@ -1276,8 +1295,23 @@ fn pole_pass(
             return Some(mid);
         }
         let uv = curve.enclose_over(lo, hi);
-        let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)
-            .and_then(|uv| surface.box_over(uv));
+        let uv = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi);
+        // An analytic kind's box with each arc whole first: the pole is mostly far off, and
+        // a use's enclosure straddles its arc breaks by a rounding, which `box_over` cuts
+        // into four parts each (PF4907). The whole range's box is the caller's, shared by
+        // the surface's poles.
+        if whole_arcs {
+            let whole_box = || uv.and_then(|uv| surface.box_over_whole_arcs(uv));
+            let coarse = if (lo, hi) == (a, b) {
+                *whole.get_or_init(whole_box)
+            } else {
+                whole_box()
+            };
+            if coarse.is_some_and(|b| clear(&b)) {
+                continue;
+            }
+        }
+        let bx = uv.and_then(|uv| surface.box_over(uv));
         if bx.as_ref().is_some_and(clear) || centred(lo, mid, hi).is_some_and(|b| clear(&b)) {
             continue;
         }
@@ -1332,7 +1366,7 @@ mod tests {
         let uvs = ts.map(|t| curve.point(t));
         let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
         for p in poles(&s).into_iter().flatten() {
-            pole_check(&s, p, 2e-5, 1e-5, curve, &ts, &uvs, cause)?;
+            pole_check(&s, p, 2e-5, 1e-5, curve, &ts, &uvs, &OnceCell::new(), cause)?;
         }
         Ok(())
     }
@@ -1416,10 +1450,15 @@ mod tests {
                 })
                 .fold(f64::INFINITY, f64::min);
             assert!(nearest > 5.0, "{turn}: {nearest}");
-            assert_eq!(pole_pass(&cone, apex, zone, &far, 5.1, 9.4), None, "{turn}");
+            let none = OnceCell::new();
+            assert_eq!(
+                pole_pass(&cone, apex, zone, &far, 5.1, 9.4, &none),
+                None,
+                "{turn}"
+            );
             let (cone, near, apex) = flat_cone_hyperbola(1e-7, -1.0, 1.0, turn);
             assert!(
-                pole_pass(&cone, apex, zone, &near, -1.0, 1.0).is_some(),
+                pole_pass(&cone, apex, zone, &near, -1.0, 1.0, &OnceCell::new()).is_some(),
                 "{turn}"
             );
         }
