@@ -99,9 +99,9 @@ fn vol(b: &Brep) -> f64 {
 
 /// The rounds collapse (the wall 2 passes their radius 1), so the shell drops them: every
 /// edge of a dropped round to a face that stays must be tangent, the blend rounds along the
-/// hole's cubic wall too. Round 27 (the rim round at the cubic's end) rolls between the cap
-/// 9 and the vertical round 11, whose net its blend reads as a NURBS support: its rail to
-/// round 11, edge 67, is tangent by that definition (row PF3022), and the drop reads it so.
+/// hole's cubic wall too. The rim round at the cubic's end rolls between the cap 9 and the
+/// vertical round 11, whose net its blend reads as a NURBS support: its rail to round 11 is
+/// tangent by that definition (row PF3022), and the drop reads it so.
 /// The fitted net itself makes 2.67e-8 to 2.71e-8 rad with round 11 there (at the edge's
 /// parameter -0.953125), past the drop's 1e-8, so a proof on the nets refutes it (before
 /// PF3022 nothing was dropped and the shell fell back to re-blending face 14, refused as a
@@ -129,19 +129,31 @@ fn the_rounded_holed_block_shells_inward_by_2() {
         }
         Err(e) => panic!("{e:?}"),
     }
-    // round 27 is a round by its stored definition, between the cap 9 and round 11 (on its
-    // net): its rail to round 11 is edge 67 (row PF3022)
-    let f27 = b.faces().find(|f| f.id().raw() == 27).unwrap().id();
-    let supports: Vec<u32> = stored_supports(&b, f27)
-        .unwrap()
-        .into_iter()
-        .map(scx_brep::FaceId::raw)
+    // the rim round at the cubic's end is a round by its stored definition, between the cap 9
+    // and round 11 (on its net) (row PF3022); its number follows the order the blend makes
+    // the rim's rounds in, which follows the rim edges' directions, so it is found by its
+    // supports
+    let rounds: Vec<_> = b
+        .faces()
+        .filter(|f| {
+            stored_supports(&b, f.id())
+                .is_some_and(|s| s.into_iter().map(scx_brep::FaceId::raw).eq([9, 11]))
+        })
         .collect();
-    assert_eq!(supports, [9, 11]);
-    // the nets themselves: past the drop's angle across edge 67, by the net's fit
-    let e67 = b.edges().find(|e| e.id().raw() == 67).unwrap().id();
+    assert_eq!(rounds.len(), 1);
+    let round = rounds[0];
+    // its rail to round 11: the edge both use
+    let f11 = b.faces().find(|f| f.id().raw() == 11).unwrap();
+    let rails: Vec<_> = round
+        .uses()
+        .map(|u| u.record().edge)
+        .filter(|&e| f11.uses().any(|v| v.record().edge == e))
+        .collect();
+    assert_eq!(rails.len(), 1);
+    // the nets themselves: past the drop's angle across the rail, by the net's fit
+    let rail = rails[0];
     let mut budget = Budget::new(1_000_000_000);
-    let across = tangent_all_along(&b, e67, TANGENT_ANGLE, &mut budget, &Stop::new()).unwrap();
+    let across = tangent_all_along(&b, rail, TANGENT_ANGLE, &mut budget, &Stop::new()).unwrap();
     match across {
         Tangency::NotTangent { angle, .. } => {
             assert!(angle.lo > TANGENT_ANGLE && angle.hi < 3e-8, "{angle:?}");
