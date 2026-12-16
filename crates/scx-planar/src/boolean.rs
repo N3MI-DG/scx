@@ -631,27 +631,35 @@ struct Chording<'a> {
 /// side 0.48 long between two points of a spline outline, its sag 1.8e-3, undecided).
 ///
 /// Each end is marked with its curve (an index into [`ChordEnds::curves`]) where it is a chord
-/// end of a chorded curve (not a vertex of a line or an arc): only those are read onto the
-/// other operand's curve past the zone, up to [`Resolution::xsect`] ([`chord_cuts`]), and only
+/// end of a chorded curve or a vertex of a line (PF4840; not of an arc): only those are read
+/// onto the other operand's curve or line past the zone, up to [`Resolution::xsect`] ([`chord_cuts`]), and only
 /// where the two curves are one curve all along ([`one_curve`]).
 struct ChordEnds {
     ends: Vec<(Point2, Option<usize>)>,
-    /// Each chorded curve with its even chord ends.
+    /// Each chorded curve and line with its [`samples`].
     curves: Vec<(Segment, Vec<Point2>)>,
 }
 
-/// The even chord ends of the chorded curve `seg` (`i / n`, ends included), less those
-/// [`spaced`] leaves out.
-fn even_ends(seg: &Segment, zone: f64) -> Vec<Point2> {
-    spaced_ends(seg, even_cuts(seg, chords(seg)), zone)
+/// The even cuts of the chorded curve `seg` ([`even_cuts`], [`chords`] of them) that
+/// [`spaced`] keeps.
+fn spaced_even(seg: &Segment, zone: f64) -> Vec<Cut> {
+    spaced(seg, even_cuts(seg, chords(seg)), zone)
 }
 
-/// The points of `cuts` (even cuts of `seg`) that [`spaced`] keeps.
-fn spaced_ends(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Point2> {
-    spaced(seg, cuts, zone)
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect()
+/// Where [`one_curve`] reads the chorded curve or line `seg` from its kept even cuts `kept`
+/// ([`spaced_even`]; a line's two ends): their points, and the point halfway, by parameter,
+/// between each two consecutive ones. The middles matter for a line (PF4840): its ends lie on
+/// the curve it is a chord of, and only its middle can lie past the reach, a chord deeper than
+/// the section tolerance bounding a sliver the pin keeps.
+fn samples(seg: &Segment, kept: &[Cut]) -> Vec<Point2> {
+    let mut out = Vec::with_capacity(2 * kept.len());
+    for (k, &(s, p)) in kept.iter().enumerate() {
+        if let Some(&(prev, _)) = k.checked_sub(1).and_then(|j| kept.get(j)) {
+            out.push(at(seg, 0.5 * (prev + s)));
+        }
+        out.push(p);
+    }
+    out
 }
 
 impl ChordEnds {
@@ -665,10 +673,16 @@ impl ChordEnds {
             .flat_map(super::region::Loop::segments)
         {
             if chorded(seg) {
-                let pts = even_ends(seg, zone);
                 let c = curves.len();
-                ends.extend(pts.iter().map(|&p| (p, Some(c))));
-                curves.push((*seg, pts));
+                let kept = spaced_even(seg, zone);
+                ends.extend(kept.iter().map(|&(_, p)| (p, Some(c))));
+                curves.push((*seg, samples(seg, &kept)));
+            } else if let Segment::Line { start, end } = *seg {
+                // A line's vertices are read past the zone too, as the ends of its one chord
+                // (PF4840): the pin's whole-edge rule holds for any two edges.
+                let c = curves.len();
+                ends.extend([(start, Some(c)), (end, Some(c))]);
+                curves.push((*seg, samples(seg, &[(0.0, start), (1.0, end)])));
             } else {
                 ends.push((at(seg, 0.0), None));
             }
@@ -690,19 +704,25 @@ impl ChordEnds {
     }
 }
 
-/// Whether the chorded curves `p` and `q` (each with its even chord ends) are one curve at
-/// `overlap`: every chord end of each whose foot on the other lies inside the other (not at
-/// one of its ends) is within `overlap` of it. The pin's coplanar Boolean takes two edges as
+/// Whether the chorded curves or lines `p` and `q` (each with its [`samples`]) are one curve at
+/// `overlap`: every sample of each whose foot on the other lies inside the other (not at one of
+/// its ends) is within `overlap` of it. The pin's coplanar Boolean takes two edges as
 /// one only as a whole: `boolean_2d` splits edges where a vertex or an isolated meet lies within
 /// its tolerance of the other (`test_and_split_two_edges`, range solutions skipped), and edges
 /// between the same two vertices are one (`common_edges`) only where they lie within the
 /// tolerance all along; two curves that meet at their ends and part by more than that between
 /// them bound a sliver (SolidCraft sc-911 G26 [45], PF4769: a refit 6e-6 farther out than the
-/// cut-out at its ends, 2.07e-5 off it at the middle). Read at the chord ends, as the rest of
-/// the chord coincidence (sampled, [`Owed::ChordArrangement`]).
+/// cut-out at its ends, 2.07e-5 off it at the middle). Read at the chord ends and the chords'
+/// middles, as the rest of the chord coincidence (sampled, [`Owed::ChordArrangement`]).
+///
+/// Either may be a line (PF4840, SolidCraft sc-911 G26 [45]: an elliptical cut-out drawn as
+/// cubics and chord lines whose middles lie 1e-5 to 2e-5 inside the ellipse): its ends are its
+/// one chord's. The middles matter there: a line's ends lie on the other's curve, and only its
+/// middle can lie past the reach (a chord deeper than the section tolerance bounds a sliver the
+/// pin keeps).
 fn one_curve(p: (&Segment, &[Point2]), q: (&Segment, &[Point2]), overlap: f64) -> bool {
-    let alongside = |ends: &[Point2], curve: &Segment| {
-        ends.iter().all(|&e| match curve.closest_param(e) {
+    let alongside = |samples: &[Point2], curve: &Segment| {
+        samples.iter().all(|&e| match curve.closest_param(e) {
             Some(t) if t > 0.0 && t < 1.0 => dist(at(curve, t), e) <= overlap,
             Some(_) => true,
             None => false,
@@ -742,12 +762,20 @@ fn even_cuts(seg: &Segment, n: usize) -> Vec<Cut> {
 /// Past the zone, up to [`Resolution::xsect`], the two curves are still one curve, as the pin's
 /// `boolean_2d` takes two edges within its `xsect_tol_3d` as one (PF4746, SolidCraft sc-911
 /// G26 [45]: a refit of an ellipse arc 3.9e-6 to 1.47e-5 outside the ellipse, which the pin
-/// cuts away whole): a chord end of the other's curve (not a vertex of a line or an arc) that
+/// cuts away whole): a chord end of the other's curve (not a vertex of an arc) that
 /// lies that near is a cut here too, and the chords meet at that end itself, off this curve
 /// by at most the reach, so both operands' chords run through the same points and group as one
 /// piece. One within the zone of an even end is left to that end; the other operand leaves
 /// that end out of its own cuts by the same test, so the two keep one vertex within the zone.
 /// Crossings and vertices stay decided at the resolution.
+///
+/// Lines take part as one chord (PF4840, SolidCraft sc-911 G26 [45]: an elliptical cut-out
+/// drawn twice, each as cubics and chord lines whose middles lie 1e-5 to 2e-5 inside the
+/// ellipse): a line's vertices are read onto the other's curve or line past the zone as chord
+/// ends are, and `seg` may be a line (`n` 1), which [`chorded_region`] then draws as chords
+/// through the other's ends wherever one lies along it. The pin's `test_and_split_two_edges`
+/// splits any edge where a vertex of the other lies within its tolerance, and `common_edges`
+/// takes any two edges between the same vertices within it all along as one.
 fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Vec<Cut> {
     let zone = res.zone().mm();
     // The pin's edge overlap reach: its 2D Boolean (`boolean_2d` on sheets) takes two edges
@@ -760,11 +788,12 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
         return cuts;
     };
     // Whether each of the other's curves met past the zone is one curve with `seg`, decided
-    // once per curve. perf: a closest point per chord end of each curve of the pair, once per
+    // once per curve. perf: a closest point per sample of each curve of the pair, once per
     // pair, where an end lies past the zone within the section tolerance: 2e6 instructions an op
-    // on SolidCraft sc-911 G26 [45]'s operands (8.0e6 to 1.0e7, the answer unchanged).
+    // on SolidCraft sc-911 G26 [45]'s operands (8.0e6 to 1.0e7, the answer unchanged); PF4840's
+    // middles roughly double the samples, and lines take part (figures in docs/research/88).
     let mut one: Vec<(usize, bool)> = Vec::new();
-    // `seg`'s own spaced even ends, from the even cuts' points, only once a curve is read.
+    // `seg`'s own samples, from the even cuts' points, only once a curve is read.
     let mut own: Option<Vec<Point2>> = None;
     for (p, curve) in other.within(near) {
         let Some(t) = seg.closest_param(p) else {
@@ -787,7 +816,10 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
                 v
             } else {
                 let own = own.get_or_insert_with(|| {
-                    spaced_ends(seg, cuts.get(..=n).unwrap_or(&[]).to_vec(), zone)
+                    samples(
+                        seg,
+                        &spaced(seg, cuts.get(..=n).unwrap_or(&[]).to_vec(), zone),
+                    )
                 });
                 let v = other
                     .curves
@@ -844,12 +876,31 @@ fn chorded_region(
         let mut out = Vec::with_capacity(segs.len());
         for seg in segs {
             let before = out.len();
-            if chorded(seg) {
-                let cuts = chord_cuts(seg, chords(seg), other, res);
+            // A line the other operand's curve or line lies along past the zone (PF4840) is
+            // drawn as chords through the other's chord ends and vertices, as a chorded curve
+            // is, and kept so: no exact run is put back over them (they are no curve's chords,
+            // and each lies within the section tolerance of the line, as the pin's glued
+            // vertices move its edges). Elsewhere it stays the one line.
+            let line = matches!(seg, Segment::Line { .. });
+            let cuts = match *seg {
+                Segment::Line { .. } => {
+                    // Chorded where a kept cut lies at the other's end past the zone: within
+                    // the zone a cut is the line's own point, and so is each end.
+                    let cuts = chord_cuts(seg, 1, other, res);
+                    cuts.iter().any(|&(s, p)| p != at(seg, s)).then_some(cuts)
+                }
+                _ if chorded(seg) => Some(chord_cuts(seg, chords(seg), other, res)),
+                _ => None,
+            };
+            if let Some(cuts) = cuts {
                 let mut from = seg.start();
                 for (&(s0, _), &c1) in cuts.iter().zip(cuts.iter().skip(1)) {
                     let (s1, to) = c1;
                     out.push(Segment::line(from, to));
+                    if line {
+                        from = to;
+                        continue;
+                    }
                     rec.origins.push(Origin::Chord {
                         piece: *rec.piece,
                         seg: *seg,
@@ -859,7 +910,9 @@ fn chorded_region(
                     });
                     from = to;
                 }
-                *rec.piece += 1;
+                if !line {
+                    *rec.piece += 1;
+                }
             } else {
                 out.push(*seg);
             }

@@ -22,6 +22,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{Region, RegionOp, Segment, boolean_chorded};
@@ -157,4 +158,79 @@ fn a_refit_past_the_section_tolerance_of_a_cut_out_leaves_the_sliver() {
             "{out}: a - b {area:e} vs {truth:e}"
         );
     }
+}
+
+/// A drawing of the ellipse centred at (80, 0), 20 by 10 (SolidCraft sc-911 G26 [45]'s
+/// elliptical cut-out), as `n` cells from `phase`: a cubic, then a chord line whose middle lies
+/// `sag` inside the ellipse. Each cubic is the 4/3 tan rule's arc (the affine image of a circle's,
+/// its middle on the ellipse, within 1e-9 elsewhere); the line's span in the ellipse's angle is
+/// that of a chord of the osculating circle with that sag.
+fn ellipse_cells(n: usize, phase: f64, sag: f64) -> Vec<Segment> {
+    let on = |t: f64| p(80.0 + 20.0 * fmath::cos(t), 10.0 * fmath::sin(t));
+    let along = |t: f64| Vec2::new(-20.0 * fmath::sin(t), 10.0 * fmath::cos(t));
+    let cell = core::f64::consts::TAU / n as f64;
+    let mut segs = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        let (t0, t3) = (phase + i as f64 * cell, phase + (i + 1) as f64 * cell);
+        // the chord's span: sag = h^2 / (8 r) for a chord of length h, r = |x'|^3 / (20 * 10)
+        let t1 = t3 - (8.0 * sag * along(t3).length() / 200.0).sqrt();
+        let k = 4.0 / 3.0 * fmath::tan((t1 - t0) / 4.0);
+        let (c0, c3) = (on(t0), on(t1));
+        segs.push(Segment::cubic(
+            c0,
+            c0 + along(t0) * k,
+            c3 - along(t1) * k,
+            c3,
+        ));
+        segs.push(Segment::line(
+            c3,
+            if i + 1 == n { on(phase) } else { on(t3) },
+        ));
+    }
+    segs
+}
+
+/// SolidCraft's sheet (a trapezoid) with the elliptical hole drawn as [`ellipse_cells`].
+fn sheet_with_hole(n: usize, phase: f64, sag: f64) -> Region {
+    let c = [p(160.0, -50.0), p(160.0, 50.0), p(0.0, 25.0), p(0.0, -25.0)];
+    let outer = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let hole = ellipse_cells(n, phase, sag)
+        .into_iter()
+        .rev()
+        .map(|s| s.reversed())
+        .collect();
+    Region::new(outer, vec![hole], Resolution::DEFAULT).unwrap()
+}
+
+/// The elliptical hole drawn twice, each its own way (SolidCraft sc-911 G26 [45],
+/// `sheet_surface_cuts::flat_gone`'s square walls, PF4840): cubics and chord lines whose middles
+/// lie 1.4e-5 inside the ellipse, 64 cells against 72 from another start, so no vertex is shared
+/// and each line runs 1.4e-5 at most from the other drawing's cubics and lines (past the zone,
+/// within the section tolerance). The pin (`planar_regions_boolean`) answers `a - b` empty, as it
+/// does on the case's own dump (448 cubics and 352 lines against 448 and 432); the two holes lie
+/// within its `xsect_tol_3d` of each other all along, one edge by its whole-edge rule. scx
+/// answered undecided: the PF4746 reading took only chord ends of chorded curves past the zone,
+/// and a line's piece between the other's vertices lay 1e-5 to 1.4e-5 from the other's chain,
+/// which no point test decides.
+#[test]
+fn two_drawings_of_a_hole_with_chord_lines_are_one_curve() {
+    let sag = 1.4e-5;
+    let (a, b) = (
+        sheet_with_hole(64, 0.0, sag),
+        sheet_with_hole(72, 0.037, sag),
+    );
+    assert!(op(&a, &b, RegionOp::Subtract).is_empty(), "a - b");
+    assert!(op(&b, &a, RegionOp::Subtract).is_empty(), "b - a");
+    let both = op(&a, &b, RegionOp::Intersect);
+    assert_eq!(both.len(), 1, "a and b");
+    // The holes differ by slivers no thicker than the sag along the ellipse's length (96.9).
+    let off = (both[0].region.area() - a.area()).abs();
+    assert!(
+        off <= 96.9 * sag,
+        "a and b {} vs a {}",
+        both[0].region.area(),
+        a.area()
+    );
 }

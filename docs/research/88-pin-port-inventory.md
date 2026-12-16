@@ -132330,6 +132330,83 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+## PF4840 as built (12-16, area-planar-common-1)
+
+SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`), the call
+`sheet_surface_cuts::flat_gone`'s square walls: `a - b` at tol 1.887e-5 of two copies of one trapezoid, each with its own
+drawing of the elliptical hole (448 cubics + 352 lines against 448 + 432; the lines chords whose middles lie 0.97e-5 to
+1.95e-5 inside the ellipse, no vertex shared). Pin 45f4a1dfd5 `planar_regions_boolean`: empty. scx main: Undecided (a
+line's piece between the other drawing's vertices lay past the zone from the other's chain, which no point test
+decides): PF4746/PF4769's past-zone reading took only chord ends of chorded curves.
+
+The pin's route (confirmed in its source; the sc-regress-1 recipe held): `boolean_2d`'s `edge_edge_intersect` runs
+`test_and_split_two_edges` on every edge pair at `xsect_tol_3d` (lines included), and `common_edges` takes two edges
+between the same vertices within it all along as one. Ported in scx-planar's chorded boolean (no layering: scx had no
+route for line pairs, it refused):
+
+- `ChordEnds::of`: a line's two vertices are marked with the line as their curve, so `chord_cuts` reads them onto the
+  other operand's chorded curve past the zone, up to `Resolution::xsect`, where the two are one curve.
+- `chorded_region`: a line is cut by `chord_cuts` (`n` 1) and, where any past-zone cut lies along it, drawn as lines
+  through the other's chord ends and vertices; the pieces are kept as drawn (no exact run put back: each lies within
+  xsect of the line, as the pin's glued vertices move its edges). Elsewhere the line stays one segment.
+- `one_curve` (the whole-edge rule) reads `samples`: the chord ends and the point halfway between each two, a line's ends
+  and middle. A line's ends lie on the curve it is a chord of; only its middle can be past the reach. Without the
+  middles a chord 2.2e-5 deep passed and 44 of 64 true slivers were silently lost; with them scx refuses there, as main.
+
+Sweep (generated trapezoids with the hole drawn as N cubic + chord cells, sags 8e-6..2.2e-5, Cut/Common/Union, 105
+cases; coord/notes/sweeps/planar-common-1.md): 54 refused on main now build as the pin; 36 built unchanged; 13 still
+refused where the pin builds (all chords deeper than xsect, 2.2e-5: the slivers; row asked); 2 both refuse.
+
+| case | main | branch | pin | main ins/op | branch | pin |
+|---|---|---|---|---|---|---|
+| [45] dump (fail-0) | Undecided | empty | empty | 4.23e9 | 4.51e9 | 3.50e10 |
+| generated 64 x 72 cells, sag 1.4e-5 | Undecided | empty | empty | 6.70e8 | 7.04e8 | 1.45e9 |
+| PF4746 test operands (shift 0) | empty | empty | empty | 1.01e7 | 1.29e7 | 1.68e7 |
+| PF4769 test operands (shift 6e-6) | 2.315226e-6 | 2.315226e-6 | 2.327237e-6 | 1.28e7 | 1.38e7 | 3.13e7 |
+
+Costs: op only, instructions:u, release, one core; scx Sample (the chorded boolean has no Prove arm: Owed
+ChordArrangement); small cases (N+1 minus 1 ops)/N over 50 ops, the others one op minus load, best of 3; the pin one call
+minus load. Slow-down on built cases +7% to +28% (the chord middles and the lines' `one_curve` reads), all under the pin.
+
+`a AND b` on the generated holes: scx's hole follows whichever drawing is farther out over each stretch (the ellipse's
+cubic over the other's chord, coord/pictures/PF4840/common_64x72_sag1.4e-5.png); the pin keeps `a`'s hole whole. Both
+lie within xsect of each other; scx's is the true intersection there.
+
+- Test: scx-planar `one_curve_overlap::two_drawings_of_a_hole_with_chord_lines_are_one_curve` (64 against 72 cells,
+  sag 1.4e-5: `a - b` and `b - a` empty, `a AND b` one piece within the slivers of `a`).
+- sampled: `one_curve` stays under Owed::ChordArrangement (the same proof owed: certified coincidence of two curves
+  within xsect), prove arm pending as before. retries: none. pin-shape: none. forgone: none.
+
+### PF4840 rebase onto PF4791 (12-16, area-planar-common-2)
+
+Rebased onto main fd34ec727c (PF4791 merged); one conflict, in `boolean.rs`, resolved keeping both:
+- `Cut = (f64, Point2)` (PF4791) stays. The even cuts are evaluated once: `spaced_even` keeps them, `ChordEnds::of` takes a
+  curve's ends and `samples` from the same kept cuts, and `chord_cuts` builds its own `samples` lazily from its even cuts'
+  points (PF4791's `spaced_ends` / PF4840's `even_ends` / `even_params` are folded into `spaced_even` + `samples(seg, kept)`).
+  `samples` evaluates only the chord middles.
+- A line is chorded where a kept cut is not its own point (`p != at(seg, s)`): within the zone a cut is the line's foot, as
+  are its ends, so only a past-zone cut at the other's end differs; the same test as the old `Cut`'s `Some`.
+- PF4791's cross-region pairs, far-line prefilter and `contact_hulls` are untouched.
+
+CI PASS acfe3978d2 (tree 80b59e0a770f): 19442 tests, difftest 801, rig, xplat, lint.
+
+All 115 planar calls of SolidCraft G26 [45] (the PF4791 hook dumps) give identical output on main and the branch; the [45]
+failing call (fail-0) goes Undecided -> empty, as the pin.
+
+| case | main | branch | pin | main op | branch op | pin op |
+|---|---|---|---|---|---|---|
+| [45] dump (fail-0) | Undecided | empty | empty | 2.46e9 | 2.76e9 | 3.32e10 |
+| generated 64 x 72 cells, sag 1.4e-5 (Cut) | Undecided | empty | empty | 3.99e8 | 4.32e8 | 1.38e9 |
+| PF4746 test operands (shift 0) | empty | empty | empty | 7.09e6 | 9.18e6 | 1.68e7 |
+| PF4769 test operands (shift 6e-6) | 1 piece | 1 piece | 1 piece | 6.85e6 | 7.57e6 | 3.12e7 |
+| a45 (dump 0110, cut) | empty | empty | empty | 8.73e7 | 1.07e8 | 1.24e8 |
+| r45i-0 (dump 0080, intersect) | 1 piece | 1 piece | 1 piece | 7.75e8 | 8.44e8 | 8.35e8 |
+
+Op only, instructions:u (cpu_atom + cpu_core), one pinned core, best of 3, release with debug-assertions off; scx Sample
+(no Prove arm: Owed ChordArrangement); small cases (51 - 1 ops)/50, the others one op minus load; the pin one call minus
+load (pin 45f4a1dfd5). The first four use `Region::from_loose_drawn` at the default resolution, the a45/r45i-0 dumps
+`Region::from_loose` at the call tol (as SolidCraft). Slow-down on main (PF4791 in): +8% to +30%, from the chord middles
+and the lines' `one_curve` reads; all at or under the pin except r45i-0 at 1.01x.
 ## PF4844 slice 1 as built (12-16, area-coil-perf-1): an exact-form use's gap under Sample as the pin's sampled trim
 
 SolidCraft [134]'s rod less two coils (scx-make `sc_b13::coil::a_rod_less_two_coils_rims_its_end_as_the_pin_traces`): both Booleans cost scx 4.3 times the pin under `Proofs::Sample`. A profile (cycles, LBR call stacks) put 43% of the Sample run in the imprint's loop writer (`Draft::fitted_loops_alone`): each rim edge's exact pcurve on a coil wall, on its curve at the samples (`Standing::Exact`), was searched between them (`between_bound`, `pcurve_edge_gap` through the screw's interval jets) under every mode.
@@ -132464,6 +132541,15 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
   - main refused both because a segment had two pieces on one side.
 - Face counts against the pin: equal on the notch (9). On the full disc round the stadium scx has 4 faces, the pin 12 (stretch and end: 4 against 7; circle past the axis by 0.5: 6 against 7), the same before and after this row: scx revolves a run of arcs of one circle to one face (`Arcs::Join`) and its unions merge faces of one surface; the pin keeps a face per piece.
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none (PS62 removed). forgone: none.
+
+## PF4892 as built (12-16, area-fates-pieces-1): scx-fates names every piece of a segment
+
+- `scx_fates::SegmentFaces::Pieces(Vec<FaceId>)` for `revolve::Wall::Pieces` (PF4794): a segment a sweep's bend cut kept in more than two faces. `SegmentFaces` is `Clone`, no longer `Copy`.
+- `Part::Piece(k)`: face `k` of such a segment, counted in the order the maker names them (the near side's first). `Roles::swept` and `Roles::revolved` give each its own role, so the segment's pieces are all in the fates and a pick of any face of the body has a role. No panic is left: the three test adapters that matched `Wall::Pieces(_) => panic!` map it.
+- The history record writes `Part::Piece` as a new part tag (3) followed by the number; tags 0 to 2 and every record written before are unchanged.
+- Tests: `roles::a_bend_cut_that_keeps_every_piece_of_a_segment_names_each_one` (the notch sweep of PF4794: the arc's three pieces each hold `Piece(0..3)`, the lines their `Whole`, every face of the body has a role); `record::a_step_with_roles_round_trips_every_kind_of_role` also round-trips `Piece`.
+- retries: none. slow-downs: none (no op work added). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+- Swap-time: the SolidCraft adapter reads `Wall::Pieces` the same way (one face per piece, all named by the segment).
 
 ## PF3021 as built (12-16, area-replace-record-2)
 
@@ -132707,3 +132793,34 @@ The rest of the LEAN seam sweep (chain-wedge-2's 38 seams) is unchanged on the b
 The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's built case); the family is 4-26x the pin on main already (chain-wedge-2's figures). No added work on bodies without a seam at a Turn: `shared_seam` reads the fins of a Turn's other edges, `seam_at_turn` runs only where `seam_at_joint` found none on a closed NURBS face.
 
 - mapping: `FilletCorner::create` ring count + `blend_corner::classify` -> `scx_blend::plan` `corner_at` `turn_seams`, `insert` re-end; the continued chart -> `trace` `seam_at_turn` + unroll. retries: none. slow-downs: the built cases above (refused before). sampled: `TraceAtSeam` on the NURBS side (6 per chamfer body). pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4881 as built (12-16, area-hair-wedge-1): the hair wedge at the zone is gone, not refused
+
+- **Case.** The pin's #33546 test (scx-boolean `hair_slope_wedge`): the cube less the half-space under
+  z = s·y. At s = 2e-6 the wedge is 5 s = 1e-5 thick at its end, exactly the resolution. Stage 4 reads the
+  cube's top and the turned block's top as one coincident pair, because they are within the coincidence
+  reach. The guard (`thin_at_contacts`) still wanted the pair's film proved under the zone: `pair_depth`
+  read 1.0000000070e-5, which is the zone plus 4 roundings. So it refused `ThinnerThanResolution`. The
+  sheet check (`sheets`, `Sheet::proved`) read 1.0000000016e-5 and would have refused too. The pin
+  returns the cut empty.
+- **Fix.** For a whole coincident pair (`paired`) whose film is proved within the pair's coincidence reach
+  (`Operands::coincidence(None, None)`, the reach stage 4 used), the guard now treats the pair as one place,
+  even though the film is not proved under the zone. It is held in `Thin::at_reach` at the depth proved.
+  A sheet dropped on such a pair counts as proved by the reach. Its record is bounded by area x that depth,
+  not area x zone. Past the reach, and at every other contact, the zone bar is unchanged (ruling (e)).
+  A pair is still one place up to the reach in the guard, just as it is in stage 4. Precedent:
+  `tilted_film` already drops a top that reaches exactly the resolution.
+- **Sweep** (scx vs pin, s from 1e-6 to 3e-6; coord/notes/sweeps/hair-wedge-1.md): up to 2e-6, both give
+  an empty result, and scx warns FeatureRemoved{Opened}. Before this fix scx refused at exactly 2e-6 and
+  gave an empty result below it. For 2.0000001e-6 and 2.000001e-6, scx builds the exact wedge (5 faces,
+  125 s) and the pin gives an empty result. That is beyond the pin: docs/12
+  `hair-wedge-just-over-resolution-empty`, PF4898 (X). From 2.00001e-6 up, both build 125 s.
+- **Tests.** `hair_slope_wedge::a_wedge_a_hair_steep_is_cut_or_empty_never_refused` now expects an empty
+  result with the FeatureRemoved warning at s <= 2e-6. It no longer accepts the refusal. It adds the
+  slopes 1.999e-6, 2.0000001e-6 and 2.001e-6, and the built ones keep the contract and volume checks.
+  The pin test is already ported (repin-c9). No tests removed.
+- **Pin route.** No pin function is ported. The pin's answer comes from its coincident-strip reading
+  (`crossing_inside_coincident_pair`, already ported as `strip_crossing`), which treats the at-zone
+  pair as one place. scx's guard now agrees with stage 4's own reach. No ledger rows change.
+- retries: none. sampled: none. pin-shape: none. forgone: none. solidcore bugs:
+  `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
+  carried bug).

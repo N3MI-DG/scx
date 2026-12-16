@@ -268,6 +268,24 @@ fn a_step_with_roles_round_trips_every_kind_of_role() {
     h.push(Step::new(Changes::made(&m.body)).with_roles(roles.clone()))
         .unwrap();
     round_trips(&h);
+    // A piece of a segment cut into more than two keeps its place in the list.
+    let mut pieces = Roles::new();
+    for (k, face) in ids.iter().take(3).enumerate() {
+        let part = Part::Piece(u32::try_from(k).unwrap() * 1000);
+        let role = Role::Wall {
+            piece: 1,
+            lp: 0,
+            segment: 4,
+            part,
+        };
+        pieces.insert(*face, role).unwrap();
+    }
+    let mut h = History::default();
+    h.push(Step::new(Changes::made(&m.body)).with_roles(pieces.clone()))
+        .unwrap();
+    round_trips(&h);
+    let back = History::from_bytes(&h.to_bytes().unwrap(), limits()).unwrap();
+    assert_eq!(back.roles(0).unwrap(), Some(&pieces));
     // No roles, and an empty roles table, are different records.
     let mut none = History::default();
     none.push(Step::new(Changes::made(&m.body))).unwrap();
