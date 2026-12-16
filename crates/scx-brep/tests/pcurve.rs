@@ -1125,6 +1125,52 @@ fn a_standing_off_use_under_sample_states_twice_what_it_saw() {
     assert_eq!(seen.acc.length().mm(), zone / 1024.0);
 }
 
+/// PF4844: a spline edge whose exact pcurve its curve lies on at the samples is searched
+/// between them under Prove and Defer (`between_bound`; on its plane to rounding, so no
+/// bound). Under `Proofs::Sample` the fitting writer (the Boolean's imprint write) takes the
+/// sample site `BoundSite::PcurveEdgeGap` instead, as for a use standing off: the pin searches
+/// no trim with "Certify geometry" off (`sampled_trim_raise_distance`), and the use records
+/// twice the distance seen, at least the fine width of an exact use, `Deferred
+/// { PcurveEdgeGap }`.
+#[test]
+fn an_exact_spline_use_under_sample_states_what_it_saw() {
+    use scx_brep::op::Proofs;
+    let zone = doc().resolution().zone().mm();
+    let corners = [[1.0, 0.0], [0.0, 1.5], [-1.0, 0.0], [0.0, -1.5], [1.0, 0.0]];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let ring = corners.iter().map(|c| [c[0], c[1], 0.0]).collect();
+    let ring = Curve::Nurbs(NurbsCurve::new(knots, ring, None).unwrap().into());
+    let (mut d, _) = solid();
+    let v = vertex(&mut d, ring.point(0.0));
+    let e = edge(&mut d, ring, span(0.0, 4.0), [v, v]);
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+    let written = |d: &Draft, proofs: Proofs| {
+        let (recs, fitted) = d
+            .fitted_loops(
+                &flat,
+                &[vec![(e, FWD)]],
+                &[],
+                &doc(),
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        assert!(fitted.is_empty(), "{fitted:?}");
+        recs[0].uses[0].bound.clone()
+    };
+    assert_eq!(written(&d, Proofs::Prove), None);
+    assert_eq!(written(&d, Proofs::Defer), None);
+    let seen = written(&d, Proofs::Sample).unwrap();
+    assert_eq!(
+        seen.basis,
+        Basis::Deferred {
+            owed: Owed::PcurveEdgeGap
+        }
+    );
+    assert_eq!(seen.acc.length().mm(), zone / 1024.0);
+}
+
 /// A given pcurve with no bound (01 §2.1): one on its edge to rounding keeps none, one off it
 /// inside its edge's tube (the edge's reach and the face's zone, the pin's Edge test 13)
 /// records its certified distance, and one past the tube is refused with the gap: no smaller

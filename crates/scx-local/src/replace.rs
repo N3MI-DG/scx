@@ -102,8 +102,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
-    Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, Procedural, Short, Surface, SurfaceError,
-    curve_surface_gap, intersect_curve,
+    Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface,
+    SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -1409,6 +1409,9 @@ fn replace_core(
     // with both its faces, PF2995).
     // perf: one certified curve-surface gap per face of each such edge (a touch's line).
     let carried = known.carry.as_ref().map(|c| &c.faces);
+    // The kept edges with no record before that are recorded now (PF3021): their faces'
+    // pcurves are fitted, as a recorded edge's are.
+    let mut fresh = BTreeSet::new();
     for (e, (curve, interval)) in &plan.edges {
         if sampled.contains_key(e) || known.records.contains_key(e) {
             continue;
@@ -1422,6 +1425,9 @@ fn replace_core(
             &mut budget,
             cx.stop,
         )? {
+            if body.edge(*e).is_some_and(|edge| edge.accuracy().is_none()) {
+                fresh.insert(*e);
+            }
             scx_brep::op::rewrite(
                 &mut draft
                     .edge_mut(*e)
@@ -1479,7 +1485,7 @@ fn replace_core(
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
     for f in &faces {
-        if needs_fit(body, *f, &plan.edges, &wide) {
+        if needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
@@ -1868,8 +1874,10 @@ type Walls<'a> = (
 /// exact miss past the zone was a defect. The same for an edge whose faces the rigid map
 /// moves together (`carried`, [`Carry`]): its curve is the old one's image, which stands off
 /// the new walls as the old did up to the map's rounding, so it is proved afresh against the
-/// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). `None`
-/// for an edge with no record, or one a replaced face holds where the map does not carry every
+/// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). A touch's
+/// line with no record is recorded so only where the exact pcurve writer would not lift it
+/// onto an analytic wall (PF3021). `None` for an edge with no record that it lifts (or of two
+/// fins, or on a spline), or one a replaced face holds where the map does not carry every
 /// face of it (its curve is a section met anew, recorded by its own route).
 ///
 /// # Errors
@@ -1893,21 +1901,78 @@ fn kept_record(
         && !edge
             .fins()
             .all(|f| carried.is_some_and(|c| c.contains(&f.face)));
-    if edge.accuracy().is_none() || met {
+    if met {
         return Ok(None);
+    }
+    let wall = |face: FaceId| -> Result<&Surface, LocalError> {
+        match wide.get(&face).or_else(|| new.get(&face)) {
+            Some(s) => Ok(s),
+            None => Ok(body
+                .face(face)
+                .ok_or_else(|| absent(face.into()))?
+                .surface()),
+        }
+    };
+    // An edge with no record (PF3021): a touch the boolean read within the zone records
+    // nothing, yet its line may stand off a wall by up to it (a pin half the resolution off a
+    // rib's flat side), or, its run grown, past it (a cone's generator along a leaning rib).
+    // The pin keeps such an edge at its source tolerance and grows it to cover the gap it
+    // measures after the offset (`keep_source_tolerances`, then
+    // `validate_and_update_tolerances`). Here each analytic wall is asked up front the exact
+    // pcurve writer's own question ([`pcurve_standing`], its samples against the
+    // approximation tolerance): where it lifts the line onto every wall the writer does as
+    // before (no record); where it would not (a line standing the tolerance itself off,
+    // where the samples' rounding decides, as the certified gap cannot), the edge is
+    // recorded as a recorded one is, so its faces' pcurves go to the fitting writer
+    // ([`needs_fit`]). A spline curve or wall is left to its own route, as before, and so is
+    // an edge of two fins.
+    if edge.accuracy().is_none() {
+        // Only a touch's line (more than two fins) is asked: an edge of two faces with no
+        // record is their section, which the writer lifts onto both (main's route, unasked).
+        if matches!(curve, Curve::Nurbs(_)) || edge.fins().len() <= 2 {
+            return Ok(None);
+        }
+        let mut lifts = true;
+        for fin in edge.fins() {
+            let s = wall(fin.face)?;
+            if !is_analytic(s) {
+                return Ok(None);
+            }
+            // perf: the exact writer's sampled lifting test, once more per wall of each kept
+            // touch line with no record (a closed form and its samples; PF3021 cylinder cases
+            // +1.6-2.2% of the op).
+            match pcurve_standing(curve, s, interval, body.resolution()) {
+                Ok(_) => {}
+                Err(
+                    PcurveError::NotOnSurface { .. }
+                    | PcurveError::Inexact { .. }
+                    | PcurveError::NoClosedForm { .. },
+                ) => lifts = false,
+                // Any other cause is the writer's to state, as before.
+                Err(_) => return Ok(None),
+            }
+        }
+        if lifts {
+            return Ok(None);
+        }
     }
     let mut most = 0.0_f64;
     for fin in edge.fins() {
-        let s = match wide.get(&fin.face).or_else(|| new.get(&fin.face)) {
-            Some(s) => s,
-            None => body
-                .face(fin.face)
-                .ok_or_else(|| absent(fin.face.into()))?
-                .surface(),
-        };
+        let s = wall(fin.face)?;
         let aim = record_aim(body.resolution().zone().mm());
         match curve_surface_gap(curve, &interval, s, aim, budget, stop) {
-            Ok(gap) if gap.exceeds(limit) == Some(false) => most = most.max(gap.upper()),
+            // A record made here for an edge with none states the gap as the writers read it
+            // at their samples: a line standing the zone itself off reads past its certified
+            // bound by their rounding (PF3021, the cone one resolution off), and the fitting
+            // writer reads such a use past its reach as off the surface.
+            Ok(gap) if gap.exceeds(limit) == Some(false) => {
+                let read = if edge.accuracy().is_none() {
+                    standing_rounding(curve, s, interval)
+                } else {
+                    0.0
+                };
+                most = most.max(gap.upper() + read);
+            }
             Err(GapError::Undecided {
                 why: Short::Exhausted(x),
                 ..
@@ -1947,7 +2012,7 @@ pub(crate) fn record_aim(zone: f64) -> Aim {
 fn needs_fit(
     body: &Brep,
     f: FaceId,
-    edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    (edges, fresh): (&BTreeMap<EdgeId, (Curve, Extent1d)>, &BTreeSet<EdgeId>),
     wide: &BTreeMap<FaceId, Surface>,
 ) -> bool {
     let Some(face) = body.face(f) else {
@@ -1960,7 +2025,8 @@ fn needs_fit(
         let e = u.record().edge;
         // An edge with a recorded accuracy stands off its faces by up to it (a touch read at
         // the coincidence reach, PF1179), carried or cut: it has no exact pcurve.
-        if body.edge(e).is_some_and(|edge| edge.accuracy().is_some()) {
+        // So too one recorded by the replacement ([`kept_record`], PF3021).
+        if fresh.contains(&e) || body.edge(e).is_some_and(|edge| edge.accuracy().is_some()) {
             return true;
         }
         match edges.get(&e) {

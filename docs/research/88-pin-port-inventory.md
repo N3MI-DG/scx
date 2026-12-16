@@ -132309,6 +132309,62 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+## PF4844 slice 1 as built (12-16, area-coil-perf-1): an exact-form use's gap under Sample as the pin's sampled trim
+
+SolidCraft [134]'s rod less two coils (scx-make `sc_b13::coil::a_rod_less_two_coils_rims_its_end_as_the_pin_traces`): both Booleans cost scx 4.3 times the pin under `Proofs::Sample`. A profile (cycles, LBR call stacks) put 43% of the Sample run in the imprint's loop writer (`Draft::fitted_loops_alone`): each rim edge's exact pcurve on a coil wall, on its curve at the samples (`Standing::Exact`), was searched between them (`between_bound`, `pcurve_edge_gap` through the screw's interval jets) under every mode.
+
+**The pin's route.** With "Certify geometry" off the pin searches no trim: `topology::edgeuse::p3::sampled_trim_raise_distance` samples the trim (`sampled_trim_gap`) and leaves the edge covering twice the distance seen. scx already takes that route at the sample site `BoundSite::PcurveEdgeGap` (`pcurve_gap_under`, rows PF3744, PF3758) for a use standing off its exact form (`standing_off_under`); the use on its form at the samples did not reach it.
+
+**As built.** `between_bound_under` (scx-brep `pcurve.rs`): the same fork for the `Standing::Exact` use. Prove arm: `between_bound`, as before. Sample arm (Sample only, gated up front at the pin's samples): a use seen within the edge's reach twice over records twice the distance seen, at least the fine width of an exact use (zone / 1024), `Deferred { PcurveEdgeGap }`. Any other use is searched, so a `PastReach` refusal is always proved. Prove and Defer unchanged. Under Sample such a use now records a deferred width where the search recorded none (exact): a sampled result marked, never labelled proved.
+
+**Measured** (instructions:u, best of 3 within 0.1%, one P-core, release; both Booleans = the run with 2 repetitions less the run with 1):
+
+| both Booleans | before | after | pin |
+|---|---|---|---|
+| Sample | 8.78G (4.3x) | 4.98G (2.45x) | 2.03G (on its 8e-3 nets) |
+| Prove | 16.28G | 16.27G | 2.03G |
+
+Left (Sample, profile after): the face-face stage is about 60%: the field path (`field::traced`: the cell trace's arc-bend bounds `Cell::piece_bend` / `path_bend` over the coil walls' NURBS pieces, and its runs written by `march::through`) and `rim_stretch` / `rims::sides_touch`. That is scx's own field route where the pin marches from its start points; it is the follow-up for the 2x target (route choice: the existing `Rule::by_leaves` march, the pin's route for read-only answers).
+
+- Test: scx-brep `pcurve::an_exact_spline_use_under_sample_states_what_it_saw` (a spline edge exactly on its plane: no bound under Prove and Defer, `Deferred { PcurveEdgeGap }` at zone / 1024 under Sample).
+- sampled: no new site or tag; the existing fork `pcurve_gap_under` (BoundSite::PcurveEdgeGap, prove+sample) gains a caller. retries: none (the gate is decided up front from the samples; nothing runs twice). slow-downs: none (the 16-per-span sampling replaces a search; Prove/Defer unchanged). pin-shape: none. solidcore bugs: none. forgone: none.
+- Ledger: `topology::edgeuse::p3::sampled_trim_raise_distance` note and target.
+## PF2790 as built (12-16): rebase preview (12-10 sub-resolution ruling, clause (g))
+
+The pin has no rebase and no preview of one (audit: BEYOND-KEEP, pin-route TOOLING), so this is scx design, in scx
+idiom: `scx_stitch::rebase_preview(body, to, cx) -> Result<RebasePreview, StitchError>`, a typed listing, no out-params.
+It reads the body only and changes nothing; `rebase` itself is unchanged (it still keeps the body and refuses vertex
+pairs within the new coincidence).
+
+What it lists, for a `to` coarser than the body's resolution (at or finer lists nothing):
+
+- `walls` / `gaps` / `narrows`: `scx_bodyq::thin_places` at `below = to.zone()`, split by `Across` (material, air,
+  undecided). Each keeps its bracket and `Under` (`Level` = at the zone within the body's coincidence, which clause (e)
+  may keep).
+- `faces`: faces whose unrounded surface box (`Face::surface_box`, new accessor in scx-brep) has a diagonal under
+  `coincident(to, rim accuracy)`.
+- `edges`: edges whose unrounded curve box (`Edge::curve_box`, new accessor) has a diagonal under
+  `coincident(to, edge accuracy)`; collapsed (pole) edges are not listed.
+- `points`: vertex pairs within `coincident(to, acc_a, acc_b)` (docs/09 §3.1), the pairs `rebase` refuses.
+
+The box diagonal bounds every two points, so a listed edge or face is proved under; a curved one just under may go
+unlisted (its neighbours still show as a thin place). A wall the zone reaches only in part is listed where it comes
+within; whether a rebuild opens it or refuses is the operation's decision. An undecided thin pair is
+`StitchUnsupported::Thin` (new variant), never guessed.
+
+Tests (crates/scx-stitch/tests/rebase_preview.rs): the row's plate with a 5e-5 wall rebased to 1e-4 lists the wall
+(Material, Proved, bracket holds 5e-5), plus the pocket's two end faces against the plate's side (they come within
+5e-5 of it at the pocket's corners), and nothing else; the same at 4e-5, 1e-5, 1e-6 lists nothing; a 5e-5 slot is a
+gap with its floor edges and corner pairs; a 5e-5 thick plate lists its wall, four upright edges and their end pairs; a
+3e-5 cube lists 6 faces, 12 edges, 28 pairs; deterministic.
+
+Cost (instructions:u, one P-core, test profile, op only = N calls minus 0 calls, per call): the row's plate (10 faces)
+3.3M; testkit Holed size 8 (17 faces) 0.28M; testkit Torus size 6 (36 curved faces) 309M, nearly all in
+`thin_places` (torus patches' boxes overlap, so most pairs run the certified contact search). The pin has no
+counterpart. The torus figure is a candidate tier-Q row (prune pairs whose faces are proved apart by a cheaper bound).
+
+retries: none. slow-downs: none to existing ops (new query only). sampled: none (thin_places certified, box tests
+certified). solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4836 as built (12-16, area-rod-joins-1): the rod end's arcs stay apart whatever the order
 
 A rod tongue (a block's four long edges rounded by half its side) ends in four quarter arcs on one circle, written by
@@ -132387,3 +132443,104 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
   - main refused both because a segment had two pieces on one side.
 - Face counts against the pin: equal on the notch (9). On the full disc round the stadium scx has 4 faces, the pin 12 (stretch and end: 4 against 7; circle past the axis by 0.5: 6 against 7), the same before and after this row: scx revolves a run of arcs of one circle to one face (`Arcs::Join`) and its unions merge faces of one surface; the pin keeps a face per piece.
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none (PS62 removed). forgone: none.
+
+## PF3021 as built (12-16, area-replace-record-2)
+
+Row PF3021 (P): scx-local's replace answered `Defect(Pcurves(NeedsFit))` for a kept touch line with no
+record. Continued from replace-record-1 (draft fix carried and reworked). The cylinder cases (pin 0.5 / 0.9
+res off the PF111 rib) already built on main; the cone cases (a cone's generator 0.5 / 1 res off a rib
+leaning to follow it) did not. The pin refuses all of them (`Argument`, its union is not manifold; docs/12
+`touch-within-zone-union-not-manifold`, PF4842), so these are beyond the pin, built for this row's own
+cases (Brett 12-16).
+
+- `replace::kept_record`: a kept edge with no record and more than two fins (a touch's line), not a spline,
+  on analytic walls, is asked the exact pcurve writer's own question up front (`pcurve_standing`, its
+  samples against the approximation tolerance). Where the writer would not lift it (`NotOnSurface`,
+  `Inexact`, `NoClosedForm`), the edge is recorded as a recorded one is (certified CurveOnSurfaces to
+  `record_aim`, `KeptEdgeUnproved` past the ratio limit) and `needs_fit` sends its faces to the fitting
+  writer. Replaces the draft's certified near-gap against the approximation tolerance: at 0.5 res the line
+  stands exactly that far off, the certified gap read it within and the writer's samples past (the PF3558
+  situation); asking the writer's own test decides it the way the writer reads it. Edges of two fins, and
+  any line the writer lifts, take main's route unchanged.
+- The record made for such an edge adds the writers' sample rounding (`scx_surface::standing_rounding`, new:
+  `lift_rounding` of `pcurve_standing`'s samples, gamma_64 of the largest coordinate) to the certified gap.
+  At one resolution the line stands the zone itself off: its certified bound read 9.99999999995e-6 while
+  the fitting writer's sample read 1.0000000000003e-5, past its reach (`OffSurface`, first CI run). Records
+  kept from before are unchanged.
+- `loops::Lobes::of`: a lobe that runs along each of its edges both ways (a slit: the rib's side runs down
+  the touch line and back, k 1) bounds nothing and is left out of the touching-loops region check. Before,
+  its two segments read `Degenerate { Short }` and the face `LoopsUnchecked`. The slit's own crossing of the
+  other lobes is not read there (only faces holding a slit reach this; each refused before).
+- Cases (bottom out 0.07, in 0.05, in 0.1), cone k 0 / 0.5 / 1: all build the union's volume at the moved
+  bottom (bit-exact), class Solid; main: k 0.5 / 1 `NeedsFit` (0.5 in 0.1 built). Cylinder k 0.25 / 0.5 /
+  0.9 / 1 at 0.07, -0.05, -0.5: unchanged, closed form within 8.4e-10 relative.
+- Tests: `a_bottom_moved_past_a_pin_within_the_resolution_off_a_ribs_flat_side_builds_to_its_closed_form`
+  (cylinder guard, k 0.5 / 0.9), `a_bottom_moved_past_a_cone_within_the_resolution_off_a_leaning_rib_builds_the_union`
+  (cone k 0 / 0.5 / 1). No pin tests (the pin refuses).
+- Costs (instructions:u per op, op N=20 minus 0 in one process, scx-local test profile, best of 3, one
+  host): plain block top moved 870,873 -> 875,582 (+0.54%, code not reached: layout noise); cylinder k 1
+  4,229,964 -> 4,239,868 (+0.23%); cylinder k 0.5 3,060,740 -> 3,072,364 (+0.38%); cone k 0.5 refused
+  1,284,006 -> built 5,306,112; cone k 1 refused 1,288,154 -> built 5,314,767. Pin (release probe, another
+  host, one call per process, op minus load): refuses at 13.1M (cylinder k 0.5 / 1) and 12.3M (cone).
+  Asking every unrecorded kept edge (the first version) cost the block +3.8%; limited to touch lines.
+- retries: none (the up-front test picks the writer route; a cause other than a miss or no form is left to
+  the writer to state, as before). slow-downs: the lifting test once more per wall of each kept unrecorded
+  touch line (`// perf:` at the site), +0.23-0.38% on the cylinder cases. sampled: none. solidcore bugs:
+  `touch-within-zone-union-not-manifold` (PF4842, X). pin-shape: none. forgone: none.
+- Pin-route recipe (pin-route out-sp1): did not hold; it says the pin builds 0 / 0.5 / 1 res, the pin at
+  45f4a1dfd5 refuses (`Argument`).
+## PF4860 as built (12-16, area-round-net-perf-1): a round's rail grazing a hole's rim stays closed form
+
+**Cause.** The touching-loops plate (`tests/touching_loops.rs`: plate with holes r 4 at x 12 and 68, boss r 12 at x 40, the boss's base edge rounded r) costs 0.017G at r 11.9 and 5.98G at r 12 (Prove, release, op only). At r 12 the rail (circle r 24 about the boss) touches both rims. The closed-form run (`closed.rs`) declined twice. First, the middle foot of the boss edge lands exactly on the hole rim at (16, 25, 8), and was read as off the face. Second, the rail's hit on the hole wall is `Contact::Tangent`, which step 4 handed to the general trace. The trace's exit search then halved cells to `CELL_DEPTH` beside each touch, on the net series (the `blend::net::ser` profile).
+
+**Change.** The grazing rule (ruling 12-09, row PF2434; the trace's `held_on_face`) is now read in closed form for a circle rail and a coplanar circle edge. `grazes` takes the rail's distances from the edge circle's centre, which lie between `|d - r_a|` and `d + r_a`, and accepts a dip into or out of the disc within the tolerance. A tangent hit it grazes is passed over in `crossings`. A first foot on such an edge is on the face (`on_grazed_rim`). Both apply only where the face across the edge falls away from the ball (`falls_away`: proved bends of opposite sense, the rolled edge's and the rim's, as for the concave boss round beside the convex hole rims). A rim turning toward the ball stays with the general trace, as before: the drum-rim round beside a boss in 16654#12 (`deviation::a_round_grazing_a_boss_is_not_cut_without_end`) changed its build when that check was missing. The round is rolled as at r 11.9, and its volume is the Pappus closed form, 40379.6577 (the pin gives 40379.658). The pin traces this round as any other: there is no pin function to port, and scx's closed-form class is widened from the geometry up front.
+
+**Cost** (instructions:u, release, one core, op = blend run minus load run):
+
+| case | before Prove | after Prove | before Sample | after Sample | pin |
+|---|---|---|---|---|---|
+| r 11.9 | 0.0052G | 0.0052G | 0.0052G | 0.0052G | 0.37G |
+| r 12 | 5.967G | 4.624G | 0.792G | 0.773G | 0.41G |
+
+(scx best of 3, one pinned core, main a2180251c4 vs this branch; the pin best of 1, fillet run minus load run, pin 45f4a1dfd5.) The Full check of the r 12 body is 4.66G after (the check run minus the op run).
+
+**What is left** is the room check's far pairs, the round torus against each hole wall. They meet at one point on both faces' boundaries, and the general intersector takes about 27k units a pair to prove that. The Full check pays the same pairs (4.8G). The pin never judges a concave round for break-through (`creation_band_breaks_through` returns None on `is_concave_edge`). Porting that skip was rejected (coordinator 12-16): it could turn a correct refusal into a wrong build. The separating-plane rule for scx_check's pair is filed as PF4870 (Q).
+
+- Tests: `closed::tests::a_rail_touching_a_coplanar_circle_grazes_it` checks tangency from outside and inside, the allowance, and that a crossing, a lifted rail, a tilted rail and a line are refused. `touching_loops::a_round_whose_rail_touches_the_holes_is_rolled_in_closed_form` checks that r 12 charges at most twice r 11.9 (70 units; marched it charged 56315), and that the volume matches the closed form.
+- retries: none. slow-downs: none (two closed-form reads per tangent hit or boundary foot, only where the run used to decline). sampled: none. pin-shape: none. solidcore bugs: none. forgone: PF4870 is filed rather than built.
+
+
+## PF4845 as built (12-16, area-thicken-knot-1): one cut where a parameter line meets two knots at once
+
+`scx-offset` thickens the hill trimmed on the diagonal `u = 1 - t, v = 1/4 + t/2` (`tests/thicken_off_iso.rs`) by
+taking the rim's image on each layer's net exactly: `scx_nurbs_surface::parameter_line::extract` of the net along the
+line (PF718). The net divides its box `[0, 1] x [0, 0.7500000000000003]`, so its `v` knots sit a few ulps off their even
+values (0.37500000000000017). The line crosses `u = 0.75` at t = 0.25 and that `v` knot at 0.25000000000000033; `extract`
+(a port of the pin's `solidcore_nurbs::parameter_line::extract`, same code) cut at both, leaving a piece 3.3e-16 long
+whose degree-6 Bézier controls are noise. The rim image (edge 6) and the ruled wall on it (face 4, its knots merged from
+the image) carried it, and the Full check found `CurveShape` InnerPoles and `SurfaceFlaw` Crease at 0.25, out and in;
+the tests checked only `Scope::Import`.
+
+- **Fix at the source:** `extract` takes a crossing of the other direction within the two crossings' rounding of the
+  last cut as that cut (`CROSSING_ULPS` = 8 ulps of the larger of the knot and the line's start, through the division;
+  a net's knots carry a few). The cut's uv is the two knots, so each piece is still one polynomial patch; the curve
+  departs from the straight line by the knot's own rounding (here 1.7e-16 in `v`). Crossings of one direction that
+  round together are refused as before.
+- **The pin:** same `extract` code (cuts at every distinct parameter), recorded as `bug:parameter-line-knot-meeting-sliver`
+  (Suspected, by reading). The pin's thicken does not reach it on this sheet: it fits the rim's image (80 dyadic knots).
+  Pin 45f4a1dfd5 on the same sheet (written as STEP from scx): check All valid, volumes 26.1890721050 (out) and
+  25.0585260437 (in); scx 26.1890699067 and 25.0585238346 (2.2e-6 apart: the net's aim and the pin's fit; both within
+  the tests' Steiner bound 6e-5).
+- **Result:** diagonal out and in are Full-clean, with no undecided item either (the face-1/face-4 `SsiRefused` the
+  row's handoff listed also went: it was the sliver). Spline and plane sheets unchanged (one or two `SsiRefused` each,
+  owed under Sample by PF4322). Check work on the diagonal: 765291 -> 596930 (out), 787365 -> 507612 (in).
+- **Tests:** `thicken_off_iso`'s three tests now check `Scope::Full` (Solid, no finding, only `SsiRefused` undecided)
+  and that no edge curve or face net has a span under 64 ulps; unit test
+  `parameter_line::a_line_through_a_knot_meeting_is_cut_once_there` (a knot of each direction meeting on the line, the
+  `v` knot 3 ulps off: one cut, the curve on the surface to 1e-13).
+- **Cost** (instructions:u, one pinned core, best of 3; scx from the test profile with debug assertions on): scx both
+  thickens of the diagonal together 0.813G (875.36M probe minus 62.34M sheet-only); pin 13.735G (out) + 14.333G (in),
+  load-only run subtracted. The change adds one comparison per knot crossing.
+
+retries: none. slow-downs: none (one comparison per crossing). sampled: none. solidcore bugs: parameter-line-knot-meeting-sliver
+(Suspected, by reading; not reached by the pin's thicken). pin-shape: none. forgone: none.
