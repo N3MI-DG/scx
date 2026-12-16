@@ -131731,6 +131731,57 @@ retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
 
+
+## PF4791 as built (12-16, area-planar-perf-1): the chorded Boolean's cost on G26 [45]
+
+SolidCraft G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`) cuts a zone piece (1 cubic, 2 lines) by an ellipse of 124 cubics. Before this change scx spent 363M instructions:u on the call, 129M of it reading the operands and 234M on the Boolean. The pin spent 128.6M. A profile showed scx's extra in three places:
+
+- intersecting the chords of one region with each other (about 3000 chords for the ellipse);
+- re-evaluating chord points;
+- Region::new's contact proof re-enclosing the same curve pieces.
+
+What changed:
+
+- **Only cross-region pairs are cut** (`boolean::across_regions`). The pairs given to `cut_pairs` are the `near_pairs` whose two atoms do not come from one region that was checked at a zone at least the call's. A Region is proved, at its resolution, to have no contact between two of its own segments other than shared joints and pinches. Such a pair can therefore cut nothing. This is the pin's route: `boolean_2d` intersects one face's edges with the other face's, never a face's edges with each other. Regions of one operand may overlap, so pairs between them stay.
+- **Each chord point is evaluated once.** `Cut` now carries its point, and `even_cuts` makes the even cuts.
+- **`Region::classify_within` prefilters lines.** It skips the certified point test for a line whose box is more than `2r` (plus rounding) away from the point on one axis.
+- **Region::new's contact test does less repeated work.** Each general segment's reach is found once per region, through `general::contact_within`. In the subdivision, the half that is not split keeps its box.
+
+Results are identical to main on all 163 planar Boolean calls dumped from G26 [45], [38] and [42]. a45 stays empty.
+
+Costs below are instructions:u from release builds with debug-assertions off. "Read" means building the operand Regions; the pin does that inside its call, and its figure includes process start (about 5M).
+
+| case | scx main: read + op | scx branch: read + op | pin (whole call) |
+|---|---|---|---|
+| a45 (cut, 124 cubics) | 129M + 234M | 82M + 96M | 128.6M |
+| r45i-0 (intersect, 217 cubics) | 198M + 564M | 126M + 298M | 841M |
+| c38 (two calls) | 0.53M, 0.60M op | 0.23M, 0.29M op | 12.2M, 12.3M |
+| c42 (two calls) | 1.12M, 0.78M op | 0.47M, 0.47M op | 12.7M, 16.0M |
+
+a45 is still 1.39x the pin in total (178M against 128.6M). Most of what is left is Region::new validating the 124 cubics, plus the chorded region's own validation.
+
+Tests: `scx-planar` `tests/many_chords.rs`, which checks a band across an ellipse of 124 cubics and two overlapping ellipses: the pieces must add up to the whole.
+
+### PF4791 rebased onto PF4769, G35A3 and PF4816 (12-16, area-planar-rebase-1)
+
+The branch was rebased onto main after PF4769 (sliver past the section tolerance), PF4628 [131] G35A3 (the ring keeps the vertex between arcs of two operand segments) and PF4816 (Region::new contact by control hulls). Both behaviours are kept:
+
+- `boolean::chord_cuts`: PF4769's one-curve test (`one_curve`) is kept with PF4791's `Cut = (f64, Point2)`. The curve's own spaced even ends, which `one_curve` reads, are now taken from the even cuts already made (`spaced_ends`) and only once a past-zone end of another curve is met, not re-evaluated for every chorded curve.
+- `general::contact_within`: two cubics, or a cubic and a line, go to PF4816's `contact_hulls`. Every other pair keeps PF4791's subdivision in which the half not split keeps its box. The reach is still found once per general segment.
+- `across_regions`, the single chord evaluation and the far-line prefilter are unchanged. The ring rule (`Kept::curves`, profiles) was not touched.
+
+Results: every planar Boolean call dumped from SolidCraft G26 [45] (115 calls) gives the same pieces on main and on the rebased branch, segment for segment. a45 stays empty.
+
+Costs are instructions:u from release builds with debug-assertions off, pinned to one core, cpu_atom and cpu_core summed, best of 3. "Read" means building the operand Regions (`Region::from_loose`).
+
+| case | old base 747f4bef22 | PF4791 on old base | main 79828cf9c3 | rebased branch | pin (whole call) |
+|---|---|---|---|---|---|
+| a45 (cut, 124 cubics) | 114M + 225M | 70M + 92M | 64M + 243M | 46M + 94M | 128.6M |
+| r45i-0 (intersect, 217 cubics) | 171M + 544M | 107M + 285M | 104M + 1098M | 73M + 782M | 841M |
+
+a45 is now 140M in total, 1.09x the pin. The r45i-0 Boolean doubled on main with PF4769 (SLV45 merge 4789b42ea0: 544M to 1136M op) before this rebase. PF4791 still saves 316M of it. On the branch, about half of that op is `profiles::nearest_on`: a linear scan of every chord for each traced segment, including copying each `Origin`. Another 11% is `on_chords`. That is outside PF4791's stages, so a separate row is asked for (tier Q).
+
+retries: none. sampled: none new (chord coincidence stays under Owed::ChordArrangement). slow-downs: none (the rebase removes work). pin-shape: none. forgone: none. solidcore bugs: none.
 ## PF4831 as built (12-16, area-pocket-chamfer-3): met chamfer ends walk the side edge across a seam's vertex (pin #32020)
 
 **Case.** The pin's kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and `-beside-seam`: a half-ball pocket R 5 on a plate's top, its centre 4 inside the plate's side (open there), the rim chamfered 3.8. The chamfer's foot on the ball (r 3.556 at depth 3.515) passes inside the ball's edge on the side, so both ends of the open chain are crests meeting on one section at the edge's nearest approach `T`. The ball's seam splits that edge at its low point (x-plus) or 0.007 beside it (beside-seam): before, scx refused x-plus (`geom_run_out`, the rail read past the first piece's end) and beside-seam (`geom_past_side_edge`).
