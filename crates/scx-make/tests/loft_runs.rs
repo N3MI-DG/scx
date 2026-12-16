@@ -828,6 +828,76 @@ fn a_sheet_through_one_spline_a_section_is_one_smooth_face() {
     assert!(worst < 1e-3, "{worst}");
 }
 
+/// The distinct inner knots of `walls`' skins, in both directions: the knot lines of a loft's
+/// walls (SolidCraft's `knot_lines`).
+fn knot_lines(body: &Brep, walls: &[FaceId]) -> usize {
+    let distinct = |k: &[f64]| {
+        let (first, last) = (k[0], k[k.len() - 1]);
+        let mut inner: Vec<f64> = k
+            .iter()
+            .copied()
+            .filter(|&x| x > first && x < last)
+            .collect();
+        inner.dedup();
+        inner.len()
+    };
+    walls
+        .iter()
+        .map(|&f| {
+            let s = skin_of(body, f);
+            distinct(s.knots(ParamAxis::U)) + distinct(s.knots(ParamAxis::V))
+        })
+        .sum()
+}
+
+/// SolidCraft's `sections_alike_within_a_millionth_share_their_knots_and_build` (#17014's
+/// review): half of a circle of radius 15 and half of one of radius 20 made a millionth flatter,
+/// seven fit points each, one drawn spline a section. The first's chords are equal, the second's
+/// equal to about 1e-7, so their joints fall some 7e-8 apart in parameter. Each joint is a simple
+/// knot of its C2 spline; moved to the mean, each spline's speed ratio there is 1 within 5e-7,
+/// inside the kernel's rule for sections that agree, so the column shares one knot at each of the
+/// five inner fit points (full multiplicity, as the pin's), the loft is one face, and the skin
+/// turns across them by no more than the pin's (1.5e-6 degrees there).
+#[test]
+fn sections_alike_within_a_millionth_share_their_knots() {
+    let round: [Q; 7] = [
+        [0.0, 5.0],
+        [7.5, 7.009618943],
+        [12.990381057, 12.5],
+        [15.0, 20.0],
+        [12.990381057, 27.5],
+        [7.5, 32.990381057],
+        [0.0, 35.0],
+    ];
+    let flatter: [Q; 7] = [
+        [0.0, 2e-05],
+        [10.0, 2.679509245],
+        [17.320508076, 10.00001],
+        [20.0, 20.0],
+        [17.320508076, 29.99999],
+        [10.0, 37.320490755],
+        [0.0, 39.99998],
+    ];
+    let section = |z: f64, fit: &[Q]| {
+        let points: Vec<Point2> = fit.iter().copied().map(pt).collect();
+        let spans = fit_beziers(&points, Closure::Open).unwrap();
+        let joins = (0..spans.len()).map(|i| i > 0).collect::<Vec<_>>();
+        Section::new(
+            level(z),
+            cubics(spans.iter().map(|c| c.map(|p| [p.x, p.y]))),
+        )
+        .with_joins(joins)
+    };
+    let sections = [section(0.0, &round), section(60.0, &flatter)];
+    let m = loft_open(&sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
+    clean(&m.body);
+    let walls: Vec<FaceId> = m.faces.faces.iter().map(|f| f.face).collect();
+    assert_eq!(walls.len(), 1);
+    assert_eq!(knot_lines(&m.body, &walls), 5);
+    let worst = knot_crease(&m.body, &walls);
+    assert!(worst < 1e-4, "{worst}");
+}
+
 /// solidcraft#17014's hull half held to two rails, one through the start of each matched
 /// section and one through its end (the keel and the deck line the application draws): the
 /// sheet through the three drawn splines is one face, and it goes through the rails, which it

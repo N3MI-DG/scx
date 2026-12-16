@@ -132717,6 +132717,43 @@ keep their own recipe because it sets each accuracy separately.
   by the stand-off only where a curve stands off (opened/welded).
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+
+## PF4876 as built (12-16, area-loft-knots-1): held knots share the mean where they stay tangent
+
+SolidCraft's `loft_rails_tests::sections_alike_within_a_millionth_share_their_knots_and_build`
+(sc-911 [191]) asked for 5 knot lines and got 9: half a circle of radius 15 and half of one of
+radius 20 made a millionth flatter, seven fit points each, one drawn spline a section, lofted
+open. Each joint is a simple knot of its C2 spline, so PF2889 held it: the column kept both
+sections' knots, pairs 7.2e-8 apart (0.166666666664 / 0.166666738836, ...; the middle one is
+shared). The pin (45f4a1dfd5, probe of SolidCraft's `loft_sheet_with_rails_joined`) moves them to
+the mean in `unify_column`: 5 knots, four triple, 17 control points a row, closest 2.564 mm.
+- `scx_make::loft::runs::share`: a group of breaks within `near` whose held members are further
+  apart than `ROUNDING` now goes to the group's mean (the pin's) when every held member, moved
+  there, keeps its curve tangent by the kernel's rule (`stays_tangent`): the speed ratio across
+  it, `a / c` from the stretch of its spans out to the curve's needed breaks either side, stays
+  within `SAME` (1e-6, the pin's `ONE_DERIVATIVE`) of 1, the rule by which `tangent` leaves a
+  joint whose sections already agree. Otherwise the group keeps where it is, as before. Moved,
+  the knot keeps full multiplicity as on the pin; the skin turns across it by no more than the
+  ratio allows (under the angular zero).
+- The case: scx now gives the pin's column to 1e-12 (knots 0.166666702750, 0.333333369420, 0.5,
+  0.666666630580, 0.833333297250; 17x2 net; closest control points 2.564 mm, before 2.648 mm
+  with 13); the walls turn across the shared knots by 2.3e-12 degrees (scx jet either side). The
+  test's premise that the simple knots put control points close is not so (2.648 mm before).
+- Route: the pin's (mean), kept to moves the kernel calls tangent, so PF2889's creases (moves
+  up to 1e-6 across spans near 1/120, ratio near 2e-4, 0.0046 degrees) stay held. Trade-off
+  recorded in coord route-tradeoffs (12-16 PF4876): sections that the rule lets share lose
+  parametric C2 there (G1 within rounding) and carry 2 more control points a knot.
+- Tests: `loft::runs` new `held_knots_share_the_mean_only_where_they_stay_tangent` (1e-9 apart:
+  one triple knot at the mean, each curve its shape on the stretched parameter; 9e-7 apart: each
+  its own simple knot); its 1e-9 half was `held_knots_a_rounding_apart_are_one_simple_knot`'s
+  second part, which asserted the two simple knots kept apart (re-expected on purpose, moved to
+  the new test). `tests/loft_runs.rs` new `sections_alike_within_a_millionth_share_their_knots`
+  (SolidCraft's case: one face, 5 knot lines, Full-clean, crease under 1e-4 degrees).
+  `near_simple_knots_of_other_sections_are_held_and_stay_simple` unchanged: its move would change
+  the ratio by 1.0014e-6, just past the rule. Removed: none.
+- sampled: none. retries: none. slow-downs: one ratio test per held member of a group past
+  ROUNDING (a few flops), not measured further. solidcore bugs: none new
+  (loft-share-creases-simple-knots amended). pin-shape: none.
 ## PF4848 as built (12-16, area-knife-loop-1): a link's first station seeded at its own setbacks where the chain's lie past its reach
 
 - Case: the knife-tip loop (`scx-blend` `knife_tip_loop`: a sphere R 25 cut by the bar cylinder r 15 on `z = 10.1`) rounded at r 6 with the sphere's seam meridian at +Y or -Y. Main refused `Loop { face: 1 }` in the insert; the pin builds all four seams at 29812.2478.
