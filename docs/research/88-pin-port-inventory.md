@@ -132065,6 +132065,48 @@ row PF4839 (X).
 - `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
 - sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
 
+## PF2814 as built (12-16, area-patch-loop-2): the general fill reads a circle's edge in the pin's held form
+
+- **Case.** `scx_repair::patch_loop` on the 28 x 28 cup cut by the r40 cylinder (rim: two 41-degree arcs
+  of the circle, two lines), through a point at (0, 0, 10) or (0, 0, 10.5), at G0 and G1. Main: G0 through
+  (0, 0, 10) refused `Compatible(InsertionMultiplicity { knot: 0.5, multiplicity: 2 })`, G1 through either
+  point `Defect(Patch("the fill's normal equations"))` (the dense Cholesky's pivot not positive, 10 free
+  points); G0 through (0, 0, 10.5) built. (The row's G0 (0, 0, 10.5) Defect no longer reproduced.)
+- **The pin.** `patch_edges_with` builds all four (pin 45f4a1dfd5): one face through the point by its
+  general fill (`fill_iso::iso_fill`). Its `kernel::fill::iso_edge` reads each edge's held NURBS form (the
+  record's parameters; for a circle SMLib's `N_CreateCircArcTol`, equal rational quadratic spans of at most
+  a quarter turn): each 41-degree arc is one span. scx read the arcs in `exact_form`'s quarter grid from
+  the circle's frame, and these arcs cross its quarter joint, so each had a double knot at 0.5: a C0 knot
+  line in the fill. Refining (halving the spans) then inserted a third 0.5 in `Patch::start`, which
+  inserted every break unchecked; at G1 the C0 line left the normal equations singular.
+- **Built.** `patch::looped` takes the arc form (`ArcForm`, a field of `IsoSpec`): `scx_repair`'s general
+  fill asks `Held` where each side is a whole edge (a circle's arc by `skin_form`, the pin's held form, as
+  the loft already reads it) and `Exact` where its sides are pieces of one or two edges (the quarter grid,
+  the form SMLib holds a whole circle's edge in: the cylinder end in a ring keeps the pin's 7316.6494770939);
+  `rechart` and the geometry-level tests keep `Exact` (the pin's `forms::curve`, which its `fill_iso` tests
+  are given: the crowned sphere window still creases at its arcs' middle knots). A piece of an arc edge read
+  as the pin does (its held form segmented) is not built. Coons, n-sided and Gordon keep `Exact` (their pin
+  routes not checked here). `Patch::start` refines each side through `prepared`, which adds only
+  breaks the side does not have, as the pin's `Space::refined` adds only new knots (one helper instead of
+  two copies).
+- **Result.** All four build: one Iso face through the point (within 1e-5), clean, closing the cup. Patch
+  areas against the pin's `measure`: G0 (0,0,10) 800.9592720873079 (pin the same; truth, the bowl inside
+  the rim, 28 x 40 x 2 asin(14/40) = 800.9592721659), G1 (0,0,10) 941.750890085621 (pin 941.7508900997699),
+  G0 (0,0,10.5) 797.2560504514204 (pin 797.256050451421), G1 (0,0,10.5) 939.3220481976737 (pin
+  939.3220482104487): the same to 1e-10. On the cut solid's rim (row PF2701) G0 through (0,0,10.5) builds
+  the patch alone.
+- **Costs** (instructions:u, one pinned core, best of 3, release on both sides, one call per process minus
+  the load-only run, same host): pin `patch_edges_with` 34.64M at G0, 298.3M at G1 (both points); scx
+  `patch_loop` tip 40.14M at G0 (1.16x), 337.8M at G1 (1.13x); main refused (0,0,10) G0 at 32.0M and G1 at
+  4.88M, and built (0,0,10.5) G0 at 69.34M (tip 40.14M, 0.58x main: one span less on each arc).
+- **Tests.** `scx-repair` `tp_kernel_fill::the_square_rim_through_a_point_fills` (new: the four cases on
+  the open cup, same bytes again, Iso one face, point within 1e-5, closed and clean, patch area to the
+  pin's to 1e-9 and the G0 bowl to its closed form, G0 volume within the cut solid and the rim's highest
+  corner; the solid's rim alone at G0). No tests removed; no pin test ported (the pin case is the
+  audit's probe, no pin test of it). Other iso fills on circles (cylinder-end rings, the rechart) take the
+  held form now: CI's census of scx-make and scx-repair is the check.
+- retries: none. sampled: none new. slow-downs: none (G0 (0,0,10.5) 0.58x main; the others refused).
+  solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF2936 slice 1 as built (12-16, area-pole-touch-1): a capsule whose ball poles sit at the touch opens as one turned does
 
 - Case: a block 20 x 20 x 10 less a capsule (rod r 2 along x from 5 to 15, a ball r 2 at each end), its top ruling `d`
