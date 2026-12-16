@@ -18222,3 +18222,15 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 17,570 to 17,593.
 
 **Rows.** PF4659, PF4660 (repin-c7); PF4661 held as the cycle's spare.
+
+## repin-c8 as built (12-16)
+
+**What.** The comparison pin moves from a10f65bfd5 to 45f4a1dfd5, SolidCraft's main on 12-16, whose `solidcore/` tree (142f1d3fa5) is the public mirror tangency-labs/solidcore at 57944e68a4. 33 first-parent merges lie between them, 23 touching `solidcore/` (27 PRs with the merge-queue batch read as its own merges): 3 ported in this cycle (#33435, a round rim's closed form taken only on an exact circle; #30048, a STEP spline patch continued by up to 10% of its end span; #33464, the regularity search examining every patch whole), 7 too large or needing a design (#32757 PF4748, #33343 PF4749, #33514 PF4750, #29729 PF4751, #32335 PF4752, #29531 PF4753, #33023 PF4754), #33538 (an hlr edge cut where a silhouette of its own face ends on it) as PF4755 for scx-hlr's owner, 8 that scx has, each now with the pin PR's own case as an scx test (#30393, #33432, #33002, #33056, #32672, #31571, #28437; #33531's was already ported), 7 that scx does not need (#33438, #33484, #33420, #33422, #33425 and #32205 speed or layout only; #33431, a plane continued past its domain, where scx planes are unbounded) and 1 app-only (#30471).
+
+**What moved in scx.** The pin edits are repin-c7's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). `sync-pin-cases --pin` changed no case and added none. The re-record with `--all` at 45f4a1dfd5 moves 6 answers, each in the last bits of a measure (the pin sums in a new order): `crashes/2992-join-disk-and-36-twisted-loft-blades#111` (volume 1 ulp, area 8e-14 relative), `23831-chamfer-chain-folds-onto-a-step-over-a-cove#9` and four `fillets_pin_tests` cases (volume 1 ulp each). Every other row is as it was; only the files' pin lines change. No rig case is new, so nothing is blessed.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 71 bodies changed (4 ported rows turn partial: two `eliminated_strip` helpers for #32335, `eval::surface::nurbs` and `circle_tube_bounds`, the last two ported again by this cycle's ports), 3 re-keyed, 2 newly stale, 113 new rows, 89 of them judged. Left unmapped for their rows: `cylinder_face` (2, PF4754), 18 `eliminated_strip` functions (PF4752), `cad-geom`'s `matches_oriented_face` like that crate's other rows. #33435's `exact_circle_about` is ported; #30048's `widest` and `patch_to_edges` are scx-step's `continued_patch`.
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 17,593 to 17,662.
+
+**Rows.** PF4748-PF4757 (repin-c8). PF4756 holds the test gaps (#33464's large loft and thickened sphere patch; #31571's profile side with a knot, which an scx planar profile cannot carry). PF4757 is the one ported case scx fails: #30393's boss over a block edge with its seam on the overhang's apex stops on a defect where the pin builds (the test is ignored under it).
