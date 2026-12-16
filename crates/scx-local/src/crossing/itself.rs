@@ -29,7 +29,10 @@
 //!    chains (each side of the seam a chain, as in uv): the seam lies inside the region and
 //!    goes, and the rest closes into loops: one, or one a region where the lenses part the
 //!    face (a foot over its rim on two sides leaves two pieces of wall), each its own face,
-//!    the pin's one face per outer loop.
+//!    the pin's one face per outer loop. A seam both of whose uses are in one chain (run to a
+//!    pole the chain's region holds: a ball's face parted by a pin's side moved across it
+//!    onto a ring, PF4888) bounds that region on both sides as before and stays; with no
+//!    seam going, each left-turning chain is one loop as it runs.
 //! 4. **Cut.** The walls across each lens's two stretches meet along their section
 //!    ([`Work::section`], once a pair of walls); the one piece of it holding both of the
 //!    lens's crossings, between them, is the new edge. Each wall runs along it instead of
@@ -217,7 +220,7 @@ fn resolve_face(
     }
 
     // 3. Winding, by the turn of each chain at its crossings.
-    let mut kept: Vec<usize> = Vec::new();
+    let mut kept: Vec<Vec<usize>> = Vec::new();
     let mut lenses: Vec<Vec<usize>> = Vec::new();
     for chain in chains {
         let mut left: Option<bool> = None;
@@ -256,7 +259,7 @@ fn resolve_face(
             left = Some(turn > 0.0);
         }
         match left {
-            Some(true) => kept.extend(chain),
+            Some(true) => kept.push(chain),
             Some(false) => lenses.push(chain),
             _ => return Ok(None),
         }
@@ -267,28 +270,45 @@ fn resolve_face(
     // The region the kept chains bound is one: where it runs over the surface's seam, each
     // chain holds one use of the seam's edge (each side of it a chain in uv, as the pin's
     // `classify_one_loop` closes them). The seam then lies inside the region and goes; the
-    // rest closes into the face's one loop.
+    // rest closes into the face's one loop. A seam whose two uses are in one chain bounds
+    // that chain's region on both sides, as on the face before (a seam run to a pole the
+    // region holds, PF4888): it stays, and each chain is a loop as it runs, the pin's
+    // stretches followed round each chain (`classify_one_loop`).
     let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
-    for (k, &i) in kept.iter().enumerate() {
-        let Some(s) = st.get(i) else {
-            return Ok(None);
-        };
-        if kept.iter().skip(k + 1).any(|&j| {
-            st.get(j)
-                .is_some_and(|t| t.edge == s.edge && t.sense != s.sense)
-        }) {
-            seams.insert(s.edge);
+    for (c, chain) in kept.iter().enumerate() {
+        for &i in chain {
+            let Some(s) = st.get(i) else {
+                return Ok(None);
+            };
+            if kept.iter().skip(c + 1).flatten().any(|&j| {
+                st.get(j)
+                    .is_some_and(|t| t.edge == s.edge && t.sense != s.sense)
+            }) {
+                seams.insert(s.edge);
+            }
         }
     }
-    let rest: Vec<Stretch> = kept
-        .iter()
-        .filter_map(|&i| st.get(i))
-        .filter(|s| !seams.contains(&s.edge))
-        .cloned()
-        .collect();
-    // Each closed chain bounds a region of its own: a face that comes apart (the lenses
-    // between them) is one face a loop, the pin's one face per outer loop.
-    let Some(kept) = chained(&rest).filter(|k| !k.is_empty()) else {
+    let as_loops = |chains: &[Vec<usize>]| -> Option<Vec<Vec<Stretch>>> {
+        chains
+            .iter()
+            .map(|chain| chain.iter().map(|&i| st.get(i).cloned()).collect())
+            .collect()
+    };
+    let kept = if seams.is_empty() {
+        as_loops(&kept)
+    } else {
+        let rest: Vec<Stretch> = kept
+            .iter()
+            .flatten()
+            .filter_map(|&i| st.get(i))
+            .filter(|s| !seams.contains(&s.edge))
+            .cloned()
+            .collect();
+        // Each closed chain bounds a region of its own: a face that comes apart (the lenses
+        // between them) is one face a loop, the pin's one face per outer loop.
+        chained(&rest)
+    };
+    let Some(kept) = kept.filter(|k| !k.is_empty()) else {
         return Ok(None);
     };
     // Each lens: two stretches between the same two crossings, on two walls.
