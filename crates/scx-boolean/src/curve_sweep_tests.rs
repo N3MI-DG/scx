@@ -1066,7 +1066,8 @@ fn a_nurbs_along_the_sweep_is_refused() {
 
 /// PF2810 for a NURBS: the rational form of an arc of radius 10 run 1e-3 radians past a fold
 /// sweeps as the arc does. Its last part runs `10 (1 - cos 1e-3)`, under the zone, inside the
-/// band of the part before the fold: it is left out, two strips as the arc's.
+/// band of the part before the fold: it is left out, two strips as the arc's (and its run-on
+/// lines).
 #[test]
 fn a_flat_spline_a_hair_past_a_fold_drops_the_thin_end() {
     let a = arc(
@@ -1086,8 +1087,9 @@ fn a_flat_spline_a_hair_past_a_fold_drops_the_thin_end() {
     let reach = boxed(p(-11.0, -11.0, -1.0), p(11.0, 11.0, 1.0));
     let by_arc = sweep(std::slice::from_ref(&a), UnitVec3::Y, &reach, RES).unwrap();
     let by_form = sweep(std::slice::from_ref(&n), UnitVec3::Y, &reach, RES).unwrap();
-    assert_eq!(by_arc.len(), 2, "{by_arc:?}");
-    assert_eq!(by_form.len(), 2, "{by_form:?}");
+    // Two strips and the two run-on lines past the ends.
+    assert_eq!(by_arc.len(), 4, "{by_arc:?}");
+    assert_eq!(by_form.len(), 4, "{by_form:?}");
     for (x, y) in by_arc.iter().zip(&by_form) {
         let ((o1, n1, _), (o2, n2, _)) = (strip_axes(x), strip_axes(y));
         assert!(
