@@ -130675,3 +130675,24 @@ SolidCraft's `shell_regressions::a_shell_of_two_sweeps_from_one_circle_meets_pas
 - `scx_bodyq::cylinder_edge_projection` now reads an elliptic arc on a cylinder face too; a line and a circle keep their own reading. Beyond the pin: an analytic elliptic rim on a cylinder (a slanted planar cut) seen along the axis now also reads as its circle's arc, where the pin's ops returns None for its `Curve::Ellipse`; the image is the same exact circle.
 - Test: scx-blend `sc_corner_rounds::where_two_rounds_meet_is_read_as_the_arc_of_the_round_seen_along` (the meeting edge is an ellipse, not parallel to the front view, read R2 about (2, 8), a quarter turn).
 - sampled: none. retries: none. slow-downs: none (one `matches!` arm; the certificate now runs on an ellipse rim only when a drawing asks). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4723 slice 1 as built (12-16, area-move-tess-1): the pin's body size as an scx query
+
+**What failed.** SolidCraft gate 911, G17 [207] `a_hole_picked_on_a_round_bar_drills_to_its_axis_as_its_arrow_shows` and [209] `several_holes_on_a_round_face_are_one_per_pick`: the pick on an r10 h40 bar (seam at 0.6131 rad) lay 0.054 mm inside the cylinder, outside SolidCraft's 0.025 mm curved-face band.
+
+**Cause.** Every display tolerance scales by the body's size. On the pin it is SolidCraft's `span_of`: the box of the vertices and of three points along each edge (46.2 mm here). The scx adapter took `Brep::bounding_box`'s diagonal, the box of every face grown by its accuracy (56.15 mm, a circle's control net). So the chord was 0.0562 against the pin's 0.0462. Since PF4652 (the pin's dyadic circle counts) the pick at 56.15 lies 0.0208 deep, inside the band with little room. At the pin's size it lies 0.0089 deep.
+
+**Port.** `scx_brep::Brep::span` (the box diagonal of `Brep::span_points`: vertices, and each curved edge at 1/4, 1/2, 3/4 of its interval) is the pin's measure as a kernel query. `scx_tess::extent` (the pin's `mesher::size::extent`) now reads the same points through `span_points`: one point set for both. The adapter forwards `Body::size` to it: swap-time doc, "sc-911 G17".
+
+**Tests.** `scx-tess` `sc_g17_round_bar`: the bar's span equals its closed form (`sqrt(2 (2 r cos 0.6131)^2 + h^2)` = 46.2), and a pick along +y at mid-height lies within 0.025 of the cylinder on the Prove display plan at that size.
+
+- retries: none. slow-downs: none (`extent` reads the same points as before; `span` is new, one pass over the edges). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4723 slice 2a as built (12-16, area-move-tess-1): circle edges bisected in the pin's parameter (Sample arm)
+
+**What differed.** On the round bar (r10 h40, size 46.2) the pin's display mesh has 56 segments round each circle, uneven: per quarter, twelve of about 5.6-5.9 degrees and two of 10.5 next to the quarter points. scx's Sample arm gave 64 even ones (Prove too, PF4652). The pin's edge holds its kernel's NURBS circle, and `mesher::edges::sample_edge_sized` bisects in that curve's parameter (`kernel::curve(edge.parameters())`), not in the angle.
+
+**Port.** `edge::sampled::PinConic`: the pin kernel's circle (`nurbs::crv_common::quadratic_arc_tol` via `conic_data`) is four rational quadratic arcs of equal turn on a closed edge, else one under 91 degrees, two under 181, three under 271 and four past that, on equal knot spans. On an arc of turn `d`, its parameter `s` lies at `d/2 + 2 atan(tan(d/4)(2s - 1))` from the arc's start (weights `1, cos(d/2), 1`). `sampled::bisected` halves a circle's or ellipse's segments in `s`, and reads the quarters and middle there; every other curve as before (bit for bit). The Prove arm is unchanged (closed-form dyadic counts, PF4652).
+
+**Tests.** `edge::tests::a_sampled_circle_is_bisected_as_the_pins_within_the_chord` now asserts the pin's counts: 32, 128 and 256 at chords 0.1, 0.01 and 0.001, and 56 at the bar's 0.0462 (read off the pin's mesh by a probe; it was asserting 4 * 2^k even, scx's own count).
+
+- retries: none. slow-downs: none expected (fewer or equal segments at display chords; one atan per point read). sampled: under the existing Owed::SampledEdgeChord. pin-shape: none. solidcore bugs: none. forgone: none.
