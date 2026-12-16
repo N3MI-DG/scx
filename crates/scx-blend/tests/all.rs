@@ -81,6 +81,7 @@ mod curved_apex;
 mod curved_end_face;
 mod curved_setback;
 mod curved_upright_end;
+mod curved_wall_turn;
 mod cusp_chain;
 mod cut_bar_chamfer;
 mod cylinder_cliff;
