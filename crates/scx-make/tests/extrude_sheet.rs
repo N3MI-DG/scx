@@ -25,7 +25,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::{MakeError, Refusal, SheetWalls, Span, extrude_sheet};
+use scx_make::{MakeError, Refusal, SheetWalls, Span, extrude_sheet, extrude_sheet_arcs_joined};
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -169,6 +169,75 @@ fn a_circle_extruded_open_is_a_tube() {
     assert_eq!(counts(&m.body), (1, 3, 2));
     assert!(rel(area(&m.body), 12.0 * PI) < 1e-9, "{}", area(&m.body));
     valid(&m.body, "tube");
+}
+
+/// `c` extruded `h` open with each run of arcs of one circle joined
+/// (`extrude_sheet_arcs_joined`, SolidCraft's sheet extrusion: `smlib_extrude` uncapped).
+fn sheet_arcs_joined(c: &Polycurve, frame: &Frame, h: f64) -> scx_make::Made<SheetWalls> {
+    extrude_sheet_arcs_joined(
+        c,
+        &[],
+        frame,
+        span(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+}
+
+/// A circle drawn as two half arcs, extruded open with its arcs joined: SolidCraft's sheet
+/// extrusion joins the run (`join_circle_runs` in `smlib_extrude`, #18538), so it is the
+/// tube of `a_circle_extruded_open_is_a_tube`: one cylinder wall, one seam, a closed rim at
+/// each height. Swept as given, each half keeps its wall, as the pin's `sweep::extrude`.
+#[test]
+fn a_circle_of_two_half_arcs_extruded_open_joined_is_one_tube() {
+    let c = chain(vec![
+        Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+        Segment::arc(p(0.0, 0.0), p(-10.0, 0.0), p(10.0, 0.0), Sense::Forward),
+    ]);
+    assert!(c.closed());
+    for frame in [plain(), tilted()] {
+        let m = sheet_arcs_joined(&c, &frame, 20.0);
+        assert_eq!(counts(&m.body), (1, 3, 2));
+        assert_eq!(m.faces.walls[0], m.faces.walls[1]);
+        let f = m.body.face(m.faces.walls[0]).unwrap();
+        assert!(matches!(f.surface(), Surface::Cylinder(_)));
+        let want = 2.0 * PI * 10.0 * 20.0;
+        assert!(rel(area(&m.body), want) < 1e-9, "{}", area(&m.body));
+        valid(&m.body, "joined tube");
+        assert!(
+            m.body
+                .same_content(&sheet_arcs_joined(&c, &frame, 20.0).body)
+        );
+    }
+    let given = sheet(&c, &plain(), 20.0);
+    assert_eq!(counts(&given.body), (2, 6, 4));
+}
+
+/// An open chain: a half circle drawn as two quarter arcs, then a line. Joined, the half
+/// circle is one cylinder wall beside the line's plane (an open chain's run ends at its
+/// ends); as given, three walls.
+#[test]
+fn an_open_half_circle_of_two_arcs_and_a_line_joined_is_two_walls() {
+    let o = p(0.0, 0.0);
+    let c = chain(vec![
+        Segment::arc(o, p(10.0, 0.0), p(0.0, 10.0), Sense::Forward),
+        Segment::arc(o, p(0.0, 10.0), p(-10.0, 0.0), Sense::Forward),
+        Segment::line(p(-10.0, 0.0), p(-10.0, -10.0)),
+    ]);
+    assert!(!c.closed());
+    for frame in [plain(), tilted()] {
+        let m = sheet_arcs_joined(&c, &frame, 4.0);
+        assert_eq!(counts(&m.body), (2, 7, 6));
+        let ws = &m.faces.walls;
+        assert_eq!(ws[0], ws[1]);
+        assert_ne!(ws[1], ws[2]);
+        let f = m.body.face(ws[0]).unwrap();
+        assert!(matches!(f.surface(), Surface::Cylinder(_)));
+        let want = (PI * 10.0 + 10.0) * 4.0;
+        assert!(rel(area(&m.body), want) < 1e-9, "{}", area(&m.body));
+        valid(&m.body, "open joined");
+    }
+    assert_eq!(counts(&sheet(&c, &plain(), 4.0).body), (3, 10, 8));
 }
 
 /// An L of two lines 20 long extruded 10 (the setup of smlib's `an_l_sheet_thickens`): two
