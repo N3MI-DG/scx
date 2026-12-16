@@ -129896,3 +129896,23 @@ Tests: `tidy::tests::a_rational_spline_with_double_knots_is_its_conic_spans`, `e
 - sampled: none.
 - pin-shape: none.
 - solidcore bugs: none.
+
+## PF4602 slice 2 as built (12-16, area-sc911-sketch-2-2): an ellipse turn seamed off 0, Bézier chains
+
+**Causes.** Two more causes behind the G4 tests in gate 911:
+
+- [121] A drafted cylinder's top rim came to the sketch as a closed rational spline, not one ellipse. The edge is a `Curve::Ellipse` over `[2.1838963267948968, 8.467081633974484]`. That length is `TAU` plus one ulp, and `project_full_ellipse` asked for `TAU` exactly. The pin reads such an edge whole from its closed NURBS form over the same interval (`full_ellipse_projection`, the arm with a form). Its arm without a form asks for an exact `TAU`.
+- [136]/[137] A revolved fit spline's outline has one exact Bézier silhouette per face. The pin joins them back into one spline per side (`nurbs::bezier_chain::chains`, then doc `joined_cubic_runs`). scx had no `chains`.
+
+**Port.** `scx_planar::project_full_ellipse` takes as one turn an extent whose length is `TAU` within two ulps of its larger end, the rounding of `[a, a + TAU]`. `scx_nurbs::bezier_chain::chains` is the pin's function, whole: ends within `tol`, tangents within `1 - 5e-13` of opposite, never round a corner. Both pin tests are ported.
+
+**Still open.**
+- [136]/[137]: `scx_hlr` outline stretches refuse the edges of a NURBS face (`OutlineUndecided::Face { why: Freeform }`). The pin samples any face (32 steps, 60 bisections). This is PF4680, staffed separately.
+- [143] and [133]: adapter (coord/swap-time-solidcraft.md "sc-911 G4").
+
+Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_spline` (extended: the seamed turn, and one a nanoradian short), and `bezier_chain` (2).
+- retries: none.
+- slow-downs: none. The turn check is two float operations.
+- sampled: none.
+- pin-shape: none.
+- solidcore bugs: none.
