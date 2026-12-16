@@ -135,6 +135,7 @@ pub fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 /// flag (module docs): the base run on `inputs`, then the run on their twins. `None` where
 /// the base does not build. Both runs and their checks share one flag, which `watch` sets
 /// when the call outlives its limit; such a call lands `stopped`.
+#[allow(clippy::disallowed_types)] // the wall clock only stops a call that will not end (`stopped`, never a result) and times the log line
 pub fn judge(
     key: &str,
     inputs: &[Brep],
@@ -218,12 +219,14 @@ fn judge_under(
 /// The calls in flight and their stop flags: [`Watch::run`] sets the flag of a call that
 /// outlives the limit, so one call that will not end cannot hold a whole pass (it lands
 /// `stopped`, a wall-clock outcome to be fixed or listed, never a result).
+#[allow(clippy::disallowed_types)] // the wall clock only stops a call that will not end (`stopped`, never a result) and times the log line
 pub struct Watch {
     limit: Duration,
     live: Mutex<Vec<(String, Instant, Arc<Stop>)>>,
     done: AtomicBool,
 }
 
+#[allow(clippy::disallowed_types)] // the wall clock only stops a call that will not end (`stopped`, never a result) and times the log line
 impl Watch {
     /// A watch over calls of at most `limit` each.
     #[must_use]
@@ -286,9 +289,14 @@ pub fn shard() -> (usize, usize) {
     let Ok(v) = std::env::var("SCX_FORM_TWIN_SHARD") else {
         return (0, 1);
     };
-    let (i, n) = v.split_once('/').expect("SCX_FORM_TWIN_SHARD is i/n");
-    let (i, n): (usize, usize) = (i.parse().unwrap(), n.parse().unwrap());
-    assert!(i < n, "SCX_FORM_TWIN_SHARD {v}: i < n");
+    let parsed: Option<(usize, usize)> = v
+        .split_once('/')
+        .and_then(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?)));
+    assert!(
+        matches!(parsed, Some((i, n)) if i < n),
+        "SCX_FORM_TWIN_SHARD {v}: not i/n with i < n"
+    );
+    let (i, n) = parsed.unwrap_or((0, 1));
     (i, n)
 }
 
