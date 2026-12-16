@@ -141,14 +141,17 @@ pub fn edge_has_parallel_projection(
     })
 }
 
-/// A free-form boundary of a cylinder face projected along the cylinder's axis
-/// ([`scx_planar::cylinder_projection`]): the arc of the support's circle. `None` for a line,
-/// circle or ellipse (they keep their own projection), an edge on no cylinder face, or one
-/// whose cylinder faces give different arcs (ambiguous).
+/// A boundary of a cylinder face held as an ellipse or a free-form curve, projected along the
+/// cylinder's axis ([`scx_planar::cylinder_projection`]): the arc of the support's circle.
+/// `None` for a line or a circle (they keep their own projection), an edge on no cylinder face,
+/// or one whose cylinder faces give different arcs (ambiguous). The pin passes over an ellipse
+/// too, but holds as a spline the edges scx holds as exact elliptic arcs, such as where two
+/// equal rounds of a box's corner meet: an ellipse on the cylinder is read here, as the pin
+/// reads the spline it holds there.
 #[must_use]
 pub fn cylinder_edge_projection(body: &Brep, edge: EdgeId, target: &Frame) -> Option<Vec<Seg2>> {
     let (curve, extent) = edge_curve(body, edge)?;
-    if matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
         return None;
     }
     let mut found: Option<Vec<Seg2>> = None;
