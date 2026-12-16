@@ -131647,3 +131647,38 @@ no remap sits on top.
 - Exposed, not fixed (order dependences the pin does not have): shell_open_smooth's slot (block plus a cylinder end,
   shelled open at the end) refuses `GapDoesNotClose` on the +y face and the cylinder in the local replace with the
   block in the pin's order and builds with the old order; the two-half-balls dome's second union refuses `Pcurve`.
+
+## PF4827 as built (12-16, area-face-order-2): the order dependences PF4812's pin order exposed
+
+PF4812 numbers the primitives as the pin does. Three scx reads then gave other answers on the same geometry, because each
+rested on the order of faces, edges or loop starts. Two are fixed; one count is re-expected.
+
+- **scx-local replace, a section picked by a tie** (`Work::vertex`, `nearest_piece_toward`). The slot (block 20 x 10 x 10
+  united with the cylinder r 5 at x = 20) shelled open at its round end: the side wall y = 5 moves to y = 4 and meets the
+  kept half cylinder in two rulings, x = 17 and x = 23, as near the old edge (20, 5) as each other. The vertex's candidate
+  was the nearest piece, the first in the pieces' order, so the bottom corner took x = 17 (off the round) and the edge
+  refused `GapDoesNotClose`. The vertex's hits already broke such ties toward the round's side (`prefer`: the mean of the
+  kept curved faces' corners, then of their edges' middles, #25032); the piece pick now uses the same rule, so the
+  corner takes x = 23 whichever edge or piece comes first. `prefer` is computed before the candidates (it reads only the
+  faces round the vertex). Guards: `shell_open_smooth::a_slot_open_at_its_round_end_keeps_the_round_up_to_its_inner_walls`,
+  `a_slot_moved_in_but_its_round_end_keeps_the_round_up_to_its_inner_walls` (both seams), unit test
+  `piece_tie_tests::two_pieces_as_near_the_old_point_go_to_the_rounds_side_in_either_order`.
+- **scx-boolean splice, a pole-only cycle** (`spliced`). Two quarter balls united across the meridian through their pole:
+  the joined walk leaves the outer loop (the whole equator) and a cycle of the two pieces' own pole edges, a whole turn
+  of the pole's line. Both say the merged face covers the pole and needs its seam. With the old order the writer met the
+  equator first (`Winds`) and went on to the seam routes; with the pin's order the pole cycle came first, the writer
+  refused it as a loop with no curve use, and the union was refused `Pcurve`. The walk now reads such a cycle (two or
+  more collapsed uses at one pole, beside other loops) as `Winds` itself, wherever it lies, so the routes after it run as
+  before. Guard: `shell_open_smooth::a_dome_of_two_half_balls_opens_as_one_does`.
+- **scx-blend rod tongue end, the ball's piece count** (re-expected, decision below). `own_splits` takes out the rod's
+  four seams (one cylinder), keeps one as the tube's own seam, then joins the end's quarter arcs where their circle
+  records are equal. The four arcs are two records an ulp apart (18.8 vs 18.799999999999997 for the axis), so arcs join
+  only within a pair and never at the kept seam: the ball comes in 4 minus the joins made, 3 on main (one join), 2 with
+  the pin's order (two). Volume and Full check unchanged. The pin gives 4 quarters (its #26082 test). The count is
+  re-expected to (11, 8); making it independent of order (join circle records within their rounding, or keep all four
+  arcs as the pin does) is a follow-up row.
+
+retries: none added; the dome now reaches the existing Owed::ScxRetry seam routes (PF1251) as main did. slow-downs: the
+replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
+measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
+exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
