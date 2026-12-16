@@ -132795,6 +132795,45 @@ Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a loca
 | untouched cavity + pocket * | 54M | 6619M |
 | pocket through curved cylinder wall * | 537M | 18844M |
 - **Changed expectation**: crossing_lenses `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse`, widened by 4 (r 7, reaches the bottom's side too): was a refusal (pin refuses); scx now builds 7560.569773965774, the closed form (`leaning_hole_volume(7.0)`, 7560.56977396558 by a 200k-step midpoint check) to 1e-9, Solid. Pin limitation, beyond pin: docs/12 entry owed (coordinator).
+## PF4859 as built (12-16)
+
+The pin's #33269 (#33268): SolidCraft's drawing dimensions read a face set's trims on the exact body
+instead of mesh corners. Two new ops reads, ported to scx-bodyq (module `boundary_ends`):
+
+- **`face_boundary_ends(body, faces, axis, budget, stop) -> Option<[Point3; 2]>`** (pin
+  `measure::Body::face_boundary_ends`): every edge of the faces' loops once (id order), each edge's least and
+  farthest points along the axis by **`scx_curve::Curve::ends_along`** (pin `Curve::directional_ends` in
+  `curve/turning.rs`), kept by `axis . (p - best)`. Route: the pin takes ends, a B-spline's knots, Bernstein
+  isolation of the projected derivative (Hermite and B-spline, with the projection's rounding carried) and
+  perpendicular points of analytic curves. scx's replacement of turning.rs is `extent_over` (ledger), so
+  `ends_along` extends that route to a direction: ends; a circle's or ellipse's stationary angles in closed form;
+  a certified branch and bound on the projected interval jet for parabola, hyperbola and NURBS, the projection
+  taken from the curve's start point (the pin's recentring), cells dropped by a derivative that excludes 0 or a
+  range within 16 ulps of the best. Past 4096 cells it answers `None` (bodyq: Unsupported Nurbs), never an
+  unproved point. A collapsed edge gives its vertex (the pin refuses an edge with no curve).
+- **`cylinder_generator_meets_faces(body, faces, through, axis, plane_normal, tolerance, ..) -> bool`** (pin
+  `measure::Body::cylinder_generator_meets_faces`): the chord through `through` along the axis spanning the
+  body box (pin `line_covering_box`, private here), `outline_cuts`'s plane cuts with free rims bound (pin
+  `outline_cuts_in_plane(.., allow_free_edges)`: scx `cuts_in_plane(.., FreeRims::Bound)`; `across` gives
+  `None` for a free rim), dedup, then `point_on_face` at each middle and at each cut. `outline_cuts` itself
+  still refuses a free rim (`FreeRims::Refused`). A tolerance not above 0 is refused up front.
+- **Pin answers** (probe on the pin's `make_cylinder` r 5 h 8, and that less the box x > 3): wall ends along z
+  (5,0,0)..(5,0,8); caps along (0.6,0.8,0) (-3,-4,0)..(3,4,0); generator at +x true; cut: round along x
+  (-5,0,8)..(3,-4,0), generator at -x true, at +x false. scx gives the same (tests/boundary_ends.rs).
+- **Tests.** Pin unit tests ported: scx-curve `extent::tests::a_backtracking_cubic_reaches_its_inner_projected_maximum`
+  (the pin's Hermite as the equal cubic Bézier), `a_spline_reaches_its_inner_projected_maximum` (x = 0 and
+  2^53), plus `a_circle_reaches_its_ends_along_a_slant_in_closed_form`. SolidCraft's four
+  `exact_face_dimensions_*` tests ported at the kernel calls they make: scx-bodyq `boundary_ends::*` (whole
+  cylinder every way round and its span, the slanted view's silhouettes, the caps' rims along a slant, the cut
+  cylinder's generators on and off it and the touch at the trim's own angle, a sheet's free edges bounding
+  the generator, refusals). The square sheet helper moved to tests/common (`square_sheet`), shared with
+  `outline_cuts::an_outline_across_a_sheets_free_edge_is_one_sided`. No tests removed.
+- **Costs** (instructions:u, best of 3, one pinned core, op = run less the build-only run; same bodies both
+  sides): whole ends pin 913,334 / scx 11,405; caps pin 1,519,428 / scx 15,458; whole generator pin 3,388,389 /
+  scx 436,186; cut ends pin 1,296,923 / scx 14,503; cut generator on pin 4,039,172 / scx 379,838; off pin
+  2,049,615 / scx 358,532. scx is 5x to 98x below the pin on every case. On the cut round along x the low end
+  ties along the -x generator: the pin answers its top (z 8), scx its foot (z 0).
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4882 as built (12-16): a Turn's shared seam is no side edge
 
 **Case.** A cylinder (r 5, z 0-12) under a two-slope roof (slopes 0.6 each way from z 8 over y = 0), its whole rim chamfered 1 (or rounded 1), the side's seam at 0 or 180 degrees: at one ridge end. Main refused: the chamfer with `Corner { kind: Turn }`, the round with `ViaSetback { event: Turn(Mitre), why: NotPlanar }`. The pin builds both, valid: chamfer 501.910445313506 (seam 0; 180: ...528), round 524.833942424847, on the NURBS and the periodic side alike.

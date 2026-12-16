@@ -29,7 +29,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::curve::{Curve, Curve2};
 
@@ -230,6 +230,183 @@ impl Curve {
     }
 }
 
+/// The most cells one search of [`Curve::ends_along`] encloses before it gives no answer.
+const MAX_ALONG_CELLS: u32 = 4096;
+/// A cell whose projected range reaches no further past the best point than this many
+/// roundings of its own size is dropped by [`Curve::ends_along`]: past that, the enclosure
+/// cannot tell its points from the best.
+const ALONG_ROUNDING: f64 = 16.0 * f64::EPSILON;
+
+impl Curve {
+    /// The points of the curve over `[lo, hi]` that reach least and farthest along `d`: a
+    /// curve's directional extent as two of its own points, `[least, farthest]` (the pin's
+    /// `Curve::directional_ends`, #33269). A point twice when `lo == hi`.
+    ///
+    /// A line reaches its extremes at its ends; a circle or an ellipse also at the angles in
+    /// range where `d . p` is stationary ([`angles`]). Every other kind (parabola, hyperbola,
+    /// NURBS) is searched as [`Curve2::extent_over`] searches one coordinate: branch and
+    /// bound on [`Curve::enclose_jet_over`], a cell dropped when its derivative along `d`
+    /// excludes 0 (its ends are taken) or when its range along `d` reaches no further than
+    /// the best point so far, past rounding; a cell too small to halve gives its ends and
+    /// middle. The pin isolates the roots of the same derivative on Bernstein pieces; both
+    /// end at a point within rounding of the stationary point.
+    ///
+    /// The projection is taken relative to the curve's point at `lo`, as the pin recentres
+    /// on its first point, so a curve far from the origin keeps its variation along `d`
+    /// (its coordinates near 2^53 vary by less than their own ulp otherwise).
+    ///
+    /// `None` when `lo > hi`, a bound or `d` is not finite, `d` is zero, or a search needs
+    /// more than its cell cap or meets an enclosure that is not finite at its smallest cell:
+    /// never a point that is not proved extreme to rounding.
+    #[must_use]
+    pub fn ends_along(&self, lo: f64, hi: f64, d: Vec3) -> Option<[Point3; 2]> {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi && d.is_finite()) || d == Vec3::ZERO {
+            return None;
+        }
+        let first = self.point(lo);
+        let mut ends = Along::new(first, d);
+        ends.include(self.point(hi));
+        let stationary = match self {
+            Self::Line(_) => Some(Vec::new()),
+            Self::Circle(c) => {
+                let r = c.radius().mm();
+                let f = c.frame();
+                Some(angles(
+                    r * d.dot(f.x().as_vec()),
+                    r * c.sense().sign() * d.dot(f.y().as_vec()),
+                    lo,
+                    hi,
+                ))
+            }
+            Self::Ellipse(e) => {
+                let f = e.frame();
+                Some(angles(
+                    e.semi_x().mm() * d.dot(f.x().as_vec()),
+                    e.semi_y().mm() * e.sense().sign() * d.dot(f.y().as_vec()),
+                    lo,
+                    hi,
+                ))
+            }
+            _ => None,
+        };
+        match stationary {
+            Some(ts) => {
+                for t in ts {
+                    ends.include(self.point(t));
+                }
+            }
+            None if lo == hi => {}
+            None => {
+                for sign in [-1.0, 1.0] {
+                    self.search_along(lo, hi, sign, &mut ends)?;
+                }
+            }
+        }
+        Some([ends.least.1, ends.most.1])
+    }
+
+    /// The search of [`Curve::ends_along`] for the side `sign` (`-1` least, `1` farthest),
+    /// each point it evaluates taken into `ends`. `None` past the cell cap or where an
+    /// enclosure stays infinite at a cell too small to halve.
+    fn search_along(&self, lo: f64, hi: f64, sign: f64, ends: &mut Along) -> Option<()> {
+        let (r, d) = (ends.from, ends.d);
+        let di = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
+        let mut cells = 0u32;
+        let mut stack = vec![(lo, hi, 0u32)];
+        while let Some((a, b, depth)) = stack.pop() {
+            cells += 1;
+            if cells > MAX_ALONG_CELLS {
+                return None;
+            }
+            let j = self.enclose_jet_over(a, b);
+            let p = j.point;
+            let rel = Vec3::new(
+                p.x - Ivl::from(r.x),
+                p.y - Ivl::from(r.y),
+                p.z - Ivl::from(r.z),
+            );
+            let e = signed(di.dot(rel), sign);
+            let m = 0.5 * (a + b);
+            let can_split = depth < MAX_DEPTH && a < m && m < b;
+            if !e.is_finite() {
+                if !can_split {
+                    return None;
+                }
+                ends.include(self.point(m));
+                stack.push((m, b, depth + 1));
+                stack.push((a, m, depth + 1));
+                continue;
+            }
+            let best = sign * ends.value(sign);
+            if e.hi <= best + ALONG_ROUNDING * e.lo.abs().max(e.hi.abs()) {
+                continue;
+            }
+            let slope = di.dot(j.d[0]);
+            if slope.is_finite() && (slope.lo > 0.0 || slope.hi < 0.0) {
+                ends.include(self.point(a));
+                ends.include(self.point(b));
+                continue;
+            }
+            ends.include(self.point(m));
+            if !can_split {
+                ends.include(self.point(a));
+                ends.include(self.point(b));
+                continue;
+            }
+            stack.push((m, b, depth + 1));
+            stack.push((a, m, depth + 1));
+        }
+        Some(())
+    }
+}
+
+/// The least and farthest points along `d` so far, each with its value `d . (p - from)`.
+struct Along {
+    /// The point projections are taken from.
+    from: Point3,
+    /// The direction, as given.
+    d: Vec3,
+    /// The least point and its value.
+    least: (f64, Point3),
+    /// The farthest point and its value.
+    most: (f64, Point3),
+}
+
+impl Along {
+    /// Starting at `from` itself (value 0 both ways).
+    fn new(from: Point3, d: Vec3) -> Self {
+        Self {
+            from,
+            d,
+            least: (0.0, from),
+            most: (0.0, from),
+        }
+    }
+
+    /// The best value on side `sign` (`-1` least, `1` farthest).
+    fn value(&self, sign: f64) -> f64 {
+        if sign < 0.0 {
+            self.least.0
+        } else {
+            self.most.0
+        }
+    }
+
+    /// Takes `p` where it reaches past either side. A point that is not finite is skipped.
+    fn include(&mut self, p: Point3) {
+        let v = self.d.dot(p - self.from);
+        if !v.is_finite() {
+            return;
+        }
+        if v < self.least.0 {
+            self.least = (v, p);
+        }
+        if v > self.most.0 {
+            self.most = (v, p);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +528,91 @@ mod tests {
         // The interval form takes cos and sin apart and reaches a fifth of the radius past it.
         let loose = el.enclose_over(lo, hi);
         assert!(loose.x.lo < tight.x.lo - 0.5, "{loose:?} {tight:?}");
+    }
+
+    // The pin's turning.rs a_backtracking_hermite_reaches_its_inner_projected_maximum
+    // (#33269): the cubic Hermite z(t) = 4t - 3t² (start 0, start slope 4, end 1, end slope
+    // -2) as scx holds it, a cubic Bézier with z poles 0, 4/3, 5/3, 1; its largest z is 4/3
+    // at t = 2/3, past both ends, seen along (1, 0, 1).
+    #[test]
+    fn a_backtracking_cubic_reaches_its_inner_projected_maximum() {
+        let n = NurbsCurve::<3>::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 4.0 / 3.0],
+                [0.0, 0.0, 5.0 / 3.0],
+                [0.0, 0.0, 1.0],
+            ],
+            None,
+        )
+        .unwrap();
+        let curve = Curve::from(n);
+        let [low, high] = curve
+            .ends_along(0.0, 1.0, Vec3::new(1.0, 0.0, 1.0))
+            .unwrap();
+        assert_eq!(low, Point3::new(0.0, 0.0, 0.0));
+        assert!((high.z - 4.0 / 3.0).abs() <= 4.0 * f64::EPSILON, "{high:?}");
+    }
+
+    // The pin's turning.rs a_spline_reaches_its_inner_projected_maximum (#33269): the
+    // quadratic with poles (x, 0, 0), (x, 1, 1), (x, 0, 2), y(t) = 2t(1 - t) largest 1/2, at
+    // x = 0 seen along x tipped by 1e-14 toward y, and at x = 2^53 (where the coordinates
+    // vary by less than their ulp unless taken from the curve's own point) along (0.6, 0.8).
+    #[test]
+    fn a_spline_reaches_its_inner_projected_maximum() {
+        for (x, way) in [
+            (0.0, Vec3::new(1.0, 1e-14, 0.0)),
+            (9_007_199_254_740_992.0, Vec3::new(0.6, 0.8, 0.0)),
+        ] {
+            let n = NurbsCurve::<3>::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[x, 0.0, 0.0], [x, 1.0, 1.0], [x, 0.0, 2.0]],
+                None,
+            )
+            .unwrap();
+            let c = Curve::from(n);
+            let [low, high] = c.ends_along(0.0, 1.0, way).unwrap();
+            assert!(
+                low.y.abs() < 1e-12 && (high.y - 0.5).abs() < 1e-12,
+                "{low:?} .. {high:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_circle_reaches_its_ends_along_a_slant_in_closed_form() {
+        use crate::conic::Circle;
+        use scx_num::frame::Frame;
+        // Radius 5 about z through the origin: along (0.6, 0.8, 0) the whole turn reaches
+        // -5 and 5 at (∓3, ∓4, 0); a quarter from angle 0 to pi/2 reaches (5, 0) least and
+        // its peak (3, 4) farthest.
+        let c = Curve::Circle(
+            Circle::new(
+                Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                Length::from_mm(5.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let d = Vec3::new(0.6, 0.8, 0.0);
+        let near = |p: Point3, x: f64, y: f64| (p.x - x).abs() < 1e-12 && (p.y - y).abs() < 1e-12;
+        let [low, high] = c.ends_along(0.0, 2.0 * core::f64::consts::PI, d).unwrap();
+        assert!(
+            near(low, -3.0, -4.0) && near(high, 3.0, 4.0),
+            "{low:?} {high:?}"
+        );
+        let [low, high] = c.ends_along(0.0, core::f64::consts::FRAC_PI_2, d).unwrap();
+        assert!(
+            near(low, 5.0, 0.0) && near(high, 3.0, 4.0),
+            "{low:?} {high:?}"
+        );
+        assert!(c.ends_along(1.0, 0.0, d).is_none());
+        assert!(c.ends_along(0.0, 1.0, Vec3::ZERO).is_none());
     }
 }
