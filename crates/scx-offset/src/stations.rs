@@ -378,11 +378,15 @@ fn station_meet_from(
     };
     // The pieces the stations are laid in, `2 n` spans each: from the start both ways, cut at
     // the `joints` (each a junction of the fitted meet) between the meet's ends. A joint a
-    // rounding away from another cut is that cut ([`distinct_breaks`]).
+    // rounding away from another cut is that cut ([`distinct_breaks`]). The crease's ends
+    // are joints wherever the stations run on past them: the path turns from the crease to
+    // its end tangent there and the meet's curvature jumps (row PF3961's run-ons; row PF4729,
+    // a touch end's meet run on past the far end).
     let joints: Vec<f64> = distinct_breaks(
         joints
             .iter()
             .copied()
+            .chain([lo, hi])
             .filter(|&t| first_t < t && t < last_t && t != start_t)
             .collect(),
         (first_t, last_t),
@@ -390,6 +394,16 @@ fn station_meet_from(
     .into_iter()
     .filter(|&t| (t - start_t).abs() > SAME_BREAK * (last_t - first_t))
     .collect();
+    // The pieces end at the joints, and at the start where it is an end of the source crease
+    // (the touch end, [`station_meet`]): the stations behind it run on along the crease's end
+    // tangent, a path whose curvature jumps there, so one cubic across it keeps an error
+    // proportional to its span and the doubling halves it only (row PF4729: the shell of two
+    // sweeps of one circle went past 2^13 stations a side). A start inside the crease (row
+    // PF2468's touch, PF3961's stretch) stays inside a piece.
+    let mut ends: Vec<f64> = joints.clone();
+    if start_t <= interval.min() || start_t >= interval.max() {
+        ends.push(start_t);
+    }
     let mut cuts: Vec<f64> = joints.clone();
     cuts.extend([first_t, start_t, last_t]);
     cuts.sort_by(f64::total_cmp);
@@ -489,7 +503,7 @@ fn station_meet_from(
         // one cubic between joints, joined C0 at each (row `PF3961`: the meet's curvature
         // jumps where the faces' surfaces change polynomial and where it runs on past the
         // crease's ends); every cut lies on a station, `2 n` stations apart
-        let pieces = pole_free(&points, &cuts, &joints, steps);
+        let pieces = pole_free(&points, &cuts, &ends, steps);
         let mut c: Option<scx_nurbs::NurbsCurve<3>> = None;
         let (mut dev, mut joint) = (0.0_f64, 0.0_f64);
         let mut from_at = 0;
