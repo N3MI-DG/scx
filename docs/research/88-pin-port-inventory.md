@@ -134149,3 +134149,51 @@ The pin's CADIR reader reads a region its assembly refuses again without the fac
 - Test: `read.rs::a_region_refused_on_one_face_comes_in_as_a_sheet_of_the_others` (a cube with its top plane 0.5 mm above its edges; SolidCraft cadmpeg `a_part_whose_solid_came_in_open_is_said_not_checked`).
 - retries: the left-out rounds (`Owed::PinRetry`, the pin's own, as in scx_step's as-surfaces rounds). sampled: none. pin-shape: none.
 - slow-downs: only a region the finishing step refuses pays it: one build per face alone, then the kept faces together (as scx_step's as-surfaces read).
+## PF4917 as built (12-16, area-skin-perf-1): the skin's points by length, cheap
+
+The free-form skin route (`scx-paths` `swept`, the oblique hairpins and rings of PF4865) cost 2.4-2.5x the pin under Sample. A profile (release, Sample, hairpin `rho` 4, `q` 0.9915, 50 degrees, `Z`) put about 83% of the op in `SpaceBezier::param_along`: every station and each of its 8 frame steps (`Walk::at`), and each station pair of the self-clearance guard, rebuilt the span's 16-piece length table (128 speed evaluations) and then halved its piece 60 times (480 more).
+
+**Route.** The pin has no such inversion: its curve sweep (`srf_adv::p6::sweep_scale`) places its stations and frame sub-samples in the curve's parameter, with a projection-normal frame (`create_b_vectors_closing`, `frame_subsampling`). Porting that would change Sample's frame and station walk; the >2x rule is met without it, so scx keeps its arc-length stations and double-reflection frame (coordinator OK 12-16; coord/notes/route-tradeoffs.md).
+
+**Built.**
+- `SpaceBezier::param_along_in`: the root of the length less the share wanted, on the same piece of the table, by Newton's method (the length's derivative is the speed), kept inside the halving's bracket (a halving step where Newton would leave it), stopped at the last bit. About five steps for sixty.
+- `ArcTable` (`SpaceBezier::arc_table`, `PathSeg::arc_table`): the length table made once per span; `Walk` (path_sweep) and `pin_stations` read every point by length through it (`along_in`, `length_to_in`, `param_along_in`). The lengths are the same sums as before, bit for bit.
+- Test `space_path::tests::the_newton_inversion_lands_where_the_halving_did`: on the hairpins' and rings' cubic arcs (`rho` 4, 1.5, 10; quarter and 87.5-degree spans), a straight cubic, an uneven one and a rational quarter circle, 2001 shares each, Newton's parameter is the old halving's to within 8 units of the last place of the [0, 1] parameter, scaled by whole length over speed where the span is slow (the length is summed to an ulp of the whole, so the root is pinned no finer; at share 0 Newton lands on 0 exactly where the halving stops 1e-20 short), and the cached table reads as the per-call one.
+
+**Costs** (instructions:u, op only (op run less load-only run), best of 3, release, one core; pin 22d4cd3e4c's `sweep` through the same probe input):
+
+| case | Sample before | Sample after | Prove before | Prove after | pin |
+|---|---|---|---|---|---|
+| hairpin rho 4, q 0.9915, th 50, Y | 2.765G | 1.095G | 1.186G | 0.701G | 1.130G |
+| hairpin rho 4, q 0.9915, th 50, Z | 2.806G | 1.136G | 1.228G | 0.739G | 1.119G |
+| ring 350, q 0.9915, th 70, Y | 3.105G | 1.429G | 2.307G | 1.245G | 2.721G |
+| hairpin rho 4, q 0.995, th 50, Y | 2.764G | 1.098G | 1.193G | 0.700G | 1.111G |
+| ring 350, q 0.999, th 50, Y | 3.189G | 1.494G | 2.368G | 1.291G | 2.446G |
+| ring 350, q 0.9915, th 50, Z | 3.225G | 1.546G | 2.418G | 1.337G | 1.672G |
+| hairpin rho 1.5, q 0.999, th 70, Y | 1.558G | 0.716G | 1.148G | 0.666G | 1.148G |
+| ring 180, q 0.995, th 85, Y | 1.439G | 0.564G | 1.066G | 0.485G | 1.578G |
+
+The pin's figures are lower than research 88's PF4865 table (1.46G there for the first case): that table's pin side was measured another way; these are one call per process, op less load, the same host and core as the scx side. Every case now costs at most 1.02x the pin under Sample and less than the pin under Prove.
+
+- retries: none. slow-downs: none (every skin with a free-form span gets cheaper). sampled: none new. pin-shape: none. solidcore bugs: none. forgone: the pin's parameter-space stations and projection-normal frame (route-tradeoffs line, PF4917).
+
+## PF4969 as built (12-16, area-sc-asks-1): a STEP fixture whose fault import keeps
+
+- **The ask.** SolidCraft's [118]/[119] (`eval::overlap::tests::kept_side_by_side`) read `STEP_BLOCK_EDGE_OFF_ITS_FACE` as a body the kept check fails. scx's import takes up that 2 µm gap by raising accuracy (`sc_b18_step` `a_part_smlibs_check_fails_is_reported_at_import_by_name`), and a larger lift is refused as `GapPastBody`, so no lift gives a body that imports and then fails the check. SolidCraft's kept check runs at `Scope::Feature` (`Full` only inside `full_check`), so the fault must show there.
+- **Candidates probed** (scx import, then the check at Import, Feature and Full; the pin's `step_import`, `validity()` and `detach_kept(..).run()` at 22d4cd3e4c):
+  - a bowtie prism, its bottom and top loops crossing themselves: scx refuses it at import (`loop_orientation`, the loop turns the wrong way in uv); the pin leaves the two faces out ("loop encloses no (u, v) area") and keeps an open shell its kept check passes. Not a fixture: scx builds nothing.
+  - the block with its top face's `same_sense` flipped: both turn the face over with a note, and both checks pass it. Not a fault after import.
+  - the block with a slit in its top face (out along a line edge from a rim corner and straight back): scx builds it as written and `Finding::Slit` (PF3668) fails it at Feature and Full; the pin reads it without a word and passes it. **Chosen**: a slit is no gap, so no accuracy raise takes it up, and the slit pass is in `Scope::Feature`.
+- **Built.** `scx_check::faulty::STEP_BLOCK_WITH_A_SLIT` (`crates/scx-check/src/faulty/block_with_a_slit.step`), beside `edge_off_face`, with its expected check result in its doc. scx-check holds the text only; reading it is scx-step's.
+- **Tests.** `scx-step tests/sc_b18_step.rs` `a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it`: one solid, (6, 13, 9), nothing raised or found at import, Import and Stitched clean, exactly one `Finding::Slit` under Feature and Full, its edge from (0, 0, 10) to (3, 3, 10) and its face the top.
+- **Watch.** If import ever takes a slit out of its face as the own stitch does (`Draft::take_out_slits`, PF3689), this fixture stops failing the check, and the test says so.
+- **Pin.** docs/12 `check-passes-a-slit` (scx is right; no row).
+- **SolidCraft.** `bad()` in [118]/[119] (and the other readers of `STEP_BLOCK_EDGE_OFF_ITS_FACE` that want a body the check fails) can read `scx_check::faulty::STEP_BLOCK_WITH_A_SLIT`; the kept check then fails it with the slit.
+- pin functions: none. retries: none. slow-downs: none. sampled: none. solidcore bugs: `check-passes-a-slit` (docs/12). pin-shape: none. forgone: none.
+## PF5046 as built (12-16)
+
+- The plain sweep's `LawFault::Crossing` refusal gets a typed reason, `LawFault::InPathPlane` ("in_path_plane"), for a profile off the path in the plane the whole path runs in: carried along it, the profile stays in that plane and sweeps no volume. The pin's adapter refused this up front with its own words (`kernel-solidcore` `smlib_sweeps::in_path_plane_check`, #29057, after `turning_check`); scx decides the refusal as before (the oblique walls' one-way crossing test) and `sweep::in_plane::named` only names it, in `sweep_joined` for `Shape::PLAIN`. No outcome changes: a case main builds is never read.
+- The test is in closed form against the resolution's zone, not the pin's 32 samples a segment at sine 1e-6: every point of the path within the zone of the plane through its start parallel to the profile (a line's ends; an arc's height `k + c cos t + s sin t` at its ends and its extremes `atan2(s, c) + j pi`; a helix never). A path that starts in the profile (its start within the zone of the plane and not proved outside the region by `Region::classify`) keeps `LawFault::Crossing`, the pin's `turning_check` order.
+- Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
+- Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
+- sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.

@@ -7,6 +7,9 @@
 //! (`Draft::finish` accepts it) and that [`check`] reports by a [`Finding`] of the named kind,
 //! under every [`Scope`]. Not for modelling: nothing in the kernel calls these.
 //!
+//! For code that reads a file, [`STEP_BLOCK_WITH_A_SLIT`] is a STEP file whose fault import
+//! keeps (PF4969): a slit is no gap, so no accuracy raised takes it up.
+//!
 //! [`check`]: crate::check
 //! [`Finding`]: crate::Finding
 //! [`Scope`]: crate::Scope
@@ -24,6 +27,25 @@ use scx_nurbs::Approach;
 /// accuracy-ratio limit (`MAX_ACCURACY_RATIO`), so the raised vertices are not a finding of
 /// their own.
 pub const EDGE_OFF_FACE_ZONES: f64 = 10.0;
+
+/// A STEP file (AP214, millimetres) of the block `[0, 10]^3` whose top face (the plane z = 10)
+/// is cut by a slit: a line edge from the corner `(0, 0, 10)` to `(3, 3, 10)` that the top
+/// face's one loop runs out along and straight back (`ORIENTED_EDGE`s `.T.` then `.F.`), so
+/// the face lies on both sides of it (PF4969). No other edge or face uses it.
+///
+/// Expected, read by `scx_step::import` (the `scx-step` test
+/// `a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it`): one solid, built,
+/// 6 faces, 13 edges, 9 vertices, nothing raised, no findings at import; [`check`] reports
+/// exactly one [`Finding::Slit`](crate::Finding::Slit), for the top face and the slit edge,
+/// under [`Scope::Feature`](crate::Scope::Feature) and [`Scope::Full`](crate::Scope::Full),
+/// and nothing under [`Scope::Import`](crate::Scope::Import) or
+/// [`Scope::Stitched`](crate::Scope::Stitched) (the slit pass is the full check's). A slit is
+/// no gap, so import raises no accuracy over it, where it takes up a small edge-off-face gap.
+/// The pin's import reads it with no warning and its check passes it (docs/12
+/// `check-passes-a-slit`).
+///
+/// For tests only (the module doc).
+pub const STEP_BLOCK_WITH_A_SLIT: &str = include_str!("faulty/block_with_a_slit.step");
 
 /// The body [`edge_off_face`] made and where its fault is.
 #[derive(Debug, Clone)]
