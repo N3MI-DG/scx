@@ -131816,3 +131816,41 @@ retries: none added; the dome now reaches the existing Owed::ScxRetry seam route
 replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
 measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
 exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF2766 as built (12-16, area-faces-cross-1): a stretch end within the tilt's reach of a crossing meets neither crescent
+
+Row PF2766 (follow-up of PF2755): the union of the plate and a screw whose shank is tilted in its hole (slope 1e-10 to
+1e-6) and 2.2e-5 or 5e-5 off it came back with the full check listing `FacesCross` between the hole wall and the
+shank's wall (faces 4 x 24 here, witness on the hole's bottom rim, depth 0.59 to 2.12). Still so on main dc5d0555:
+17 of a 27-case grid (tilts +-1e-10 .. +-1e-7 and 1e-6, d 2.2e-5, 3e-5, 5e-5, screw first) listed it. The pin has no
+face-pair crossing test, and it refuses every one of these unions (SM_ERR 1001 at d 2.2e-5 to 1e-4, tilted or not,
+both orders), so this is beyond the pin for the row's own cases: docs/12 `screw-off-hole-past-two-zones-union-refused`,
+row PF4839 (X).
+
+- Cause: `band::resolved` reads the parting over the faces' shared stretch, and `parting_over` (PF2755) put a stretch
+  end in neither crescent only where its gap was within the closed forms' rounding. Under a tilt the stretch ends
+  past the section's crossing (the shared stretch's pad `2 delta / near` and the faces' boxes): on the failing pair
+  1e-7 rad past it, where the walls part by 2.2e-12 in the other crescent, a thousand roundings but under the tilt's
+  reach `delta` (5.5e-8). That crescent read as met with a parting of 2e-12, the pair unresolved, the closed forms
+  answered the band, and the check scored the exact crossings as faces crossing.
+- Change (scx-ssi `analytic/band.rs`): `parting_over` takes a `slack`, and `resolved` passes `rounding + delta`,
+  what it already takes off every parting. A gap read in one cross-section moves by up to `delta` over the heights,
+  so an end within it lies on a crossing as far as the closed forms tell; the part of a crescent beyond such an end
+  parts by no more than that end's gap (monotone between candidates), which `resolved` discounts anyway. Untilted
+  pairs (`delta` 0) read exactly as before. No tolerance moved.
+- Route evaluation: first built as the row text asks, padding only the stretch ends by the gap's slope over the pad
+  (`pad r1 |c| / (r2 + g - r1 pad)`). It cleared 3 of the 4 row cases; the fourth (s -1e-8, d 2.2e-5) ends 1e-7
+  rad past the crossing against a pad of 7.3e-8 (gap 2.2e-12 against a slope reach of 1.6e-12), so the box adds to
+  the pad. The `delta` slack covers both with one rule and no new term; kept.
+- Sweep (coord/notes/sweeps/faces-cross-1.md): branch lists nothing in all 27, both orders; every volume identical
+  to main's; the undecided items drop from 37 to 27 (one each: the plate face x shank `FacesCross` `Exhausted` of
+  PF2761, as on main).
+- Costs (one P-core, instructions:u, dev profile for scx, release for the pin; s 1e-8, d 2.2e-5, screw
+  first): scx union op 0.167G main and branch (op less operands); pin op to its refusal 1.498G (d 0, where it builds:
+  pin 0.045G, scx 0.012G). Union + full check + volume: main 190.50G, branch 189.48G (-0.5%).
+- Tests: scx-ssi `band::tests::a_stretch_ending_within_the_tilts_reach_of_a_crossing_meets_only_its_own_crescent`;
+  scx-boolean `interference::a_tilted_screw_off_its_hole_past_two_zones_checks_clean` (s 1e-10 and -1e-8 at d 2.2e-5,
+  1e-8 at 5e-5, screw first: volume within 1e-7 of the closed form at the mid-height offset, full check list empty;
+  each listed on main). No test removed or changed.
+- Mapping: none (scx's own band rule; the pin has no such reading). Ledger keys: none.
+- sampled: none. retries: none. slow-downs: none (one addition per call). solidcore bugs: PF4839 (pin refuses).
+  pin-shape: none. forgone: none.
