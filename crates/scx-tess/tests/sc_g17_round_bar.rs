@@ -12,6 +12,7 @@
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath::{cos, sin_cos};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -24,7 +25,7 @@ const SEAM_ANGLE: f64 = 0.6131;
 const CURVED_FACE_BAND: f64 = 0.025;
 
 fn bar() -> Brep {
-    let (s, c) = SEAM_ANGLE.sin_cos();
+    let (s, c) = sin_cos(SEAM_ANGLE);
     let frame = Frame::new(
         Point3::ORIGIN,
         Vec3::new(0.0, 0.0, 1.0),
@@ -79,7 +80,7 @@ fn pick(body: &Brep, size: f64, o: Point3, d: Vec3) -> Point3 {
 fn the_bar_is_the_pins_size() {
     let body = bar();
     // Its vertices (on the seam) and quarter points span 2 r cos(seam) across x and y.
-    let across = 2.0 * 10.0 * SEAM_ANGLE.cos();
+    let across = 2.0 * 10.0 * cos(SEAM_ANGLE);
     let want = (2.0 * across * across + 40.0 * 40.0).sqrt();
     assert!(
         (body.span() - want).abs() < 1e-9,

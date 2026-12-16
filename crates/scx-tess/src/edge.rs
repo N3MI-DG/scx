@@ -1948,6 +1948,7 @@ mod sampled {
     use scx_curve::Curve;
     use scx_num::budget::Budget;
     use scx_num::cert::{Licence, Unproved};
+    use scx_num::fmath::{atan, tan};
     use scx_num::vector3d::Point3;
 
     use super::{Need, Piece, Plan, QUARTER_TURN, SAMPLED_DEPTH, SAMPLED_SEGMENTS};
@@ -2006,7 +2007,7 @@ mod sampled {
     /// pin's `solidcore_tess::mesher::edges::bisect_at`. From equal segments (four on a closed curve, as
     /// the pin's; two on an open edge, scx's floor for an edge; one on an open free curve, as the
     /// pin's `curve_points`), each is halved at the middle of its
-    /// parameters, depth first, until its chord is within the chord of the curve at its quarter
+    /// parameters (a circle's or ellipse's in the pin's own: [`PinConic`], PF4723), depth first, until its chord is within the chord of the curve at its quarter
     /// points and middle, no longer than `need`'s face and edge lengths, turns no more than the
     /// angle where it sags above the angle's floor, and spans at most a quarter turn (its two half
     /// chords' turn, doubled). The lengths are [`Need::sampled_len`], the pin's `edge_h`, not
@@ -2044,19 +2045,25 @@ mod sampled {
                 _ => 4,
             };
             let longest = need.sampled_len();
-            let t_at = |i: u32| lo + (hi - lo) * f64::from(i) / f64::from(initial);
+            // Segments are halved in the pin's parameter: a conic's rational one (each piece
+            // `0..1` of the whole edge), any other curve's own.
+            let conic = PinConic::of(lic, curve, lo, hi, initial == 4);
+            let (s_lo, s_hi) = if conic.is_some() {
+                (0.0, 1.0)
+            } else {
+                (lo, hi)
+            };
+            let at = |s: f64| conic.as_ref().map_or(s, |c| c.param(lic, s));
+            let point = |s: f64| curve.point(at(s));
+            let t_at = |i: u32| s_lo + (s_hi - s_lo) * f64::from(i) / f64::from(initial);
             let mut stack: Vec<Seg> = Vec::with_capacity(64);
             let mut pb = curve.point(hi);
             for i in (0..initial).rev() {
                 let a = t_at(i);
-                let pa = if i == 0 {
-                    curve.point(lo)
-                } else {
-                    curve.point(a)
-                };
+                let pa = if i == 0 { curve.point(lo) } else { point(a) };
                 stack.push(Seg {
                     a,
-                    b: if i + 1 == initial { hi } else { t_at(i + 1) },
+                    b: if i + 1 == initial { s_hi } else { t_at(i + 1) },
                     pa,
                     pb,
                     mid: None,
@@ -2069,11 +2076,8 @@ mod sampled {
             let judge = |sg: &Seg| {
                 let Seg { a, b, pa, pb, .. } = *sg;
                 let m = 0.5 * (a + b);
-                let pm = sg.mid.unwrap_or_else(|| curve.point(m));
-                let (q1, q3) = (
-                    curve.point(a + 0.25 * (b - a)),
-                    curve.point(a + 0.75 * (b - a)),
-                );
+                let pm = sg.mid.unwrap_or_else(|| point(m));
+                let (q1, q3) = (point(a + 0.25 * (b - a)), point(a + 0.75 * (b - a)));
                 let sag = [q1, pm, q3]
                     .iter()
                     .map(|&q| to_segment(q, pa, pb))
@@ -2111,8 +2115,8 @@ mod sampled {
                 ]
             };
             let piece = |sg: &Seg| Piece {
-                lo: sg.a,
-                hi: sg.b,
+                lo: at(sg.a),
+                hi: at(sg.b),
                 count: 1,
                 m2: 0.0,
                 kink: 0.0,
@@ -2145,6 +2149,70 @@ mod sampled {
             })
         })();
         Ok(lic.unproved(plan))
+    }
+
+    /// A circle's or ellipse's edge as the pin holds it (PF4723): the rational quadratic arcs of
+    /// its kernel's conic (`nurbs::crv_common::quadratic_arc_tol`), from the edge's start, of
+    /// equal turn: four on a closed edge, else one under 91 degrees, two under 181, three under
+    /// 271 and four past that (`conic_data`), on equal knot spans of `0..1`. On such an arc of
+    /// turn `delta` the parameter `s` lies at `delta / 2 + 2 atan(tan(delta / 4) (2 s - 1))`
+    /// from its start (the weights `1, cos(delta / 2), 1`). The pin halves an edge's segments in
+    /// this parameter (`mesher::edges::bisect_at`), so a circle's segments are longer near the
+    /// arcs' joints than at their middles (a closed r10 circle at chord 0.0462: 56, not 64).
+    /// An ellipse's arcs are its circle's scaled (`AngleType::Circle`): the same in its own
+    /// angle. Every other curve: none, halved in its own parameter.
+    #[derive(Clone, Copy)]
+    struct PinConic {
+        lo: f64,
+        hi: f64,
+        arcs: f64,
+        delta: f64,
+        tan_quarter: f64,
+    }
+
+    impl PinConic {
+        fn of(_lic: &Licence<'_>, curve: &Curve, lo: f64, hi: f64, closed: bool) -> Option<Self> {
+            if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+                return None;
+            }
+            let sweep = hi - lo;
+            if !(sweep.is_finite() && sweep > 0.0) {
+                return None;
+            }
+            let degrees = sweep.to_degrees();
+            let arcs: u32 = if closed || degrees >= 271.0 {
+                4
+            } else if degrees >= 181.0 {
+                3
+            } else if degrees >= 91.0 {
+                2
+            } else {
+                1
+            };
+            let delta = sweep / f64::from(arcs);
+            Some(Self {
+                lo,
+                hi,
+                arcs: f64::from(arcs),
+                delta,
+                tan_quarter: tan(0.25 * delta),
+            })
+        }
+
+        /// The curve's own parameter (its angle) at the pin's `s` in `0..1`; the ends exactly.
+        /// Under the Sample arm's licence.
+        fn param(&self, _lic: &Licence<'_>, s: f64) -> f64 {
+            if s <= 0.0 {
+                return self.lo;
+            }
+            if s >= 1.0 {
+                return self.hi;
+            }
+            let x = s * self.arcs;
+            let k = x.floor().min(self.arcs - 1.0);
+            let t = x - k;
+            self.lo + self.delta * (k + 0.5) + 2.0 * atan(self.tan_quarter * (2.0 * t - 1.0))
+        }
     }
 
     /// [`bisected`]'s segments for an edge that asks more than [`SAMPLED_SEGMENTS`]: every
@@ -3139,27 +3207,26 @@ mod tests {
 
     /// The pin's `circle_edges_are_within_tolerance_and_end_on_vertices` (`solidcore-tess`
     /// `mesher/edges.rs`), on the Sample arm (PF4335): a whole circle of radius 10, its faces
-    /// setting no size, is bisected from four quarters as the pin's, so its segments are four
-    /// times a power of two, every chord's middle within the chord of the circle; the polyline
-    /// starts and ends on the curve's own points. A line with no size is one segment.
+    /// setting no size, is bisected from four quarters as the pin's, every chord's middle
+    /// within the chord of the circle; the polyline starts and ends on the curve's own points.
+    /// The halving is in the pin's rational parameter (PF4723, `PinConic`), so the counts are
+    /// the pin's: 56 at SolidCraft's chord for a round bar of span 46.2 (each quarter 12
+    /// segments of a sixteenth and the two at its ends of an eighth, read off the pin's mesh),
+    /// and 32, 128 and 256 at 0.1, 0.01 and 0.001. A line with no size is one segment.
     #[test]
     fn a_sampled_circle_is_bisected_as_the_pins_within_the_chord() {
         let o = Point3::new(1.0, -2.0, 3.0);
-        for tol in [0.1, 0.01, 0.001] {
+        for (tol, pin) in [
+            (0.1, 32),
+            (0.01, 128),
+            (0.001, 256),
+            (0.046_207_431_275_754_725, 56),
+        ] {
             let s = run(&circle(10.0), 0.0, TWO_PI, &sampled_need(tol, 3)).unwrap();
-            let n = s.segments();
-            assert!(
-                n.is_multiple_of(4) && (n / 4).is_power_of_two(),
-                "{n} at {tol}"
-            );
             let poly = polyline(&circle(10.0), 0.0, TWO_PI, &s);
             assert!(circle_gap(o, 10.0, &poly) <= tol * 1.0001, "at {tol}");
             assert_eq!(s.owed(), Some(Owed::SampledEdgeChord));
-            // The pin's count: the fewest halvings whose middle sag holds the chord.
-            let k = (0_u32..30)
-                .find(|&k| 10.0 * (1.0 - cos(PI / f64::from(4_u32 << k))) <= tol)
-                .unwrap();
-            assert_eq!(n, 4_usize << k, "at {tol}");
+            assert_eq!(s.segments(), pin, "at {tol}");
         }
         let curve =
             Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(2.0, 0.0, 0.0)).unwrap());

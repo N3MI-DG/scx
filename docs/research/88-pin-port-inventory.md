@@ -130649,3 +130649,13 @@ Test: `display_plan::a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam` (bo
 **Tests.** `scx-tess` `sc_g17_round_bar`: the bar's span equals its closed form (`sqrt(2 (2 r cos 0.6131)^2 + h^2)` = 46.2), and a pick along +y at mid-height lies within 0.025 of the cylinder on the Prove display plan at that size.
 
 - retries: none. slow-downs: none (`extent` reads the same points as before; `span` is new, one pass over the edges). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4723 slice 2a as built (12-16, area-move-tess-1): circle edges bisected in the pin's parameter (Sample arm)
+
+**What differed.** On the round bar (r10 h40, size 46.2) the pin's display mesh has 56 segments round each circle, uneven: per quarter, twelve of about 5.6-5.9 degrees and two of 10.5 next to the quarter points. scx's Sample arm gave 64 even ones (Prove too, PF4652). The pin's edge holds its kernel's NURBS circle, and `mesher::edges::sample_edge_sized` bisects in that curve's parameter (`kernel::curve(edge.parameters())`), not in the angle.
+
+**Port.** `edge::sampled::PinConic`: the pin kernel's circle (`nurbs::crv_common::quadratic_arc_tol` via `conic_data`) is four rational quadratic arcs of equal turn on a closed edge, else one under 91 degrees, two under 181, three under 271 and four past that, on equal knot spans. On an arc of turn `d`, its parameter `s` lies at `d/2 + 2 atan(tan(d/4)(2s - 1))` from the arc's start (weights `1, cos(d/2), 1`). `sampled::bisected` halves a circle's or ellipse's segments in `s`, and reads the quarters and middle there; every other curve as before (bit for bit). The Prove arm is unchanged (closed-form dyadic counts, PF4652).
+
+**Tests.** `edge::tests::a_sampled_circle_is_bisected_as_the_pins_within_the_chord` now asserts the pin's counts: 32, 128 and 256 at chords 0.1, 0.01 and 0.001, and 56 at the bar's 0.0462 (read off the pin's mesh by a probe; it was asserting 4 * 2^k even, scx's own count).
+
+- retries: none. slow-downs: none expected (fewer or equal segments at display chords; one atan per point read). sampled: under the existing Owed::SampledEdgeChord. pin-shape: none. solidcore bugs: none. forgone: none.
