@@ -298,7 +298,7 @@ pub(super) fn build(
     draft: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<Drafted>, LocalError>,
 ) -> Result<Done<Drafted>, LocalError> {
     let gone: Vec<FaceId> = recesses.iter().flat_map(|r| [r.wall, r.floor]).collect();
-    let removed = crate::delete_faces(body, &gone, cx)?;
+    let removed = crate::delete::delete_once(body, &gone, cx)?;
     if let Some(&f) = faces.iter().find(|&&f| removed.body.face(f).is_none()) {
         return Err(LocalRefusal::NoFace(f).into());
     }
