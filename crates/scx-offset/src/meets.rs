@@ -228,7 +228,8 @@ pub(crate) fn keeps_normal(
 
 /// The pin's fold test of each asked NURBS face before anything past it is built (its
 /// `refuse_singular_or_folding_offset`, `offset_executive/p2.rs`, WR-718: run on each face as
-/// its offset surface is made, the first fold refusing), for every face [`meet_revolved`] does
+/// its offset surface is made, the first fold refusing, named by the least largest wall over
+/// it and the faces after it, #33649's `least_fold_of_faces`), for every face [`meet_revolved`] does
 /// not offset: [`crate::surface::fold_on`] over the face's own box, on the face's own part of
 /// it ([`OnFace`]), as [`meet_surface`]'s fit reads it. A fold is the same refusal the fit's
 /// fold check gives, found before [`keeps_normal`] reads any continuation and before any face
@@ -248,7 +249,7 @@ pub(crate) fn folds_first(
 ) -> Result<(), OffsetFacesError> {
     // perf: one more fold check per moved NURBS face on a shell that builds (the fit's own
     // check runs again in `meet_surface`), measured in docs/research/88 "PF4465 as built".
-    offsets_by(body, asks, stop, |face, along| {
+    crate::faces::offsets_naming_least_fold(body, asks, stop, |face, along| {
         if revolved.contains_key(&face.id())
             || !matches!(face.surface(), Surface::Nurbs(_))
             || along.mm() == 0.0

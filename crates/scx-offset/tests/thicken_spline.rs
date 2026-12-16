@@ -1094,3 +1094,65 @@ fn a_trough_thickens_unswept_under_sample_with_the_sweep_owed() {
         r => panic!("{:?}", r.map(|_| ())),
     }
 }
+
+/// Two disjoint parabolic strips in one sheet, of heights `heights`: the first at z 0 to 20,
+/// the second at z 40 to 60, each the quadratic Bézier (-10, 0), (0, 2 h), (10, 0) swept 20
+/// along z, `y = h (1 - x^2 / 100)`, whose apex radius is 50 / h. Its natural normal,
+/// x × z = -y, points towards the focus.
+fn two_parabola_sheet(heights: [f64; 2]) -> Brep {
+    let strips: Vec<Brep> = heights
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| {
+            let z = 40.0 * i as f64;
+            let row = |x: f64, y: f64| [[x, y, z], [x, y, z + 20.0]];
+            sheet_of(
+                2,
+                &[row(-10.0, 0.0), row(0.0, 2.0 * h), row(10.0, 0.0)],
+                None,
+            )
+        })
+        .collect();
+    let doc = Document::default();
+    scx_stitch::gather(
+        &strips.iter().collect::<Vec<_>>(),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The pin's #33649 (T-5017, `a_fold_names_the_least_wall_over_every_face`): a fold refusal
+/// names the least largest wall over every face the offset moves, not the first folding
+/// face's. Two strips fold at 11 towards their centres (apex radii 10 and 50 / 20 = 2.5): the
+/// refusal names the tighter strip and 2.5 whichever is found first; a wall of 3, under the
+/// first strip's 10, still folds the second; a wall of 2.4, under the bound named, builds.
+#[test]
+fn a_fold_names_the_least_wall_over_every_face() {
+    for heights in [[5.0, 20.0], [20.0, 5.0]] {
+        let sheet = two_parabola_sheet(heights);
+        assert_eq!(sheet.faces().len(), 2);
+        // the tighter strip: the one whose box reaches z 40 when it is the second
+        let tight_high = heights[1] > heights[0];
+        for t in [11.0, 3.0] {
+            match thick(&sheet, Thicken::Out(mm(t))) {
+                Err(OffsetError::Faces(OffsetFacesError::Face {
+                    face,
+                    cause:
+                        OffsetSurfaceError::Collapses {
+                            part: Part::Fold { .. },
+                            at,
+                            ..
+                        },
+                })) => {
+                    close(&format!("{heights:?} t{t}"), at.abs(), 2.5, 1e-3);
+                    let high = sheet.face(face).unwrap().bounding_box().unwrap().min().z > 30.0;
+                    assert_eq!(high, tight_high, "{heights:?} t{t}");
+                }
+                r => panic!("{heights:?} t{t}: {:?}", r.map(|_| ())),
+            }
+        }
+        let thick24 = thick(&sheet, Thicken::Out(mm(2.4)));
+        assert!(thick24.is_ok(), "{heights:?} t2.4: {:?}", thick24.err());
+    }
+}

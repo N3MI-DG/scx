@@ -9,7 +9,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_surface::Surface;
 
-use crate::error::{OffsetFacesError, OffsetSurfaceError};
+use crate::error::{OffsetFacesError, OffsetSurfaceError, Part};
 use crate::surface::{SurfaceOffset, offset_over};
 
 /// One face's offset.
@@ -78,6 +78,28 @@ pub(crate) fn offsets_by<T>(
     body: &Brep,
     asks: &[(FaceId, Length)],
     stop: &Stop,
+    make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
+) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
+    offsets_naming(body, asks, stop, false, make)
+}
+
+/// [`offsets_by`], where a face's fold refuses, naming the least largest wall over that face
+/// and the faces after it ([`least_fold`], the pin's #33649): for the fold check run before
+/// an offset is built (`crate::meets::folds_first`).
+pub(crate) fn offsets_naming_least_fold<T>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    stop: &Stop,
+    make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
+) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
+    offsets_naming(body, asks, stop, true, make)
+}
+
+fn offsets_naming<T>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    stop: &Stop,
+    least: bool,
     mut make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
 ) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
     let mut seen = BTreeSet::new();
@@ -96,12 +118,59 @@ pub(crate) fn offsets_by<T>(
         faces.push((face, distance, along));
     }
     let mut made = Vec::with_capacity(faces.len());
-    for (face, distance, along) in faces {
+    for (i, &(face, distance, along)) in faces.iter().enumerate() {
         stop.check().map_err(|_| OffsetFacesError::Stopped)?;
         let id = face.id();
-        let offset =
-            make(face, along).map_err(|cause| OffsetFacesError::Face { face: id, cause })?;
-        made.push((id, distance, along, offset));
+        match make(face, along) {
+            Ok(offset) => made.push((id, distance, along, offset)),
+            Err(cause) if !least => return Err(OffsetFacesError::Face { face: id, cause }),
+            Err(cause) => {
+                let rest = faces.get(i + 1..).unwrap_or_default();
+                return Err(least_fold(id, cause, rest, stop, &mut make));
+            }
+        }
     }
     Ok(made)
+}
+
+/// The refusal of face `id`'s offset (`cause`), where it folds, named by the least largest
+/// wall over every face asked, not only `id`'s (the pin's `least_fold_of_faces`, #33649,
+/// T-5017): the first face found folding is not always the one that curves tightest (two
+/// strips of apex radii 10 and 2.5, found in that order: a wall of 3 is under the first's 10
+/// and still folds the second). The faces before `id` made their offsets at this distance,
+/// so none of them folds below it: only the faces after it (`rest`) are made, in order, the
+/// first of equals kept. A face of `rest` refused for any other reason is passed over (it
+/// would be refused for its own); any other refusal of `id` is returned as it is.
+// perf: on the fold refusal path only, every later face's offset is made once more (the pin
+// tests them beside one another; scx serially, core crates serial).
+fn least_fold<T>(
+    id: FaceId,
+    cause: OffsetSurfaceError,
+    rest: &[(Face<'_>, Length, Length)],
+    stop: &Stop,
+    make: &mut impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
+) -> OffsetFacesError {
+    let fold_wall = |c: &OffsetSurfaceError| match c {
+        OffsetSurfaceError::Collapses {
+            part: Part::Fold { .. },
+            at,
+            ..
+        } => Some(at.abs()),
+        _ => None,
+    };
+    let Some(mut least) = fold_wall(&cause) else {
+        return OffsetFacesError::Face { face: id, cause };
+    };
+    let (mut face, mut cause) = (id, cause);
+    for &(f, _, along) in rest {
+        if stop.check().is_err() {
+            return OffsetFacesError::Stopped;
+        }
+        if let Err(c) = make(f, along) {
+            if let Some(wall) = fold_wall(&c).filter(|&w| w < least) {
+                (least, face, cause) = (wall, f.id(), c);
+            }
+        }
+    }
+    OffsetFacesError::Face { face, cause }
 }
