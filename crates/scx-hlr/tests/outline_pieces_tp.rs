@@ -109,3 +109,61 @@ fn arcs_over_opposite_parts_of_a_circle_are_both_kept() {
     let four: Vec<Image2> = (0..4).map(|k| quarter(f64::from(k) * h)).collect();
     assert_eq!(drop_coincident(four, 1e-9).len(), 4);
 }
+
+/// The pin's spline rule (#19386, #19428): a Bézier given twice is drawn once, its points
+/// within the tolerance; a polynomial one run the other way is the same curve and drawn once
+/// too; a rational one run the other way, or one with other weights, is kept twice, as the pin
+/// keeps a spline with its own knots and weights.
+#[test]
+fn a_bezier_given_twice_or_a_polynomial_one_run_the_other_way_is_drawn_once() {
+    let pts = vec![
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 2.0),
+        Point2::new(3.0, -1.0),
+        Point2::new(4.0, 0.5),
+    ];
+    let bezier = |points: Vec<Point2>, weights: Vec<f64>| Image2::Bezier { points, weights };
+    let back: Vec<Point2> = pts.iter().rev().copied().collect();
+    let cubic = bezier(pts.clone(), vec![1.0; 4]);
+    assert_eq!(
+        drop_coincident(vec![cubic.clone(), cubic.clone()], 1e-9).len(),
+        1
+    );
+    // Within the tolerance of every point: the same piece.
+    let nudged: Vec<Point2> = pts.iter().map(|p| Point2::new(p.x + 5e-10, p.y)).collect();
+    let once = drop_coincident(vec![cubic.clone(), bezier(nudged, vec![1.0; 4])], 1e-9);
+    assert_eq!(once, vec![cubic.clone()]);
+    // Run the other way: one curve, the first given kept.
+    let once = drop_coincident(
+        vec![cubic.clone(), bezier(back.clone(), vec![1.0; 4])],
+        1e-9,
+    );
+    assert_eq!(once, vec![cubic.clone()]);
+    // Farther than the tolerance at one point: two pieces.
+    let mut moved = pts.clone();
+    moved[1] = Point2::new(1.0, 2.0 + 1e-6);
+    assert_eq!(
+        drop_coincident(vec![cubic.clone(), bezier(moved, vec![1.0; 4])], 1e-9).len(),
+        2
+    );
+    // Rational: the same weights the same way is one piece; run the other way (its weights
+    // reversed too) the pin keeps both, and so does this; other weights are another curve.
+    let w = vec![1.0, 2.0, 0.5, 1.0];
+    let rational = bezier(pts.clone(), w.clone());
+    assert_eq!(
+        drop_coincident(vec![rational.clone(), rational.clone()], 1e-9).len(),
+        1
+    );
+    let w_back: Vec<f64> = w.iter().rev().copied().collect();
+    assert_eq!(
+        drop_coincident(vec![rational.clone(), bezier(back, w_back)], 1e-9).len(),
+        2
+    );
+    assert_eq!(
+        drop_coincident(vec![rational, cubic.clone()], 1e-9).len(),
+        2
+    );
+    // Another degree is another piece.
+    let quadratic = bezier(pts[..3].to_vec(), vec![1.0; 3]);
+    assert_eq!(drop_coincident(vec![cubic, quadratic], 1e-9).len(), 2);
+}

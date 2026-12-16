@@ -1645,6 +1645,15 @@ impl Grids {
         }
     }
 
+    /// How a planar face is filled ([`crate::face::PlaneFill`]): a sampled display plan's
+    /// way, the pin's flat fill, else its boundary alone.
+    pub(crate) fn plane_fill(&self) -> crate::face::PlaneFill {
+        match self.quality {
+            Quality::Sampled => crate::face::PlaneFill::Flat,
+            Quality::Proved => crate::face::PlaneFill::Boundary,
+        }
+    }
+
     /// The mode the body's NURBS edges are held to the chord under.
     pub(crate) const fn edges(&self) -> Proofs {
         self.edges

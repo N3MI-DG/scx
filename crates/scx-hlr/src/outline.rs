@@ -719,11 +719,17 @@ impl Outline {
 }
 
 /// `curves` with coincident pieces drawn once (within `tol`, in mm on the screen): lines on
-/// one line become the stretches they cover together; any other piece given twice (equal,
-/// or a conic run the other way) is kept once. Lines come first, then the rest in order.
+/// one line become the stretches they cover together; any other piece given twice is kept
+/// once: a conic with the same apex and weight, either way round; a Bézier with the same
+/// weights and its points within `tol`, and a polynomial one (every weight equal) also the
+/// other way round. Lines come first, then the rest in order.
 ///
 /// An outline seen square to a face meets several edges on one line or circle: a hole's rim
 /// seen edge-on along a plate's edge, a boss's rim on its foot.
+///
+/// The pin's `drop_coincident` (solidcore-kernel `eval/outline/pieces.rs`): its spline arm
+/// takes a spline the other way round only when it is uniform (no knots or weights of its
+/// own), so a rational Bézier run the other way is kept twice here as there.
 #[must_use]
 pub fn drop_coincident(curves: Vec<Curve2>, tol: f64) -> Vec<Curve2> {
     let near = |a: Point2, b: Point2| (a - b).length() <= tol;
@@ -747,6 +753,23 @@ pub fn drop_coincident(curves: Vec<Curve2>, tol: f64) -> Vec<Curve2> {
                 && ((near(*start, *s2) && near(*end, *e2))
                     || (near(*start, *e2) && near(*end, *s2)))
         }
+        (
+            Curve2::Bezier { points, weights },
+            Curve2::Bezier {
+                points: p2,
+                weights: w2,
+            },
+        ) => {
+            let polynomial = weights.windows(2).all(|w| w.first() == w.get(1));
+            points.len() == p2.len()
+                && weights == w2
+                && (points.iter().zip(p2).all(|(p, q)| near(*p, *q))
+                    || (polynomial
+                        && points
+                            .iter()
+                            .zip(p2.iter().rev())
+                            .all(|(p, q)| near(*p, *q))))
+        }
         _ => false,
     };
     let mut lines: Vec<(Point2, Point2)> = Vec::new();
@@ -754,7 +777,7 @@ pub fn drop_coincident(curves: Vec<Curve2>, tol: f64) -> Vec<Curve2> {
     for c in curves {
         match c {
             Curve2::Line { start, end } => lines.push((start, end)),
-            c if others.iter().any(|o| duplicate(o, &c) || *o == c) => {}
+            c if others.iter().any(|o| duplicate(o, &c)) => {}
             c => others.push(c),
         }
     }

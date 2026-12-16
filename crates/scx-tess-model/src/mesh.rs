@@ -142,7 +142,9 @@ pub struct EdgePolyline {
     /// The edge.
     pub edge: EdgeIndex,
     /// The point indices, start vertex to end vertex in the edge's own sense; a closed edge
-    /// starts and ends at the same index; a collapsed edge is its vertex twice. A straight edge
+    /// starts and ends at the same index; a collapsed edge (a pole's or an apex's) is its
+    /// vertex twice in a certified mesh, and has no polyline in a display mesh, where it is
+    /// not drawn (the pin's plan; it stays in the body's topology). A straight edge
     /// another one runs back along has that one's end vertex inside it, and the two share the
     /// points between.
     pub points: Vec<u32>,
