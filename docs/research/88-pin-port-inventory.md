@@ -130893,3 +130893,23 @@ curve (it alternated, leaving runs of the two curves that did not meet: Intersec
   row PF4770 (X).
 - [42] (PF4747): adapter-only (coordinator ruling A 12-16). scx opens the mouth (PF2786) where the pin keeps the pinch.
   Test scx-boolean `mouth_at_walls_end`. SolidCraft item in swap-time-solidcraft.md "sc-911 G26 [42]".
+
+## PF4772 (PF4722 unit move 2 slice 2) as built (12-16, area-move-hlr-slice2): drop_coincident's spline rule in scx-hlr
+
+- `scx_hlr::outline::drop_coincident` now carries the pin's spline arm (solidcore-kernel `eval/outline/pieces.rs`
+  `drop_coincident`, pin #19386 and #19428) on `Curve2::Bezier`: a Bézier is a duplicate of one kept before when its
+  weights are equal and every point lies within `tol` of the other's, and a polynomial one (every weight equal, the
+  pin's uniform spline with no knots or weights of its own) also when run the other way round. Before, scx dropped
+  only an exactly equal Bézier, so a polynomial piece given twice the other way round was drawn twice.
+- The exact-equality fallback is gone: every kind but a line now goes through the one duplicate test, as in the pin.
+- Kept as the pin: a rational Bézier run the other way (points and weights reversed) is the same curve but is kept
+  twice. The pin's Circle, Arc and Ellipse arms have no counterpart: scx-hlr images are lines, conics and Béziers.
+- `conic_spans`: no change. `scx_planar::tidy::conic_spans` (PF4602) already cuts a rational spline with double
+  knots, and `Curve2` has no spline piece type, so the caller cuts it before the tidies.
+- SolidCraft-on-scx forwards its `drop_coincident` to this function unchanged (kernel `route/projection.rs`), so no
+  adapter change.
+- Tests: scx-hlr `outline_pieces_tp::a_bezier_given_twice_or_a_polynomial_one_run_the_other_way_is_drawn_once`
+  (twice, within tolerance, reversed polynomial, a point moved past tolerance, rational same and reversed, other
+  weights, other degree). The pin PRs' tests are SolidCraft session tests (a tilted whole-body projection), not portable
+  to the kernel; the pin's `lines_on_one_line_and_repeated_pieces_are_drawn_once` is covered by scx-hlr
+  `outline.rs` tests already.
