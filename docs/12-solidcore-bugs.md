@@ -296,6 +296,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 - [`countersink-on-tangent-plane-sub-res-wall-silent`](#countersink-on-tangent-plane-sub-res-wall-silent): a countersunk hole sketched a hair inside a large cylinder's side leaves a wall thinner than the resolution over its rim with no warning.
 - [`law-round-closed-shell-invalid`](#law-round-closed-shell-invalid): a closed inward shell of a cone whose rim has a varying rolling-ball law round gives the right volume in a body that fails solidcore's own check.
+- [`law-round-shell-wall-folds`](#law-round-shell-wall-folds): a closed inward shell thicker than a varying rim round's least radius is refused, where the cavity is sharp there.
+- [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 
@@ -4114,6 +4116,29 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 7560.569773965774, the closed form to 1e-9, class Solid (the grown hole breaks through the side, `scx_offset::breakthrough`).
 - Row: PF4854 (beyond pin on that row's case).
 - Evidence: research 88, "PF4854 as built (12-16, area-offset-breakthrough-1)".
+
+### `law-round-shell-wall-folds`
+
+**A closed inward shell thicker than a varying rim round's least radius is refused (`WallFolds`), where the true cavity is sharp there.**
+
+- Input: the cone of `law-round-closed-shell-invalid` (r 2 at z 0 to r 1 at z 3), its top rim rounded by the degree-1 rolling-ball law 0.08 / 0.28 / 0.08 (knots 0 0 0.5 1 1) from the rim's vertex, shelled 0.12 inward with no face open. Also the law 0.06 / 0.10 / 0.06, under the wall all round.
+- Truth: the inward offset of a rolling-ball round is the round about the same ball centres at the law less the wall; where that is zero or less the ball is gone and the moved top and side meet at a sharp edge (a constant round of `r <= t` likewise). Rounded solid 21.970048126, cavity 16.965552792, hollow 5.004495334 (meridian-section integrals, balls of no radius dropped, 1e-9). Under the wall all round the cavity is the moved frustum, 16.969267602 in closed form, hollow 5.017965314.
+- solidcore (pin 22d4cd3e4c, `shell_with` under `Contract::Closed`, release probe): refused `WallFolds { largest: 0.08 }` and `WallFolds { largest: 0.06 }`.
+- scx: 5.0044953339 and 5.0179653140 in two shells (Prove), Full check clean; the cavity's round runs to zero where the law meets the wall and its rim is sharp beyond (`crates/scx-offset/tests/closed_shell_no_cavity.rs`).
+- Row: none (scx gives the right answer, built in PF4879).
+- Evidence: research 88, "PF4879 as built (12-16, area-law-collapse-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `law-round-low-at-vertex-refused`
+
+**A varying rolling-ball round on a closed rim whose law falls halfway round and rises back to the rim's vertex is refused.**
+
+- Input: the same cone, its top rim rounded by the law 0.28 / 0.08 / 0.28 (knots 0 0 0.5 1 1) from the rim's vertex: the mirror in angle of 0.08 / 0.28 / 0.08, which the pin rounds.
+- Truth: the round of 0.08 / 0.28 / 0.08 turned half a turn about the axis: 21.970048126.
+- solidcore (pin 22d4cd3e4c, `fillet_variable_from`): refused `LawCornerWhereItCloses`, cause `BlendFailed` (`stage_failed: a law corner piece has no face`).
+- scx: rounds it, 21.9700481 (Prove), and shells it as the case above.
+- Row: none (scx gives the right answer, built in PF4879).
+- Evidence: research 88, "PF4879 as built (12-16, area-law-collapse-1)".
 - Seen: pin 22d4cd3e4c.
 
 ### `hair-wedge-just-over-resolution-empty`
@@ -4171,4 +4196,27 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 22d4cd3e4c, release probe of `smlib_sweep`): builds every such case, its check `Valid`, its volume as the unfolded `pi r^2 L a` (433.9065 for `rho` 4, theta 50, `q` 0.999). It has no fold check on its curve sweep.
 - scx: refuses `Crossing` by the certified fold rule (correct). The same disc leaning out of the path's plane (`Y`) does not fold there (it folds only at `kappa r = 1`) and both build it (PF4865).
 - Row: none.
+- Seen: pin 22d4cd3e4c.
+
+### `coil-cut-rim-end-off-on-net-walls`
+
+**A rod cut by a coil: the rim the coil cuts on the rod's end crosses the rod's circle 3.08e-3 mm from the exact crossing, because SolidCraft gives solidcore the coil's walls as nets within a ten-thousandth of the pitch.**
+
+- Input: SolidCraft G35 [134] (`a_design_saved_with_two_projected_coil_rims_keeps_its_picked_profiles`): a rod r 6.5, 90 long, less two coils (a circle r 10.5 centred 12 from the axis, pitch 80, 2 turns, the second half a turn on); the rims on the rod's end z = 0.
+- Truth: the rim ends on the r 6.5 circle at the angle 2 pi sqrt(10.5^2 - 5.5^2) / 80 = 0.7024815 rad, (4.9610680, 4.1997386) (closed form: at z = 0 the tube's section is the coil's circle carried back along the helix).
+- solidcore (pin 22d4cd3e4c, release probe): with SolidCraft's wall tolerance pitch * 1e-4 = 8e-3 (`smlib_sweeps.rs` `screw`), (4.9630595, 4.1973850), 3.08e-3 off; 109 controls, 36 Hermite spans. The same probe with the walls within 1e-4 ends 3.6e-5 off, within 1e-6 at (4.9610679, 4.1997388), 1.1e-6 off (121 controls). So the error is the nets' tolerance, not the march. SolidCraft's saved designs hold this rim, knot for knot.
+- scx: exact screw walls; the rim ends within 2e-6 of the closed form under every proofs mode (PF4809, 136 controls under Sample).
+- Row: PF4926 (tier L): return to the exact crossing once the swap path matches the pin here (Brett 12-16 on D7: match the pin for now, record the exactness loss for later; PF4925).
+- Evidence: research 88, "PF4809 as built (12-16, area-coil-rim-fit-1)"; PF4925 hand-back (coil-rim-fit-2) for the tolerance runs.
+
+### `profile-crossing-skips-cubics`
+
+**solidcore's profile self-crossing check never looks at a pair that is not two lines or arcs, so two crossing cubics of one loop are not seen.**
+
+- Input: a closed loop whose sides include two cubic segments that cross each other, for example `x = 3t, y = 6t(1-t)(1-2t)` and its mirror in the x axis, which cross at (1.5, 0) between their shared ends.
+- Truth (closed form): the two cubics cross once at t = 1/2 on both (transversally: slopes -3 and 3), besides meeting at their shared ends.
+- solidcore (pin 22d4cd3e4c): `prism::profile::crossing::meets` returns no candidates for any pair that is not line/line, line/arc or arc/arc (`_ => Vec::new()`), so `loop_crosses` reports no crossing for the loop; only an end of one side within the tolerance of the other is seen.
+- scx: `scx_planar::crossings` isolates two Beziers (and a Bezier and a flat conic) certified: the crossing at t = 1/2 is one simple meet, the shared ends exact corners (PF4894).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4894 as built (12-16, area-cubic-cross-1)".
 - Seen: pin 22d4cd3e4c.

@@ -132968,6 +132968,23 @@ The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's 
   `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
   carried bug).
 
+## PF4759 as built (12-16, area-move-blendsolve-7): a round ending under a taller wall is the pin's before its executives judge it
+
+Case 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc #5 was refused under Sample (`blend_too_large`,
+`InsertError::IntoMaterial`); Prove and the pin both build it. The pin never asks its executives about the round:
+`solidcore_ops::blend::wall_carried_down::round_ending_under_a_wall` runs first, and where one radius holds across the
+picks, `may_apply` holds and `plan` finds the wall, it builds `B - (R \ P)` itself. Its executives then see only local
+models, where the face the rail runs on is the frame's top with the disc still on it, so the rail fits. scx builds the
+same round in the crease trim (`crease::turned_end_wall`, PF3898), but its sampled rails judgement (`off_judge`, the
+pin's executive `rails_fit_their_faces_with_crossings_with_ops` and `choose_cliff_overflow`) reads the real body. The
+arc's rail is off the arm's top at every station, nearest the cylinder's concave foot, so it answered IntoMaterial.
+
+Built: `scx_blend::carried_down::may_hold`, the pin's dispatch test in scx shape: the sizes all one round radius,
+`may_apply` (`chain_of`'s ends, `leaves_alongside`, `same_way`, `far_vertex`) and `ground_of` (with `upright`). Where it
+holds, `off_judge` leaves an IntoMaterial reading to the build (`None`), as the pin leaves the round to its own builder.
+Not ported: the rest of `plan` (`tangent_end`, `runs_under`, `goes_on`), so where the gate holds and the pin's plan
+does not, the pin's executives refuse what scx's build decides. Test: `wall_carried_down.rs`
+`a_round_under_a_taller_wall_builds_under_every_proofs_mode` (Prove, Defer, Sample at the closed form, 1e-6).
 ## PF4890 as built (12-16): the step round of pin #30837 (area-step-round-1 slice 1)
 
 - **Case.** Pin #30837's Delete Face tests build a pocket + slot block, R5 on the slot's floor edge (its
@@ -133209,3 +133226,49 @@ These are the least of 3 runs, with the load subtracted. The counts vary by abou
 
 - The cases already built cost no more than before: the guard reads the narrower spread.
 - The newly built cases cost 2.3-2.6x the pin. That is the same ratio as the skin route's existing builds (3.0x on the `Z` hairpin), so it is the skin route's own cost, not this change: row PF4917.
+## PR15 as built (12-16, area-pr15-land-1): outside PR #15 by @jyviko, band closed forms and certified mitre nets
+
+Landed from tangency-labs/scx PR #15 (three commits by @jyviko, rebased, kept as written; summary in the PR body): `touch::straight_band_clear` reads a straight band as the strip of its stations, and the new `touch::reach_band_clear` reads a band of lines and circles by its reach, so a pair either proves clear owes no `RailBand`; the rounds at a mitre of two net rounds go through the `TurnNet` fork like every other turn mitre's nets, and `Owed::MitreNet` (code 8) is removed with `NetBy::MitreSampled` and `turn::round_mitre`.
+
+- Vetting, correctness. Each step of both proofs was checked against `rail_in_band`: an inside point's nearest rail point is strictly inside the kept part (the #24996 skip comes before both branches), `|p - r| < 2 |e - r|` beside the edge and `|p - r| <` the end's distance to the band's line past it, and the chord test `(p - r)·(q - a) > 0` gives the behind bound; the reach's `W` is an upper bound (min over run edges of a box's farthest distance), its distances to the run lower bounds (whole circles, infinite lines). New guard `touch::tests::the_band_closed_forms_clear_no_rail_the_dense_samples_find_inside`: 360 random line and arc rails (in and off the plane) about a straight band, a slanted one and a tube's round band; every rail either form clears is read at 64 pieces by the band test and has no point inside; each form both clears and leaves at least 20 (passed on CI).
+- Vetting, cost. The forms first ran their box halving to full depth on rails they could not prove, before the samples: Sample op 854 disc rims 0.131 to 0.138G, 12342 0.006 to 0.009G. Our commit reads a box's middle point before halving it and the reach at 17 points of each rail first; one halving loop (`halves_clear`) serves both. Op only, instructions:u, release, Sample, main 97eb4c7b29 / branch / pin: 1191 tube top 0.034 / 0.031 / 0.454; 23831 #8 0.336 / 0.336 / 3.769; 854 0.131 / 0.131 / 0.572; 12342 0.006 / 0.006 / 0.062; 1080 r7 0.111 / 0.111 / 0.174; 3779 #3 1.559 / 1.559 / 5.092; 12034 #0 1.538 / 1.538 / 36.761. Prove (the certified nets, Prove arm only): 3779 #3 4.094 / 4.237 / 5.093; 12034 #0 4.901 / 16.037 / 36.764 (3.3x main, under the pin).
+- Since the PR's base, main moved: the window rim round at d 0.2 owes `RailMeetings` on its certified nets (main owed `MitreNet`; same rank); the other 23 `MitreNet` rows and the 10 `RailBand` rows move as the PR says.
+- retries: none. slow-downs: Prove only, 12034 #0 +11.1G (certified nets where main fitted the sampled net under every mode); Sample none. sampled: RailBand site unchanged (pending, fewer cases), MitreNet site removed. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4879 as built (12-16, area-law-collapse-1): a law round under the wall collapses to a sharp edge there
+
+Follows PF4819. A closed inward shell of a law round whose law drops to the wall `s0 d` or below somewhere was refused `BlendWhy::Size` before any Boolean. Beyond the pin for the row's own cases (12-16 rule): the pin refuses the shell `WallFolds` (docs/12 `law-round-shell-wall-folds`), and cannot round the law 0.28 / 0.08 / 0.28 at all (`law-round-low-at-vertex-refused`). Recipe: none ported; the design is scx's own.
+
+**As built.**
+- `scx_offset::law_wall` (new): the law less the wall as Bernstein pieces over shares of its run. `stretches` finds where it is above zero: each piece's roots by subdivision of its control values (no more roots than sign changes), each bisected to the last bit; each stretch's law is its pieces cut there by de Casteljau, exactly zero at the cuts. On a closed edge a stretch to the law's end runs on into one from its start.
+- `blends::law_round` returns `Again`: `Whole` (above zero all along: PF4819's law, the same arithmetic as before), `Stretches` (above zero on some stretches), `Gone` (nowhere above zero: pieces and balls go `Route::Exact(None)`, the moved edge left sharp, as a constant round of `r <= s0 d`). A closed law that only touches zero at its vertex (a round running to zero at both ends of one vertex) stays `BlendWhy::Size`.
+- `follow` → `stretch_asks`: after `law_stations_kept` (unchanged), the moved closed rim is cut (`scx_local::split_edge`) where each stretch ends, mapped the edge's way (reversed where it runs against the spine), and each stretch is asked on its piece(s): a law zero at both ends, its round closing to a point on the edge (scx-blend's zero ends, PF535). A stretch through the rim's vertex is one ask on the two pieces either side, the law `placed` on each by the edge's parameter.
+- Why it is the truth: a ball of radius `r - s0 d <= 0` at a centre `r` off each support lies on the moved supports' meet; the cavity is the erosion, sharp where the ball is gone. Near a zero the envelope's characteristic circles lean towards the zero by `ρ ρ'`, never past it, so the round ends exactly where the law meets the wall.
+
+**Truth.** Meridian-section integrals (PF4819's script, balls of no radius dropped, the angle integral split where `r = t`), converged to 1e-9: law 0.08/0.28/0.08 (and 0.28/0.08/0.28) at 0.12: solid 21.970048126, cavity 16.965552792, hollow 5.004495334. Law 0.06/0.10/0.06: solid 21.987232916, cavity 16.969267602 (= the moved frustum's closed form `π ∫ ((6 - t√10 - z)/3)² dz`), hollow 5.017965314.
+
+**Results** (release probe): 0.08/0.28/0.08 Prove 5.0044953339, Sample 5.0044939378; 0.28/0.08/0.28 the same; 0.06/0.10/0.06 Prove 5.0179653140, Sample 5.0179646080. Two shells, Full check: no findings (undecided only the input round's crease pairs). Sample's figures carry the input round's sampled error (rounded solid 1.6e-6 under truth in Sample).
+
+**Cost** (release probe, taskset one core, instructions:u summed over both core types, op only = shell run minus round-only run, best of 3):
+
+| case | before (main) | Sample | Prove | pin |
+|---|---|---|---|---|
+| law 0.08/0.28/0.08, shell -0.12 | refused `BlendWhy::Size`, before any Boolean | 18.92G | 117.65G | refused `WallFolds`, 1.70G |
+| law 0.06/0.10/0.06, shell -0.12 | refused `BlendWhy::Size` | 0.167G | 0.390G | refused `WallFolds`, 3.79G |
+| law 0.14/0.28/0.14 (PF4819, unchanged path) | 11.67G / 64.36G on this branch | 11.67G | 64.36G | 214.07G |
+
+- Tests: `closed_shell_no_cavity.rs`: `a_closed_shell_of_a_cone_whose_rim_law_dips_under_the_wall_is_sharp_there` (both laws: truth volume, two shells, no findings, wall and cavity points at the law's least (sharp) and most (rounded)), `a_closed_shell_of_a_cone_whose_rim_law_stays_under_the_wall_has_a_sharp_cavity` (closed form, three cavity faces, stations). Unit tests in `law_wall`: one stretch zero at its cuts, a stretch through a closed edge's start (two on an open edge), none under / whole above, a cubic's root and de Casteljau cuts.
+- retries: none. sampled: none new. slow-downs: none for bodies without a law round under the wall; the root search is a few dozen polynomial evaluations per law piece. pin-shape: none. solidcore bugs: `law-round-shell-wall-folds`, `law-round-low-at-vertex-refused`. forgone: none.
+- Open: an open law edge stays refused (`law_stations_kept` needs a closed moved edge); a law that only touches the wall at a point inside the run gives two stretches meeting at one vertex, which scx-blend refuses unless their rails are proved apart.
+
+
+## PF4894 as built (12-16, area-cubic-cross-1): crossings of two Bezier curves, certified
+
+`scx_planar::crossings` no longer answers `Pending::BezierPair` for two Beziers or a Bezier and a flat conic arc: `cross::pair` isolates them on both parameters at once, `G(s, t) = W_b(t) N_a(s) - W_a(s) N_b(t)`.
+- Exact shared ends are exact meets (multiplicity 1 at a corner, 2 at a tangent end, exact when the two end curvatures are certified different).
+- Shared stretches (polynomial pairs): each curve's ends located on the other by halving plus Gauss-Newton, then the candidate restrictions compared, lower degree raised: control points within the resolution make every point of the stretch within it of both (an `Overlap`).
+- Pairs of ranges: dropped when the control-point boxes are apart or the Krawczyk operator over the pair widened by an eighth misses it; one simple crossing, narrowed by the operator, when it lies inside. Leaves (both images within the resolution) joined to an exact meet or a stretch belong to it; any other group of leaves (a touch inside both ranges, a near miss closer than the resolution) is `Undecided` for now.
+- Two Beziers with all control points exactly on one line stay `Pending::BezierPair` (two parametrisations of one segment differ; the restriction compare cannot see their stretch). Two flat conics stay `Pending::FlatPair`.
+- Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
+- Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
+- Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.

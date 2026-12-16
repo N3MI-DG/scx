@@ -24,7 +24,6 @@ use scx_check::{Class, Scope};
 use scx_make::{Span, extrude_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -105,16 +104,14 @@ fn a_teardrop_rim_round_meets_itself_on_a_mitre() {
             section: Section::Circle,
         }];
         let done = blend(&body, &asks, &mut cx).unwrap().done;
-        // the two nets' mitre is sampled as the pin builds it (`Owed::MitreNet`), and nothing
-        // else is owed: no retry
+        // the two rounds' nets beside their mitre are certified, and nothing is owed: no
+        // sampled net, no retry
         assert!(
-            !done.report.warnings.is_empty()
-                && done.report.warnings.iter().all(|w| matches!(
-                    w.kind,
-                    WarningKind::Sampled {
-                        owed: Owed::MitreNet
-                    }
-                )),
+            !done
+                .report
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, WarningKind::Sampled { .. })),
             "r {r}: {:?}",
             done.report.warnings
         );

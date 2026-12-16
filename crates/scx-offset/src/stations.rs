@@ -25,6 +25,7 @@ use scx_curve::{Curve, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -150,7 +151,11 @@ pub(crate) fn station_meet(
 
 /// A source edge's faces `[(surface, pcurve); 2]` moved `h` along their natural normals at the
 /// edge's parameter `t`: each face's move there.
-fn faces_moved(faces: [(&Surface, &scx_curve::Curve2); 2], h: f64, t: f64) -> Option<(Vec3, Vec3)> {
+pub(crate) fn faces_moved(
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    h: f64,
+    t: f64,
+) -> Option<(Vec3, Vec3)> {
     let [(sa, pa), (sb, pb)] = faces;
     let side = [Approach::Above; 2];
     let na = sa.normal(pa.point(t), side)?.as_vec() * h;
@@ -158,37 +163,182 @@ fn faces_moved(faces: [(&Surface, &scx_curve::Curve2); 2], h: f64, t: f64) -> Op
     Some((na, nb))
 }
 
+/// The most halvings a piece of an edge takes in [`parting`]: a centred form's slack falls
+/// with the square of the piece's width, so 26 halvings take it `4^-26 = 2^-52` below the
+/// first enclosure's, to the rounding of the normals it is read from.
+const PARTING_SPLITS: u32 = 26;
+
+/// How the two faces of an edge part across it once moved ([`parting`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Parting {
+    /// The moves are proved within the zone of each other at every point of the edge.
+    pub(crate) smooth: bool,
+    /// An upper bound of how far they part over the edge.
+    pub(crate) widest: f64,
+    /// Every point's moves are proved within the pin's tangent sector
+    /// ([`crate::smooth::near_tangent`]).
+    pub(crate) sector: bool,
+}
+
 /// How far the two faces of an edge `(curve, interval)`, each moved `reach` along its natural
-/// normal, part across it, the widest where it is read (row `PF4144`): at the edge's breaks
-/// ([`moved_breaks`]: its knots, its pcurves' and the faces' knot lines crossed) and at the
-/// middles of the spans between them, where a smooth join of two patches that agrees at its
-/// ends and middle may part (SolidCraft's Forms box: patches near G1 only, their normals up to
-/// 1.9e-3 rad apart beside the ends). Sampled at the stations the meet would be fitted on (the
-/// spans' ends and middles), as [`tangent_start`] reads a stretch: a parting between them is
-/// not seen, so an edge read smooth from it, or a crease, owes [`Owed::PartingSamples`] (row
-/// `PF4188`; recorded by `thicken`, the caller). With it, whether every read is within the pin's tangent sector
-/// ([`crate::smooth::near_tangent`], `tol` the zone). `None` where a normal is not defined.
+/// normal, part across it (rows `PF4144`, `PF4188`), proved over the whole edge: the
+/// difference of the moves `reach (n_a - n_b)` enclosed on pieces of the edge's interval cut at
+/// its breaks ([`moved_breaks`]: its knots, its pcurves' and the faces' knot lines crossed),
+/// each by its centred form about its middle ([`moves_apart`]), halved while it straddles the
+/// limit asked. The edge is smooth only where every piece's enclosure is within the zone `tol`;
+/// a piece whose middle is proved past it, or still straddling it after [`PARTING_SPLITS`]
+/// halvings, makes the edge a crease. A crease's pieces are then read against the pin's tangent
+/// sector the same way: every point within it proved, or not. Two patches joined near G1 only
+/// (SolidCraft's Forms box: normals up to 1.9e-3 rad apart beside the ends, agreeing at the
+/// ends and middle) part between those points, where no sample need fall.
+/// `None` where a normal is not enclosed at a point of the edge (a pole, or a surface with no
+/// enclosure of its partials); a piece whose normals are not enclosed over it is halved like
+/// one that straddles the limit, and one still not enclosed after [`PARTING_SPLITS`] halvings
+/// makes the edge a crease outside the sector (its widest unbounded).
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] (one unit a piece) and [`OffsetError::Stopped`].
 pub(crate) fn parting(
     (curve, interval): (&Curve, Extent1d),
     faces: [(&Surface, &scx_curve::Curve2); 2],
     reach: f64,
     tol: f64,
-) -> Option<(f64, bool)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Parting>, OffsetError> {
     let (lo, hi) = (interval.min(), interval.max());
     let breaks = moved_breaks(curve, faces, interval);
     let cuts: Vec<f64> = core::iter::once(lo).chain(breaks).chain([hi]).collect();
-    let (mut widest, mut sector) = (0.0_f64, true);
-    for w in cuts.windows(2) {
-        let [a, b] = *w else {
+    // Both moves are `reach` long, so the sector test is their difference against the chord
+    // of the sector's angle, or the zone.
+    let chord = 2.0 * scx_num::fmath::sin(0.5 * crate::smooth::TANGENT_SECTOR) * reach;
+    let sector_limit = tol.max(chord);
+    let mut out = Parting {
+        smooth: true,
+        widest: 0.0,
+        sector: true,
+    };
+    // Breadth first, so a crease is met at the coarsest pieces before any is refined deep.
+    let mut queue: std::collections::VecDeque<(f64, f64, u32)> = cuts
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] if a < b => Some((a, b, 0)),
+            _ => None,
+        })
+        .collect();
+    while let Some((a, b, depth)) = queue.pop_front() {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        // Once the edge is a crease only the sector is asked.
+        let limit = if out.smooth { tol } else { sector_limit };
+        let m = a + 0.5 * (b - a);
+        // A point whose normal is not enclosed (a pole) leaves the edge unread, as before.
+        let Some(mid) = moves_apart(faces, reach, (m, m)) else {
+            return Ok(None);
+        };
+        let halved = depth < PARTING_SPLITS && a < m && m < b;
+        // A piece whose normals are not enclosed over it (`|N|`'s enclosure reaching zero
+        // over a wide piece) is undecided: halved while it may be, else a crease not proved
+        // within the sector.
+        let Some(over) = moves_apart(faces, reach, (a, b)) else {
+            if halved {
+                queue.push_back((a, m, depth + 1));
+                queue.push_back((m, b, depth + 1));
+            } else {
+                out.smooth = false;
+                out.sector = false;
+                out.widest = f64::INFINITY;
+            }
             continue;
         };
-        for t in [a, 0.5 * (a + b)] {
-            let (ma, mb) = faces_moved(faces, reach, t)?;
-            widest = widest.max((ma - mb).length());
-            sector &= crate::smooth::near_tangent(ma, mb, tol);
+        let (top, past) = (over.norm().hi, mid.norm().lo);
+        if top <= limit {
+            out.widest = out.widest.max(top);
+            continue;
         }
+        if past > limit || !halved {
+            // past the zone (or not proved within it): a crease; past the sector, or not
+            // proved within it: not in the sector
+            if out.smooth {
+                out.smooth = false;
+                if top <= sector_limit {
+                    out.widest = out.widest.max(top);
+                    continue;
+                }
+                if past <= sector_limit && halved {
+                    queue.push_back((a, b, depth));
+                    continue;
+                }
+            }
+            out.sector = false;
+            out.widest = out.widest.max(top);
+            continue;
+        }
+        queue.push_back((a, m, depth + 1));
+        queue.push_back((m, b, depth + 1));
     }
-    Some((widest, sector))
+    Ok(Some(out))
+}
+
+/// The difference of an edge's faces' moves `h (n_a - n_b)` (`faces` as [`parting`]'s),
+/// enclosed over the edge's parameters `[a, b]` (`a == b`: at that point): each face's unit
+/// normal over its pcurve's box there ([`normal_along`]), and where `a < b` also the centred
+/// form `g(m) + g'([a, b]) ([a, b] - m)` about the middle `m`, the two met.
+fn moves_apart(
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    h: f64,
+    (a, b): (f64, f64),
+) -> Option<Vec3<Ivl>> {
+    let [(sa, pa), (sb, pb)] = faces;
+    let h = Ivl::from(h);
+    let ((na, da), (nb, db)) = (normal_along(sa, pa, (a, b))?, normal_along(sb, pb, (a, b))?);
+    let natural = (na - nb) * h;
+    if a >= b {
+        return Some(natural);
+    }
+    let m = a + 0.5 * (b - a);
+    let ((ma, _), (mb, _)) = (normal_along(sa, pa, (m, m))?, normal_along(sb, pb, (m, m))?);
+    let centred = (ma - mb) * h + (da - db) * (h * Ivl::new(a - m, b - m));
+    let meet = |x: Ivl, y: Ivl| Ivl::new(x.lo.max(y.lo), x.hi.min(y.hi));
+    Some(Vec3::new(
+        meet(natural.x, centred.x),
+        meet(natural.y, centred.y),
+        meet(natural.z, centred.z),
+    ))
+}
+
+/// A face's unit normal `n = N / |N|` (`N = S_u x S_v`, the natural normal) and its derivative
+/// along the edge `n' = (N' - n (n . N')) / |N|`, enclosed over the edge's parameters `[a, b]`
+/// (`a == b`: at that point), through the face's pcurve `p`:
+/// `N' = (S_uu u' + S_uv v') x S_v + S_u x (S_uv u' + S_vv v')`, the surface's partials over the
+/// pcurve's box there ([`Surface::swept_jet_over`]). `None` where they are not enclosed or
+/// `|N|` is not proved positive.
+fn normal_along(
+    s: &Surface,
+    p: &scx_curve::Curve2,
+    (a, b): (f64, f64),
+) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
+    let j = if a < b {
+        p.enclose_jet_over(a, b)
+    } else {
+        p.jet_over::<Ivl, 1>(Ivl::from(a), Approach::Above)
+    };
+    let (u, v) = (j.point.x, j.point.y);
+    let [d] = j.d;
+    let uv = scx_num::extent2d::Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+    let s = s.swept_jet_over(uv)?;
+    let big = s.su.cross(s.sv);
+    let len = big.norm();
+    if !(len.is_finite() && len.lo > 0.0) {
+        return None;
+    }
+    let n = big / len;
+    let su_t = s.suu * d.x + s.suv * d.y;
+    let sv_t = s.suv * d.x + s.svv * d.y;
+    let big_t = su_t.cross(s.sv) + s.su.cross(sv_t);
+    let n_t = (big_t - n * n.dot(big_t)) / len;
+    Some((n, n_t))
 }
 
 /// The meet of the exact offsets `[sa, sb]` of two faces along an edge `(curve, interval)`
@@ -1428,7 +1578,7 @@ fn smooth_image(
 /// face's surface is only C2 its normal is only C1, and the moved edge's curvature jumps. A
 /// curved pcurve's crossings are not found: its fit converges more slowly across them and may
 /// refuse, as before.
-fn moved_breaks(
+pub(crate) fn moved_breaks(
     curve: &Curve,
     faces: [(&Surface, &scx_curve::Curve2); 2],
     interval: Extent1d,
@@ -1800,6 +1950,137 @@ mod tests {
     use scx_curve::Line;
     use scx_num::frame::Frame;
     use scx_surface::Plane;
+
+    /// The plane `z = 0` over `y >= 0` beside the patch `z = y s(x)` over `y <= 0`, both over
+    /// `x` in `[0, 1]`, joined along the x axis, `s = c x (x - 1/2) (x - 1)` a cubic (its
+    /// Bernstein coefficients `c (0, 1/6, -1/6, 0)`): the edge, its two pcurves and the faces.
+    fn bent_pair(c: f64) -> (Curve, [Surface; 2], [scx_curve::Curve2; 2]) {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = |d: usize| {
+            let mut v = vec![0.0; d + 1];
+            v.extend(vec![1.0; d + 1]);
+            KnotVector::new(d, v).unwrap()
+        };
+        let flat = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let a = NurbsSurface::new(k(1), k(1), Net::new(2, 2, flat).unwrap(), None).unwrap();
+        let b = [0.0, 1.0 / 6.0, -1.0 / 6.0, 0.0];
+        let bent: Vec<[f64; 3]> = (0..4)
+            .flat_map(|i| {
+                let x = f64::from(i) / 3.0;
+                [[x, -1.0, -c * b[i as usize]], [x, 0.0, 0.0]]
+            })
+            .collect();
+        let b = NurbsSurface::new(k(3), k(1), Net::new(4, 2, bent).unwrap(), None).unwrap();
+        let line =
+            |y: f64| Curve2::Line(Line2::new(Point2::new(0.0, y), Vec2::new(1.0, 0.0)).unwrap());
+        let edge =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        (
+            edge,
+            [Surface::from(a), Surface::from(b)],
+            [line(0.0), line(1.0)],
+        )
+    }
+
+    /// A near-G1 parting that vanishes at the edge's ends and middle (the sampled read's only
+    /// points) is proved: with `s = c x (x - 1/2) (x - 1)`, the bent face's normal
+    /// `(0, -s, 1) / sqrt(1 + s^2)` leaves the plane's `+z` by `atan |s|`, most at
+    /// `x = 1/2 -+ sqrt(3) / 6` where `|s| = c sqrt(3) / 36`, so the moves `h` long part by
+    /// `2 h sin(atan(|s|) / 2)` there. At `c = 0.01`, `h = 1` that is `4.81e-4`, past a zone of
+    /// `1e-5` and inside the half-degree sector: a near-G1 crease, its widest bounded by the
+    /// closed form from above. At `c = 0` the two faces are one plane: smooth.
+    #[test]
+    fn a_parting_between_the_reads_is_proved_a_crease() {
+        let (edge, [sa, sb], [pa, pb]) = bent_pair(0.01);
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let s_max = 0.01 * 3.0_f64.sqrt() / 36.0;
+        // `2 sin(t / 2)` with `tan t = s`: `2 sqrt((1 - cos t) / 2)`, `cos t = 1 / sqrt(1 + s^2)`
+        let exact = 2.0 * (0.5 * (1.0 - 1.0 / (1.0 + s_max * s_max).sqrt())).sqrt();
+        let got = parting(
+            (&edge, unit),
+            [(&sa, &pa), (&sb, &pb)],
+            1.0,
+            1.0e-5,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!got.smooth && got.sector, "{got:?}");
+        assert!(got.widest >= exact, "{got:?} < {exact}");
+        let (edge, [sa, sb], [pa, pb]) = bent_pair(0.0);
+        let got = parting(
+            (&edge, unit),
+            [(&sa, &pa), (&sb, &pb)],
+            1.0,
+            1.0e-5,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(got.smooth && got.sector && got.widest <= 1.0e-5, "{got:?}");
+    }
+
+    /// A parting over an edge whose faces' normals turn so far along it that no enclosure
+    /// over the whole edge holds them off zero (a review finding on PR #16): the unit cylinder about
+    /// `z` along its circle `v = 0` for half a turn, read on one face at `u` and on the other
+    /// at `u + delta` (its pcurve moved round by `delta`), so the two normals stand `delta`
+    /// apart at every point and the moves `h = 1` long part by `2 sin(delta / 2)`. The
+    /// whole edge's `|N|` is enclosed down to zero, so the edge is halved, not read smooth:
+    /// at `delta = 1e-3` it is a crease within the half-degree sector, at `delta = 0` smooth.
+    #[test]
+    fn a_parting_whose_normals_turn_round_the_edge_is_halved_not_read_smooth() {
+        use scx_curve::{Circle, Curve2, Line2};
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_surface::Cylinder;
+        let cyl = Surface::Cylinder(
+            Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let edge =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let half = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        let along =
+            |du: f64| Curve2::Line(Line2::new(Point2::new(du, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let delta = 1.0e-3_f64;
+        let (pa, pb) = (along(0.0), along(delta));
+        let got = parting(
+            (&edge, half),
+            [(&cyl, &pa), (&cyl, &pb)],
+            1.0,
+            1.0e-5,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        let exact = 2.0 * scx_num::fmath::sin(0.5 * delta);
+        assert!(!got.smooth && got.sector, "{got:?}");
+        assert!(got.widest >= 0.99 * exact, "{got:?} < {exact}");
+        let got = parting(
+            (&edge, half),
+            [(&cyl, &pa), (&cyl, &pa)],
+            1.0,
+            1.0e-5,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(got.smooth && got.sector && got.widest <= 1.0e-5, "{got:?}");
+    }
 
     /// A crossing a rounding below the edge's end (the spline prism's round, PF2950's CI)
     /// or beside another break is that junction, not a piece of its own: a piece of no

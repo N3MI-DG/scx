@@ -4,9 +4,9 @@
 //! that closes to a tangent joint where the mitre reaches the cylinder, and the Full check
 //! must decide that pair.
 //!
-//! The rounds are mitre nets (`MitreNet`), each fitted about `3.3e-6` to `4e-6` from the mitre
-//! edge: the least bound a band through the edge holds is then at or past the allowance, so
-//! before the pair was asked whole and the intersector stalled where the crease closes on
+//! The rounds were the pin's sampled mitre nets, each fitted about `3.3e-6` to `4e-6` from the
+//! mitre edge: the least bound a band through the edge holds was then at or past the
+//! allowance, so before the pair was asked whole and the intersector stalled where the crease closes on
 //! the cylinder (`SsiRefused` `Stalled` at the ridge), leaving the result Ok with Full
 //! undecided. The bands are now proved through the two images measured against each other
 //! (`scx-check` `cross::band`, "Images measured against each other"), as side bands are.
