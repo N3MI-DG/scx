@@ -1459,6 +1459,105 @@ fn a_bottom_moved_past_a_pin_the_resolution_off_a_ribs_flat_side_builds_to_its_c
     }
 }
 
+/// PF3021: the PF111 rib and pin with the pin half and nine tenths of the resolution off the
+/// rib's `x = 1` side: a touch the union reads within the zone with no record on its line (a
+/// line standing up to the zone off the rib that the exact pcurve writer once met as
+/// `Defect(Pcurves(NeedsFit))`, row PF3021, review of PF3009). Each move, out 0.07, in 0.05 and
+/// in 0.5, builds to the closed form `16 (1 + d) + (0.14 - d) a`, a solid. The pin's union of
+/// these operands is not manifold, and its offset of the bottom refuses (`Argument`).
+#[test]
+fn a_bottom_moved_past_a_pin_within_the_resolution_off_a_ribs_flat_side_builds_to_its_closed_form()
+{
+    let r = 0.07;
+    let res = Document::default().resolution().zone().mm();
+    let a = 0.8 + PI * r * r;
+    for k in [0.5, 0.9] {
+        let b = block_on_pins(&[([1.0 - r - k * res, 0.0], r)], &[[1.0, 1.4, -1.0, 1.0]]);
+        let bottom = bottom_of(&b);
+        for d in [0.07, -0.05, -0.5] {
+            let done = replace(&b, &[(bottom, plane(-d, -1.0))])
+                .unwrap_or_else(|e| panic!("k {k} d {d}: {e:?}"));
+            close(vol(&done.body), 16.0 * (1.0 + d) + (0.14 - d) * a);
+            assert_eq!(class(&done.body), Class::Solid, "k {k} d {d}");
+        }
+    }
+}
+
+/// The block over `z0 .. 1` with a cone (r 0.07 at z -0.14, narrowing by 0.02 over 0.15) and a
+/// rib leaning along the cone's generator at angle 0 standing up to it, that generator `k`
+/// resolutions off the rib's side `x = 1` at the foot, both run up into the block.
+fn block_on_a_cone_beside_a_leaning_rib(z0: f64, k: f64) -> Brep {
+    let union = |a: &Brep, b: &Brep| {
+        with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx))
+            .unwrap()
+            .body
+    };
+    let made = |f: Frame, size: [f64; 3]| {
+        scx_make::block(
+            &f,
+            size.map(mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    };
+    let res = Document::default().resolution().zone().mm();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let block = made(
+        Frame::new(Point3::new(-2.0, -2.0, z0), up, x).unwrap(),
+        [4.0, 4.0, 1.0 - z0],
+    );
+    let (r0, h) = (0.07, 0.15 + z0.max(0.0));
+    let t: f64 = 0.02 / 0.15;
+    let n = (1.0 + t * t).sqrt();
+    let (s, c) = (t / n, 1.0 / n);
+    let cone = scx_make::cone(
+        &Frame::new(Point3::new(1.0 - k * res / c - r0, 0.0, -0.14), up, x).unwrap(),
+        [mm(r0), mm(r0 - t * h)],
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let rib = made(
+        Frame::new(
+            Point3::new(1.0, -1.0, -0.14),
+            Vec3::new(-s, 0.0, c),
+            Vec3::new(c, 0.0, s),
+        )
+        .unwrap(),
+        [0.4, 2.0, 0.2 + z0.max(0.0)],
+    );
+    union(&union(&block, &cone), &rib)
+}
+
+/// PF3021: a cone standing on the PF111 rib's foot, its generator along the rib's side, which
+/// leans to follow it, half and one resolution off it: the union reads the touch within the
+/// zone, a four-fin line with no record. At half the resolution the line stands the
+/// approximation tolerance itself off the rib, where the exact pcurve writer's samples read it
+/// past (`Defect(Pcurves(NeedsFit))` before); at one resolution the rib's side runs down
+/// the line and back, a slit its region check read as a degenerate lobe (`LoopsUnchecked`).
+/// Each move of the bottom, out 0.07, in 0.05 and in 0.1, builds the solid the union of the
+/// same operands builds at the moved bottom. The pin's union of these operands is not manifold
+/// and its offset refuses (`Argument`; docs/12 `touch-within-zone-union-not-manifold`).
+#[test]
+fn a_bottom_moved_past_a_cone_within_the_resolution_off_a_leaning_rib_builds_the_union() {
+    for k in [0.0, 0.5, 1.0] {
+        let b = block_on_a_cone_beside_a_leaning_rib(0.0, k);
+        let bottom = bottom_of(&b);
+        for d in [0.07, -0.05, -0.1] {
+            let done = replace(&b, &[(bottom, plane(-d, -1.0))])
+                .unwrap_or_else(|e| panic!("k {k} d {d}: {e:?}"));
+            close(
+                vol(&done.body),
+                vol(&block_on_a_cone_beside_a_leaning_rib(-d, k)),
+            );
+            assert_eq!(class(&done.body), Class::Solid, "k {k} d {d}");
+        }
+    }
+}
+
 /// The faces of `b` whose every edge starts at `x <= at`.
 fn faces_left_of(b: &Brep, faces: &[FaceId], at: f64) -> Vec<FaceId> {
     faces
