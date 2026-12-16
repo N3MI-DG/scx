@@ -130522,3 +130522,15 @@ Unit move 5 (research 106 B.4) starts with an audit: which of the pin's rule-onl
 - `calc_nx2_vert_fillet_x_fillet`, named in PF4376, is dead code in the pin (ledger not-needed); the pin's turn mitre there is the session's ordinary nx2 corner.
 - Kept from scx: the crease B \ W route where its conditions hold, the corner ball and law corners, `Blend::exact()` and the closed forms, the setback fill (already the pin's).
 - retries: none. slow-downs: none (no code). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+
+### sc911-attach-1 slice 1: projected images as few spans (PF4627)
+
+`Surface::create_parallel_projection_curves_in` is now ported in `scx_bodyq::project::fit`. As before, the curve is swept both ways and the sweep is met with the face's surface by the general intersector. Each branch is then re-traced by `scx_ssi::general::refit`, the pin's Hermite cubic spans, within the caller's `approx_tol_3d`. `scx_paths::project_onto_face` passes SolidCraft's `curve_tolerance`: a millionth of the body's size, at least 1e-6.
+
+The traced branches had kept within half the zone. A line dropped onto a sphere of 20 came out as 5381 and 9826 points, and `curve_segs` refused them as more than 1000 spans (SolidCraft G33 [51]/[84]). Now each piece is 4 spans; the pin gives 2 to 6.
+
+- fallback: where the spans fail the pin's test, or the surfaces touch on the branch, the traced branch is used as before.
+- sampled: none new. The refit's span test and its point solve beside a touch are owed under `Owed::ProjectFit`, whose doc now names them. The sphere's branches end at its pole and report `TangentContact`; those are kept.
+- costs (instructions, line onto the sphere): 139.9M before, 277.4M after; the pin's `sweep::project_curves` is 359.1M.
+- tests: `scx-paths` `project::a_line_dropped_onto_a_sphere_is_a_path_of_few_spans`.
+- retries: none. solidcore bugs: none. pin-shape: none.
