@@ -133648,6 +133648,32 @@ Built cases unchanged within 2% (the middles scan is one sorted pass); the newly
   their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
   pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
 
+## PF4922 as built (12-16, area-closed-sweep-1): a closed loop whose frame comes back turned takes the skin
+
+A closed path of lines and arcs swept by the plain (Follow) frame, whose frame carried round the loop comes back turned about the path, was refused `Refusal::ClosedTurned` by the exact walls (`walls.rs`), and `scx_paths` never tried its skin. The pin's `sweep_placed` (solidcore-ops sweep.rs:1354) runs the exact segments sweep (`sweep_round_closed_segments`, which refuses such a loop by `frame_comes_back`, segments.rs:512, a6b0e4fa843, #30761) and then falls back to its curve sweep, which spreads the closing turn (#18117).
+
+**As built.** One route, chosen up front (no retry):
+- `scx_make::comes_back_turned(path, frame, plane, reach, res)` (new, public): for a plain frame on a closed path, the walls' own closing turn (`walls::closing_turn`: the stations' turn, then the closing corner when the end tangents differ; `walls::closing_off`: how far the profile's reach moves under it) against the zone. The walls now use the same two helpers, so the dispatch and the refusal cannot disagree.
+- `scx_paths::path_sweep::swept`: the region and chain arms take the exact walls only when `has_region_walls` / `has_walls` and not `comes_back_turned`; a turned loop goes to the skin (`spread_closing`, Sampled `Owed::PathSkin`, the existing site).
+- The test is the walls' zone at the profile's reach, not the pin's 1e-8 per axis: a loop the exact walls close stays exact (route-tradeoffs 12-16 PF4922).
+- Other exact closed-path refusals checked: the pin's segments route never takes a cornered closed path (it needs `segments_close`, G1 joins), so cornered loops always go to its curve sweep, which refuses tight arcs past a corner as scx's `TightArc` does. `ClosedTurned` is the only closed-path refusal that the pin's fallback builds.
+
+**Truth and results.** A profile whose centroid is on the path sweeps to area x length (Cavalieri; mitres lose on one side what they gain on the other).
+- Twisted loop (the pin's test path: legs 6, 4, 4, 4, 4, 2, 6, 6 along x, y, z, y, -z, -y, -x, -y, bends of radius 1, length 36 + 4 pi), 0.4 square: truth 7.770619; scx skin within 1e-3 (CI test), 735 stations; pin curve sweep 7.769256. Round tube r 0.2: pi 0.04 L within 1e-3. The pin's off-path 0.5 x 0.3 rectangle: pin 7.024935541, scx within 2e-3 of it.
+- scx-make's turned closed polyline (0,0,0), (0,0,10), (10,0,10), (0,10,0), 1 mm square: truth 30 + 10 sqrt 3 = 47.3205; scx skin within 1e-3, 20 stations; pin refuses `Status(1001)` (docs/12 `closed-polyline-turned-frame-refused`, beyond the pin on the row's own case).
+- Flat loop (legs 6, 6, 6, 6 in a plane): stays exact (no basis, no stations), 0.16 (16 + 2 pi) to 1e-9.
+- Pictures: coord pictures PF4922 (twisted-loop, polyline).
+
+**Cost** (release probe, taskset one core, instructions:u, op only = op run minus load run, best of 3-5):
+
+| case | before (main) | after | pin |
+|---|---|---|---|
+| twisted loop, 0.4 square | refused `ClosedTurned`, 0.25M | 3.49G (skin) | 12.42G (segments refused, curve sweep) |
+| turned closed polyline, 1 mm square | refused `ClosedTurned`, 0.10M | 116M (skin) | refused, 0.18M |
+| flat loop, 0.4 square (exact, unchanged route) | 7.365M | 7.374M (+0.1%: the two-station closing check) | not measured |
+
+- Tests: scx-make `a_closed_loop_whose_frame_comes_back_turned_is_refused` (the pin's test: the walls refuse the twisted loop as solid and as sheet, `comes_back_turned` says so, the flat control sweeps exact); `refuses_a_closed_path_that_turns_the_profile` keeps the walls' refusal and asserts `comes_back_turned`. scx-paths `a_closed_loop_of_lines_and_arcs_whose_frame_comes_back_turned_is_skinned` (square and round tubes at area x length, the pin's off-path rectangle against the pin's volume, an open chain's sheet), `a_flat_closed_loop_of_lines_and_arcs_stays_exact`, `a_closed_polyline_that_turns_the_profile_is_skinned`.
+- retries: none (route chosen up front). slow-downs: none on the exact route (+0.1% on a closed plain sweep for the closing check); turned loops now build (skin) instead of refusing. sampled: no new site; turned loops take the existing skin site (`Owed::PathSkin`). solidcore bugs: `closed-polyline-turned-frame-refused`. pin-shape: none. forgone: the pin's 1e-8 dispatch threshold (loops turned by less than the zone at the reach stay exact; route-tradeoffs).
 ## PF4956 slice 2 as built (12-16, unclear-probe-2)
 
 Test run of 14 UNCLEAR pin PRs of the ledger-recent-1 triage (blend, kernel, STEP, mesh): no kernel change. Each PR's own cases are scx tests (pin values in their comments); CI run on tip a5b9585c8 passes with the failing ones `#[ignore]`d under their rows. The per-PR table is coord/notes/unclear-probe-2216.md.
