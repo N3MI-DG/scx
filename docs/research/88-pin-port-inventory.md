@@ -131682,3 +131682,24 @@ Costs below are instructions:u from release builds with debug-assertions off. "R
 a45 is still 1.39x the pin in total (178M against 128.6M). Most of what is left is Region::new validating the 124 cubics, plus the chorded region's own validation.
 
 Tests: `scx-planar` `tests/many_chords.rs`, which checks a band across an ellipse of 124 cubics and two overlapping ellipses: the pieces must add up to the whole.
+
+### PF4791 rebased onto PF4769, G35A3 and PF4816 (12-16, area-planar-rebase-1)
+
+The branch was rebased onto main after PF4769 (sliver past the section tolerance), PF4628 [131] G35A3 (the ring keeps the vertex between arcs of two operand segments) and PF4816 (Region::new contact by control hulls). Both behaviours are kept:
+
+- `boolean::chord_cuts`: PF4769's one-curve test (`one_curve`) is kept with PF4791's `Cut = (f64, Point2)`. The curve's own spaced even ends, which `one_curve` reads, are now taken from the even cuts already made (`spaced_ends`) and only once a past-zone end of another curve is met, not re-evaluated for every chorded curve.
+- `general::contact_within`: two cubics, or a cubic and a line, go to PF4816's `contact_hulls`. Every other pair keeps PF4791's subdivision in which the half not split keeps its box. The reach is still found once per general segment.
+- `across_regions`, the single chord evaluation and the far-line prefilter are unchanged. The ring rule (`Kept::curves`, profiles) was not touched.
+
+Results: every planar Boolean call dumped from SolidCraft G26 [45] (115 calls) gives the same pieces on main and on the rebased branch, segment for segment. a45 stays empty.
+
+Costs are instructions:u from release builds with debug-assertions off, pinned to one core, cpu_atom and cpu_core summed, best of 3. "Read" means building the operand Regions (`Region::from_loose`).
+
+| case | old base 747f4bef22 | PF4791 on old base | main 79828cf9c3 | rebased branch | pin (whole call) |
+|---|---|---|---|---|---|
+| a45 (cut, 124 cubics) | 114M + 225M | 70M + 92M | 64M + 243M | 46M + 94M | 128.6M |
+| r45i-0 (intersect, 217 cubics) | 171M + 544M | 107M + 285M | 104M + 1098M | 73M + 782M | 841M |
+
+a45 is now 140M in total, 1.09x the pin. The r45i-0 Boolean doubled on main with PF4769 (SLV45 merge 4789b42ea0: 544M to 1136M op) before this rebase. PF4791 still saves 316M of it. On the branch, about half of that op is `profiles::nearest_on`: a linear scan of every chord for each traced segment, including copying each `Origin`. Another 11% is `on_chords`. That is outside PF4791's stages, so a separate row is asked for (tier Q).
+
+retries: none. sampled: none new (chord coincidence stays under Owed::ChordArrangement). slow-downs: none (the rebase removes work). pin-shape: none. forgone: none. solidcore bugs: none.
