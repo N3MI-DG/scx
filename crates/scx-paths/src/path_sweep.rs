@@ -413,13 +413,17 @@ pub fn sweep_point_path_joined(
 /// [`SweepFold::Allow`] the walls are skinned through it, folding through themselves on its
 /// side, each such piece listed on [`PathSwept::folds`] (the pin's curve sweep, which skins
 /// the stations whatever the bend; module [`crate::combine_folded`] for the one use of the
-/// result). [`SweepFold::Refuse`] is [`sweep_point_path`].
+/// result). `joins` joins runs of the profile's segments into one wall each, as
+/// [`sweep_point_path_joined`] joins them (empty: none). [`SweepFold::Refuse`] is
+/// [`sweep_point_path_joined`].
 ///
 /// # Errors
 ///
-/// As [`sweep_point_path`]; under [`SweepFold::Allow`], no `Refusal::TightArc` from a bend.
+/// As [`sweep_point_path_joined`]; under [`SweepFold::Allow`], no `Refusal::TightArc` from a
+/// bend.
 pub fn sweep_point_path_with(
     region: &Region,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &PointPath,
     frame: &PathFrame,
@@ -429,7 +433,7 @@ pub fn sweep_point_path_with(
 ) -> Result<Made<PathSwept>, PathSweepCause> {
     swept(
         Carried::Region(region),
-        &[],
+        joins,
         plane,
         path,
         frame,
