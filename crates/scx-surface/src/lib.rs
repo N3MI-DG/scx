@@ -169,7 +169,9 @@ mod trim_image;
 mod trough;
 mod volume_map;
 
-pub use about_axis::{AxisSpread, points_round_axis, spread_about_axis, turns_about};
+pub use about_axis::{
+    AxisSpread, Turn, points_round_axis, spread_about_axis, turn_of, turns_about,
+};
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
     ApproximateError, Approximation, Bound, CellBound, Ended, MAX_CONTROL_POINTS, MAX_PIECES,

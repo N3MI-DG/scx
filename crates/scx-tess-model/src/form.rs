@@ -13,11 +13,13 @@
 //! - a sweep, offset, in-volume or draft wall: the procedural net over the box, an approximant
 //!   within its bound ([`Form::gap`]), drawn only where that bound is at most the spec's chord.
 //!
-//! The pin mapped its record surfaces to three forms with `uv` maps (a revolution of a
-//! generator, a tan-half-angle map on the meridian), because its record's `uv` was radians;
-//! scx needs none of them (94 §6, review B1), so scx-tess never makes a
-//! [`PlanSurface::Revolved`]. That form (SolidCraft #6) is for a kernel whose revolved faces
-//! are parameterised by the angle in radians: it draws them as a profile turned about an axis.
+//! A face reaching a sphere's pole or a cone's apex is drawn as the pin draws a revolution
+//! (its `eval_surface`, PF4705): a [`PlanSurface::Revolved`], its own profile turned about its
+//! axis by the angle in radians, with its placement kept apart as a rigid map. A plan moved far from the origin
+//! keeps the profile where the surface was made, so the shader's f32 sums stay small and a
+//! pole's normal does not drown in the placement's rounding (a placed net's control points
+//! carry it: 3e-3 at a sphere's pole 37 mm out, against the shader's 2e-3). The face's nodes
+//! are in the form's `(angle, profile)` parameters, which scx-tess maps from the surface's.
 //!
 //! The display limits are the pin's (its shader's): [`MAX_PLAN_DEGREE`], [`MAX_PLAN_KNOTS`],
 //! [`MAX_PLAN_POINTS`]. A face past them, or with no form within the chord, has none
@@ -30,7 +32,7 @@ use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::UnitVec3;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 /// The highest degree a form may have in either direction (the pin's `MAX_PLAN_DEGREE`: its
@@ -63,10 +65,10 @@ pub enum PlanSurface {
         /// shader wraps a parameter into the knots' interval there.
         closed: [bool; 2],
     },
-    /// `profile(s)` turned by the angle `a` (radians, right-handed about `axis`) about the
-    /// line through `origin` along `axis` (the pin's `EvalSurface::Revolved`, its affine
-    /// `transform` folded into the profile and axis: plans move rigidly). scx-tess never makes
-    /// one (its revolutions' angle parameter is quarter arcs, drawn on [`PlanSurface::Nurbs`]).
+    /// `placement` applied to `profile(s)` turned by the angle `a` (radians, right-handed
+    /// about `axis`) about the line through `origin` along `axis` (the pin's
+    /// `EvalSurface::Revolved` and its affine `transform`). A plan's motion composes into
+    /// `placement`; the profile, origin and axis stay where the surface was made.
     Revolved {
         /// The profile, in place before the turn.
         profile: Arc<NurbsCurve<3>>,
@@ -79,6 +81,9 @@ pub enum PlanSurface {
         /// Whether the profile joins itself: the shader wraps its parameter into the
         /// profile's domain (the pin's `wrap` on a closed profile).
         closed: bool,
+        /// The rigid map after the turn (the pin's `transform`): the identity where the
+        /// surface is, a plan's motions composed onto it.
+        placement: Affine,
     },
 }
 
@@ -233,6 +238,7 @@ impl PlanSurface {
                 axis,
                 angle,
                 closed,
+                placement,
             } => {
                 let (s, a) = match angle {
                     ParamAxis::V => (uv.x, uv.y),
@@ -255,7 +261,8 @@ impl PlanSurface {
                 let ds = turn(Vec3::new(dc[0], dc[1], dc[2]));
                 // The turned point's rate in the angle: `axis × (turned radius)`.
                 let da = k.cross(r);
-                let p = *origin + r;
+                let p = placement.apply(*origin + r);
+                let (ds, da) = (placement.apply_vec(ds), placement.apply_vec(da));
                 Some(match angle {
                     ParamAxis::V => (p, ds, da),
                     ParamAxis::U => (p, da, ds),
@@ -282,7 +289,7 @@ impl PlanSurface {
         let here = self
             .derivs(uv)
             .and_then(|(_, du, dv)| stable_normal(du, dv))
-            .filter(|_| !self.collapsed_boundary(uv));
+            .filter(|_| !self.collapsed_boundary(uv) && !self.revolved_end(uv));
         if let Some((n, _)) = here {
             return Some(n);
         }
@@ -322,6 +329,15 @@ impl PlanSurface {
     /// How far the shader may step from `uv` toward `positive` (its `available_step`): the
     /// room to the knots' ends on a net, 64 nominal steps on a plane.
     fn available_step(&self, uv: Point2, positive: [bool; 2], nominal: f64) -> f64 {
+        if let Self::Revolved { profile, angle, .. } = self {
+            // The room along the profile to its domain's ends (the shader's REVOLVED arm).
+            let (t, forward) = match angle {
+                ParamAxis::V => (uv.x, positive[0]),
+                ParamAxis::U => (uv.y, positive[1]),
+            };
+            let d = profile.domain();
+            return if forward { d.max() - t } else { t - d.min() };
+        }
         let (Some([ku, kv]), Some([pu, pv]), Some([nu, nv])) =
             (self.knots(), self.degree(), self.count())
         else {
@@ -332,6 +348,21 @@ impl PlanSurface {
             if pos { end(k, n) - t } else { t - end(k, p) }
         };
         room(uv.x, ku, pu, nu, positive[0]).min(room(uv.y, kv, pv, nv, positive[1]))
+    }
+
+    /// Whether `uv` is at an end of a revolution's profile (the shader's `revolved_end`): a
+    /// sphere's pole or a cone's apex where the profile meets the axis, whose normal is taken
+    /// a step inside.
+    fn revolved_end(&self, uv: Point2) -> bool {
+        let Self::Revolved { profile, angle, .. } = self else {
+            return false;
+        };
+        let t = match angle {
+            ParamAxis::V => uv.x,
+            ParamAxis::U => uv.y,
+        };
+        let d = profile.domain();
+        t <= d.min() || t >= d.max()
     }
 
     /// Whether `uv` is on a clamped side of the net whose control points there coincide to
@@ -473,29 +504,17 @@ impl PlanSurface {
                 axis,
                 angle,
                 closed,
-            } => {
-                let moved = profile
-                    .points()
-                    .iter()
-                    .map(|q| {
-                        let m = motion.apply(Point3::new(q[0], q[1], q[2]));
-                        [m.x, m.y, m.z]
-                    })
-                    .collect();
-                let knots = KnotVector::new(profile.degree(), profile.knots().to_vec()).ok()?;
-                let weights = profile.weights().map(<[f64]>::to_vec);
-                // A reflection `M` turns the other way: `M R(a, t) = R(-M a, t) M`.
-                let (x, y, z) = (motion.x_axis(), motion.y_axis(), motion.z_axis());
-                let k = motion.apply_vec(axis.as_vec());
-                let k = if x.cross(y).dot(z) < 0.0 { -k } else { k };
-                Self::Revolved {
-                    profile: Arc::new(NurbsCurve::new(knots, moved, weights).ok()?),
-                    origin: motion.apply(*origin),
-                    axis: k.normalized()?,
-                    angle: *angle,
-                    closed: *closed,
-                }
-            }
+                placement,
+            } => Self::Revolved {
+                // The profile stays put: the motion is the placement's (the pin's
+                // `transformed_parts`, `m` after the surface's own map).
+                profile: Arc::clone(profile),
+                origin: *origin,
+                axis: *axis,
+                angle: *angle,
+                closed: *closed,
+                placement: *motion * *placement,
+            },
         })
     }
 }
@@ -523,6 +542,7 @@ mod revolved_tests {
             axis: UnitVec3::Z,
             angle,
             closed,
+            placement: Affine::IDENTITY,
         }
     }
 
@@ -591,5 +611,63 @@ mod revolved_tests {
                 assert!((m - motion.apply_vec(n) * sign).length() < 1e-12, "{m:?}");
             }
         }
+    }
+
+    /// PF4705: a motion composes into the placement and leaves the profile, origin and axis
+    /// where the surface was made (the pin's `transformed_parts`), so the shader's f32 sums
+    /// do not carry the motion's size; two motions are their product.
+    #[test]
+    fn a_motion_moves_the_placement_not_the_profile() {
+        let s = cylinder(ParamAxis::V, false);
+        let far = Affine::translation(Vec3::new(1e4, -2e4, 3e4));
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.7).unwrap();
+        let moved = s.transformed(&far).unwrap().transformed(&turn).unwrap();
+        let (
+            PlanSurface::Revolved {
+                profile: a,
+                origin: o,
+                axis: k,
+                ..
+            },
+            PlanSurface::Revolved {
+                profile: b,
+                origin: q,
+                axis: m,
+                placement,
+                ..
+            },
+        ) = (&s, &moved)
+        else {
+            panic!("{moved:?}");
+        };
+        assert_eq!((a.points(), o, k), (b.points(), q, m));
+        assert_eq!(*placement, turn * far);
+        let uv = Point2::new(0.3, 1.1);
+        let (p, ..) = s.derivs(uv).unwrap();
+        let (r, ..) = moved.derivs(uv).unwrap();
+        assert!((r - turn.apply(far.apply(p))).length() < 1e-9, "{r:?}");
+    }
+
+    /// The CPU twin of the shader's `revolved_end`: at a profile end (a cone's apex, a
+    /// sphere's pole) the normal is taken a step inside along the profile.
+    #[test]
+    fn a_profile_end_takes_its_normal_a_step_inside() {
+        // The line from the axis out to (2, 0, 5), turned about z: a cone with its apex at
+        // the origin.
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let line = NurbsCurve::new(knots, vec![[0.0, 0.0, 0.0], [2.0, 0.0, 5.0]], None).unwrap();
+        let cone = PlanSurface::Revolved {
+            profile: Arc::new(line),
+            origin: Point3::ORIGIN,
+            axis: UnitVec3::Z,
+            angle: ParamAxis::V,
+            closed: false,
+            placement: Affine::IDENTITY,
+        };
+        let apex = Point2::new(0.0, 0.4);
+        assert!(cone.point_normal(apex).is_none());
+        let n = cone.shader_normal(apex).unwrap();
+        let (_, inside) = cone.point_normal(Point2::new(1e-3, 0.4)).unwrap();
+        assert!((n - inside).length() < 1e-3, "{n:?} {inside:?}");
     }
 }
