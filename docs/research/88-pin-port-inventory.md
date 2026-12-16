@@ -130866,6 +130866,47 @@ The coordinator's 12-16 G25 ruling: a warning needs a real removal; a touch the 
 - Countersink [77] at `eps = 0`: the countersink's rim circle lies in a plane that supports the r1000 side, so it touches the side at points only. `edge_dips` (PF3435, faceface.rs) read the rounding of the rim's feet on the side as a dip, `Dip::Under` 4.8e-12 over 2.2e-5 of the rim against the operands' own 3.2e-12, and pushed a lens at each touch. New `supported_dip`: for a circle edge against a cylinder or sphere whose solid lies wholly on one side, an interval-arithmetic bound on how far the circle can reach into the solid (the cylinder's lean slack included); below the operands' own accuracy the touch is a point and no lens is pushed. On the dump: 6 `FeatureRemoved` and 2 removed before, 0 and 0 after. Test: scx-boolean `countersink_tangent_side` (ring sector with the side at SolidCraft's read-back radius `999.9999999999999`; truth: the frustum less the sliver past the side, by quadrature).
 - Countersink [78] and [77] at `eps > 0`: still warn where the wall over the rim is read as below the resolution (flip dumps at 4e-7: 3 to 4 places, 2 removed). That is the ruling; the pin is silent there: docs/12 `countersink-on-tangent-plane-sub-res-wall-silent`, row PF4765 (X). The SolidCraft tests need the warning accepted for `eps != 0` (swap-time item).
 - Cost: `supported_dip` runs only at a plane-circle edge against a cylinder or sphere before the lens is built, a handful of interval operations; where it holds it skips the lens and its merge.
+## PF4721 slices 2-3 as built (12-16, area-move-hlr-2): edge-on joins, crease seams, revolution reading (unit move 1, HLR)
+
+- **join_edge_on (#19078)**: `visibility/edge_on.rs`. After the covers, a line whose pieces are all
+  `Map::EdgeOn` (a circle or ellipse seen edge-on) has its drawn spans laid on its segment as
+  `g = cos(t - base)` and joined per visibility, seen over uncertain over hidden (the pin's `union`
+  and `less`, `edge_on::join`), within the sheet's coincidence (scx's stated coverage, kept from
+  PF2497, in place of the pin's `1e-7 + 1e-9 scale`). The pin keeps each run's piece `t` and swaps
+  its geometry; scx spans are parameter ranges, so each run is the run's own points on the half
+  turn of the span that lies most along it, past the seam of a closed curve where needed (so a
+  rim split by its seam is one span). The parts of the old drawn (and self-covered) spans no run
+  takes become `Cover::Under` this line. Left as it is (as the pin leaves a line that is not one
+  straight segment): a span that waits (`Pending`), a run outside an open arc's range, a run over
+  a span another line covers. Visibility of a run is its longest span's: on paper the more
+  visible of a point's two preimages, as the pin draws it.
+- **seam_is_a_crease (#31051)**: `visibility::seam_is_a_crease`, read from the seam's two uses'
+  pcurves (normals one-sided into the domain at its ends), the pin's 1e-4 rad; such a seam is
+  drawn. Test in scx-make (`seam_crease_drawn`: the pin's teardrop wall, one B-spline sheet face
+  built by `spline_body`, its seam at the 77 degree corner drawn, at the smooth end not;
+  `extrude_joined` cuts a run at such a corner, so it gives no seam there).
+- **fold_cuts**: replaced by `project::edge_on`, which already cuts every edge-on conic image at
+  its turning points.
+- **Revolution reading** (`Rev::meridian_angle`, `Nurbs::revolution`, `one_turn`,
+  `circle_to_rounding`, `Rev::descend`): replaced by `scx_surface::net_revolution` and
+  `freeform::radial_of`; the pin's tests ported where both agree. Difference kept and filed:
+  the pin reads a net's rows as one turn to the rounding; scx within `RECOGNISED` (1e-10 of the
+  net's size) with the gap recorded, so the pin's three ~1e-10 cases (a weight 1e-10 heavier, a
+  control 1e-11 of the size aside, a ring 1e-10 out of round) read as revolutions in scx.
+- **PF4711 pin probe** (pin a10f65bfd5, solidcore-ops hlr): the torus R4 r1 seen along X gives
+  14 uncertain pieces (2 drawn, 12 covered), along Y 4; the slab under the R=1e6 r=0.01 tube seen
+  from above gives the tube-covered stretches of the top edges Uncertain (hidden 0), where the
+  closed form says hidden. scx main decides both (hidden where covered), more correct than the
+  pin: the quadric/torus grazing flags stay out (move-hlr-1's fix round).
+- Tests: `drawings.rs` `an_edge_on_circle_is_one_line_wherever_its_seam_is`,
+  `an_edge_on_circle_is_drawn_once`, `an_edge_on_rim_hidden_in_part_keeps_its_gap` (pin #19078,
+  five seam phases by four side views); `edge_on.rs` unit tests (pin
+  `an_edge_on_lines_visible_run_wins_over_what_lies_under_it`); scx-make `seam_crease_drawn`
+  (pin `a_crease_along_a_faces_own_seam_is_drawn`); `freeform.rs`
+  `a_meridian_leaving_its_half_plane_by_more_than_the_rounding_is_not_turned`; scx-surface
+  `a_net_with_one_row_turned_differently_is_no_revolution` (exact, faster, turned rows).
+- sampled: none. retries: none. slow-downs: one pass over each edge-on conic line's spans after
+  the covers (a few flops per span; not measured, no hlr case in pin-cost).
 
 ## PF4746 as built (12-16, area-sc911-planar-2)
 

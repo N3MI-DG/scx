@@ -156,6 +156,7 @@ mod screw;
 mod screw_axis;
 mod screw_boolean;
 mod screw_fold;
+mod seam_crease_drawn;
 mod seam_strip_19680;
 mod seam_turn;
 mod section_nurbs;

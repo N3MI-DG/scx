@@ -49,7 +49,7 @@ const POLL: usize = 256;
 impl Work<'_, '_> {
     /// The drawing's coincidence: the scene's finest zone, within which two images'
     /// crossings are one meet (the cuts' `pad`), and so two images one place on the sheet.
-    fn sheet_pad(&self) -> f64 {
+    pub(super) fn sheet_pad(&self) -> f64 {
         self.res.zone().mm()
     }
 
