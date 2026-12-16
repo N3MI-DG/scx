@@ -131603,6 +131603,20 @@ triangles the mesh dropped is still found. Ported at logic level:
   below the entry, the pin probe gives z 0..7 on the same plate).
 - SolidCraft adapter item: coord/swap-time-solidcraft.md "PF4754".
 
+## PF4824 as built (12-16, area-offset-pinch-2): a round corner grown by exactly its radius
+
+At `d == rho` the corner's apex (`h* = 0`, where the moved sides meet on the axis) is the far end of the common edge of the two moved cylinders. PF4749's `cornered` split that edge at the apex (`cut_towards`), which needs the apex strictly inside it, so the build fell back and the join refused (`Collapses`, radius 0 at -2). The pin's `piece_from` returns `None` there (nothing of the edge is left past the apex) and its swap drops the edge. scx does the same in its Draft edit: `far_end_at` finds the apex at the edge's far end (within `10 tol`) and the whole edge is taken, with no cut. Every other step is PF4749's, including the horn patch: the apple's generator ends on the axis, so the apex is its pole.
+
+Test: `a_pockets_round_corners_grown_by_their_radius` in `crates/scx-offset/tests/round_corner_pinch.rs`, the case the pin PR's test had and PF4749 dropped. It is a 40x30x10 block less a 22 x 7 rounded pocket (corner rho 2, depth 6), offset by 2. It checks volume and area against the closed form (19631.773304330190, 5124.717255354120) to 1e-12, the Full check, and 4 torus patches of (2, 2) (the helper now reads a horn's tube from its generator as well as a spindle view).
+
+| case | pin V | scx V | pin ins/op | scx before | scx after |
+|---|---|---|---|---|---|
+| pocket rho 2, d 2 | 19631.773304330200 | 19631.773304330189 | 4.90e9 | 1.49e8 (refused) | 1.65e8 |
+| pocket rho 2, d 3 | 25008.108658735342 | 25008.108658735357 | 5.00e9 | 1.69e8 | 1.69e8 |
+
+Costs: op only, `instructions:u`, best of 3, one pinned core, op run minus load run, as for PF4659. The volume matches the pin to 5e-16. The added work is one vertex distance per corner.
+
+A through window with the same corners (rho 2, d 2) now builds the closed form too: V 10309.328414187195, A 3950.4611554159137, Full-clean. The pin refuses it (Status 1001), so it is beyond the pin; a docs/12 entry and a row are asked for.
 
 ## PF4802 as built (12-16, area-pocket-chamfer-1): a chamfer's two ends meet behind a bore (pin #32020)
 
