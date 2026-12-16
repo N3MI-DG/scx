@@ -130843,6 +130843,21 @@ points, uneven crease runs and removable knots, a read-only diagnostic.
 - mapping: solidcore::eval::outline::pieces::flat_conic -> scx_planar::tidy::flat_conic (whole); ::open_ends, ::interior_line_indexes -> scx_planar::tidy::interior_line_indexes (whole); ::round_conics -> scx_planar::tidy::round_conics (whole: + held conic test); solidcore_ops::outline::{tidy_stretch, tidy_silhouette, near, meet_at_shared_ends, interior_line_indexes} -> scx_planar::tidy::{tidy_stretch, tidy_silhouette, near_curve, meet_curves_at_shared_ends, interior_line_indexes} (whole).
 - retries: none. slow-downs: none (new calls; no existing scx caller changes route). sampled: none (the pin's sampled reach is replaced by the closed form). pin-shape: none. solidcore bugs: edge-on-arc-line-short (fixed in scx, not carried). forgone: none.
 
+## PF4731 as built (12-16, area-sc938-cut-1): an edge's points by the pin's halving
+
+- SolidCraft cuts a sheet's hole as its shadow: it reads the wall edges' points (`Query::edge_points`, sag `size * 1e-4`) and puts a curve through those that are not lines or arcs. The pin halves each edge's parameter span while the middle point sags off the chord past the bound or the tangent turns more than a twentieth of a turn over the piece (depth 16, 4096 points; a line is its ends). The adapter read scx-tess's chord-only samples, so the curve through an elliptical rim had fewer points and the cut volume moved: a drill through a bend was off by 2.4e-3 (the test allows 1e-5 of the removed 27.79, 2.8e-4).
+- The ledger mapped `Query::edge_points` to `Surface::point`. It is now ported step for step as `scx_bodyq::edge_samples` (one budget unit per halving, the stop polled). Refused: a sag not finite or negative (`Tolerance`), a collapsed edge.
+- Both routes were run on SolidCraft against this branch (local, prints on the two named tests): scx-tess with the twentieth-of-a-turn angle bound fixed the slanted metre-long hole (0.062 -> 0.0077 off, 0.135 allowed) but left the drill at 2.4e-3; the pin's halving brings both in (drill 2.2e-4, slant 0.0077). The integration is not the cause: `scx_mass` at 1e-9, 1e-11 and 1e-13 gives the same volume of each cut body to all printed digits.
+- The adapter's switch (`edge_points_by` reads `scx_bodyq::edge_samples`) is SolidCraft's, recorded for the swap.
+- Tests: `edge_samples::a_circle_is_halved_until_each_piece_turns_and_sags_less_than_the_bounds`, `a_line_is_its_ends_and_a_bad_sag_is_refused`, `the_halving_spends_the_callers_budget`.
+- retries: none. sampled: none new (the pin's halving is a sample; its caller fits a curve, no bound is claimed). solidcore bugs: none. pin-shape: none. slow-downs: none (the halving is the pin's, piece for piece). forgone: none.
+## PF4761 as built (12-06, area-sc911-g35a-2): every piece of a consumed support is parted
+
+- SolidCraft gate 911 G35 [127] engine `a_tube_saved_with_the_old_auto_turn_keeps_its_swept_corners`: a 100 x 100 x 50 tube with 10 mm walls, its top rim rounded 5 under `TurnChoice::Auto` (swept at the four inside corners, mitred outside). The outer and inner rounds of each wall share one cylinder and use the wall's top up between the inside corners; at each inside corner a small piece of the top is left between the outer rounds' rails and the torus's arc. scx built it with two of the four strips of no width still in the top face (`EdgesWithinCoincidence` at (50, 95, 50) and (5, 50, 50), 4 `VertexNotManifold`): 11 planes.
+- Cause: `Insert::part` (row `PF972`) parted the support on its bridges, but only the face it was given. After the fold at the pinch (`Insert::unfold`) and the first parting, the original face keeps one corner piece and the new face holds the other three, joined by the two remaining strips; the new face was never parted. Now `part` works through every piece it makes (`part_one`), and `lies_on_itself` reads those pieces too, so a strip left in a piece is refused (`InsertError::Strip`) rather than built. The pin cuts the body with the fillet B-rep (`merge_fillet`), whose regions part the face into all its pieces: this is that result, not a new route.
+- Result: top Full-clean, 4 tori, 8 cylinders, 13 planes, volume 176147.4539166 = the closed form 50 (100^2 - 80^2) - 720 (1 - pi/4) 25 + 4 r^3 (5/3 - pi/2)(1 - pi/4) (r 5): the pin's 4/8/13 and 176147.453916660. With the bottom rim mitred: 4 tori, 12 cylinders, 12 planes, 172284.6208578 (pin 4/16/12, 172284.620857814). The bottom's rounds of one wall are one face each (row `PF4667`, test-expectation), so SolidCraft's cylinder count of 16 is the G8 [91] question again. The SolidCraft rim test's thin swept tube (100 x 60 x 30, walls 2, r 1) is Full-clean at 18586.1707498, the pin's 18586.170749764 (4 tori, 13 planes).
+- Tests: scx-offset `sc911_tube_swept::a_tubes_swept_top_rim_and_mitred_bottom_rim_are_full_clean` and `a_thin_tubes_swept_top_rim_is_full_clean` (closed-form volumes, face kinds, Full check).
+- retries: none. slow-downs: none expected (the partings were owed; one more `bridge` scan per new piece, which finds none where the first piece was the last); measured below. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4072 as built (12-16, area-sc911-g25-2): exact touches warn nothing (SolidCraft G25)
 
 The coordinator's 12-16 G25 ruling: a warning needs a real removal; a touch the exact result keeps as points, or as one place, is proved exact and warns nothing; a genuine wall thinner than the resolution still warns.
@@ -130860,3 +130875,107 @@ The coordinator's 12-16 G25 ruling: a warning needs a real removal; a touch the 
 - Not ported: the pin adapter's fallback from its hinted projection to an unhinted one (`project(p, hint).or_else(project(p, None))`, a retry); a NURBS Newton that does not converge drops that feature pair instead.
 - Tests: scx-make `sc_coped_distance`: the coped T (distance 2, derived from coaxial radii 22 and 20; witness on r 22 and r 20), a rod in a coaxial bore (0.3, the shaft-spline class), and both arms agreeing on two blocks 3 apart (the site's twin).
 - retries: none. sampled: `scx-bodyq/src/contact/sampled.rs` nearest, Owed::SeededNearest (64), arms prove+sample. pin-shape: none. forgone: a certified contact that closes coaxial continua (a radial bound for a piece against a coaxial round face) is tier L/Q work, not built. solidcore bugs: none.
+## PF4721 slices 2-3 as built (12-16, area-move-hlr-2): edge-on joins, crease seams, revolution reading (unit move 1, HLR)
+
+- **join_edge_on (#19078)**: `visibility/edge_on.rs`. After the covers, a line whose pieces are all
+  `Map::EdgeOn` (a circle or ellipse seen edge-on) has its drawn spans laid on its segment as
+  `g = cos(t - base)` and joined per visibility, seen over uncertain over hidden (the pin's `union`
+  and `less`, `edge_on::join`), within the sheet's coincidence (scx's stated coverage, kept from
+  PF2497, in place of the pin's `1e-7 + 1e-9 scale`). The pin keeps each run's piece `t` and swaps
+  its geometry; scx spans are parameter ranges, so each run is the run's own points on the half
+  turn of the span that lies most along it, past the seam of a closed curve where needed (so a
+  rim split by its seam is one span). The parts of the old drawn (and self-covered) spans no run
+  takes become `Cover::Under` this line. Left as it is (as the pin leaves a line that is not one
+  straight segment): a span that waits (`Pending`), a run outside an open arc's range, a run over
+  a span another line covers. Visibility of a run is its longest span's: on paper the more
+  visible of a point's two preimages, as the pin draws it.
+- **seam_is_a_crease (#31051)**: `visibility::seam_is_a_crease`, read from the seam's two uses'
+  pcurves (normals one-sided, the side read from the pair of uses: the higher coordinate takes Below, the lower Above), the pin's 1e-4 rad; such a seam is
+  drawn. Test in scx-make (`seam_crease_drawn`: the pin's teardrop wall, one B-spline sheet face
+  built by `spline_body`, its seam at the 77 degree corner drawn, at the smooth end not;
+  `extrude_joined` cuts a run at such a corner, so it gives no seam there).
+- **fold_cuts**: replaced by `project::edge_on`, which already cuts every edge-on conic image at
+  its turning points.
+- **Revolution reading** (`Rev::meridian_angle`, `Nurbs::revolution`, `one_turn`,
+  `circle_to_rounding`, `Rev::descend`): replaced by `scx_surface::net_revolution` and
+  `freeform::radial_of`; the pin's tests ported where both agree. Difference kept and filed:
+  the pin reads a net's rows as one turn to the rounding; scx within `RECOGNISED` (1e-10 of the
+  net's size) with the gap recorded, so the pin's three ~1e-10 cases (a weight 1e-10 heavier, a
+  control 1e-11 of the size aside, a ring 1e-10 out of round) read as revolutions in scx.
+- **PF4711 pin probe** (pin a10f65bfd5, solidcore-ops hlr): the torus R4 r1 seen along X gives
+  14 uncertain pieces (2 drawn, 12 covered), along Y 4; the slab under the R=1e6 r=0.01 tube seen
+  from above gives the tube-covered stretches of the top edges Uncertain (hidden 0), where the
+  closed form says hidden. scx main decides both (hidden where covered), more correct than the
+  pin: the quadric/torus grazing flags stay out (move-hlr-1's fix round).
+- Tests: `drawings.rs` `an_edge_on_circle_is_one_line_wherever_its_seam_is`,
+  `an_edge_on_circle_is_drawn_once`, `an_edge_on_rim_hidden_in_part_keeps_its_gap` (pin #19078,
+  five seam phases by four side views); `edge_on.rs` unit tests (pin
+  `an_edge_on_lines_visible_run_wins_over_what_lies_under_it`); scx-make `seam_crease_drawn`
+  (pin `a_crease_along_a_faces_own_seam_is_drawn`); `freeform.rs`
+  `a_meridian_leaving_its_half_plane_by_more_than_the_rounding_is_not_turned`; scx-surface
+  `a_net_with_one_row_turned_differently_is_no_revolution` (exact, faster, turned rows).
+- sampled: none. retries: none. slow-downs: one pass over each edge-on conic line's spans after
+  the covers (a few flops per span; not measured, no hlr case in pin-cost).
+
+## PF4746 as built (12-16, area-sc911-planar-2)
+
+SolidCraft sc-911 G26 [45] `an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`: a zone piece's cubic (SolidCraft's
+refit of an ellipse arc) lies 3.9e-6 to 1.47e-5 outside the elliptical cut-out's cubic. The pin's `planar_regions_boolean`
+answers the cut empty; scx answered undecided (the two chord chains ran side by side past the zone and came within it,
+nearly tangent, at the piece's ends). Pin probe: empty at every call tolerance 1e-7..1e-4; with the piece moved 5e-6
+farther out (gap at most 1.97e-5) still empty, 6e-6 out (2.07e-5) a piece is kept. So the pin takes edges within its
+kernel's `xsect_tol_3d` (`Tolerances::default`, 2 x zone, independent of the call's tolerance) as one edge (coordinator
+ruling 12-16, replacing the read-scale reading).
+
+Ported in scx-planar `boolean::chord_cuts` (the PF4070 chord coincidence reading, Owed ChordArrangement): a chord end of
+the other operand's chorded curve lying past the zone but within `Resolution::xsect` of this curve is a cut, and the
+chords meet at that end itself; the other operand does the same, so both chains run through the same points and group as
+one curve. An end within the zone of an even end is left to it (point distance, the same test on both sides). Vertices of
+lines and arcs stay at the zone. Crossings and vertex clustering stay at res. `profiles::on_chords` keeps a traced line on
+the previous run's piece where that run continues onto it, so a stretch lying on both operands' chords is restored as one
+curve (it alternated, leaving runs of the two curves that did not meet: Intersect undecided).
+
+- Test: scx-planar `one_curve_overlap` (the dump's cubic pair, `b` cut down to its one cubic; gaps derived in the test;
+  shift 0 and 5e-6: `a - b` empty, `a` and `b` share `a` within the sliver's area).
+- Not covered: past 2e-5 (shift 6e-6 and on) scx stays undecided where the pin keeps a piece (its 6e-6/8e-6 answers are
+  not the sliver: area 1.3e-4 in 2 segments; 1e-5 it errs; 2e-5 and 5e-5 a sliver 3.46e-6/7.35e-6). Row PF4769 (P):
+  build the sliver where the pin does. The pin's wrong answers are docs/12 `planar-boolean-refit-past-zone-wrong-region`,
+  row PF4770 (X).
+- [42] (PF4747): adapter-only (coordinator ruling A 12-16). scx opens the mouth (PF2786) where the pin keeps the pinch.
+  Test scx-boolean `mouth_at_walls_end`. SolidCraft item in swap-time-solidcraft.md "sc-911 G26 [42]".
+## PF4726 as built (12-16, area-form-twin-1, area-form-twin-2): the form-twin pass
+
+**What it is.** Every fillet and Boolean corpus call that scx builds is run again on the NURBS twins of its inputs, and the two results are compared. A twin is the same point set with each analytic and procedural face rewritten as its exact NURBS image in the same uv. The pass is a test of scx against itself: an operation that reads a surface's kind where it should read the surface's geometry refuses, builds another body, or fails the check on the twin.
+
+**Twin maker.** `scx_bodyq::nurbs_twin(body, keep) -> Result<Twin, TwinError>` (crates/scx-bodyq/src/twin.rs) is a library function, not testkit. It takes each face's `Surface::to_nurbs` over the face's uv box, cut to the surface's domain (a periodic direction to one period from the box start). Ids, pcurves and edges stay. NURBS faces, sweeps with no exact net (`Kept::Inexact`), faces with no box and asked faces stay as they are and are listed. The bodyq tests' `common::nurbs_twin` calls it (their old ulp-shrink loop is gone). `tests/twin.rs` checks that a cylinder's, a sphere's and a torus's twins match the original points to 1e-12, that asked faces stay, and that a twin of a twin rewrites nothing.
+
+**Pass.** `crates/scx-difftest/tests/diff/form_twin.rs`: `t_fillets::form_twin_fillets` (rig corpus, `pt/`, `bt/`; open-corner calls left out) and `t_booleans::form_twin_booleans` (rig corpus, `pt/`; every operand twinned).
+- Each call gets one line in `form_twin_{fillets,booleans}_count.txt`. Outcomes, by rank: `held` 4 (face/edge count changes are only noted), `differs` 2 (volume or area outside `relations::agree`'s bands), `invalid` 1 (the twin's result fails the Full check under Prove, or the contract, where the base's passes), and rank 0 for `refuses`, `unmade` (no twin) and `stopped`.
+- A call that lands lower than its line fails the test. A call with no line is taken as `held`.
+- One call (base and twin, with both checks) gets 300 s of wall time (`CALL_LIMIT`). A watch thread sets the call's `Stop` past that, and the call lands `stopped`. The clock only stops a call that would hold the pass; it never picks a result.
+- Each call's line goes to stderr with its time.
+
+**CI.** In the difftest job, the pair held the job past its 45 min limit: booleans was SIGKILLed at 698 s and fillets was still running at 2520 s, against 498 s for difftest on main. A pass runs every call twice, with two Full checks, which is more than the progress tests. So the pair now runs in the opt-in job `form-twin`: on branches with `form-twin` in the name (as `sample-census` does), split into parts by `SCX_FORM_TWIN_SHARD=i/n` (every n-th call in key order), 6 fillet and 4 Boolean runners, 3 to 9 minutes each, with `--no-capture` so the lines stream. `difftest` excludes them and is back to about 8 min. Bless is refused on a shard. The count files were written from CI run 2's lines.
+
+**First census (CI run 2, main of 12-16).**
+
+| pass | built | held | refuses | invalid | differs | unmade | stopped | faces/edges changed |
+|---|---|---|---|---|---|---|---|---|
+| fillets | 2054 | 960 | 937 | 122 | 28 | 4 | 3 | 22 |
+| booleans | 1700 | 1335 | 318 | 26 | 15 | 5 | 1 | 355 (354 more faces) |
+
+Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and the pin likely has the same gaps):
+- blend refusals on NURBS supports: BL45f trace_at_seam 217 (PF4775), BL16 unrolled 108 (PF4776), BL7n 65 (PF4777), trace certification 137 (PF4778), assembly (`blend_*`) about 240 (PF4779), `geom_*` 60 (PF4780);
+- rig asks/sizing that read kinds 105 (PF4781);
+- check: SsiRefused left on twin results 108 (PF4782), other Full findings about 40 (PF4783);
+- Boolean: imprint_loops 171 (PF4784), thin_wall/thinner_than_resolution 52 (PF4785), nurbs/classify_seeds/ssi_pair/no_exact_pcurve/non_manifold 80 (PF4786);
+- the Boolean merge does not join a net with the analytic it equals: 354 results gain faces (PF4713's class), 14 of them also differ in area (PF4787);
+- volume/area differs 29 (PF4788). Checked against truth: in pt-e3278b7c7aa5cf53#0 (the pin test `a_ball_with_its_poles_on_a_cylinders_seam_or_on_a_faces_edge_is_cut`: a ball at (50, 0, 20) cut from a cylinder r50 h40), the base's 313717.06 is the closed form (the cylinder less the ball's part inside it), and the twin's 314159.27 = pi 2500 40 is the whole cylinder (faces 4->3). The twin's cut is silently lost. So the analytic path is right there and the twin is the wrong one (PF4792 was split out for the analytic path);
+- twin maker `unmade` 9 (PF4789, fixed here, below);
+- cost: 4 stopped, 15 Boolean twins out of budget (PF4790).
+
+**PF4789 (twin maker).** The 9 `unmade` calls came from the twin maker's own cut of a periodic direction to one period from the box start. A face whose loops run past the turn (a cone's full turn ending a rounding past the domain; a pipe's face with loops either side of the seam) had those loops cut off the image, and finishing the twin then failed ("leaves the surface's domain", or an edge ending 2.8 to 12.7 mm off its vertex). A periodic direction is now left uncut: the kind's `to_nurbs` takes a box within its turn's slack (PF3011), and a box it refuses as more than one turn (`OutsideDomain` along a periodic axis) keeps its face, listed as `Kept::PastTurn`. Unit test `twin::tests::a_box_past_one_turn_is_kept_not_cut`.
+
+PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
+
+- retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.

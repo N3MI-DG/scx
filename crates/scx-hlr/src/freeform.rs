@@ -1970,3 +1970,49 @@ fn pieces(
     }
     Ok(Some(out))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::fmath;
+
+    /// A line from `a` to `b` as a degree-1 NURBS curve.
+    fn line(a: [f64; 3], b: [f64; 3]) -> NurbsCurve<3> {
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![a, b],
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Ported from the pin
+    /// (`a_profile_leaving_its_meridian_by_more_than_the_rounding_is_not_turned_as_the_silhouette`,
+    /// #27334 review; the pin's `Rev::meridian_angle`): a meridian is turned onto the outline
+    /// only when it lies in its half-plane through the axis to the rounding: a line turned about
+    /// the axis is; a line whose ends lie in planes 5e-7 apart on a 1e6 long profile is not;
+    /// neither decision depends on where along the axis its point is given, or how far along it
+    /// the profile lies.
+    #[test]
+    fn a_meridian_leaving_its_half_plane_by_more_than_the_rounding_is_not_turned() {
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let (c, s) = (fmath::cos(0.3), fmath::sin(0.3));
+        let turned = |x: f64, z: f64| [x * c, x * s, z];
+        for z in [0.0, 1e15] {
+            let centre = Point3::new(0.0, 0.0, z);
+            let on = line(turned(5.0, 0.0), turned(20.0, 1e6));
+            assert!(radial_of(&on, centre, axis).is_some(), "{z}");
+            let off = line([5e-7, 0.0, 0.0], [0.0, 1e-6, 1e6]);
+            assert!(radial_of(&off, centre, axis).is_none(), "{z}");
+            let off = line([5.0, 0.0, 0.0], [0.0, 10.0, 30.0]);
+            assert!(radial_of(&off, centre, axis).is_none(), "{z}");
+        }
+        for z in [0.0, 1e8] {
+            let off = line([5e-7, 0.0, z], [0.0, 1e-6, z + 1.0]);
+            assert!(
+                radial_of(&off, Point3::new(0.0, 0.0, 0.0), axis).is_none(),
+                "{z}"
+            );
+        }
+    }
+}

@@ -509,7 +509,11 @@ pub(crate) fn exact_loop_on(
     if chords.is_empty() {
         return as_traced();
     }
-    let tags: Vec<Option<Run>> = segs.iter().map(|s| on_chords(s, chords, zone)).collect();
+    let mut tags: Vec<Option<Run>> = Vec::with_capacity(segs.len());
+    for s in segs {
+        let prev = tags.last().copied().flatten();
+        tags.push(on_chords(s, chords, zone, prev.as_ref()));
+    }
     let n = segs.len();
     let at_break = |i: usize| segs.get(i).is_some_and(|s| breaks.contains(&s.start()));
     let joins = |i: usize| -> bool {
@@ -663,20 +667,35 @@ fn cusp_between(a: &[Point2], b: &[Point2]) -> bool {
 
 /// The run of a general piece a traced line lies on: its midpoint on one of `chords`
 /// within `zone`, its ends on chords of the same piece; their parameters by the chords.
-fn on_chords(s: &Segment, chords: &[Origin], zone: f64) -> Option<Run> {
+///
+/// Where the line lies on chords of several pieces (two operands' curves read as one curve,
+/// [`crate::boolean`]'s chord cuts, their chords through the same points) it stays on `prev`'s
+/// piece, the run of the line before it, where that run continues onto it, so a stretch of one
+/// curve is put back as one curve, not as pieces of each that do not meet (PF4746). Where no
+/// run continues, the nearest chord's piece.
+fn on_chords(s: &Segment, chords: &[Origin], zone: f64, prev: Option<&Run>) -> Option<Run> {
     let Segment::Line { start, end } = *s else {
         return None;
     };
     let mid = Point2::new(0.5 * (start.x + end.x), 0.5 * (start.y + end.y));
-    let (piece, seg, _) = nearest_on(chords, mid, None, zone)?;
-    let (_, _, a) = nearest_on(chords, start, Some(piece), zone)?;
-    let (_, _, b) = nearest_on(chords, end, Some(piece), zone)?;
-    Some(Run {
-        piece,
-        seg,
-        a: snap(a),
-        b: snap(b),
-    })
+    let of = |piece: Option<usize>| -> Option<Run> {
+        let (piece, seg, _) = nearest_on(chords, mid, piece, zone)?;
+        let (_, _, a) = nearest_on(chords, start, Some(piece), zone)?;
+        let (_, _, b) = nearest_on(chords, end, Some(piece), zone)?;
+        Some(Run {
+            piece,
+            seg,
+            a: snap(a),
+            b: snap(b),
+        })
+    };
+    if let Some(p) = prev
+        && let Some(r) = of(Some(p.piece))
+        && p.continues(&r)
+    {
+        return Some(r);
+    }
+    of(None)
 }
 
 /// The chord (of `piece` if given) nearest `p` within `zone`: its piece, its curve and the

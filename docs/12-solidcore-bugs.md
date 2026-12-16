@@ -3974,4 +3974,31 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin a10f65bfd5, SolidCraft v0.64): builds every case with no warning; the test asserts that.
 - scx: at `eps = 0` builds the hole with no warning (PF4072: the rim's point touches are proved exact, no lens is recorded). For `eps > 0`, where the wall over the rim is read as thinner than the resolution (the flip twin's dumps at `eps = 4e-7`), it merges the wall into the faces beside it and warns `FeatureRemoved` ("a face narrower than the model's resolution was merged ..."), as Brett's 12-12 sub-resolution rule asks; the pin removes nothing there and says nothing. The SolidCraft tests should accept that warning for `eps != 0` (swap-time item, sc-911 G25). The wall's own exact build, past the pin, is row PF4765 (X).
 - Evidence: research 88, "PF4072 as built (area-sc911-g25-2)".
+
+### `planar-boolean-refit-past-zone-wrong-region`
+
+**Cutting a planar region by another whose boundary runs 6e-6 to 1e-5 outside one of its curves, the pin's planar regions Boolean answers a wrong region at 6e-6 and 8e-6, and an error at 1e-5.**
+
+- Input: SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`): a = a zone piece (one cubic, SolidCraft's refit of an ellipse arc, plus two lines), b = the ellipse (124 cubics). a's cubic lies 3.9e-6 to 1.47e-5 outside b's ellipse. The operation is a - b, with a moved a further distance d outward along the cubic's mean normal (`scx-planar` test `one_curve_overlap`).
+- Truth: a - b is the sliver between the two curves, of area about d times the cubic's length. For edges within the section tolerance (2 x zone) the sliver is empty within that tolerance.
+- solidcore (pin a10f65bfd5, `planar_regions_boolean`, `Tolerances::default`):
+  - empty for d from 0 to 5e-6 (correct within its section tolerance);
+  - at 6e-6 and 8e-6, a region of area 1.3e-4 with 2 segments: nearly 40 times the true sliver, which is under the pin's own 3.462e-6 at 2e-5;
+  - an error at 1e-5;
+  - the true sliver from 2e-5 (area 3.462e-6) and at 5e-5 (7.348e-6).
+- scx:
+  - empty for d up to 5e-6, as the pin (row PF4746);
+  - Undecided from 6e-6 up, rather than wrong. Row PF4769 is for building the sliver where the pin does (2e-5 and up). Recorded as row PF4770 (X).
+- Evidence: research 88, "PF4746 as built (12-16, area-sc911-planar-2)".
+- Seen: pin a10f65bfd5.
+
+### `torus-edge-on-views-left-uncertain`
+
+**Seen across its axis, a torus's drawing is left partly uncertain by the pin, and the edges of a slab under a thin, large tube are left uncertain where the tube covers them, though the closed form decides every point.**
+
+- Input: (a) the torus R 4 r 1 seen along X and along Y; (b) the torus R 1e6 r 0.01 over a slab, seen from above (`scx-hlr` tests `pin_cases::a_torus_seen_across_its_axis_has_no_uncertain_span` and `pin_cases::a_tube_hides_exactly_the_points_within_its_radius_of_the_spine_seen_from_above`).
+- Truth: a point of the slab's top edges is hidden exactly where it lies within r of the spine; the torus's own lines are decided by its closed form. Hidden, not uncertain.
+- solidcore (pin a10f65bfd5, `hlr::hidden_lines`): (a) along X, 14 uncertain pieces (12 covered by other lines, 2 tiny drawn ones at t ≈ pi on the rims); along Y, 4 uncertain. (b) The tube-covered stretches of the slab's top edges are Uncertain, none hidden; the slab's edge-on side and bottom edges are uncertain (and covered) in every tube case. Its grazing flags on quadric and torus hits send these points to uncertain.
+- scx: decides them all (Hidden where the tube covers them): the quadric and torus grazing flags are left out, the plane's kept (PF4721 slice 1, move-hlr-1).
+- Evidence: research 88, "PF4721 slices 2-3 as built (12-16, area-move-hlr-2)" (pin probe); row PF4711.
 - Seen: pin a10f65bfd5.

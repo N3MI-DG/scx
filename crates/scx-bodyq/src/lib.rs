@@ -124,6 +124,7 @@ mod edge_chain;
 mod edge_contacts;
 mod edge_end;
 mod edge_projection;
+mod edge_samples;
 mod error;
 mod face_chain;
 mod face_chart;
@@ -169,6 +170,11 @@ mod thin;
 mod tight;
 mod trimmed_face;
 mod tube;
+mod twin;
+
+// The shared test helpers (`tests/common`, also read by this crate's unit tests) name the crate.
+#[cfg(test)]
+extern crate self as scx_bodyq;
 mod walls;
 
 pub use betti::{Betti, betti};
@@ -204,6 +210,7 @@ pub use edge_projection::{
     circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection,
     end_tangent_circle_projection, project_edges, projected_edge,
 };
+pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
@@ -282,6 +289,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
+pub use twin::{Kept, Twin, TwinError, nurbs_twin};
 pub use walls::{Draft, MOST_DRAFT, walls_draft};
 
 #[cfg(test)]
