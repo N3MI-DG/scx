@@ -64,7 +64,10 @@ fn least_squares_has_the_bits_of_its_column_by_column_reflections() {
             let x = least_squares(&m, &b, 1e-12).unwrap();
             let scale = want.iter().fold(1.0_f64, |s, w| s.max(w.abs()));
             for (g, w) in x.iter().zip(&want) {
-                assert!((g - w).abs() <= 1e-9 * scale, "{rows} x {cols}: {g} for {w}");
+                assert!(
+                    (g - w).abs() <= 1e-9 * scale,
+                    "{rows} x {cols}: {g} for {w}"
+                );
             }
             // the same system off its range: the residual is square to every column
             let c = values.many(rows);
@@ -77,7 +80,10 @@ fn least_squares_has_the_bits_of_its_column_by_column_reflections() {
             let size = r.iter().map(|v| v * v).sum::<f64>().sqrt() * (rows as f64).sqrt();
             for j in 0..cols {
                 let dot: f64 = (0..rows).map(|i| a[i * cols + j] * r[i]).sum();
-                assert!(dot.abs() <= 1e-10 * (1.0 + size), "{rows} x {cols}, column {j}: {dot}");
+                assert!(
+                    dot.abs() <= 1e-10 * (1.0 + size),
+                    "{rows} x {cols}, column {j}: {dot}"
+                );
             }
             solved += 1;
         }

@@ -22,7 +22,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
 
-use crate::sc::{block, chamfer, cylinder, edge_at, edges_at, mm, round, sound, union, vol, with_cx};
+use crate::sc::{
+    block, chamfer, cylinder, edge_at, edges_at, mm, round, sound, union, vol, with_cx,
+};
 
 /// `|got - want|` within `1e-8` of `want`.
 fn near(case: &str, got: f64, want: f64) {
@@ -61,7 +63,10 @@ fn narrow_end_meeting_curved_boss_at_sharp_crease_is_not_run_out() {
         let case = format!("d {d}");
         sound(&case, &c);
         let v = vol(&c);
-        assert!(v < plain && plain - v <= 4.0 * d * d / 2.0 * 29.0, "{case}: {v} of {plain}");
+        assert!(
+            v < plain && plain - v <= 4.0 * d * d / 2.0 * 29.0,
+            "{case}: {v} of {plain}"
+        );
         near(&case, v, pin);
     }
 }
@@ -204,10 +209,7 @@ fn wr698_round_read_on_its_net_is_enclosed() {
     let (b, root) = wr698();
     let r = round(&b, &[root], 2.0).unwrap();
     let e = enclose_net_volume(&r, WIDTH, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    assert!(
-        matches!(e.settle, Settle::Reached | Settle::Floor),
-        "{e:?}"
-    );
+    assert!(matches!(e.settle, Settle::Reached | Settle::Floor), "{e:?}");
     assert!(
         e.lo <= ROUNDED + 1e-6 * ROUNDED && ROUNDED - 1e-6 * ROUNDED <= e.hi,
         "{e:?} against the pin's {ROUNDED}"
