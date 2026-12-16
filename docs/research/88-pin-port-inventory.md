@@ -131869,6 +131869,36 @@ retries: none added; the dome now reaches the existing Owed::ScxRetry seam route
 replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
 measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
 exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4724 slice 2 as built (12-16, move-blendsolve-5): the two-point trace takes the pin's acceptance of a solve that ran out
+
+pt-c74a6bf1 and pt-df526fda refused `blend_mitre` under Sample (the pin and Prove build them). Their mitre's two-point trace
+(`sampled::two_point_mitre`, `scx_ssi::two_point::between_points`) stalled at `h < 1e-13`: the round nets of the loft's
+shallow creases cross nearly tangent, so the point solve's Newton step only halves along the nearly shared direction while the
+points already coincide (380 solves ran all 32 iterations, residual and gap ~1e-15, step ~1e-10 against the stop at a
+millionth of the tolerance), and every one returned no point. The pin's point solve (`local_surface_intersect`,
+`surface/surface/p11.rs`) runs `LocalSolveNd::solve_it` (`geom/local_solve_nd.rs`) at an acceptable accuracy of `4 tol`, which
+takes the best point read when its iterations run out, and keeps it where the surfaces' points lie within `tol`. That
+acceptance is ported (`Surfaces::pin_accepts`) into both of the trace's solves: the step's point solve (`refine`) and the solve
+onto the parameter row a step is clipped to (`on_row`).
+
+- Both solves take it. With `refine` alone (move-blendsolve-4's first version and its variants: round-off stop, best point
+  only after the iterations, or the pin's converged exit of `SspIntersectEnfo::evaluate`), creased_island's chamfer mitre
+  refused (`Unresolved` 3.9e-6): the trace now grew its step to the row, `on_row` still ran out there (step 7e-12, gap 6e-16)
+  and gave no point, so the step was not clipped and the trace ran past A's shared row and stalled beyond it. On main it
+  reached the row only because the refused point solves kept its step short.
+- Kept from scx (not the pin's): 32 iterations (the pin's 20), no step cutting and no out-of-bounds handler (a point outside
+  the domain, no partials, a singular system or a NaN step still give no point), no round-off stop (the best point read is
+  the same answer), and the pin's near-tangent polish (`SsiNormalizeEnfo` / closest approach within 3 degrees) is not
+  ported: the accepted points already lie within `tol` and were within 1e-15 on these cases.
+- Moved under Sample: pt-c74a6bf1, pt-df526fda (refused -> built, Full check 1 warned 0 fail). creased_island unchanged.
+- Tests: `a_touching_pair_is_refined_to_the_pins_acceptance` (two_point.rs: a floor and the trough `z = v^2` touching it,
+  where Newton halves; the point solve and the row solve both take the pin's point); creased_island's
+  `a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` guards the row solve; the corpus cases are in the
+  count files (Sample census).
+- Only `between` / `between_points` read `Surfaces`, and both are Sample arms (their callers' Owed tags); `mixed::round`'s
+  trace has its own pair. retries: none. slow-downs: a solve that ran out now also reads the gap of its best point (one
+  evaluation of each surface), only where it gave no point before. sampled: none new. pin-shape: none.
 ## PR59 as built (12-16, area-pr59-land-1): outside PR #59 by @jyviko, a face whose two loops touch at a point
 
 Landed from tangency-labs/scx PR #59 (four commits by @jyviko, kept as written; summary in the PR body): `scx-check` loops.rs drops a pair of pieces where one runs from its own edge's end and lies wholly, by its enclosure, within the end allowance of that vertex (`Pair::at_own_end`); `scx-tess` makes a planar face's boundary sample within the zone of another loop's node that node (`boundary::same_node`, `face::cut_edges`), on refused faces only.
