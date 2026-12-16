@@ -1110,6 +1110,11 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::curve_sweep`, `SweepFrame::Follow`, `profile_at_path_start`): builds all four (r 0.5: 21.2497 exact path, 20.8846 spans; r 1: 85.8628, 84.2424, each pi r^2 L cos 60 within the path's length), and `CheckLevel::All` passes on each.
 - scx: refuses `Refusal::MeetsItself` between the start and the return, on both routes (`scx_make::sweep::clear`, PF2805). Tests: `crates/scx-make/tests/sweep_along.rs` and `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused`.
 - Evidence: research 88, "PF2805 as built" and "PF2825 as built".
+- Another instance (PF2848): cs-review-2's paperclip. From the origin heading +x: a left half turn of radius rho1 = 2 + g/2, 6 along, a left half turn of radius 2, and 12 along, at y = g. A disc of radius r = q 2 cos theta leans theta (50 to 85 degrees) about the binormal or about the start tangent. The 96 cases are q 0.5, 0.9, 0.99 and g = 1, 1.5, 2, 3 r, as lines and arcs or as cubic spans.
+  - Truth: the return run y = g passes through the first half turn's centreline at x = sqrt(2 rho1 g - g^2) (for q 0.5, g 3r, theta 50: x = 2.68), so the tube runs into itself whatever the lean.
+  - solidcore (45f4a1dfd5): builds all 192 runs (both path routes), and SMLib reports Valid, e.g. 28.0306 for q 0.5, g 3r, theta 50, leaning about z.
+  - scx: refuses `MeetsItself` on all of them (`an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`, `crates/scx-paths/tests/path_sweep.rs`).
+  - Evidence: research 88, "PF2848 as built".
 - Seen: current pin.
 
 ### `oblique-skin-rounds-joint-crease`

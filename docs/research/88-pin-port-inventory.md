@@ -132013,3 +132013,64 @@ row PF4839 (X).
 - Tests: + `knife_tip_loop::the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn` (four seams at r 3, against `opened_volume`). None removed.
 - `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
 - sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
+
+## PF2848 as built (12-16, area-hairpin-refuse-1): near-fold skins get the pairs they need
+
+- **Case.** cs-review-2 said that oblique sweeps near the fold limit refuse `MeetsItself`
+  between neighbouring fractions: hairpins (a line 10, a half turn of radius rho, a line 10) and
+  rings (180 to 350 degrees of radius 10), at `q = kappa R / a` 0.8 to 0.99, leaning 50, 70 or 85
+  degrees about the binormal or the start tangent. All 96 of its paperclips refused too. Each case
+  was run as lines and arcs and as cubic spans. The pin (45f4a1dfd5) has no clearance check and
+  builds all 360 runs; SMLib says Valid on each.
+- **Lines and arcs.** Main builds every hairpin and ring Full-clean, with the pin's volume
+  (`pi r^2 L a`). Nothing to do.
+- **Paperclips.** These are correct refusals. The return run `y = g` passes through the first
+  half turn's centreline at `x = sqrt(2 rho1 g - g^2)`, so the tube meets itself at any lean.
+  The pin builds them anyway: see docs/12, `oblique-sweep-runs-into-its-return`. Nested clips that
+  keep clear build Full-clean on main, on both routes.
+- **Cubic spans at q 0.99.** These are the over-refusals: 10 of 36 hairpins and 20 of 48 rings.
+  - The cubic quarter arc's curvature reaches `1.0080 / rho`, so the sections stack at
+    `q_eff = 0.998`.
+  - The guard ran out of `MOST_PAIRS` (32,768). It did not reach `LEAST`. Given room, it settles:
+    hairpin rho 4 at theta 50 in 278,175 pairs, ring 350 in 358,445, and hairpin rho 1.5 at
+    theta 70 in 79,163. Each builds Full-clean, with volume within 5e-9 of `pi r^2 L a`.
+  - Pairs tried for hairpin rho 4 at theta 50, against q: 5,034 at 0.95; 11,562 at 0.97; 26,854
+    at 0.98; 50,344 at 0.985; 278,175 at 0.99.
+  - At q 0.9915 and above (`q_eff` 0.9994 and above), cases refuse early at `LEAST`: 23 to 28
+    pairs for the hairpins, 14,973 for ring 350. The pin builds them; this is left as PF4865.
+- **Decision.** `MOST_PAIRS` goes from `1 << 15` to `1 << 19`.
+  - Nothing is sampled and no tolerance is raised; the guard's proof is unchanged.
+  - Forgone: a Sample arm that builds when the budget runs out. The crossing paperclips also run
+    out of budget before they reach `LEAST`, so it would build bodies that cross themselves.
+  - Forgone: the pin's own route (no guard). It would bring back the back-loop and paperclip
+    bodies that cross themselves.
+  - The certified rule for planar spans that would settle these pairs in a few hundred is
+    PF4864 (tier P).
+- **Costs.** Measured on one pinned core with instructions:u, op only; the scx probe was the dev
+  profile (optimised, debug assertions on), the pin's probe was release.
+
+  | case (skin) | pin | scx main | scx branch | branch / pin |
+  |---|---|---|---|---|
+  | hairpin rho 4 q 0.99 th 50 Z | 1.06e9 built | 3.35e9 refused | 6.54e9 built | 6.2 |
+  | ring 350 q 0.99 th 50 Z | 1.56e9 built | 6.25e9 refused | 10.29e9 built | 6.6 |
+
+  - The probe's own setup (0.16e9) is subtracted.
+  - The guard costs about 11.5K instructions a pair.
+  - The slow-down is PF4863 (tier P, docs/13); its proposed route is PF4864.
+- **Bound on the regression.** A refusal costs more only if it reached the old cap. Each call of
+  the guard across the scx-make and scx-paths suites (98 calls) was logged with the pairs it
+  tried; this includes the SolidCraft sweep cases (`sc_b*`).
+  - The 15 refusals settle in 51 to 687 pairs, far under the old 32,768, so none costs more.
+  - Every build settles in at most 17,180 pairs, except the two new q 0.99 skins.
+  - The difftest corpora (fillets, booleans, blend replay) make no oblique sweep, so the guard is
+    never reached there.
+  - The one refusal known to pass the old cap is cs-review-2's crossing paperclip at q 0.99. It
+    refuses at `LEAST` after 80,100 pairs, about 0.55e9 more instructions than main's refusal at
+    the cap.
+- **Tests.** `scx-paths` `path_sweep::an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`:
+  - the hairpin and ring 350 at q 0.99, theta 50, as cubic spans, build Full-clean with volume
+    within 1e-6 of `pi r^2 L a`;
+  - cs-review-2's paperclip at q 0.5, g 3r, still refuses.
+
+retries: none. sampled: none. solidcore bugs: the paperclip instance added to docs/12
+`oblique-sweep-runs-into-its-return`. pin-shape: none. forgone: the two routes above.

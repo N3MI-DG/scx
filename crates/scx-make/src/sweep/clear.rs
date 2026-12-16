@@ -126,8 +126,16 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use crate::error::Refusal;
 use crate::frames::Rotation;
 
-/// The most pairs of parts tried before the guard refuses.
-pub const MOST_PAIRS: usize = 1 << 15;
+/// The most pairs of parts tried before the guard refuses. A skin path (cubic spans) whose
+/// sections stack within a few thousandths of the fold limit (cs-review-2's hairpins and
+/// rings at `kappa R / a` 0.99 by the arc, 0.998 by the cubic's own curvature) settles in
+/// 79K to 358K pairs; the pin builds them unchecked (PF2848). A path that runs into itself
+/// refuses at [`LEAST`] long before this.
+// perf: a pair costs about 11.5K instructions; those near-fold skins now build at 6.5G
+// (hairpin) and 10.3G (ring) where main refused at 3.4G and 6.3G, the pin 1.1G and 1.6G
+// (PF2848, research 88). A slow-down row is filed for a rule that settles them in fewer
+// pairs.
+pub const MOST_PAIRS: usize = 1 << 19;
 
 /// Parts finer than the reach over this are not cut again: a pair of them not proved apart
 /// is refused.
