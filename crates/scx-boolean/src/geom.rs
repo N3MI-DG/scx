@@ -207,6 +207,41 @@ impl<'a> Operands<'a> {
             lens,
         ))
     }
+
+    /// [`Self::closed_form_lens`] under `proofs`: two NURBS nets are certified one surface at
+    /// the decision site `CoincideBudget` ([`analytic::intersect_lens_under`], PF4645).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::closed_form`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pair, its extents, accuracies, how it is read and the mode"
+    )]
+    pub(crate) fn closed_form_under(
+        self,
+        proofs: scx_num::cert::Proofs,
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        p: Option<Accuracy>,
+        q: Option<Accuracy>,
+        rims: analytic::Rims,
+        lens: analytic::ThinLens,
+    ) -> Result<scx_num::cert::Decision<Closed<Intersection>>, BooleanError> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
+            .ok_or_else(crate::imprint::unbounded)?;
+        Ok(analytic::intersect_lens_under(
+            proofs,
+            a,
+            ae,
+            b,
+            be,
+            [reach, reach],
+            self.a.resolution(),
+            rims,
+            lens,
+        ))
+    }
 }
 
 /// Two planar faces read by their boundaries ([`analytic::Rim`], PF3261, PF3262): each

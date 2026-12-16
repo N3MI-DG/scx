@@ -181,3 +181,18 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
     }
     Some(out)
 }
+
+/// The sampled arm of the decision site `CoincideBudget` (row PF4645): two NURBS nets whose
+/// proof needs more than the pin's budget of exact work are not certified one surface
+/// ([`scx_nurbs_surface::coincide::sampled::spent`]).
+///
+/// # Errors
+///
+/// None: the nets are then the general method's case.
+// the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn coincide(
+    licence: &Licence<'_>,
+) -> Result<Unproved<Option<Vec<super::Overlap>>>, Infallible> {
+    Ok(scx_nurbs_surface::coincide::sampled::spent(licence).map(|_| None))
+}
