@@ -464,9 +464,11 @@ fn in_box(
         (true, Some(p)) => (v0, v0 + p),
         _ => (shape.snapped(v0), shape.snapped(v1)),
     };
+    // A box of four sides, none at a pole or a seam: its sides measured once, up front. A side
+    // thinner than the resolution is left out as a region's is (PF4835; the pin's `face_on`
+    // merges its ends too); else the sides measured are the edges.
+    let mut plain: Vec<LoopSide> = Vec::new();
     if !(full_u || full_v || pole0 || pole1) {
-        // a box of four sides, none at a pole or a seam: a side thinner than the resolution
-        // is left out as a region's is (PF4835; the pin's `face_on` merges its ends too)
         let p = |u: f64, v: f64| Point2::new(u, v);
         let corners = [p(u0, v0), p(u1, v0), p(u1, v1), p(u0, v1)];
         let sides: Vec<Segment> = (0..4)
@@ -476,11 +478,8 @@ fn in_box(
                 Some(Segment::Line { start, end })
             })
             .collect();
-        let res = doc.resolution();
-        let any_short = loop_sides(surface, shape, &sides, res)?
-            .iter()
-            .any(|s| s.short.is_some());
-        if any_short {
+        plain = loop_sides(surface, shape, &sides, doc.resolution())?;
+        if plain.iter().any(|s| s.short.is_some()) {
             return sheet_of_loops(surface, shape, &[&sides], doc);
         }
     }
@@ -513,6 +512,8 @@ fn in_box(
     };
     let bottom = if pole0 {
         asm.collapsed(c00)?
+    } else if let Some(s) = plain.first() {
+        asm.edge(s.curve.clone(), s.interval, [c00, c10])?
     } else {
         shape.v_line(surface, &mut asm, v0, [u0, u1], [c00, c10])?
     };
@@ -520,12 +521,20 @@ fn in_box(
         bottom
     } else if pole1 {
         asm.collapsed(c01)?
+    } else if let Some(s) = plain.get(2) {
+        asm.edge(s.curve.clone(), s.interval, [c01, c11])?
     } else {
         shape.v_line(surface, &mut asm, v1, [u0, u1], [c01, c11])?
     };
-    let left = shape.u_line(surface, &mut asm, u0, [v0, v1], [c00, c01])?;
+    let left = if let Some(s) = plain.get(3) {
+        asm.edge(s.curve.clone(), s.interval, [c00, c01])?
+    } else {
+        shape.u_line(surface, &mut asm, u0, [v0, v1], [c00, c01])?
+    };
     let right = if full_u {
         left
+    } else if let Some(s) = plain.get(1) {
+        asm.edge(s.curve.clone(), s.interval, [c10, c11])?
     } else {
         shape.u_line(surface, &mut asm, u1, [v0, v1], [c10, c11])?
     };
