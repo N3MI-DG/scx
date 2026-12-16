@@ -331,6 +331,61 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
     ));
 }
 
+/// The pin's #32020 kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and
+/// `-beside-seam` (row `PF4831`): a half-ball pocket R 5 on a plate's top, its centre 4 inside
+/// the plate's side, so the pocket is open there, and its rim chamfered 3.8. The chamfer's foot
+/// on the ball (radius `5 cos(2 asin(0.38))` = 3.556 < 4) passes inside the ball's edge on the
+/// side, and the chain's two ends meet on one section where that edge comes nearest. The ball's
+/// seam splits that edge at its low point (the side square to the seam) or 0.007 beside it (the
+/// side turned 0.1 degrees either way, so the seam crosses one end's rail or the other's): the
+/// ends walk the edge across the seam's vertex (the pin's `side_edge_pieces`), the edge's
+/// pieces and the vertex go, and the seam re-ends on the chamfer's foot. The volume is the
+/// case's closed form (the chamfer's cone less the ball, each depth's disc cut by the side),
+/// 10386.4278707; the body turned the first way is checked.
+#[test]
+fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
+    let want = 10386.4278707;
+    for (turn, checked) in [
+        (0.0, false),
+        (0.1_f64.to_radians(), true),
+        (-0.1_f64.to_radians(), false),
+    ] {
+        // the plate [-26, 4] x [-15, 15] x [-12, 0], turned about the ball's axis
+        let (s, c) = fmath::sin_cos(turn);
+        let corner = [-26.0 * c + 15.0 * s, -26.0 * s - 15.0 * c, -12.0];
+        let plate =
+            with_cx(|cx| scx_make::block(&frame(corner, turn), [30.0, 30.0, 12.0].map(mm), cx))
+                .unwrap()
+                .body;
+        let ball = with_cx(|cx| scx_make::sphere(&frame([0.0; 3], 0.0), mm(5.0), cx))
+            .unwrap()
+            .body;
+        let part = op(&plate, &ball, BooleanOp::Subtract);
+        let rim: Vec<EdgeId> = part
+            .edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                (0..=8).all(|i| {
+                    let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+                    (fmath::hypot(p.x, p.y) - 5.0).abs() < 1e-6 && p.z.abs() < 1e-6
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert!(!rim.is_empty());
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = blended(&part, rim.clone(), Blend::Chamfer(3.8), proofs, checked)
+                .unwrap_or_else(|e| panic!("turn {turn} {proofs:?}: {e}"));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "turn {turn} {proofs:?}: {got} against {want}"
+            );
+        }
+    }
+}
+
 /// The pin's `a_rim_cut_by_a_smaller_cylinder_blends_past_its_seam` (solidcraft#32239): the
 /// rim of a bore or a boss cut by a smaller one, blended just past the smaller one's seam, by
 /// less than the smaller one's rim is long up to it.
