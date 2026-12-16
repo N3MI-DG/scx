@@ -81,6 +81,8 @@ pub struct Along {
 /// - A NURBS curve is its line when every control point lies within `tol.linear` of the line
 ///   through its ends over `over` and they run along it one way: by the convex hull property
 ///   (Piegl and Tiller, *The NURBS Book*, §2.2 and §4.2) the curve lies within that band.
+///   Where the whole curve's points fail and `over` is narrower than its domain, the piece
+///   over `over` is read the same way.
 /// - Every other kind (a circle, an ellipse, a parabola, a hyperbola) is refused as not
 ///   straight.
 ///
@@ -100,11 +102,27 @@ pub fn line_of(c: &Curve, over: Extent1d, tol: &Tolerances) -> Result<Line> {
     if (b - a).length() <= linear {
         return Err(short);
     }
-    let (origin, direction) = c.line_within(over, linear).ok_or(DatumError::NotStraight)?;
+    let (origin, direction) = c
+        .line_within(over, linear)
+        .or_else(|| piece_over(c, over)?.line_within(over, linear))
+        .ok_or(DatumError::NotStraight)?;
     Ok(Line {
         origin,
         direction: unit_or_no_direction(direction)?,
     })
+}
+
+/// A NURBS curve's piece over `over` (on the same parameter), where `over` is narrower than
+/// its domain: an edge on part of a longer curve (a loft's side on its whole profile,
+/// PF4739) is read by the piece's own control points. `None` otherwise.
+/// perf: one trim, only where the whole curve's points are not straight; not measured.
+fn piece_over(c: &Curve, over: Extent1d) -> Option<Curve> {
+    let Curve::Nurbs(n) = c else { return None };
+    let domain = n.domain();
+    if over.min() <= domain.min() && over.max() >= domain.max() {
+        return None;
+    }
+    Some(Curve::Nurbs(std::sync::Arc::new(n.trimmed(over).ok()?)))
 }
 
 /// The circle of a curve: a circle is its circle, exact (its frame's origin, its axis turned

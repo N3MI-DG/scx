@@ -119,6 +119,7 @@ mod revolve_sheet_tp;
 mod rim_line_direction;
 mod rod_into_thread;
 mod round;
+mod sc911_loft_edge_axis;
 mod sc_764_join_probe;
 mod sc_b10_make;
 mod sc_b12_make;
