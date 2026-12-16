@@ -1248,6 +1248,12 @@ pub(crate) struct Measured {
 
 /// [`Measured`] for each of `chain`'s links in order, for a ball of size `size` (mm, the
 /// knife-edge rule's scale). One reading per link, which its run then reuses.
+///
+/// The wedge is read once per split run ([`split_runs`], row `PF2971`): links that only a
+/// seam's vertex parts are one rim, and the chamfer's truth is that rim's, so the run is read
+/// at its own middle ([`run_middle`]), not at each link's, which the seam places (docs/12
+/// `chamfer-wedge-at-link-middle`; the pin reads each link at its middle). A run of one link
+/// is read at the link's middle, as before.
 pub(crate) fn measure_chain(
     body: &Brep,
     chain: &Chain,
@@ -1255,31 +1261,48 @@ pub(crate) fn measure_chain(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Vec<Measured> {
-    // each link's reading and, where it has one, its own wedge and whether between planes
+    // each link's reading at its middle and, where it has one, its run's wedge and whether
+    // between planes
     type Own = (Result<Reading, TraceError>, Option<(f64, bool)>);
-    let own: Vec<Own> = chain
-        .links()
+    // a reading's wedge, where it has one, and whether its faces are both planes
+    let wedge_of = |e: EdgeId, r: &Reading| -> Option<(f64, bool)> {
+        let (_, cusp) = decide_sides(body, e, r, size).ok()?;
+        if cusp.is_some() {
+            return None;
+        }
+        let [b0, b1] = r.into;
+        let w = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+        let planes = r.faces.iter().all(|f| {
+            body.face(*f)
+                .is_some_and(|face| matches!(face.surface(), Surface::Plane(_)))
+        });
+        Some((w, planes))
+    };
+    let links = chain.links();
+    let mut own: Vec<Own> = links
         .iter()
         .map(|link| {
             let e = link.edge();
             let reading = curve_of(body, e)
                 .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
-            let wedge = reading.as_ref().ok().and_then(|r| {
-                let (_, cusp) = decide_sides(body, e, r, size).ok()?;
-                if cusp.is_some() {
-                    return None;
-                }
-                let [b0, b1] = r.into;
-                let w = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-                let planes = r.faces.iter().all(|f| {
-                    body.face(*f)
-                        .is_some_and(|face| matches!(face.surface(), Surface::Plane(_)))
-                });
-                Some((w, planes))
-            });
+            let wedge = reading.as_ref().ok().and_then(|r| wedge_of(e, r));
             (reading, wedge)
         })
         .collect();
+    for run in split_runs(body, chain) {
+        if run.len() < 2 {
+            continue;
+        }
+        let wedge = run_middle(body, links, &run).and_then(|(e, t)| {
+            let r = read(body, e, t, budget, stop).ok()?;
+            wedge_of(e, &r)
+        });
+        for k in run {
+            if let Some(slot) = own.get_mut(k) {
+                slot.1 = wedge;
+            }
+        }
+    }
     let mut anchor: Option<f64> = None;
     let mut conflict = false;
     let mut narrowest = f64::INFINITY;
@@ -1313,6 +1336,103 @@ pub(crate) fn measure_chain(
             }
         })
         .collect()
+}
+
+/// `chain`'s links grouped into split runs, in order (row `PF2971`): each run holds the
+/// links joined to the one before only by a split, a vertex where the next link carries the
+/// same curve on between the same two faces past a seam's end or a bare vertex
+/// ([`seam_step`]'s join, as [`side_chain`] steps across it). On a closed chain the last
+/// link's run carries on into the first's.
+pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
+    let links = chain.links();
+    let joined = |k: usize, next: usize| -> bool {
+        let (Some(a), Some(b)) = (links.get(k), links.get(next)) else {
+            return false;
+        };
+        let Some(edge) = body.edge(a.edge()) else {
+            return false;
+        };
+        let v = if a.is_forward() {
+            edge.end().id()
+        } else {
+            edge.start().id()
+        };
+        matches!(seam_step(body, a.edge(), v, true), Ok(Some(s)) if s.next == b.edge())
+    };
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for k in 0..links.len() {
+        match runs.last_mut() {
+            Some(run) if k > 0 && joined(k - 1, k) => run.push(k),
+            _ => runs.push(vec![k]),
+        }
+    }
+    if chain.is_closed() && runs.len() > 1 && joined(links.len() - 1, 0) {
+        let first = runs.remove(0);
+        if let Some(last) = runs.last_mut() {
+            last.extend(first);
+        }
+    }
+    runs
+}
+
+/// The middle of split run `run` (link indices of `links`, in chain order): the edge it lies
+/// on and its parameter there. Where the run's links share one curve, its parameter middle
+/// (the run's span in the curve's own parameter halved), which is the unsplit edge's middle;
+/// else its arc-length middle, from each link's length ([`Curve::length_bracket`] to the
+/// edge's accuracy) and the parameter at the rest of the half along the link it falls on
+/// ([`Curve::parameter_at_length`]). `None` where a curve, a length or the parameter does not
+/// read.
+fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64)> {
+    let mut parts = Vec::with_capacity(run.len());
+    for &k in run {
+        let link = links.get(k)?;
+        let (curve, [a, b]) = curve_of(body, link.edge()).ok()?;
+        let width = accuracy(body, body.edge(link.edge())?);
+        parts.push((*link, curve, a, b, width));
+    }
+    let (_, first, ..) = parts.first()?;
+    let shared = parts.iter().all(|(_, c, ..)| c == first);
+    let span = |c: &Curve, a: f64, b: f64, width: f64| -> Option<f64> {
+        if shared {
+            return Some(b - a);
+        }
+        let range = scx_num::extent1d::Extent1d::new(a, b)?;
+        let bracket = c.length_bracket(range, width).ok()?;
+        Some(0.5 * (bracket.lower + bracket.upper))
+    };
+    let mut spans = Vec::with_capacity(parts.len());
+    for (_, c, a, b, width) in &parts {
+        spans.push(span(c, *a, *b, *width)?);
+    }
+    let half = 0.5 * spans.iter().sum::<f64>();
+    let mut before = 0.0;
+    for ((link, c, a, b, width), s) in parts.iter().zip(&spans) {
+        if before + s < half {
+            before += s;
+            continue;
+        }
+        let rest = (half - before).clamp(0.0, *s);
+        let t = if shared {
+            if link.is_forward() {
+                a + rest
+            } else {
+                b - rest
+            }
+        } else {
+            let range = scx_num::extent1d::Extent1d::new(*a, *b)?;
+            let (start, length) = if link.is_forward() {
+                (*a, rest)
+            } else {
+                (*b, -rest)
+            };
+            match c.parameter_at_length(range, start, length, *width).ok()? {
+                scx_nurbs::arc_length::AtLength::Reached { param, .. }
+                | scx_nurbs::arc_length::AtLength::PastEnd { param, .. } => param,
+            }
+        };
+        return Some((link.edge(), t));
+    }
+    None
 }
 
 /// The most pieces of one curve [`across_seam_vertices`] walks from each end of an asked
