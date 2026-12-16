@@ -33,7 +33,26 @@
 //! holds no crossing. No tolerance is chosen: the reach comes from the net's own heights
 //! (on 2903 the tangent row's `H_neg` is one unit of rounding, so the reach is ~1e-8 of
 //! the allowance), and it is decided before anything is asked.
+//!
+//! **Beyond a rim's plane** (row `PF3699`, SolidCraft's #737 and #756 fin joins: two lofted
+//! bands stacked on one oblique section, joined along it by a union). Two faces neither of
+//! which is a plane can stand the same way: a NURBS face whose rim row lies in a plane (a
+//! loft's end section), its far rows clear of it on one side, and the other face beyond that
+//! plane over its whole box, but for a reach `past` read from its piece boxes and its patches'
+//! hulls (the readings scx-boolean's `stands_clear` proves the same union with, kept in
+//! `scx_surface::rim_plane`). The plane is the rim row's own, its unit normal as doubles; the
+//! heights are exact over it as above. A common point then has `s h <= past`, not `h = 0`, so
+//! `sum N_k M_j s H_kj <= past |z| w_max` (the weights sum against the basis to at most their
+//! largest), and the bound above reads with `H_min - E` and `H_neg + E` for `E` that right
+//! side: `F(t) <= (H_neg + E) / (H_min + H_neg)`. The reach, the strip and the boundary's room
+//! follow as above. Each face is read as the net in turn, the other not a plane (that pair is
+//! the plane's, above); decided before anything is asked. On the fin joins the two walls part
+//! by a straight angle along the rim, where no band is proved and the intersector refused
+//! beside a seam vertex (`Unresolved`, 8.7e-6); the wall's rim row is on the plane to
+//! rounding and the other wall's hull reaches past it by rounding, so the reach is far under
+//! the allowance.
 
+use core::cell::OnceCell;
 use scx_brep::{EdgeShape, Face, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::Budget;
@@ -44,7 +63,10 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Plane, Surface};
+
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
 
 /// Whether the plane of one of `a`, `b` meets the other, a NURBS surface, only within the
 /// allowance of that face's boundary, from the net (module doc); false for any other pair
@@ -53,31 +75,34 @@ use scx_surface::{Plane, Surface};
 pub(super) fn meets_near_sides_only(
     a: &Surface,
     b: &Surface,
+    boxes: [Extent2d; 2],
     allowed: f64,
     mut fits: impl FnMut(usize, Extent2d, f64) -> bool,
 ) -> bool {
     let (plane, s, n, k) = match (a, b) {
         (Surface::Plane(p), Surface::Nurbs(n)) => (p, b, n, 1),
         (Surface::Nurbs(n), Surface::Plane(p)) => (p, a, n, 0),
-        _ => return false,
+        _ => return beyond_rims(a, b, boxes, allowed, fits),
     };
+    let f = plane.frame();
+    let at = (f.origin(), f.z().as_vec());
     // perf: the exact heights are read only where the rough ones leave a side whose far rows
     // may all lie on one side of the plane (row PF3162): one interval height a control first.
-    let rough = rough_heights(plane, n);
+    let rough = rough_heights(at, n);
     if !SIDES
         .into_iter()
         .any(|side| far_rows_may_clear(n, rough.as_deref(), side))
     {
         return false;
     }
-    let Some(heights) = heights(plane, n) else {
+    let Some(heights) = heights(at, n) else {
         return false;
     };
     [1.0, -1.0].into_iter().any(|way| {
         [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
             [false, true].into_iter().any(|high| {
                 let side = Side { way, axis, high };
-                let Some((reach, strip)) = within(s, n, &heights, side) else {
+                let Some((reach, strip)) = within(s, n, &heights, side, 0.0) else {
                     return false;
                 };
                 // What the reach leaves of the allowance, rounded down.
@@ -86,6 +111,110 @@ pub(super) fn meets_near_sides_only(
             })
         })
     })
+}
+
+/// A NURBS face standing on the plane of one of its own rim rows, the other face beyond that
+/// plane (module doc, "Beyond a rim's plane"; row PF3699): whether the two meet only within the
+/// allowance of the NURBS face's boundary. Each face in turn is read as the net, unless the
+/// other is a plane ([`meets_near_sides_only`] reads that pair on the plane itself); `boxes`
+/// are the faces' uv boxes as asked.
+// perf: per NURBS face of a pair with no plane, four rim planes and one interval height a
+// control each; the exact heights and the other face's piece boxes and hulls only on a side
+// whose far rows clear the plane (row PF3699).
+fn beyond_rims(
+    a: &Surface,
+    b: &Surface,
+    boxes: [Extent2d; 2],
+    allowed: f64,
+    mut fits: impl FnMut(usize, Extent2d, f64) -> bool,
+) -> bool {
+    let surfaces = [a, b];
+    for k in 0..2 {
+        let (Some(&s), Some(&other), Some(&other_uv)) =
+            (surfaces.get(k), surfaces.get(1 - k), boxes.get(1 - k))
+        else {
+            continue;
+        };
+        let (Surface::Nurbs(n), false) = (s, matches!(other, Surface::Plane(_))) else {
+            continue;
+        };
+        // The other face's reach past a plane, the tighter of its piece boxes and (for a net
+        // inside its domain) its patches' hulls, each read once.
+        let piece_boxes = OnceCell::new();
+        let hulls = OnceCell::new();
+        let past = |o: Point3, z: Vec3, way: f64| -> Option<f64> {
+            let by_boxes = past_boxes(
+                piece_boxes
+                    .get_or_init(|| other.piece_boxes(other_uv))
+                    .as_deref()?,
+                o,
+                z,
+                way,
+            )?;
+            let by_hulls = hulls
+                .get_or_init(|| match other {
+                    Surface::Nurbs(m) => hulls_in_domain(m, &other_uv),
+                    _ => None,
+                })
+                .as_ref()
+                .and_then(|h| past_hulls(h, o, z, way));
+            Some(by_hulls.map_or(by_boxes, |h| h.min(by_boxes)))
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for high in [false, true] {
+                let Some((o, normal)) = rim_plane(n, axis, high) else {
+                    continue;
+                };
+                // The plane's normal as a unit in doubles: any plane serves, the heights are
+                // exact over it, and `len` encloses the normal's length the reach is read at.
+                let len = normal.length();
+                let z = normal / len;
+                let at = (o, z);
+                let rough = rough_heights(at, n);
+                for way in [1.0, -1.0] {
+                    let side = Side { way, axis, high };
+                    if !far_rows_may_clear(n, rough.as_deref(), side) {
+                        continue;
+                    }
+                    // The far rows lie on the side `way`; the other face lies on the other
+                    // side but for `past`, its most `way h` (unit heights): a common point
+                    // has `way h <= past`, `way H <= past |z| w` homogeneous.
+                    let Some(beyond) = past(o, z, way) else {
+                        continue;
+                    };
+                    let Some(extra) = homogeneous(beyond, z, n) else {
+                        continue;
+                    };
+                    let Some(heights) = heights(at, n) else {
+                        continue;
+                    };
+                    let Some((reach, strip)) = within(s, n, &heights, side, extra) else {
+                        continue;
+                    };
+                    let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
+                    if room >= 0.0 && fits(k, strip, room) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `past` (a height along the unit normal) as a bound on the homogeneous height over the
+/// plane with normal `z` (doubles, of a length about 1): `past |z| w_max`, rounded up; `None`
+/// where not finite.
+fn homogeneous(past: f64, z: Vec3, n: &NurbsSurface<3>) -> Option<f64> {
+    let len = (Ivl::from(z.x) * Ivl::from(z.x)
+        + Ivl::from(z.y) * Ivl::from(z.y)
+        + Ivl::from(z.z) * Ivl::from(z.z))
+    .sqrt();
+    let w = n
+        .weights()
+        .map_or(1.0, |w| w.rows().flatten().copied().fold(0.0, f64::max));
+    let out = Ivl::from(past).mul_ulp(len).mul_ulp(Ivl::from(w)).hi;
+    (out.is_finite() && w > 0.0).then_some(out)
 }
 
 /// Whether `face`'s boundary edges lie within `room` (mm) of the images of its boundary in
@@ -214,9 +343,7 @@ const SIDES: [Side; 8] = {
 /// Each control's height over the plane in interval arithmetic, in [`heights`]' order: an
 /// enclosure of the exact height, wider than [`heights`]' bound. `None` where a control or
 /// weight is not finite or a weight is not positive, as there.
-fn rough_heights(plane: &Plane, n: &NurbsSurface<3>) -> Option<Vec<Ivl>> {
-    let f = plane.frame();
-    let (o, z) = (f.origin(), f.z().as_vec());
+fn rough_heights((o, z): (Point3, Vec3), n: &NurbsSurface<3>) -> Option<Vec<Ivl>> {
     let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
     let height = |q: &[f64], w: f64| {
         if !q.iter().all(|x| x.is_finite()) || !w.is_finite() || w <= 0.0 {
@@ -290,6 +417,7 @@ fn within(
     n: &NurbsSurface<3>,
     heights: &[Ivl],
     side: Side,
+    extra: f64,
 ) -> Option<(f64, Extent2d)> {
     let Side { way, axis, high } = side;
     let kv = n.knot_vector(axis);
@@ -336,6 +464,20 @@ fn within(
     } else {
         kv
     };
+    // The other face beyond the plane but for `extra` (module doc, "Beyond a rim's plane"):
+    // read as rows that much nearer and deeper. 0 against a plane face, which leaves both as
+    // they are.
+    let (h_min, h_neg) = if extra > 0.0 {
+        (
+            Ivl::from(h_min).sub_ulp(Ivl::from(extra)).lo,
+            Ivl::from(h_neg).add_ulp(Ivl::from(extra)).hi,
+        )
+    } else {
+        (h_min, h_neg)
+    };
+    if h_min.is_nan() || h_min <= 0.0 {
+        return None;
+    }
     let (a, t1, width) = reach(knots.knots(), p, h_min, h_neg)?;
     // The strip `[a, t1]` from the side, in the surface's own parameters.
     let along = if high {
@@ -401,9 +543,7 @@ fn reach(t: &[f64], p: usize, h_min: f64, h_neg: f64) -> Option<(f64, f64, f64)>
 /// the net is not rational), as doubles bounding the exact value, in the net's row-major
 /// order; `None` where a coordinate is not finite, a weight not positive, or a bound does
 /// not check.
-fn heights(plane: &Plane, n: &NurbsSurface<3>) -> Option<Vec<Ivl>> {
-    let f = plane.frame();
-    let (o, z) = (f.origin(), f.z().as_vec());
+fn heights((o, z): (Point3, Vec3), n: &NurbsSurface<3>) -> Option<Vec<Ivl>> {
     let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
     let finite = |q: &[f64]| q.iter().all(|x| x.is_finite());
     let height = |q: &[f64], w: f64| {
@@ -469,8 +609,8 @@ mod tests {
 
     use super::*;
     use scx_num::frame::Frame;
-    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs_surface::Net;
+    use scx_surface::Plane;
 
     fn floor() -> Surface {
         Surface::Plane(Plane::new(
@@ -517,7 +657,17 @@ mod tests {
     const ALLOWED: f64 = 3.2e-4;
 
     fn meets(a: &Surface, b: &Surface) -> bool {
-        meets_near_sides_only(a, b, ALLOWED, |_, _, _| true)
+        meets_near_sides_only(a, b, [unit(), unit()], ALLOWED, |_, _, _| true)
+    }
+
+    /// The unit square, every test net's domain.
+    fn unit() -> Extent2d {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()
+    }
+
+    /// The plane's point and unit normal, as the heights read them.
+    fn at(p: &Plane) -> (Point3, Vec3) {
+        (p.frame().origin(), p.frame().z().as_vec())
     }
 
     #[test]
@@ -529,6 +679,7 @@ mod tests {
         assert!(meets_near_sides_only(
             &floor(),
             &corner(0.0),
+            [unit(), unit()],
             0.0,
             |_, _, _| true
         ));
@@ -543,17 +694,25 @@ mod tests {
         assert!(!meets_near_sides_only(
             &floor(),
             &corner(ulp),
+            [unit(), unit()],
             0.0,
             |_, _, _| true
         ));
         // The face's accuracy takes the allowance.
         let acc = |k: usize, _, room: f64| (if k == 1 { ALLOWED } else { 0.0 }) <= room;
-        assert!(!meets_near_sides_only(&floor(), &corner(ulp), ALLOWED, acc));
+        assert!(!meets_near_sides_only(
+            &floor(),
+            &corner(ulp),
+            [unit(), unit()],
+            ALLOWED,
+            acc
+        ));
         // The NURBS face is asked about its own boundary only.
         let other = |k: usize, _, room: f64| (if k == 0 { ALLOWED } else { 0.0 }) <= room;
         assert!(meets_near_sides_only(
             &floor(),
             &corner(ulp),
+            [unit(), unit()],
             ALLOWED,
             other
         ));
@@ -573,14 +732,14 @@ mod tests {
         let Surface::Plane(p) = floor() else {
             unreachable!()
         };
-        let h = heights(&p, &n).unwrap();
+        let h = heights(at(&p), &n).unwrap();
         let side = Side {
             way: 1.0,
             axis: ParamAxis::V,
             high: false,
         };
         let s = Surface::Nurbs(Arc::new(n.clone()));
-        let (reach, strip) = within(&s, &n, &h, side).unwrap();
+        let (reach, strip) = within(&s, &n, &h, side, 0.0).unwrap();
         assert!(strip.y_min() == 0.0 && strip.y_max() > 0.0 && strip.x_max() == 1.0);
         // The common points lie at `v = sqrt(e)`, the speed `|S_v|` there is about 2.
         let truth = 2.0 * e.sqrt();
@@ -646,11 +805,11 @@ mod tests {
             let Surface::Nurbs(n) = &s else {
                 unreachable!()
             };
-            let exact = heights(&p, n).unwrap();
-            let rough = rough_heights(&p, n);
+            let exact = heights(at(&p), n).unwrap();
+            let rough = rough_heights(at(&p), n);
             for side in SIDES {
                 let rough_passes = far_rows_may_clear(n, rough.as_deref(), side);
-                if within(&s, n, &exact, side).is_some() {
+                if within(&s, n, &exact, side, 0.0).is_some() {
                     decided += 1;
                     assert!(rough_passes, "{:?} {:?}", side.axis, side.high);
                 }
@@ -666,11 +825,73 @@ mod tests {
         }
         let crossing = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
         let n = &crossing;
-        let rough = rough_heights(&p, n);
+        let rough = rough_heights(at(&p), n);
         assert!(
             !SIDES
                 .into_iter()
                 .any(|side| far_rows_may_clear(n, rough.as_deref(), side))
         );
+    }
+
+    /// A wall of degree 1 across standing on the oblique plane through the origin with
+    /// normal `(0, 0.6, 0.8)`: its rim row the bowed curve in the plane, its far row `h`
+    /// along the normal and slid `slide` across the plane, so the wall leans (scx-boolean's
+    /// `tangent_along` test net).
+    fn oblique(h: f64, slide: f64) -> Surface {
+        let (e1, e2, n) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.8, -0.6),
+            Vec3::new(0.0, 0.6, 0.8),
+        );
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points: Vec<[f64; 3]> = [(0.0, 0.0), (5.0, -2.0), (10.0, 0.0)]
+            .iter()
+            .flat_map(|&(x, bow)| {
+                [0.0, 1.0].map(move |j| e1 * x + e2 * (bow + j * slide) + n * (j * h))
+            })
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(along, across, Net::new(3, 2, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    /// Row PF3699 (SolidCraft's #737 and #756 fin joins): a wall rising from an oblique plane
+    /// and one falling from it along the same rim, neither a plane, meet only beside the rim,
+    /// either way round: the rising wall's far row clears its rim row's plane and the falling
+    /// wall's hulls reach past it by rounding, so the reach is far under the allowance and the
+    /// rim's side is the strip. A falling wall that dips back above the plane is not decided,
+    /// nor a pair whose boundary leaves no room.
+    #[test]
+    fn walls_either_side_of_one_rim_plane_meet_only_beside_the_rim() {
+        let (up, down) = (oblique(1.0, 0.5), oblique(-0.6, 0.3));
+        let mut strips = Vec::new();
+        assert!(meets_near_sides_only(
+            &up,
+            &down,
+            [unit(), unit()],
+            1e-5,
+            |k, strip, room| {
+                strips.push((k, strip, room));
+                true
+            }
+        ));
+        let (k, strip, room) = strips.pop().unwrap();
+        assert_eq!(k, 0);
+        assert!(strip.y_min() == 0.0 && strip.y_max() < 1e-9, "{strip:?}");
+        assert!(room > 0.99e-5, "{room}");
+        assert!(meets(&down, &up));
+        // The falling wall poking back above the plane: no side clears.
+        let poking = oblique(0.6, 0.3);
+        assert!(!meets(&up, &poking));
+        // The rising wall's own boundary takes the allowance.
+        assert!(!meets_near_sides_only(
+            &up,
+            &down,
+            [unit(), unit()],
+            1e-5,
+            |_, _, _| false
+        ));
     }
 }
