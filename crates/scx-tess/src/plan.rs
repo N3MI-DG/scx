@@ -13,7 +13,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
-use scx_tess_model::{FaceIndex, FacePlan, PoleNode, PoleRule, SHADER_AGREEMENT, TessPlan};
+use scx_tess_model::{FaceIndex, FacePlan, PoleNode, PoleRule, TessPlan};
 
 use crate::curved::{CornerPole, TriCorners};
 use crate::error::{TessDefect, TessError};
@@ -118,8 +118,8 @@ fn sampled_faces(body: &Brep, mesh: &Mesh) -> Vec<FaceIndex> {
 type Key = (u32, [u64; 2], [u64; 3]);
 
 /// The plan of `mesh`, whose `n`th triangle's corners are `corners[n]`.
-// perf: per corner a lookup by mesh index; per face one form; a twin evaluation per split
-// pole copy (display_plan over plan: see the WG-J slice reports).
+// perf: per corner a lookup by mesh index; per face one form (display_plan over plan: see the
+// WG-J slice reports).
 fn emit(
     body: &Brep,
     mesh: Mesh,
@@ -296,17 +296,13 @@ fn emit(
                 }
                 for k in 0..count {
                     let rule = match kinds.get(k) {
-                        Some(CornerPole::Limit { order, .. }) => {
+                        // Only a pole of higher order is named (the pin's `plan_poles`: a node
+                        // where its evaluator has no normal). A first-order pole's copies, split
+                        // per triangle at their feet, are the shader's to draw from its step
+                        // inside, as the pin's `split_turning` leaves them (PF4614).
+                        Some(CornerPole::Limit { order, .. }) if *order > 1 => {
                             let uv = *plan.uv.get(k).ok_or_else(|| lost(id))?;
-                            let shown = form
-                                .surface
-                                .shader_normal(uv)
-                                .map(|m| if plan.flip { -m } else { m });
-                            let agrees = shown.zip(given.get(k)).is_some_and(|(m, n)| {
-                                n.normalized()
-                                    .is_some_and(|n| (m - n.as_vec()).length() <= SHADER_AGREEMENT)
-                            });
-                            (*order > 1 || !agrees).then(|| PoleRule::Limit {
+                            Some(PoleRule::Limit {
                                 along: along(face.surface(), uv),
                                 reach,
                             })
