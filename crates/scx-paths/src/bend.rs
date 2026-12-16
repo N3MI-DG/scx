@@ -37,7 +37,7 @@ use scx_make::{MakeError, Refusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use std::sync::Arc;
 
@@ -193,4 +193,61 @@ fn curve_of(b: &SpaceBezier) -> Option<Curve> {
     let weights = b.ctrl().iter().map(|&[.., w]| w).collect();
     let c = NurbsCurve::from_homogeneous(knots, weighted, weights).ok()?;
     Some(Curve::Nurbs(Arc::new(c)))
+}
+
+/// The unit normal of the plane every piece of `segs` lies in (within rounding, its control
+/// points' and an arc's centre, its axis along the normal), where they bend somewhere; `None`
+/// otherwise (PF4865). On such a path the rotation-minimising frame turns about the normal
+/// with the tangent, so an oblique profile's walls fold only where the curvature times the
+/// profile's reach across the normal's cross its plane's normal reaches the lean ([`crate::sweep_point_path`]).
+pub(crate) fn one_plane(segs: &[PathSeg]) -> Option<UnitVec3> {
+    let mut pts: Vec<Point3> = Vec::new();
+    let mut axes: Vec<Vec3> = Vec::new();
+    for seg in segs {
+        match *seg {
+            PathSeg::Line { a, b } => pts.extend([a, b]),
+            PathSeg::Arc {
+                a, centre, axis, ..
+            } => {
+                pts.extend([a, centre, seg.end()]);
+                axes.push(axis);
+            }
+            PathSeg::Bezier(b) => {
+                for &[x, y, z, w] in b.ctrl() {
+                    if w.is_nan() || w <= 0.0 {
+                        return None;
+                    }
+                    pts.push(Point3::new(x / w, y / w, z / w));
+                }
+            }
+        }
+    }
+    let base = *pts.first()?;
+    let normal = if let Some(&k) = axes.first() {
+        k.normalized()?
+    } else {
+        // the widest cross of two chords from the first point
+        let mut best = Vec3::ZERO;
+        for (i, &p) in pts.iter().enumerate() {
+            for &q in pts.iter().skip(i + 1) {
+                let c = (p - base).cross(q - base);
+                if c.length_squared() > best.length_squared() {
+                    best = c;
+                }
+            }
+        }
+        best.normalized()?
+    };
+    let k = normal.as_vec();
+    let scale = pts
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0_f64, f64::max);
+    let flat = gamma(64) * scale;
+    let on = pts.iter().all(|&p| k.dot(p - base).abs() <= flat);
+    let square = axes.iter().all(|a| {
+        a.normalized()
+            .is_some_and(|u| u.as_vec().cross(k).length() <= gamma(64))
+    });
+    (on && square).then_some(normal)
 }

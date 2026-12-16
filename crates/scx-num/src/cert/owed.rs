@@ -18,7 +18,6 @@ owed_kinds! {
     FarNetSpan = 5, "far_net_span", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing", pending;
     RibTangentEnd = 6, "rib_tangent_end", "solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with", pending;
     NurbsEdgeFoot = 7, "nurbs_edge_foot", "solidcore::curve::curve::p6::Curve::drop_point", pending;
-    MitreNet = 8, "mitre_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;
     TracedSpan = 9, "traced_span", "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy", pending;
     SideFaceTurn = 10, "side_face_turn", "solidcore::blend::fillet_geom::p5::FilletBrep::calc_fillet_int_side_face_with_context_and_error_info", pending;
     MatchSeam = 11, "match_seam", "solidcore::nurbs::srf_match::match_boundary", pending;

@@ -32,7 +32,9 @@
 //! middle lies nearest an edge of the face concave there (a counterbore's floor below the
 //! band the round's rim rolls on), runs into the body's material ([`Judged::IntoMaterial`]);
 //! the pin refuses it so before it classes the overflow otherwise. A chord (the pin's linear
-//! generator) is not judged so, as in the pin. The pin's closed rails, continued cliffs,
+//! generator) is not judged so, as in the pin, nor is a round the pin reads as ending under a
+//! taller wall before its executives run ([`crate::carried_down`], row PF4759), whose
+//! judgement is left to the build. The pin's closed rails, continued cliffs,
 //! pinched ends, runs past both ends and a run off between the ends judged into the material
 //! are not read here (ledger: partial).
 
@@ -122,6 +124,13 @@ pub(crate) fn judged(
             Some((Judged::Off, took)) => {
                 taken |= took;
                 judged = Judged::Off;
+            }
+            // a round ending under a taller wall the pin builds before its executives judge
+            // anything ([`crate::carried_down`], row PF4759): left to the build
+            Some((Judged::IntoMaterial { .. }, _))
+                if crate::carried_down::may_hold(body, asks, tol) =>
+            {
+                return Ok(None);
             }
             Some((into @ Judged::IntoMaterial { .. }, _)) => return Ok(Some(into)),
             None => return Ok(None),
