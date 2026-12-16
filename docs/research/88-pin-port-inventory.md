@@ -129885,3 +129885,10 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - `revolve_joined` changes meaning: it used to take the options; callers that passed the default now call `revolve_arcs_joined`. The adapter's `route/profiles.rs` `revolve_curves` calls `revolve_joined` without the options (swap-time doc, sc-911 G6).
 - Tests: scx-make `revolve_options` (both entries on a circle of arcs: walls, check, Pappus volume, `revolve` the same body as `revolve_arcs_joined`), `revolve_runs` (`joins_nothing` takes the entry), `fusion_arc`; scx-weld `fusion_cap`; scx-blend `pot_handle_round` (calls `revolve`, the same body).
 - Cost: no op change (the same plan, the flag now an enum). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## KS-57 slice 4 as built (12-16, area-sc911-ks57-3-2): the uncapped revolve keeps arcs as given (PF4682)
+
+- The pin's SolidCraft `revolve_curves` (kernel-solidcore `backend/profiles.rs`) calls `solidcore_ops::sweep::revolve` capped or not with no `join_profile_arcs`, so an uncapped part turn makes a wall per arc. scx's `revolve_sheet` joins runs of arcs of one circle (as `revolve`) and takes no joins, so the adapter refused a profile with joins there.
+- New entry `scx_make::revolve_sheet_joined(region, joins, frame, turn, cx)`: the walls `revolve_joined` makes, as a sheet (arcs as given, joins honoured). `revolve_sheet` is unchanged; both go through one private `region_sheet`.
+- Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
+- Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
