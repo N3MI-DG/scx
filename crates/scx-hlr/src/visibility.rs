@@ -44,6 +44,7 @@ use scx_surface::{
 };
 
 mod cover;
+mod edge_on;
 
 use crate::clip::Omissions;
 use crate::error::HlrError;
@@ -312,6 +313,68 @@ pub(crate) fn drawn_between(around: &[Face<'_>]) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether `edge` is a face's own seam (both its uses on one face) along which the face
+/// meets itself at an angle, as a closed spline wall whose profile starts at a corner: the
+/// pin's `seam_is_a_crease` (`hlr.rs`, #31051). Such a seam is drawn as the same corner
+/// between two faces would be. At a quarter, the middle and three quarters of the edge, the
+/// two uses' points and the surface's normals there, one-sided into the domain at its ends: a
+/// crease when at one of them they are 1e-4 rad or more apart (the pin's constant; one-sided
+/// normals on a curved wall tilt by about 2e-6 rad, and no drawing shows 0.006 degrees as a
+/// corner) or opposed. Anything that does not evaluate says it is not.
+pub(crate) fn seam_is_a_crease(edge: scx_brep::Edge<'_>) -> bool {
+    let mut uses = edge.uses();
+    let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
+        return false;
+    };
+    let face = a.face();
+    if face.id() != b.face().id() {
+        return false;
+    }
+    let (
+        scx_brep::UseGeom::Pcurve {
+            curve: ca,
+            interval,
+        },
+        scx_brep::UseGeom::Pcurve { curve: cb, .. },
+    ) = (a.geom(), b.geom())
+    else {
+        return false;
+    };
+    let surface = face.surface();
+    // the one-sided normals' sides: the two uses lie a period (or the domain's length) apart
+    // across the seam, so each takes the side toward the other, into the face: the higher
+    // coordinate from below, the lower from above (a periodic domain says nothing about which
+    // end a use is at, so the side is read from the uses, not the domain)
+    let sides = |pa: Point2, pb: Point2| {
+        // along a coordinate the uses share, either side (from above)
+        let one = |a: f64, b: f64| {
+            use scx_nurbs::Approach::{Above, Below};
+            if (a - b).abs() <= 1e-9 * (1.0 + a.abs() + b.abs()) {
+                (Above, Above)
+            } else if a > b {
+                (Below, Above)
+            } else {
+                (Above, Below)
+            }
+        };
+        let (ua, ub) = one(pa.x, pb.x);
+        let (va, vb) = one(pa.y, pb.y);
+        ([ua, va], [ub, vb])
+    };
+    [0.25, 0.5, 0.75].into_iter().any(|k| {
+        let t = interval.min() + interval.length() * k;
+        let (pa, pb) = (ca.point(t), cb.point(t));
+        let (sa, sb) = sides(pa, pb);
+        match (surface.normal(pa, sa), surface.normal(pb, sb)) {
+            (Some(x), Some(y)) => {
+                let (x, y) = (x.as_vec(), y.as_vec());
+                x.cross(y).length() >= 1e-4 || x.dot(y) < 0.0
+            }
+            _ => false,
+        }
+    })
 }
 
 impl Scene<'_> {
@@ -1220,7 +1283,7 @@ impl<'a> Work<'a, '_> {
                 continue;
             };
             let around = faces.get(&e.id()).map_or(&[][..], Vec::as_slice);
-            if !drawn_between(around) {
+            if !drawn_between(around) && !seam_is_a_crease(e) {
                 continue;
             }
             let mut item = Item {
@@ -2479,6 +2542,10 @@ impl<'a> Work<'a, '_> {
                     cover,
                 }),
             }
+        }
+        // an edge-on circle or ellipse is one line on paper (the pin's `join_edge_on`)
+        for (n, line) in lines.iter_mut().enumerate() {
+            self.join_edge_on(n, &mut line.spans);
         }
         Drawing {
             lines,

@@ -3991,3 +3991,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - Undecided from 6e-6 up, rather than wrong. Row PF4769 is for building the sliver where the pin does (2e-5 and up). Recorded as row PF4770 (X).
 - Evidence: research 88, "PF4746 as built (12-16, area-sc911-planar-2)".
 - Seen: pin a10f65bfd5.
+
+### `torus-edge-on-views-left-uncertain`
+
+**Seen across its axis, a torus's drawing is left partly uncertain by the pin, and the edges of a slab under a thin, large tube are left uncertain where the tube covers them, though the closed form decides every point.**
+
+- Input: (a) the torus R 4 r 1 seen along X and along Y; (b) the torus R 1e6 r 0.01 over a slab, seen from above (`scx-hlr` tests `pin_cases::a_torus_seen_across_its_axis_has_no_uncertain_span` and `pin_cases::a_tube_hides_exactly_the_points_within_its_radius_of_the_spine_seen_from_above`).
+- Truth: a point of the slab's top edges is hidden exactly where it lies within r of the spine; the torus's own lines are decided by its closed form. Hidden, not uncertain.
+- solidcore (pin a10f65bfd5, `hlr::hidden_lines`): (a) along X, 14 uncertain pieces (12 covered by other lines, 2 tiny drawn ones at t ≈ pi on the rims); along Y, 4 uncertain. (b) The tube-covered stretches of the slab's top edges are Uncertain, none hidden; the slab's edge-on side and bottom edges are uncertain (and covered) in every tube case. Its grazing flags on quadric and torus hits send these points to uncertain.
+- scx: decides them all (Hidden where the tube covers them): the quadric and torus grazing flags are left out, the plane's kept (PF4721 slice 1, move-hlr-1).
+- Evidence: research 88, "PF4721 slices 2-3 as built (12-16, area-move-hlr-2)" (pin probe); row PF4711.
+- Seen: pin a10f65bfd5.

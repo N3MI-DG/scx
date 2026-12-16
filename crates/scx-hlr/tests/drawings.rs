@@ -1472,3 +1472,147 @@ fn far_apart_bodies_do_not_merge_nearby_visible_edges() {
         .count();
     assert_eq!(covered, 0);
 }
+
+// ---- #19078: a circle seen edge-on is one line on paper (the pin's `join_edge_on`) ----------
+
+/// The four side views and the phases of the circles' start: the app's 35.1 degrees (#19078)
+/// and others on either side of each fold.
+const EDGE_ON_VIEWS: [[f64; 3]; 4] = [
+    [1.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, -1.0, 0.0],
+];
+const EDGE_ON_PHASES: [f64; 5] = [0.3, 0.6131, 2.0, 3.5, 4.0];
+
+/// A cylinder of radius `r` and height `h` on the XY plane whose rims start (their seam) at
+/// the angle `phase` about Z.
+fn cylinder_phased(r: f64, h: f64, phase: f64) -> Brep {
+    let doc = Document::default();
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        v(fmath::cos(phase), fmath::sin(phase), 0.0),
+    )
+    .unwrap();
+    made::cylinder(&frame, mm(r), mm(h), &doc).unwrap().body
+}
+
+/// The drawn lines of `b`'s (body 0's) circle edges.
+fn rim_lines<'d>(d: &'d Drawing, b: &Brep) -> Vec<&'d DrawnLine> {
+    d.lines
+        .iter()
+        .filter(|l| {
+            l.body == 0
+                && matches!(l.source, Source::Edge(e) if matches!(
+                    b.edge(e).unwrap().shape(),
+                    EdgeShape::Curve { curve: Curve::Circle(_), .. }
+                ))
+        })
+        .collect()
+}
+
+/// Ported from the pin (#19078, `an_edge_on_circle_is_one_line_wherever_its_seam_is`): seen
+/// side-on, a circle is a straight line 2r long. Where its start falls (the seam) must not
+/// split that line in two: the join showed as a dot on the sheet.
+#[test]
+fn an_edge_on_circle_is_one_line_wherever_its_seam_is() {
+    let (r, h) = (10.0, 30.0);
+    for phase in EDGE_ON_PHASES {
+        for dir in EDGE_ON_VIEWS {
+            let b = cylinder_phased(r, h, phase);
+            let bodies = [(&b, Frame::WORLD)];
+            let view = View::new(v(dir[0], dir[1], dir[2]), v(0.0, 0.0, 1.0)).unwrap();
+            let d = draw(&bodies, &view);
+            let rims = rim_lines(&d, &b);
+            assert_eq!(rims.len(), 2, "phase {phase} view {dir:?}");
+            for line in rims {
+                let what = format!("phase {phase} view {dir:?}: {:?}", line.spans);
+                let drawn: Vec<_> = line
+                    .spans
+                    .iter()
+                    .filter(|s| s.cover == Cover::Drawn)
+                    .collect();
+                assert_eq!(drawn.len(), 1, "{what}");
+                assert_eq!(drawn[0].visibility, Visibility::Visible, "{what}");
+                let ext = drawn_extents(&bodies, line, &view);
+                let (len, _) = drawn_and_reach(&ext);
+                assert!((len - 2.0 * r).abs() < 1e-9, "{what}: the line is {len} mm");
+            }
+        }
+    }
+}
+
+/// Ported from the pin (#19078, `an_edge_on_circle_is_drawn_once`): the two halves of a
+/// circle seen side-on lie on one line: drawn, they cover it once, so what is drawn adds up
+/// to 2r.
+#[test]
+fn an_edge_on_circle_is_drawn_once() {
+    let (r, h) = (10.0, 30.0);
+    for phase in EDGE_ON_PHASES {
+        for dir in EDGE_ON_VIEWS {
+            let b = cylinder_phased(r, h, phase);
+            let bodies = [(&b, Frame::WORLD)];
+            let view = View::new(v(dir[0], dir[1], dir[2]), v(0.0, 0.0, 1.0)).unwrap();
+            let d = draw(&bodies, &view);
+            for line in rim_lines(&d, &b) {
+                let (drawn, _) = drawn_and_reach(&drawn_extents(&bodies, line, &view));
+                assert!(
+                    (drawn - 2.0 * r).abs() < 1e-9,
+                    "phase {phase} view {dir:?}: {drawn} mm drawn of a {} mm line: {:?}",
+                    2.0 * r,
+                    line.spans
+                );
+            }
+        }
+    }
+}
+
+/// Ported from the pin (#19078, `an_edge_on_rim_hidden_in_part_keeps_its_gap`): a cylinder
+/// (r 10, z 0 to 30) with a box in front of half its bottom rim, seen along -Y (the eye at
+/// +Y). The box covers X from -20 to 0 at Z -5 to 5, so the rim is visible over X 0 to 10 and
+/// hidden over X -10 to 0: one run each, meeting at X = 0, wherever the circle's seam falls.
+#[test]
+fn an_edge_on_rim_hidden_in_part_keeps_its_gap() {
+    let doc = Document::default();
+    let front = made::block(&at(p(-20.0, 15.0, -5.0)), [20.0, 10.0, 10.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let view = View::new(v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0)).unwrap();
+    for phase in EDGE_ON_PHASES {
+        let c = cylinder_phased(10.0, 30.0, phase);
+        let bodies = [(&c, Frame::WORLD), (&front, Frame::WORLD)];
+        let d = draw(&bodies, &view);
+        let bottom = rim_lines(&d, &c)
+            .into_iter()
+            .find(|l| point(&bodies, l, 0.0).z.abs() < 1e-9)
+            .expect("the bottom rim is drawn");
+        // each drawn run's X extent, by visibility
+        let mut runs: Vec<(bool, f64, f64)> = Vec::new();
+        for s in bottom.spans.iter().filter(|s| s.cover == Cover::Drawn) {
+            let mut xs = vec![
+                point(&bodies, bottom, s.t.min()).x,
+                point(&bodies, bottom, s.t.max()).x,
+            ];
+            // the turns of x = 10 cos(t + phase) inside the span: x = +-10
+            let mut k = ((s.t.min() + phase) / PI).ceil();
+            while k * PI - phase < s.t.max() {
+                xs.push(point(&bodies, bottom, k * PI - phase).x);
+                k += 1.0;
+            }
+            let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            runs.push((s.visibility == Visibility::Visible, lo, hi));
+        }
+        let what = format!("phase {phase}: {runs:?} {:?}", bottom.spans);
+        let visible: Vec<_> = runs.iter().filter(|r| r.0).collect();
+        let hidden: Vec<_> = runs.iter().filter(|r| !r.0).collect();
+        assert_eq!((visible.len(), hidden.len()), (1, 1), "{what}");
+        let near = |x: f64, want: f64| (x - want).abs() < 1e-6;
+        assert!(
+            near(visible[0].1, 0.0) && near(visible[0].2, 10.0),
+            "{what}"
+        );
+        assert!(near(hidden[0].1, -10.0) && near(hidden[0].2, 0.0), "{what}");
+    }
+}

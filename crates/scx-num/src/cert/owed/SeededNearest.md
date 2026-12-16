@@ -1,0 +1,19 @@
+The nearest points of two bodies' faces (row `PF4730`; `scx_bodyq::faces_nearest`, its arm in
+`scx-bodyq` `contact/sampled.rs`), found under `Proofs::Sample` as SolidCraft's distance finds
+them with the pin (its app adapter, no solidcore method, so the pin method is `none`: `kernel-solidcore/src/distance.rs`,
+`body_distance_from_mesh`): from the caller's seeds (the nearest triangles of the two display
+meshes), the 128 nearest face pairs, each side's face and its edges within twice its chord of
+the seed, each pair of those settled by alternating projections (closed forms on analytic
+surfaces, Newton from the last uv on NURBS ones, the edge's foot or nearer end); a face point
+off its face is dropped. The nearest kept pair is the witness and its distance the answer. A
+minimum no seed leads to is missed, and a settle may stop at a pair only locally nearest. The
+bracket is `[0, d]`: the witness's points are boundary points, so `d` bounds the gap above;
+nothing is proved below it.
+Arms prove+sample: `scx_bodyq::faces_contact`'s certified best-first search is the Prove arm
+and runs under `Proofs::Prove` and `Proofs::Defer`. A decision site (class `decision`): the
+caller reads the distance as the bodies' least distance (SolidCraft's clearance and stand-off
+checks), recorded on the fork's `Decision`, settled only by a re-run under Prove.
+Twin: scx-make::sc_coped_distance::a_coped_t_stands_off_its_tube_by_the_gap_under_sample
+Owed: a certified lower bound meeting the witness's distance: the Prove arm's search, which on
+a continuum of equal distances (a cope face coaxial with a tube grown by the gap) spends its
+whole budget without closing the bracket (tier L).
