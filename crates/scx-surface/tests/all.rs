@@ -52,6 +52,7 @@ mod plane_patch_tp;
 mod point_near;
 mod pole_reach;
 mod pole_stretch;
+mod probe_extend_straight;
 mod project;
 mod recognize;
 mod ruled_strip;
