@@ -185,8 +185,8 @@ pub use cap::{
 pub use classify::{PointClass, classify_point, classify_point_sampled, ray_region_sampled};
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
-    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, Reached, Witness,
-    contact, curve_contact, faces_contact,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
+    Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
 };
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,

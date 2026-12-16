@@ -66,6 +66,7 @@ use std::collections::BinaryHeap;
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UvSide};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::{Decision, DecisionSite, MarkSampled, Proofs, Site};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -86,6 +87,7 @@ mod cylinder;
 mod planar;
 mod probe;
 mod profile;
+mod sampled;
 
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
@@ -324,6 +326,79 @@ pub fn faces_contact(
     )
     .map(Found::boundary)
     .map_err(|e| e.map(Found::boundary))
+}
+
+/// A place where two bodies come near, as the caller's own sampling found it (the nearest
+/// triangles of the two bodies' display meshes, as SolidCraft's distance finds them): a point
+/// near a face of each body. The seeds of [`faces_nearest`]'s sampled arm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NearSeed {
+    /// The face of the first body and the point near it.
+    pub a: (FaceId, Point3),
+    /// The face of the second body and the point near it.
+    pub b: (FaceId, Point3),
+}
+
+/// The seeds of [`faces_nearest`]: the pairs, and how far each body's sampling may lie from
+/// its faces (its mesh's chord, mm), which sets the reach within which a face's edges are
+/// tried beside it.
+#[derive(Debug, Clone, Copy)]
+pub struct Seeds<'s> {
+    /// The pairs, in any order; repeats of a face pair are read as one, its nearest.
+    pub pairs: &'s [NearSeed],
+    /// Each body's chord: the first's, then the second's.
+    pub chord: [f64; 2],
+}
+
+/// How near the faces `faces_a` of `a` come to the faces `faces_b` of `b`, under `proofs`:
+/// a decision site, `DecisionSite::SeededNearest` (row PF4730). Under [`Proofs::Prove`] and
+/// [`Proofs::Defer`], [`faces_contact`]'s certified search (`seeds` unread). Under
+/// [`Proofs::Sample`], SolidCraft's own route (`kernel-solidcore::distance::
+/// body_distance_from_mesh`, the pin's app adapter): from each of the 128 nearest seeded face
+/// pairs, the face and its edges near the seed on each side, each pair of those settled by
+/// alternating projections; the nearest settled pair whose face points lie on their faces is
+/// the witness. Its bracket is `[0, d]` with `d` the witness's distance rounded up: a true
+/// upper bound, nothing proved below it; the decision's mark says the minimum was sampled. No
+/// pair settling gives `[0, inf]` and no witness (the caller keeps its own sampled answer, as
+/// the pin's adapter keeps the meshes').
+///
+/// # Errors
+///
+/// As [`faces_contact`] under its Prove arm. Under the sampled arm,
+/// [`ContactError::Short`] with the best pair settled so far when the budget runs out or
+/// `stop` is set, and [`ContactError::Query`] for a face or edge the projections cannot read.
+#[allow(clippy::too_many_arguments)]
+pub fn faces_nearest(
+    a: &Brep,
+    faces_a: &[FaceId],
+    b: &Brep,
+    faces_b: &[FaceId],
+    seeds: &Seeds<'_>,
+    aim: Aim,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<BoundaryGap>, ContactError> {
+    proofs.fork_decision(
+        DecisionSite::SeededNearest,
+        budget,
+        (a, faces_a, b, faces_b, seeds),
+        |budget, (a, fa, b, fb, _)| faces_contact(a, fa, b, fb, aim, budget, stop),
+        |budget, licence, asked| sampled::nearest(licence, asked, budget, stop),
+    )
+}
+
+/// A sampled arm here refuses only as the Prove arm does (the budget, the stop, a face it
+/// cannot read), and nothing is built from its refusal, so the refusal is returned as it is
+/// (as scx-curve's `CurveError` returns its own).
+impl<R> MarkSampled for ContactError<R> {
+    fn sampled(_: Site, inner: Self) -> Self {
+        inner
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        Err(self)
+    }
 }
 
 /// The pairs of faces of `a` and `b` whose certified boxes come within `within` of each
@@ -1249,6 +1324,18 @@ fn onto_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Spot, BodyqError> {
+    onto_edge_at(edge, p, start, budget, stop).map(|(spot, _)| spot)
+}
+
+/// [`onto_edge`] with the curve parameter of the point where it is the curve's foot (`None`
+/// where it is an end vertex): the start of the next call along a settle.
+fn onto_edge_at(
+    edge: Edge<'_>,
+    p: Point3,
+    start: Option<f64>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Spot, Option<f64>), BodyqError> {
     let near = match edge.shape() {
         EdgeShape::Curve {
             curve: curve @ Curve::Nurbs(n),
@@ -1282,25 +1369,26 @@ fn onto_edge(
             })?
             .map(|t| {
                 let q = curve.point(t);
-                (q.distance(p), q)
+                (q.distance(p), q, t)
             })
     } else {
-        edge_foot(edge, p, budget, stop)?.map(|(_, q, d)| (d, q))
+        edge_foot(edge, p, budget, stop)?.map(|(t, q, d)| (d, q, t))
     };
-    let mut best = foot.map(|(d, q)| (d, Spot::body(Entity::Edge(edge.id()), q)));
+    let mut best = foot.map(|(d, q, t)| (d, Spot::body(Entity::Edge(edge.id()), q), Some(t)));
     for v in [edge.start(), edge.end()] {
         let d = v.point().distance(p);
-        if best.is_none_or(|(e, _)| d < e) {
-            best = Some((d, Spot::body(Entity::Vertex(v.id()), v.point())));
+        if best.is_none_or(|(e, _, _)| d < e) {
+            best = Some((d, Spot::body(Entity::Vertex(v.id()), v.point()), None));
         }
     }
-    let (_, foot) = best.unwrap_or_else(|| {
+    let (_, foot, t) = best.unwrap_or_else(|| {
         (
             0.0,
             Spot::body(Entity::Vertex(edge.start().id()), edge.start().point()),
+            None,
         )
     });
-    Ok(foot)
+    Ok((foot, t))
 }
 
 /// The nearest point of the face, edge or probe curve a cell or piece is of, as [`onto`],

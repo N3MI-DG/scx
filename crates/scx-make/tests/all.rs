@@ -142,6 +142,7 @@ mod sc_b33_crease;
 mod sc_b33_make;
 mod sc_b9_curves;
 mod sc_b9_make;
+mod sc_coped_distance;
 mod sc_join_bezier;
 mod sc_join_spans;
 mod sc_loft_rounded_corner;
