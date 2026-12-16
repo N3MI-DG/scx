@@ -4153,22 +4153,21 @@ fn run<R: Reach>(
             .map_err(size_err)?,
     };
     // a round's setbacks only seed its first station; where the chain's wedge (a chamfer's
-    // measure, row BL54a) is not the link's own, the feet at its own wedge seed it: up front
-    // where a chain's setback lies past the link's own reach there (row PF4848), else again
-    // should the first seeds not solve (`march_run`)
+    // measure, row BL54a) is not the link's own, the seeds are the feet at whichever of the
+    // two wedges' setbacks lie nearer the edge, chosen here, up front ([`first_solved`],
+    // rows PF4848, PF4849)
     let own_nears = match (section, law, curved, m.wedge) {
         (Section::Circle, None, None, Some(wedge)) if cusp.is_none() && wedge != theta => asked
             .at_wedge(e, reading.faces, theta, section)
             .ok()
-            .map(|own| OwnSeeds {
-                nears: [(b0, own.setbacks[0]), (b1, own.setbacks[1])]
-                    .map(|(w, d)| reading.p + w * d),
-                first: at
-                    .setbacks
+            .filter(|own| {
+                own.setbacks
                     .iter()
-                    .zip(own.setbacks)
-                    .zip(at.offsets)
-                    .any(|((chain, own), r)| *chain > 2.0 * own + r),
+                    .zip(at.setbacks)
+                    .all(|(own, chain)| *own < chain)
+            })
+            .map(|own| {
+                [(b0, own.setbacks[0]), (b1, own.setbacks[1])].map(|(w, d)| reading.p + w * d)
             }),
         _ => None,
     };
@@ -6044,7 +6043,7 @@ fn first_station(
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    own: Option<OwnSeeds>,
+    own: Option<[Point3; 2]>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
@@ -6071,7 +6070,7 @@ fn first_near(
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    own: Option<OwnSeeds>,
+    own: Option<[Point3; 2]>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
@@ -6100,80 +6099,78 @@ fn first_near(
     )
 }
 
-/// The feet at a link's own wedge ([`first_solved`]): the points `nears` at its own
-/// setbacks, and whether they seed its first station up front.
-#[derive(Clone, Copy, Debug)]
-struct OwnSeeds {
-    nears: [Point3; 2],
-    first: bool,
-}
-
 /// [`first_station`]'s order of work with the station solved by `solve` (the blend, the
 /// spine parameter and the seeds).
 ///
-/// Where the link's own wedge differs from the chain's, `own` holds the points at its own
-/// setbacks. The chain's setbacks are measured at the chain's wedge (row `BL54a`), which can
-/// be far narrower than the link's. Where a chain's setback lies past the link's own reach
-/// there (twice its own setback and the offset, as WR-609's reach), its point is off any
-/// ball the link holds, and the own points seed the station up front (row PF4848): on the
-/// knife-tip loop with the sphere's seam at 90 degrees, the chain's 4-degree wedge set them
-/// 164 mm off at r 6, and the short link's first station took the ball mirrored across
-/// the sphere, a whole run on the wrong branch. The pin seeds at the
-/// edge's own point (`seed_guesses`). Otherwise the chain's seeds go first, and the own
-/// points seed the station again where they find none (an existing retry, row PF4849).
+/// Where the link's own wedge differs from the chain's and its setbacks lie nearer the
+/// edge than the chain's on both sides, `own` holds the points at its own setbacks and the
+/// station is seeded at their feet; otherwise at `seeds`, the feet at the chain's setbacks.
+/// The choice is made up front, from the two readings, and a station not found from the
+/// chosen seeds is refused (row PF4849: the own feet were tried again where the chain's
+/// found none, a retry the pin does not have). The pin seeds at the edge's own point
+/// (`fillet_solver::edge_section`, `seed_guesses`), with no second seed; in scx's solver that
+/// seed builds none of the knife-tip loop's eight cases (row PF4848), so the nearer of the
+/// two setback readings stands in for it. The chain's setbacks are measured at the chain's
+/// wedge (row `BL54a`): where that is far narrower than the link's they lie far off its
+/// balls (the knife-tip loop's 4-degree wedge set them 164 mm off at r 6, and the short
+/// link took the ball mirrored across the sphere), and where it is wider than the link's,
+/// as the peg's front edge run on up the concave arc's round, the link's own setbacks are
+/// the farther and its station is not found from them.
+///
+/// The own feet are found from the chain's seeds (Newton, then the nearest foot) and taken
+/// into their period, so they continue the chain's chart: a foot read one period off sent
+/// 31207's march across the seam's copy (`trace_stalled`).
 #[allow(clippy::too_many_arguments)]
 fn first_solved<S>(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
-    own: Option<OwnSeeds>,
+    own: Option<[Point3; 2]>,
     size: &DefSize,
     budget: &mut Budget,
     stop: &Stop,
     solve: impl Fn(&Blend, f64, [Point2; 2]) -> Result<S, StationError>,
 ) -> Result<S, TraceError> {
     let e = tracer.edge;
-    let feet = |nears: [Point3; 2], budget: &mut Budget| {
-        let mut at = seeds;
-        for ((s, near), slot) in tracer.blend.supports().iter().zip(nears).zip(&mut at) {
+    let mut first = seeds;
+    if let Some(nears) = own {
+        let each = tracer.blend.supports().iter().zip(nears).zip(reading.faces);
+        for (((s, near), face), slot) in each.zip(&mut first) {
             budget.charge(1)?;
-            match s.surface().invert(near, Some(*slot), None, budget, stop) {
-                Ok(f) => *slot = f.foot().at,
-                Err(_) => return Ok(None),
-            }
-        }
-        Ok::<_, TraceError>(Some(at))
-    };
-    let first = match own.filter(|o| o.first) {
-        Some(o) => feet(o.nears, budget)?.unwrap_or(seeds),
-        None => seeds,
-    };
-    budget.charge(1)?;
-    match solve(&tracer.blend, tm, first) {
-        Ok(first) => Ok(first),
-        Err(cause) => {
-            // no section found at all: a ball wider than a face by its definition is named
-            // (the pin's `ball_wider_than_a_face_along_the_edge`)
-            let refused = match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size) {
-                Some((face, offset, fits, sampled)) => TraceError::TooTight {
-                    edge: e,
-                    face,
-                    offset,
-                    fits,
-                    sampled,
-                },
-                None => TraceError::Station { edge: e, cause },
+            // Newton from the chain's seed, so the foot continues its chart: on a surface
+            // extended past its period (a revolve's NURBS on `v` in [-1, 2]) the nearest foot
+            // may lie one period off the chain's (31207, `trace_stalled`)
+            let foot = s
+                .surface()
+                .foot_near(near, *slot, budget, stop)
+                .map_err(|_| TraceError::NoFoot { edge: e, face })?;
+            let d = s.surface().domain();
+            let near_period = |x: f64, at: f64, period: Option<f64>| match period {
+                Some(q) if q > 0.0 => x - ((x - at) / q).round() * q,
+                _ => x,
             };
-            let Some(o) = own.filter(|o| !o.first) else {
-                return Err(refused);
-            };
-            let Some(again) = feet(o.nears, budget)? else {
-                return Err(refused);
-            };
-            solve(&tracer.blend, tm, again).map_err(|_| refused)
+            *slot = Point2::new(
+                near_period(foot.x, slot.x, d.u.period()),
+                near_period(foot.y, slot.y, d.v.period()),
+            );
         }
     }
+    budget.charge(1)?;
+    solve(&tracer.blend, tm, first).map_err(|cause| {
+        // no section found at all: a ball wider than a face by its definition is named
+        // (the pin's `ball_wider_than_a_face_along_the_edge`)
+        match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size) {
+            Some((face, offset, fits, sampled)) => TraceError::TooTight {
+                edge: e,
+                face,
+                offset,
+                fits,
+                sampled,
+            },
+            None => TraceError::Station { edge: e, cause },
+        }
+    })
 }
 
 /// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
@@ -10358,14 +10355,21 @@ impl<'a> Tracer<'a> {
     /// of the face's boundary ([`Self::held_on_face`]), else the rail leaves in that quarter:
     /// the certified search reads that quarter alone ([`Self::first_exit`], its cells as fine
     /// as over the whole span; row PF4353), so the exit is the one Prove finds there. A foot
-    /// near the boundary is on the face. A rail that leaves and returns between two samples
-    /// is read as staying on it.
+    /// near the boundary is on the face. A quarter whose two feet read on the face is read
+    /// by the certified search too where its feet's box, grown by a quarter of its size for
+    /// the rail's sag, meets the box of a boundary edge of the face other than the blended
+    /// one ([`Self::quarter_meets_rim`], row PF4759): a rail that leaves and returns between
+    /// two samples (the 5158 plate's round across a hole) is found there. Its gap: a notch
+    /// whose edges' boxes do not reach the quarter's grown box is still read as staying on
+    /// the face (Owed 225 as before).
     ///
     /// perf: on the r 0.1 torus-cone touch-start round (row PF4301) four point tests and
     /// a station only at a foot read off the face, in place of up to fifteen Krawczyk cells
     /// and their boundary walks a span: the op 10.6G to 2.35G instructions under Sample (the
     /// pin 4.57G). perf: the certified search over the exit's quarter (row PF4353) is paid
-    /// only on the span a rail leaves its face in, about one a rail.
+    /// only on the span a rail leaves its face in, about one a rail. perf: the box test of
+    /// a quarter read on the face (row PF4759) is three surface points and a box against
+    /// each boundary edge's cached box; the certified search runs only where they meet.
     #[allow(clippy::too_many_arguments)]
     fn sampled_exit(
         &self,
@@ -10383,6 +10387,14 @@ impl<'a> Tracer<'a> {
             let [p, q] = RailKnot::between(a, b, t);
             if j == 0 { p } else { q }
         };
+        // the exit itself is found by the certified search over the quarter the samples saw
+        // it in (row PF4353), down to the cells the search of the whole span reads at its
+        // depth: a bracket halved from a foot read on the interpolant ended on a graze where
+        // the rail runs along a boundary edge (a round's rail on an earlier round's rim),
+        // 0.07 mm before the end face's corner it leaves by
+        let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
+        let mut rims = None;
+        let mut end = Some(end);
         let mut prev = from;
         for k in 1..=EXIT_SAMPLES {
             let t = if k == EXIT_SAMPLES {
@@ -10391,26 +10403,34 @@ impl<'a> Tracer<'a> {
                 from + (to - from) * f64::from(k) / f64::from(EXIT_SAMPLES)
             };
             let at = if k == EXIT_SAMPLES {
-                end
+                end.take()
             } else if self.point_side(j, between(t))? == UvSide::Outside {
-                self.station_at(a, b, t, budget)?
+                Some(self.station_at(a, b, t, budget)?)
             } else {
-                track.on_face(t);
-                prev = t;
-                continue;
+                None
             };
-            if self.point_side(j, uv(&at))? != UvSide::Outside {
-                track.on_face(t);
-            } else if self.held_on_face(j, &at, budget, stop)? {
-                track.hold(t, at);
-            } else {
-                // the exit itself is found by the certified search over the quarter the samples
-                // saw it in (row PF4353), down to the cells the search of the whole span reads
-                // at its depth: a bracket halved from a foot read on the interpolant ended on
-                // a graze where the rail runs along a boundary edge (a round's rail on an
-                // earlier round's rim), 0.07 mm before the end face's corner it leaves by
-                let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
-                if let Some(x) =
+            let on_face = match &at {
+                None => true,
+                Some(s) => self.point_side(j, uv(s))? != UvSide::Outside,
+            };
+            if on_face {
+                if self.quarter_meets_rim(j, [between(prev), between(t)], &mut rims)? {
+                    let at = match at {
+                        Some(s) => s,
+                        None => self.station_at(a, b, t, budget)?,
+                    };
+                    if let Some(x) =
+                        self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
+                    {
+                        return Ok(Some(x));
+                    }
+                } else {
+                    track.on_face(t);
+                }
+            } else if let Some(at) = at {
+                if self.held_on_face(j, &at, budget, stop)? {
+                    track.hold(t, at);
+                } else if let Some(x) =
                     self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
                 {
                     return Ok(Some(x));
@@ -10419,6 +10439,53 @@ impl<'a> Tracer<'a> {
             prev = t;
         }
         Ok(None)
+    }
+
+    /// Whether the quarter of rail `j` between the feet `uv` (read on the face) may cross a
+    /// boundary edge of the face between them: the box of its feet and of its chord's middle
+    /// on the support, grown by a quarter of its size for the rail's sag and by the
+    /// tolerance, meets the box of a boundary edge other than the blended one. `rims` holds
+    /// the face's edge boxes, read on the first ask. A gate of [`Self::sampled_exit`]
+    /// (row PF4759), sampled: a notch whose edge boxes miss the grown box is not seen.
+    fn quarter_meets_rim(
+        &self,
+        j: usize,
+        uv: [Point2; 2],
+        rims: &mut Option<Vec<Extent3d>>,
+    ) -> Result<bool, TraceError> {
+        if self.past.get(j).copied().unwrap_or(false) {
+            return Ok(false);
+        }
+        let Some(s) = self.blend.supports().get(j) else {
+            return Ok(true);
+        };
+        if rims.is_none() {
+            let face = self.face(j)?;
+            let mut v = Vec::new();
+            for u in face.uses() {
+                let e = u.edge();
+                if e.id() == self.edge {
+                    continue;
+                }
+                match e.bounding_box() {
+                    Some(b) => v.push(b),
+                    // an edge that cannot be boxed: every quarter is searched
+                    None => return Ok(true),
+                }
+            }
+            *rims = Some(v);
+        }
+        let [p, q] = uv;
+        let m = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
+        let pts = [p, m, q].map(|w| s.surface().point(w));
+        let Some(quarter) =
+            Extent3d::hull(pts).and_then(|h| h.expanded(0.25 * h.max_length() + self.tol))
+        else {
+            return Ok(true);
+        };
+        Ok(rims
+            .as_deref()
+            .is_some_and(|r| r.iter().any(|b| !b.are_disjoint(&quarter, 0.0))))
     }
 
     /// The first point of `from..to` (along the march) where rail `j` is proved outside its
