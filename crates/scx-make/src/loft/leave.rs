@@ -32,6 +32,7 @@
 //! path, so it is today's bit for bit. A conditioned skin whose normal is not proved to vanish
 //! nowhere ([`NurbsSurface::certify_regular`]) is refused ([`LoftRefusal::LeaveFolds`]).
 
+use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{UnitVec3, Vec3};
@@ -169,6 +170,7 @@ pub(super) fn left(
     v: &[f64],
     today: &NurbsSurface<3>,
     leaves: [Leave; 2],
+    stop: &Stop,
 ) -> Result<Skinned<3>, LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
     let count = wires.count();
@@ -205,7 +207,7 @@ pub(super) fn left(
     );
     let (start, end) = (start?, end?);
     let made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
-    if made.surface.certify_regular()? == Regularity::Regular {
+    if made.surface.certify_regular(stop)? == Regularity::Regular {
         return Ok(made);
     }
     let [first, last] = leaves.map(|l| !l.is_default());
@@ -661,7 +663,9 @@ mod tests {
             angle: -20f64.to_radians(),
             strength: 1.2,
         };
-        let s = left(&wires, &v, &today, [l; 2]).unwrap().surface;
+        let s = left(&wires, &v, &today, [l; 2], &Stop::new())
+            .unwrap()
+            .surface;
         let crease = |at: f64| {
             let n = |side| {
                 let j = s.jet::<1>([0.25, at], [side, Approach::Above]).unwrap();
@@ -699,7 +703,7 @@ mod tests {
                 .map(|&(z, _)| z / all[count - 1].0)
                 .collect();
             let today = free(&wires, &v);
-            let s = left(&wires, &v, &today, [Leave::default(); 2])
+            let s = left(&wires, &v, &today, [Leave::default(); 2], &Stop::new())
                 .unwrap()
                 .surface;
             assert_eq!(s.degree(ParamAxis::V), 3);
@@ -733,7 +737,9 @@ mod tests {
             },
             Leave::default(),
         ];
-        let s = left(&wires, &v, &today, leaves).unwrap().surface;
+        let s = left(&wires, &v, &today, leaves, &Stop::new())
+            .unwrap()
+            .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         let above = [Approach::Above; 2];
@@ -775,7 +781,9 @@ mod tests {
                 strength: 1.5,
             },
         ];
-        let s = left(&wires, &v, &today, leaves).unwrap().surface;
+        let s = left(&wires, &v, &today, leaves, &Stop::new())
+            .unwrap()
+            .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);
         let (now, was) = (into(&s), into(&today));

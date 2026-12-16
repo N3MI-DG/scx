@@ -32,7 +32,7 @@ impl Pts for Mesh {
 }
 
 fn repair(points: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Repaired, RepairRefusal> {
-    super::repair(&p3(points), triangles, cancel)
+    super::repair(&p3(points), triangles, &mut Budget::unlimited(), cancel)
 }
 
 fn least_bending(
@@ -531,6 +531,58 @@ fn malformed_input_and_cancelling_are_refused() {
     assert_eq!(
         repair(&points, &vec![[0, 1, 2]; MOST_TRIANGLES + 1], NEVER).unwrap_err(),
         RepairRefusal::Limit
+    );
+}
+
+/// SolidCraft's `a_repair_cancelled_while_it_runs_is_a_cancelled_kernel_step_not_an_invalid_mesh`
+/// (sc-911 G31, PF4625): a cube with its top missing is stopped inside its repair by a work
+/// limit, as the pin's counted `cancelled` stopped it at its third poll. Each poll of the stop
+/// charges one unit; a budget of fewer units than the repair polls ends it `Exhausted`, a
+/// budget of as many repairs it whole.
+#[test]
+fn a_work_limit_stops_the_repair_at_a_poll_of_its_stop() {
+    let points: Vec<V3> = vec![
+        [0., 0., 0.],
+        [10., 0., 0.],
+        [10., 10., 0.],
+        [0., 10., 0.],
+        [0., 0., 10.],
+        [10., 0., 10.],
+        [10., 10., 10.],
+        [0., 10., 10.],
+    ];
+    let triangles: Vec<Tri> = vec![
+        [0, 2, 1],
+        [0, 3, 2],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut whole = Budget::unlimited();
+    let done = super::repair(&p3(&points), &triangles, &mut whole, NEVER).unwrap();
+    assert!(done.report.closed());
+    let polls = whole.used();
+    // The pin's stop was asked at least three times on the way (SolidCraft stops it at its
+    // third ask).
+    assert!(polls >= 3, "{polls} polls");
+    for limit in [0, 2, polls - 1] {
+        let mut short = Budget::new(limit);
+        assert!(matches!(
+            super::repair(&p3(&points), &triangles, &mut short, NEVER),
+            Err(RepairRefusal::Exhausted(_))
+        ));
+    }
+    let mut enough = Budget::new(polls);
+    assert!(
+        super::repair(&p3(&points), &triangles, &mut enough, NEVER)
+            .unwrap()
+            .report
+            .closed()
     );
 }
 
@@ -2737,7 +2789,11 @@ fn a_separate_held_needle_given_inside_out_is_turned_out() {
         t.swap(1, 2);
     }
     assert!(matches!(
-        attempt(&p3(&points), &triangles, NEVER),
+        attempt(
+            &p3(&points),
+            &triangles,
+            &Polls::new(&Budget::unlimited(), NEVER)
+        ),
         Ok(Attempt::Lost(_))
     ));
     let r = repaired(&points, &triangles);
