@@ -130522,3 +130522,12 @@ Unit move 5 (research 106 B.4) starts with an audit: which of the pin's rule-onl
 - `calc_nx2_vert_fillet_x_fillet`, named in PF4376, is dead code in the pin (ledger not-needed); the pin's turn mitre there is the session's ordinary nx2 corner.
 - Kept from scx: the crease B \ W route where its conditions hold, the corner ball and law corners, `Blend::exact()` and the closed forms, the setback fill (already the pin's).
 - retries: none. slow-downs: none (no code). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4731 as built (12-16, area-sc938-cut-1): an edge's points by the pin's halving
+
+- SolidCraft cuts a sheet's hole as its shadow: it reads the wall edges' points (`Query::edge_points`, sag `size * 1e-4`) and puts a curve through those that are not lines or arcs. The pin halves each edge's parameter span while the middle point sags off the chord past the bound or the tangent turns more than a twentieth of a turn over the piece (depth 16, 4096 points; a line is its ends). The adapter read scx-tess's chord-only samples, so the curve through an elliptical rim had fewer points and the cut volume moved: a drill through a bend was off by 2.4e-3 (the test allows 1e-5 of the removed 27.79, 2.8e-4).
+- The ledger mapped `Query::edge_points` to `Surface::point`. It is now ported step for step as `scx_bodyq::edge_samples` (one budget unit per halving, the stop polled). Refused: a sag not finite or negative (`Tolerance`), a collapsed edge.
+- Both routes were run on SolidCraft against this branch (local, prints on the two named tests): scx-tess with the twentieth-of-a-turn angle bound fixed the slanted metre-long hole (0.062 -> 0.0077 off, 0.135 allowed) but left the drill at 2.4e-3; the pin's halving brings both in (drill 2.2e-4, slant 0.0077). The integration is not the cause: `scx_mass` at 1e-9, 1e-11 and 1e-13 gives the same volume of each cut body to all printed digits.
+- The adapter's switch (`edge_points_by` reads `scx_bodyq::edge_samples`) is SolidCraft's, recorded for the swap.
+- Tests: `edge_samples::a_circle_is_halved_until_each_piece_turns_and_sags_less_than_the_bounds`, `a_line_is_its_ends_and_a_bad_sag_is_refused`, `the_halving_spends_the_callers_budget`.
+- retries: none. sampled: none new (the pin's halving is a sample; its caller fits a curve, no bound is claimed). solidcore bugs: none. pin-shape: none. slow-downs: none (the halving is the pin's, piece for piece). forgone: none.

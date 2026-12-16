@@ -124,6 +124,7 @@ mod edge_chain;
 mod edge_contacts;
 mod edge_end;
 mod edge_projection;
+mod edge_samples;
 mod error;
 mod face_chain;
 mod face_chart;
@@ -204,6 +205,7 @@ pub use edge_projection::{
     circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection,
     end_tangent_circle_projection, project_edges, projected_edge,
 };
+pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
