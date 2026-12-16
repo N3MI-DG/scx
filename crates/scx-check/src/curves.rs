@@ -350,8 +350,8 @@ fn knee_at(edge: Edge<'_>, test: ShapeTest, at: f64) -> Option<Knee> {
 /// The ends of the smallest run of whole spans of `curve` that holds `interval`: the greatest
 /// knot at or below its start and the least at or above its end (the domain's ends past
 /// them). The piece over them adds no knot, so an interval a rounding off a knot leaves no
-/// sliver span.
-fn spans_over(curve: &NurbsCurve<3>, interval: Extent1d) -> (f64, f64) {
+/// sliver span. The UV trims are read on the same piece ([`crate::trims`], row PF5004).
+pub(crate) fn spans_over<const D: usize>(curve: &NurbsCurve<D>, interval: Extent1d) -> (f64, f64) {
     let domain = curve.domain();
     let knots = curve.knots();
     let lo = knots

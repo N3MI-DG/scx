@@ -303,6 +303,7 @@ mod sc_kernel_rounds;
 mod sc_kernel_vertex_chamfer;
 mod sc_loft_rounds;
 mod sc_past_rim;
+mod sc_pleat_join;
 mod sc_round_fit;
 mod sc_sides;
 mod sc_size;

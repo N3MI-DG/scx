@@ -134519,3 +134519,37 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
 - Pin functions: `sweep::screw::path`, `sweep::screw::sweep` (notes updated). Retries: none.
   Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
   Pin-shape: none.
+
+## PF5004 as built (12-17, area-join-trim-1)
+
+SolidCraft's ignored `nudge_slivers::a_round_far_from_the_joined_loft_works` (#1488) and
+`pleat_regressions::pleat_built_at_the_far_end_joins_the_finished_case` (#1669): a pleat lofted between an
+18-point zig-zag and a flat band 3 deep, joined into a wall, failed scx's Full check with `TrimShape` `Slow`, so
+every later round on the body was refused.
+
+- **Cause.** At a 3 mm wall the band's top is flush with both wall faces. The loft's top rim is one degree-1 curve
+  round the band with one edge per side (edges share it over intervals), and the boolean keeps each edge's pcurve on
+  the wall's face `y = 3` as the whole rim's image. The band's two cross sides run along `y`, so on that face they
+  map to a point: spans of zero speed, outside every edge that uses the face. `scx_check::trims` read the whole trim
+  (6 edges on the face failed test 11 at the first span, speed 0). The 3.5 mm wall is not flush and was clean.
+- **Fix.** Tests 11 and 13 read each use's trim on the smallest run of its own spans holding the use's interval
+  (`trims::piece`, through `curves::spans_over`, now generic over the dimension), as PF1882's curve check already
+  reads an edge's shared curve. The pin reads each use's own trim; it holds no shared curves, so this is the same
+  reading. A trim whose domain does not hold the interval is read whole, as before (the gaps check reports it).
+- **Pin** (22d4cd3e4c, `kernel-solidcore` probe of box, cut, loft, union): both widths build clean (validity empty,
+  no crossed faces), 19 faces at 3 mm (volume 38075.740823877) and 22 at 3.5 mm (41598.94889455818). scx after the
+  fix: the same face counts, 38075.74082387701 and 41598.948894558285, clean under Prove and Sample. The R1 round on
+  the end edge at x = -60 then builds in scx and takes off `(1 - pi/4) r^2 w` to 6e-12.
+- **Tests:** `scx-blend` `sc_pleat_join::a_round_far_from_the_joined_loft_works` (both widths: sound join, volume
+  = slab + pleat - common, round sound, one face more, closed-form removal).
+- **SolidCraft:** the nudge test's case is this one; the pleat test's failure (`TrimShape face 7, edge 194, Slow, at
+  1.0, value 0.0` on the far-end loft joined into the 3 mm case) has the same signature (zero speed in the rim's
+  first span, the cross side) and is expected to clear too; peer to confirm.
+
+- **Cost** (instructions:u, one pinned core, best of 3; scx `dev` profile (optimized, debug assertions on), the Full
+  check of the joined body alone, Sample): 3 mm main 4.83G (fails) -> 4.48G (clean); 3.5 mm 7.77G -> 7.75G. The
+  pin's `validity()` of the same bodies (release): 0.21G and 0.32G. The check reads fewer readings now; the gap to the
+  pin's check is not this row's (existing Full check cost).
+
+retries: none. slow-downs: none (the check is cheaper on both cases). sampled: none (the trim readings stay under
+`Owed::TrimShape`, as before). solidcore bugs: none. pin-shape: none. forgone: none.

@@ -14,6 +14,15 @@
 //!   over 10^4 (the pin's `bounded_radius_tol`, row PF4510: a radius is a length); on the trim
 //!   itself against its own box so read where the surface has no metric at either point.
 //!
+//! **Whole spans of the use, not the whole trim** (row PF5004). The pin reads each use's own
+//! trim. Here an edge may run over an interval of a curve shared by several edges (a loft's
+//! section rim, one edge per side), and its pcurve then holds the whole rim's image: on a face
+//! square to some of the rim's sides those sides map to a point, a span of zero speed outside
+//! the edge (a pleat lofted flush with a slab's face, its top rim's cross sides on the face).
+//! As the curve check reads the curve ([`crate::curves`]), the trim is read on the smallest
+//! run of its own spans holding the use's interval: no knot added, so a rounding off a knot
+//! leaves no sliver span.
+//!
 //! A reading below its tolerance is passed over only where [`certify_image`] proves the
 //! trim's image on the surface clears it over the whole trim: its speed against the mapped
 //! box's tolerance (the pin's #23062), its radius over the trim less its zero-speed end
@@ -57,6 +66,7 @@
 //! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]).
 
 use core::convert::Infallible;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_brep::op::{Memo, Scratch, Weigh, bits_key};
@@ -75,6 +85,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_record::{Record, Writer};
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
+use crate::curves::spans_over;
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
 use crate::knee::{self, Knee};
@@ -493,6 +504,7 @@ pub(crate) fn run_on(
                         (Arc::from(b), word)
                     })
                 });
+                let trim = &*piece(trim, *interval);
                 let key = surface
                     .as_ref()
                     .and_then(|(bits, word)| kept_key(bits, *word, trim));
@@ -519,8 +531,22 @@ pub(crate) fn on_use(
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
 ) -> Result<Vec<Finding>, CheckError> {
-    let read = read(u, trim, interval, budget)?;
+    let read = read(u, &piece(trim, interval), interval, budget)?;
     Ok(found(u, read, knees))
+}
+
+/// The part of `trim` read for a use over `interval` (module docs, whole spans): the smallest
+/// run of its own spans holding the interval ([`crate::curves::spans_over`]), `trim` itself
+/// where that is all of it. A trim whose domain does not hold the interval (the gaps report it)
+/// is read whole.
+fn piece(trim: &NurbsCurve<2>, interval: Extent1d) -> Cow<'_, NurbsCurve<2>> {
+    let (lo, hi) = spans_over(trim, interval);
+    match Extent1d::new(lo, hi) {
+        Some(over) if over != trim.domain() => {
+            trim.trimmed(over).map_or(Cow::Borrowed(trim), Cow::Owned)
+        }
+        _ => Cow::Borrowed(trim),
+    }
 }
 
 /// One use's reading (module docs, the memo): the faults, the least true knee passed over
