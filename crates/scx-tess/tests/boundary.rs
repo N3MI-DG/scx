@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Boundaries whose samples make a bad mesh out of sound faces: a sample on its own edge's end
-//! vertex, a corner both its faces cut off, two edges that touch with no vertex for both, and faces far
-//! thinner than their bend between two samples.
+//! vertex, a corner both its faces cut off, two edges that touch with no vertex for both (one
+//! node of both), and faces far thinner than their bend between two samples.
 //! Each body is a blend's result (`tests/data`), meshed at a chord of 0.5% of its size.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -16,9 +16,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_record::{Limits, read_text};
 use scx_surface::Surface;
-use scx_tess::{
-    Mesh, ShapeLimit, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces,
-};
+use scx_tess::{Mesh, ShapeLimit, TessError, TessSpec, plan, tessellate, tessellate_faces};
 use scx_testkit::mesh as oracle;
 
 fn body(text: &str) -> Brep {
@@ -114,30 +112,30 @@ fn a_corner_both_faces_cut_off_is_split_in_one_of_them() {
     assert!((1..b.faces().count()).contains(&mended), "{mended}");
 }
 
+/// Two boss rounds' rails touch on the plane between them, at one's seam vertex and with no
+/// vertex for the other: the other's sample there is that vertex (`boundary`'s touch at a
+/// node), and the mesh is sound, plain and shaped, with no two points within the zone (it was
+/// refused with two corners at one point).
 #[test]
-fn edges_touching_with_no_vertex_for_both_are_refused() {
+fn edges_touching_with_no_vertex_for_both_share_a_node() {
     let b = body(include_str!("data/rails_touch_at_a_seam.txt"));
-    let touched = |e: &TessError| match e {
-        TessError::Defect(TessDefect::Duplicate { face }) => {
-            assert!(matches!(
-                b.face(scx_tess::face_id(*face)).unwrap().surface(),
-                Surface::Plane(_)
-            ));
-            assert_eq!(e.name(), "duplicate");
+    let zone = b.resolution().zone().mm();
+    for s in [spec(&b), spec(&b).with_min_angle(0.2).unwrap()] {
+        let m = mesh(&b, &s).unwrap();
+        assert_eq!(violations(&m), vec![]);
+        for (i, p) in m.positions.iter().enumerate() {
+            for q in &m.positions[i + 1..] {
+                assert!((*p - *q).length() > zone, "{p:?} {q:?}");
+            }
         }
-        _ => panic!("{e}"),
-    };
-    touched(&mesh(&b, &spec(&b)).unwrap_err());
-    // Shaped, the plane goes another way to the same refusal.
-    let shaped = spec(&b).with_min_angle(0.2).unwrap();
-    touched(&mesh(&b, &shaped).unwrap_err());
+    }
 }
 
 /// A round's closed rail touches a straight edge with no vertex there. Shaped, the triangle
 /// between the edge and the rail near the touch is narrower than the chord: the pin's narrow
 /// rule (#17669) leaves it uncut and names the face Narrow, so the cuts never close in on the
-/// touch to leave a triangle with three corners on the edge (the planar face's flat check,
-/// which refuses one, still holds: `edges_touching_with_no_vertex_for_both_are_refused`). The
+/// touch to leave a triangle with three corners on the edge (the planar face's flat check
+/// refuses one). The
 /// mesh is checked by the oracle, the touched face's area against its exact area, and no
 /// triangle of a plane face lies on one straight edge.
 #[test]
