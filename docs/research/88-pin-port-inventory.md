@@ -131326,3 +131326,28 @@ arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.
 - PF4770 (docs/12 `planar-boolean-refit-past-zone-wrong-region`): the pin's wrong 1.3e-4 region is not reproduced with
   the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
 - Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
+
+## PF4813 as built (12-16, area-blend-seam-2): #32240's ball-beside cases run under Sample
+
+**The problem.** On CI, rim_split_points' #32240 cases took 101.7 s, against 18.1 s for the pin's `issue_32240_tests`.
+
+**Where the time goes.** Measured on one host, test profile, best of 3. The two #32240 tests took 36.7 s in all:
+
+| Stage | Time |
+| --- | --- |
+| Booleans | 0.28 s |
+| Volumes | 0.36 s |
+| Blends | 24.7 s |
+| Full checks (8 bodies) | 10.6 s |
+
+Two cases take 21 of the blend seconds: a pocket r 3 at (-6, -1) and a pocket r 6 at (-5, -2), each with a chamfer 2. In each, the chamfer's cut by the ball face is traced in `geom::cut_through_on`, and the trace's Prove arm (`Owed::MarchCert`) certifies the march. That takes about 10-11 s per case. The sampled arm, which is the pin's route, takes 0.17 s.
+
+**Built.** The two #32240 tests blend under `Proofs::Sample`, the mode the app runs. Every body is still Full-checked under `Proofs::Prove`, so no case loses its check. The seam rules these tests port are decided before the trace and are the same in every mode. The other tests in the file still blend under Prove.
+
+| Run | Time | Against the pin |
+| --- | --- | --- |
+| Before | 36.7 s | 3.9x |
+| After | 16.7 s | 1.75x |
+| Pin (same host) | 9.5 s | - |
+
+**Not built.** The Prove arm's cost is row `PF4815` (tier L, Prove-path perf after the swap).
