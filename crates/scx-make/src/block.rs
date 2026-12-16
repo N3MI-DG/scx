@@ -3,7 +3,6 @@
 //! frame's axes.
 
 use scx_brep::op::Cx;
-use std::collections::BTreeMap;
 
 use scx_brep::{Document, FaceId, VertexId};
 use scx_num::frame::Frame;
@@ -30,52 +29,87 @@ pub struct BlockFaces {
     pub sides: [FaceId; 4],
 }
 
-/// One face of the block: the corners of its ring, each written as the binary literal `0bxyz` (a bit
-/// set when the corner is at the far end of that axis), running counter-clockwise about its outward normal; and that normal as
-/// an axis and a sign.
+/// The corners of the block in the pin's order, each written as the binary literal `0bxyz` (a
+/// bit set when the corner is at the far end of that axis): the order solidcore's record
+/// gives SolidCraft's box (an extruded rectangle, `kernel-solidcore` `build::box_solid`),
+/// measured by a pin probe (PF4812), so a face, edge or vertex picked by index on a box the
+/// pin made is the same one here.
+const CORNERS: [u8; 8] = [0b011, 0b001, 0b101, 0b111, 0b110, 0b010, 0b000, 0b100];
+
+/// The edges in the pin's order, each from corner to corner (indices into [`CORNERS`]) in
+/// the direction the pin's runs: the top's ring, the `+y` side's three new edges, then the
+/// `-x`, `-y` and `+x` sides', the bottom's last.
+const EDGES: [[usize; 2]; 12] = [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [3, 0],
+    [4, 3],
+    [4, 5],
+    [5, 0],
+    [5, 6],
+    [6, 1],
+    [6, 7],
+    [7, 2],
+    [7, 4],
+];
+
+/// One face of the block: the corners of its ring (indices into [`CORNERS`]), running
+/// counter-clockwise about its outward normal; that normal as an axis and a sign; and the
+/// two corners (`0bxyz`) its plane's frame is placed on, its origin and the direction of
+/// its x axis.
 struct Role {
-    ring: [u8; 4],
+    ring: [usize; 4],
     axis: Axis,
     outward: f64,
+    plane: [u8; 2],
 }
 
-/// In the order of [`BlockFaces`]: bottom, top, then the four sides.
+/// The faces in the pin's order (PF4812): top `+z`, `+y`, `-x`, `-y`, `+x`, bottom `-z`.
 const ROLES: [Role; 6] = [
     Role {
-        ring: [0b000, 0b010, 0b110, 0b100],
-        axis: Axis::Z,
-        outward: -1.0,
-    },
-    Role {
-        ring: [0b001, 0b101, 0b111, 0b011],
+        ring: [0, 1, 2, 3],
         axis: Axis::Z,
         outward: 1.0,
+        plane: [0b001, 0b101],
     },
     Role {
-        ring: [0b000, 0b100, 0b101, 0b001],
-        axis: Axis::Y,
-        outward: -1.0,
-    },
-    Role {
-        ring: [0b100, 0b110, 0b111, 0b101],
-        axis: Axis::X,
-        outward: 1.0,
-    },
-    Role {
-        ring: [0b110, 0b010, 0b011, 0b111],
+        ring: [0, 3, 4, 5],
         axis: Axis::Y,
         outward: 1.0,
+        plane: [0b110, 0b010],
     },
     Role {
-        ring: [0b010, 0b000, 0b001, 0b011],
+        ring: [0, 5, 6, 1],
         axis: Axis::X,
         outward: -1.0,
+        plane: [0b010, 0b000],
+    },
+    Role {
+        ring: [1, 6, 7, 2],
+        axis: Axis::Y,
+        outward: -1.0,
+        plane: [0b000, 0b100],
+    },
+    Role {
+        ring: [2, 7, 4, 3],
+        axis: Axis::X,
+        outward: 1.0,
+        plane: [0b100, 0b110],
+    },
+    Role {
+        ring: [4, 7, 6, 5],
+        axis: Axis::Z,
+        outward: -1.0,
+        plane: [0b000, 0b010],
     },
 ];
 
 /// The block at `frame`: the box `[0, size x] x [0, size y] x [0, size z]` in the frame's
 /// coordinates, built with its topology known: 8 vertices, 12 edges and 6 planar faces, each
-/// edge made once, with exact pcurves, and the solid and outside regions decided.
+/// edge made once, with exact pcurves, and the solid and outside regions decided. Its
+/// faces, edges and vertices are numbered as the pin numbers a box (PF4812, measured by a
+/// pin probe): the faces top `+z`, `+y`, `-x`, `-y`, `+x`, bottom `-z`.
 ///
 /// # Errors
 ///
@@ -118,25 +152,27 @@ pub(crate) fn block_into(
         let bit = |b: u8| f64::from(bits >> b & 1);
         frame.origin() + (ax * (bit(2) * dx) + ay * (bit(1) * dy) + az * (bit(0) * dz))
     };
-    let mut vertices: BTreeMap<u8, VertexId> = BTreeMap::new();
+    // Vertices, then edges, then faces, each in the pin's order: ids run in the order made.
+    let mut vertices = Vec::with_capacity(CORNERS.len());
+    for bits in CORNERS {
+        vertices.push(asm.vertex(point(bits))?);
+    }
+    let vertex = |i: usize| -> Result<VertexId, MakeError> {
+        vertices
+            .get(i)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))
+    };
+    for [a, b] in EDGES {
+        asm.line_along(vertex(a)?, vertex(b)?)?;
+    }
     let mut faces = [None; 6];
     for (slot, role) in faces.iter_mut().zip(&ROLES) {
-        let mut ring = Vec::with_capacity(4);
-        for bits in role.ring {
-            let v = if let Some(&v) = vertices.get(&bits) {
-                v
-            } else {
-                let v = asm.vertex(point(bits))?;
-                vertices.insert(bits, v);
-                v
-            };
-            ring.push(v);
-        }
         let mut uses = Vec::with_capacity(4);
-        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-            uses.push(asm.line(a, b)?);
+        for (&a, &b) in role.ring.iter().zip(role.ring.iter().cycle().skip(1)) {
+            uses.push(asm.line(vertex(a)?, vertex(b)?)?);
         }
-        let [p0, p1, ..] = role.ring.map(point);
+        let [p0, p1] = role.plane.map(point);
         let normal = match role.axis {
             Axis::X => ax,
             Axis::Y => ay,
@@ -146,12 +182,12 @@ pub(crate) fn block_into(
         *slot = Some(asm.face(Surface::Plane(Plane::new(plane)), &[uses])?);
     }
     let [
-        Some(bottom),
         Some(top),
-        Some(s0),
-        Some(s1),
-        Some(s2),
-        Some(s3),
+        Some(py),
+        Some(nx),
+        Some(ny),
+        Some(px),
+        Some(bottom),
     ] = faces
     else {
         return Err(MakeError::Defect(Defect::PlaneFrame));
@@ -159,6 +195,6 @@ pub(crate) fn block_into(
     Ok(BlockFaces {
         bottom,
         top,
-        sides: [s0, s1, s2, s3],
+        sides: [ny, px, py, nx],
     })
 }

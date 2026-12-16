@@ -519,6 +519,14 @@ fn cut_towards(
     Some((nv, if start == v { edge } else { ne }))
 }
 
+/// The vertex of `edge` away from its end `v` where it lies within `10 tol` of `at`; `None`
+/// where it does not.
+fn far_end_at(draft: &Draft, edge: EdgeId, v: VertexId, at: Point3, tol: f64) -> Option<VertexId> {
+    let [x, y] = draft.edge(edge)?.ends();
+    let far = if x == v { y } else { x };
+    (draft.vertex(far)?.point().distance(at) <= 10.0 * tol).then_some(far)
+}
+
 /// A circular arc edge from `from` to `to` about `centre`, of radius `r`, in the plane square
 /// to `z`, turned by `angle` (radians) from `from` about `z`.
 fn arc_edge(
@@ -629,7 +637,13 @@ fn cornered(
             // cut the lines at the arc's ends and the common edge at the apex
             let (e0, p0) = cut_towards(&mut draft, l0, ends[0], vk)?;
             let (e1, p1) = cut_towards(&mut draft, l1, ends[1], vk)?;
-            let (va, q) = cut_towards(&mut draft, bis, apex, vk)?;
+            // at `d == rho` the apex is the common edge's far end (`h* = 0`, where the moved
+            // sides meet on the axis): nothing of it is left past the apex and the whole edge
+            // goes, as the pin's `piece_from` leaves none and its swap drops the edge (PF4824)
+            let (va, q) = match far_end_at(&draft, bis, vk, apex, tol) {
+                Some(v) => (v, bis),
+                None => cut_towards(&mut draft, bis, apex, vk)?,
+            };
             // the new edges: the top's arc from the first end to the second, the meridians
             // from each end down to the apex
             let turn = fmath::acos(u0.dot(u1).clamp(-1.0, 1.0));
