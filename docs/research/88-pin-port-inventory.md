@@ -131583,3 +131583,30 @@ triangles the mesh dropped is still found. Ported at logic level:
   `scx-boolean tapped_wall::a_counterbored_holes_narrow_wall_runs_below_the_counterbore` (narrow wall 3..10
   below the entry, the pin probe gives z 0..7 on the same plate).
 - SolidCraft adapter item: coord/swap-time-solidcraft.md "PF4754".
+
+## PF2808 as built (12-16, area-delete-faces-1): a band side's new edge stays within the turn its face covers
+
+- Case: an 80 x 80 x 30 block less a triangular pocket. The pocket's floor edge on its first side is rounded r3, then
+  the upright corner at (20, -20) is rounded r5 in a second ask. Delete Face on the corner round.
+  - Before this change, main gave `Defect(Pcurves(Winds{lp:0}))`.
+  - The gap's cycle has five runs: the top, wall A, the floor round, the floor and wall B. `collapse` sends five runs
+    to `banded`, which closes the gap as a band with wall B as the cap.
+  - The floor round meets the cap on an ellipse. `arc` keeps the arc between the chain points whose middle lies
+    nearest the middle of the run's gap edge. Here that was the three-quarter arc round the far side of the cylinder.
+    The face's pcurve then wound and the build failed.
+- Fix (`scx-local` `delete::side_arc`): a side on a turned surface (a cylinder or a cone) grows along its rulings only.
+  Its new edge must therefore keep within the turn the face covers: the face's uv extent across the period.
+  - When exactly one of the two arcs has its middle within that turn, that arc is taken.
+  - Otherwise `arc` chooses as before, as it does for every other side.
+  - The choice is a geometry decision made up front, not a retry.
+- Result: 174076.1062170985, 11 faces, Full check clean. This is the body rounded at the floor edge alone (the truth).
+  Deleting the floor round still builds the pin's 174539.0622541749.
+- Pin: 45f4a1dfd5 refuses the corner round with a typed refusal ("to remove a tangent chain of rounds, select all the
+  round faces"; `delete_face::heal_selection_joining`).
+  - Neither `delete_rounds` nor `remove_extending_neighbours` (status 1001, loop not enclosed) closes it.
+  - scx goes beyond the pin here. This is recorded as docs/12 `delete-corner-round-of-tangent-chain-refused`, row PF4828 (X).
+- Test: `scx-blend` `tests/delete_corner_round.rs` (both deletes, Full check, volume against truth).
+- Ledger: no pin function ported. The band closure is scx's own design (LO14), and the pin's
+  `ext_surface_rebuild` route is unchanged.
+- retries: none. slow-downs: none (one foot per arc candidate, only for a turned band side). sampled: none.
+  solidcore bugs: the refusal above (X). pin-shape: none. forgone: none.
