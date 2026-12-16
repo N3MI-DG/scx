@@ -131008,9 +131008,13 @@ lacked the pin's `BSpline` arm of `upright_round` (`blend_corner/section_mitre.r
 (`SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` at scale 1) stands upright in the pin. So scx read the spline walls
 as leaning, took the two-point trace (no rib) and then the intersector, which refused (`Untraced` at the rails' tangent
 crossing, `Unresolved` 9e-6 across). The arm is ported: `turn::net_extrusion`, degree 1 with two points in exactly one
-direction, every ruling's translation within the pin's `100 EFF_ZERO (1 + |S(min)| + |S(max)|)` of the first
-(`NurbsSurface::extrusion_within`, no new recognition). Those turns now take the section mitre under Sample, as in the pin
-and as Prove already did.
+direction, the sweep `S(end) - S(min)` of the domain's corners at least `EFF_ZERO` long, every ruling's Cartesian
+translation within the pin's `100 EFF_ZERO (1 + |S(min)| + |S(max)|)` of it, and on a rational net each ruling's weights
+in the first ruling's ratio (`|w0_i we_0 - we_i w0_0| <= tol`), as the pin's test is written (follow-up commit, coordinator
+12-16: the first version read `NurbsSurface::extrusion_within`, which takes rulings of one weight each and measures
+against the first ruling, so it differed from the pin on rational nets whose rulings keep a weight ratio other than 1;
+`extrusion_within` was left as it is, since its other readers want one weight per ruling). Those turns now take the section
+mitre under Sample, as in the pin and as Prove already did.
 
 - Moved under Sample: fillets 3779-fillet-all-spline-spans#3; pin tests pt-1e2d8e1f, pt-5a695c98, pt-79c0cfdf,
   pt-a07a0ddc (built, as Prove); pt-a3ca5c9d built (owed RailMeetings where Prove owes MitreNet, same rank).

@@ -2307,31 +2307,63 @@ fn upright(body: &Brep, f: FaceId, up: Vec3) -> bool {
 /// The pin's `ANALYTIC_TOL_SCALE` (100) times its `EFF_ZERO` (`1e-12`)
 /// (`surface/surf_of_extrusion/p2.rs`): its extrusion test's tolerance before the scale of
 /// the net's corners ([`net_extrusion`]).
-const EXTRUSION_TOL: f64 = 100.0 * 1e-12;
+const EXTRUSION_TOL: f64 = 100.0 * EXTRUSION_ZERO;
+
+/// The pin's `EFF_ZERO`: the shortest sweep its extrusion test takes ([`net_extrusion`]).
+const EXTRUSION_ZERO: f64 = 1e-12;
 
 /// The sweep of a net that is an extrusion as the pin reads one in [`upright`]
-/// (`SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` at tolerance scale 1): degree 1 with
-/// two control points in exactly one direction ([`NurbsSurface::ruling_pairs`]), every
-/// ruling's translation within `100 EFF_ZERO (1 + |S(min)| + |S(max)|)` of the first's, the
-/// corners' largest coordinates ([`NurbsSurface::extrusion_within`]). The unit sweep; `None`
-/// for any other net. The pin's reference translation is the domain corners' difference, the
-/// first ruling's on the clamped nets scx holds; its rational test takes rulings whose weights
-/// keep one ratio, this one rulings of one weight each (`extrusion_within`).
+/// (`SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` at tolerance scale 1), its test as
+/// the pin writes it: degree 1 with two control points in exactly one direction (the sweep,
+/// [`NurbsSurface::ruling_pairs`]); the sweep vector `S(end) - S(min)`, from the domain's
+/// first corner to its corner at the sweep's end, not shorter than `EFF_ZERO`; every ruling's
+/// translation (Cartesian control points) within `tol = 100 EFF_ZERO (1 + |S(min)| +
+/// |S(max)|)` of it (largest coordinates of the domain's corners); on a rational net, the
+/// weights of each ruling in the first ruling's ratio, `|w0_i we_0 - we_i w0_0| <= tol`. The
+/// unit sweep; `None` for any other net.
 fn net_extrusion(n: &NurbsSurface<3>) -> Option<Vec3> {
-    if (n.degree(ParamAxis::U) == 1) == (n.degree(ParamAxis::V) == 1) {
+    let lin_u = n.degree(ParamAxis::U) == 1;
+    if lin_u == (n.degree(ParamAxis::V) == 1) {
         return None;
     }
+    let pairs = n.ruling_pairs()?;
     let d = n.domain();
-    let big = |uv: Point2, side: Approach| {
-        n.point([uv.x, uv.y], [side; 2])
+    let at = |u: f64, v: f64, side: [Approach; 2]| {
+        n.point([u, v], side)
             .ok()
-            .map(|p| p.iter().fold(0.0_f64, |m, x| m.max(x.abs())))
+            .map(|[x, y, z]| Point3::new(x, y, z))
     };
-    let (lo, hi) = (
-        big(d.min(), Approach::Above)?,
-        big(d.max(), Approach::Below)?,
-    );
-    n.extrusion_within(EXTRUSION_TOL * (1.0 + lo + hi))
+    let (lo, hi) = (d.min(), d.max());
+    let origin = at(lo.x, lo.y, [Approach::Above; 2])?;
+    let corner = at(hi.x, hi.y, [Approach::Below; 2])?;
+    // the sweep's end: the far end of the degree-1 direction, the other at its start
+    let end = if lin_u {
+        at(hi.x, lo.y, [Approach::Below, Approach::Above])?
+    } else {
+        at(lo.x, hi.y, [Approach::Above, Approach::Below])?
+    };
+    let big = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let tol = EXTRUSION_TOL * (1.0 + big(origin) + big(corner));
+    let sweep = end - origin;
+    if !(sweep.length() >= EXTRUSION_ZERO) {
+        return None;
+    }
+    let points = n.points();
+    let weights = n.weights();
+    let weight = |(i, j): (usize, usize)| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
+    let first = *pairs.first()?;
+    let (ws0, we0) = (weight(first[0])?, weight(first[1])?);
+    for [p, q] in pairs {
+        let (a, b) = (points.get(p.0, p.1)?, points.get(q.0, q.1)?);
+        let moved = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        if !((moved - sweep).length() <= tol) {
+            return None;
+        }
+        if weights.is_some() && !((weight(p)? * we0 - weight(q)? * ws0).abs() <= tol) {
+            return None;
+        }
+    }
+    Some(sweep * (1.0 / sweep.length()))
 }
 
 /// The radius two faces both roll at, circle-section rounds of one constant radius (as
@@ -5634,8 +5666,13 @@ mod tests {
     }
 
     /// A cubic profile in the `xy` plane swept `h` along `z` (the `v` direction degree 1),
-    /// its top row's point `k` moved by `nudge`.
-    fn swept(h: f64, nudge: (usize, Vec3)) -> scx_nurbs_surface::NurbsSurface<3> {
+    /// its top row's point `k` moved by `nudge`; rational where `weights` gives each
+    /// ruling's (bottom, top) weights.
+    fn swept(
+        h: f64,
+        nudge: (usize, Vec3),
+        weights: Option<[[f64; 2]; 4]>,
+    ) -> scx_nurbs_surface::NurbsSurface<3> {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
         let profile = [[0.0, 0.0], [3.0, 1.0], [6.0, -1.0], [9.0, 0.5]];
@@ -5650,27 +5687,35 @@ mod tests {
         }
         let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), None).unwrap()
+        let w = weights.map(|w| Net::new(4, 2, w.into_iter().flatten().collect()).unwrap());
+        NurbsSurface::new(u, v, Net::new(4, 2, pts).unwrap(), w).unwrap()
     }
 
     /// Row PF4724: the pin's upright test takes a wall written as an extrusion's net (its
     /// `BSpline` arm, `is_nurb_surface_surf_of_extrusion` at scale 1), so a turn of two rounds
     /// on a plane between spline walls (fillets 3779) takes the section mitre under Sample as
     /// the pin does. The sweep is read to the pin's tolerance, `1e-10 (1 + corners)`: a ruling
-    /// off by a tenth of it is an extrusion, one off by ten times it is not.
+    /// off by a tenth of it is an extrusion, one off by ten times it is not; a rational net's
+    /// rulings must keep the first one's weight ratio, as the pin's test reads them.
     #[test]
     fn a_net_swept_straight_is_an_extrusion_to_the_pins_tolerance() {
         let z = Vec3::new(0.0, 0.0, 1.0);
         let still = (0, Vec3::new(0.0, 0.0, 0.0));
-        let axis = super::net_extrusion(&swept(5.0, still)).unwrap();
+        let axis = super::net_extrusion(&swept(5.0, still, None)).unwrap();
         assert!((axis - z).length() <= 1e-15, "{axis:?}");
         // corners (0, 0, 0) and (9, 0.5, 5): the tolerance is 1e-10 (1 + 0 + 9)
         let tol = super::EXTRUSION_TOL * 10.0;
         let x = Vec3::new(1.0, 0.0, 0.0);
-        assert!(super::net_extrusion(&swept(5.0, (2, x * (0.1 * tol)))).is_some());
-        assert!(super::net_extrusion(&swept(5.0, (2, x * (10.0 * tol)))).is_none());
+        assert!(super::net_extrusion(&swept(5.0, (2, x * (0.1 * tol)), None)).is_some());
+        assert!(super::net_extrusion(&swept(5.0, (2, x * (10.0 * tol)), None)).is_none());
         // a ruled net leaning differently along the profile is no extrusion
-        assert!(super::net_extrusion(&swept(5.0, (1, x))).is_none());
+        assert!(super::net_extrusion(&swept(5.0, (1, x), None)).is_none());
+        // rational: the top row's weights twice the bottom's is one ratio, the pin's
+        // extrusion; one ruling out of that ratio is not
+        let kept = [[1.0, 2.0], [0.5, 1.0], [0.5, 1.0], [1.0, 2.0]];
+        assert!(super::net_extrusion(&swept(5.0, still, Some(kept))).is_some());
+        let broken = [[1.0, 2.0], [0.5, 1.0], [0.5, 1.5], [1.0, 2.0]];
+        assert!(super::net_extrusion(&swept(5.0, still, Some(broken))).is_none());
     }
 
     #[test]
