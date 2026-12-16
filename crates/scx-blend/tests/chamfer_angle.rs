@@ -606,3 +606,137 @@ fn a_bored_ball_s_rim_chamfer_is_the_size_asked_where_its_offsets_change_sign() 
         );
     }
 }
+
+/// `at` with its x axis turned `deg` degrees about z.
+fn turned(x: f64, y: f64, z: f64, deg: f64) -> Frame {
+    let t = deg.to_radians();
+    Frame::new(
+        Point3::new(x, y, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(t), fmath::sin(t), 0.0),
+    )
+    .unwrap()
+}
+
+/// The pin's `a_bored_balls_rim_split_at_both_seams_chamfers_as_one_chain` (#33432): as
+/// [`a_bored_ball_s_rim_chamfer_is_the_size_asked_where_its_offsets_change_sign`] with the
+/// bore's seam turned 35.1 degrees from the ball's, as the app's bore is, the rim split at both
+/// seams (a piece 1.226 long between them). The pin refused the whole rim picked as one chain
+/// ("edge not found": the ball's face read with pieces a turn of the bore's seam had just
+/// joined). Picked whole, each pair of distances builds one clean solid of the closed form to
+/// 1e-9. (The pin also picks either edge alone and chains the rest by tangency; scx's ask names
+/// its edges, so the whole rim is the chain.)
+#[test]
+fn a_bored_ball_s_rim_split_at_both_seams_chamfers_as_one_chain() {
+    use crate::sc::b3::{full_clean, sides_ask};
+    let root21 = 21f64.sqrt();
+    let doc = Document::default();
+    let bore = cylinder(
+        &turned(0.0, 0.0, -6.0, 35.1),
+        mm(2.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = op(&ball(), &bore, BooleanOp::Subtract);
+    let rim = circle(&body, 2.0, root21);
+    assert!(!rim.is_empty());
+    let on_ball = face_of(&body, rim[0], |s| matches!(s, Surface::Sphere(_)));
+    for (d_ball, d_bore) in [(1.0, 2.0), (2.0, 1.0), (1.0, 3.0), (1.0, 1.0)] {
+        let case = format!("{d_ball} on the ball, {d_bore} down the bore");
+        let out = run(&body, &[sides_ask(rim.clone(), d_ball, d_bore, on_ball)])
+            .unwrap_or_else(|e| panic!("{case}: the chamfer does not build: {e}"));
+        full_clean(&out, &case);
+        let (want_v, want_a) = bored_ball_rim_chamfer(d_ball, d_bore);
+        let v = vol(&out);
+        let a = scx_mass::area(
+            &out,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(
+            (v - want_v).abs() <= 1e-9 * want_v,
+            "{case}: volume {v}, not {want_v}"
+        );
+        assert!(
+            (a - want_a).abs() <= 1e-9 * want_a,
+            "{case}: area {a}, not {want_a}"
+        );
+    }
+}
+
+/// The pin's `a_cube_holed_along_each_axis_takes_a_round_of_every_edge` (#33432): a 10 mm
+/// cube with a hole of radius 5/3 through its centre along each axis, each hole's cylinder
+/// with its seam 35.1 degrees round (as the app makes a cylinder), rounded 2/3 on every edge
+/// between two faces. The chains run across the holes' seams; the round builds one clean solid
+/// and takes off 19.73339 (the app test's derivation) to within its 0.02.
+#[test]
+fn a_cube_holed_along_each_axis_takes_a_round_of_every_edge() {
+    use crate::sc::b3::full_clean;
+    let doc = Document::default();
+    let mut body = scx_make::block(
+        &at(-5.0, -5.0, -5.0),
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let s = 35.1f64.to_radians();
+    let (c, n) = (fmath::cos(s), fmath::sin(s));
+    // each hole's frame: its axis, and its seam's direction 35.1 degrees round from the axis
+    // turned as the pin turns a z cylinder (about y for x, about x for y)
+    let holes = [
+        (
+            Point3::new(0.0, 0.0, -5.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, n, 0.0),
+        ),
+        (
+            Point3::new(-5.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, n, -c),
+        ),
+        (
+            Point3::new(0.0, 5.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(c, 0.0, n),
+        ),
+    ];
+    for (o, z, x) in holes {
+        let hole = cylinder(
+            &Frame::new(o, z, x).unwrap(),
+            mm(5.0 / 3.0),
+            mm(10.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        body = op(&body, &hole, BooleanOp::Subtract);
+    }
+    let before = vol(&body);
+    // every edge between two faces (not a hole's seam)
+    let all: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let mut faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            faces.sort_unstable();
+            faces.dedup();
+            faces.len() == 2
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges: all,
+        size: Size::Radius(mm(2.0 / 3.0)),
+        section: Section::Circle,
+    };
+    let out = run(&body, &[ask]).unwrap_or_else(|e| panic!("the round of every edge: {e}"));
+    full_clean(&out, "holed cube");
+    let removed = before - vol(&out);
+    assert!((removed - 19.73339).abs() < 0.02, "{removed}");
+}

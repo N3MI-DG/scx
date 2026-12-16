@@ -55,6 +55,110 @@ fn a_block_shelled_closed_keeps_a_cavity_of_two_hundredths() {
     assert_eq!(solid_shells(&done.body), 1);
 }
 
+/// `b` shelled closed by `wall`: one solid of two shells, 12 plane faces, 24 edges and 16
+/// vertices, clean under the full check, of volume `outer - cavity`, with an inset corner
+/// within a quarter of the zone of each of `corners`.
+fn shelled_closed_box(
+    b: &Brep,
+    wall: f64,
+    outer: f64,
+    cavity: f64,
+    corners: &[[f64; 3]],
+    label: &str,
+) {
+    let s = shelled(b, &[], wall).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+    sound(label, &s);
+    assert_eq!(solid_shells(&s), 2, "{label}");
+    assert_eq!(s.faces().count(), 12, "{label}");
+    assert_eq!(s.edges().count(), 24, "{label}");
+    assert_eq!(s.vertices().count(), 16, "{label}");
+    assert!(
+        s.faces()
+            .all(|f| matches!(f.surface(), scx_surface::Surface::Plane(_))),
+        "{label}"
+    );
+    let v = vol(&s);
+    assert!(
+        (v - (outer - cavity)).abs() <= 1e-12 * outer + 1e-9,
+        "{label}: {v} vs {}",
+        outer - cavity
+    );
+    let bound = 0.25 * b.resolution().zone().mm();
+    for c in corners {
+        assert!(
+            s.vertices().any(|vx| {
+                let p = vx.point();
+                (p.x - c[0]).abs() <= bound
+                    && (p.y - c[1]).abs() <= bound
+                    && (p.z - c[2]).abs() <= bound
+            }),
+            "{label}: no inset vertex at {c:?}"
+        );
+    }
+}
+
+/// The pin's `a_closed_shell_keeps_a_cavity_two_zone_tolerances_thick` (#32672): a 60 x 40 x
+/// 25 block shelled closed by 12.49999 keeps its sealed cavity 35.00002 x 15.00002 x 0.00002
+/// (two zones thick), its inset corners one wall from each of their three outer planes;
+/// also turned 0.37 rad about (1, 2, 3).
+#[test]
+fn a_closed_shell_keeps_a_cavity_two_zones_thick() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let wall = 12.49999;
+    let cavity = 35.00002 * 15.00002 * 0.00002;
+    for (angle, label) in [(0.0, "axis-aligned"), (0.37, "rotated")] {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), angle).unwrap();
+        let mut b = block([0.0; 3], [60.0, 40.0, 25.0]);
+        if angle != 0.0 {
+            let doc = scx_brep::Document::default();
+            let mut d = b.edit();
+            d.transform(&turn, &doc).unwrap();
+            b = d.finish(&doc).unwrap().0;
+        }
+        let mut corners = Vec::new();
+        for x in [wall, 60.0 - wall] {
+            for y in [wall, 40.0 - wall] {
+                for z in [wall, 25.0 - wall] {
+                    let q = turn.apply(Point3::new(x, y, z));
+                    corners.push([q.x, q.y, q.z]);
+                }
+            }
+        }
+        shelled_closed_box(&b, wall, 60_000.0, cavity, &corners, label);
+    }
+}
+
+/// The pin's `a_closed_shell_keeps_a_thin_cavity_across_scales_and_away_from_origin`
+/// (#32672): blocks of 0.6 x 0.4 x 0.25, 60000 x 40000 x 25000, and 60 x 40 x 25 at
+/// (100000, -200000, 50000) shelled closed to a cavity 2e-5 thick keep it.
+#[test]
+fn a_closed_shell_keeps_a_thin_cavity_across_scales_and_away_from_origin() {
+    let half_gap = 0.00001;
+    for (corner, [a, b, c], label) in [
+        ([0.0; 3], [0.6, 0.4, 0.25], "small block"),
+        ([0.0; 3], [60_000.0, 40_000.0, 25_000.0], "large block"),
+        (
+            [100_000.0, -200_000.0, 50_000.0],
+            [60.0, 40.0, 25.0],
+            "far block",
+        ),
+    ] {
+        let body = block(corner, [a, b, c]);
+        let wall = c / 2.0 - half_gap;
+        let cavity = (a - 2.0 * wall) * (b - 2.0 * wall) * (2.0 * half_gap);
+        let mut corners = Vec::new();
+        for x in [wall, a - wall] {
+            for y in [wall, b - wall] {
+                for z in [wall, c - wall] {
+                    corners.push([corner[0] + x, corner[1] + y, corner[2] + z]);
+                }
+            }
+        }
+        shelled_closed_box(&body, wall, a * b * c, cavity, &corners, label);
+    }
+}
+
 /// `fillet_all_outer_edges_of_hollow_block_far_from_origin_keeps_cavity`: a 0.6 x 0.4 x 0.25
 /// block shelled closed by 0.03 (2 shells, 12 faces), its 12 outer edges then rounded 0.05:
 /// the rounded block, 0.6 0.4 0.25 - (4 - pi) 0.05^2 (0.5 + 0.3 + 0.15) - (8 - 4 pi / 3)

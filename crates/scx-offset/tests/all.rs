@@ -8,6 +8,7 @@ mod ball_pin;
 mod band_rims;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
+mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod crevice_parting;
 mod crossing_lenses;
