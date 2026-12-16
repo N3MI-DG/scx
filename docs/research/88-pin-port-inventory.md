@@ -129935,3 +129935,39 @@ Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_s
 - New entry `scx_make::revolve_sheet_joined(region, joins, frame, turn, cx)`: the walls `revolve_joined` makes, as a sheet (arcs as given, joins honoured). `revolve_sheet` is unchanged; both go through one private `region_sheet`.
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4662 slice 1 as built (12-16, area-sc911-touching-2): the pin's two scales, and answers pinched where a cut touches
+
+**What failed.** SolidCraft's planar booleans (sc-911 G9 and G10 [173]) were refused "a meet
+or a point test is undecided", and a strip 0.2 µm thin was dropped (PF4663). The pin's
+`planar_regions_boolean` uses two scales. It reads the operands' loops at the call's tolerance:
+`region_loops_with_data` closes joints within ten tolerances, and starts within ten tolerances
+are one point, but only within one tolerance inside a run of short segments (`short_runs`). It
+then builds and combines the sheets in a kernel at its fixed zone, 1e-5 (`Tolerances::default`).
+The scx adapter read and arranged at the call's tolerance (up to 3.6e-4). Two things went wrong
+at that scale. The middle of a 0.038 mm stretch 9.7e-5 off a line was on the boundary at 1e-4
+([173]). The strip was merged away ([44]). A separate cause: a cut whose tool touches the
+material at one point leaves an answer whose loop passes that vertex twice. scx kept such a
+loop only at an operand's own pinch, while the pin's brep boolean keeps the face with its loops
+meeting there ([39] a triangle's corner on a strip's edge, [43] a hole touching a notch, [46] a
+diamond cut touching a diamond hole).
+
+**Port.**
+- `Region::from_loose_drawn(region, read: Length, res: Resolution)` takes the two scales as
+  typed inputs.
+- `Region::drawn` reads at `drawn_reading(.., Reading { tol, near }, res)`: joints close at
+  `near`, and a loop splits at repeats within `near`, or within `tol` inside one short run
+  (`drawn::short_runs`, the pin's `short_runs`). `Region::drawn` keeps one scale (the zone).
+- Short segments are merged at the zone only (`without_short`), as the pin keeps any segment
+  its zone holds.
+- In `arrange_boolean`, every vertex the answer's loops pass twice is cut there and is a pinch
+  of the answer (`Region::with_pinches`), as operand pinches already were. Every such answer
+  was refused before, so no built case changes.
+- Adapter (swap-time doc, sc-911 G9): booleans read at the tolerance and arranged at
+  `Resolution::DEFAULT`.
+
+Tests:
+- `drawn_loops`: the strip under the tolerance kept at the pin's zone.
+- `pin_zone_boolean`: [173]'s two strip pairs, areas from the quadrilaterals.
+- `cut_touching_at_a_point`: [46] and [39], areas by hand (9600 − 2·50; 471.238898 − 3).
+- The pin builds all of them at the same answers (probe of the SolidCraft dumps).

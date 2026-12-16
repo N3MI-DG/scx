@@ -498,7 +498,7 @@ fn a_loose_outline_through_a_point_twice_reads_as_a_pinched_hole() {
         Region::from_loose(&given, res),
         Err(PlanarError::Touching { a, b }) if a == at(LoopId::Outer, 1) && b == at(LoopId::Outer, 3)
     ));
-    let region = Region::from_loose_drawn(&given, res).unwrap();
+    let region = Region::from_loose_drawn(&given, res.zone(), Resolution::DEFAULT).unwrap();
     // the pinch is the arc's end as computed, an ulp off (-2, 20)
     assert_eq!(region.pinches().len(), 1);
     assert!(region.pinches()[0].distance(p(-2.0, 20.0)) < 1e-12);
@@ -511,13 +511,14 @@ fn a_loose_outline_through_a_point_twice_reads_as_a_pinched_hole() {
 }
 
 /// SolidCraft `a_plate_widened_by_a_strip_a_hair_off_its_faces_keeps_the_strip` (#24489; sc-911
-/// G9, PF4605): a section 100 long and 1.524 high whose top runs on 200 further as a strip
-/// 0.2 µm thin, under the resolution (3.6e-4 here): its end, a segment 0.2 µm long, is no
-/// longer than the resolution. The pin's reader keeps it (`short_runs`); here it is merged
-/// away with the sliver it closes ([`scx_planar::without_short`], as `Region::new_collapsing`),
-/// so the section reads as the rectangle 100 x 1.524 within the resolution.
+/// G9, PF4663): a section 100 long and 1.524 high whose top runs on 200 further as a strip
+/// 0.2 µm thin, read at SolidCraft's tolerance 3.6e-4: its end, a segment 0.2 µm long, is in
+/// a run of short segments, so its two ends are not one point (`short_runs`), and the pin's
+/// reader keeps it; the pin builds the section at its zone, 1e-5, where the strip is a sliver
+/// 20 zones thin. Read at the tolerance and checked at the pin's zone, the section is the
+/// pin's: six segments, 100 · 1.524 + 200 · 2e-4.
 #[test]
-fn a_loose_loop_with_a_sub_resolution_strip_reads_without_it() {
+fn a_loose_loop_with_a_strip_under_the_tolerance_keeps_it_at_the_pins_zone() {
     use scx_planar::Region2;
     let res = Resolution::new(scx_num::units::Length::from_mm(3.616_167_586_906_358e-4)).unwrap();
     let given = Region2::new(
@@ -535,10 +536,10 @@ fn a_loose_loop_with_a_sub_resolution_strip_reads_without_it() {
         Region::from_loose(&given, res),
         Err(PlanarError::Degenerate { at: a, why: Degenerate::Short }) if a == at(LoopId::Outer, 2)
     ));
-    let region = Region::from_loose_drawn(&given, res).unwrap();
-    assert_eq!(region.outer().segments().len(), 4);
+    let region = Region::from_loose_drawn(&given, res.zone(), Resolution::DEFAULT).unwrap();
+    assert_eq!(region.outer().segments().len(), 6);
     assert!(
-        (region.area() - 152.4).abs() < 100.0 * 2e-4,
+        rel(region.area(), 152.4 + 200.0 * 2e-4) < 1e-12,
         "{}",
         region.area()
     );
@@ -563,7 +564,7 @@ fn a_hole_given_with_a_corner_on_a_vertex_of_the_outline_is_pinched_there() {
     let hole = loose(&[(0.0, mid), (3.0, mid + 1.0), (3.0, mid - 1.0)]);
     let given = Region2::new(outer, vec![hole]);
     assert!(Region::from_loose(&given, res).is_err());
-    let region = Region::from_loose_drawn(&given, res).unwrap();
+    let region = Region::from_loose_drawn(&given, res.zone(), Resolution::DEFAULT).unwrap();
     assert_eq!(region.pinches(), &[p(0.0, mid)]);
     assert_eq!(region.holes().len(), 1);
     assert!(
