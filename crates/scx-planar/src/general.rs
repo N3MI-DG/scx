@@ -691,6 +691,41 @@ fn width(b: &IP) -> f64 {
     (b.x.0.hi - b.x.0.lo).max(b.y.0.hi - b.y.0.lo)
 }
 
+/// Whether the pieces `a` of `pa` and `b` of `pb` (parameter spans) are proved more than
+/// `res` apart across `n`, the normal of `pa`'s piece at its middle: every point of each
+/// projected onto `n` (its middle's projection plus the derivative's over the span times
+/// the distance from the middle), the two projections more than `res |n|` apart. Two curves
+/// running side by side a little more than `res` apart, slanted across the axes, have boxes
+/// that overlap until their pieces are a fraction of the gap long, which no count of pairs
+/// reaches over a long stretch (SolidCraft sc-911 G26 [45], PF4769: a sliver 1.2e-5 wide,
+/// 0.13 long); across their own normal the pieces are as thin as their bend.
+fn apart_across(pa: &Param, a: (f64, f64), pb: &Param, b: (f64, f64), res: Iv) -> bool {
+    let mid = |(s0, s1): (f64, f64)| s0 + 0.5 * (s1 - s0);
+    let t = pa.deriv(Iv::exact(mid(a)));
+    let (tx, ty) = (t.x.0.mid(), t.y.0.mid());
+    if !(tx.is_finite() && ty.is_finite()) || (tx == 0.0 && ty == 0.0) {
+        return false;
+    }
+    let n = IP {
+        x: Iv::exact(-ty),
+        y: Iv::exact(tx),
+    };
+    let across = |p: &Param, span: (f64, f64)| -> Iv {
+        let m = mid(span);
+        let s = Iv(Ivl::new(span.0, span.1));
+        n.dot(p.point(Iv::exact(m))) + n.dot(p.deriv(s)) * (s - Iv::exact(m))
+    };
+    let (ia, ib) = (across(pa, a), across(pb, b));
+    let gap = if ia.0.hi < ib.0.lo {
+        Iv::exact(ib.0.lo) - Iv::exact(ia.0.hi)
+    } else if ib.0.hi < ia.0.lo {
+        Iv::exact(ia.0.lo) - Iv::exact(ib.0.hi)
+    } else {
+        return false;
+    };
+    greater(gap.sq(), res.sq() * n.norm2()) == Verdict::Yes
+}
+
 /// The two boxes are proved more than `res` apart.
 fn boxes_apart(a: &IP, b: &IP, res: Iv) -> bool {
     let gap = |p: Iv, q: Iv| {
@@ -732,6 +767,10 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
         let ba = pa.enclose(a0, a1);
         let bb = pb.enclose(b0, b1);
         if boxes_apart(&ba, &bb, ires) {
+            continue;
+        }
+        // perf: two more enclosures of each piece, for a pair whose boxes are not apart.
+        if apart_across(&pa, (a0, a1), &pb, (b0, b1), ires) {
             continue;
         }
         if joints
