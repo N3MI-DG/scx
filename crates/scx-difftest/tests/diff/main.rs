@@ -54,6 +54,7 @@ pub mod t_defeature_replay;
 pub mod t_ellipse_rim;
 pub mod t_extent;
 pub mod t_fillets;
+pub mod t_focal_round;
 pub mod t_gsolve;
 pub mod t_gutil;
 pub mod t_hash;

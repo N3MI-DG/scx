@@ -10,8 +10,9 @@
 //! - test 13: the radius of curvature of the trim mapped by the Cholesky factor of the
 //!   surface's first fundamental form at the trim's middle (or at the centre of the
 //!   surface's domain where the middle is a singular point; the fork's WR-560
-//!   `sm_TrimMetric`), against the mapped box's tolerance; on the trim itself against
-//!   `tol` where the surface has no metric at either point.
+//!   `sm_TrimMetric`), against the mapped box's diagonal over at most one parameter unit,
+//!   over 10^4 (the pin's `bounded_radius_tol`, row PF4510: a radius is a length); on the trim
+//!   itself against its own box so read where the surface has no metric at either point.
 //!
 //! A reading below its tolerance is passed over only where [`certify_image`] proves the
 //! trim's image on the surface clears it over the whole trim: its speed against the mapped
@@ -39,9 +40,28 @@
 //!
 //! The work charged is one unit per reading; the bound runs only on a trim with a reading
 //! below its tolerance, at most once per test.
+//!
+//! **The memo (row `PF4571`).** The readings and bounds read the trim and its face's surface
+//! and nothing else; of the use they ask only whether an end may have a zero-speed stretch
+//! ([`tangent_end`]) and whether a sharp reading is a true knee ([`knee::true_knee`]). So
+//! [`run`] keeps each use's reading in the caller's [`Scratch`] (the pin's incremental check,
+//! solidcore `geom/check_memo.rs`, whose face digest holds each use's trim and its face's
+//! surface), keyed by the surface's bits (the health memo's, [`crate::health`]), written and
+//! folded once a face and shared by its uses' keys, and the trim's record bits, compared in
+//! full. The kept reading holds its faults,
+//! its least true knee and each question asked with its answer; it is read only where each
+//! question asked again of this use answers as it did, else the trim is read afresh, so a
+//! use whose edge or neighbours changed is read as cold. A hit charges the recorded work,
+//! the same count a recompute charges (the readings, charged before any is taken), so a warm
+//! check spends and stops as a cold one. A trim or surface with no record is read without
+//! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]).
 
+use core::convert::Infallible;
+use std::sync::Arc;
+
+use scx_brep::op::{Memo, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeId, Use, UseGeom};
-use scx_curve::{Curve2, zero_speed_stretch};
+use scx_curve::{Curve2, bounded_radius_tol, zero_speed_stretch};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -52,6 +72,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
+use scx_record::{Record, Writer};
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
 use crate::error::CheckError;
@@ -338,7 +359,7 @@ fn limit_normal(
 fn faults(
     trim: &NurbsCurve<2>,
     surface: &Surface,
-    tangent: impl Fn(usize) -> bool,
+    mut tangent: impl FnMut(usize) -> bool,
     mut knee: impl FnMut(f64, Approach) -> bool,
     budget: &mut Budget,
 ) -> Result<Vec<Fault>, CheckError> {
@@ -354,12 +375,18 @@ fn faults(
     }
     let tol = scale_tol(size, len);
     let l = metric(trim, surface, 0.5 * (lo + hi));
-    // The mapped box's tolerance; `None` for a mapped trim that cannot be sized.
-    let mapped_tol = l
+    // The mapped box's diagonal; `None` for a mapped trim that cannot be sized.
+    let mapped_size = l
         .and_then(|l| box_diagonal(trim.points().iter().map(|&p| map(l, p))))
-        .filter(|&d| d > 0.0)
-        .map(|d| scale_tol(d, len));
-    let radius_tol = if l.is_some() { mapped_tol } else { Some(tol) };
+        .filter(|&d| d > 0.0);
+    let mapped_tol = mapped_size.map(|d| scale_tol(d, len));
+    // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most one
+    // parameter unit (the pin's `bounded_radius_tol`; on the surface, the mapped box's), not
+    // the speed's box over the parameter length.
+    let radius_tol = match l {
+        Some(_) => mapped_size.map(|d| bounded_radius_tol(d, len)),
+        None => Some(bounded_radius_tol(size, len)),
+    };
     let ts = readings(trim);
     budget
         .charge(ts.len() as u64)
@@ -420,20 +447,23 @@ fn faults(
     Ok(out)
 }
 
-/// The trim faults of the body's NURBS UV trims, by face and use order.
+/// The trim faults of the body's NURBS UV trims, by face and use order, each use's reading
+/// taken from `scratch` where it was read before (module docs, the memo), else read and kept.
 /// Each radius reading passed over as a true knee is pushed to `knees` ([`crate::knee`]).
 pub(crate) fn run(
     body: &Brep,
+    scratch: &mut Scratch,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
-    run_on(body, None, knees, budget, stop)
+    run_on(body, scratch, None, knees, budget, stop)
 }
 
 /// [`run`] on the uses of the edges `only` (all where `None`).
 pub(crate) fn run_on(
     body: &Brep,
+    scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
@@ -441,6 +471,9 @@ pub(crate) fn run_on(
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
+        // the surface's bits, written once a face, at its first NURBS trim
+        // the surface's bits and their key word, written once a face, at its first NURBS trim
+        let mut surface: Option<Option<(Arc<[u8]>, u64)>> = None;
         for lp in face.loops() {
             for u in lp.uses() {
                 let UseGeom::Pcurve {
@@ -454,7 +487,20 @@ pub(crate) fn run_on(
                     continue;
                 }
                 stop.check().map_err(|_| CheckError::Cancelled)?;
-                out.extend(on_use(u, trim, *interval, knees, budget)?);
+                let surface = surface.get_or_insert_with(|| {
+                    crate::health::bits(face.surface()).map(|b| {
+                        let word = bits_key(&b);
+                        (Arc::from(b), word)
+                    })
+                });
+                let key = surface
+                    .as_ref()
+                    .and_then(|(bits, word)| kept_key(bits, *word, trim));
+                let read = match key {
+                    Some((word, key)) => kept_read(u, trim, *interval, word, key, scratch, budget)?,
+                    None => read(u, trim, *interval, budget)?,
+                };
+                out.extend(found(u, read, knees));
             }
         }
     }
@@ -473,12 +519,61 @@ pub(crate) fn on_use(
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
 ) -> Result<Vec<Finding>, CheckError> {
-    let face = u.face();
-    let surface = face.surface();
-    let edge = u.edge().id();
-    let tangent = |end| tangent_end(u, trim, interval, end);
+    let read = read(u, trim, interval, budget)?;
+    Ok(found(u, read, knees))
+}
+
+/// One use's reading (module docs, the memo): the faults, the least true knee passed over
+/// (its parameter, reading and radius), and each question asked of the use with its answer.
+#[derive(Clone)]
+struct Read {
+    faults: Vec<Fault>,
+    least_knee: Option<[f64; 3]>,
+    /// [`tangent_end`] asked of an end.
+    tangent: Vec<(usize, bool)>,
+    /// [`knee::true_knee`] asked at a parameter with a reading.
+    knees: Vec<(f64, f64, Option<f64>)>,
+}
+
+impl Weigh for Read {
+    fn heap_bytes(&self) -> usize {
+        self.faults.capacity() * size_of::<Fault>()
+            + self.tangent.capacity() * size_of::<(usize, bool)>()
+            + self.knees.capacity() * size_of::<(f64, f64, Option<f64>)>()
+    }
+}
+
+impl Read {
+    /// Whether each question, asked again of `u` reading `trim` over `interval`, answers as
+    /// it did.
+    fn holds(&self, u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d) -> bool {
+        self.tangent
+            .iter()
+            .all(|&(end, was)| tangent_end(u, trim, interval, end) == was)
+            && self
+                .knees
+                .iter()
+                .all(|&(t, r, was)| knee::true_knee(u.edge(), t, r) == was)
+    }
+}
+
+/// `trim`'s reading as the pcurve of `u` over `interval`, asking `u` its questions.
+fn read(
+    u: Use<'_>,
+    trim: &NurbsCurve<2>,
+    interval: Extent1d,
+    budget: &mut Budget,
+) -> Result<Read, CheckError> {
+    let surface = u.face().surface();
+    let mut tangent = Vec::new();
+    let mut knees = Vec::new();
     // the least true knee passed over on this trim (PF2147)
-    let mut least_knee: Option<Knee> = None;
+    let mut least_knee: Option<[f64; 3]> = None;
+    let tangent_asked = |end| {
+        let was = tangent_end(u, trim, interval, end);
+        tangent.push((end, was));
+        was
+    };
     let knee = |t: f64, side: Approach| {
         let Ok([[pu, pv], d1, d2]) = trim.derivs::<3>(t, side) else {
             return false;
@@ -486,28 +581,105 @@ pub(crate) fn on_use(
         let Some(r) = knee::image_radius(surface, [pu, pv], d1, d2) else {
             return false;
         };
-        let Some(radius) = knee::true_knee(u.edge(), t, r) else {
+        let radius = knee::true_knee(u.edge(), t, r);
+        knees.push((t, r, radius));
+        let Some(radius) = radius else {
             return false;
         };
-        if least_knee.is_none_or(|k| r < k.reading) {
-            least_knee = Some(Knee {
-                edge,
-                face: Some(face.id()),
-                at: t,
-                reading: r,
-                radius,
-            });
+        if least_knee.is_none_or(|[_, k, _]| r < k) {
+            least_knee = Some([t, r, radius]);
         }
         true
     };
-    let found = faults(trim, surface, tangent, knee, budget)?;
-    if !found.iter().any(|f| f.kind == TrimFault::Sharp) {
-        knees.extend(least_knee);
+    let faults = faults(trim, surface, tangent_asked, knee, budget)?;
+    Ok(Read {
+        faults,
+        least_knee,
+        tangent,
+        knees,
+    })
+}
+
+/// [`read`] through `scratch` under `key`, found by its word (module docs, the memo).
+fn kept_read(
+    u: Use<'_>,
+    trim: &NurbsCurve<2>,
+    interval: Extent1d,
+    word: u64,
+    key: Key,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+) -> Result<Read, CheckError> {
+    match scratch.memo::<Key, Read>(word, key) {
+        Memo::Hit(hit) => {
+            let work = hit.work();
+            let Ok(kept) = hit.charge(|_| Ok::<(), Infallible>(()));
+            if !kept.holds(u, trim, interval) {
+                return read(u, trim, interval, budget);
+            }
+            // the readings' one charge, as the recompute makes it
+            budget
+                .charge(work)
+                .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+            Ok(kept)
+        }
+        Memo::Miss(miss) => {
+            let before = budget.used();
+            let read = read(u, trim, interval, budget)?;
+            let work = budget.used() - before;
+            miss.keep(scratch, read.clone(), work);
+            Ok(read)
+        }
     }
-    Ok(found
+}
+
+/// The key of a use's reading: its face's surface's bits ([`crate::health`]'s, shared by the
+/// face's uses), then the trim's record, compared in full.
+#[derive(PartialEq)]
+struct Key {
+    surface: Arc<[u8]>,
+    trim: Vec<u8>,
+}
+
+impl Weigh for Key {
+    fn heap_bytes(&self) -> usize {
+        self.surface.len() + self.trim.capacity()
+    }
+}
+
+/// The key word and the key of a use's reading on a surface with bits `surface` and key word
+/// `word`; `None` where the trim has no record.
+fn kept_key(surface: &Arc<[u8]>, word: u64, trim: &NurbsCurve<2>) -> Option<(u64, Key)> {
+    let mut w = Writer::new();
+    trim.put(&mut w).ok()?;
+    let trim = w.finish();
+    let mut words = word.to_le_bytes().to_vec();
+    words.extend(bits_key(&trim).to_le_bytes());
+    let key = Key {
+        surface: Arc::clone(surface),
+        trim,
+    };
+    Some((bits_key(&words), key))
+}
+
+/// The findings of `read` on the use `u`; its least true knee goes to `knees` where it has no
+/// [`TrimFault::Sharp`].
+fn found(u: Use<'_>, read: Read, knees: &mut Vec<Knee>) -> Vec<Finding> {
+    let face = u.face().id();
+    let edge = u.edge().id();
+    if !read.faults.iter().any(|f| f.kind == TrimFault::Sharp) {
+        knees.extend(read.least_knee.map(|[at, reading, radius]| Knee {
+            edge,
+            face: Some(face),
+            at,
+            reading,
+            radius,
+        }));
+    }
+    read.faults
         .into_iter()
         .map(|f| Finding::TrimShape {
-            face: face.id(),
+            face,
             edge,
             fault: f.kind,
             at: f.at,
@@ -517,7 +689,7 @@ pub(crate) fn on_use(
                 owed: Owed::TrimShape,
             },
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

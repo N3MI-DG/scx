@@ -191,6 +191,40 @@ impl Region {
             .collect::<Result<Vec<_>, _>>()?;
         Self::new(outer, holes, res)
     }
+
+    /// The loose `region` read as the pin's planar readers read a profile (its
+    /// `prism::sheet::region_loops_with_data`, PF4605): each segment made checked as by
+    /// [`Region::from_loose`]; each loop's segments no longer than the resolution merged away
+    /// with the sliver they leave ([`crate::without_short`] at `res.zone()`, as
+    /// [`Region::new_collapsing`]); then the loops put in the form a region holds by
+    /// [`Region::drawn`]: a whole circle with others taken out, a cubic past a half turn halved,
+    /// a loop passing a point twice split there into loops pinched at it.
+    ///
+    /// # Errors
+    ///
+    /// The first segment's [`LooseFault`] as its [`PlanarError`] ([`LooseFault::at`]), else
+    /// [`Region::drawn`]'s cause (segments numbered as left after the merge), or
+    /// [`PlanarError::CircleWithOthers`] where a whole circle lies outside the outer loop (a
+    /// lobe, which is no one region: [`crate::Drawn::into_region`]).
+    pub fn from_loose_drawn(region: &Region2, res: Resolution) -> Result<Self, PlanarError> {
+        let near = res.zone().mm();
+        let outer = loop_segments(&region.outer, LoopId::Outer, res)?;
+        let holes = region
+            .holes
+            .iter()
+            .enumerate()
+            .map(|(i, h)| loop_segments(h, LoopId::Hole(i), res))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::drawn(
+            crate::without_short(outer, near),
+            holes
+                .into_iter()
+                .map(|h| crate::without_short(h, near))
+                .collect(),
+            res,
+        )?
+        .into_region()
+    }
 }
 
 /// The arc about `centre` from `start` to `end` in `sense` as a loose arc: the mean of its

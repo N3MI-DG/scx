@@ -317,3 +317,258 @@ fn a_cubic_with_a_cusp_is_still_refused_as_turning() {
         Err(PlanarError::Degenerate { at: a, why: Degenerate::Turns }) if a == at(LoopId::Outer, 0)
     ));
 }
+
+/// A closed polyline through `pts`.
+fn poly(pts: &[(f64, f64)]) -> Vec<Segment> {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(p(a.0, a.1), p(b.0, b.1))
+        })
+        .collect()
+}
+
+/// SolidCraft `fold_past_zone_material_one_side_holds` (sc-911 G9, PF4605): two diamond
+/// cut-outs of a 120 x 80 plate meeting at the origin, as the pin's sheet reads them back: one
+/// hole loop through the origin twice. The pin's `region_loops_with_data` splits it there into
+/// two simple loops (`simple_loops_with_data`); here they are two holes pinched at the origin.
+/// Truth: each diamond's diagonals are 10 and 10, 50 mm² each, so 9600 - 100.
+#[test]
+fn a_hole_through_a_point_twice_is_two_holes_pinched_there() {
+    let res = Resolution::default();
+    let plate = poly(&[(-60.0, -40.0), (60.0, -40.0), (60.0, 40.0), (-60.0, 40.0)]);
+    let diamonds = poly(&[
+        (5.0, -5.0),
+        (0.0, -10.0),
+        (-5.0, -5.0),
+        (0.0, 0.0),
+        (-5.0, 5.0),
+        (0.0, 10.0),
+        (5.0, 5.0),
+        (0.0, 0.0),
+    ]);
+    assert!(matches!(
+        Region::new(plate.clone(), vec![diamonds.clone()], res),
+        Err(PlanarError::Touching { .. })
+    ));
+    let drawn = Region::drawn(plate, vec![diamonds], res).unwrap();
+    let region = drawn.region();
+    assert_eq!(region.pinches(), &[p(0.0, 0.0)]);
+    assert_eq!(region.holes().len(), 2);
+    assert!(rel(region.area(), 9500.0) < 1e-14, "{}", region.area());
+    // every segment maps back to one given, each given once
+    let mut given: Vec<SegmentRef> = (0..2)
+        .flat_map(|h| (0..4).map(move |s| at(LoopId::Hole(h), s)))
+        .map(|a| drawn.given(a).unwrap())
+        .collect();
+    given.sort();
+    assert_eq!(
+        given,
+        (0..8).map(|s| at(LoopId::Hole(0), s)).collect::<Vec<_>>()
+    );
+    let region = drawn.into_region().unwrap();
+    assert_eq!(region.holes().len(), 2);
+}
+
+/// SolidCraft `a_cut_out_with_a_corner_on_the_sheets_edge_at_a_bend_folds_with_the_sheet`
+/// (#1095; sc-911 G9, PF4605): a triangle 3 deep and 2 across cut from a 100 x 60 flat with
+/// its corner on the flat's edge x = 0, the outline passing that corner twice as the pin reads
+/// it. Split there (the pin's `simple_loops_with_data`): the outline, and the triangle a hole
+/// pinched to it. Truth: 6000 - 3.
+#[test]
+fn an_outline_through_a_point_twice_is_the_outline_and_a_hole_pinched_to_it() {
+    let res = Resolution::default();
+    let notched = poly(&[
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 60.0),
+        (0.0, 60.0),
+        (0.0, 30.0),
+        (3.0, 31.0),
+        (3.0, 29.0),
+        (0.0, 30.0),
+    ]);
+    assert!(matches!(
+        Region::new(notched.clone(), Vec::new(), res),
+        Err(PlanarError::Touching { .. })
+    ));
+    let drawn = Region::drawn(notched, Vec::new(), res).unwrap();
+    let region = drawn.region();
+    assert_eq!(region.pinches(), &[p(0.0, 30.0)]);
+    assert_eq!(region.outer().segments().len(), 5);
+    assert_eq!(region.holes().len(), 1);
+    assert!(rel(region.area(), 5997.0) < 1e-14, "{}", region.area());
+    // the outline keeps its given numbers; the triangle is given segments 4, 5 and 6
+    assert_eq!(
+        drawn.given(at(LoopId::Outer, 0)),
+        Some(at(LoopId::Outer, 0))
+    );
+    let mut hole: Vec<usize> = (0..3)
+        .map(|s| drawn.given(at(LoopId::Hole(0), s)).unwrap().segment)
+        .collect();
+    hole.sort_unstable();
+    assert_eq!(hole, [4, 5, 6]);
+}
+
+/// Material touching material at a point (two squares meeting at a corner, drawn as one loop
+/// through it twice) is no one region: still refused as a touch, as is an island inside a
+/// hole drawn as the hole's loop passing a point twice.
+#[test]
+fn loops_through_a_point_twice_that_no_one_region_holds_are_still_refused() {
+    let res = Resolution::default();
+    let bow = poly(&[
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (20.0, 10.0),
+        (20.0, 20.0),
+        (10.0, 20.0),
+        (10.0, 10.0),
+        (0.0, 10.0),
+    ]);
+    assert!(matches!(
+        Region::drawn(bow, Vec::new(), res),
+        Err(PlanarError::Touching { .. })
+    ));
+    let plate = poly(&[(-60.0, -40.0), (60.0, -40.0), (60.0, 40.0), (-60.0, 40.0)]);
+    // a hole with an island hung inside it at (10, 0)
+    let hole_with_island = poly(&[
+        (-20.0, -20.0),
+        (-20.0, 20.0),
+        (20.0, 20.0),
+        (20.0, 0.0),
+        (10.0, 0.0),
+        (5.0, -5.0),
+        (5.0, 5.0),
+        (10.0, 0.0),
+        (20.0, 0.0),
+        (20.0, -20.0),
+    ]);
+    assert!(Region::drawn(plate, vec![hole_with_island], res).is_err());
+}
+
+/// A loose polyline loop through `pts`.
+fn loose(pts: &[(f64, f64)]) -> scx_planar::Loop2 {
+    scx_planar::Loop2 {
+        segs: (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                scx_planar::Seg2::Line {
+                    a: p(a.0, a.1),
+                    b: p(b.0, b.1),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// SolidCraft `a_hole_reaching_into_a_bend_is_refused_and_a_deep_pocket_kept` (#6748; sc-911
+/// G9, PF4605): the web's flat panel, x -98..-2 by 40, with a hole of diameter 6 about
+/// (-5, 20) whose circle touches the panel's edge x = -2, as SolidCraft hands it to the
+/// planar reader: one outer loop passing (-2, 20) twice, the circle there as two arcs. The
+/// pin's reader (`prism::sheet::region_loops_with_data`) splits it; here the circle is a hole
+/// pinched to the outline. Truth: 96 · 40 - 9π.
+#[test]
+fn a_loose_outline_through_a_point_twice_reads_as_a_pinched_hole() {
+    use scx_planar::{Loop2, Region2, Seg2};
+    let res = Resolution::new(scx_num::units::Length::from_mm(1.118_034_292_855_154_6e-4)).unwrap();
+    let line = |a: (f64, f64), b: (f64, f64)| Seg2::Line {
+        a: p(a.0, a.1),
+        b: p(b.0, b.1),
+    };
+    let arc = |start: f64, sweep: f64| Seg2::Arc {
+        centre: p(-5.0, 20.0),
+        radius: 2.999_999_999_999_999_6,
+        start,
+        sweep,
+    };
+    let outer = Loop2 {
+        segs: vec![
+            line((-98.0, 0.0), (-2.0, 0.0)),
+            line((-2.0, 0.0), (-2.0, 20.0)),
+            arc(core::f64::consts::TAU, -3.754_592_653_589_792),
+            arc(2.528_592_653_589_793_6, -2.528_592_653_589_793_6),
+            line((-2.0, 20.0), (-2.0, 40.0)),
+            line((-2.0, 40.0), (-98.0, 40.0)),
+            line((-98.0, 40.0), (-98.0, 0.0)),
+        ],
+    };
+    let given = Region2::new(outer, Vec::new());
+    assert!(matches!(
+        Region::from_loose(&given, res),
+        Err(PlanarError::Touching { a, b }) if a == at(LoopId::Outer, 1) && b == at(LoopId::Outer, 3)
+    ));
+    let region = Region::from_loose_drawn(&given, res).unwrap();
+    // the pinch is the arc's end as computed, an ulp off (-2, 20)
+    assert_eq!(region.pinches().len(), 1);
+    assert!(region.pinches()[0].distance(p(-2.0, 20.0)) < 1e-12);
+    assert_eq!(region.holes().len(), 1);
+    assert!(
+        rel(region.area(), 3840.0 - 9.0 * PI) < 1e-9,
+        "{}",
+        region.area()
+    );
+}
+
+/// SolidCraft `a_plate_widened_by_a_strip_a_hair_off_its_faces_keeps_the_strip` (#24489; sc-911
+/// G9, PF4605): a section 100 long and 1.524 high whose top runs on 200 further as a strip
+/// 0.2 µm thin, under the resolution (3.6e-4 here): its end, a segment 0.2 µm long, is no
+/// longer than the resolution. The pin's reader keeps it (`short_runs`); here it is merged
+/// away with the sliver it closes ([`scx_planar::without_short`], as `Region::new_collapsing`),
+/// so the section reads as the rectangle 100 x 1.524 within the resolution.
+#[test]
+fn a_loose_loop_with_a_sub_resolution_strip_reads_without_it() {
+    use scx_planar::Region2;
+    let res = Resolution::new(scx_num::units::Length::from_mm(3.616_167_586_906_358e-4)).unwrap();
+    let given = Region2::new(
+        loose(&[
+            (0.0, 0.0),
+            (0.0, 1.524),
+            (-300.0, 1.524),
+            (-300.0, 1.5238),
+            (-100.0, 1.5238),
+            (-100.0, 0.0),
+        ]),
+        Vec::new(),
+    );
+    assert!(matches!(
+        Region::from_loose(&given, res),
+        Err(PlanarError::Degenerate { at: a, why: Degenerate::Short }) if a == at(LoopId::Outer, 2)
+    ));
+    let region = Region::from_loose_drawn(&given, res).unwrap();
+    assert_eq!(region.outer().segments().len(), 4);
+    assert!(
+        (region.area() - 152.4).abs() < 100.0 * 2e-4,
+        "{}",
+        region.area()
+    );
+}
+
+/// SolidCraft `a_cut_out_with_a_corner_on_the_sheets_edge_at_a_bend_folds_with_the_sheet`
+/// (sc-911 G9, PF4605): a plate 100 by 4.712 with a triangular hole whose corner is a vertex
+/// of the plate's edge, the loops given apart. The pin's reader takes them as drawn; here the
+/// shared vertex is a pinch. Truth: 100 · 4.71238898 − 3.
+#[test]
+fn a_hole_given_with_a_corner_on_a_vertex_of_the_outline_is_pinched_there() {
+    use scx_planar::Region2;
+    let res = Resolution::new(scx_num::units::Length::from_mm(1.260_507_745_772_140_8e-5)).unwrap();
+    let (top, mid, low) = (-56.0, -58.356_194_490_192_344, -60.712_388_98);
+    let outer = loose(&[
+        (0.0, top),
+        (0.0, mid),
+        (0.0, low),
+        (100.0, low),
+        (100.0, top),
+    ]);
+    let hole = loose(&[(0.0, mid), (3.0, mid + 1.0), (3.0, mid - 1.0)]);
+    let given = Region2::new(outer, vec![hole]);
+    assert!(Region::from_loose(&given, res).is_err());
+    let region = Region::from_loose_drawn(&given, res).unwrap();
+    assert_eq!(region.pinches(), &[p(0.0, mid)]);
+    assert_eq!(region.holes().len(), 1);
+    assert!(
+        rel(region.area(), 100.0 * (top - low) - 3.0) < 1e-12,
+        "{}",
+        region.area()
+    );
+}

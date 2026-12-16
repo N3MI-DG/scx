@@ -444,6 +444,26 @@ pub(crate) fn held_along(
     let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
         return Ok(None);
     };
+    let Some(t) = through(curve, c, from, |t| (t - tm) * (from - tm) > 0.0) else {
+        return Ok(None);
+    };
+    let moved = (curve.point(t) - curve.point(from)).length();
+    Ok(Some(if moved > run.tolerance() * SHARE {
+        Held::At(t)
+    } else {
+        Held::Vertex
+    }))
+}
+
+/// The parameter of `curve` whose section (the plane square to it there) holds the point `c`,
+/// by Newton's steps on the foot of `c` from `from`, each kept on the curve and where `keep`
+/// takes it, to rounding; `None` where a step leaves those or the steps do not settle.
+pub(crate) fn through(
+    curve: &Spine,
+    c: Point3,
+    from: f64,
+    keep: impl Fn(f64) -> bool,
+) -> Option<f64> {
     let mut t = from;
     for _ in 0..SECTION_STEPS {
         let jet = curve.jet::<2>(t, Approach::Above);
@@ -451,23 +471,18 @@ pub(crate) fn held_along(
         let w = jet.point - c;
         let slope = d1.dot(d1) + w.dot(d2);
         if !(slope > 0.0) {
-            return Ok(None);
+            return None;
         }
         let step = w.dot(d1) / slope;
         t -= step;
-        if !(curve.within(t) && (t - tm) * (from - tm) > 0.0) {
-            return Ok(None);
+        if !(curve.within(t) && keep(t)) {
+            return None;
         }
         if step.abs() * d1.length() <= ROUNDING * (1.0 + c.to_vec().length()) {
-            let moved = (curve.point(t) - curve.point(from)).length();
-            return Ok(Some(if moved > run.tolerance() * SHARE {
-                Held::At(t)
-            } else {
-                Held::Vertex
-            }));
+            return Some(t);
         }
     }
-    Ok(None)
+    None
 }
 
 /// A still ball's open zone, as [`open_zone`] names it.

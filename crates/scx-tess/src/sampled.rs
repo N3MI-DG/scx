@@ -931,6 +931,55 @@ pub(crate) fn sag_read(
     Some(most)
 }
 
+/// The side of `t` to split, by the pin's `mesher::sag::refine` test, or `None` where it keeps
+/// the triangle as it is: of the sides inside the face (not [`Corners::rim`]) longer than its
+/// `shortest` ([`SHORTEST`] of `tol`, `len` the sides' lengths, side `k` from corner `k`), the one
+/// whose middle lies farthest from the surface (its `sag_of`: along the normal at the side's
+/// `uv` middle, in `u` the end's off a pole, from the middle of the chord between the surface's
+/// own points at the corners, [`Corners::on`]). Split where that is past `tol`; kept where it is
+/// at most a quarter of `tol`; between, split only where the centroid of those points is past
+/// `tol` from the surface at the triangle's `uv` middle. A side that does not evaluate is passed
+/// over.
+pub(crate) fn pin_split(surface: &Surface, t: &Corners, tol: f64, len: [f64; 3]) -> Option<usize> {
+    let shortest = tol * SHORTEST;
+    let on = t.on.unwrap_or(t.at);
+    let [qa, qb, qc] = t.uv;
+    let [pa, pb, pc] = t.pole;
+    let [a, b, c] = on;
+    let sides = [
+        (qa, qb, pa, pb, a, b),
+        (qb, qc, pb, pc, b, c),
+        (qc, qa, pc, pa, c, a),
+    ];
+    let mut worst: Option<(usize, f64)> = None;
+    for (k, ((rim, l), (p, q, on_p, on_q, x, y))) in t.rim.iter().zip(len).zip(sides).enumerate() {
+        if *rim || l <= shortest {
+            continue;
+        }
+        // Not a side whose middle so is an end (one along a pole's line): it is not split.
+        let m = along(p, q, on_p, on_q, 0.5);
+        if m == p || m == q {
+            continue;
+        }
+        let Some((d, _)) = off_both(surface, None, m, x + (y - x) * 0.5, None) else {
+            continue;
+        };
+        if worst.is_none_or(|(_, w)| d > w) {
+            worst = Some((k, d));
+        }
+    }
+    let (k, worst) = worst?;
+    if worst > tol {
+        return Some(k);
+    }
+    if worst <= 0.25 * tol {
+        return None;
+    }
+    let x = (a + (b - a) / 3.0) + (c - a) / 3.0;
+    let (d, _) = off_both(surface, None, middle(t.uv, t.pole), x, None)?;
+    (d > tol).then_some(k)
+}
+
 /// A side's end as [`side_sag`] reads it: its `uv`, whether it is on a pole, the surface's
 /// point there (the bend's) and the mesh's (the sag shown).
 #[derive(Clone, Copy)]

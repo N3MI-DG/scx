@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
-use scx_check::{Finding, Findings, Scope, Undecided};
+use scx_check::{CheckError, Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Curve2, ShapeTest};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -248,4 +248,92 @@ fn an_interval_a_rounding_off_a_knot_leaves_no_sliver() {
     let doc = Document::with_resolution(block.resolution());
     let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
     assert_eq!(shapes(&found(&b, Scope::Full)), (vec![], vec![]));
+}
+
+/// `b` checked under `Scope::Full` and `proofs` with `budget` units, in `scratch`.
+fn checked_in(
+    b: &Brep,
+    scratch: &mut Scratch,
+    proofs: Proofs,
+    budget: Option<u64>,
+) -> Result<Findings, CheckError> {
+    let doc = Document::with_resolution(b.resolution());
+    let mut settings = Settings::new().with_proofs(proofs);
+    if let Some(limit) = budget {
+        settings = settings.with_budget(limit);
+    }
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, Scope::Full)
+}
+
+/// Bodies with NURBS edges (row PF4571's memo): a block's edge as a straight quadratic (it
+/// passes), as one whose first two control points coincide (test 3 fails), and a cylinder's
+/// seam so made (a tangent end).
+fn nurbs_edged() -> Vec<(&'static str, Brep)> {
+    let block = generate(Kind::Block, 0, 1)
+        .unwrap()
+        .draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let doc = Document::default();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let body = cylinder(&frame, Length::from_mm(2.0), Length::from_mm(3.0), &doc)
+        .unwrap()
+        .body;
+    let seam = |e: EdgeId| {
+        let edge = body.edges().find(|x| x.id() == e).unwrap();
+        let faces: Vec<_> = edge.uses().map(|u| u.face().id()).collect();
+        faces.len() == 2 && faces[0] == faces[1]
+    };
+    vec![
+        ("straight", on_line(&block, |_| true, &[0.0, 0.5, 1.0]).0),
+        ("start poles", on_line(&block, |_| true, &[0.0, 0.0, 1.0]).0),
+        ("seam", on_line(&body, seam, &[0.0, 0.0, 1.0]).0),
+    ]
+}
+
+const PROOFS: [Proofs; 3] = [Proofs::Prove, Proofs::Defer, Proofs::Sample];
+
+/// The curve scans kept in the scratch give the cold answer, in each proofs mode, with one
+/// scratch across the modes (an entry is read only in the mode that filled it).
+#[test]
+fn a_warm_curve_check_gives_the_cold_answer() {
+    for (what, b) in nurbs_edged() {
+        let mut warm = Scratch::default();
+        for proofs in PROOFS {
+            let cold = checked_in(&b, &mut Scratch::default(), proofs, None);
+            let first = checked_in(&b, &mut warm, proofs, None);
+            let kept = warm.len();
+            let again = checked_in(&b, &mut warm, proofs, None);
+            assert_eq!(warm.len(), kept, "{what} {proofs:?}: the second check hits");
+            assert_eq!(cold, first, "{what} {proofs:?}");
+            assert_eq!(cold, again, "{what} {proofs:?}");
+        }
+        assert!(!warm.is_empty(), "{what}: nothing kept");
+    }
+}
+
+/// A kept scan is read only within the edge's share: at every limit the warm check gives the
+/// cold one's answer, an edge whose share is short of the kept work running out as cold.
+#[test]
+fn a_warm_curve_check_runs_out_where_the_cold_one_does() {
+    for (what, b) in nurbs_edged() {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let full = checked_in(&b, &mut Scratch::default(), proofs, None)
+                .unwrap()
+                .spent
+                .work;
+            let mut warm = Scratch::default();
+            checked_in(&b, &mut warm, proofs, None).unwrap();
+            let step = (full / 40).max(1);
+            for limit in (0..=full).step_by(step as usize).chain([full]) {
+                let cold = checked_in(&b, &mut Scratch::default(), proofs, Some(limit));
+                let hot = checked_in(&b, &mut warm, proofs, Some(limit));
+                assert_eq!(cold, hot, "{what} {proofs:?} limit {limit}");
+            }
+        }
+    }
 }

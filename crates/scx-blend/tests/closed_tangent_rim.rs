@@ -21,7 +21,7 @@
 //! rim's faces at the groove's seams).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -143,11 +143,32 @@ fn holed(r: f64, x0: f64, cx: &mut Cx<'_>) -> (Brep, Vec<EdgeId>) {
     (body, rim)
 }
 
-/// The rim of the hole `(r, x0)` rounded at 0.1 under `proofs` builds a solid, clean by
+/// The rim of the hole `(r, x0)` rounded at `radius` under `proofs` builds a solid, clean by
 /// the contract, that takes the pin's volume `removed`. The two differ by the rounds' nets
-/// (sampled under Sample): within 1e-6 mm^3, under the zone (1e-5 mm) over the round's
-/// area (about 1 mm^2).
-fn judge(r: f64, x0: f64, proofs: Proofs, removed: f64) {
+/// (sampled under Sample): within `within` mm^3, under the zone (1e-5 mm) over the round's
+/// area (about 1 mm^2 at 0.1).
+fn judge(r: f64, x0: f64, radius: f64, proofs: Proofs, removed: f64, within: f64) {
+    judge_as(
+        r,
+        x0,
+        Size::Radius(mm(radius)),
+        Section::Circle,
+        proofs,
+        removed,
+        within,
+    );
+}
+
+/// [`judge`] for a blend of `size` and `section`.
+fn judge_as(
+    r: f64,
+    x0: f64,
+    size: Size,
+    section: Section,
+    proofs: Proofs,
+    removed: f64,
+    within: f64,
+) {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -155,8 +176,8 @@ fn judge(r: f64, x0: f64, proofs: Proofs, removed: f64) {
     let (part, rim) = holed(r, x0, &mut cx);
     let ask = BlendAsk {
         edges: rim,
-        size: Size::Radius(mm(0.1)),
-        section: Section::Circle,
+        size,
+        section,
     };
     let body = blend_with(&part, &[ask], &BlendOptions::default(), &mut cx)
         .unwrap_or_else(|e| panic!("r {r} x0 {x0} {proofs:?}: {e:?}"))
@@ -171,7 +192,7 @@ fn judge(r: f64, x0: f64, proofs: Proofs, removed: f64) {
     scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
     let got = mass(&part) - mass(&body);
     assert!(
-        (got - removed).abs() < 1e-6,
+        (got - removed).abs() < within,
         "r {r} x0 {x0} {proofs:?}: removed {got}, the pin {removed}"
     );
 }
@@ -187,13 +208,69 @@ const CASES: [(f64, f64, f64, usize); 4] = [
 #[test]
 fn a_round_over_a_rim_rolling_onto_the_slope_before_the_join_builds_as_the_pin() {
     for (r, x0, removed, _faces) in CASES {
-        judge(r, x0, Proofs::Prove, removed);
+        judge(r, x0, 0.1, Proofs::Prove, removed, 1e-6);
     }
 }
 
 #[test]
 fn a_round_over_a_rim_rolling_onto_the_slope_before_the_join_builds_under_sample() {
     for (r, x0, removed, _faces) in CASES {
-        judge(r, x0, Proofs::Sample, removed);
+        judge(r, x0, 0.1, Proofs::Sample, removed, 1e-6);
+    }
+}
+
+/// Row `PF4535`: at a 0.4 round on the hole (1.5, 1.66) the link on the groove's wall is
+/// traced on its centre curve (its planes may fold, row `PF1087`), so it ends on its centre
+/// curve's sections. It was read on its edge through the group's joined spine, ending off the
+/// section its neighbour's moved joint holds, and the wall face's rails left two pieces over
+/// one span (`Loop`). It left its group (row `PF4535` slice 1), and
+/// builds at the pin's volume (pin probe: 0.774 882 321, 20 faces; scx 18, the pin splits
+/// the tangent rim's faces at the groove's seams), within 2e-6 mm^3 (about 10 mm^2 of
+/// round at the zone's 1e-5 mm, sampled nets). Row `PF4568` then made it a later member
+/// again, read onto the joined spine by its end balls (Prove below).
+#[test]
+fn a_round_whose_wall_link_runs_on_its_centre_curve_builds_under_sample() {
+    judge(1.5, 1.66, 0.4, Proofs::Sample, 0.774_882_321, 2e-6);
+}
+
+/// Row `PF4568`: the round of `PF4535` under Prove. The wall link on its centre curve is a
+/// later member of the slope's group, its end away from the slope read onto the group's
+/// joined spine at the section holding its own ball there (the section its neighbour's moved
+/// joint holds): the pin's one solver on one spine for the smooth sequence
+/// (`create_smooth_edge_sequence`). It builds at the pin's volume.
+#[test]
+fn a_round_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin() {
+    judge(1.5, 1.66, 0.4, Proofs::Prove, 0.774_882_321, 2e-6);
+}
+
+/// The pin's removed volumes for equal-distance chamfers over the rim (pin probe, the
+/// pin's `solid.chamfer` with its distance): `(r, x0, distance, removed)`. The pin's 0.3 on
+/// the hole (1.5, 1.66) (0.501 448 903) still refuses here, `TooLarge` named after a `Trim`
+/// at the joint between the slope's two links, with or without the group: row `PF4642`.
+const CHAMFERS: [(f64, f64, f64, f64); 3] = [
+    (1.0, 1.66, 0.2, 0.149_038_635),
+    (1.5, 1.66, 0.2, 0.217_224_697),
+    (2.0, 1.9, 0.3, 0.651_668_002),
+];
+
+/// Row `PF4568`: a chamfer's setbacks held at every station (pin #30528) put its feet at its
+/// centre's own feet, as a round's are, so the wall link on its centre curve meets its
+/// neighbours on the sections holding its own end balls. The pin's chamfers build at its
+/// volumes, under Prove (here) and Sample (below); they refused `Rib` (a Join's ribs about
+/// 6e-3 apart) or, after `PF4535` slice 1, `Loop`.
+#[test]
+fn a_chamfer_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin() {
+    for (r, x0, d, removed) in CHAMFERS {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        judge_as(r, x0, size, Section::Chord, Proofs::Prove, removed, 2e-6);
+    }
+}
+
+/// [`a_chamfer_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin`] under Sample.
+#[test]
+fn a_chamfer_whose_wall_link_runs_on_its_centre_curve_builds_under_sample() {
+    for (r, x0, d, removed) in CHAMFERS {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        judge_as(r, x0, size, Section::Chord, Proofs::Sample, removed, 2e-6);
     }
 }

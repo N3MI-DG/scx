@@ -132,15 +132,27 @@ fn clamped(domain: [[f64; 2]; 2], uv: [f64; 2]) -> ([f64; 2], [Approach; 2]) {
     (at, sides)
 }
 
+/// Rounding allowed past the ends of a knot domain, in units of `f64::EPSILON` times its size
+/// (the pin's `knot_span::DOMAIN_ROUNDING`).
+const DOMAIN_ROUNDING: f64 = 8.0;
+
+/// Whether `t` lies in `[lo, hi]` widened by the pin's end rounding (`knot_span::find_span`).
+fn in_domain(t: f64, [lo, hi]: [f64; 2]) -> bool {
+    let slack = DOMAIN_ROUNDING * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);
+    lo - slack <= t && t <= hi + slack
+}
+
 /// The surface's point at `uv`, clamped into its domain (so a parameter an ulp past an end
-/// reads the end); `None` where it is not finite or the chart is outside the pin's bounds.
+/// reads the end); `None` where it is not finite, lies past an end by more than the rounding
+/// the pin allows there (`knot_span::find_span`), or the chart is outside the pin's bounds.
 #[must_use]
 pub fn point(surface: &NurbsSurface<3>, uv: [f64; 2]) -> Option<Point3> {
     check(surface).ok()?;
-    if !uv.iter().all(|t| t.is_finite()) {
+    let domain = domain_of(surface);
+    if !uv.iter().zip(domain).all(|(&t, d)| in_domain(t, d)) {
         return None;
     }
-    let (at, sides) = clamped(domain_of(surface), uv);
+    let (at, sides) = clamped(domain, uv);
     let p = surface.point(at, sides).ok()?;
     let p = Point3::from_array(p);
     p.is_finite().then_some(p)
@@ -874,6 +886,25 @@ mod tests {
         assert_eq!(guides.len(), 50);
         assert_eq!(guides.last(), Some(&target));
         assert!(append_guides(&guides, &[], 0.05, usize::MAX).is_err());
+    }
+
+    /// SolidCraft's `bspline::tests::hostile_spline_input_is_refused` (PF4607): a bicubic on
+    /// the unit square has no point at u = 2 or at a NaN, as the pin's `find_span` refuses a
+    /// parameter past an end by more than its rounding; within that rounding it reads the end.
+    #[test]
+    fn rechart_point_refuses_a_parameter_past_the_domain() {
+        let k = [0., 0., 0., 0., 1., 1., 1., 1.];
+        let net = (0..16)
+            .map(|i| [f64::from(i % 4), f64::from(i / 4), 0.])
+            .collect();
+        let s = polynomial(kv(3, &k), kv(3, &k), 4, 4, net);
+        assert!(point(&s, [0.5, 0.5]).is_some());
+        assert!(point(&s, [2.0, 0.5]).is_none());
+        assert!(point(&s, [0.5, -1e-9]).is_none());
+        assert!(point(&s, [f64::NAN, 0.5]).is_none());
+        let past = 1.0 + 4.0 * f64::EPSILON;
+        assert_eq!(point(&s, [past, 0.5]), point(&s, [1.0, 0.5]));
+        assert!(point(&s, [1.0 + 16.0 * f64::EPSILON, 0.5]).is_none());
     }
 
     #[test]

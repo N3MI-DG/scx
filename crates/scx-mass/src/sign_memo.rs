@@ -66,7 +66,7 @@ pub(crate) fn sign(
     let Some(bits) = bits(faces, nets, firm) else {
         return certify(budget);
     };
-    let key = crate::memo::key(&bits);
+    let key = scx_brep::op::bits_key(&bits);
     let miss = match scratch.memo::<Vec<u8>, SignedVolume>(key, bits) {
         Memo::Hit(hit) => {
             return hit

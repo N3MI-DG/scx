@@ -5,11 +5,9 @@
 //! - **A compressed domain.** The pin's
 //!   `heal_curve_cusps_reparameterizes_compressed_domain_curve_and_trim`: a quarter circle of
 //!   radius `0.05` as a cubic over `[0, 8e-5]`. The edge passes test 14 (row PF4510: its
-//!   tolerance is the box over at most one parameter unit); its trim's sharp test, read
-//!   against the speed's tolerance (a ten-thousandth of its control box over its parameter
-//!   length), fails though the trim is smooth. Spread over `[0, 1]` (its length is below 1)
-//!   the tolerance is far below the radius: the heal reparametrizes the edge and its trim,
-//!   the check passes on both, and no accuracy grew.
+//!   tolerance is the box over at most one parameter unit) and its trim passes the sharp test
+//!   (row PF4556: the same tolerance on the mapped box, the pin's WR-560): the heal changes
+//!   nothing, as the pin's.
 //! - **A hairpin.** A cubic Bezier `(0,0) (0.7,h) (0.3,h) (1,0)` on `[0, 1]`, its tip's
 //!   radius below the tolerance. At `h = 200` spreading it over its length clears it; at
 //!   `h = 2000` no edit does: the heal refuses it, `Skip` lists it and leaves the body as
@@ -20,7 +18,8 @@
 //!   pcurve's sharp turn (the 2D trim path).
 //! - **A refit at an import's accuracy** (PF2258): a narrow bump within the zone; the refit's
 //!   trim sync gives the use the candidate's exact pcurve. The foldback hook at that accuracy
-//!   is refused.
+//!   is refused under `Proofs::Sample` (the pin's answer) and split, every piece certified,
+//!   under `Proofs::Prove` (the check's failure at the stretch's start, row PF4556).
 //! - **A drifted pcurve.** The foldback hook with its pcurve's stem `0.02` off the curve (past
 //!   the edge's tolerance, within the use's bound): the refit's trim sync rebuilds it.
 //! - **The pin's 2D spike.** A pcurve with a hairpin on a straight edge: the pcurve is rebuilt
@@ -59,7 +58,7 @@ use scx_check::TrimFault;
 use scx_check::{Finding, Findings};
 use scx_curve::{Curve, Curve2, Line, ShapeTest};
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -196,8 +195,12 @@ fn arc_sheet(t_max: f64) -> Brep {
 }
 
 fn run<T>(b: &Brep, stop: &Stop, f: impl FnOnce(&Brep, &mut Cx<'_>) -> T) -> T {
+    run_in(Proofs::Prove, b, stop, f)
+}
+
+fn run_in<T>(proofs: Proofs, b: &Brep, stop: &Stop, f: impl FnOnce(&Brep, &mut Cx<'_>) -> T) -> T {
     let doc = Document::with_resolution(b.resolution());
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let mut scratch = Scratch::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
     f(b, &mut cx)
@@ -246,51 +249,37 @@ fn no_accuracy_grew(before: &Brep, after: &Brep) {
     }
 }
 
-/// The pin's compressed-domain case, the arc over `[0, 8e-5]`; healed, the arc runs over
-/// `[0, 1]` (its length is below 1), the same points, and the check's shape tests and trim
-/// tests pass on every edge.
+/// The pin's compressed-domain case, the arc over `[0, 8e-5]`: it passes the check's shape
+/// and trim tests, and the heal changes nothing, as in the pin
+/// (`heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`: 0 failures, nothing
+/// healed; run on the pin with this sheet, 12-15).
 ///
-/// Changed on purpose with row PF4510: the edge passes test 14, as in the pin
-/// (`heal_curve_cusps_keeps_smooth_compressed_domain_curve_and_trim`: 0 failures). On `[0, 1]`
-/// the arc's radius is at least `1.5 R K^2` (above 0.022), and compressing the parameter does
-/// not change it; test 14's tolerance is the box over at most one parameter unit (the pin's
-/// `bounded_radius_tol`), `sqrt(2) R / 10^4`, below 8e-6. Before PF4510 scx read it against
-/// the speed's tolerance, 0.088. The trim still fails its sharp test: `scx_check::trims`
-/// reads the trim's radius against the speed's tolerance (0.088 against its least radius
-/// 0.0496), where the pin reads `bounded_radius_tol` on the mapped box too (WR-560) and
-/// passes it, so the pin's heal changes nothing. That trim gap is its own row; until it
-/// lands, the heal reparametrizes for the trim.
+/// Changed on purpose with row PF4556 (it was `a_compressed_domain_is_reparametrized`, which
+/// proved the heal reparametrizes the edge to `[0, 1]` for the trim). On `[0, 1]` the arc's
+/// radius is at least `1.5 R K^2` (above 0.022), and compressing the parameter does not
+/// change it. Test 14 reads it against the box over at most one parameter unit (the pin's
+/// `bounded_radius_tol`, row PF4510), `sqrt(2) R / 10^4`, below 8e-6, and passes. The trim's
+/// sharp test now reads the same `bounded_radius_tol` on the mapped box (the pin's WR-560),
+/// so its least radius 0.0496 passes where the speed's tolerance (0.088) failed it before.
+/// With nothing failing there is nothing to heal; the reparametrization itself stays proved
+/// by `a_hairpin_on_a_short_domain_is_reparametrized`.
 #[test]
-fn a_compressed_domain_is_reparametrized() {
+fn a_compressed_domain_is_left_alone() {
     let b = arc_sheet(8e-5);
     let before = shapes(&b);
-    assert_eq!(radius_fails(&before), 0, "{before:?}");
-    assert_eq!(sharp_trims(&before), 1, "{before:?}");
+    assert!(before.is_clean(), "{before:?}");
     let done = run(&b, &Stop::new(), |b, cx| {
         heal_cusps(b, OnItemFailure::Stop, cx)
     })
     .unwrap();
     assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
-    let after = shapes(&done.body);
-    assert!(after.is_clean(), "{after:?}");
-    no_accuracy_grew(&b, &done.body);
-    assert_eq!(done.body.edges().len(), b.edges().len());
+    assert!(done.changes.is_empty());
+    assert!(shapes(&done.body).is_clean());
     let e = b.edges().next().unwrap().id();
-    let EdgeShape::Curve { curve, interval } = done.body.edge(e).unwrap().shape() else {
+    let EdgeShape::Curve { interval, .. } = done.body.edge(e).unwrap().shape() else {
         panic!()
     };
-    assert_eq!(*interval, Extent1d::new(0.0, 1.0).unwrap());
-    // the same points at the corresponding parameters
-    let was = b.edge(e).unwrap();
-    let EdgeShape::Curve { curve: old, .. } = was.shape() else {
-        panic!()
-    };
-    for k in 0..=8 {
-        let s = f64::from(k) / 8.0;
-        let p = curve.point(s);
-        let q = old.point(s * 8e-5);
-        assert!((p - q).length() < 1e-12, "{s}: {p:?} {q:?}");
-    }
+    assert_eq!(*interval, Extent1d::new(0.0, 8e-5).unwrap());
 }
 
 /// The same arc over `[0, 1]` passes the check; the heal changes nothing.
@@ -1474,11 +1463,54 @@ fn a_refit_at_import_accuracy_takes_its_exact_trim() {
 }
 
 /// The pin's foldback hook at an import's accuracy (the zone, `1e-5`): the hook stands
-/// `3.5e-3` past the edge's end, far past the tolerance, so no edit within it mends it (each
-/// refit keeps the hook, each bridge leaves the curve by more), nor its trim's sharp turn:
-/// both skipped, the body as it was.
+/// `3.5e-3` past the edge's end, far past the tolerance, so no refit within it mends it (each
+/// refit keeps the hook, each bridge leaves the curve by more).
+///
+/// Under `Proofs::Sample` the answer is the pin's (run on the pin with this sheet, 12-15):
+/// the split at the sampled least radius leaves the long half failing test 14 inside it, so
+/// `split_sharp_ends` gives nothing and the split is refused, then every refit; the trim's
+/// sharp turn too: both skipped, the body as it was.
 #[test]
 fn a_foldback_hook_past_import_accuracy_is_refused() {
+    let b = foldback_at_import_accuracy();
+    let done = run_in(Proofs::Sample, &b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Skip, cx)
+    })
+    .unwrap();
+    // the curve's item, then its sharp trim's (the 2D path)
+    assert_eq!(done.report.skipped.len(), 2, "{:?}", done.report.skipped);
+    assert!(done.changes.is_empty());
+}
+
+/// The same hook under `Proofs::Prove` is split, the geometry kept.
+///
+/// Changed on purpose with row PF4556 (before, `a_foldback_hook_past_import_accuracy_is_refused`
+/// proved this run refused, as the pin). The certified check reports where the failing
+/// stretch starts (`t = -0.0021463`), not the sampled least the pin splits at
+/// (`t = -0.0020881`). Split there, the short half holds the whole hook and passes test 14
+/// against its own box; the long half fails only at its end beside it, and
+/// `split_sharp_ends` cuts off the longest end piece that passes (`[-0.0022418, -0.0021463]`).
+/// Every piece is certified by the check, its trims too (row PF4556 reads the trim radius
+/// against the pin's `bounded_radius_tol`, WR-560): the body is clean with the same point set,
+/// which the pin's refusal is not. Truth over the pin: equally faithful geometry, a clean
+/// check.
+#[test]
+fn a_foldback_hook_past_import_accuracy_splits_when_proved() {
+    let b = foldback_at_import_accuracy();
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Skip, cx)
+    })
+    .unwrap();
+    assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+    assert_eq!(done.body.edges().len(), b.edges().len() + 2);
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    no_accuracy_grew(&b, &done.body);
+}
+
+/// The pin's foldback hook on its sheet at the accuracy `1e-9`.
+fn foldback_at_import_accuracy() -> Brep {
     let (knots, points) = hook();
     let b = sheet(
         spline(knots, points),
@@ -1492,11 +1524,5 @@ fn a_foldback_hook_past_import_accuracy_is_refused() {
         1e-9,
     );
     assert!(radius_fails(&shapes(&b)) >= 1);
-    let done = run(&b, &Stop::new(), |b, cx| {
-        heal_cusps(b, OnItemFailure::Skip, cx)
-    })
-    .unwrap();
-    // the curve's item, then its sharp trim's (the 2D path)
-    assert_eq!(done.report.skipped.len(), 2, "{:?}", done.report.skipped);
-    assert!(done.changes.is_empty());
+    b
 }

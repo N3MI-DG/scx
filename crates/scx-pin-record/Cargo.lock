@@ -496,6 +496,7 @@ dependencies = [
  "scx-curve",
  "scx-local",
  "scx-make",
+ "scx-mass",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
@@ -654,15 +655,20 @@ dependencies = [
  "scx-import-sc",
  "scx-local",
  "scx-make",
+ "scx-mass",
  "scx-num",
  "scx-nurbs",
  "scx-offset",
+ "scx-p21",
  "scx-paths",
  "scx-planar",
+ "scx-record",
  "scx-repair",
+ "scx-step",
  "scx-stitch",
  "scx-surface",
  "scx-taper",
+ "scx-tess",
 ]
 
 [[package]]
@@ -807,6 +813,7 @@ dependencies = [
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
  "scx-surface",
 ]
@@ -958,6 +965,7 @@ dependencies = [
  "solidcore-failure",
  "solidcore-nurbs",
  "solidcore-par",
+ "solidcore-weld-values",
  "spade",
  "thiserror",
 ]
@@ -989,6 +997,7 @@ dependencies = [
  "cad-geom",
  "cad-values",
  "solidcore-numerics",
+ "solidcore-par",
 ]
 
 [[package]]
@@ -1012,6 +1021,7 @@ dependencies = [
  "solidcore-failure",
  "solidcore-nurbs",
  "solidcore-record",
+ "solidcore-weld-values",
 ]
 
 [[package]]
@@ -1051,6 +1061,10 @@ version = "1.0.1"
 dependencies = [
  "solidcore-kernel",
 ]
+
+[[package]]
+name = "solidcore-weld-values"
+version = "0.1.0"
 
 [[package]]
 name = "spade"

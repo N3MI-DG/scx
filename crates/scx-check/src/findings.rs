@@ -1235,11 +1235,18 @@ pub fn faces_cross_pairs_marched(
     Ok((list, undecided))
 }
 
-/// Checks `body` over `scope`. Reads only: the body, the document and `cx.scratch` are as
-/// they were, but for the work the check charged, noted on `cx.scratch` as an operation's is
+/// Checks `body` over `scope`. Reads only: the body and the document are as they were. In
+/// `cx.scratch` the check notes the work it charged, as an operation's is
 /// ([`Findings::spent`]; row `PF3426`), so a caller metering its own budget ([`Cx::metered`])
 /// is charged it and can bound or cancel the check as any operation (row `PF3380`: the
-/// shared corners' pole reads charge one unit a cell and piece and poll the stop too).
+/// shared corners' pole reads charge one unit a cell and piece and poll the stop too), and
+/// keeps memo entries (row `PF4571`, the pin's incremental check): each NURBS or procedural
+/// surface's health verdict, by its record bits. A later check in the same scratch that meets
+/// the same surface (kept by an operation, renumbered, copied, in this body or a later one)
+/// reads the verdict back and charges its recorded work, so the findings, the work spent and
+/// where a short budget stops are the same warm or cold. A caller checking each feature of a
+/// history keeps one scratch across the features
+/// ([`Scratch::end_pass`](scx_brep::op::Scratch::end_pass) per rebuild).
 ///
 /// The work is charged to a fresh budget of `cx`'s settings: one unit per edge use for the
 /// structure, one per vertex and one per vertex pair tested for clearance, one per piece pair
@@ -1431,9 +1438,11 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     charged(cx, |cx, budget| {
         let only = (!edges.is_empty()).then_some(edges);
         let mut knees = Vec::new();
-        let mut list = trims::run_on(body, only, &mut knees, budget, cx.stop)?;
+        let mut list = trims::run_on(body, cx.scratch, only, &mut knees, budget, cx.stop)?;
         let proofs = cx.settings.proofs;
-        let shaped = curves::run_on(body, only, true, proofs, &mut knees, budget, cx.stop)?;
+        let shaped = curves::run_on(
+            body, cx.scratch, only, true, proofs, &mut knees, budget, cx.stop,
+        )?;
         list.extend(shaped.list);
         let mut undecided = shaped.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1634,7 +1643,9 @@ pub fn check_since(
 /// scopes nothing, and the result is [`check`]'s.
 ///
 /// For a caller that checks each feature of a history as it is built (SolidCraft's
-/// per-feature check): `check_edit(&after, &before, cx, Scope::Feature)`.
+/// per-feature check): `check_edit(&after, &before, cx, Scope::Feature)`, with one
+/// `cx.scratch` kept across the features, so the memo entries [`check`] keeps there are read
+/// back for what each feature left as it was.
 ///
 /// # Errors
 ///
@@ -1891,7 +1902,7 @@ fn checked(
         );
         unchecked.sort();
         unchecked.dedup();
-        let flaws = health::run(body, budget, cx.stop)?;
+        let flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
         let unnested = nest_loops::run(body, budget, cx.stop)?;
         list.extend(found.list);
         list.extend(clear.list);
@@ -1965,8 +1976,15 @@ fn checked(
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
             undecided.extend(looped.undecided);
-            list.extend(trims::run(body, &mut knees, budget, cx.stop)?);
-            let shaped = curves::run(body, cx.settings.proofs, &mut knees, budget, cx.stop)?;
+            list.extend(trims::run(body, cx.scratch, &mut knees, budget, cx.stop)?);
+            let shaped = curves::run(
+                body,
+                cx.scratch,
+                cx.settings.proofs,
+                &mut knees,
+                budget,
+                cx.stop,
+            )?;
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
             // the edges whose tests 12 and 14 the pin's sampled minimiser read (row PF4439)

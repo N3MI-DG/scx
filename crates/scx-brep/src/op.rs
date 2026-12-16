@@ -521,6 +521,24 @@ pub struct Trimmed {
     pub bytes: usize,
 }
 
+/// The [`Scratch::memo`] key word of an input written as bytes (a record's bits, as the
+/// mass memo and the check's surface health memo write them): the length, then the bytes
+/// folded eight at a time, the last word padded with zeros. The word only finds a candidate;
+/// the hit test compares the bytes in full.
+#[must_use]
+pub fn bits_key(bits: &[u8]) -> u64 {
+    let mut words = Vec::with_capacity(bits.len().div_ceil(8) + 1);
+    words.push(bits.len() as u64);
+    for c in bits.chunks(8) {
+        let mut w = [0u8; 8];
+        for (d, s) in w.iter_mut().zip(c) {
+            *d = *s;
+        }
+        words.push(u64::from_le_bytes(w));
+    }
+    mix(&words)
+}
+
 /// The heap bytes a memo input or answer owns beyond its own size, for the byte cap
 /// ([`Limits::byte_cap`]). A payload shared behind an `Arc` with the body it was read from is
 /// the body's and counts as its pointer only.

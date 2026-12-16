@@ -24,8 +24,8 @@
 //! scx idiom over pin shape: the pin's intersector is one stateful object with overridable
 //! steps (`IntersectorVirtuals`) and tsect-point tables; here the stepping is one function
 //! over a [`Pair`] trait (the sides' evaluation, refinement and end) and its points are values.
-//! The pin's through-point landing (`landed_on_through_point`) is the step clipped to the end
-//! ([`Pair::clip`]).
+//! The pin's end on a parameter line is the step clipped to it ([`Pair::clip`]); its end on a
+//! given point is the pin's `TestPoint` after a step's span holds ([`Pair::lands`]).
 
 use std::sync::Arc;
 
@@ -33,6 +33,7 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -110,6 +111,20 @@ pub trait Pair<const N: usize> {
     ///
     /// The sides'.
     fn clip(&self, prev: &Station<N>, h: f64) -> Result<Option<(f64, [f64; N])>, Self::Error>;
+
+    /// Where a span that holds, from `prev` to `next`, has passed the trace's far end point:
+    /// the end's parameters, the span then ending on it as it is given (the pin's `TestPoint`
+    /// snap onto its end point, asked of a step after its span test). `None` where the span
+    /// does not pass it, or the trace's end is not a point (it is then the step's
+    /// [`clip`](Pair::clip)).
+    ///
+    /// # Errors
+    ///
+    /// The sides'.
+    fn lands(&self, prev: &Station<N>, next: &Station<N>) -> Result<Option<[f64; N]>, Self::Error> {
+        let _ = (prev, next);
+        Ok(None)
+    }
 }
 
 /// Why a trace stopped.
@@ -160,6 +175,19 @@ fn span<const N: usize, P: Pair<N>>(
     if turn > TURN && h > 1e-14 {
         return Ok((false, 0.0, turn));
     }
+    let (ok, dev) = samples(pair, a, b, tol)?;
+    Ok((ok, dev, turn))
+}
+
+/// The span test's five inner stations ([`span`]): whether each lies within `tol`, and the
+/// largest distance read (all five where `tol` is infinite).
+fn samples<const N: usize, P: Pair<N>>(
+    pair: &P,
+    a: &Station<N>,
+    b: &Station<N>,
+    tol: f64,
+) -> Result<(bool, f64), P::Error> {
+    let h = b.s - a.s;
     let mut dev: f64 = 0.0;
     for i in 1..=5 {
         let [h0, h1, h2, h3] = hermite(f64::from(i) / 6.0);
@@ -176,10 +204,10 @@ fn span<const N: usize, P: Pair<N>>(
         let d = pair.gap(x, c)?;
         dev = dev.max(d);
         if (d.is_nan() || d > tol) && h > 1e-14 {
-            return Ok((false, dev, turn));
+            return Ok((false, dev));
         }
     }
-    Ok((true, dev, turn))
+    Ok((true, dev))
 }
 
 /// One step's outcome: the point, whether its span holds, the span's distance and turn,
@@ -188,8 +216,12 @@ type Tried<const N: usize> = Option<(Station<N>, bool, f64, f64, bool)>;
 
 /// The trace from `from` (on both sides), headed toward `toward`, to its far end
 /// ([`Pair::clip`]) as the pin's two-point intersection traces it (the module docs): steps
-/// from `100 tol`, the last clipped to the far end, each point's parameter the previous one's plus the chord to it, and a last span
-/// under a tenth of the one before merged into it where the merged span holds.
+/// from `100 tol`, the last clipped to the far end, each point's parameter the previous one's
+/// plus the chord to it, and a last span under a tenth of the one before merged into it where
+/// the merged span holds. A far end point is not clipped to: each step whose span holds is
+/// then asked whether it passed the point ([`Pair::lands`]), and ends on it if so, its span
+/// not tested again (the pin's `TraceCurve`, `surface_intersector/p4.rs`: `TestPoint` after
+/// the step's span test, the snapped point added as it is).
 ///
 /// Each step tried (a refined point and its span's samples) charges one unit of `budget`
 /// and polls `stop`: up to 5000 points, each after up to about 70 shortenings.
@@ -248,6 +280,18 @@ pub fn trace<const N: usize, P: Pair<N>>(
         budget.charge(1).map_err(TraceError::Exhausted)?;
         step_of(prev, h).map_err(TraceError::Pair)
     };
+    // the step from `prev` to `next` landed on the far end point it passed, as the end's
+    // station (its parameter the previous one's plus the chord to it)
+    let land = |prev: &Station<N>, next: &Station<N>| -> Result<_, TraceError<P::Error>> {
+        let Some(x) = pair.lands(prev, next).map_err(TraceError::Pair)? else {
+            return Ok(None);
+        };
+        let Some(mut at) = pair.station(x, prev.t).map_err(TraceError::Pair)? else {
+            return Ok(None);
+        };
+        at.s = prev.s + at.p.distance(prev.p);
+        Ok(Some(at))
+    };
     let mut done = false;
     while !done {
         if pts.len() > MOST {
@@ -267,7 +311,10 @@ pub fn trace<const N: usize, P: Pair<N>>(
         let Some((mut next, _, mut dev, turn, mut clipped)) = got else {
             return Err(TraceError::Miss);
         };
-        if !clipped && !decreased && dev < tol / 8.0 && turn < TURN / 4.0 {
+        // the pin's `TestPoint` on each step whose span holds: a step past the far end point
+        // ends on it
+        let mut landed = if clipped { None } else { land(&prev, &next)? };
+        if landed.is_none() && !clipped && !decreased && dev < tol / 8.0 && turn < TURN / 4.0 {
             let mut last = next.s;
             let mut good = true;
             loop {
@@ -277,6 +324,10 @@ pub fn trace<const N: usize, P: Pair<N>>(
                         last = n.s;
                         (next, dev, clipped) = (n, d, c);
                         if c {
+                            break;
+                        }
+                        landed = land(&prev, &next)?;
+                        if landed.is_some() {
                             break;
                         }
                     }
@@ -292,7 +343,16 @@ pub fn trace<const N: usize, P: Pair<N>>(
                     Some((n, true, d, _, c)) => (next, dev, clipped) = (n, d, c),
                     _ => return Err(TraceError::Miss),
                 }
+                if !clipped {
+                    landed = land(&prev, &next)?;
+                }
             }
+        }
+        if let Some(at) = landed {
+            // the landed span is not tested again (the pin adds the snapped point as it is),
+            // but what its samples read is the trace's recorded distance
+            let (_, read) = samples(pair, &prev, &at, f64::INFINITY).map_err(TraceError::Pair)?;
+            (next, dev, clipped) = (at, dev.max(read), true);
         }
         gap = gap.max(dev);
         done = clipped;
@@ -340,8 +400,8 @@ enum End {
 /// extent (a point may lie past it by a millionth of its width, as the pin's
 /// `check_in_domains` allows its domain's tolerance), the trace ending at `end`: where it
 /// reaches a parameter line (the step that would pass it clipped to it, the point there
-/// solved onto both surfaces on the line to `tol`), or on a through point, taken as it is
-/// given ([`Surfaces::through`]).
+/// solved onto both surfaces on the line to `tol`), or on a given end point, taken as it is
+/// given where a step that holds has passed it ([`Pair::lands`], [`on_span`]).
 struct Surfaces<'a> {
     s: [&'a Surface; 2],
     d: [&'a Extent2d; 2],
@@ -473,7 +533,8 @@ impl Pair<4> for Surfaces<'_> {
     fn clip(&self, prev: &Station<4>, h: f64) -> Result<Option<(f64, [f64; 4])>, Self::Error> {
         let row = match self.end {
             End::Row(row) => row,
-            End::Point { x, p } => return Ok(Self::through(prev, h, x, p)),
+            // a far end point is not clipped to: a step that passes it lands on it
+            End::Point { .. } => return Ok(None),
         };
         let k = 2 * row.side + row.axis;
         let (Some(&x), Some(&r)) = (prev.x.get(k), prev.rate.get(k)) else {
@@ -489,25 +550,191 @@ impl Pair<4> for Surfaces<'_> {
         }
         Ok(self.on_row(row, guess, self.tol).map(|x| (to, x)))
     }
+
+    /// The pin's `TestPoint` against its end point (`test_point_with`,
+    /// `surface_intersector/p3.rs`): the end lands where it lies on the span ([`on_span`]),
+    /// the tolerance widened by the larger angle between the surfaces' normals at the span's
+    /// ends; a first span's end within `tol` of its start is a seam, not passed.
+    fn lands(&self, prev: &Station<4>, next: &Station<4>) -> Result<Option<[f64; 4]>, Self::Error> {
+        let End::Point { x, p } = self.end else {
+            return Ok(None);
+        };
+        if prev.s <= 0.0 && prev.p.distance(p) < self.tol {
+            return Ok(None);
+        }
+        let ang = self.normals_angle(prev.x).max(self.normals_angle(next.x));
+        Ok(on_span(prev, next, x, p, self.tol, ang).then_some(x))
+    }
+}
+
+/// The cubic Hermite from `p0` (derivative `m0`) to `p1` (`m1`) over `[0, 1]`: its value and
+/// first and second derivatives at `w`.
+fn hermite_jet(p0: f64, m0: f64, p1: f64, m1: f64, w: f64) -> [f64; 3] {
+    let [h0, h1, h2, h3] = hermite(w);
+    let (w2, d) = (w * w, p1 - p0);
+    let d1 =
+        (6.0 * w2 - 6.0 * w) * -d + (3.0 * w2 - 4.0 * w + 1.0) * m0 + (3.0 * w2 - 2.0 * w) * m1;
+    let d2 = (12.0 * w - 6.0) * -d + (6.0 * w - 4.0) * m0 + (6.0 * w - 2.0) * m1;
+    [h0 * p0 + h1 * m0 + h2 * p1 + h3 * m1, d1, d2]
+}
+
+/// The range of the cubic Hermite from `p0` (derivative `m0`) to `p1` (`m1`) over `[0, 1]`:
+/// its ends and its turning points inside.
+fn hermite_range(p0: f64, m0: f64, p1: f64, m1: f64) -> [f64; 2] {
+    // the derivative a w^2 + b w + c
+    let d = p1 - p0;
+    let (a, b, c) = (
+        -6.0 * d + 3.0 * m0 + 3.0 * m1,
+        6.0 * d - 4.0 * m0 - 2.0 * m1,
+        m0,
+    );
+    let mut r = [p0.min(p1), p0.max(p1)];
+    let mut take = |w: f64| {
+        if w > 0.0 && w < 1.0 {
+            let [v, ..] = hermite_jet(p0, m0, p1, m1, w);
+            r = [r[0].min(v), r[1].max(v)];
+        }
+    };
+    if a == 0.0 {
+        if b != 0.0 {
+            take(-c / b);
+        }
+    } else {
+        let disc = b * b - 4.0 * a * c;
+        if disc >= 0.0 {
+            let q = disc.sqrt();
+            take((-b + q) / (2.0 * a));
+            take((-b - q) / (2.0 * a));
+        }
+    }
+    r
+}
+
+/// Whether the point `p` (parameters `x` on both surfaces) lies on the traced span from
+/// `prev` to `next`, as the pin's `is_point_on_tsect_curve` (`surface_intersector/p1.rs`)
+/// reads it: the tolerance `tol` widened over `ang` to `tol / max(tan(ang / 2), 1e-3)` where
+/// the angle is not zero; the point within `2 tol` and a quarter of the span's length (its
+/// largest coordinate step) of the span's 3D Hermite's box, its parameters on each surface
+/// inside the span's parameter Hermite's box grown by its own size each way (at least a
+/// hundredth of its diagonal); and its foot on the 3D Hermite (Newton's method from the
+/// middle, as the pin's point solve) within the tolerance, or inside the span (past its ends
+/// by more than the rounding `EFF_ZERO`) within half its length. The pin's within-tolerance
+/// arm also asks the point's own direction to oppose the span's; the point given here is the
+/// trace's end, whose direction the pin takes from the surfaces' normals as they are oriented
+/// (`ComputePointValues` with no previous point), which scx's surfaces need not share, so
+/// that check is not read.
+fn on_span(
+    prev: &Station<4>,
+    next: &Station<4>,
+    x: [f64; 4],
+    p: Point3,
+    tol: f64,
+    ang: f64,
+) -> bool {
+    let tol = if ang > 0.0 {
+        // the pin's floor on the half angle's tangent
+        tol / fmath::tan(ang / 2.0).max(1e-3)
+    } else {
+        tol
+    };
+    let dt = next.s - prev.s;
+    let xyz = |v: Point3| [v.x, v.y, v.z];
+    let (p0, p1, q) = (xyz(prev.p), xyz(next.p), xyz(p));
+    let (m0, m1) = (prev.t * dt, next.t * dt);
+    let (m0, m1) = ([m0.x, m0.y, m0.z], [m1.x, m1.y, m1.z]);
+    let d = next.p - prev.p;
+    let length = d.x.abs().max(d.y.abs()).max(d.z.abs());
+    let grow = 2.0 * tol + length / 4.0;
+    for k in 0..3 {
+        let (Some(&a), Some(&ma), Some(&b), Some(&mb), Some(&qk)) =
+            (p0.get(k), m0.get(k), p1.get(k), m1.get(k), q.get(k))
+        else {
+            return false;
+        };
+        let [lo, hi] = hermite_range(a, ma, b, mb);
+        if !(qk >= lo - grow && qk <= hi + grow) {
+            return false;
+        }
+    }
+    for side in 0..2 {
+        let at = |s: &Station<4>, i: usize| -> Option<(f64, f64)> {
+            let k = 2 * side + i;
+            Some((*s.x.get(k)?, *s.rate.get(k)? * dt))
+        };
+        let mut boxes = [[0.0; 2]; 2];
+        for (i, slot) in boxes.iter_mut().enumerate() {
+            let (Some((a, ma)), Some((b, mb))) = (at(prev, i), at(next, i)) else {
+                return false;
+            };
+            *slot = hermite_range(a, ma, b, mb);
+        }
+        let [[u0, u1], [v0, v1]] = boxes;
+        let diag = fmath::hypot(u1 - u0, v1 - v0);
+        for (i, [lo, hi]) in boxes.into_iter().enumerate() {
+            let len = (hi - lo).max(diag / 100.0);
+            let Some(&xi) = x.get(2 * side + i) else {
+                return false;
+            };
+            if !(xi >= lo - len && xi <= hi + len) {
+                return false;
+            }
+        }
+    }
+    // the foot on the 3D Hermite, from its middle (Newton's method on the distance's
+    // derivative, kept on the span)
+    let jet = |w: f64| -> [Vec3; 3] {
+        let mut j = [[0.0; 3]; 3];
+        for (k, (((&a, &ma), &b), &mb)) in p0.iter().zip(&m0).zip(&p1).zip(&m1).enumerate() {
+            let [v, d1, d2] = hermite_jet(a, ma, b, mb, w);
+            for (row, val) in j.iter_mut().zip([v, d1, d2]) {
+                if let Some(slot) = row.get_mut(k) {
+                    *slot = val;
+                }
+            }
+        }
+        j.map(|[x, y, z]| Vec3::new(x, y, z))
+    };
+    let q = Vec3::new(p.x, p.y, p.z);
+    let mut w = 0.5;
+    for _ in 0..64 {
+        let [v, d1, d2] = jet(w);
+        let off = v - q;
+        let (g, dg) = (off.dot(d1), d1.dot(d1) + off.dot(d2));
+        if dg.is_nan() || dg <= 0.0 {
+            break;
+        }
+        let to = (w - g / dg).clamp(0.0, 1.0);
+        let moved = (to - w).abs();
+        w = to;
+        if moved.is_nan() || moved <= EFF_ZERO {
+            break;
+        }
+    }
+    let [v, ..] = jet(w);
+    let dist = (v - q).length();
+    if dist <= tol {
+        return true;
+    }
+    // inside the span (the pin's negative tolerance leaves its ends out)
+    (EFF_ZERO..=1.0 - EFF_ZERO).contains(&w) && dist <= length / 2.0
 }
 
 impl Surfaces<'_> {
-    /// The step from `prev` of length `h` landed on the through point `p` (parameters `x`):
-    /// the pin's snap of a step onto a through point it passes (`test_point_with` over
-    /// `is_point_on_tsect_curve`, `surface_intersector/p3.rs`, `p1.rs`): where the point's
-    /// foot on the step lies inside it and the point stands within half the step of it (the
-    /// pin's interior rule, `dist <= length / 2`), the step ends on the point as it is given,
-    /// its parameters its feet. The step is read as its straight prediction from `prev`
-    /// along its tangent, for the pin's Hermite of the step's refined point: the trace's
-    /// clip is asked before the step is solved.
-    fn through(prev: &Station<4>, h: f64, x: [f64; 4], p: Point3) -> Option<(f64, [f64; 4])> {
-        let d = p - prev.p;
-        let to = d.dot(prev.t);
-        if !(to > 0.0 && to <= h) {
-            return None;
-        }
-        let off = (d - prev.t * to).length();
-        (off <= 0.5 * h).then(|| (d.length(), x))
+    /// The angle between the two surfaces' normals at `x` (the pin's tsect point's
+    /// `tangent_plane_angle_rad`, in `[0, pi/2]`: either orientation); `0` where a normal is
+    /// missing.
+    fn normals_angle(&self, x: [f64; 4]) -> f64 {
+        let [a, b] = Self::uv(x);
+        let (Some((_, au, av)), Some((_, bu, bv))) =
+            (partials(self.s[0], a), partials(self.s[1], b))
+        else {
+            return 0.0;
+        };
+        let (Some(na), Some(nb)) = (au.cross(av).normalized(), bu.cross(bv).normalized()) else {
+            return 0.0;
+        };
+        let (na, nb) = (na.as_vec(), nb.as_vec());
+        fmath::atan2(na.cross(nb).length(), na.dot(nb).abs())
     }
 
     /// The point on both surfaces on the end line nearest `guess` (Newton's method on the
@@ -653,7 +880,7 @@ pub fn between(
 /// on both to its own accuracy), traced as the pin's two-point intersection traces it with an
 /// end point (`sm_TwoPntsIntersection` given `pEndV`, `fillet_geom/p1.rs`): the trace starts at
 /// the start's feet as they are, not solved onto the curve, and ends on the end's feet where a
-/// step passes it ([`Surfaces::through`]), so the curve runs from given point to given point
+/// step that holds passes it ([`Pair::lands`], [`on_span`]), so the curve runs from given point to given point
 /// (each the middle of its feet), its spans between on both surfaces to `tol`. In the sampled
 /// arm of the decision site whose licence `lic` is; nothing is proved.
 ///
@@ -887,5 +1114,31 @@ mod tests {
             assert!((p.y * s - p.z * c).abs() <= 1e-5, "{p:?}");
         }
         assert!(got.gap <= 1e-5, "{}", got.gap);
+    }
+
+    /// The pin's `is_point_on_tsect_curve` as [`on_span`] ports it, on the straight span from
+    /// the origin to `(1, 0, 0)`: a point beside the span's inside lands within half its
+    /// length; one past its end only within the tolerance, which the angle between the
+    /// surfaces' normals widens (to `tol / 1e-3` at most); one outside the span's box never.
+    #[test]
+    fn an_end_point_lands_on_a_span_by_the_pins_test() {
+        let station = |x: f64, s: f64| Station {
+            x: [x, 0.0, x, 0.0],
+            p: Point3::new(x, 0.0, 0.0),
+            t: Vec3::new(1.0, 0.0, 0.0),
+            rate: [1.0, 0.0, 1.0, 0.0],
+            s,
+        };
+        let (a, b) = (station(0.0, 0.0), station(1.0, 1.0));
+        let on = |p: Point3, ang: f64| on_span(&a, &b, [p.x, 0.0, p.x, 0.0], p, 1e-6, ang);
+        // inside: within half the span's length
+        assert!(on(Point3::new(0.5, 0.2, 0.0), 0.0));
+        // outside the span's box grown by a quarter of its length
+        assert!(!on(Point3::new(0.5, 0.6, 0.0), 0.0));
+        // past the end: only within the tolerance, widened over the normals' angle
+        let past = Point3::new(1.0005, 0.0, 0.0);
+        assert!(!on(past, 0.0));
+        assert!(on(past, 1e-6));
+        assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
     }
 }

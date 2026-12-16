@@ -600,6 +600,15 @@ pub trait Invert: Sized {
     fn inverse_of_columns(&self) -> Option<Self>;
 }
 
+impl Invert for [[f64; 1]; 1] {
+    /// The reciprocal.
+    fn inverse_of_columns(&self) -> Option<Self> {
+        let [[a]] = *self;
+        let inv = 1.0 / a;
+        (a != 0.0 && inv.is_finite()).then_some([[inv]])
+    }
+}
+
 impl Invert for [[f64; 2]; 2] {
     /// Cramer's rule.
     fn inverse_of_columns(&self) -> Option<Self> {

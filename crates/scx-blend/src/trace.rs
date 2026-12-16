@@ -49,6 +49,7 @@ mod past_end;
 mod radial;
 mod rest;
 mod roll_on;
+mod seam_ball;
 mod sections;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
@@ -59,6 +60,7 @@ pub(crate) use roll_on::{
     next_on as roll_on_next_on, piece as roll_on_piece, pieces_meet as roll_on_pieces_meet,
     to_end as roll_on_to_end,
 };
+pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
     Chord, Piece, chords_and_seams, chords_at, pieces, span as station_span,
@@ -245,9 +247,19 @@ pub struct Run {
     /// the proof. A trace of the same link again (moved ends, [`trace_links`]) keeps it
     /// (row `PF3165`).
     folds: Option<(bool, bool)>,
+    /// Per end, where the run ends at a seam ball (row `PF2076`): its rail's crossing of the
+    /// seam there, the plan's smooth leave without a crossing read ([`Run::seam_cross`]).
+    seam_crosses: [Option<SeamCross>; 2],
 }
 
 impl Run {
+    /// Where end `end` is a seam ball (row `PF2076`, [`seam_ball`]): the rail's proved
+    /// crossing of its support's smooth seam there.
+    #[must_use]
+    pub(crate) fn seam_cross(&self, end: usize) -> Option<SeamCross> {
+        self.seam_crosses.get(end).copied().flatten()
+    }
+
     /// How far the march may run past end `end` ([`Run::lims`]'s): where a group's joined run
     /// may run on past the last member's end, read through its joint's map (row PF2544).
     #[must_use]
@@ -2266,6 +2278,11 @@ trait Reach {
     fn owing(out: Self::Out, _owed: Owed) -> Self::Out {
         out
     }
+    /// The answer `out` with the run's seam-ball crossings (row `PF2076`, [`SeamCross`]);
+    /// unchanged where the answer carries no run.
+    fn seamed(out: Self::Out, _crosses: [Option<SeamCross>; 2]) -> Self::Out {
+        out
+    }
     /// The answer `out` noted with the route [`planes_may_fold`] chose for it (a run's
     /// `folds`); unchanged where the answer carries no run.
     fn routed(out: Self::Out, _folds: (bool, bool)) -> Self::Out {
@@ -2312,6 +2329,10 @@ impl Reach for Whole {
     }
     fn owing(mut out: Run, owed: Owed) -> Run {
         out.retried = Some(owed);
+        out
+    }
+    fn seamed(mut out: Run, crosses: [Option<SeamCross>; 2]) -> Run {
+        out.seam_crosses = crosses;
         out
     }
     fn routed(mut out: Run, folds: (bool, bool)) -> Run {
@@ -4578,6 +4599,7 @@ fn run<R: Reach>(
                 radial: [false; 2],
                 stations: Vec::new(),
                 folds: None,
+                seam_crosses: [None; 2],
             }));
         }
         // a ball as wide as a face by its definition that the closed form did not build
@@ -4813,6 +4835,43 @@ fn run<R: Reach>(
                      from: Option<(f64, [Point2; 2])>,
                      budget: &mut Budget|
      -> Option<Result<R::Out, TraceError>> {
+        // row PF2076 (route (a), ruled 12-08): an open link's end whose normal plane is
+        // proved to hold no centre starts or ends on the centre curve at its seam ball, as
+        // the pin traces the offsets' meeting inside the support faces (decided up front:
+        // an end not proved keeps the edge's plane, [`seam_ball`])
+        let found = if ring {
+            [None, None]
+        } else {
+            match seam_ball::ends(
+                body,
+                e,
+                curve,
+                [ta, tb],
+                tracer.blend.supports(),
+                reading.faces,
+                at.offsets,
+                tracer.scale,
+                budget,
+                stop,
+            ) {
+                Ok(s) => s,
+                Err(err) => return Some(Err(err)),
+            }
+        };
+        let seams = found.map(|f| f.map(|(c, t, _)| (c, t)));
+        let crosses = found.map(|f| f.map(|(_, _, x)| x));
+        let seamed = seams.iter().any(Option::is_some);
+        // the run ends at a seam ball: the centre curve past it is the face's beyond the seam,
+        // where the run does not go (the pin's trace leaves its support's domain there)
+        let mut past = past;
+        for (p, seam) in past.iter_mut().zip(&seams) {
+            if seam.is_some() {
+                *p = 0.0;
+            }
+        }
+        // a radial end section (row PF2362) wins over a seam ball at the same end
+        let ([pa, pb], [sa, sb]) = (planes, seams);
+        let seam_planes = [pa.or(sa), pb.or(sb)];
         let centres = centre_spine(
             curve,
             [ta, tb],
@@ -4824,7 +4883,8 @@ fn run<R: Reach>(
             // a turned joint the link across's rail is proved to cross onto its face from, as
             // past a rolled join (row PF3165, [`LinkAsk::crossed`])
             (lims.is_none() || crossed.iter().any(|c| *c)).then_some(past),
-            planes,
+            seam_planes,
+            seamed,
             e,
             tol,
             budget,
@@ -4845,23 +4905,55 @@ fn run<R: Reach>(
                 *l = o;
             }
         }
+        // a run between seam balls (row PF2076) solves its middle station from the feet of
+        // the spine's own middle centre: the edge's feet there are a ball's width off a
+        // centre curve that can be far narrower than the ball
+        let spine_seeds = if seamed {
+            let c = centres.spine.point(tm);
+            let mut feet = seeds;
+            for (s, slot) in tracer.blend.supports().iter().zip(&mut feet) {
+                if let Err(err) = budget.charge(1) {
+                    return Some(Err(err.into()));
+                }
+                if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
+                    *slot = f.foot().at;
+                }
+            }
+            Some(feet)
+        } else {
+            None
+        };
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),
             ..tracer
         };
+        let first_at = |on: &Tracer<'_>, budget: &mut Budget| match spine_seeds {
+            Some(feet) => first_station(on, &reading, tm, feet, None, &size, budget, stop),
+            None => first_at(on, budget),
+        };
         // the middle station on the spine with a foot off its face: from an end's section
         // instead, where there is one (as below)
         let from = match from {
             None => match first_at(&on, budget) {
                 Ok(first) => match rolls_across(&on, &reading, &first, reach, budget, stop) {
-                    Ok(false) => return Some(marched_from(&on, tm, first, lims, budget)),
+                    Ok(false) => {
+                        return Some(
+                            marched_from(&on, tm, first, lims, budget)
+                                .map(|o| R::seamed(o, crosses)),
+                        );
+                    }
                     Ok(true) => {
                         match end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)
                         {
                             Ok(Some(from)) => Some(from),
-                            Ok(None) => return Some(marched_from(&on, tm, first, lims, budget)),
+                            Ok(None) => {
+                                return Some(
+                                    marched_from(&on, tm, first, lims, budget)
+                                        .map(|o| R::seamed(o, crosses)),
+                                );
+                            }
                             Err(err) => return Some(Err(err)),
                         }
                     }
@@ -4888,7 +4980,8 @@ fn run<R: Reach>(
                 Err(err) => return Some(Err(err)),
             },
         };
-        Some(marched_from(&on, t, first, lims, budget))
+        // the run's seam-ball ends are its rails' crossings there (row PF2076)
+        Some(marched_from(&on, t, first, lims, budget).map(|o| R::seamed(o, crosses)))
     };
     // row `PF1087` (c): the march starts at a station proved to have a section. Where the
     // edge's middle plane holds none (its planes fold over the link: the balls lie only in
@@ -6350,6 +6443,7 @@ fn march_run<R: Reach>(
         radial: [false; 2],
         stations: Vec::new(),
         folds: None,
+        seam_crosses: [None; 2],
     }))
 }
 
@@ -6691,6 +6785,7 @@ fn centre_spine(
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
     sections: [Option<radial::EndPlane>; 2],
+    chord: bool,
     e: EdgeId,
     aim: f64,
     budget: &mut Budget,
@@ -6706,6 +6801,7 @@ fn centre_spine(
             offsets,
             past,
             sections,
+            chord,
             aim,
             budget,
             stop,
@@ -6809,6 +6905,7 @@ fn open_centre_spine(
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
     planes: [Option<(Point3, Vec3)>; 2],
+    chord: bool,
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -6818,7 +6915,7 @@ fn open_centre_spine(
         let t = ta + span * f64::from(i) / 8.0;
         l + curve.jet::<1>(t, Approach::Above).d[0].length() * span / 8.0
     });
-    let h = n / CENTRE_STEPS;
+    let mut h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
     let (mut start, mut end) = (
         curve.jet::<1>(ta, Approach::Above),
@@ -6879,6 +6976,16 @@ fn open_centre_spine(
             touching
         }
     };
+    // row PF2076: a link between seam balls marches by its centre path's own length (the
+    // chord between its end centres, which the path is no shorter than): the edge's length
+    // is a ball's width round a centre curve that can be far shorter, and a step by it
+    // leaves the centre curve at once
+    if chord && let Some(c) = end_centre {
+        let l = (c - x0).length();
+        if l > 0.0 {
+            h = l / CENTRE_STEPS;
+        }
+    }
     let past_end = |x: Point3, pred: Point3| {
         let (a, b) = (
             (x - end.point).dot(end.d[0]),
