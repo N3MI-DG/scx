@@ -323,6 +323,8 @@ fn thin_feature(
         for (s, uv) in &nets {
             hulls.extend(net_hull(s, *uv, pieces)?);
         }
+        // perf: a split per piece of each NURBS edge read by its own hull, only on a feature
+        // that edge refused before (not measured)
         for (c, over) in &curves {
             hulls.extend(curve_hull(c, *over, pieces)?);
         }
