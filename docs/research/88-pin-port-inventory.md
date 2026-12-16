@@ -133635,3 +133635,12 @@ Built cases unchanged within 2% (the middles scan is one sorted pass); the newly
   deep, which the pin keeps, its split edge keeping the line) is lost or the piece is undecided. Reading lines as
   their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
   pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
+
+## PF4956 slice 2 as built (12-16, unclear-probe-2)
+
+Test run of 14 UNCLEAR pin PRs of the ledger-recent-1 triage (blend, kernel, STEP, mesh): no kernel change. Each PR's own cases are scx tests (pin values in their comments); CI run on tip a5b9585c8 passes with the failing ones `#[ignore]`d under their rows. The per-PR table is coord/notes/unclear-probe-2216.md.
+
+- Pass: #29627 (scx-offset probe_far_chamfer_shell), #28352 (scx-make probe_ridge_peak, 2 of 3 pin tests), #28516 (scx-blend probe_knife_decide), #31319's elliptical-rim extent (scx-blend probe_cylinder_extent), #30403's far-held lines (scx-step tp_step), #32465 (tp_step wedge cases, sc_b20_step round trip 6 of 9), #31455 and #30875's crescent (scx-boolean probe_thin_and_touching_meshes), #25720 held (scx refuses to finish the pin's defective body, EdgeTooShort; scx-repair probe_far_arcs).
+- Fail (ignored): #29406 PF4984 (round of a cut near-parallel to a cone side not smooth in e) and PF4985 (collar tangent-chain round refused), #30479 PF4986 (thicken of the circle-to-rectangle loft sheet refused, Crease), #32044 PF4983 (whole-turn torus round's normal-angle interval too loose), #32466 PF4987 (STEP ball with seam and a touch-point VERTEX_LOOP).
+- Not ported: #29961 (app-level, needs fit-point splines; test-gaps.md), the private-function unit tests of #28352, #28516, #30403, #30875, #32466, and #31319's hand-made hole records (test-gaps.md).
+- Ledger: the UNCLEAR rows of these PRs carry a PF4956 note; passes are replaced or not-needed with their scx target (fn-level mapping is the PR's route, not checked line by line).
