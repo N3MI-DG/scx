@@ -132357,6 +132357,11 @@ cases (Brett 12-16).
   stands exactly that far off, the certified gap read it within and the writer's samples past (the PF3558
   situation); asking the writer's own test decides it the way the writer reads it. Edges of two fins, and
   any line the writer lifts, take main's route unchanged.
+- The record made for such an edge adds the writers' sample rounding (`scx_surface::standing_rounding`, new:
+  `lift_rounding` of `pcurve_standing`'s samples, gamma_64 of the largest coordinate) to the certified gap.
+  At one resolution the line stands the zone itself off: its certified bound read 9.99999999995e-6 while
+  the fitting writer's sample read 1.0000000000003e-5, past its reach (`OffSurface`, first CI run). Records
+  kept from before are unchanged.
 - `loops::Lobes::of`: a lobe that runs along each of its edges both ways (a slit: the rib's side runs down
   the touch line and back, k 1) bounds nothing and is left out of the touching-loops region check. Before,
   its two segments read `Degenerate { Short }` and the face `LoopsUnchecked`. The slit's own crossing of the

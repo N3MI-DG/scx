@@ -103,7 +103,7 @@ use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
     Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface,
-    SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing,
+    SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -1961,7 +1961,18 @@ fn kept_record(
         let s = wall(fin.face)?;
         let aim = record_aim(body.resolution().zone().mm());
         match curve_surface_gap(curve, &interval, s, aim, budget, stop) {
-            Ok(gap) if gap.exceeds(limit) == Some(false) => most = most.max(gap.upper()),
+            // A record made here for an edge with none states the gap as the writers read it
+            // at their samples: a line standing the zone itself off reads past its certified
+            // bound by their rounding (PF3021, the cone one resolution off), and the fitting
+            // writer reads such a use past its reach as off the surface.
+            Ok(gap) if gap.exceeds(limit) == Some(false) => {
+                let read = if edge.accuracy().is_none() {
+                    standing_rounding(curve, s, interval)
+                } else {
+                    0.0
+                };
+                most = most.max(gap.upper() + read);
+            }
             Err(GapError::Undecided {
                 why: Short::Exhausted(x),
                 ..

@@ -986,6 +986,15 @@ pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d
     lifted(pc, curve, surface, &ts, &points, f64::INFINITY).unwrap_or(Standing::Near)
 }
 
+/// The rounding [`pcurve_standing`]'s samples of `curve` over `over` carry when they read
+/// its distance from `surface` (its lifting check's, [`Standing::Exact`]'s bar): a gap proved
+/// of the exact curve and surface may read past its bound by up to this at a sample.
+#[must_use]
+pub fn standing_rounding(curve: &Curve, surface: &Surface, over: Extent1d) -> f64 {
+    let ts = samples(over);
+    lift_rounding(curve, surface, &ts.map(|t| curve.point(t)))
+}
+
 /// The rounding of a lifted point less the curve's: `gamma_64` of the largest number either
 /// is summed from, the points themselves, the two frames' origins and the steps from them.
 /// An evaluation, an inversion and a difference take under 32 steps on those; as many again
