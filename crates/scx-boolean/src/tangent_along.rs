@@ -49,6 +49,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::hull::Hulls;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
+use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
 
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,14 +309,6 @@ fn side(
     }
 }
 
-/// Whether `uv` lies inside the net's domain `d`.
-fn in_domain(d: Extent2d, uv: &Extent2d) -> bool {
-    d.min().x <= uv.min().x
-        && uv.max().x <= d.max().x
-        && d.min().y <= uv.min().y
-        && uv.max().y <= d.max().y
-}
-
 /// The bound `delta` in space on a common point's distance from a rim of `net` (a NURBS
 /// face's surface, its box `uv`), where `net` and `other` (the other face's surface over its
 /// box `other_uv`) are proved to meet only along that rim, to within a quarter of `reach`
@@ -372,14 +365,10 @@ pub(crate) fn stands_clear(
             // bands on one section).
             let beyond = |s: f64| {
                 let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
-                let by_boxes = past(b.as_deref()?, o, z, s)?;
+                let by_boxes = past_boxes(b.as_deref()?, o, z, s)?;
                 let h = hulls.get_or_init(|| match other {
-                    // Only over the net's own domain: a box past it reads the
-                    // continuation (wrapped copy or extension) that no patch holds, so the
-                    // boxes alone bound it (as scx-bodyq's hull_reach).
-                    Surface::Nurbs(m) if in_domain(m.domain(), &other_uv) => {
-                        m.hulls_over(&other_uv)
-                    }
+                    // Only over the net's own domain (`hulls_in_domain`).
+                    Surface::Nurbs(m) => hulls_in_domain(m, &other_uv),
                     _ => None,
                 });
                 Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
@@ -397,90 +386,6 @@ pub(crate) fn stands_clear(
         }
     }
     None
-}
-
-/// The plane of the net's rim row where `axis` (the index across) is at its least (`high`
-/// false) or greatest: through its first point, normal the row's Newell normal (the
-/// polygon closed back to its first point). `None` for a row with no area (a pole, a
-/// straight row).
-fn rim_plane(net: &NurbsSurface<3>, axis: ParamAxis, high: bool) -> Option<(Point3, Vec3)> {
-    let nu = net.knot_vector(ParamAxis::U).point_count();
-    let nv = net.knot_vector(ParamAxis::V).point_count();
-    let points = net.points().points();
-    let row: Vec<Vec3> = match axis {
-        ParamAxis::U => {
-            let i = if high { nu.checked_sub(1)? } else { 0 };
-            (0..nv)
-                .map(|j| points.get(i * nv + j).copied())
-                .collect::<Option<Vec<_>>>()?
-        }
-        ParamAxis::V => {
-            let j = if high { nv.checked_sub(1)? } else { 0 };
-            (0..nu)
-                .map(|i| points.get(i * nv + j).copied())
-                .collect::<Option<Vec<_>>>()?
-        }
-    }
-    .into_iter()
-    .map(|[x, y, z]| Vec3::new(x, y, z))
-    .collect();
-    let first = *row.first()?;
-    let normal = row
-        .iter()
-        .zip(row.iter().cycle().skip(1))
-        .fold(Vec3::ZERO, |n, (a, b)| n + (*a - first).cross(*b - first));
-    // A row whose polygon has no area has no plane of its own; a nearly flat one's rounding
-    // is held by `side`, which divides by the normal's enclosed length.
-    let len = normal.length();
-    (len > 0.0 && len.is_finite()).then(|| (Point3::new(first.x, first.y, first.z), normal))
-}
-
-/// The most `s h` over the corners of `boxes` (a box's points are within its corners'
-/// range of the linear `h`), at least zero: how far past the plane through `o` with normal
-/// `z` (any length) on the side `s` the other face reaches. `None` when not finite.
-fn past(boxes: &[Extent3d], o: Point3, z: Vec3, s: f64) -> Option<f64> {
-    let len = (Ivl::from(z.x) * Ivl::from(z.x)
-        + Ivl::from(z.y) * Ivl::from(z.y)
-        + Ivl::from(z.z) * Ivl::from(z.z))
-    .sqrt();
-    let mut most = 0.0_f64;
-    for b in boxes {
-        for q in b.corners() {
-            let h = ((Ivl::from(q.x) - Ivl::from(o.x)) * Ivl::from(z.x)
-                + (Ivl::from(q.y) - Ivl::from(o.y)) * Ivl::from(z.y)
-                + (Ivl::from(q.z) - Ivl::from(o.z)) * Ivl::from(z.z))
-                / len;
-            let v = if s > 0.0 { h.hi } else { -h.lo };
-            if !v.is_finite() {
-                return None;
-            }
-            most = most.max(v);
-        }
-    }
-    Some(most)
-}
-
-/// [`past`] read from the convex hulls of a NURBS face's Bézier patches over its box: the
-/// most `s h` over their control points (a patch with positive weights lies in their hull,
-/// so `h`, linear, is at most its greatest over them), at least zero. `None` when not finite.
-fn past_hulls(hulls: &Hulls, o: Point3, z: Vec3, s: f64) -> Option<f64> {
-    let len = (Ivl::from(z.x) * Ivl::from(z.x)
-        + Ivl::from(z.y) * Ivl::from(z.y)
-        + Ivl::from(z.z) * Ivl::from(z.z))
-    .sqrt();
-    let zo = Ivl::from(o.x) * Ivl::from(z.x)
-        + Ivl::from(o.y) * Ivl::from(z.y)
-        + Ivl::from(o.z) * Ivl::from(z.z);
-    let mut most = 0.0_f64;
-    for hull in (0..).map_while(|k| hulls.get(k)) {
-        let h = (hull.range_along(z) - zo) / len;
-        let v = if s > 0.0 { h.hi } else { -h.lo };
-        if !v.is_finite() {
-            return None;
-        }
-        most = most.max(v);
-    }
-    Some(most)
 }
 
 /// The end span across at the rim (its parameter range), when it is a Bézier piece: its
@@ -861,7 +766,7 @@ mod tests {
         };
         let (o, z) = rim_plane(n, ParamAxis::V, false).unwrap();
         let boxes = down.piece_boxes(whole()).unwrap();
-        let by_boxes = past(&boxes, o, z, 1.0).unwrap();
+        let by_boxes = past_boxes(&boxes, o, z, 1.0).unwrap();
         assert!(by_boxes > 0.1, "{by_boxes}");
         let Surface::Nurbs(m) = &down else {
             panic!("a net")

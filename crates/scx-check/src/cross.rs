@@ -1665,8 +1665,9 @@ fn pair<'n, 'b: 'n>(
         proved_one = Some(one);
     }
     // A plane meeting a NURBS face only next to sides of its domain, from the nets (`side`
-    // module doc): every common point is within the allowance of that face's boundary, so
-    // no crossing.
+    // module doc), or a NURBS face standing on its own rim row's plane with the other face
+    // beyond it (`side` module doc, "Beyond a rim's plane", row PF3699): every common point is
+    // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
     let fits = |k: usize, strip, room| {
@@ -1675,7 +1676,7 @@ fn pair<'n, 'b: 'n>(
         };
         side::boundary_within(face, strip, acc, zone, room, budget)
     };
-    if side::meets_near_sides_only(a.surface(), b.surface(), allowed, fits) {
+    if side::meets_near_sides_only(a.surface(), b.surface(), [ea, eb], allowed, fits) {
         return Ok(());
     }
     // A plane and a NURBS face meeting along shared edges, decided whole from the net's
