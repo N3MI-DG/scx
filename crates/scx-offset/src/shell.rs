@@ -222,7 +222,11 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// is refused as well. A face kept whose seam ended on a feature keeps its turned seam. That
 /// second try is the pin's own retry (`shell_brep_simple_reporting`, `Clearance::Features`
 /// after `Clearance::Holes`), taken here only where a seam may cause the refusal; a shell it
-/// builds owes [`Owed::PinRetry`], recorded on the result (RD51, PF1259). A shell built by a
+/// builds owes [`Owed::PinRetry`], recorded on the result (RD51, PF1259). Where those are
+/// refused, a last try shells the input with each sphere whose rims run round another axis
+/// placed about it (a ball standing on a block's side, its poles on or beside the rim: the
+/// pin's `Clearance::SpherePoles`, solidcraft#31454); it owes [`Owed::PinRetry`] too (RD102,
+/// PF4928), and keeps the placed sphere. A shell built by a
 /// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
 pub fn shell(
     body: &Brep,
@@ -288,7 +292,8 @@ pub fn shell(
 }
 
 /// [`shell`] past its up-front refusals: the dome joined, the seams cleared, and the pin's
-/// retry with the seams clear of their rims' features.
+/// retry with the seams clear of their rims' features, then with its spheres placed about their
+/// rims' axes.
 fn hollowed_once_or_twice(
     body: &Brep,
     open: &[FaceId],
@@ -317,17 +322,38 @@ fn hollowed_once_or_twice(
         }
     };
     let refusal = match on(crate::seams::clear(body, cx), cx) {
-        Err(e) if seam_may_cause(body, &e, |_| true) => e,
+        Err(e) => e,
         done => return done.map(|done| owing(done, cx, mark)),
     };
-    let Some(cleared) = crate::seams::clear_features(body, cx)
-        .filter(|c| seam_may_cause(body, &refusal, |f| c.moved_end(f)))
-    else {
-        return Err(refusal);
-    };
+    let cleared = seam_may_cause(body, &refusal, |_| true)
+        .then(|| crate::seams::clear_features(body, cx))
+        .flatten()
+        .filter(|c| seam_may_cause(body, &refusal, |f| c.moved_end(f)));
     // The pin's retry with the seams clear of their rims' features (RD51, PF1259): what it
     // builds owes `Owed::PinRetry`.
-    match on(Some(cleared), cx) {
+    if let Some(cleared) = cleared {
+        match on(Some(cleared), cx) {
+            Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
+            Err(_) => {}
+            Ok(done) => {
+                cx.scratch.owe(Owed::PinRetry, None);
+                return Ok(owing(done, cx, mark));
+            }
+        }
+    }
+    if matches!(refusal.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) {
+        return Err(refusal);
+    }
+    // The pin's last retry, from the input body again: each sphere whose rims run round
+    // another axis placed about it (`shell_with_rim_clearance`, `Clearance::SpherePoles`,
+    // solidcraft#31454; RD102, PF4928): what it builds owes `Owed::PinRetry`. The pin keeps
+    // that shell only where its full check passes, for a ball on a block's corner whose rim
+    // runs round no one axis; here such a rim is not placed at all (`poles_off_rims` takes a
+    // rim on one circle), so the first refusal stands for it, as in the pin.
+    let Some(placed) = crate::seams::poles_placed(body, cx) else {
+        return Err(refusal);
+    };
+    match on(Some(placed), cx) {
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
         Err(_) => Err(refusal),
         Ok(done) => {
