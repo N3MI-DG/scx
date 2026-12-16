@@ -616,3 +616,146 @@ fn the_square_rim_through_a_point_fills() {
     .unwrap();
     assert!(findings.is_clean(), "{:?}", findings.list);
 }
+
+/// A prism 20 high on the loop of arcs `segs` (degrees: centre, radius, from, to,
+/// counter-clockwise), its top left out: (the open prism, its rim).
+fn arc_prism(segs: &[([f64; 2], f64, f64, f64)], d: &Document) -> (Brep, Vec<EdgeId>) {
+    use scx_num::frame::Sense;
+    let at = |c: [f64; 2], r: f64, a: f64| {
+        let a = a.to_radians();
+        Point2::new(
+            c[0] + r * scx_num::fmath::cos(a),
+            c[1] + r * scx_num::fmath::sin(a),
+        )
+    };
+    let segments: Vec<Segment> = segs
+        .iter()
+        .map(|&(c, r, a0, a1)| {
+            if a1 - a0 >= 360.0 {
+                let seam = scx_num::vector2d::UnitVec2::from_angle(a0.to_radians()).unwrap();
+                Segment::circle_from(Point2::new(c[0], c[1]), r, seam, Sense::Forward)
+            } else {
+                Segment::arc(
+                    Point2::new(c[0], c[1]),
+                    at(c, r, a0),
+                    at(c, r, a1),
+                    Sense::Forward,
+                )
+            }
+        })
+        .collect();
+    let region = Region::new(segments, vec![], d.resolution()).unwrap();
+    let prism = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+        d,
+    )
+    .unwrap()
+    .body;
+    let top = |f: &scx_brep::Face<'_>| match f.surface() {
+        Surface::Plane(p) => (p.frame().origin().z - 20.0).abs() < 1e-9,
+        _ => false,
+    };
+    let open = without(&prism, top, d);
+    let rim = open_edges(&open);
+    (open, rim)
+}
+
+/// Row PF4868: rims of one or two arc edges, cut into the pin's pieces (a closed edge in
+/// quarters, each of two in halves), are read as the pin's kernel fill reads them: each piece
+/// cut from the edge's held form (equal spans of at most a quarter turn over the edge), not
+/// the circle's quarter grid. Each rim is patched through a point 2 over its middle at G0
+/// and G1, and G1 alone; the patch's area against the pin's `patch_edges_with` on the same
+/// prism (pin 45f4a1dfd5): `circle` a whole circle seamed at 50 degrees, `lens` the
+/// intersection of two r10 discs 8 apart (two arcs of 132.8 degrees, two spans each, cut
+/// at their middle knot), `snow` the union of r10 and r6 discs 12 apart (arcs of 300 and
+/// 247.5 degrees, four and three spans: the second's halves end inside a span).
+#[test]
+fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
+    let d = doc();
+    let lens = {
+        let (dist, t) = (8.0f64, 25.0f64);
+        let h = (0.5 * dist / 10.0).acos().to_degrees();
+        let c2 = [dist * t.to_radians().cos(), dist * t.to_radians().sin()];
+        (
+            vec![
+                ([0.0, 0.0], 10.0, t - h, t + h),
+                (c2, 10.0, t + 180.0 - h, t + 180.0 + h),
+            ],
+            [0.5 * c2[0], 0.5 * c2[1]],
+        )
+    };
+    let snow = {
+        let (dist, t, r1, r2) = (12.0f64, 25.0f64, 10.0f64, 6.0f64);
+        let x = (dist * dist + r1 * r1 - r2 * r2) / (2.0 * dist);
+        let h1 = (x / r1).acos().to_degrees();
+        let h2 = ((x - dist) / r2).acos().to_degrees();
+        let c2 = [dist * t.to_radians().cos(), dist * t.to_radians().sin()];
+        (
+            vec![
+                ([0.0, 0.0], r1, t + h1, t + 360.0 - h1),
+                (c2, r2, t - h2, t + h2),
+            ],
+            [0.0, 0.0],
+        )
+    };
+    let circle = (vec![([0.0, 0.0], 10.0, 50.0, 410.0)], [0.0, 0.0]);
+    // (case, G0 through the point, G1, G1 through the point): the pin's patch areas, None
+    // where the pin refuses. A fill is not unique: the sides here are joined in standard form
+    // where the pin rescales the weights (the module notes of `scx_make`'s iso fill), so a
+    // piece cut mid-span has its knots a little off the pin's (0.348 where the pin's are at a
+    // third on the snow rim), and the areas agree to the share `near` below.
+    let cases = [
+        (
+            "circle",
+            circle,
+            [
+                Some(317.976_097_987_394_7),
+                Some(433.068_366_829_378_2),
+                Some(410.973_694_768_735_2),
+            ],
+        ),
+        (
+            "lens",
+            lens,
+            [
+                Some(163.755_897_421_044_2),
+                None,
+                Some(185.205_894_725_268_3),
+            ],
+        ),
+        ("snow", snow, [Some(411.387_707_899_829_8), None, None]),
+    ];
+    for ((name, (segs, mid), pins), near) in cases.into_iter().zip([1e-6, 3e-5, 3e-4]) {
+        let (open, rim) = arc_prism(&segs, &d);
+        assert_eq!(rim.len(), segs.len(), "{name}");
+        let p = [Point3::new(mid[0], mid[1], 22.0)];
+        let asks: [(&str, Continuity, &[Point3]); 3] = [
+            ("G0 point", Continuity::G0, &p),
+            ("G1", Continuity::G1, &[]),
+            ("G1 point", Continuity::G1, &p),
+        ];
+        for ((ask, g, points), pin) in asks.into_iter().zip(pins) {
+            let name = format!("{name} {ask}");
+            let got = with_cx(&d, |cx| patch_loop(&open, &rim, g, points, 0.0, cx));
+            let Some(pin) = pin else {
+                // Refused as the pin refuses: short of the tangent plane, not a defect.
+                let e = format!("{:?}", got.err());
+                eprintln!("{name}: {e}");
+                assert!(e.contains("IsoShort"), "{name}: {e}");
+                continue;
+            };
+            let patched = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let s = &patched.done.body;
+            let patch = area(s) - area(&open);
+            eprintln!("{name}: patch area {patch} (pin {pin})");
+            assert!(
+                (patch - pin).abs() <= near * pin,
+                "{name}: {patch} against the pin's {pin}"
+            );
+            let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+            assert!(findings.is_clean(), "{name}: {:?}", findings.list);
+        }
+    }
+}

@@ -11,7 +11,8 @@
 // certified (`span_bound`), as [`coons`](super::coons) and [`n_sided`](super::n_sided)
 // give; the energy's integrals are `basis_jet`'s exact Gauss products. A side of several
 // edges is joined in standard form (end weights 1) where the pin's `corner_scales` rescales
-// the weights, and its sheet edges are cut at the joints on the sheet (`by_edge`) where the
+// the weights (a piece cut inside an arc's span has its knots moved off the pin's, row
+// PF4900), and its sheet edges are cut at the joints on the sheet (`by_edge`) where the
 // pin's `on_side` reads a station's edge.
 //! The isoparametric fill through points (row PF1799), the pin's general fill
 //! (`fill_iso::iso_fill`): tensor patches whose boundary rows are the sides exactly, their
@@ -184,9 +185,10 @@ pub struct IsoSpec<'a> {
     /// caller keeps it in the pin's range, [`MIN_CROWN`] ..= [`MAX_CROWN`].
     pub crown: f64,
     /// The form a circle side is read in: [`ArcForm::Held`] where each side is a whole arc
-    /// edge of a body (the pin's kernel fill reads the edge's held form), else
-    /// [`ArcForm::Exact`] (the pin's geometry-level fill, given `forms::curve`).
-    pub arcs: ArcForm,
+    /// edge of a body (the pin's kernel fill reads the edge's held form),
+    /// [`ArcForm::Pieces`] where the sides are pieces of a body's edges (that held form
+    /// cut), else [`ArcForm::Exact`] (the pin's geometry-level fill, given `forms::curve`).
+    pub arcs: ArcForm<'a>,
 }
 
 /// How an isoparametric fill lays its patches (module docs).
@@ -1390,6 +1392,7 @@ fn compatible(
         .iter()
         .map(|c| prepared(c, extra, degree))
         .collect::<Result<Vec<_>, _>>()?;
+    let prepped = snapped(&prepped)?;
     let all = CompatibleCurves::from_curves(&prepped).map_err(PatchError::Compatible)?;
     let (kv, mut points, _) = all.into_parts();
     let n = kv.point_count();
@@ -1403,6 +1406,50 @@ fn compatible(
         points = rest;
     }
     Ok((kv, out))
+}
+
+/// Breaks of different sides closer than this (on `[0, 1]`) are one break: the rounding of
+/// putting each side's parameter on the unit interval (the pin's `BREAK_TOL`).
+const BREAK_TOL: f64 = 1e-12;
+
+/// The curves with each interior knot within [`BREAK_TOL`] of a break met before (in any of
+/// them) moved onto it (the pin's `snapped`, which its `compatible` applies): two sides'
+/// roundings of one break, a span of no length between them in their union, would make it a
+/// knot of full multiplicity, its basis an empty span the fill's normal equations cannot
+/// solve (a rim of two arcs whose pieces are cut mid-span, row PF4868).
+fn snapped(curves: &[NurbsCurve<4>]) -> Result<Vec<NurbsCurve<4>>, PatchError> {
+    let mut canonical: Vec<f64> = Vec::new();
+    let mut out = Vec::with_capacity(curves.len());
+    for c in curves {
+        let p = c.degree();
+        let knots = c.knots();
+        let n = knots.len();
+        let mut moved = false;
+        let mut new = Vec::with_capacity(n);
+        for (i, &k) in knots.iter().enumerate() {
+            if i <= p || i + p + 1 >= n {
+                new.push(k);
+                continue;
+            }
+            if let Some(&b) = canonical.iter().find(|b| (**b - k).abs() <= BREAK_TOL) {
+                moved |= b != k;
+                new.push(b);
+            } else {
+                canonical.push(k);
+                new.push(k);
+            }
+        }
+        if moved {
+            let kv = KnotVector::new(p, new).map_err(PatchError::Compatible)?;
+            out.push(
+                NurbsCurve::new(kv, c.points().to_vec(), c.weights().map(<[f64]>::to_vec))
+                    .map_err(PatchError::Compatible)?,
+            );
+        } else {
+            out.push(c.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The straight homogeneous curve from `a` to `b` on `[0, 1]`.
@@ -2261,6 +2308,14 @@ fn solve(
         spec.points.iter().copied(),
         spec.tol,
     );
+    // The free points are solved for as offsets from a point of the fill, so a fill far from
+    // the origin is the one near it moved ([`least_squares`]; the pin's #2501467).
+    let origin = quilt
+        .patches
+        .first()
+        .and_then(|p| p.net.first())
+        .copied()
+        .unwrap_or(Point3::ORIGIN);
     let mut located: Vec<(usize, [f64; 2])> = Vec::new();
     let mut achieved = IsoAchieved::default();
     let mut most = Along::default();
@@ -2310,11 +2365,11 @@ fn solve(
             on_each_axis(
                 &mut rows,
                 &[(*k, on.row(*uv, [0, 0], [false; 2])?)],
-                p.to_vec(),
+                *p - origin,
                 1.0,
             );
         }
-        let solved = least_squares(&quilt, &rows, &energy, regularization)?;
+        let solved = least_squares(&quilt, &rows, &energy, regularization, origin)?;
         quilt.set(&solved);
         located = spec.points.iter().map(|p| nearest(&quilt, *p)).collect();
         (achieved, most) = measure(&quilt, stations, spec.points, &located, spoke_count)?;
@@ -2709,11 +2764,18 @@ fn gram(kv: &KnotVector, m: usize) -> Result<Vec<Vec<Vec<f64>>>, PatchError> {
 /// The free points minimising the weighed rows' squares plus a vanishing multiple of the
 /// energy, the loop's rows held: the normal equations by Cholesky, banded for one patch,
 /// the block solver for several (the pin's `least_squares`).
+///
+/// The points are taken as offsets from `origin`, a point of the fill: rows of a position give
+/// theirs from it, and the other rows (of derivatives) and the energy do not change when every
+/// point moves alike. Solved about the world origin instead, a fill far from it came out off
+/// the same fill near it moved (the energy that decides the free points is weak against the
+/// rounding of large coordinates; the pin's #2501467).
 fn least_squares(
     quilt: &Quilt,
     rows: &[Row],
     energy: &[Vec<(usize, usize, f64)>],
     regularization: f64,
+    origin: Point3,
 ) -> Result<Vec<Point3>, PatchError> {
     let flat =
         |p: usize, i: usize, j: usize| quilt.patches.get(p).map_or(usize::MAX, |x| x.flat(i, j));
@@ -2751,6 +2813,7 @@ fn least_squares(
             .and_then(|x| x.net.get(f))
             .copied()
             .unwrap_or(Point3::ORIGIN)
+            - origin
     };
     let mut condition_trace = 0.0;
     for r in rows {
@@ -2819,11 +2882,12 @@ fn least_squares(
     let x = a.solve(b).map_err(solve_err)?;
     Ok((0..quilt.unknowns)
         .map(|i| {
-            Point3::new(
-                x.get(3 * i).copied().unwrap_or(0.0),
-                x.get(3 * i + 1).copied().unwrap_or(0.0),
-                x.get(3 * i + 2).copied().unwrap_or(0.0),
-            )
+            origin
+                + Vec3::new(
+                    x.get(3 * i).copied().unwrap_or(0.0),
+                    x.get(3 * i + 1).copied().unwrap_or(0.0),
+                    x.get(3 * i + 2).copied().unwrap_or(0.0),
+                )
         })
         .collect())
 }
@@ -3060,4 +3124,58 @@ fn folds(patch: &Patch) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    /// A polynomial homogeneous curve of `degree` on `knots` through `points` (z 0).
+    fn curve(degree: usize, knots: &[f64], points: &[[f64; 2]]) -> NurbsCurve<4> {
+        let kv = KnotVector::new(degree, knots.to_vec()).unwrap();
+        let h = points.iter().map(|p| [p[0], p[1], 0.0, 1.0]).collect();
+        NurbsCurve::new(kv, h, None).unwrap()
+    }
+
+    /// Row PF4869: `Patch::start` refines each side through [`prepared`], which adds only
+    /// the breaks a side does not hold (the pin's `Space::refined` adds only new knots). The
+    /// bottom side holds a full knot at 0.5 (a C0 joint of two quadratic spans); refined at
+    /// 0.5 along u it gains nothing there, so the patch's u space holds 0.5 twice (the
+    /// degree), not three times; the top, one span, gains the knot once and meets it there.
+    /// Along v the straight sides (raised to quadratic) gain 0.5 once.
+    #[test]
+    fn start_adds_no_knot_a_side_already_holds() {
+        let bottom = curve(
+            2,
+            &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            &[
+                [0.0, 0.0],
+                [0.25, -0.2],
+                [0.5, 0.0],
+                [0.75, 0.2],
+                [1.0, 0.0],
+            ],
+        );
+        let top = curve(
+            2,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[[0.0, 1.0], [0.5, 1.3], [1.0, 1.0]],
+        );
+        let left = curve(1, &[0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [0.0, 1.0]]);
+        let right = curve(1, &[0.0, 0.0, 1.0, 1.0], &[[1.0, 0.0], [1.0, 1.0]]);
+        // `prepared` on the bottom alone: its knots unchanged by a break it has, one more by
+        // one it lacks.
+        let held = prepared(&bottom, &[0.5], 2).unwrap();
+        assert_eq!(held.knots(), bottom.knots());
+        let more = prepared(&bottom, &[0.25], 2).unwrap();
+        assert_eq!(more.knots().len(), bottom.knots().len() + 1);
+        let extra = [vec![0.5], vec![0.5]];
+        let patch = Patch::start(&[bottom, right, top, left], &extra, 2).unwrap();
+        assert_eq!(patch.ku.multiplicity(0.5), 2);
+        assert_eq!(patch.ku.knots(), &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        assert_eq!(patch.kv.multiplicity(0.5), 1);
+        assert_eq!(patch.counts, [5, 4]);
+    }
 }

@@ -132296,6 +132296,57 @@ circle); not built (Prove perf after the swap, tier L).
   held form now: CI's census of scx-make and scx-repair is the check.
 - retries: none. sampled: none new. slow-downs: none (G0 (0,0,10.5) 0.58x main; the others refused).
   solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4868 as built (12-16, area-arc-held-1): pieces of one or two arc edges are cut from the edge's held form
+
+- **Case.** `scx_repair::patch_loop` on a prism 20 high with its top taken off, its rim one or two arc
+  edges, through a point 2 over the rim's middle at G0, at G1, and at G1 through the point: `circle` (r10,
+  seamed at 50 degrees), `lens` (two r10 discs 8 apart along 25 degrees: two arcs of 132.8 degrees),
+  `snow` (the union of r10 and r6 discs 12 apart: arcs of 300 and 247.5 degrees). Main read the pieces
+  (a closed edge in quarters, each of two in halves) in the circle's quarter grid: lens and snow refused
+  all three as `Defect("the fill's normal equations")`.
+- **The pin.** `kernel::fill::loop_pieces` cuts the edge parameter (quarters, halves; a break within
+  1e-9 of a knot snaps to it) and `iso_edge` segments the edge's held NURBS (SMLib's
+  `N_CreateCircArcTol`: equal rational quadratic spans of at most 90 degrees from the edge's start, each
+  joint a double knot). On a span of half-angle a with weights (1, cos a, 1), tan(phi/2) = (2s - 1)
+  tan(a/2), so the held parameter is the angle at span middles and joints: the pin's halves and quarters
+  are scx's angle pieces.
+- **Built.** `ArcForm::Pieces(&wholes)` (scx-make `patch`): side k is a piece of the arc edge over
+  `wholes[k]`, formed by `nurbs_form::held_piece` (the whole edge's `circle_form`, the piece's ends mapped
+  to the held parameter by the span formula above and snapped to a joint within 1e-9, split there, its
+  knots mapped back to the piece's interval). `scx_repair`'s general fill asks it where a side is a
+  piece (one or two edges), `Held` where each side is a whole edge (PF2814). Two pin logics the snow rim
+  needed are ported with it: the pin's `BREAK_TOL` snapping (`compatible`: breaks of different sides
+  within 1e-12 are one; without it the snow rim's two roundings of one break were a knot of full
+  multiplicity and a singular solve), and the pin's fill origin (#2501467: the free points solved as
+  offsets from the fill's first control point, so a fill far from the origin is the near one moved;
+  its test ported).
+- **Coons, n-sided, Gordon.** The pin's geometry-level `surface::boundary`, `n_sided` and `gordon`
+  (solidcore-ops `surface.rs` `spline()`) refuse Circle curves outright and take only (rational)
+  splines, so the circle's form is the caller's (`forms::curve`, the quarter grid): `Exact` stands for
+  them; no port. scx's Coons and n-sided routes inside `patch_loop` stand where the pin uses its
+  general fill and keep their forms.
+- **Result** (patch area; pin `patch_edges_with`, pin 45f4a1dfd5): circle G0p 317.9760980708 (pin
+  317.9760979874), G1 433.0683084176 (433.0683668294), G1p 410.9734463304 (410.9736947687); lens G0p
+  163.7558969616 (163.7558974210), G1 refused `IsoShort` as the pin refuses, G1p 185.2092234119
+  (185.2058947253); snow G0p 411.3053405327 (411.3877078998), G1 and G1p refused `IsoShort` as the pin
+  refuses. Main's circle was 2e-5 off at G1 before the origin port. The lens and snow residuals (1.8e-5,
+  2e-4) are scx's standard-form sides against the pin's `corner_scales`: a piece cut inside a span has
+  its knots at 0.348 where the pin's are at a third (row PF4900, tier L).
+- **Costs** (instructions:u, one pinned core, best of 3, release on both sides, one call per process
+  minus the load-only run, same host), G0p / G1 / G1p: circle pin 0.866G / 1.194G / 3.366G, tip 1.154G /
+  4.102G / 6.327G, main 1.159G / 4.105G / 6.337G (as main; G1 3.4x the pin, row PF4909); lens pin 0.864G /
+  132.6G / 30.24G, tip 1.171G / 132.4G / 30.54G (1.36x / 1.00x / 1.01x), main refused at 0.065G / 0.108G
+  / 0.108G; snow pin 10.31G / 20.84G / 61.40G, tip 10.94G / 21.09G / 62.53G (1.06x / 1.01x / 1.02x), main
+  refused at 55.61G / 40.15G / 73.40G (tip 0.20x / 0.53x / 0.85x main).
+- **Tests.** `scx-repair` `tp_kernel_fill::rims_of_one_or_two_arcs_read_their_edges_held_form` (new: the
+  nine cases, areas to the pin's within 1e-6 / 3e-5 / 3e-4 of circle / lens / snow, clean; the pin's
+  refusals refused short, not as defects). `scx-make` `iso_fill::a_fill_far_from_the_origin_is_the_fill_near_it_moved`
+  (the pin's test of #2501467, ported: the quarter-circle cap G1 and the square through a point, 1 m and
+  1 km away, within 1e-4 of the near fill moved) and `patch::iso::tests::start_adds_no_knot_a_side_already_holds`
+  (PF4869). No tests removed.
+- retries: none. sampled: none new. slow-downs: none (circle as main; lens and snow refused on main).
+  solidcore bugs: none. pin-shape: none. forgone: none. Ledger: the pin's `kernel::fill` and
+  `fill_iso` functions have no `pin_fn_ledger` keys (app crates); no rows changed.
 ## PF2936 slice 1 as built (12-16, area-pole-touch-1): a capsule whose ball poles sit at the touch opens as one turned does
 
 - Case: a block 20 x 20 x 10 less a capsule (rod r 2 along x from 5 to 15, a ball r 2 at each end), its top ruling `d`

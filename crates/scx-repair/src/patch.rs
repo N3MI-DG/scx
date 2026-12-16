@@ -1728,6 +1728,11 @@ fn place_matched(
             .iter()
             .map(|p| PatchSide::new(p.curve.clone(), p.interval))
             .collect();
+        // Each piece's whole edge: a piece of an arc edge is cut from the edge's held form.
+        let wholes: Vec<Extent1d> = sides
+            .iter()
+            .flat_map(|s| core::iter::repeat_n(s.interval, per))
+            .collect();
         let spec = IsoSpec {
             tol,
             angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
@@ -1735,13 +1740,16 @@ fn place_matched(
             points,
             crown,
             // Each side a whole edge: its held form, an arc's equal spans over the arc
-            // (row PF2814). A piece of an edge (a loop of one or two edges) stays on the
-            // quarter grid, the form SMLib holds a whole circle's edge in; a piece of an arc
-            // edge as the pin reads it (its held form segmented) is not built here.
+            // (row PF2814). A piece of an edge (a loop of one or two edges): the edge's held
+            // form cut to the piece, as the pin's `iso_edge` segments it (row PF4868).
+            // perf: new work where two-arc rims refused (PF4868), instructions per call
+            // against the pin's `patch_edges_with` through a point at G0: lens 1.17G (pin
+            // 0.86G), snow 10.9G (pin 10.3G; main took 55.6G to refuse); a whole circle as
+            // main (G1 4.10G against the pin's 1.19G, row PF4909).
             arcs: if per == 1 {
                 ArcForm::Held
             } else {
-                ArcForm::Exact
+                ArcForm::Pieces(&wholes)
             },
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {

@@ -5,6 +5,7 @@
 
 use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
 use scx_nurbs::{CircularArc, ConicDegree, KnotVector, NurbsCurve, NurbsError};
@@ -47,6 +48,83 @@ pub(crate) fn skin_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<
     let knots = KnotVector::new(form.degree(), knots).map_err(FormFault::Nurbs)?;
     let weights = form.weights().map(<[f64]>::to_vec);
     NurbsCurve::new(knots, form.points().to_vec(), weights).map_err(FormFault::Nurbs)
+}
+
+/// The piece over `piece` of circle `c`'s arc edge over `whole`, cut from the edge's held form
+/// ([`skin_form`] over `whole`: equal rational quadratic spans of at most a quarter turn), as
+/// the pin's kernel general fill reads a piece of a loop of one or two edges
+/// (`kernel::fill::loop_pieces` then `iso_edge`: the edge's held NURBS segmented,
+/// `bspline::segment`). Its knots are the edge's span joints inside the piece; its domain is
+/// `piece`. Each end is the held form's parameter at that angle, in closed form: on a span of
+/// half-angle `a` a rational quadratic arc reaches the angle `phi` from its middle at
+/// `s = (1 + tan(phi / 2) / tan(a / 2)) / 2`; an end within `1e-9` of a span joint is that
+/// joint exactly (the pin's `loop_pieces`). The pin cuts at fractions of the held parameter;
+/// its pieces (an edge's halves, a closed edge's quarters) end at span joints or middles,
+/// where that parameter and the angle agree, so the pieces are the pin's.
+///
+/// # Errors
+///
+/// [`FormFault::Interval`] when the arc has no form or `piece` is not inside `whole`;
+/// [`FormFault::Nurbs`] where the cut is refused.
+pub(crate) fn held_piece(
+    c: &Circle,
+    whole: Extent1d,
+    piece: Extent1d,
+) -> Result<NurbsCurve<3>, FormFault> {
+    let (t0, t1) = (whole.min(), whole.max());
+    if !(t0 <= piece.min() && piece.max() <= t1) {
+        return Err(FormFault::Interval);
+    }
+    let form = circle_form(c, whole)?;
+    // the span joints over [0, 1], ends included
+    let mut joints: Vec<f64> = form.knots().to_vec();
+    joints.dedup();
+    let spans = joints.len().saturating_sub(1).max(1);
+    let n = spans as f64;
+    let held = |t: f64| -> f64 {
+        if t <= t0 {
+            return 0.0;
+        }
+        if t >= t1 {
+            return 1.0;
+        }
+        let width = (t1 - t0) / n;
+        let i = ((t - t0) / width).floor().clamp(0.0, n - 1.0);
+        let phi = t - (t0 + (i + 0.5) * width);
+        let s = 0.5 * (1.0 + fmath::tan(0.5 * phi) / fmath::tan(0.25 * width));
+        let u = (i + s.clamp(0.0, 1.0)) / n;
+        joints
+            .iter()
+            .copied()
+            .find(|k| (k - u).abs() <= 1e-9)
+            .unwrap_or(u)
+    };
+    let (u0, u1) = (held(piece.min()), held(piece.max()));
+    if u0 >= u1 {
+        return Err(FormFault::Interval);
+    }
+    let mut cut = form;
+    if u1 < 1.0 {
+        cut = cut.split(u1).map_err(FormFault::Nurbs)?.0;
+    }
+    if u0 > 0.0 {
+        cut = cut.split(u0).map_err(FormFault::Nurbs)?.1;
+    }
+    // the cut's knots (over [u0, u1]) onto `piece`, its ends exactly the piece's
+    let (p0, p1) = (piece.min(), piece.max());
+    let scale = (p1 - p0) / (u1 - u0);
+    let knots = cut
+        .knots()
+        .iter()
+        .map(|&u| match u {
+            _ if u <= u0 => p0,
+            _ if u >= u1 => p1,
+            _ => p0 + (u - u0) * scale,
+        })
+        .collect();
+    let knots = KnotVector::new(cut.degree(), knots).map_err(FormFault::Nurbs)?;
+    let weights = cut.weights().map(<[f64]>::to_vec);
+    NurbsCurve::new(knots, cut.points().to_vec(), weights).map_err(FormFault::Nurbs)
 }
 
 /// The rational quadratic form of circle `c` over `interval` with its knots over `[0, 1]`

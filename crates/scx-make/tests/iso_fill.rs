@@ -919,3 +919,89 @@ fn a_crown_that_misses_its_point_or_has_no_room_is_refused() {
     let e = crowned(&sides, &mut st, &[], 0.1).unwrap_err();
     assert_eq!(e, PatchError::Unsupported(PatchUnsupported::CrownRoom));
 }
+
+/// A fill is the same wherever the loop is (the pin's #2501467, its test
+/// `a_fill_far_from_the_origin_is_the_fill_near_it_moved`): the circle's quarters G1 to an
+/// upright wall and the flat square through a point over it, built about the origin and again
+/// a metre and a kilometre away, are the same surfaces moved. Solved about the world origin,
+/// the pin's far tube ends came out 0.005 mm and 7 mm off.
+#[test]
+fn a_fill_far_from_the_origin_is_the_fill_near_it_moved() {
+    let fill_at = |shift: Vec3, guided: bool| -> scx_make::Made<scx_make::IsoFaces> {
+        if guided {
+            let c = flat_square().map(|p| p + shift);
+            let sides: Vec<PatchSide> = (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect();
+            let point = Point3::new(5.7, 4.6, 3.0) + shift;
+            let mut st = plain(&sides);
+            fill(&sides, &mut st, &[point]).unwrap()
+        } else {
+            let centre = Point3::ORIGIN + shift;
+            let sides: Vec<PatchSide> = (0..4)
+                .map(|k| {
+                    let a = f64::from(k) * FRAC_PI_2;
+                    arc(centre, 10.0, a, a + FRAC_PI_2)
+                })
+                .collect();
+            let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+                let s = &sides[k];
+                Ok(ts
+                    .iter()
+                    .map(|&t| {
+                        let a = s.interval.min() + (s.interval.max() - s.interval.min()) * t;
+                        MatchedStation {
+                            point: s.curve.point(a),
+                            across: Some(MatchedAcross {
+                                leave: Vec3::new(0.0, 0.0, 1.0),
+                                normal: Vec3::new(
+                                    scx_num::fmath::cos(a),
+                                    scx_num::fmath::sin(a),
+                                    0.0,
+                                ),
+                                bend: None,
+                                jet: None,
+                            }),
+                            corner: false,
+                            clash: false,
+                        }
+                    })
+                    .collect())
+            };
+            fill(&sides, &mut st, &[centre + Vec3::new(0.0, 0.0, 5.0)]).unwrap()
+        }
+    };
+    let surface = |m: &scx_make::Made<scx_make::IsoFaces>, f: FaceId| {
+        let Surface::Nurbs(n) = m.body.face(f).unwrap().surface().clone() else {
+            panic!("the fill's faces are NURBS")
+        };
+        n
+    };
+    for guided in [false, true] {
+        let near = fill_at(Vec3::new(0.0, 0.0, 0.0), guided);
+        for d in [1e3, 1e6] {
+            let shift = Vec3::new(d, -0.7 * d, 0.3 * d);
+            let far = fill_at(shift, guided);
+            assert_eq!(far.faces.faces.len(), near.faces.faces.len());
+            let mut worst = 0.0f64;
+            for (&a, &b) in far.faces.faces.iter().zip(&near.faces.faces) {
+                let (sa, sb) = (surface(&far, a), surface(&near, b));
+                let (da, db) = (sa.domain(), sb.domain());
+                for i in 0..=8 {
+                    for j in 0..=8 {
+                        let (u, v) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                        let at = |dom: scx_num::extent2d::Extent2d| {
+                            let (lo, hi) = (dom.min(), dom.max());
+                            [lo.x + (hi.x - lo.x) * u, lo.y + (hi.y - lo.y) * v]
+                        };
+                        let p = sa.point(at(da), [Approach::Above; 2]).unwrap();
+                        let q = sb.point(at(db), [Approach::Above; 2]).unwrap();
+                        let gap = (Point3::new(p[0], p[1], p[2]) - shift)
+                            .distance(Point3::new(q[0], q[1], q[2]));
+                        worst = worst.max(gap);
+                    }
+                }
+            }
+            eprintln!("guided {guided}, {d} mm away: {worst:e} from the near fill moved");
+            assert!(worst < 1e-4, "guided {guided}, {d} mm away: {worst}");
+        }
+    }
+}

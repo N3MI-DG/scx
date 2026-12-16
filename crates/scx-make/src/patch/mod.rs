@@ -103,7 +103,7 @@ use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use crate::error::MakeError;
-use crate::nurbs_form::{FormFault, ellipse_form, exact_form, skin_form};
+use crate::nurbs_form::{FormFault, ellipse_form, exact_form, held_piece, skin_form};
 
 pub use join::G1_ANGLE;
 
@@ -979,8 +979,8 @@ fn ends(c: &NurbsCurve<3>) -> Result<[Point3; 2], PatchError> {
 }
 
 /// Which NURBS form a side's circle takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArcForm {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArcForm<'a> {
     /// The quarter grid from the circle's frame (an arc across a quarter joint has a double
     /// knot there): the pin's `forms::curve`, which its geometry-level fills are given, and
     /// the form SMLib holds a whole circle's edge in.
@@ -989,13 +989,19 @@ pub enum ArcForm {
     /// (`kernel::fill::iso_edge` on the edge's NURBS parameters, SMLib's
     /// `N_CreateCircArcTol`): equal rational quadratic spans of at most a quarter turn over
     /// the side's interval, so an arc under a quarter turn is one span (row PF2814). For sides
-    /// that are whole arc edges only: a piece of an edge is a piece of the edge's held form.
+    /// that are whole arc edges only: a piece of an edge is [`ArcForm::Pieces`].
     Held,
+    /// Side `k` a piece of the arc edge over `edges[k]` (its interval inside it): the pin's
+    /// held form of the whole edge cut to the piece, as its kernel's general fill reads the
+    /// pieces of a loop of one or two edges (`kernel::fill::loop_pieces`, `iso_edge`: the
+    /// edge's held NURBS segmented; row PF4868). A circle side with no edge given is refused
+    /// as [`PatchRefusal::Interval`].
+    Pieces(&'a [Extent1d]),
 }
 
 /// `sides` as forms (circles' arcs in `arcs`), turned to run round one loop, put in
 /// standard form on `[0, 1]` and met at their corners (module docs).
-fn looped(sides: &[PatchSide], zone: f64, arcs: ArcForm) -> Result<Vec<Side>, PatchError> {
+fn looped(sides: &[PatchSide], zone: f64, arcs: ArcForm<'_>) -> Result<Vec<Side>, PatchError> {
     let mut forms = Vec::with_capacity(sides.len());
     for (k, s) in sides.iter().enumerate() {
         forms.push(form_of(k, s, zone, true, arcs)?);
@@ -1068,7 +1074,7 @@ fn form_of(
     s: &PatchSide,
     zone: f64,
     point_ok: bool,
-    arcs: ArcForm,
+    arcs: ArcForm<'_>,
 ) -> Result<NurbsCurve<3>, PatchError> {
     if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
         return Err(PatchError::Refused(PatchRefusal::Interval(k)));
@@ -1076,7 +1082,14 @@ fn form_of(
     let f = match &s.curve {
         // The pin's held form of an ellipse's edge: its arc as made (row PF1849).
         Curve::Ellipse(e) => ellipse_form(e, s.interval),
-        c @ Curve::Circle(_) if arcs == ArcForm::Held => skin_form(c, s.interval),
+        c @ Curve::Circle(circle) => match arcs {
+            ArcForm::Exact => exact_form(c, s.interval),
+            ArcForm::Held => skin_form(c, s.interval),
+            ArcForm::Pieces(edges) => match edges.get(k) {
+                Some(&whole) => held_piece(circle, whole, s.interval),
+                None => Err(FormFault::Interval),
+            },
+        },
         c => exact_form(c, s.interval),
     }
     .map_err(|f| match f {
