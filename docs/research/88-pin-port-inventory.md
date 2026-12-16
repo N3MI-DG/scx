@@ -130390,6 +130390,15 @@ Tests: scx-blend `apex_round_past_rim::the_apex_round_fills_the_tip_under_the_to
 - pin-shape: none.
 - solidcore bugs: `apex-round-past-rim-refused-too-large` (PF4688).
 - forgone: none.
+## PF4686 as built (12-16, area-bl16-user-1): a dimple rim round over the openings its seam joins
+
+SolidCraft user design scx_star, Fillet4: the closed rim circle (r 19.365 at z = 20) of a spherical dimple (sphere r20 about (0, 0, 25)) cut into a star body, rounded r7, KeepEdges. The pin builds it: 36043.757593 mm3, 31 faces. scx refused it as `Unrolled ... Blocked { face: 14 }` (BL16), under RollPast as well, so KeepEdges was not the cause. The round's rail on the sphere (rho 17.92, z 16.11) runs over the star's flanks and the holes that cut the dimple. Its whole-turn region is cut at each of them (the pin's crease trim, `trim_at_creases`). scx's `strayed` check refused flank 14, a wall of the opening the rail leaves through. The plan names only the first face each rail leaves onto, and `openings` (row PF676) skipped the loop that also holds the rounded edge. On this sphere, the seam from the rim to a hole joins the rim and the openings into one loop.
+
+**Built.** `crease::openings` takes the faces across the loop the rail leaves through, also where that loop holds the rounded edge. scx now builds the real operand (sc-calls `blend_with-scx_star-d1a8ec630f1e`): 31 faces, volume 36043.757592905 (the pin's 36043.757593), Full clean, a solid, under KeepEdges and RollPast.
+
+Tests: the two BL16-user sc-calls cases (both pass). They are not in the checked-in corpus yet; the coordinator adds them. A star-less dimple with six holes was tried as a unit test, but it refuses earlier, at the hole's run-out (`Geom RunOut`), with and without the change. It is not the same path.
+- Census (same binary, toggle on/off): t_fillets bt, pin tests and corpus, under Sample and Prove: 0 changes.
+- retries: none. slow-downs: none (the same loop walk; only more faces are allowed). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
 
 ## PF4652 slice 1 as built (12-16, area-sc911-extents-1/-2): a proved conic edge takes the pin's halving count
 
