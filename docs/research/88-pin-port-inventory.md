@@ -134124,6 +134124,44 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
 
+## PF4927 as built (12-16, area-crossed-rings-1): the arc of a section the seams cut into pieces
+
+The pin's crossed-rings cases (second half of `a_ring_offsets_with_its_corners_on_two_planes_and_on_a_plane_and_a_ring`) were refused `TopologyChanges`: the moved edge between the moved ring and the other ring got a reversed interval in `scx_local::replace` `Work::edge` (`GapDoesNotClose`). The two tori meet in a loop that closes on a point.
+
+- Rings 8/6 grown and shrunk: the loop is one traced curve and the edge runs across where it closes. `restarted` (PF4887, the pin's `restarted_curves`, #29694) now builds them; this row only un-ignores their test.
+- Rings 6/8 grown: the surfaces' seams (ring A's at z = 0, ring B's at z = 1) cut the loop into three traced pieces. One piece held both ends: the lower arc, 11 mm from the old edge's middle, which gave the reversed interval.
+  - `Work::other_arc_nearer`: where a piece through both ends and the run across the cuts (`across_joint`, closing on a point) are the loop's two arcs between the ends, the edge takes the arc whose middle is nearer the old edge's middle.
+  - This is the pin's arc choice (`trim_extended_edge`, WR-463) on a section the pin keeps as one curve.
+  - It is read only for an open edge whose section has more than one certified piece and whose through-piece is an open NURBS curve.
+- Results (Solid; volume against the part made again with the tube `8 + d`, to 1e-8, as the pin): rings 8/6 grown 0.5 198834.98266863, rings 8/6 shrunk 0.5 194636.69704036, rings 6/8 grown 0.5 200187.43588015. The pin builds all three with the same volumes (probe at pin 22d4cd3e4c).
+- The pin's #29694 notch case: d -0.5 and -2 build with the pin's volumes (to 1e-12); d > 0 stays `LoopOpen` (PF4974).
+- Tests: `scx-offset/tests/torus_seam_arms.rs` `two_rings_that_cross_in_a_plate_offset_to_the_part_made_with_the_new_tube` no longer ignored (it was written by PF4897 on this row). The notch case (`probe_offset_cases.rs`) stays ignored on PF4974.
+- retries: none. sampled: none new (the joint keeps its pieces' sampled record, as `across_joint` gives). slow-downs: none for one-piece sections. A multi-piece section with a through-piece pays one `across_joint` and five foot inversions. pin-shape: none. solidcore bugs: none.
+## PF5012 slice 1 as built (12-16, area-step-lenient-1): a product structure the walk cannot follow leaves out what it cannot reach
+
+The pin's kernel walk (SolidCraft `kernel-solidcore` `step_in::node` and `rep_bodies`) never refuses a file for its product structure: it cuts the walk where it meets a cycle or nesting too deep, stops at 100000 instances and 10000 bodies, and leaves out a mapped item whose placement it cannot form, each said once. scx refused the whole read on each. Now:
+
+- `scx_p21::product::read` reads a structure with cycles; the definition and mapped-chain nesting check (`Graph::check_nesting`) is gone. A `MAPPED_ITEM` whose map, mapped representation, origin or target cannot be read is kept as `ItemKind::Unread` with its fault; a map whose origin cannot be read is not kept.
+- `ProductStructure::instances` returns `Expanded { nodes, left_out }`: a definition met again on its own path (`EntityCause::Cycle`), one past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), and instances past `MAX_VISITS` (`Limit::TooManyInstances`, the rest of the walk stops) are left out and named.
+- `scx_step::products::tree` turns those into `ImportWarning::AssemblyLeftOut`; mapped items whose placement composes to a non-finite one, or that could not be read, are `MappedItemLeftOut { item, why: MappedFault }` and place nothing (before: `World::Unplaced(Degenerate)` for the non-finite one, PF3203); placements past `MAX_PLACED` (10000, the pin's `MAX_BODIES`) stop the walk with `BodiesLeftOut`. Each warning is said once. `ImportWarning` now has `Display` in the pin's words.
+- Tests: SolidCraft `assembly_cycles_are_bounded`, `exponential_assemblies_are_bounded`, `failed_mappings_keep_the_source_product` ported to `sc_b18_step.rs`; scx-p21 `product.rs` re-expected (cycles read and cut, nesting cut, unreadable maps kept as `Unread`), new `assembly_cycles_are_cut_where_they_are_met`; `a_later_placement_can_reach_the_cube_when_the_first_overflows` expects the left-out warning instead of an unplaced placement.
+- Adapter (swap-time doc "sc-911 G1"): word unknown warnings with `Display`, not `Debug`.
+- sampled: none. retries: none. pin-shape: none.
+
+## PF5012 slice 2 as built (12-16, area-step-lenient-1): a face listing too many bounds
+
+The pin refuses a face that lists more than `MAX_BOUNDS` (10000) bounds before it reads any (`solidcore_step::topology::Builder::face`: "face #id with N bounds"; one face naming its loop a million times held 1e11 handles). scx read every listed bound. `scx_step::build::Reading::face` now refuses such a face with `Limit::TooManyItems { what: Counted::Bounds }` (new `Counted::Bounds`, `scx_step::MAX_BOUNDS`); in a solid read as surfaces the face is left out and the rest come in.
+
+- Test: `tp_kernel::a_face_with_too_many_bounds_is_left_out` (SolidCraft `faces_with_too_many_bounds_are_refused`, on the can).
+- sampled: none. retries: none. pin-shape: none.
+
+## PF5012 slice 3 as built (12-16, area-step-lenient-1): a CADIR region refused on its faces comes in as a sheet of the others
+
+The pin's CADIR reader reads a region its assembly refuses again without the faces the refusal names (`solidcore_cadir::Model::without_named_faces`, up to `MAX_LEFT_OUT_ROUNDS`), as an open surface of the faces that read. scx_cadir refused faces alone only in its decide phase (phase 1); a refusal of the finishing step (an edge farther off its face than the body's size carries, `GapPastBody`) refused the whole region. Now, under `Gaps::Closing`, `Reader::as_surfaces` reads it as `scx_step::build_as_surfaces` reads a refused STEP solid: each face built alone, held to the region's size (`Assembler::within_body`, now public), is left out where refused; so is the face the refusal names (`named_plan`, typed, in place of the pin's message parsing); the rest are built a sheet each and sewn, a face the sew's refusal names left out and the rest built again, each build after the first owed `PinRetry`. Each face left out is in the region's `refused` with its cause. `Gaps::AsWritten` is unchanged.
+
+- Test: `read.rs::a_region_refused_on_one_face_comes_in_as_a_sheet_of_the_others` (a cube with its top plane 0.5 mm above its edges; SolidCraft cadmpeg `a_part_whose_solid_came_in_open_is_said_not_checked`).
+- retries: the left-out rounds (`Owed::PinRetry`, the pin's own, as in scx_step's as-surfaces rounds). sampled: none. pin-shape: none.
+- slow-downs: only a region the finishing step refuses pays it: one build per face alone, then the kept faces together (as scx_step's as-surfaces read).
 ## PF4917 as built (12-16, area-skin-perf-1): the skin's points by length, cheap
 
 The free-form skin route (`scx-paths` `swept`, the oblique hairpins and rings of PF4865) cost 2.4-2.5x the pin under Sample. A profile (release, Sample, hairpin `rho` 4, `q` 0.9915, 50 degrees, `Z`) put about 83% of the op in `SpaceBezier::param_along`: every station and each of its 8 frame steps (`Walk::at`), and each station pair of the self-clearance guard, rebuilt the span's 16-piece length table (128 speed evaluations) and then halved its piece 60 times (480 more).
@@ -134190,3 +134228,74 @@ The pin's figures are lower than research 88's PF4865 table (1.46G there for the
   Decision 4 (`scx-profile` and `scx-planar` join `[base]`) is also for review.
 - S2's test uses a box with each face gridded 6 x 6: scx's reduction keeps a 12-triangle box
   closed, so it makes no level of it.
+## PF5053 as built (12-17, area-range-join-1): the seeded search joins its split parts as the pin does
+
+Follows PF4960. The seeded search's coincidence check (`scx_curve::meetings::seeded`, Search::coincidence) splits a
+range that turns half a turn in three and merges the parts' answers (`Search::merged`, the pin's
+`merge_split_solutions`). The merge only concatenated the parts, so a stretch the split cut came back in touching pieces.
+It now adds each part's points and ranges as the pin's `MergeSolver` does, through `add_sorted_solution` by all
+parameters with touching ranges joined: `scx_algo::global_solve::Accumulator::add_sorted` (the existing port of
+`add_sorted_solution` / `combine_min_max` / `classify_solution_end`), an intersection at tolerance 0, `Join::Touching`,
+the solutions naming both curves by their natural intervals (`shape_check::Named`, now crate-visible) so duplicates are
+read as `IdenticalSolutions` reads them. Ranges that touch or overlap on both curves become one; a point at or inside a
+range is taken in (or, as the pin, splits it there when tighter than its ends). The pin's skip of a point named at the
+wrong end of a closed seam stays scx's dedupe by `Search::same` (seams named both ways). The run check after the merge
+is unchanged.
+
+- wave/half (a cubic wave over its own first half): under Sample one overlap, wave `[0, 0.5]`, half `[0, 1]`, as the
+  pin; main gave `[0, 0.375] x [0, 0.75]` and `[0.375, 0.5] x [0.75, 1]`.
+- Tests: scx-curve `meetings::tests::a_wave_and_its_first_half_share_one_stretch_under_sample` (both orders);
+  `meetings::seeded::tests::split_parts_join_touching_ranges_and_take_in_their_points` (touching ranges joined, points
+  at a range's end or inside taken in, a duplicate given once, a point apart kept, the run stopping at a gap); scx-planar
+  `cubic_pairs::the_pins_route_gives_the_same_meets_under_sample` compares the Sample stretches as given (its
+  `joined` helper removed). The pin has no tests of `merge_split_solutions`.
+- Cost (`meetings_under(Sample)` alone, reach 1e-6, release, instructions:u on one pinned core, best of 3, op minus a
+  load-only run; main and branch on one host). The pin's column is PF4960's `global_curve_intersect` figure (another
+  host, same method):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wave/half | 2.63M | 2.59M | 1.16M |
+| half/wave | 2.61M | 2.42M | (not measured this order) |
+| wave/mirror | 2.72M | 2.72M | 2.55M |
+| halves | 0.80M | 0.80M | 0.41M |
+| cup/cap | 0.72M | 0.72M | 0.31M |
+
+  The joined stretch is read once at the pin's samples instead of twice, so the merge costs nothing net. The
+  remaining gap to the pin on these cases is PF4960's follow-up (the seeded search itself), not this merge.
+- Pin functions: `Curve::merge_split_solutions` (ported, the seam skip replaced by `Search::same`). Retries: none.
+  Slow-downs: none. Sampled: no new site (runs inside `MeetingsSeeded`). Solidcore bugs: none.
+
+## PF4905 corner-perf-4 slice 1 as built (12-16)
+
+Seam pin alone moved in 0.2 (the pin's #33543 test without the ring): almost all of scx's op was the offset gate's
+crossing search on the side/ball pair, two `gaps::trim_bound` lifts on the traced edge 6 (records 9.5e-8, under the
+zone allowance 1e-5, so each use's lift was searched to a quarter of the zone: 0.36 s + 0.39 s of the op's 1.15 s,
+result about 2.52e-6). The pin has no such gate: it checks the moved body at level 2, reading the edge's tolerance
+and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sampled_trim_gap`).
+
+- New decision site `GateLiftSampled` (Owed 65, class decision) in `scx-offset` `join::pairs_asked`: under
+  `Proofs::Sample`, on a body with a costly use (`scx_check::lifts_by_samples`: a NURBS curve edge, or an edge on a
+  NURBS or procedural face; decided up front), the pairs are asked by `scx_check::faces_cross_lifted`: each band's
+  costly use reads its lift by the pin's trim samples (`pcurve_trim_seen_gap`, doubled, as `gaps::sampled_use`
+  reads it), within the allowance; any other use is searched. The verdict is marked on the result. Prove and Defer,
+  and bodies with no costly use, run the gate as before (same pairs, same calls).
+- Plumbing: `gaps::Lifts` (SEARCHED, or `sampled(&Licence)`), `gaps::trim_bound_by`, `cross::run_pairs_lifted`,
+  `band::banded`/`laid_along` take it. Other `trim_bound` callers (corner balls, half-space rims, plane lift) are
+  unchanged; corner balls read the band's measured trims as before.
+- Mapping: pin `topology::edgeuse::p3::sampled_trim_gap` -> `scx_check::gaps::trim_bound_by` sampled arm (whole,
+  second site; ledger note). Pin route evaluation: the pin's route (no gate; samples) vs scx's certified lift. Sample
+  takes the pin's samples; Prove keeps scx's search (more certain, 47.0G); no layering.
+- Results: cp4probe cases 0-16 (balls, ring/ball of three, seam pin with and without the ring, parted pin), both modes,
+  identical verdicts, volumes (to the printed 10 digits) and face/edge/vertex counts, base 3874c19a44 vs tip.
+- Costs (op only, release, operands built under Prove, best of 3 instructions:u; pin 22d4cd3e4c):
+  seam pin alone -0.2: Sample 25083M -> 2152M, Prove 47037M -> 47037M, pin 10485M.
+  ball of three +0.5: Sample 8927M -> 8850M, Prove 9996M -> 9996M (pin 17.6G per PF4905's text).
+  ring of three +0.5: Sample 22543M -> 22449M, Prove 23721M -> 23720M, pin 19874M; -0.5: Sample 21171M -> 21080M,
+  pin 19037M.
+- Test: `scx-offset` `curved_corners::the_seam_pin_gate_reads_trim_lifts_by_samples_under_sample_only` (all three
+  modes build the remade part, counts 4/7/5, marked only under Sample).
+- retries: none. slow-downs: none measured (the sampled arm replaces work; `lifts_by_samples` is one pass over edges
+  under Sample only). sampled: `scx-offset/src/join.rs` pairs_asked, GateLiftSampled (65), prove+sample.
+  pin-shape: none. solidcore bugs: none. forgone: none.
+- Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).

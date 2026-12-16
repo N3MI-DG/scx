@@ -60,7 +60,7 @@ use scx_local::{
     LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
     touching_loops_hold,
 };
-use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -1407,6 +1407,12 @@ fn loops_hold(body: &Brep) -> Result<(), OffsetError> {
 }
 
 /// [`gate`]'s second half: no two faces of the pairs `asked` names pass through each other.
+///
+/// The decision site `GateLiftSampled` (row PF4905): under `Proofs::Sample`, on a body with a
+/// costly use (`scx_check::lifts_by_samples`, decided up front), the pairs are asked with each
+/// band's trim lifts read at the pin's trim samples (`scx_check::faces_cross_lifted`), and the
+/// verdict is marked; the pin has no such gate (it checks the moved body at level 2, which
+/// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
 fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
     // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
@@ -1418,7 +1424,8 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
             decided.extend(set.iter().filter(|&&b| a < b).map(|&b| (a, b)));
         }
     };
-    let found = match asked {
+    // The pairs left unasked beside `asked`'s own, decided before any pair is asked.
+    let decided = match asked {
         _ if !met.is_empty() || matches!(asked, Asked::New(_, copied) if !copied.is_empty()) => {
             let mut decided = met;
             match asked {
@@ -1429,17 +1436,60 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
                 }
                 Asked::Except(given) => decided.extend(given.iter().copied()),
             }
-            scx_check::faces_cross_except(body, &decided, cx)
+            Some(decided)
         }
-        Asked::All => scx_check::faces_cross(body, cx),
-        Asked::New(kept, _) => scx_check::faces_cross_new(body, kept, cx),
-        Asked::Except(decided) => scx_check::faces_cross_except(body, decided, cx),
-    }
-    .map_err(|e| match e {
-        scx_check::CheckError::Cancelled => OffsetError::Stopped,
-        _ => OffsetError::Exhausted,
-    })?;
+        _ => None,
+    };
+    let unasked = |set: &BTreeSet<(FaceId, FaceId)>, a: FaceId, b: FaceId| {
+        set.contains(&(a, b)) || set.contains(&(b, a))
+    };
+    // The pairs the sampled arm asks: the proved arm's, below, one by one.
+    let keep = |a: FaceId, b: FaceId| match (&decided, asked) {
+        (Some(d), _) | (None, Asked::Except(d)) => !unasked(d, a, b),
+        (None, Asked::All) => true,
+        (None, Asked::New(kept, _)) => !(kept.contains(&a) && kept.contains(&b)),
+    };
+    let found = cx
+        .fork_decision_when(
+            DecisionSite::GateLiftSampled,
+            (),
+            |_, ()| Ok(scx_check::lifts_by_samples(body)),
+            |cx, ()| match (&decided, asked) {
+                (Some(d), _) | (None, Asked::Except(d)) => {
+                    scx_check::faces_cross_except(body, d, cx)
+                }
+                (None, Asked::All) => scx_check::faces_cross(body, cx),
+                (None, Asked::New(kept, _)) => scx_check::faces_cross_new(body, kept, cx),
+            },
+            |cx, lic, ()| sampled::faces_cross(lic, body, keep, cx),
+        )
+        .map_err(|e| match e {
+            scx_check::CheckError::Cancelled => OffsetError::Stopped,
+            _ => OffsetError::Exhausted,
+        })?;
+    let found = cx.settle(found, None);
     faces_verdict(&found.list, &found.undecided)
+}
+
+/// The sampled arm of the decision site `GateLiftSampled` (row PF4905): the only way the
+/// gate asks its pairs with trim lifts read at the pin's samples.
+mod sampled {
+    use scx_brep::op::Cx;
+    use scx_brep::{Brep, FaceId};
+    use scx_check::{CheckError, Findings};
+    use scx_num::cert::{Licence, Unproved};
+
+    /// [`super::pairs_asked`]'s pairs that `keep` takes, asked with each costly use's lift read
+    /// at the pin's trim samples (`scx_check::faces_cross_lifted`, the pin's
+    /// `sampled_trim_gap`), none searched where the samples settle it.
+    pub(super) fn faces_cross(
+        lic: &Licence<'_>,
+        body: &Brep,
+        keep: impl Fn(FaceId, FaceId) -> bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<Unproved<Findings>, CheckError> {
+        scx_check::faces_cross_lifted(body, keep, lic, cx)
+    }
 }
 
 /// The gate's verdict on what the crossing search found: the first pair found crossing is a

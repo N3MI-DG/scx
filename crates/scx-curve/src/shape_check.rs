@@ -110,6 +110,7 @@ use crate::{Curve, Property, PropertyError, Zero};
 const ENCLOSED_PIECES: usize = 8;
 
 mod minimum;
+pub(crate) use minimum::Named;
 mod sampled;
 
 /// What a scan answers: the verdict with the failures passed over, or the search's error.

@@ -1085,6 +1085,58 @@ mod tests {
         }
     }
 
+    /// Row PF5053: under `Proofs::Sample` a cubic wave and its own first half (de Casteljau
+    /// at 1/2) share one stretch, the wave's `[0, 1/2]` and all of the half, given as one
+    /// overlap. The coincidence check splits the wave (it turns half a turn) into parts whose
+    /// stretches touch; the pin's merge (`merge_split_solutions`, `add_sorted_solution` with
+    /// touching ranges joined) makes them one, where only concatenating gave two.
+    #[test]
+    fn a_wave_and_its_first_half_share_one_stretch_under_sample() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let cubic = |points: Vec<[f64; 3]>| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            let n = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let wave = cubic(vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [2.0, -2.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ]);
+        let half = cubic(vec![
+            [0.0, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [1.0, 0.5, 0.0],
+            [1.5, 0.0, 0.0],
+        ]);
+        for (k, (a, b)) in [(&wave, &half), (&half, &wave)].into_iter().enumerate() {
+            let met = a
+                .meetings_under(
+                    Proofs::Sample,
+                    unit,
+                    b,
+                    unit,
+                    REACH,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+            let [Meeting::Overlap { over, reversed, .. }] = met.meets[..] else {
+                panic!("case {k}: {met:?}");
+            };
+            assert!(!reversed, "case {k}: {met:?}");
+            let (w, h) = if k == 0 {
+                (over[0], over[1])
+            } else {
+                (over[1], over[0])
+            };
+            assert_eq!(w.min(), 0.0, "case {k}: {met:?}");
+            assert!((w.max() - 0.5).abs() < 1e-7, "case {k}: {met:?}");
+            assert_eq!((h.min(), h.max()), (0.0, 1.0), "case {k}: {met:?}");
+        }
+    }
+
     /// The ellipse of [`ellipse`] turned a quarter turn about its centre: 30.4 by 56.8.
     fn turned() -> Curve {
         let w = std::f64::consts::FRAC_1_SQRT_2;

@@ -9,7 +9,7 @@ use scx_num::extent1d::Extent1d;
 /// The curve in a solution: its parameter's interval is the curve's domain (the pin's
 /// solutions name the curve, whose natural interval `IdenticalSolutions` reads).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Named(pub(super) Extent1d);
+pub(crate) struct Named(pub(crate) Extent1d);
 
 impl SolutionObject for Named {
     fn parameter_count(&self) -> Option<usize> {

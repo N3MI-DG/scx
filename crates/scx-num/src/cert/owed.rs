@@ -182,4 +182,5 @@ owed_kinds! {
     NodeNotCrossing = 57, "node_not_crossing", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     SeededNearest = 64, "seeded_nearest", "none", decision;
     CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
+    GateLiftSampled = 65, "gate_lift_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", decision;
 }
