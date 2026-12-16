@@ -134134,3 +134134,10 @@ The pin's kernel walk (SolidCraft `kernel-solidcore` `step_in::node` and `rep_bo
 - Tests: SolidCraft `assembly_cycles_are_bounded`, `exponential_assemblies_are_bounded`, `failed_mappings_keep_the_source_product` ported to `sc_b18_step.rs`; scx-p21 `product.rs` re-expected (cycles read and cut, nesting cut, unreadable maps kept as `Unread`), new `assembly_cycles_are_cut_where_they_are_met`; `a_later_placement_can_reach_the_cube_when_the_first_overflows` expects the left-out warning instead of an unplaced placement.
 - Adapter (swap-time doc "sc-911 G1"): word unknown warnings with `Display`, not `Debug`.
 - sampled: none. retries: none. pin-shape: none.
+
+## PF5012 slice 2 as built (12-16, area-step-lenient-1): a face listing too many bounds
+
+The pin refuses a face that lists more than `MAX_BOUNDS` (10000) bounds before it reads any (`solidcore_step::topology::Builder::face`: "face #id with N bounds"; one face naming its loop a million times held 1e11 handles). scx read every listed bound. `scx_step::build::Reading::face` now refuses such a face with `Limit::TooManyItems { what: Counted::Bounds }` (new `Counted::Bounds`, `scx_step::MAX_BOUNDS`); in a solid read as surfaces the face is left out and the rest come in.
+
+- Test: `tp_kernel::a_face_with_too_many_bounds_is_left_out` (SolidCraft `faces_with_too_many_bounds_are_refused`, on the can).
+- sampled: none. retries: none. pin-shape: none.

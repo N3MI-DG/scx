@@ -308,6 +308,8 @@ pub enum Counted {
     ControlPoints,
     /// The points of a polyline.
     Points,
+    /// The bounds of a face (its loops).
+    Bounds,
 }
 
 impl fmt::Display for Counted {
@@ -318,6 +320,7 @@ impl fmt::Display for Counted {
             Self::Params => "parameters",
             Self::ControlPoints => "control points",
             Self::Points => "points",
+            Self::Bounds => "bounds",
         })
     }
 }

@@ -74,7 +74,7 @@ pub mod units;
 pub mod validation;
 pub mod write;
 
-pub use build::{build, build_as_surfaces, build_body, build_closing_gaps, import};
+pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
 pub use error::StepError;
 pub use import::{
     Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
