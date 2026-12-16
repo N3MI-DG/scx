@@ -11,12 +11,14 @@
 //!   one face. The test is coincidence; the caller's [`Fit`] never widens it (04, 78 Q5);
 //! - its corners, placed in the plane's `(u, v)`, turn counter-clockwise (exact
 //!   `orient2d` on the very `(u, v)` the pcurves are made from), so the face's loops bound
-//!   the triangles they came from and no triangle folds back over another;
-//! - it adds no second wedge at any corner: a corner already on the face must meet it
-//!   across one of the triangle's two sides there. Each face is then a disc with holes
-//!   whose boundary passes each vertex once, so every boundary vertex leaves by one side
-//!   and its loops chain without choice (the pin's rotation through the triangles, here
-//!   with nothing left to rotate through) and no vertex is on two loops of a face.
+//!   the triangles they came from and no triangle folds back over another.
+//!
+//! A face is so the run of triangles reached through shared sides that lie in its seed's
+//! plane and turn as it does: the pin's grouping (`faceted::build`), here at the resolution
+//! and by exact turn. A face may meet itself at a vertex (two of its wedges there, each
+//! between other faces); its loops are chained as the pin's `faceted::face_loops` does,
+//! by turning round each boundary vertex through the face's own triangles to the side that
+//! leaves it, so each wedge's two sides stay together, and a loop ends at its first vertex.
 //!
 //! **Folds.** A face of one triangle that lies exactly in the plane of a neighbour's face
 //! (exact `orient3d`) and overlaps it across their shared side, facing the other way, is
@@ -311,7 +313,6 @@ fn grow(
 ) -> Result<Faces, MeshError> {
     let n = mesh.triangles().len();
     let mut of = vec![NONE; n];
-    let mut touch = vec![NONE; mesh.positions().len()];
     let mut planes = Vec::new();
     let mut members: Vec<Vec<u32>> = Vec::new();
     let mut stack = Vec::new();
@@ -330,7 +331,7 @@ fn grow(
         let g = planes.len() as u32;
         planes.push(plane);
         let mut list = Vec::new();
-        join(mesh, seed, g, &mut of, &mut touch, &mut list);
+        join(seed, g, &mut of, &mut list);
         stack.push(seed);
         while let Some(t) = stack.pop() {
             let around = near.get(t as usize).copied().unwrap_or([NONE; 3]);
@@ -339,8 +340,8 @@ fn grow(
                 if u == NONE || at(&of, u) != NONE {
                     continue;
                 }
-                if plane.holds(&corners(mesh, u), zone) && !pinches(mesh, near, &of, &touch, u, g) {
-                    join(mesh, u, g, &mut of, &mut touch, &mut list);
+                if plane.holds(&corners(mesh, u), zone) {
+                    join(u, g, &mut of, &mut list);
                     stack.push(u);
                 }
             }
@@ -566,29 +567,11 @@ impl Flat {
     }
 }
 
-fn join(mesh: &TriMesh, t: u32, g: u32, of: &mut [u32], touch: &mut [u32], list: &mut Vec<u32>) {
+fn join(t: u32, g: u32, of: &mut [u32], list: &mut Vec<u32>) {
     if let Some(s) = of.get_mut(t as usize) {
         *s = g;
     }
-    for v in triangle(mesh, t) {
-        if let Some(s) = touch.get_mut(v.index()) {
-            *s = g;
-        }
-    }
     list.push(t);
-}
-
-/// Whether `t` would give face `g` a second wedge at one of its corners: a corner already
-/// on the face, with neither of `t`'s sides there shared with the face.
-fn pinches(mesh: &TriMesh, near: &[[u32; 3]], of: &[u32], touch: &[u32], t: u32, g: u32) -> bool {
-    let tri = triangle(mesh, t);
-    let around = near.get(t as usize).copied().unwrap_or([NONE; 3]);
-    // At corner `k`, side `k` leaves and side `k + 2` arrives.
-    let [s0, s1, s2] = around.map(|u| at(of, u) == g);
-    let shared = [s0 || s2, s1 || s0, s2 || s1];
-    tri.iter()
-        .zip(shared)
-        .any(|(v, shared)| touch.get(v.index()) == Some(&g) && !shared)
 }
 
 /// A shell: a component of the mesh through shared sides.
@@ -779,15 +762,16 @@ fn side(p: Point2, r: Point2, q: Point2) -> Ordering {
 /// A face's loops by mesh vertex, the outer first.
 type Loops = Vec<Vec<VertexId>>;
 
-/// The loops of every face: each face's boundary sides chained.
+/// The loops of every face: each face's boundary sides chained, a loop ending where it
+/// began (see the module).
 fn loops(mesh: &TriMesh, near: &[[u32; 3]], faces: &Faces) -> Result<Vec<Loops>, MeshError> {
-    // Each boundary side as (face, from, to), sorted.
-    let mut rim: Vec<(u32, u32, u32)> = Vec::new();
+    // Each boundary side as (face, from, to, triangle, side), sorted.
+    let mut rim: Vec<(u32, u32, u32, u32, usize)> = Vec::new();
     for (t, around) in (0_u32..).zip(near) {
         let g = at(&faces.of, t);
         for (k, (a, b)) in sides(&triangle(mesh, t)).into_iter().enumerate() {
             if at(&faces.of, around.get(k).copied().unwrap_or(NONE)) != g {
-                rim.push((g, a.0, b.0));
+                rim.push((g, a.0, b.0, t, k));
             }
         }
     }
@@ -800,12 +784,12 @@ fn loops(mesh: &TriMesh, near: &[[u32; 3]], faces: &Faces) -> Result<Vec<Loops>,
             start += 1;
             continue;
         }
-        let Some(&(g, first, _)) = rim.get(start) else {
+        let Some(&(g, first, ..)) = rim.get(start) else {
             break;
         };
         let mut chain = Vec::new();
         let mut i = start;
-        while let Some(&(_, a, b)) = rim.get(i) {
+        while let Some(&(_, a, b, t, k)) = rim.get(i) {
             if let Some(u) = used.get_mut(i) {
                 *u = true;
             }
@@ -813,7 +797,10 @@ fn loops(mesh: &TriMesh, near: &[[u32; 3]], faces: &Faces) -> Result<Vec<Loops>,
             if b == first || chain.len() > rim.len() {
                 break;
             }
-            match rim.binary_search_by(|e| (e.0, e.1).cmp(&(g, b))) {
+            let Some(c) = leaving(mesh, near, &faces.of, t, k) else {
+                break;
+            };
+            match rim.binary_search_by(|e| (e.0, e.1, e.2).cmp(&(g, b, c))) {
                 Ok(next) if !used.get(next).copied().unwrap_or(true) => i = next,
                 _ => break,
             }
@@ -848,6 +835,30 @@ fn loops(mesh: &TriMesh, near: &[[u32; 3]], faces: &Faces) -> Result<Vec<Loops>,
         face.swap(0, outer);
     }
     Ok(out)
+}
+
+/// The far end of the boundary side that leaves the end of side `k` of triangle `t`, a
+/// boundary side of `t`'s face: the next boundary side round that vertex, turning through
+/// the face's own triangles (the pin's `faceted::face_loops`). `None` when the turn does
+/// not come to one within the triangles (never, in a closed mesh).
+fn leaving(mesh: &TriMesh, near: &[[u32; 3]], of: &[u32], t: u32, k: usize) -> Option<u32> {
+    let g = at(of, t);
+    let b = *triangle(mesh, t).get((k + 1) % 3)?;
+    // The side of `t` that leaves `b`.
+    let (mut t, mut k) = (t, (k + 1) % 3);
+    for _ in 0..=near.len() {
+        let tri = triangle(mesh, t);
+        let c = *tri.get((k + 1) % 3)?;
+        let u = near.get(t as usize)?.get(k).copied()?;
+        if at(of, u) != g {
+            return Some(c.0);
+        }
+        // `u` holds the side from `c` to `b`; the side after it leaves `b`.
+        let next = triangle(mesh, u);
+        let j = (0..3).find(|&j| next.get(j) == Some(&c) && next.get((j + 1) % 3) == Some(&b))?;
+        (t, k) = (u, (j + 1) % 3);
+    }
+    None
 }
 
 fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {

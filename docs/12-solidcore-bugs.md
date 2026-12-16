@@ -4013,3 +4013,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refuses too ("a wall of 1.5 mm does not fit") and the reduced body from 0.63 up; it builds 0.05-0.62 as the pin (row PF4621). Recorded beyond the pin as row PF4736 (X).
 - Evidence: research 88, "PF4621 as built (12-16, area-sc911-g27-3)".
 - Seen: pin a10f65bfd5.
+
+### `thread-groove-arcs-not-helix-volume`
+
+**A modelled thread's groove is swept by the pin as walls of 16 rational-quadratic arcs per turn, not as helices. Where a chamfer leaves the stock at a radius with a height that is not a whole number of pitches, the threaded body's volume is off the closed form, by an amount that depends on the groove's phase.**
+
+- Input: SolidCraft's `revolve-360-cut.sc` (sc-911 G12 [67], `a_whole_turn_revolve_cut_from_a_whole_turn_revolve_body_builds`). Thread1 is M27 x 3, modelled, with no class and `tip: start`, on the flange (radius 13, z 0 to 12, kept as drawn under the basic major radius 13.5). Its start is chamfered at 45 degrees from r_f = 13.5 - 17H/24, and the basic groove is swept 6 turns from z = -3 (`scx-make` test `thread_chamfered_start`).
+- Truth: a screw sweep of a section that lies in a plane through the axis takes the share w(r)/P of every circle it crosses. The removed volume is therefore 2 pi/P times the integral of r w(r) h(r) dr, with h(r) the stock's height at r. After Thread1 the body holds 13955.215819726393. The polynomial antiderivative and `thread_cov.py`'s helix integration agree on this to 1e-12.
+- solidcore (pin 45f4a1dfd5): the groove walls are rational quadratics, 16 arcs per turn.
+  - Integrated exactly by `thread_cov.py`'s method for 017, they give 13955.215802054568.
+  - The pin's own body after Thread1 measures 13955.215802037379. That is 1.7e-8 from the arcs value and 1.769e-5 under the closed form.
+  - The design's final volume differs by the same amount, 1.768e-5: the pin gives 8854.30886576782 and scx gives 8854.308883448. The later features add nothing to the gap.
+- scx: its screw is exact, and its body after Thread1 measures 13955.215819697114, 2.9e-8 from the closed form (the same as Revolve1 measures from its own closed form, 3.1e-8).
+- Row: PF4798 (X).

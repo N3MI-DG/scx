@@ -456,6 +456,67 @@ fn a_fold_not_exactly_in_its_hosts_plane_is_refused() {
     );
 }
 
+/// A 4 x 4 x 1 block with a square pit in its top, turned 45 deg, corners (2, 0), (3, 1),
+/// (2, 2), (1, 1) and its apex (2, 1, 0.5): the pit's corner (2, 0, 1) lies on the top's
+/// front edge, so the top meets itself there, two of its wedges between the pit and the
+/// front wall. As in the pin's grouping (`faceted::build`, PF4704) the top is one face,
+/// whatever order its triangles grow in, its loop turning through each wedge at that corner:
+/// 10 faces (top, bottom, 4 walls, 4 pit sides), volume 16 - 2 x 0.5 / 3.
+#[test]
+fn a_face_that_meets_itself_at_a_corner_is_one_face() {
+    let top = |x: f64, y: f64| p(x, y, 1.0);
+    let apex = p(2.0, 1.0, 0.5);
+    let tops = [
+        [top(0.0, 0.0), top(2.0, 0.0), top(1.0, 1.0)],
+        [top(0.0, 0.0), top(1.0, 1.0), top(0.0, 4.0)],
+        [top(1.0, 1.0), top(2.0, 2.0), top(0.0, 4.0)],
+        [top(2.0, 2.0), top(4.0, 4.0), top(0.0, 4.0)],
+        [top(2.0, 2.0), top(3.0, 1.0), top(4.0, 4.0)],
+        [top(3.0, 1.0), top(4.0, 0.0), top(4.0, 4.0)],
+        [top(3.0, 1.0), top(2.0, 0.0), top(4.0, 0.0)],
+    ];
+    let pit = [
+        [top(1.0, 1.0), top(2.0, 0.0), apex],
+        [top(2.0, 0.0), top(3.0, 1.0), apex],
+        [top(3.0, 1.0), top(2.0, 2.0), apex],
+        [top(2.0, 2.0), top(1.0, 1.0), apex],
+    ];
+    let front = [
+        [p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0), top(2.0, 0.0)],
+        [p(0.0, 0.0, 0.0), top(2.0, 0.0), top(0.0, 0.0)],
+        [p(4.0, 0.0, 0.0), top(4.0, 0.0), top(2.0, 0.0)],
+    ];
+    // The bottom and the other three walls, from the block's own faces.
+    let block = cuboid(p(0.0, 0.0, 0.0), p(4.0, 4.0, 1.0), 1, true);
+    for first_wedge_last in [false, true] {
+        let mut soup: Vec<[Point3; 3]> = Vec::new();
+        soup.extend(tops);
+        if first_wedge_last {
+            soup.rotate_left(1);
+        }
+        soup.extend(pit);
+        soup.extend(front);
+        soup.extend(&block[..2]);
+        soup.extend(&block[6..]);
+        let m = mesh(&soup);
+        let f = run(&m, 0.05, &Settings::new()).unwrap();
+        assert_eq!(
+            f.made.body.faces().len(),
+            10,
+            "first wedge last {first_wedge_last}"
+        );
+        let truth = 16.0 - 2.0 * 0.5 / 3.0;
+        let v = volume(&f.made.body);
+        assert!(
+            (v - truth).abs() <= 1e-9 * truth,
+            "volume {v}, truth {truth}"
+        );
+        assert_vertices_on(&m, &f.made.body);
+        assert_sources_cover(&f, soup.len());
+        proven(&f);
+    }
+}
+
 /// Row KC-8: [`mesh_boolean`] (SolidCraft's `faceted_boolean`): a block less, and with, a mesh
 /// cube over its corner, by the closed-form volumes; each tool face reads back to the mesh
 /// triangles it stands for.
