@@ -72,7 +72,9 @@
 //!    lies in the material the draft adds or takes away.
 //!
 //! The refusal names both faces and carries a certified lower bound on the angle at which
-//! `D`'s new surface first reaches `g`'s box (`clear`), when one is proved. The pin tested
+//! `D`'s new surface first reaches `g`'s box (`clear`), when one is proved, and, read only
+//! once the refusal is certain, the pin's point of `g` in the band with how far it reaches
+//! past the new surface ([`CutThrough`]: `g`'s vertices and 17 points along each edge). The pin tested
 //! 17 points per edge of every face; the work here is one surface intersection per pair whose
 //! boxes meet plus one curve-surface intersection per edge of the two faces.
 //!
@@ -243,6 +245,10 @@ pub enum DraftRefusal {
         /// A certified lower bound on the `|angle|` at which the new surface first reaches
         /// `hole`'s box, when proved: every smaller draft keeps clear of `hole`.
         clear: Option<f64>,
+        /// A point of `hole` in the band over `face` and how far it reaches past the new
+        /// surface ([`CutThrough`], the pin's `drafted_through`), when one of `hole`'s
+        /// vertices or edge points lies there; `None` when the surfaces meet between them.
+        through: Option<CutThrough>,
     },
     /// The drafted face's new surface passes `wall`, a kept cylinder or cone it crossed at
     /// `vertex` (a notch through the rim it bounds, passed leaning in or left inside the top
@@ -260,6 +266,25 @@ pub enum DraftRefusal {
         clear: f64,
     },
 }
+
+/// A point of the face a draft breaks into ([`DraftRefusal::BreaksThrough`]) that lies
+/// strictly between the drafted face's old and new surfaces, with its foot on the old surface
+/// inside the drafted face (off its edges), and how far past the new surface it lies: the face
+/// reaches at least that far into the material the draft adds or takes away. The pin's
+/// `DraftedThrough` (solidcore-offset `offset::draft::drafted_through`, #19686), which names a
+/// hole's wall near the side by such a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutThrough {
+    /// The point: a vertex of the face, or one of [`THROUGH_POINTS`] points along one of its
+    /// edges.
+    pub at: Point3,
+    /// Its distance past the drafted face's new surface, mm, the deepest of those tried.
+    pub depth: f64,
+}
+
+/// How many points along each edge of a face a draft breaks into are tried for its
+/// [`CutThrough`] (ends included): the pin's `THROUGH_POINTS`.
+pub const THROUGH_POINTS: usize = 17;
 
 /// Valid drafts this build cannot do.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1392,28 +1417,88 @@ fn break_through(
             }
             work.stop.check().map_err(|_| LocalError::Stopped)?;
             let gbox = g.bounding_box();
-            let refuse = || -> LocalError {
-                let clear = gbox.and_then(|b| clear_angle(&mv, &b, angle));
-                DraftRefusal::BreaksThrough {
-                    face: d,
-                    hole: gid,
-                    clear,
-                }
-                .into()
-            };
             let meet = match (dbox, gbox) {
                 (Some(a), Some(b)) => a.intersect(b).is_some(),
                 _ => true,
             };
-            if meet && sections_meet(&mut work, d, gid)? {
-                return Err(refuse());
-            }
-            if in_band(&mut work, d, &old_surface, signs, gid, &verts, caps)? {
-                return Err(refuse());
+            if (meet && sections_meet(&mut work, d, gid)?)
+                || in_band(&mut work, d, &old_surface, signs, gid, &verts, caps)?
+            {
+                // the refusal's point, read only once it is certain (no work on a draft that
+                // builds)
+                let through = cut_through(&mut work, old, d, &old_surface, signs, gid)?;
+                let clear = gbox.and_then(|b| clear_angle(&mv, &b, angle));
+                return Err(DraftRefusal::BreaksThrough {
+                    face: d,
+                    hole: gid,
+                    clear,
+                    through,
+                }
+                .into());
             }
         }
     }
     Ok(work.calls)
+}
+
+/// The pin's `drafted_through` for the refused pair: of `g`'s vertices and
+/// [`THROUGH_POINTS`] points along each of its edges (in the replaced body `work.body`), the
+/// one deepest past `d`'s new surface among those strictly between its old surface `old` and
+/// its new one (each beyond the crossing resolution) whose foot on the old surface lies inside
+/// `d`'s old face, off its edges. `signs` turn each surface's natural normal outward.
+fn cut_through(
+    work: &mut Work<'_, '_>,
+    before: &Brep,
+    d: FaceId,
+    old: &Surface,
+    signs: (f64, f64),
+    g: FaceId,
+) -> Result<Option<CutThrough>, LocalError> {
+    let body = work.body;
+    let gf = body.face(g).ok_or(LocalRefusal::NoFace(g))?;
+    let mut points: Vec<Point3> = gf.uses().map(|u| u.start().point()).collect();
+    let edges: BTreeSet<_> = gf.uses().map(|u| u.edge().id()).collect();
+    for e in edges {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            continue;
+        };
+        let (t0, t1) = (interval.min(), interval.max());
+        points.extend((0..THROUGH_POINTS).map(|i| {
+            let s = i as f64 / (THROUGH_POINTS - 1) as f64;
+            curve.point(t0 + (t1 - t0) * s)
+        }));
+    }
+    let new = body
+        .face(d)
+        .ok_or(LocalRefusal::NoFace(d))?
+        .surface()
+        .clone();
+    let was = before.face(d).ok_or(LocalRefusal::NoFace(d))?;
+    let tol = work.tol;
+    let mut deepest: Option<CutThrough> = None;
+    for q in points {
+        let side = |work: &mut Work<'_, '_>, s: &Surface, sign: f64| {
+            let (uv, _) = work.foot(s, q)?;
+            let n = s
+                .normal(uv, [Approach::Above; 2])
+                .map_or(Vec3::new(0.0, 0.0, 0.0), UnitVec3::as_vec);
+            Ok::<(f64, Point2), LocalError>(((q - s.point(uv)).dot(n) * sign, uv))
+        };
+        let (a, uv) = side(work, old, signs.0)?;
+        let (b, _) = side(work, &new, signs.1)?;
+        let between = (a < -tol && b > tol) || (a > tol && b < -tol);
+        if !between || deepest.is_some_and(|w| b.abs() <= w.depth) {
+            continue;
+        }
+        if matches!(was.contains_uv(uv), Some(UvSide::Inside)) {
+            deepest = Some(CutThrough {
+                at: q,
+                depth: b.abs(),
+            });
+        }
+    }
+    Ok(deepest)
 }
 
 /// The vertices of the face's loops.

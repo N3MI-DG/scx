@@ -690,6 +690,7 @@ fn a_draft_through_a_hole_near_the_side_is_refused() {
         face,
         hole: g,
         clear,
+        through,
     } = refusal(draft(&h.body, &[side], &floor(), up(), 30.0 * DEG))
     else {
         panic!("not a break-through");
@@ -698,12 +699,103 @@ fn a_draft_through_a_hole_near_the_side_is_refused() {
     let clear = clear.unwrap();
     let truth = fmath::atan(0.1_f64);
     assert!(clear <= truth && clear > truth - 1e-6, "{clear} {truth}");
+    // the pin's point of the hole in the band (`drafted_through`, #19686): on the hole's
+    // wall, below the top (its foot on the side, off the side's edges), past the drafted
+    // plane through (40, 0, 0) with outward normal (cos 30, 0, sin 30) by the depth given,
+    // and no deeper than the wall reaches, at (38, 20, 20)
+    let t = through.expect("a point of the hole in the band");
+    let (c, sn) = (fmath::cos(30.0 * DEG), fmath::sin(30.0 * DEG));
+    let past = (t.at.x - 40.0) * c + t.at.z * sn;
+    assert!(
+        (fmath::hypot(t.at.x - 37.0, t.at.y - 20.0) - 1.0).abs() < 1e-9 && t.at.z < 20.0,
+        "{t:?}"
+    );
+    assert!(
+        (t.depth - past).abs() < 1e-9 && t.depth > 0.0 && t.depth <= 20.0 * sn - 2.0 * c,
+        "{t:?}"
+    );
     let t = 5.0 * DEG;
     let want = 32000.0 - PI * 20.0 - 8000.0 * fmath::tan(t);
     let done = drafted(&h.body, &[side], &floor(), up(), t, want);
     // at 5 degrees the side's box (x from 40 - 20 tan 5) misses the hole's (x to 38), so
     // the check adds no section to the replacement's own work; no point sampling
     assert!(done.report.work > 0);
+}
+
+/// SolidCraft's `a_draft_that_would_cut_through_a_hole_near_the_side_is_refused_naming_it`
+/// (the pin's #19686): a 2400 x 1600 x 1000 block centred on the z axis with a blind hole r 95
+/// from the top, 500 deep, its wall `wall` from the side x = 1200, and the four sides drafted
+/// 3 degrees about the base. The side leans in by 1000 tan 3 = 52.4 at the top, so for the
+/// issue's 0.00002 wall and for a 10 one the hole is cut through: refused, naming the side,
+/// a face of the hole and a point of it in the band with how far it reaches past the drafted
+/// side (the app words its refusal by that point and depth). A 60 wall stays clear and builds
+/// the drafted block less the whole hole: `h (a b - k h (a + b) + 4 k^2 h^2 / 3)` with
+/// `k = tan 3`, less `pi 95^2 500`.
+#[test]
+fn a_draft_through_a_blind_hole_near_the_side_names_a_point_of_it() {
+    let (a, b, h, r, depth) = (2400.0, 1600.0, 1000.0, 95.0, 500.0);
+    let holed = |wall: f64| {
+        let block = block_at([-a / 2.0, -b / 2.0, 0.0], [a, b, h]);
+        let at = Frame::new(
+            Point3::new(a / 2.0 - r - wall, 0.0, h - depth),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let pin =
+            scx_make::cylinder(&at, mm(r), mm(depth), &mut PlainCx::new().cx(&doc())).unwrap();
+        with_cx(|cx| boolean(&block.body, &pin.body, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    // the four sides, by their flat boxes; the +x one first
+    let sides = |body: &Brep| -> Vec<FaceId> {
+        let flat = |lo: f64, hi: f64, at: f64| (lo - at).abs() < 1e-3 && (hi - at).abs() < 1e-3;
+        let mut out = Vec::new();
+        for (axis, at) in [(0, a / 2.0), (0, -a / 2.0), (1, b / 2.0), (1, -b / 2.0)] {
+            let f = body
+                .faces()
+                .find(|f| {
+                    let bb = f.bounding_box().unwrap();
+                    let c = |p: Point3| if axis == 0 { p.x } else { p.y };
+                    flat(c(bb.min()), c(bb.max()), at)
+                })
+                .unwrap();
+            out.push(f.id());
+        }
+        out
+    };
+    let t = 3.0 * DEG;
+    let (sn, c) = fmath::sin_cos(t);
+    for wall in [0.00002, 10.0] {
+        let body = holed(wall);
+        let faces = sides(&body);
+        let DraftRefusal::BreaksThrough { face, through, .. } =
+            refusal(draft(&body, &faces, &floor(), up(), t))
+        else {
+            panic!("wall {wall}: not a break-through");
+        };
+        assert_eq!(face, faces[0], "wall {wall}: the +x side");
+        // a point of the hole (its wall r 95 or its floor z 500), its foot on the side off the
+        // side's edges (below the top), past the drafted side through (1200, 0, 0) with
+        // outward normal (cos 3, 0, sin 3) by the depth given
+        let p = through.expect("a point of the hole in the band");
+        let off_axis = fmath::hypot(p.at.x - (a / 2.0 - r - wall), p.at.y);
+        assert!(
+            ((off_axis - r).abs() < 1e-6 || (p.at.z - (h - depth)).abs() < 1e-6) && p.at.z < h,
+            "wall {wall}: {p:?}"
+        );
+        let past = (p.at.x - a / 2.0) * c + p.at.z * sn;
+        assert!(
+            (p.depth - past).abs() < 1e-6 && p.depth > 0.0,
+            "wall {wall}: {p:?}"
+        );
+    }
+    let k = fmath::tan(t);
+    let block = h * (a * b - k * h * (a + b) + 4.0 * k * k * h * h / 3.0);
+    let body = holed(60.0);
+    let faces = sides(&body);
+    drafted(&body, &faces, &floor(), up(), t, block - PI * r * r * depth);
 }
 
 /// A pocket 5 deep into the side x = 40 (y 15..25, z 5..15): its faces share the side's
@@ -1020,12 +1112,18 @@ fn a_draft_through_a_nurbs_walled_hole_is_refused_naming_both() {
         face,
         hole: g,
         clear,
+        through,
     } = refusal(draft(&body, &[side], &floor(), up(), 30.0 * DEG))
     else {
         panic!("not a break-through");
     };
     assert_eq!(face, side);
     assert!(walls.contains(&g), "{g:?}");
+    // the wall's vertical edges reach past the drafted side below the top: a point named
+    assert!(
+        through.is_some_and(|t| t.depth > 0.0 && t.at.z < 20.0),
+        "{through:?}"
+    );
     assert!(matches!(body.face(g).unwrap().surface(), Surface::Nurbs(_)));
     // the bound is for the named wall's box: the side first reaches it at its largest x
     // (38 for the y walls and the near wall, 36 for the far one), z = 20
@@ -1112,12 +1210,18 @@ fn a_draft_through_a_nurbs_hole_under_a_nurbs_top_is_refused_naming_both() {
         face,
         hole: g,
         clear,
+        through,
     } = refusal(draft(&body, &[side], &floor(), up(), 30.0 * DEG))
     else {
         panic!("not a break-through");
     };
     assert_eq!(face, side);
     assert!(walls.contains(&g), "{g:?}");
+    // the wall's vertical edges reach past the drafted side below the top: a point named
+    assert!(
+        through.is_some_and(|t| t.depth > 0.0 && t.at.z < 20.0),
+        "{through:?}"
+    );
     let near_x = body
         .face(g)
         .unwrap()

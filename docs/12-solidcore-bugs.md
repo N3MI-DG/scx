@@ -3938,3 +3938,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds it (row PF4687): the region kept in the torus's convex hull, whose disc is the top face (`scx-blend` `apex_round_past_rim`). Recorded beyond the pin as row PF4688 (X).
 - Evidence: research 88, "PF4687 as built (area-bl16-user-1)".
 - Seen: pin a10f65bfd5.
+
+### `rim-edges-reads-past-four-fin-edge`
+
+**Asked for the outline of a face set where an edge is used twice by the set and also met by faces outside it (a four-fin, non-manifold edge), the pin drops that edge from the rim and returns an outline that reads past it silently.**
+
+- Input: four fins meeting on one edge; two of them form the face set, the other two lie outside it (`scx-make` test `outline_cuts_rims::a_rim_edge_with_two_faces_across_it_is_not_manifold`).
+- Truth: the set's boundary at that edge is not a manifold rim (two outside faces meet it), so no single outline is defined there; the operation should say so.
+- solidcore (pin a10f65bfd5): `measure::rim_edges` keeps only edges with `on_set == 1`; this edge has `on_set == 2`, so it is not on the rim and the outline call returns an empty cut list with no refusal.
+- scx: takes the pin's `on_set == 1` rule for ordinary edges (row PF4628, so a sheet's free edge is on the rim and is refused as OneSided), but keeps an edge used more than once by the set that an outside face also meets on the rim, and refuses it as NonManifold (`scx-bodyq` `rim_edges`).
+- Evidence: research 88, "PF4628 sc-911 G35 part b, slice 1 as built (12-16, area-sc911-g35b-1)".
+- Seen: pin a10f65bfd5.

@@ -130522,6 +130522,14 @@ Unit move 5 (research 106 B.4) starts with an audit: which of the pin's rule-onl
 - `calc_nx2_vert_fillet_x_fillet`, named in PF4376, is dead code in the pin (ledger not-needed); the pin's turn mitre there is the session's ordinary nx2 corner.
 - Kept from scx: the crease B \ W route where its conditions hold, the corner ball and law corners, `Blend::exact()` and the closed forms, the setback fill (already the pin's).
 - retries: none. slow-downs: none (no code). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4628 sc-911 G35 part b, slice 1 as built (12-16, area-sc911-g35b-1): a sheet's free edge is on the rim
+
+- SolidCraft's `a_free_edge_across_the_contour_is_refused_with_its_cause` dimensions the sphere face of a ball on a boss copied out as a sheet. Its rim circle is a free edge. The pin's `rim_edges` (ops measure.rs) keeps an edge a face of the set uses exactly once (`on_set == 1`), so the free edge is on the rim and `across` refuses it ("a rim edge without exactly one face across it"). scx's `scx_bodyq::rim_edges` kept only edges with a set face and an outside face, so the free edge was dropped, no cut was made and the dimension read a whole turn (0, 2 pi).
+- Port: `rim_edges` counts the set's uses of each edge and keeps those used once, as the pin does, so `outline_cuts` now reaches `BodyqRefusal::OneSided` from a body. Solids are unchanged (every edge two uses).
+- Kept past the pin: an edge the set uses twice that faces outside it also meet (the four-fin line of contact in scx-make `outline_cuts_rims::a_rim_edge_with_two_faces_across_it_is_not_manifold`) stays on the rim, so it is refused as `NonManifold`. The pin's `on_set == 1` leaves it off and reads past it (`Ok([])` on that body), a silent answer; the refusal is the more correct one. Candidate docs/12 entry for main.
+- Test: scx-bodyq `outline_cuts::an_outline_across_a_sheets_free_edge_is_one_sided` (a square sheet: its four free edges are the rim; a line across one is OneSided naming it). The old note that OneSided could not be reached is removed.
+- SolidCraft adapter: the test also wants the pin's wording; `Body::outline_cuts` maps OneSided and NonManifold to it (coord swap-time doc, sc-911 G35).
+- Pin functions: ops `measure::rim_edges`, `measure::Body::rim_edges` (ported; were duplicate). retries: none. slow-downs: none (one count per edge use, as before). sampled: none.
 
 ## PF4721 slice 1 as built (12-16, area-move-hlr-1): the pin's grazing roots and the run-inside rescue (unit move 1, HLR visibility)
 
@@ -130550,3 +130558,68 @@ The traced branches had kept within half the zone. A line dropped onto a sphere 
 - The pcurve writer's `unturned`, the pin's pole junction "one period less" (`eval/pcurve.rs` `close`): a pole pass of exactly half a turn rounds to a whole turn in `whole`. A loop that wound by that turn had its pass made a point, which left it open by half a turn. Now the pass turns `w` periods less: the other half way round, or a point where nothing is left. Test: scx-brep `pcurve::half_a_cone_round_its_apex_closes_with_a_half_turn_pole_pass`. On SolidCraft's apex hole (cone r 5 h 10 less the hole tool clipped by the cone), the merged cone face's lune hole now closes in uv and the build gets past `pinch::nest`.
 - Still open on the apex hole, and left for the next slice: `build::one_loop`. The lune hole and the cone face's outer loop meet only at the apex. In uv they meet at different places along the pole's line, so the gap test reads them as meeting "only in space" and moves the hole, clockwise, to a face of its own. That face's boundary is unbounded (`Boundary::made` has no window on a cone), and `pinch::supported` refuses with `Defect(Build)` (reported as `Unsupported(Nurbs AfterFoot)`). The pin closes pole junctions freely (`close`, the free turns at each pole). The join at a pole vertex should splice the hole in at the outer loop's pole pass, each pole use turning to its neighbours.
 - retries: none. slow-downs: none (one more segment in place of a point on a rare path; one box per sphere normal check). sampled: none. pin-shape: none. forgone: none. solidcore bugs: none.
+## sc-911 G35c as built (12-16, area-sc911-g35c-1): a draft's break-through names its point; a sheet's net sense
+
+Two SolidCraft singles of gate 911 needed scx changes. The others in the part are SolidCraft-side
+(coord swap-time notes, "sc-911 G35c").
+
+1. **[152] `a_draft_that_would_cut_through_a_hole_near_the_side_is_refused_naming_it`.** scx
+   already refused the draft as `DraftRefusal::BreaksThrough`, naming the drafted side and the
+   hole's face. SolidCraft's message (the pin's #19686) also names a point of the hole and how
+   far it reaches past the drafted side. That is the pin's `drafted_through` witness: the face's
+   vertices and 17 points along each edge, kept where the point lies strictly between the old
+   and the new surface (both distances past the tolerance, opposite signs), with its foot on the
+   old face inside its trim. The deepest distance past the new surface wins. **Port:**
+   `BreaksThrough::through: Option<CutThrough>` (`at`, `depth`). It is read by `cut_through`
+   only after the refusal is certain, so a draft that builds does no extra work. `None` is left
+   for a break-through proved by the sections alone with no sampled point in the band. Tests:
+   the existing hole test checks the point is on the hole's wall and its depth is the distance
+   past the drafted plane. A new test uses SolidCraft's geometry (a 2400 x 1600 x 1000 block with
+   a blind hole r 95, the four sides drafted 3 degrees): walls 0.00002 and 10 are refused with a
+   point, and wall 60 builds to the closed-form volume.
+2. **[164] `an_extruded_cubic_reads_its_net_counts_knots_and_points`.** `surface_net` gave
+   `same_sense: None` for a sheet's face (both sides of one shell). The pin's
+   `face_surface_net` reads the first shell use's sense, so a sheet's face has one. **Fix:** a
+   sheet's face (no material on either side) gives `Some(true)`, its sense being the natural one
+   by definition; a face bounding material keeps its side's sense, and a face with material on
+   both sides stays `None`. The net-edit sheet test now asserts `Some(true)`.
+
+## PF4684 as built (12-16, area-sc911-captip-1)
+
+SolidCraft's `an_overall_size_reads_to_the_tangent_of_a_spherical_cap` (a sphere r 10 cut 3 from its centre by a box)
+centres a drawing view on the cap's display mesh. Under `Proofs::Prove` scx's mesh reached 13.987 (0.0128 short of the
+tip; the view's centre 0.0064 off): `curved::lattice` laid a round face's proved points on staggered rows, and no row
+passed the tip. The pin (a10f65bfd5) reaches the tip exactly in both orientations: a cap across the sphere's seam
+through the seam edge's middle sample, a cap beside the seam through its middle division lines (`mesher::division`,
+`cutgrid::cut_grid`). scx's display arms (Defer, Sample) already seeded round faces with the pin's division lines
+(`curved::division_grid`, PF4487) and reached it.
+
+Route evaluation (route rule 12-16):
+- (A) sample the surface's seam line inside a face that crosses it, as the pin's seam edge is sampled. Not built: it
+  reaches only the cap across the seam; the cap beside the seam (no seam in it) still misses under Prove, where the
+  pin reaches it by its division lines. Loses on correctness, so it was not taken to cost.
+- (B) the proved mesh seeds a sphere face with the pin's division lines too (`lattice`: the `Kind::Round`
+  division arm takes a sphere without a display cap). Reaches the tip in both orientations and all three modes. Kept.
+  Every proved sphere mesh changes (its seeds only: every triangle is still refined to the proved bound).
+  A proved torus keeps the staggered rows: seeding it too (the first CI run) failed a horn torus's refinement
+  (`curved::every_primitive_is_closed_on_its_surfaces_and_within_the_chord`), took a ring torus to the pin's 2,048
+  triangles over scx's 1,600 (`a_torus_is_meshed_for_the_turn_of_its_normal`, PF1697) and broke placement
+  invariance (`truth::a_placed_body_meshes_like_the_original_moved`). A torus needs no tip, so it was not pursued.
+
+Cost (op only, `display_plan` under Prove, instructions:u on one pinned core, (10 calls - 0 calls)/10, best of 3,
+debug-assertions off; pin `solidcore_tess::plan` + evaluate, one call per process minus a body-only run, release):
+
+| case | scx Prove base | scx Prove head | scx Sample | pin |
+| cap across the seam, chord 0.0285 (SolidCraft's) | 9.26M, 1106 tris | 21.64M, 1862 tris | 24.31M | 123.05M, 4294 tris |
+| cap across the seam, chord 0.0191 | 16.43M, 1796 tris | 25.04M, 1942 tris | - | 131.09M, 4592 tris |
+| cap beside the seam, chord 0.0191 | 16.43M, 1796 tris | 25.78M, 1942 tris | - | 75.35M, 2686 tris |
+
+Slow-down: Prove up 1.5-2.3x on a sphere's faces, still 0.18-0.34x the pin. Prove-path perf with a
+sampled path present is tier L (12-13): a Q/L row is asked for. `// perf:` comment at the site.
+
+Test: `display_plan::a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam` (both caps, Prove/Defer/Sample, tip to
+1e-9); testkit `sphere_cap_across_seam` (the sphere's seam through the cap's tip). `scx-mesh` quadrics
+`the_mesh_is_within_its_chord_of_the_made_body_to_a_tenth_of_a_micron`: its sphere's new mesh sags 0.0099912 at chord
+0.01, but a bound read to 1e-4 came out 0.010063 over 0.009966; a reading over the chord is now taken again at 1e-8.
+- retries: none. slow-downs: as above. sampled: none (seeds only; Prove still refines to its proved bound).
+  pin-shape: none. solidcore bugs: none. forgone: none (route A set aside on correctness, not for the pin's route).
