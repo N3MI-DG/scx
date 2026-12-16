@@ -133169,3 +133169,14 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-sh
 
 retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
 offset-parted-ball-face-refused. pin-shape: none. forgone: none.
+
+## PF4894 as built (12-16, area-cubic-cross-1): crossings of two Bezier curves, certified
+
+`scx_planar::crossings` no longer answers `Pending::BezierPair` for two Beziers or a Bezier and a flat conic arc: `cross::pair` isolates them on both parameters at once, `G(s, t) = W_b(t) N_a(s) - W_a(s) N_b(t)`.
+- Exact shared ends are exact meets (multiplicity 1 at a corner, 2 at a tangent end, exact when the two end curvatures are certified different).
+- Shared stretches (polynomial pairs): each curve's ends located on the other by halving plus Gauss-Newton, then the candidate restrictions compared, lower degree raised: control points within the resolution make every point of the stretch within it of both (an `Overlap`).
+- Pairs of ranges: dropped when the control-point boxes are apart or the Krawczyk operator over the pair widened by an eighth misses it; one simple crossing, narrowed by the operator, when it lies inside. Leaves (both images within the resolution) joined to an exact meet or a stretch belong to it; any other group of leaves (a touch inside both ranges, a near miss closer than the resolution) is `Undecided` for now.
+- Two Beziers with all control points exactly on one line stay `Pending::BezierPair` (two parametrisations of one segment differ; the restriction compare cannot see their stretch). Two flat conics stay `Pending::FlatPair`.
+- Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
+- Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
+- Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.
