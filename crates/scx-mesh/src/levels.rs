@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0. Ported from solidcore at
 // 08ddd4cd09, `solidcore-tess` `simplify.rs`: `make_levels`, `levels_from_indexed_facets`
 // and `Collapser::level`; at ba1011fe0d, `Level::smoothed` and `root` (#27399).
-// Changes: the simplifier is [`reduce`] (its guards, exact crossing test and input-only
-// positions), not the pin's own collapser; the level's error is the certified
+// Changes: the simplifier is [`reduce`](fn@crate::reduce)'s (its guards and exact crossing test), not the pin's
+// own collapser, though it places each merged vertex as the pin's `Collapser::target` does
+// and runs once through all the targets as `make_levels` does (row PF4657, from 1d20f9686b);
+// the level's error is the certified
 // [`mesh_hausdorff`] bound, not the pin's sampled distance, and is `None` when the proof
 // ends unproven; the pin's silent leaving out of a bad triangle is a typed refusal; the
 // weld is [`weld`], which numbers vertices by first corner in facet order. `smoothed` reads
@@ -12,9 +14,11 @@
 //! Display levels of detail ([`levels`]).
 //!
 //! One mesh is reduced once, in turn, to each of a descending list of target triangle
-//! counts, and a copy kept at each. A level is made from the one before it (one run of
-//! [`reduce`]'s collapses, not a restart from the full mesh), so the work is that of the
-//! finest target plus the steps between. A level that is not at least a fifth smaller than
+//! counts, and a copy kept at each: one run of [`reduce`](fn@crate::reduce)'s collapses goes on from each level
+//! to the next, its quadrics still the original's planes, so the work is that of the
+//! coarsest target. Each merged vertex goes to the point of least summed squared distance
+//! to its planes (the pin's placement), so a curved surface keeps its volume rather than
+//! shrinking onto its chords. A level that is not at least a fifth smaller than
 //! the one before it, or a target not below the mesh so far, is not a level, and the
 //! first such stop ends the list: the pin's rule. Each level states how far it lies from
 //! the original mesh, both ways, by [`mesh_hausdorff`] enclosed to `within`, and never less
@@ -29,7 +33,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use crate::distance::{Aim, Proof, mesh_hausdorff};
 use crate::error::{Corner, MeshError, MeshRefusal};
 use crate::mesh::{TriMesh, TriangleId};
-use crate::reduce::{Report, Target, reduce};
+use crate::reduce::{Collapser, Report};
 use crate::weld::{Weld, weld};
 
 /// Most triangles [`levels`] takes (more is [`MeshRefusal::TooManyTriangles`]): the
@@ -39,8 +43,8 @@ pub const MAX_LEVEL_TRIANGLES: usize = 50_000_000;
 /// One level of detail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
-    /// The reduced mesh: the original's positions that remain, and the triangles that
-    /// remain.
+    /// The reduced mesh: the remaining vertices, at their merged places, and the triangles
+    /// that remain.
     pub mesh: TriMesh,
     /// A certified upper bound on the Hausdorff distance between the original and this
     /// level, never below a finer level's; `None` with [`Report::Nothing`] or when the proof ends
@@ -48,13 +52,13 @@ pub struct Level {
     pub deviation: Option<Length>,
 }
 
-/// The levels of `mesh`, one per target of `targets` (largest first) that [`reduce`]
+/// The levels of `mesh`, one per target of `targets` (largest first) that the reduction
 /// reaches (see the module), each with, under [`Report::Deviation`], its deviation from
 /// `mesh` enclosed to `within`.
 /// The result is empty when no target is below the mesh, or when the first would not make
 /// a level a fifth smaller.
 ///
-/// Charges `budget` as [`reduce`] and [`mesh_hausdorff`] do, and polls `stop`.
+/// Charges `budget` as [`reduce`](fn@crate::reduce) and [`mesh_hausdorff`] do, and polls `stop`.
 ///
 /// # Errors
 ///
@@ -91,27 +95,23 @@ pub fn levels(
     let mut out: Vec<Level> = Vec::new();
     let mut previous = count;
     let mut bound = Length::ZERO;
+    let mut collapser = Collapser::new(mesh)?;
     for &target in targets {
         if target >= previous {
             continue;
         }
-        let reduced = reduce(
-            out.last().map_or(mesh, |level| &level.mesh),
-            None,
-            // The pin's `collapse_to`: a level has at most its target's triangles.
-            Target::AtMost(target),
-            Report::Nothing,
-            budget,
-            stop,
-        )?
-        .mesh;
-        let remaining = reduced.triangles().len();
+        // The pin's `collapse_to`: a level has at most its target's triangles.
+        let remaining = collapser.collapse_to(target, budget, stop)?;
         if remaining * 5 > previous * 4 {
             break;
         }
         previous = remaining;
+        let reduced = collapser.mesh()?;
         let deviation = match within {
             None => None,
+            // perf: the certified bound is most of a level's cost, and more with vertices
+            // moved off the input (100-segment sphere, three levels: 39.6G -> 59.8G
+            // instructions; the pin's whole sampled op is 1.25G). PF4657 hand-back.
             Some(w) => match mesh_hausdorff(mesh, &reduced, Aim::Within(w), budget, stop)? {
                 Proof::Proven { deviation, .. } => {
                     bound = bound.max(deviation);

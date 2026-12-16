@@ -28851,7 +28851,7 @@ cad_geom::simplify::nearest::finite	cad-geom	simplify/nearest.rs	186	5	tess	not-
 cad_geom::simplify::nearest::closest_on_triangle	cad-geom	simplify/nearest.rs	193	41	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	the pin measures a level's error by closest points; scx certifies a Hausdorff bound
 cad_geom::simplify::levels	cad-geom	simplify.rs	63	3	tess	replaced	direct call of `make_levels` (forwarder: no logic of its own)	JUDGED	R5	
 cad_geom::simplify::levels_from_indexed_facets	cad-geom	simplify.rs	70	7	tess	ported	scx_mesh::levels::levels_from_indexed_facets	JUDGED	R10-T	facet-order weld (scx_mesh::weld numbers vertices by first corner) then levels; a bad facet is a typed refusal where the pin leaves it out. PT42a
-cad_geom::simplify::make_levels	cad-geom	simplify.rs	84	45	tess	ported	scx_mesh::levels::levels	JUDGED	R10-T	one reduce per descending target from the previous level, a level under a fifth smaller ends the list, 50M cap, deviation by mesh_hausdorff never below a finer level. PT42a; changed at pin 1d20f9686b (repin-c6): port of the old behaviour, #32739; area-sc911-geom-1 (12-15, PF4607): ported: each level collapses while more than its target remain (Target::AtMost, the pin's collapse_to), so a level has at most its target's triangles
+cad_geom::simplify::make_levels	cad-geom	simplify.rs	84	45	tess	ported	scx_mesh::levels::levels	JUDGED	R10-T	area-sc911-geom-2 (12-16, PF4657): one Collapser runs through all the targets (quadrics keep the original planes), a level under a fifth smaller ends the list, 50M cap, deviation by mesh_hausdorff never below a finer level. PT42a; area-sc911-geom-1: at most the target
 solidcore_tess::simplify::Surface::new	solidcore-tess	simplify.rs	117	25	tess	ported	scx_testkit::nurbs::Surface::new	JUDGED	R8	owner and name match; stale at pin 1dd23931a8 (repin4): gone from the pin
 cad_geom::simplify::Surface::to_triangle	cad-geom	simplify.rs	241	10	tess	ported	scx_mesh::closed::to_triangle	JUDGED	R8	distinct name in home crate
 cad_geom::simplify::Surface::distance_beyond	cad-geom	simplify.rs	255	21	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	a certified Hausdorff bound (Report::Deviation) in place of the sampled vertex and centre distance; body changed at pin 1d20f9686b (repin-c6, behaviour change): #32739
@@ -28860,7 +28860,7 @@ cad_geom::simplify::Quadric::plane	cad-geom	simplify.rs	306	15	tess	replaced	scx
 cad_geom::simplify::Quadric::add	cad-geom	simplify.rs	322	5	tess	replaced	scx_mesh::reduce::quadric::Quadric::merge	JUDGED	R10-T	
 cad_geom::simplify::Quadric::sum	cad-geom	simplify.rs	328	5	tess	replaced	direct call of `add` (forwarder: no logic of its own)	JUDGED	R5	
 cad_geom::simplify::Quadric::at	cad-geom	simplify.rs	335	15	tess	ported	scx_mesh::reduce::quadric::Quadric::at	JUDGED	R8	owner and name match
-cad_geom::simplify::Quadric::best	cad-geom	simplify.rs	352	16	tess	not-needed	-	JUDGED	R10-T	the pin moves the merged vertex to the quadric's best point; scx-mesh keeps every position an input position by design (reduce.rs), the deviation being certified
+cad_geom::simplify::Quadric::best	cad-geom	simplify.rs	352	16	tess	ported	scx_mesh::reduce::quadric::Quadric::best	JUDGED	R10-T	area-sc911-geom-2 (12-16, PF4657): display levels place the merged vertex at the quadric's least point, the pin's 1e-12 determinant test kept; endpoint reduce unchanged
 cad_geom::simplify::sub	cad-geom	simplify.rs	370	3	tess	duplicate	pin:solidcore::blend::exact_round::sub	JUDGED	R3	exact clone
 cad_geom::simplify::cross	cad-geom	simplify.rs	374	7	tess	duplicate	pin:solidcore::blend::exact_round::cross	JUDGED	R3	exact clone
 cad_geom::simplify::dot	cad-geom	simplify.rs	382	3	tess	duplicate	pin:solidcore::blend::exact_round::dot	JUDGED	R3	exact clone
@@ -28870,10 +28870,10 @@ cad_geom::simplify::<Candidate as PartialOrd>::partial_cmp	cad-geom	simplify.rs	
 cad_geom::simplify::<Candidate as Ord>::cmp	cad-geom	simplify.rs	415	5	tess	replaced	scx types' own derives and impls (std trait `Ord`)	JUDGED	R2	
 cad_geom::simplify::Scratch::clear	cad-geom	simplify.rs	433	11	tess	not-needed	-	JUDGED	R10-T	helper
 solidcore_tess::simplify::Collapser::new	solidcore-tess	simplify.rs	362	171	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles; stale at pin 1dd23931a8 (repin4): gone from the pin
-cad_geom::simplify::Collapser::target	cad-geom	simplify.rs	641	19	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
+cad_geom::simplify::Collapser::target	cad-geom	simplify.rs	641	19	tess	ported	scx_mesh::reduce::Work::placed	JUDGED	R10-T	area-sc911-geom-2 (12-16, PF4657): Place::Optimum: the best point within twice the edge length of its middle, else the least of survivor, other end and middle (survivor first on a tie); a kept (boundary, crease) survivor keeps its place; Place::Endpoint for reduce
 cad_geom::simplify::Collapser::offer	cad-geom	simplify.rs	661	10	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
 cad_geom::simplify::Collapser::neighbours	cad-geom	simplify.rs	673	15	tess	ported	scx_mesh::faceted::neighbours	JUDGED	R8	distinct name in home crate
-cad_geom::simplify::Collapser::collapse_to	cad-geom	simplify.rs	689	11	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles; area-sc911-geom-1 (12-15, PF4607): levels use Target::AtMost (while more than the target remain), as collapse_to
+cad_geom::simplify::Collapser::collapse_to	cad-geom	simplify.rs	689	11	tess	ported	scx_mesh::reduce::Collapser::collapse_to	JUDGED	R10-T	area-sc911-geom-2 (12-16, PF4657): collapses while more than the target remain, continuing one run across levels
 cad_geom::simplify::Collapser::collapse	cad-geom	simplify.rs	703	34	tess	replaced	scx_mesh::reduce::reduce	JUDGED	AP-leftovers	area-leftovers slice 1: the pin's display LOD collapse to the quadric's best point (fold limit about 80 degrees); scx_mesh::reduce collapses an endpoint into a neighbour so every position is an input one and the deviation is proved, with stricter guards (fold 18 degrees, creases and boundaries kept, exact crossing test); the target is a lower limit
 cad_geom::simplify::Collapser::collapse_with	cad-geom	simplify.rs	739	90	tess	replaced	scx_mesh::reduce::reduce	JUDGED	AP-leftovers	area-leftovers slice 1: as Collapser::collapse: the link test is reduce's two-shared-neighbours rule and the fold test its 18-degree limit; body changed at pin 1d20f9686b (repin-c6, behaviour change): #32739
 cad_geom::simplify::Collapser::reoffer	cad-geom	simplify.rs	831	8	tess	replaced	scx_mesh::reduce::reduce	JUDGED	R10-T	quadric-ordered edge collapse queue: scx-mesh's reduce, Target::Triangles
@@ -40451,9 +40451,9 @@ cad_geom::run::corner_standoff	cad-geom	run.rs	79	20	?	unmapped			PI-ledger	new 
 cad_geom::run::off_corner	cad-geom	run.rs	103	4	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 cad_geom::run::across	cad-geom	run.rs	111	3	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 cad_geom::run::joined	cad-geom	run.rs	122	47	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
-cad_geom::simplify::Surface::new	cad-geom	simplify.rs	165	25	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
-cad_geom::simplify::Collapser::new	cad-geom	simplify.rs	467	172	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
-cad_geom::simplify::Level::smoothed	cad-geom	simplify.rs	940	98	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
+cad_geom::simplify::Surface::new	cad-geom	simplify.rs	165	25	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	area-sc911-geom-2 (12-16): the sampled two-way distance is a certified Hausdorff bound in scx
+cad_geom::simplify::Collapser::new	cad-geom	simplify.rs	467	172	tess	replaced	scx_mesh::reduce::Collapser::new	JUDGED	R10-T	area-sc911-geom-2 (12-16): weld by scx_mesh::weld (TriMesh), quadrics area-weighted, boundary vertices kept (protect) in place of weighted boundary planes
+cad_geom::simplify::Level::smoothed	cad-geom	simplify.rs	940	98	tess	ported	scx_mesh::levels::Level::smoothed	JUDGED	R10-T	area-sc911-geom-2 (12-16): mapped; ported by PF2188
 cad_geom::sketch::len2d	cad-geom	sketch.rs	13	3	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 cad_geom::sketch::unit2	cad-geom	sketch.rs	17	4	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
 cad_geom::sketch::from_angle	cad-geom	sketch.rs	22	3	?	unmapped			PI-ledger	new at pin 1dd23931a8 (repin4)
@@ -41632,9 +41632,9 @@ cad_geom::plate_layout::strip_contact	cad-geom	plate_layout.rs	836	5	?	unmapped	
 cad_geom::plate_layout::packer_pieces	cad-geom	plate_layout.rs	851	32	?	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
 cad_geom::profile::Similarity2::unapply	cad-geom	profile.rs	105	3	?	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
 cad_geom::profile::boundary_area_and_probes	cad-geom	profile.rs	1413	44	?	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
-cad_geom::simplify::Fans::of	cad-geom	simplify.rs	141	14	tess	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
-cad_geom::simplify::Surface::of_level	cad-geom	simplify.rs	192	17	tess	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
-cad_geom::simplify::Surface::farthest_from	cad-geom	simplify.rs	215	25	tess	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
+cad_geom::simplify::Fans::of	cad-geom	simplify.rs	141	14	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	area-sc911-geom-2 (12-16): search seeds of the sampled distance; the certified bound needs none
+cad_geom::simplify::Surface::of_level	cad-geom	simplify.rs	192	17	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	area-sc911-geom-2 (12-16): as Surface::new
+cad_geom::simplify::Surface::farthest_from	cad-geom	simplify.rs	215	25	tess	replaced	scx_mesh::distance::mesh_hausdorff	JUDGED	R10-T	area-sc911-geom-2 (12-16): as Surface::new (both ways)
 cad_geom::sketch::same_closed_arc_circle	cad-geom	sketch.rs	782	10	?	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
 cad_geom::sketch::closed_arc_circle	cad-geom	sketch.rs	796	38	?	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
 cad_geom::sketch::line_copy	cad-geom	sketch.rs	944	4	?	unmapped			PI-ledger	new at pin 1d20f9686b (repin-c6)
