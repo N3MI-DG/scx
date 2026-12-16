@@ -12,3 +12,9 @@ Owed: a certified enclosure of the difference of the two faces' normals over eac
 breaks (interval enclosures of both normals over the pcurve's box, taken as the Bernstein form
 of the partials is in `scx_offset`'s `least_speeds`, row `PF3975` option A), so an edge is
 smooth only where the enclosure's top is within the zone, and a crease wherever it is not.
+Site: the decision site `PartingSamples` in `thicken`'s sheet read. Under Prove the enclosure
+above is taken (`stations::parting`: the moves' difference enclosed by its centred form on
+pieces of the edge cut at its breaks, halved while it straddles the zone or the sector, by
+@jyviko, PR #16); under Sample (SolidCraft's) the stations are read (`sampled::parting`), the
+proof costing about a quarter more of the open box's thicken.
+Twin: scx-offset::open_box_thicken::the_open_box_thicken_proves_its_partings_or_owes_them_under_sample

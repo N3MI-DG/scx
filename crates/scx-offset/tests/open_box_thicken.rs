@@ -283,12 +283,14 @@ fn a_band_of_tangent_sides_thickens_with_one_ring_wall_per_rim() {
     );
 }
 
-/// The thickened open box carries `Owed::PartingSamples` (row PF4188): which of its patch edges
-/// are near G1 is read from the faces' moves at the edges' breaks and span middles
-/// (`stations::parting`), sampled, so each such edge's decision is recorded on the result as a
-/// sampled warning on an edge.
+/// Which of the open box's patch edges are near G1 (row PF4188) is the decision site
+/// `PartingSamples`: under Prove it is proved over each whole edge (`stations::parting`), so
+/// the thickened box owes nothing for it, only its crease meets' stations
+/// (`Owed::CreaseStations`); under Sample (SolidCraft's) the parting is read at the stations
+/// (`sampled::parting`), each such edge's decision recorded on the result as a decided
+/// mark on the edge (`scx_brep::op::decided`). Both arms read the same creases here: the bodies agree in faces.
 #[test]
-fn the_open_box_thicken_owes_its_parting_samples() {
+fn the_open_box_thicken_proves_its_partings_or_owes_them_under_sample() {
     let doc = Document::default();
     let sheet = scx_record::read_text(
         include_str!("data/open_box_form.scx.txt"),
@@ -298,16 +300,33 @@ fn the_open_box_thicken_owes_its_parting_samples() {
     .unwrap();
     let how = Thicken::In(Length::from_mm(0.8));
     let made = thick(&sheet, how);
-    let parted = scx_brep::op::sampled_warnings(&made)
+    let owed: Vec<_> = scx_brep::op::sampled_warnings(&made)
         .into_iter()
         .filter(|w| {
-            matches!(
+            !matches!(
                 w.kind,
                 scx_brep::op::WarningKind::Sampled {
-                    owed: scx_num::cert::Owed::PartingSamples
+                    owed: scx_num::cert::Owed::CreaseStations
                 }
             )
         })
+        .collect();
+    assert!(owed.is_empty(), "{how:?}: {owed:?}");
+    let sampled = {
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(scx_num::Proofs::Sample),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        thicken(&sheet, how, Join::Extend, &mut cx)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .body
+    };
+    let parted = scx_brep::op::decided(&sampled)
+        .iter()
+        .filter(|(_, owed)| *owed == scx_num::cert::Owed::PartingSamples)
         .count();
-    assert!(parted >= 1, "{how:?}: no PartingSamples on the result");
+    assert!(parted >= 1, "{how:?}: no PartingSamples under Sample");
+    assert_eq!(made.faces().count(), sampled.faces().count());
 }
