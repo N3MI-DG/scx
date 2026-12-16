@@ -73,7 +73,7 @@ use crate::{BlendFace, FaceRail};
 use scx_brep::FaceId;
 use scx_curve::circle_gap::same_circle;
 use scx_curve::proximity::{Overlap, Run};
-use scx_curve::{Curve, CurveError, Foot, Inversion};
+use scx_curve::{Circle, Curve, CurveError, Foot, Inversion, Line};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
@@ -86,6 +86,18 @@ const BAND_SAMPLES: u32 = 16;
 /// The pieces of a band rail, and the steps along its run, that bound the band's width
 /// ([`band_width_bound`]; the pin's `RAIL_SUBDIV` and `EDGE_SAMPLES`).
 const BAND_PIECES: u32 = 32;
+
+/// The halvings of a rail's range [`straight_band_clear`] reads its boxes to: 1024 boxes at
+/// the deepest, each a thousandth of the rail.
+const CLEAR_DEPTH: u32 = 10;
+
+/// The points of each rail [`reach_band_clear`] reads before the boxes: a rail nearer the
+/// run at one of them than the band's rail stands off it at one of its own is refused there.
+const PROBE_POINTS: u32 = 16;
+
+/// The boxes of a band's rail its widest chord is read over ([`reach_band_clear`]): an arc
+/// piece of a 1024th of a turn stands off its chord by under `2e-5` of its radius.
+const REACH_PIECES: u32 = 1024;
 
 /// Golden-section steps for each refinement: the bracket shrinks to 0.618^60 of a sample
 /// spacing, below rounding.
@@ -432,28 +444,42 @@ pub(crate) fn band_clear(
 }
 
 /// Whether no point of `rail` can lie inside the band of a straight `band` rail beside `run`
-/// as [`rail_in_band`] judges a point (row `PF2286`): the closed form of the band test where
-/// the band's rail is a line, proved on certified boxes, so a pass needs no samples and owes
-/// no [`Owed::RailBand`](scx_num::cert::Owed::RailBand).
+/// as [`rail_in_band`] judges a point (rows `PF2286`, the bands' strips): the closed form of
+/// the band test where the band's rail is a line, proved on certified boxes, so a pass needs
+/// no samples and owes no [`Owed::RailBand`](scx_num::cert::Owed::RailBand).
 ///
-/// With `a + s u` the band's line, `m` the unit normal of `u` toward the run's first point
-/// and `n` the unit normal of both, a point `p` whose nearest point `r` of the rail's kept
-/// part is inside that part has `p - r = d m + h n`, `d = (p - a)·m`, `h = (p - a)·n`. Every
-/// chord [`rail_in_band`] measures `p` along runs from such an `r` to a point `q` of the run
-/// (its foot on the run, or, past an end of the band's own edge, from the line's point across
-/// from that end to the end: [`past_end_inside`]), and `p` is inside only where
-/// `(p - r)·c / |c| > tol`. Where every point of the run has `(q - a)·m >= 0`, `m·c >= 0`, so
-/// `(p - r)·c / |c| <= max(d, 0) + |h|`. So where that is at most `tol` over the whole rail,
-/// no point of it is inside, and the corner wedge ([`in_corner_wedge`]) is read only for one
-/// that is. Both forms are linear in the point, so certified piece boxes
-/// ([`BAND_PIECES`] a curve) bound them. False where the band's rail is not a line, a piece
-/// cannot be enclosed, or a bound is not met: the samples then judge the pair.
+/// With `a + s u` the band's line over its kept part `s0 < s < s1`, `m` the unit normal of
+/// `u` toward the run's first point and `n` the unit normal of both, a point `p` the test
+/// finds inside has its nearest point `r` of the kept part strictly inside it, so
+/// `p - r = d m + h n` square to `u`, `d = (p - a)·m`, `h = (p - a)·n`, and `p`'s own
+/// parameter `(p - a)·u / u·u` lies in `(s0, s1)`: the band is the strip of its stations, as
+/// the strip a blend of a straight edge takes off a plane is.
+/// Beside the edge `|p - e| < |e - r|` for `e` the run's point
+/// nearest `r`, so `|d| <= |p - r| < 2 |e - r| <= 2 W`, `W` the run's reach from the kept
+/// part (each line of the run bounds it from the kept ends: the distance to a segment is
+/// convex); past an end of the band's own edge (`own`, [`past_end_inside`]) `|p - r|` is
+/// under the end's distance to the line. So no point is inside farther than `reach`, the
+/// larger of those, toward the run. Every chord the test measures runs from `r` to a point
+/// `q` of the run (its foot on the run, or past an end the end itself) and `p` is inside
+/// only where `(p - r)·(q - r) > 0`. Where every point of the run has `(q - a)·m >= m0 > 0`
+/// and `|(q - a)·n| <= n1`, that asks `d m0 > -|h| n1`: a point with `d <= -|h| n1 / m0` is
+/// not inside. Where only `(q - a)·m >= 0` holds, the chord's reading is at most
+/// `max(d, 0) + |h|`, and a point where that is at most `tol` is not inside.
 ///
-/// perf: 32 enclosures of the rail and of each run edge, a handful of interval products each.
+/// Each of the four is linear in the point, so a certified box of the rail
+/// ([`Curve::enclose_over`]) is judged by interval arithmetic: a box whose parameters miss
+/// `(s0, s1)`, or that stands `reach` off toward the run, or behind the band's rail by either
+/// bound, holds no point inside. The rail's range is halved, box by box, to [`CLEAR_DEPTH`]
+/// halvings. False where the band's rail is not a line, a box cannot be enclosed or stays
+/// undecided at that depth: the samples then judge the pair.
+///
+/// perf: 32 enclosures of each run edge; per box of the rail, one enclosure and a handful of
+/// interval products; at most `2^(CLEAR_DEPTH + 1)` boxes.
 pub(crate) fn straight_band_clear(
     rail: &FaceRail,
     band: &FaceRail,
     run: &[RunEdge<'_>],
+    own: Option<[Point3; 2]>,
     tol: f64,
 ) -> bool {
     let Curve::Line(line) = band.curve() else {
@@ -462,8 +488,27 @@ pub(crate) fn straight_band_clear(
     let Some(first) = run.first() else {
         return false;
     };
+    let kept = band.over();
     let iv = |p: Point3| p.map(Ivl::from);
-    let boxed = |x: &Extent3d| {
+    let a = iv(line.origin());
+    let d = line.direction();
+    let u = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
+    let uu = u.dot(u);
+    // `m` along the part of `w` normal to `u`, `n` normal to both: exact up to the
+    // intervals' rounding
+    let w = iv(first.ends[0]) - a;
+    let m = w * uu - u * u.dot(w);
+    let n = u.cross(m);
+    let (nm, nn) = (m.dot(m).sqrt(), n.dot(n).sqrt());
+    if !(uu.lo > 0.0 && nm.lo > 0.0 && nn.lo > 0.0) {
+        return false;
+    }
+    // a point's distances along `m` and `n` from the band's line
+    let across = |q: Point3<Ivl>| {
+        let from = q - a;
+        (from.dot(m) / nm, from.dot(n) / nn)
+    };
+    let corners = |x: &Extent3d| {
         let (lo, hi) = (x.min(), x.max());
         Point3::new(
             Ivl::new(lo.x, hi.x),
@@ -471,33 +516,249 @@ pub(crate) fn straight_band_clear(
             Ivl::new(lo.z, hi.z),
         )
     };
-    let a = iv(line.origin());
-    let d = line.direction();
-    let u = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
-    // `m` along the part of `w` normal to `u`, `n` normal to both: exact up to the
-    // intervals' rounding
-    let w = iv(first.ends[0]) - a;
-    let m = w * u.dot(u) - u * u.dot(w);
-    let n = u.cross(m);
-    let (nm, nn) = (m.dot(m).sqrt(), n.dot(n).sqrt());
-    if !(nm.lo > 0.0 && nn.lo > 0.0) {
-        return false;
+    // the run's least distance toward `m` and largest off the plane
+    let (mut toward, mut off_plane) = (f64::INFINITY, 0.0_f64);
+    for x in run {
+        let Some(ys) = piece_boxes(x.curve, x.over) else {
+            return false;
+        };
+        for y in &ys {
+            let (dm, dn) = across(corners(y));
+            toward = toward.min(dm.lo);
+            off_plane = off_plane.max(dn.mag());
+        }
     }
-    let toward = |x: &Extent3d| (boxed(x) - a).dot(m);
-    let run_on_side = run.iter().all(|x| {
-        piece_boxes(x.curve, x.over).is_some_and(|ys| ys.iter().all(|y| toward(y).lo >= 0.0))
+    // the run's reach from the kept part: the least over the run's lines of the farther
+    // kept end's distance to that line's segment
+    let kept_ends = [kept.min(), kept.max()].map(|s| a + u * Ivl::from(s));
+    let mut beside = f64::INFINITY;
+    for x in run.iter().filter(|x| matches!(x.curve, Curve::Line(_))) {
+        let [p0, p1] = x.ends.map(iv);
+        let reach = kept_ends
+            .iter()
+            .map(|&r| segment_distance(r, p0, p1))
+            .fold(0.0_f64, f64::max);
+        beside = beside.min(reach);
+    }
+    let past = own.map_or(0.0_f64, |ends| {
+        ends.iter()
+            .map(|&q| {
+                let (dm, dn) = across(iv(q));
+                (dm * dm + dn * dn).sqrt().hi
+            })
+            .fold(0.0, f64::max)
     });
-    if !run_on_side {
+    let reach = (Ivl::from(2.0) * Ivl::from(beside)).hi.max(past);
+    let behind = (toward > 0.0).then(|| Ivl::from(off_plane) / Ivl::from(toward));
+    let clear = |x: Point3<Ivl>| {
+        let from = x - a;
+        let s = from.dot(u) / uu;
+        if s.hi <= kept.min() || s.lo >= kept.max() {
+            return true;
+        }
+        let (dm, dn) = across(x);
+        if dm.lo >= reach {
+            return true;
+        }
+        let h = Ivl::from(dn.mag());
+        if behind.is_some_and(|k| (dm + h * k).hi <= 0.0) {
+            return true;
+        }
+        toward >= 0.0 && (Ivl::from(dm.hi.max(0.0)) + h).hi <= tol
+    };
+    halves_clear(rail, clear)
+}
+
+/// Whether no point of `rail` can lie inside the band of `band` beside `run` as
+/// [`rail_in_band`] judges a point, by the band's reach (the band's rail a line or a circle,
+/// its run of lines and circles): the closed form of the band test that needs no strip, so a
+/// round band's pair owes no [`Owed::RailBand`](scx_num::cert::Owed::RailBand) where it
+/// holds.
+///
+/// Beside the run, a point `p` the test finds inside has `|p - e| < |e - r|`, `r` the band
+/// rail's point nearest `p` and `e` the run's point nearest `r`: so `p` is nearer the run
+/// than `W`, the band's widest chord (the largest distance from a point of the band's rail
+/// to the run). Past an end of the band's own edge (`own`, [`past_end_inside`]) it is
+/// nearer the band's rail than that end's distance to the rail's curve. So a rail all of
+/// whose points stand at least `W` from the run, and, where the edge has ends, at least the
+/// ends' distance from the band's rail, holds no point inside: two bands on a wall whose
+/// widths do not fill it (a tube's two rims, a boss's foot and a floor's edge).
+///
+/// The distances are closed forms over certified boxes: to a circle `sqrt((rho - R)^2 +
+/// z^2)` in its frame (an arc is no nearer than its circle), to a line across it, to a
+/// segment ([`segment_distance`]). `W` is read over [`REACH_PIECES`] boxes of the band's
+/// rail, each against the run's lines and closed circles; the rail's boxes are halved to
+/// [`CLEAR_DEPTH`] halvings. False where a curve is of another kind, a box cannot be
+/// enclosed or stays undecided.
+///
+/// perf: [`REACH_PIECES`] enclosures of the band's rail and a handful of interval products
+/// each; at most `2^(CLEAR_DEPTH + 1)` boxes of the rail, each against every run edge.
+pub(crate) fn reach_band_clear(
+    rail: &FaceRail,
+    band: &FaceRail,
+    run: &[RunEdge<'_>],
+    own: Option<[Point3; 2]>,
+    tol: f64,
+) -> bool {
+    let closed = |x: &RunEdge<'_>| {
+        (x.ends[0] - x.ends[1]).length() <= tol && x.over.length() > core::f64::consts::PI
+    };
+    // the run's least distance from a box, and an upper bound from one
+    let from_run = |b: Point3<Ivl>| {
+        run.iter().try_fold(f64::INFINITY, |least, x| {
+            let d = match x.curve {
+                Curve::Circle(c) => circle_distance(b, c).lo,
+                Curve::Line(l) => line_distance(b, l).lo,
+                _ => return None,
+            };
+            Some(least.min(d))
+        })
+    };
+    let to_run = |b: Point3<Ivl>| {
+        run.iter()
+            .filter_map(|x| match x.curve {
+                Curve::Circle(c) if closed(x) => Some(circle_distance(b, c).hi),
+                Curve::Line(_) => {
+                    let [p0, p1] = x.ends.map(|q| q.map(Ivl::from));
+                    Some(segment_distance(b, p0, p1))
+                }
+                _ => None,
+            })
+            .reduce(f64::min)
+    };
+    let to_band = |b: Point3<Ivl>| match band.curve() {
+        Curve::Circle(c) => Some(circle_distance(b, c)),
+        Curve::Line(l) => Some(line_distance(b, l)),
+        _ => None,
+    };
+    if !matches!(band.curve(), Curve::Circle(_) | Curve::Line(_)) {
         return false;
     }
-    piece_boxes(rail.curve(), rail.over()).is_some_and(|xs| {
-        xs.iter().all(|x| {
-            let from = boxed(x) - a;
-            let (across, off) = (from.dot(m) / nm, from.dot(n) / nn);
-            let bound = Ivl::from(across.hi.max(0.0)) + Ivl::from(off.mag());
-            bound.hi <= tol
-        })
-    })
+    let kept = band.over();
+    // a cheap refusal before the widest chord (perf): that chord is no shorter than any point
+    // of the band's rail stands off the run, so a point of the rail nearer the run than one
+    // of them leaves the reach unproved, as the boxes would find
+    let point = |c: &Curve, over: Extent1d, k: u32| {
+        let t = over.min() + over.length() * (f64::from(k) / f64::from(PROBE_POINTS));
+        c.enclose_over(t, t)
+    };
+    let mut least_widest = 0.0_f64;
+    for k in 0..=PROBE_POINTS {
+        match from_run(point(band.curve(), kept, k)) {
+            Some(d) if d.is_finite() => least_widest = least_widest.max(d),
+            _ => return false,
+        }
+    }
+    if (0..=PROBE_POINTS)
+        .any(|k| from_run(point(rail.curve(), rail.over(), k)).is_none_or(|d| d < least_widest))
+    {
+        return false;
+    }
+    let mut widest = 0.0_f64;
+    for i in 0..REACH_PIECES {
+        let at = |k: u32| kept.min() + kept.length() * (f64::from(k) / f64::from(REACH_PIECES));
+        let x = band.curve().enclose_over(at(i), at(i + 1));
+        match to_run(x) {
+            Some(w) if w.is_finite() => widest = widest.max(w),
+            _ => return false,
+        }
+    }
+    let past = match own {
+        None => None,
+        Some(ends) => {
+            let mut most = 0.0_f64;
+            for q in ends {
+                match to_band(q.map(Ivl::from)) {
+                    Some(d) if d.hi.is_finite() => most = most.max(d.hi),
+                    _ => return false,
+                }
+            }
+            Some(most)
+        }
+    };
+    let clear = |x: Point3<Ivl>| {
+        from_run(x).is_some_and(|d| d >= widest)
+            && past.is_none_or(|w| to_band(x).is_some_and(|d| d.lo >= w))
+    };
+    halves_clear(rail, clear)
+}
+
+/// Whether `clear` holds on every box of `rail`, its range halved box by box to
+/// [`CLEAR_DEPTH`] halvings ([`straight_band_clear`], [`reach_band_clear`]). A box that is not
+/// clear is read first at its middle point: where `clear` fails there it fails on every box
+/// that holds that point (each form is a bound on the box's enclosure, no looser on a smaller
+/// box), so the rail is left to the samples at once rather than after halving down to the
+/// depth. False where a box cannot be enclosed.
+///
+/// perf: per box one enclosure and one `clear`; a box that is not clear one more of each, at
+/// its middle.
+fn halves_clear(rail: &FaceRail, clear: impl Fn(Point3<Ivl>) -> bool) -> bool {
+    let finite = |x: &Point3<Ivl>| x.x.is_finite() && x.y.is_finite() && x.z.is_finite();
+    let over = rail.over();
+    let mut boxes = vec![(over.min(), over.max(), 0_u32)];
+    while let Some((lo, hi, depth)) = boxes.pop() {
+        let x = rail.curve().enclose_over(lo, hi);
+        if !finite(&x) {
+            return false;
+        }
+        if clear(x) {
+            continue;
+        }
+        let mid = 0.5 * (lo + hi);
+        if depth >= CLEAR_DEPTH || !(lo < mid && mid < hi) {
+            return false;
+        }
+        let at = rail.curve().enclose_over(mid, mid);
+        if !finite(&at) || !clear(at) {
+            return false;
+        }
+        boxes.push((mid, hi, depth + 1));
+        boxes.push((lo, mid, depth + 1));
+    }
+    true
+}
+
+/// The distances from the points of `b` to the circle `c`: `sqrt((rho - R)^2 + z^2)` in its
+/// frame, `rho` the distance from its axis and `z` along it.
+fn circle_distance(b: Point3<Ivl>, c: &Circle) -> Ivl {
+    let f = c.frame();
+    let axis = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let d = b - f.origin().map(Ivl::from);
+    let (x, y, z) = (
+        d.dot(axis(*f.x())),
+        d.dot(axis(*f.y())),
+        d.dot(axis(*f.z())),
+    );
+    let rho = (x * x + y * y).sqrt();
+    let off = rho - Ivl::from(c.radius().mm());
+    (off * off + z * z).sqrt()
+}
+
+/// The distances from the points of `b` to the line `l`, across it.
+fn line_distance(b: Point3<Ivl>, l: &Line) -> Ivl {
+    let d = l.direction();
+    let u = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
+    let from = b - l.origin().map(Ivl::from);
+    let across = from.cross(u);
+    (across.dot(across) / u.dot(u)).sqrt()
+}
+
+/// An upper bound of the distance from `r` to the segment `[p0, p1]`: its distance across
+/// the segment's line, and past the nearer end along it where its foot is beyond one.
+fn segment_distance(r: Point3<Ivl>, p0: Point3<Ivl>, p1: Point3<Ivl>) -> f64 {
+    let along = p1 - p0;
+    let from = r - p0;
+    let ll = along.dot(along);
+    if !matches!(ll.lo.partial_cmp(&0.0), Some(core::cmp::Ordering::Greater)) {
+        return from.dot(from).sqrt().hi;
+    }
+    let len = ll.sqrt();
+    let s = from.dot(along) / len;
+    let across = (from.dot(from) - s * s).hi.max(0.0);
+    let beyond = 0.0_f64.max(-s.lo).max(s.hi - len.lo);
+    (Ivl::from(across) + Ivl::from(beyond) * Ivl::from(beyond))
+        .sqrt()
+        .hi
 }
 
 /// A sound bound on the band's width over `band`: no point of the band rail lies farther
@@ -1718,7 +1979,7 @@ mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, Vec3,
         band_width_bound, in_corner_wedge, judge, misses_line, one_circle, only_touch,
-        rail_in_band, runs_along, straight_band_clear,
+        rail_in_band, reach_band_clear, runs_along, straight_band_clear,
     };
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
@@ -2105,9 +2366,9 @@ mod tests {
         let run = edge_run(&edge);
         let band = line(p(0.0, 2.0), p(100.0, 2.0));
         let tol = 1e-6;
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
         let samples = |a: &FaceRail| {
             let mut budget = scx_num::budget::Budget::unlimited();
-            let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
             rail_in_band(a, &band, &run, own, tol, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
@@ -2129,7 +2390,7 @@ mod tests {
             line(p(20.0, 2.0 - 0.5 * tol), p(80.0, 2.0)),
             arc_about(12.5),
         ] {
-            assert!(straight_band_clear(&clear, &band, &run, tol));
+            assert!(straight_band_clear(&clear, &band, &run, own, tol));
             assert!(samples(&clear).is_empty());
         }
         for dips in [
@@ -2137,15 +2398,224 @@ mod tests {
             line(p(20.0, 3.0), p(80.0, 1.5)),
             arc_about(11.98),
         ] {
-            assert!(!straight_band_clear(&dips, &band, &run, tol));
+            assert!(!straight_band_clear(&dips, &band, &run, own, tol));
         }
         let curved = arc(50.0, 0.25 * PI, 0.75 * PI);
         assert!(!straight_band_clear(
             &line(p(20.0, 30.0), p(80.0, 30.0)),
             &curved,
             &run,
+            own,
             tol
         ));
+    }
+
+    /// The band's strip of stations (the band between the rail at y = 2 over x in
+    /// `[0, 100]` and its edge at y = 0): a rail that crosses the band's line past the end of
+    /// its stations, on the run's side (square to the edge at x = 101 from y = -5 to 9, a
+    /// slant from (100.5, -3) to (130, 1.5), an arc about (112, 2) reaching x = 102) is clear,
+    /// and the samples agree; one that enters the strip near its end (square at x = 99.5 from
+    /// y = 1, a slant from (101, 1) to (98, 1.5)) is not. Only the strip clears the first
+    /// three: each reads past the band's rail toward the run, where the run's side alone
+    /// proves nothing.
+    #[test]
+    fn a_rail_past_a_straight_bands_stations_is_clear() {
+        use core::f64::consts::PI;
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(0.0, 2.0), p(100.0, 2.0));
+        let tol = 1e-6;
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        let samples = |a: &FaceRail| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            rail_in_band(a, &band, &run, own, tol, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        let frame = Frame::new(
+            p(112.0, 2.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let round =
+            Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+        for clear in [
+            line(p(101.0, -5.0), p(101.0, 9.0)),
+            line(p(100.5, -3.0), p(130.0, 1.5)),
+            rail(round, 0.5 * PI, 1.5 * PI),
+        ] {
+            assert!(straight_band_clear(&clear, &band, &run, own, tol));
+            assert!(samples(&clear).is_empty());
+        }
+        for dips in [
+            line(p(99.5, 1.0), p(99.5, 9.0)),
+            line(p(101.0, 1.0), p(98.0, 1.5)),
+        ] {
+            assert!(!straight_band_clear(&dips, &band, &run, own, tol));
+        }
+    }
+
+    /// The reach of a round band (a tube's top, rim edge the circle of radius 10, the band's
+    /// rail of radius 8): a rail that stands the band's width off the rim (the inner rim's
+    /// rail at 7.5, a chord at y = 7.5 from x = -1 to 1, in the tube's hole) is clear and the
+    /// samples agree; one that enters the band (a circle of radius 8.5, a chord at y = 8.2)
+    /// is not. Only the reach clears them: the band's rail is no line.
+    #[test]
+    fn a_rail_off_a_round_bands_reach_is_clear() {
+        use core::f64::consts::TAU;
+        let circle = |r: f64| {
+            let frame = Frame::new(
+                p(0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let rim = circle(10.0);
+        let run = [RunEdge {
+            curve: &rim,
+            over: Extent1d::new(0.0, TAU).unwrap(),
+            ends: [p(10.0, 0.0), p(10.0, 0.0)],
+            free: [false, false],
+        }];
+        let band = rail(circle(8.0), 0.0, TAU);
+        let tol = 1e-6;
+        let samples = |a: &FaceRail| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            rail_in_band(a, &band, &run, None, tol, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        for clear in [rail(circle(7.5), 0.0, TAU), line(p(-1.0, 7.5), p(1.0, 7.5))] {
+            assert!(!straight_band_clear(&clear, &band, &run, None, tol));
+            assert!(reach_band_clear(&clear, &band, &run, None, tol));
+            assert!(samples(&clear).is_empty());
+        }
+        for dips in [rail(circle(8.5), 0.0, TAU), line(p(-3.0, 8.2), p(3.0, 8.2))] {
+            assert!(!reach_band_clear(&dips, &band, &run, None, tol));
+        }
+    }
+
+    /// A band, its run, its own edge's ends, and the box `[x0, x1] x [y0, y1]` the rails
+    /// are drawn in.
+    type Probe<'a> = (FaceRail, &'a [RunEdge<'a>], Option<[Point3; 2]>, [f64; 4]);
+
+    /// The two closed forms against the band test read densely (landing PR #15): rails of
+    /// lines and arcs drawn at random about three bands (the band beside a straight edge at
+    /// y = 2, a slanted one from y = 2 to y = 6, and a tube's top, rim of radius 10 and band
+    /// rail of radius 8), in the band's plane and off it. Wherever either form proves a rail
+    /// clear, the rail cut in 64 pieces, each read at the band test's own samples, has no
+    /// point inside. The forms must also prove some rails and leave others, so the check is
+    /// not empty either way.
+    #[test]
+    fn the_band_closed_forms_clear_no_rail_the_dense_samples_find_inside() {
+        use core::f64::consts::{PI, TAU};
+        let tol = 1e-6;
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rnd = move |lo: f64, hi: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let unit = f64::from(u32::try_from(seed >> 40).unwrap()) / f64::from(1_u32 << 24);
+            lo + (hi - lo) * unit
+        };
+        let circle = |o: Point3, axis: Vec3, x: Vec3, r: f64| {
+            let frame = Frame::new(o, axis, x).unwrap();
+            Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x_axis = Vec3::new(1.0, 0.0, 0.0);
+        // each piece of `r` (a curve over `[lo, hi]`) read at the samples
+        let inside_anywhere =
+            |c: &Curve, lo: f64, hi: f64, band: &FaceRail, run: &[RunEdge<'_>], own| {
+                (0..64).any(|k| {
+                    let at = |i: u32| lo + (hi - lo) * f64::from(i) / 64.0;
+                    let piece = rail(c.clone(), at(k), at(k + 1));
+                    let mut budget = scx_num::budget::Budget::unlimited();
+                    !rail_in_band(&piece, band, run, own, tol, &mut budget, &Stop::new())
+                        .ok()
+                        .unwrap()
+                        .is_empty()
+                })
+            };
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let straight = edge_run(&edge);
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        let rim = circle(p(0.0, 0.0), z, x_axis, 10.0);
+        let tube = [RunEdge {
+            curve: &rim,
+            over: Extent1d::new(0.0, TAU).unwrap(),
+            ends: [p(10.0, 0.0), p(10.0, 0.0)],
+            free: [false, false],
+        }];
+        let bands: [Probe<'_>; 3] = [
+            (
+                line(p(0.0, 2.0), p(100.0, 2.0)),
+                &straight,
+                own,
+                [-20.0, 120.0, -8.0, 12.0],
+            ),
+            (
+                line(p(0.0, 2.0), p(100.0, 6.0)),
+                &straight,
+                own,
+                [-20.0, 120.0, -8.0, 14.0],
+            ),
+            (
+                rail(circle(p(0.0, 0.0), z, x_axis, 8.0), 0.0, TAU),
+                &tube,
+                None,
+                [-14.0, 14.0, -14.0, 14.0],
+            ),
+        ];
+        let mut tally = [[0_u32; 2]; 2];
+        for (band, run, own, [x0, x1, y0, y1]) in &bands {
+            for k in 0..120 {
+                let off = if k % 3 == 0 { rnd(-2.0, 2.0) } else { 0.0 };
+                let (c, lo, hi) = if k % 2 == 0 {
+                    let a = Point3::new(rnd(*x0, *x1), rnd(*y0, *y1), off);
+                    let b = Point3::new(rnd(*x0, *x1), rnd(*y0, *y1), off + rnd(-1.0, 1.0));
+                    (Curve::Line(Line::new(a, b - a).unwrap()), 0.0, 1.0)
+                } else {
+                    let o = Point3::new(rnd(*x0, *x1), rnd(*y0, *y1), off);
+                    let (axis, x) = if k % 5 == 0 {
+                        (Vec3::new(0.0, 1.0, 0.0), x_axis)
+                    } else {
+                        (z, x_axis)
+                    };
+                    let from = rnd(0.0, TAU);
+                    (
+                        circle(o, axis, x, rnd(0.5, 20.0)),
+                        from,
+                        from + rnd(0.1, PI),
+                    )
+                };
+                let r = rail(c.clone(), lo, hi);
+                for (form, cleared) in [
+                    straight_band_clear(&r, band, run, *own, tol),
+                    reach_band_clear(&r, band, run, *own, tol),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    tally[form][usize::from(cleared)] += 1;
+                    if cleared {
+                        assert!(
+                            !inside_anywhere(&c, lo, hi, band, run, *own),
+                            "form {form} cleared a rail found inside: {c:?} over [{lo}, {hi}]"
+                        );
+                    }
+                }
+            }
+        }
+        for (form, [left, cleared]) in tally.into_iter().enumerate() {
+            assert!(
+                left >= 20 && cleared >= 20,
+                "form {form}: {left} left, {cleared} cleared"
+            );
+        }
     }
 
     /// The band between the rail at y = 2 and its edge at y = 0: a rail at y = 1 beside the

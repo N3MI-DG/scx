@@ -17,10 +17,10 @@
 1080-fillet-sloped-basin-1-mm-rim-r4#3 built truth pin=built -
 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 built truth pin=built -
 1113-chamfer-arc-top-edge-full-wall-height#3 built truth pin=built -
-1191-fillet-both-rims-of-a-tube-top#3 built sampled pin=built owed=RailBand
+1191-fillet-both-rims-of-a-tube-top#3 built truth pin=built -
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
 11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
-12034-round-loft-square-to-circle-circular-rim#0 built sampled pin=built owed=MitreNet
+12034-round-loft-square-to-circle-circular-rim#0 built - pin=built -
 12060-chamfer-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 12060-round-circular-shoulder-between-tangent-walls#0 built truth pin=built -
@@ -114,7 +114,7 @@
 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 built truth pin=built -
 23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -
-23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 built sampled pin=built owed=RailBand
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 built truth pin=built -
 23835-boss-round-touches-floor-round-at-its-rail-middle#7 built sampled pin=built owed=RailBand
 23835-cylinder-boss-round-touches-floor-round#7 built sampled pin=built owed=RailBand
 23835-two-boss-rounds-touch-at-a-seam#9 built sampled pin=built owed=RailBand
@@ -164,7 +164,7 @@
 3662-round-mirror-set-r0-5#2 built sampled pin=built owed=RailBand
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built - pin=built -
-3779-fillet-all-spline-spans#3 built sampled pin=built owed=MitreNet
+3779-fillet-all-spline-spans#3 built - pin=built -
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built -
 4101-chamfer-tapered-plug-corners#3 built truth pin=built -
@@ -193,7 +193,7 @@
 5236-fillet-cylinder-end-with-its-own-radius#3 built truth pin=built -
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
 556-fillet-edge-ending-on-curved-boss#3 built truth pin=built -
-5747-round-plate-top-and-cove-round-a-standing-cylinder#5 built sampled pin=built owed=RailBand
+5747-round-plate-top-and-cove-round-a-standing-cylinder#5 built truth pin=built -
 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built truth pin=built -
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 built truth pin=built -
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built truth pin=built -
