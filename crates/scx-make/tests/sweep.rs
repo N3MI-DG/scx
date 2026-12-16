@@ -1954,7 +1954,10 @@ fn a_bar_with_rounded_outer_corners_on_the_centres_is_a_solid() {
 }
 
 /// A `6 x 1` bar round the circle of radius 3 through its centre, whole and in two halves:
-/// the solid cylinder of radius 6 and height 1.
+/// the solid cylinder of radius 6 and height 1. The halves are one arc about one axis, so
+/// they are swept as the whole turn is (the pin's arc route, `sweep_placed` reads them with
+/// `path_as_arc` and sweeps the one rotational sweep it sweeps along the whole circle,
+/// PF4612): the same 3 faces, each wall named by both halves.
 #[test]
 fn a_bar_across_a_circle_path_through_its_centre_is_a_cylinder() {
     let r = 3.0;
@@ -1971,10 +1974,12 @@ fn a_bar_across_a_circle_path_through_its_centre_is_a_cylinder() {
         angle: TAU,
     }];
     let halves = [half(Point3::ORIGIN), half(p3(2.0 * r, 0.0, 0.0))];
-    for (name, pieces, faces) in [("whole", &whole[..], 3), ("halves", &halves[..], 6)] {
+    for (name, pieces) in [("whole", &whole[..]), ("halves", &halves[..])] {
         let (b, f) = make(&[across(r, 1.0)], pieces);
         assert_closed(&b, 2, 2);
-        assert_eq!(b.faces().len(), faces, "{name}");
+        assert_eq!(b.faces().len(), 3, "{name}");
+        assert_eq!(f.walls.len(), pieces.len(), "{name}");
+        assert!(f.walls.iter().all(|w| *w == f.walls[0]), "{name}");
         assert_eq!(kinds(&b, &f.walls[0][0])[1], "on axis", "{name}");
         let volume = TAU * 2.0 * r * r;
         assert_mass(&b, [volume, 2.0 * PI * 4.0 * r * r + TAU * 2.0 * r], name);

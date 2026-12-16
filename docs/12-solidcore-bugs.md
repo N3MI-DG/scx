@@ -198,6 +198,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
+- [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
 
 **Low-level numbers**
 
@@ -2031,6 +2032,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (current pin ba1011fe0d, instrumented probe): states on edge 25 are `--------------------------CCCCCC`. The six "cut" sections are balls centred near (1.83, -10.48, 3.18), 0.8817 off the wall and 0.1183 off the axis but 3.3 to 3.6 from the edge's point, 2.6 down the axis: balls on the faces' far extensions, wholly outside the part. Its foreign-section guard (`leave_foreign_sections_unjudged`, T-4812) compares a cut only with kept sections on the same edge, and edge 25 has none, so the run stands. With edge 29 kept beyond, it refuses too large, fitting 0.9597791, a bisection on those far balls.
 - scx: the band check (`scx_blend` `band_cut`, row PF1258) judges a run with no kept section on its edge against the kept section of the chain's link across that end (reach about 1.25 on edge 29 here). These far balls are then not the band's, and nothing is judged a cut. scx's certified station solve does not find them anyway. The case goes on to the blend and is refused by name there (`blend_unrolled NotLine`, the crease roll over a curved edge). The pin's refusal kind and fit are not reproduced, on purpose (ruled 12-09).
 - Evidence: scx-blend `band_cut::tests::a_run_with_no_kept_section_is_judged_against_the_kept_link_across_the_chain`; fillets_count row `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2`.
+- Seen: current pin.
+
+### `vertex-box-band`
+
+**A point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.**
+
+- Input: `BrepQuery::point_3d_classify` on a point near a body's corner, off it by 0.7 of the tolerance along each axis.
+- Truth: the point is 1.21 times the tolerance from the vertex, so it is not on it within the tolerance.
+- solidcore: `TopologySolver::brep_point_solve` (Intersect) keeps a vertex whose box overlaps the point's box grown by the tolerance (`may_contain_answer`), and `solve_point_vertex` checks nothing more. The point is classified on the vertex.
+- scx: the same, carried for parity (`scx_bodyq` `on_entity`, `within_box_band`). SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band` depends on it. A Euclidean band is row PF4709 (X).
+- Evidence: scx-bodyq `classify::a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex`.
 - Seen: current pin.
 
 ## Low-level numbers

@@ -22,7 +22,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cone, cylinder};
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
@@ -422,4 +422,36 @@ fn a_face_s_normal_and_level_read_its_own_accuracy_not_its_edges_record() {
     .unwrap()
     .unwrap();
     assert!(level.tolerance < 1e-4, "{level:?}");
+}
+
+/// SolidCraft's hole at a cone's apex (`a_hole_at_a_cone_apex_beside_another_bodys_face_is_accepted`):
+/// the apex has no normal, nor has a point a rounding off it, whose foot's evaluated normal
+/// points along the wall but whose exact one is not proved anywhere near it (the pin's
+/// `query::normal::certify`, refusing a bound not below 1). Partway up the wall the normal
+/// is the wall's.
+#[test]
+fn a_cone_s_apex_and_a_rounding_off_it_have_no_normal() {
+    let mm = Length::from_mm;
+    let c = cone(
+        &Frame::WORLD,
+        [mm(5.0), mm(0.0)],
+        mm(10.0),
+        &Document::default(),
+    )
+    .unwrap();
+    let at = |q| {
+        face_normal_at(
+            &c.body,
+            c.faces.wall,
+            q,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(at(p(0.0, 0.0, 10.0)), None);
+    assert_eq!(at(p(8.881_784_197_001_252e-16, 0.0, 10.0)), None);
+    let n = at(p(2.5, 0.0, 5.0)).unwrap();
+    let s = 5.0_f64.sqrt();
+    assert!((n - v(2.0 / s, 0.0, 1.0 / s)).length() < 1e-12, "{n:?}");
 }

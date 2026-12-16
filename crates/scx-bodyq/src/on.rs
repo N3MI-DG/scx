@@ -84,11 +84,24 @@ pub(crate) fn on_entity(
     vertices.dedup();
     for id in vertices {
         let Some(v) = body.vertex(id) else { continue };
-        if v.point().distance(p) <= coincidence(body, recorded(v.accuracy())) {
+        if within_box_band(v.point(), p, coincidence(body, recorded(v.accuracy()))) {
             return Ok(Some(Entity::Vertex(id)));
         }
     }
     Ok(on_edge
         .map(Entity::Edge)
         .or_else(|| on_face.map(Entity::Face)))
+}
+
+/// Whether `p` lies on the vertex at `v` within `c` along each axis: the pin's rule
+/// (`BrepQuery::point_3d_classify`'s boundary solve, `TopologySolver::brep_point_solve`). Its
+/// tree walk keeps a vertex whose point lies in the query point's box grown by the zone
+/// (`TopologySolver::may_contain_answer`, `SolverOperation::Intersect`), and
+/// `LocalSolver::solve_point_vertex` checks nothing more for an intersect, so a point up to
+/// `c` off along every axis at once (`c` times the square root of 3 away) is on the vertex.
+/// docs/12 `vertex-box-band`: the pin's band, carried for parity; a Euclidean band is the
+/// later choice (PF row there).
+fn within_box_band(v: Point3, p: Point3, c: f64) -> bool {
+    let d = v - p;
+    d.x.abs() <= c && d.y.abs() <= c && d.z.abs() <= c
 }

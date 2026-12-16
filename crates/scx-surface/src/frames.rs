@@ -583,6 +583,73 @@ pub fn smooth_within(reach: f64, res: Resolution) -> f64 {
     }
 }
 
+/// `pieces` read as one arc where they are arcs end to end about one axis (the pin's
+/// `curve::path::path_as_arc`, which its `ops::sweep::sweep_placed` reads a path with so a
+/// sweep along arcs of one circle is its rotational sweep, one wall a profile segment
+/// however many arcs the path has): every piece an arc whose axis is the first's (its
+/// centre within `gap` of the first's axis line, its own axis along the first's, within
+/// `gap` at its rim), consecutive ends within `gap`, every arc's end within `gap` of where
+/// the first's start has turned to by then, and the total turn at most a whole turn (to a
+/// relative `1e-12`, the pin's). Then the arc from the first's start about the first's
+/// centre and axis through the summed turn; `None` for any other path, a helix included.
+#[must_use]
+pub fn one_turn(pieces: &[Piece], gap: f64) -> Option<Piece> {
+    let &Piece::Arc {
+        centre,
+        axis,
+        start,
+        ..
+    } = pieces.first()?
+    else {
+        return None;
+    };
+    let kv = axis.as_vec();
+    let (mut t, mut prev) = (0.0_f64, None::<Point3>);
+    for p in pieces {
+        let &Piece::Arc {
+            centre: c,
+            axis: ki,
+            start: a,
+            angle,
+        } = p
+        else {
+            return None;
+        };
+        let ki = ki.as_vec();
+        let rim = (a - c).length();
+        let coaxial = off_axis(c, centre, kv) <= gap && ki.cross(kv).length() * rim <= gap;
+        let meets = prev.is_none_or(|q| (a - q).length() <= gap);
+        t += angle.abs();
+        let end = turned(a, c, ki, angle);
+        if !(coaxial
+            && ki.dot(kv) > 0.0
+            && meets
+            && (turned(start, centre, kv, t) - end).length() <= gap)
+        {
+            return None;
+        }
+        prev = Some(end);
+    }
+    (t > 0.0 && t <= core::f64::consts::TAU * (1.0 + 1e-12)).then_some(Piece::Arc {
+        centre,
+        axis,
+        start,
+        angle: t,
+    })
+}
+
+/// The distance of `p` from the line through `a` along the unit `u`.
+fn off_axis(p: Point3, a: Point3, u: Vec3) -> f64 {
+    (p - a).cross(u).length()
+}
+
+/// `p` turned `angle` right-handed about the unit `k` through `centre`.
+fn turned(p: Point3, centre: Point3, k: Vec3, angle: f64) -> Point3 {
+    let x = p - centre;
+    let (s, c) = fmath::sin_cos(angle);
+    centre + (x * c + k.cross(x) * s + k * (k.dot(x) * (1.0 - c)))
+}
+
 /// Whether a joint from the unit tangent `t0` to `t1` is smooth, with no corner, for a
 /// section reaching at most `reach` from the path: `|t1 - t0| <=`
 /// [`smooth_within`]`(reach, res)`. The one smooth-or-corner decision of the sweeps that

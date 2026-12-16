@@ -4779,10 +4779,11 @@ fn strayed(
 }
 
 /// The walls of the openings a rail of the whole circle `r` runs over (row `PF676`): the
-/// faces across the loop it leaves its face through, where that is another loop than the
-/// rounded edge's. Such a rail comes back onto its face through the same loop, and the plan
-/// names only the face it left onto: an opening of several walls (two holes that overlap) is
-/// left over one and come back to from another, and the round is cut at each.
+/// faces across the loop it leaves its face through, also where that loop holds the rounded
+/// edge, joined to it by the face's seam (row PF4686). Such a rail comes back onto its face
+/// through the same loop, and the plan names only the face it left onto: an opening of
+/// several walls (two holes that overlap) is left over one and come back to from another, and
+/// the round is cut at each.
 fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
     if !r.turned.is_some_and(|t| t.whole) {
         return Vec::new();
@@ -4800,7 +4801,10 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
         };
         for l in face.loops() {
             let has = |e: EdgeId| l.uses().any(|u| u.record().edge == e);
-            if !has(leave.edge) || has(r.edge) {
+            // the loop the rail leaves through, whether or not it holds the rounded edge
+            // too: a seam from the edge to an opening joins them in one loop (row PF4686, a
+            // dimple's rim over the holes through it)
+            if !has(leave.edge) {
                 continue;
             }
             for u in l.uses() {

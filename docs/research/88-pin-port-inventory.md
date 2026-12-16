@@ -129871,6 +129871,11 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - forgone: none.
 - solidcore bugs: none.
 
+## sc-911 G17 pick slice as built (2026-12-16): the vertex box band and the certified face normal (PF4613)
+
+- `TopologySolver::brep_point_solve` with Intersect, at a vertex: `scx_bodyq` `on_entity` now takes a point as on a vertex when it lies within the coincidence along each axis (`within_box_band`), the pin's box test. This is a carried pin bug: docs/12 `vertex-box-band`, Euclidean band row PF4709 (X). It turns SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band` green.
+- `query::normal::certify` as `face_normal_at_point` asks it: `scx_bodyq` `normal_on` (so `face_normal_at`, `classify_with_normals` and the material-side reads) gives no normal where the exact unit normal at the foot is not proved within 1 of the evaluated one (`proved_within_one`, `Surface::normal_over` over the point box). A point a rounding off a cone's apex now has no normal, as the apex itself has. The kinds `normal_over` cannot enclose (a drafted conic, an in-volume surface, an offset, a blend that is not exactly its net) keep the evaluated normal, as before, where the pin would refuse. Test: scx-bodyq `measure::a_cone_s_apex_and_a_rounding_off_it_have_no_normal` (SolidCraft's `a_hole_at_a_cone_apex_beside_another_bodys_face_is_accepted`).
+- SolidCraft's two round-bar pick tests (`a_hole_picked_on_a_round_bar_drills_to_its_axis_as_its_arrow_shows`, `several_holes_on_a_round_face_are_one_per_pick`) fail on display-mesh density. On r 10 h 40, scx-tess gives 30 even facets (12°), sag up to 0.0548. The pick lies 0.0536 inside, past SolidCraft's 0.025 band. The pin's mesh has 56 uneven facets (about 5.9° near the pick). Given the same point, the pin's queries answer as scx's do. Row PF4710 (S).
 ## KS-57 slice 1 as built (12-16, area-sc911-ks57-1): an extrusion joins its circle runs
 
 - SolidCraft's straight extrusion (`smlib_extrude`, SolidCraft's `smlib` crate, `core/sweep.rs`) runs `solidcore_ops::sweep::join_circle_runs` on its profile at the model's zone before `sweep::extrude` (#18538). A circle drawn in pieces (two three-point arcs) is then one cylinder with one seam and one closed rim edge at each height: 3 faces and 3 edges on the pin, where `sweep::extrude` alone gives 4 faces and 6 edges, as scx did. Probed on the pin (22ba5d37ce): `kernel::extrude` and `extrude_whole_sides` both give 3 faces and 3 edges, and `whole_edge` of each rim is the rim alone.
@@ -130445,3 +130450,51 @@ Each test fails on main (undecided) and passes with its fix alone.
 The added work is the other operand's vertices in `ChordEnds`: one sort, and one closest-point
 projection per vertex inside a curve's box. The last row, scx 4.5x the pin with or without this
 change, already holds on main.
+## PF4686 as built (12-16, area-bl16-user-1): a dimple rim round over the openings its seam joins
+
+SolidCraft user design scx_star, Fillet4: the closed rim circle (r 19.365 at z = 20) of a spherical dimple (sphere r20 about (0, 0, 25)) cut into a star body, rounded r7, KeepEdges. The pin builds it: 36043.757593 mm3, 31 faces. scx refused it as `Unrolled ... Blocked { face: 14 }` (BL16), under RollPast as well, so KeepEdges was not the cause. The round's rail on the sphere (rho 17.92, z 16.11) runs over the star's flanks and the holes that cut the dimple. Its whole-turn region is cut at each of them (the pin's crease trim, `trim_at_creases`). scx's `strayed` check refused flank 14, a wall of the opening the rail leaves through. The plan names only the first face each rail leaves onto, and `openings` (row PF676) skipped the loop that also holds the rounded edge. On this sphere, the seam from the rim to a hole joins the rim and the openings into one loop.
+
+**Built.** `crease::openings` takes the faces across the loop the rail leaves through, also where that loop holds the rounded edge. scx now builds the real operand (sc-calls `blend_with-scx_star-d1a8ec630f1e`): 31 faces, volume 36043.757592905 (the pin's 36043.757593), Full clean, a solid, under KeepEdges and RollPast.
+
+Tests: the two BL16-user sc-calls cases (both pass). They are not in the checked-in corpus yet; the coordinator adds them. A star-less dimple with six holes was tried as a unit test, but it refuses earlier, at the hole's run-out (`Geom RunOut`), with and without the change. It is not the same path.
+- Census (same binary, toggle on/off): t_fillets bt, pin tests and corpus, under Sample and Prove: 0 changes.
+- retries: none. slow-downs: none (the same loop walk; only more faces are allowed). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4652 slice 1 as built (12-16, area-sc911-extents-1/-2): a proved conic edge takes the pin's halving count
+
+- The pin samples every curved edge by `mesher::edges::bisect_at`: it starts from 4 segments (a closed edge) or 1 (an open one) and halves every segment until the chord, angle and length bounds hold, so its counts are `initial * 2^k`. The samples then include an open arc's middle and a closed circle's quarter points. scx's Sample and Defer arms already bisected (PF4335); the Prove arm took the closed-form least uniform count. `scx_tess::edge::halvings` now raises the Prove arm's conic count to the pin's: the least `initial * 2^k` at or above the closed-form count. Only segments are added, so the proved bound still holds.
+- SolidCraft's drawing extents read the display mesh, which SolidCraft asks for under Prove. A screw's rim (Ø6, its seam at SolidCraft's 0.6131 rad) took 26 uniform segments and missed x = 32 by 0.0188 (the assembly-sheets view read 27.98 against 28). The pin's 32 miss it by 0.0009. `the_assembly_sheets_views_keep_what_they_show_through_the_model` passes on SolidCraft on this branch.
+- Not fixed here: the spherical cap's extent (`an_overall_size_reads_to_the_tangent_of_a_spherical_cap`, PF4684). The cap face has one edge, the cut circle, and no seam edge, so no edge count reaches its tip; the tip is an inner point of the face's lattice.
+- It applies wherever the Prove arm samples a conic: display_plan, plan, wireframe, isoparms and the boundary. The pin bisects in its mesher and in its curve points alike, and display_plan under Prove stays the same mesh as plan (`tests/display_plan.rs`).
+- Fixed on the way (the halving counts exposed it): an iso line along a row of nodes a rounding off the line broke into one run per node. `iso::Nodes::line` now takes a node within a billionth of the extent as on the line (`a_sphere_caps_lines_end_on_its_cut`).
+- Tests: `edge::tests::a_proved_conic_takes_the_pins_count`; `circle_counts_hold_the_chord_and_one_fewer_would_not` asks for the pin's count; `angle_and_length_bounds_refine_a_circle` 10 -> 16; wire `circle_edges_hold_the_chord_against_the_exact_circle_at_the_pins_halving_count` (counts 71/45/55/43/278/56 -> 128/64/64/64/512/64, each the least `4 * 2^k` at or above the closed form); `angle_and_edge_length_bounds_refine_the_count` and the budget test likewise; the t_fillets deviation bound 500 -> 513 (the pin's 407 segments halved to 512). The boundary tests on `rounds_nearer_than_their_chords` drop one middle sample of a rail (`coarsened`): the halving counts put both rounds' rails on one dyadic grid, whose chords cross at no chord between 0.002 and 0.035 of the body's size (scanned), and these tests need chords that cross.
+- Census (sc-calls, 1865 bodies, display tolerance, release, branch against its base): Prove triangles 5,922,932 -> 6,080,352 (+2.7%), 1161 bodies changed, no change to any outcome, no face over its chord or left unmeshed. Defer and Sample: no body changed.
+- retries: none. sampled: none (the Prove count stays a proved bound). solidcore bugs: none. pin-shape: none.
+- slow-downs: the Prove arm's +2.7% triangles, in display_plan, plan, wireframe and export alike; `// perf:` at the `halvings` call in `edge::conic`.
+- forgone: the least closed-form count plus the extreme points as breaks would reach the same extents with fewer triangles (PF4685, tier L).
+
+Cost (instructions:u per display mesh, op only, same chord both sides; probes, since pin-cost.sh takes corpus op cases only):
+
+| case | scx Prove before | scx Prove after | scx Sample | pin |
+|---|---|---|---|---|
+| sphere cap | 10.60M | 10.63M (+0.3%) | 27.39M | 122.9M |
+| cylinder r3 h10 | 3.57M | 6.78M (+90%; 132 -> 252 tris) | 21.51M | 30.9M |
+
+## PF4612 slice 1 as built (12-06, area-sc911-sweep-1): the pin's arc route in the library sweep
+
+**What failed.** SolidCraft gate 911, group G16: `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` (a 12 x 24 rectangle round a circle edge of radius 60) got a ring of 8 faces where the pin gives 4. scx holds the circle edge as one arc from 0 degrees; SolidCraft splits it where the profile stands into two arcs, and `scx_make::sweep_joined` built one column of walls a path piece.
+
+**Cause.** The pin's `ops::sweep::sweep_placed` reads the path with `path_as_arc` before it sweeps piece by piece: arcs end to end about one axis are its rotational sweep, one wall a profile segment however many arcs there are. PF3060 ported that route into scx-rig's `sweep` op only, so the library route SolidCraft takes never saw it.
+
+**Port.** `path_as_arc`'s reading moved to `scx_surface::frames::one_turn` on `Piece` (the same rules: each arc's centre on the first's axis line and its axis along the first's, within the gap at its rim; consecutive ends and each end where the first's start has turned to, within the gap; at most a whole turn to a relative 1e-12). `scx_paths::path_shape::path_as_arc` reads `PathSeg` through it. `scx_make::sweep_joined` (so `sweep` too) sweeps a plain frame (`Shape::PLAIN`, the pin's untwisted, unscaled Follow) along two or more such arcs as the one arc they make (`Path::alike`), the same point set. scx-rig's own arc route (`revolve`) is left as it is.
+
+**Differs from the pin.** The one arc is swept by `scx_make::sweep`'s own walls, not a revolve: the same faces (4 for the ring), named by the sweep's roles.
+
+**Tests.** `sc_b13::sweep::a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` now checks the four quarters and SolidCraft's two-arc split at scales 1 and 10 and three starts: clean, Pappus volume, 4 faces, 6 edges, 4 vertices, a vertex where the profile stands.
+
+**Fix round (sc911-sweep-2).** The first CI run failed 4 scx-make tests:
+- The gap was the zone. Read as one arc about the first's axis, a half turn whose axis is half a zone off put a far-reaching profile's end corners 2.75 zones off the path (`sweep::a_half_turn_off_the_first_arc_s_axis_by_most_of_the_zone_keeps_its_end_cap_on_the_path`). The pin reads `path_as_arc` in `sweep_placed` with its `PATH.gap`, 1e-9, not a zone, so `plain_turn` now uses that constant (`ARC_PATH_GAP`). Arcs further apart stay a run of arcs (`walls::one_axis_run`), as on main.
+- The walls were named only once, for the one arc. Every piece of the path now names the one arc's walls, as a run of collinear lines names its one wall. `sweep::two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides` (one entry for each piece) passes unchanged.
+- `sweep::a_bar_across_a_circle_path_through_its_centre_is_a_cylinder`: the two halves now give the 3 faces of the whole turn, not 6, and each wall is named by both halves. The pin gives the same: its `sweep_placed` reads the halves with `path_as_arc` and makes the one rotational sweep it makes for the whole circle.
+- The new test expected 8 edges. The ring is 4 faces, 4 vertices and 6 edges: 4 circles, plus a seam line on each cylinder. A flat ring is bounded by its two circles and has no seam, and `V - E + F - (L - F) = 0` (genus 1). This is the same body scx sweeps along the one whole arc. SolidCraft's test reads 8 on the pin, whose flat rings carry a seam too; that goes to the peer as a test expectation, like [100]'s ring with no seam edge.
+- retries: none. slow-downs: none (one pass over the pieces before the sweep; fewer walls after). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
