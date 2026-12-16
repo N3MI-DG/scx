@@ -193,7 +193,6 @@ pub fn find_profiles(
             geo: edge.geo.reversed(),
             faces: edge.faces.clone(),
             srcs: Vec::new(),
-            curves: Vec::new(),
         });
     }
     let near = SAMPLED_NEAR * tol;
@@ -1261,7 +1260,6 @@ fn edges_of(groups: &[Vec<Sub>]) -> Vec<Kept> {
                 geo: rep.geo,
                 faces: Pair { a, b: Vec::new() },
                 srcs: Vec::new(),
-                curves: Vec::new(),
             })
         })
         .collect()

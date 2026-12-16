@@ -1736,6 +1736,13 @@ tests pass with it.
     scx's `revolve::Wall` holds at most two faces a segment, so `sweep::bent` rejoins a side's
     pieces of one curve after the cut (interim pin-shape, research 93; PF4794 widens `Wall`
     and deletes the rejoin).
+  - Restored 12-16 (PF4958, Brett on decision D2): pieces of one curve join again by shape,
+    whatever segments they came from, at a vertex no other edge of the answer meets. A user
+    sees one arc where two operands' arcs of one circle meet; a vertex stays only where
+    another edge ends there. The pin's extra vertex is docs/12
+    bug:planar-boolean-keeps-a-vertex-between-arcs-of-one-circle. SolidCraft [131]'s vertex
+    comes from its junction slit, which is not an operand of the union: the flat's DXF
+    splits its outline at the slit's ends (adapter, swap-time doc).
 
 - *No canonical order of regions.* Three pin tests (`shuffled_operands…`,
   `leftmost_points…keep_one_order` ×2) asserted one output order whatever the input order.

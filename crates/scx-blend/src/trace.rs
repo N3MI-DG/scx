@@ -6939,7 +6939,7 @@ const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 /// that edge's accuracy, 2e-8 on the winged plate's (row PF901). What is marked here is only
 /// tried: the closing piece is certified to the tolerance itself ([`Tracer::close`]). A
 /// reading that fails there (no foot) is not taken as tangent: the march decides as before.
-fn tangent_end(
+pub(crate) fn tangent_end(
     body: &Brep,
     e: EdgeId,
     t: f64,
@@ -8481,6 +8481,56 @@ impl<'a> Tracer<'a> {
         Ok(false)
     }
 
+    /// Whether the spine at `t` lies within the zone of its point at the join's parameter
+    /// `limit` (row `PF2971`).
+    fn near_join_section(&self, t: f64, limit: f64) -> bool {
+        let spine = self.blend.spine();
+        let a = spine.jet::<0>(t, Approach::Above).point;
+        let b = spine.jet::<0>(limit, Approach::Above).point;
+        a.distance(b) <= self.body.resolution().zone().mm()
+    }
+
+    /// Whether `foot` lies within the tolerance and the edge's accuracy of a seam of `face`
+    /// (an edge both of whose fins are on it) that ends at `v` (row `PF2971`).
+    fn on_own_seam_at(
+        &self,
+        face: FaceId,
+        v: VertexId,
+        foot: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let Some(f) = self.body.face(face) else {
+            return Ok(false);
+        };
+        for lp in f.loops() {
+            for u in lp.uses() {
+                let edge = u.edge();
+                if edge.fins().any(|fin| fin.face != face)
+                    || (edge.start().id() != v && edge.end().id() != v)
+                {
+                    continue;
+                }
+                let Ok((curve, [a, b])) = curve_of(self.body, edge.id()) else {
+                    continue;
+                };
+                budget.charge(1)?;
+                let domain = Extent1d::new(a, b);
+                match curve.invert_within(foot, domain.as_ref(), budget, stop) {
+                    Ok(Inversion::Inside(n))
+                        if n.distance <= self.tol + accuracy(self.body, edge) =>
+                    {
+                        return Ok(true);
+                    }
+                    Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                    Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether the stations' planes fold at `k` (row `BL44`): `|C'|^2 - (P - C) . C''` not
     /// above zero, `C` the spine at `k`'s parameter and `P` the ball's centre. Differentiating
     /// the plane `(P - C(t)) . C'(t) = 0` along the centre's path, the centre's rate along
@@ -9541,6 +9591,18 @@ impl<'a> Tracer<'a> {
                     // equal tee's half ellipse at r 0.25 (#2952) read one 1.4e-6 off it
                     if let Some((_, out)) = slot
                         && here.in_end_ball(j, out, dir)
+                    {
+                        *slot = None;
+                    }
+                    // row PF2971: an exit across the face's own seam ending at the join, met
+                    // within the zone of the join's section (a seam square to the chain there,
+                    // [`leans_toward`]'s case: both links' rails meet it at that section) is
+                    // no leaving: past it the rail is on the same face, as on the next link
+                    if let (Some(v), Some(([_, t_out], out))) = (join, slot.as_ref())
+                        && let Some(&foot) = out.feet().get(j)
+                        && let Some(&face) = here.faces.get(j)
+                        && here.near_join_section(*t_out, limit)
+                        && here.on_own_seam_at(face, v, foot, budget, stop)?
                     {
                         *slot = None;
                     }
