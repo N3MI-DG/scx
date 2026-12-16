@@ -1899,12 +1899,16 @@ fn a_circle_along_a_spline_with_a_bend_between_its_radius_and_its_control_polygo
         [-89.655, -149.1848, -0.06],
         [-89.655, -145.18, -0.06],
     ];
-    let tube = |radius: f64, scale: f64, by: f64| {
-        let fit: Vec<Point3> = FIT
-            .iter()
+    let fit_at = |scale: f64, by: f64| -> Vec<Point3> {
+        FIT.iter()
             .map(|p| Point3::new(p[0] * scale + by, p[1] * scale + by, p[2] * scale + by))
-            .collect();
-        let length: f64 = catmull_rom_oracle(&fit).iter().map(bezier_length).sum();
+            .collect()
+    };
+    let length_of =
+        |fit: &[Point3]| -> f64 { catmull_rom_oracle(fit).iter().map(bezier_length).sum() };
+    let tube = |radius: f64, scale: f64, by: f64| {
+        let fit = fit_at(scale, by);
+        let length = length_of(&fit);
         let path = PointPath {
             pieces: vec![PathPiece::Spline {
                 fit: fit.clone(),
@@ -1918,9 +1922,14 @@ fn a_circle_along_a_spline_with_a_bend_between_its_radius_and_its_control_polygo
             PI * r * r * length,
         )
     };
-    // the oracle's length, against the pin test's own figure: L = 254.7384982
-    let (_, unit) = tube(1.0, 1.0, 0.0);
-    near(unit, PI * 254.738_498_2, 1e-9, "pi L");
+    // the oracle's length, against the pin test's own figure: L = 254.7384982 (no sweep is
+    // needed for it)
+    near(
+        PI * length_of(&fit_at(1.0, 0.0)),
+        PI * 254.738_498_2,
+        1e-9,
+        "pi L",
+    );
     for (radius, scale, by) in [
         (2.0, 1.0, 0.0),
         (2.0, 0.25, 0.0),
