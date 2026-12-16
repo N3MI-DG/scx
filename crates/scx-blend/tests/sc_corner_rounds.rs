@@ -805,3 +805,84 @@ fn reblend_preserves_earlier_turn_choice_and_history() {
         vol(&oracle)
     );
 }
+
+/// SolidCraft `drawing_sheet_page_tests.rs::dimension_tool_dimensions_the_radius_where_two_fillets_meet`
+/// (#25975, gate 911 G20, row PF4616), the kernel's part: a 30 x 20 x 10 box's front and left
+/// top edges rounded 2 meet at the front left corner in the curve where the two R2 cylinders
+/// cross, through (0.586, 0.586, 9.414). scx holds it as an exact elliptic arc in the plane
+/// x = y (the pin as a spline). It lies in no plane square to the front view, but on the left
+/// round's cylinder, whose axis is the view's: read along that axis
+/// ([`scx_bodyq::cylinder_edge_projection`]) it is the R2 arc about (2, 8), a quarter turn.
+#[test]
+fn where_two_rounds_meet_is_read_as_the_arc_of_the_round_seen_along() {
+    use crate::sc::b4::base::{edge_at, round_ask, with_cx};
+    use crate::sc::b4::blended;
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    use scx_planar::Seg2;
+
+    let b = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let edges = vec![
+        edge_at(&b, p3(15.0, 0.0, 10.0)),
+        edge_at(&b, p3(0.0, 10.0, 10.0)),
+    ];
+    let m = blended(&b, &[round_ask(edges, 2.0)]).unwrap().done.body;
+    let meet: Vec<_> = m
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.point(0.5 * (interval.min() + interval.max()));
+                !matches!(curve, Curve::Line(_))
+                    && (p - p3(
+                        2.0 - FRAC_1_SQRT_2 * 2.0,
+                        2.0 - FRAC_1_SQRT_2 * 2.0,
+                        8.0 + FRAC_1_SQRT_2 * 2.0,
+                    ))
+                    .length()
+                        < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let [e] = meet[..] else { panic!("{meet:?}") };
+    assert!(matches!(
+        m.edge(e).unwrap().shape(),
+        EdgeShape::Curve {
+            curve: Curve::Ellipse(_),
+            ..
+        }
+    ));
+    // the front view: model (x, z) on its plane, looking along y
+    let front = Frame::new(
+        p3(0.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    with_cx(|cx| {
+        assert!(!scx_bodyq::edge_has_parallel_projection(&m, e, &front, cx).unwrap());
+    });
+    let read = scx_bodyq::cylinder_edge_projection(&m, e, &front);
+    let Some(
+        [
+            Seg2::Arc {
+                centre,
+                radius,
+                sweep,
+                ..
+            },
+        ],
+    ) = read.as_deref()
+    else {
+        panic!("{read:?}")
+    };
+    assert!((radius - 2.0).abs() < 1e-9, "R{radius}");
+    assert!(
+        (centre.x - 2.0).abs() < 1e-9 && (centre.y - 8.0).abs() < 1e-9,
+        "{centre:?}"
+    );
+    assert!((sweep.abs() - FRAC_PI_2).abs() < 1e-9, "{sweep}");
+}

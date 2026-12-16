@@ -121,7 +121,7 @@ fn normal_on(
 /// has no enclosure of the surface's normal (some procedural kinds) the evaluated normal
 /// stands, as before.
 fn proved_within_one(surface: &Surface, uv: Point2, n: Vec3) -> bool {
-    let Some(normal) = Extent2d::from_point(uv).and_then(|b| surface.normal_over(b)) else {
+    let Some(normal) = Extent2d::from_point(uv).and_then(|b| exact_normal(surface, b)) else {
         return true;
     };
     let length = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
@@ -131,6 +131,25 @@ fn proved_within_one(surface: &Surface, uv: Point2, n: Vec3) -> bool {
     };
     let bound = (off(n.x, normal.x) + off(n.y, normal.y) + off(n.z, normal.z)).sqrt();
     bound.hi < 1.0
+}
+
+/// A box holding a positive multiple of `surface`'s exact normal over `uv`: a ball's is
+/// its radius out to the point, the pin's exact sphere normal (`query::normal`
+/// `exact_normal`), so a pole, where `S_u x S_v` vanishes but the ball is smooth, has its
+/// own (the axis, PF4735); any other kind's is `S_u x S_v` ([`Surface::normal_over`]).
+fn exact_normal(surface: &Surface, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    let Surface::Sphere(s) = surface else {
+        return surface.normal_over(uv);
+    };
+    let at = surface.box_over(uv)?;
+    let (lo, hi, c) = (at.min(), at.max(), s.frame().origin());
+    let sign = Ivl::from(s.sense().sign());
+    let r = |lo: f64, hi: f64, c: f64| (Ivl::new(lo, hi) - Ivl::from(c)) * sign;
+    Some(Vec3 {
+        x: r(lo.x, hi.x, c.x),
+        y: r(lo.y, hi.y, c.y),
+        z: r(lo.z, hi.z, c.z),
+    })
 }
 
 /// The unit normal of face `face` at `p`, or `None` when `p` is not on the face's surface

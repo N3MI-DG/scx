@@ -214,3 +214,132 @@ fn chord_length_on_a_right_angle() {
         .body;
     assert!(rel(vol(&f), vol(&k)) < 1e-9, "{} vs {}", vol(&f), vol(&k));
 }
+
+/// SolidCraft `drawing_dimension_tests.rs::a_variable_fillets_end_arcs_read_their_radius_face_on`
+/// (#26625, gate 911 G20, row PF4616), the kernel's part: an 80 x 40 x 30 box's top front edge
+/// rounded 5 at its left end, 5 halfway and 3 at its right end. The R5 end, where the radius
+/// holds, is held as the ball's circle itself. The R3 end, where the radius shrinks 2 in 40, is
+/// held as an elliptic arc (the pin holds both as splines) that bulges off its ball by
+/// `((sqrt 2 - 1)^2 / 2) * 3 * 0.05^2 = 0.00064` at its middle. Read face on
+/// ([`scx_bodyq::end_tangent_circle_projection`]) it is its ball's circle, R3 about the ball's
+/// centre from the front face to the top, to the tolerance the app passes (the pin's
+/// `round_edge_tolerance_at`, `1e-5` of the box's `sqrt 8900` diagonal, 0.00094), and not to the
+/// body's zone. A law from 10 to 2, whose ends stand `0.0858 r 0.1^2` off their balls' circles
+/// (0.0086 at R10, 0.0017 at R2), and a curvature (G2) round, whose ends meet the faces with no
+/// curvature, are no circle.
+#[test]
+fn a_variable_rounds_end_arcs_read_their_radius_face_on() {
+    use crate::sc::b4::base::with_cx;
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_planar::Seg2;
+    use scx_surface::blend::{Fullness, SmoothOrder};
+
+    let b = block([0.0; 3], [80.0, 40.0, 30.0]);
+    let (at, start) = (p3(40.0, 0.0, 30.0), p3(0.0, 0.0, 30.0));
+    let round_tol = Length::from_mm(1e-5 * 8900.0_f64.sqrt());
+    let shown = 5e-7; // half a unit in the 6th decimal a dimension shows
+    // the side face x = `x` seen face on, as the right view sees it: (y, z) on the plane
+    let side = |x: f64| {
+        Frame::new(
+            p3(x, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap()
+    };
+    // the round's end in the side face x = `x`: its one curved edge there
+    let end = |m: &Brep, x: f64| {
+        let ends: Vec<_> = m
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, .. } => {
+                    !matches!(curve, Curve::Line(_))
+                        && e.ends()
+                            .iter()
+                            .all(|&v| (m.vertex(v).unwrap().point().x - x).abs() < 1e-9)
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let [e] = ends[..] else {
+            panic!("x = {x}: {ends:?}")
+        };
+        e
+    };
+    let read = |m: &Brep, x: f64, tol: Length| {
+        let e = end(m, x);
+        with_cx(|cx| {
+            assert!(scx_bodyq::edge_has_parallel_projection(m, e, &side(x), cx).unwrap());
+            scx_bodyq::end_tangent_circle_projection(m, e, &side(x), tol, cx).unwrap()
+        })
+    };
+
+    let ask = law_ask(
+        &b,
+        at,
+        start,
+        1,
+        &[0.0, 0.0, 0.5, 1.0, 1.0],
+        &[5.0, 5.0, 3.0],
+    )
+    .unwrap();
+    let m = blended(&b, &[ask]).unwrap().done.body;
+    // the R5 end is the ball's circle, which keeps its own reading
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = m.edge(end(&m, 0.0)).unwrap().shape()
+    else {
+        panic!("the R5 end is no circle")
+    };
+    assert!((c.radius().mm() - 5.0).abs() <= shown, "{c:?}");
+    assert!(
+        (c.frame().origin() - p3(0.0, 5.0, 25.0)).length() <= shown,
+        "{c:?}"
+    );
+    assert_eq!(read(&m, 0.0, round_tol), None);
+    // the R3 end, read as its ball's circle
+    let Some(Seg2::Arc {
+        centre,
+        radius,
+        sweep,
+        ..
+    }) = read(&m, 80.0, round_tol)
+    else {
+        panic!("the R3 end: no arc")
+    };
+    assert!((radius - 3.0).abs() <= shown, "R{radius}");
+    assert!(
+        (centre.x - 3.0).abs() <= shown && (centre.y - 27.0).abs() <= shown,
+        "{centre:?}"
+    );
+    assert!(
+        (sweep.abs() - core::f64::consts::FRAC_PI_2).abs() < 1e-9,
+        "a quarter turn, front to top: {sweep}"
+    );
+    // it keeps to that circle only within 0.00064: not within the body's zone
+    let zone = m.resolution().zone();
+    assert!(zone.mm() < 6.4e-4, "{zone:?}");
+    assert_eq!(read(&m, 80.0, zone), None);
+
+    let shrinking = law_ask(&b, at, start, 1, &[0.0, 0.0, 1.0, 1.0], &[10.0, 2.0]).unwrap();
+    let curvature = BlendAsk {
+        edges: vec![edge_at(&b, at)],
+        size: Size::Radius(mm(5.0)),
+        section: Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        },
+    };
+    for (what, ask) in [("10 to 2", shrinking), ("curvature", curvature)] {
+        let m = blended(&b, &[ask]).unwrap().done.body;
+        for x in [0.0, 80.0] {
+            assert_eq!(read(&m, x, round_tol), None, "{what}, x = {x}");
+        }
+    }
+}

@@ -58,7 +58,7 @@ fn a_cylinders_edges_project_onto_cap_and_tilted_planes() {
                 rims += 1;
                 // a circle keeps its own reading
                 assert_eq!(
-                    end_tangent_circle_projection(body, id, &cap, &mut cx),
+                    end_tangent_circle_projection(body, id, &cap, Length::from_mm(1e-3), &mut cx),
                     Ok(None)
                 );
                 assert!(edge_has_parallel_projection(body, id, &cap, &mut cx).unwrap());
