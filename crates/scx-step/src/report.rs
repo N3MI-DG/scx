@@ -101,6 +101,72 @@ pub enum ImportWarning {
         /// topology ([`ImportedBody::representation`](crate::ImportedBody)).
         representation: Option<u64>,
     },
+    /// Part of the assembly was not walked and is left out, the rest read (the pin's kernel
+    /// walk, which warns and goes on): a use of a part that cycles back to itself
+    /// (`EntityCause::Cycle`) or nests past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), on the
+    /// part or the representation; or a walk past `MAX_VISITS` (`Limit::TooManyInstances`),
+    /// after which nothing more is walked.
+    AssemblyLeftOut(Box<scx_p21::P21Error>),
+    /// A mapped item places nothing and is left out; its source shape is still read.
+    MappedItemLeftOut {
+        /// The `MAPPED_ITEM` (entity id).
+        item: u64,
+        /// Why.
+        why: MappedFault,
+    },
+    /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
+    BodiesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+}
+
+/// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum MappedFault {
+    /// Its map, the representation mapped, the map's origin or its target cannot be read.
+    Unread(Box<scx_p21::P21Error>),
+    /// A frame of it has no direction, or its placement composed with those above it is not
+    /// finite (the pin's "non-finite composed placement").
+    NotFinite,
+}
+
+impl core::fmt::Display for ImportWarning {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Protocol(doubt) => write!(f, "{doubt}"),
+            Self::NoBodies => f.write_str("the file lists no body"),
+            Self::SeveralUncertainties {
+                representation: Some(r),
+            } => write!(
+                f,
+                "representation #{r}: its context states several uncertainties; the largest was taken"
+            ),
+            Self::SeveralUncertainties {
+                representation: None,
+            } => f.write_str(
+                "the file's geometry context states several uncertainties; the largest was taken",
+            ),
+            Self::AssemblyLeftOut(e) => {
+                write!(f, "assembly: some components were left out: {e}")
+            }
+            Self::MappedItemLeftOut {
+                item,
+                why: MappedFault::Unread(e),
+            } => write!(f, "mapped item #{item}: left out: {e}"),
+            Self::MappedItemLeftOut {
+                item,
+                why: MappedFault::NotFinite,
+            } => write!(
+                f,
+                "mapped item #{item}: left out: its placement is not finite"
+            ),
+            Self::BodiesLeftOut { limit } => {
+                write!(f, "more than {limit} bodies: the rest are left out")
+            }
+        }
+    }
 }
 
 /// The report of a read.

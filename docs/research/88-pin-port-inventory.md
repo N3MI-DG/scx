@@ -134124,6 +134124,31 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
 
+## PF5012 slice 1 as built (12-16, area-step-lenient-1): a product structure the walk cannot follow leaves out what it cannot reach
+
+The pin's kernel walk (SolidCraft `kernel-solidcore` `step_in::node` and `rep_bodies`) never refuses a file for its product structure: it cuts the walk where it meets a cycle or nesting too deep, stops at 100000 instances and 10000 bodies, and leaves out a mapped item whose placement it cannot form, each said once. scx refused the whole read on each. Now:
+
+- `scx_p21::product::read` reads a structure with cycles; the definition and mapped-chain nesting check (`Graph::check_nesting`) is gone. A `MAPPED_ITEM` whose map, mapped representation, origin or target cannot be read is kept as `ItemKind::Unread` with its fault; a map whose origin cannot be read is not kept.
+- `ProductStructure::instances` returns `Expanded { nodes, left_out }`: a definition met again on its own path (`EntityCause::Cycle`), one past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), and instances past `MAX_VISITS` (`Limit::TooManyInstances`, the rest of the walk stops) are left out and named.
+- `scx_step::products::tree` turns those into `ImportWarning::AssemblyLeftOut`; mapped items whose placement composes to a non-finite one, or that could not be read, are `MappedItemLeftOut { item, why: MappedFault }` and place nothing (before: `World::Unplaced(Degenerate)` for the non-finite one, PF3203); placements past `MAX_PLACED` (10000, the pin's `MAX_BODIES`) stop the walk with `BodiesLeftOut`. Each warning is said once. `ImportWarning` now has `Display` in the pin's words.
+- Tests: SolidCraft `assembly_cycles_are_bounded`, `exponential_assemblies_are_bounded`, `failed_mappings_keep_the_source_product` ported to `sc_b18_step.rs`; scx-p21 `product.rs` re-expected (cycles read and cut, nesting cut, unreadable maps kept as `Unread`), new `assembly_cycles_are_cut_where_they_are_met`; `a_later_placement_can_reach_the_cube_when_the_first_overflows` expects the left-out warning instead of an unplaced placement.
+- Adapter (swap-time doc "sc-911 G1"): word unknown warnings with `Display`, not `Debug`.
+- sampled: none. retries: none. pin-shape: none.
+
+## PF5012 slice 2 as built (12-16, area-step-lenient-1): a face listing too many bounds
+
+The pin refuses a face that lists more than `MAX_BOUNDS` (10000) bounds before it reads any (`solidcore_step::topology::Builder::face`: "face #id with N bounds"; one face naming its loop a million times held 1e11 handles). scx read every listed bound. `scx_step::build::Reading::face` now refuses such a face with `Limit::TooManyItems { what: Counted::Bounds }` (new `Counted::Bounds`, `scx_step::MAX_BOUNDS`); in a solid read as surfaces the face is left out and the rest come in.
+
+- Test: `tp_kernel::a_face_with_too_many_bounds_is_left_out` (SolidCraft `faces_with_too_many_bounds_are_refused`, on the can).
+- sampled: none. retries: none. pin-shape: none.
+
+## PF5012 slice 3 as built (12-16, area-step-lenient-1): a CADIR region refused on its faces comes in as a sheet of the others
+
+The pin's CADIR reader reads a region its assembly refuses again without the faces the refusal names (`solidcore_cadir::Model::without_named_faces`, up to `MAX_LEFT_OUT_ROUNDS`), as an open surface of the faces that read. scx_cadir refused faces alone only in its decide phase (phase 1); a refusal of the finishing step (an edge farther off its face than the body's size carries, `GapPastBody`) refused the whole region. Now, under `Gaps::Closing`, `Reader::as_surfaces` reads it as `scx_step::build_as_surfaces` reads a refused STEP solid: each face built alone, held to the region's size (`Assembler::within_body`, now public), is left out where refused; so is the face the refusal names (`named_plan`, typed, in place of the pin's message parsing); the rest are built a sheet each and sewn, a face the sew's refusal names left out and the rest built again, each build after the first owed `PinRetry`. Each face left out is in the region's `refused` with its cause. `Gaps::AsWritten` is unchanged.
+
+- Test: `read.rs::a_region_refused_on_one_face_comes_in_as_a_sheet_of_the_others` (a cube with its top plane 0.5 mm above its edges; SolidCraft cadmpeg `a_part_whose_solid_came_in_open_is_said_not_checked`).
+- retries: the left-out rounds (`Owed::PinRetry`, the pin's own, as in scx_step's as-surfaces rounds). sampled: none. pin-shape: none.
+- slow-downs: only a region the finishing step refuses pays it: one build per face alone, then the kept faces together (as scx_step's as-surfaces read).
 ## PF4917 as built (12-16, area-skin-perf-1): the skin's points by length, cheap
 
 The free-form skin route (`scx-paths` `swept`, the oblique hairpins and rings of PF4865) cost 2.4-2.5x the pin under Sample. A profile (release, Sample, hairpin `rho` 4, `q` 0.9915, 50 degrees, `Z`) put about 83% of the op in `SpaceBezier::param_along`: every station and each of its 8 frame steps (`Walk::at`), and each station pair of the self-clearance guard, rebuilt the span's 16-piece length table (128 speed evaluations) and then halved its piece 60 times (480 more).

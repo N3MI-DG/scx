@@ -26,8 +26,9 @@ use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_p21::Exchange;
+use scx_p21::error::{Counted, Limit};
 use scx_p21::part42::read::Reader;
+use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
 use scx_surface::Surface;
 
@@ -447,6 +448,9 @@ fn as_surfaces(
 /// face the build before named: the pin's `MAX_LEFT_OUT_ROUNDS` (kernel
 /// `step_in/parallel.rs`), ported with it.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
+
+/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`).
+pub const MAX_BOUNDS: usize = 10_000;
 
 /// The pin's left-out rounds of `surface_part` (its step 1, kernel `step_in/parallel.rs`):
 /// `together` builds the body's faces not in `left_out`; where it is refused naming one of
@@ -1503,6 +1507,19 @@ impl Reading<'_> {
             .or_else(|| e.record("FACE_SURFACE"))
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
+        // A face listing more bounds than any face needs is refused before any is read: one
+        // naming the same loop a million times would read it a million times (the pin's
+        // `MAX_BOUNDS` in `solidcore_step::topology`, row PF5012). In a solid read as surfaces
+        // the face is left out.
+        if bounds.len() > MAX_BOUNDS {
+            return Err(P21Error::Exhausted(Limit::TooManyItems {
+                id,
+                what: Counted::Bounds,
+                count: bounds.len(),
+                limit: MAX_BOUNDS,
+            })
+            .into());
+        }
         let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
         let (read, turned) = geom::untrimmed(&trimmed);
