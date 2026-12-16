@@ -3968,15 +3968,24 @@ fn pinched_wall_in_turns(
             Ok(None) | Err(_) => continue,
         };
         let Blended { done, made, fills } = done;
+        // the tongue of no width each pinch leaves the wall between the two turns' cuts,
+        // closed ([`crate::pinched_wall::closed_at_pinch`])
+        let (mut out, mut changes) = (done.body, done.changes);
+        for p in &pinches {
+            if let Some((closed, more)) = crate::pinched_wall::closed_at_pinch(&out, p.at, *cx.doc)
+            {
+                changes = changes.then(more, &closed, |o| o);
+                out = closed;
+            }
+        }
         // the pin's rounds in turns, tried after the blend's refusal (RD row of PF4911)
-        let mut out = done.body;
         for m in &made {
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
         }
         let _ = record_owed(&mut out, cx.scratch, mark);
         let report = reported(&out, done.report.work);
         return Ok(Some(Ok(Blended::new(
-            Done::new(out, done.changes, report),
+            Done::new(out, changes, report),
             made,
             fills,
         ))));

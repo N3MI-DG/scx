@@ -133857,12 +133857,22 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
   new `InsertError::NoHeight { vertex, at }` (the pin's `CornerUnsupported` naming the vertex). Plane faces via
   `touching_faces::outward` (proved planes), convexity via `plan::character` at the round's radius (the pin's
   `is_concave_edge` on a copy). Route evaluation: none needed; scx had no route at this site.
+- **Closing the pinch (scx's own step):** the second turn's end on its ridge face, carried on behind the wall, cuts the wall
+  along the line the first turn already cut (`W`/`L`), leaving an edge `W`/`T` on the same line, a vertex of its own on the
+  same point 7e-15 off, and a tongue of the wall of no width between them (the full check: `VerticesWithinCoincidence`).
+  The pin's kernel imprints onto the edge that is there; scx closes it after the turns
+  (`pinched_wall::closed_at_pinch`): the out-and-back pair leaves the wall's loop, the first edge takes the second's
+  place on its ridge face (pcurves rewritten), and the second edge and its far vertex merge into the first's (lineage
+  `absorbed`).
 - **Tests:** `tests/pinched_wall.rs`, the pin's six tests ported: `the_wall_has_no_height_where_the_ridge_reaches_the_top`,
   `a_round_through_the_point_where_its_wall_has_no_height_builds` (pin's `made` 4/2 count replaced by the two round faces:
-  scx reports only the faces it makes), `a_round_too_large_through_that_point_is_refused_as_too_large`,
-  `the_rounds_in_turns_are_the_rounds_of_each_side`, `a_ridge_below_or_above_the_top_is_rounded_or_refused_as_before`
+  scx reports only the faces it makes), `the_rounds_in_turns_are_the_rounds_of_each_side`, `a_ridge_below_or_above_the_top_is_rounded_or_refused_as_before`
   (these two passed on main), and `a_refused_round_names_the_size_a_search_for_the_largest_builds` ignored for PF4423 (scx
   names the estimate 0.9943, not the search's candidate under the bound, 1.004: a separate cause, the issue's second part).
+  `a_round_too_large_through_that_point_is_refused_as_too_large` ignored for a follow-up row: past the ridge's foot (r >=
+  7.49) the right side alone goes to the roll over the strip (`overflow`), which refuses `Unrolled` (`Crowded`: the
+  pinch has five edges) where the pin's kernel refuses `TooLarge` 7.49 (`RunsIntoMaterial`) and r 25 `NoRoom`; the pin
+  builds both sides at 7.49 (probe on the pin, 12-16). So r 10 and r 25 end as `NoHeight`.
 
 retries: RD101 (insert.rs pinched_wall_in_turns, Owed::PinRetry). slow-downs: work added only after a `Corner` refusal (a
 topology read per picked-edge vertex, plane and convexity reads at five-edge vertices); not measured: no corpus case reaches

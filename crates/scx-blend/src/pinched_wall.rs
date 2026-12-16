@@ -327,3 +327,106 @@ pub(crate) fn plan(
         .collect();
     Ok(Some(PinchedWall { pinches, turn_of }))
 }
+
+/// What two rounds built in turns through a pinch leave at it, closed (row `PF4911`, scx's
+/// own step): each round's end on its ridge face, carried on behind the wall, cuts the wall
+/// along the ridge `L`/`T` from `V` up to the rounds' rail on the wall. The first turn's cut
+/// is an edge `W`/`L`; the second's runs on that one, an edge `W`/`T` of the same line ending
+/// at a vertex of its own on the same point, and the wall keeps a tongue of no width between
+/// them. Here the wall's loop goes out along one and back along the other through the vertex
+/// at `at`. Each such pair is closed: the two uses leave the wall, the first edge takes the
+/// second's place on its ridge face (an edge `L`/`T` again, the ridge carried on), and the
+/// second edge and its far vertex merge into the first's. `None` where there is no such
+/// pair, or the closed body does not finish.
+pub(crate) fn closed_at_pinch(
+    body: &Brep,
+    at: Point3,
+    doc: scx_brep::Document,
+) -> Option<(Brep, scx_brep::Changes)> {
+    let tol = body.resolution().approx().mm();
+    let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+    let pinch = body.vertices().find(|v| near(v.point(), at))?.id();
+    // (wall, kept edge, absorbed edge, kept far vertex, absorbed far vertex)
+    let mut pairs: Vec<(FaceId, EdgeId, EdgeId, VertexId, VertexId)> = Vec::new();
+    for face in body.faces() {
+        for lp in face.loops() {
+            for u in lp.uses() {
+                let w = u.next();
+                let (into, out) = (u.edge(), w.edge());
+                if into.id() == out.id() || u.end().id() != pinch || w.start().id() != pinch {
+                    continue;
+                }
+                let (va, vb) = (u.start(), w.end());
+                if va.id() == vb.id() || !near(va.point(), vb.point()) {
+                    continue;
+                }
+                // the two edges run on one line between those points: their middles meet
+                let middle = |e: scx_brep::Edge<'_>| match e.shape() {
+                    scx_brep::EdgeShape::Curve { curve, interval } => {
+                        Some(curve.point(interval.mid()))
+                    }
+                    scx_brep::EdgeShape::Collapsed => None,
+                };
+                let (Some(ma), Some(mb)) = (middle(into), middle(out)) else {
+                    continue;
+                };
+                if !near(ma, mb) || into.fins().len() != 2 || out.fins().len() != 2 {
+                    continue;
+                }
+                pairs.push((face.id(), into.id(), out.id(), va.id(), vb.id()));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut d = body.edit();
+    for (wall, ea, eb, va, vb) in pairs {
+        let edge_b = body.edge(eb)?;
+        let other = edge_b.fins().find(|f| f.face != wall)?;
+        // the kept edge in the absorbed one's place on its other face, run the same way
+        let b_use = body
+            .face(other.face)?
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .find(|u| u.edge().id() == eb)?;
+        let from = b_use.start().point();
+        let edge_a = body.edge(ea)?;
+        let sense = if near(edge_a.start().point(), from) {
+            scx_num::frame::Sense::Forward
+        } else {
+            scx_num::frame::Sense::Reversed
+        };
+        let geom = b_use.geom().clone();
+        d.edit_face(wall, |f| {
+            for l in &mut f.loops {
+                l.uses.retain(|x| x.edge != ea && x.edge != eb);
+            }
+        })?;
+        d.edit_face(other.face, |f| {
+            for l in &mut f.loops {
+                for x in &mut l.uses {
+                    if x.edge == eb {
+                        *x = scx_brep::EdgeUse::new(ea, sense, geom.clone());
+                    }
+                }
+            }
+        })?;
+        d.write_pcurves(other.face, &doc).ok()?;
+        for e in body.vertex(vb)?.edges().map(scx_brep::Edge::id) {
+            if e == eb {
+                continue;
+            }
+            let g = d.edge_mut(e)?;
+            for end in &mut g.ends {
+                if *end == vb {
+                    *end = va;
+                }
+            }
+        }
+        d.merge_edge(eb, ea)?;
+        d.merge_vertex(vb, va)?;
+    }
+    let (out, changes) = d.finish(&doc).ok()?;
+    Some((out, changes))
+}
