@@ -134673,5 +134673,22 @@ the faces' loops, vertices through the edges' ends). A pin probe of SolidCraft's
   run along the loop. Follow-up row asked for.
 - Made by a planned ring (`ring_plan`: runs, joined curves) and a builder (`Rings`) that makes vertices, edges and
   walls in any order; a sheet's ring and `extrude_walls` keep their old order.
-- Costs: see the hand-back table (instructions:u per make).
-- Test: scx-make `extrude_pin_order` (12 profiles, every expectation the pin probe's).
+- Costs (instructions:u per make, 30 deep; the pin is SolidCraft's `extrude_whole_sides`):
+
+  | profile | pin | scx before | scx after | change |
+  |---|---:|---:|---:|---:|
+  | rectangle | 18.9M | 396k | 416k | +5.1% |
+  | rectangle, square hole | 20.0M | 773k | 815k | +5.5% |
+  | slot (two half turns) | 92.1M | 1.84M | 1.86M | +1.0% |
+  | circle | 40.3M | 490k | 494k | +0.8% |
+  | 48-point star, circle hole | 221M | 5.29M | 5.23M | -1.2% |
+
+  The added work is the order plan (a set and a list per ring); all stay far under the pin.
+- Tests: scx-make `extrude_pin_order` (13 cases, every expectation the pin probe's). Tests
+  that named an extrusion's pieces by number now read them by geometry: scx-offset `drop`,
+  `holed_block_reblend` (the mirror-image hole's refused vertical round is either one),
+  `pin_move_pm1_8c_d` (Prove and Sample volumes 2 ulp apart, by the faces' summing order),
+  scx-paths `fold_cut`.
+- Exposed, not fixed: scx-blend `creased_side_edges` (three tests: plates drawn clockwise,
+  creases at up to 0.99 of the unseen bound) leave a Full check undecided or a vertex not
+  manifold with the new order and rim direction. Follow-up row asked for.
