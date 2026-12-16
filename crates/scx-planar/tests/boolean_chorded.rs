@@ -342,3 +342,117 @@ fn one_curve_split_two_ways_less_itself_is_empty() {
         }
     }
 }
+
+/// A Bézier piece only a few zones long (1.75e-5 at the default zone 1e-5), as SolidCraft
+/// sc-911 G9 [43] `holes_in_a_folded_spline_sheet_with_a_notch_a_hair_from_its_seam_are_cut`
+/// leaves where a notch meets the outline a hair from its seam. Drawn as the usual 24 chords,
+/// each chord was 7.3e-7 long, under the zone, and the chorded operand was no region, so the
+/// Boolean was undecided. Its chords are spaced at least a zone apart; the intersection with a
+/// box around it is the plate itself, 100 by 50 (the piece runs straight along its top).
+#[test]
+fn a_bezier_piece_a_few_zones_long_is_drawn_as_chords_no_shorter_than_the_zone() {
+    let zone = Resolution::DEFAULT;
+    let (x0, x1) = (100.0, 100.0 - 1.75e-5);
+    let piece: Vec<Point2> = (0..=7)
+        .map(|i| p(x0 + (x1 - x0) * f64::from(i) / 7.0, 50.0))
+        .collect();
+    let plate = Region::new(
+        vec![
+            Segment::line(p(0.0, 0.0), p(100.0, 0.0)),
+            Segment::line(p(100.0, 0.0), p(100.0, 50.0)),
+            Segment::bezier(&piece).unwrap(),
+            Segment::line(p(x1, 50.0), p(0.0, 50.0)),
+            Segment::line(p(0.0, 50.0), p(0.0, 0.0)),
+        ],
+        vec![],
+        zone,
+    )
+    .unwrap();
+    let pts = [p(-1.0, -1.0), p(101.0, -1.0), p(101.0, 51.0), p(-1.0, 51.0)];
+    let around = Region::new(
+        (0..4)
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+            .collect(),
+        vec![],
+        zone,
+    )
+    .unwrap();
+    let pieces = boolean_chorded(
+        &[&plate],
+        &[&around],
+        RegionOp::Intersect,
+        zone,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(pieces.len(), 1);
+    assert!(
+        (pieces[0].region.area() - 5000.0).abs() < 1e-9,
+        "{}",
+        pieces[0].region.area()
+    );
+}
+
+/// The point at `t` of the cubic `c` (de Casteljau).
+fn cubic_at(c: [Point2; 4], t: f64) -> Point2 {
+    let lerp = |a: Point2, b: Point2| p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    let (q0, q1, q2) = (lerp(c[0], c[1]), lerp(c[1], c[2]), lerp(c[2], c[3]));
+    let (r0, r1) = (lerp(q0, q1), lerp(q1, q2));
+    lerp(r0, r1)
+}
+
+/// A triangle with two corners on a curved side of a plate and its third inside, as SolidCraft
+/// sc-911 G9 [43] cuts a notch's lens (an arc and its straight side, two points of the spline
+/// outline) from the sheet. The corners lie on the curve but between its even chord ends, the
+/// chords' sag (about 1e-4) away from them, so the triangle poked out of the chorded plate by
+/// more than the zone and the Boolean was undecided. The plate's curve is now cut at the
+/// triangle's corners too (the pin's sheet Boolean puts a vertex lying on an edge on it): the
+/// triangle less the plate is empty and their union is the plate.
+#[test]
+fn a_triangle_with_two_corners_on_a_curved_side_lies_in_the_plate() {
+    let zone = Resolution::DEFAULT;
+    let side = [p(10.0, 0.0), p(13.0, 3.0), p(13.0, 7.0), p(10.0, 10.0)];
+    let plate = Region::new(
+        vec![
+            Segment::line(p(0.0, 0.0), side[0]),
+            Segment::cubic(side[0], side[1], side[2], side[3]),
+            Segment::line(side[3], p(0.0, 10.0)),
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        ],
+        vec![],
+        zone,
+    )
+    .unwrap();
+    let (a, b, inner) = (cubic_at(side, 0.4), cubic_at(side, 0.6), p(9.0, 5.0));
+    let triangle = Region::new(
+        vec![
+            Segment::line(a, b),
+            Segment::line(b, inner),
+            Segment::line(inner, a),
+        ],
+        vec![],
+        zone,
+    )
+    .unwrap();
+    let one = |op| {
+        boolean_chorded(
+            &[&triangle],
+            &[&plate],
+            op,
+            zone,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert!(one(RegionOp::Subtract).is_empty());
+    let union = one(RegionOp::Union);
+    assert_eq!(union.len(), 1);
+    assert!(
+        close(union[0].region.area(), plate.area()),
+        "{} {}",
+        union[0].region.area(),
+        plate.area()
+    );
+}

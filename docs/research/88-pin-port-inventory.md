@@ -130390,3 +130390,58 @@ Tests: scx-blend `apex_round_past_rim::the_apex_round_fills_the_tip_under_the_to
 - pin-shape: none.
 - solidcore bugs: `apex-round-past-rim-refused-too-large` (PF4688).
 - forgone: none.
+
+## PF4662 slice 2 as built (12-16, sc911-touching-3)
+
+SolidCraft sc-911 G9 [43] `holes_in_a_folded_spline_sheet_with_a_notch_a_hair_from_its_seam_are_cut`
+was still undecided after slice 1. The test cuts a cylinder of radius 0.24 through a sheet whose
+outline is eight degree-7 Béziers, a hair from the outline's seam at (500, 0). The cut makes two
+planar Booleans (tolerance 1.03e-4), and scx left both undecided. The pin builds both.
+
+1. **Intersect** (the sheet with the notch ∩ the outline). Where the notch's arc meets the
+   outline, it leaves a Bézier piece 1.75e-5 long (over the zone, so `without_short` keeps it).
+   `chorded_region` drew it as the usual 24 chords, each 7.3e-7 long. A chord that short is no
+   region segment (`Degenerate Short`), so the Boolean answered undecided. **Fix:** `spaced`
+   drops each inner chord cut within the zone of the last cut kept or of the curve's end, so a
+   curve only a few zones long gets fewer chords, down to one. Each cut left out lies within the
+   zone of a chord end that is kept.
+2. **Cut** (the notch's lens less the outline). The lens's straight side, 0.48 long, joins two
+   points of the outline's last Bézier (t 0.9935 and 0.99999976). The curve's chords pass between
+   them with a sag of about 1e-4, so the lens poked out of the chorded outline past the zone.
+   **Fix:** `ChordEnds` now holds the other operand's vertices (the starts of its segments) as
+   well as its spaced chord ends. A vertex that lies within the zone of a curve cuts the curve
+   there, as the pin's coplanar sheet Boolean puts a vertex lying on an edge on that edge. The
+   lens side and the curve's new chord then share both ends, and the lens less the outline is
+   empty (the pin also gives empty).
+
+Both fixes are in scx's own chord route, at the site that already carries `Owed::ChordArrangement`
+(PF4070). No pin function is ported (the pin has no chords), and no ledger row changes.
+
+**Truth.**
+- Intersect: 160562.1535648. This is the area of the sheet with the notch, from a Green's-theorem
+  integral of its exact segments. The notched sheet lies inside the outline, so their
+  intersection is the notched sheet.
+- Cut: empty, as the pin gives.
+- Lines-only cases (fit-2's [173] dumps) build unchanged: no curves are chorded, so the new
+  code is not reached.
+
+**Tests** (scx-planar `boolean_chorded`):
+- `a_bezier_piece_a_few_zones_long_is_drawn_as_chords_no_shorter_than_the_zone`: a plate with a
+  1.75e-5 Bézier piece on its top side, intersected with a box around it, gives 5000 exactly.
+- `a_triangle_with_two_corners_on_a_curved_side_lies_in_the_plate`: a triangle with two corners
+  on a plate's cubic side, between its chord ends. The triangle less the plate is empty, and
+  their union is the plate.
+
+Each test fails on main (undecided) and passes with its fix alone.
+
+**Cost** (instructions:u, op only, release probes on one core; the pin is a10f65bfd5):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| [43] cut call | 146.8M (refused) | 162.5M (built) | 647.5M |
+| sheet less the lens (same operands) | 311.9M | 316.6M (+1.5%) | 653.9M |
+| a box ∩ the Bézier outline (no vertex on a curve) | 177.4M | 175.9M (noise) | 38.9M |
+
+The added work is the other operand's vertices in `ChordEnds`: one sort, and one closest-point
+projection per vertex inside a curve's box. The last row, scx 4.5x the pin with or without this
+change, already holds on main.
