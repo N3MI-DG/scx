@@ -132420,6 +132420,25 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
 
 - Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
 - retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
+## PF4860 as built (12-16, area-round-net-perf-1): a round's rail grazing a hole's rim stays closed form
+
+**Cause.** The touching-loops plate (`tests/touching_loops.rs`: plate with holes r 4 at x 12 and 68, boss r 12 at x 40, the boss's base edge rounded r) costs 0.017G at r 11.9 and 5.98G at r 12 (Prove, release, op only). At r 12 the rail (circle r 24 about the boss) touches both rims. The closed-form run (`closed.rs`) declined twice. First, the middle foot of the boss edge lands exactly on the hole rim at (16, 25, 8), and was read as off the face. Second, the rail's hit on the hole wall is `Contact::Tangent`, which step 4 handed to the general trace. The trace's exit search then halved cells to `CELL_DEPTH` beside each touch, on the net series (the `blend::net::ser` profile).
+
+**Change.** The grazing rule (ruling 12-09, row PF2434; the trace's `held_on_face`) is now read in closed form for a circle rail and a coplanar circle edge. `grazes` takes the rail's distances from the edge circle's centre, which lie between `|d - r_a|` and `d + r_a`, and accepts a dip into or out of the disc within the tolerance. A tangent hit it grazes is passed over in `crossings`. A first foot on such an edge is on the face (`on_grazed_rim`). Both apply only where the face across the edge falls away from the ball (`falls_away`: proved bends of opposite sense, the rolled edge's and the rim's, as for the concave boss round beside the convex hole rims). A rim turning toward the ball stays with the general trace, as before: the drum-rim round beside a boss in 16654#12 (`deviation::a_round_grazing_a_boss_is_not_cut_without_end`) changed its build when that check was missing. The round is rolled as at r 11.9, and its volume is the Pappus closed form, 40379.6577 (the pin gives 40379.658). The pin traces this round as any other: there is no pin function to port, and scx's closed-form class is widened from the geometry up front.
+
+**Cost** (instructions:u, release, one core, op = blend run minus load run):
+
+| case | before Prove | after Prove | before Sample | after Sample | pin |
+|---|---|---|---|---|---|
+| r 11.9 | 0.0052G | 0.0052G | 0.0052G | 0.0052G | 0.37G |
+| r 12 | 5.967G | 4.624G | 0.792G | 0.773G | 0.41G |
+
+(scx best of 3, one pinned core, main a2180251c4 vs this branch; the pin best of 1, fillet run minus load run, pin 45f4a1dfd5.) The Full check of the r 12 body is 4.66G after (the check run minus the op run).
+
+**What is left** is the room check's far pairs, the round torus against each hole wall. They meet at one point on both faces' boundaries, and the general intersector takes about 27k units a pair to prove that. The Full check pays the same pairs (4.8G). The pin never judges a concave round for break-through (`creation_band_breaks_through` returns None on `is_concave_edge`). Porting that skip was rejected (coordinator 12-16): it could turn a correct refusal into a wrong build. The separating-plane rule for scx_check's pair is filed as PF4870 (Q).
+
+- Tests: `closed::tests::a_rail_touching_a_coplanar_circle_grazes_it` checks tangency from outside and inside, the allowance, and that a crossing, a lifted rail, a tilted rail and a line are refused. `touching_loops::a_round_whose_rail_touches_the_holes_is_rolled_in_closed_form` checks that r 12 charges at most twice r 11.9 (70 units; marched it charged 56315), and that the volume matches the closed form.
+- retries: none. slow-downs: none (two closed-form reads per tangent hit or boundary foot, only where the run used to decline). sampled: none. pin-shape: none. solidcore bugs: none. forgone: PF4870 is filed rather than built.
 
 
 ## PF4845 as built (12-16, area-thicken-knot-1): one cut where a parameter line meets two knots at once

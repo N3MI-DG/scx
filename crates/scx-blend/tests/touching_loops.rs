@@ -11,13 +11,15 @@
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
+use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_tess::{TessSpec, display_plan};
 use scx_testkit::bodies::made;
@@ -141,4 +143,44 @@ fn a_round_whose_rail_touches_the_holes_is_sound_and_drawn() {
     let b = rounded(12.0);
     checked(&b, 12.0);
     drawn(&b, 12.0);
+}
+
+/// Row PF4860: the round whose rail just touches both holes' rims is the closed-form run, as
+/// the round clear of them is: the rail circle is tangent to each rim circle in the top's
+/// plane and keeps outside it, and the holes' walls fall away below the top (the grazing
+/// rule), so nothing is marched. Marched, with an exit search at every cell beside each touch,
+/// it took about 6.0G instructions to the pin's 0.41G (what is left is the room check's pairs,
+/// row PF4870). Its volume is the closed form: the plate less
+/// the holes, the boss, and the round's section `r^2 (1 - pi/4)` turned about the axis at its
+/// centroid (Pappus).
+#[test]
+fn a_round_whose_rail_touches_the_holes_is_rolled_in_closed_form() {
+    let b = rounded(12.0);
+    // rolled in closed form, the round is one torus face; marched, it was a traced blend face
+    let tori = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+        .count();
+    assert_eq!(tori, 1, "r 12: {tori} torus faces");
+    let r = 12.0_f64;
+    let pi = core::f64::consts::PI;
+    let (square, quarter) = (r * r, pi * r * r / 4.0);
+    let centroid =
+        (square * (12.0 + r / 2.0) - quarter * (24.0 - 4.0 * r / (3.0 * pi))) / (square - quarter);
+    let truth = 80.0 * 50.0 * 8.0 - 2.0 * pi * 16.0 * 8.0
+        + pi * 144.0 * 14.0
+        + 2.0 * pi * centroid * (square - quarter);
+    let v = volume(
+        &b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (v - truth).abs() <= 1e-6 * truth,
+        "volume {v}, closed form {truth}"
+    );
 }
