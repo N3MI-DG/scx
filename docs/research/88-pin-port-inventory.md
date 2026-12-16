@@ -132542,6 +132542,15 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
 - Face counts against the pin: equal on the notch (9). On the full disc round the stadium scx has 4 faces, the pin 12 (stretch and end: 4 against 7; circle past the axis by 0.5: 6 against 7), the same before and after this row: scx revolves a run of arcs of one circle to one face (`Arcs::Join`) and its unions merge faces of one surface; the pin keeps a face per piece.
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none (PS62 removed). forgone: none.
 
+## PF4892 as built (12-16, area-fates-pieces-1): scx-fates names every piece of a segment
+
+- `scx_fates::SegmentFaces::Pieces(Vec<FaceId>)` for `revolve::Wall::Pieces` (PF4794): a segment a sweep's bend cut kept in more than two faces. `SegmentFaces` is `Clone`, no longer `Copy`.
+- `Part::Piece(k)`: face `k` of such a segment, counted in the order the maker names them (the near side's first). `Roles::swept` and `Roles::revolved` give each its own role, so the segment's pieces are all in the fates and a pick of any face of the body has a role. No panic is left: the three test adapters that matched `Wall::Pieces(_) => panic!` map it.
+- The history record writes `Part::Piece` as a new part tag (3) followed by the number; tags 0 to 2 and every record written before are unchanged.
+- Tests: `roles::a_bend_cut_that_keeps_every_piece_of_a_segment_names_each_one` (the notch sweep of PF4794: the arc's three pieces each hold `Piece(0..3)`, the lines their `Whole`, every face of the body has a role); `record::a_step_with_roles_round_trips_every_kind_of_role` also round-trips `Piece`.
+- retries: none. slow-downs: none (no op work added). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+- Swap-time: the SolidCraft adapter reads `Wall::Pieces` the same way (one face per piece, all named by the segment).
+
 ## PF3021 as built (12-16, area-replace-record-2)
 
 Row PF3021 (P): scx-local's replace answered `Defect(Pcurves(NeedsFit))` for a kept touch line with no
@@ -132708,6 +132717,43 @@ keep their own recipe because it sets each accuracy separately.
   by the stand-off only where a curve stands off (opened/welded).
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+
+## PF4876 as built (12-16, area-loft-knots-1): held knots share the mean where they stay tangent
+
+SolidCraft's `loft_rails_tests::sections_alike_within_a_millionth_share_their_knots_and_build`
+(sc-911 [191]) asked for 5 knot lines and got 9: half a circle of radius 15 and half of one of
+radius 20 made a millionth flatter, seven fit points each, one drawn spline a section, lofted
+open. Each joint is a simple knot of its C2 spline, so PF2889 held it: the column kept both
+sections' knots, pairs 7.2e-8 apart (0.166666666664 / 0.166666738836, ...; the middle one is
+shared). The pin (45f4a1dfd5, probe of SolidCraft's `loft_sheet_with_rails_joined`) moves them to
+the mean in `unify_column`: 5 knots, four triple, 17 control points a row, closest 2.564 mm.
+- `scx_make::loft::runs::share`: a group of breaks within `near` whose held members are further
+  apart than `ROUNDING` now goes to the group's mean (the pin's) when every held member, moved
+  there, keeps its curve tangent by the kernel's rule (`stays_tangent`): the speed ratio across
+  it, `a / c` from the stretch of its spans out to the curve's needed breaks either side, stays
+  within `SAME` (1e-6, the pin's `ONE_DERIVATIVE`) of 1, the rule by which `tangent` leaves a
+  joint whose sections already agree. Otherwise the group keeps where it is, as before. Moved,
+  the knot keeps full multiplicity as on the pin; the skin turns across it by no more than the
+  ratio allows (under the angular zero).
+- The case: scx now gives the pin's column to 1e-12 (knots 0.166666702750, 0.333333369420, 0.5,
+  0.666666630580, 0.833333297250; 17x2 net; closest control points 2.564 mm, before 2.648 mm
+  with 13); the walls turn across the shared knots by 2.3e-12 degrees (scx jet either side). The
+  test's premise that the simple knots put control points close is not so (2.648 mm before).
+- Route: the pin's (mean), kept to moves the kernel calls tangent, so PF2889's creases (moves
+  up to 1e-6 across spans near 1/120, ratio near 2e-4, 0.0046 degrees) stay held. Trade-off
+  recorded in coord route-tradeoffs (12-16 PF4876): sections that the rule lets share lose
+  parametric C2 there (G1 within rounding) and carry 2 more control points a knot.
+- Tests: `loft::runs` new `held_knots_share_the_mean_only_where_they_stay_tangent` (1e-9 apart:
+  one triple knot at the mean, each curve its shape on the stretched parameter; 9e-7 apart: each
+  its own simple knot); its 1e-9 half was `held_knots_a_rounding_apart_are_one_simple_knot`'s
+  second part, which asserted the two simple knots kept apart (re-expected on purpose, moved to
+  the new test). `tests/loft_runs.rs` new `sections_alike_within_a_millionth_share_their_knots`
+  (SolidCraft's case: one face, 5 knot lines, Full-clean, crease under 1e-4 degrees).
+  `near_simple_knots_of_other_sections_are_held_and_stay_simple` unchanged: its move would change
+  the ratio by 1.0014e-6, just past the rule. Removed: none.
+- sampled: none. retries: none. slow-downs: one ratio test per held member of a group past
+  ROUNDING (a few flops), not measured further. solidcore bugs: none new
+  (loft-share-creases-simple-knots amended). pin-shape: none.
 ## PF4848 as built (12-16, area-knife-loop-1): a link's first station seeded at its own setbacks where the chain's lie past its reach
 
 - Case: the knife-tip loop (`scx-blend` `knife_tip_loop`: a sphere R 25 cut by the bar cylinder r 15 on `z = 10.1`) rounded at r 6 with the sphere's seam meridian at +Y or -Y. Main refused `Loop { face: 1 }` in the insert; the pin builds all four seams at 29812.2478.
@@ -132749,6 +132795,41 @@ Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a loca
 | untouched cavity + pocket * | 54M | 6619M |
 | pocket through curved cylinder wall * | 537M | 18844M |
 - **Changed expectation**: crossing_lenses `a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse`, widened by 4 (r 7, reaches the bottom's side too): was a refusal (pin refuses); scx now builds 7560.569773965774, the closed form (`leaning_hole_volume(7.0)`, 7560.56977396558 by a 200k-step midpoint check) to 1e-9, Solid. Pin limitation, beyond pin: docs/12 entry owed (coordinator).
+## PF4882 as built (12-16): a Turn's shared seam is no side edge
+
+**Case.** A cylinder (r 5, z 0-12) under a two-slope roof (slopes 0.6 each way from z 8 over y = 0), its whole rim chamfered 1 (or rounded 1), the side's seam at 0 or 180 degrees: at one ridge end. Main refused: the chamfer with `Corner { kind: Turn }`, the round with `ViaSetback { event: Turn(Mitre), why: NotPlanar }`. The pin builds both, valid: chamfer 501.910445313506 (seam 0; 180: ...528), round 524.833942424847, on the NURBS and the periodic side alike.
+
+**Cause.** The pin's corner ring (`FilletCorner::create`, the walk round the vertex) counts a support's own seam at the vertex once, so the vertex has four edge uses (two rim links, the ridge, the seam), and `blend_corner::classify` with two blended uses and `total_eus` 3|4 gives Turn: the turn is mitred across the ridge, and the seam is re-ended where the rails meet it. scx counted the seam among `Corner::others`; `chord_corner` and `turn::sides` want exactly one other edge at a Turn, so the chamfer refused and the round went to the setback.
+
+**Built.**
+- `scx_blend::plan` `corner_at`: at a Turn, an other edge with both fins on one face that every blended edge also runs along (`shared_seam`) moves to `Corner::turn_seams` where another side edge stays. A seam that is the Turn's only other edge is the crease the mitre runs across and stays (the teardrop prism's tip, `closed_angle`: the first CI run failed its two mitre tests without this rule). The mitre is built across the one sharp edge.
+- `insert`: the corner's other-edge re-end loop also re-ends `turn_seams` at the new rail vertices (without it, `Dangling` at the seam's end).
+- `trace` `seam_at_turn`: on a closed NURBS side with no period (`unroll::closed_axis`), a seam that ends at an un-joined end of a rim link where another asked edge on that face turns, and that leans back along the link (`leans_toward`), unrolls the side for that link, as `seam_at_joint` (PF2742) does at a joined end. The pin traces on the support continued past its seam (`eval_pt_derivs_unbounded`); scx's unrolled route is that route, recorded `Sampled { owed: TraceAtSeam }`.
+
+**Results** (scx Prove, Full-clean, 6 faces):
+
+| case | scx | pin | rel |
+|---|---|---|---|
+| chamfer 1, periodic side, seam 0 / 180 | 501.910445328 | 501.910445313506 / ...528 | 3e-11 |
+| chamfer 1, NURBS side, seam 0 / 180 | 501.910418674 | 501.910445313506 / ...528 | -5.3e-8 (sampled trace across the seam) |
+| round 1, NURBS side, seam 0 / 180 | 524.833923571 | 524.833942424847 / ...860 | -3.6e-8 (scx's seam-90 body to 5e-14; the gap to the pin is the family's, not the seam's) |
+
+The rest of the LEAN seam sweep (chain-wedge-2's 38 seams) is unchanged on the branch. Pictures: coordinator pictures PF4882 (c1-nurbs, c1-periodic, r1-nurbs).
+
+**Tests.** `seam_at_joint::a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge`: seam 0 and 180, periodic and NURBS side, Full-clean, volume the pin's within 1e-9 (periodic) and 1e-7 (NURBS). No pin test to port (the pin has none for this body).
+
+**Cost** (op only, instructions:u, best of 3; scx dev-optimised test profile, pin release probe):
+
+| case | scx main | scx branch Sample | scx branch Prove | same body, seam 90 (branch S / P) | pin seam 0 | pin seam 90 |
+|---|---|---|---|---|---|---|
+| chamfer, NURBS | refused 0.21G / 2.56G | 2.96G | 3.31G | 1.30G / 13.2G | 0.44G | |
+| chamfer, periodic | refused 0.11G / 2.09G | 1.63G | 23.3G | 1.16G / 13.2G | 0.44G | 0.67G |
+| round, NURBS | refused 0.22G / 1.92G | 17.4G | 17.0G | | 0.84G | |
+| round, periodic | refused 0.10G / 1.46G | 15.3G | 17.0G | 14.5G / 16.4G | 0.83G | 0.91G |
+
+The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's built case); the family is 4-26x the pin on main already (chain-wedge-2's figures). No added work on bodies without a seam at a Turn: `shared_seam` reads the fins of a Turn's other edges, `seam_at_turn` runs only where `seam_at_joint` found none on a closed NURBS face.
+
+- mapping: `FilletCorner::create` ring count + `blend_corner::classify` -> `scx_blend::plan` `corner_at` `turn_seams`, `insert` re-end; the continued chart -> `trace` `seam_at_turn` + unroll. retries: none. slow-downs: the built cases above (refused before). sampled: `TraceAtSeam` on the NURBS side (6 per chamfer body). pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4881 as built (12-16, area-hair-wedge-1): the hair wedge at the zone is gone, not refused
 
 - **Case.** The pin's #33546 test (scx-boolean `hair_slope_wedge`): the cube less the half-space under
@@ -132791,3 +132872,106 @@ Pin #32905 (`offset_executive/breakthrough.rs`, p2 `do_extended_offset`): a loca
 retries: none. sampled: none. solidcore bugs: the pin's merged vertex at one end fails its own gap check (Bad Gap 6e-6 > 5e-6), and it builds a coincident-edge face where the region is thinner than the resolution: docs/12 entry asked for. pin-shape: none. forgone: naming the merged vertex in the warning (needs `face`'s record to carry warnings, 86 caller files).
 
 slow-downs: a box clear of seams and poles has its four sides measured up front (the check's 9-point polygon length, as `side` did) and the measured curves become its edges, so nothing is measured twice. Op only, instructions:u per call, release, best of 2, one pinned core, 1000 calls minus 0: cylinder r10 box 5 x 10 main 133.9k, branch 134.8k (+0.7%: the side list); sphere r10 box u 0.00527 x v [0.01, 0.5] main 2484.1k, branch 2485.1k; the same as a region main 2486.0k, branch 2486.6k. The cases built now (main refused them at 11.0k region, 9.3k box): region 2060.2k, box 2081.9k; the pin's `face_on` of the same box 261.4k (7.9x; the long box 284.8k against scx's 2485.1k, 8.7x, on main as well: the sphere face's cost, not this change; a tier Q row asked for).
+
+## PF4855 as built (12-16, area-delete-later-1): Delete Face through a later round (pin #30837)
+
+- **Pin.** #30837 (pin 22d4cd3e4c, SolidCraft `kernel-solidcore/src/delete_face/later_round.rs`
+  and `delete_face.rs` `heal_selection_joining`): a round that ends in a later round's
+  free-form corner patch comes off by taking the later round off, then the selection, then
+  rounding the later round's edges of the sharp body again at its radius. Its other pieces:
+  `fillet_removal::find_side_edge_extensions` runs a side curve on (doubling reach) and a
+  circular side edge on along its circle; the timeline undo (`knowing_earlier_bodies`,
+  `undo_near`, `past_later_neighbour`, the bounded-cut guard).
+- **Probe** (scx main fd34ec727c against the pin, the PR's six situations):
+
+  | case | pin | scx main | this branch |
+  |---|---|---|---|
+  | block, upright R3 under a later R1 | 10 faces, 23780.5689533540 (3.19 s) | refused Surface (patch) | refused at step 1 (PF4899) |
+  | pocket, the same concave | 15 faces, 72219.4310466460 (2.50 s) | refused Surface (patch) | refused at step 1 (PF4899) |
+  | pocket, upright alone (circle run-on) | 12 faces, 72214.6018366026 (2.1 ms) | same body and volume | unchanged |
+  | step round 0.37, thinning patch | built with the timeline (11.6 s); refused without | step round refused (PF4890) | not reachable |
+  | the same with a window cut | built with the timeline (11.5 s) | step round refused (PF4890) | not reachable |
+  | notch through the upright's top | refused, the corner-patch refusal | refused MixedLoops | refused LaterRoundCorner, as the pin |
+
+- **Built.** `scx_blend::delete_faces_past_later_round` (scx-blend `delete_later.rs`; scx-blend
+  holds it because the re-blend needs scx-blend, which depends on scx-local): the pin's
+  `corner_patch` and `later_round` read on the records, the later round off and the selection
+  off by `scx_local::delete_faces`, the later round's edges found on the sharp body by its
+  marks and rails (traced through both deletions' changes), rounded mitred at the radius, and
+  the result taken only where each mark's nearest face is the later round's surface. A
+  refusal is the new `DeleteRefusal::LaterRoundCorner { face, by }` (the pin's
+  `corner_patch_refusal`). The second route runs only after `delete_faces` refuses and owes
+  `Owed::PinRetry` (RD98).
+- **Gap found.** Step 1 (the later round alone off) is refused by scx's
+  `delete_faces` (`GapDoesNotClose { TangentNeighbours }`, `delete/extended.rs`); the pin
+  takes it off by its fillet-chain removal: 8 faces, 23732.8194076832, 3.47 s, the body
+  before the round. Row PF4899; the two building tests are ignored on it.
+- **Not ported.** The timeline undo, PF4891 (after PF4890). The pin's own validity check of
+  the result (ops do not check themselves). The pin's `same_round` compare of free-form
+  later-round faces' blend definitions: such a face is compared by its record only.
+- **Tests.** scx-blend `delete_later_round`: `a_notched_upright_round_is_refused_by_the_later_round`,
+  `an_upright_round_without_a_later_round_comes_off_by_its_neighbours` (the pin's volume);
+  `an_upright_round_comes_off_through_a_later_round_on_a_block` and `..._in_a_pocket`
+  (the pin's volumes, ignored on PF4899). No tests removed.
+- **Costs.** Nothing added where `delete_faces` builds (the second route runs only after
+  its refusal). Where it refuses with no free-form face beside the selection: one walk of
+  the selection's edges. Pin numbers above (release, wall clock).
+- retries: RD98 (Owed::PinRetry, the pin's fallback order). sampled: none. slow-downs: none.
+  solidcore bugs: none. pin-shape: none. forgone: the timeline undo (PF4891).
+## PF4886 as built (12-16, area-closed-traced-1): a closed traced edge whose section a seam cuts short
+
+`scx-offset`'s `offset_faces` refused `ReplaceUnsupported::ClosedTraced` on five of pin #33543's cases where the pin
+builds the part made again: the ball of the pin, ball and ring moved ±0.5 (`curved_corners.rs`, ball of three), and the
+side of a pin whose seam the ball moves across, moved -0.2, -0.25 and -0.5 (seam pin alone). Two causes, two ports:
+
+- **A section that closes away from the vertex** (ball of three, seam -0.2): the closed edge's new curve is one traced
+  piece closing on itself, but the trace starts where a surface's seam is, not at the edge's lone vertex, so the
+  vertex's foot is mid-curve and the edge's two ends did not both land on it. The pin's
+  `whole_standalone_closed_edge` (`offset_geometry_creation.rs`, solidcraft#32528): a closed edge whose one vertex
+  meets no other edge keeps a closed candidate whole over its natural interval, the vertex at its start. Ported as
+  `Work::lone_closed_start` in `scx_local::replace`'s vertex placement (one edge at the vertex, closed, a traced
+  curve with no period whose ends meet within the tolerance: the vertex goes to the curve's start). The pin's
+  `runs_round_same_side` guard (a rim moved past a pole) is not ported: the draft's pcurve check refuses a loop that does
+  not close on its face; row PF4897.
+- **A section the moving face's seam cuts in two** (seam -0.25, -0.5): the side's own seam crosses the ball's new
+  meeting, so the tracer ends two pieces at the seam rim. The pin's `local_operation_for_thread` retries a refused
+  local operation as `Attempt::SeamsTurnedClear` (`clear_cone_seams`' arm for a moving face: the replaced cylinder or
+  cone turned by `shell_seams::placement` clear of its features, the given coaxial surface aligned by
+  `align_replacement`). Ported as `scx_local::replace::seams_turned_clear` with `scx_local::seams::clear_moving`
+  (`seam_room(.., Region::Features)`, `turn_seam_fitting`, the new surface's frame turned to the face's seam), only
+  after a refusal, owing `Owed::PinRetry` (RD99). `scx_brep::seam::turn_seam_fitting` writes a traced edge's pcurve by
+  the fitting writer, every fitted use proved with no raise. The pin's torus arms (`clear_torus_gap_seams`,
+  `clear_torus_rim_seams`) are not ported: row PF4897.
+
+Route evaluation: scx had no route of its own at either site (a refusal), so each is the pin's, no layering.
+
+- **Result** (probe, scx and pin 22d4cd3e4c on the same cases): all five build Solid, volumes equal to the part made
+  again (scx rel ≤ 3e-15, pin ≤ 1.2e-14): 2505.1632549071, 2193.5956380282, 3611.7999206662, 3561.1795953565,
+  3318.0331251514. Unchanged: balls ±0.5, ring of three ±0.5 and parted +0.1 build as before; parted +0.15/+0.2
+  (`Winds`, PF4853 cause 3) and +0.38/+0.42 refuse as before. The seam pin with the ring (-0.2/-0.25/-0.29, PF4887)
+  still refuses: the side's and the ball's offsets leave a gap that does not close (`GapDoesNotClose`, faces 0 and 4),
+  with the side's seam where it is or turned clear (the retry runs and is refused too), so a different cause.
+- **Tests:** `a_ball_among_three_curved_faces_offsets_to_the_part_made_at_its_new_radius` and
+  `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius` (now the seam pin alone) un-ignored;
+  the ring cases split into
+  `a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius`, ignored on PF4887.
+  `scx-local`'s `a_notch_grown_over_a_seams_end_names_that_end` (PF610: a notch 9 degrees from the wall's seam grows
+  over the seam's end, refused `SeamPassed`) is now `a_notch_grown_over_a_seams_end_builds_with_the_seam_turned_clear`:
+  the retry builds all four notches (9, -9, 7, -11 degrees) to the closed form (rel <= 1.5e-16), Solid, as the pin's
+  #23976 hollows the notched cylinder at every angle. The `SeamPassed` refusal is still the first try's; no test now
+  sees it from outside (`pin_fix_pf44` asserts its absence).
+- **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
+  profile with debug assertions on, about a third high; pin release):
+
+  | case | scx Sample | scx Prove | pin |
+  | --- | --- | --- | --- |
+  | ball of three +0.5 | 28.3G | 29.7G | 17.6G |
+  | ball of three -0.5 | not run | 22.1G | 17.0G |
+  | seam pin -0.2 | 50.1G | 72.8G | 10.5G |
+  | seam pin -0.25 (retry) | 52.3G | 78.8G | 34.1G |
+  | seam pin -0.5 (retry) | not run | 76.6G | 36.2G |
+
+  Before, all five were refusals. Refused cases that now pay the retry: the seam pin with the ring at -0.2, 3.74G ->
+  7.45G (Prove; the side turns, the second replacement is refused too). The parted pin's refusals are unchanged
+  (8.34G, 7.20G). The seam pin at -0.2 is 4.8x the pin under Sample; most of the work is interval boxes of the
+  traced section against its surfaces (`Arcs::cos_sin_at`, `eval_over`, `gap::on_arcs`), not the new code.

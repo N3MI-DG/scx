@@ -359,3 +359,39 @@ fn a_turned_rim_round_whose_crossing_sits_on_a_knot_or_a_corner_seed_is_full_cle
         );
     }
 }
+
+/// Row PF4882: a symmetric roof's rim chamfer of 1 (slopes 0.6), its side's cut at the
+/// ridge's end (seam 0 or 180 degrees). The cut stands at the Turn of the two links, on the
+/// side both chamfers run along: it is no side edge between the corner's faces (the pin's
+/// corner ring counts it and turns the same), so the turn is mitred across the ridge alone and
+/// the cut re-ends where the two rails meet on it. On the NURBS side it leans back along both
+/// links, so each rail is traced across it to the mitre (`TraceAtSeam`); on the periodic side
+/// nothing is unrolled. Each body is Full-clean, its volume the pin's (501.910445313506, the
+/// seam-free body's) within the sampled trace's 1e-7.
+#[test]
+fn a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge() {
+    const PIN: f64 = 501.910_445_313_506;
+    let slopes = [0.6, 0.6];
+    let rim = |b: &Brep| {
+        let (x, y) = (-2.5, 5.0 * 0.75f64.sqrt());
+        chain_at(b, &[p(x, y, 8.0 - 0.6 * y), p(x, -y, 8.0 - 0.6 * y)])
+    };
+    let size = || Size::Chamfer(Chamfer::Equal(mm(1.0)));
+    for (seam, nurbs, within) in [
+        (0.0, false, 1e-9),
+        (180.0, false, 1e-9),
+        (0.0, true, 1e-7),
+        (180.0, true, 1e-7),
+    ] {
+        let b = lean_roof(seam, 0.0, slopes, nurbs);
+        let made = blended(&b, rim(&b), size(), Section::Chord)
+            .unwrap_or_else(|e| panic!("seam {seam} nurbs {nurbs}: {e:?}"));
+        let body = &made.done.body;
+        assert!(full_clean(body), "seam {seam} nurbs {nurbs}");
+        let v = vol(body);
+        assert!(
+            ((v - PIN) / PIN).abs() < within,
+            "seam {seam} nurbs {nurbs}: {v} against {PIN}"
+        );
+    }
+}

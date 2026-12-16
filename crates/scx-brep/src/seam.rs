@@ -1698,11 +1698,41 @@ pub fn turn_seam(
     room: &SeamRoom,
     doc: &Document,
 ) -> Result<Turned, SeamError> {
+    turn_seam_with(draft, face, room, *doc, None)
+}
+
+/// [`turn_seam`], a face or neighbour whose exact writer asks for a fit
+/// ([`PcurveWriteError::NeedsFit`]: an edge on a traced curve) written by the fitting writer
+/// within `budget` ([`write_all_fitting`]: every fitted use proved with no raise, else the
+/// exact writer's refusal stands). A seam split by the loops or lifted off a feature is
+/// written exactly, as by [`turn_seam`].
+///
+/// # Errors
+///
+/// As [`turn_seam`].
+pub fn turn_seam_fitting(
+    draft: &mut Draft,
+    face: FaceId,
+    room: &SeamRoom,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Turned, SeamError> {
+    turn_seam_with(draft, face, room, *doc, Some((budget, stop)))
+}
+
+fn turn_seam_with(
+    draft: &mut Draft,
+    face: FaceId,
+    room: &SeamRoom,
+    doc: Document,
+    fit: Option<(&mut Budget, &Stop)>,
+) -> Result<Turned, SeamError> {
     let zone = doc.resolution().zone().mm();
     let read = read_draft(draft, face, zone)?;
     let spline = spline::closed(&read.surface);
     if let (Some(c), SeamRoom::Turn { by, .. }) = (&spline, room) {
-        return spline::turn(draft, face, read, c, *by, *doc);
+        return spline::turn(draft, face, read, c, *by, doc);
     }
     if spline.is_none() {
         seam_frame(&read.surface, face)?;
@@ -1737,7 +1767,7 @@ pub fn turn_seam(
                     .edges()
                     .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)));
                 if let Some(chain) = chain::split_seam(&read, &frame, &lay, edges) {
-                    return turn_split(draft, face, &chain, (read.surface, now), &rot, by, *doc, e);
+                    return turn_split(draft, face, &chain, (read.surface, now), &rot, by, doc, e);
                 }
                 slid = true;
                 match wrapping_moves(draft, &read, &frame, &lay, &rot, by, face, Rims::Broken) {
@@ -1750,7 +1780,7 @@ pub fn turn_seam(
                             (read, now),
                             &rot,
                             by,
-                            *doc,
+                            doc,
                             e,
                         );
                     }
@@ -1760,9 +1790,9 @@ pub fn turn_seam(
             moves => moves?,
         }
     };
-    write_all(
+    write_all_fitting(
         draft,
-        *doc,
+        doc,
         (face, now.clone()),
         &neighbours,
         &edges
@@ -1773,6 +1803,7 @@ pub fn turn_seam(
             .iter()
             .map(|&(id, _, after)| (id, after))
             .collect::<Vec<_>>(),
+        fit,
     )?;
     Ok(Turned {
         face,
