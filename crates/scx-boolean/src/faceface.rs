@@ -6169,10 +6169,8 @@ fn pairs<'o>(
             };
             match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
-                crate::tangent_along::Tangent::Not => {
-                    return Err(crate::given::false_fact(fact));
-                }
-                crate::tangent_along::Tangent::NoProof | crate::tangent_along::Tangent::Unread => {
+                // No outcome of the check refutes the fact (PF2753): unsupported, not false.
+                crate::tangent_along::Tangent::NoProof => {
                     return Err(BooleanError::Unsupported(BooleanUnsupported::TangentFact {
                         fact,
                     }));

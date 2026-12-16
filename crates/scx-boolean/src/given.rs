@@ -26,10 +26,11 @@
 //!   two surfaces meet only along the net's rim (`tangent_along`: a plane and a NURBS net
 //!   one span across, the net's rim row and the next on the plane, every other control point
 //!   strictly on one side), and skips the pair: what its trace would find lies along the
-//!   rim's edges, which stage 2 answers. A pair the proof shows otherwise is
-//!   [`BooleanRefusal::FalseFact`]; surfaces it has no proof for are
-//!   [`BooleanUnsupported::TangentFact`](crate::BooleanUnsupported::TangentFact). Neither
-//!   is traced in its place.
+//!   rim's edges, which stage 2 answers. A pair it does not prove is
+//!   [`BooleanUnsupported::TangentFact`](crate::BooleanUnsupported::TangentFact), never
+//!   [`BooleanRefusal::FalseFact`]: its bounds failing (a control row across the plane, a
+//!   strip past the bar) find no common point off the rim, so they do not refute the fact
+//!   (PF2753). It is not traced in its place.
 //! - [`Fact::CrossesAlong`] (SD7): as `TangentAlong`, but `own` crosses the surface along
 //!   the edge (a NURBS net whose rim row alone lies on the plane, every other row strictly on
 //!   one side). Checked and used the same way, with the crossing's proof.

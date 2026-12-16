@@ -510,7 +510,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a chamfer whose faces' section is exactly a circle or a line (pin #25592's `exact_section`), at sizes for which the chamfer's line misses the curved face, or its feet fold past each other, or a setback is longer than the face's circle is across. The solver's own case: a flat face beside one curving away at curvature 10, a distance with an angle of 0.5 (`crates/scx-blend/src/chamfer_section.rs`, `sizes_with_no_chamfer_on_the_section_are_not_refused_here`).
 - Truth: there is no chamfer of those sizes measured on the faces: the line from the first foot at the asked angle never meets the second face's circle.
 - solidcore: `chamfer_section::offsets` gives `NoChamfer` and `prepare_chamfers_along` falls back to the straight section's offsets, so the body has a chamfer whose distances are not the ones asked (and, at a distance and angle, whose angle is not either).
-- scx: carries the pin's answer since row `PF3040` (12-16; parity first, a pin bug carried by the port): the sizes are read on the straight section as the pin reads them. Where a face that bends away from the other is in the way of the line asked (the pin's `blocked_by`, #31445) scx still refuses by name, `SizeError::AngleMissesFace` where the line misses the face and `SizeError::NoSectionChamfer` otherwise; the pin refuses those too where the straight section's foot lands on that face (`NoRoom(RailLeavesFace)`) and builds them where it runs past the face's end (`face_reaches`, not yet ported). From 12-08 to 12-16 scx refused every such size (coordinator ruling, 12-08, on `PF2094`).
+- scx: carries the pin's answer since row `PF3040` (12-16; parity first, a pin bug carried by the port): the sizes are read on the straight section as the pin reads them. Where a face that bends away from the other is in the way of the line asked (the pin's `blocked_by`, #31445) scx refuses, as the pin does, only where the straight section's foot lands on that face (`SizeError::ChamferThroughFace`, the pin's `NoRoom(RailLeavesFace)`, row `PF4822`), and reads the rest on the straight section (`face_reaches`). From 12-08 to 12-16 scx refused every such size (coordinator ruling, 12-08, on `PF2094`). Unlike the pin, which says nothing, scx names each such edge on the result with the sizes asked and the sizes built, measured the same way (`NotHonoured::ChamferOnStraightSection`, row `PF4823`): the sphere-ended pin's 0.3 at 5 degrees along the sphere is built at 0.3209 at 10.37 degrees, 1 at 5 at 1.3224 at 25.15, 1 at 15 at 1.6840 at 35.59.
 - Case: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3), its rim chamfered along the sphere 0.3 at 5 degrees, 1 at 5 and 1 at 15: SolidCraft's test expects the straight section's chamfer, and scx and the pin both take off its closed form (`crates/scx-blend/tests/sc_curved_chamfers.rs`, `a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`).
 - Evidence: the unit test above; the t_fillets cases that part are listed in its DIFFERS block under `PF2094` once the re-pin to ba1011fe0d lands.
 - Seen: pin ba1011fe0d, 45f4a1dfd5.
@@ -4026,3 +4026,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - The design's final volume differs by the same amount, 1.768e-5: the pin gives 8854.30886576782 and scx gives 8854.308883448. The later features add nothing to the gap.
 - scx: its screw is exact, and its body after Thread1 measures 13955.215819697114, 2.9e-8 from the closed form (the same as Revolve1 measures from its own closed form, 3.1e-8).
 - Row: PF4798 (X).
+
+### `delete-corner-round-of-tangent-chain-refused`
+
+**Deleting a pocket's upright corner round where it runs down onto a floor round, the pin refuses and asks for the whole tangent chain of rounds. The pick has a valid result: the body rounded at the floor edge alone.**
+
+- Input: an 80 x 80 x 30 block less a triangular pocket (-20, -20) (20, -20) (-20, 25) from z 10 up. The floor edge on the first side is rounded r3, then the upright corner at (20, -20) is rounded r5 in a second ask, so the corner round ends tangent on the floor round. Delete Face on the corner round (a cylinder r5).
+- Truth: the walls close to their sharp corner, and the floor round runs on to the far wall. It ends there on a quarter of the ellipse that the wall cuts from its cylinder. This is the body rounded at the floor edge alone: 174076.1062170985, 11 faces.
+- solidcore (pin 45f4a1dfd5): refuses with "face 11 (a cone), borders face 10, a cone: to remove a tangent chain of rounds, select all the round faces. Include face 10 …" (`kernel-solidcore` `delete_face::heal_selection_joining`, the curved-neighbour refusal).
+  - `delete_rounds` does not take a lone round of the chain.
+  - `trim::remove_extending_neighbours` reports status 1001: "the faces along the loop, extended by 40, do not enclose it".
+  - The retrying form gives no body; its last try is at 1.8289.
+  - The refusal costs 48.4G instructions.
+- scx: builds the truth with a band closure, the far wall as the cap (row PF2808; `scx-blend` `delete_corner_round`). Recorded beyond the pin as row PF4828 (X).
+- Evidence: research 88, "PF2808 as built (area-delete-faces-1)".
+- Seen: pin 45f4a1dfd5.

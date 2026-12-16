@@ -821,9 +821,18 @@ pub struct Trace {
     /// ([`crate::retried`]): a link of a closed chamfer chain kept its middle's wedge where its
     /// narrowest station's search refused (`crate::wedge`, RD16).
     retried: Option<Owed>,
+    /// The warnings on links whose faces bend on an exact section, read on the straight
+    /// section and so chamfered at other sizes than asked (row `PF4823`,
+    /// [`crate::chamfer_section::on_chain`]).
+    straight: Vec<scx_brep::op::Warning>,
 }
 
 impl Trace {
+    /// The warnings on its links chamfered at other sizes than asked (the field's docs).
+    pub(crate) fn straight(&self) -> &[scx_brep::op::Warning] {
+        &self.straight
+    }
+
     /// The proof owed for a refusal the trace's reads took as the pin takes it (the field's
     /// docs); `None` where none was.
     pub(crate) fn retried(&self) -> Option<Owed> {
@@ -1342,7 +1351,7 @@ fn trace_links(
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, size);
     let edges: Vec<EdgeId> = links.iter().map(super::chain::Link::edge).collect();
-    crate::chamfer_section::on_chain(
+    let straight = crate::chamfer_section::on_chain(
         body,
         &edges,
         &sizes,
@@ -1350,6 +1359,8 @@ fn trace_links(
         rims,
         &mut measured,
         tolerance.mm(),
+        budget,
+        stop,
     )?;
     let size_of = |e: EdgeId| {
         links
@@ -1917,6 +1928,7 @@ fn trace_links(
         lone_off,
         centred,
         retried,
+        straight,
     })
 }
 
@@ -2876,7 +2888,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let mut measured = unfolded.value;
         let sizes = chain.link_sizes(body, size);
         let edges: Vec<EdgeId> = chain.links().iter().map(super::chain::Link::edge).collect();
-        crate::chamfer_section::on_chain(
+        // the chain's trace notes the links read on the straight section
+        let _straight = crate::chamfer_section::on_chain(
             body,
             &edges,
             &sizes,
@@ -2884,6 +2897,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             self.rims,
             &mut measured,
             self.tolerance.mm(),
+            budget,
+            stop,
         )?;
         let Some(m) = measured.get(at).copied() else {
             return Ok(None);

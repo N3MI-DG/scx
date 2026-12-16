@@ -19,7 +19,9 @@
 //! or lies within a shared joint's neighbourhood, after subdivision; a pair still undecided
 //! when both pieces are smaller than a sixteenth of the resolution, or when the work cap is
 //! reached, is reported touching. A crossing is not told from a touch here (both refuse
-//! the region).
+//! the region). Two cubics, or a cubic and a line, enclose their pieces by the convex hull
+//! of the pieces' control points instead (de Casteljau halving, PF4816): tighter across the
+//! curve than the mean-value form, and a few interval operations a piece.
 
 use core::f64::consts::TAU;
 
@@ -748,8 +750,138 @@ fn within(b: &IP, j: Point2, rho2: Iv) -> bool {
     greater(rho2, fx.sq() + fy.sq()) == Verdict::Yes
 }
 
+/// The control points of a piece of a cubic or a line (a line as the cubic of controls at
+/// its thirds), as enclosures: the piece lies in their convex hull, for any choice of the
+/// controls in their boxes. Halving at the middle parameter is de Casteljau's step.
+#[derive(Debug, Clone, Copy)]
+struct Hull([IP; 4]);
+
+impl Hull {
+    /// The whole of a cubic or a line; `None` for any other kind.
+    fn of(p: &Param) -> Option<Self> {
+        match *p {
+            Param::Cubic { p } => Some(Self(p)),
+            Param::Line { a, d } => {
+                let third = Iv::exact(1.0).div(Iv::exact(3.0));
+                Some(Self([
+                    a,
+                    a.add(d.scale(third)),
+                    a.add(d.scale(Iv::exact(2.0) * third)),
+                    a.add(d),
+                ]))
+            }
+            _ => None,
+        }
+    }
+
+    /// The two halves, over `[0, 1/2]` and `[1/2, 1]` of the piece's parameter.
+    fn halves(&self) -> (Self, Self) {
+        let mid = |p: IP, q: IP| p.add(q).scale(Iv::exact(0.5));
+        let [p0, p1, p2, p3] = self.0;
+        let (q0, q1, q2) = (mid(p0, p1), mid(p1, p2), mid(p2, p3));
+        let (r0, r1) = (mid(q0, q1), mid(q1, q2));
+        let s = mid(r0, r1);
+        (Self([p0, q0, r0, s]), Self([s, r1, q2, p3]))
+    }
+
+    /// A box holding the piece: the hull of its controls' boxes.
+    fn bbox(&self) -> IP {
+        let [p0, p1, p2, p3] = self.0;
+        IP {
+            x: p0.x.hull(p1.x).hull(p2.x).hull(p3.x),
+            y: p0.y.hull(p1.y).hull(p2.y).hull(p3.y),
+        }
+    }
+
+    /// Every value of `n . P` over the piece.
+    fn across(&self, n: IP) -> Iv {
+        let [p0, p1, p2, p3] = self.0;
+        n.dot(p0).hull(n.dot(p1)).hull(n.dot(p2)).hull(n.dot(p3))
+    }
+}
+
+/// Whether the pieces `a` and `b` are proved more than `res` apart across `n`, the normal
+/// of `a`'s chord: the hulls of their controls projected onto `n` more than `res |n|`
+/// apart ([`apart_across`] by control polygons).
+fn hulls_apart_across(a: &Hull, b: &Hull, res: Iv) -> bool {
+    let t = a.0[3].sub(a.0[0]);
+    let (tx, ty) = (t.x.0.mid(), t.y.0.mid());
+    if !(tx.is_finite() && ty.is_finite()) || (tx == 0.0 && ty == 0.0) {
+        return false;
+    }
+    let n = IP {
+        x: Iv::exact(-ty),
+        y: Iv::exact(tx),
+    };
+    let (ia, ib) = (a.across(n), b.across(n));
+    let gap = if ia.0.hi < ib.0.lo {
+        Iv::exact(ib.0.lo) - Iv::exact(ia.0.hi)
+    } else if ib.0.hi < ia.0.lo {
+        Iv::exact(ia.0.lo) - Iv::exact(ib.0.hi)
+    } else {
+        return false;
+    };
+    greater(gap.sq(), res.sq() * n.norm2()) == Verdict::Yes
+}
+
+/// [`contact`] of two cubics or a cubic and a line, by the convex hulls of their pieces'
+/// control points (de Casteljau halving), not interval forms: the same decisions in the
+/// same order (boxes apart, apart across the first's normal, both at a shared joint, both
+/// smaller than `small`, halving the wider), each piece's enclosure the hull of four
+/// control boxes.
+fn contact_hulls(
+    (ha, hb): (Hull, Hull),
+    joints: &[Point2],
+    rho2: Iv,
+    ires: Iv,
+    small: f64,
+) -> Contact {
+    let mut stack = vec![(((0.0, 1.0), ha), ((0.0, 1.0), hb))];
+    let mut count = 0usize;
+    while let Some((((a0, a1), ca), ((b0, b1), cb))) = stack.pop() {
+        count += 1;
+        if count > MAX_PIECE_PAIRS {
+            return Contact::Touching;
+        }
+        let (ba, bb) = (ca.bbox(), cb.bbox());
+        if boxes_apart(&ba, &bb, ires) || hulls_apart_across(&ca, &cb, ires) {
+            continue;
+        }
+        if joints
+            .iter()
+            .any(|&j| within(&ba, j, rho2) && within(&bb, j, rho2))
+        {
+            continue;
+        }
+        let (wa, wb) = (width(&ba), width(&bb));
+        if wa.max(wb) < small {
+            return Contact::Touching;
+        }
+        if wa >= wb {
+            let m = a0 + 0.5 * (a1 - a0);
+            if m <= a0 || m >= a1 {
+                return Contact::Touching;
+            }
+            let (l, r) = ca.halves();
+            stack.push((((a0, m), l), ((b0, b1), cb)));
+            stack.push((((m, a1), r), ((b0, b1), cb)));
+        } else {
+            let m = b0 + 0.5 * (b1 - b0);
+            if m <= b0 || m >= b1 {
+                return Contact::Touching;
+            }
+            let (l, r) = cb.halves();
+            stack.push((((a0, a1), ca), ((b0, m), l)));
+            stack.push((((a0, a1), ca), ((m, b1), r)));
+        }
+    }
+    Contact::Apart
+}
+
 /// The contact of two segments one of which (at least) is general, by subdivision:
-/// [`Contact::Apart`] or [`Contact::Touching`].
+/// [`Contact::Apart`] or [`Contact::Touching`]. Two cubics, or a cubic and a line, are
+/// decided by their pieces' control hulls ([`contact_hulls`]); every other pair by the
+/// pieces' interval enclosures.
 pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
     let (pa, pb) = (param_of_shape(a), param_of_shape(b));
     let r = reach(a, res).max(reach(b, res));
@@ -757,6 +889,9 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
     let rho2 = Iv::exact(rho * rho);
     let ires = Iv::exact(res);
     let small = res / 16.0;
+    if let (Some(ha), Some(hb)) = (Hull::of(&pa), Hull::of(&pb)) {
+        return contact_hulls((ha, hb), joints, rho2, ires, small);
+    }
     let mut stack = vec![((0.0, 1.0), (0.0, 1.0))];
     let mut count = 0usize;
     while let Some(((a0, a1), (b0, b1))) = stack.pop() {

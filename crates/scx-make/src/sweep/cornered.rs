@@ -4167,12 +4167,15 @@ mod tests {
         assert_eq!(split.pieces.len(), 2, "{split:?}");
         assert!(split.pieces.contains(&bottom));
         assert!(done.body.face(bottom).is_some());
+        // the pieces in id order: the split lists them in the boolean's order
+        let mut pieces = split.pieces.clone();
+        pieces.sort();
         let mut got = kept_all(&done.changes, bottom);
         got.sort();
-        assert_eq!(got, split.pieces);
+        assert_eq!(got, pieces);
         let mut caps = capped(&[bottom], &[], &done.changes);
         caps.sort();
-        assert_eq!(caps, split.pieces);
+        assert_eq!(caps, pieces);
         // a face the union leaves alone is itself
         assert_eq!(kept_all(&done.changes, a.faces.top), [a.faces.top]);
     }

@@ -15,9 +15,12 @@
 //! square, as a round leaves the plate's top tangentially. The pin's tolerance on them is 1e-3
 //! mm3.
 //!
+//! A ball pocket's rim chamfered 3, where the chamfer's foot on the ball passes behind the
+//! bore, builds as the pin's #32020 meeting ends (row `PF4802`): each end's foot rail runs out
+//! short of the ball's edge on the bore, and the two ends meet on one section where that edge
+//! comes nearest them, with no cap.
+//!
 //! The cases scx still refuses where the pin builds them are left out, under their rows.
-//! `PF4802`: a ball pocket's rim chamfered 3, where the chamfer's foot on the ball passes behind
-//! the bore and closes there (`Geom RunOut`: the foot rail never crosses the bore's edge).
 //! `PF4803`: a rod's end rounded by the rod's radius (`Trace StandsStill`).
 
 #![allow(
@@ -298,7 +301,7 @@ fn pocket_cases(at: &[[f64; 2]], blends: &[Blend]) -> Vec<(String, Result<f64, S
 /// The pin's `a_ball_pockets_rim_cut_just_past_its_split_point_blends` (solidcraft#32241): a
 /// ball pocket's rim cut by a bore just past the ball's seam, the piece left there shorter
 /// than the blend reaches. The chamfer 3 that closes behind the bore at four of the five
-/// places is left out (`PF4802`, below).
+/// places is its own test (`PF4802`, below).
 #[test]
 fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
     let mut got = pocket_cases(
@@ -316,10 +319,11 @@ fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
     all_near(got);
 }
 
-/// The rest of the pin's test: a chamfer 3 whose foot on the ball passes behind the bore and
-/// closes there. The pin builds it; scx refuses (`Geom RunOut`).
+/// The rest of the pin's test (row `PF4802`): a chamfer 3 whose foot on the ball passes
+/// behind the bore (its foot circle, radius `5 cos(2 asin(0.3))` = 4.1, inside the bore's
+/// nearest point, 4.21 from the axis), the chain's two ends meeting there on one section
+/// (the pin's #32020); the first body is checked.
 #[test]
-#[ignore = "PF4802: the chamfer's foot passes behind the bore (RunOut)"]
 fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
     all_near(pocket_cases(
         &[[10.0, 7.0], [10.0, -7.0], [-7.0, 10.0], [-10.0, 7.0]],
@@ -576,9 +580,13 @@ fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 /// guard #32757 keeps): a square tongue rounded to a rod as thick as it is long, its end
 /// rounded by the rod's radius: half a ball. Row PF4803: the ball's rail on the rod lies on
 /// the rod's far arcs, which the blend rides, and the ring of no width between is removed.
-/// The pin splits the half ball in four, a quarter from each rod face; scx's runs join across
-/// the rod's smooth seams, so one piece is a half and two are quarters (nine faces, not ten;
-/// the same solid).
+/// The pin splits the half ball in four, a quarter from each rod face. scx first takes out the
+/// rod's four seams (one cylinder: `own_splits`, the pin's `without_splits_at_picks`), keeps
+/// one as the tube's own seam, and joins the end's quarter arcs where their circle records
+/// are equal: here two pairs, so the ball comes in two halves (eight faces, not ten; the same
+/// solid). Row PF4827: how many arcs join rests on which seam is kept and on the arcs' circles
+/// being two records an ulp apart, so the count followed the primitives' order (nine before
+/// PF4812); a follow-up row makes it independent of order.
 #[test]
 fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     let r = 0.85;
@@ -614,6 +622,6 @@ fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     assert!(report.list.is_empty(), "{:?}", report.list.first());
     let (v, want) = (vol(&b), 4.6 * 6.4 * 3.0 + 2.0 / 3.0 * PI * r * r * r);
     assert!((v - want).abs() < 1e-6, "{v} for {want}");
-    // the flat end and the rod's faces are gone: the box's six and the ball's three pieces
-    assert_eq!((rod.faces().len(), b.faces().len()), (11, 9));
+    // the flat end and the rod's faces are gone: the box's six and the ball's two halves
+    assert_eq!((rod.faces().len(), b.faces().len()), (11, 8));
 }

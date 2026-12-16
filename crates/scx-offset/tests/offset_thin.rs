@@ -172,7 +172,8 @@ fn rounded_disc(edge_z: f64) -> Brep {
         .edges()
         .find(|e| match e.shape() {
             scx_brep::EdgeShape::Curve { curve, interval } => {
-                let q = curve.point(interval.min());
+                // its middle: the seam starts on the rim too
+                let q = curve.point(interval.mid());
                 (q.z - edge_z).abs() < 1e-9 && ((q.x * q.x + q.y * q.y).sqrt() - 15.0).abs() < 1e-9
             }
             scx_brep::EdgeShape::Collapsed => false,

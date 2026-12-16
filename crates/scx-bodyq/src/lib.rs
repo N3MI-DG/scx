@@ -119,6 +119,7 @@ mod continuity;
 mod convex_along;
 mod crease;
 mod curvature;
+mod cylinder_extent;
 mod cylinder_wall;
 mod edge_chain;
 mod edge_contacts;
@@ -195,6 +196,7 @@ pub use continuity::{
 pub use convex_along::{ConvexAlong, convex_along};
 pub use crease::{CreaseTurns, crease_closings, crease_turns, cylinders_touch};
 pub use curvature::{Principal, principal_curvatures};
+pub use cylinder_extent::{CylinderExtent, cylinder_extent};
 pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
