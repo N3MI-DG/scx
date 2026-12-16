@@ -130313,3 +130313,17 @@ t 2 under Prove is beyond the pin (the pin refuses); it builds at the truth, so 
 - retries: none (the used-seed halving was removed).
 - slow-downs: Prove t 1 is 1.51x the pin (it was refused on main); the per-walk `on_found` search added to every march in both modes (the census counts are identical; per-op counts on other cases not measured).
 - solidcore bugs: none. pin-shape: none. forgone: node-slot freeing / re-targeted arrivals (railed-shell-3's option B).
+
+## sc911-surfb port slice 2 as built (12-16, area-sc911-surfb-1): a point inside a network is refused as the pin refuses it (PF4615)
+
+**Pin route.** `network_surface` refuses a point (`BoundaryCurve::Point`) that is not the first or last curve of its direction as `PointInside`: a point can stand only for a side.
+
+**Port.** `boundary_surface` checks both directions first and returns `BridgeError::PointInside { curve }`. Before this, scx refused a loft through an inner point as a closed side (`PatchRefusal::Closed`). Test: `sc_g19_network::a_point_inside_a_loft_is_refused` (SolidCraft's [148] `u: [l1, point, l2]` case).
+
+**Costs.** One pass over the curves per call.
+- retries: none.
+- slow-downs: none.
+- sampled: none.
+- pin-shape: none.
+- forgone: none.
+- solidcore bugs: none.

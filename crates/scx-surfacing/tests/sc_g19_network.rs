@@ -240,3 +240,15 @@ fn a_strength_past_the_fold_names_the_largest_that_fits() {
         assert!(made.is_ok(), "{y} {sigma}: {:?}", made.map(|m| m.faces));
     }
 }
+
+/// SolidCraft's `hostile_networks_are_refused` case `u: [l1, point, l2]`: a point between two
+/// lofted lines lies inside the loft, where it cannot stand for a side (the pin's
+/// `PointInside`). It was refused as a closed side.
+#[test]
+fn a_point_inside_a_loft_is_refused() {
+    let a = line(p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0));
+    let b = line(p(0.0, 5.0, 0.0), p(10.0, 5.0, 0.0));
+    let point = g0(CurveSource::Point(p(5.0, 2.0, 0.0)));
+    let e = surface(&[a, point, b], &[]).map(|m| m.faces).unwrap_err();
+    assert!(matches!(e, BridgeError::PointInside { curve: 1 }), "{e:?}");
+}
