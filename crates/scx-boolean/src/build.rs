@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Warning, WarningKind};
-use scx_brep::pcurve::moved_by_periods;
+use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
     FaceSide, Fin, FitCause, KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
@@ -3377,6 +3377,9 @@ fn seam_through(
 /// both sides of it (a band round a torus's tube crossing its `u` seam, the band's cut
 /// along its `v` seam, row `PF3805`): that piece bounds nothing and is taken out as a slit
 /// is, after the join, so the face keeps one cut across its seam.
+///
+/// Two loops that both pass a pole along its line, one pass running back within the other,
+/// are one loop through that pass ([`pole_splice`], `PF4613`).
 fn one_loop(
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
@@ -3402,12 +3405,23 @@ fn one_loop(
                 }
             }
             on.sort_unstable();
-            let Some(((l, p), (k, q))) = on.windows(2).find_map(|w| match *w {
-                [(a, l, p), (b, k, q)] if a == b && l != k => Some(((l, p), (k, q))),
+            let Some((v, (l, p), (k, q))) = on.windows(2).find_map(|w| match *w {
+                [(a, l, p), (b, k, q)] if a == b && l != k => Some((a, (l, p), (k, q))),
                 _ => None,
             }) else {
                 break;
             };
+            // PF4613: a loop whose pass along a pole's line runs back within the other's
+            // pass there hangs from that line inside the face: it is spliced into the
+            // other's pass ([`pole_splice`]), not moved to a face of its own below.
+            if let Some(s) = pole_splice(m, &view, v, [l, k]) {
+                let surface = view.surface().clone();
+                m.draft
+                    .edit_face(f, |r| pole_spliced(r, &s, &surface))
+                    .flatten()
+                    .ok_or_else(defect)??;
+                continue;
+            }
             // The edges both loops use: where whole periods bring the two uses of one to
             // one place, the face runs on across it (below).
             let shared: Vec<EdgeId> = {
@@ -3539,6 +3553,142 @@ fn one_loop(
         vertices(m);
     }
     Ok(())
+}
+
+/// Where [`one_loop`] splices a loop into another's pass along a pole's line (`PF4613`).
+#[derive(Debug, Clone)]
+struct PoleSplice {
+    /// The loop whose pass along the pole's line holds the other's, and that pass's position.
+    host: usize,
+    at: usize,
+    /// The loop spliced in, and its pass's position.
+    inner: usize,
+    from: usize,
+    /// The whole periods the spliced loop moves by, so its pass lies within the host's.
+    shift: [f64; 2],
+}
+
+/// [`one_loop`]'s splice at a pole (`PF4613`): loops `l` and `k` of face `view` both pass
+/// vertex `v` along a pole's line (each a collapsed use there: a cone's apex, a ball's pole,
+/// as its pole segment in uv), the two passes running opposite ways along the line, one
+/// within the other (a lune cut from a cone's side up to its apex by a tool whose own face
+/// there is the cone's: the hole's pass runs back along a part of the outer loop's). In uv the
+/// inner loop hangs from the pole's line within the host's pass, so the two are one loop: the
+/// face's boundary runs along the line to where the inner loop leaves it, round the inner
+/// loop and on along the line from where it comes back, its own pass (the part both passes
+/// cover, both ways) gone. Two passes the same way (two sectors of a cone sharing only its
+/// apex, each bounding a face of its own) or apart along the line give `None`.
+///
+/// The pin's boolean reaches the same loop when it inserts the hole's edges into the face:
+/// an edge from a vertex goes into the sector its direction runs into
+/// (`topology/face/p4.rs` `find_vertex_sector`, a cone's apex sectors told apart by the
+/// generatrix's turn), here the outer loop's pass at the apex, and the loop then passes the
+/// pole twice, each junction a free turn (`eval/pcurve.rs` `close`).
+fn pole_splice(
+    m: &Imprint,
+    view: &scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+    v: VertexId,
+    [l, k]: [usize; 2],
+) -> Option<PoleSplice> {
+    // The loop's one pass along the pole at `v`: its position and ends.
+    let pass = |i: usize| -> Option<(usize, Point2, Point2)> {
+        let lp = view.loops().nth(i)?;
+        let mut at = lp.uses().enumerate().filter(|(_, u)| {
+            u.start().map(scx_brep::Vertex::id) == Some(v) && is_collapsed(m, u.record().edge)
+        });
+        let (Some((p, u)), None) = (at.next(), at.next()) else {
+            return None;
+        };
+        Some((p, use_end(u.record(), false), use_end(u.record(), true)))
+    };
+    let (a, b) = (pass(l)?, pass(k)?);
+    let coord = |p: Point2, d: usize| if d == 0 { p.x } else { p.y };
+    // The parameter the passes run in: the pole's line.
+    let along = usize::from((a.2.y - a.1.y).abs() > (a.2.x - a.1.x).abs());
+    let across = 1 - along;
+    let length = |x: &(usize, Point2, Point2)| coord(x.2, along) - coord(x.1, along);
+    let (la, lb) = (length(&a), length(&b));
+    if la.abs() <= SAME_UV || lb.abs() <= SAME_UV || la.signum() == lb.signum() {
+        return None;
+    }
+    if [a.1, a.2, b.1, b.2]
+        .iter()
+        .any(|&p| (coord(p, across) - coord(a.1, across)).abs() > SAME_UV)
+    {
+        return None;
+    }
+    let ((host, h), (inner, i)) = if la.abs() >= lb.abs() {
+        ((l, a), (k, b))
+    } else {
+        ((k, b), (l, a))
+    };
+    let domain = view.surface().domain();
+    let period = [domain.u.period(), domain.v.period()]
+        .get(along)
+        .copied()
+        .flatten()?;
+    // Places along the host's pass, 0 at its start and `span` at its end; the inner pass runs
+    // back from `t(i.1)` to `t(i.2)`.
+    let dir = length(&h).signum();
+    let span = length(&h).abs();
+    let t = |p: Point2| (coord(p, along) - coord(h.1, along)) * dir;
+    let (back, out) = (t(i.2), t(i.1));
+    let lo = ((-SAME_UV - back) / period).ceil();
+    let hi = ((span + SAME_UV - out) / period).floor();
+    if lo > hi {
+        return None;
+    }
+    let whole = lo * dir;
+    Some(PoleSplice {
+        host,
+        at: h.0,
+        inner,
+        from: i.0,
+        shift: if along == 0 {
+            [whole, 0.0]
+        } else {
+            [0.0, whole]
+        },
+    })
+}
+
+/// Face record `r` with loop `s.inner` spliced into loop `s.host`'s pass along the pole
+/// ([`pole_splice`]): the host's pass on to where the inner loop's pass ends, the inner
+/// loop's other uses (moved by `s.shift`), and the inner loop's pass from where it started on
+/// to where the host's ended. `None` where a record is not as read.
+fn pole_spliced(
+    r: &mut FaceRecord,
+    s: &PoleSplice,
+    surface: &Surface,
+) -> Option<Result<(), BooleanError>> {
+    let mut inner = r.loops.get(s.inner)?.uses.clone();
+    if s.shift != [0.0, 0.0] {
+        for u in &mut inner {
+            u.geom = moved_by_periods(surface, &u.geom, s.shift)?;
+        }
+    }
+    inner.rotate_left(s.from);
+    let its = inner.remove(0);
+    let hosts = r.loops.get(s.host)?.uses.get(s.at)?.clone();
+    let pass = |u: &EdgeUse, a: Point2, b: Point2| -> Result<EdgeUse, BooleanError> {
+        let geom = if a == b {
+            UseGeom::Point(a)
+        } else {
+            pole_segment(a, b, u.sense, u.edge).map_err(|_| defect())?
+        };
+        Ok(EdgeUse::new(u.edge, u.sense, geom))
+    };
+    let to = pass(&hosts, use_end(&hosts, false), use_end(&its, true));
+    let on = pass(&its, use_end(&its, false), use_end(&hosts, true));
+    let (to, on) = match (to, on) {
+        (Ok(to), Ok(on)) => (to, on),
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+    };
+    let host = r.loops.get_mut(s.host)?;
+    host.uses
+        .splice(s.at..=s.at, core::iter::once(to).chain(inner).chain([on]));
+    r.loops.remove(s.inner);
+    Some(Ok(()))
 }
 
 /// Where [`one_loop`] joins loops `l` and `k` of face `view`: the positions `(p, q)` its
