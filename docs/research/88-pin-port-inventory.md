@@ -133666,3 +133666,29 @@ The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before a
 
 - slow-downs: these refusals cost 10x (prism) and 33x (ell) main's, the one room search (up to 2048 samples' closest-point climbs), refusal path only (`// perf:` at `shell::no_room`); 20x under the pin. Shells that build: unchanged (the search never runs). retries: none. sampled: no new site (the room search is the PF4474 sampled search; a NotShown claims nothing and only names a refusal). pin-shape: none. solidcore bugs: none. forgone: none.
 - Tests: `shell_gist_1207::pf1699_closed_prism_past_its_room_refuses` (NoRoom, needs = wall + zone/2, deepest within 1e-2 under the inradius closed form), `offset_shell::an_ell_shells_round_its_inside_corner` (-6: NoRoom, needs = wall + 5 zones, deepest within 1e-2 under the medial-axis closed form). Pin tests: the pin's room cases are the PF4474 ports; nothing new to port.
+
+## PF2971 as built (12-16, area-chain-wedge-1 + area-chain-wedge-2): a chamfer's chain wedge per split run
+
+Built beyond the pin for our own case (12-16 rule). Case: the LEAN sym c1 chamfer (88 "PF2953 (a) as found"): a cylinder r 5 under a ridge roof of slopes 0.6, its side a NURBS face with its seam at `s`, the whole rim chamfered 1. Truth: the seam-free body, the pin's own at `s` = 0, 501.910445313506 (docs/12 `chamfer-wedge-at-link-middle`).
+
+**The pin.** `two_offsets::chain_wedge` takes one wedge per edge, read at the edge's parameter middle (`prepare_sized_offsets`, `interval.evaluate(0.5)`), and the chain takes the planar anchor or else the narrowest. A seam that splits a plane's rim moves that reading: pin 22d4cd3e4c gives 508.578126 at 30, 507.374545 at 60, 505.697201 at 90, 505.697234 at 90.0005, 505.697333 at 90.002, 501.910445 at 0 and 180; refuses at 10 (`Vertex Comp`).
+
+**As built.**
+- `scx_blend::chain::measure_chain` reads the wedge once per split run. `split_runs` groups consecutive links joined only by a split: the next link carries the same curve on between the same two faces past a seam's end or a bare vertex (`seam_step(.., bare = true)`); a closed chain wraps. `run_middle` gives the run's middle: the parameter middle when every link has one `Curve`, else the arc-length middle (`Curve::length_bracket` / `parameter_at_length` at the edge's accuracy). Every link of the run takes that reading's wedge; a run of one link is read as before. The planar-anchor, narrowest, #25530 and #30528 rules are unchanged and see run wedges. Each link keeps its own middle `Reading`.
+- With the seam at the run's middle (90, -90, 90.0005, 89.9995), the section at the seam's vertex holds (or passes within the zone of) the seam. The rail on the cylinder then met the face's own seam at, or within 1.2e-6 of, the join's station, and its exit there read as a leaving with no crossing (`Overflow::Unsettled { NoCrossing }` on the link's run; the seam is no leave candidate). `Tracer::march` now drops such an exit (`Tracer::on_own_seam_at`, `Tracer::near_join_section`): the march is toward a join `v`, the exit's outside station's spine point lies within the zone of the join's, and the rail's foot there lies within the tolerance and the edge's accuracy of a seam of its own face (both fins on it) that ends at `v`. Past such a seam the rail is on the same face again, where the next link's rail runs on; this is the case `leans_toward` describes (a seam square to the chain at the joint, met by both rails at the joint's section within the zone).
+
+**Results** (scx-blend dev build, probe over 39 seams, Full check): 26 seams build, each within 4.0e-8 of 501.910445 and Full-clean (90 within 9.5e-13, -90 within 3.4e-11); main built 24 of them at 505.697 to 508.539 (seam-dependent, as the pin) and refused 90.002 / 89.998 (`EdgeEndOffVertex`), which now build. No seam main builds is refused. Unchanged refusals: 0 and 180 (`Corner Turn`, row PF4882; the pin builds), 10, 170, 178, 2, 179.9, 0.1, -0.1, -2, -10 (main `CornerSolve Apart`, now `Overflow NoCrossing`; the pin refuses within 10 of the ridge), 120 (the probe's pick point lies on the seam's vertex there; probe artifact). Pictures with the hand-back (the chamfer's rail on the cylinder, drop below the rim by angle: main's split rim's chamfer narrows to 0.65 at 90, the branch's is the other rim's mirror).
+
+**Cost** (probe built with debug assertions off, one pinned core, instructions:u, op only = blend run minus run without the blend, best of 3; pin = release probe at 22d4cd3e4c, same method):
+
+| seam | main | branch | pin |
+|---|---|---|---|
+| 30 (built) | 7.18G | 8.33G (+16%) | 0.695G |
+| 90 (built) | 11.62G | 15.74G (+35%) | 0.672G |
+| 90.0005 (built) | 5.32G | 7.51G (+41%) | 0.681G |
+| 10 (refused everywhere) | 6.30G | 6.06G (-4%) | 0.439G |
+
+The added reading is one edge reading per split run of two or more links; the rest is the trace of the other (wider) chamfer: the run wedge makes the split rim's chamfer the full one, as on the other rim. scx is 10-23x the pin on this family on main already.
+
+- Tests: `chain_wedge_per_run.rs`: seams 30, 60, 150, -60, 95 and 90, 90.0005, 89.9995, -90 at the seam-free body within 5e-8, Full-clean. No pin test exists for this (the pin's answer is the seam-dependent one).
+- retries: none. sampled: none new (the runs keep their `TraceAtSeam` / `TraceContraction` marks). slow-downs: +16% to +41% op on the built cases above (the wider chamfer's trace plus one reading per run), refused case -4%. pin-shape: none. solidcore bugs: `chamfer-wedge-at-link-middle` (updated, not carried). forgone: none.

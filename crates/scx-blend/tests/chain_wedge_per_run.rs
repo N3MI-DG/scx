@@ -9,7 +9,7 @@
 //! its own chain, and the seam splits one of them in two. Truth: the seam-free body, which
 //! the pin builds with the seam at a ridge end (`s` = 0), 501.910445313506; the pin's own
 //! answers move with `s` (508.578126 at 30, 507.374545 at 60, 505.697201 at 90), as scx's
-//! did before.
+//! did before (docs/12 `chamfer-wedge-at-link-middle`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::sync::Arc;
@@ -184,14 +184,13 @@ fn a_seam_off_the_rims_middle_leaves_the_chamfer_seam_free() {
     }
 }
 
-/// The seam at (or within 0.0005 degrees of) the split rim's middle: main and the pin build
-/// it, at the per-link wedge. With the run's wedge the trace leaves the rail on the cylinder
-/// unsettled at the seam's vertex (`Overflow::Unsettled`, `NoCrossing`); open in row PF2971's
-/// hand-back.
+/// The seam at (or within 0.0005 degrees of) the split rim's middle: the run's middle is the
+/// seam's vertex, whose section holds (or passes within the zone of) the seam, so the rail on
+/// the cylinder meets its face's own seam at the join; past it the rail is on the same face,
+/// no leaving (row PF2971). Main and the pin build these at the per-link wedge (505.697).
 #[test]
-#[ignore = "PF2971 WIP: seam at the rim's middle refuses Overflow NoCrossing under the run wedge"]
 fn a_seam_at_the_rims_middle_leaves_the_chamfer_seam_free() {
-    for seam in [90.0, 90.0005, -90.0] {
+    for seam in [90.0, 90.0005, 89.9995, -90.0] {
         let v = volume_of(&chamfered(seam));
         let rel = (v - SEAM_FREE) / SEAM_FREE;
         assert!(
