@@ -263,6 +263,17 @@ pub enum DeleteRefusal {
         /// The second edge read.
         edge: EdgeId,
     },
+    /// A deleted round ends in `face`, the free-form corner patch of a round made after it
+    /// (another radius), and neither its neighbours close the gap nor taking that later round
+    /// off and putting it back on the sharp edge does (pin #30837, SolidCraft's
+    /// `corner_patch_refusal`; `scx_blend::delete_faces_past_later_round`). Take the later round
+    /// off first, or the feature that made `by`.
+    LaterRoundCorner {
+        /// The later round's corner patch.
+        face: FaceId,
+        /// The deleted face that ends in it.
+        by: FaceId,
+    },
 }
 
 /// What a deletion does not heal yet.

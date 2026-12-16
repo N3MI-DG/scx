@@ -4213,7 +4213,8 @@ fn run<R: Reach>(
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces)
-        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()));
+        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()))
+        .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
         .into_iter()
@@ -7984,6 +7985,69 @@ fn seam_at_joint(
                                     joins.iter().flatten().any(|v| {
                                         (*v == xe.start().id() || *v == xe.end().id())
                                             && leans_toward(body, x, e, *v, size)
+                                    })
+                                })
+                        })
+                })
+        })
+    })
+}
+
+/// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
+/// face turns from `e` (row `PF4882`: a cylinder's rim chamfered whole under a ridge roof, its
+/// seam at the ridge's end), leaning back along `e` there ([`leans_toward`] `e`, at the blend's
+/// `size`): a NURBS face with no period that closes exactly along one axis, as
+/// [`seam_at_joint`] reads it at a joined end. The rail beside `e` on that face meets the cut
+/// before the turn's vertex and runs on across it to the turn's mitre, which cuts it back
+/// where the two rails cross; the pin traces it so on the face's domain continued past its
+/// seam. Topology, the surface's kind, its exact closing and the tangents at the vertex only,
+/// decided before the march.
+fn seam_at_turn(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    joins: [Option<VertexId>; 2],
+    rims: &closed::Rims<'_>,
+    size: f64,
+) -> Option<FaceId> {
+    let edge = body.edge(e)?;
+    let turns: Vec<VertexId> = edge
+        .ends()
+        .into_iter()
+        .filter(|v| !joins.contains(&Some(*v)) && rims.runs_on(*v, e))
+        .collect();
+    if turns.is_empty() {
+        return None;
+    }
+    faces.into_iter().find(|&f| {
+        body.face(f).is_some_and(|face| {
+            let d = face.surface().domain();
+            let Surface::Nurbs(n) = face.surface() else {
+                return false;
+            };
+            // another asked edge on `f` at `v`: the turn's two blends share `f`
+            let turns_on_f = |v: VertexId| {
+                body.vertex(v).is_some_and(|vx| {
+                    vx.edges().any(|x| {
+                        x.id() != e && rims.is_asked(x.id()) && x.fins().any(|fin| fin.face == f)
+                    })
+                })
+            };
+            d.u.period().is_none()
+                && d.v.period().is_none()
+                && unroll::closed_axis(n).is_some()
+                && face.loops().any(|lp| {
+                    let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
+                    lp.uses().any(|u| u.record().edge == e)
+                        && lp.uses().any(|u| {
+                            let x = u.record().edge;
+                            x != e
+                                && twice(x)
+                                && body.edge(x).is_some_and(|xe| {
+                                    turns.iter().any(|&v| {
+                                        (v == xe.start().id() || v == xe.end().id())
+                                            && turns_on_f(v)
+                                            && leans_toward(body, x, e, v, size)
                                     })
                                 })
                         })
