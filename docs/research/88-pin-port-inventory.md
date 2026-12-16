@@ -134101,3 +134101,18 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the coarse plan whole under Defer and Sample;
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
+
+
+## PF4969 as built (12-16, area-sc-asks-1): a STEP fixture whose fault import keeps
+
+- **The ask.** SolidCraft's [118]/[119] (`eval::overlap::tests::kept_side_by_side`) read `STEP_BLOCK_EDGE_OFF_ITS_FACE` as a body the kept check fails. scx's import takes up that 2 µm gap by raising accuracy (`sc_b18_step` `a_part_smlibs_check_fails_is_reported_at_import_by_name`), and a larger lift is refused as `GapPastBody`, so no lift gives a body that imports and then fails the check. SolidCraft's kept check runs at `Scope::Feature` (`Full` only inside `full_check`), so the fault must show there.
+- **Candidates probed** (scx import, then the check at Import, Feature and Full; the pin's `step_import`, `validity()` and `detach_kept(..).run()` at 22d4cd3e4c):
+  - a bowtie prism, its bottom and top loops crossing themselves: scx refuses it at import (`loop_orientation`, the loop turns the wrong way in uv); the pin leaves the two faces out ("loop encloses no (u, v) area") and keeps an open shell its kept check passes. Not a fixture: scx builds nothing.
+  - the block with its top face's `same_sense` flipped: both turn the face over with a note, and both checks pass it. Not a fault after import.
+  - the block with a slit in its top face (out along a line edge from a rim corner and straight back): scx builds it as written and `Finding::Slit` (PF3668) fails it at Feature and Full; the pin reads it without a word and passes it. **Chosen**: a slit is no gap, so no accuracy raise takes it up, and the slit pass is in `Scope::Feature`.
+- **Built.** `scx_check::faulty::STEP_BLOCK_WITH_A_SLIT` (`crates/scx-check/src/faulty/block_with_a_slit.step`), beside `edge_off_face`, with its expected check result in its doc. scx-check holds the text only; reading it is scx-step's.
+- **Tests.** `scx-step tests/sc_b18_step.rs` `a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it`: one solid, (6, 13, 9), nothing raised or found at import, Import and Stitched clean, exactly one `Finding::Slit` under Feature and Full, its edge from (0, 0, 10) to (3, 3, 10) and its face the top.
+- **Watch.** If import ever takes a slit out of its face as the own stitch does (`Draft::take_out_slits`, PF3689), this fixture stops failing the check, and the test says so.
+- **Pin.** docs/12 `check-passes-a-slit` (scx is right; no row).
+- **SolidCraft.** `bad()` in [118]/[119] (and the other readers of `STEP_BLOCK_EDGE_OFF_ITS_FACE` that want a body the check fails) can read `scx_check::faulty::STEP_BLOCK_WITH_A_SLIT`; the kept check then fails it with the slit.
+- pin functions: none. retries: none. slow-downs: none. sampled: none. solidcore bugs: `check-passes-a-slit` (docs/12). pin-shape: none. forgone: none.
