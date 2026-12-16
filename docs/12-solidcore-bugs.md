@@ -4198,4 +4198,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: exact screw walls; the rim ends within 2e-6 of the closed form under every proofs mode (PF4809, 136 controls under Sample).
 - Row: PF4926 (tier L): return to the exact crossing once the swap path matches the pin here (Brett 12-16 on D7: match the pin for now, record the exactness loss for later; PF4925).
 - Evidence: research 88, "PF4809 as built (12-16, area-coil-rim-fit-1)"; PF4925 hand-back (coil-rim-fit-2) for the tolerance runs.
+
+### `profile-crossing-skips-cubics`
+
+**solidcore's profile self-crossing check never looks at a pair that is not two lines or arcs, so two crossing cubics of one loop are not seen.**
+
+- Input: a closed loop whose sides include two cubic segments that cross each other, for example `x = 3t, y = 6t(1-t)(1-2t)` and its mirror in the x axis, which cross at (1.5, 0) between their shared ends.
+- Truth (closed form): the two cubics cross once at t = 1/2 on both (transversally: slopes -3 and 3), besides meeting at their shared ends.
+- solidcore (pin 22d4cd3e4c): `prism::profile::crossing::meets` returns no candidates for any pair that is not line/line, line/arc or arc/arc (`_ => Vec::new()`), so `loop_crosses` reports no crossing for the loop; only an end of one side within the tolerance of the other is seen.
+- scx: `scx_planar::crossings` isolates two Beziers (and a Bezier and a flat conic) certified: the crossing at t = 1/2 is one simple meet, the shared ends exact corners (PF4894).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4894 as built (12-16, area-cubic-cross-1)".
 - Seen: pin 22d4cd3e4c.
