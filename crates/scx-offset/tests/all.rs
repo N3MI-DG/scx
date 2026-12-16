@@ -95,6 +95,7 @@ mod removed_carried;
 mod repin_shells;
 mod ruled_extension;
 mod sc911_rim_mitre;
+mod sc911_tube_swept;
 mod sc_b11;
 mod sc_b11_offset_tools;
 mod sc_b11_shells;
