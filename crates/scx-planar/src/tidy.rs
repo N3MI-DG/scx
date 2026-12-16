@@ -713,9 +713,7 @@ pub fn tidy_stretch(pieces: Vec<Curve2>, coincide: f64) -> Result<Vec<Segment>, 
         if is_point(&piece) {
             continue;
         }
-        out.push(
-            segment_of_curve(&flat_conic(piece)).ok_or(TidyError::Unread(i))?,
-        );
+        out.push(segment_of_curve(&flat_conic(piece)).ok_or(TidyError::Unread(i))?);
     }
     Ok(round_conics(out, coincide))
 }
@@ -1123,7 +1121,10 @@ mod tests {
         let (b0, b1, b2) = ((1.0 - t) * (1.0 - t), 2.0 * w * t * (1.0 - t), t * t);
         let reach = (4.0 * b1 + 2.0 * b2) / (b0 + b1 + b2);
         assert!(start.distance(v(0.0, 0.0)) < 1e-12, "{start:?}");
-        assert!((end.x - reach).abs() < 1e-12 && end.y.abs() < 1e-12, "{end:?} {reach}");
+        assert!(
+            (end.x - reach).abs() < 1e-12 && end.y.abs() < 1e-12,
+            "{end:?} {reach}"
+        );
         // No sample of the conic reaches past it.
         let h = Segment::rational(v(0.0, 0.0), v(4.0, 0.0), v(2.0, 0.0), w).unwrap();
         for k in 0..=1000 {
@@ -1242,7 +1243,10 @@ mod tests {
             Err(TidyError::Unread(1))
         );
         let mut budget = Budget::unlimited();
-        assert_eq!(near_curve(&rational, v(0.0, 0.0), 1e-6, &mut budget), Ok(false));
+        assert_eq!(
+            near_curve(&rational, v(0.0, 0.0), 1e-6, &mut budget),
+            Ok(false)
+        );
         assert_eq!(near_curve(&l, v(0.5, 0.0), 1e-9, &mut budget), Ok(true));
     }
 
