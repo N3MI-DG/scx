@@ -225,11 +225,14 @@ fn the_round_at_the_pin_s_fit_runs_on_across_the_seam() {
     runs_on(&Size::Radius(mm(3.970_440_963_887_304)), 2_248.518_916_113);
 }
 
-/// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees. The pin's own
-/// at the seam, 0.9774 (volume 2079.1336), is the seam's (row `PF2971`). The volume is scx's,
-/// the same within 1e-10 with the seam turned off the edge.
+/// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees. The pin names
+/// 0.9774 at the seam, read at the pieces' middles (row `PF2971`). Both distances roll the
+/// same ball, the round's fit, the one at the peak's wedge and the other at the middles', so
+/// this chamfer is the pin's body at its own fit: its volume is the pin's. (Within a budget
+/// four times [`FIT_BUDGET`] the run on past the net's open end goes further and gives
+/// 2079.478140, alike with the seam at the peak or turned off it.)
 const CHAMFER_FIT: f64 = 0.277_640_278_613_715_1;
-const CHAMFER_FIT_VOLUME: f64 = 2_079.478_139_550_772;
+const CHAMFER_FIT_VOLUME: f64 = 2_079.133_556_136;
 
 #[test]
 fn the_seam_free_chamfer_fit_runs_on_across_the_seam() {
