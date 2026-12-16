@@ -149,17 +149,27 @@ fn a_rational_bezier_quarter_circle_crosses_its_diagonal_at_radius_one() {
 }
 
 #[test]
-fn two_beziers_or_a_bezier_and_a_flat_conic_wait() {
+fn two_beziers_or_a_bezier_and_a_flat_conic_cross() {
+    // y = x^2 and y = 1 - x^2 cross at x = 1 / sqrt 2; y = x^2 and y = x (the flat conic) at
+    // the origin, the cup's start (a corner), and at (1, 1), its end.
     let flat = Curve2::Conic {
         start: p(0.0, 0.0),
         apex: p(1.0, 1.0),
         end: p(2.0, 2.0),
         weight: 0.7,
     };
-    for (a, b) in [(cup(), cap()), (cup(), flat.clone()), (flat, cup())] {
-        let e = crossings(&a, &b, res(), &mut Budget::unlimited(), &Stop::new()).unwrap_err();
-        assert_eq!(e, CrossError::Pending(Pending::BezierPair));
-        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    let c = cross(&cup(), &cap());
+    assert_eq!(c.meets.len(), 1, "{c:?}");
+    assert!(
+        dist(c.meets[0].at, p(FRAC_1_SQRT_2, 0.5)) <= 2.0 * RES,
+        "{c:?}"
+    );
+    for (a, b) in [(cup(), flat.clone()), (flat, cup())] {
+        let c = cross(&a, &b);
+        assert_eq!(c.meets.len(), 2, "{c:?}");
+        assert!(dist(c.meets[0].at, p(0.0, 0.0)) <= 2.0 * RES, "{c:?}");
+        assert!(dist(c.meets[1].at, p(1.0, 1.0)) <= 2.0 * RES, "{c:?}");
+        assert!(c.meets.iter().all(|m| m.multiplicity == 1), "{c:?}");
     }
 }
 
