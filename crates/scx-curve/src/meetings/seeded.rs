@@ -46,7 +46,7 @@
 mod combine;
 
 use scx_algo::geom::line::line_line_closest_point;
-use scx_algo::global_solve::{Accumulator, Join, Operation, SolveOptions};
+use scx_algo::global_solve::{Accumulator, Join as Joined, Operation, SolveOptions};
 use scx_algo::solution::{Solution, SolutionEnd, SolutionKind, SortKey};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -846,7 +846,7 @@ impl Search<'_, '_> {
 
     /// The pin's `merge_split_solutions`: the parts' answers added one by one to a sorted list
     /// as the pin's `MergeSolver` adds them (`add_sorted_solution` by all parameters, touching
-    /// ranges joined: [`Accumulator::add_sorted`] with [`Join::Touching`]), so that ranges that
+    /// ranges joined: [`Accumulator::add_sorted`] with [`Joined::Touching`]), so that ranges that
     /// touch or overlap become one, a point at or inside a range is taken into it, and
     /// duplicates (parameters within a ten-thousandth of the curves' natural intervals) are
     /// given once; and more work needed unless the leading run of ranges covers all of either
@@ -870,11 +870,11 @@ impl Search<'_, '_> {
                 }
                 taken.push(x);
                 let s = Solution::point(x.gap, x.t).with_objects(objects);
-                sols.add_sorted(&s, SortKey::ByAllParameters, Join::Touching);
+                sols.add_sorted(&s, SortKey::ByAllParameters, Joined::Touching);
             }
             for [s, e] in part.ranges {
                 let r = Solution::range((s.gap, s.t), (e.gap, e.t)).with_objects(objects);
-                sols.add_sorted(&r, SortKey::ByAllParameters, Join::Touching);
+                sols.add_sorted(&r, SortKey::ByAllParameters, Joined::Touching);
             }
         }
         let mut out = Coincidence::default();
