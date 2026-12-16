@@ -61,7 +61,10 @@
 //!   control polygon's length, where the planes rule then holds them apart. Along lines and
 //!   arcs alone the frame turns exactly about `B`, so at a section `f = (B x n0) . w` (`w` as
 //!   in "Local"), and the leading `R` (not the one in `H`) may be read as the most of that
-//!   over the caller's [`Spread`] of `w` (PF3443).
+//!   over the caller's [`Spread`] of `w` (PF3443). Along spans the stations' frames sit off
+//!   the frame turning with the tangent by at most the spans' `slack`, which moves `f` by at
+//!   most `R` times it: with a [`Spread`] given, the leading `R` (and the quarter turn's) is
+//!   read as that most plus `R` times the most `slack` (PF4865).
 //! - **Quarter turn** (PF4864; the whole path in one plane, as for the bent window). The
 //!   bent window still needs a stretch short against the margin `1 - kappa R / a`; over a
 //!   stretch whose tangent turns little the sections stay apart whatever its length, right up
@@ -509,7 +512,7 @@ impl Stretches {
             }
             _ => None,
         };
-        let across = exact.map_or(sections.reach, |(a, ..)| a);
+        let across = exact.map_or_else(|| spans_across(&list, bend, sections), |(a, ..)| a);
         // "Planes apart": `(M2^T n1) . w` turned about `B`; "Feet apart": `w` square to `B`
         let swung = exact.map(|(a, c, _)| (a, c));
         let feet = exact.map_or(width, |(.., f)| f);
@@ -605,6 +608,21 @@ impl Stretches {
         });
         lies.then_some(axis)
     }
+}
+
+/// The bent window's and the quarter turn's most `|f|` at a section along a path in one plane
+/// that has free-form spans (PF4865): `(B x n0) . w` over the caller's [`Spread`] of `w`, as
+/// along lines and arcs (module docs, "Bent window"), widened by the reach times the spans'
+/// most `slack` (the stations' frames off the frame turning with the tangent, as the quarter
+/// turn reads them); the reach where the path is not in one plane or no spread is given.
+fn spans_across(list: &[Stretch], bend: Option<UnitVec3>, sections: &Sections) -> f64 {
+    let (Some(axis), Some(spread), Some(first)) = (bend, sections.spread, list.first()) else {
+        return sections.reach;
+    };
+    let slack = list.iter().map(|s| s.slack).fold(0.0_f64, f64::max);
+    let most = spread.most_along(axis.as_vec().cross(first.normal))
+        + sections.reach * slack * (1.0 + gamma(4));
+    (most * (1.0 + gamma(4))).min(sections.reach)
 }
 
 /// An axis-aligned box.

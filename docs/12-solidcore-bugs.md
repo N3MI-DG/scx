@@ -4161,4 +4161,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: merges at the run's uv middle, Full-check clean, Removed{Collapsed} + FeatureRemoved warning; the thin region is refused (PF4835).
 - Row: none (no scx work).
 - Evidence: research 88, "PF4835 as built (12-16, area-short-side-1)".
+
+### `oblique-skin-folded-past-the-cubic-curvature-built-valid`
+
+**A disc leaning about the binormal, skinned round a hairpin or a ring of cubic quarter arcs, folds where the cubic's curvature times the disc's radius passes the lean; the pin builds the folded, self-intersecting wall and its check calls it Valid.**
+
+- Input: cs-review-2's skin hairpins (a U-turn of radius `rho` 4 or 1.5) and rings (180 to 350 degrees of radius 10), each as cubic quarter-arc spans, a disc of radius `r = q rho cos theta` leaning `theta` (50, 70, 85 degrees) about the binormal (`Z`), `q` 0.995 and 0.999 (`crates/scx-paths/tests/path_sweep.rs`, `an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`).
+- Truth: the cubic quarter arc's curvature reaches `1.0080049671807778 / rho` (at `t` 0.1875), so the sections' `kappa r / a` reaches `1.008 q` (1.003 and 1.007): the walls stop and fold back over a short stretch near the span's tightest point, and the swept wall crosses itself. No valid solid has that wall.
+- solidcore (pin 22d4cd3e4c, release probe of `smlib_sweep`): builds every such case, its check `Valid`, its volume as the unfolded `pi r^2 L a` (433.9065 for `rho` 4, theta 50, `q` 0.999). It has no fold check on its curve sweep.
+- scx: refuses `Crossing` by the certified fold rule (correct). The same disc leaning out of the path's plane (`Y`) does not fold there (it folds only at `kappa r = 1`) and both build it (PF4865).
+- Row: none.
 - Seen: pin 22d4cd3e4c.
