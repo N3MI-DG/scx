@@ -26,6 +26,11 @@
 //!   part of its loop inside out by more than the chord is not put in, so edges that cross at
 //!   an angle stay refused. A curved face has no pinch: its node, off the surface, would have
 //!   the faces on that edge meet otherwise than along it.
+//! - **A touch at a node.** On a planar face, a sample of one curve (not a vertex) lies within
+//!   the zone, in space, of a node of another: one point of the body, as where two loops touch
+//!   at one's seam vertex and the other is sampled there too. Two points a rounding apart, their
+//!   chords cross beside them. The sample is made the node of lower index (a vertex before any
+//!   sample), at the sample's own place: the boundary passes it twice, a pinch.
 //! - **A sample on a chord.** A sample of one curve (not a vertex) lies on another's chord,
 //!   strictly inside it, though the chords do not cross: the chord is cut on its curve at the
 //!   sample's projection (the pin's `tangle::events`, its end events).
@@ -98,7 +103,8 @@ pub(crate) struct Cut {
     /// The polyline, by its place in the mesh's edges, and the segment in it.
     pub(crate) line: usize,
     pub(crate) segment: usize,
-    /// The fraction of the segment's parameters to put it at.
+    /// The fraction of the segment's parameters to put it at, strictly inside; at 1, with a
+    /// vertex, the segment's end, a sample, is that vertex (a touch at a node).
     pub(crate) at: f64,
     /// The vertex to put there, with a bound on its distance from the curve at `at`; `None` for
     /// the curve's own point.
@@ -377,6 +383,11 @@ fn faults(
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
             continue;
         };
+        if reach.chord.is_some() {
+            for (x, y) in [(a, b), (b, a)] {
+                cuts.extend(same_node(x, y, wire, vertices, zone));
+            }
+        }
         // A run along each other first: rounding may have its two sides cross.
         let before = inside.len();
         if a.straight() && b.straight() && a.line != b.line {
@@ -448,8 +459,8 @@ const STRADDLE: f64 = 1e-10;
 /// the chords do not cross: the chord it lies on is cut on its curve at the sample's projection
 /// (the pin's `tangle::events`, its `end` events). Not where the chords end on one node (they
 /// meet there and nowhere else), run along one line (a seam's two uses), or the sample is within
-/// the zone of the chord's ends in space (a cut there would be a rounding from that node, and
-/// the mesh would weld the two).
+/// the zone of the chord's ends in space (a cut there would be a rounding from that node, which
+/// [`same_node`] makes the sample).
 fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Length) -> Vec<Cut> {
     if a.ends.iter().any(|e| b.ends.contains(e)) {
         return Vec::new();
@@ -474,6 +485,35 @@ fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Leng
         }
     }
     out
+}
+
+/// The cut making the sample `y` ends at (not a vertex) the node of `x`, another polyline,
+/// within the zone of it in space and of lower index, at the sample's place: a touch at a node
+/// (module doc). Its distance from `y`'s curve there is added to the polyline's chord.
+fn same_node(
+    x: &Side<'_>,
+    y: &Side<'_>,
+    wire: &Mesh,
+    vertices: usize,
+    zone: Length,
+) -> Option<Cut> {
+    let q = y.ends[1];
+    if (q as usize) < vertices || x.line == y.line || x.ends.contains(&q) {
+        return None;
+    }
+    let at = |i: u32| wire.positions.get(i as usize).copied();
+    let p = at(q)?;
+    let e = x
+        .ends
+        .into_iter()
+        .filter(|&e| e < q)
+        .find(|&e| at(e).is_some_and(|c| (c - p).length() <= zone.mm()))?;
+    Some(Cut {
+        line: y.line,
+        segment: y.segment,
+        at: 1.0,
+        vertex: Some((e, off(y.curve, y.over[1], at(e)?))),
+    })
 }
 
 /// The fraction along the chord `ab` of the projection of `q`, where `q` lies on the chord,

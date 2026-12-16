@@ -10075,7 +10075,7 @@ Every other good body has the same positions and triangles, bit for bit. S1 also
 
 **Left for part 2 (17 wrong meshes, mended there).** An inner lattice point in a thin cell between creases, or a thin strip whose boundary samples do not match, leaves a triangle standing on its surface. Closed and within the chord bound.
 
-**Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_is_split_in_one_of_them` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_are_refused` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
+**Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_is_split_in_one_of_them` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_share_a_node` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
 
 **Costs** (instructions in user code, pinned to a core, best of 3, main and branch built with one profile).
 
@@ -44699,7 +44699,7 @@ three corners on the straight edge. With the rule on planar faces, the triangle 
 the rail near the touch (two corners on the straight edge, one on the rail 6.9e-4 off it) is
 narrower than the chord, so its edge segment is not cut and face 10 is named `Narrow`. The planar
 flat check (`face::flat`, which refuses such a triangle) is untouched and still refuses
-`edges_touching_with_no_vertex_for_both_are_refused` unshaped and shaped. Independent checks of the
+`edges_touching_with_no_vertex_for_both_share_a_node` unshaped and shaped. Independent checks of the
 new mesh: `scx_testkit::mesh::body_violations` empty (closed, manifold, oriented, no degenerate
 triangle, no fold, every triangle agreeing with its surface's normals); also empty with the
 degenerate bar at 0; face 10's thinnest triangle has height/longest ratio 1.26e-4 (the flat check's
@@ -131869,6 +131869,16 @@ retries: none added; the dome now reaches the existing Owed::ScxRetry seam route
 replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
 measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
 exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PR59 as built (12-16, area-pr59-land-1): outside PR #59 by @jyviko, a face whose two loops touch at a point
+
+Landed from tangency-labs/scx PR #59 (four commits by @jyviko, kept as written; summary in the PR body): `scx-check` loops.rs drops a pair of pieces where one runs from its own edge's end and lies wholly, by its enclosure, within the end allowance of that vertex (`Pair::at_own_end`); `scx-tess` makes a planar face's boundary sample within the zone of another loop's node that node (`boundary::same_node`, `face::cut_edges`), on refused faces only.
+
+- Vetting. The new check rule accepts nothing the window readings did not already take as no crossing: a crossing it drops lies within the end allowance of a vertex, the existing stop (`look`, "an edge ends within it of the other"). It is no broader than that stop. New guards in `loops::tests`: `circles_overlapping_past_the_allowance_at_a_seam_vertex_cross` (the PR's touch pushed 1e-3 into a crossing, either seam at the touch: both crossings found) and `circles_crossing_beside_their_seam_vertices_cross` (two r 5 circles crossing 1e-3 round from each one's seam: both found). The PR's helper became `two_circles`.
+- Pin, same body (pin 45f4a1dfd5, kernel-solidcore `fillet` + `validity` + `solidcore_tess::plan`): r 12 and r 11.9 both valid (record and SMLib), every face planned at chords 0.02, 0.05 and 0.1. r 12 volume 40379.658 (closed form 40379.66). scx on main left two `LoopsCross` undecided and face 1 out of the plan: the PR brings scx to the pin.
+- Cost (instructions:u, release, one P-core, best of 3, op = run minus load run, main 4023caa32e vs branch): block with two holes Full check 17.97M / 17.96M, plan 6.51M / 6.51M; r 11.9 check 37.10M / 37.06M, plan 32.08M / 32.11M; r 12 check 4833M / 4794M, plan 54.1M / 47.5M (main's plan leaves the face out). Pin (release, another host): r 12 fillet 0.41G, validity about 0.01-0.05G, plan 0.11G.
+- Found, not this PR's: at r 12 scx's round costs 6.1G against the pin's 0.41G (r 11.9: 0.02G whole build), and the Full check 4.8G against r 11.9's 0.04G; both profiles are the round surface's net series enclosures (`scx_surface::blend::net::ser`). Row asked for.
+- Also found, before this PR: two loops crossing exactly at a vertex of one (a lens whose two crossings are each circle's seam vertex) would, by `look`'s reading, be taken as the stop, no crossing (read from the code, not run). Pin has no loop-crossing check (PF776 is beyond it).
+- retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4705 as built (12-16, area-sc948-pole-1): pole faces drawn as placed revolutions (SolidCraft G18 [189])
 
 **Cause.** SolidCraft's [189] moves a sphere's display plan by two rigid placements. Its GPU normal at the south pole was 2.3e-3 off, against a 2e-3 bound. A net form is moved by moving its control points, so at 37 mm out the shader's f32 differences of control points drown the small tangents next to a pole.
