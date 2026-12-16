@@ -33050,7 +33050,7 @@ too (BL14g, below). The pin builds both.
   turns summing to `2 pi`). The pin gives 16768.415359956380, 13 faces. Cubic D boss (from
   (25, 20 + S) by (14, 19 + S) and (14, 21 - S), `S = 6 sin 60`): scx 16333.520288380767,
   truth 16333.520288381002, pin 16333.520288381000, 13 faces each.
-- **Cost** (instructions:u, op only, best of 3, one core, main box). Ellipse: scx 7.59 G,
+- **Cost** (instructions:u, op only, best of 3, one core). Ellipse: scx 7.59 G,
   pin 5.17 G (1.47x). Cubic: scx 7.58 G, pin 5.27 G (1.44x). Both under 1.5x the pin. Before
   this slice both refused.
 - **Auto and two net rounds.** Under the default (`Auto`), a turn whose two rounds are both net
@@ -33318,7 +33318,7 @@ The pin's `round_jets`, ported in full.
   16333.569925027379, pin 16333.570966346220, 11 faces on both. Each is within 1e-7
   relative of the pin's volume and above the swept turn's. The rib is the march's on both
   kernels, so neither volume is exact.
-- **Cost** (instructions:u, op only, best of 3, one core, main box). Ellipse: scx 11.94 G,
+- **Cost** (instructions:u, op only, best of 3, one core). Ellipse: scx 11.94 G,
   pin 8.80 G (1.36x). Cubic: scx 9.23 G, pin 5.28 G (1.75x), over the 1.5x bar; see docs/13
   ("The mitre of a cylinder and a spline net"). Both were refused before.
 - **Tests.** `swept_turn::a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres`.
@@ -35795,7 +35795,7 @@ sampled: none. solidcore bugs: none.
 - `Engine::slivers`: a span cell with an end at a bracketed crossing splits off the part inside the bracket. That part is bounded by its area x `u'` x `(v_b - v_a)` x the range of `(z0 - z) J` over every knot span its box meets, read from the span's control net and difference (hodograph) nets with the quotient rule for rational nets (weights must be positive) (`net_range`, `span_g`, memoised per face and span). No `patch::nurbs`; the bound holds wherever the crossing really lies inside the bracket, so no continuity argument is needed. The rest of the cell takes the normal choice and, off the knot, the main patch's series.
 - `patch::nurbs` accumulates the power coefficients separably (sum over v, then over u): about 7x fewer interval products, same enclosure up to rounding.
 
-**Cost** (instructions, one core, main box): 1207 (fillet bar top edge and boss arc) 8.73G -> 1.92G; `box_diff_cyl` 80.03G -> 30.37G. On 1207, 256 of 611 cells take a bracket apart and 23 still take the on-line route; brackets alone gave 5.55G, the separable `patch::nurbs` 2.40G, memoised span ranges 1.92G.
+**Cost** (instructions, one core): 1207 (fillet bar top edge and boss arc) 8.73G -> 1.92G; `box_diff_cyl` 80.03G -> 30.37G. On 1207, 256 of 611 cells take a bracket apart and 23 still take the on-line route; brackets alone gave 5.55G, the separable `patch::nurbs` 2.40G, memoised span ranges 1.92G.
 
 **Still above the pin-era 0.99G.** What is left is the series route itself: 353 series parts at about 4M instructions each, now mostly interval products in `patch::nurbs` (the degree-21 power form of a rational patch about the cell) and `Ser::product`, and the rational tensor jets that place the cell. Nothing in it is repeated work across cells; cutting it further needs a cheaper series per cell (a lower order where the cell is small, or reusing a patch's power form across neighbouring cells), not more bracket work.
 
@@ -131435,3 +131435,42 @@ Two cases take 21 of the blend seconds: a pocket r 3 at (-6, -1) and a pocket r 
 **Result.** The volume is the pin's closed form, and the body passes the Full check. The pin gives four quarter-ball faces, one per rod face. scx gives three: a half and two quarters, because its runs join across the rod's smooth seams. It is the same solid. The test asserts nine faces.
 
 retries: none. sampled: none. solidcore bugs: none. slow-downs: one scan of the face's edges per face that takes a circle rail (`arc_ring` returns at the first edge that is not an arc of one circle). forgone: none. pin-shape: none.
+
+## PF4816 as built (12-16, area-sliver-perf-1)
+
+SolidCraft sc-911 G26 [45] after PF4769: the region Boolean built the slivers at 2.1x to 5.2x the pin, about 85% in
+`Region::new`'s contact proof of the result's two near-parallel cubics (0.13 long, 1.1 to 2 zones apart, no shared
+joint): 2121 pairs of pieces at shift 6e-6, each enclosed by the natural and mean-value interval forms and projected
+across the first's normal (about 3e4 instructions a pair).
+
+The pin's route at that stage: none. `planar_regions_boolean` reads the result's regions back from the sheet its
+Boolean made (`sheet_regions_with_data`); no contact is checked on the result, which is the arrangement's topology.
+scx keeps the proof (the chorded arrangement decides crossings on chords; `Region::new` is what proves the exact curves
+neither cross nor touch), and makes it cheaper: `general::contact` of two cubics, or a cubic and a line (a line as the
+cubic of controls at its thirds), encloses each piece by the convex hull of its control points, halved by de
+Casteljau's step in interval arithmetic (`Hull`, `contact_hulls`, `hulls_apart_across`). Same tests in the same order
+(boxes apart, apart across the first piece's chord normal, both at a shared joint, both under res/16, halve the wider).
+Across the curve a hull is a third as wide as the mean-value form (`k h^2/6` against `k h^2/2` for bend `k`, piece `h`),
+and a piece costs a few interval operations. Every other kind (arcs, ellipse arcs, conics, Béziers past degree 3)
+keeps the interval forms. One route at the site, chosen up front by kind; nothing layered.
+
+| shift | pin @1.887e-5 | scx before | scx after | after / pin | area (unchanged) |
+|---|---|---|---|---|---|
+| 0 | 1.31e7 | 9.98e6 | 9.97e6 | 0.76 | empty |
+| 5e-6 | 1.39e7 | 1.02e7 | 1.02e7 | 0.73 | empty |
+| 5.5e-6 | 2.96e7 | 7.37e7 | 1.29e7 | 0.44 | 2.240371e-6 |
+| 6e-6 | 2.64e7 | 7.57e7 | 1.27e7 | 0.48 | 2.315226e-6 |
+| 8e-6 | 2.95e7 | 6.99e7 | 1.03e7 | 0.35 | 2.586920e-6 |
+| 1e-5 | 2.88e7 (error) | 6.22e7 | 1.02e7 | 0.36 | 2.846082e-6 |
+| 2e-5 | 9.82e6 | 5.07e7 | 9.80e6 | 1.00 | 4.141561e-6 |
+| 5e-5 | 9.67e6 | 3.24e7 | 9.81e6 | 1.01 | 8.028595e-6 |
+
+Costs: instructions:u per op, release, op only (200 ops minus none, one core), Sample (the chorded boolean
+has no Prove arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at the case's 1.887e-5 in its own process.
+`Region::new` on the 6e-6 result alone: 6.50e7 before.
+
+- Tests: scx-planar `general_segments::near_parallel_cubics_are_told_apart_at_the_resolution` (a cubic and its copy
+  1.2e-5 above stand, the copy dipped to 9e-6 touches) and `a_cubic_bowed_towards_a_line_touches_it_within_the_resolution`
+  (1.375e-5 stands, 6.25e-6 touches); both decide the same with the interval forms (checked by probe). The [45] answers
+  are guarded by `one_curve_overlap::a_refit_past_the_section_tolerance_of_a_cut_out_leaves_the_sliver`.
+- Pin functions ported: none (the pin has no such check); ledger unchanged.

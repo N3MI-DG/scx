@@ -1208,3 +1208,59 @@ fn an_arc_held_to_its_ends_record_is_read_on_one_circle() {
     assert_eq!(arc.held_on_circle(0.0), arc);
     assert_eq!(arc.held_on_circle(0.4 * off), arc);
 }
+
+/// A cubic and its copy `g` above it (the copy's middle controls lowered by `dip`), closed
+/// by the two short lines between their ends: the cubics share no joint, so the region
+/// stands only where they are proved more than the resolution apart all along.
+fn cubic_band(g: f64, dip: f64) -> Vec<Segment> {
+    let (a0, a1, a2, a3) = (
+        p(0.0, 0.0),
+        p(1.0 / 3.0, 0.1),
+        p(2.0 / 3.0, 0.1),
+        p(1.0, 0.0),
+    );
+    let up = |q: Point2, d: f64| p(q.x, q.y + g - d);
+    vec![
+        Segment::cubic(a0, a1, a2, a3),
+        Segment::line(a3, up(a3, 0.0)),
+        Segment::cubic(up(a3, 0.0), up(a2, dip), up(a1, dip), up(a0, 0.0)),
+        Segment::line(up(a0, 0.0), a0),
+    ]
+}
+
+/// PF4816: two cubics side by side a little more than the resolution apart (at least
+/// 1.15e-5 across, the copy 1.2e-5 above, slopes up to 0.3) are proved apart by their
+/// pieces' control hulls; the copy's middle bent down to 9e-6 from the first touches it.
+/// The pair the SolidCraft [45] sliver's `Region::new` proves (two near-parallel cubics,
+/// 0.13 long, 1.1 to 2 zones apart) took 2121 pairs of interval-form pieces (6.5e7
+/// instructions); by control hulls it costs about a fifth of the whole boolean.
+#[test]
+fn near_parallel_cubics_are_told_apart_at_the_resolution() {
+    let r = Region::new(cubic_band(1.2e-5, 0.0), vec![], Resolution::DEFAULT).unwrap();
+    assert!((r.area() - 1.2e-5).abs() < 1e-9, "{}", r.area());
+    let e = Region::new(cubic_band(1.2e-5, 4e-6), vec![], Resolution::DEFAULT).unwrap_err();
+    assert_eq!(e.name(), "Touching", "{e}");
+}
+
+/// PF4816: a cubic bowed towards a line, 1.375e-5 from it at its middle, stands; bowed
+/// further, 6.25e-6 from it, it touches the line (a cubic and a line by control hulls).
+#[test]
+fn a_cubic_bowed_towards_a_line_touches_it_within_the_resolution() {
+    let band = |c: f64| {
+        let g = 1e-4;
+        vec![
+            Segment::line(p(0.0, 0.0), p(1.0, 0.0)),
+            Segment::line(p(1.0, 0.0), p(1.0, g)),
+            Segment::cubic(
+                p(1.0, g),
+                p(2.0 / 3.0, g - c),
+                p(1.0 / 3.0, g - c),
+                p(0.0, g),
+            ),
+            Segment::line(p(0.0, g), p(0.0, 0.0)),
+        ]
+    };
+    assert!(Region::new(band(1.15e-4), vec![], Resolution::DEFAULT).is_ok());
+    let e = Region::new(band(1.25e-4), vec![], Resolution::DEFAULT).unwrap_err();
+    assert_eq!(e.name(), "Touching", "{e}");
+}
