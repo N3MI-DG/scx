@@ -389,8 +389,11 @@ pub struct Row {
 /// Where a trace of two surfaces ends ([`Surfaces`]).
 #[derive(Debug, Clone, Copy)]
 enum End {
-    /// Where it reaches a parameter line ([`between`]).
-    Row(Row),
+    /// Where it reaches a parameter line ([`between`]), or lands on a known point of the
+    /// curve on it, its parameters `x` on both surfaces and `p` the point there: the pin's
+    /// tsect point where the line (a domain edge) meets the other surface, which its trace
+    /// ends on by `TestPoint` as on a given end point.
+    Row(Row, Option<([f64; 4], Point3)>),
     /// At a given point, its parameters `x` on both surfaces (its feet), `p` the point there
     /// ([`between_points`]).
     Point { x: [f64; 4], p: Point3 },
@@ -538,7 +541,7 @@ impl Pair<4> for Surfaces<'_> {
 
     fn clip(&self, prev: &Station<4>, h: f64) -> Result<Option<(f64, [f64; 4])>, Self::Error> {
         let row = match self.end {
-            End::Row(row) => row,
+            End::Row(row, _) => row,
             // a far end point is not clipped to: a step that passes it lands on it
             End::Point { .. } => return Ok(None),
         };
@@ -562,7 +565,7 @@ impl Pair<4> for Surfaces<'_> {
     /// the tolerance widened by the larger angle between the surfaces' normals at the span's
     /// ends; a first span's end within `tol` of its start is a seam, not passed.
     fn lands(&self, prev: &Station<4>, next: &Station<4>) -> Result<Option<[f64; 4]>, Self::Error> {
-        let End::Point { x, p } = self.end else {
+        let (End::Point { x, p } | End::Row(_, Some((x, p)))) = self.end else {
             return Ok(None);
         };
         if prev.s <= 0.0 && prev.p.distance(p) < self.tol {
@@ -878,12 +881,18 @@ fn hermite_curve<const D: usize>(
 /// The curve where `a` over `ae` meets `b` over `be` from the point at `from` (its parameters
 /// on `a` and on `b`, a point on both) toward `toward` to where it reaches the parameter line
 /// `end`, traced as the pin's two-point intersection traces it ([`trace`], the module docs) to
-/// `tol`, in the sampled arm of the decision site whose licence `lic` is. Nothing is proved:
-/// the spans are taken by their samples, and the gap is what they read.
+/// `tol`, in the sampled arm of the decision site whose licence `lic` is. Where `known` gives
+/// the feet of a point on both surfaces on that line (the pin's tsect point where a domain
+/// edge meets the other surface), a step that holds and passes it lands on it ([`Pair::lands`],
+/// [`on_span`]), as the pin's trace ends on its table's points by `TestPoint`: where the
+/// surfaces meet nearly tangent there, the curve may come within the widened tolerance of the
+/// point and turn back without reaching the line. Nothing is proved: the spans are taken by
+/// their samples, and the gap is what they read.
 ///
 /// # Errors
 ///
-/// [`BetweenMiss::Miss`] where the trace does not reach the line; the budget's and the stop's.
+/// [`BetweenMiss::Miss`] where the trace neither reaches the line nor lands on `known`; the
+/// budget's and the stop's.
 #[allow(clippy::too_many_arguments)]
 pub fn between(
     lic: &Licence<'_>,
@@ -894,14 +903,21 @@ pub fn between(
     from: [Point2; 2],
     toward: Point3,
     end: Row,
+    known: Option<[Point2; 2]>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<Between>, BetweenMiss> {
+    let known = known.map(|k| {
+        (
+            [k[0].x, k[0].y, k[1].x, k[1].y],
+            a.point(k[0]).midpoint(b.point(k[1])),
+        )
+    });
     let pair = Surfaces {
         s: [a, b],
         d: [ae, be],
-        end: End::Row(end),
+        end: End::Row(end, known),
         tol,
     };
     trace_between(lic, &pair, from, toward, budget, stop)
@@ -1042,6 +1058,7 @@ mod tests {
                             from,
                             Point3::new(9.0, 0.0, 0.0),
                             end,
+                            None,
                             1e-6,
                             &mut Budget::unlimited(),
                             &Stop::new(),
@@ -1123,11 +1140,14 @@ mod tests {
         let pair = Surfaces {
             s: [&floor, &trough],
             d: [&fe, &te],
-            end: End::Row(Row {
-                side: 0,
-                axis: 0,
-                at: 9.0,
-            }),
+            end: End::Row(
+                Row {
+                    side: 0,
+                    axis: 0,
+                    at: 9.0,
+                },
+                None,
+            ),
             tol,
         };
         let q = Point3::new(4.0, 0.0, 0.0);
@@ -1247,5 +1267,109 @@ mod tests {
         assert!(!on(past, 0.0));
         assert!(on(past, 1e-6));
         assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
+    }
+
+    /// A trace whose curve comes to its known point and turns back short of its end row (row
+    /// PF4724, 16936 r5: two rounds both tangent to their shared face meet nearly tangent at
+    /// their rails' crossing on A's domain edge, and the traced branch passes within the
+    /// widened tolerance of it and turns back short of the edge): a floor and the wall
+    /// `z = v - g(u)`, `g(u) = -1 + d + (1 - d) (u - 5)^2 / 25`, meet on `v = g(u)`, nearest
+    /// the floor's row `v = -1` at `(5, -1 + d, 0)`, `d = 1e-3`. Without that point the trace
+    /// from `u = 1` never crosses the row and misses; given it, as the pin's trace is given
+    /// its tsect point, the trace lands on it, ending there.
+    #[test]
+    fn a_curve_touching_its_end_row_lands_on_the_known_point_there() {
+        let kv = |p: usize, a: f64, b: f64| {
+            KnotVector::new(p, [vec![a; p + 1], vec![b; p + 1]].concat()).unwrap()
+        };
+        // g's Bezier ordinates over u in [0, 10]: 0, 2 g(5), 0 (g(0) = g(10) = 0)
+        let d = 1e-3;
+        let g = |u: f64| -1.0 + d + (1.0 - d) * (u - 5.0) * (u - 5.0) / 25.0;
+        let mid = 2.0 * g(5.0);
+        let at = |x: f64, g: f64, v: f64| [x, v, v - g];
+        let wall = NurbsSurface::new(
+            kv(2, 0.0, 10.0),
+            kv(1, -5.0, 5.0),
+            Net::new(
+                3,
+                2,
+                vec![
+                    at(0.0, 0.0, -5.0),
+                    at(0.0, 0.0, 5.0),
+                    at(5.0, mid, -5.0),
+                    at(5.0, mid, 5.0),
+                    at(10.0, 0.0, -5.0),
+                    at(10.0, 0.0, 5.0),
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        let we = Extent2d::from_bounds(0.0, -5.0, 10.0, 5.0).unwrap();
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let g1 = g(1.0);
+        let from = [Point2::new(1.0, g1); 2];
+        let touch = [Point2::new(5.0, g(5.0)); 2];
+        let row = Row {
+            side: 0,
+            axis: 1,
+            at: -1.0,
+        };
+        let run = |known: Option<[Point2; 2]>| {
+            Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MitreTwoPointTrace,
+                    &mut (),
+                    (),
+                    |(), ()| Ok(Err(BetweenMiss::Miss)),
+                    |(), lic, ()| {
+                        Ok::<_, core::convert::Infallible>(
+                            match between(
+                                lic,
+                                &floor,
+                                &fe,
+                                &wall,
+                                &we,
+                                from,
+                                Point3::new(5.0, g(5.0), 0.0),
+                                row,
+                                known,
+                                1e-6,
+                                &mut Budget::unlimited(),
+                                &Stop::new(),
+                            ) {
+                                Ok(u) => u.map(Ok),
+                                Err(e) => lic.unproved(Err(e)),
+                            },
+                        )
+                    },
+                )
+                .unwrap_or_else(|never| match never {})
+                .settle_with(|_| ())
+        };
+        assert!(matches!(run(None), Err(BetweenMiss::Miss)));
+        let got = run(Some(touch)).unwrap();
+        let dom = got.curve.domain();
+        let a = got.curve.point(dom.min(), Approach::Above).unwrap();
+        let b = got.curve.point(dom.max(), Approach::Below).unwrap();
+        assert!(
+            (a[0] - 1.0).abs() <= 1e-9 && (a[1] - g1).abs() <= 1e-9,
+            "{a:?}"
+        );
+        assert!(
+            (b[0] - 5.0).abs() <= 1e-9 && (b[1] - g(5.0)).abs() <= 1e-9 && b[2].abs() <= 1e-9,
+            "{b:?}"
+        );
+        for i in 0..=20 {
+            let t = dom.min() + dom.length() * f64::from(i) / 20.0;
+            let p = got.curve.point(t, Approach::Above).unwrap();
+            assert!(
+                (p[1] - g(p[0])).abs() <= 1e-5 && p[2].abs() <= 1e-5,
+                "{p:?}"
+            );
+        }
+        assert!(got.gap <= 1e-6, "{}", got.gap);
     }
 }

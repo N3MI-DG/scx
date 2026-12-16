@@ -984,10 +984,11 @@ fn a_cylinder_end_g1_passes_through_4_guides_in_a_ring() {
     eprintln!("guides off the patch {gap:e}, volume {v}");
     // The pin's face tolerance: 1e-6 of the body's size, at least 1e-5 mm.
     assert!(gap <= 1e-5, "{gap}");
-    // The pin's general fill on this case (303f928276): 6696.1835821933 mm^3, through the
-    // guides within 1.385e-6, five faces. Here 6696.1794 (1.3846e-6): the faces across are
-    // read from the exact cylinder, the pin's from its own forms (6e-7 of the volume apart).
-    assert!((v - 6_696.183_582_193_3).abs() <= 5e-3, "{v}");
+    // The pin's general fill on this case: 6696.1790165574 mm^3 (22d4cd3e4c, its fill solved
+    // about a point of the fill, #2501467; 303f928276: 6696.1835821933), through the guides
+    // within 1.385e-6, five faces. Here 6696.1777 (1.3845e-6): the faces across are read from
+    // the exact cylinder, the pin's from its own forms (2e-7 of the volume apart).
+    assert!((v - 6_696.179_016_557_4).abs() <= 5e-3, "{v}");
 }
 
 /// A regular pentagonal prism (radius 10, 5 high) less its top, G1 to its walls through a
@@ -1224,13 +1225,15 @@ fn a_box_top_crowned_at_g1_is_the_pins_general_fill_crowned() {
 #[test]
 fn a_cylinder_end_crowned_is_the_pins_ring_crowned() {
     let (b, at, _) = cylinder_end_ring();
-    // The pin's general fill on this case (303f928276): its volume and its report's largest
-    // normal angle at a station (radians; the spokes').
+    // The pin's general fill on this case: its volume (pin 22d4cd3e4c, which solves the free
+    // points about a point of the fill, #2501467; 303f928276's were 12977.3160242299,
+    // 5939.6954368490, 12929.8649183892 and 5959.2297694409) and its report's largest normal
+    // angle at a station (radians; the spokes', 303f928276).
     let pin = [
-        (Continuity::G1, 0.25, 12_977.316_024_229_9, 0.254_023),
-        (Continuity::G1, -0.25, 5_939.695_436_849_0, 1.060_746),
-        (Continuity::G2, 0.25, 12_929.864_918_389_2, 0.420_330),
-        (Continuity::G2, -0.25, 5_959.229_769_440_9, 2.261_804),
+        (Continuity::G1, 0.25, 12_977.415_159_269_8, 0.254_023),
+        (Continuity::G1, -0.25, 5_939.717_065_641_9, 1.060_746),
+        (Continuity::G2, 0.25, 12_929.991_155_331_9, 0.420_330),
+        (Continuity::G2, -0.25, 5_959.268_366_297_4, 2.261_804),
     ];
     for (g, crown, volume, spoke) in pin {
         let spec = PatchSpec {
@@ -1396,7 +1399,8 @@ fn top_of(c: &[Point2]) -> (Brep, Vec<Point3>) {
 /// A regular pentagon's top (radius 10, the prism 2 tall) G0 through a guide off its
 /// middle (row PF1849): the pin's general fill, five patches about a centre. The guide
 /// stands over a patch beside a seam, where the pin's nearest point is the seam's on either
-/// patch by rounding. The pin's volume (303f928276): 584.1228018428 mm^3.
+/// patch by rounding. The pin's volume (22d4cd3e4c, its fill solved about a point of the
+/// fill, #2501467): 584.1228091675 mm^3 (303f928276: 584.1228018428).
 #[test]
 fn a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill() {
     let pentagon: Vec<Point2> = (0..5)
@@ -1410,14 +1414,15 @@ fn a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill() {
     // 5.0e-9 off: the fill's tolerance is 1e-6 of the vertices' enclosing ball's diameter,
     // as the pin's (PF2023; with their box diagonal, 2.77e-5 against 2.01e-5, it was 3.2e-8
     // off, the guide's weight scaling with the tolerance).
-    assert!((v - 584.122_801_842_8).abs() <= 6e-9 * v, "pentagon {v}");
+    assert!((v - 584.122_809_167_5).abs() <= 6e-9 * v, "pentagon {v}");
 }
 
 /// A top whose side on `y = 0` is two edges (five edges, four corners) G1 through a guide
 /// (row PF1848): the pin's `loop_sides` chains the two edges into one side of one patch,
 /// laid on it by their lengths, so the fill is one tensor patch as on a plain box top. The
-/// pin's general fill on this case (303f928276) through `(3, 3, 3)`: 318.2500707070 mm^3,
-/// its normals within 0.0371 degrees of the walls' clear of the corners.
+/// pin's general fill on this case through `(3, 3, 3)`: 318.2495743468 mm^3 (22d4cd3e4c, its
+/// fill solved about a point of the fill, #2501467; 303f928276: 318.2500707070), its normals
+/// within 0.0371 degrees of the walls' clear of the corners (303f928276).
 #[test]
 fn a_top_with_a_side_of_two_edges_takes_one_patch() {
     let (b, at) = split_top();
@@ -1438,7 +1443,7 @@ fn a_top_with_a_side_of_two_edges_takes_one_patch() {
         "split top: volume {v}, joins {:e} rad",
         worst(&p.hole.joins)
     );
-    let pin = 318.250_070_707_0;
+    let pin = 318.249_574_346_8;
     assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
 }
 
@@ -1541,13 +1546,16 @@ fn a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned() {
 /// Tops G1 to their walls with no guide and no crown (row PF1910): the pin's
 /// `patch_edges_report` sends every spec but the plain G0 one to its general fill, so these
 /// loops, no height field tangent to upright walls, take `iso_fill` as the pin's do (they
-/// were the tangent n-sided patch's, which refused each). The pin's volumes (303f928276):
-/// the box top 353.5201040164, the top with a side of two edges 353.3994432702, the
-/// triangle with its pole at `(0, 0)` 138.2264174816 (at the pin's default pole, the first
-/// corner of the last edge picked, 141.9309557588: docs/12 `fill-pole-pick-order`), the
-/// hexagon 1309.3624760128 (split at a spoke 1309.3624760139), the pentagon 2 tall
-/// 1137.9326315693, and the cylinder's end in a ring 7316.6494770939 (its wall read from the
-/// exact cylinder here, from the pin's forms there).
+/// were the tangent n-sided patch's, which refused each). The pin's volumes (22d4cd3e4c, its
+/// fill solved about a point of the fill, #2501467; 303f928276's in brackets): the box top
+/// 353.5201040164 (the same), the top with a side of two edges 353.3993694792
+/// (353.3994432702), the triangle with its pole at `(0, 0)` 138.2264174816 (the same; at the
+/// pin's default pole, the first corner of the last edge picked, 141.9309557588: docs/12
+/// `fill-pole-pick-order`), the hexagon 1309.3624758790 (1309.3624760128; split at a spoke
+/// 1309.3624758808, 1309.3624760139), the pentagon 2 tall 1137.9326313579 (1137.9326315693),
+/// and the cylinder's end in a ring 7316.6725894376 (7316.6494770939; here 1.7e-7 of it off:
+/// its wall read from the exact cylinder here, from the pin's forms there, and its rim's
+/// pieces in standard form where the pin's carry `corner_scales`, row PF4900).
 #[test]
 fn tops_g1_with_no_guide_are_the_pins_general_fill() {
     let ring = |n: u32| -> Vec<Point2> {
@@ -1567,23 +1575,23 @@ fn tops_g1_with_no_guide_are_the_pins_general_fill() {
             353.520_104_016_4,
             1e-9,
         ),
-        ("split side", split_top(), 1, 353.399_443_270_2, 1e-8),
+        ("split side", split_top(), 1, 353.399_369_479_2, 1e-8),
         ("triangle", triangle_top(), 1, 138.226_417_481_6, 1e-9),
-        ("hexagon", top_of(&ring(6)), 6, 1_309.362_476_012_8, 1e-9),
+        ("hexagon", top_of(&ring(6)), 6, 1_309.362_475_879_0, 1e-9),
         (
             "hexagon split",
             split_hexagon_top(0.5),
             6,
-            1_309.362_476_013_9,
+            1_309.362_475_880_8,
             1e-9,
         ),
-        ("pentagon", top_of(&ring(5)), 5, 1_137.932_631_569_3, 1e-9),
+        ("pentagon", top_of(&ring(5)), 5, 1_137.932_631_357_9, 1e-9),
         (
             "cylinder end",
             (cylinder, rim),
             5,
-            7_316.649_477_093_9,
-            1e-7,
+            7_316.672_589_437_6,
+            2e-7,
         ),
     ];
     let spec = PatchSpec {

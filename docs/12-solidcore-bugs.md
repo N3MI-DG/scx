@@ -4272,3 +4272,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (no scx work).
 - Evidence: research 88, "PF4958 as built (12-16, area-arc-join-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `step-edge-shorter-than-its-gap-kept`
+
+**solidcore's STEP read keeps an edge shorter than the tolerance its own gap gives it, so the part it reads fails its own check and every boolean on it is refused.**
+
+- Input: SolidCraft's `lifted_bezier_block(2e-3)` (`tests/step-regressions/block_edge_off_its_face.step`, scx `crates/scx-step/tests/data/block_edge_off_its_face.step`): a 20 x 30 x 10 mm block of straight Bezier edges whose edge (0,0,0)-(20,0,0) is split 1e-3 mm from its start, both pieces on one curve, that curve lifted 2e-3 mm off the bottom face; the file states 1e-6 mm.
+- Truth: the block, 6000 mm^3. The 1e-3 mm piece lies on a curve 2e-3 mm off one of its faces, so at the accuracy that gap needs it is no edge (shorter than its own tolerance tube).
+- solidcore (pin 22d4cd3e4c, SolidCraft `a_part_smlibs_check_fails_is_reported_at_import_by_name`): reads (6, 13, 9), both pieces at tolerance 2e-3; SMLib's check fails the part (an edge shorter than its tolerance), the import says it needs repair, and its heal does not keep a fix (#17689: joins on it refused).
+- scx: collapses the piece within its accuracy (`Note::CollapsedWithinAccuracy`, PF2030), (6, 12, 8), Full check clean, 6000 mm^3, under every SolidCraft read option, Sample and Prove (PF5011, `sc_b18_step.rs`).
+- Row: none (no scx work).
+- Evidence: research 88, "PF5011 as built (12-16, area-step-acc-1)".
+- Seen: pin 22d4cd3e4c.
