@@ -132705,4 +132705,9 @@ instead of mesh corners. Two new ops reads, ported to scx-bodyq (module `boundar
   cylinder's generators on and off it and the touch at the trim's own angle, a sheet's free edges bounding
   the generator, refusals). The square sheet helper moved to tests/common (`square_sheet`), shared with
   `outline_cuts::an_outline_across_a_sheets_free_edge_is_one_sided`. No tests removed.
+- **Costs** (instructions:u, best of 3, one pinned core, op = run less the build-only run; same bodies both
+  sides): whole ends pin 913,334 / scx 11,405; caps pin 1,519,428 / scx 15,458; whole generator pin 3,388,389 /
+  scx 436,186; cut ends pin 1,296,923 / scx 14,503; cut generator on pin 4,039,172 / scx 379,838; off pin
+  2,049,615 / scx 358,532. scx is 5x to 98x below the pin on every case. On the cut round along x the low end
+  ties along the -x generator: the pin answers its top (z 8), scx its foot (z 0).
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
