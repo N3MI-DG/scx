@@ -1919,7 +1919,7 @@ fn a_net_base_is_cleared_by_the_pins_polynomial_first() {
             &[],
             d,
             (over, &WholeBox),
-            MAX_FOLD_PIECES,
+            (MAX_FOLD_PIECES, 1.0e-3),
             &mut budget,
             &Stop::new(),
         );
