@@ -131615,3 +131615,35 @@ triangles the mesh dropped is still found. Ported at logic level:
 **Tests.** `chamfer_round_wall.rs`: the pin's three #31445 ops tests (ring/sunk ring/ball; by sides and the lying cylinder; the cut ring), with the closed forms. Unit tests: the pin's `offsets_give_back_their_feet` (ported), `a_blocked_chamfer_lands_where_the_straight_section_s_foot_is` (new).
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4812 as built (12-16, area-face-order-1): the primitives in the pin's order
+
+SolidCraft picks faces, edges and vertices of a body by index, so a design saved on the pin that picks a box face
+landed on another face on scx (the pin's box: 0 +z, 1 +y, 2 -x, 3 -y, 4 +x, 5 -z; scx's block: -z, +z, -y, +x, +y,
+-x). The pin's index is its record's: faces through the shells, edges by first use through the faces' loops (a
+reversed face walked backwards), vertices through the edges' ends. A pin probe read every primitive SolidCraft builds
+(`box_solid`, `cylinder`, `wedge`) and solidcore-ops' `make_cylinder`, `make_cone`, `make_sphere`, `make_torus`,
+`make_wedge`; scx's makers now create their vertices, edges and faces in that order (ids run in the order made), so
+no remap sits on top.
+
+- Block: corners, the twelve edges in the pin's order and direction (`line_along`), then the faces top, +y, -x, -y,
+  +x, bottom. The plane frames are the old ones; `BlockFaces` is unchanged.
+- Cylinder and frustum: the vertices bottom then top, the seam, the bottom rim, the top rim (`Assembly::circle_on`,
+  a circle on a vertex already made); the faces wall, top, bottom. Cone to an apex: seam, rim, then scx's collapsed
+  apex edge (the pin has none, so it is last and every pin index holds).
+- Torus: the meridian before the equator. Sphere: already the pin's (its two collapsed pole edges come last).
+- Wedge: faces +x side, -x side, z = 0, base, top, z = size, with the pin's corners and edges (`polyhedron_edged`
+  makes the listed edges first). A wedge whose top is a line numbers its faces, edges and vertices as the pin; five
+  of its nine edges run the other way (the pin's degenerate route; no pick reads a direction).
+- Not followed: solidcore-ops `make_box`'s order (+y, -y, -x, -z, +x, +z), which no SolidCraft pick reads; the pin
+  refuses `make_cone` with its apex at the base, so scx's apex-at-base cone keeps its order.
+- Not changed: extrude (and prism). The pin numbers an extruded rectangle +z, +y, -x, -y, +x, -z; scx -y, +x, +y, -x,
+  +z, -z. Follow-up row asked for (sketch extrudes are what SolidCraft designs pick most).
+- Costs, instructions:u per make, 2000 makes: box 391k -> 390k, cylinder 483k -> 483k, cone 1.084M -> 1.084M, torus
+  308k -> 308k, wedge 410k -> 420k (+2.4%, the edge list made up front). The pin: box 8.36M, cylinder 25.9M, cone
+  49.9M, torus 91.1M, wedge 8.44M (SolidCraft's builders and ops' cone/torus, with their histories).
+- Tests: scx-make `pin_order` checks each primitive's faces, edges (ends, in direction) and vertices against the pin
+  probe's. The SolidCraft ports' edge picks leave a seam out (as `sc::edge_at` did): a pick where a seam meets a rim
+  read the seam first once the seam was edge 0. Table: coord notes `face-order-1-table.md`.
+- Exposed, not fixed (order dependences the pin does not have): shell_open_smooth's slot (block plus a cylinder end,
+  shelled open at the end) refuses `GapDoesNotClose` on the +y face and the cylinder in the local replace with the
+  block in the pin's order and builds with the old order; the two-half-balls dome's second union refuses `Pcurve`.
