@@ -10237,14 +10237,21 @@ impl<'a> Tracer<'a> {
     /// of the face's boundary ([`Self::held_on_face`]), else the rail leaves in that quarter:
     /// the certified search reads that quarter alone ([`Self::first_exit`], its cells as fine
     /// as over the whole span; row PF4353), so the exit is the one Prove finds there. A foot
-    /// near the boundary is on the face. A rail that leaves and returns between two samples
-    /// is read as staying on it.
+    /// near the boundary is on the face. A quarter whose two feet read on the face is read
+    /// by the certified search too where its feet's box, grown by a quarter of its size for
+    /// the rail's sag, meets the box of a boundary edge of the face other than the blended
+    /// one ([`Self::quarter_meets_rim`], row PF4759): a rail that leaves and returns between
+    /// two samples (the 5158 plate's round across a hole) is found there. Its gap: a notch
+    /// whose edges' boxes do not reach the quarter's grown box is still read as staying on
+    /// the face (Owed 225 as before).
     ///
     /// perf: on the r 0.1 torus-cone touch-start round (row PF4301) four point tests and
     /// a station only at a foot read off the face, in place of up to fifteen Krawczyk cells
     /// and their boundary walks a span: the op 10.6G to 2.35G instructions under Sample (the
     /// pin 4.57G). perf: the certified search over the exit's quarter (row PF4353) is paid
-    /// only on the span a rail leaves its face in, about one a rail.
+    /// only on the span a rail leaves its face in, about one a rail. perf: the box test of
+    /// a quarter read on the face (row PF4759) is three surface points and a box against
+    /// each boundary edge's cached box; the certified search runs only where they meet.
     #[allow(clippy::too_many_arguments)]
     fn sampled_exit(
         &self,
@@ -10262,6 +10269,14 @@ impl<'a> Tracer<'a> {
             let [p, q] = RailKnot::between(a, b, t);
             if j == 0 { p } else { q }
         };
+        // the exit itself is found by the certified search over the quarter the samples saw
+        // it in (row PF4353), down to the cells the search of the whole span reads at its
+        // depth: a bracket halved from a foot read on the interpolant ended on a graze where
+        // the rail runs along a boundary edge (a round's rail on an earlier round's rim),
+        // 0.07 mm before the end face's corner it leaves by
+        let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
+        let mut rims = None;
+        let mut end = Some(end);
         let mut prev = from;
         for k in 1..=EXIT_SAMPLES {
             let t = if k == EXIT_SAMPLES {
@@ -10270,26 +10285,34 @@ impl<'a> Tracer<'a> {
                 from + (to - from) * f64::from(k) / f64::from(EXIT_SAMPLES)
             };
             let at = if k == EXIT_SAMPLES {
-                end
+                end.take()
             } else if self.point_side(j, between(t))? == UvSide::Outside {
-                self.station_at(a, b, t, budget)?
+                Some(self.station_at(a, b, t, budget)?)
             } else {
-                track.on_face(t);
-                prev = t;
-                continue;
+                None
             };
-            if self.point_side(j, uv(&at))? != UvSide::Outside {
-                track.on_face(t);
-            } else if self.held_on_face(j, &at, budget, stop)? {
-                track.hold(t, at);
-            } else {
-                // the exit itself is found by the certified search over the quarter the samples
-                // saw it in (row PF4353), down to the cells the search of the whole span reads
-                // at its depth: a bracket halved from a foot read on the interpolant ended on
-                // a graze where the rail runs along a boundary edge (a round's rail on an
-                // earlier round's rim), 0.07 mm before the end face's corner it leaves by
-                let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
-                if let Some(x) =
+            let on_face = match &at {
+                None => true,
+                Some(s) => self.point_side(j, uv(s))? != UvSide::Outside,
+            };
+            if on_face {
+                if self.quarter_meets_rim(j, [between(prev), between(t)], &mut rims)? {
+                    let at = match at {
+                        Some(s) => s,
+                        None => self.station_at(a, b, t, budget)?,
+                    };
+                    if let Some(x) =
+                        self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
+                    {
+                        return Ok(Some(x));
+                    }
+                } else {
+                    track.on_face(t);
+                }
+            } else if let Some(at) = at {
+                if self.held_on_face(j, &at, budget, stop)? {
+                    track.hold(t, at);
+                } else if let Some(x) =
                     self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
                 {
                     return Ok(Some(x));
@@ -10298,6 +10321,53 @@ impl<'a> Tracer<'a> {
             prev = t;
         }
         Ok(None)
+    }
+
+    /// Whether the quarter of rail `j` between the feet `uv` (read on the face) may cross a
+    /// boundary edge of the face between them: the box of its feet and of its chord's middle
+    /// on the support, grown by a quarter of its size for the rail's sag and by the
+    /// tolerance, meets the box of a boundary edge other than the blended one. `rims` holds
+    /// the face's edge boxes, read on the first ask. A gate of [`Self::sampled_exit`]
+    /// (row PF4759), sampled: a notch whose edge boxes miss the grown box is not seen.
+    fn quarter_meets_rim(
+        &self,
+        j: usize,
+        uv: [Point2; 2],
+        rims: &mut Option<Vec<Extent3d>>,
+    ) -> Result<bool, TraceError> {
+        if self.past.get(j).copied().unwrap_or(false) {
+            return Ok(false);
+        }
+        let Some(s) = self.blend.supports().get(j) else {
+            return Ok(true);
+        };
+        if rims.is_none() {
+            let face = self.face(j)?;
+            let mut v = Vec::new();
+            for u in face.uses() {
+                let e = u.edge();
+                if e.id() == self.edge {
+                    continue;
+                }
+                match e.bounding_box() {
+                    Some(b) => v.push(b),
+                    // an edge that cannot be boxed: every quarter is searched
+                    None => return Ok(true),
+                }
+            }
+            *rims = Some(v);
+        }
+        let [p, q] = uv;
+        let m = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
+        let pts = [p, m, q].map(|w| s.surface().point(w));
+        let Some(quarter) =
+            Extent3d::hull(pts).and_then(|h| h.expanded(0.25 * h.max_length() + self.tol))
+        else {
+            return Ok(true);
+        };
+        Ok(rims
+            .as_deref()
+            .is_some_and(|r| r.iter().any(|b| !b.are_disjoint(&quarter, 0.0))))
     }
 
     /// The first point of `from..to` (along the march) where rail `j` is proved outside its
