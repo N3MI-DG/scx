@@ -20,7 +20,8 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_clear_of, turn_back, turn_seam,
+    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_clear_of, turn_back,
+    turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::cert::Owed;
@@ -115,6 +116,121 @@ pub(crate) fn clear(
         changes,
         turned,
     })
+}
+
+/// [`clear`] for the replacement's second try (the pin's `local_operation_for_thread`,
+/// `Attempt::SeamsTurnedClear`, row PF4886): the wrapping neighbours as [`clear`] turns them,
+/// and each replaced face on a cylinder or cone that wraps and whose new surface is a
+/// cylinder or cone on the same axis turned clear of its loops and its rims' features too
+/// ([`Region::Features`], the pin's `shell_seams::placement` as `clear_cone_seams` asks it
+/// for a moving face with a seam edge), its new surface turned with it so that its seam lies
+/// where the face's does (the pin's `align_replacement`). `with` again with those new
+/// surfaces; `None` where no replaced face turns (the pin's attempt then returns without
+/// running: nothing would differ from the first).
+pub(crate) fn clear_moving(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Option<(Cleared, Vec<(FaceId, Surface)>)> {
+    let mut draft = body.edit();
+    let mut turned = Vec::new();
+    let mut aligned = with.to_vec();
+    let mut moved_any = false;
+    let mut budget = cx.budget();
+    for (f, new) in &mut aligned {
+        if !replaced.contains(f) {
+            continue;
+        }
+        let Some(face) = body.face(*f) else { continue };
+        if !wraps(face) || !coaxial(face.surface(), new, body.resolution().zone().mm()) {
+            continue;
+        }
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, *f, &Region::Features) else {
+            continue;
+        };
+        // A refused turn leaves the draft as it was: the face keeps its input seam.
+        let Ok(t) = turn_seam_fitting(&mut draft, *f, &room, cx.doc, &mut budget, cx.stop) else {
+            continue;
+        };
+        let Some(seam) = draft
+            .face(*f)
+            .and_then(|g| seam_frame(g.surface(), *f).ok())
+            .map(|fr| fr.x())
+        else {
+            continue;
+        };
+        let Some(turned_new) = with_seam(new, seam.as_vec()) else {
+            continue;
+        };
+        *new = turned_new;
+        turned.push(t);
+        moved_any = true;
+    }
+    if !moved_any {
+        return None;
+    }
+    for g in neighbours(body, replaced) {
+        let room = match lens(body, g, with, replaced, cx) {
+            Some(band) => seam_room_clear_of(body, g, &band),
+            None => seam_room(body, g, &Region::Loops),
+        };
+        let Ok(room @ SeamRoom::Turn { .. }) = room else {
+            continue;
+        };
+        if let Ok(t) = turn_seam(&mut draft, g, &room, cx.doc) {
+            turned.push(t);
+        }
+    }
+    let (body, changes) = draft.finish(cx.doc).ok()?;
+    Some((
+        Cleared {
+            body,
+            changes,
+            turned,
+        },
+        aligned,
+    ))
+}
+
+/// Whether `old` and `new` are cylinders or cones on one axis line: parallel axes (the pin's
+/// `1e-9` on the cross of the unit axes) and `new`'s origin within `tol` of `old`'s axis.
+fn coaxial(old: &Surface, new: &Surface, tol: f64) -> bool {
+    let frame = |s: &Surface| match s {
+        Surface::Cylinder(c) => Some(*c.frame()),
+        Surface::Cone(c) => Some(*c.frame()),
+        _ => None,
+    };
+    let (Some(a), Some(b)) = (frame(old), frame(new)) else {
+        return false;
+    };
+    let z = a.z().as_vec();
+    z.cross(b.z().as_vec()).length() <= 1e-9 && (b.origin() - a.origin()).cross(z).length() <= tol
+}
+
+/// Cylinder or cone `s` with its seam turned about its axis to run along `x` (the pin's
+/// `align_replacement`): the same point set. `None` for another surface, or an `x` along the
+/// axis.
+fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
+    match s {
+        Surface::Cylinder(c) => {
+            let frame =
+                scx_num::frame::Frame::from_axes(c.frame().origin(), x, c.frame().z().as_vec())
+                    .ok()?;
+            Some(Surface::Cylinder(
+                scx_surface::Cylinder::new(frame, c.radius(), c.sense()).ok()?,
+            ))
+        }
+        Surface::Cone(c) => {
+            let frame =
+                scx_num::frame::Frame::from_axes(c.frame().origin(), x, c.frame().z().as_vec())
+                    .ok()?;
+            Some(Surface::Cone(
+                scx_surface::Cone::new(frame, c.radius(), c.half_angle(), c.sense()).ok()?,
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The stretches of wrapping face `g`'s own edges that a replaced face's new surface will

@@ -231,6 +231,7 @@ tags! {
         Whole = 0, "whole";
         Before = 1, "before";
         After = 2, "after";
+        Piece = 3, "piece";
     }
 }
 
@@ -533,7 +534,12 @@ fn put_role<S: Sink>(w: &mut S, role: Role) {
                 Part::Whole => PartTag::Whole,
                 Part::Before => PartTag::Before,
                 Part::After => PartTag::After,
+                Part::Piece(_) => PartTag::Piece,
             });
+            // the place in the segment's list follows its tag
+            if let Part::Piece(k) = part {
+                w.u32(k);
+            }
         }
         Role::Side(j) => {
             w.tag(RoleTag::Side);
@@ -559,6 +565,7 @@ fn take_role<R: Source>(r: &mut R) -> Result<Role, ReadError> {
                 PartTag::Whole => Part::Whole,
                 PartTag::Before => Part::Before,
                 PartTag::After => Part::After,
+                PartTag::Piece => Part::Piece(r.u32()?),
             };
             Role::Wall {
                 piece,

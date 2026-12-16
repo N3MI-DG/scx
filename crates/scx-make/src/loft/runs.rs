@@ -32,14 +32,16 @@
 //!   between the sections.
 //! - **One knot vector a column.** The runs that pair are over `[0, 1]` with one degree and one
 //!   knot vector. Where knots of different sections nearly agree they share a place: two knots a
-//!   breath apart would put control points a breath apart. Only a knot of full multiplicity in its
+//!   breath apart would put control points a breath apart. A knot of full multiplicity in its
 //!   own curve moves (to the mean, or onto a held knot it is near), while the spans are still
 //!   Bézier curves, so no curve changes. A knot its curve has at less than full multiplicity is
 //!   smooth there and is held (moved by a rounding at most, to meet a held knot of a section of
 //!   the same shape): moved further, it would stay at full multiplicity and crease the skin
-//!   between the sections (the pin moves it). A break its own curve does not need (a cut the
-//!   matching made where nothing was drawn) takes no part and moves with the needed breaks round
-//!   it ([`carry_unneeded`], the pin's #25995).
+//!   between the sections (the pin moves it). It goes to the mean as the pin's does only where
+//!   the move keeps its speed ratio within [`SAME`] of 1, the kernel's rule for sections that
+//!   already agree at a joint (sections alike to a millionth). A break its own curve does not
+//!   need (a cut the matching made where nothing was drawn) takes no part and moves with the
+//!   needed breaks round it ([`carry_unneeded`], the pin's #25995).
 
 use scx_num::math::{EFF_ZERO_RAD, EFF_ZERO_SQRT};
 use scx_num::vector3d::{Point3, Vec3};
@@ -354,7 +356,8 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     // is removable and so keep it as a crease (the pin's #25995). A break its curve needs at less
     // than full multiplicity (the curve is smooth there) is held where it is: moved, the spans
     // either side would be stretched apart and the knot kept at full multiplicity, a line where
-    // the skin is no longer smooth between the sections (bug:loft-share-creases-simple-knots).
+    // the skin is no longer smooth between the sections (bug:loft-share-creases-simple-knots),
+    // unless the stretch keeps it tangent by the kernel's rule ([`stays_tangent`]).
     let kinds = curves
         .iter()
         .zip(&given)
@@ -404,9 +407,10 @@ enum Break {
 
 /// Brings breaks of different curves that lie within `near` of the first of them to one place:
 /// their mean, or where there are held ones among them, the mean of those if they differ by no
-/// more than [`ROUNDING`]; held ones further apart keep the group where it is. So a held break
-/// moves by a rounding at most. Means can come near the next breaks, so the passes are repeated
-/// until none moves.
+/// more than [`ROUNDING`]. Held ones further apart go to the mean of the group (the pin's
+/// `unify_column`) only where each stays tangent there by the kernel's rule ([`stays_tangent`]);
+/// otherwise the group keeps where it is. Means can come near the next breaks, so the passes are
+/// repeated until none moves.
 fn share(breaks: &mut [Vec<f64>], kinds: &[Vec<Break>], near: f64) {
     let kind = |s: usize, i: usize| {
         kinds
@@ -415,6 +419,7 @@ fn share(breaks: &mut [Vec<f64>], kinds: &[Vec<Break>], near: f64) {
             .copied()
             .unwrap_or(Break::Free)
     };
+    let given = breaks.to_vec();
     for _ in 0..SHARE_PASSES {
         let mut all: Vec<(f64, usize, usize)> = breaks
             .iter()
@@ -450,10 +455,17 @@ fn share(breaks: &mut [Vec<f64>], kinds: &[Vec<Break>], near: f64) {
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &u| {
                     (l.min(u), h.max(u))
                 });
+            let mean = together.iter().map(|m| m.0).sum::<f64>() / together.len() as f64;
             let to = if held.is_empty() {
-                together.iter().map(|m| m.0).sum::<f64>() / together.len() as f64
+                mean
             } else if high - low <= ROUNDING {
                 held.iter().sum::<f64>() / held.len() as f64
+            } else if together
+                .iter()
+                .filter(|&&(_, s, i)| kind(s, i) == Break::Held)
+                .all(|&(_, s, i)| stays_tangent(&given, breaks, &kind, (s, i), mean))
+            {
+                mean
             } else {
                 continue;
             };
@@ -468,6 +480,41 @@ fn share(breaks: &mut [Vec<f64>], kinds: &[Vec<Break>], near: f64) {
             return;
         }
     }
+}
+
+/// Whether held break `i` of curve `s` (`given` where it was, `breaks` where its curve's breaks
+/// are now), moved to `to`, keeps the curve tangent there by the kernel's rule: the speed ratio
+/// across it, 1 where it is (the curve is C1 there), stays within [`SAME`] of 1, as the ratios of
+/// the sections at a joint between runs must agree to be left as they are
+/// ([`tangent`](super::tangent)'s kept joint; the pin's `ONE_DERIVATIVE`). Its spans either side,
+/// out to the curve's needed breaks next to it (or its ends), are stretched by `a` before and `c`
+/// after, so the ratio becomes `a / c`. Moved, the knot keeps full multiplicity, as the pin's
+/// does, and the skin turns across it between the sections by no more than that ratio; held
+/// further, it would put control points of the column's curves a breath apart.
+fn stays_tangent(
+    given: &[Vec<f64>],
+    breaks: &[Vec<f64>],
+    kind: &impl Fn(usize, usize) -> Break,
+    (s, i): (usize, usize),
+    to: f64,
+) -> bool {
+    let (Some(given), Some(now)) = (given.get(s), breaks.get(s)) else {
+        return false;
+    };
+    let needed = |k: &usize| kind(s, *k) != Break::Unneeded;
+    let at = |k: Option<usize>, end: f64| {
+        k.and_then(|k| Some((*given.get(k)?, *now.get(k)?)))
+            .unwrap_or((end, end))
+    };
+    let before = at((0..i).rev().find(needed), 0.0);
+    let after = at((i + 1..given.len()).find(needed), 1.0);
+    let Some(&here) = given.get(i) else {
+        return false;
+    };
+    let a = (to - before.1) / (here - before.0);
+    let c = (after.1 - to) / (after.0 - here);
+    let ratio = a / c;
+    ratio.is_finite() && (ratio - 1.0).abs() <= SAME
 }
 
 /// Moves each break of one curve its curve does not need (`needed` false) with the needed breaks
@@ -838,7 +885,8 @@ mod tests {
     /// `near` (1e-6): each joint is a simple knot of a C2 curve, so it is held, not moved to the
     /// mean. Each curve is as drawn on its own parameter, and every knot of the column is simple:
     /// the skin is C2 across them. Shared, each joint would stay a triple knot (C0) and the skin
-    /// would crease between the sections (bug:loft-share-creases-simple-knots).
+    /// would crease between the sections (bug:loft-share-creases-simple-knots): moved to the mean,
+    /// each spline's speed ratio there would change by 1.0014e-6, past the kernel's rule (`SAME`).
     #[test]
     fn near_simple_knots_of_other_sections_are_held_and_stay_simple() {
         let a = [[0.0, 0.0, 0.0], [10.0, 4.0, 0.0], [20.0, 4.0, 0.0]];
@@ -934,14 +982,59 @@ mod tests {
                 assert!(at(c, u).distance(at(g, u)) < 1e-12, "at {u}");
             }
         }
-        // Knots further apart than a rounding are each the curve's own.
-        let apart = [at_knot(h, 0.0), at_knot(h + 1e-9, 5.0)];
+    }
+
+    /// Two C2 cubics whose simple knots are further apart than a rounding, within the column's
+    /// `near` (1e-6). 1e-9 apart, each moved to the mean keeps its speed ratio within 1e-8 of 1,
+    /// inside the kernel's rule ([`SAME`]): they share the mean, at full multiplicity as the pin's
+    /// do, and each curve keeps its shape on its stretched parameter (sections alike to a
+    /// millionth, PF4876). 9e-7 apart, the ratio would move by 1.8e-6: each keeps its own simple
+    /// knot (bug:loft-share-creases-simple-knots).
+    #[test]
+    fn held_knots_share_the_mean_only_where_they_stay_tangent() {
+        let h = 0.45;
+        let points = [
+            [0.0, 0.0, 0.0],
+            [3.0, 4.0, 0.0],
+            [8.0, 5.0, 0.0],
+            [13.0, 2.0, 0.0],
+            [18.0, 0.0, 0.0],
+        ];
+        let at_knot = |u: f64, z: f64| {
+            curve(
+                &[0.0, 0.0, 0.0, 0.0, u, 1.0, 1.0, 1.0, 1.0],
+                &points.map(|[x, y, _]| [x, y, z]),
+                None,
+            )
+        };
+        let other = h + 1e-9;
+        let given = [at_knot(h, 0.0), at_knot(other, 5.0)];
+        let [column] = unify_columns(&[given.to_vec()])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let mean = 0.5 * (h + other);
+        for (c, (g, k)) in column.iter().zip(given.iter().zip([h, other])) {
+            assert_eq!(inner(c), [mean]);
+            assert_eq!(c.knot_vector().multiplicity(mean), 3);
+            for i in 0..=32 {
+                let u = f64::from(i) / 32.0;
+                let old = if u <= mean {
+                    u * k / mean
+                } else {
+                    k + (u - mean) * (1.0 - k) / (1.0 - mean)
+                };
+                assert!(at(c, u).distance(at(g, old)) < 1e-12, "at {u}");
+            }
+        }
+        let apart = [at_knot(h, 0.0), at_knot(h + 9e-7, 5.0)];
         let [column] = unify_columns(&[apart.to_vec()])
             .unwrap()
             .try_into()
             .unwrap();
         for c in &column {
-            assert_eq!(inner(c), [h, h + 1e-9]);
+            assert_eq!(inner(c), [h, h + 9e-7]);
+            assert_eq!(c.knot_vector().multiplicity(h), 1);
         }
     }
 

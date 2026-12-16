@@ -11834,7 +11834,11 @@ impl Insert<'_> {
                 // a join's seams end at its fill's vertices, once they are made (add_fill)
                 continue;
             }
-            let others = self.plan.corner(v).map(|c| c.others().to_vec());
+            // a Turn's shared seam (row PF4882) re-ends with the side edges
+            let others = self
+                .plan
+                .corner(v)
+                .map(|c| [c.others(), c.turn_seams()].concat());
             // a crowded end's edges on the face across from the end face keep ending at the
             // vertex; the run-out rail's support meets the end face from it (row PT15g)
             let crowd = self.crowded.iter().find(|c| c.vertex == v).copied();
