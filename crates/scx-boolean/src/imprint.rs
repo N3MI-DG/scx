@@ -46,7 +46,7 @@ use std::sync::Arc;
 use scx_brep::op::{Removal, Removed, Warning, WarningKind, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
-    FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
+    FaceSide, FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, CurveError, ParamShift};
@@ -160,6 +160,10 @@ pub(crate) struct Imprint {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]): a piece
     /// of one between the mouth's edges lies within the zone of the other (PF2786).
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
+    /// The pieces of each operand edge one face of that operand meets on two fins
+    /// ([`own_contacts`], PF4675), ascending: the result's faces on such a piece stay one
+    /// shell across it.
+    pub(crate) own_contacts: Vec<EdgeId>,
 }
 
 impl Imprint {
@@ -417,6 +421,7 @@ pub(crate) fn imprint(
             b.face(side, face.id(), &shells, budget, stop)?;
         }
     }
+    let own_contacts = own_contacts(ops, &b.edges);
     let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
         .iter()
@@ -500,6 +505,7 @@ pub(crate) fn imprint(
         spliced_late: Vec::new(),
         proofs: b.proofs,
         opened: ff.opened.clone(),
+        own_contacts,
         draft: b.draft,
         pieces: b.pieces,
         cuts,
@@ -507,6 +513,63 @@ pub(crate) fn imprint(
         points: b.at,
         lying: b.lying,
         folded: b.folded,
+    })
+}
+
+/// The draft pieces of each operand edge that one face of that operand meets on two of its
+/// fins, every face on the edge bounding one solid region of that operand (PF4675): the
+/// face crosses the edge, other faces of its region touching it there (a cradle whose
+/// trough touches its floor along a line, the floor one face across the line through the
+/// plate that joins the two sides).
+///
+/// Ported from the pin's shells: its shell traversal (`split_disconnected_shells`,
+/// `topology/brep/p3.rs`, `tt::shell_traversal`) keeps the pieces of one face in one shell,
+/// so where the operation cuts such a face into pieces that touch only along the edge they
+/// stay one region in one shell. Pieces of distinct faces touching along an edge of four
+/// fins (two pillars once bridged, or a contact the operation made, D5) are two regions, as
+/// the pin writes them. [`crate::build`]'s shells join the faces across these pieces only.
+///
+/// Its work: one pass over each operand's edges; the faces of an edge of four fins or more
+/// compared only there.
+fn own_contacts(ops: Operands<'_>, edges: &BTreeMap<(Side, EdgeId), Vec<Piece>>) -> Vec<EdgeId> {
+    let mut out = Vec::new();
+    for side in Side::BOTH {
+        let body = ops.of(side);
+        for e in body.edges() {
+            if e.fins().len() < 4 {
+                continue;
+            }
+            let mut faces: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
+            faces.sort_unstable();
+            if faces.windows(2).any(|w| matches!(w, [a, b] if a == b)) && one_region(body, &faces) {
+                let pieces = edges.get(&(side, e.id())).into_iter().flatten();
+                out.extend(pieces.map(|p| p.edge));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether every face of `faces` bounds one and the same solid region of `body` on exactly
+/// one side ([`own_contacts`]): a face crossing a line other solids touch it along (a pin
+/// lying on a block) parts regions there, and stays out.
+fn one_region(body: &scx_brep::Brep, faces: &[FaceId]) -> bool {
+    let mut region: Option<RegionId> = None;
+    faces.iter().all(|&f| {
+        let Some(face) = body.face(f) else {
+            return false;
+        };
+        let mut solid = [FaceSide::Front, FaceSide::Back]
+            .into_iter()
+            .map(|s| face.shell(s).region())
+            .filter(|r| r.is_solid() && !r.is_outside())
+            .map(scx_brep::Region::id);
+        match (solid.next(), solid.next()) {
+            (Some(r), None) => *region.get_or_insert(r) == r,
+            _ => false,
+        }
     })
 }
 
