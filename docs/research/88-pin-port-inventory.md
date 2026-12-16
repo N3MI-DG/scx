@@ -130417,6 +130417,14 @@ Tests: the two BL16-user sc-calls cases (both pass). They are not in the checked
 - retries: none. sampled: none (the Prove count stays a proved bound). solidcore bugs: none. pin-shape: none.
 - slow-downs: the Prove arm's +2.7% triangles, in display_plan, plan, wireframe and export alike; `// perf:` at the `halvings` call in `edge::conic`.
 - forgone: the least closed-form count plus the extreme points as breaks would reach the same extents with fewer triangles (PF4685, tier L).
+
+Cost (instructions:u per display mesh, op only, same chord both sides; probes, since pin-cost.sh takes corpus op cases only):
+
+| case | scx Prove before | scx Prove after | scx Sample | pin |
+|---|---|---|---|---|
+| sphere cap | 10.60M | 10.63M (+0.3%) | 27.39M | 122.9M |
+| cylinder r3 h10 | 3.57M | 6.78M (+90%; 132 -> 252 tris) | 21.51M | 30.9M |
+
 ## PF4612 slice 1 as built (12-06, area-sc911-sweep-1): the pin's arc route in the library sweep
 
 **What failed.** SolidCraft gate 911, group G16: `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` (a 12 x 24 rectangle round a circle edge of radius 60) got a ring of 8 faces where the pin gives 4. scx holds the circle edge as one arc from 0 degrees; SolidCraft splits it where the profile stands into two arcs, and `scx_make::sweep_joined` built one column of walls a path piece.
