@@ -212,6 +212,13 @@ pub struct Corner {
     /// At a closed edge's Join: the seams that lie inside the round's band, taken out of
     /// [`Corner::others`] (the pin's `seams_short_of_rails`, [`crate::short_seam`]).
     short_seams: Vec<crate::short_seam::ShortSeam>,
+    /// At a [`CornerKind::Turn`]: the seams of the support both blends run along (both fins on
+    /// it), taken out of [`Corner::others`] (row `PF4882`). The pin's corner ring counts such a
+    /// seam as one more edge and classifies the Turn the same (`total_eus` 3 or 4,
+    /// `blend_corner::classify`); it stands between no two of the corner's faces, so the turn
+    /// is mitred across the one sharp edge, and the seam is re-ended where the rails meet it.
+    /// Kept as a side edge where it is the only one (a teardrop prism's tip: the crease itself).
+    turn_seams: Vec<EdgeId>,
     /// At an [`EndKind::OnEndFace`] end of one round: an edge not asked continues the round's
     /// tangentially along one of its faces, the round run on past the vertex running out of
     /// the part there ([`runs_on_past`]; [`at_smooth`] took every one that keeps it): the
@@ -254,6 +261,12 @@ impl Corner {
     /// not among [`Corner::others`] ([`crate::short_seam`]).
     pub(crate) fn short_seams(&self) -> &[crate::short_seam::ShortSeam] {
         &self.short_seams
+    }
+
+    /// The seams at a Turn of the support both blends run along, not among
+    /// [`Corner::others`] (the field's docs): re-ended with them.
+    pub(crate) fn turn_seams(&self) -> &[EdgeId] {
+        &self.turn_seams
     }
 
     /// Whether the side edge of `support` at an end between two end faces bends as the
@@ -3607,6 +3620,7 @@ fn plan_body(
                         others,
                         sides: None,
                         short_seams: Vec::new(),
+                        turn_seams: Vec::new(),
                         runs_out: false,
                     });
                     continue;
@@ -3876,6 +3890,17 @@ fn corner_at(
         .into_iter()
         .filter(|o| !short_seams.iter().any(|s| s.seam == *o))
         .collect();
+    // a Turn's shared support's own seam (row PF4882): no side edge between its faces, where
+    // another side edge stays for the mitre. A seam that is the Turn's only other edge is the
+    // crease the mitre runs across (a teardrop prism's tip, where its wall closes on itself).
+    let (turn_seams, others): (Vec<EdgeId>, Vec<EdgeId>) = others
+        .into_iter()
+        .partition(|&o| kind == CornerKind::Turn && shared_seam(body, o, &blended));
+    let (turn_seams, others) = if others.is_empty() {
+        (Vec::new(), turn_seams)
+    } else {
+        (turn_seams, others)
+    };
     let sides = match (kind, blended.as_slice()) {
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
             Some(mine) => same_sides(body, v, *e, &others, mine, size, budget, stop)?
@@ -3893,6 +3918,7 @@ fn corner_at(
             others,
             sides,
             short_seams,
+            turn_seams,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
         },
         retried,
@@ -4765,6 +4791,24 @@ fn one_closed_chain(ctx: &Ctx<'_>, a: EdgeId, b: EdgeId) -> bool {
             p.chain().is_closed()
                 && links.iter().any(|l| l.edge() == a)
                 && links.iter().any(|l| l.edge() == b)
+        })
+}
+
+/// Whether `o` is a seam of a face both `blended` edges run along: both its fins on that one
+/// face (row `PF4882`). The face lies on both sides of it, so it stands between no two of the
+/// corner's faces.
+fn shared_seam(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
+    let Some(edge) = body.edge(o) else {
+        return false;
+    };
+    let mut fins = edge.fins().map(|f| f.face);
+    let (Some(f), Some(g), None) = (fins.next(), fins.next(), fins.next()) else {
+        return false;
+    };
+    f == g
+        && blended.iter().all(|&e| {
+            body.edge(e)
+                .is_some_and(|x| x.fins().any(|fin| fin.face == f))
         })
 }
 
