@@ -133296,6 +133296,52 @@ Follows PF4819. A closed inward shell of a law round whose law drops to the wall
 - retries: none. sampled: none new. slow-downs: none for bodies without a law round under the wall; the root search is a few dozen polynomial evaluations per law piece. pin-shape: none. solidcore bugs: `law-round-shell-wall-folds`, `law-round-low-at-vertex-refused`. forgone: none.
 - Open: an open law edge stays refused (`law_stations_kept` needs a closed moved edge); a law that only touches the wall at a point inside the run gives two stretches meeting at one vertex, which scx-blend refuses unless their rails are proved apart.
 
+## PF4897 as built (12-16, area-torus-clear-1): the pin's torus seam arms are not needed
+
+The rest of the pin's `Attempt::SeamsTurnedClear` (`local_operation_for_thread`) after PF4886: `clear_torus_gap_seams`
+(`TorusWay::Axis`, a torus's `u` seam taken to the middle of the gap a face leaves round the axis; `TorusWay::Tube`,
+run on every attempt), `clear_torus_rim_seams` (the tube's seam taken off a rim), the open-band cone arm, and
+`runs_round_same_side` (the guard of `whole_standalone_closed_edge`). Each pin case that reaches them (the pin's
+tests from the commits that added them) was run on scx and on the pin (22d4cd3e4c), Sample and Prove:
+
+- **Torus arms: not needed.** scx builds every case on its first try, exact against the part made again:
+  - The elbow end face in the half plane of the torus's `u` seam, moved ±1/±4 and turned ±0.2/±0.5 about the
+    bend (`an_elbows_end_face_moves_along_the_pipe_and_turns_about_the_bend`): `scx_local::seams::clear` turns every
+    wrapping neighbour clear of its loops before the replacement and back after, so the seam is never on the moved
+    end (rel ≤ 1.7e-15).
+  - The ring through a block's edge, the block's top at the ring's middle plane (outer rim along the tube's seam),
+    ±0.5 and 2 (`a_ring_offsets_with_its_corners_on_two_planes_and_on_a_plane_and_a_ring`, first half): scx's Torus has
+    no tube-seam phase to move (`v` = 0 is fixed at the outer equator), and a traced section that closes on a point is
+    read across its closure (PF1236) (rel 0).
+  - The half torus whose flat face moves across the tube's seam (#22804, Tube way): already
+    `pin_move_pm1_4c.rs`'s `a_half_toruss_flat_face_moves_across_its_tube_seam`.
+- **Open-band cone arm: not needed.** The pin's boss merging into a curved pocket wall builds at every seam azimuth on
+  the first try (`half_ball_poles.rs`, ledger `clear_cone_seams`).
+- **`runs_round_same_side`: not ported, PF4928.** Its only pin cases are a ball on a block's side shelled with its rim
+  moved past the ball's poles (#31454; `a_shell_moves_a_balls_rim_past_its_poles` and its base test
+  `a_ball_on_the_side_of_a_block_shells_to_its_closed_form`). scx refuses those for an earlier reason: `Collapsed`
+  with the centre on the side, a `LoopOrientation` defect with it inside (with or without `lone_closed_start`). The
+  pin builds them by its shell's `Clearance::SpherePoles` (`poles_clear_of_rims`, the ball placed about its rim's axis)
+  together with the guard; both go on PF4928.
+- **Crossed rings: PF4927.** The second half of the ring test (two rings that cross in a plate) refuses
+  `TopologyChanges` on scx with the plate's top on the rings' seams or moved 0.3/-0.5 off them, so not a seam cause.
+
+Route evaluation: scx's own route (seams cleared up front, the closure read across) already builds what the pin's arms
+retry for, so porting them would layer a second route on the same cases; none ported.
+
+- **Tests** (`scx-offset` `torus_seam_arms.rs`): `an_elbows_end_face_moves_along_the_pipe_and_turns_about_the_bend`
+  (16 cases) and `a_ring_through_a_blocks_edge_offsets_to_the_part_made_with_its_new_tube` (9 cases) green;
+  `two_rings_that_cross_in_a_plate_offset_to_the_part_made_with_the_new_tube` ignored on PF4927,
+  `a_ball_on_the_side_of_a_block_shells_to_its_closed_form` (18 cases) ignored on PF4928.
+- **Cost** (instructions:u, op only (op run less operand build), one pinned core, atom and core counters summed; scx
+  from the probe's dev profile with debug assertions on; pin release; no code changed, so this is the standing cost):
+
+  | case | scx Sample | scx Prove | pin |
+  |---|---|---|---|
+  | elbow end on the seam, +1 | 1.79e9 | 2.09e9 | 7.40e9 |
+  | elbow end on the seam, turned 0.2 | 6.7e6 | 6.7e6 | (not in pin probe) |
+  | ring, top at the middle, +0.5 | 5.81e9 | 6.08e9 | 1.33e10 |
+  | half torus across its tube seam | 7.6e6 | 7.5e6 | 2.88e10 |
 ## PF4849 as built (12-16, area-seed-reach-2): a link's first station seeded once, chosen up front
 
 - Was: `trace::first_solved` seeded a link's first station at the chain's setback feet and, where no station was found, solved again from the feet at the link's own wedge (an undeclared scx-only retry; PF4848 had already moved the far-reach case up front).
