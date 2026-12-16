@@ -20,6 +20,7 @@ mod editable_sheet;
 mod elbow_tube;
 mod extrude;
 mod extrude_general;
+mod extrude_pin_order;
 mod extrude_runs;
 mod extrude_sheet;
 mod face;
