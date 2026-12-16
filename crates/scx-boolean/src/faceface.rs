@@ -534,11 +534,24 @@ struct Rim {
 impl Rim {
     /// The boundary edges whose box holds `p` within coincidence of `acc`, ascending.
     fn near(&self, ops: Operands<'_>, p: Point3, acc: Option<Accuracy>) -> Vec<(EdgeId, f64)> {
+        self.near_by(ops, p, acc, 0.0)
+    }
+
+    /// [`Rim::near`] for a point standing up to `stand` off the face by construction (an
+    /// opened mouth's curve, a weld's: [`edge_end`]): the lookup widened by it, each edge's
+    /// reach its own.
+    fn near_by(
+        &self,
+        ops: Operands<'_>,
+        p: Point3,
+        acc: Option<Accuracy>,
+        stand: f64,
+    ) -> Vec<(EdgeId, f64)> {
         let Some(q) = Extent3d::from_point(p) else {
             return Vec::new();
         };
         self.tree
-            .overlapping(&q, ops.coincidence(self.worst, acc))
+            .overlapping(&q, ops.coincidence(self.worst, acc) + stand)
             .into_iter()
             .filter_map(|i| {
                 let &(e, ea) = self.edges.get(i)?;
@@ -7901,7 +7914,10 @@ fn sections(
     // edges cross it (PF2787, [`mouth_ends`]).
     // An opened mouth's line: cut where a boundary edge of either face crosses it inside its
     // span (PF3529, [`mouth_line_ends`]).
-    if opened && !closed && matches!(c.curve, Curve::Line(_)) {
+    // A slot's arc (PF3853) runs between its corners: cut where the quadric face's boundary
+    // edges cross it inside its span, as the circle (PF4843: the cylinder's seam on the
+    // touch line, crossed by the arc where no merged point lies).
+    if opened && !closed && matches!(c.curve, Curve::Line(_) | Curve::Circle(_)) {
         for (t, end) in mouth_ends(ops, of, c, &on_curve, reach, budget, stop)? {
             if held(end.point.at, &cuts, fresh) {
                 continue;
@@ -10998,7 +11014,11 @@ fn edge_end(
         let Some(rim) = ix.rims.get(k).and_then(|r| r.get(&mine.face.id())) else {
             continue;
         };
-        for (e, reach) in rim.near(ops, p, acc) {
+        // The end stands up to `stand` off the other face by construction, so its foot on an
+        // edge of that face's rim may stand as far past the edge's reach (PF4843: a mouth's
+        // line ending where a rib's face ends, the line the zone off the face's top edge
+        // there). The stretch is judged at the edge's own reach.
+        for (e, reach) in rim.near_by(ops, p, acc, stand) {
             let Some(ed) = ops.of(side).edge(e) else {
                 continue;
             };
@@ -11008,8 +11028,8 @@ fn edge_end(
             // A foot on a curved NURBS edge owes `NurbsEdgeFoot` (the pin drops the end on the
             // curve and builds on it), recorded with the stage's other feet once the end is
             // made (PF1685: a rod's section ending on a round thread's start rim).
-            let Some(foot) =
-                edge_foot(ed, side, p, reach, budget, stop)?.filter(|f| f.distance <= reach)
+            let Some(foot) = edge_foot(ed, side, p, reach + stand, budget, stop)?
+                .filter(|f| f.distance <= reach + stand)
             else {
                 continue;
             };

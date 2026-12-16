@@ -498,6 +498,10 @@ impl Lobes {
             .loops()
             .map(|lp| lp.uses().map(|u| u.start().id()).collect())
             .collect();
+        let edges: Vec<Vec<EdgeId>> = face
+            .loops()
+            .map(|lp| lp.uses().map(|u| u.edge().id()).collect())
+            .collect();
         let mut seen = BTreeSet::new();
         let shared: BTreeSet<VertexId> = starts
             .iter()
@@ -552,21 +556,27 @@ impl Lobes {
         };
         let mut lobes = Vec::new();
         let mut from = Vec::new();
-        for (i, (segs, vs)) in loops.iter().zip(&starts).enumerate() {
+        for (i, ((segs, vs), es)) in loops.iter().zip(&starts).zip(&edges).enumerate() {
             // The walk so far; a vertex met again closes the lobe walked since.
-            let mut walk: Vec<(Segment, VertexId)> = Vec::new();
-            let mut close = |lobe: Vec<(Segment, VertexId)>| {
-                if !lobe.is_empty() {
+            let mut walk: Vec<(Segment, VertexId, EdgeId)> = Vec::new();
+            let mut close = |lobe: Vec<(Segment, VertexId, EdgeId)>| {
+                // A lobe that runs along each of its edges both ways is a slit into the face
+                // (a wall touching it along a line its loop runs down and back, PF3021): it
+                // bounds nothing, so the face's region is that of its other lobes.
+                let slit = lobe
+                    .iter()
+                    .all(|&(_, _, e)| lobe.iter().filter(|&&(_, _, d)| d == e).count() == 2);
+                if !lobe.is_empty() && !slit {
                     let at = |v: VertexId| shared.contains(&v).then_some(v);
-                    lobes.push(lobe.into_iter().map(|(s, v)| (s, at(v))).collect());
+                    lobes.push(lobe.into_iter().map(|(s, v, _)| (s, at(v))).collect());
                     from.push(i);
                 }
             };
-            for (&s, &v) in segs.iter().zip(vs) {
-                if let Some(k) = walk.iter().position(|&(_, w)| w == v) {
+            for ((&s, &v), &e) in segs.iter().zip(vs).zip(es) {
+                if let Some(k) = walk.iter().position(|&(_, w, _)| w == v) {
                     close(walk.split_off(k));
                 }
-                walk.push((opened(s, v), v));
+                walk.push((opened(s, v), v, e));
             }
             close(walk);
         }

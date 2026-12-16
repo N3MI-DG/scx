@@ -4029,7 +4029,7 @@ impl<'p, 'd> Build<'p, 'd> {
                 let mut halves: BTreeMap<usize, [Option<FaceId>; 2]> = BTreeMap::new();
                 for i in 0..n {
                     let face = self.wall(p, l, i)?;
-                    if let (Some(&r), Wall::Face(f)) = (self.plan.removed.get(&(p, l, i)), face) {
+                    if let (Some(&r), &Wall::Face(f)) = (self.plan.removed.get(&(p, l, i)), &face) {
                         self.asm.note_removed(r);
                         self.warnings.push(Warning {
                             entity: Entity::Face(f),
@@ -4056,7 +4056,7 @@ impl<'p, 'd> Build<'p, 'd> {
                                     crate::extrude::given(lp.id, lp.turned, lp.given, m).segment,
                                 )
                                 .ok_or(MakeError::Defect(Defect::Interval))?;
-                            *slot = Some(face);
+                            *slot = Some(face.clone());
                         }
                         continue;
                     }
