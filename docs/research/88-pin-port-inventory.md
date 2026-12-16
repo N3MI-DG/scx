@@ -130030,6 +130030,14 @@ Hand-back lines:
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4601 slice 1 as built (12-16, area-sc911-names-2): a blend made again after a face beside it moves is that blend
+
+**What failed.** SolidCraft gate 911, group G3 [99] (`a_reference_told_apart_by_a_face_a_blend_replaced_still_finds_its_face`): a block's top front edge rounded 2, its front offset 2 out. scx took the round off, moved the front and rounded the new edge again (`scx_offset::blends::follow`), but the new round came from the new sharp edge only, which came from nothing: SolidCraft's history read it as a new face (`F4:face:6`), so the round's name `blend(side|top)` was gone and a reference told apart through it was asked again.
+
+**Port.** The pin's `OffsetFacesExecutive::restore` (step 6 of `OffsetFaces`): every face the reblend made beside both supports of a carried blend is that blend (the first in the carried order), and its edges stand for the blend's old ones: an edge across a support for the rail on that support, an edge with the face on both sides for the seam, an edge across another face for the end edge across that face (between two blends made again, the end edge where they met). In scx this rewrites the origins of those created faces and edges in the composed `Changes` (`blends::restore`): the face is `[Face(old blend)]`, each edge `[Edge(old edge), ...]`. Geometry unchanged; a corner patch beside no carried blend's two supports keeps what scx-blend gave it. Covers every route through `follow` (offset of faces, draft with blends, thicken/shell where they follow blends).
+
+**Tests.** `reblend_lineage::a_round_made_again_beside_a_moved_face_comes_from_the_round`: the SolidCraft case (front out 2) and the pin's `moved_top_and_a_round_put_back_on_its_sharp_edge` (top up 1; "the new round stands for the old one"): the round's one heir comes from the old round only, its rails from the old rails on the same faces, its end edges from the old end edges on the same side faces. Fails on main (the heir list is empty).
+- retries: none. slow-downs: none measured; the added work is one pass over the reblend's new faces and their edges (neighbour lookups), no geometry. sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
 ## PF4662 slice 1 as built (12-16, area-sc911-touching-2): the pin's two scales, and answers pinched where a cut touches
 
 **What failed.** SolidCraft's planar booleans (sc-911 G9 and G10 [173]) were refused "a meet
