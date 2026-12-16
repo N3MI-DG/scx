@@ -186,15 +186,15 @@ fn a_collar_cut_all_but_parallel_to_its_cone_step_is_rounded_along_the_tangent_c
         }
     };
     let (chained, picked, mirror) = (removed(1.0, true), removed(1.0, false), removed(-1.0, true));
-    if let (Some(c), Some(p)) = (chained, picked) {
-        if !(p > 0.0 && c > p) {
-            misses.push(format!("the chain took off {c}, the picked edge alone {p}"));
-        }
+    if let (Some(c), Some(p)) = (chained, picked)
+        && !(p > 0.0 && c > p)
+    {
+        misses.push(format!("the chain took off {c}, the picked edge alone {p}"));
     }
-    if let (Some(c), Some(m)) = (chained, mirror) {
-        if (c - m).abs() >= 1e-7 {
-            misses.push(format!("{c} vs the mirror image's {m}"));
-        }
+    if let (Some(c), Some(m)) = (chained, mirror)
+        && (c - m).abs() >= 1e-7
+    {
+        misses.push(format!("{c} vs the mirror image's {m}"));
     }
     assert!(misses.is_empty(), "{misses:#?}");
 }
