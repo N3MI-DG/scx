@@ -2,7 +2,7 @@
 //! A body's [`extent`] and the [`MeshTolerance`] spec for it ([`spec_for`]): the parts of the
 //! pin's mesh options that read a body (the options themselves are in scx-tess-model).
 
-use scx_brep::{Brep, EdgeShape};
+use scx_brep::Brep;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::TessError;
@@ -26,14 +26,7 @@ pub fn spec_for(tolerance: &MeshTolerance, body: &Brep) -> Result<TessSpec, Tess
 /// two poles' distance across. Zero for a body with no point.
 #[must_use]
 pub fn extent(body: &Brep) -> f64 {
-    let mut points: Vec<Point3> = body.vertices().map(scx_brep::Vertex::point).collect();
-    for e in body.edges() {
-        if let EdgeShape::Curve { curve, interval } = e.shape() {
-            let (t0, t1) = (interval.min(), interval.max());
-            points.extend((1..4).map(|i| curve.point(t0 + (t1 - t0) * f64::from(i) / 4.0)));
-        }
-    }
-    points.retain(|p| p.is_finite());
+    let points = body.span_points();
     if points.is_empty() {
         return 0.0;
     }
