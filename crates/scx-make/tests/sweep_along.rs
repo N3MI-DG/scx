@@ -26,6 +26,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -383,6 +384,59 @@ fn a_parallel_square_along_a_slanted_line_is_the_oblique_prism() {
         assert_eq!(made.faces.walls[0][0].len(), 4);
         assert_near(measure(b).volume, 4000.0, "volume");
     }
+}
+
+/// PF4644: a parallel circle of radius 20 moved down the slant from `(40, 0, 40)` to
+/// `(0, 0, 8)` (SolidCraft's two sweeps of one circle) is the pin's linear sweep: its wall is
+/// the oblique extrusion of the circle's exact form (`create_linear_sweep`), one rational
+/// net of 9 by 2 points (the circle's four quarter arcs by the line), not a procedural wall
+/// fitted to the resolution. Every section is the circle in a plane `z = c`, so the volume is
+/// `400 pi 32` (Cavalieri).
+#[test]
+fn a_parallel_circle_along_a_slanted_line_is_its_exact_oblique_extrusion() {
+    let top = p(40.0, 0.0, 40.0);
+    let slant = path(&[Piece::Line {
+        from: top,
+        to: p(0.0, 0.0, 8.0),
+    }]);
+    let circle = Segment::circle_seamed_at(
+        Point2::new(0.0, 0.0),
+        20.0,
+        Point2::new(20.0, 0.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let made = sweep(
+        &region(vec![circle], Vec::new()),
+        &Frame::new(top, Vec3::Z, Vec3::X).unwrap(),
+        &slant,
+        &oriented(
+            Orientation::Parallel {
+                least_crossing: 0.0,
+            },
+            0.0,
+        ),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let b = &made.body;
+    assert_closed(b);
+    assert_eq!(procedural_faces(b), 0);
+    let nets: Vec<[usize; 2]> = b
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Nurbs(n) => {
+                assert!(n.weights().is_some(), "a rational net");
+                let mut k = [n.knots(ParamAxis::U).len(), n.knots(ParamAxis::V).len()];
+                k.sort_unstable();
+                Some(k)
+            }
+            _ => None,
+        })
+        .collect();
+    // knots: the line's degree-1 pair, the circle's quarter arcs (2 + 2 * 4 + 2)
+    assert_eq!(nets, [[4, 12]]);
+    assert_near(measure(b).volume, PI * 400.0 * 32.0, "volume");
 }
 
 /// A parallel square (half-width 5) in the plane `y = 0` moved 60 degrees round the bend
