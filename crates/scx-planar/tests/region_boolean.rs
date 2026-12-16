@@ -847,10 +847,12 @@ fn a_strip_with_small_holes_intersects_to_itself() {
 }
 
 /// A round notch over a plate's top edge, its circle drawn as two arcs meeting at -120° and
-/// -60° (inside the plate): the outline takes the circle's lower half from 180° to 0° as one
-/// arc (the pieces of one curve joined, 81 §10) between five lines, area 6000 - 32π.
+/// -60° (inside the plate): the outline takes the circle's lower half from 180° to 0° in
+/// three arcs, keeping the vertices at -120° and -60° between the two drawn arcs (the pin's
+/// `vertex::is_topological_vertex` keeps a vertex between two segments' curves; its answer
+/// read on this case: 8 segments, 3 arcs), between five lines, area 6000 - 32π.
 #[test]
-fn a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline() {
+fn a_round_notch_drawn_as_two_arcs_keeps_their_vertices_on_its_outline() {
     let plate = rect(p(0.0, 0.0), p(100.0, 60.0));
     let c = p(50.0, 60.0);
     let notch = region(circle_as_two_arcs(c, 8.0, -120.0, -60.0), vec![]);
@@ -859,23 +861,28 @@ fn a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline() {
     assert!(out[0].holes().is_empty());
     let outer = out[0].outer().segments();
     let arcs: Vec<&Segment> = outer.iter().filter(|s| is_arc(s)).collect();
-    assert_eq!(arcs.len(), 1, "{outer:?}");
-    assert_eq!(outer.len(), 6, "{outer:?}");
-    let Segment::Arc {
-        centre, start, end, ..
-    } = *arcs[0]
-    else {
-        panic!("{:?}", arcs[0])
-    };
-    assert!(dist(centre, c) <= 1e-9);
-    let (left, right) = (p(42.0, 60.0), p(58.0, 60.0));
-    assert!(
-        (dist(start, left) <= 1e-9 && dist(end, right) <= 1e-9)
-            || (dist(start, right) <= 1e-9 && dist(end, left) <= 1e-9),
-        "{:?}",
-        arcs[0]
-    );
-    assert!((length(arcs[0]) - 8.0 * PI).abs() <= 1e-9, "{:?}", arcs[0]);
+    assert_eq!(arcs.len(), 3, "{outer:?}");
+    assert_eq!(outer.len(), 8, "{outer:?}");
+    for a in &arcs {
+        let Segment::Arc { centre, .. } = **a else {
+            panic!("{a:?}")
+        };
+        assert!(dist(centre, c) <= 1e-9, "{a:?}");
+    }
+    // the arcs' ends: the notch's corners and the two drawn arcs' meeting points
+    let ends = [
+        p(42.0, 60.0),
+        p(58.0, 60.0),
+        on_circle(c, 8.0, -120.0),
+        on_circle(c, 8.0, -60.0),
+    ];
+    for a in &arcs {
+        for e in [a.start(), a.end()] {
+            assert!(ends.iter().any(|&q| dist(e, q) <= 1e-9), "{a:?}");
+        }
+    }
+    let total: f64 = arcs.iter().map(|a| length(a)).sum();
+    assert!((total - 8.0 * PI).abs() <= 1e-9, "{total}");
     assert!(closed(outer, 1e-9));
     let want = 6000.0 - PI * 64.0 / 2.0;
     assert!(

@@ -1950,6 +1950,8 @@ struct Group {
     right: Pair<Vec<usize>>,
     /// The operand segments of its pieces, where sources are asked for.
     srcs: Vec<u32>,
+    /// The operand segments of its pieces, least first, always: the curves it lies on.
+    curves: Vec<u32>,
 }
 
 struct Arrangement {
@@ -2097,7 +2099,13 @@ fn arrange(
             left: Pair::default(),
             right: Pair::default(),
             srcs: Vec::new(),
+            curves: Vec::new(),
         };
+        for sub in &members {
+            if let Err(at) = g.curves.binary_search(&sub.src) {
+                g.curves.insert(at, sub.src);
+            }
+        }
         if sources > 0 {
             for sub in &members {
                 if let Some(n) = pieces_of.get_mut(sub.src as usize) {
@@ -2170,6 +2178,10 @@ pub(crate) struct Kept {
     pub(crate) faces: Pair<Vec<usize>>,
     /// The operand segments it lies on, where sources are asked for.
     pub(crate) srcs: Vec<u32>,
+    /// The operand segments it lies on, least first: its curves. Two pieces other than lines
+    /// continue one curve only on the same ones (see [`ring`]); empty where the caller does
+    /// not tell them apart.
+    pub(crate) curves: Vec<u32>,
 }
 
 /// Where piece `rep` lies against region `p`, given `at`, where its midpoint lies: where the
@@ -2224,6 +2236,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
             geo: geo(false),
             faces: g.left.clone(),
             srcs: g.srcs.clone(),
+            curves: g.curves.clone(),
         };
         let backward = || Kept {
             from: g.to,
@@ -2231,6 +2244,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
             geo: geo(true),
             faces: g.right.clone(),
             srcs: g.srcs.clone(),
+            curves: g.curves.clone(),
         };
         if op == RegionOp::Merge {
             // A cell's boundary wherever the faces on the two sides differ: each covered
@@ -2615,12 +2629,18 @@ pub(crate) fn ring(
 ) -> Result<Ring, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
     let n = lp.len();
-    // Whether each piece continues the one before it (cyclically) as one curve.
+    // Whether each piece continues the one before it (cyclically) as one curve. Two lines on
+    // one line join whatever they were cut from; two pieces of another curve join only where
+    // they lie on the same operand segments: the pin joins two edges other than lines only
+    // where they meet at the same parameter of their curves (`vertex::is_topological_vertex`),
+    // and two input arcs of one circle each hold their own curve, so where the answer's
+    // boundary runs from one onto the other it keeps the vertex (sc-911 [131]).
     let joined: Vec<bool> = lp
         .iter()
         .zip(lp.iter().cycle().skip(n.saturating_sub(1)))
         .map(|(cur, prev)| {
             through.contains(&cur.from.id)
+                && (matches!(cur.geo, Geo::Line) || prev.curves == cur.curves)
                 && same_curve(
                     prev.geo,
                     cur.geo,
