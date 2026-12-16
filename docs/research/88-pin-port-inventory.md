@@ -132861,3 +132861,34 @@ The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's 
 - retries: none. sampled: none. pin-shape: none. forgone: none. solidcore bugs:
   `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
   carried bug).
+
+## PF4888 as built (12-16, area-parted-defect-1): a ball's face parted in two keeps its seam to the pole
+
+- **Case:** the pin's #33543 test `a_pin_that_parts_a_ball_face_is_built_right_or_refused` (pin r 3.94 along +x, ball r
+  6.63, ring 5.32/2.54; the pin's side offset). At +0.15 and +0.2 the side meets the ring across a narrow face of the ball,
+  whose one loop crosses itself twice, and the face parts in two. scx main rebuilt it in `crossing::itself` and returned
+  a Defect, `Local(Defect(Pcurves(Winds)))`.
+- **Cause:** the ball's face holds the sphere's south pole; its loop runs down the seam, round the pole's collapsed edge
+  and up the seam again. `resolve_face` took every edge with both uses among the kept chains as a seam lying inside the
+  region and dropped it (the case of a region over the seam that the lenses part, each chain holding one use). Here both
+  uses are in one chain, so dropping the seam left the pole's edge as a loop (and face) of its own and the face's loop
+  went round the pole without a seam: it winds.
+- **Fix:** a seam goes only where its two uses are in two kept chains; with no seam going, each left-turning chain is a
+  loop as it runs (the chain the pin's `classify_one_loop` follows; `chained` could not join the stretches, which meet
+  the seam's vertex twice). Route evaluation: none needed, one route (the pin refuses; scx's own route fixed).
+- **Result:** +0.15 and +0.2 build the part made again at the new radius: 3495.4382181391 and 3545.5504062355, rel
+  7.8e-16 and 1.7e-15, `Solid`, faces/edges/vertices 6/19/14 as the remade part. The pin refuses (`LoopsCross`,
+  `Unmerged`): beyond the pin for the row's own case (Brett 12-16), docs/12 `offset-parted-ball-face-refused`, no row.
+  +0.1 unchanged; +0.38 and +0.42 refuse `TopologyChanges` as before (a lens of three or four stretches; the pin refuses).
+- **Tests:** `curved_corners::a_pin_that_parts_a_ball_face_close_to_its_rim_builds_the_part_made_at_its_new_radius`
+  (was the ignored `..._is_built_right_or_refused` for 0.15/0.2; now asserts the build, the volume and six faces). The
+  file's other ignored tests name PF4886 (ClosedTraced) and PF4887 (TopologyChanges with the ring). CI census (whole run):
+  no other result changed.
+- **Cost** (instructions:u, op only = op run minus build run, best of 3, one pinned core; scx release probe on server
+  hardware, pin release probe): +0.15 scx 167.9G (main: Defect at 7.84G), pin refuses at 52.4G; +0.2 scx 116.1G (main
+  7.91G), pin 52.5G; +0.38 refused 6.7806G main vs 6.7808G tip (+0.002%), pin 53.8G; +0.1 80.0G both, pin 26.7G.
+  The built cases pay the rebuild's lens section and the replacement after it (slow-down vs the pin's refusal: 3.2x and
+  2.2x; +0.1, already 3.0x the pin, is PF4853's perf cause 4).
+
+retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
+offset-parted-ball-face-refused. pin-shape: none. forgone: none.
