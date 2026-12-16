@@ -132456,3 +132456,50 @@ the tests checked only `Scope::Import`.
 
 retries: none. slow-downs: none (one comparison per crossing). sampled: none. solidcore bugs: parameter-line-knot-meeting-sliver
 (Suspected, by reading; not reached by the pin's thicken). pin-shape: none. forgone: none.
+
+
+## PF4843 as built (12-16, area-rib-lean-1): a rib leaning by the resolution beside a pin unions as the pin does
+
+- **Case.** PF3021's PF111 rib: block `[-2,2]^2 x [0,1]`, a pin r 0.07 standing 0.14 under it with its side
+  `k` res short of `x = 1` (seam on the touch line), and a rib whose `x = 1` side leans `lean` res over its
+  first 0.14. The pin builds one valid solid for every lean 0.25..2 and both orders (13 faces, 29 edges,
+  18 vertices: it merges the crevice's end vertices and leaves the crevice open). scx (main d6da807c):
+  lean 1, and lean -1 at k 1, Defect(Loops) either order; lean 0.5 and 0.75 Defect(LooseSection) rib first.
+- **Stage.** Both are in scx's opened mouth (PF2957/PF3853), which has no pin counterpart (the pin does
+  not close the crevice). Kept the scx design (union crevices thinner than the zone close, the rulings of
+  12-10/12-11) and fixed it there:
+  - The slot's top arc crossed the pin's seam (on the touch line) with no vertex: imprint's loop wound
+    (Winds) and the face was refused. `sections` now cuts a slot's arc where the quadric face's boundary
+    edges cross it (`mouth_ends`, as for the circle and the lines).
+  - The arc's record (scx-ssi `arc_off_plane`) then read 0.14, the far side: with the plane's normal
+    back along the circle's `x`, the angle of `(b, c)` sits on `atan2`'s cut and its enclosure is the whole
+    turn. It now reads the least's angle `(-b, -c)` when narrower (off the cut). Seam beside the touch line
+    (frame x = +Y) built before this.
+  - Rib first, the mouth's line ends where the rib's face ends, the zone off its top edge, past
+    `edge_end`'s reach: `Rim::near_by` widens the rim lookup and the foot's reach by the curve's stand-off;
+    the stretch is still judged at the edge's own reach (widening that too broke PF740's two pins 0.999 zone
+    apart, LooseSection).
+- **Answers** (scx volume, pin volume; scx closes the crevice, ~1e-9):
+
+  | lean, k | scx faces/edges/vertices | scx volume | pin volume |
+  |---|---|---|---|
+  | 1, 0 | 13/34/22 | 16.114166561984 | 16.114166561418 |
+  | 0.5, 0 | 14/31/20 | 16.114160847894 | 16.114160846918 |
+  | -1, 1 | 13/33/22 | 16.114143704841 | 16.114143704275 |
+  | 0.75, 0 | 14/31/20 | 16.114163704909 | 16.114163704150 |
+  | 0.25, 0 (pin first / rib first) | 13/30/20 | 16.114155133654 / 16.114157971555 | 16.114157989721 |
+  | 2, 0 | 13/28/18 | 16.114177990846 | 16.114177990846 |
+
+  Lean 0.25 (unchanged from main): the rib's underside falls 7.1e-6 over its 0.4, inside the zone, so it
+  is one face with the pin's underside; the merged face keeps the first operand's plane (pin first: the
+  rib loses its wedge, 2.86e-6; rib first: the pin's disc tilts, 1.9e-8). Both within the zone.
+- **Tests.** scx-boolean `rib_lean::rib_leaning_by_the_resolution_unions_beside_a_pin` (the sweep, both
+  orders, contract clean, one solid, volume vs the pin's within 5e-9 or less the derived merge loss);
+  scx-ssi `quadrics::a_plane_along_a_pin_leaning_half_the_zone_opens_a_slot` gains the seam-on-touch-line
+  pins (fails before the record fix: record 2r). No pin tests to port (the pin has no test for this case).
+  No tests removed.
+- **Costs** (one core, `instructions:u`, the whole 12-union sweep with volumes and checks, not op-only: the
+  cases are not in a corpus): scx 0.661G (Sample); pin 4.09G (1.91G pin first + 2.18G rib first). Added work
+  on other cases: one more `atan2` per slot arc record, `mouth_ends` on slot arcs only, the rim lookup widened
+  by the stand-off only where a curve stands off (opened/welded).
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
