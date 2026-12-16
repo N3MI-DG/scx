@@ -128,6 +128,15 @@ pub enum Refusal {
         /// The box's `v` ends.
         v: [f64; 2],
     },
+    /// A face's side (an edge of its box or region) no longer than the document's resolution
+    /// zone, by the check's own measure of an edge (`scx_brep::edge_too_short`): the face is
+    /// thinner than the resolution there (PF2810).
+    SideTooShort {
+        /// The side's length (mm), as the check measures it.
+        length: Length,
+        /// What it must exceed: the zone.
+        floor: Length,
+    },
     /// A spindle torus: the minor radius exceeds the major one by more than the resolution,
     /// so the tube crosses its own axis.
     SelfIntersecting {
@@ -552,6 +561,7 @@ impl MakeError {
             Self::Defect(Defect::CornerUnrun { .. }) => "corner_unrun_defect",
             Self::Refused(Refusal::SelfIntersecting { .. }) => "self_intersecting",
             Self::Refused(Refusal::UvBox { .. }) => "uv_box",
+            Self::Refused(Refusal::SideTooShort { .. }) => "side_too_short",
             Self::Unsupported(Unsupported::NurbsFace) => "nurbs_face",
             Self::Unsupported(Unsupported::FittedSurface) => "fitted_surface",
             Self::Refused(Refusal::Polyhedron(_)) => "polyhedron",
@@ -679,6 +689,12 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::SelfIntersecting { major, minor }) => write!(
                 f,
                 "the torus's minor radius {minor} mm exceeds its major radius {major} mm: the tube crosses its axis"
+            ),
+            Self::Refused(Refusal::SideTooShort { length, floor }) => write!(
+                f,
+                "a side of the face is {} mm long, not above the resolution's {} mm",
+                length.mm(),
+                floor.mm()
             ),
             Self::Refused(Refusal::UvBox { u, v }) => write!(
                 f,

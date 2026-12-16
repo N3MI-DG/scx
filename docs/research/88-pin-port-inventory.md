@@ -131603,6 +131603,19 @@ triangles the mesh dropped is still found. Ported at logic level:
   below the entry, the pin probe gives z 0..7 on the same plate).
 - SolidCraft adapter item: coord/swap-time-solidcraft.md "PF4754".
 
+## PF2810 as built (12-16, area-face-defect-1): no strip thinner than the resolution past a fold
+
+**The case** (as-review-1, from PF2694's probes). The flat sheet `z = 20` over `[0, 40] x [0, 30]`, split by an arc of radius 10 about `(20, 15, 20)` in the plane `y = 15`, from `-pi/2` to `pi + eps`, swept along `+z`. The arc folds at `pi` (`x = 10`); the part past the fold runs `10 (1 - cos eps)` across the sweep. For `eps` from about 1.5e-5 to 1.4e-3 that is above the pin's no-area test (1e-9 of the chord) and below the zone, so `curve_sweep::flat_strips` wrote a plane strip `v` in `[0, 1.1e-9 .. 9.8e-6]`, and `scx_make::face` on it failed `Defect(Finish(Geometry(EdgeTooShort)))` (reproduced on main e83e7d653b for eps 1.5e-5, 2e-5, 3.2e-5, 5e-5, 1e-4, 3e-4, 1e-3). The pin (SolidCraft's Split Face with 3D curves at 45f4a1dfd5) halves the sheet for every eps tried (1e-5 .. 3e-3): two faces of 600 (to 3e-9). The pin never writes fold parts: it hands the arc's Bezier pieces, folded, to SMLib's intersector, so there is no pin function to port at this stage; the fold parts are scx's own route (PF2694).
+
+**Built.**
+- `scx_boolean::curve_sweep::sweep` takes the document's `Resolution`. In `flat_strips` an end part (the first or the last, ending at a fold) whose run across is no more than the zone and no more than its neighbour's past the same fold is left out: its band lies inside the neighbour's (the run across is monotone away from a fold), so the swept point set is unchanged and nothing is removed from the result (no warning owed). The first end is decided first; a part left out is no neighbour.
+- `scx_make::face` refuses a side of a box or region (on a plane, cylinder, cone, sphere or torus) that the check would find too short as `Refusal::SideTooShort { length, floor }`, decided up front with the check's own measure (`scx_brep::edge_too_short`, shared with `edge_check`'s Edge 7 test). Was a Defect. The NURBS and procedural routes (`face_nurbs`) are not changed (no case reaches them thin).
+
+**Tests.** scx-make `split_strip::an_arc_a_hair_past_a_fold_halves_the_sheet` (eps 1.5e-5 .. 1.4e-3, all Defect on main), `split_strip::a_box_thinner_than_the_resolution_is_refused` (plane and cylinder, sides 0.5 zone and 1 zone refused, 2 zones made and Full-clean); scx-boolean `curve_sweep_tests::an_end_part_thinner_than_the_zone_inside_its_neighbour_is_left_out` (first and last part).
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+slow-downs: `face` runs the check's 9-point polygon length once per box or region side (instructions:u per plane box face, 1000 faces: 66.4k before, 61.9k after, inside the build-to-build spread; no added cost measured). `flat_strips` keeps one small list of parts per piece. The split itself is 1.68M instructions:u in scx after (before: Defect, no number); the pin's SolidCraft split of the same case is 118.8M.
 ## PF2808 as built (12-16, area-delete-faces-1): a band side's new edge stays within the turn its face covers
 
 - Case: an 80 x 80 x 30 block less a triangular pocket. The pocket's floor edge on its first side is rounded r3, then

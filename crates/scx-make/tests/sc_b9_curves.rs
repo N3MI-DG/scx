@@ -37,7 +37,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{Cylinder, Surface};
@@ -143,7 +143,7 @@ fn split_by(
     dir: UnitVec3,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, String> {
-    let strips = sweep(pieces, dir, &reach()).map_err(|e| format!("{e:?}"))?;
+    let strips = sweep(pieces, dir, &reach(), cx.doc.resolution()).map_err(|e| format!("{e:?}"))?;
     let sheets: Vec<Made<FaceId>> = strips
         .iter()
         .map(|s| {
@@ -411,7 +411,7 @@ fn a_sweep_along_the_face_and_a_curve_that_misses_are_refused() {
     );
     let upright = [line([20.0, 15.0, 10.0], [20.0, 15.0, 30.0])];
     assert_eq!(
-        sweep(&upright, UnitVec3::Z, &reach()),
+        sweep(&upright, UnitVec3::Z, &reach(), Resolution::DEFAULT),
         Err(SweepError::Refused(SweepRefusal::EndAlongSweep(0)))
     );
     let beside = [line([50.0, 0.0, 0.0], [50.0, 0.0, 30.0])];
@@ -420,7 +420,7 @@ fn a_sweep_along_the_face_and_a_curve_that_misses_are_refused() {
         Err(SweepRefusal::NoFace)
     );
     assert_eq!(
-        sweep(&[], UnitVec3::Y, &reach()),
+        sweep(&[], UnitVec3::Y, &reach(), Resolution::DEFAULT),
         Err(SweepError::Refused(SweepRefusal::NoPieces))
     );
     with_cx(|cx| {
