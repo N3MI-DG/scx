@@ -189,6 +189,9 @@ fn rounds_joined_across_a_side_edge_off_the_section_share_one_section() {
 /// check's shape readings marked that one edge and nothing else. The trim test now reads the pin's
 /// `bounded_radius_tol` on the mapped box (WR-560), the box over at most one parameter unit,
 /// which is smaller there, so the trims pass and the body is Full-clean.
+///
+/// At 1 degree the mitre ends on the pin's crossing X (row PF4598), where the side rails share
+/// the one vertex the pin's `SM_FV_RAIL_X_EDGEUSE` keeps (row PF4528).
 #[test]
 fn a_grazing_side_turn_builds_under_sample_at_the_pins_volume() {
     for (proofs, k, s, pin) in [
@@ -215,6 +218,91 @@ fn a_grazing_side_turn_builds_under_sample_at_the_pins_volume() {
         let v = vol(&out);
         assert!(
             (v - pin).abs() <= 1e-6 * pin,
+            "{what}: {v} against the pin's {pin}"
+        );
+    }
+}
+
+/// Row PF4528: on a turn of a few degrees the two links' side rails leave the side edge
+/// within the corner's tolerance (four times its edges' accuracy, the pin's
+/// `adjust_concave_corner_topology`), so both stay on one vertex, where the first link's rail
+/// crosses the side edge. Before, scx made the pin's bevel-gap patch there, its edge along
+/// the side edge a few hundredths of a micron long with every pole inside the zone (a Full
+/// check's `InnerPoles`). The result has the pin's 17 edges and its volume, within the zone
+/// over the rounds' area.
+#[test]
+fn side_rails_within_the_corner_tolerance_share_one_vertex() {
+    // (k degrees, slope, radius, proofs, the pin's volume)
+    for (k, s, r, proofs, pin) in [
+        (3.0, 0.003, 0.2, Proofs::Sample, 3_984.150_948_205),
+        (0.5, 0.003, 1.0, Proofs::Sample, 4_008.180_541_753),
+        (3.0, 0.003, 0.2, Proofs::Prove, 3_984.150_948_205),
+    ] {
+        let what = format!("k {k} s {s} r {r} {proofs:?}");
+        let (body, edges, along) = plate(k, s);
+        let ask = BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let out = with_cx_in(proofs, |cx| blend(&body, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let found = with_cx_in(proofs, |cx| {
+            scx_check::check(&out, cx, Scope::Full).unwrap()
+        });
+        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+        // under Prove the two rounds' faces stay undecided at the top vertex, as on main
+        // (row PF4549)
+        if proofs == Proofs::Sample {
+            assert!(found.is_clean(), "{what}: {:?}", found.undecided);
+        }
+        assert_eq!(found.class, Class::Solid, "{what}");
+        assert_eq!(out.faces().count(), 8, "{what}");
+        assert_eq!(out.edges().count(), 17, "{what}");
+        let area = r * PI / 2.0 * along;
+        let v = vol(&out);
+        assert!(
+            (v - pin).abs() < 1e-5 * area,
+            "{what}: volume {v}, the pin's {pin}"
+        );
+    }
+}
+
+/// RD96 not used (row PF4598): the turn's route is chosen up front, as the pin's
+/// `section_pair` chooses it. Under Sample a round whose other face leans on the plane fails
+/// the pin's upright gate (`upright_round`), so the turn takes the pin's two-point trace to its
+/// X, and these cases, where scx's section mitre misses, build Full-clean at the pin's volume
+/// (solidcore 22ba5d37ce). Under Prove the section mitre stays first, proved or refused, with
+/// nothing tried after it.
+#[test]
+fn under_sample_a_leaning_turn_takes_the_pins_trace_not_the_section_mitre() {
+    // (k degrees, slope, the pin's volume), rounds of 0.2
+    for (k, s, pin) in [
+        (0.1, 0.003, 4_034.172_128_257),
+        (0.02, 0.03, 3_716.028_101_874),
+        (0.5, 0.01, 3_961.550_661_200),
+    ] {
+        let what = format!("k {k} s {s}");
+        let (body, edges, _) = plate(k, s);
+        let ask = BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(Length::from_mm(0.2)),
+            section: Section::Circle,
+        };
+        let out = with_cx_in(Proofs::Sample, |cx| blend(&body, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let found = with_cx_in(Proofs::Sample, |cx| {
+            scx_check::check(&out, cx, Scope::Full).unwrap()
+        });
+        assert!(found.is_clean(), "{what}: {:?}", found.list);
+        assert_eq!(found.class, Class::Solid, "{what}");
+        let v = vol(&out);
+        assert!(
+            (v - pin).abs() <= 1e-7 * pin,
             "{what}: {v} against the pin's {pin}"
         );
     }
