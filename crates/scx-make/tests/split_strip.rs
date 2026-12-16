@@ -696,3 +696,69 @@ fn a_box_thinner_than_the_resolution_is_refused() {
         }
     });
 }
+
+/// The cubic NURBS in the plane `y = 15` on the control points `(x, z)` given.
+fn flat_cubic(xz: [[f64; 2]; 4]) -> Piece {
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = xz.iter().map(|[x, z]| [*x, 15.0, *z]).collect();
+    Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+        span: Extent1d::new(0.0, 1.0).unwrap(),
+    }
+}
+
+/// A spline in a plane that holds the sweep (PF2792): the cubic `(-5, 10)`, `(70, 25)`,
+/// `(-30, 30)`, `(45, 35)` in `y = 15` folds twice inside the sheet (at `x` about 24.7 and
+/// 15.3) and its ends lie past both sides, so its three stacked strips halve the sheet. On
+/// main its extrusion was folded there.
+#[test]
+fn a_flat_spline_folding_inside_the_sheet_halves_it() {
+    let s = flat_cubic([[-5.0, 10.0], [70.0, 25.0], [-30.0, 30.0], [45.0, 35.0]]);
+    let strips = sweep(std::slice::from_ref(&s), UnitVec3::Z, &reach(), RES).unwrap();
+    assert!(
+        strips.iter().all(|w| matches!(w.surface, Surface::Plane(_))),
+        "{strips:?}"
+    );
+    halved(&split_flat(&[s], UnitVec3::Z).unwrap());
+}
+
+/// Random flat cubic splits (300, fixed seed) in `y = 15`, swept at up to 54 degrees off z
+/// within that plane: each builds Full-clean with the sheet halved, or whole where the union
+/// misses it, or is refused by name; none fails as a defect.
+#[test]
+fn random_flat_spline_splits_build_or_refuse_by_name() {
+    let mut s: u64 = 0x0fed_cba9_8765_4321;
+    let mut f = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        #[allow(clippy::cast_precision_loss)]
+        let x = (s >> 11) as f64 / (1u64 << 53) as f64;
+        x
+    };
+    let mut built = 0;
+    for case in 0..300 {
+        let mut xz = [[0.0; 2]; 4];
+        for q in &mut xz {
+            *q = [80.0 * f() - 20.0, 40.0 * f()];
+        }
+        let ang = 0.6 * core::f64::consts::PI * f() - 0.3 * core::f64::consts::PI;
+        let d = Vec3::new(scx_num::fmath::sin(ang), 0.0, scx_num::fmath::cos(ang))
+            .normalized()
+            .unwrap();
+        let piece = flat_cubic(xz);
+        if sweep(std::slice::from_ref(&piece), d, &reach(), RES).is_err() {
+            continue;
+        }
+        match split_flat(&[piece], d) {
+            Ok(areas) if areas.len() == 1 => assert!((areas[0] - 1200.0).abs() <= 1e-9, "{case}"),
+            Ok(areas) => {
+                halved(&areas);
+                built += 1;
+            }
+            Err(BooleanError::Refused(_)) => {}
+            Err(e) => panic!("case {case} {xz:?} {ang}: {e:?}"),
+        }
+    }
+    assert!(built >= 100, "{built}");
+}

@@ -12,8 +12,10 @@
 //!   the points where its tangent runs along the sweep, PF2694), any other piece (an arc about
 //!   another axis, an ellipse arc, a NURBS curve) its surface of linear extrusion along the
 //!   sweep ([`Extrusion`]), over heights that pass the box; a parabola or hyperbola piece its
-//!   exact NURBS form's extrusion (the pin's Bezier). An open chain's ends run on along
-//!   their tangents until they pass the box across the sweep.
+//!   exact NURBS form's extrusion (the pin's Bezier). A NURBS piece (or open conic's form)
+//!   lying in a plane that holds the sweep is plane strips of that plane, one per part between
+//!   its folds, as a flat conic's (PF2792). An open chain's ends run on along their tangents
+//!   until they pass the box across the sweep.
 //! - [`loop_turn`]: which way a closed chain's polyline turns about the sweep, so which side
 //!   of each sheet is inside it; `None` where its view crosses itself or encloses nothing.
 //!
@@ -27,6 +29,7 @@ use std::sync::Arc;
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_algo::bernstein::{Bernstein2, RootLimits, bernstein_roots};
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
@@ -36,7 +39,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::bezier::bezier_spans;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Cylinder, Extrusion, Plane, Procedural, ProceduralError, Surface};
 
 /// The sine of the smallest angle the sweep direction may make with a face's tangent plane at
@@ -79,6 +83,11 @@ pub enum SweepRefusal {
 pub enum SweepUnsupported {
     /// A piece (by index) is a parabola or a hyperbola: no extrusion of it is built.
     Generator(usize),
+    /// A NURBS piece (by index) lying in a plane that holds the sweep has places where its
+    /// tangent runs along the sweep (folds) that are not told apart: two closer than the root
+    /// finder resolves, a tangent along the sweep where the curve does not turn back, or a
+    /// degree past the root finder's.
+    Folds(usize),
 }
 
 /// Why [`sweep`] gave no sheet.
@@ -269,8 +278,9 @@ pub fn sweep(
             }
             (None, _) => match &p.curve {
                 Curve::Parabola(_) | Curve::Hyperbola(_) => {
-                    extruded(&open_conic_form(p, i)?, d, reach, i, &mut out)?;
+                    nurbs_piece(&open_conic_form(p, i)?, d, reach, i, &mut out)?;
                 }
+                Curve::Nurbs(_) => nurbs_piece(p, d, reach, i, &mut out)?,
                 _ => extruded(p, d, reach, i, &mut out)?,
             },
         }
@@ -503,6 +513,212 @@ fn open_conic_form(p: &Piece, i: usize) -> Result<Piece, SweepRefusal> {
         curve: Curve::Nurbs(Arc::new(form)),
         span: p.span,
     })
+}
+
+/// The NURBS piece `p` (index `i`) swept along the unit `dir`: where its net over its span
+/// lies in a plane that holds `dir` ([`flat_across`]), plane strips between its folds
+/// ([`fold_strips`]), decided up front from the net; otherwise its extrusion ([`extruded`]).
+///
+/// The pin (`geom::curve_sweep::extruded_rows`) writes every such piece as its Bezier
+/// translated along the sweep, so an in-plane piece's patch is folded where its tangent runs
+/// along the sweep (PF2792). The strips are the same point set, unfolded, as a flat conic's
+/// (PF2694).
+fn nurbs_piece(
+    p: &Piece,
+    dir: Vec3,
+    reach: &Extent3d,
+    i: usize,
+    out: &mut Vec<Swept>,
+) -> Result<(), SweepError> {
+    let Curve::Nurbs(whole) = &p.curve else {
+        return extruded(p, dir, reach, i, out);
+    };
+    // The net over the span: the whole curve's where the span is its domain.
+    let form = if whole.domain() == p.span {
+        Arc::clone(whole)
+    } else {
+        match p.curve.restrict(p.span) {
+            Ok(Curve::Nurbs(n)) => n,
+            Ok(_) => return extruded(p, dir, reach, i, out),
+            Err(CurveError::Degenerate(_)) => return Err(SweepRefusal::AlongSweep(i).into()),
+            Err(_) => return Err(SweepRefusal::NotFinite(i).into()),
+        }
+    };
+    match flat_across(&form, dir, i)? {
+        Some(w) => fold_strips(&form, w, dir, i, out),
+        None => extruded(p, dir, reach, i, out),
+    }
+}
+
+/// The extrusion's flat bound, 16 roundings (scx-surface `Extrusion::conic_runs_flat`): here
+/// of a control point's distance off the plane against the net's size.
+const FLAT: f64 = 16.0 * f64::EPSILON;
+
+/// The unit direction across the unit `dir`, in the plane holding `dir` that every control
+/// point of `net` lies in (within [`FLAT`] of the net's size off it), so every point of the
+/// curve too (its weights positive); `None` for a net off every such plane, or with a weight
+/// that is not positive.
+///
+/// # Errors
+///
+/// [`SweepRefusal::AlongSweep`] where every control point lies within a billionth of the net's
+/// size (plus a unit) of the line along `dir` through the first, the pin's test for a curve
+/// whose sweep has no area (`geom::curve_sweep::extruded_rows`).
+fn flat_across(net: &NurbsCurve<3>, dir: Vec3, i: usize) -> Result<Option<Vec3>, SweepRefusal> {
+    if net.weights().is_some_and(|w| w.iter().any(|w| *w <= 0.0)) {
+        return Ok(None);
+    }
+    let points: Vec<Point3> = net.points().iter().map(|q| Point3::from(*q)).collect();
+    let Some(&first) = points.first() else {
+        return Ok(None);
+    };
+    let size = points.iter().fold(0.0_f64, |m, q| m.max(q.distance(first)));
+    if !size.is_finite() {
+        return Ok(None);
+    }
+    if points
+        .iter()
+        .all(|q| (*q - first).cross(dir).length() <= 1e-9 * (1.0 + size))
+    {
+        return Err(SweepRefusal::AlongSweep(i));
+    }
+    // The control point farthest across `dir` from the first gives the plane.
+    let across = |q: &Point3| {
+        let r = *q - first;
+        r - dir * r.dot(dir)
+    };
+    let Some(w) = points
+        .iter()
+        .map(across)
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .and_then(Vec3::normalized)
+    else {
+        return Ok(None);
+    };
+    let n = w.as_vec().cross(dir);
+    let flat = points
+        .iter()
+        .all(|q| (*q - first).dot(n).abs() <= FLAT * size);
+    Ok(flat.then(|| w.as_vec()))
+}
+
+/// The NURBS piece `net` (index `i`), lying in the plane of the unit `dir` and the unit `w`
+/// square to it ([`flat_across`]), swept along `dir`: one chord's [`line_strip`] per part on
+/// which its run across, `g(t) = C(t).w`, is monotone, as [`flat_strips`] for a conic.
+///
+/// Why: on each Bezier span `g = N / W` (`N` the weighted points' runs across, `W` the
+/// weights), so `g'` has the sign of `N' W - N W'`, a polynomial whose Bernstein coefficients
+/// are exact products of the net's; its roots in the span ([`bernstein_roots`]) and the knots
+/// (where a curve of no more than C0 may turn back) part the span into pieces on each of which
+/// `g` is monotone. Consecutive pieces running across the same way make one part, monotone
+/// too; each part sweeps its chord's strip, front and all. A piece whose run across is within
+/// a billionth of its size (plus a unit) of none, the no-area band [`flat_strips`] uses, is
+/// left out of the parts and joins the next that runs its way; one between pieces running
+/// opposite ways ends the part before it.
+///
+/// # Errors
+///
+/// [`SweepRefusal::AlongSweep`] when no piece runs across, or a part's chord lies within
+/// 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for a net not cut into
+/// Bezier spans or points that do not evaluate; [`SweepUnsupported::Folds`] where a span's
+/// roots are not isolated or its degree is past the root finder's.
+fn fold_strips(
+    net: &NurbsCurve<3>,
+    w: Vec3,
+    dir: Vec3,
+    i: usize,
+    out: &mut Vec<Swept>,
+) -> Result<(), SweepError> {
+    let unsupported = || SweepError::Unsupported(SweepUnsupported::Folds(i));
+    let spans = bezier_spans(net).ok_or(SweepRefusal::NotFinite(i))?;
+    let knots: Vec<f64> = net.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    if knots.len() != spans.len() + 1 {
+        return Err(SweepRefusal::NotFinite(i).into());
+    }
+    let mut cuts: Vec<f64> = knots.first().copied().into_iter().collect();
+    for (span, ends) in spans.iter().zip(knots.windows(2)) {
+        let [a, b] = ends else {
+            return Err(SweepRefusal::NotFinite(i).into());
+        };
+        let degree = span.len().saturating_sub(1);
+        let run: Vec<f64> = span
+            .iter()
+            .map(|(q, _)| Vec3::new(q[0], q[1], q[2]).dot(w))
+            .collect();
+        let n = Bernstein2::new(degree, 0, run).map_err(|_| unsupported())?;
+        let slope = if span.iter().all(|(_, wt)| *wt == 1.0) {
+            n.deriv_u()
+        } else {
+            let wt = Bernstein2::new(degree, 0, span.iter().map(|(_, wt)| *wt).collect())
+                .map_err(|_| unsupported())?;
+            let nw = n.deriv_u().mul(&wt).map_err(|_| unsupported())?;
+            nw.sub(&n.mul(&wt.deriv_u()).map_err(|_| unsupported())?)
+                .map_err(|_| unsupported())?
+        };
+        let c = slope.coefficients();
+        // A span running exactly along the sweep has no turn: its piece is left out below.
+        if c.iter().any(|x| *x != 0.0) {
+            let found = bernstein_roots(c, 0.0, 1.0, RootLimits::DEFAULT);
+            if !found.isolated {
+                return Err(unsupported());
+            }
+            cuts.extend(
+                found
+                    .places
+                    .iter()
+                    .filter(|s| **s > 0.0 && **s < 1.0)
+                    .map(|s| a + (b - a) * s),
+            );
+        }
+        cuts.push(*b);
+    }
+    let point = |t: f64| -> Result<Point3, SweepError> {
+        let q = net
+            .point(t, Approach::Above)
+            .map_err(|_| SweepRefusal::NotFinite(i))?;
+        let q = Point3::from(q);
+        if q.is_finite() {
+            Ok(q)
+        } else {
+            Err(SweepRefusal::NotFinite(i).into())
+        }
+    };
+    // The open part: its start, its end and which way it runs across.
+    let mut part: Option<(f64, f64, bool)> = None;
+    let mut any = false;
+    let mut close = |from: f64, to: f64, out: &mut Vec<Swept>| -> Result<(), SweepError> {
+        out.push(line_strip(point(from)?, point(to)?, dir).ok_or(SweepRefusal::AlongSweep(i))?);
+        any = true;
+        Ok(())
+    };
+    for ends in cuts.windows(2) {
+        let [from, to] = *ends else { continue };
+        if to <= from {
+            continue;
+        }
+        let (s, e) = (point(from)?, point(to)?);
+        let across = (e - s).dot(w);
+        if across.abs() <= 1e-9 * (1.0 + s.distance(e)) {
+            continue;
+        }
+        let up = across > 0.0;
+        part = match part {
+            Some((start, _, way)) if way == up => Some((start, to, way)),
+            Some((start, end, _)) => {
+                close(start, end, out)?;
+                Some((from, to, up))
+            }
+            None => Some((from, to, up)),
+        };
+    }
+    if let Some((start, end, _)) = part {
+        close(start, end, out)?;
+    }
+    if any {
+        Ok(())
+    } else {
+        Err(SweepRefusal::AlongSweep(i).into())
+    }
 }
 
 /// A turn and the rounding the pin allows past it.
