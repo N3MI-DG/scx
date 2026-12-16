@@ -133297,10 +133297,10 @@ for these (it refused).
 | 32 x 40 / 0.05 `a - b` | Undecided | 32, 2.718110e-5 | 32, 2.717832e-5 | 32, 2.717901e-5 |
 | 100 x 90 / 0.013 `a - b` | Undecided | 90, 7.644e-5 | Status(1001) | 100 (90 thicker than xsect) |
 | the four above, `a AND b`, `a OR b` | Undecided | 1 region each | 1 region each | |
-| 128 x 120 / 0.003, all three ops | Undecided | Undecided | Common/Union 1, Cut Status(1001) | slice 2 |
+| 128 x 120 / 0.003, all three ops | Undecided | Undecided | Common/Union 1, Cut Status(1001) | open: 120 slivers, 8 at straddles |
 
 Sweep (105 cases): 12 move (11 to the pin's answer, 1 the pin refuses: docs/12 `chord-line-slivers-subtract-status-1001`),
-3 stay undecided (128 x 120, a line of `b` straddling a vertex of `a` between its cubic and its line: slice 2), 90
+3 stay undecided (128 x 120, a line of one drawing straddling the other's joint of its cubic and its line; open, see below), 90
 unchanged. SolidCraft G26 [45]'s 115 planar hook dumps: output identical main vs branch (115 of 115).
 
 Costs (op only, instructions:u, release, one core, best of 3; scx Sample, the chorded boolean has no Prove arm):
@@ -133321,3 +133321,9 @@ Built cases unchanged within 2% (the middles scan is one sorted pass); the newly
   pairs: `a - b` piece count and area against the truth, `a AND b` = `a` less them, `a OR b` = `b` with them).
 - sampled: `below_lines` is part of the chord coincidence under Owed::ChordArrangement (same proof owed), prove arm
   pending as before. retries: none. slow-downs: none measured over 2%. pin-shape: none. forgone: none.
+- Open (128 x 120 / 0.003): a line of one drawing straddles the other's joint of its cubic and its line. PF4840 draws
+  it through the other's joint (one curve with the other's line past it), and the chord from its end to that joint is
+  about 1.4e-5 below the other's cubic: inside the section tolerance, glued, and the sliver under the line (2.2e-5
+  deep, which the pin keeps, its split edge keeping the line) is lost or the piece is undecided. Reading lines as
+  their drawn chords in both passes builds all three but drops 6 of the 120 slivers (5% of their area short of the
+  pin's a AND b and a OR b); a connector from the line's own point to the joint left a piece undecided. Not merged.
