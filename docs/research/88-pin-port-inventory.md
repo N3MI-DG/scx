@@ -130551,6 +130551,31 @@ The traced branches had kept within half the zone. A line dropped onto a sphere 
 - costs (instructions, line onto the sphere): 139.9M before, 277.4M after; the pin's `sweep::project_curves` is 359.1M.
 - tests: `scx-paths` `project::a_line_dropped_onto_a_sphere_is_a_path_of_few_spans`.
 - retries: none. solidcore bugs: none. pin-shape: none.
+## sc-911 G35c as built (12-16, area-sc911-g35c-1): a draft's break-through names its point; a sheet's net sense
+
+Two SolidCraft singles of gate 911 needed scx changes. The others in the part are SolidCraft-side
+(coord swap-time notes, "sc-911 G35c").
+
+1. **[152] `a_draft_that_would_cut_through_a_hole_near_the_side_is_refused_naming_it`.** scx
+   already refused the draft as `DraftRefusal::BreaksThrough`, naming the drafted side and the
+   hole's face. SolidCraft's message (the pin's #19686) also names a point of the hole and how
+   far it reaches past the drafted side. That is the pin's `drafted_through` witness: the face's
+   vertices and 17 points along each edge, kept where the point lies strictly between the old
+   and the new surface (both distances past the tolerance, opposite signs), with its foot on the
+   old face inside its trim. The deepest distance past the new surface wins. **Port:**
+   `BreaksThrough::through: Option<CutThrough>` (`at`, `depth`). It is read by `cut_through`
+   only after the refusal is certain, so a draft that builds does no extra work. `None` is left
+   for a break-through proved by the sections alone with no sampled point in the band. Tests:
+   the existing hole test checks the point is on the hole's wall and its depth is the distance
+   past the drafted plane. A new test uses SolidCraft's geometry (a 2400 x 1600 x 1000 block with
+   a blind hole r 95, the four sides drafted 3 degrees): walls 0.00002 and 10 are refused with a
+   point, and wall 60 builds to the closed-form volume.
+2. **[164] `an_extruded_cubic_reads_its_net_counts_knots_and_points`.** `surface_net` gave
+   `same_sense: None` for a sheet's face (both sides of one shell). The pin's
+   `face_surface_net` reads the first shell use's sense, so a sheet's face has one. **Fix:** a
+   sheet's face (no material on either side) gives `Some(true)`, its sense being the natural one
+   by definition; a face bounding material keeps its side's sense, and a face with material on
+   both sides stays `None`. The net-edit sheet test now asserts `Some(true)`.
 
 ## PF4684 as built (12-16, area-sc911-captip-1)
 

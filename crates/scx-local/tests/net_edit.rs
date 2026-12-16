@@ -593,7 +593,9 @@ fn a_rebuild_refuses_what_it_cannot_take() {
 /// The pin's `a_ruled_sheets_face_net_reports_its_knots_and_degrees` (#26261), on the
 /// biquadratic bump: a 3 by 3 net of degree 2 each way on 0, 0, 0, 1, 1, 1, clamped, not
 /// periodic, on the box [0, 1] x [0, 1]; untrimmed, polynomial, the net the edits read. A
-/// sheet has no material side, so its sense is the natural one and `same_sense` is `None`.
+/// sheet has no material side, so its sense is the natural one: `same_sense` is `Some(true)`,
+/// as the pin gives a sheet's face its shell use's sense (`assert!(read.same_sense.is_some(),
+/// "its shell uses it")`; SolidCraft's control-net reply reads it as a boolean).
 #[test]
 fn a_sheets_surface_net_reports_its_knots_and_degrees() {
     let b = sheet(bump(0.0, 1.0));
@@ -613,7 +615,7 @@ fn a_sheets_surface_net_reports_its_knots_and_degrees() {
         (0.0, 1.0, 0.0, 1.0)
     );
     assert!(read.ties.is_empty() && !read.is_rational(), "{read:?}");
-    assert_eq!((read.trimmed, read.same_sense), (None, None));
+    assert_eq!((read.trimmed, read.same_sense), (None, Some(true)));
     assert_eq!(read.edit_refusal(), None);
     // the same net the edits read
     assert_eq!(
