@@ -1217,6 +1217,65 @@ fn a_part_smlibs_check_fails_is_reported_at_import_by_name() {
     full_solid(&clean.body, "on its face");
 }
 
+/// `a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it` (PF4969): the faulty
+/// STEP fixture SolidCraft's tests may read in place of `block_edge_off_its_face.step`, whose
+/// fault import takes up (above). [`scx_check::faulty::STEP_BLOCK_WITH_A_SLIT`], the block
+/// `[0, 10]^3` with a line edge from `(0, 0, 10)` to `(3, 3, 10)` its top face runs out along
+/// and back, reads as written (6, 13, 9), nothing raised or found at import, and the check
+/// reports the slit, one `Finding::Slit` for that face and edge, under `Scope::Feature` (the
+/// scope SolidCraft's kept check runs) and `Scope::Full`; `Import` and `Stitched` pass it.
+#[test]
+fn a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it() {
+    use scx_check::Finding;
+    let imp = imported(scx_check::faulty::STEP_BLOCK_WITH_A_SLIT);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    let b = &imp.built[0];
+    assert!(matches!(b.kind, SolidOrSheet::Solid), "{:?}", b.kind);
+    let body = &b.body;
+    assert_eq!(
+        (
+            body.faces().len(),
+            body.edges().len(),
+            body.vertices().len()
+        ),
+        (6, 13, 9)
+    );
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
+    assert!(
+        b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings
+    );
+    for scope in [Scope::Import, Scope::Stitched] {
+        let r = run(|cx| scx_check::check(body, cx, scope)).unwrap();
+        assert!(r.is_clean(), "{scope:?}: {r:?}");
+    }
+    for scope in [Scope::Feature, Scope::Full] {
+        let r = run(|cx| scx_check::check(body, cx, scope)).unwrap();
+        assert!(r.undecided.is_empty(), "{scope:?}: {r:?}");
+        let [Finding::Slit { face, edge, .. }] = r.list.as_slice() else {
+            panic!("{scope:?}: one slit wanted: {r:?}");
+        };
+        let ends = body.edge(*edge).unwrap().ends().map(|v| {
+            let p = body.vertex(v).unwrap().point();
+            [p.x, p.y, p.z]
+        });
+        assert!(
+            ends == [[0.0, 0.0, 10.0], [3.0, 3.0, 10.0]]
+                || ends == [[3.0, 3.0, 10.0], [0.0, 0.0, 10.0]],
+            "{scope:?}: {ends:?}"
+        );
+        let face = body.face(*face).unwrap();
+        assert!(
+            face.loops()
+                .flat_map(|l| l.uses())
+                .all(|u| u.start().point().z == 10.0),
+            "{scope:?}: the slit's face is not the top"
+        );
+    }
+}
+
 /// `a_placement_that_scales_a_part_is_checked_as_placed`: the block lifted 0.2 µm, placed again
 /// stretched 100 times along z: the part reads (6, 13, 9) and 10 high, the second placement
 /// maps it 1000 high. (Which placements SolidCraft runs SMLib's check on is the app's.)
