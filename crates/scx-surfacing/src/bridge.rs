@@ -158,6 +158,12 @@ pub enum BridgeError {
         /// The curve.
         curve: usize,
     },
+    /// A point stands for a curve that is neither the first nor the last of its direction: a
+    /// point can stand only for a side (the pin's `PointInside`).
+    PointInside {
+        /// The curve (the u-curves counted first, then the v-curves).
+        curve: usize,
+    },
     /// A curve not held G1 or G2 has a tangent strength other than 1 (the pin's "a tangent
     /// strength applies only to a curve with G1 or G2").
     StrengthUnheld {
@@ -322,6 +328,9 @@ impl fmt::Display for BridgeError {
             Self::NoFace { .. } => f.write_str(
                 "a curve held for continuity is not an edge or an edge chain: it has no face",
             ),
+            Self::PointInside { .. } => {
+                f.write_str("a point lies inside the network: a point can only stand for a side")
+            }
             Self::InnerHeld { .. } => {
                 f.write_str("a curve held for continuity lies inside the network or the loft")
             }
@@ -1295,6 +1304,17 @@ pub fn boundary_surface(
         .position(|c| c.strength != 1.0 && c.order == EndOrder::G0)
     {
         return Err(BridgeError::StrengthUnheld { curve });
+    }
+    // a point stands only for a side: the first or last curve of its direction
+    for (at, cs) in [(0, u), (u.len(), v)] {
+        let last = cs.len().saturating_sub(1);
+        if let Some(k) = cs
+            .iter()
+            .enumerate()
+            .position(|(k, c)| k != 0 && k != last && matches!(c.source, CurveSource::Point(_)))
+        {
+            return Err(BridgeError::PointInside { curve: at + k });
+        }
     }
     if v.is_empty() && u.len() >= 2 {
         // Curves in one direction: the skin through them (the pin's `network_surface` with no
