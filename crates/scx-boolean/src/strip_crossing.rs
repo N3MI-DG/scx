@@ -4,12 +4,16 @@
 //!
 //! Two planes crossing at a small angle meet in a line fixed only to the reach over the
 //! sine. The signed distance to a plane is affine in the point: zero on the crossing, growing
-//! linearly to either side. Take each side of the crossing. When on both sides one of the two
-//! faces lies, over the whole of its part there, within the reach of the other's plane, every
-//! point where both faces exist beside the crossing is within the reach of the other face: the
-//! two pieces are one coincident pair and the crossing is where they cross within it, not a
-//! feature. The pair then makes no section. Where both faces go on past the reach on one side,
-//! the crossing is an exit and stays.
+//! linearly to either side. Take each side of the crossing. When one face lies, over the whole
+//! of its part on one side, within the reach of the other's plane, and the other face does so
+//! on the other side, every point where both faces exist beside the crossing is within the
+//! reach of the other face: the pair is a strip between an edge of each face, the two pieces
+//! are one coincident pair and the crossing is where they cross within it, not a feature. The
+//! pair then makes no section. Where both faces go on past the reach on one side, the crossing
+//! is an exit and stays. So does a crossing where only one face is within the reach on both
+//! sides (#33546): that face lies in the other plane over its whole extent, the crossing runs
+//! through it from edge to edge, and the faces beside it meet the other plane in curves that
+//! end on the crossing.
 //!
 //! The decision is over the whole face, not a sample. A face is compact, so an affine
 //! function's largest value over it is on its boundary (holes included). Each boundary edge
@@ -205,10 +209,23 @@ pub(crate) fn inside_coincident_pair(a: Face<'_>, b: Face<'_>, reach: f64) -> bo
     if !fa.crosses(fb.plane, sine) || !fb.crosses(fa.plane, sine) {
         return false;
     }
-    // On a side, one face's part within the reach of the other's plane.
-    [1.0, -1.0].into_iter().all(|sigma| {
-        fa.within(fb.plane, sine, sigma, reach) || fb.within(fa.plane, sine, -sigma, reach)
-    })
+    // Per face, whether its part on each side of the crossing is within the reach of the
+    // other's plane (on `b` the sides are turned, as it rises above `a` where `a` lies below).
+    let (a_above, a_below) = (
+        fa.within(fb.plane, sine, 1.0, reach),
+        fa.within(fb.plane, sine, -1.0, reach),
+    );
+    let (b_above, b_below) = (
+        fb.within(fa.plane, sine, -1.0, reach),
+        fb.within(fa.plane, sine, 1.0, reach),
+    );
+    // A strip between an edge of each face (the pin's #33546): one face bounds the pair on
+    // one side of the crossing and the other face on the other. A face within the reach of
+    // the other plane on both sides by itself lies in that plane over its whole extent: the
+    // crossing runs through it from edge to edge, where the faces beside it meet the other
+    // plane in curves that end on the crossing, so it is an event and stays (a cube whose
+    // top lies within the reach of a plane crossing it at a slope of 2e-6).
+    (a_above && b_below) || (b_above && a_below)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! #29727; row `PF4751`): a cone from `r 2` at `z = 0` to `r 1` at `z = 3`, its top rim rounded
 //! by SolidCraft's `variable` style (a degree-1 rolling-ball law `0.14` at the rim's vertex,
 //! `0.28` halfway round, `0.14` back at the vertex: knots `0, 0, 0.5, 1, 1`), shelled `0.12`
-//! inward with no face open.
+//! inward with no face open: the hollow (row `PF4819`).
 
 #![allow(
     missing_docs,
@@ -16,11 +16,12 @@
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size, blend_with};
 use scx_brep::{Brep, EdgeId, VertexId};
+use scx_check::{Class, Scope, Undecided};
 use scx_num::frame::Frame;
-use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, shell};
+use scx_offset::{Join, shell};
 use scx_surface::blend::{LawRound, Measure, Section};
 
-use crate::sc_b11::{mm, vol, with_cx};
+use crate::sc_b11::{inside, mm, solid_shells, vol, with_cx};
 
 /// SolidCraft's `solid.cone` `r 2` to `r 1`, 3 tall, and its top rim with the rim's vertex.
 fn cone() -> (Brep, EdgeId, VertexId) {
@@ -64,34 +65,69 @@ fn rounded_cone() -> Brep {
         .body
 }
 
-/// The rounded cone shelled `0.12` inward with no face open is never the solid unchanged.
-/// The pin's SolidCraft refuses it naming the lost cavity; its kernel run alone (every fix,
-/// the caller's contract) builds the hollow, 5.000196 mm³ in two shells (pin probe, 12-16),
-/// inside the SolidCraft test's bound of 4 to 5.46 mm³. scx refuses before any Boolean: the
-/// round's radius law has no offset as a blend yet ([`BlendWhy::Size`]), a typed refusal, and
-/// the input is untouched. Building the hollow is its own row.
+/// The rounded cone shelled `0.12` inward with no face open is the hollow (row `PF4819`).
+///
+/// The inward offset of a rolling-ball round is the round about the same centres less the
+/// wall: here the law `0.02`, `0.16`, `0.02`, built again on the moved rim. The two shells
+/// hold `5.000195565` mm³, the frustum's rounded solid `21.964164063` less its cavity
+/// `16.963968498`, each from a meridian-section integral of its own (corner triangle less
+/// the union of the ball sections, converged to `1e-9`), inside the SolidCraft test's bound
+/// of 4 to 5.46 mm³. The pin's kernel gives `5.000196` mm³ too, from the round's offset net,
+/// but its own full check refuses that body; scx builds the hollow from the law.
+///
+/// The check finds nothing; what it leaves undecided is only where the round's law pieces
+/// meet at their crease, which the input round leaves undecided too, one such pair in each
+/// skin. The wall is `0.12` thick where the law is `0.14` (at the rim's vertex) and where
+/// it is `0.28` (halfway round): points on the corner's bisector `0.06` inside the outer
+/// round are in the material, and `0.16` inside are in the cavity. A law carried round
+/// the rim the wrong way (`0.28` on `0.14`) puts the second station's material point in
+/// the cavity.
 #[test]
 fn a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged() {
     let solid = rounded_cone();
     let before = vol(&solid);
-    // the frustum less what the round takes: under the frustum's 7π
+    assert!((before - 21.964_164_063).abs() < 1e-6, "{before}");
+    let input = with_cx(|cx| scx_check::check(&solid, cx, Scope::Full).unwrap());
+    let made = with_cx(|cx| shell(&solid, &[], mm(-0.12), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let v = vol(&made);
+    assert!((v - 5.000_195_565).abs() < 1e-6, "{v}");
+    assert_eq!(solid_shells(&made), 2);
+    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
     assert!(
-        before < 7.0 * core::f64::consts::PI && before > 21.9,
-        "{before}"
+        report.list.is_empty() && report.class == Class::Solid,
+        "{report:?}"
     );
-    let made = with_cx(|cx| shell(&solid, &[], mm(-0.12), Join::Extend, cx));
-    match made {
-        Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
-            why: BlendWhy::Size,
-            ..
-        })) => {}
-        Ok(done) => panic!(
-            "built {} mm3 in {} shells: if this is the hollow (two shells, 4 to 5.46 mm3), \
-             the row that builds it changes this test",
-            vol(&done.body),
-            done.body.shells().len()
+    let creases = |r: &scx_check::Findings| {
+        r.undecided
+            .iter()
+            .all(|u| matches!(u, Undecided::SsiRefused { .. }))
+    };
+    assert!(creases(&input) && creases(&report), "{report:?}");
+    assert_eq!(
+        report.undecided.len(),
+        2 * input.undecided.len(),
+        "{report:?}"
+    );
+    // the corner's inward bisector in the meridian plane y = 0: at the rim's vertex (x > 0, law
+    // 0.14) and halfway round (x < 0, law 0.28)
+    let stations = [
+        (
+            1.0,
+            [0.945_870_532, 2.924_899_375],
+            [0.887_399_503, 2.843_775_156],
         ),
-        Err(e) => panic!("{e:?}"),
+        (
+            -1.0,
+            [0.926_823_681, 2.898_473_281],
+            [0.868_352_653, 2.817_349_062],
+        ),
+    ];
+    for (side, wall, cavity) in stations {
+        let point = |[rho, z]: [f64; 2]| [side * rho, 0.0, z];
+        assert!(inside(&made, point(wall)), "wall at {side}");
+        assert!(!inside(&made, point(cavity)), "cavity at {side}");
     }
     assert_eq!(vol(&solid), before, "the solid stays as it was");
 }
