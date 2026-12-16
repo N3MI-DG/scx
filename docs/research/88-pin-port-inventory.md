@@ -10075,7 +10075,7 @@ Every other good body has the same positions and triangles, bit for bit. S1 also
 
 **Left for part 2 (17 wrong meshes, mended there).** An inner lattice point in a thin cell between creases, or a thin strip whose boundary samples do not match, leaves a triangle standing on its surface. Closed and within the chord bound.
 
-**Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_is_split_in_one_of_them` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_are_refused` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
+**Tests.** `scx-tess/tests/boundary.rs`, on bodies from three cases: `no_sample_is_its_edges_own_end_vertex`, `a_corner_both_faces_cut_off_is_split_in_one_of_them` (only the mended faces differ from each face meshed alone), `edges_touching_with_no_vertex_for_both_share_a_node` (plain and shaped). Unit: `trimmed_samples_keep_the_least_segments_and_widen_the_chord`, `a_vertex_beside_a_crease_is_moved_onto_it_only_within_two_zones`. Testkit: `a_knife_edge_of_the_body_is_no_fold`, `a_fold_within_one_face_is_found_beside_its_surfaces`, `a_fold_beside_a_triangle_off_its_surface_is_found`. No pin fix PR belongs to this row, so no pin test was ported.
 
 **Costs** (instructions in user code, pinned to a core, best of 3, main and branch built with one profile).
 
@@ -44699,7 +44699,7 @@ three corners on the straight edge. With the rule on planar faces, the triangle 
 the rail near the touch (two corners on the straight edge, one on the rail 6.9e-4 off it) is
 narrower than the chord, so its edge segment is not cut and face 10 is named `Narrow`. The planar
 flat check (`face::flat`, which refuses such a triangle) is untouched and still refuses
-`edges_touching_with_no_vertex_for_both_are_refused` unshaped and shaped. Independent checks of the
+`edges_touching_with_no_vertex_for_both_share_a_node` unshaped and shaped. Independent checks of the
 new mesh: `scx_testkit::mesh::body_violations` empty (closed, manifold, oriented, no degenerate
 triangle, no fold, every triangle agreeing with its surface's normals); also empty with the
 degenerate bar at 0; face 10's thinnest triangle has height/longest ratio 1.26e-4 (the flat check's
