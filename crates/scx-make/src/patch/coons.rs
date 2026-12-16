@@ -9,7 +9,9 @@ use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::coons::{self, lerp};
 
-use super::{CoonsFaces, H, PatchError, PatchSide, defect, held, looped, side_bound, target};
+use super::{
+    ArcForm, CoonsFaces, H, PatchError, PatchSide, defect, held, looped, side_bound, target,
+};
 use crate::Made;
 use crate::face::{Bound, face};
 
@@ -92,7 +94,7 @@ fn patch(
 ) -> Result<Made<CoonsFaces>, PatchError> {
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone)?;
+    let work = looped(sides, zone, ArcForm::Exact)?;
     let [s0, s1, s2, s3] = work.as_slice() else {
         return Err(defect("four sides"));
     };
