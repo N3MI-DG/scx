@@ -133692,3 +133692,26 @@ The added reading is one edge reading per split run of two or more links; the re
 
 - Tests: `chain_wedge_per_run.rs`: seams 30, 60, 150, -60, 95 and 90, 90.0005, 89.9995, -90 at the seam-free body within 5e-8, Full-clean. No pin test exists for this (the pin's answer is the seam-dependent one).
 - retries: none. sampled: none new (the runs keep their `TraceAtSeam` / `TraceContraction` marks). slow-downs: +16% to +41% op on the built cases above (the wider chamfer's trace plus one reading per run), refused case -4%. pin-shape: none. solidcore bugs: `chamfer-wedge-at-link-middle` (updated, not carried). forgone: none.
+
+### PF2971 slice 3 (12-16, area-chain-wedge-3): rings, and the open shaft's chamfer fit
+
+The first CI of the per-run wedge failed 9 scx-blend tests. Two causes:
+- **Rings.** A closed chain that is one split run (the sphere less cylinder knife-tip loop, the cone-apex ring: one intersection loop split only by the faces' seams) was read at one "middle", which a ring does not have, and its rounds refused (`Unrolled NotLine`). `split_runs` now keeps one run per link for such a ring, so its links keep their own readings and the closed-chain rules (#25530's narrowest station, #30528) measure it, as the pin does. All knife_tip_loop tests (KNL1's included) and the cone-apex round pass again.
+- **The open shaft flat** (pin test `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`): the same shape as the LEAN case, one open run of two pieces split at the cylinder's seam at the run's middle, the peak, where the faces' normals part by 8 degrees (27.7 at the pieces' middles). The pin's chamfer fit 0.977417 is read at the pieces' middles. Probe, same solid with the cylinder turned about z so its seam leaves the edge (the edge one piece):
+
+| seam, chamfer | pin 22d4cd3e4c | scx main | scx branch |
+|---|---|---|---|
+| rot 0, 0.25 | 2289.650161 | 2289.650161 | 2197.909907 |
+| rot 0, 0.2776 | 2289.183241 | 2289.183241 | 2079.478140 |
+| rot 0, 0.5 | 2281.347836 | 2281.347836 | refused, fit 0.27764 |
+| rot 0, 0.977417 | 2079.133556 | 2079.133556 | refused, fit 0.27764 |
+| rot 0, 2 | refused, fit 0.977417 | refused, fit 0.977417 | refused, fit 0.27764 |
+| rot 90, 0.25 / 0.2776 | refused, fit 0.209 | 2197.909907 / 2079.478140 | same |
+| rot 90, 0.5 to 2 | refused, fit 0.209 | refused, fit 0.2077 | same |
+| rot 180, 0.25 / 0.2776 | refused, fit 0.278 | 2197.909907 / 2079.478140 | same |
+| rot 180, 0.5 to 2 | refused, fit 0 | refused, fit 0 | same |
+| round 3, any rot | 2281.199319 | 2281.199319 | 2281.199319 |
+
+With the seam off the edge both kernels refuse every chamfer from 0.5 up (the pin from 0.209), so the pin's 0.5 to 0.977 chamfers at rot 0 are the seam's, not the solid's (docs/12 `chamfer-wedge-at-link-middle`, second input). The branch gives rot 0 the seam-free answers (0.25 and 0.2776 equal rot 90/180 within 1.2e-10, Full-clean) and names the fit 0.2776403 = the round's fit 3.9704410 times tan 4 degrees (to 8e-13). Changed expectations in `open_shaft_flat.rs`: the chamfer at the pin's fit (2 tests) becomes the chamfer at the seam-free fit, 2079.478139550772 on one piece and both; the chamfer of 2 names 0.27764 (was 0.977417). Coordinator's condition (12-16): a refusal of a chamfer the pin builds is accepted only with the seam-rotation proof above.
+
+retries: none. slow-downs: none added by this slice (the ring rule skips the run reading for rings: one reading fewer than the first slice). sampled: none. pin-shape: none. solidcore bugs: `chamfer-wedge-at-link-middle` (second input added, not carried). forgone: none.

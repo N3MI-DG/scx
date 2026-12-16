@@ -9,13 +9,22 @@
 //!
 //! The pin builds a round of 3, the named fit 3.9704 and the chamfer fit 0.9774, all valid,
 //! with 6 faces, 11 edges and 7 vertices; the volumes below are the pin's (pin 303f928276).
+//! The chamfer's are not (row `PF2971`, docs/12 `chamfer-wedge-at-link-middle`): the pin reads
+//! its wedge at each piece's middle, where the faces' normals part by 27.7 degrees, which only
+//! the seam's vertex at the peak puts there. With the cylinder's seam turned off the edge
+//! (90 or 180 degrees about z, the same solid) the edge is one piece read at its middle, and
+//! the pin (22d4cd3e4c) then refuses every chamfer from 0.28 up (fits 0.209 at 90; 0.278 or 0
+//! at 180), as scx does. scx reads the split edge as one run at its middle, the peak, where
+//! the normals part by 8 degrees, so its chamfer is the seam-free one: the fit is the round's
+//! times tan 4 degrees, 0.27764, and that chamfer builds the same body with the seam at the
+//! peak or turned off it.
 //! scx builds them with 5 faces, 9 edges and 6 vertices (row `PF2703`, beyond the pin, docs/12
 //! `seam-split-blend-face`): the pin splits the blend at the seam's vertex into two faces,
 //! where its surface runs on smoothly across it, and scx makes it one.
 //! scx runs the asked edge on across the seam before it plans, as the pin does (PF1515), so
 //! the round of 3 and both fits build from the one piece as from both. Larger sizes are
-//! refused by both. The pin names its fit (`TooLarge`) there;
-//! scx names the same fit for the chamfer of 2 and the round of 5.05 (rows `PF1682`,
+//! refused by both. The pin names its fit (`TooLarge`) there; scx names the End's fit for
+//! the chamfer of 2 (at the run's wedge, below) and the round of 5.05 (rows `PF1682`,
 //! `PF1691`); the round of 4 and the chamfer of 1 it refuses by another name (coord
 //! test-gaps line).
 
@@ -216,11 +225,17 @@ fn the_round_at_the_pin_s_fit_runs_on_across_the_seam() {
     runs_on(&Size::Radius(mm(3.970_440_963_887_304)), 2_248.518_916_113);
 }
 
+/// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees. The pin's own
+/// at the seam, 0.9774 (volume 2079.1336), is the seam's (row `PF2971`). The volume is scx's,
+/// the same within 1e-10 with the seam turned off the edge.
+const CHAMFER_FIT: f64 = 0.277_640_278_613_715_1;
+const CHAMFER_FIT_VOLUME: f64 = 2_079.478_139_550_772;
+
 #[test]
-fn the_chamfer_at_the_pin_s_fit_runs_on_across_the_seam() {
+fn the_seam_free_chamfer_fit_runs_on_across_the_seam() {
     runs_on(
-        &Size::Chamfer(Chamfer::Equal(mm(0.977_416_890_966_976_5))),
-        2_079.133_556_136,
+        &Size::Chamfer(Chamfer::Equal(mm(CHAMFER_FIT))),
+        CHAMFER_FIT_VOLUME,
     );
 }
 
@@ -235,10 +250,10 @@ fn the_round_at_the_pin_s_fit_on_both_pieces() {
 }
 
 #[test]
-fn the_chamfer_at_the_pin_s_fit_on_both_pieces() {
+fn the_seam_free_chamfer_fit_on_both_pieces() {
     built(
-        &Size::Chamfer(Chamfer::Equal(mm(0.977_416_890_966_976_5))),
-        2_079.133_556_136,
+        &Size::Chamfer(Chamfer::Equal(mm(CHAMFER_FIT))),
+        CHAMFER_FIT_VOLUME,
         true,
     );
 }
@@ -264,17 +279,20 @@ fn sizes_past_the_interior_peak_are_refused() {
 /// than it too. The pin judges each ball not enclosed by the cylinder
 /// (`refuse_irregular_balls`), then names its second cause where smaller: the End at the
 /// bottom cap, whose rail runs past the flat's bottom edge, both of whose ends lie back on the
-/// cylinder (`max_ball_over_side_edge`, row `PF1691`). So does scx: the pin's fits, the round's
-/// radius `8 cos 8 / (1 + cos 8)` less the fit margin and the chamfer's distance that rolls a
-/// ball of that radius.
+/// cylinder (`max_ball_over_side_edge`, row `PF1691`). So does scx: the pin's round fit, the
+/// radius `8 cos 8 / (1 + cos 8)` less the fit margin, and the chamfer's distance that rolls a
+/// ball of that radius at the run's wedge, the peak's (row `PF2971`: its normals part by 8
+/// degrees, so the distance is the radius times tan 4 degrees; the pin's 0.9774 is read at the
+/// pieces' middles, module doc).
 #[test]
 fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
     let body = shaft();
     let e = side_piece(&body);
     for (size, pin) in [
+        // scx's seam-free fit, not the pin's 0.977_416_890_967_431_2 (module doc)
         (
             Size::Chamfer(Chamfer::Equal(mm(2.0))),
-            0.977_416_890_967_431_2,
+            3.970_440_963_886_279_7 * fmath::tan(4_f64.to_radians()),
         ),
         (Size::Radius(mm(5.05)), 3.970_440_963_886_279_7),
     ] {
