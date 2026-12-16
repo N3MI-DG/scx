@@ -263,6 +263,7 @@ mod sc_ends;
 mod sc_engine_rounds;
 mod sc_fillet_rounds;
 mod sc_g2;
+mod sc_g5_fit;
 mod sc_kernel_arc_rounds;
 mod sc_kernel_blend;
 mod sc_kernel_blend_record;

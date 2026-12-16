@@ -157,7 +157,17 @@ fn broken(b: &Brep, asks: &[BlendAsk]) -> Option<f64> {
     };
     assert_eq!(edge, edge_at(b, TOP));
     assert!(t.depth().mm() > 0.0);
-    t.fit().map(Length::mm)
+    named_below(&t);
+    t.opens().map(Length::mm)
+}
+
+/// The size named is the closed form less the pin's fit margin, a thousand of the rails'
+/// accuracies (the zone here): the bound is open (row PF4725).
+fn named_below(t: &scx_blend::BreaksThrough) {
+    if let (Some(opens), Some(fit)) = (t.opens(), t.fit()) {
+        let margin = opens.mm() - fit.mm();
+        assert!((margin - 1000.0 * 1e-5).abs() < 1e-12, "{margin}");
+    }
 }
 
 fn r(es: Vec<EdgeId>, s: f64) -> BlendAsk {
@@ -212,7 +222,8 @@ fn the_room_check_is_a_sampled_decision_under_sample_only() {
         let InsertError::BreaksThrough(t) = e else {
             panic!("{proofs:?}: {e}")
         };
-        near(t.fit().map(Length::mm), 4.0 + 2.0 * 2f64.sqrt());
+        near(t.opens().map(Length::mm), 4.0 + 2.0 * 2f64.sqrt());
+        named_below(&t);
     }
 }
 
@@ -345,12 +356,13 @@ fn a_stadium_hollow_behind_a_2_mm_wall_refuses_at_7_and_builds_at_5() {
     assert!(rim.contains(&edge) && ask == 0);
     assert!(t.depth().mm() > 0.0);
     // The pin's own bound on the radius, below which the wall holds.
-    if let Some(fit) = t.fit() {
+    if let Some(fit) = t.opens() {
         assert!(
             (fit.mm() - (4.0 + 2.0 * 2f64.sqrt())).abs() < 1e-9,
             "{fit:?}"
         );
     }
+    named_below(&t);
     let s = 5.0;
     let out = run(&part, &[r(rim, s)]).unwrap();
     let (a, x) = (area(s), (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI)));
