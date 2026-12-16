@@ -64,6 +64,7 @@ use core::fmt;
 
 use scx_algo::bernstein::binomial;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::cert::{MarkSampled, Owed, Proofs, Site};
 use scx_num::error::ErrorKind;
 use scx_num::interval::{Ivl, cmax, cmin};
 use scx_num::units::Resolution;
@@ -156,6 +157,10 @@ pub struct Crossings {
     pub meets: Vec<Meet>,
     /// The shared stretches.
     pub overlaps: Vec<Overlap>,
+    /// What the answer owes: `None` when it is certified. Under [`Proofs::Sample`] two curves
+    /// of which neither has an implicit form are met by the pin's sampled route
+    /// ([`crossings_under`]), and the answer owes [`Owed::CrossPairSeeded`].
+    pub owed: Option<Owed>,
 }
 
 /// One of the two curves of a call.
@@ -296,6 +301,19 @@ impl fmt::Display for CrossError {
 
 impl core::error::Error for CrossError {}
 
+// A Cx-less fork's refusal (`DecisionSite::CrossPairSeeded`): the sampled arm's refusals are
+// the budget's, the stop's and an undecided pair, which a caller reads as it reads Prove's; the
+// answer's mark is on `Crossings::owed`, so nothing is wrapped (as `scx_curve::CurveError`).
+impl MarkSampled for CrossError {
+    fn sampled(_: Site, inner: Self) -> Self {
+        inner
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        Err(self)
+    }
+}
+
 impl From<Exhausted> for CrossError {
     fn from(e: Exhausted) -> Self {
         Self::Exhausted(e)
@@ -335,6 +353,28 @@ pub fn crossings(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Crossings, CrossError> {
+    crossings_under(Proofs::Prove, a, b, res, budget, stop)
+}
+
+/// [`crossings`] under `proofs`. Under [`Proofs::Sample`], two curves of which neither has an
+/// implicit form (two Béziers, or a Bézier and a flat conic arc) meet where the pin's
+/// `global_curve_intersect` finds them (the sampled arm of `DecisionSite::CrossPairSeeded`,
+/// row PF4960: `scx_curve::Curve::meetings_under` under [`Proofs::Sample`], the reach the
+/// resolution), and the answer owes [`Owed::CrossPairSeeded`] ([`Crossings::owed`]): a meet
+/// the pin's seeds miss is missed. Every other pair, and every pair under [`Proofs::Prove`]
+/// and [`Proofs::Defer`], is certified as [`crossings`] certifies it.
+///
+/// # Errors
+///
+/// As [`crossings`]; under [`Proofs::Sample`] two Béziers on one line are met, not pending.
+pub fn crossings_under(
+    proofs: Proofs,
+    a: &Curve2,
+    b: &Curve2,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Crossings, CrossError> {
     let ra = Rat::new(a, Which::A)?;
     let rb = Rat::new(b, Which::B)?;
     // Which curve is implicit: a line before a conic, a conic that is not flat before one
@@ -354,7 +394,7 @@ pub fn crossings(
     }
     if ka >= 2 && kb >= 2 {
         // neither has an implicit form: both parameters at once (PF4894)
-        return pair::pair(&ra, &rb, res, budget, stop);
+        return pair::pair(proofs, &ra, &rb, res, budget, stop);
     }
     let a_implicit = ka < kb
         || (ka == kb
@@ -391,7 +431,11 @@ pub fn crossings(
     } else {
         job.run::<CONIC_CAP>(budget, stop)?
     };
-    let mut out = Crossings { meets, overlaps };
+    let mut out = Crossings {
+        meets,
+        overlaps,
+        owed: None,
+    };
     if a_implicit {
         for m in &mut out.meets {
             core::mem::swap(&mut m.a, &mut m.b);
@@ -472,6 +516,7 @@ fn collinear(a: &Rat, b: &Rat) -> Option<Crossings> {
             a: [at(pa, first), at(pa, last)],
             b: [at(pb, first), at(pb, last)],
         }],
+        owed: None,
     })
 }
 

@@ -133969,6 +133969,26 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
 - Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
 - sampled: none. retries: none. pin-shape: none.
 
+## PF4960 as built (12-16, area-cubic-sample-1): crossings under a proofs mode, tangent ends cleared
+
+Follows PF4894. `scx_planar::crossings_under(proofs, ...)` gives `crossings` a mode; `crossings` stays Prove. Both arms sit at one named fork, `DecisionSite::CrossPairSeeded` (`Owed::CrossPairSeeded`, record code 252), in `cross::pair`; the answer carries `Crossings::owed`.
+- **Sample arm** (`cross::pair::sampled`): the pin's route, `scx_curve::Curve::meetings_under(Sample)` (the pin's `global_curve_intersect`, PF4563's seeded search) on the two Beziers as one-span NURBS, reach = the resolution. Point meetings become `Meet`s: an exact shared end goes through the Prove arm's `end_meet` (same multiplicity and exactness); any other point is multiplicity 1 and exact when 2D Krawczyk on the resolution-sized box round it proves one simple crossing, else 2 (a touch, not exact). The pin gives no multiplicity; this is the rule `CrossPairSeeded.md` declares. Overlaps keep the meetings' stretches.
+- **Prove arm, tangent ends**: at an exact shared end where both curves leave along one tangent, each curve is written in the tangent frame at the end, `e·(N − pW) = u X(u)`, `e⊥·(N − pW) = u² R(u)` (Bernstein deflation), and a pair of ranges beside that end is cleared of other meets when the X hulls have opposite signs (the curves leave on opposite sides) or the hulls of `y / x² = R W / X²` are disjoint. Before, those pairs were halved to the resolution round the end.
+- Cost (instructions:u per call, release, P-core pinned, best of 3, op minus a load-only run; pin = `global_curve_intersect` the same way). Columns are Prove before, Prove after, Sample, meetings Sample alone, pin:
+
+| case | Prove before | Prove after | Sample | meetings Sample | pin |
+|---|---|---|---|---|---|
+| cup/cap | 1.30M | 1.30M | 0.78M | 0.71M | 0.31M |
+| wave/mirror | 13.3M | 13.3M | 2.78M | 2.71M | 2.55M |
+| wave/half | 11.3M | 11.3M | 2.62M | 2.62M | 1.16M |
+| halves | 8.94M | 2.25M | 0.81M | 0.80M | 0.41M |
+| cup/steep | 25.5M | 1.95M | 5.51M | 5.50M | 1.42M |
+| s1/s2 | 5.77M | 5.77M | 1.80M | 1.59M | 1.07M |
+| cap/flat | 1.18M | 1.18M | 0.66M | 0.59M | 0.21M |
+
+  Ranges taken (Prove): halves 185 → 97, cup/steep 361 → 89; the other cases are unchanged. The Sample arm's own cost over `meetings_under` is 1-13%. What stays over 2x the pin under Sample (cup/cap 2.5x, wave/half 2.3x, cup/steep 3.9x, cap/flat 3.1x) is `meetings_under(Sample)` itself, not this site.
+- Meets: the Sample arm gives the pin's meets on all seven cases (same points and multiplicities as Prove). On wave/half, `meetings_under(Sample)` hands back the shared stretch as two touching pieces, a [0, 0.375] x [0, 0.75] and [0.375, 0.5] x [0.75, 1]. The pin gives one, [0, 0.5] x [0, 1]: its `merge_split_solutions` adds the parts through `add_sorted_solution(.., combine_contiguous_ranges = true)`, which joins touching ranges and takes in points inside them. scx's `Search::merged` only concatenates. Same cover, different pieces; follow-up row.
+- Tests (tests/cubic_pairs.rs): `the_pins_route_gives_the_same_meets_under_sample` (both orders of all seven pairs: Sample owes `CrossPairSeeded`, Prove owes nothing, same meets and multiplicities, stretches compared joined; this is the L6 twin); `the_pairs_at_a_tangent_end_stop_short_of_the_resolution` (cup/steep and halves, one meet, at most 150 ranges). None removed.
 ## PF4970 as built (12-16, area-chorded-bool-2 slice 1): a line's foreign vertex moves onto it
 
 The three 128 x 120 / 0.003 cases left by PF4874: at 8 places a chord line of one drawing straddles the other's joint of
