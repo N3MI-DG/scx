@@ -12,7 +12,12 @@
 //! height of 9; above, the frustum from radius 35 to 34 over a height of 1. The volume is
 //! `pi (35^2 9 + (35^2 + 35 34 + 34^2) / 3)` = 38 375.6...
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
@@ -93,10 +98,7 @@ fn a_loft_cut_by_a_cylinder_keeps_its_wall_as_a_cone() {
     .unwrap()
     .value;
     let want = std::f64::consts::PI
-        * 35.0f64.mul_add(
-            35.0 * 9.0,
-            (35.0f64.mul_add(35.0, 35.0 * 34.0) + 34.0 * 34.0) / 3.0,
-        );
+        * (35.0 * 35.0 * 9.0 + (35.0 * 35.0 + 35.0 * 34.0 + 34.0 * 34.0) / 3.0);
     assert!((v - want).abs() <= 1e-8 * want, "{v} against {want}");
     scx_check::contract(
         &got,
