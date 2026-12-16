@@ -133999,3 +133999,10 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the coarse plan whole under Defer and Sample;
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
+## PF5046 as built (12-16)
+
+- The plain sweep's `LawFault::Crossing` refusal gets a typed reason, `LawFault::InPathPlane` ("in_path_plane"), for a profile off the path in the plane the whole path runs in: carried along it, the profile stays in that plane and sweeps no volume. The pin's adapter refused this up front with its own words (`kernel-solidcore` `smlib_sweeps::in_path_plane_check`, #29057, after `turning_check`); scx decides the refusal as before (the oblique walls' one-way crossing test) and `sweep::in_plane::named` only names it, in `sweep_joined` for `Shape::PLAIN`. No outcome changes: a case main builds is never read.
+- The test is in closed form against the resolution's zone, not the pin's 32 samples a segment at sine 1e-6: every point of the path within the zone of the plane through its start parallel to the profile (a line's ends; an arc's height `k + c cos t + s sin t` at its ends and its extremes `atan2(s, c) + j pi`; a helix never). A path that starts in the profile (its start within the zone of the plane and not proved outside the region by `Region::classify`) keeps `LawFault::Crossing`, the pin's `turning_check` order.
+- Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
+- Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
+- sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.
