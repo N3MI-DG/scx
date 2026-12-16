@@ -7,6 +7,13 @@
 //!   that follow each other are joined, and a whole turn is the circle.
 //! - [`meet_at_shared_ends`]: ends within a gap of an end met before move onto it.
 //! - [`near`]: whether a point lies within a distance of a piece.
+//! - [`flat_conic`]: a conic seen edge-on is the line it covers.
+//! - [`tidy_stretch`], [`tidy_silhouette`]: the pin's ops-level tidies of one edge stretch's or
+//!   one silhouette's pieces ([`Curve2`] as given, [`Segment`]s back), so a caller computes
+//!   no geometry of its own.
+//! - [`interior_line_indexes`]: the lines that run across the inside of an outline.
+//! - [`near_curve`], [`meet_curves_at_shared_ends`]: [`near`] and [`meet_at_shared_ends`] on
+//!   [`Curve2`] pieces as they are given.
 //!
 //! Lines on one line and pieces given twice are drawn once by `scx_hlr::outline::drop_coincident`.
 //!
@@ -18,8 +25,10 @@
 //! | the pin | here |
 //! |---|---|
 //! | `conic_spans` (a rational spline with double knots as its conic spans) | [`conic_spans`]: an edge's stretch read in the plane ([`crate::read_in_plane`]) of a circle at a slant is such a spline |
-//! | `flat_conic` (a conic seen edge-on as its line) | not needed: scx images an edge-on conic as its line |
-//! | `round_conics`, its circle test within a fixed `1e-9` | [`round_conics`] over [`Segment`]s, the circle and the shared ends decided within the caller's `coincide` |
+//! | `flat_conic` (a conic seen edge-on as its line, its reach along it at 65 samples) | [`flat_conic`], the reach in closed form (the hodograph's zeros) |
+//! | `open_ends`, `interior_line_indexes` | [`interior_line_indexes`], typed refusals for a bad tolerance or more pieces than the pin's cap of 512 |
+//! | ops `tidy_stretch`, `tidy_silhouette` | [`tidy_stretch`], [`tidy_silhouette`] (a slanted circle's spline is cut by [`conic_spans`] first) |
+//! | `round_conics`, its circle test within a fixed `1e-9` | [`round_conics`] over [`Segment`]s: a held conic by the pin's test, an ellipse arc and the shared ends within the caller's `coincide` |
 //! | `meet_at_shared_ends(&mut [Piece], gap)` | [`meet_at_shared_ends`] returning the pieces |
 //! | `near`: a conic within the sag of 256 chords, an ellipse of 1024, a spline never | [`near`]: decided on every kind, by bisecting the parameter under a speed bound or halving a hyperbola inside its control triangle, charged to a budget |
 
@@ -31,7 +40,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::{Segment, SegmentKind, Sense};
+use crate::{Curve2, Segment, SegmentKind, Sense};
 use scx_nurbs::NurbsCurve;
 use scx_profile::Bezier;
 
@@ -129,10 +138,15 @@ pub fn conic_spans(spline: &NurbsCurve<2>) -> Option<Vec<Segment>> {
 pub fn round_conics(pieces: Vec<Segment>, coincide: f64) -> Vec<Segment> {
     let mut out: Vec<(Segment, f64)> = Vec::new();
     for piece in pieces {
-        let piece = if piece.kind() == SegmentKind::Ellipse {
-            piece.exact_form(coincide)
-        } else {
-            piece
+        let piece = match piece {
+            Segment::Ellipse { .. } => piece.exact_form(coincide),
+            Segment::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => held_conic_arc([start, apex, end], weight).unwrap_or(piece),
+            _ => piece,
         };
         let Segment::Arc {
             centre: c2,
@@ -187,6 +201,38 @@ pub fn round_conics(pieces: Vec<Segment>, coincide: f64) -> Vec<Segment> {
         .collect()
 }
 
+/// The arc of a circle that the held conic of controls `[a, apex, b]` and middle weight `w`
+/// is, run from `a` to `b`: its control as far from both ends and `w` the cosine of the angle
+/// between its chord and its tangents, each within the pin's `1e-9` (relative to the controls'
+/// size for the legs); `None` for any other conic.
+///
+/// The pin's `round_conics` reads every conic so (`as_arc`). A loose conic below weight 1
+/// reaches [`round_conics`] as a certified [`Segment::Ellipse`] already; this reads one a
+/// caller holds as its rational form ([`Segment::rational`]), as [`tidy_silhouette`] does to
+/// keep a conic that is no circle's arc a conic.
+fn held_conic_arc([a, apex, b]: [Point2; 3], w: f64) -> Option<Segment> {
+    let (ta, tb, chord) = (apex - a, apex - b, b - a);
+    let (la, lb, lc) = (ta.length(), tb.length(), chord.length());
+    let scale = la.max(lb).max(lc);
+    let circular = w > 0.0
+        && w < 1.0
+        && lc > 0.0
+        && la > 0.0
+        && (la - lb).abs() <= 1e-9 * scale
+        && (ta.dot(chord) / (la * lc) - w).abs() <= 1e-9;
+    if !circular {
+        return None;
+    }
+    let m = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+    let centre = m + (m - apex) * (w * w / (1.0 - w * w));
+    let sense = if ta.x * chord.y - ta.y * chord.x > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Some(Segment::arc(centre, a, b, sense))
+}
+
 /// `piece` with its ends at `[start, end]`; a circle, which has none, as it is.
 fn with_ends(piece: Segment, [start, end]: [Point2; 2]) -> Segment {
     match piece {
@@ -228,15 +274,7 @@ fn with_ends(piece: Segment, [start, end]: [Point2; 2]) -> Segment {
 /// (solidcore-kernel `eval/outline/pieces.rs`).
 #[must_use]
 pub fn meet_at_shared_ends(pieces: Vec<Segment>, gap: f64) -> Vec<Segment> {
-    let mut seen: Vec<Point2> = Vec::new();
-    let mut snap = |p: Point2| {
-        if let Some(&q) = seen.iter().find(|q| q.distance(p) <= gap) {
-            q
-        } else {
-            seen.push(p);
-            p
-        }
-    };
+    let mut snap = snapper(gap);
     pieces
         .into_iter()
         .map(|piece| {
@@ -246,6 +284,65 @@ pub fn meet_at_shared_ends(pieces: Vec<Segment>, gap: f64) -> Vec<Segment> {
             let start = snap(piece.start());
             let end = snap(piece.end());
             with_ends(piece, [start, end])
+        })
+        .collect()
+}
+
+/// The rule [`meet_at_shared_ends`] and [`meet_curves_at_shared_ends`] share: each point
+/// given, in order, moved onto the first point met before within `gap`, or kept and met.
+fn snapper(gap: f64) -> impl FnMut(Point2) -> Point2 {
+    let mut seen: Vec<Point2> = Vec::new();
+    move |p: Point2| {
+        if let Some(&q) = seen.iter().find(|q| q.distance(p) <= gap) {
+            q
+        } else {
+            seen.push(p);
+            p
+        }
+    }
+}
+
+/// [`meet_at_shared_ends`] on outline pieces as they are given ([`Curve2`]): a line takes its
+/// new ends, a conic keeps its apex and weight, a Bézier its inner control points.
+#[must_use]
+pub fn meet_curves_at_shared_ends(pieces: Vec<Curve2>, gap: f64) -> Vec<Curve2> {
+    let mut snap = snapper(gap);
+    pieces
+        .into_iter()
+        .map(|piece| match piece {
+            Curve2::Line { start, end } => {
+                let start = snap(start);
+                Curve2::Line {
+                    start,
+                    end: snap(end),
+                }
+            }
+            Curve2::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => {
+                let start = snap(start);
+                Curve2::Conic {
+                    start,
+                    apex,
+                    end: snap(end),
+                    weight,
+                }
+            }
+            Curve2::Bezier {
+                mut points,
+                weights,
+            } => {
+                if let Some(first) = points.first_mut() {
+                    *first = snap(*first);
+                }
+                if let Some(last) = points.last_mut() {
+                    *last = snap(*last);
+                }
+                Curve2::Bezier { points, weights }
+            }
         })
         .collect()
 }
@@ -434,6 +531,330 @@ pub fn near(piece: &Segment, p: Point2, tol: f64, budget: &mut Budget) -> Result
         spans.push((lo, mid));
     }
     Ok(false)
+}
+
+/// The conic `[a, apex, b]` of middle weight `w` a [`Curve2`] is: a conic, or a rational
+/// quadratic Bézier (its middle weight over its end weights' geometric mean).
+fn conic_of(piece: &Curve2) -> Option<([Point2; 3], f64)> {
+    match piece {
+        Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } => Some(([*start, *apex, *end], *weight)),
+        Curve2::Bezier { points, weights } => match (points.as_slice(), weights.as_slice()) {
+            ([a, apex, b], [w0, w1, w2]) if *w0 > 0.0 && *w2 > 0.0 => {
+                Some(([*a, *apex, *b], w1 / (w0 * w2).sqrt()))
+            }
+            _ => None,
+        },
+        Curve2::Line { .. } => None,
+    }
+}
+
+/// The outline piece as a [`Segment`], as it is: a line; a conic of weight 1 (a parabola) as
+/// its cubic, of any other weight held as its rational form ([`Segment::rational`]), so a
+/// conic stays a conic; a polynomial Bézier as its line, cubic or Bézier; a rational
+/// quadratic Bézier as its conic. `None` for a rational Bézier of a higher degree, or a
+/// piece a segment does not hold (a weight not positive and finite, a degree past
+/// [`crate::MAX_BEZIER_DEGREE`]).
+#[must_use]
+pub fn segment_of_curve(piece: &Curve2) -> Option<Segment> {
+    if let Some(([a, apex, b], w)) = conic_of(piece) {
+        return if w == 1.0 {
+            Segment::conic(a, apex, b, w)
+        } else {
+            Segment::rational(a, apex, b, w)
+        };
+    }
+    match piece {
+        Curve2::Line { start, end } => Some(Segment::line(*start, *end)),
+        Curve2::Bezier { points, weights } if weights.iter().all(|w| *w == 1.0) => {
+            match points.as_slice() {
+                [a, b] => Some(Segment::line(*a, *b)),
+                [a, c1, c2, b] => Some(Segment::cubic(*a, *c1, *c2, *b)),
+                more => Segment::bezier(more),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `piece` as the line it covers when it is a conic whose control lies on its chord's line
+/// (an arc seen edge-on): within `1e-7` of its size (`1 + ` the longer of its chord and its
+/// first leg), the pin's bound. The line runs along the chord from the conic's least to its
+/// greatest reach along it, which passes an end when the arc runs out past it and back. Any
+/// other piece as it is.
+///
+/// The pin's `flat_conic` (solidcore-kernel `eval/outline/pieces.rs`) finds the reach at 65
+/// even samples of the parameter, short of the true reach by up to the sag between two
+/// samples; here it is exact: the conic's speed along the chord is a quadratic in Bernstein
+/// form (the rational quadratic's hodograph numerator), whose zeros in the span are the
+/// turning points.
+#[must_use]
+pub fn flat_conic(piece: Curve2) -> Curve2 {
+    let Some(([a, apex, b], w)) = conic_of(&piece) else {
+        return piece;
+    };
+    let Some(u) = (b - a).normalized() else {
+        return piece;
+    };
+    let along = |p: Point2| (p - a).dot(*u);
+    let off = |p: Point2| {
+        let r = p - a;
+        (r.x * u.y - r.y * u.x).abs()
+    };
+    let size = 1.0 + a.distance(b).max(a.distance(apex));
+    if !(off(apex) <= 1e-7 * size && w.is_finite() && w > 0.0) {
+        return piece;
+    }
+    let (s1, s2) = (along(apex), along(b));
+    // Along the chord: x(t) = (2 w t (1 - t) s1 + t^2 s2) / (b0 + b1 + b2); x'(t) has the
+    // sign of c0 (1 - t)^2 + 2 c1 t (1 - t) + c2 t^2.
+    let (c0, c1, c2) = (w * s1, 0.5 * s2, w * (s2 - s1));
+    let big = c0.abs().max(c1.abs()).max(c2.abs());
+    let x = |t: f64| {
+        let (b0, b1, b2) = ((1.0 - t) * (1.0 - t), 2.0 * w * t * (1.0 - t), t * t);
+        (b1 * s1 + b2 * s2) / (b0 + b1 + b2)
+    };
+    let (mut lo, mut hi) = (0.0_f64.min(s2), 0.0_f64.max(s2));
+    if big > 0.0 && big.is_finite() {
+        let (c0, c1, c2) = (c0 / big, c1 / big, c2 / big);
+        let roots = scx_algo::polynomial::solve_quadratic(
+            &[c0, 2.0 * (c1 - c0), c0 - 2.0 * c1 + c2],
+            1e-14,
+        );
+        for &t in roots.iter().filter(|t| **t > 0.0 && **t < 1.0) {
+            let at = x(t);
+            lo = lo.min(at);
+            hi = hi.max(at);
+        }
+    }
+    Curve2::Line {
+        start: a + *u * lo,
+        end: a + *u * hi,
+    }
+}
+
+/// Why [`tidy_stretch`] or [`tidy_silhouette`] gave no pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TidyError {
+    /// The piece at this index (in the pieces given) is one a segment does not hold
+    /// ([`segment_of_curve`]): a rational Bézier past degree 2, or a weight not positive.
+    Unread(usize),
+}
+
+impl TidyError {
+    /// The cause's kind: the caller's piece is one the tidy does not read.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+}
+
+impl fmt::Display for TidyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unread(i) => write!(f, "outline piece {i} is one the tidy does not read"),
+        }
+    }
+}
+
+impl core::error::Error for TidyError {}
+
+/// One silhouette's exact pieces tidied, as segments: a conic seen edge-on as the line it
+/// covers ([`flat_conic`]), a conic that is a circle's arc as that arc and arcs of one circle
+/// that follow each other joined, a run that closes as the whole circle ([`round_conics`],
+/// within `coincide`). Every other piece comes back as it was given ([`segment_of_curve`]).
+///
+/// The pin's `tidy_silhouette` (solidcore-ops `outline.rs`), its circle and shared-end tests
+/// within the pin's fixed `1e-9` where the caller passes `coincide = 1e-9`.
+///
+/// # Errors
+///
+/// [`TidyError::Unread`] for a piece a segment does not hold.
+pub fn tidy_silhouette(pieces: Vec<Curve2>, coincide: f64) -> Result<Vec<Segment>, TidyError> {
+    let segments = pieces
+        .into_iter()
+        .enumerate()
+        .map(|(i, piece)| segment_of_curve(&flat_conic(piece)).ok_or(TidyError::Unread(i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(round_conics(segments, coincide))
+}
+
+/// The projected pieces of one stretch of an edge tidied: a piece that is a point (an edge
+/// seen end-on: every control point within `coincide` of its start) dropped, then as
+/// [`tidy_silhouette`]. A stretch of a circle at a slant read as a rational quadratic spline
+/// with double inner knots is cut into its conic spans first by the caller ([`conic_spans`]).
+///
+/// The pin's `tidy_stretch` (solidcore-ops `outline.rs`).
+///
+/// # Errors
+///
+/// [`TidyError::Unread`] for a piece a segment does not hold, indexed among the pieces given.
+pub fn tidy_stretch(pieces: Vec<Curve2>, coincide: f64) -> Result<Vec<Segment>, TidyError> {
+    let is_point = |piece: &Curve2| {
+        let all_at = |ps: &[Point2]| {
+            ps.first()
+                .is_none_or(|&a| ps.iter().all(|p| p.distance(a) <= coincide))
+        };
+        match piece {
+            Curve2::Line { start, end } => all_at(&[*start, *end]),
+            Curve2::Conic {
+                start, apex, end, ..
+            } => all_at(&[*start, *apex, *end]),
+            Curve2::Bezier { points, .. } => all_at(points),
+        }
+    };
+    let mut out = Vec::with_capacity(pieces.len());
+    for (i, piece) in pieces.into_iter().enumerate() {
+        if is_point(&piece) {
+            continue;
+        }
+        out.push(segment_of_curve(&flat_conic(piece)).ok_or(TidyError::Unread(i))?);
+    }
+    Ok(round_conics(out, coincide))
+}
+
+/// [`near`] on an outline piece as it is given ([`segment_of_curve`]); `Ok(false)` for a
+/// piece no segment holds (a rational Bézier past degree 2), which the pin's `near` never
+/// holds a point on either (a spline).
+///
+/// # Errors
+///
+/// As [`near`].
+pub fn near_curve(
+    piece: &Curve2,
+    p: Point2,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<bool, NearError> {
+    match segment_of_curve(piece) {
+        Some(segment) => near(&segment, p, tol, budget),
+        None if !(p.x.is_finite() && p.y.is_finite()) => Err(NearError::PointNotFinite),
+        None if !tol.is_finite() => Err(NearError::ToleranceNotFinite),
+        None => Ok(false),
+    }
+}
+
+/// The most pieces [`interior_line_indexes`] looks across: the pin's cap (each line asks every
+/// pair of other pieces).
+pub const INTERIOR_MAX_PIECES: usize = 512;
+
+/// Why [`interior_line_indexes`] gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum InteriorError {
+    /// The tolerance is negative, infinite or NaN.
+    Tolerance,
+    /// More pieces than [`INTERIOR_MAX_PIECES`]: the pin leaves such an outline as it is.
+    TooManyPieces(usize),
+    /// A point test gave no answer.
+    Near(NearError),
+}
+
+impl InteriorError {
+    /// The cause's kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Tolerance | Self::TooManyPieces(_) => ErrorKind::Refused,
+            Self::Near(e) => e.kind(),
+        }
+    }
+}
+
+impl fmt::Display for InteriorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tolerance => f.write_str("the tolerance is not a finite length of zero or more"),
+            Self::TooManyPieces(n) => write!(
+                f,
+                "{n} pieces, more than the {INTERIOR_MAX_PIECES} an interior line is looked for across"
+            ),
+            Self::Near(e) => e.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for InteriorError {}
+
+impl From<NearError> for InteriorError {
+    fn from(e: NearError) -> Self {
+        Self::Near(e)
+    }
+}
+
+/// The ends of an outline piece: its first and last control points.
+fn curve_ends(piece: &Curve2) -> Option<[Point2; 2]> {
+    match piece {
+        Curve2::Line { start, end } | Curve2::Conic { start, end, .. } => Some([*start, *end]),
+        Curve2::Bezier { points, .. } => Some([*points.first()?, *points.last()?]),
+    }
+}
+
+/// Indexes, in order, of the straight pieces of `pieces` whose two ends lie strictly inside
+/// two different other pieces: on the piece ([`near_curve`] within `tol`) and farther than
+/// `tol` from both of its ends. A line that only lies along one other piece, or meets
+/// another at an end, stays. Empty when there is no such line or fewer than 3 pieces.
+///
+/// A partial cylinder seen edge-on projects each rim as the line between its true extremes,
+/// so one real end of the wall sits across the inside of that outline; the caller drops it.
+/// The pin's `interior_line_indexes` (solidcore-kernel `eval/outline/pieces.rs`), whose
+/// `near` never holds a point on a spline; here a polynomial Bézier is decided as any piece.
+///
+/// # Errors
+///
+/// [`InteriorError::Tolerance`] for a negative or non-finite `tol`,
+/// [`InteriorError::TooManyPieces`] past [`INTERIOR_MAX_PIECES`] (the pin's cap; it then
+/// leaves the outline as it is), [`InteriorError::Near`] when a point test has no answer.
+pub fn interior_line_indexes(
+    pieces: &[Curve2],
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<Vec<usize>, InteriorError> {
+    if !(tol.is_finite() && tol >= 0.0) {
+        return Err(InteriorError::Tolerance);
+    }
+    if pieces.len() > INTERIOR_MAX_PIECES {
+        return Err(InteriorError::TooManyPieces(pieces.len()));
+    }
+    if pieces.len() < 3 {
+        return Ok(Vec::new());
+    }
+    let mut strictly_inside = |host: &Curve2, p: Point2| -> Result<bool, NearError> {
+        let Some([a, b]) = curve_ends(host) else {
+            return Ok(false);
+        };
+        if a.distance(p) <= tol || b.distance(p) <= tol {
+            return Ok(false);
+        }
+        near_curve(host, p, tol, budget)
+    };
+    let mut out = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        let Curve2::Line { start, end } = *piece else {
+            continue;
+        };
+        let mut crosses = false;
+        'hosts: for (i, host) in pieces.iter().enumerate() {
+            if i == index || !strictly_inside(host, start)? {
+                continue;
+            }
+            for (j, other) in pieces.iter().enumerate() {
+                if j != i && j != index && strictly_inside(other, end)? {
+                    crosses = true;
+                    break 'hosts;
+                }
+            }
+        }
+        if crosses {
+            out.push(index);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -671,5 +1092,174 @@ mod tests {
         // a finite point and tolerance still decide
         let mut budget = Budget::unlimited();
         assert_eq!(near(&pieces[0], v(0.5, 0.0), 1e-9, &mut budget), Ok(true));
+    }
+
+    fn conic(a: Point2, apex: Point2, b: Point2, weight: f64) -> Curve2 {
+        Curve2::Conic {
+            start: a,
+            apex,
+            end: b,
+            weight,
+        }
+    }
+
+    fn line(a: Point2, b: Point2) -> Curve2 {
+        Curve2::Line { start: a, end: b }
+    }
+
+    /// The pin's `a_conic_seen_edge_on_is_the_line_it_covers`: its control past its end, the
+    /// curve runs out beyond `b` and back, and the line reaches the true turning point
+    /// (closed form: `t = (sqrt 41 - 5) / 2`), not only the pin's sampled one.
+    #[test]
+    fn a_conic_seen_edge_on_is_the_line_it_covers() {
+        let w = 0.4 / 0.6;
+        let g = flat_conic(conic(v(0.0, 0.0), v(4.0, 0.0), v(2.0, 0.0), w));
+        let Curve2::Line { start, end } = g else {
+            panic!("{g:?}")
+        };
+        let t = (41.0_f64.sqrt() - 5.0) / 2.0;
+        let (b0, b1, b2) = ((1.0 - t) * (1.0 - t), 2.0 * w * t * (1.0 - t), t * t);
+        let reach = (4.0 * b1 + 2.0 * b2) / (b0 + b1 + b2);
+        assert!(start.distance(v(0.0, 0.0)) < 1e-12, "{start:?}");
+        assert!(
+            (end.x - reach).abs() < 1e-12 && end.y.abs() < 1e-12,
+            "{end:?} {reach}"
+        );
+        // No sample of the conic reaches past it.
+        let h = Segment::rational(v(0.0, 0.0), v(4.0, 0.0), v(2.0, 0.0), w).unwrap();
+        for k in 0..=1000 {
+            assert!(h.point_at(f64::from(k) / 1000.0).x <= end.x + 1e-12);
+        }
+        // A conic whose control is off its chord, or a line, stays as it is.
+        let bent = conic(v(0.0, 0.0), v(1.0, 1.0), v(2.0, 0.0), 0.5);
+        assert_eq!(flat_conic(bent.clone()), bent);
+        let l = line(v(0.0, 0.0), v(1.0, 0.0));
+        assert_eq!(flat_conic(l.clone()), l);
+    }
+
+    /// An arc of 120 degrees about its far side seen edge-on, as a rim of a partial cylinder is
+    /// (its ends a hair apart along the line): the line runs from its ends to the circle's
+    /// extreme, 0.5 past them, where the chord alone would give a line 0.001 long.
+    #[test]
+    fn an_arc_seen_edge_on_past_its_extreme_reaches_it() {
+        // The unit circle's arc from -60 to 60 degrees, seen along y: x from 0.5 to 1 and back.
+        let w = fmath::cos(PI / 3.0);
+        let flat = flat_conic(conic(v(0.5, 0.0), v(2.0, 0.0), v(0.5 + 1e-3, 0.0), w));
+        let Curve2::Line { start, end } = flat else {
+            panic!("{flat:?}")
+        };
+        let (lo, hi) = (start.x.min(end.x), start.x.max(end.x));
+        assert!((lo - 0.5).abs() < 1e-12 && hi > 1.0 - 1e-4, "{flat:?}");
+    }
+
+    /// The pin's `a_line_across_the_inside_of_two_pieces_is_named`.
+    #[test]
+    fn a_line_across_the_inside_of_two_pieces_is_named() {
+        let mut budget = Budget::unlimited();
+        let across = vec![
+            line(v(0.0, 0.0), v(10.0, 0.0)),
+            line(v(0.0, 5.0), v(10.0, 5.0)),
+            line(v(2.0, 0.0), v(2.0, 5.0)),
+        ];
+        assert_eq!(
+            interior_line_indexes(&across, 1e-6, &mut budget),
+            Ok(vec![2])
+        );
+        let at_the_end = vec![
+            line(v(0.0, 0.0), v(10.0, 0.0)),
+            line(v(0.0, 5.0), v(10.0, 5.0)),
+            line(v(0.0, 0.0), v(0.0, 5.0)),
+        ];
+        assert_eq!(
+            interior_line_indexes(&at_the_end, 1e-6, &mut budget),
+            Ok(vec![])
+        );
+        let one_host = vec![
+            line(v(0.0, 0.0), v(10.0, 0.0)),
+            line(v(0.0, 5.0), v(10.0, 5.0)),
+            line(v(2.0, 0.0), v(2.0, 1.0)),
+        ];
+        assert_eq!(
+            interior_line_indexes(&one_host, 1e-6, &mut budget),
+            Ok(vec![])
+        );
+        assert_eq!(
+            interior_line_indexes(&across[..2], 1e-6, &mut budget),
+            Ok(vec![])
+        );
+        assert_eq!(
+            interior_line_indexes(&across, f64::NAN, &mut budget),
+            Err(InteriorError::Tolerance)
+        );
+        let many = vec![line(v(0.0, 0.0), v(1.0, 0.0)); INTERIOR_MAX_PIECES + 1];
+        assert_eq!(
+            interior_line_indexes(&many, 1e-6, &mut budget),
+            Err(InteriorError::TooManyPieces(INTERIOR_MAX_PIECES + 1))
+        );
+        // A line across a conic host is found too.
+        let arched = vec![
+            conic(v(0.0, 0.0), v(5.0, 5.0), v(10.0, 0.0), 0.5),
+            line(v(0.0, -3.0), v(10.0, -3.0)),
+            // The conic's top: its middle at weight 0.5 is 5/3 high.
+            line(v(5.0, -3.0), v(5.0, 5.0 / 3.0)),
+        ];
+        assert_eq!(
+            interior_line_indexes(&arched, 1e-6, &mut budget),
+            Ok(vec![2])
+        );
+    }
+
+    /// A held quarter conic of the unit circle reads as its arc; one that is no circle's arc
+    /// stays the conic it was given; a point piece of a stretch is dropped.
+    #[test]
+    fn tidy_reads_held_circular_conics_as_arcs_and_keeps_the_rest() {
+        let h = std::f64::consts::FRAC_PI_4;
+        let w = fmath::cos(h);
+        let apex = at(h);
+        let quarter = conic(at(0.0), v(apex.x / w, apex.y / w), at(2.0 * h), w);
+        let out = tidy_silhouette(vec![quarter], COINCIDE).unwrap();
+        let [Segment::Arc { centre, sense, .. }] = out.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert!(centre.distance(v(0.0, 0.0)) < 1e-12);
+        assert_eq!(*sense, Sense::Forward);
+        let squat = conic(v(0.0, 0.0), v(1.0, 0.5), v(2.0, 0.0), 0.6);
+        assert_eq!(
+            tidy_silhouette(vec![squat], COINCIDE).unwrap(),
+            vec![Segment::rational(v(0.0, 0.0), v(1.0, 0.5), v(2.0, 0.0), 0.6).unwrap()]
+        );
+        let dot = line(v(1.0, 1.0), v(1.0, 1.0));
+        let l = line(v(0.0, 0.0), v(1.0, 0.0));
+        assert_eq!(
+            tidy_stretch(vec![dot, l.clone()], COINCIDE).unwrap(),
+            vec![Segment::line(v(0.0, 0.0), v(1.0, 0.0))]
+        );
+        let rational = Curve2::Bezier {
+            points: vec![v(0.0, 0.0), v(1.0, 1.0), v(2.0, 1.0), v(3.0, 0.0)],
+            weights: vec![1.0, 2.0, 2.0, 1.0],
+        };
+        assert_eq!(
+            tidy_silhouette(vec![l.clone(), rational.clone()], COINCIDE),
+            Err(TidyError::Unread(1))
+        );
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            near_curve(&rational, v(0.0, 0.0), 1e-6, &mut budget),
+            Ok(false)
+        );
+        assert_eq!(near_curve(&l, v(0.5, 0.0), 1e-9, &mut budget), Ok(true));
+    }
+
+    /// [`meet_curves_at_shared_ends`]: a conic keeps its apex and weight.
+    #[test]
+    fn curves_meet_at_shared_ends() {
+        let out = meet_curves_at_shared_ends(
+            vec![
+                line(v(0.0, 0.0), v(1.0, 0.0)),
+                conic(v(1.0 + 1e-6, 0.0), v(2.0, 1.0), v(3.0, 0.0), 0.5),
+            ],
+            1e-5,
+        );
+        assert_eq!(out[1], conic(v(1.0, 0.0), v(2.0, 1.0), v(3.0, 0.0), 0.5));
     }
 }

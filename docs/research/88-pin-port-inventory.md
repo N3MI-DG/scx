@@ -130752,3 +130752,23 @@ points, uneven crease runs and removable knots, a read-only diagnostic.
 **Tests.** `edge::tests::a_sampled_circle_is_bisected_as_the_pins_within_the_chord` now asserts the pin's counts: 32, 128 and 256 at chords 0.1, 0.01 and 0.001, and 56 at the bar's 0.0462 (read off the pin's mesh by a probe; it was asserting 4 * 2^k even, scx's own count).
 
 - retries: none. slow-downs: none expected (fewer or equal segments at display chords; one atan per point read). sampled: under the existing Owed::SampledEdgeChord. pin-shape: none. solidcore bugs: none. forgone: none.
+
+## PF4722 unit move 2 slice 1 as built (12-16, area-move-sketch-1): the pin's outline tidies in scx-planar
+
+**Scope.** The pin's outline pieces (solidcore-kernel `eval/outline/pieces.rs`) and its ops face (solidcore-ops `outline.rs`: `tidy_stretch`, `tidy_silhouette`, `near`, `meet_at_shared_ends`, `drop_coincident`, `interior_line_indexes`). SolidCraft-on-scx re-implemented most of the ops face in its adapter on `scx_planar::Curve2` (geometry in the app); `interior_line_indexes` (pin #32007) had no scx counterpart.
+
+**Moved into `scx_planar::tidy`.**
+- `flat_conic` on `Curve2` (a conic or a rational quadratic Bézier): within the pin's `1e-7` of its size its control is on its chord's line, and it is the line from its least to its greatest reach along the chord. The reach is exact: the zeros in (0, 1) of the hodograph numerator `c0 (1-t)^2 + 2 c1 t(1-t) + c2 t^2` (`c0 = w s1`, `c1 = s2/2`, `c2 = w (s2 - s1)`). The pin samples 65 points and stops short by up to 4.3e-4 of the radius (docs/12 `edge-on-arc-line-short`). Route evaluation: exact is more correct and does one quadratic solve and at most 2 evaluations, against the pin's 65.
+- `interior_line_indexes` (with the pin's `open_ends`): typed `InteriorError` (Tolerance, TooManyPieces past the pin's cap of 512, Near), an empty list for none. scx's decided `near` holds a point on a polynomial Bézier host; the pin's never does (a spline). A rational Bézier past degree 2 holds none, as at the pin.
+- `tidy_stretch`, `tidy_silhouette` on `Curve2`, `Segment`s back: a point piece (controls within `coincide`) dropped in a stretch; `flat_conic`; each piece as it is (`segment_of_curve`: a conic held by `Segment::rational`, a parabola as its cubic, a polynomial Bézier as line, cubic or Bézier, a rational quadratic Bézier as its conic; `TidyError::Unread(i)` otherwise); `round_conics`. `conic_spans` stays a separate call before the tidy (a `Curve2` holds no spline).
+- `round_conics` reads a held `Segment::Conic` by the pin's `as_arc` test (legs equal to 1e-9 of the controls' size, weight the chord-tangent cosine within 1e-9; `held_conic_arc`), run from its start with the sense it turns; ellipse arcs keep `exact_form(coincide)`.
+- `near_curve`, `meet_curves_at_shared_ends`: `near` and `meet_at_shared_ends` on `Curve2` as given (one snap rule, `snapper`, shared with the Segment form).
+
+**Kept from scx.** `near` decided on every kind (no 256/1024-chord sampling); `drop_coincident` in scx-hlr on `Curve2`; OTL1's exact outline cuts with the sampled arm only on freeform faces.
+
+**Tests.** Ported from the pin's `pieces.rs`: `a_conic_seen_edge_on_is_the_line_it_covers` (now also the exact reach), `a_line_across_the_inside_of_two_pieces_is_named` (plus a conic host and the 512 cap). New: `an_arc_seen_edge_on_past_its_extreme_reaches_it`, `tidy_reads_held_circular_conics_as_arcs_and_keeps_the_rest`, `curves_meet_at_shared_ends`. Already covered: `four_quarter_conics...`, `a_tiny_arc...`, `a_quarter_conic...`, `a_rational_spline_with_double_knots...`, `ends_within_the_gap...` (tidy), `lines_on_one_line_and_repeated_pieces_are_drawn_once` (scx-hlr `tests/outline.rs` on Curve2). Not portable: `arcs_over_opposite_parts_of_a_circle_are_both_kept` (a `Curve2` holds no arc; scx-hlr's `drop_coincident` sees conics only).
+
+**Adapter.** SolidCraft's projection route forwards to these (handed to the SolidCraft session).
+
+- mapping: solidcore::eval::outline::pieces::flat_conic -> scx_planar::tidy::flat_conic (whole); ::open_ends, ::interior_line_indexes -> scx_planar::tidy::interior_line_indexes (whole); ::round_conics -> scx_planar::tidy::round_conics (whole: + held conic test); solidcore_ops::outline::{tidy_stretch, tidy_silhouette, near, meet_at_shared_ends, interior_line_indexes} -> scx_planar::tidy::{tidy_stretch, tidy_silhouette, near_curve, meet_curves_at_shared_ends, interior_line_indexes} (whole).
+- retries: none. slow-downs: none (new calls; no existing scx caller changes route). sampled: none (the pin's sampled reach is replaced by the closed form). pin-shape: none. solidcore bugs: edge-on-arc-line-short (fixed in scx, not carried). forgone: none.
