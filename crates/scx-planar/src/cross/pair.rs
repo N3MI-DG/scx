@@ -633,6 +633,12 @@ fn run(
         }
     }
     let corners: Vec<[[f64; 2]; 2]> = meets.iter().map(|m| [m.a, m.b]).collect();
+    // tangent ends, each with the forms that clear the pairs beside it of other meets
+    let tangents: Vec<TangentEnd> = meets
+        .iter()
+        .filter(|m| m.multiplicity == 2)
+        .filter_map(|m| TangentEnd::new(a, b, m.a[0], m.b[0], m.at))
+        .collect();
     // 3. pairs of ranges
     let mut found: Vec<([Ivl; 2], [[f64; 2]; 2])> = Vec::new();
     let mut leaves: Vec<[[f64; 2]; 2]> = Vec::new();
@@ -653,6 +659,10 @@ fn run(
             });
         };
         if apart(&ba, &bb) {
+            continue;
+        }
+        if tangents.iter().any(|e| e.clears(&x)) {
+            // no meet but the tangent end, which step 1 gave
             continue;
         }
         let wide = [widened(x[0]), widened(x[1])];
@@ -740,6 +750,128 @@ fn run(
         overlaps,
         owed: None,
     })
+}
+
+/// One curve near an end shared with the other curve along one tangent, in the frame of
+/// that tangent `e` at the end `p`: with `u` the parameter from the end (`t`, or `1 - t` at
+/// `t = 1`), `D(u) = N(u) - p W(u)` has no constant term, its first-order term along `e`, so
+/// `e . D = u X(u)` and `e^perp . D = u^2 R(u)` (Bernstein coefficients deflated, exactly as
+/// `c_(i+1) n / (i + 1)` once and twice). A point of the curve at `u > 0` is then `x = u X / W`
+/// along `e` and `y = u^2 R / W` across it, and `y / x^2 = R W / X^2` wherever `X` is not 0.
+struct Local {
+    /// The end, 0 or 1.
+    end: f64,
+    /// `[R, X, 0]` over `u` in `[0, 1]`, of degree `n - 1` (`R` raised once).
+    rx: Vec<H>,
+    /// `[W, 0, 0]`, of degree `n`.
+    w: Vec<H>,
+}
+
+impl Local {
+    fn new(c: &Bz<'_>, end: f64, p: Point2, e: [Iv; 2]) -> Option<Self> {
+        let mut h = c.h.clone();
+        if end != 0.0 {
+            h.reverse();
+        }
+        let n = h.len().checked_sub(1).filter(|n| *n >= 1)?;
+        let (px, py) = (Iv::exact(p.x), Iv::exact(p.y));
+        let d: Vec<[Iv; 2]> = h
+            .iter()
+            .map(|q| [q[0] - px * q[2], q[1] - py * q[2]])
+            .collect();
+        let nf = n as f64;
+        // X_i = e . d_(i+1) n / (i + 1)
+        let x: Vec<Iv> = d
+            .iter()
+            .skip(1)
+            .enumerate()
+            .map(|(i, q)| (e[0] * q[0] + e[1] * q[1]) * Iv::exact(nf).div(Iv::exact((i + 1) as f64)))
+            .collect();
+        // R_i = e^perp . d_(i+2) n (n - 1) / ((i + 2) (i + 1)); the first-order term is along
+        // e exactly (the end's tangency is exact), so it is not read
+        let r: Vec<H> = if n == 1 {
+            vec![[Iv::exact(0.0); 3]]
+        } else {
+            let k = Iv::exact(nf) * Iv::exact(nf - 1.0);
+            let r: Vec<H> = d
+                .iter()
+                .skip(2)
+                .enumerate()
+                .map(|(i, q)| {
+                    let y = e[0] * q[1] - e[1] * q[0];
+                    let den = Iv::exact((i + 2) as f64) * Iv::exact((i + 1) as f64);
+                    [y * k.div(den), Iv::exact(0.0), Iv::exact(0.0)]
+                })
+                .collect();
+            elevate(&r)
+        };
+        let zero = Iv::exact(0.0);
+        let rx = r.iter().zip(&x).map(|(r, x)| [r[0], *x, zero]).collect();
+        let w = h.iter().map(|q| [q[2], zero, zero]).collect();
+        Some(Self { end, rx, w })
+    }
+
+    /// The hulls of `y / x^2` and of `X` over the curve's parameters `t` (`None` where `X`'s or
+    /// `W`'s hull holds 0).
+    fn over(&self, t: [f64; 2]) -> Option<(Iv, Iv)> {
+        let u = if self.end == 0.0 {
+            t
+        } else {
+            // outward: a wider range of u only adds points the curve does not have
+            [
+                (1.0 - t[1]).next_down().max(0.0),
+                (1.0 - t[0]).next_up().min(1.0),
+            ]
+        };
+        let (rx, _) = hull_of(&restrict(&self.rx, u[0], u[1]));
+        let (w, _) = hull_of(&restrict(&self.w, u[0], u[1]));
+        let (r, x, w) = (rx[0], rx[1], w[0]);
+        if w.0.lo <= 0.0 || (x.0.lo <= 0.0 && 0.0 <= x.0.hi) {
+            return None;
+        }
+        Some(((r * w).div(x * x), x))
+    }
+}
+
+/// An exact end meet where the two curves leave along one tangent (step 1, multiplicity 2),
+/// with each curve's [`Local`] form in one frame: a pair of ranges beside it holds no other
+/// meet when the two curves run away from the end on opposite sides along the tangent
+/// (`X`'s signs differ: a meet needs one `x`, and `x` is 0 only at the end), or on one side
+/// with `y / x^2` of disjoint hulls (a meet needs one `x` and one `y`). Where the curvatures
+/// differ the hulls part a few halvings from the end, so the pairs at the end stop there, not
+/// at the resolution.
+struct TangentEnd {
+    a: Local,
+    b: Local,
+}
+
+impl TangentEnd {
+    fn new(a: &Bz<'_>, b: &Bz<'_>, ea: f64, eb: f64, p: Point2) -> Option<Self> {
+        let next = |c: &Bz<'_>, e: f64| c.points_from(e).get(1).copied();
+        let (qa, qb) = (next(a, ea)?, next(b, eb)?);
+        // both first legs off the end, along one line (step 1's tangency)
+        if qa == p || qb == p || orient(p, qa, qb) != 0 {
+            return None;
+        }
+        let e = [Iv::exact(qa.x) - Iv::exact(p.x), Iv::exact(qa.y) - Iv::exact(p.y)];
+        Some(Self {
+            a: Local::new(a, ea, p, e)?,
+            b: Local::new(b, eb, p, e)?,
+        })
+    }
+
+    /// Whether the pair `x`, beside the end on either curve, holds no meet but the end.
+    fn clears(&self, x: &[[f64; 2]; 2]) -> bool {
+        let beside = |r: [f64; 2], e: f64| r[0] == e || r[1] == e;
+        if !beside(x[0], self.a.end) && !beside(x[1], self.b.end) {
+            return false;
+        }
+        let (Some((ka, xa)), Some((kb, xb))) = (self.a.over(x[0]), self.b.over(x[1])) else {
+            return false;
+        };
+        let positive = |x: Iv| x.0.lo > 0.0;
+        positive(xa) != positive(xb) || ka.0.hi < kb.0.lo || kb.0.hi < ka.0.lo
+    }
 }
 
 /// The exact meet of two ends that are one point `p`.
