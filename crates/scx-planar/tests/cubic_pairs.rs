@@ -18,7 +18,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath::hypot;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{CrossError, Crossings, Curve2, Pending, crossings, crossings_under};
+use scx_planar::{CrossError, Crossings, Curve2, Overlap, Pending, crossings, crossings_under};
 
 const RES: f64 = 1e-6;
 
@@ -281,15 +281,26 @@ fn the_pins_route_gives_the_same_meets_under_sample() {
             )
             .unwrap();
             assert_eq!(sampled.owed, Some(Owed::CrossPairSeeded), "{name}");
-            assert_eq!(sampled.meets.len(), proved.meets.len(), "{name}: {sampled:?} {proved:?}");
+            assert_eq!(
+                sampled.meets.len(),
+                proved.meets.len(),
+                "{name}: {sampled:?} {proved:?}"
+            );
             for (s, c) in sampled.meets.iter().zip(&proved.meets) {
                 assert!(dist(s.at, c.at) <= 2.0 * RES, "{name}: {s:?} {c:?}");
                 assert_eq!(s.multiplicity, c.multiplicity, "{name}: {s:?} {c:?}");
                 let near = |t: [f64; 2], r: [f64; 2]| r[0] - RES <= t[0] && t[1] <= r[1] + RES;
                 assert!(near(s.a, c.a) && near(s.b, c.b), "{name}: {s:?} {c:?}");
             }
-            assert_eq!(sampled.overlaps.len(), proved.overlaps.len(), "{name}");
-            for (s, c) in sampled.overlaps.iter().zip(&proved.overlaps) {
+            // the seeded search may hand one stretch back in touching pieces where the pin
+            // joins them (its merge_split_solutions); compared as joined
+            let joined = joined(&sampled.overlaps);
+            assert_eq!(
+                joined.len(),
+                proved.overlaps.len(),
+                "{name}: {sampled:?} {proved:?}"
+            );
+            for (s, c) in joined.iter().zip(&proved.overlaps) {
                 for (u, v) in s.a.iter().chain(&s.b).zip(c.a.iter().chain(&c.b)) {
                     assert!((u - v).abs() <= RES, "{name}: {s:?} {c:?}");
                 }
@@ -298,8 +309,29 @@ fn the_pins_route_gives_the_same_meets_under_sample() {
     }
 }
 
-/// The most ranges the pairs at a tangent end may take (set from the measured counts).
-const LIMIT: u64 = 100_000;
+/// `overlaps` with each run of touching pieces (the next starting where the last ends, on both
+/// curves) joined into one.
+fn joined(overlaps: &[Overlap]) -> Vec<Overlap> {
+    let mut sorted = overlaps.to_vec();
+    sorted.sort_by(|x, y| x.a[0].total_cmp(&y.a[0]));
+    let mut out: Vec<Overlap> = Vec::new();
+    for x in sorted {
+        match out.last_mut() {
+            Some(last)
+                if (last.a[1] - x.a[0]).abs() <= RES && (last.b[1] - x.b[0]).abs() <= RES =>
+            {
+                last.a[1] = x.a[1];
+                last.b[1] = x.b[1];
+            }
+            _ => out.push(x),
+        }
+    }
+    out
+}
+
+/// The most ranges the pairs at a tangent end may take: 89 (cup/steep) and 97 (halves) with
+/// the tangent-end clearing, 361 and 185 halving down to the resolution without it.
+const LIMIT: u64 = 150;
 
 #[test]
 fn the_pairs_at_a_tangent_end_stop_short_of_the_resolution() {

@@ -49,7 +49,11 @@ pub(super) fn run(
         curve: which,
         range: [0.0, 1.0],
     };
-    let (Some(ca), Some(cb), Some(whole)) = (nurbs(licence, a), nurbs(licence, b), Extent1d::new(0.0, 1.0)) else {
+    let (Some(ca), Some(cb), Some(whole)) = (
+        nurbs(licence, a),
+        nurbs(licence, b),
+        Extent1d::new(0.0, 1.0),
+    ) else {
         return Err(undecided);
     };
     let reach = res.zone().mm();
@@ -90,7 +94,7 @@ fn point_meet(_: &Licence<'_>, a: &Bz<'_>, b: &Bz<'_>, s: f64, t: f64, reach: f6
     }
     let (_, da) = point_and_slope(&a.h, s);
     let (_, db) = point_and_slope(&b.h, t);
-    let half = |d: scx_num::vector2d::Point2| reach / d.x.hypot(d.y);
+    let half = |d: scx_num::vector2d::Point2| reach / scx_num::fmath::hypot(d.x, d.y);
     let (ha, hb) = (half(da), half(db));
     let simple = ha.is_finite()
         && hb.is_finite()

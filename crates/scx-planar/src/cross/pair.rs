@@ -524,9 +524,7 @@ pub(super) fn pair(
         &mut (budget, stop),
         proofs,
         |(budget, stop), _| run(&a, &b, which, res.zone().mm(), budget, stop),
-        |(budget, stop), licence, proofs| {
-            sampled::run(licence, proofs, &a, &b, which, res, budget, stop)
-        },
+        |(bu, st), licence, mode| sampled::run(licence, mode, &a, &b, which, res, bu, st),
     )?;
     let mut owed = None;
     let mut out = decided.settle_with(|m| owed = Some(m.site().owed()));
@@ -787,7 +785,9 @@ impl Local {
             .iter()
             .skip(1)
             .enumerate()
-            .map(|(i, q)| (e[0] * q[0] + e[1] * q[1]) * Iv::exact(nf).div(Iv::exact((i + 1) as f64)))
+            .map(|(i, q)| {
+                (e[0] * q[0] + e[1] * q[1]) * Iv::exact(nf).div(Iv::exact((i + 1) as f64))
+            })
             .collect();
         // R_i = e^perp . d_(i+2) n (n - 1) / ((i + 2) (i + 1)); the first-order term is along
         // e exactly (the end's tangency is exact), so it is not read
@@ -855,7 +855,10 @@ impl TangentEnd {
         if qa == p || qb == p || orient(p, qa, qb) != 0 {
             return None;
         }
-        let e = [Iv::exact(qa.x) - Iv::exact(p.x), Iv::exact(qa.y) - Iv::exact(p.y)];
+        let e = [
+            Iv::exact(qa.x) - Iv::exact(p.x),
+            Iv::exact(qa.y) - Iv::exact(p.y),
+        ];
         Some(Self {
             a: Local::new(a, ea, p, e)?,
             b: Local::new(b, eb, p, e)?,
