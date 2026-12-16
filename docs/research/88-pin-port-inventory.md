@@ -134231,3 +134231,13 @@ and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sa
   under Sample only). sampled: `scx-offset/src/join.rs` pairs_asked, GateLiftSampled (65), prove+sample.
   pin-shape: none. solidcore bugs: none. forgone: none.
 - Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).
+
+## PF4974 as built (12-16, torus-notch-1)
+
+Pin #31092 (solidcraft#29694): the flat face of a half torus (R 30, r 8) with a diameter 1.9 notch 4 deep across its outer rim, moved by d. The pin's two commits: a reach bound at a plane, torus and quadric corner (`reach::corner`, `quadric::evaluate`'s torus arm), and an edge run across the seam of its closed section (`trim_extended_edge_ends`' `across_seam`, `restarted_curves`).
+
+- The reach arms are not needed: scx continues no analytic kept surface, so the corner has nothing to bound.
+- `restarted_curves` was already ported (`scx_local::replace::restarted`, PF4887).
+- What scx lacked: for d > 0 the torus/notch edge's traced curve ended at the old face (z = 0), and the edge took it clamped to its new ends (a 0.01-0.07 uv gap, `Pcurves(LoopOpen)`). Now a kept edge between two kept faces whose NURBS curve lies farther than the section tolerance from a moved end is met again over the work box (`Work::falls_short`, then `edge_section` as for a changed edge), as the pin mates an extended edge on its extended faces' section (`mate_edges`). The torus's seam splits the new section's loop into two pieces, both ends on one; `Work::across_joint` now joins the pieces round from that piece back into it, and the edge's run reads the closed curve across its closure (`restarted`).
+- Edges whose curve reaches both ends keep their run as before; the test costs one foot per moved end of a kept NURBS edge, the one `Work::edge` reads again (cached in `Feet`).
+- Test: `probe_offset_cases::offset_face_moves_a_half_torus_flat_face_with_a_notch_across_its_rim` (the pin's own six moves, volumes to 1e-9, one shell, Full-clean) is un-ignored and reads every move.

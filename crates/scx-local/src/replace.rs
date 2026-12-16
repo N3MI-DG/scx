@@ -5094,9 +5094,7 @@ impl Work<'_, '_> {
             let Some(&p) = vertices.get(&v) else {
                 continue;
             };
-            let found = self
-                .feet
-                .invert(curve, p, None, self.budget, self.stop)?;
+            let found = self.feet.invert(curve, p, None, self.budget, self.stop)?;
             if found.foot().distance > self.tol {
                 return Ok(true);
             }
