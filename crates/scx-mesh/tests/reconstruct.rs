@@ -456,7 +456,7 @@ fn assert_faceted(soup: &[[Point3; 3]], truth: f64, faces: Option<usize>) -> Rec
 /// The hole's flats lie 1.02 cos 15 deg = 0.98524 from the centre, 0.0148 inside the walls,
 /// and its fitted circle crosses them, so it is no extrusion. Cut at the flats as shoulders,
 /// the corner slabs end on a slanted cut ([`NotParts::SlantedCut`]) and are not prisms: the
-/// mesh is faceted, its flats exactly, volume (4 - 6 x 1.02^2 sin 30 deg) x 3.
+/// mesh is faceted, its flats exactly, 18 faces, volume (4 - 6 x 1.02^2 sin 30 deg) x 3.
 #[test]
 fn a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets() {
     let corner = |i: usize| {
@@ -480,10 +480,9 @@ fn a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets() {
     );
     proven(&r);
     assert_sound(&r, &mesh);
-    // The 16 walls are one face each; each cap's annulus can come out as two faces (the
-    // growth's no-pinch rule meets itself round the annulus, PF4610 note), so 18 to 20.
-    let faces = r.body.faces().len();
-    assert!((18..=20).contains(&faces), "{faces} faces");
+    // The 16 walls and each cap's annulus are one face each, as the pin groups them
+    // (PF4704): 18.
+    assert_eq!(r.body.faces().len(), 18);
     let truth = (4.0 - 6.0 * 1.02 * 1.02 * sin(PI / 6.0)) * 3.0;
     let v = faceted_volume(&r.body).unwrap();
     assert!(

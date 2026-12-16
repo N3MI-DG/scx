@@ -103,9 +103,11 @@ use crate::replace::{NewCurve, Work};
 
 mod chain;
 mod itself;
+mod past_opening;
 mod plane_itself;
 
 pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
+pub use past_opening::cut_past_opening;
 pub use plane_itself::{Cavity, resolve_plane_loops_crossing_themselves};
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.

@@ -478,6 +478,115 @@ fn kept_cells_give_the_same_answer_work_and_cut() {
     }
 }
 
+/// PF4814: the Boolean's crossing ask with kept cells ([`super::intersect_crossing_kept`])
+/// gives the bits, the work, the mark and the cut of [`super::intersect_crossing_under`]
+/// under each mode: each marched pair, also moved far off (into a local frame), asked twice in
+/// both orders on one store, the later asks reading what the first kept.
+#[test]
+fn kept_crossing_asks_give_the_same_answer_work_mark_and_cut() {
+    use scx_num::cert::Proofs;
+    let far = scx_num::math::Affine::translation(Vec3::new(4.0e5, -3.0e5, 2.5e5));
+    let bits = |t: &Traced| {
+        points(t)
+            .iter()
+            .flat_map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .collect::<Vec<_>>()
+    };
+    let gaps = [Length::ZERO; 2];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for pair in marched_pairs().into_iter().flat_map(|p| {
+            let moved = p.clone().map(|(s, e)| (s.transformed(&far).unwrap().0, e));
+            [p, moved]
+        }) {
+            let [(a, ae), (b, be)] = &pair;
+            let mut kept = super::KeptCells::new();
+            for _ in 0..2 {
+                for [(x, xe), (y, ye)] in [[(a, ae), (b, be)], [(b, be), (a, ae)]] {
+                    let mut plain = Budget::unlimited();
+                    let want = super::intersect_crossing_under(
+                        x,
+                        xe,
+                        y,
+                        ye,
+                        acc(),
+                        gaps,
+                        &[],
+                        res(),
+                        zone(),
+                        false,
+                        proofs,
+                        &mut plain,
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    let mut used = Budget::unlimited();
+                    let got = super::intersect_crossing_kept(
+                        x,
+                        xe,
+                        y,
+                        ye,
+                        acc(),
+                        gaps,
+                        &[],
+                        res(),
+                        zone(),
+                        false,
+                        proofs,
+                        &mut kept,
+                        &mut used,
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    assert_eq!(got.is_sampled(), want.is_sampled());
+                    let ((got, got_owed), (want, want_owed)) =
+                        (got.settle_with(|_| {}), want.settle_with(|_| {}));
+                    assert_eq!(bits(&got), bits(&want));
+                    assert_eq!((got.owed, got_owed), (want.owed, want_owed));
+                    assert_eq!(used.used(), plain.used());
+                    // One unit short: cut where the plain ask is cut.
+                    let short = plain.used() - 1;
+                    let (mut b0, mut b1) = (Budget::new(short), Budget::new(short));
+                    let alone = super::intersect_crossing_under(
+                        x,
+                        xe,
+                        y,
+                        ye,
+                        acc(),
+                        gaps,
+                        &[],
+                        res(),
+                        zone(),
+                        false,
+                        proofs,
+                        &mut b0,
+                        &Stop::new(),
+                    );
+                    let with = super::intersect_crossing_kept(
+                        x,
+                        xe,
+                        y,
+                        ye,
+                        acc(),
+                        gaps,
+                        &[],
+                        res(),
+                        zone(),
+                        false,
+                        proofs,
+                        &mut kept,
+                        &mut b1,
+                        &Stop::new(),
+                    );
+                    assert_eq!(format!("{:?}", with.err()), format!("{:?}", alone.err()));
+                    assert_eq!(b1.used(), b0.used());
+                }
+            }
+            // One entry a surface: each is asked over one extent, in one frame.
+            assert_eq!(kept.len(), 2, "{proofs:?}");
+        }
+    }
+}
+
 /// PF3625: each surface moved into the pair's local frame is kept with the store and read
 /// again by the pair's later asks in that frame, and each NURBS side's window moved onto its
 /// knots likewise; the answer is the bits of [`intersect`] at every ask. Each marched pair

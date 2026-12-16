@@ -2742,8 +2742,11 @@ fn conic_copy(
 /// (a rim cut across the face): the height's root for a generator steeper than it is wide,
 /// else the radius's two roots. For a NURBS generator of degree 2 at most (the exact spline
 /// of a parabola or hyperbola profile, `scx_step`'s open conics) the height's roots in
-/// closed form, span by span ([`span_heights`]). A conic's or a higher-degree generator's
-/// rims inside the range have no closed root here. The caller checks each candidate's point.
+/// closed form, span by span ([`span_heights`]). For a conic generator `g + a cos t + b sin
+/// t` (its `v` the turn parameter of `t`) the height's roots, `A cos t + B sin t = C`, each
+/// at the turns that fall in the range (row PF4749: a spindle torus's apple, its rim at the
+/// top of its tube, where the two roots meet). A higher-degree generator's rims inside the
+/// range have no closed root here. The caller checks each candidate's point.
 fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
     let range = r.range();
     let mut out = vec![range.min(), range.max()];
@@ -2757,7 +2760,11 @@ fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
             out.extend(span_heights(&n, h + o.to_vec().dot(z), z));
             return out;
         }
-        Generator::Conic { .. } | Generator::Meridian { .. } => return out,
+        Generator::Conic { origin, a, b } => {
+            out.extend(conic_heights(range, (origin - o, a, b), h, z));
+            return out;
+        }
+        Generator::Meridian { .. } => return out,
     };
     let w0 = g - o;
     let (dz, dr) = (d.dot(z), d - z * d.dot(z));
@@ -2775,6 +2782,34 @@ fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
         if disc >= 0.0 {
             let q = disc.sqrt();
             out.extend([(-b - q) / a, (-b + q) / a]);
+        }
+    }
+    out
+}
+
+/// The turn parameters in `range` where the conic `w + a cos t + b sin t` (`w` from the
+/// axis's origin) is at height `h` along `z`: `t = atan2(B, A) +- acos(C / R)` for `A = a.z`,
+/// `B = b.z`, `C = h - w.z`, `R = hypot(A, B)`, each moved by whole turns into the range. A
+/// height past the conic's top or bottom by its rounding (`1e-12` of `R`) is taken at it.
+fn conic_heights(range: Extent1d, (w, a, b): (Vec3, Vec3, Vec3), h: f64, z: Vec3) -> Vec<f64> {
+    let (ca, cb, cc) = (a.dot(z), b.dot(z), h - w.dot(z));
+    let big = fmath::hypot(ca, cb);
+    if !(big.is_finite() && big > 0.0) {
+        return Vec::new();
+    }
+    let q = cc / big;
+    if q.is_nan() || q.abs() > 1.0 + 1e-12 {
+        return Vec::new();
+    }
+    let (mid, half) = (fmath::atan2(cb, ca), fmath::acos(q.clamp(-1.0, 1.0)));
+    let reach = 1e-9 * (range.max() - range.min());
+    let mut out = Vec::new();
+    for t in [mid - half, mid + half] {
+        for k in -2..=2 {
+            let v = TURN.parameter(t + f64::from(k) * TAU);
+            if (range.min() - reach..=range.max() + reach).contains(&v) {
+                out.push(v);
+            }
         }
     }
     out
@@ -3797,6 +3832,37 @@ mod tests {
             }
         }
         assert_eq!(n, 512);
+    }
+
+    /// Row PF4749: the rim at the top of a spindle torus's apple (major 2, minor 3: the
+    /// circle of radius 2 at height 3, where the tube's two height roots meet) and a rim
+    /// below it (two roots) have closed-form pcurves on the apple's revolution of a conic,
+    /// and each lifts onto its circle.
+    #[test]
+    fn a_spindle_apples_rims_have_closed_form_pcurves() {
+        let f = Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::X,
+        )
+        .unwrap();
+        let part = crate::SpindlePart::new(&f, mm(2.0), mm(3.0), crate::TorusPart::Apple).unwrap();
+        let surface = Surface::Procedural(Arc::new(part.surface().clone()));
+        for (h, sense) in [
+            (3.0, Sense::Forward),
+            (3.0, Sense::Reversed),
+            (1.5, Sense::Forward),
+        ] {
+            let rho = 2.0 + (9.0_f64 - h * h).sqrt();
+            let at = Frame::new(f.origin() + Vec3::Z * h, Vec3::Z, Vec3::X).unwrap();
+            let c = Curve::Circle(Circle::new(at, mm(rho), sense).unwrap());
+            let over = Extent1d::new(0.2, 1.3).unwrap();
+            let pc = pcurve_of(&c, &surface, over, res(1e-9)).unwrap();
+            for t in [0.2, 0.7, 1.3] {
+                let gap = surface.point(pc.point(t)).distance(c.point(t));
+                assert!(gap < 1e-9, "h {h} t {t}: gap {gap}");
+            }
+        }
     }
 
     /// A circle about the axis of each surface of revolution, each sense of circle and

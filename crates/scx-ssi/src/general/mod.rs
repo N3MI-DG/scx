@@ -584,6 +584,7 @@ pub fn intersect_crossing(
         crossings,
         (res, within),
         sampled,
+        None,
         Rule::CERTIFIED,
         budget,
         stop,
@@ -627,6 +628,7 @@ pub fn intersect_crossing_under(
             crossings,
             (res, within),
             sampled,
+            None,
             rule,
             budget,
             stop,
@@ -636,20 +638,71 @@ pub fn intersect_crossing_under(
     march_cert(proofs, budget, ask)
 }
 
+/// [`intersect_crossing_under`], each surface's cells over its extent, their box tree, its
+/// extent on its knots and its move into the pair's frame kept in `kept` for the caller's
+/// later pairs on the same surface over the same extent, and taken from it where an earlier
+/// pair kept them (row PF4814: a Boolean's face-face stage asks each face in many pairs; the
+/// pin keeps one cache a face for the whole stage, `solve_with_face_caches`). What is kept
+/// depends on the surface, the extent and the frame alone, so the answer is the same bits as
+/// [`intersect_crossing_under`]'s, its work charged to `budget` alike, unit for unit
+/// ([`intersect_kept`]). `kept`'s own march is not read: the march is `proofs`'.
+///
+/// # Errors
+///
+/// As [`intersect_crossing_under`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_crossing_kept<'s>(
+    a: &'s Surface,
+    ae: &Extent2d,
+    b: &'s Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: [Length; 2],
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    proofs: Proofs,
+    kept: &mut KeptCells<'s>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<(Traced, Option<Owed>)>, Refusal> {
+    let ask = |rule: Rule, (budget, store): &mut (&mut Budget, &mut CellStore)| {
+        crossing_by(
+            [a, b],
+            [ae, be],
+            acc,
+            gaps,
+            crossings,
+            (res, within),
+            sampled,
+            Some(&mut **store),
+            rule,
+            budget,
+            stop,
+        )
+        .map_err(Refusal::from)
+    };
+    march_cert(proofs, &mut (budget, &mut kept.store), ask)
+}
+
 /// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`
 /// with the certified march under [`Proofs::Prove`] and [`Proofs::Defer`], with the pin's span
 /// test under [`Proofs::Sample`] ([`sampled::march_spans`]), the answer marked so.
-fn march_cert<T>(
+///
+/// `cx` is what the arm that runs reads besides the rule: the budget, and the kept cells where
+/// the caller keeps them ([`intersect_crossing_kept`]).
+fn march_cert<C, T>(
     proofs: Proofs,
-    budget: &mut Budget,
-    ask: impl Fn(Rule, &mut Budget) -> Result<T, Refusal>,
+    cx: &mut C,
+    ask: impl Fn(Rule, &mut C) -> Result<T, Refusal>,
 ) -> Result<Decision<T>, Refusal> {
     proofs.fork_decision(
         DecisionSite::MarchCert,
-        budget,
+        cx,
         (),
-        |budget, ()| ask(Rule::CERTIFIED.under(proofs), budget),
-        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule.under(proofs), budget)),
+        |cx, ()| ask(Rule::CERTIFIED.under(proofs), cx),
+        |cx, lic, ()| sampled::march_spans(lic, |rule| ask(rule.under(proofs), cx)),
     )
 }
 
@@ -663,6 +716,7 @@ fn crossing_by(
     crossings: &[RimCrossing],
     (res, within): (Resolution, Length),
     sampled: bool,
+    store: Option<&mut CellStore>,
     rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
@@ -670,7 +724,7 @@ fn crossing_by(
     let gaps = gaps.map(Length::mm);
     let gaps = gaps.iter().any(|g| *g != 0.0).then_some(gaps);
     moved(
-        a, ae, b, be, acc, gaps, crossings, res, within, sampled, false, None, rule, budget, stop,
+        a, ae, b, be, acc, gaps, crossings, res, within, sampled, false, store, rule, budget, stop,
     )
 }
 
