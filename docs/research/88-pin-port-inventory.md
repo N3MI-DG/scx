@@ -130018,3 +130018,24 @@ Hand-back lines:
 - New entry `scx_make::revolve_sheet_joined(region, joins, frame, turn, cx)`: the walls `revolve_joined` makes, as a sheet (arcs as given, joins honoured). `revolve_sheet` is unchanged; both go through one private `region_sheet`.
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## sc911-surfb port slice 1 as built (12-16, area-sc911-surfb-1): boundary surfaces refuse missing curves first, and cornered curves (PF4615)
+
+**Pin route.** `solidcore-ops` `network::boundary_surface` builds the network (`nurbs::network`) before it reads the built face for flat corners, so curves that miss are refused as `Miss` ("don't meet") even where a flat corner would also be found. Its `fit_direction` breaks at a curve joint turning by more than `TANGENT_TOL` (0.0175 rad); a joint not at a crossing that its fit cannot meet within the fit tolerance refuses the network as `NotFitted`, naming the curve's `sharpest_joint` (point and angle).
+
+**Port.** `scx_surfacing::bridge::boundary_surface`:
+- For a network of two curves each way, the flat-corner route now runs only when the loop closes (`loop_runs`); otherwise the Coons patch's `PatchRefusal::Gap` is read back as `BridgeError::Miss { a, b, gap }`, naming the curves either side of the join that misses.
+- `refuse_corners`: a loft curve, or a curve of a network of two each way (which meets the others only at its ends), whose NURBS form has a full-multiplicity inner knot where the one-sided tangents turn by more than `CORNER_TURN` (= the pin's `TANGENT_TOL`) is refused as `BridgeError::Corner { curve, at, turn }` at its sharpest such joint. Gordon networks (more curves) are unchanged: their joints may sit at crossings, which the pin allows.
+- scx builds such a curve exactly, so the skin had a crease along the joint's iso line, which scx's own check flags (`SurfaceFlaw Crease`, `CurveShape Kink`); the pin refuses it.
+
+**Difference from the pin.** The pin's fit can fit a kink up to about 1.3 times `TANGENT_TOL` inside the network (and larger ones in the first spans from an end) smoothly, building an approximating surface; scx refuses every joint past `TANGENT_TOL`. Between 1.0 and about 1.3 degrees the pin builds and scx refuses (the pin's test `a_corner_that_misses_only_at_a_midpoint_is_split`, 1.01 degrees). Recorded as forgone below.
+
+Tests (crates/scx-surfacing/tests/sc_g19_network.rs): `a_network_whose_curves_miss_is_refused_as_missing_before_its_corners` (SolidCraft's [148] case), `a_curve_with_a_corner_is_refused_naming_the_corner` ([146], also as a side of a 2x2 network), `a_chain_turning_less_than_the_corner_limit_lofts` (0.5 degrees), `a_strength_past_the_fold_names_the_largest_that_fits` ([59] kernel side: largest in (1.9, 2], 1.5 and the y = 3 line build). bridge.rs `a_side_of_several_edges_is_one_curve` now expects the 90-degree L chain to be refused at (10, 0, 10).
+
+**Costs.** Added work per call: one breakpoint scan of each loft / 2x2 curve's knots and two first-order jets per full-multiplicity inner knot; for a 2x2 network one `loop_runs` over the four sides (which the Coons patch then repeats). No loops over samples; not measured (no case in the corpus has more than a few joints).
+- retries: none.
+- slow-downs: none beyond the added work above.
+- sampled: none.
+- pin-shape: none.
+- forgone: kinks between `TANGENT_TOL` and about 1.3 times it that the pin's fit smooths over are refused (the pin builds an approximation; scx would need the pin's kink-fitting fit route).
+- solidcore bugs: none.

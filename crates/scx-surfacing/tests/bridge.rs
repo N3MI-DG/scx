@@ -852,10 +852,11 @@ fn curves_in_one_direction_are_skinned() {
 #[test]
 fn a_side_of_several_edges_is_one_curve() {
     // The top-front edge and the front-right upright of two slabs 20 apart in x, each pair an
-    // L (0,0,10) - (10,0,10) - (10,0,0) of two edges, lofted: the skin is ruled between the
-    // two Ls, each point moving by (20, 0, 0). A piece along x adds nothing (its tangent is
-    // along the move), the upright adds |(0, 0, -1) x (20, 0, 0)| = 20 a mm over 10 mm: 200. The
-    // joint of the L is the middle of the chain's parameter.
+    // L (0,0,10) - (10,0,10) - (10,0,0) of two edges, chained into one curve each. The chain
+    // is one curve: its joint is the middle of its parameter, at the L's corner. The L turns by
+    // 90 degrees there, so the loft is refused naming that corner (the pin's fit refuses it,
+    // `NotFitted` naming the joint; built through, the skin would crease along the joint's iso
+    // line, PF4615).
     let (a, b) = (slab(0.0, 10.0), slab(20.0, 10.0));
     let l_a = chain_of(
         &a,
@@ -871,12 +872,13 @@ fn a_side_of_several_edges_is_one_curve() {
             edge_at(&b, p(30.0, 0.0, 5.0)),
         ],
     );
-    let out = surface(&[l_a, l_b], &[]).unwrap();
-    near(area_of(&out.body), 200.0, 1e-9);
-    at_point(on(&out, 0.0, 0.0), 0.0, 0.0, 10.0, 1e-9);
-    at_point(on(&out, 0.5, 0.0), 10.0, 0.0, 10.0, 1e-9);
-    at_point(on(&out, 1.0, 0.0), 10.0, 0.0, 0.0, 1e-9);
-    at_point(on(&out, 0.5, 1.0), 30.0, 0.0, 10.0, 1e-9);
+    let e = surface(&[l_a, l_b], &[]).map(|m| m.faces).unwrap_err();
+    let BridgeError::Corner { curve, at, turn } = e else {
+        panic!("not a corner: {e:?}");
+    };
+    assert_eq!(curve, 0);
+    at_point(at, 10.0, 0.0, 10.0, 1e-9);
+    near(turn, core::f64::consts::FRAC_PI_2, 1e-12);
 }
 
 #[test]
