@@ -130401,5 +130401,11 @@ Tests: scx-blend `apex_round_past_rim::the_apex_round_fills_the_tip_under_the_to
 
 **Differs from the pin.** The one arc is swept by `scx_make::sweep`'s own walls, not a revolve: the same faces (4 for the ring), named by the sweep's roles.
 
-**Tests.** `sc_b13::sweep::a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` now checks the four quarters and SolidCraft's two-arc split at scales 1 and 10 and three starts: clean, Pappus volume, 4 faces, 8 edges, 4 vertices, a vertex where the profile stands.
+**Tests.** `sc_b13::sweep::a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` now checks the four quarters and SolidCraft's two-arc split at scales 1 and 10 and three starts: clean, Pappus volume, 4 faces, 6 edges, 4 vertices, a vertex where the profile stands.
+
+**Fix round (sc911-sweep-2).** The first CI run failed 4 scx-make tests:
+- The gap was the zone. Read as one arc about the first's axis, a half turn whose axis is half a zone off put a far-reaching profile's end corners 2.75 zones off the path (`sweep::a_half_turn_off_the_first_arc_s_axis_by_most_of_the_zone_keeps_its_end_cap_on_the_path`). The pin reads `path_as_arc` in `sweep_placed` with its `PATH.gap`, 1e-9, not a zone, so `plain_turn` now uses that constant (`ARC_PATH_GAP`). Arcs further apart stay a run of arcs (`walls::one_axis_run`), as on main.
+- The walls were named only once, for the one arc. Every piece of the path now names the one arc's walls, as a run of collinear lines names its one wall. `sweep::two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides` (one entry for each piece) passes unchanged.
+- `sweep::a_bar_across_a_circle_path_through_its_centre_is_a_cylinder`: the two halves now give the 3 faces of the whole turn, not 6, and each wall is named by both halves. The pin gives the same: its `sweep_placed` reads the halves with `path_as_arc` and makes the one rotational sweep it makes for the whole circle.
+- The new test expected 8 edges. The ring is 4 faces, 4 vertices and 6 edges: 4 circles, plus a seam line on each cylinder. A flat ring is bounded by its two circles and has no seam, and `V - E + F - (L - F) = 0` (genus 1). This is the same body scx sweeps along the one whole arc. SolidCraft's test reads 8 on the pin, whose flat rings carry a seam too; that goes to the peer as a test expectation, like [100]'s ring with no seam edge.
 - retries: none. slow-downs: none (one pass over the pieces before the sweep; fewer walls after). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.

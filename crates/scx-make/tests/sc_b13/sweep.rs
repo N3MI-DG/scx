@@ -152,8 +152,12 @@ fn a_sweep_round_a_closed_path_starts_where_the_profile_is() {
 /// as the one arc it lies on, and along the two pieces SolidCraft on scx reads the rim as
 /// (scx's circle edge is one arc from 0 degrees, split where the profile stands: the turn
 /// from there round to 0, then the turn from 0 to there), a ring of two cylinders and two
-/// flat rings: 4 faces, 8 edges, 4 vertices, a vertex where the profile stands (the pin's
-/// arc route, `sweep_placed`'s `path_as_arc`, PF3060 and PF4612).
+/// flat rings, as along the one arc (the pin's arc route, `sweep_placed`'s `path_as_arc`,
+/// PF3060 and PF4612): 4 faces; 4 vertices, the profile's corners where it stands; 6 edges,
+/// the 4 circles those corners sweep and a seam line on each cylinder (a flat ring is
+/// bounded by its two circles, with no seam), `V - E + F - (L - F) = 4 - 6 + 4 - 2 = 0`
+/// for the one ring (genus 1). SolidCraft's test reads 8 edges on the pin, whose flat
+/// rings carry a seam line too.
 #[test]
 fn a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds() {
     for s in [1.0, 10.0] {
@@ -201,7 +205,7 @@ fn a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds() {
                     volume(&b)
                 );
                 let counts = (b.faces().len(), b.edges().len(), b.vertices().len());
-                assert_eq!(counts, (4, 8, 4), "x{s} at {k}, {what}");
+                assert_eq!(counts, (4, 6, 4), "x{s} at {k}, {what}");
                 let near = 1e-9 * 60.0 * s;
                 assert!(
                     b.vertices().any(|v| v.point().distance(at) <= near),
