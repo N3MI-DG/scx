@@ -108,6 +108,33 @@ fn a_tube_hides_exactly_the_points_within_its_radius_of_the_spine_seen_from_abov
     }
 }
 
+/// docs/12 `torus-edge-on-views-left-uncertain` (row PF4711): the torus R 4 r 1 seen along X
+/// (where the pin, a10f65bfd5, leaves 14 pieces uncertain) and along Y (4 uncertain) is decided
+/// everywhere: no span of its drawing is uncertain, and something of it is hidden.
+#[test]
+fn a_torus_seen_across_its_axis_has_no_uncertain_span() {
+    let doc = Document::default();
+    let t = torus(&Frame::WORLD, mm(4.0), mm(1.0), &doc).unwrap().body;
+    let bodies = [(&t, Frame::WORLD)];
+    for d in [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)] {
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let scene = prepare(&bodies, &mut cx).unwrap();
+        let drawing = scene.hidden_lines(&view(d), &mut cx).unwrap();
+        let spans = || drawing.lines.iter().flat_map(|l| l.spans.iter());
+        assert!(
+            spans().all(|s| !matches!(s.visibility, Visibility::Uncertain)),
+            "{d:?}: {drawing:?}"
+        );
+        assert!(
+            spans().any(|s| matches!(s.visibility, Visibility::Hidden { .. })),
+            "{d:?}"
+        );
+    }
+}
+
 // ---- torus silhouettes -----------------------------------------------------------------------------
 
 fn contour_points(body: &Brep, w: &View) -> Vec<Point3> {
