@@ -23,9 +23,9 @@ use super::hermite::{Hermite, add, bezier, end_derivatives, hermite, hermite_net
 use super::join::{Edge, facing_against, outer_tangency, tangency};
 use super::on_curved::{off_apex, tangent_field, twist_on};
 use super::{
-    CurvatureJump, CurvedFaces, H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, Neighbour,
-    OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces,
-    defect, held, lift, looped, project, side_bound, target, unit, worse,
+    ArcForm, CurvatureJump, CurvedFaces, H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces,
+    Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency,
+    TangentFaces, defect, held, lift, looped, project, side_bound, target, unit, worse,
 };
 use crate::Made;
 use crate::error::{Defect, MakeError};
@@ -321,7 +321,7 @@ fn build(
         return Err(PatchError::Refused(PatchRefusal::Count { given: n }));
     }
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone)?;
+    let work = looped(sides, zone, ArcForm::Exact)?;
     // a cone has no normal at its apex: a side beside one is held off it
     if let Some(nbs) = neighbours {
         for (j, (side, nb)) in work.iter().zip(nbs).enumerate() {

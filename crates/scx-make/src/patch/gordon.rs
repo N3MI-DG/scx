@@ -104,8 +104,8 @@ use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
 use super::monotone::Monotone;
 use super::weighted::{self, Weighted};
 use super::{
-    H, PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect, form_of, from_net, held,
-    homogeneous, lift, project, target, unit, worse,
+    ArcForm, H, PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect, form_of, from_net,
+    held, homogeneous, lift, project, target, unit, worse,
 };
 use crate::Made;
 use crate::blend::EndOrder;
@@ -286,12 +286,12 @@ fn lone(
     let id = |k: usize| if swapped { k + 1 } else { k };
     let one_id = if swapped { 0 } else { m };
     let pair = |k: usize| if swapped { (0, k) } else { (k, 0) };
-    let across = form_of(one_id, one, zone, false)?;
+    let across = form_of(one_id, one, zone, false, ArcForm::Exact)?;
     // Each section turned to run as the one before (`loft_strands`' rule): one crossing gives
     // no direction.
     let mut forms: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
     for (k, side) in sections.iter().enumerate() {
-        let mut form = form_of(id(k), side, zone, false)?;
+        let mut form = form_of(id(k), side, zone, false, ArcForm::Exact)?;
         if let Some(before) = forms.last() {
             let [a0, a1] = super::ends(before)?;
             let [b0, b1] = super::ends(&form)?;
@@ -792,11 +792,11 @@ fn network_of(
     let accuracy = target(doc)?;
     let mut cu = Vec::with_capacity(m);
     for (k, s) in us.iter().enumerate() {
-        cu.push(form_of(k, s, zone, true)?);
+        cu.push(form_of(k, s, zone, true, ArcForm::Exact)?);
     }
     let mut dv = Vec::with_capacity(n);
     for (l, s) in vs.iter().enumerate() {
-        dv.push(form_of(m + l, s, zone, true)?);
+        dv.push(form_of(m + l, s, zone, true, ArcForm::Exact)?);
     }
     Ok((network(cu, dv, zone, budget, stop)?, accuracy))
 }
@@ -1011,7 +1011,7 @@ pub(super) fn loft_strands(
     let zone = doc.resolution().zone().mm();
     let mut rails: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
     for (k, side) in sides.iter().enumerate() {
-        let mut form = form_of(k, side, zone, false)?;
+        let mut form = form_of(k, side, zone, false, ArcForm::Exact)?;
         if let Some(before) = rails.last() {
             let [a0, a1] = super::ends(before)?;
             let [b0, b1] = super::ends(&form)?;
