@@ -29,7 +29,7 @@
 //! counter-clockwise in uv.
 
 use core::f64::consts::TAU;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Removal, Removed};
 use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, FaceId, VertexId};
@@ -39,7 +39,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -79,7 +79,12 @@ pub enum Bound {
 ///   segment, an arc only), or that lies on a pole; [`Unsupported::ObliqueTrim`] for a NURBS
 ///   surface's oblique segment whose restriction cannot be formed.
 /// - [`Refusal::SideTooShort`] for a box or region on a plane, cylinder, cone, sphere or
-///   torus with a side no longer than the resolution's zone (PF2810).
+///   torus thinner than the resolution across (PF2810): fewer than two of a loop's sides
+///   longer than the zone, two whose middles lie within it, or a run of short sides whose
+///   ends spread past it; and for a box at a seam or a pole with a side no longer than the
+///   zone. A side of a region, or of a box clear of seams and poles, no longer than the zone
+///   among longer ones is left out, its ends made one vertex, and the body records it
+///   ([`Removal::Collapsed`], warned as `FeatureRemoved`; PF4835).
 /// - [`Refusal::Resolution`] and the region's other refusals, as for [`sheet`].
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<FaceId>, MakeError> {
@@ -306,8 +311,8 @@ impl Shape {
         }
     }
 
-    /// The edge along `v = v` over `u` from `u[0]` to `u[1]`, from `ends[0]` to `ends[1]`:
-    /// a line on a plane, a circle about the axis elsewhere.
+    /// The edge along `v = v` over `u` from `u[0]` to `u[1]`, from `ends[0]` to `ends[1]`
+    /// ([`Self::v_curve`]).
     fn v_line(
         &self,
         surface: &Surface,
@@ -316,26 +321,12 @@ impl Shape {
         u: [f64; 2],
         ends: [VertexId; 2],
     ) -> Result<EdgeId, MakeError> {
-        let Some((height, radius)) = self.ring(v) else {
-            return straight(
-                surface,
-                asm,
-                [Point2::new(u[0], v), Point2::new(u[1], v)],
-                ends,
-            );
-        };
-        let centre = self.frame.origin() + self.z * height;
-        let frame = Frame::new(centre, *self.frame.z(), self.dir(u[0]))
-            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-        let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
-        let sweep = self.angle_u(u[1]) - self.angle_u(u[0]);
-        let interval = Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
-        side(asm, Curve::Circle(circle), interval, ends)
+        let (curve, interval) = self.v_curve(surface, v, u)?;
+        side(asm, curve, interval, ends)
     }
 
-    /// The edge along `u = u` over `v` from `v[0]` to `v[1]`, from `ends[0]` to `ends[1]`:
-    /// a line on a plane, cylinder or cone, a circle through the poles' axis on a sphere
-    /// or about the tube's centre on a torus.
+    /// The edge along `u = u` over `v` from `v[0]` to `v[1]`, from `ends[0]` to `ends[1]`
+    /// ([`Self::u_curve`]).
     fn u_line(
         &self,
         surface: &Surface,
@@ -344,6 +335,39 @@ impl Shape {
         v: [f64; 2],
         ends: [VertexId; 2],
     ) -> Result<EdgeId, MakeError> {
+        let (curve, interval) = self.u_curve(surface, u, v)?;
+        side(asm, curve, interval, ends)
+    }
+
+    /// The curve along `v = v` over `u` from `u[0]` to `u[1]`, and its interval: a line on a
+    /// plane, a circle about the axis elsewhere.
+    fn v_curve(
+        &self,
+        surface: &Surface,
+        v: f64,
+        u: [f64; 2],
+    ) -> Result<(Curve, Extent1d), MakeError> {
+        let Some((height, radius)) = self.ring(v) else {
+            return straight(surface, [Point2::new(u[0], v), Point2::new(u[1], v)]);
+        };
+        let centre = self.frame.origin() + self.z * height;
+        let frame = Frame::new(centre, *self.frame.z(), self.dir(u[0]))
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
+        let sweep = self.angle_u(u[1]) - self.angle_u(u[0]);
+        let interval = Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
+        Ok((Curve::Circle(circle), interval))
+    }
+
+    /// The curve along `u = u` over `v` from `v[0]` to `v[1]`, and its interval: a line on a
+    /// plane, cylinder or cone, a circle through the poles' axis on a sphere or about the
+    /// tube's centre on a torus.
+    fn u_curve(
+        &self,
+        surface: &Surface,
+        u: f64,
+        v: [f64; 2],
+    ) -> Result<(Curve, Extent1d), MakeError> {
         let (centre, radius, angle) = match self.kind {
             Kind::Sphere { radius } => (
                 self.frame.origin(),
@@ -355,14 +379,7 @@ impl Shape {
                 minor,
                 [self.angle_v(v[0]), self.angle_v(v[1])],
             ),
-            _ => {
-                return straight(
-                    surface,
-                    asm,
-                    [Point2::new(u, v[0]), Point2::new(u, v[1])],
-                    ends,
-                );
-            }
+            _ => return straight(surface, [Point2::new(u, v[0]), Point2::new(u, v[1])]),
         };
         let d = self.dir(u);
         let (s, c) = fmath::sin_cos(angle[0]);
@@ -373,26 +390,21 @@ impl Shape {
         let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
         let interval =
             Extent1d::new(0.0, angle[1] - angle[0]).ok_or(MakeError::Defect(Defect::Interval))?;
-        side(asm, Curve::Circle(circle), interval, ends)
+        Ok((Curve::Circle(circle), interval))
     }
 }
 
-/// The straight edge between the surface's points at `uv`, over `[0, 1]`.
-fn straight(
-    surface: &Surface,
-    asm: &mut Assembly<'_>,
-    uv: [Point2; 2],
-    ends: [VertexId; 2],
-) -> Result<EdgeId, MakeError> {
+/// The straight curve between the surface's points at `uv`, over `[0, 1]`.
+fn straight(surface: &Surface, uv: [Point2; 2]) -> Result<(Curve, Extent1d), MakeError> {
     let (p, q) = (surface.point(uv[0]), surface.point(uv[1]));
     let line = Line::new(p, q - p)?;
     let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
-    side(asm, Curve::Line(line), unit, ends)
+    Ok((Curve::Line(line), unit))
 }
 
 /// The face's side along `curve` over `interval`, from `ends[0]` to `ends[1]`, refused
-/// [`Refusal::SideTooShort`] where the check would find it too short (PF2810): a box or
-/// region thinner than the resolution there, which no face of the document can have.
+/// [`Refusal::SideTooShort`] where the check would find it too short (PF2810): a box at a
+/// seam or a pole thinner than the resolution there, which no face of the document can have.
 fn side(
     asm: &mut Assembly<'_>,
     curve: Curve,
@@ -452,6 +464,26 @@ fn in_box(
         (true, Some(p)) => (v0, v0 + p),
         _ => (shape.snapped(v0), shape.snapped(v1)),
     };
+    if !(full_u || full_v || pole0 || pole1) {
+        // a box of four sides, none at a pole or a seam: a side thinner than the resolution
+        // is left out as a region's is (PF4835; the pin's `face_on` merges its ends too)
+        let p = |u: f64, v: f64| Point2::new(u, v);
+        let corners = [p(u0, v0), p(u1, v0), p(u1, v1), p(u0, v1)];
+        let sides: Vec<Segment> = (0..4)
+            .filter_map(|i| {
+                let start = *corners.get(i)?;
+                let end = *corners.get((i + 1) % 4)?;
+                Some(Segment::Line { start, end })
+            })
+            .collect();
+        let res = doc.resolution();
+        let any_short = loop_sides(surface, shape, &sides, res)?
+            .iter()
+            .any(|s| s.short.is_some());
+        if any_short {
+            return sheet_of_loops(surface, shape, &[&sides], doc);
+        }
+    }
     let place = |u: f64, v: f64, pole: bool| {
         if pole {
             shape.pole_point(v)
@@ -555,36 +587,44 @@ fn in_region(
     {
         return Err(refused());
     }
+    let loops: Vec<&[Segment]> = loops_of(region).map(|(l, _, _)| l.segments()).collect();
+    sheet_of_loops(surface, shape, &loops, doc)
+}
+
+/// The sheet of one face on `surface` bounded by `loops` of iso-line segments in uv (the
+/// first the outer one, counter-clockwise; checked before), every side thinner than the
+/// resolution left out as [`loop_vertices`] says.
+fn sheet_of_loops(
+    surface: &Surface,
+    shape: &Shape,
+    segment_loops: &[&[Segment]],
+    doc: Document,
+) -> Result<Made<FaceId>, MakeError> {
+    let res = doc.resolution();
     let mut asm = Assembly::sheets(&doc);
-    let mut loops = Vec::with_capacity(1 + region.holes().len());
-    for (l, _, _) in loops_of(region) {
-        let segments = l.segments();
-        let n = segments.len();
-        let mut vertices = Vec::with_capacity(n);
-        for s in segments {
-            vertices.push(asm.vertex(surface.point(s.start()))?);
-        }
-        let mut uses = Vec::with_capacity(n);
-        for (i, (s, &from)) in segments.iter().zip(&vertices).enumerate() {
-            let to = vertices
-                .get((i + 1) % n)
-                .copied()
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            let Segment::Line { start, end } = *s else {
+    let mut loops = Vec::with_capacity(segment_loops.len());
+    for l in segment_loops {
+        let sides = loop_sides(surface, shape, l, res)?;
+        let vertices = loop_vertices(surface, &sides, res, &mut asm)?;
+        let mut uses = Vec::with_capacity(sides.len());
+        for (i, s) in sides.iter().enumerate() {
+            if s.short.is_some() {
+                continue;
+            }
+            let (from, to) = (
+                vertices.get(i).copied(),
+                vertices.get((i + 1) % sides.len()).copied(),
+            );
+            let (Some(from), Some(to)) = (from, to) else {
                 return Err(MakeError::Defect(Defect::Interval));
             };
             // The edge runs up the parameter; the use runs the segment's way.
-            let (sense, lo, hi, ends) = if start.x < end.x || start.y < end.y {
-                (Sense::Forward, start, end, [from, to])
+            let (sense, ends) = if s.up {
+                (Sense::Forward, [from, to])
             } else {
-                (Sense::Reversed, end, start, [to, from])
+                (Sense::Reversed, [to, from])
             };
-            let edge = if start.y == end.y {
-                shape.v_line(surface, &mut asm, start.y, [lo.x, hi.x], ends)?
-            } else {
-                shape.u_line(surface, &mut asm, start.x, [lo.y, hi.y], ends)?
-            };
-            uses.push((edge, sense));
+            uses.push((asm.edge(s.curve.clone(), s.interval, ends)?, sense));
         }
         loops.push(uses);
     }
@@ -593,4 +633,138 @@ fn in_region(
         body: asm.finish()?,
         faces: face,
     })
+}
+
+/// A side of a region's loop on the surface, in the order the region runs it.
+struct LoopSide {
+    /// Where the segment starts, in uv.
+    start: Point2,
+    /// The iso-line it lies on, running up the parameter, and its interval.
+    curve: Curve,
+    interval: Extent1d,
+    /// Whether the segment runs up the parameter (the edge's own way).
+    up: bool,
+    /// Its length by the check's measure, where that is no more than the zone
+    /// (`scx_brep::edge_too_short`): a side thinner than the resolution.
+    short: Option<Length>,
+}
+
+/// The sides of the loop `segments` on the surface: lines along `u` or `v` (checked
+/// before).
+fn loop_sides(
+    surface: &Surface,
+    shape: &Shape,
+    segments: &[Segment],
+    res: Resolution,
+) -> Result<Vec<LoopSide>, MakeError> {
+    let mut sides = Vec::with_capacity(segments.len());
+    for s in segments {
+        let Segment::Line { start, end } = *s else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let up = start.x < end.x || start.y < end.y;
+        let (lo, hi) = if up { (start, end) } else { (end, start) };
+        let (curve, interval) = if start.y == end.y {
+            shape.v_curve(surface, start.y, [lo.x, hi.x])?
+        } else {
+            shape.u_curve(surface, start.x, [lo.y, hi.y])?
+        };
+        let short = scx_brep::edge_too_short(&curve, interval, res);
+        sides.push(LoopSide {
+            start,
+            curve,
+            interval,
+            up,
+            short,
+        });
+    }
+    Ok(sides)
+}
+
+/// The vertex at the start of each of `sides`. A run of sides thinner than the resolution
+/// (PF4835, the sub-resolution rule: such geometry is removed with a warning, never refused)
+/// is left out, its ends made one vertex: on the surface at the middle of the run's ends in
+/// uv, which every end of the run must lie within the zone of, recorded on the body as
+/// [`Removal::Collapsed`]. A loop left with fewer than two sides, or with two whose middles
+/// lie within the zone of each other, is thinner than the resolution across
+/// ([`Refusal::SideTooShort`]): a face cannot be made of it, and a maker cannot return
+/// nothing.
+fn loop_vertices(
+    surface: &Surface,
+    sides: &[LoopSide],
+    res: Resolution,
+    asm: &mut Assembly<'_>,
+) -> Result<Vec<VertexId>, MakeError> {
+    let n = sides.len();
+    let too_short = |length: Length| {
+        MakeError::Refused(Refusal::SideTooShort {
+            length,
+            floor: res.zone(),
+        })
+    };
+    let first_short = sides.iter().find_map(|s| s.short);
+    let Some(first_short) = first_short else {
+        return sides
+            .iter()
+            .map(|s| asm.vertex(surface.point(s.start)))
+            .collect();
+    };
+    let long: Vec<&LoopSide> = sides.iter().filter(|s| s.short.is_none()).collect();
+    let thin = match long.as_slice() {
+        [a, b] => {
+            // two sides left meet at both ends: a lens, thinner than the resolution where
+            // their middles are within the zone
+            let middle = |s: &LoopSide| s.curve.point(s.interval.mid());
+            middle(a).distance(middle(b)) <= res.zone().mm()
+        }
+        [_, _, _, ..] => false,
+        _ => true,
+    };
+    if thin {
+        return Err(too_short(first_short));
+    }
+    let is_short = |i: usize| sides.get(i % n).is_some_and(|s| s.short.is_some());
+    let mut vertices: Vec<Option<VertexId>> = vec![None; n];
+    // each run starts at a short side after a long one (there is a long one)
+    for first in (0..n).filter(|&i| is_short(i) && !is_short(i + n - 1)) {
+        let count = (first..first + n).take_while(|&i| is_short(i)).count();
+        // the run's vertices: the start of each of its sides and the end of its last
+        let at = |k: usize| sides.get((first + k) % n).map(|s| s.start);
+        let ends: Vec<Point2> = (0..=count).filter_map(at).collect();
+        let (Some(&a), Some(&b)) = (ends.first(), ends.last()) else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let middle = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        let point = surface.point(middle);
+        let mut reach = 0.0_f64;
+        for &e in &ends {
+            reach = reach.max(surface.point(e).distance(point));
+        }
+        let length: f64 = (first..first + count)
+            .filter_map(|i| sides.get(i % n).and_then(|s| s.short))
+            .map(Length::mm)
+            .sum();
+        if reach.is_nan() || reach > res.zone().mm() {
+            return Err(too_short(Length::from_mm(length)));
+        }
+        let v = asm.vertex(point)?;
+        for k in 0..=count {
+            if let Some(slot) = vertices.get_mut((first + k) % n) {
+                *slot = Some(v);
+            }
+        }
+        // what is gone lies within `reach` of the vertex: a disc's area, at most
+        // `reach` across
+        let area = core::f64::consts::PI * reach * reach;
+        asm.note_removed(Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * reach,
+        });
+    }
+    vertices
+        .into_iter()
+        .zip(sides)
+        .map(|(v, s)| v.map_or_else(|| asm.vertex(surface.point(s.start)), Ok))
+        .collect()
 }
