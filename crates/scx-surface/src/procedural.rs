@@ -114,8 +114,8 @@ pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
 pub use offset::{
-    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, MAX_WALL_PROBES, Offset, OffsetProof,
-    OffsetWritten, Place, WholeBox,
+    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten,
+    Place, WholeBox,
 };
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
@@ -230,10 +230,13 @@ pub enum ProceduralError {
     SelfIntersecting {
         /// The middle of the piece where the fold was found.
         at: Point2,
-        /// For a drafted wall, the radius of curvature at `at`; for an offset's fold, the
-        /// largest move on its side the fold check proves clear over the box (a wall that
-        /// builds, [`Offset`]).
+        /// The least radius of curvature on the offset's side: at `at`, or, for an offset's
+        /// fold, the least the pin's wall search reached over the box (the wall a move must
+        /// stay under).
         radius: f64,
+        /// The proof `radius` owes: `Some` where it is sampled, not a certified minimum
+        /// (an offset's wall search, `FoldWall`).
+        owed: Option<scx_num::cert::Owed>,
     },
     /// An offset's base has no normal at `at` (the base's uv), a corner of its box or of a
     /// piece of the fold check: its partials there are parallel or zero (a pole), so the

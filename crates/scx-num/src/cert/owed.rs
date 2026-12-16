@@ -93,6 +93,7 @@ owed_kinds! {
     ExtensionSide = 159, "extension_side", "solidcore_ops::stop::runs_away", pending;
     BallNotEnclosed = 160, "ball_not_enclosed", "solidcore::blend::fillet_executive::session::ball_regular::ball_is_regular", pending;
     MatchedFill = 161, "matched", "crates/geom/src/fill_matched.rs::achieved", pending;
+    FoldWall = 163, "fold_wall", "solidcore::offset::construction::sheets::largest_wall_among", pending;
     SplinePoleSampled = 164, "spline_pole_sampled", "solidcore_step::assembly::seams::spline_axis_in", pending;
     RailBand = 165, "band", "solidcore::blend::fillet_executive::session::<SessionObjects as SolverGeometryAccess>::geometry_bands_clear_other_rails", pending;
     SplitMeetingsUnproved = 166, "meets", "solidcore::curve::curve::p8::Curve::global_curve_intersect", pending;
@@ -142,6 +143,7 @@ owed_kinds! {
     StallFit = 211, "stall_fit", "solidcore::blend::blend_corner::end::fit_of_end_past_side_edges", decision;
     WallsOrder = 212, "walls_order", "none", decision;
     StepRailMeet = 213, "step_rail_meet", "solidcore::blend::fillet_geom::p4::rail_crossing_nearest", decision;
+    PartingSamples = 215, "parting_samples", "none", decision;
     LeaveCross = 214, "leave_cross", "solidcore::query::face::p2::curve_on_classify_cached", decision;
     JoinedGap = 217, "joined_gap", "solidcore::curve::curve::p6::Curve::curve_max_distance_between", bound(rerun);
     JoinMatch = 218, "join_match", "solidcore::heal::stitch::p2::Stitch::do_stitching_body", decision;

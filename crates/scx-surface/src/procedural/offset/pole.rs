@@ -73,5 +73,7 @@ pub(super) fn shape<T: Trig>(pole: &PoleFactor, j: [[T; 3]; 6], l: T, d: f64) ->
         w2,
         phi: w2.sqr() - d * w * mean + d.sqr() * gauss,
         psi: w2 * w - d * mean / two,
+        mean,
+        gauss,
     }
 }

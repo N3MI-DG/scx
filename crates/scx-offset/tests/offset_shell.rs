@@ -305,18 +305,9 @@ fn an_ell_shells_round_its_inside_corner() {
         300.0 * 10.0 - (w * w - 100.0) * (10.0 - t),
     );
     // The faces extend (no round), so the inset L is empty from half an arm (5) on: the
-    // cavity vanishes rather than changing topology, a typed refusal with no body, naming a
-    // wall below 5 that builds, at least the 4.5 above (the bisection's second probe).
+    // cavity vanishes rather than changing topology, a typed refusal with no body.
     let e = shelled(&b, &[top], -6.0).unwrap_err();
-    let OffsetError::WallTooThin {
-        face: None, room, ..
-    } = e
-    else {
-        panic!("{e:?}");
-    };
-    let room = room.mm();
-    assert!((4.5..5.0).contains(&room), "{room}");
-    assert!(shelled(&b, &[top], -room).is_ok(), "{room}");
+    assert!(matches!(e, OffsetError::NoSolid), "{e:?}");
 }
 
 #[test]

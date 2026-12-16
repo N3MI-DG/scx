@@ -62,7 +62,7 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, BoundSite, Owed, Recorded};
+use scx_num::cert::{Basis, BoundSite, DecisionSite, Mark, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -415,7 +415,12 @@ fn thickened(
     let mut budget = cx.budget();
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
-    let read = Read::of(sheet_body, how, &mut budget, stop)?;
+    let mut read = Read::of(sheet_body, how, cx.settings.proofs, &mut budget, stop)?;
+    // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
+    // marked on the result.
+    for (e, m) in core::mem::take(&mut read.parted) {
+        cx.settle_mark(m, Some(Entity::Edge(e)));
+    }
     let how = read.side(sheet_body, how, &mut budget, stop)?;
     let [lo, hi] = how.span();
     // A ruled rim wall's two sides are the rim and its image, the thickness apart all along:
@@ -689,6 +694,10 @@ struct Read {
     /// stations carried ([`near_tangent_meet`]), each with a bound of the widest its faces'
     /// offsets part across it.
     near: BTreeMap<EdgeId, f64>,
+    /// The edges whose kind, smooth or a near-G1 crease, the sampled parting read decided
+    /// (`DecisionSite::PartingSamples`, under Sample), with the fork's mark: each owes
+    /// [`Owed::PartingSamples`] on the result.
+    parted: Vec<(EdgeId, Mark)>,
     /// The farther layer's height the partings in `near` are read at.
     reach: f64,
 }
@@ -807,7 +816,8 @@ fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
 
 /// How the offsets part across the edge `e` between two faces, tangent at its ends and
 /// middle, once its faces are moved `reach` (rows `PF4144`, `PF4188`, [`parting`]: proved over
-/// the whole edge on both pcurves). Two patches joined near G1 only (SolidCraft's Forms box,
+/// the whole edge on both pcurves; the Prove arm of the decision site `PartingSamples`, whose
+/// Sample arm reads the parting at the stations, `crate::sampled::parting`). Two patches joined near G1 only (SolidCraft's Forms box,
 /// normals up to 1.9e-3 rad apart beside the ends) leave their offsets that far apart across
 /// the edge: its image on one face's offset lies off the other's, so the edge is a crease.
 /// Within the sector it is met as a near-G1 join ([`near_tangent_meet`]); past it, as a crease
@@ -826,17 +836,50 @@ fn near_g1(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Parting>, OffsetError> {
+    let Some(faces) = edge_faces(e) else {
+        return Ok(None);
+    };
+    parting((curve, interval), faces, reach, zone, budget, stop)
+}
+
+/// The decision site `PartingSamples` for the edge `e` (row `PF4188`): under Sample its
+/// parting read at the stations (`crate::sampled::parting`, owed), otherwise proved over the
+/// whole edge ([`near_g1`]); an edge without two pcurves takes the proved arm, which reads
+/// nothing.
+fn parting_site(
+    proofs: Proofs,
+    e: scx_brep::Edge<'_>,
+    span: (&Curve, Extent1d),
+    (reach, zone): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> scx_num::cert::Decision<Result<Option<Parting>, OffsetError>> {
+    let faces = edge_faces(e);
+    proofs
+        .fork_decision_when(
+            DecisionSite::PartingSamples,
+            budget,
+            (),
+            |_, ()| Ok(faces.is_some()),
+            |b, ()| Ok(near_g1(e, span, reach, zone, b, stop)),
+            |_, lic, ()| crate::sampled::parting(lic, span, faces, reach, zone),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+}
+
+/// The edge's two faces' surfaces and its pcurves on them; `None` for an edge without two
+/// uses that are both pcurves.
+fn edge_faces(e: scx_brep::Edge<'_>) -> Option<[(&Surface, &scx_curve::Curve2); 2]> {
     let uses: Vec<_> = e.uses().collect();
     let [ua, ub] = uses[..] else {
-        return Ok(None);
+        return None;
     };
     let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
         (ua.geom(), ub.geom())
     else {
-        return Ok(None);
+        return None;
     };
-    let faces = [(ua.face().surface(), pa), (ub.face().surface(), pb)];
-    parting((curve, interval), faces, reach, zone, budget, stop)
+    Some([(ua.face().surface(), pa), (ub.face().surface(), pb)])
 }
 
 /// The sheet's spline faces, one group per surface in face order: the faces of a group share
@@ -856,6 +899,7 @@ impl Read {
     fn of(
         body: &Brep,
         how: Thicken,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, OffsetError> {
@@ -863,6 +907,7 @@ impl Read {
         let reach = low.abs().max(high.abs());
         let zone = body.resolution().zone().mm();
         let mut near = BTreeMap::new();
+        let mut parted = Vec::new();
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
         one_way(body, &faces)?;
         let single_plane = faces.len() == 1
@@ -933,8 +978,18 @@ impl Read {
                             // by more than the zone once moved (row `PF4144`): a near-G1
                             // join, met as a crease tangent at its ends
                             [true, true, true] => {
-                                let read =
-                                    near_g1(e, (curve, *interval), reach, zone, budget, stop)?;
+                                // The decision site PartingSamples: under Sample the
+                                // parting is read at the stations (the old read, owed);
+                                // otherwise it is proved over the whole edge.
+                                let decided = parting_site(
+                                    proofs,
+                                    e,
+                                    (curve, *interval),
+                                    (reach, zone),
+                                    budget,
+                                    stop,
+                                );
+                                let read = decided.settle_with(|m| parted.push((id, m)))?;
                                 match read.filter(|p| !p.smooth) {
                                     None => Kind::Smooth(a.face),
                                     Some(p) => {
@@ -999,6 +1054,7 @@ impl Read {
             splines,
             one_surface,
             near,
+            parted,
             reach,
         };
         read.chains(body, budget, stop)?;
@@ -1031,8 +1087,8 @@ impl Read {
                 Ok(Some(fold_on(
                     face.surface(),
                     Length::from_mm(h),
-                    (over, &WholeBox),
-                    body.resolution().approx().mm(),
+                    over,
+                    &WholeBox,
                     budget,
                     stop,
                 )))

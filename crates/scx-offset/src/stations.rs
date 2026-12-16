@@ -151,7 +151,11 @@ pub(crate) fn station_meet(
 
 /// A source edge's faces `[(surface, pcurve); 2]` moved `h` along their natural normals at the
 /// edge's parameter `t`: each face's move there.
-fn faces_moved(faces: [(&Surface, &scx_curve::Curve2); 2], h: f64, t: f64) -> Option<(Vec3, Vec3)> {
+pub(crate) fn faces_moved(
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    h: f64,
+    t: f64,
+) -> Option<(Vec3, Vec3)> {
     let [(sa, pa), (sb, pb)] = faces;
     let side = [Approach::Above; 2];
     let na = sa.normal(pa.point(t), side)?.as_vec() * h;
@@ -1574,7 +1578,7 @@ fn smooth_image(
 /// face's surface is only C2 its normal is only C1, and the moved edge's curvature jumps. A
 /// curved pcurve's crossings are not found: its fit converges more slowly across them and may
 /// refuse, as before.
-fn moved_breaks(
+pub(crate) fn moved_breaks(
     curve: &Curve,
     faces: [(&Surface, &scx_curve::Curve2); 2],
     interval: Extent1d,
@@ -2028,7 +2032,7 @@ mod tests {
     }
 
     /// A parting over an edge whose faces' normals turn so far along it that no enclosure
-    /// over the whole edge holds them off zero (CodeRabbit on PR #16): the unit cylinder about
+    /// over the whole edge holds them off zero (a review finding on PR #16): the unit cylinder about
     /// `z` along its circle `v = 0` for half a turn, read on one face at `u` and on the other
     /// at `u + delta` (its pcurve moved round by `delta`), so the two normals stand `delta`
     /// apart at every point and the moves `h = 1` long part by `2 sin(delta / 2)`. The
@@ -2062,7 +2066,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let exact = 2.0 * (0.5 * delta).sin();
+        let exact = 2.0 * scx_num::fmath::sin(0.5 * delta);
         assert!(!got.smooth && got.sector, "{got:?}");
         assert!(got.widest >= 0.99 * exact, "{got:?} < {exact}");
         let got = parting(
