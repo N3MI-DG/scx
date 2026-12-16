@@ -115,7 +115,9 @@ pub use bounds::{
     segment_control_box_dist2, supporting_circle,
 };
 pub use collapse::{is_short, without_short};
-pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
+pub use cross::{
+    CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings, crossings_under,
+};
 pub use curve_regions::{
     CurveRegion, CurveRegions, CurveRegionsError, region_of_curves, regions_in_frame,
 };

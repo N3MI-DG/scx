@@ -35,12 +35,15 @@
 //! | `global_curve_intersect` (`CciGlobalSolver`): box tree leaves paired where their boxes meet, a local Newton solve in each pair, `SimpleCoincidenceChecker` for stretches, within a tolerance | box separation and the Krawczyk operator: each crossing proved unique in its pair, stretches by restrictions compared within the resolution |
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{DecisionSite, Proofs};
 use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use super::{CrossError, Crossings, MAX_DEPTH, Meet, Overlap, Pending, Rat, Which};
 use crate::cert::{Iv, orient};
+
+mod sampled;
 
 /// A homogeneous control point: `w x`, `w y`, `w`.
 type H = [Iv; 3];
@@ -491,7 +494,12 @@ fn sorted(r: [f64; 2]) -> [f64; 2] {
 
 /// Every meet and shared stretch of two curves neither of which has an implicit form
 /// (module docs), in the order of `ra`'s parameter.
+///
+/// Under [`Proofs::Sample`] the pin's route instead (the sampled arm of
+/// [`DecisionSite::CrossPairSeeded`], module `sampled`), on the same ordered pair; the answer
+/// then owes the site's kind.
 pub(super) fn pair(
+    proofs: Proofs,
     ra: &Rat,
     rb: &Rat,
     res: Resolution,
@@ -509,14 +517,18 @@ pub(super) fn pair(
     } else {
         (ra, rb, Which::A)
     };
-    let mut out = run(
-        &Bz::new(first),
-        &Bz::new(second),
-        which,
-        res.zone().mm(),
-        budget,
-        stop,
+    let (a, b) = (Bz::new(first), Bz::new(second));
+    // the certified isolation, or under Sample the pin's seeded search (row PF4960)
+    let decided = proofs.fork_decision(
+        DecisionSite::CrossPairSeeded,
+        &mut (budget, stop),
+        (),
+        |(budget, stop), ()| run(&a, &b, which, res.zone().mm(), budget, stop),
+        |(budget, stop), licence, ()| sampled::run(licence, &a, &b, which, res, budget, stop),
     )?;
+    let mut owed = None;
+    let mut out = decided.settle_with(|m| owed = Some(m.site().owed()));
+    out.owed = owed;
     if swap {
         for m in &mut out.meets {
             core::mem::swap(&mut m.a, &mut m.b);
@@ -723,7 +735,11 @@ fn run(
     }
     meets.sort_by(|x, y| x.a[0].total_cmp(&y.a[0]).then(x.a[1].total_cmp(&y.a[1])));
     overlaps.sort_by(|x, y| x.a[0].total_cmp(&y.a[0]).then(x.a[1].total_cmp(&y.a[1])));
-    Ok(Crossings { meets, overlaps })
+    Ok(Crossings {
+        meets,
+        overlaps,
+        owed: None,
+    })
 }
 
 /// The exact meet of two ends that are one point `p`.
