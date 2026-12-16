@@ -296,7 +296,7 @@ impl From<NetEditError> for LocalError {
 }
 
 /// The zone of `body`, in model units: the tolerance ties and seams are read within.
-fn zone(body: &Brep) -> f64 {
+pub(crate) fn zone(body: &Brep) -> f64 {
     body.resolution().zone().mm()
 }
 
