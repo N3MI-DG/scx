@@ -3678,7 +3678,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: rig case `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring`, call #1 stitch (tolerance 3.12e-4): one plane sheet, the ring r 10..15 at z = 10 cut along one line, its two cut edges and their end vertices coincident.
 - Truth: the case's own expected answer, one plane face, the annulus r 10..15 (area 392.699), with two free circles and no other edge.
 - solidcore (ba1011fe0d, `heal/stitch/p2.rs` `do_stitching_body` and `glue_edges_at_vertex`): glues the two cut edges into one line edge the face uses twice (3 edges, 2 vertices). On a plane the two pcurves are one line, so the face lies on both sides of that edge.
-- scx: builds the same body (`scx_stitch::own`, PF1467, the pin's route); the full check reports it as `Finding::Slit` (PF3668), and the rig row is `check-fails #1 stitch Slit PF3689`. The fix (merge the face across the edge and drop it) is row PF3689.
+- scx: the own pass (`scx_stitch::own`, PF1467, the pin's route) joins the two cut edges, then takes the join out of its face (`Draft::take_out_slits`): the face's one loop parts into the outer circle and the hole by the signs of their areas in uv (`scx-brep` `slit`, PF3689). One plane face, two circles, area 392.699, clean under the full check (scx-difftest `rig_flat_ring_sewn_along_its_cut_is_one_face_with_no_slit`). Before PF3689 scx built the pin's body and the full check reported it as `Finding::Slit` (PF3668).
 - Evidence: research 88, "PF3668 as built".
 - Seen: pin ba1011fe0d.
 
@@ -4186,6 +4186,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: merges at the run's uv middle, Full-check clean, Removed{Collapsed} + FeatureRemoved warning; the thin region is refused (PF4835).
 - Row: none (no scx work).
 - Evidence: research 88, "PF4835 as built (12-16, area-short-side-1)".
+
+### `oblique-skin-folded-past-the-cubic-curvature-built-valid`
+
+**A disc leaning about the binormal, skinned round a hairpin or a ring of cubic quarter arcs, folds where the cubic's curvature times the disc's radius passes the lean; the pin builds the folded, self-intersecting wall and its check calls it Valid.**
+
+- Input: cs-review-2's skin hairpins (a U-turn of radius `rho` 4 or 1.5) and rings (180 to 350 degrees of radius 10), each as cubic quarter-arc spans, a disc of radius `r = q rho cos theta` leaning `theta` (50, 70, 85 degrees) about the binormal (`Z`), `q` 0.995 and 0.999 (`crates/scx-paths/tests/path_sweep.rs`, `an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`).
+- Truth: the cubic quarter arc's curvature reaches `1.0080049671807778 / rho` (at `t` 0.1875), so the sections' `kappa r / a` reaches `1.008 q` (1.003 and 1.007): the walls stop and fold back over a short stretch near the span's tightest point, and the swept wall crosses itself. No valid solid has that wall.
+- solidcore (pin 22d4cd3e4c, release probe of `smlib_sweep`): builds every such case, its check `Valid`, its volume as the unfolded `pi r^2 L a` (433.9065 for `rho` 4, theta 50, `q` 0.999). It has no fold check on its curve sweep.
+- scx: refuses `Crossing` by the certified fold rule (correct). The same disc leaning out of the path's plane (`Y`) does not fold there (it folds only at `kappa r = 1`) and both build it (PF4865).
+- Row: none.
 - Seen: pin 22d4cd3e4c.
 
 ### `coil-cut-rim-end-off-on-net-walls`
@@ -4198,4 +4208,27 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: exact screw walls; the rim ends within 2e-6 of the closed form under every proofs mode (PF4809, 136 controls under Sample).
 - Row: PF4926 (tier L): return to the exact crossing once the swap path matches the pin here (Brett 12-16 on D7: match the pin for now, record the exactness loss for later; PF4925).
 - Evidence: research 88, "PF4809 as built (12-16, area-coil-rim-fit-1)"; PF4925 hand-back (coil-rim-fit-2) for the tolerance runs.
+
+### `profile-crossing-skips-cubics`
+
+**solidcore's profile self-crossing check never looks at a pair that is not two lines or arcs, so two crossing cubics of one loop are not seen.**
+
+- Input: a closed loop whose sides include two cubic segments that cross each other, for example `x = 3t, y = 6t(1-t)(1-2t)` and its mirror in the x axis, which cross at (1.5, 0) between their shared ends.
+- Truth (closed form): the two cubics cross once at t = 1/2 on both (transversally: slopes -3 and 3), besides meeting at their shared ends.
+- solidcore (pin 22d4cd3e4c): `prism::profile::crossing::meets` returns no candidates for any pair that is not line/line, line/arc or arc/arc (`_ => Vec::new()`), so `loop_crosses` reports no crossing for the loop; only an end of one side within the tolerance of the other is seen.
+- scx: `scx_planar::crossings` isolates two Beziers (and a Bezier and a flat conic) certified: the crossing at t = 1/2 is one simple meet, the shared ends exact corners (PF4894).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4894 as built (12-16, area-cubic-cross-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `chord-line-slivers-subtract-status-1001`
+
+**solidcore's planar Boolean refuses `a - b` of two drawings of one elliptical hole whose chord lines lie deeper than its section tolerance, where it builds the same pair at other cell counts.**
+
+- Input: the PF4874 sweep (coord sweep planar-common-1): a trapezoid with the ellipse centred at (80, 0), 20 by 10, drawn as `n` cells of a 4/3-tan cubic and a chord line 2.2e-5 deep; `a` 100 cells against `b` 90 from 0.013, and `a` 128 against `b` 120 from 0.003; `a - b` at 1.887e-5.
+- Truth: `a`'s slivers between each line and the ellipse less `b`'s deeper ones, by quadrature: 100 pieces (7.963e-5) and 120 pieces thicker than the zone; 90 of the first are thicker than the section tolerance 2e-5, the other ten 1e-5 to 2e-5 thick.
+- solidcore (pin 22d4cd3e4c): `Status(1001)` on both; `a AND b` and `a OR b` build one region, and `a - b` builds at 64/72, 48/80 and 32/40 cells.
+- scx: 100 against 90 builds 90 slivers, 7.644e-5 (PF4874; the ten within the section tolerance are one edge with `b`'s, as the pin's whole-edge rule reads them); 128 against 120 is still undecided (PF4874 slice 2).
+- Row: none for the pin's refusal (no scx work beyond PF4874).
+- Evidence: research 88, "PF4874 as built (12-16, area-chorded-bool-1)".
 - Seen: pin 22d4cd3e4c.

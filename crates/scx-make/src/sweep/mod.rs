@@ -88,7 +88,7 @@ use scx_brep::Document;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region};
 
@@ -521,6 +521,20 @@ pub fn profile_reach(profile: &Region) -> f64 {
 #[must_use]
 pub fn chain_reach(chain: &Polycurve) -> f64 {
     walls::farthest(chain.segments())
+}
+
+/// The least and the most `d . q` over the points `q` of `profile`'s outer loop (rounded
+/// outward), `d` a direction in its plane, in its own coordinates (PF4865): its extent along
+/// `d`, as [`profile_reach`] is its reach about the origin.
+#[must_use]
+pub fn profile_extent_along(profile: &Region, d: Vec2) -> (f64, f64) {
+    walls::extent_along(profile.outer().segments(), d)
+}
+
+/// [`profile_extent_along`] for an open sweep's chain ([`chain_reach`]).
+#[must_use]
+pub fn chain_extent_along(chain: &Polycurve, d: Vec2) -> (f64, f64) {
+    walls::extent_along(chain.segments(), d)
 }
 
 /// The shape laws at a station (module docs), `corner` the path's corner there if any.

@@ -55,32 +55,45 @@ impl Surface {
     /// over a thousand turns.
     #[must_use]
     pub fn box_over(&self, uv: Extent2d) -> Option<Extent3d> {
+        self.box_in_parts(uv, PER_ARC, CONE_HEIGHT)
+    }
+
+    /// [`Self::box_over`] with each arc of an analytic kind enclosed whole, one part per
+    /// arc (and a cone's height whole): as certified, wider by the excess `PER_ARC`
+    /// trims (1.6 to 1.9 times the exact sides on a quarter arc whole, against 1.1 to 1.24),
+    /// for a fraction of the cost. For a test whose margin is wide, asked before the
+    /// finer box (PF4907: a box straddling an arc break by a rounding gets four parts on
+    /// each sliver, sixteen evaluations for one hairline crossing in each direction).
+    /// A NURBS or procedural surface's box is [`Self::box_over`]'s.
+    #[must_use]
+    pub fn box_over_whole_arcs(&self, uv: Extent2d) -> Option<Extent3d> {
+        self.box_in_parts(uv, 1, 1)
+    }
+
+    /// [`Self::box_over`] with each arc in `per_arc` parts and a cone's height in `height`.
+    fn box_in_parts(&self, uv: Extent2d, per_arc: usize, height: usize) -> Option<Extent3d> {
         let u = (uv.min().x, uv.max().x);
         let v = (uv.min().y, uv.max().y);
         match self {
             Self::Plane(s) => analytic(u, v, (None, 1), (None, 1), |a, b, n| s.eval(a, b, n)),
-            Self::Cylinder(s) => analytic(u, v, (Some(s.arcs()), PER_ARC), (None, 1), |a, b, n| {
+            Self::Cylinder(s) => analytic(u, v, (Some(s.arcs()), per_arc), (None, 1), |a, b, n| {
                 s.eval(a, b, n)
             }),
-            Self::Cone(s) => analytic(
-                u,
-                v,
-                (Some(cone::U), PER_ARC),
-                (None, CONE_HEIGHT),
-                |a, b, n| s.eval(a, b, n),
-            ),
+            Self::Cone(s) => analytic(u, v, (Some(cone::U), per_arc), (None, height), |a, b, n| {
+                s.eval(a, b, n)
+            }),
             Self::Sphere(s) => analytic(
                 u,
                 v,
-                (Some(sphere::U), PER_ARC),
-                (Some(sphere::V), PER_ARC),
+                (Some(sphere::U), per_arc),
+                (Some(sphere::V), per_arc),
                 |a, b, n| s.eval(a, b, n),
             ),
             Self::Torus(s) => analytic(
                 u,
                 v,
-                (Some(torus::TURN), PER_ARC),
-                (Some(torus::TURN), PER_ARC),
+                (Some(torus::TURN), per_arc),
+                (Some(torus::TURN), per_arc),
                 |a, b, n| s.eval(a, b, n),
             ),
             Self::Nurbs(n) => nurbs(n, uv),
@@ -1818,9 +1831,16 @@ mod tests {
     /// Every sampled point (with a relative slack for the f64 evaluation's own rounding)
     /// lies in the box.
     fn holds(s: &Surface, uv: Extent2d) -> Extent3d {
-        let b = s
-            .box_over(uv)
-            .unwrap_or_else(|| panic!("no box for {uv:?}"));
+        holds_by(s, uv, Surface::box_over)
+    }
+
+    /// [`holds`] for the box `by` makes.
+    fn holds_by(
+        s: &Surface,
+        uv: Extent2d,
+        by: impl Fn(&Surface, Extent2d) -> Option<Extent3d>,
+    ) -> Extent3d {
+        let b = by(s, uv).unwrap_or_else(|| panic!("no box for {uv:?}"));
         let n = 40;
         for i in 0..=n {
             for j in 0..=n {
@@ -1887,6 +1907,55 @@ mod tests {
             holds(s, *b);
             // A point box holds as well.
             holds(s, uv(b.min().x, b.min().y, b.min().x, b.min().y));
+        }
+    }
+
+    /// PF4907: the box with each arc whole holds the surface too, on every analytic kind,
+    /// over boxes across several breaks and over one straddling a break by a rounding (a
+    /// use's enclosure, as the body check's pole test asks).
+    #[test]
+    fn whole_arc_boxes_hold_the_surface() {
+        let f = frame();
+        let hair = 4.0 * f64::EPSILON;
+        let kinds: Vec<(Surface, Vec<Extent2d>)> = vec![
+            (Plane::new(f).into(), vec![uv(-2.0, -1.0, 3.0, 0.5)]),
+            (
+                Cylinder::new(f, mm(1.5), Sense::Forward)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                vec![uv(0.3, -1.0, 7.9, 2.0)],
+            ),
+            (
+                Cone::new(f, mm(1.0), 0.4, Sense::Reversed)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                vec![uv(-0.1, 0.0, 0.8, 2.0), uv(-hair, 0.5, 0.25 + hair, 0.5)],
+            ),
+            (
+                Sphere::new(f, mm(2.0), Sense::Forward)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                vec![
+                    uv(0.1, 0.05, 0.6, 0.95),
+                    // a ring and a meridian of a quarter, each straddling its ends' breaks
+                    uv(-hair, 0.25 - hair, 0.25 + hair, 0.25 + hair),
+                    uv(0.25 - hair, 0.25 - hair, 0.25 + hair, 0.75 + hair),
+                ],
+            ),
+            (
+                Torus::new(f, mm(3.0), mm(1.0), Sense::Forward)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                vec![uv(-0.2, 0.3, 0.45, 1.2)],
+            ),
+        ];
+        for (s, boxes) in &kinds {
+            for b in boxes {
+                let whole = holds_by(s, *b, Surface::box_over_whole_arcs);
+                // the finer box holds the same surface: the two overlap
+                let fine = holds(s, *b);
+                assert!(whole.intersect(fine).is_some(), "{whole:?} {fine:?}");
+            }
         }
     }
 

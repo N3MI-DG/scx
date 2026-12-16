@@ -638,6 +638,9 @@ struct ChordEnds {
     ends: Vec<(Point2, Option<usize>)>,
     /// Each chorded curve and line with its [`samples`].
     curves: Vec<(Segment, Vec<Point2>)>,
+    /// The middle of each line, with the line's index into [`ChordEnds::curves`], sorted by `x`
+    /// ([`chord_cuts`] cuts a curve below a line deeper than the section tolerance, PF4874).
+    mids: Vec<(Point2, usize)>,
 }
 
 /// The even cuts of the chorded curve `seg` ([`even_cuts`], [`chords`] of them) that
@@ -667,6 +670,7 @@ impl ChordEnds {
         let zone = res.zone().mm();
         let mut ends: Vec<(Point2, Option<usize>)> = Vec::new();
         let mut curves: Vec<(Segment, Vec<Point2>)> = Vec::new();
+        let mut mids: Vec<(Point2, usize)> = Vec::new();
         for seg in rs
             .iter()
             .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
@@ -682,13 +686,30 @@ impl ChordEnds {
                 // (PF4840): the pin's whole-edge rule holds for any two edges.
                 let c = curves.len();
                 ends.extend([(start, Some(c)), (end, Some(c))]);
-                curves.push((*seg, samples(seg, &[(0.0, start), (1.0, end)])));
+                let line = samples(seg, &[(0.0, start), (1.0, end)]);
+                if let Some(&m) = line.get(1) {
+                    mids.push((m, c));
+                }
+                curves.push((*seg, line));
             } else {
                 ends.push((at(seg, 0.0), None));
             }
         }
         ends.sort_by(|(p, _), (q, _)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
-        Self { ends, curves }
+        mids.sort_by(|(p, _), (q, _)| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+        Self { ends, curves, mids }
+    }
+
+    /// The lines' middles within `b` (by `x`, then checked in `y`), each with its line.
+    fn mids_within(&self, b: Extent2d) -> impl Iterator<Item = (Point2, &Segment)> + '_ {
+        let from = self.mids.partition_point(|(p, _)| p.x < b.x_min());
+        self.mids
+            .get(from..)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(move |(p, _)| p.x <= b.x_max())
+            .filter(move |(p, _)| p.y >= b.y_min() && p.y <= b.y_max())
+            .filter_map(|&(p, c)| self.curves.get(c).map(|(line, _)| (p, line)))
     }
 
     /// Those within `b` (by `x`, then checked in `y`).
@@ -833,9 +854,75 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, res: Resolution) -> Ve
             }
         }
     }
+    if n > 1 {
+        below_lines(seg, n, other, near, res, &mut cuts);
+    }
     cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
     cuts.dedup_by(|x, y| x.0 == y.0);
     spaced(seg, cuts, zone)
+}
+
+/// Cuts of the chorded curve `seg` at its own point below the middle of each line of the
+/// other operand (`other`) that leaves `seg` within the zone at an end and whose middle lies
+/// past the section tolerance of it (PF4874). Such a line bounds a sliver with `seg` the pin
+/// keeps: `boolean_2d` splits the curve where the line's end lies on it
+/// (`test_and_split_two_edges`), and the two edges between the same vertices are not one
+/// (`common_edges`), as they part by more than its `xsect_tol_3d`. Drawn by its even chords
+/// only, `seg` is a chain whose sag (up to about `5e-5` on a cubic of an ellipse cell) is
+/// larger than the sliver's depth: the chain runs between the line's ends within the zone of
+/// its middle, which no point test decides. Cut below the middle too, the chain passes
+/// through the curve's own point there, as deep as the sliver, and every piece of either has an
+/// end or its middle clear of the other. A cut at the curve's own point moves no chord off the
+/// curve: the answer's runs are the curve's (restored from the chords' [`Origin`]s). Sampled,
+/// as the rest of the chord coincidence ([`Owed::ChordArrangement`]).
+fn below_lines(
+    seg: &Segment,
+    n: usize,
+    other: &ChordEnds,
+    near: Extent2d,
+    res: Resolution,
+    cuts: &mut Vec<Cut>,
+) {
+    let zone = res.zone().mm();
+    let overlap = res.xsect().mm();
+    let on = |p: Point2| {
+        seg.closest_param(p)
+            .is_some_and(|t| dist(at(seg, t), p) <= zone)
+    };
+    let mut below: Vec<(&Segment, Cut)> = Vec::new();
+    for (m, line) in other.mids_within(near) {
+        let Some(t) = seg.closest_param(m) else {
+            continue;
+        };
+        if t <= 0.0 || t >= 1.0 {
+            continue;
+        }
+        let foot = at(seg, t);
+        if dist(foot, m) > overlap && (on(line.start()) || on(line.end())) {
+            below.push((line, (t, foot)));
+        }
+    }
+    if below.is_empty() {
+        return;
+    }
+    // An even cut of `seg` (the first `n + 1`) within the zone of such a line away from its
+    // ends is left out: its vertex would glue the line to the curve there, cutting the sliver
+    // short by a stretch the pin keeps (its curve has no vertex there).
+    let near_line = |p: Point2| {
+        below.iter().any(|(line, _)| {
+            dist(p, line.start()) > zone
+                && dist(p, line.end()) > zone
+                && line
+                    .closest_param(p)
+                    .is_some_and(|u| dist(at(line, u), p) <= zone)
+        })
+    };
+    let mut k = 0;
+    cuts.retain(|&(s, p)| {
+        k += 1;
+        k > n + 1 || s <= 0.0 || s >= 1.0 || !near_line(p)
+    });
+    cuts.extend(below.iter().map(|&(_, c)| c));
 }
 
 /// The ascending cuts `cuts` of `seg` (from `0` to `1`) less each inner cut whose point lies

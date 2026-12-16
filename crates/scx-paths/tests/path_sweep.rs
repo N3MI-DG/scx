@@ -310,6 +310,95 @@ fn lines_and_arcs_are_the_exact_sweep() {
     near(volume(&b), PI * 5.0, 1e-9, "cylinder");
 }
 
+/// A circle of radius 1 along one rational quadratic B-spline stored from a line of 10, a
+/// quarter arc of radius 5 and a line of 15 (each span the line or arc it stores, the arc's
+/// weight `1/sqrt 2`) is the exact sweep: no stations, nothing owed, and Pappus's volume
+/// `pi (25 + 5 pi / 2)`.
+#[test]
+fn a_spline_stored_from_lines_and_an_arc_is_the_exact_sweep() {
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        [15.0, 5.0, 0.0],
+        [15.0, 12.5, 0.0],
+        [15.0, 20.0, 0.0],
+    ];
+    let weights = vec![1.0, 1.0, 1.0, FRAC_1_SQRT_2, 1.0, 1.0, 1.0];
+    let wire = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights)).unwrap();
+    let segs = scx_paths::curve_segs(
+        &scx_curve::Curve::Nurbs(Arc::new(wire)),
+        [0.0, 3.0],
+        doc().resolution(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            segs.as_slice(),
+            [
+                PathSeg::Line { .. },
+                PathSeg::Arc { .. },
+                PathSeg::Line { .. }
+            ]
+        ),
+        "{segs:?}"
+    );
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(segs)],
+    };
+    let (b, basis, stations) = sweep(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, Vec3::X),
+        &path,
+        Shape::PLAIN,
+    )
+    .unwrap();
+    assert_eq!((basis, stations), (None, 0));
+    solid(&b);
+    near(volume(&b), PI * (25.0 + 2.5 * PI), 1e-9, "tube");
+}
+
+/// A quadratic span is read as a line only where it and its chord are within the zone of
+/// each other, at whatever coordinates: a bulge of 1 over a chord of 10 (the span's middle
+/// 0.5 off the chord) stays its Bezier near the origin and at 1e8, where the rounding of the
+/// coordinates alone is larger than the zone (a review finding on PR 13: the rounding slack
+/// alone once read the far bulge as a line); a span whose middle control point is 1e-7 off
+/// the chord (the span 5e-8 off, under the zone) is the line, at 1e3 as at the origin.
+#[test]
+fn a_span_is_read_as_a_line_only_within_the_zone() {
+    let segs = |x0: f64, bulge: f64| {
+        let points = vec![
+            [x0, 0.0, 0.0],
+            [x0 + 5.0, bulge, 0.0],
+            [x0 + 10.0, 0.0, 0.0],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let wire = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+        scx_paths::curve_segs(
+            &scx_curve::Curve::Nurbs(Arc::new(wire)),
+            [0.0, 1.0],
+            doc().resolution(),
+        )
+        .unwrap()
+    };
+    for x0 in [0.0, 1e8] {
+        let got = segs(x0, 1.0);
+        assert!(
+            matches!(got.as_slice(), [PathSeg::Bezier(_)]),
+            "{x0}: {got:?}"
+        );
+    }
+    for x0 in [0.0, 1e3] {
+        let got = segs(x0, 1e-7);
+        assert!(
+            matches!(got.as_slice(), [PathSeg::Line { .. }]),
+            "{x0}: {got:?}"
+        );
+    }
+}
+
 #[test]
 fn what_a_free_form_path_refuses_is_named() {
     let span = SpaceBezier::cubic([
@@ -1886,7 +1975,7 @@ fn coil_seam() -> PointPath {
     });
     let seam = coil
         .edges()
-        .map(|e| scx_paths::edge_segs(&coil, e.id()).unwrap())
+        .map(|e| scx_paths::edge_segs(&coil, e.id(), doc.resolution()).unwrap())
         .find(|s| {
             s.first().unwrap().start().distance(p3(22.0, 0.0, 0.0)) < 1e-9
                 && s.last().unwrap().end().distance(p3(22.0, 0.0, 8.0)) < 1e-9
@@ -2384,6 +2473,67 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
         ),
         "{e:?}"
     );
+}
+
+/// PF4865 (cs-review-2): the same hairpin and ring with the disc leaning out of the path's
+/// plane (its normal `(a, 0, sin theta)`, tilted about the path's start tangent's square in
+/// the plane), `r = q rho a` for `q` 0.995 and 0.999, past where the disc leaning about the
+/// binormal folds. Truth: the frame carrying the profile along a path in one plane turns about
+/// its normal `B`, so a carried point keeps its `f = (B x n0) . (q - p0)`, and the walls cross
+/// the carried plane one way while `kappa |f| < a`. Leaning about `B`, `|B x n0| = 1` and
+/// `max |f| = r`: they fold at `kappa r = a`, and the cubic quarter arc's curvature reaches
+/// `1.0080049671807778 / rho` (at `t` 0.1875), so at `q` 0.9921 (refused `Crossing` above).
+/// Leaning out of the plane, `|B x n0| = a` and `max |f| = r a`: they fold only at `kappa r =
+/// 1`, here `kappa r` at most `1.008 q a`, 0.65. They build Full-clean with the carried volume
+/// `pi r^2 L a`, as the pin builds them (refused `Crossing` before: the fold rule read the
+/// reach over `a` whatever the lean's direction).
+#[test]
+fn an_oblique_skin_leaning_out_of_the_path_s_plane_is_built_past_the_in_plane_fold() {
+    let length = |path: &PointPath| -> f64 {
+        path.segs()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let PathSeg::Bezier(b) = s else {
+                    unreachable!()
+                };
+                let n = 20_000_u32;
+                (0..n)
+                    .map(|i| {
+                        let x = |k: u32| f64::from(k) / f64::from(n);
+                        b.point(x(i)).unwrap().distance(b.point(x(i + 1)).unwrap())
+                    })
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let th = 50.0_f64.to_radians();
+    let a = fmath::cos(th);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(a, 0.0, fmath::sin(th)), Vec3::Y).unwrap();
+    let cases = [
+        (
+            "hairpin",
+            turtle_skin(&[(10.0, 0.0), (4.0, PI), (10.0, 0.0)]),
+            4.0,
+        ),
+        (
+            "ring 350",
+            turtle_skin(&[(10.0, 350.0_f64.to_radians())]),
+            10.0,
+        ),
+    ];
+    for (what, path, rho) in cases {
+        for q in [0.995, 0.999] {
+            let r = q * rho * a;
+            let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
+                Ok((body, ..)) => body,
+                Err(e) => panic!("{what} {q}: {e:?}"),
+            };
+            full(&body, what);
+            let want = PI * r * r * length(&path) * a;
+            near(volume(&body), want, 1e-6, what);
+        }
+    }
 }
 
 /// PF2847: an oblique profile's walls crease at a joint where the path's curvature jumps (the

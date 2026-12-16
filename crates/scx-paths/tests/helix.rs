@@ -1028,7 +1028,12 @@ fn an_ellipse_edge_is_rational_quadratic_spans() {
         Sense::Forward,
     )
     .unwrap();
-    let segs = curve_segs(&scx_curve::Curve::Ellipse(e), [0.0, TAU]).unwrap();
+    let segs = curve_segs(
+        &scx_curve::Curve::Ellipse(e),
+        [0.0, TAU],
+        doc().resolution(),
+    )
+    .unwrap();
     assert_eq!(segs.len(), 4);
     let total: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
     near(total, 15.865_439_589_290_598, 1e-10, "perimeter");
@@ -1074,6 +1079,7 @@ fn a_b_spline_edge_is_its_bezier_spans() {
     let segs = curve_segs(
         &scx_curve::Curve::Nurbs(std::sync::Arc::new(c.clone())),
         [0.0, 2.0],
+        doc().resolution(),
     )
     .unwrap();
     assert_eq!(segs.len(), 2);
@@ -1095,6 +1101,7 @@ fn a_b_spline_edge_is_its_bezier_spans() {
     let part = curve_segs(
         &scx_curve::Curve::Nurbs(std::sync::Arc::new(c.clone())),
         [0.5, 1.5],
+        doc().resolution(),
     )
     .unwrap();
     assert_eq!(part.len(), 2);
@@ -1112,7 +1119,7 @@ fn edges_of_a_can_are_segments_too() {
     )
     .unwrap();
     for e in m.body.edges() {
-        let segs = edge_segs(&m.body, e.id()).unwrap();
+        let segs = edge_segs(&m.body, e.id(), doc().resolution()).unwrap();
         let total: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
         assert!(
             ((total - 7.0).abs() < 1e-12) || ((total - TAU * 3.0).abs() < 1e-12),

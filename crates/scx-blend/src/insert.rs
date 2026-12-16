@@ -9674,23 +9674,16 @@ fn once_routed(
         Some(rolls) => rolls,
         None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
     };
-    // the runs at a mitre of two net rounds, whose rib is sampled (row `BL61b`): their nets
-    // are the pin's sampled fit; at any other turn mitre the solve decides on the nets
-    // themselves, so they are proved under any proofs (row PF2539)
-    let mut mitred: Vec<EdgeId> = Vec::new();
+    // the runs at a turn mitre: its solve decides on the nets themselves (row PF2539), and a
+    // mitre of two net rounds marches its rib on them (row BL61), so they are proved under
+    // Prove and Defer
     let mut turned: Vec<EdgeId> = Vec::new();
     for (c, (_, r)) in plan.corners().iter().zip(routes) {
         if *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) {
-            let into = if crate::turn::round_mitre(body, plan, c) {
-                &mut mitred
-            } else {
-                &mut turned
-            };
-            into.extend(c.blended().iter().copied());
+            turned.extend(c.blended().iter().copied());
         }
     }
     let nets = crate::geom::NetPlan {
-        mitred: &mitred,
         turned: &turned,
         proofs: cx.settings.proofs,
     };
@@ -13019,7 +13012,9 @@ impl Insert<'_> {
     /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
     /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A band whose
     /// rail is a line is then read in closed form ([`crate::touch::straight_band_clear`], row
-    /// `PF2286`): a pair it proves clear is not sampled. A rail read at samples that
+    /// `PF2286`: the strip of its stations), and a band of lines and circles by its reach
+    /// ([`crate::touch::reach_band_clear`]: the rail stands the band's widest chord off its
+    /// run): a pair either proves clear is not sampled. A rail read at samples that
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
@@ -13134,8 +13129,11 @@ impl Insert<'_> {
                         {
                             continue;
                         }
-                        // (PF2286) a straight band's rail: the closed form, no samples owed
-                        if crate::touch::straight_band_clear(ra, rb, &run, tol) {
+                        // (PF2286) a straight band's rail: its strip in closed form; a band
+                        // the rail stands its width off: its reach. No samples owed
+                        if crate::touch::straight_band_clear(ra, rb, &run, own, tol)
+                            || crate::touch::reach_band_clear(ra, rb, &run, own, tol)
+                        {
                             continue;
                         }
                         let inside =

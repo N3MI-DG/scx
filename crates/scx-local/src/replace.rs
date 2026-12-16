@@ -924,7 +924,9 @@ type Parted = (Done<Replaced>, BTreeSet<FaceId>);
 /// found whole. `None` where no replaced face turns or the second try is refused too (the
 /// first refusal stands); a result it builds owes [`Owed::PinRetry`]. A stop is passed on.
 /// The pin's torus arms (`clear_torus_gap_seams` round the axis, `clear_torus_rim_seams`) and
-/// its open-band cone arm are not ported here (ledger: partial; row PF4897).
+/// its open-band cone arm are not needed (PF4897): [`crate::seams::clear`] turns every wrapping
+/// neighbour clear of its loops before the first try, and a section that closes on a point is
+/// read across its closure, so each of the pin's cases builds on the first try.
 /// perf: a refused replacement whose replaced cylinders or cones turn pays one more seam
 /// placement per such face and a second replacement.
 fn seams_turned_clear(
@@ -4299,7 +4301,7 @@ impl Work<'_, '_> {
     /// place within the tolerance ([`closure`]); `None` for any other vertex or curve. The
     /// pin's `whole_standalone_closed_edge` (`offset_geometry_creation.rs`, solidcraft#32528)
     /// also asks that the curve run round the same side of each face's uv as the edge did
-    /// (`runs_round_same_side`, a rim moved past a pole; row PF4897): [`Self::edge`]'s pcurves are
+    /// (`runs_round_same_side`, a rim moved past a pole; row PF4928): [`Self::edge`]'s pcurves are
     /// written on the faces' new surfaces after it, and the draft's check refuses a loop that
     /// does not close on its face.
     fn lone_closed_start(
@@ -5071,14 +5073,29 @@ impl Work<'_, '_> {
                 // The first piece through both ends, a certified one before a loose one; a
                 // loose one is refused there, never passed over for another (row PF2487). A
                 // joint or a saddle's end is made of certified pieces alone.
+                // A piece through both ends that runs the other arc between them, and goes on
+                // in other pieces at both its ends, is no candidate (row PF4887, the pin's
+                // `goes_on_at_both_ends` and `runs_the_other_arc`, #33543): a closed section
+                // cut by a surface's seam, whose edge's own arc crosses the seam and lies on
+                // no one piece.
                 let through = ps.pick(e, |all| {
                     all.iter()
                         .find(|pc| {
-                            [p0, p1].iter().all(|&p| {
+                            let mut foot = |p: Point3| {
                                 self.feet
                                     .invert(&pc.curve, p, None, self.budget, self.stop)
-                                    .is_ok_and(|i| i.foot().distance <= self.tol)
-                            })
+                                    .ok()
+                                    .and_then(|i| {
+                                        let f = i.foot();
+                                        (f.distance <= self.tol).then_some(f.at)
+                                    })
+                            };
+                            let (Some(a), Some(b)) = (foot(p0), foot(p1)) else {
+                                return false;
+                            };
+                            let feet = [a, b];
+                            !(goes_on_at_both_ends(all, &pc.curve, OTHER_PIECE_END * self.tol)
+                                && runs_the_other_arc(&pc.curve, feet, old, old_ivl))
                         })
                         .map(|pc| pc.curve.clone())
                 })?;
@@ -5289,6 +5306,21 @@ impl Work<'_, '_> {
                         .foot()
                         .at;
                 }
+                // An open edge whose run goes on round a traced section's closure point, its
+                // own arc across where the section starts (a pin's side moved in across a
+                // ball, the section of the two closing on itself, row PF4887): no interval
+                // of this curve gives it, only of the curve started again inside the other
+                // arc (the pin's `trim_extended_edge_ends` `across_seam` and
+                // `restarted_curves`, #29694). Where it cannot be started again, the gap
+                // stands as before.
+                if end < t0
+                    && !closed
+                    && let Some(d) = closure(&curve, self.tol)
+                    && let Some(again) = restarted(&curve, 0.5 * (end + t0), self.tol)
+                {
+                    curve = again;
+                    end += d.length();
+                }
                 end
             }
         };
@@ -5326,6 +5358,96 @@ pub(crate) fn closure(c: &Curve, tol: f64) -> Option<Extent1d> {
         ParamDomain::Bounded(d) if c.point(d.min()).distance(c.point(d.max())) <= tol => Some(d),
         _ => None,
     }
+}
+
+/// How many section tolerances apart the end of one piece of a section and an end of another
+/// may be and still be one place (the pin's `10.0 * this_approx_tol_3d` in
+/// `goes_on_at_both_ends`).
+const OTHER_PIECE_END: f64 = 10.0;
+
+/// Whether each end of `curve`, one of the pieces `all` a section was found in, is an end of
+/// another of them too, within `near` (the pin's `goes_on_at_both_ends`,
+/// `offset_geometry_creation.rs`, #33543). A curve with no ends (a period) or a section of one
+/// piece does not.
+fn goes_on_at_both_ends(all: &[IntersectionCurve], curve: &Curve, near: f64) -> bool {
+    let ends = |c: &Curve| match c.domain() {
+        ParamDomain::Bounded(d) => Some([c.point(d.min()), c.point(d.max())]),
+        _ => None,
+    };
+    let Some(mine) = ends(curve) else {
+        return false;
+    };
+    all.len() >= 2
+        && mine.iter().all(|&p| {
+            all.iter()
+                .filter(|pc| pc.curve != *curve)
+                .filter_map(|pc| ends(&pc.curve))
+                .any(|q| q.iter().any(|&q| q.distance(p) <= near))
+        })
+}
+
+/// Whether the piece of `curve` between `feet`, the feet of an open edge's start and end
+/// vertices, is the other of the two arcs they bound: going from the first to the second it
+/// leaves the one and reaches the other against the old edge `old` over `old_ivl`, unless it
+/// runs against the old edge in its middle too (trim points that passed one another, the
+/// pin's `trim_points_inverted`, which is not meant here). The pin's `runs_the_other_arc`
+/// (`offset_geometry_creation.rs`, #33543), on scx's edge, which runs along its own curve.
+fn runs_the_other_arc(curve: &Curve, feet: [f64; 2], old: &Curve, old_ivl: &Extent1d) -> bool {
+    let forward = feet[0] < feet[1];
+    for (i, t) in feet.into_iter().enumerate() {
+        let (at, side) = if i == 0 {
+            (old_ivl.min(), Approach::Above)
+        } else {
+            (old_ivl.max(), Approach::Below)
+        };
+        let base = old.jet::<1>(at, side).d[0];
+        let from_left = (i == 0) != forward;
+        let tangent = curve
+            .jet::<1>(
+                t,
+                if from_left {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                },
+            )
+            .d[0];
+        if (tangent.dot(base) >= 0.0) == forward {
+            return false;
+        }
+    }
+    // the pin's `trim_points_inverted`: the run against the old edge at their middles
+    if feet[0] == feet[1] {
+        return true;
+    }
+    let base = old.jet::<1>(old_ivl.mid(), Approach::Above).d[0];
+    let mid = curve.jet::<1>(0.5 * (feet[0] + feet[1]), Approach::Above).d[0];
+    (feet[1] - feet[0]) * mid.dot(base) >= 0.0
+}
+
+/// NURBS curve `c`, closed on a point ([`closure`] within `gap`), started again at `start`
+/// inside its domain: its piece from `start` to the domain's end, then its piece from the
+/// domain's start to `start`, joined where the curve closes, on the domain `[start, start +
+/// L]` (`L` the domain's length), so a parameter after `start` stays and one before it is
+/// `L` on. The pin's `restarted_curves` (`offset_geometry_creation.rs`, #29694), which
+/// joins the trimmed pieces the same way and takes no curve whose joined interval is not
+/// that one. `None` for another curve, a `start` not strictly inside the domain, or a
+/// piece that does not trim or join.
+pub(crate) fn restarted(c: &Curve, start: f64, gap: f64) -> Option<Curve> {
+    let (Curve::Nurbs(n), ParamDomain::Bounded(d)) = (c, c.domain()) else {
+        return None;
+    };
+    if !(d.min() < start && start < d.max()) {
+        return None;
+    }
+    let after = n.trimmed(Extent1d::new(start, d.max())?).ok()?;
+    let before = n.trimmed(Extent1d::new(d.min(), start)?).ok()?;
+    let joined = after.joined(&before, gap).ok()?;
+    let got = joined.domain();
+    // the pin's `EFF_ZERO * (1 + max_dimension)` of the curve's interval
+    let same = scx_num::math::EFF_ZERO * (1.0 + d.max_dimension());
+    ((got.min() - start).abs() <= same && (got.max() - (start + d.length())).abs() <= same)
+        .then(|| Curve::Nurbs(Arc::new(joined)))
 }
 
 /// The run of `c` from `t0` on to `t1`, read across [`closure`]: where `t1` does not come after
