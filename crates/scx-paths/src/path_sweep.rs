@@ -200,7 +200,7 @@ use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing}
 
 use crate::error::Caused;
 use crate::point_path::{PathCause, PointPath};
-use crate::space_path::PathSeg;
+use crate::space_path::{ArcTable, PathSeg};
 
 /// The most segments a swept path has (the pin's).
 pub const MAX_PATH_SEGMENTS: usize = 1000;
@@ -1232,6 +1232,9 @@ fn rails_points(rails: &Rails) -> usize {
 /// starts.
 struct Walk<'a> {
     segs: &'a [PathSeg],
+    /// Each span's arc-length table, made once ([`PathSeg::arc_table`]; `None` for lines and
+    /// arcs): every station and frame step reads points by length (PF4917).
+    tables: Vec<Option<ArcTable>>,
     lengths: Vec<f64>,
     total: f64,
     /// The joins (segment `j` to `j + 1`) that are corners, in order; a closed path's
@@ -1245,9 +1248,14 @@ impl<'a> Walk<'a> {
     /// (`scx_make::is_smooth_joint`, the exact sweep's rule).
     fn new(segs: &'a [PathSeg], res: Resolution, reach: f64) -> Result<Self, PathSweepCause> {
         let zone = res.zone().mm();
+        let tables: Vec<Option<ArcTable>> = segs.iter().map(PathSeg::arc_table).collect();
         let lengths: Vec<f64> = segs
             .iter()
-            .map(|s| s.length().ok_or(PathCause::Interval))
+            .zip(&tables)
+            .map(|(s, t)| match t {
+                Some(t) => Ok(t.whole()),
+                None => s.length().ok_or(PathCause::Interval),
+            })
             .collect::<Result<_, _>>()?;
         let total: f64 = lengths.iter().sum();
         if !(total > 0.0 && total.is_finite()) {
@@ -1278,6 +1286,7 @@ impl<'a> Walk<'a> {
         }
         Ok(Self {
             segs,
+            tables,
             lengths,
             total,
             corners,
@@ -1514,8 +1523,13 @@ impl<'a> Walk<'a> {
                         stretches.arc((centre, k, start, part), n_from, slack, at, i);
                     }
                     PathSeg::Bezier(b) => {
-                        let t0 = b.param_along(x0).ok_or(PathCause::Interval)?;
-                        let t1 = b.param_along(x1).ok_or(PathCause::Interval)?;
+                        let table = self
+                            .tables
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .ok_or(PathCause::Interval)?;
+                        let t0 = b.param_along_in(table, x0).ok_or(PathCause::Interval)?;
+                        let t1 = b.param_along_in(table, x1).ok_or(PathCause::Interval)?;
                         let piece = b.between(t0, t1).ok_or(PathCause::Interval)?;
                         stretches
                             .span(piece.ctrl(), (n_from, n_to), kappa, at)
@@ -1618,7 +1632,10 @@ impl<'a> Walk<'a> {
         for (i, (seg, &l)) in self.segs.iter().zip(&self.lengths).enumerate() {
             if left <= l || i == last {
                 let x = if l > 0.0 { (left / l).min(1.0) } else { 0.0 };
-                return seg.along(x).ok_or_else(|| PathCause::Interval.into());
+                let table = self.tables.get(i).and_then(Option::as_ref);
+                return seg
+                    .along_in(table, x)
+                    .ok_or_else(|| PathCause::Interval.into());
             }
             left -= l;
         }
