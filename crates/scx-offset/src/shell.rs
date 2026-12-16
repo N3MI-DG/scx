@@ -113,6 +113,7 @@ use crate::error::{
     ShellWhy,
 };
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
+use crate::pinch::Pinched;
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
@@ -2380,6 +2381,31 @@ fn add_fins(draft: &mut Draft, f: FaceId, l: &LoopRecord) {
     }
 }
 
+/// Every face of solid `body` moved by `distance` away from its material, joined by `join`,
+/// its wrapping faces' seams turned clear of their loops first and back after where the
+/// offset kept the face (research 80 `SE1b`).
+fn solid_outset(
+    body: &Brep,
+    distance: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    match crate::seams::clear(body, cx) {
+        None => {
+            let asks: Vec<(FaceId, Length)> = body.faces().map(|f| (f.id(), distance)).collect();
+            let done = offset_body_by(body, &asks, join, cx)?;
+            crate::apex::capped(body, &asks, join, done, cx)
+        }
+        Some(cleared) => {
+            let asks: Vec<(FaceId, Length)> =
+                cleared.body.faces().map(|f| (f.id(), distance)).collect();
+            let done = offset_body_by(&cleared.body, &asks, join, cx)?;
+            let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
+            Ok(crate::seams::back(cleared, done, cx))
+        }
+    }
+}
+
 /// Every face of `body` moved by `distance`: for a solid, away from the material on every
 /// face ([`offset_faces`](crate::offset_faces) of all of them, joined by `join`); for a sheet of one plane face,
 /// along its natural normal, its edges and vertices with it. (Not [`offset_sheets`](crate::offset_sheets),
@@ -2396,28 +2422,37 @@ pub fn offset_sheet(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    match pair(body) {
-        // The seams of the wrapping faces turned clear of their loops first, and turned
-        // back after where the offset kept the face (research 80 `SE1b`).
+    let paired = pair(body);
+    let mark = cx.scratch.owed_mark();
+    // Round corners whose rim tubes pinch at their axes first (the pin's
+    // `offset_with_pinched_rims`, row PF4749), on a solid of any number of shells as there:
+    // a blocked corner is refused before the shells are counted.
+    if join == Join::Round
+        && matches!(
+            paired,
+            Ok(_)
+                | Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::Shells
+                )))
+        )
+    {
+        let mut plain = |b: &Brep, cx: &mut Cx<'_>| solid_outset(b, distance, join, cx);
+        match crate::pinch::with_pinched_corners(body, distance, &mut plain, cx)? {
+            Pinched::Built(done) => {
+                let mut done = *done;
+                done.settle(cx.scratch, mark);
+                return Ok(done);
+            }
+            // The pin's own fallback to the join (`offset_with_pinched_rims`' `or_none`;
+            // RD97), recorded on a result the join builds.
+            Pinched::FellBack => cx.scratch.owe(Owed::PinRetry, None),
+            Pinched::No => {}
+        }
+    }
+    match paired {
         Ok(_) => {
-            let mark = cx.scratch.owed_mark();
-            let made = match crate::seams::clear(body, cx) {
-                None => {
-                    let asks: Vec<(FaceId, Length)> =
-                        body.faces().map(|f| (f.id(), distance)).collect();
-                    let done = offset_body_by(body, &asks, join, cx)?;
-                    crate::apex::capped(body, &asks, join, done, cx)
-                }
-                Some(cleared) => {
-                    let asks: Vec<(FaceId, Length)> =
-                        cleared.body.faces().map(|f| (f.id(), distance)).collect();
-                    let done = offset_body_by(&cleared.body, &asks, join, cx)?;
-                    let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
-                    Ok(crate::seams::back(cleared, done, cx))
-                }
-            };
             // The join's retries (RD54) recorded on the result.
-            made.map(|mut done| {
+            solid_outset(body, distance, join, cx).map(|mut done| {
                 done.settle(cx.scratch, mark);
                 done
             })
