@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! Row PF4955 (unclear-probe-1, slice 1): the pin's own cases of #31523 (issue #29710): a
-//! modelled thread on a post narrower than twice the wall, shelled closed. The post holds no
-//! cavity, so the shell takes out the block's inset alone, whatever the post's shape; the pin
-//! refused the threaded post ("the wall is thicker than the face curves").
+//! Rows PF4955 (the cases) and PF4976 (the port): the pin's own cases of #31523 (issue
+//! #29710): a modelled thread on a post narrower than twice the wall, shelled closed. The post
+//! holds no cavity, so the shell takes out the block's inset alone, whatever the post's shape.
+//! The threaded post's flank offset folds; the shell takes the post off as a thin feature
+//! (its screw faces read by their nets, the flank running out on the block's top read by its
+//! edges: `scx_offset::thin`).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -158,7 +160,6 @@ fn shells_round_the_post(foot: f64) {
 /// shelled closed with a 9.6 mm wall: (60 - 2t)^2 (40 - 2t) = 40.8^2 * 20.8 taken out, 6 faces
 /// more than the part, 2 shells, valid; the block's top at z = 0, 40, 350 and 1000.
 #[test]
-#[ignore = "PF4976 the threaded post shell is refused (Screwed Fold)"]
 fn a_threaded_post_narrower_than_two_walls_stays_solid() {
     for foot in [0.0, 40.0, 350.0, 1000.0] {
         shells_round_the_post(foot);
