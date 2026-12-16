@@ -134145,3 +134145,37 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
 - Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
 - Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
 - sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.
+
+## PF4905 corner-perf-4 slice 1 as built (12-16)
+
+Seam pin alone moved in 0.2 (the pin's #33543 test without the ring): almost all of scx's op was the offset gate's
+crossing search on the side/ball pair, two `gaps::trim_bound` lifts on the traced edge 6 (records 9.5e-8, under the
+zone allowance 1e-5, so each use's lift was searched to a quarter of the zone: 0.36 s + 0.39 s of the op's 1.15 s,
+result about 2.52e-6). The pin has no such gate: it checks the moved body at level 2, reading the edge's tolerance
+and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sampled_trim_gap`).
+
+- New decision site `GateLiftSampled` (Owed 65, class decision) in `scx-offset` `join::pairs_asked`: under
+  `Proofs::Sample`, on a body with a costly use (`scx_check::lifts_by_samples`: a NURBS curve edge, or an edge on a
+  NURBS or procedural face; decided up front), the pairs are asked by `scx_check::faces_cross_lifted`: each band's
+  costly use reads its lift by the pin's trim samples (`pcurve_trim_seen_gap`, doubled, as `gaps::sampled_use`
+  reads it), within the allowance; any other use is searched. The verdict is marked on the result. Prove and Defer,
+  and bodies with no costly use, run the gate as before (same pairs, same calls).
+- Plumbing: `gaps::Lifts` (SEARCHED, or `sampled(&Licence)`), `gaps::trim_bound_by`, `cross::run_pairs_lifted`,
+  `band::banded`/`laid_along` take it. Other `trim_bound` callers (corner balls, half-space rims, plane lift) are
+  unchanged; corner balls read the band's measured trims as before.
+- Mapping: pin `topology::edgeuse::p3::sampled_trim_gap` -> `scx_check::gaps::trim_bound_by` sampled arm (whole,
+  second site; ledger note). Pin route evaluation: the pin's route (no gate; samples) vs scx's certified lift. Sample
+  takes the pin's samples; Prove keeps scx's search (more certain, 47.0G); no layering.
+- Results: cp4probe cases 0-16 (balls, ring/ball of three, seam pin with and without the ring, parted pin), both modes,
+  identical verdicts, volumes (to the printed 10 digits) and face/edge/vertex counts, base 3874c19a44 vs tip.
+- Costs (op only, release, operands built under Prove, best of 3 instructions:u; pin 22d4cd3e4c):
+  seam pin alone -0.2: Sample 25083M -> 2152M, Prove 47037M -> 47037M, pin 10485M.
+  ball of three +0.5: Sample 8927M -> 8850M, Prove 9996M -> 9996M (pin 17.6G per PF4905's text).
+  ring of three +0.5: Sample 22543M -> 22449M, Prove 23721M -> 23720M, pin 19874M; -0.5: Sample 21171M -> 21080M,
+  pin 19037M.
+- Test: `scx-offset` `curved_corners::the_seam_pin_gate_reads_trim_lifts_by_samples_under_sample_only` (all three
+  modes build the remade part, counts 4/7/5, marked only under Sample).
+- retries: none. slow-downs: none measured (the sampled arm replaces work; `lifts_by_samples` is one pass over edges
+  under Sample only). sampled: `scx-offset/src/join.rs` pairs_asked, GateLiftSampled (65), prove+sample.
+  pin-shape: none. solidcore bugs: none. forgone: none.
+- Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).
