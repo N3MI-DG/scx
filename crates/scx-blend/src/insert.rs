@@ -14810,7 +14810,7 @@ impl Insert<'_> {
             });
             // a closed rim at a tangent cliff (the pin's `CliffJoin` rim of one closed edge
             // twice, #33487): the rail crosses it once from each of its ends
-            if closed && both && from.is_none() && ends[0] == v {
+            if closed && both && from.is_none() && ends[0] == v && self.tangent_cliff_at(v) {
                 let mut two = Vec::with_capacity(2);
                 for end in [interval.min(), interval.max()] {
                     if let Some((t, gap)) = crossing(
@@ -17549,9 +17549,10 @@ impl Insert<'_> {
             return Err(trim);
         };
         let k = match geom.ends {
-            [a, b] if a == v && b == v => {
+            [a, b] if a == v && b == v && self.tangent_cliff_at(v) => {
                 return self.reend_closed(x, &geom, key, &on, reach, trim, budget);
             }
+            [a, b] if a == v && b == v => return Err(trim),
             [a, _] if a == v => 0,
             [_, b] if b == v => 1,
             _ => return Err(trim),
@@ -17659,6 +17660,14 @@ impl Insert<'_> {
             });
         }
         Ok(())
+    }
+
+    /// Whether the plan's corner at `v` is a tangent cliff ([`crate::cliff::tangent`]): the
+    /// only corner whose closed rim [`Self::reend_closed`] re-ends at two crossings.
+    fn tangent_cliff_at(&self, v: VertexId) -> bool {
+        self.plan
+            .corner(v)
+            .is_some_and(|c| crate::cliff::tangent(self.body, self.plan, c))
     }
 
     /// Re-ends closed edge `x`, both of whose ends are the corner's vertex, at the two new
