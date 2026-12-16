@@ -130999,6 +130999,11 @@ Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and 
 PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4618 as built (12-16): a ray along a face has no hit there
+
+SolidCraft's weld tool reads a tab-in-slot plate's thickness with a ray down from a pick on the slot's rim. The ray lies in the slot's wall. `scx_bodyq::pick` gave the wall a hit at the start of its overlap with the ray (depth 1 less 4e-15), ahead of the top face's crossing at depth 1, so the first hit was not the top and the read refused. The pin's `query::brep::face_hits` gives a face the ray lies along no hit along that stretch, its ends included, except where the ray passes over an edge onto another face it also lies along. `pick`'s face hits now follow the same rule: an `Overlap` adds no hit and does not fall back to the boundary's nearest approach, and `rim_grazed` keeps the coplanar-edge exception. `ray_hits.rs` now asserts that the block's top has no hit for a ray in its plane (this was optional before), and it adds the tab-slot shape: a ray down a block's wall meets only the top (depth 1) and the bottom (depth 11).
+
+Not covered, as before: a ray parallel to a face within the zone but off it, so with no exact overlap. The pin's zone-tolerance solve counts that as a stretch; scx still takes the boundary's nearest approach.
 
 ## PF4621 as built (12-16, area-sc911-g27-3): a shell past an opening (SolidCraft G27)
 

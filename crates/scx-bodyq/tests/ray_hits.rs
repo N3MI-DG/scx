@@ -15,7 +15,7 @@
 )]
 
 use scx_bodyq::{RayPicked, faces_contact, pick};
-use scx_brep::{Brep, Document, EntityKind};
+use scx_brep::{Brep, Document, Entity, EntityKind};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -112,13 +112,12 @@ fn a_ray_a_hair_inside_a_tangent_has_two_hits_a_chord_apart() {
 }
 
 /// A ray in the plane of a block's top face runs along the face without crossing it: the walls
-/// it crosses are hit at the closed-form depths 15 and 25, and a hit on the top face, if one is
-/// reported, is at the wall's depth (where the ray enters the face's plane edge), never along it.
+/// it crosses are hit at the closed-form depths 15 and 25, and the top face has no hit, its
+/// stretch's ends included (the pin's `face_hits`).
 #[test]
 fn a_ray_along_a_face_is_hit_only_where_it_enters_or_leaves_it() {
-    let cube = block(&at(-5.0, -5.0, -5.0), [mm(10.0); 3], &doc())
-        .unwrap()
-        .body;
+    let made = block(&at(-5.0, -5.0, -5.0), [mm(10.0); 3], &doc()).unwrap();
+    let (cube, top) = (made.body, made.faces.top);
     let hits = go(
         &cube,
         [-20.0, 0.0, 5.0],
@@ -138,6 +137,29 @@ fn a_ray_along_a_face_is_hit_only_where_it_enters_or_leaves_it() {
     // the walls themselves, at x = -5 and x = 5
     assert!(near.iter().any(|h| (h.at.x + 5.0).abs() < 1e-9), "{hits:?}");
     assert!(far.iter().any(|h| (h.at.x - 5.0).abs() < 1e-9), "{hits:?}");
+    assert!(
+        hits.iter().all(|h| h.entity != Entity::Face(top)),
+        "the top face, which the ray lies along: {hits:?}"
+    );
+}
+
+/// A ray down a block's wall from over its top's rim (a tab-in-slot plate's thickness read
+/// at a pick on the slot's rim, SolidCraft's `tab_in_slot`): it lies along the wall, so it
+/// meets the top at depth 1 and the bottom at depth 11 and never the wall, whose stretch
+/// starts at the top's rim as closely as rounding puts it (the pin's `face_hits`).
+#[test]
+fn a_ray_down_a_wall_from_its_rim_meets_the_top_and_the_bottom_not_the_wall() {
+    let made = block(&at(-5.0, -5.0, -5.0), [mm(10.0); 3], &doc()).unwrap();
+    let (cube, faces) = (made.body, made.faces);
+    // on the -x wall (x = -5): the middle, near the slot-like edge and near a corner
+    for o in [[-5.0, 0.0, 6.0], [-5.0, 3.3, 6.0], [-5.0, -4.9, 6.0]] {
+        let hits = go(&cube, o, [0.0, 0.0, -1.0], EntityKind::Face, 0.0);
+        let got: Vec<(Entity, f64)> = hits.iter().map(|h| (h.entity, h.depth)).collect();
+        assert_eq!(got.len(), 2, "{o:?}: {hits:?}");
+        assert_eq!(got[0].0, Entity::Face(faces.top), "{o:?}: {hits:?}");
+        assert_eq!(got[1].0, Entity::Face(faces.bottom), "{o:?}: {hits:?}");
+        close(&[got[0].1, got[1].1], &[1.0, 11.0]);
+    }
 }
 
 /// A ray 1e-6 inside a cylinder's tangent is within the document's coincidence of grazing it:
