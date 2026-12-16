@@ -1,0 +1,309 @@
+// Written for solidcorex. Apache-2.0. Ported from SolidCraft's
+// `crates/kernel-solidcore/src/distance.rs` (`body_distance_from_mesh`, `settle`,
+// `DistanceShape::features`, `project`, `on_face`).
+//! The sampled arm of `DecisionSite::SeededNearest` (row PF4730, `Owed::SeededNearest`): the
+//! nearest points of two bodies' faces found as SolidCraft's distance finds them with the pin,
+//! from the caller's seeds (the nearest triangles of the display meshes) by alternating
+//! projections, not by [`super::faces_contact`]'s certified search.
+//!
+//! For each of the nearest [`MAX_FACE_PAIRS`] seeded face pairs (one seed a pair, its nearest),
+//! each side offers its face and the face's edges that pass within twice its chord of the
+//! seed's point ([`features`]). Each pair of features not tried before is settled: from the
+//! second side's seed point, the points are moved in turn to the nearest point of one feature
+//! from the other ([`settle`]), up to [`MAX_ROUNDS`] rounds or until a round moves them less
+//! than `1e-12` of the scale. A face's nearest point is its surface's: a closed form on an
+//! analytic surface ([`face_foot`]), Newton from the last round's uv on a NURBS or procedural
+//! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
+//! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
+//! interval, else the nearer end). A face point that settles off its face (its uv outside the
+//! face's loops) is dropped: the face's edges, offered too, carry the minimum there. The nearest
+//! kept pair is the witness; one within `1e-12` of the scale ends the search (a contact).
+//!
+//! Nothing is proved: a minimum no seed leads to is missed, and alternating projections may stop
+//! at a pair that is only locally nearest. The witness points are points of the boundaries, so
+//! their distance bounds the gap above; the bracket's lower end is 0. Owed: a certified lower
+//! bound to the witness's distance (the Prove arm's search, which on a continuum of equal
+//! distances, a cope face coaxial with a tube, does not close in its budget).
+
+use scx_brep::{Brep, Edge, Entity, Face, FaceId, UvSide};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::{Licence, Unproved};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::{Bracket, Short, Surface};
+
+use super::{BoundaryGap, ContactError, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
+use crate::error::{BodyqDefect, BodyqError};
+use crate::geom::face_foot;
+
+/// Most face pairs near the nearest seeds whose points are settled (the pin adapter's
+/// `MAX_FACE_PAIRS`).
+const MAX_FACE_PAIRS: usize = 128;
+
+/// Most projection rounds for one pair of features (the pin adapter's `MAX_ROUNDS`).
+const MAX_ROUNDS: usize = 400;
+
+/// A round that moves both points less than this fraction of the scale has settled, and a
+/// pair this near (as a fraction of the scale) is a contact that ends the search (the pin
+/// adapter's `1e-12`).
+const SETTLED: f64 = 1e-12;
+
+/// A face or edge offered beside a seed.
+#[derive(Clone, Copy)]
+enum Feature<'a> {
+    Face(Face<'a>),
+    Edge(Edge<'a>),
+}
+
+/// The feature's entity, for the witness and the tried set.
+fn entity(_: &Licence<'_>, f: Feature<'_>) -> Entity {
+    match f {
+        Feature::Face(face) => Entity::Face(face.id()),
+        Feature::Edge(edge) => Entity::Edge(edge.id()),
+    }
+}
+
+/// Where the last projection onto a feature landed: the start of the next.
+#[derive(Clone, Copy, Default)]
+struct Hint {
+    uv: Option<Point2>,
+    t: Option<f64>,
+}
+
+/// A feature's nearest point to a point: the point, its entity, and for a face point whether
+/// its uv lies on the face (inside or near its loops).
+#[derive(Clone, Copy)]
+struct Near {
+    point: Point3,
+    entity: Entity,
+    on: bool,
+}
+
+/// The sampled arm (see the module note): the nearest pair the seeds settle to, between the
+/// faces `fa` of `a` and `fb` of `b` (seeds on other faces are not read).
+pub(super) fn nearest(
+    licence: &Licence<'_>,
+    (a, fa): (&Brep, &[FaceId]),
+    (b, fb): (&Brep, &[FaceId]),
+    seeds: &Seeds<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<BoundaryGap>, ContactError> {
+    let mut best: Option<(f64, Witness)> = None;
+    let run = search(licence, (a, fa), (b, fb), seeds, &mut best, budget, stop);
+    let reached = found(licence, best)?;
+    match run {
+        Ok(()) => Ok(licence.unproved(reached)),
+        Err(BodyqError::Exhausted { limit }) => Err(ContactError::Short {
+            reached,
+            why: Short::Exhausted(Exhausted { limit }),
+        }),
+        Err(BodyqError::Cancelled) => Err(ContactError::Short {
+            reached,
+            why: Short::Stopped,
+        }),
+        Err(e) => Err(ContactError::Query(e)),
+    }
+}
+
+/// The gap the best pair gives: `[0, d]` with `d` its distance rounded up, or `[0, inf]`.
+fn found(_: &Licence<'_>, best: Option<(f64, Witness)>) -> Result<BoundaryGap, ContactError> {
+    let upper = best.map_or(f64::INFINITY, |(d, _)| d);
+    let gap = Bracket::new(0.0, upper)
+        .ok_or(ContactError::Query(BodyqError::Defect(BodyqDefect::NoBoundary)))?;
+    Ok(BoundaryGap {
+        gap,
+        witness: best.map(|(_, w)| w),
+    })
+}
+
+/// The search over the seeds, keeping the nearest settled pair in `best`.
+fn search(
+    licence: &Licence<'_>,
+    (a, fa): (&Brep, &[FaceId]),
+    (b, fb): (&Brep, &[FaceId]),
+    seeds: &Seeds<'_>,
+    best: &mut Option<(f64, Witness)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BodyqError> {
+    let size = |r: &Brep| r.bounding_box().map_or(0.0, |x| (x.max() - x.min()).length());
+    let (size_a, size_b) = (size(a), size(b));
+    let body_scale = size_a.max(size_b).max(1.0);
+    // the nearest seed of each face pair, nearest first (then by face ids)
+    let mut pairs: Vec<(f64, NearSeed)> = Vec::new();
+    for s in seeds.pairs {
+        if !fa.contains(&s.a.0) || !fb.contains(&s.b.0) {
+            continue;
+        }
+        let d = s.a.1.distance(s.b.1);
+        match pairs.iter_mut().find(|(_, t)| t.a.0 == s.a.0 && t.b.0 == s.b.0) {
+            Some(e) if d < e.0 => *e = (d, *s),
+            Some(_) => {}
+            None => pairs.push((d, *s)),
+        }
+    }
+    pairs.sort_by(|x, y| {
+        x.0.total_cmp(&y.0)
+            .then(x.1.a.0.cmp(&y.1.a.0))
+            .then(x.1.b.0.cmp(&y.1.b.0))
+    });
+    pairs.truncate(MAX_FACE_PAIRS);
+    let contact = SETTLED * body_scale;
+    let reach = |chord: f64, size: f64| 2.0 * chord + 1e-9 * size.max(1.0);
+    let (reach_a, reach_b) = (reach(seeds.chord[0], size_a), reach(seeds.chord[1], size_b));
+    let mut tried = std::collections::BTreeSet::new();
+    for (_, s) in pairs {
+        let (Some(face_a), Some(face_b)) = (a.face(s.a.0), b.face(s.b.0)) else {
+            continue;
+        };
+        let xa = features(licence, face_a, s.a.1, reach_a, budget, stop)?;
+        let xb = features(licence, face_b, s.b.1, reach_b, budget, stop)?;
+        for &ka in &xa {
+            for &kb in &xb {
+                stop.check()?;
+                if !tried.insert((entity(licence, ka), entity(licence, kb))) {
+                    continue;
+                }
+                let scale = body_scale.max(s.b.1.to_vec().length());
+                let Some((p, q)) = settle(licence, ka, kb, s.b.1, scale, budget, stop)? else {
+                    continue;
+                };
+                if !(p.on && q.on) {
+                    continue;
+                }
+                let d = up(licence, p.point, q.point);
+                if best.is_none_or(|(e, _)| d < e) {
+                    let w = Witness {
+                        a: Foot {
+                            entity: p.entity,
+                            point: p.point,
+                        },
+                        b: Foot {
+                            entity: q.entity,
+                            point: q.point,
+                        },
+                    };
+                    *best = Some((d, w));
+                    if p.point.distance(q.point) <= contact {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The distance between two points rounded up, as the certified search's witnesses are.
+fn up(_: &Licence<'_>, p: Point3, q: Point3) -> f64 {
+    p.distance(q) * (1.0 + ROUND) + ROUND * (p.to_vec().max_dimension() + q.to_vec().max_dimension())
+}
+
+/// The features near seed point `p` of `face`: the face, and its edges that pass within
+/// `reach` of `p` (the pin adapter reads the mesh's edge polylines; scx reads the edges' own
+/// nearest points), each once.
+fn features<'a>(
+    _: &Licence<'_>,
+    face: Face<'a>,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Feature<'a>>, BodyqError> {
+    let mut out = vec![Feature::Face(face)];
+    let mut seen = std::collections::BTreeSet::new();
+    for u in face.uses() {
+        let edge = u.edge();
+        if !seen.insert(edge.id()) {
+            continue;
+        }
+        let (near, _) = onto_edge_at(edge, p, None, budget, stop)?;
+        if near.point.distance(p) <= reach {
+            out.push(Feature::Edge(edge));
+        }
+    }
+    Ok(out)
+}
+
+/// The nearest point of feature `f` to `p`, from the hint, which it moves on.
+fn project(
+    licence: &Licence<'_>,
+    f: Feature<'_>,
+    p: Point3,
+    hint: &mut Hint,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Near>, BodyqError> {
+    match f {
+        Feature::Face(face) => {
+            let entity = entity(licence, f);
+            let newton = matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
+            let uv = match hint.uv {
+                Some(start) if newton => {
+                    budget.charge(1)?;
+                    let Some(uv) = face
+                        .surface()
+                        .point_near(p, start, budget, stop)
+                        .map_err(|e| BodyqError::of_surface(e, face.id()))?
+                    else {
+                        return Ok(None);
+                    };
+                    uv
+                }
+                _ => face_foot(face, p, budget, stop)?.uv,
+            };
+            hint.uv = Some(uv);
+            let point = face.surface().point(uv);
+            let on = matches!(face.contains_uv(uv), Some(UvSide::Inside | UvSide::Near));
+            Ok(point.is_finite().then_some(Near { point, entity, on }))
+        }
+        Feature::Edge(edge) => {
+            let (spot, t) = onto_edge_at(edge, p, hint.t, budget, stop)?;
+            hint.t = t.or(hint.t);
+            let super::On::Body(entity) = spot.on else {
+                return Ok(None);
+            };
+            Ok(spot.point.is_finite().then_some(Near {
+                point: spot.point,
+                entity,
+                on: true,
+            }))
+        }
+    }
+}
+
+/// Settles a pair of points on features `fa` (of the first body) and `fb` (of the second),
+/// starting from `pb` near the second: the pin adapter's `settle`.
+fn settle(
+    licence: &Licence<'_>,
+    fa: Feature<'_>,
+    fb: Feature<'_>,
+    pb: Point3,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Near, Near)>, BodyqError> {
+    let (mut ha, mut hb) = (Hint::default(), Hint::default());
+    let Some(mut q) = project(licence, fb, pb, &mut hb, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(mut p) = project(licence, fa, q.point, &mut ha, budget, stop)? else {
+        return Ok(None);
+    };
+    for _ in 0..MAX_ROUNDS {
+        stop.check()?;
+        let Some(q2) = project(licence, fb, p.point, &mut hb, budget, stop)? else {
+            return Ok(None);
+        };
+        let Some(p2) = project(licence, fa, q2.point, &mut ha, budget, stop)? else {
+            return Ok(None);
+        };
+        let moved = p2.point.distance(p.point).max(q2.point.distance(q.point));
+        (p, q) = (p2, q2);
+        if moved <= SETTLED * scale {
+            break;
+        }
+    }
+    Ok(p.point.distance(q.point).is_finite().then_some((p, q)))
+}

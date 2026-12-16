@@ -183,4 +183,5 @@ owed_kinds! {
     OutlineSampled = 63, "outline_sampled", "solidcore::eval::outline::stretches", pending;
     TraceOnFoundCurve = 255, "trace_on_found_curve", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     NodeNotCrossing = 57, "node_not_crossing", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
+    SeededNearest = 64, "seeded_nearest", "solidcraft::kernel_solidcore::distance::body_distance_from_mesh", decision;
 }
