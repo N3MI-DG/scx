@@ -155,6 +155,10 @@
 31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
 31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2 built sampled pin=built owed=TraceContraction
 318-fillet-plate-top-outline-as-tall-as-wall#3 built truth pin=built -
+32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 built truth pin=built -
+32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 built truth pin=built -
+32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 built truth pin=built -
+32020-chamfer-ball-pocket-ends-meet-beside-seam#4 built truth pin=built -
 324-fillet-over-hole-cut-by-overlong-cylinder#3 built truth pin=built -
 324-fillet-over-hole-overlap#3 built truth pin=built -
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 built truth pin=built -
