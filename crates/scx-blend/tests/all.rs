@@ -53,6 +53,7 @@ mod chamfer_turn;
 mod chamfered_rounded_outline;
 mod chamfers_join_across_arcs;
 mod chamfers_meet_near_free_ends;
+mod circle_bite;
 mod cliff;
 mod cliff_and_same_end;
 mod cliff_joins;

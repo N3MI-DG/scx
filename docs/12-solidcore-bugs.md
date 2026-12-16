@@ -300,6 +300,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
+- [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
 
 ## Wrong solids
 
@@ -4232,3 +4233,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none for the pin's refusal (no scx work beyond PF4874).
 - Evidence: research 88, "PF4874 as built (12-16, area-chorded-bool-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `open-arc-round-past-its-wall-status-1001`
+
+**solidcore refuses a round on an open top arc whose ball is taller than the wall below the arc, where the round run whole about the arc's axis and cut by the faces that end the arc is a valid solid.**
+
+- Input: SolidCraft's `circle_bite` (row PF4981): a disc r 50, z 0..20, less an r 10 cylinder centred at (49.47097334849989, -7.254157149663473); a round of 22 on the top rim's arc between the bite's corners.
+- Truth: the wall too short for the ball, the ball tangent to the top and through the bottom rim (the pin's outline rule for closed rims) has its centre at rho 50 - sqrt(480), z -2, so the round leaves the top at rho 28.09 and meets the bottom plane at its rim (rho 50), the wall gone. Run whole about the axis and cut by the bite's wall, the solid is the disc of revolution less the bite's part of it: 126673.163685949 by a closed form for the disc and tanh-sinh quadrature over the bite (checked against the lens's closed form to 3e-13).
+- solidcore (pin v0.64): `Status(1001)`; its outline route (`fillet_outline`) takes only closed circle rims.
+- scx: builds 4 faces (top, torus major 28.09 minor 22, the bite's wall, bottom), Full-check clean, the volume to 1e-9 (PF4981, `outline.rs`, open arcs turned whole); radii 20.5 to 25 build at their derived volumes.
+- Row: none for the pin's refusal (PF4981 is the scx work).
+- Evidence: research 88, "PF4981 and PF4988 as built (12-16, area-circle-bite-1)".
+- Seen: pin v0.64.
