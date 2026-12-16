@@ -165,7 +165,7 @@ use scx_brep::{
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
+    ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
     MatchedStation, Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill,
     n_sided, n_sided_tangent, stands_as_height_field,
 };
@@ -1734,6 +1734,15 @@ fn place_matched(
             corner_turn: CORNER_TURN_DEG.to_radians(),
             points,
             crown,
+            // Each side a whole edge: its held form, an arc's equal spans over the arc
+            // (row PF2814). A piece of an edge (a loop of one or two edges) stays on the
+            // quarter grid, the form SMLib holds a whole circle's edge in; a piece of an arc
+            // edge as the pin reads it (its held form segmented) is not built here.
+            arcs: if per == 1 {
+                ArcForm::Held
+            } else {
+                ArcForm::Exact
+            },
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)

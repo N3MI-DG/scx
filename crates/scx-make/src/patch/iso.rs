@@ -183,6 +183,10 @@ pub struct IsoSpec<'a> {
     /// normals by `crown` times the loop's size (the pin's `IsoSpec::crown`; 0 none). The
     /// caller keeps it in the pin's range, [`MIN_CROWN`] ..= [`MAX_CROWN`].
     pub crown: f64,
+    /// The form a circle side is read in: [`ArcForm::Held`] where each side is a whole arc
+    /// edge of a body (the pin's kernel fill reads the edge's held form), else
+    /// [`ArcForm::Exact`] (the pin's geometry-level fill, given `forms::curve`).
+    pub arcs: ArcForm,
 }
 
 /// How an isoparametric fill lays its patches (module docs).
@@ -312,7 +316,7 @@ fn iso_within(
     let stop = cx.stop;
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone, ArcForm::Held)?;
+    let work = looped(sides, zone, spec.arcs)?;
     let n = work.len();
     // The layout, from the loop alone (the pin's `loop_sides`): a corner where side k starts
     // is a turn of more than the corner turn.

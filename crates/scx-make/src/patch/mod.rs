@@ -980,14 +980,16 @@ fn ends(c: &NurbsCurve<3>) -> Result<[Point3; 2], PatchError> {
 
 /// Which NURBS form a side's circle takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArcForm {
-    /// [`exact_form`]: the quarter grid from the circle's frame (an arc across a quarter
-    /// joint has a double knot there).
+pub enum ArcForm {
+    /// The quarter grid from the circle's frame (an arc across a quarter joint has a double
+    /// knot there): the pin's `forms::curve`, which its geometry-level fills are given, and
+    /// the form SMLib holds a whole circle's edge in.
     Exact,
-    /// The pin's held form of a circle's edge, which its general fill reads
+    /// The pin's held form of an arc edge, which its kernel's general fill reads
     /// (`kernel::fill::iso_edge` on the edge's NURBS parameters, SMLib's
     /// `N_CreateCircArcTol`): equal rational quadratic spans of at most a quarter turn over
-    /// the arc ([`skin_form`]), so an arc under a quarter turn is one span (row PF2814).
+    /// the side's interval, so an arc under a quarter turn is one span (row PF2814). For sides
+    /// that are whole arc edges only: a piece of an edge is a piece of the edge's held form.
     Held,
 }
 

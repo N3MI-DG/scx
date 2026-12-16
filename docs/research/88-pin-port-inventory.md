@@ -132028,9 +132028,14 @@ row PF4839 (X).
   the circle's frame, and these arcs cross its quarter joint, so each had a double knot at 0.5: a C0 knot
   line in the fill. Refining (halving the spans) then inserted a third 0.5 in `Patch::start`, which
   inserted every break unchecked; at G1 the C0 line left the normal equations singular.
-- **Built.** `patch::looped` takes the arc form (`ArcForm`): `iso_fill` asks `Held` (a circle's arc by
-  `skin_form`, the pin's held form, as the loft already reads it); Coons, n-sided and Gordon keep `Exact`
-  (their pin routes not checked here). `Patch::start` refines each side through `prepared`, which adds only
+- **Built.** `patch::looped` takes the arc form (`ArcForm`, a field of `IsoSpec`): `scx_repair`'s general
+  fill asks `Held` where each side is a whole edge (a circle's arc by `skin_form`, the pin's held form, as
+  the loft already reads it) and `Exact` where its sides are pieces of one or two edges (the quarter grid,
+  the form SMLib holds a whole circle's edge in: the cylinder end in a ring keeps the pin's 7316.6494770939);
+  `rechart` and the geometry-level tests keep `Exact` (the pin's `forms::curve`, which its `fill_iso` tests
+  are given: the crowned sphere window still creases at its arcs' middle knots). A piece of an arc edge read
+  as the pin does (its held form segmented) is not built. Coons, n-sided and Gordon keep `Exact` (their pin
+  routes not checked here). `Patch::start` refines each side through `prepared`, which adds only
   breaks the side does not have, as the pin's `Space::refined` adds only new knots (one helper instead of
   two copies).
 - **Result.** All four build: one Iso face through the point (within 1e-5), clean, closing the cup. Patch
