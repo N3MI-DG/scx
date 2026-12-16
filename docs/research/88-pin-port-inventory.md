@@ -132818,6 +132818,11 @@ Route evaluation: scx had no route of its own at either site (a refusal), so eac
   `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius` (now the seam pin alone) un-ignored;
   the ring cases split into
   `a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius`, ignored on PF4887.
+  `scx-local`'s `a_notch_grown_over_a_seams_end_names_that_end` (PF610: a notch 9 degrees from the wall's seam grows
+  over the seam's end, refused `SeamPassed`) is now `a_notch_grown_over_a_seams_end_builds_with_the_seam_turned_clear`:
+  the retry builds all four notches (9, -9, 7, -11 degrees) to the closed form (rel <= 1.5e-16), Solid, as the pin's
+  #23976 hollows the notched cylinder at every angle. The `SeamPassed` refusal is still the first try's; no test now
+  sees it from outside (`pin_fix_pf44` asserts its absence).
 - **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
   profile with debug assertions on, about a third high; pin release):
 
