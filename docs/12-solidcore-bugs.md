@@ -4127,3 +4127,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF4898 (X).
 - Evidence: research 88, "PF4881 as built (12-16, area-hair-wedge-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `revolution-angle-from-u0-pole-normals-off`
+
+**solidcore's analytic revolutions measure the GPU angle from u = 0, so a sphere's pole normals far from the origin are off by more than SolidCraft's bound in f32.**
+
+- Input: SolidCraft G18 [189], a sphere's display plan moved by a rigid placement (37 mm from the origin), pole faces drawn on the GPU in f32.
+- Truth: the sphere's normals at the pole.
+- solidcore (pin 22d4cd3e4c): the revolution's angle is measured from u = 0, so the pole normals are 2.05e-3 off at 37 mm (SolidCraft's bound is 2e-3). Its torus seam is estimated at about 4e-3 off (not measured).
+- scx: pole and apex faces are drawn as `PlanSurface::Revolved` with the angle measured from the face's middle: 5.83e-4 off (PF4705, dc47854d51).
+- Row: none (no scx work; Brett 12-16, pin bugs with no scx work are recorded here only). PF4851 closed.
+- Evidence: research 88, "PF4705 as built (12-16, area-sc948-pole-1)".
+- Seen: pin 22d4cd3e4c.
