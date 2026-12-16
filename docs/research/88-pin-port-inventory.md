@@ -129807,6 +129807,29 @@ modes and all 14 tests pass. The only change is the rod R2 +0.05 case above, whi
 Branch CI passed (19159 tests, difftest 801/801, rig, wasm, aarch64), so the scx-make
 seam_turn and thread tests pass too.
 
+## repin-c7 ports as built (12-16, area-repin-c7-2): #33291, #33277
+
+Two behaviour changes of the pin range 1d20f9686b..a10f65bfd5, each with the PR's own tests.
+
+**#33291, a round rim's tube folds exactly at its radius.** `scx_bodyq::tube::tube_regularity` decides
+a circle edge between two coaxial surfaces of revolution in closed form before the piece run: the rim's
+tube folds where the distance passes the circle's radius over the largest cosine of its sides' angle to
+the axis. `revolution_axis` reads the axis of a plane, cylinder, cone, sphere, torus or a procedural
+revolution (none for a NURBS surface, which stays on the piece run); `Tube::circle_bounds` takes the
+tube's curvature bounds at five points along the edge when both axes lie on one line; `largest_clear`
+gives the largest clear distance just under the fold, as the pin steps it (4 ulps, at most 64 steps).
+A distance within the resolution of the fold is left to the piece run, as in the pin.
+Test (`tangent_edge.rs`): `a_round_rim_folds_exactly_at_its_radius` (a radius 2 cylinder's two rims read
+inward are regular at 1.5, 1.9 and 1.95 and fold at 2.05 and 2.5 with the largest clear distance within
+1e-3 under 2; outward at 2.5 regular).
+
+**#33277, a drum screwed about a parallel axis.** The pin carries the drum's screwed wall onto a
+continued Bezier carrier (`wall_carrier`, `continued`, `bezier_pieces`) so its own flat-corner check
+passes. scx's `scx_make::sweep` builds both of the PR's cases on its screw-faces route as it stands, so
+only the tests are ported; the six helpers are not needed. Tests (`sweep_screw.rs`):
+`a_drum_screwed_about_a_parallel_axis` (Full-clean solid, volume pi + 20 theta + h theta pi to 1e-6) and
+`a_drum_screwed_across_a_ring_sector` (the swept drum cut from a 60 degree ring sector; the pin's volume
+62.570053654649996 and area 200.4542804525, each to 1e-6).
 ## sc911-geom slice 2 as built (12-16, area-sc911-geom-2): display levels place merged vertices as the pin does (PF4657)
 
 **Gap.** SolidCraft's `simplify::tests::a_sphere_comes_down_to_each_target_within_its_error` (G11 [186]) on a 100-segment sphere of radius 50: the coarsest level (618 triangles) was 2.35% small with a certified deviation of 1.16 mm (the test allows 2% and wants under 1 mm). scx's levels kept every vertex at an input position, so a convex surface shrank onto its chords; each level also restarted the reduction from the level before, so its quadrics forgot the original's planes.
