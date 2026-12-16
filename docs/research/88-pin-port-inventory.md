@@ -130934,3 +130934,32 @@ curve (it alternated, leaving runs of the two curves that did not meet: Intersec
   row PF4770 (X).
 - [42] (PF4747): adapter-only (coordinator ruling A 12-16). scx opens the mouth (PF2786) where the pin keeps the pinch.
   Test scx-boolean `mouth_at_walls_end`. SolidCraft item in swap-time-solidcraft.md "sc-911 G26 [42]".
+
+## PF4704 as built (12-16, area-sc911-mesh-2): faceted groups as the pin does
+
+**What failed.** SolidCraft's `a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets`
+(G14 [179]) wants 18 faces; after PF4610 scx's faceted body had 20. Each cap is a square
+annulus round the 12-gon hole, and scx's growth split it in two. Its no-pinch rule refused a
+triangle that would give the growing face a second wedge at a corner it already had. Where
+the growth met itself round the annulus, two triangles each waited for the other and were
+never retried, so they seeded a second coplanar face.
+
+**Pin route.** The pin's `faceted::build` has no such rule. A face is the run of triangles
+reached through shared sides that lie within its seed's plane and face the same way.
+`faceted::face_loops` chains each face's boundary by turning round each boundary vertex
+through the face's own triangles to the boundary side that leaves it. A loop ends at its
+first vertex. scx now does the same: `grow` drops `pinches` (and the corner marks it read),
+and `loops` turns through the face's triangles (`leaving`) instead of taking the first
+boundary side from the vertex. Plane test and turn stay scx's (resolution, exact orient2d);
+no tolerance changed. A face that really meets itself at a corner is now one face whose
+boundary passes that vertex twice, as in the pin. Before, it was split into two coplanar faces.
+
+**Route evaluation.** One route: the pin's grouping replaces the no-pinch growth. There is no
+merge pass on top. The two routes give the same faces wherever the no-pinch growth did not
+hold a triangle back. Where it did, the pin's route gives the face a user expects (one
+annulus, one top). Volume is unchanged; it is exact on both routes.
+
+Tests: `reconstruct.rs::a_fitted_hole_that_crosses_a_near_wall_keeps_its_source_facets` now
+asserts 18 faces (was 18 to 20). New `faceted.rs::a_face_that_meets_itself_at_a_corner_is_one_face`:
+a 4 x 4 x 1 block with a 45 deg square pit whose corner lies on the top's front edge. Both
+triangle orders give 10 faces, volume 16 - 1/3, proven, every vertex on the body.
