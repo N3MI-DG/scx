@@ -200,9 +200,12 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   past a face is not defined at it; [`OffsetError::WallTooThin`] when the wall does not
 ///   fit, with the room it has (also a rod's wall leaving a cavity whose diameter is from the
 ///   zone to two zones, not built);
-///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured (a
-///   body that is not convex, or one read in a plane whose faces are not all planes: a
-///   prism with an arc in its section, PF1699); [`OffsetError::VoidsTouch`] with no face
+///   [`OffsetError::NoRoom`] for an inward wall refused otherwise (but for the wall's room
+///   above, a fold's undefined continuation, a defect or an argument refusal) where the room
+///   test shows no cavity for it, as the pin refuses `WallLeavesNoRoom` ([`no_room`], row
+///   `PF4924`: a prism with an arc in its section past its room, PF1699);
+///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured and
+///   the room test shows room or does not prove its witness; [`OffsetError::VoidsTouch`] with no face
 ///   open, where a dome's inset ball would touch the main cavity at one point
 ///   ([`crate::thin`]); [`OffsetError::BossInsetsPart`] with no face open, where the shell is
 ///   refused otherwise and the wall parts the insets of two crossing bosses;
@@ -261,19 +264,36 @@ pub fn shell(
         )));
     }
     let made = hollowed_once_or_twice(body, open, thickness, join, cx);
-    // An inward shell refused otherwise is named by its cause where the pin finds one: a
-    // closed shell whose crossing bosses' insets part (the pin's `shell_brep`,
-    // solidcraft#18284; `crate::thin::crossing_bosses`), in place of what the unmated edge
-    // left, else two planar walls whose insets meet on one plane (the pin's
-    // `meeting_planar_insets`, #18239; `crate::meeting`).
+    // An inward shell refused otherwise is named by its cause where the pin finds one, in the
+    // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
+    // the build, `WallLeavesNoRoom`; [`no_room`], row `PF4924`), else a closed shell whose
+    // crossing bosses' insets part (the pin's `shell_brep`, solidcraft#18284;
+    // `crate::thin::crossing_bosses`), in place of what the unmated edge left, else two
+    // planar walls whose insets meet on one plane (the pin's `meeting_planar_insets`, #18239;
+    // `crate::meeting`).
     match made {
-        // A wall already refused for its room keeps that name: the meeting walls are named
-        // only with the room test's cavity witness (`crate::meeting`), which such a wall lacks.
+        // A wall already refused for its room keeps that name (it names the wall that fits):
+        // the meeting walls are named only with the room test's cavity witness
+        // (`crate::meeting`), which such a wall lacks.
         Err(e)
             if t < 0.0
                 && !matches!(e, OffsetError::WallTooThin { .. })
                 && !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) =>
         {
+            // Argument refusals and a defect keep their names, and so does a wall under a
+            // fold's room whose continuation is undefined (a thinner wall may build).
+            if !matches!(
+                e,
+                OffsetError::ContinuationUndefined { .. }
+                    | OffsetError::NotSolid
+                    | OffsetError::AllOpen
+                    | OffsetError::Faces(_)
+                    | OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::Shells))
+            ) && e.kind() != ErrorKind::Defect
+                && let Some(no_room) = no_room(body, open, -t, cx)?
+            {
+                return Err(no_room);
+            }
             let bosses = open
                 .is_empty()
                 .then(|| crate::thin::crossing_bosses(body, -t))
@@ -289,6 +309,44 @@ pub fn shell(
         }
         made => made,
     }
+}
+
+/// [`OffsetError::NoRoom`] where the room test of an inward shell's `wall` (> 0) shows no
+/// cavity ([`crate::room::shell_room`], the pin's `shell_wall_room_of_proved` as `shell_with`
+/// asks it, row `PF4924`): the wall, the depth a witness needed and the deepest point the
+/// search reached. `None` where it shows room, claims nothing, or reached a point deep enough
+/// whose certificate failed (an unproved `NotShown`: the pin's own certificate may pass
+/// there, as for a face moved in, `crate::join`'s `no_room`).
+///
+/// The pin runs the test before it builds and refuses on it; here only a shell already refused
+/// reads it, so no shell that builds pays for it or is refused for it. One search, no shell
+/// built (PR #16's bisection over whole shells, 14-64x on these refusals, was left out).
+///
+/// # Errors
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`] from the search.
+fn no_room(
+    body: &Brep,
+    open: &[FaceId],
+    wall: f64,
+    cx: &Cx<'_>,
+) -> Result<Option<OffsetError>, OffsetError> {
+    let mut budget = cx.budget();
+    // perf: the room search (closest-point solves from up to 2048 samples) runs only here, on
+    // an inward shell already refused; measured in the PF4924 slice report.
+    Ok(
+        match crate::room::shell_room(body, open, wall, &mut budget, cx.stop)? {
+            Some(crate::room::WallRoom::NotShown {
+                needs,
+                deepest,
+                unproved: false,
+            }) => Some(OffsetError::NoRoom {
+                wall: Length::from_mm(wall),
+                needs: Length::from_mm(needs),
+                deepest: deepest.map(Length::from_mm),
+            }),
+            _ => None,
+        },
+    )
 }
 
 /// [`shell`] past its up-front refusals: the dome joined, the seams cleared, and the pin's

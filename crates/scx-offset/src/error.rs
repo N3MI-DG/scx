@@ -754,13 +754,16 @@ pub enum OffsetError {
     },
     /// The room test ([`crate::room`], the pin's `shell_wall_room`) shows no point inside the
     /// solid farther than `needs` from every offset face: a closed sheet thickened toward the
-    /// space it encloses (the pin's `thicken_closed`, `NoRoom`, its `WallLeavesNoRoom`). Named
-    /// only where the thicken is refused otherwise (row `PF4474`). The search is sampled, so
-    /// this is no proof that the wall does not fit, and `deepest` is no bound.
+    /// space it encloses (the pin's `thicken_closed`, `NoRoom`, its `WallLeavesNoRoom`, row
+    /// `PF4474`), faces moved in (row `PF4533`), or an inward shell's wall (the pin's
+    /// `shell_with`, `WallLeavesNoRoom`, row `PF4924`). Named only where the op is refused
+    /// otherwise. The search is sampled, so this is no proof that the wall does not fit, and
+    /// `deepest` is no bound.
     NoRoom {
         /// The wall asked.
         wall: Length,
-        /// How far in a witness had to be shown to be: the wall and five zones.
+        /// How far in a witness had to be shown to be: the wall and five zones (half a zone
+        /// for a closed shell's wall, the pin's `Margin::cavity_width`).
         needs: Length,
         /// The farthest from the offset faces any point the search reached inside was, by
         /// the closest-point solves (not certified, not a bound on the room); `None` where
