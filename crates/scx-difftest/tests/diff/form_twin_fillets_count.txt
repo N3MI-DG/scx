@@ -30,14 +30,14 @@
 1207-fillet-bar-top-edge-and-boss-arc-together#3 refuses blend_corner_solve
 1207-fillet-box-end-edge-into-unblended-round#3 held
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 held
-1207-fillet-concave-arc-at-boss#3 invalid 2 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Untraced { at: Point3 { x: 13.230556898791326, y: -14.998412054202188, z: 11.99999761332455 } } }
+1207-fillet-concave-arc-at-boss#3 invalid 2 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Untraced { at: Point3 { x: 13.230556898775085, y: -14.998412054216514, z: 11.999997613324549 } } }
 1207-fillet-straight-edge-ending-on-boss#3 held
 1213-round-end-circle-of-bent-tube#3 held
 12342-round-wall-and-ledge-edges-r2-5#0 held
 12342-round-wall-and-ledge-edges-r5-refused#0 refuses BL16: blend_unrolled Corner
 12342-round-wall-edge-r5-past-the-wall-refused#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
 1262-fillet-boss-bottom-arc#3 held
-14283-chamfer-tangent-bore-edges#3 refuses trace_station (along the edge: the station at t = 87.13417717756815 is not proved (no Newton root))
+14283-chamfer-tangent-bore-edges#3 refuses trace_station (along the edge: the station at t = 87.17135841466724 is not proved (residual 0.0000000000009237055564881304))
 14755-round-between-cone-and-plane-chamfers#0 held
 1488-fillet-slab-end-after-nudged-loft-join#3 held
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 held
@@ -57,7 +57,7 @@
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 refuses BL7n: geom_rib_trace
 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 held
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(3), cause: Unresolved { at: Point3 { x: 11.757550765359248, y: -20.000003353438956, z: 27.599999999999998 }, size: Length(9.389710754703...
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(3), cause: Unresolved { at: Point3 { x: 11.757550765359248, y: -20.00000335343895, z: 27.599999999999994 }, size: Length(9.3897107547036...
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 refuses trace_rail (along the edge: the rails over t in [0.9988223037256416, 0.9988224229349312]: a NURBS support's knot line is crossed)
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 refuses blend_finish
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -91,7 +91,7 @@
 20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 held
 20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 held
 219-pattern-of-filleted-pockets#3 held
-22151-fillet-wing-cusps-tangent-chain-r2#5 refuses blend_flatten
+22151-fillet-wing-cusps-tangent-chain-r2#5 refuses blend_rails_cross
 22186-free-caps-on-a-through-opening#0 refuses Crowded
 22186-inside-edge-at-rounded-pocket-opening#0 refuses Crowded
 22186-inside-round-in-a-hexagonal-socket#0 refuses Crowded
@@ -121,7 +121,7 @@
 2672-chamfer-one-pick-large-plate#3 held
 2708-fillet-curvature-continuous-angled-ends#3 refuses blend_unbounded
 2719-chamfer-as-wide-as-corner-round#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
-2752-fillet-rim-of-flat-cut-on-sphere#3 refuses blend_flatten
+2752-fillet-rim-of-flat-cut-on-sphere#3 refuses trace_rail (along the edge: the rails over t in [4.71238898038469, 4.71238898038469]: a NURBS support's knot line is crossed)
 2797-chamfer-two-distances-circular-rim#3 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 28037-fillet-ledge-tangent-ends#5 refuses BL7n: geom_rib_needs_general
 28037-fillet-ledge-tangent-ends-r2-5#5 refuses BL7n: geom_rib_trace
@@ -137,8 +137,8 @@
 2907-chamfer-two-end-outlines-rounded-top#3 held
 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 held faces 64->65 edges 138->139 (base not Full-clean)
 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 held (base not Full-clean)
-31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.144825059230346 is not proved (residual 0.0000000000007389644451905044))
-31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.144825264615967 is not proved (residual 0.0000000000008704148513061229))
+31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.144824767337724 is not proved (residual 0.0000000000007425171588693049))
+31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.144827696166807 is not proved (residual 0.0000000000008668621376273224))
 31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.144826085968067 is not proved (residual 0.000000000001033839680530946))
 31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.144830085848305 is not proved (residual 0.000000000001190159082398168))
 31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.14482715032718 is not proved (residual 0.0000000000007922551503725119))
@@ -159,7 +159,7 @@
 4101-chamfer-tapered-plug-corners#3 held
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 held
 4143-fillet-notch-rim-on-bspline-ramp#3 invalid 1 findings, first SurfaceFlaw { face: FaceId(13), flaw: Folds, basis: Sampled { owed: SurfaceHealth } }
-4174-fillet-cylinder-base-arc-ending-at-block-edge#3 invalid 2 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: 10.49951820902562, y: 0.10058518027634497, z: 6.999994621390011 }, size: Length(6.93225824122123...
+4174-fillet-cylinder-base-arc-ending-at-block-edge#3 invalid 2 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: 10.49951820902562, y: 0.10058518027634372, z: 6.99999462139001 }, size: Length(6.932258239444877...
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 held
 4332-two-distance-chamfer-of-spline-rim#3 held
 4365-fillet-top-outline-chain-ending-at-boss#3 refuses BL16: blend_unrolled Chain
@@ -187,7 +187,7 @@
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 held
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 held
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
-7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 refuses blend_flatten
 814-chamfer-hex-hole-corners#3 held
 851-chamfer-arc-and-top-front-2#3 held
 851-chamfer-arc-top-edge-9-5#3 refuses BL16: blend_unrolled NotPlane
@@ -350,7 +350,7 @@ bt/21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2#5 held
 bt/21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2#7 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 4.71238898038469: the march cannot reach it)
 bt/21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7 held faces 11->12 edges 27->30
 bt/22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1#5 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
-bt/22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 unmade the twin does not finish: face f2's reversed use of edge e3 leaves the surface's domain at 1
+bt/22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 held (kept 1 faces)
 bt/23551-fillet-plate-twelve-edges-at-half-thickness-r3#3 refuses blend_corner_solve
 bt/24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1#7 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 bt/24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -364,7 +364,7 @@ bt/3295-fillet-one-convex-edge-of-a-tripod-corner-r2#9 refuses Crowded
 bt/3295-fillet-two-convex-edges-of-a-tripod-corner-r2#9 held
 bt/3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 held
 bt/3374-fillet-second-bore-intersection-edge-after-the-first-r2#12 refuses trace_rail (along the edge: the rails over t in [2.1578720606008117, 2.1578721798101013]: a NURBS support's knot line is crossed)
-bt/3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 refuses trace_rail (along the edge: the rails over t in [0.9837204065376117, 0.9837205257469013]: a NURBS support's knot line is crossed)
+bt/3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 refuses trace_rail (along the edge: the rails over t in [0.9837204065374393, 0.9837205257467289]: a NURBS support's knot line is crossed)
 bt/3374-fillet-second-bore-intersection-edge-after-the-first-r2#3 held
 bt/3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step#5 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 bt/3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1#5 refuses blend_mitre
@@ -404,7 +404,7 @@ cov-fillet-section-curvature-box-edge-r3#3 refuses blend_unbounded
 cov-fillet-section-curvature-pipe-on-plate-r2#3 refuses blend_unbounded
 cov-fillet-section-round-box-edge-r3#3 held
 cov-fillet-section-round-pipe-on-plate-r2#3 held
-cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 unmade the twin does not finish: face f3's reversed use of edge e3 ends 4.497354203437125 mm from vertex v2, more than 0.000030000000000000004 mm
+cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 held (kept 1 faces)
 cov-fillet-turn-mitre-boss-base-r1#12 held
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 held
 cov-fillet-turn-swept-boss-base-r1#12 refuses PT8b: blend_turn_refused
@@ -412,10 +412,10 @@ cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 held
 cov-junction-boss-tilt-00-root-round#3 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 cov-junction-boss-tilt-40-root-round#3 refuses BL10: blend_corner End(RunsOut)
 cov-junction-tee-equal-round#3 refuses geom_net
-cov-junction-tee-oblique-round#3 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
-cov-junction-tee-oblique-unequal-round#3 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+cov-junction-tee-oblique-round#3 held (kept 1 faces)
+cov-junction-tee-oblique-unequal-round#3 held (kept 1 faces)
 cov-junction-tee-offset-round#3 refuses blend_rib
-cov-junction-tee-unequal-round#3 unmade the twin does not finish: face f3's reversed use of edge e3 ends 2.810846377148206 mm from vertex v2, more than 0.000030000000000000004 mm
+cov-junction-tee-unequal-round#3 held (kept 1 faces)
 cov-junction-wedge-030-chamfer#3 held
 cov-junction-wedge-030-round#3 held
 cov-junction-wedge-045-chamfer#3 held
@@ -436,7 +436,7 @@ cov-junction-wedge-150-chamfer#3 held
 cov-junction-wedge-150-round#3 held
 every-block-cylinder-crease-block-top-edge-r2-curvature#3 refuses blend_unbounded
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 held
-every-block-cylinder-crease-concave-arc-r2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Untraced { at: Point3 { x: 8.661557639108617, y: -4.997741416212614, z: 16.999997445334188 } } }
+every-block-cylinder-crease-concave-arc-r2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Untraced { at: Point3 { x: 8.661557639111031, y: -4.997741416208432, z: 16.999997445334188 } } }
 every-block-cylinder-crease-cylinder-top-rim-r2#3 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 every-block-cylinder-crease-top-edge-after-arc-round-r1#3 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 held
@@ -480,7 +480,7 @@ pt/pt-002fe2a6810988e2#0 refuses trace_undecided (the rail along the edge crosse
 pt/pt-0056cfff6f7efc83#0 held
 pt/pt-00898e766f7c904d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-00927897da02a1ad#0 refuses trace_too_tight (the face curves tighter than the offset 5 off it at the edge; no size shown to build is named)
-pt/pt-009540615f8725b1#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-009540615f8725b1#0 refuses blend_flatten
 pt/pt-00d896bac967b809#0 held
 pt/pt-00f22040f090ad83#0 held
 pt/pt-013a0a0f3d764773#0 held
@@ -563,7 +563,7 @@ pt/pt-11785038634bd32e#0 held
 pt/pt-118fabf9923343f5#0 invalid 7 undecided, first SsiRefused { a: FaceId(5), b: FaceId(10), cause: Procedural { operand: 0 } }
 pt/pt-11f84741e96e9833#0 held
 pt/pt-1255b3989e47b372#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
-pt/pt-12643e9c2fce47b2#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-12643e9c2fce47b2#0 refuses blend_flatten
 pt/pt-12775fb0b0c20595#0 held
 pt/pt-127d6db721637f81#0 refuses blend_touching_faces
 pt/pt-128cdf59638d50aa#0 held
@@ -654,7 +654,7 @@ pt/pt-2266daf482f8f1c7#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-226f8f0dc38e566e#0 held
 pt/pt-22be7daa7e2b9ea5#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 2.82844761817913, y: 2.3307891964100977e-5, z: 9.999999998319304 }, size: Length(5.3495412964121...
 pt/pt-22ebfd456322adb5#0 held
-pt/pt-230b5544787b2cc4#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Untraced { at: Point3 { x: -0.13864907227066223, y: 1.9863471040336889, z: 8.017639703417224 } } }
+pt/pt-230b5544787b2cc4#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Untraced { at: Point3 { x: -0.13864907138347055, y: 1.9863471040578964, z: 8.01763970349248 } } }
 pt/pt-2393895814193d8a#0 held
 pt/pt-23a1ca5ff02b3527#0 refuses BL16: blend_unrolled Concave
 pt/pt-23a60f4c08bc1bf2#0 held
@@ -662,7 +662,7 @@ pt/pt-23f420415a132867#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-241702ce2f290763#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-249930971299dd62#0 refuses blend_loop
 pt/pt-250896232e390993#0 refuses blend_loop
-pt/pt-25205966e87eb5c8#0 refuses blend_flatten
+pt/pt-25205966e87eb5c8#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-2536d6fc01bf04c7#0 refuses UnequalSizes
 pt/pt-257f4a4f88faa674#0 held
 pt/pt-258ae7be7cdb13bd#0 refuses trace_too_tight (the face curves tighter than the offset 5 off it at the edge; no size shown to build is named)
@@ -676,13 +676,13 @@ pt/pt-266bd62e502bb922#0 held
 pt/pt-267cf50e40c53666#0 held
 pt/pt-26ee1622dc272422#0 refuses BL16: blend_unrolled Cap
 pt/pt-26f68e43ac5ed316#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944566, y: 0.22941093418237757, z: 0.01744301654174228 } } }
-pt/pt-273d782601099a86#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-273d782601099a86#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-279bbc6fd03917da#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt/pt-27a2c0d4b7dd15a1#0 refuses blend_rib
-pt/pt-27df67a7ad206b58#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-27df67a7ad206b58#0 held (kept 1 faces)
 pt/pt-27e0da6e3b34640f#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt/pt-281f098ab365385c#0 held
-pt/pt-2843158d623f9f68#0 invalid 3 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-2843158d623f9f68#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-2858c1a450fa4a54#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -0.8111063029930217, y: -0.33323953735744716, z: 0.42624286033526326 }, size: Length(9.999899234...
 pt/pt-286bfea7af786d9e#0 invalid 2 findings, first CurveShape { edge: EdgeId(19), test: InnerPoles, at: 0.0 }
 pt/pt-288277af16c81abe#0 held
@@ -718,7 +718,7 @@ pt/pt-2bd1d470eb839545#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-2c10495009889db6#0 held
 pt/pt-2c52c2afec08ebb1#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-2c58aabc3a03bb86#0 differs area 9538.98760264707 vs 9538.950888807518 (differ 3.671e-2, band 2.054e-2)
-pt/pt-2c6324af02f676a4#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-2c6324af02f676a4#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-2c67ca2e1cd04406#0 refuses geom_crossing
 pt/pt-2ca9edb5577c50ff#0 held
 pt/pt-2cbf1fd638fbb8a0#0 refuses BL16: blend_unrolled Interacts
@@ -734,7 +734,7 @@ pt/pt-2ddb4eb0fed3d474#0 held
 pt/pt-2e0a8ce29d22b290#0 held
 pt/pt-2e2e14391b4b4ca1#0 refuses BL7n: geom_rib_trace
 pt/pt-2e2e5a888e0f5107#0 held
-pt/pt-2e2fc0087a3b1643#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -2.6661655551971635e-6, y: 2.999999999965911, z: 8.000008112230724 }, size: Length(9.56707722732...
+pt/pt-2e2fc0087a3b1643#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -2.666165554515924e-6, y: 2.9999999999659113, z: 8.00000811223072 }, size: Length(9.567077227323...
 pt/pt-2e6bb49fea1ce4f4#0 held
 pt/pt-2ea1a2541003176c#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-2eb640ec145f5167#0 held
@@ -822,9 +822,9 @@ pt/pt-3f11069136b29043#0 held
 pt/pt-3f20ab7d1f2cd5f2#0 held
 pt/pt-3f24594dc642fa92#0 refuses blend_flatten
 pt/pt-3f3e82417774e404#0 held
-pt/pt-3f5757ff8ed5628c#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-3f5757ff8ed5628c#0 refuses blend_flatten
 pt/pt-3f6b12ca506f4361#0 refuses UnequalSizes
-pt/pt-3f6fcad816656bba#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-3f6fcad816656bba#0 refuses blend_flatten
 pt/pt-3f9d27bfddf0a07f#0 refuses blend_loop
 pt/pt-3fc887db3a05c0d8#0 held
 pt/pt-3fda36a3bf0ff26c#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -853,8 +853,8 @@ pt/pt-444d74fbdab22231#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-4459b1ddc7769fa3#0 held
 pt/pt-447006a48c821d60#0 held
 pt/pt-44a9ac321149d726#0 refuses UnequalSizes
-pt/pt-44efacdd27bfd195#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.442985222961767, y: 3.290901104517207, z: 54.892807770722335 }, size: Length(9.29265916482791e...
-pt/pt-45445d632c949c75#0 unmade the twin does not finish: face f14's reversed use of edge e34 ends 3.3730156525778425 mm from vertex v24, more than 0.000030000000000000004 mm
+pt/pt-44efacdd27bfd195#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.442985222961767, y: 3.2909011045172014, z: 54.892807770722335 }, size: Length(9.29265915772248...
+pt/pt-45445d632c949c75#0 held (kept 1 faces) (base not Full-clean)
 pt/pt-454d5501bec4b46c#0 held
 pt/pt-45c97695e8e55788#0 refuses blend_touching_faces
 pt/pt-45d7ffbb7fe661f8#0 held
@@ -868,21 +868,21 @@ pt/pt-47c44d6fff46897a#0 held
 pt/pt-47c5b0f247d92f24#0 held
 pt/pt-47d1269d27f2179f#0 refuses BL7n: geom_rib_needs_general
 pt/pt-47d6c892bdcb04aa#0 held
-pt/pt-4889b230ea35ee9e#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-4889b230ea35ee9e#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-48cacdd2c881aaba#0 held
 pt/pt-48db176c2a034057#0 invalid 6 undecided, first FacesCross { a: FaceId(15), b: FaceId(25), depth: Bracket { lower: 0.0, upper: 5.948105211071441e-5 }, allowed: Length(4.0000000142108727e-5), why: AtAllowance }
 pt/pt-490554a790962454#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt/pt-49076299ce9bfdcf#0 held
-pt/pt-49254b1acbd46a19#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-49254b1acbd46a19#0 refuses blend_flatten
 pt/pt-4949cb7ffe669cab#0 refuses blend_corner_solve
-pt/pt-4952074070b19a50#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-4952074070b19a50#0 refuses blend_flatten
 pt/pt-49bd2706a6e2fc49#0 refuses BL16: blend_unrolled Cap
 pt/pt-4aa063a2d45a544c#0 refuses blend_corner_solve
 pt/pt-4aec5641da24237d#0 held
 pt/pt-4af211a43be26642#0 held
 pt/pt-4affd1a303eb4e5b#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9475625153682348, y: -0.22941097568717392, z: 0.010994713210050433 } } }
 pt/pt-4b61f3313a005706#0 held
-pt/pt-4b8b030be66d393d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-4b8b030be66d393d#0 held (kept 1 faces)
 pt/pt-4c10d4637db8c89f#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-4c2b9fe6eb0fbcaa#0 refuses geom_crossing
 pt/pt-4c2d3f22df3a2406#0 refuses BL7n: geom_rib_needs_general
@@ -893,11 +893,11 @@ pt/pt-4cc93aa75cb34c3e#0 refuses blend_loop
 pt/pt-4d1a0f10f49402bb#0 differs volume 22873.757616072697 vs 22872.208652987705 (differ 1.549e0, band 1.456e-1)
 pt/pt-4d593ea59fed52b9#0 held
 pt/pt-4da26420675d2fbe#0 refuses BL16: blend_unrolled Interacts
-pt/pt-4e35579697103d7d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-4e35579697103d7d#0 refuses blend_flatten
 pt/pt-4e3929d48c60642d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-4e6b9de44954a1f4#0 held
 pt/pt-4e7148cb4c515479#0 refuses UnequalSizes
-pt/pt-4e7f2e33a51ed597#0 refuses blend_flatten
+pt/pt-4e7f2e33a51ed597#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-4e908596ef53e954#0 refuses blend_mitre
 pt/pt-4eaf4f6509d0f016#0 refuses UnequalSizes
 pt/pt-4ec5cdcad28f2d4d#0 held
@@ -934,7 +934,7 @@ pt/pt-52942b8decc258f8#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-52e3d8b163a89463#0 held
 pt/pt-52f987ca40c29c53#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-53069cfcdc91f1c9#0 held
-pt/pt-530c9e6df9a9ebb5#0 refuses blend_flatten
+pt/pt-530c9e6df9a9ebb5#0 refuses blend_mitre
 pt/pt-5328f2c67b58f667#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-533bcb95a680e92f#0 held
 pt/pt-535c0ebe3b8b3b72#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -955,7 +955,7 @@ pt/pt-55f0b96781d2a460#0 held
 pt/pt-55f246a9674f9af2#0 refuses blend_bands_cross
 pt/pt-564af952d1bdd72d#0 invalid 2 undecided, first SsiRefused { a: FaceId(2), b: FaceId(3), cause: Unresolved { at: Point3 { x: 35.353318532759545, y: -42.1324443715439, z: 1.7014786539187217 }, size: Length(9.82115144432249...
 pt/pt-566b230b3fb0bb76#0 held
-pt/pt-56c71368fb3c506f#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-56c71368fb3c506f#0 held (kept 2 faces)
 pt/pt-56ea2db211a5b4de#0 held
 pt/pt-56eb6830a41015b6#0 held
 pt/pt-56f2867156202afb#0 held
@@ -978,20 +978,20 @@ pt/pt-599ae7d677d27933#0 held
 pt/pt-59cce8053b314a23#0 held
 pt/pt-59cd3936a63a6c29#0 held
 pt/pt-59cd4faa413f226a#0 held
-pt/pt-59fe43873425ae85#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-59fe43873425ae85#0 held (kept 1 faces)
 pt/pt-5a03d5e29701a273#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-5a090cbe1c6fe961#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
-pt/pt-5a135cbbb139caee#0 refuses blend_flatten
+pt/pt-5a135cbbb139caee#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-5a147049bc70831d#0 refuses BL7n: geom_rib_needs_general
 pt/pt-5a2209f528e43166#0 refuses blend_bands_cross
 pt/pt-5a3a89d675b1baba#0 held
-pt/pt-5a5cbcbba9bb4480#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-5a5cbcbba9bb4480#0 refuses blend_flatten
 pt/pt-5a618906bcaf2870#0 held
 pt/pt-5a695c98decf372e#0 refuses blend_mitre
 pt/pt-5a726e0bca7ab4df#0 refuses blend_corner_solve
 pt/pt-5ac06c9b7619a93a#0 held
 pt/pt-5acf1237508508a6#0 held
-pt/pt-5b3b0eddc1937785#0 refuses blend_flatten
+pt/pt-5b3b0eddc1937785#0 refuses blend_rails_cross
 pt/pt-5b68dde1de8dab01#0 refuses BL7n: geom_rib_needs_general
 pt/pt-5b7e3d6f2676e41d#0 held
 pt/pt-5b8cc60bb7220394#0 held
@@ -1062,7 +1062,7 @@ pt/pt-63936ff742666b68#0 held
 pt/pt-63b3a26ffac56e55#0 refuses trace_rail (along the edge: the rails over t in [0.0000000002219430178344949, 0.0000000002219430178344949]: a NURBS support's knot line is crossed)
 pt/pt-63c65455e70ebc7e#0 held
 pt/pt-63c9730d5caefe57#0 refuses UnequalSizes
-pt/pt-63e1ba784c0bce65#0 invalid 7 undecided, first SsiRefused { a: FaceId(0), b: FaceId(4), cause: Procedural { operand: 1 } }
+pt/pt-63e1ba784c0bce65#0 invalid 8 undecided, first SsiRefused { a: FaceId(0), b: FaceId(3), cause: Procedural { operand: 1 } }
 pt/pt-6400d41748114592#0 held
 pt/pt-641ebe9be4ffa493#0 held (base not Full-clean)
 pt/pt-6431e16cd9777ac8#0 refuses UnequalSizes
@@ -1070,19 +1070,19 @@ pt/pt-64fce2926517c4a2#0 invalid 2 findings, first CurveShape { edge: EdgeId(21)
 pt/pt-650647f8ed16b745#0 held
 pt/pt-6583785d37c8f657#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-658645cb10e42243#0 refuses blend_bands_cross
-pt/pt-6594667617a776ae#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-6594667617a776ae#0 refuses blend_flatten
 pt/pt-65c0ff578b2c90cf#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-65da5ac071921781#0 held
 pt/pt-65ff2ba8e5a4579f#0 held
 pt/pt-66197eecf85b9978#0 refuses blend_face_closes_to_point
 pt/pt-66300e06a28183d2#0 refuses blend_rib
-pt/pt-66cbaf1639d3bf45#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-66cbaf1639d3bf45#0 held (kept 2 faces)
 pt/pt-66d7685b28cb15de#0 held
 pt/pt-66e5015f87adf87a#0 refuses blend_mitre
 pt/pt-6764373fd24a18a8#0 refuses NotPlanar
 pt/pt-676f3d9c3b46ca90#0 refuses blend_bands_cross
 pt/pt-677d67ae02e55d77#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
-pt/pt-67d07a1d031156d0#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(18), cause: Unresolved { at: Point3 { x: 9.818197414505917, y: 1.8981568770229085, z: -5.900026335716642 }, size: Length(1e-5) } }
+pt/pt-67d07a1d031156d0#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(18), cause: Unresolved { at: Point3 { x: 9.818197414505919, y: 1.8981568770228883, z: -5.900026335716637 }, size: Length(1e-5) } }
 pt/pt-6805987e58fbc052#0 held
 pt/pt-6817b529887f1b07#0 refuses blend_bands_cross
 pt/pt-683a81645f48c5b4#0 refuses blend_mitre
@@ -1108,7 +1108,7 @@ pt/pt-6ba9ba1baef58a92#0 held
 pt/pt-6bddaf1d25c55e96#0 held
 pt/pt-6c1f95225a6ddd57#0 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 3.141592653589793: the march cannot reach it)
 pt/pt-6c2f43ca0478b1af#0 refuses geom_crossing
-pt/pt-6c2faaae7cefacf8#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-6c2faaae7cefacf8#0 held nothing to rewrite (kept 2 faces)
 pt/pt-6c4d2a25c66ee95b#0 refuses blend_bands_cross
 pt/pt-6c560c83b33050e3#0 held edges 19->20
 pt/pt-6c59e27128ef5c82#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -1133,9 +1133,9 @@ pt/pt-6ed697ea8d9a9db5#0 held
 pt/pt-6ee083166c54fc4d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-6eeedf509ed76187#0 refuses BL16: blend_unrolled Concave
 pt/pt-6f067a24a67b4b10#0 held
-pt/pt-6f3a7fc59b261c24#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127724, y: -0.9635642254848874, z: 30.00000000000001 }, size: Length(8.85499117231347...
+pt/pt-6f3a7fc59b261c24#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127733, y: -0.9635642254848401, z: 30.00000000000001 }, size: Length(8.85499117231347...
 pt/pt-6f3fe1d3a10d5f8d#0 held
-pt/pt-6f41a7f98046a6a4#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-6f41a7f98046a6a4#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-6f5a40b330ca5844#0 refuses blend_loop
 pt/pt-6f6f8d5e26d11475#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-6fa18c9b2add6a92#0 refuses BL9: blend_corner Turn
@@ -1146,7 +1146,7 @@ pt/pt-71165fc448146fe4#0 held
 pt/pt-714558ac54c09435#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
 pt/pt-716afb5e038a9504#0 held
 pt/pt-717743420a23a6fe#0 invalid 2 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Procedural { operand: 0 } }
-pt/pt-7185e676043b4b4c#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-7185e676043b4b4c#0 refuses blend_flatten
 pt/pt-71b55bab57ee9eed#0 refuses BL7n: geom_rib_needs_general
 pt/pt-725989e4c834a599#0 held
 pt/pt-72731fcb88060fbd#0 refuses blend_corner_solve
@@ -1173,7 +1173,7 @@ pt/pt-75602f57bfe6e222#0 refuses UnequalSizes
 pt/pt-7565510307eab748#0 held
 pt/pt-756bfd018a1137e1#0 refuses PT8b: blend_turn_refused
 pt/pt-75a7b6ef9aba2eaf#0 held
-pt/pt-75ea6b53e39feb0e#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-75ea6b53e39feb0e#0 refuses blend_flatten
 pt/pt-76188fe05cddd72e#0 held
 pt/pt-762719846daf0ff6#0 held
 pt/pt-763e21b0c0304173#0 refuses BL7n: geom_rib_needs_general
@@ -1193,7 +1193,7 @@ pt/pt-77e15b8691ab2072#0 refuses blend_corner_solve
 pt/pt-78249444abec960d#0 refuses BL16: blend_unrolled Concave
 pt/pt-784441d41b74354e#0 held
 pt/pt-78923ae1080828cc#0 refuses blend_bands_cross
-pt/pt-78afc52a6ea9eac8#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-78afc52a6ea9eac8#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 8.337160106562242, y: -1.5308006108324834e-16, z: 2.4999999999886966 }, size: Length(7.741091064...
 pt/pt-78b8130d114ce65f#0 held
 pt/pt-78fb8a0683da2c69#0 held
 pt/pt-7915cad4ed69a82a#0 held
@@ -1217,10 +1217,10 @@ pt/pt-7dfcaa94d0837037#0 held
 pt/pt-7e0f56884529b9db#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt/pt-7e164b72119d99a2#0 held
 pt/pt-7e1d2bb436ad66ec#0 held
-pt/pt-7e2d935a7b06ace0#0 refuses blend_flatten
+pt/pt-7e2d935a7b06ace0#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-7e3bde424bfffe00#0 refuses BL16: blend_unrolled Cap
 pt/pt-7e4a6214141e5476#0 refuses blend_flatten
-pt/pt-7f6da52e3f7130f6#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-7f6da52e3f7130f6#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-7f6f21eec9eda4eb#0 refuses BL7n: geom_rib_needs_general
 pt/pt-7ff65977fa58480f#0 refuses UnequalSizes
 pt/pt-8017e134989c69e0#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -1279,11 +1279,11 @@ pt/pt-8640f74a95368b7e#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-86450fdcc46646df#0 refuses blend_rib
 pt/pt-86940ca592bfc60e#0 held
 pt/pt-86b4d4701a6d6e37#0 refuses BL16: blend_unrolled Interacts
-pt/pt-86bf41bb3c2578d7#0 invalid 6 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 9.834665475806162, y: -1.8108989422345931, z: 20.000000000000014 }, size: Length(8.6779231089906...
+pt/pt-86bf41bb3c2578d7#0 invalid 6 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 9.83466547580618, y: -1.810898942234499, z: 20.00000000000001 }, size: Length(8.677923108990626e...
 pt/pt-8705bdca900d8045#0 refuses blend_mitre
 pt/pt-870ba2c0a923e3ef#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-8724d5406df070d5#0 held
-pt/pt-877f051f11dac03a#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-877f051f11dac03a#0 refuses blend_flatten
 pt/pt-87aa1f94b8841a60#0 invalid 2 undecided, first SsiRefused { a: FaceId(2), b: FaceId(3), cause: Unresolved { at: Point3 { x: 35.35331853275957, y: -42.132444371543855, z: 1.7014786539187194 }, size: Length(9.8211514429902...
 pt/pt-881121e785df7fb7#0 held
 pt/pt-881cc27c62e69473#0 refuses BL16: blend_unrolled Rollover
@@ -1306,7 +1306,7 @@ pt/pt-8bdc9c8cc45379dc#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b
 pt/pt-8bf500d6f18466e7#0 refuses blend_rib
 pt/pt-8c2a5c742f6370f4#0 differs volume 27126.242383927303 vs 27127.791347012295 (differ 1.549e0, band 1.456e-1)
 pt/pt-8c31fd5aa11e3ac8#0 refuses blend_bands_cross
-pt/pt-8cace4039a399a26#0 refuses blend_flatten
+pt/pt-8cace4039a399a26#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-8d024e2f5657e09f#0 held
 pt/pt-8d2b4ab9148ffae9#0 held
 pt/pt-8d47ecfd8f612c0f#0 held
@@ -1315,11 +1315,11 @@ pt/pt-8d7ecf58cf5a4970#0 refuses UnequalSizes
 pt/pt-8d93a82a4c1a99ea#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-8da7d52ba470a619#0 refuses blend_corner_solve
 pt/pt-8dd1bd0e2ffe74cf#0 refuses UnequalSizes
-pt/pt-8dea50fa422995ed#0 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(10), cause: Stalled { at: Point3 { x: 11.155632665191, y: -4.606608274539251, z: 8.0 }, step: Length(0.35999999999999976) } }
+pt/pt-8dea50fa422995ed#0 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(10), cause: Stalled { at: Point3 { x: 11.155632665190996, y: -4.60660827453925, z: 8.0 }, step: Length(0.3599999999999996) } }
 pt/pt-8e59ee54fac3b9e7#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-8ea88a463935eb56#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
 pt/pt-8f24dc090a761bd9#0 refuses blend_loop
-pt/pt-8f256fb219f83d7b#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -36.343504564707644, y: -93.49973841072448, z: 20.000000000000007 }, size: Length(7.993041258202...
+pt/pt-8f256fb219f83d7b#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: -53.999999999999986, y: -71.9999999999988, z: 9.999996523697977 }, size: Length(9.83047636893275...
 pt/pt-8f2f050f3e8e9374#0 refuses geom_crossing
 pt/pt-8f33d61fc1440651#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-8f83d9845da99970#0 held
@@ -1334,7 +1334,7 @@ pt/pt-91f565af05f9374f#0 held
 pt/pt-91f8318ae50e5a35#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt/pt-92012ee7a5620ecf#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Procedural { operand: 0 } }
 pt/pt-9250d22db27946fc#0 refuses blend_mixed_of_four_edges
-pt/pt-929609ac0889a4ff#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-929609ac0889a4ff#0 refuses blend_flatten
 pt/pt-92b1f7e60c18e651#0 held
 pt/pt-92e80737ea55f341#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-92f9afe6c037f4b1#0 refuses blend_rib
@@ -1346,7 +1346,7 @@ pt/pt-935cc54abb8b0857#0 held
 pt/pt-93bc1bbe5cfcc755#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-93c8cb20ea20bcd1#0 held
 pt/pt-93fc87e4bfd7c7e7#0 refuses NotPlanar
-pt/pt-940c46a7b9dee13d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-940c46a7b9dee13d#0 refuses blend_flatten
 pt/pt-943d237ce58ecd78#0 refuses blend_unbounded
 pt/pt-947b016076118752#0 held
 pt/pt-949c866614dea371#0 held
@@ -1377,10 +1377,10 @@ pt/pt-989cc74863d02ce3#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-98ed21e074eb3200#0 refuses NotPlanar
 pt/pt-9913d300f2f98cb4#0 held
 pt/pt-99421a5bd6657148#0 held
-pt/pt-9972ef444af579b4#0 refuses blend_flatten
+pt/pt-9972ef444af579b4#0 refuses blend_rails_cross
 pt/pt-9985ebf37dc3c0d7#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
 pt/pt-998d3d01af131de7#0 refuses BL7n: geom_rib_needs_general
-pt/pt-9997c6b98a5b2763#0 invalid 2 findings, first SurfaceFlaw { face: FaceId(6), flaw: Crease { axis: U, knot: 0.25 }, basis: Sampled { owed: SurfaceHealth } }
+pt/pt-9997c6b98a5b2763#0 held (kept 1 faces)
 pt/pt-99ae712deb7efc3e#0 held
 pt/pt-99d6b253f4ce617c#0 held
 pt/pt-99ea0b3cd6720f2c#0 held
@@ -1446,10 +1446,10 @@ pt/pt-a2380e0ff74c2d15#0 refuses blend_loop
 pt/pt-a23cd84fff75a4fc#0 held
 pt/pt-a25fc4fa034683b2#0 refuses BL9: blend_corner Turn
 pt/pt-a2645867db5b46de#0 held
-pt/pt-a2840e2f67989450#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Untraced { at: Point3 { x: -0.1285840479579652, y: 1.8649432423740968, z: 8.261258417771087 } } }
+pt/pt-a2840e2f67989450#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Untraced { at: Point3 { x: -0.1285840597260939, y: 1.8649432416061584, z: 8.261258417684395 } } }
 pt/pt-a2903570c4aab112#0 held
 pt/pt-a2a64f5fcb191612#0 refuses BL10: blend_corner End(RunsOut)
-pt/pt-a2c04c6c93c3e686#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-a2c04c6c93c3e686#0 refuses blend_flatten
 pt/pt-a2d41e809fbc1c96#0 held
 pt/pt-a2f7a5e8c83a796e#0 refuses BL7n: geom_rib_needs_general
 pt/pt-a324a057b28c50aa#0 held
@@ -1552,7 +1552,7 @@ pt/pt-b33e2a96ee902df2#0 held
 pt/pt-b35beecd3c55ed55#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-b394e2870cfd9f29#0 refuses BL7n: geom_rib_needs_general
 pt/pt-b406494f48a74168#0 held
-pt/pt-b407e343ca9b8224#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -3.3275525090978824e-6, y: 2.9999999999560334, z: 8.000009178302584 }, size: Length(9.6829609212...
+pt/pt-b407e343ca9b8224#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -3.327552509266589e-6, y: 2.999999999956034, z: 8.000009178302584 }, size: Length(9.682960921271...
 pt/pt-b44e3fefbcc9e805#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-b479957726d3ec96#0 held faces 5->7 edges 10->16
 pt/pt-b47bc12bfe5b5f7e#0 held
@@ -1560,7 +1560,7 @@ pt/pt-b4a8530f0cc871e3#0 refuses BL9: blend_corner Turn
 pt/pt-b4ad25238911013a#0 held
 pt/pt-b4b16a1efbd0bfc3#0 held
 pt/pt-b4f409cf76cdbb08#0 refuses geom_run_out
-pt/pt-b527babfa5f81020#0 invalid 3 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127724, y: -0.9635642254848874, z: 30.00000000000001 }, size: Length(8.85499117231347...
+pt/pt-b527babfa5f81020#0 invalid 3 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127733, y: -0.9635642254848401, z: 30.00000000000001 }, size: Length(8.85499117231347...
 pt/pt-b529ebe2e0d058e4#0 held
 pt/pt-b53f05909eae8110#0 refuses blend_loop
 pt/pt-b54071a15ab651ab#0 held
@@ -1591,7 +1591,7 @@ pt/pt-b8735a454fba8fe9#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b
 pt/pt-b89950ac7cfe5cc9#0 held
 pt/pt-b8add0ca4853bfa7#0 held
 pt/pt-b930454d4213a763#0 held
-pt/pt-b9763589aa285719#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -8.211944936467599e-6, y: 2.99999999996479, z: 7.151303556002139 }, size: Length(9.5670749677978...
+pt/pt-b9763589aa285719#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -8.211944959686324e-6, y: 2.9999999999647904, z: 7.151303556002154 }, size: Length(9.56707496868...
 pt/pt-b98855f2134046ea#0 held
 pt/pt-b9977168688d4aec#0 held
 pt/pt-b99f612fcfe86b4e#0 held
@@ -1609,9 +1609,9 @@ pt/pt-badcaf29a00188c4#0 refuses blend_mitre
 pt/pt-bb22e7451faf2132#0 held
 pt/pt-bb259223c077cc13#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944542, y: -0.22941093418237724, z: 0.017443016541879647 } } }
 pt/pt-bb2d761deeb08922#0 held
-pt/pt-bb740b7d2ccb6979#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-bb740b7d2ccb6979#0 refuses blend_flatten
 pt/pt-bb810ffd56c38960#0 held
-pt/pt-bbaead607e2269fa#0 refuses BL10: blend_corner End(RunsOut)
+pt/pt-bbaead607e2269fa#0 refuses blend_face_closes_to_point
 pt/pt-bccbeea2e74863aa#0 held
 pt/pt-bcd193ad744c9381#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-bd000aa1c767db13#0 refuses blend_bands_cross
@@ -1637,7 +1637,7 @@ pt/pt-c08db418cedf272e#0 held
 pt/pt-c12231fff7c61ca7#0 refuses blend_too_large
 pt/pt-c13bfd7da2650490#0 held
 pt/pt-c16b839f6def4a19#0 differs volume 27126.242383927303 vs 27127.791347012295 (differ 1.549e0, band 1.456e-1)
-pt/pt-c1c0e8f3a5f621d6#0 refuses blend_flatten
+pt/pt-c1c0e8f3a5f621d6#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-c1d8f5bd4bf20215#0 held
 pt/pt-c1deae3fb4973111#0 held
 pt/pt-c21ff2129db87dd2#0 invalid 1 undecided, first SsiRefused { a: FaceId(9), b: FaceId(14), cause: Unresolved { at: Point3 { x: 16.554392615911816, y: 0.6, z: 14.819176157465343 }, size: Length(0.3912147415098417) } }
@@ -1718,7 +1718,7 @@ pt/pt-ce16c25c151dcbb2#0 held
 pt/pt-ce319a392cac827b#0 held
 pt/pt-ce828417523d4a26#0 held
 pt/pt-ce9214c310907398#0 refuses blend_loop
-pt/pt-cea35836e499d522#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-cea35836e499d522#0 refuses blend_flatten
 pt/pt-cea9daea290576ae#0 held
 pt/pt-ceaf418d4d0d2a75#0 held
 pt/pt-ceca70cc14310bd5#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
@@ -1727,7 +1727,7 @@ pt/pt-ceeceac0e51bdb66#0 refuses blend_bands_cross
 pt/pt-cf22f1d1e0285d7d#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(2), cause: Unresolved { at: Point3 { x: -29.999999999999996, y: 2.7218980132409594, z: -14.750975262860246 }, size: Length(8.54228257995...
 pt/pt-cf2e34037f42d8b6#0 held (base not Full-clean)
 pt/pt-cf40112f4980d717#0 refuses blend_bands_cross
-pt/pt-cf4c586a424c6c69#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-cf4c586a424c6c69#0 held (kept 2 faces)
 pt/pt-cf738cf7be887bc0#0 held
 pt/pt-cf8687df426c9289#0 refuses BL16: blend_unrolled TracedWall
 pt/pt-cfb9c07afbaf53af#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -1786,7 +1786,7 @@ pt/pt-d88191b2839ef5f6#0 invalid 1 undecided, first SsiRefused { a: FaceId(9), b
 pt/pt-d88753dbbf7caffe#0 refuses BL16: blend_unrolled Cap
 pt/pt-d88e0117a474d491#0 held
 pt/pt-d8daa340e55448a7#0 held
-pt/pt-d8e5a94180013d9e#0 refuses blend_flatten
+pt/pt-d8e5a94180013d9e#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-d8e6e3fca69b323a#0 held
 pt/pt-d9128fea1f75aa7b#0 refuses trace_stalled (along the edge the march stalls at t = 0.8556675553193199: its step has shrunk to 0.00000014013518288127217 and the leg takes too many spans)
 pt/pt-d9f318c1503888b6#0 refuses BL16: blend_unrolled TracedWall
@@ -1810,12 +1810,12 @@ pt/pt-db7a80b7a5230a07#0 held
 pt/pt-dba5ec92a9d85b16#0 held
 pt/pt-dbbcbf50eb9b986d#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-dbf76a4ab1529fb0#0 held
-pt/pt-dc456489be4d7775#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-dc456489be4d7775#0 refuses blend_flatten
 pt/pt-dc4fbf6d8e5269d0#0 refuses blend_mitre
 pt/pt-dca6b38b12b15b21#0 held
 pt/pt-dcff7ea6699a5757#0 held
 pt/pt-dd664f6edc73deac#0 refuses blend_corner_solve
-pt/pt-dd86a8aef79ebcde#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127724, y: -0.9635642254848874, z: 30.00000000000001 }, size: Length(8.85499117231347...
+pt/pt-dd86a8aef79ebcde#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127733, y: -0.9635642254848401, z: 30.00000000000001 }, size: Length(8.85499117231347...
 pt/pt-dd9a4aa8d2e12e49#0 held
 pt/pt-dda09923c6723a7a#0 refuses BL7n: geom_rib_trace
 pt/pt-ddb247074bc5cbb3#0 refuses BL7n: geom_rib_needs_general
@@ -1850,10 +1850,10 @@ pt/pt-e31c7f38aa885970#0 refuses blend_corner_solve
 pt/pt-e33d1e5516393173#0 refuses BL16: blend_unrolled TracedWall
 pt/pt-e36e63c354477408#0 held
 pt/pt-e384466ab08f4ae5#0 refuses geom_overflows_side_edge fits 0.0000000
-pt/pt-e38c67c35421a03d#0 invalid 2 findings, first SurfaceFlaw { face: FaceId(6), flaw: Crease { axis: U, knot: -0.25 }, basis: Sampled { owed: SurfaceHealth } }
+pt/pt-e38c67c35421a03d#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(6), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
 pt/pt-e39e75338d14ada6#0 held
 pt/pt-e3f42bb04672a074#0 held
-pt/pt-e48fd58fa63048d5#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Stalled { at: Point3 { x: 1.0169090006256238, y: -0.10954631574808216, z: 2.931622774555506 }, step: Length(0.007897521859104...
+pt/pt-e48fd58fa63048d5#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Stalled { at: Point3 { x: 1.0169090006256238, y: -0.10954631574808213, z: 2.931622774555506 }, step: Length(0.007897521859115...
 pt/pt-e4aa5820749e2daf#0 held
 pt/pt-e50ed6a7d935c2a4#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-e5748284c62679f6#0 refuses blend_touching_faces
@@ -1873,10 +1873,10 @@ pt/pt-e7fb80bd9d2e1151#0 refuses BL45f: trace_at_seam (the closed edge's rail mu
 pt/pt-e8033e6d7fabf58f#0 refuses blend_mitre
 pt/pt-e80367ff40f5f541#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt/pt-e8131ad4ad9e2c40#0 held
-pt/pt-e82a7dd212b1c8cb#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(18), cause: Unresolved { at: Point3 { x: 9.998648417030823, y: 0.16440751992246364, z: -5.90002633601128 }, size: Length(1e-5) } }
+pt/pt-e82a7dd212b1c8cb#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(18), cause: Unresolved { at: Point3 { x: 9.998648417030825, y: 0.16440751992246846, z: -5.90002633601128 }, size: Length(1e-5) } }
 pt/pt-e85cbbb93eb427e8#0 held
 pt/pt-e8ade48b588fac0f#0 held
-pt/pt-e8ae46a488f22cc7#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-e8ae46a488f22cc7#0 held (kept 2 faces)
 pt/pt-e8f29138f8410d77#0 held
 pt/pt-e933645c2b318bc5#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Procedural { operand: 1 } }
 pt/pt-e98485a8ee468f6a#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -1895,7 +1895,7 @@ pt/pt-ebeda392433a688d#0 held (base not Full-clean)
 pt/pt-ec4228645a388ca2#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-ec4d5a984d7b5a87#0 refuses BL7n: geom_rib_needs_general
 pt/pt-ecd92cbf6113ea77#0 held edges 17->18
-pt/pt-ecf559e960a48e5a#0 refuses blend_flatten
+pt/pt-ecf559e960a48e5a#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-ed048b77e8dcedf4#0 refuses geom_passes_over_end_face fits 1.9900000
 pt/pt-ed4ed1ebaa219546#0 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = -1.5707963267948968: the march cannot reach it)
 pt/pt-edc9accd653943c0#0 refuses trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
@@ -1934,9 +1934,9 @@ pt/pt-f1e48f0fd6aca375#0 refuses blend_flatten
 pt/pt-f26bf938e56ab84f#0 held
 pt/pt-f27c7e8d48cac667#0 held
 pt/pt-f293319f3a2cdfdf#0 refuses blend_bands_cross
-pt/pt-f2a79ff26f5e50ce#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Stalled { at: Point3 { x: 1.1955446409333588, y: 1.16732380383233, z: 1.0991033384272604 }, step: Length(0.044321811380066536...
+pt/pt-f2a79ff26f5e50ce#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Stalled { at: Point3 { x: 1.1955446409333588, y: 1.1673238038323297, z: 1.09910333842726 }, step: Length(0.04432181137893955)...
 pt/pt-f2fe1a9f2f2048e4#0 held
-pt/pt-f30a6a6a518ff66a#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -2.786348771091076e-6, y: 2.9999999999648037, z: 8.017328701189406 }, size: Length(9.56707484789...
+pt/pt-f30a6a6a518ff66a#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -2.7863487702541213e-6, y: 2.999999999964804, z: 8.017328701189404 }, size: Length(9.56707484789...
 pt/pt-f325261f33add3b2#0 refuses BL7n: geom_rib_needs_general
 pt/pt-f34f65c0d0a881c3#0 held
 pt/pt-f374fecb03ec0307#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
@@ -1973,7 +1973,7 @@ pt/pt-f7df82786e2b76b7#0 held
 pt/pt-f818fa6e2e63bbd6#0 held
 pt/pt-f81c1b8f1c07029f#0 refuses NotPlanar
 pt/pt-f81e6f94419f65e2#0 held
-pt/pt-f83c36b60ad650e8#0 invalid 6 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 9.82270015856762, y: -1.8747164038530308, z: 20.000000000000014 }, size: Length(8.77515030062170...
+pt/pt-f83c36b60ad650e8#0 invalid 6 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 9.822700158567638, y: -1.8747164038529376, z: 20.000000000000014 }, size: Length(8.7751503006217...
 pt/pt-f840a135f6cdea12#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
 pt/pt-f862f9a8a4c97a56#0 held
 pt/pt-f86e4c80141c80ad#0 refuses blend_mixed_of_four_edges
@@ -1993,7 +1993,7 @@ pt/pt-fa7e64d56d8ad219#0 refuses trace_tangent_end (the edge's faces meet tangen
 pt/pt-fa80fb2376806981#0 held
 pt/pt-fae405a11be93b4d#0 refuses BL7n: geom_rib_trace
 pt/pt-fb0c08dfb7f2cbe1#0 held
-pt/pt-fb315feef96198d4#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
+pt/pt-fb315feef96198d4#0 refuses blend_flatten
 pt/pt-fb69463afbda2034#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (residual 0.3643813590771128))
 pt/pt-fb729a08c124caea#0 held
 pt/pt-fb7b23a2da336575#0 refuses blend_face_closes_to_point
@@ -2021,11 +2021,11 @@ report-chamfer-wider-than-a-round-the-edge-ends-on#5 held
 report-drafted-peg-front-and-concave-rounds-together-r2#5 refuses trace_stalled (along the edge the march stalls at t = 0.000000601312017797697: its step has shrunk to 0.000244140625 and the leg takes too many spans)
 report-drafted-peg-front-round-r2#3 refuses geom_crossing
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 held
-report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 refuses BL7n: geom_rib_needs_general
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 refuses BL7n: geom_rib_needs_general
+report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 refuses blend_rails_cross
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 refuses blend_rails_cross
 report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 refuses blend_rails_cross
 report-fillet-concave-arc-bar-top-into-cylinder#3 refuses BL7n: geom_rib_trace
-report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 refuses BL7n: geom_rib_needs_general
+report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 invalid 3 findings, first TrimShape { face: FaceId(3), edge: EdgeId(17), fault: Sharp, at: 6.381461695188546, value: 7.054041278805345e-5, tol: 9.53192431309157e-5, basis: Sampled { owed: TrimShape } ...
 report-fillet-corner-after-round-running-into-cylinder#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 report-fillet-edge-tangent-at-one-end-into-cylinder#3 refuses BL7n: geom_rib_trace

@@ -9,7 +9,7 @@ booleans/13462-rod-cut-by-two-counter-wound-channel-coils#9 refuses exhausted
 booleans/1355-concentric-hole-through-drilled-recess#6 held
 booleans/1647-box-cylinder-general-intersect#6 held
 booleans/1649-crossing-cylinders-union-far-from-origin#6 held faces 6->7 edges 9->12
-booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 refuses ssi_pair
+booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 refuses nurbs
 booleans/17167-cylinder-touching-a-spheres-seam#8 held edges 3->4
 booleans/17167-cylinder-touching-a-torus-seam-r10#8 held edges 5->7
 booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 held
@@ -31,7 +31,7 @@ booleans/1984-rivet-with-flush-heads-a-hair-off-its-hole#6 held faces 4->6 edges
 booleans/2003-mirror-feature-join-flush-with-mirror-plane#6 held faces 12->15 edges 30->33
 booleans/2008-coaxial-cylinders-join-one-wall#6 held faces 3->4 edges 3->5
 booleans/20390-edge-notches-with-arcs-tangent-to-the-plates-side#11 held
-booleans/2055-countersink-holes-from-several-sketch-points#7 held
+booleans/2055-countersink-holes-from-several-sketch-points#7 held (kept 1 faces)
 booleans/2076-rectangular-pattern-of-cylinder-join#75 held
 booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 held unmeasured check: 0 findings (None), 3 undecided (Some(EdgeOffFace { edge: EdgeId(0), face: FaceId(3), gap: Bracket { lower: 9.999999923238077e-6, upper: 1.0000000067122984e-5 }, allowed: Length(...
 booleans/21687-insert-intersect-chamfered-block-corner#7 refuses loose_span
@@ -63,7 +63,7 @@ booleans/3327-cut-ending-flush-with-side-wall#6 held
 booleans/3378-circular-pattern-of-join-that-merged-targets#15 held faces 23->31 edges 63->83
 booleans/3379-circular-pattern-of-thin-spoke-on-ring#15 held
 booleans/3455-join-of-64-separate-pegs#192 held
-booleans/3456-deep-cut-through-drilled-taper-leaves-base#6 unmade the twin does not finish: face f0's reversed use of edge e0 leaves the surface's domain at 1
+booleans/3456-deep-cut-through-drilled-taper-leaves-base#6 held (kept 1 faces)
 booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#13 held
 booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#6 held
 booleans/3485-boss-joined-on-rod-top-keeps-side-whole#6 held
@@ -73,13 +73,13 @@ booleans/3526-intersect-keeps-every-lump#6 held
 booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6 held
 booleans/3633-sphere-intersect-pyramid-apex-at-centre#6 held
 booleans/3652-mirror-of-a-mirror-feature#6 held
-booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 differs area 14663.643419199434 vs 14664.070570244145 (differ 4.272e-1, band 4.615e-2) edges 30->24
+booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 differs area 14663.643419199434 vs 14664.070570244146 (differ 4.272e-1, band 4.615e-2) edges 30->24
 booleans/3671-intersect-tool-in-top-face-beside-rib#6 held
 booleans/3702-board-in-cavity-of-filleted-rim-case#7 held
 booleans/3703-two-face-extrudes-join-keep-the-step#6 held faces 6->10 edges 12->20
 booleans/3729-extrude-to-point-on-step-edge#6 held
 booleans/3850-cross-cut-touching-round-side#6 held
-booleans/3850-hole-through-wall-after-cross-cut#6 held
+booleans/3850-hole-through-wall-after-cross-cut#6 held (kept 1 faces)
 booleans/3968-hole-as-wide-as-a-cones-top#6 refuses exhausted
 booleans/4008-symmetric-revolve-cut-ends-in-side-face#6 held
 booleans/4011-mirror-of-cut-under-wall#6 held
@@ -97,7 +97,7 @@ booleans/4505-join-coil-through-cylinder-wall#6 held faces 6->13 edges 28->35
 booleans/451-cut-block-crossing-hollow-sphere-tool#6 held
 booleans/451-cut-block-inside-hollow-sphere-tool#6 held
 booleans/4558-join-tool-grown-past-block#6 held
-booleans/4701-join-disc-on-tapered-ring#6 held
+booleans/4701-join-disc-on-tapered-ring#6 held (kept 1 faces)
 booleans/4825-tapered-pocket-with-small-corner-radius#6 invalid 4 findings, first SurfaceFlaw { face: FaceId(13), flaw: Crease { axis: U, knot: 0.0 }, basis: Sampled { owed: SurfaceHealth } }
 booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 refuses nurbs
 booleans/4877-pocket-on-tab-joined-to-chamfered-disc#6 held
@@ -156,7 +156,7 @@ fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#8 held
 fillets/report-chamfer-inside-corner-ending-on-coves#9 held faces 14->16 edges 36->38
 fillets/report-chamfer-slanted-side-front-upright-corner#13 held
 fillets/report-chamfer-slanted-side-into-upright-corner#13 held
-fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 held
+fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 held (kept 1 faces)
 fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 held edges 33->36
 fillets/report-round-branch-tube-under-flange-ledge#16 held faces 7->8 edges 15->18
 fillets/report-round-branch-tube-under-flange-ledge#8 held faces 5->6 edges 6->7
@@ -235,7 +235,7 @@ ladder/06-threads/014-external-buttress-asme-1.5-8#6 held faces 44->50 edges 114
 ladder/06-threads/015-internal-tr20x4-nut#6 held faces 47->53 edges 123->129
 ladder/06-threads/016-external-m10-left-hand#6 held faces 127->147 edges 335->355
 ladder/06-threads/017-external-m10-chamfered-tip#6 held faces 149->150 edges 357->358
-ladder/06-threads/018-external-m10-both-hands#6 held
+ladder/06-threads/018-external-m10-both-hands#6 held (kept 1 faces)
 ladder/06-threads/019-external-tr40x14-p7-two-start#6 held faces 48->54 edges 126->132
 ladder/06-threads/020-external-g-1-2#6 held faces 43->49 edges 111->117
 ladder/06-threads/021-internal-rp-1-2#6 held faces 47->53 edges 123->129
@@ -253,18 +253,18 @@ ladder/10-patterns-and-mirrors/002-circular-pattern-holes#6 held
 ladder/10-patterns-and-mirrors/004-mirror-body-joined#6 held faces 8->12 edges 22->26
 ladder/10-patterns-and-mirrors/005-mirror-feature#6 held
 ladder/10-patterns-and-mirrors/006-circular-pattern-counterbores#6 held
-ladder/10-patterns-and-mirrors/008-part-vents#6 unmade the twin does not finish: face f33's forward use of edge e101 ends 12.733952540092151 mm from vertex v74, more than 0.0005300050722797005 mm
+ladder/10-patterns-and-mirrors/008-part-vents#6 held (kept 1 faces)
 ladder/11-cumulative-parts/001-bracket#6 held
 ladder/11-cumulative-parts/003-threaded-flange#6 held
-ladder/11-cumulative-parts/004-housing#6 unmade the twin does not finish: face f33's forward use of edge e103 ends 12.733952540092153 mm from vertex v76, more than 0.0005300050722796957 mm
+ladder/11-cumulative-parts/004-housing#6 held faces 86->90 edges 226->231 (kept 1 faces)
 plastic/cov-boss-straight-with-a-hole#6 held
 plastic/cov-boss-with-four-ribs#18 held
 plastic/cov-groove-outside-takes-the-rules-clearance#6 held
-plastic/cov-plastic-assign-rule-drafts-the-boss#6 held
-plastic/cov-plastic-assign-rule-overrides-the-active-rule#6 unmade the twin does not finish: face f0's reversed use of edge e0 leaves the surface's domain at 1
-plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6 unmade the twin does not finish: face f0's reversed use of edge e0 leaves the surface's domain at 1
+plastic/cov-plastic-assign-rule-drafts-the-boss#6 held (kept 1 faces)
+plastic/cov-plastic-assign-rule-overrides-the-active-rule#6 held (kept 1 faces)
+plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6 held (kept 1 faces)
 plastic/cov-rest-rectangular#6 held
-plastic/cov-rest-round-hollow-drafted#6 held
+plastic/cov-rest-round-hollow-drafted#6 held (kept 1 faces)
 plastic/cov-snap-fit-base-below-the-face-is-absorbed#6 held
 pt/pin_tests/pt-004a3059698190ef#0 held faces 13->15 edges 27->29
 pt/pin_tests/pt-009ebdc6b44d5bc7#0 held
@@ -308,7 +308,7 @@ pt/pin_tests/pt-08275c70fe75a534#0 held
 pt/pin_tests/pt-084b8f2089da2964#0 held
 pt/pin_tests/pt-0882507744c4ae3c#0 refuses ssi_pair
 pt/pin_tests/pt-08838a7e14f71445#0 held faces 9->10 edges 21->22
-pt/pin_tests/pt-089d57975d31844b#0 refuses no_exact_pcurve
+pt/pin_tests/pt-089d57975d31844b#0 refuses imprint_loops
 pt/pin_tests/pt-08b19e19d51f598a#0 held
 pt/pin_tests/pt-08cf949707f0d19c#0 held faces 7->8 edges 15->17
 pt/pin_tests/pt-08d7859127b1f664#0 held
@@ -342,13 +342,13 @@ pt/pin_tests/pt-0d4f4f19d5b0a90d#0 refuses thin_wall
 pt/pin_tests/pt-0d5823703a2fb650#0 refuses imprint_loops
 pt/pin_tests/pt-0d678fafbda22775#0 held
 pt/pin_tests/pt-0d82b8a27ceb6f4d#0 held
-pt/pin_tests/pt-0dc884c378287826#0 refuses imprint_loops
+pt/pin_tests/pt-0dc884c378287826#0 refuses imprint_trace
 pt/pin_tests/pt-0df8b680195a5867#0 held faces 5->8 edges 9->16
 pt/pin_tests/pt-0e5636968c8745c6#0 held
 pt/pin_tests/pt-0eb1636c351567c2#0 held
 pt/pin_tests/pt-0ecb4ffae1f4be67#0 held
 pt/pin_tests/pt-0ef80de7fdf3544c#0 held faces 7->8 edges 15->17
-pt/pin_tests/pt-0f08e3eef7dc3912#0 refuses imprint_loops
+pt/pin_tests/pt-0f08e3eef7dc3912#0 refuses imprint_trace
 pt/pin_tests/pt-0f2297ac7274dc4b#0 held
 pt/pin_tests/pt-0f3ea93a1ff7b008#0 held
 pt/pin_tests/pt-0f689176809eba1d#0 refuses imprint_loops
@@ -519,7 +519,7 @@ pt/pin_tests/pt-2f3539eea2d71061#0 held faces 16->17 edges 39->40
 pt/pin_tests/pt-2f463d0a2d4c3f1f#0 held
 pt/pin_tests/pt-2f54428915b245ad#0 held
 pt/pin_tests/pt-2f5c27f5929edd7d#0 held
-pt/pin_tests/pt-2f6b76d2cde39039#0 refuses imprint_loops
+pt/pin_tests/pt-2f6b76d2cde39039#0 refuses imprint_trace
 pt/pin_tests/pt-2f6b8f77b87cb554#0 held
 pt/pin_tests/pt-2f8ecbec326ce239#0 refuses imprint_loops
 pt/pin_tests/pt-2fce0c4f1ff1cc31#0 held
@@ -686,7 +686,7 @@ pt/pin_tests/pt-4c42a93d421dd264#0 invalid 2 undecided, first FacesCross { a: Fa
 pt/pin_tests/pt-4c5a68c0e4e424b1#0 held
 pt/pin_tests/pt-4c734004ed346b28#0 held faces 5->6 edges 6->8
 pt/pin_tests/pt-4cc55b94841ea19f#0 held
-pt/pin_tests/pt-4d096c8568aa7860#0 invalid 1 undecided, first EdgeOffFace { edge: EdgeId(3), face: FaceId(7), gap: Bracket { lower: 9.999996196413342e-6, upper: 1.0000000025748732e-5 }, allowed: Length(1e-5), why: AtAllowance }
+pt/pin_tests/pt-4d096c8568aa7860#0 invalid 1 undecided, first EdgeOffFace { edge: EdgeId(3), face: FaceId(7), gap: Bracket { lower: 9.999996195482119e-6, upper: 1.0000000025304643e-5 }, allowed: Length(1e-5), why: AtAllowance }
 pt/pin_tests/pt-4d189c5758741d16#0 held edges 17->18
 pt/pin_tests/pt-4d62d2a7227958ad#0 refuses imprint_loops
 pt/pin_tests/pt-4d65591b37ed8a81#0 held faces 5->8 edges 9->16
@@ -717,10 +717,10 @@ pt/pin_tests/pt-52d0ce85d9cfcd66#0 held
 pt/pin_tests/pt-53247747d4114463#0 held faces 11->12 edges 27->29
 pt/pin_tests/pt-533fb1507f425eef#0 held faces 8->10 edges 17->23
 pt/pin_tests/pt-53897758f2c551a7#0 refuses imprint_loops
-pt/pin_tests/pt-5394246c62a19d62#0 refuses imprint_loops
+pt/pin_tests/pt-5394246c62a19d62#0 refuses imprint_trace
 pt/pin_tests/pt-53c1ae7e6894e947#0 held
 pt/pin_tests/pt-53cd07f8e900fde5#0 refuses imprint_loops
-pt/pin_tests/pt-53d3b336e0faab60#0 refuses imprint_loops
+pt/pin_tests/pt-53d3b336e0faab60#0 refuses imprint_trace
 pt/pin_tests/pt-541ba6cbe31bbb88#0 held
 pt/pin_tests/pt-541e6e71415ebb02#0 refuses imprint_loops
 pt/pin_tests/pt-5473f0a647ba4597#0 held
@@ -771,7 +771,7 @@ pt/pin_tests/pt-5c47f82412f417a2#0 held
 pt/pin_tests/pt-5c48da57a2f5afc5#0 held faces 11->12 edges 26->27
 pt/pin_tests/pt-5ccb3d528876d2e3#0 held
 pt/pin_tests/pt-5da05602903f521e#0 held faces 4->5 edges 6->9
-pt/pin_tests/pt-5da7659bf1ee9337#0 invalid 1 undecided, first EdgeOffFace { edge: EdgeId(3), face: FaceId(7), gap: Bracket { lower: 9.999995916660476e-6, upper: 1.0000000024850221e-5 }, allowed: Length(1e-5), why: AtAllowance }
+pt/pin_tests/pt-5da7659bf1ee9337#0 invalid 1 undecided, first EdgeOffFace { edge: EdgeId(3), face: FaceId(7), gap: Bracket { lower: 9.999995914309651e-6, upper: 1.0000000026185933e-5 }, allowed: Length(1e-5), why: AtAllowance }
 pt/pin_tests/pt-5e618d697ae1cdb7#0 held
 pt/pin_tests/pt-5ecab82d006b8475#0 held
 pt/pin_tests/pt-5ecb974d3a648e9f#0 held
@@ -924,7 +924,7 @@ pt/pin_tests/pt-7ab7fb1563396f63#0 held
 pt/pin_tests/pt-7ad236908e9d6864#0 held
 pt/pin_tests/pt-7b6b4c280f69d405#0 held
 pt/pin_tests/pt-7b7b4aabd71c5181#0 held
-pt/pin_tests/pt-7b99ae1076d68912#0 refuses imprint_loops
+pt/pin_tests/pt-7b99ae1076d68912#0 refuses imprint_trace
 pt/pin_tests/pt-7c0a4b92dd9e0a57#0 held
 pt/pin_tests/pt-7c476ef6a8010ddb#0 held
 pt/pin_tests/pt-7c5679e898a46fa3#0 held faces 8->10 edges 17->23
@@ -1189,7 +1189,7 @@ pt/pin_tests/pt-af8df45993dd8f03#0 invalid 1 undecided, first RadialOrder { edge
 pt/pin_tests/pt-afa020706d5a8d57#0 held
 pt/pin_tests/pt-afb2f8d479ccc2f0#0 refuses imprint_loops
 pt/pin_tests/pt-afe62cb11e683a20#0 held
-pt/pin_tests/pt-b072667940d83a3f#0 refuses exhausted
+pt/pin_tests/pt-b072667940d83a3f#0 refuses no_exact_pcurve
 pt/pin_tests/pt-b0759c3a2b346abc#0 refuses thin_wall
 pt/pin_tests/pt-b0ac89b256382ed5#0 held
 pt/pin_tests/pt-b0c7b533e716d5e6#0 held
@@ -1201,7 +1201,7 @@ pt/pin_tests/pt-b13165e93f35104e#0 held
 pt/pin_tests/pt-b1a98526170098a4#0 held faces 8->11 edges 18->23
 pt/pin_tests/pt-b1e8c89d0751ec63#0 refuses thin_wall
 pt/pin_tests/pt-b227bee6fba76ba7#0 held faces 5->8 edges 9->16
-pt/pin_tests/pt-b27c3f1fa1925788#0 differs area 3646.0666982311677 vs 3646.349540849362 (differ 2.828e-1, band 1.343e-2) faces 9->10 edges 20->18
+pt/pin_tests/pt-b27c3f1fa1925788#0 differs area 3646.0666982311677 vs 3646.3495408493623 (differ 2.828e-1, band 1.343e-2) faces 9->10 edges 20->18
 pt/pin_tests/pt-b2c22da4181e54dd#0 refuses imprint_loops
 pt/pin_tests/pt-b2f0c8a7b2ad3350#0 held
 pt/pin_tests/pt-b33688a71f75bdb8#0 held
@@ -1442,11 +1442,11 @@ pt/pin_tests/pt-e27ca63d97cd8d70#0 held faces 11->12 edges 27->28
 pt/pin_tests/pt-e282dd714681bda0#0 held faces 17->18 edges 39->40
 pt/pin_tests/pt-e2b9da7709b38b46#0 held
 pt/pin_tests/pt-e3278b7c7aa5cf53#0 differs volume 313717.05783378455 vs 314159.26535897935 (differ 4.422e2, band 5.676e-1) faces 4->3 edges 8->3
-pt/pin_tests/pt-e3527316067d6a2d#0 refuses imprint_loops
+pt/pin_tests/pt-e3527316067d6a2d#0 refuses imprint_trace
 pt/pin_tests/pt-e376f85900bdb195#0 held faces 5->6 edges 8->11
-pt/pin_tests/pt-e3856ff3499a3a4c#0 invalid 2 findings, first FacesCross { a: FaceId(0), b: FaceId(3), witness: Point3 { x: 30.999995000000006, y: 0.007071066044840092, z: 1.3173839170938605e-14 }, depth: Bracket { lower: 0.007015373128...
+pt/pin_tests/pt-e3856ff3499a3a4c#0 invalid 2 findings, first FacesCross { a: FaceId(0), b: FaceId(3), witness: Point3 { x: 30.999995000000006, y: 0.007071066044840092, z: 1.3173839170938605e-14 }, depth: Bracket { lower: 0.007015373572...
 pt/pin_tests/pt-e3b8ba4b776e5d7e#0 refuses nurbs
-pt/pin_tests/pt-e3ba1db280ceaf1d#0 refuses imprint_loops
+pt/pin_tests/pt-e3ba1db280ceaf1d#0 refuses imprint_trace
 pt/pin_tests/pt-e3cedd7aeab2d62d#0 held faces 8->10 edges 17->23
 pt/pin_tests/pt-e40dbb08f5be1def#0 refuses nurbs
 pt/pin_tests/pt-e42a8007b5f26ea2#0 held
