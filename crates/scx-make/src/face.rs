@@ -78,6 +78,8 @@ pub enum Bound {
 ///   (anything but a line along `u` or `v`, off a plane; on a NURBS surface any straight
 ///   segment, an arc only), or that lies on a pole; [`Unsupported::ObliqueTrim`] for a NURBS
 ///   surface's oblique segment whose restriction cannot be formed.
+/// - [`Refusal::SideTooShort`] for a box or region on a plane, cylinder, cone, sphere or
+///   torus with a side no longer than the resolution's zone (PF2810).
 /// - [`Refusal::Resolution`] and the region's other refusals, as for [`sheet`].
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<FaceId>, MakeError> {
@@ -328,7 +330,7 @@ impl Shape {
         let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
         let sweep = self.angle_u(u[1]) - self.angle_u(u[0]);
         let interval = Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
-        asm.edge(Curve::Circle(circle), interval, ends)
+        side(asm, Curve::Circle(circle), interval, ends)
     }
 
     /// The edge along `u = u` over `v` from `v[0]` to `v[1]`, from `ends[0]` to `ends[1]`:
@@ -371,7 +373,7 @@ impl Shape {
         let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
         let interval =
             Extent1d::new(0.0, angle[1] - angle[0]).ok_or(MakeError::Defect(Defect::Interval))?;
-        asm.edge(Curve::Circle(circle), interval, ends)
+        side(asm, Curve::Circle(circle), interval, ends)
     }
 }
 
@@ -385,7 +387,26 @@ fn straight(
     let (p, q) = (surface.point(uv[0]), surface.point(uv[1]));
     let line = Line::new(p, q - p)?;
     let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
-    asm.edge(Curve::Line(line), unit, ends)
+    side(asm, Curve::Line(line), unit, ends)
+}
+
+/// The face's side along `curve` over `interval`, from `ends[0]` to `ends[1]`, refused
+/// [`Refusal::SideTooShort`] where the check would find it too short (PF2810): a box or
+/// region thinner than the resolution there, which no face of the document can have.
+fn side(
+    asm: &mut Assembly<'_>,
+    curve: Curve,
+    interval: Extent1d,
+    ends: [VertexId; 2],
+) -> Result<EdgeId, MakeError> {
+    let res = asm.doc().resolution();
+    if let Some(length) = scx_brep::edge_too_short(&curve, interval, res) {
+        return Err(MakeError::Refused(Refusal::SideTooShort {
+            length,
+            floor: res.zone(),
+        }));
+    }
+    asm.edge(curve, interval, ends)
 }
 
 fn uv_box(u: [f64; 2], v: [f64; 2]) -> MakeError {

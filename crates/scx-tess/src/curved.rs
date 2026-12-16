@@ -2058,13 +2058,14 @@ pub(crate) fn curved_face(
         rules.zone,
         fallback,
         cap.as_ref(),
+        rules.folds,
         budget,
         stop,
     )?;
     if let Some(o) = s.over.as_mut() {
         o.basis = rules.cap_basis.as_deref().copied();
     }
-    s.folded = folded.get().is_some();
+    s.folded |= folded.get().is_some();
     Ok(())
 }
 
@@ -2442,6 +2443,7 @@ pub(crate) fn refine(
     zone: f64,
     fallback: Option<&dyn Fn(&mut Points)>,
     cap: Option<&Capping<'_>>,
+    keep_folds: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TessError> {
@@ -2873,6 +2875,17 @@ pub(crate) fn refine(
         if leaning.is_empty() {
             break;
         }
+        // The display fold's decision site (PF4501,
+        // [`Owed::SampledDisplayFold`](scx_num::cert::Owed::SampledDisplayFold)), its Sample
+        // arm (`keep_folds`, [`crate::grid::Grids::folds`]): the pin's display plan mends no
+        // fold (`mesher::plan_face` refines by `mesher::sag::refine` and flips, and reads no
+        // fold), so the face is kept as it is, marked where a triangle of it folds. Mended,
+        // each round took the face's whole triangulation again: PF3866's corner patches at the
+        // display ladder's Ultra step 4 (chord 0.000736), 11 of 13k points each (PF4723).
+        if keep_folds {
+            s.folded |= !folded_among(s, &leaning).ok_or_else(lost)?.is_empty();
+            break;
+        }
         let segments = s.segments.clone();
         kept = live.take().map_or_else(Kept::default, |l| {
             l.passed
@@ -3204,46 +3217,10 @@ fn unfold(
     chart: &Chart,
     surface: &Surface,
 ) -> Option<Unfold> {
-    // A seam's or a pole's points are two in `uv` and one in the mesh.
-    let key = |i: u32| {
-        let m = s.mesh.get(i as usize).copied().flatten();
-        m.map_or((1, i), |m| (0, m))
-    };
-    let normals = leaning.iter().map(|t| normal_of(s, *t));
-    let normals = normals.collect::<Option<Vec<_>>>()?;
-    if s.across.is_empty() && !opposed(&normals) {
-        return Some(Unfold::None);
-    }
-    let mut beside = Vec::with_capacity(3 * leaning.len());
-    let mut folded = Vec::new();
-    for (k, (t, n)) in leaning.iter().zip(&normals).enumerate() {
-        for [p, q] in sides(*t) {
-            let (p, q) = (key(p), key(q));
-            beside.push(((p.min(q), p.max(q)), k));
-            if let ((0, p), (0, q)) = (p, q) {
-                let side = [p.min(q), p.max(q)];
-                for (_, m) in s.across.iter().filter(|a| a.0 == side) {
-                    if folds(*n, *m) {
-                        folded.push(k);
-                    }
-                }
-            }
-        }
-    }
-    beside.sort_unstable();
-    for w in beside.windows(2) {
-        if let [(p, i), (q, j)] = *w
-            && p == q
-            && folds(*normals.get(i)?, *normals.get(j)?)
-        {
-            folded.extend([i, j]);
-        }
-    }
+    let folded = folded_among(s, leaning)?;
     if folded.is_empty() {
         return Some(Unfold::None);
     }
-    folded.sort_unstable();
-    folded.dedup();
     if first && drop_inner(s, leaning, &folded)? {
         return Some(Unfold::Moved);
     }
@@ -3303,6 +3280,50 @@ fn unfold(
     }
     split(s, &cut, surface)?;
     Some(Unfold::Moved)
+}
+
+/// Which of a face's `leaning` triangles fold ([`folds`]): back on a neighbour of the face, or
+/// over `s.across` onto the face beside; their indices in `leaning`, sorted, each once. Empty
+/// where none does. `None` for an index out of range.
+fn folded_among(s: &Points, leaning: &[[u32; 3]]) -> Option<Vec<usize>> {
+    // A seam's or a pole's points are two in `uv` and one in the mesh.
+    let key = |i: u32| {
+        let m = s.mesh.get(i as usize).copied().flatten();
+        m.map_or((1, i), |m| (0, m))
+    };
+    let normals = leaning.iter().map(|t| normal_of(s, *t));
+    let normals = normals.collect::<Option<Vec<_>>>()?;
+    if s.across.is_empty() && !opposed(&normals) {
+        return Some(Vec::new());
+    }
+    let mut beside = Vec::with_capacity(3 * leaning.len());
+    let mut folded = Vec::new();
+    for (k, (t, n)) in leaning.iter().zip(&normals).enumerate() {
+        for [p, q] in sides(*t) {
+            let (p, q) = (key(p), key(q));
+            beside.push(((p.min(q), p.max(q)), k));
+            if let ((0, p), (0, q)) = (p, q) {
+                let side = [p.min(q), p.max(q)];
+                for (_, m) in s.across.iter().filter(|a| a.0 == side) {
+                    if folds(*n, *m) {
+                        folded.push(k);
+                    }
+                }
+            }
+        }
+    }
+    beside.sort_unstable();
+    for w in beside.windows(2) {
+        if let [(p, i), (q, j)] = *w
+            && p == q
+            && folds(*normals.get(i)?, *normals.get(j)?)
+        {
+            folded.extend([i, j]);
+        }
+    }
+    folded.sort_unstable();
+    folded.dedup();
+    Some(folded)
 }
 
 /// The edge cuts that mend the folded triangle `t` of `s` where it is a sliver across a strip

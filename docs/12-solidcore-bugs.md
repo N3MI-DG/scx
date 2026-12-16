@@ -4026,3 +4026,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - The design's final volume differs by the same amount, 1.768e-5: the pin gives 8854.30886576782 and scx gives 8854.308883448. The later features add nothing to the gap.
 - scx: its screw is exact, and its body after Thread1 measures 13955.215819697114, 2.9e-8 from the closed form (the same as Revolve1 measures from its own closed form, 3.1e-8).
 - Row: PF4798 (X).
+
+### `delete-corner-round-of-tangent-chain-refused`
+
+**Deleting a pocket's upright corner round where it runs down onto a floor round, the pin refuses and asks for the whole tangent chain of rounds. The pick has a valid result: the body rounded at the floor edge alone.**
+
+- Input: an 80 x 80 x 30 block less a triangular pocket (-20, -20) (20, -20) (-20, 25) from z 10 up. The floor edge on the first side is rounded r3, then the upright corner at (20, -20) is rounded r5 in a second ask, so the corner round ends tangent on the floor round. Delete Face on the corner round (a cylinder r5).
+- Truth: the walls close to their sharp corner, and the floor round runs on to the far wall. It ends there on a quarter of the ellipse that the wall cuts from its cylinder. This is the body rounded at the floor edge alone: 174076.1062170985, 11 faces.
+- solidcore (pin 45f4a1dfd5): refuses with "face 11 (a cone), borders face 10, a cone: to remove a tangent chain of rounds, select all the round faces. Include face 10 …" (`kernel-solidcore` `delete_face::heal_selection_joining`, the curved-neighbour refusal).
+  - `delete_rounds` does not take a lone round of the chain.
+  - `trim::remove_extending_neighbours` reports status 1001: "the faces along the loop, extended by 40, do not enclose it".
+  - The retrying form gives no body; its last try is at 1.8289.
+  - The refusal costs 48.4G instructions.
+- scx: builds the truth with a band closure, the far wall as the cap (row PF2808; `scx-blend` `delete_corner_round`). Recorded beyond the pin as row PF4828 (X).
+- Evidence: research 88, "PF2808 as built (area-delete-faces-1)".
+- Seen: pin 45f4a1dfd5.

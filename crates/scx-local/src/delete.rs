@@ -6299,7 +6299,7 @@ fn band_try(
         let Some(pc) = through else {
             return Ok(None);
         };
-        let Some((curve, ivl)) = arc(work, &pc.curve, pa, pb, run_mid(body, r)?)? else {
+        let Some((curve, ivl)) = side_arc(work, r, &pc.curve, pa, pb)? else {
             return Ok(None);
         };
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
@@ -6324,6 +6324,56 @@ fn band_try(
         places,
         spokes: extended,
     }))
+}
+
+/// A band side's new edge on its section `c` with the cap, from `from` to `to`: of the two arcs
+/// between them, the one the side's face grows over. A side on a turned surface (a cylinder or
+/// cone, as a floor round is) grows along its rulings only, so its new edge keeps within the
+/// turn the face covers: where exactly one arc's middle lies within the face's own turn (its
+/// uv extent across the turn), that arc (PF2808: a floor round's end on the wall it runs into,
+/// a quarter of the ellipse, where the arc whose middle is nearest the run's gap edge is the
+/// other three quarters). Any other side, or a turn neither or both arcs keep to, takes the
+/// arc whose middle is nearest the middle of the run's gap edge ([`arc`]), as before.
+fn side_arc(
+    work: &mut Work<'_, '_>,
+    r: &Run,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    let body = work.body;
+    let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
+    let surface = face.surface().clone();
+    let turn = match &surface {
+        Surface::Cylinder(_) | Surface::Cone(_) => {
+            let d = surface.domain();
+            match (d.u.period(), d.v.period(), face.uv_extent()) {
+                (Some(per), None, Some(ext)) => Some((per, ext.x_interval(), false)),
+                (None, Some(per), Some(ext)) => Some((per, ext.y_interval(), true)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((per, span, along_v)) = turn
+        && span.length() < per
+    {
+        let mut kept = Vec::with_capacity(2);
+        for cand in [c.clone(), c.reversed()] {
+            let Some(ivl) = span_of(work, &cand, from, to)? else {
+                continue;
+            };
+            let (uv, _) = work.foot(&surface, cand.point(ivl.mid()))?;
+            let at = if along_v { uv.y } else { uv.x };
+            if span.contains_periodic_value(at, per, 0.0).contained {
+                kept.push((cand, ivl));
+            }
+        }
+        if let [one] = &kept[..] {
+            return Ok(Some(one.clone()));
+        }
+    }
+    arc(work, c, from, to, run_mid(body, r)?)
 }
 
 /// Whether two edges on one line run one way along it, `last` ending more than `tol` before

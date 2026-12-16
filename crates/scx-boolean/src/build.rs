@@ -3104,6 +3104,23 @@ fn spliced(
         keyed.sort_by_key(|(outer, _)| !outer);
         return Ok(Ok(keyed.into_iter().map(|(_, lp)| lp).collect()));
     }
+    // A cycle of pole passes alone, each piece's own collapsed edge at one pole (the pieces
+    // met there across edges inside), beside other loops: the merged face covers the pole,
+    // and the pole's line run a whole turn winds round the surface; the face needs its seam,
+    // as the outer loop's own winding says. Read from the walk, wherever it lists that cycle
+    // (row PF4827: two quarter balls joined across the meridian through their pole, whose
+    // loops started elsewhere and put it first, where the writer met it as a loop with no
+    // curve use and the seam routes below were never tried).
+    let pole_turn = |c: &Vec<At>| {
+        let mut at = c.iter().map(|&a| pole_at(a));
+        let first = at.next().flatten();
+        c.len() > 1 && first.is_some() && at.all(|p| p == first)
+    };
+    if cycles.len() > 1
+        && let Some(lp) = cycles.iter().position(pole_turn)
+    {
+        return Ok(Err(PcurveWriteError::Winds { lp }));
+    }
     let mut seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
         .into_iter()
         .map(|c| {
