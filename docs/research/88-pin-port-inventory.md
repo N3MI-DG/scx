@@ -131665,3 +131665,29 @@ retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 **Tests.** `chamfer_round_wall.rs`: the pin's three #31445 ops tests (ring/sunk ring/ball; by sides and the lying cylinder; the cut ring), with the closed forms. Unit tests: the pin's `offsets_give_back_their_feet` (ported), `a_blocked_chamfer_lands_where_the_straight_section_s_foot_is` (new).
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF2753 as built (12-16): `tangent_along` proves or says no proof, never refutes
+
+- Found by oc-review-1 (12-10). `tangent_along::side` returned `Tangent::Not` where a control row off the plane
+  straddled it or lay on the other side, where the strip `rho` reached the end span, or where `delta` passed the bar;
+  `meets_along` passed it on, and stage 4 refused the stated fact `FalseFact`. None of these is a common point off
+  the rim: the control polygon may cross the plane while the surface does not, and `rho`/`delta` are upper bounds.
+  The reviewer's probe, `net(4, z = [0, 0, 1, -0.1, 6])` against `z = 0`, is a true tangency along `v = 0`
+  (`h = 6x²(1-x)² - 0.4x³(1-x) + 6x⁴ > 0` on `(0, 1]`) and was refused as false.
+- Built: `Tangent` is `Proved { delta }` or `NoProof` (`Not` and `Unread` folded into `NoProof`); `meets_along` returns
+  the first rim's proof or `NoProof`; the Boolean answers an unproved `TangentAlong`/`CrossesAlong` fact
+  `Unsupported(TangentFact)`, as it did for surfaces with no proof. A false edge (off the face, `own` not bounded by
+  it) is still `FalseFact` from stage 2's edge-face test, unchanged. Both outcomes refuse; only the cause is now
+  honest. Docs of `given.rs`, `BooleanUnsupported::TangentFact` and the module say so.
+- Pin: solidcore has no stated tangent fact (it traces the pair), so there is no pin route to port; this is an
+  scx-only correctness fix (pin-route audit out-sp0: BEYOND). Mapping: none; no ledger keys.
+- Tests: `tangent_along::tests::a_true_tangency_whose_control_row_dips_below_the_plane_is_no_proof` (new: the
+  reviewer's probe, the surface sampled above the plane, both contacts `NoProof`; the same net with row 3 at +0.1
+  proved). Changed expectations `Not` -> `NoProof` in `a_net_crossing_a_plane_along_its_rim_meets_it_only_there`,
+  `a_plane_off_the_rim_or_through_the_net_is_no_proof` (renamed from `..._is_not_a_tangent_contact`) and
+  `a_face_box_across_a_periodic_nets_cut_or_a_period_wide_is_decided`. None removed.
+- Cost: no work added or removed (the same branch points return `NoProof` instead of `Not`); not measured.
+- Left: a proof for nets whose hull straddles but whose surface does not (subdividing the end span across, de
+  Casteljau, until the tail rows are single-signed) would turn such true facts from refused to proved: beyond the
+  pin, suggested as an X row.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
