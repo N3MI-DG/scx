@@ -295,6 +295,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 - [`countersink-on-tangent-plane-sub-res-wall-silent`](#countersink-on-tangent-plane-sub-res-wall-silent): a countersunk hole sketched a hair inside a large cylinder's side leaves a wall thinner than the resolution over its rim with no warning.
+- [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 
 ## Wrong solids
 
@@ -2531,6 +2532,15 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `parameter-line-knot-meeting-sliver`
+
+**The exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.** `parameter_line::extract` (solidcore-nurbs) computes each crossing's parameter `(knot - a) / d` by direction and cuts at every distinct value. A line that passes through the point where a `u` knot meets a `v` knot gets two values when either knot is a few ulps off its even value, as an offset's net divides its box (scx's net of the thickened hill in `scx-offset` `thicken_off_iso`: `v` knot 0.37500000000000017, the diagonal `u = 1 - t, v = 1/4 + t/2` crossing `u = 0.75` at t = 0.25 and that knot at 0.25000000000000033).
+- The truth: on a polynomial net the restriction is smooth across the meeting (one break there, of the patch's continuity); a piece 3.3e-16 long has no geometry, and its Bézier controls, formed over an interval of a few ulps, are noise.
+- solidcore (45f4a1dfd5): the same code (cuts at every distinct parameter; only two crossings of one direction rounding together are refused). Not run on such a line: the pin's thicken fits the rim's image (its net along the line is an approximated curve of 80 knots, no sliver) and does not reach `extract` here. Read from the code.
+- scx: crossings of the two directions within their rounding (`CROSSING_ULPS`) are one cut (PF4845). Before, the thickened diagonal hill's rim image and its ruled wall carried the sliver and failed the Full check (`CurveShape` InnerPoles, `SurfaceFlaw` Crease at knot 0.25).
+
+Evidence: research 88, "PF4845 as built". Current pin, by reading.
 
 ### `self-crossing-outline-extruded`
 
