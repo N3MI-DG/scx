@@ -219,6 +219,33 @@ impl Lift {
         let (lo, hi) = (interval.min(), interval.max());
         let mut found = None;
         for a in self.arcs.iter().filter_map(|&i| read.edges.get(i)) {
+            if let EdgeShape::Curve {
+                curve: arc @ Curve::Nurbs(_),
+                interval: over,
+            } = &a.shape
+            {
+                // Row `PF4669`: an arc kept as a NURBS curve on its circle about the axis.
+                let (h, _) = super::circle_about(arc, frame, a.reach)?;
+                let s = at_height(curve, *interval, frame, h)?;
+                let p = rot.point(curve.point(s));
+                let reach = a.reach.max(e.reach);
+                let Some(t) = super::nurbs_at(arc, *over, p, reach) else {
+                    continue;
+                };
+                if found.is_some() {
+                    return None;
+                }
+                let grown = if end == 0 {
+                    Extent1d::new(s, hi)
+                } else {
+                    Extent1d::new(lo, s)
+                }?;
+                if (curve.point(grown.max()) - curve.point(grown.min())).length() <= reach {
+                    return None;
+                }
+                found = Some((Onto { arc: a.id, t }, grown));
+                continue;
+            }
             let EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 interval: over,
