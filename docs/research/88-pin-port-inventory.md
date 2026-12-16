@@ -133187,6 +133187,57 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-sh
 retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
 offset-parted-ball-face-refused. pin-shape: none. forgone: none.
 
+## PF4887 as built (12-16, area-ring-topo-1): the seam pin with a ring, an edge whose arc crosses a section's seam
+
+The pin's #33543 `a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radius` with the ring
+(the side moved -0.2, -0.25, -0.29) refused `TopologyChanges` in scx after PF4886: the side's edges with the ball and
+with the ring met a gap that did not close (`GapDoesNotClose`) in `Work::edge`, the run's end before its start.
+
+- **Cause** (probe): two edges whose own arc crosses where their section is cut or starts.
+  - The side and the ring (-0.2): the section is found in two pieces cut at the side's seam; the long piece holds both
+    of the edge's ends with the other arc between them, and `Work::edge` took the first piece through both ends (the
+    pin's own route before #33543, which built 543 mm3 too large there). Ported: such a piece, one that goes on in
+    other pieces at both its ends and runs the other arc (leaves the one end and reaches the other against the old
+    edge, not inverted in its middle), is no candidate (`goes_on_at_both_ends`, `runs_the_other_arc`); the short
+    piece, the edge's own arc, is taken.
+  - The side and the ball (-0.2): the traced section closes on itself (no period) at a point inside the edge's arc,
+    so the run from the start vertex reaches the end vertex only across the closure. Ported the pin's
+    `trim_extended_edge_ends` `across_seam` arm with `restarted_curves` (#29694): the curve is started again in the
+    middle of the other arc (`scx_local::replace::restarted`, trim + join of the NURBS, the pin's same-interval check
+    with its `EFF_ZERO`), and the run read on it. The pin chooses the arc by the middles' distances to the old edge's
+    middle; scx's run direction rule (old tangent at the start, the faces' sides) already fixes the arc, so only the
+    restart is ported.
+  - From -0.25 the side and the ball's section is cut by the side's seam as well: the long piece is now no candidate,
+    the first try is refused `GapDoesNotClose`, and PF4886's `SeamsTurnedClear` retry (Owed::PinRetry, RD99) builds
+    with the seam turned clear, as the pin does (its commit names the same order: refused, then the next attempt).
+- **Result** (probe, scx and pin 22d4cd3e4c on the same bodies): all three build, Solid, volume equal to the part made
+  again: -0.2 4335.0650894249, -0.25 4288.8489319647, -0.29 4252.2987914036 (scx rel <= 1.3e-15; the pin gives the
+  same values to 1e-10). Unchanged on the other #33543 cases: balls +-0.5, ring of three +-0.5, ball of three +-0.5,
+  the seam pin alone -0.2/-0.25/-0.5 and parted +0.1 build (same volumes); parted +0.15/+0.2 (`Winds`, PF4888) and
+  +0.38/+0.42 (`TopologyChanges`) as before.
+- **Mapping:** `offset_geometry_creation::goes_on_at_both_ends` -> `scx_local::replace::goes_on_at_both_ends` (whole);
+  `runs_the_other_arc` -> `scx_local::replace::runs_the_other_arc` (whole, `trim_points_inverted`'s middle test inline);
+  `restarted_curves` -> `scx_local::replace::restarted` (partial: the 3D curve only; scx writes the pcurves on the new
+  surfaces after).
+- **Tests:** `a_pin_whose_seam_a_ball_and_a_ring_move_across_offsets_to_the_part_made_at_its_new_radius` un-ignored
+  (the pin PR's test, ring half). Unit tests in `replace/closure_tests.rs`:
+  `a_closed_curve_started_again_keeps_its_points_a_period_on`,
+  `a_start_outside_the_domain_or_another_curve_is_not_restarted`,
+  `a_piece_goes_on_at_both_ends_where_others_start_there`,
+  `a_run_leaving_and_reaching_its_ends_against_the_old_edge_is_the_other_arc`.
+- **Sampled:** none new (the -0.25/-0.29 results owe PF4886's PinRetry).
+- **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
+  profile with debug assertions on, about a third high; pin 22d4cd3e4c release). Before, all three were refusals.
+
+  | case | scx Sample | scx Prove | pin |
+  | --- | --- | --- | --- |
+  | seam pin with ring -0.2 | 173.1G | 64.2G | 45.1G |
+  | seam pin with ring -0.25 (retry) | 113.4G | 175.0G | 92.7G |
+  | seam pin with ring -0.29 (retry) | 112.6G | 172.3G | 94.3G |
+
+  Sample at -0.2 is 3.8x the pin, Prove at -0.25/-0.29 about 1.9x. The profile (Sample, -0.2) is the traced
+  section's interval boxes against its surfaces (`Arcs::cos_sin_at`, `direction_series`, `interval::point_times`,
+  `zeros::root1`), as PF4886 found; the new candidate test and restart are not visible in it.
 ## PF4914 as built (12-06, area-split-rejoin-1): deleted split plane pieces join the piece that stays
 
 - **Case:** SolidCraft #32212, engine test `deleting_one_piece_of_a_split_face_leaves_the_neighbours_split_lines_where_they_are`
