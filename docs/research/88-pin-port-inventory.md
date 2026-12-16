@@ -132465,6 +132465,15 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
 - Face counts against the pin: equal on the notch (9). On the full disc round the stadium scx has 4 faces, the pin 12 (stretch and end: 4 against 7; circle past the axis by 0.5: 6 against 7), the same before and after this row: scx revolves a run of arcs of one circle to one face (`Arcs::Join`) and its unions merge faces of one surface; the pin keeps a face per piece.
 - retries: none. sampled: none. solidcore bugs: none. pin-shape: none (PS62 removed). forgone: none.
 
+## PF4892 as built (12-16, area-fates-pieces-1): scx-fates names every piece of a segment
+
+- `scx_fates::SegmentFaces::Pieces(Vec<FaceId>)` for `revolve::Wall::Pieces` (PF4794): a segment a sweep's bend cut kept in more than two faces. `SegmentFaces` is `Clone`, no longer `Copy`.
+- `Part::Piece(k)`: face `k` of such a segment, counted in the order the maker names them (the near side's first). `Roles::swept` and `Roles::revolved` give each its own role, so the segment's pieces are all in the fates and a pick of any face of the body has a role. No panic is left: the three test adapters that matched `Wall::Pieces(_) => panic!` map it.
+- The history record writes `Part::Piece` as a new part tag (3) followed by the number; tags 0 to 2 and every record written before are unchanged.
+- Tests: `roles::a_bend_cut_that_keeps_every_piece_of_a_segment_names_each_one` (the notch sweep of PF4794: the arc's three pieces each hold `Piece(0..3)`, the lines their `Whole`, every face of the body has a role); `record::a_step_with_roles_round_trips_every_kind_of_role` also round-trips `Piece`.
+- retries: none. slow-downs: none (no op work added). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+- Swap-time: the SolidCraft adapter reads `Wall::Pieces` the same way (one face per piece, all named by the segment).
+
 ## PF3021 as built (12-16, area-replace-record-2)
 
 Row PF3021 (P): scx-local's replace answered `Defect(Pcurves(NeedsFit))` for a kept touch line with no
