@@ -109,8 +109,9 @@ pub(super) fn nearest(
 /// The gap the best pair gives: `[0, d]` with `d` its distance rounded up, or `[0, inf]`.
 fn found(_: &Licence<'_>, best: Option<(f64, Witness)>) -> Result<BoundaryGap, ContactError> {
     let upper = best.map_or(f64::INFINITY, |(d, _)| d);
-    let gap = Bracket::new(0.0, upper)
-        .ok_or(ContactError::Query(BodyqError::Defect(BodyqDefect::NoBoundary)))?;
+    let gap = Bracket::new(0.0, upper).ok_or(ContactError::Query(BodyqError::Defect(
+        BodyqDefect::NoBoundary,
+    )))?;
     Ok(BoundaryGap {
         gap,
         witness: best.map(|(_, w)| w),
@@ -127,7 +128,10 @@ fn search(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BodyqError> {
-    let size = |r: &Brep| r.bounding_box().map_or(0.0, |x| (x.max() - x.min()).length());
+    let size = |r: &Brep| {
+        r.bounding_box()
+            .map_or(0.0, |x| (x.max() - x.min()).length())
+    };
     let (size_a, size_b) = (size(a), size(b));
     let body_scale = size_a.max(size_b).max(1.0);
     // the nearest seed of each face pair, nearest first (then by face ids)
@@ -137,7 +141,10 @@ fn search(
             continue;
         }
         let d = s.a.1.distance(s.b.1);
-        match pairs.iter_mut().find(|(_, t)| t.a.0 == s.a.0 && t.b.0 == s.b.0) {
+        match pairs
+            .iter_mut()
+            .find(|(_, t)| t.a.0 == s.a.0 && t.b.0 == s.b.0)
+        {
             Some(e) if d < e.0 => *e = (d, *s),
             Some(_) => {}
             None => pairs.push((d, *s)),
@@ -197,7 +204,8 @@ fn search(
 
 /// The distance between two points rounded up, as the certified search's witnesses are.
 fn up(_: &Licence<'_>, p: Point3, q: Point3) -> f64 {
-    p.distance(q) * (1.0 + ROUND) + ROUND * (p.to_vec().max_dimension() + q.to_vec().max_dimension())
+    p.distance(q) * (1.0 + ROUND)
+        + ROUND * (p.to_vec().max_dimension() + q.to_vec().max_dimension())
 }
 
 /// The features near seed point `p` of `face`: the face, and its edges that pass within

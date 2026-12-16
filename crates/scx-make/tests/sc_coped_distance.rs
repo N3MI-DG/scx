@@ -9,7 +9,12 @@
 //! (it spent 2^28 units, 437 s, ending at [1.99808, 1.9999999]); under `Proofs::Sample` the
 //! distance is SolidCraft's own route, settled from mesh seeds ([`scx_bodyq::faces_nearest`]).
 
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing, missing_docs)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    missing_docs
+)]
 
 use scx_bodyq::{NearSeed, Seeds, faces_nearest};
 use scx_brep::{Brep, Entity, FaceId};
@@ -73,7 +78,7 @@ fn seeds(a: &Brep, b: &Brep) -> Vec<NearSeed> {
 }
 
 fn faces(b: &Brep) -> Vec<FaceId> {
-    b.faces().map(|f| f.id()).collect()
+    b.faces().map(scx_brep::Face::id).collect()
 }
 
 /// Under `Proofs::Sample` the coped T's distance is the gap, 2, to well within the test's 1e-6,
@@ -110,9 +115,12 @@ fn a_coped_t_stands_off_its_tube_by_the_gap_under_sample() {
     let dist = w.a.point.distance(w.b.point);
     assert!((dist - 2.0).abs() < 1e-9, "{gap:?}");
     assert_eq!(gap.gap.lower(), 0.0);
-    assert!(gap.gap.upper() >= dist && gap.gap.upper() - dist < 1e-12, "{gap:?}");
+    assert!(
+        gap.gap.upper() >= dist && gap.gap.upper() - dist < 1e-12,
+        "{gap:?}"
+    );
     // V's point is 22 from H's axis, H's 20.
-    let off_axis = |p: Point3| p.y.hypot(p.z);
+    let off_axis = |p: Point3| (p.y * p.y + p.z * p.z).sqrt();
     assert!((off_axis(w.a.point) - 22.0).abs() < 1e-9, "{w:?}");
     assert!((off_axis(w.b.point) - 20.0).abs() < 1e-9, "{w:?}");
     let Entity::Face(fh) = w.b.entity else {
@@ -156,7 +164,10 @@ fn both_arms_of_the_seeded_nearest_agree_on_two_blocks() {
     let w = sample.witness.unwrap();
     let d = w.a.point.distance(w.b.point);
     assert!((d - 3.0).abs() < 1e-12, "{sample:?}");
-    assert!(prove.gap.lower() <= d + 1e-9 && d - 1e-9 <= prove.gap.upper(), "{prove:?}");
+    assert!(
+        prove.gap.lower() <= d + 1e-9 && d - 1e-9 <= prove.gap.upper(),
+        "{prove:?}"
+    );
     assert!((prove.gap.upper() - 3.0).abs() < 1e-8, "{prove:?}");
 }
 
