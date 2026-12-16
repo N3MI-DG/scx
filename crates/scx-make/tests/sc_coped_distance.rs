@@ -159,3 +159,42 @@ fn both_arms_of_the_seeded_nearest_agree_on_two_blocks() {
     assert!(prove.gap.lower() <= d + 1e-9 && d - 1e-9 <= prove.gap.upper(), "{prove:?}");
     assert!((prove.gap.upper() - 3.0).abs() < 1e-8, "{prove:?}");
 }
+
+/// The class of SolidCraft's `cmd::shaft_spline::tests::
+/// a_new_part_takes_its_own_chamfer_on_every_tooth_at_both_ends` (its clearance check between
+/// the shaft and its hub, over 200 s in the certified search on the coaxial tooth tips and the
+/// hub's major clearance): a rod of radius 14 in a hub's bore of radius 14.3, coaxial, both 20
+/// long. Every point of the rod's side is 0.3 from the bore (derived: coaxial cylinders), a
+/// continuum; under `Proofs::Sample` the seeded settle gives 0.3 at once.
+#[test]
+fn a_rod_in_a_coaxial_bore_stands_off_by_the_clearance_under_sample() {
+    let rod = cyl([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 14.0, 20.0);
+    let hub = cut(
+        &cyl([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 25.0, 20.0),
+        &cyl([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], 14.3, 22.0),
+    );
+    let pairs = seeds(&rod, &hub);
+    let seeds = Seeds {
+        pairs: &pairs,
+        chord: [CHORD, CHORD],
+    };
+    let mut budget = Budget::new(1 << 28);
+    let d = faces_nearest(
+        &rod,
+        &faces(&rod),
+        &hub,
+        &faces(&hub),
+        &seeds,
+        Aim::Width(1e-7),
+        Proofs::Sample,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(d.is_sampled());
+    let gap = d.settle_with(|_| {});
+    let w = gap.witness.unwrap();
+    let dist = w.a.point.distance(w.b.point);
+    assert!((dist - 0.3).abs() < 1e-9, "{gap:?}");
+    assert!(budget.used() < 1 << 20, "{}", budget.used());
+}
