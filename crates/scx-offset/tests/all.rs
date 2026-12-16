@@ -88,6 +88,7 @@ mod pin_move_pm1_8c;
 mod pin_move_pm1_8c_d;
 mod railed_loft_shell;
 mod reblend_beside_boss;
+mod reblend_lineage;
 mod relations;
 mod removed_carried;
 mod repin_shells;
