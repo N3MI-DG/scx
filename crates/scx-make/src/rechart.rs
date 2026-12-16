@@ -64,7 +64,8 @@ use crate::error::MakeError;
 use crate::face::Bound;
 use crate::face_nurbs::planar_sheet;
 use crate::patch::{
-    IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, PatchError, PatchSide, iso_fill,
+    ArcForm, IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, PatchError, PatchSide,
+    iso_fill,
 };
 use crate::{Made, nurbs_sheet, nurbs_sheet_on_plane};
 
@@ -558,6 +559,8 @@ fn fitted(
                 corner_turn: CORNER_TURN_DEG.to_radians(),
                 points: guides,
                 crown: 0.0,
+                // the face's edges as the pin's rechart reads them, unchanged here
+                arcs: ArcForm::Exact,
             };
             let made =
                 iso_fill(&patch_sides, &mut stations, &spec, cx).map_err(RechartError::Patch)?;

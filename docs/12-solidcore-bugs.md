@@ -295,6 +295,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 - [`countersink-on-tangent-plane-sub-res-wall-silent`](#countersink-on-tangent-plane-sub-res-wall-silent): a countersunk hole sketched a hair inside a large cylinder's side leaves a wall thinner than the resolution over its rim with no warning.
+- [`law-round-closed-shell-invalid`](#law-round-closed-shell-invalid): a closed inward shell of a cone whose rim has a varying rolling-ball law round gives the right volume in a body that fails solidcore's own check.
 
 ## Wrong solids
 
@@ -1110,6 +1111,11 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::curve_sweep`, `SweepFrame::Follow`, `profile_at_path_start`): builds all four (r 0.5: 21.2497 exact path, 20.8846 spans; r 1: 85.8628, 84.2424, each pi r^2 L cos 60 within the path's length), and `CheckLevel::All` passes on each.
 - scx: refuses `Refusal::MeetsItself` between the start and the return, on both routes (`scx_make::sweep::clear`, PF2805). Tests: `crates/scx-make/tests/sweep_along.rs` and `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused`.
 - Evidence: research 88, "PF2805 as built" and "PF2825 as built".
+- Another instance (PF2848): cs-review-2's paperclip. From the origin heading +x: a left half turn of radius rho1 = 2 + g/2, 6 along, a left half turn of radius 2, and 12 along, at y = g. A disc of radius r = q 2 cos theta leans theta (50 to 85 degrees) about the binormal or about the start tangent. The 96 cases are q 0.5, 0.9, 0.99 and g = 1, 1.5, 2, 3 r, as lines and arcs or as cubic spans.
+  - Truth: the return run y = g passes through the first half turn's centreline at x = sqrt(2 rho1 g - g^2) (for q 0.5, g 3r, theta 50: x = 2.68), so the tube runs into itself whatever the lean.
+  - solidcore (45f4a1dfd5): builds all 192 runs (both path routes), and SMLib reports Valid, e.g. 28.0306 for q 0.5, g 3r, theta 50, leaning about z.
+  - scx: refuses `MeetsItself` on all of them (`an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`, `crates/scx-paths/tests/path_sweep.rs`).
+  - Evidence: research 88, "PF2848 as built".
 - Seen: current pin.
 
 ### `oblique-skin-rounds-joint-crease`
@@ -4061,4 +4067,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 45f4a1dfd5, release probe of `offset_solid`): refuses, Status 1001. The same corners in a pocket (one rim) build at the closed form (#33289's `tube_pinch`).
 - scx: builds the closed form, Full-clean, 8 horn patches (row PF4824; `scx-offset` `round_corner_pinch::a_windows_round_corners_grown_by_their_radius`). Recorded beyond the pin as row PF4832 (X).
 - Evidence: research 88, "PF4824 as built (12-16, area-offset-pinch-2)" and "PF4833, PF4825, PF4832 as built (12-16, area-dimple-ssi-1)".
+
+### `law-round-closed-shell-invalid`
+
+**A closed inward shell of a cone whose top rim has a varying rolling-ball law round gives the right volume, in a body that fails solidcore's own check.**
+
+- Input: SolidCraft's `shell_regressions` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged`. A cone runs from r 2 at z 0 to r 1 at z 3. Its top rim is rounded by a degree-1 rolling-ball radius law, 0.14 / 0.28 / 0.14 (knots 0 0 0.5 1 1) from the rim's vertex. It is then shelled 0.12 inward with no face open.
+- Truth: the inward offset of a rolling-ball round is the round about the same ball centres, with radius less the wall. The rounded solid holds 21.964164063 and its cavity 16.963968498, so the hollow is 5.000195565. Each figure is a meridian-section integral (the corner triangle less the union of the ball sections), converged to 1e-9.
+- solidcore (pin 45f4a1dfd5, kernel run alone, `Contract::Closed`): 5.000196 in two shells, which its check refuses (`check(CheckLevel::All)` not valid). Under `Contract::Proved` it refuses the input (`NotSolidBecause(PointersInvalid)`). SolidCraft at the pin refuses the shell, naming the lost cavity.
+- scx: 5.000195565 in two shells. The Full check finds nothing, and its undecided list holds only the law pieces' crease, as for the input round. The wall is 0.12 at the law's 0.14 and 0.28 stations (`crates/scx-offset/tests/closed_shell_no_cavity.rs`).
+- Row: PF4819.
+- Evidence: research 88, "PF4819 as built (12-16, area-law-shell-1)".
 - Seen: pin 45f4a1dfd5.

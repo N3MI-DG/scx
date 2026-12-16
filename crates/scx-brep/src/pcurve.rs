@@ -396,13 +396,32 @@ impl Draft {
         loops: &[Vec<(EdgeId, Sense)>],
         doc: &Document,
     ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+        self.exact_loops_under(surface, loops, doc, Proofs::Prove)
+    }
+
+    /// [`Draft::exact_loops`] under the caller's `proofs`: a near form's gap
+    /// ([`Standing::Near`], which the writer measures) takes the pin's sampled measure where
+    /// `proofs` samples and it is well within the reach (bound site `PcurveEdgeGap`,
+    /// [`standing_off_under`]), as [`KeptUses::under`] resolves a face's uses; every other
+    /// use is written as by [`Draft::exact_loops`]. The pin's trims are raised the same way
+    /// whoever sets them, an operation's exact trims too (`trim_raise_distance`, "Certify
+    /// geometry" off: `sampled_trim_raise_distance`; row PF4837).
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::exact_loops`].
+    pub fn exact_loops_under(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        doc: &Document,
+        proofs: Proofs,
+    ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
         let res = doc.resolution();
         let out = loops
             .iter()
             .enumerate()
-            .map(|(lp, uses)| {
-                self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[], Proofs::Prove))
-            })
+            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[], proofs)))
             .collect::<Result<Vec<_>, _>>()?;
         placed(surface, out)
     }
@@ -2244,8 +2263,9 @@ fn standing_off(
 ///   thousandth of the zone), with the stamp's basis, `Deferred { PcurveEdgeGap }`. Any
 ///   other use is searched as under Prove, so a [`PcurveWriteError::PastReach`] refusal is
 ///   always proved. The imprint writer reaches it with its caller's proofs
-///   ([`Draft::fitted_loops`] and its kin); the exact writers ([`Draft::exact_loops`] and its
-///   kin) have no proofs and prove.
+///   ([`Draft::fitted_loops`] and its kin), as do [`Draft::exact_loops_under`] (the Boolean's
+///   merged faces, row PF4837) and [`KeptUses::under`]; the other exact writers
+///   ([`Draft::exact_loops`] and its kin) have no proofs and prove.
 ///
 /// [`Proofs::Defer`] and [`Proofs::Prove`] run the Prove arm, as before.
 ///

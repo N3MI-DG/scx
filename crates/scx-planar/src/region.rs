@@ -605,6 +605,9 @@ impl Region {
         let all = core::iter::once(&self.outer).chain(&self.holes);
         for l in all {
             for s in &l.segments {
+                if line_box_far(s, p, r) {
+                    continue;
+                }
                 if point_apart(ip, &Shape::new(s), res) != Verdict::Yes {
                     return Ok(Place::Boundary);
                 }
@@ -621,6 +624,30 @@ impl Region {
         }
         Ok(Place::Inside)
     }
+}
+
+/// Whether `s` is a line whose box lies more than twice `r` from `p` on one axis, past the
+/// rounding of the coordinates: `p` is then more than `r` from every point of the line, which
+/// [`point_apart`] proves too (its enclosures are far narrower than `r`), so the certified test
+/// is skipped. A point test against a long loop of chords meets mostly such lines.
+fn line_box_far(s: &Segment, p: Point2, r: f64) -> bool {
+    let Segment::Line { start, end } = *s else {
+        return false;
+    };
+    let gap = |lo: f64, hi: f64, v: f64| (lo - v).max(v - hi);
+    let far = gap(start.x.min(end.x), start.x.max(end.x), p.x).max(gap(
+        start.y.min(end.y),
+        start.y.max(end.y),
+        p.y,
+    ));
+    let reach = start
+        .x
+        .abs()
+        .max(end.x.abs())
+        .max(start.y.abs())
+        .max(end.y.abs());
+    let rounding = 4.0 * f64::EPSILON * (reach + p.x.abs().max(p.y.abs()));
+    far > 2.0 * r + rounding
 }
 
 /// Each general segment of the closed loop `l` as the line or arc it is proved within `r`
@@ -831,6 +858,7 @@ fn contacts(
     let mut shapes = Vec::new();
     let mut boxes = Vec::new();
     let mut lens = Vec::new();
+    let mut reaches = Vec::new();
     for l in loops {
         lens.push(l.segments.len());
         for (i, s) in l.segments.iter().enumerate() {
@@ -840,6 +868,12 @@ fn contacts(
                 segment: i,
             });
             boxes.push(shape.bbox(3.0 * res));
+            // Only a general segment's reach costs anything to find; the others' contact
+            // finds its own.
+            reaches.push(match shape {
+                Shape::General(_) => Some(crate::general::reach(&shape, res)),
+                _ => None,
+            });
             shapes.push((shape, *s));
         }
     }
@@ -851,7 +885,18 @@ fn contacts(
             continue;
         };
         let joints = shared_joints(ra, ga, rb, gb, loops, pinches);
-        let c = contact(sa, sb, &joints, res);
+        let c = match (
+            reaches.get(i).copied().flatten(),
+            reaches.get(j).copied().flatten(),
+        ) {
+            (None, None) => contact(sa, sb, &joints, res),
+            (ka, kb) => {
+                let known =
+                    |k: Option<f64>, s: &Shape| k.unwrap_or_else(|| crate::general::reach(s, res));
+                let r = known(ka, sa).max(known(kb, sb));
+                crate::general::contact_within(sa, sb, r, &joints, res)
+            }
+        };
         if c == Contact::Apart {
             continue;
         }

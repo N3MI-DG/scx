@@ -131731,6 +131731,57 @@ retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 
 retries: none. sampled: none. slow-downs: per link whose exact section has no chamfer and a face in the way, one `foot_of_offsets` (closed form) and one `face_contains` (a foot on the face and its loops); solidcore bugs: none. pin-shape: none. forgone: none.
 
+
+## PF4791 as built (12-16, area-planar-perf-1): the chorded Boolean's cost on G26 [45]
+
+SolidCraft G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`) cuts a zone piece (1 cubic, 2 lines) by an ellipse of 124 cubics. Before this change scx spent 363M instructions:u on the call, 129M of it reading the operands and 234M on the Boolean. The pin spent 128.6M. A profile showed scx's extra in three places:
+
+- intersecting the chords of one region with each other (about 3000 chords for the ellipse);
+- re-evaluating chord points;
+- Region::new's contact proof re-enclosing the same curve pieces.
+
+What changed:
+
+- **Only cross-region pairs are cut** (`boolean::across_regions`). The pairs given to `cut_pairs` are the `near_pairs` whose two atoms do not come from one region that was checked at a zone at least the call's. A Region is proved, at its resolution, to have no contact between two of its own segments other than shared joints and pinches. Such a pair can therefore cut nothing. This is the pin's route: `boolean_2d` intersects one face's edges with the other face's, never a face's edges with each other. Regions of one operand may overlap, so pairs between them stay.
+- **Each chord point is evaluated once.** `Cut` now carries its point, and `even_cuts` makes the even cuts.
+- **`Region::classify_within` prefilters lines.** It skips the certified point test for a line whose box is more than `2r` (plus rounding) away from the point on one axis.
+- **Region::new's contact test does less repeated work.** Each general segment's reach is found once per region, through `general::contact_within`. In the subdivision, the half that is not split keeps its box.
+
+Results are identical to main on all 163 planar Boolean calls dumped from G26 [45], [38] and [42]. a45 stays empty.
+
+Costs below are instructions:u from release builds with debug-assertions off. "Read" means building the operand Regions; the pin does that inside its call, and its figure includes process start (about 5M).
+
+| case | scx main: read + op | scx branch: read + op | pin (whole call) |
+|---|---|---|---|
+| a45 (cut, 124 cubics) | 129M + 234M | 82M + 96M | 128.6M |
+| r45i-0 (intersect, 217 cubics) | 198M + 564M | 126M + 298M | 841M |
+| c38 (two calls) | 0.53M, 0.60M op | 0.23M, 0.29M op | 12.2M, 12.3M |
+| c42 (two calls) | 1.12M, 0.78M op | 0.47M, 0.47M op | 12.7M, 16.0M |
+
+a45 is still 1.39x the pin in total (178M against 128.6M). Most of what is left is Region::new validating the 124 cubics, plus the chorded region's own validation.
+
+Tests: `scx-planar` `tests/many_chords.rs`, which checks a band across an ellipse of 124 cubics and two overlapping ellipses: the pieces must add up to the whole.
+
+### PF4791 rebased onto PF4769, G35A3 and PF4816 (12-16, area-planar-rebase-1)
+
+The branch was rebased onto main after PF4769 (sliver past the section tolerance), PF4628 [131] G35A3 (the ring keeps the vertex between arcs of two operand segments) and PF4816 (Region::new contact by control hulls). Both behaviours are kept:
+
+- `boolean::chord_cuts`: PF4769's one-curve test (`one_curve`) is kept with PF4791's `Cut = (f64, Point2)`. The curve's own spaced even ends, which `one_curve` reads, are now taken from the even cuts already made (`spaced_ends`) and only once a past-zone end of another curve is met, not re-evaluated for every chorded curve.
+- `general::contact_within`: two cubics, or a cubic and a line, go to PF4816's `contact_hulls`. Every other pair keeps PF4791's subdivision in which the half not split keeps its box. The reach is still found once per general segment.
+- `across_regions`, the single chord evaluation and the far-line prefilter are unchanged. The ring rule (`Kept::curves`, profiles) was not touched.
+
+Results: every planar Boolean call dumped from SolidCraft G26 [45] (115 calls) gives the same pieces on main and on the rebased branch, segment for segment. a45 stays empty.
+
+Costs are instructions:u from release builds with debug-assertions off, pinned to one core, cpu_atom and cpu_core summed, best of 3. "Read" means building the operand Regions (`Region::from_loose`).
+
+| case | old base 747f4bef22 | PF4791 on old base | main 79828cf9c3 | rebased branch | pin (whole call) |
+|---|---|---|---|---|---|
+| a45 (cut, 124 cubics) | 114M + 225M | 70M + 92M | 64M + 243M | 46M + 94M | 128.6M |
+| r45i-0 (intersect, 217 cubics) | 171M + 544M | 107M + 285M | 104M + 1098M | 73M + 782M | 841M |
+
+a45 is now 140M in total, 1.09x the pin. The r45i-0 Boolean doubled on main with PF4769 (SLV45 merge 4789b42ea0: 544M to 1136M op) before this rebase. PF4791 still saves 316M of it. On the branch, about half of that op is `profiles::nearest_on`: a linear scan of every chord for each traced segment, including copying each `Origin`. Another 11% is `on_chords`. That is outside PF4791's stages, so a separate row is asked for (tier Q).
+
+retries: none. sampled: none new (chord coincidence stays under Owed::ChordArrangement). slow-downs: none (the rebase removes work). pin-shape: none. forgone: none. solidcore bugs: none.
 ## PF4831 as built (12-16, area-pocket-chamfer-3): met chamfer ends walk the side edge across a seam's vertex (pin #32020)
 
 **Case.** The pin's kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and `-beside-seam`: a half-ball pocket R 5 on a plate's top, its centre 4 inside the plate's side (open there), the rim chamfered 3.8. The chamfer's foot on the ball (r 3.556 at depth 3.515) passes inside the ball's edge on the side, so both ends of the open chain are crests meeting on one section at the edge's nearest approach `T`. The ball's seam splits that edge at its low point (x-plus) or 0.007 beside it (beside-seam): before, scx refused x-plus (`geom_run_out`, the rail read past the first piece's end) and beside-seam (`geom_past_side_edge`).
@@ -132014,6 +132065,149 @@ row PF4839 (X).
 - `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
 - sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
 
+## PF2848 as built (12-16, area-hairpin-refuse-1): near-fold skins get the pairs they need
+
+- **Case.** cs-review-2 said that oblique sweeps near the fold limit refuse `MeetsItself`
+  between neighbouring fractions: hairpins (a line 10, a half turn of radius rho, a line 10) and
+  rings (180 to 350 degrees of radius 10), at `q = kappa R / a` 0.8 to 0.99, leaning 50, 70 or 85
+  degrees about the binormal or the start tangent. All 96 of its paperclips refused too. Each case
+  was run as lines and arcs and as cubic spans. The pin (45f4a1dfd5) has no clearance check and
+  builds all 360 runs; SMLib says Valid on each.
+- **Lines and arcs.** Main builds every hairpin and ring Full-clean, with the pin's volume
+  (`pi r^2 L a`). Nothing to do.
+- **Paperclips.** These are correct refusals. The return run `y = g` passes through the first
+  half turn's centreline at `x = sqrt(2 rho1 g - g^2)`, so the tube meets itself at any lean.
+  The pin builds them anyway: see docs/12, `oblique-sweep-runs-into-its-return`. Nested clips that
+  keep clear build Full-clean on main, on both routes.
+- **Cubic spans at q 0.99.** These are the over-refusals: 10 of 36 hairpins and 20 of 48 rings.
+  - The cubic quarter arc's curvature reaches `1.0080 / rho`, so the sections stack at
+    `q_eff = 0.998`.
+  - The guard ran out of `MOST_PAIRS` (32,768). It did not reach `LEAST`. Given room, it settles:
+    hairpin rho 4 at theta 50 in 278,175 pairs, ring 350 in 358,445, and hairpin rho 1.5 at
+    theta 70 in 79,163. Each builds Full-clean, with volume within 5e-9 of `pi r^2 L a`.
+  - Pairs tried for hairpin rho 4 at theta 50, against q: 5,034 at 0.95; 11,562 at 0.97; 26,854
+    at 0.98; 50,344 at 0.985; 278,175 at 0.99.
+  - At q 0.9915 and above (`q_eff` 0.9994 and above), cases refuse early at `LEAST`: 23 to 28
+    pairs for the hairpins, 14,973 for ring 350. The pin builds them; this is left as PF4865.
+- **Decision.** `MOST_PAIRS` goes from `1 << 15` to `1 << 19`.
+  - Nothing is sampled and no tolerance is raised; the guard's proof is unchanged.
+  - Forgone: a Sample arm that builds when the budget runs out. The crossing paperclips also run
+    out of budget before they reach `LEAST`, so it would build bodies that cross themselves.
+  - Forgone: the pin's own route (no guard). It would bring back the back-loop and paperclip
+    bodies that cross themselves.
+  - The certified rule for planar spans that would settle these pairs in a few hundred is
+    PF4864 (tier P).
+- **Costs.** Measured on one pinned core with instructions:u, op only; the scx probe was the dev
+  profile (optimised, debug assertions on), the pin's probe was release.
+
+  | case (skin) | pin | scx main | scx branch | branch / pin |
+  |---|---|---|---|---|
+  | hairpin rho 4 q 0.99 th 50 Z | 1.06e9 built | 3.35e9 refused | 6.54e9 built | 6.2 |
+  | ring 350 q 0.99 th 50 Z | 1.56e9 built | 6.25e9 refused | 10.29e9 built | 6.6 |
+
+  - The probe's own setup (0.16e9) is subtracted.
+  - The guard costs about 11.5K instructions a pair.
+  - The slow-down is PF4863 (tier P, docs/13); its proposed route is PF4864.
+- **Bound on the regression.** A refusal costs more only if it reached the old cap. Each call of
+  the guard across the scx-make and scx-paths suites (98 calls) was logged with the pairs it
+  tried; this includes the SolidCraft sweep cases (`sc_b*`).
+  - The 15 refusals settle in 51 to 687 pairs, far under the old 32,768, so none costs more.
+  - Every build settles in at most 17,180 pairs, except the two new q 0.99 skins.
+  - The difftest corpora (fillets, booleans, blend replay) make no oblique sweep, so the guard is
+    never reached there.
+  - The one refusal known to pass the old cap is cs-review-2's crossing paperclip at q 0.99. It
+    refuses at `LEAST` after 80,100 pairs, about 0.55e9 more instructions than main's refusal at
+    the cap.
+- **Tests.** `scx-paths` `path_sweep::an_oblique_skin_within_thousandths_of_the_fold_limit_is_built`:
+  - the hairpin and ring 350 at q 0.99, theta 50, as cubic spans, build Full-clean with volume
+    within 1e-6 of `pi r^2 L a`;
+  - cs-review-2's paperclip at q 0.5, g 3r, still refuses.
+
+retries: none. sampled: none. solidcore bugs: the paperclip instance added to docs/12
+`oblique-sweep-runs-into-its-return`. pin-shape: none. forgone: the two routes above.
+## PF4837 as built (12-16, ball-gap-1)
+
+Two r5 balls 1.778e-5 apart along x (PF2898's case, `close_balls`): under `Proofs::Sample` the union and the
+intersection cost 1.71G against the pin's 0.44G/0.55G. Four fifths of that was `scx_boolean::build::spliced`
+(the merged faces) writing its loops through `Draft::exact_loops`, whose `standing_off` certified the gap of the
+crossing circle from its chart pcurves (`OnChart` on the sphere, `scx_surface::gap::search` over `PcurveField`):
+beside the poles the chart's interval jets are wide and the search cuts deep. The exact writers ran Prove in every
+mode. The pin raises every trim it sets the same way, an operation's exact trims too
+(`solidcore::topology::edgeuse::p3::trim_raise_distance`): with "Certify geometry" off the trim's distance is
+sampled (`sampled_trim_raise_distance`). scx already has that as the Sample arm of the bound site
+`PcurveEdgeGap` (`standing_off_under`, PF3758), reached by the fitting writer only.
+
+- `Draft::exact_loops_under(surface, loops, doc, proofs)`: `exact_loops` under the caller's proofs, as
+  `KeptUses::under` already resolves a face's uses; `exact_loops` is it under Prove.
+- `spliced` writes the merged face (both its calls) under `m.proofs`. Prove and Defer are unchanged; under Sample a
+  standing-off use whose gap seen twice is within its reach records `Deferred { PcurveEdgeGap }`, any other is
+  proved as before (a `PastReach` refusal stays proved).
+- The other exact writers (`slit`, `run_on`, `quadric`, `section`, `planar`, `kept_uses`) still prove: not reached
+  by this case; their Sample arm is the same one-line change where a case shows the cost.
+
+Route evaluation: one route (the existing site's two arms); no scx-own design was layered. Correctness: same counts
+(2 faces, 6 edges) in all modes, closed-form lens; the Full check proves each deferred gap in place (test below).
+
+Cost, instructions:u, op only (run minus load-only run), release, one P-core, same machine; pin 45f4a1dfd5 probe
+(`make_sphere` + `boolean`, A first, one call per process):
+
+| op | pin | scx Sample before | after | scx Prove (= Defer) before / after |
+|----|-----|-------------------|-------|------------------------------------|
+| union | 0.439G | 1.714G (3.9x) | 0.350G (0.80x) | 7.159G / 7.159G (16.3x) |
+| intersect | 0.547G | 1.712G (3.1x) | 0.352G (0.64x) | 7.157G / 7.157G (13.1x) |
+| subtract | 0.558G | 0.342G | 0.342G (0.61x) | 5.787G / 5.787G (10.4x) |
+
+Test: `close_balls::balls_a_little_apart_under_sample_read_the_circles_gaps_at_samples` (each op under Prove and
+Sample: built, Full-clean, volume within its error of the lens, same counts; union/intersect record sampled gaps
+under Sample, none under Prove). No pin test applies (the pin's sampled raise has no test on a boolean).
+
+retries: none. slow-downs: none (Sample faster; Prove/Defer unchanged). sampled: `PcurveEdgeGap` (existing site,
+`scx-brep` `standing_off_under`), prove+sample, a new caller (the Boolean's merged faces). solidcore bugs: none.
+pin-shape: none. forgone: the Prove path's gap of an exact chart pcurve on its own analytic surface has a closed form
+(on a sphere the chart is the radial projection, so the gap is `| |C(t) - o| - R |`, a trig polynomial for a
+circle); not built (Prove perf after the swap, tier L).
+## PF2814 as built (12-16, area-patch-loop-2): the general fill reads a circle's edge in the pin's held form
+
+- **Case.** `scx_repair::patch_loop` on the 28 x 28 cup cut by the r40 cylinder (rim: two 41-degree arcs
+  of the circle, two lines), through a point at (0, 0, 10) or (0, 0, 10.5), at G0 and G1. Main: G0 through
+  (0, 0, 10) refused `Compatible(InsertionMultiplicity { knot: 0.5, multiplicity: 2 })`, G1 through either
+  point `Defect(Patch("the fill's normal equations"))` (the dense Cholesky's pivot not positive, 10 free
+  points); G0 through (0, 0, 10.5) built. (The row's G0 (0, 0, 10.5) Defect no longer reproduced.)
+- **The pin.** `patch_edges_with` builds all four (pin 45f4a1dfd5): one face through the point by its
+  general fill (`fill_iso::iso_fill`). Its `kernel::fill::iso_edge` reads each edge's held NURBS form (the
+  record's parameters; for a circle SMLib's `N_CreateCircArcTol`, equal rational quadratic spans of at most
+  a quarter turn): each 41-degree arc is one span. scx read the arcs in `exact_form`'s quarter grid from
+  the circle's frame, and these arcs cross its quarter joint, so each had a double knot at 0.5: a C0 knot
+  line in the fill. Refining (halving the spans) then inserted a third 0.5 in `Patch::start`, which
+  inserted every break unchecked; at G1 the C0 line left the normal equations singular.
+- **Built.** `patch::looped` takes the arc form (`ArcForm`, a field of `IsoSpec`): `scx_repair`'s general
+  fill asks `Held` where each side is a whole edge (a circle's arc by `skin_form`, the pin's held form, as
+  the loft already reads it) and `Exact` where its sides are pieces of one or two edges (the quarter grid,
+  the form SMLib holds a whole circle's edge in: the cylinder end in a ring keeps the pin's 7316.6494770939);
+  `rechart` and the geometry-level tests keep `Exact` (the pin's `forms::curve`, which its `fill_iso` tests
+  are given: the crowned sphere window still creases at its arcs' middle knots). A piece of an arc edge read
+  as the pin does (its held form segmented) is not built. Coons, n-sided and Gordon keep `Exact` (their pin
+  routes not checked here). `Patch::start` refines each side through `prepared`, which adds only
+  breaks the side does not have, as the pin's `Space::refined` adds only new knots (one helper instead of
+  two copies).
+- **Result.** All four build: one Iso face through the point (within 1e-5), clean, closing the cup. Patch
+  areas against the pin's `measure`: G0 (0,0,10) 800.9592720873079 (pin the same; truth, the bowl inside
+  the rim, 28 x 40 x 2 asin(14/40) = 800.9592721659), G1 (0,0,10) 941.750890085621 (pin 941.7508900997699),
+  G0 (0,0,10.5) 797.2560504514204 (pin 797.256050451421), G1 (0,0,10.5) 939.3220481976737 (pin
+  939.3220482104487): the same to 1e-10. On the cut solid's rim (row PF2701) G0 through (0,0,10.5) builds
+  the patch alone.
+- **Costs** (instructions:u, one pinned core, best of 3, release on both sides, one call per process minus
+  the load-only run, same host): pin `patch_edges_with` 34.64M at G0, 298.3M at G1 (both points); scx
+  `patch_loop` tip 40.14M at G0 (1.16x), 337.8M at G1 (1.13x); main refused (0,0,10) G0 at 32.0M and G1 at
+  4.88M, and built (0,0,10.5) G0 at 69.34M (tip 40.14M, 0.58x main: one span less on each arc).
+- **Tests.** `scx-repair` `tp_kernel_fill::the_square_rim_through_a_point_fills` (new: the four cases on
+  the open cup, same bytes again, Iso one face, point within 1e-5, closed and clean, patch area to the
+  pin's to 1e-9 and the G0 bowl to its closed form, G0 volume within the cut solid and the rim's highest
+  corner; the solid's rim alone at G0). No tests removed; no pin test ported (the pin case is the
+  audit's probe, no pin test of it). Other iso fills on circles (cylinder-end rings, the rechart) take the
+  held form now: CI's census of scx-make and scx-repair is the check.
+- retries: none. sampled: none new. slow-downs: none (G0 (0,0,10.5) 0.58x main; the others refused).
+  solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF2936 slice 1 as built (12-16, area-pole-touch-1): a capsule whose ball poles sit at the touch opens as one turned does
 
 - Case: a block 20 x 20 x 10 less a capsule (rod r 2 along x from 5 to 15, a ball r 2 at each end), its top ruling `d`
@@ -132141,3 +132335,32 @@ Routes (route rule: correct first, then fast, one route):
 Re-expected: `rim_split_points::a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces` (11, 8) to (11, 10),
 the pin's count. New guard `a_rod_tongues_quarter_ball_does_not_follow_the_primitives_order` (three other orders).
 Picture coord/pictures/PF4836/rod-tongue-order.png.
+
+## PF4819 as built (12-16, area-law-shell-1): a law round's offset is the law less the wall
+
+Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_shell_no_cavity.rs`). SolidCraft's `shell_regressions` case is a cone r 2 to r 1, 3 tall. Its top rim is rounded by a degree-1 rolling-ball law, 0.14 / 0.28 / 0.14, and the body is shelled 0.12 inward with no face open. scx refused this before any Boolean, because a radius law had no offset as a blend (`BlendWhy::Size`).
+
+**The pin.** `procedural_offset` returns `None` for a law, so the pin offsets the round as its net (`Definition::Offset`). Its kernel run gives 5.000196 mm³ in two shells, which its own `check(CheckLevel::All)` rejects (docs/12 `law-round-closed-shell-invalid`). SolidCraft at the pin refuses the shell. Recipe: none ported. The pin's route builds an invalid body, so the design is scx's own.
+
+**As built.**
+- `scx_offset::blends::found`: a stored law blend whose face and both supports are asked at one distance `d` (`law_in_place`) is taken off whole. That means every piece `law_split` cut it into (`law_pieces`: one law along one spine, end to end, the same kind and degree) and the corner balls beside them.
+- The law is asked again on the moved edge as one `EdgeLaw` B-spline (`law_round`). Its control values are the pieces' Bernstein values less `s0 d`, with each interior break repeated to the degree.
+- This works because a rolling-ball round is the envelope of its balls, and the offset of an envelope is the envelope of the balls' offsets. That gives the same centres with radius `r(t) - s0 d`, the law form of a constant round's `r - s0 d`.
+- `follow` puts the law's start on the moved edge's vertex once the moved edge keeps the old spine's stations (`law_stations_kept`). The edge must be closed. At eight shares of its run, it must lie in the spine's normal plane at the same share, within the zone. Where it runs against the spine, the law is `EdgeLaw::reversed`.
+- Anything else stays the `BlendWhy::Size` refusal, as before: a law value not above `s0 d`, a cross-section round of a varying law, an open edge, or stations not kept.
+- New on `scx_blend::EdgeLaw`: `starting_at` and `reversed`, with a unit test that a reversed law is its mirror.
+- Law-sized blends are exempt from the chain check of `found`, since their pieces and balls meet each other and come off together.
+
+**Truth.** Meridian-section integrals give: rounded solid 21.964164063, cavity 16.963968498, hollow 5.000195565 (the corner triangle less the union of the ball sections, converged to 1e-9). scx gives 5.000195565 in two shells. The Full check finds nothing. Its undecided list is only the law pieces' crease, one pair in each skin; the input round has the same (`SsiRefused`, Unresolved, size 1e-5).
+
+**The wall.** On the corner's bisector, a point 0.06 inside the outer round is material and a point 0.16 inside is cavity. This holds at angle 0 (law 0.14) and at pi (law 0.28). A law carried round the wrong way fails the pi station.
+
+**Cost** (release probe, one pinned core, instructions:u, shell op only = shell run minus round-only run, best of 3):
+
+| case | before (main) | after | pin |
+|---|---|---|---|
+| shell -0.12, Prove | refused (`BlendWhy::Size`, no Boolean) | 75.6G | 221.2G |
+| shell -0.12, Sample | refused | 18.8G (5.000196229 mm³, 6.6e-7 over truth, as the pin's) | 221.2G |
+
+- Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
+- retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
