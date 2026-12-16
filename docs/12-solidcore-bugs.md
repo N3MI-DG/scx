@@ -3915,3 +3915,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refuses `NoSolid` (`scx-offset` `offset_by_shell::a_cube_with_a_cubic_cavity_offsets_shell_by_shell`). Its room search finds the point but cannot certify it, so the refusal is not renamed `NoRoom`.
 - Evidence: research 88, "PF4533 as built (area-sc-shell-3 slice 2)".
 - Seen: pin 22ba5d37ce.
+
+### `apex-round-past-rim-refused-too-large`
+
+**Rounding the apex edge of a triangular hole whose tip reaches into a disc's rim round, the pin refuses the round as too large and offers a fit, although the round fits: its rails stay on the hole's walls and its face lies wholly under the disc's top.**
+
+- Input: SolidCraft user design bl16case: a disc r50 x 10 (z 0..10), its top rim rounded r10 (the torus takes the whole side, the top is the disc r < 40), a triangular hole (-10, 0) (10, 0) (0, 42) through it; the hole's apex edge (a concave vertical line, 26.78 degrees between its walls, z 0..sqrt(96), ending on the torus) rounded r2.
+- Truth (closed form): the ball's axis lies 2 / sin(a) from the apex (a = atan(10 / 42)), its feet at rho 33.884 and its arc at rho 35.365 at most, so the round's face lies under the top plane, 4.6 from the torus. The body is the disc less the triangle with its apex rounded r2: the top plane and the torus close over the filled tip. It adds the tip region (area 4 (4.2 - pi / 2 + a) = 11.451787416) times its height (10 under the plane, the torus's height past rho 40), 114.485981986 in all: 7 faces.
+- solidcore (pin a10f65bfd5, SolidCraft v0.64): refuses, "the fillet is larger than the faces beside its edges allow, at the edge at (0.000, 42.000, 4.899); it builds at a radius of 0.490188 mm" (`blend::fillet_executive::session::finish`). The fit is the radius at which the rails reach the plane / torus seam circle (rho 40, 0.4901976 in closed form): the pin takes the rails' end only on the end face the edge ends on.
+- scx: builds it (row PF4687): the region kept in the torus's convex hull, whose disc is the top face (`scx-blend` `apex_round_past_rim`). Recorded beyond the pin as row PF4688 (X).
+- Evidence: research 88, "PF4687 as built (area-bl16-user-1)".
+- Seen: pin a10f65bfd5.

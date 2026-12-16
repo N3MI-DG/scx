@@ -43,12 +43,15 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_make::MakeError;
+use scx_make::Turn;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Surface};
 
 use crate::crease::unit;
@@ -303,6 +306,60 @@ impl EndSolid {
         };
         Ok(Some(made))
     }
+
+    /// The convex hull of a solid torus ([`EndSolid::Torus`]) made whole (row PF4687): the
+    /// slab `|z| <= minor` within `major` of the axis and the tube's outer half beyond, the
+    /// rectangle and half disc of its meridian turned a whole turn about the axis. Its discs
+    /// stand for the planar faces a capped end runs on ([`EndWall::capped`]). `None` for any
+    /// other solid.
+    ///
+    /// # Errors
+    ///
+    /// The maker's.
+    pub(crate) fn hull_made(&self, cx: &mut Cx<'_>) -> Result<Option<Brep>, MakeError> {
+        let Self::Torus {
+            centre,
+            axis,
+            major,
+            minor,
+        } = *self
+        else {
+            return Ok(None);
+        };
+        // the frame's y along the axis (a revolve turns about its frame's y)
+        let hints = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        let Some(x) = hints
+            .iter()
+            .map(|h| *h - axis * h.dot(axis))
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+            .and_then(unit)
+        else {
+            return Ok(None);
+        };
+        let Some(frame) = Frame::new(centre, x.cross(axis), x) else {
+            return Ok(None);
+        };
+        let pt = Point2::new;
+        let segs = vec![
+            Segment::line(pt(0.0, -minor), pt(major, -minor)),
+            Segment::arc(
+                pt(major, 0.0),
+                pt(major, -minor),
+                pt(major, minor),
+                Sense::Forward,
+            ),
+            Segment::line(pt(major, minor), pt(0.0, minor)),
+            Segment::line(pt(0.0, minor), pt(0.0, -minor)),
+        ];
+        let region = Region::new(segs, Vec::new(), cx.doc.resolution())?;
+        Ok(Some(
+            scx_make::revolve(&region, &frame, Turn::Full, cx)?.body,
+        ))
+    }
 }
 
 impl EndSolid {
@@ -417,6 +474,9 @@ pub(crate) struct EndWall {
     /// ([`EndWall::on_foot`], row PF4003): the wall's real foot is carried down instead of the
     /// cylinder's solid.
     foot: Option<Foot>,
+    /// A torus end whose hull's disc a planar face of the body lies on, the face the region's
+    /// rails end on (row PF4687, [`EndWall::capped`]): the region is kept in the whole hull.
+    capped: bool,
 }
 
 /// The foot of what stands on a flat face, carried down through a round's band (row PF4003,
@@ -507,6 +567,7 @@ impl EndWall {
                 plane,
                 cover: None,
                 foot: None,
+                capped: false,
             },
             plane,
         ))
@@ -558,6 +619,7 @@ impl EndWall {
             plane: 0.0,
             cover: Some(WallCover::of(c, uv)),
             foot: None,
+            capped: false,
         })
     }
 
@@ -569,6 +631,28 @@ impl EndWall {
             foot: Some(foot),
             ..self
         }
+    }
+
+    /// This end kept inside the torus's whole hull (row PF4687): where the region, kept inside
+    /// the solid, reaches nearer the axis than the core radius, and the planar face its rails
+    /// end on lies on the hull's disc there (checked by the caller), the hull is the body's
+    /// end over the whole region: the disc where the face is, the tube beyond the face's edge
+    /// on it. `None` for a solid other than a torus or an end not kept inside.
+    pub(crate) fn capped(self) -> Option<Self> {
+        (self.inside && matches!(self.solid, EndSolid::Torus { .. })).then_some(Self {
+            capped: true,
+            ..self
+        })
+    }
+
+    /// Whether the end is kept in the torus's whole hull ([`EndWall::capped`]).
+    pub(crate) fn is_capped(&self) -> bool {
+        self.capped
+    }
+
+    /// The section's hull's corners at the end vertex, and the unit direction along the edge.
+    pub(crate) fn lines(&self) -> (Point3, Vec3, [Vec3; 4]) {
+        (self.at, self.d, self.hull)
     }
 
     /// The foot carried down, for an end [`EndWall::on_foot`].
@@ -679,7 +763,7 @@ impl EndWall {
             return false;
         }
         let far = |q: &Vec3| (at - (self.at + *q)).dot(n) / den;
-        if torus {
+        if torus && !self.capped {
             let ends: Vec<Point3> = self
                 .hull
                 .iter()
@@ -933,12 +1017,7 @@ mod tests {
     #[test]
     fn the_end_plane_lies_where_the_surface_ends_every_line() {
         let s = Surface::Sphere(
-            scx_surface::Sphere::new(
-                Frame::WORLD,
-                Length::from_mm(10.0),
-                scx_num::frame::Sense::Forward,
-            )
-            .unwrap(),
+            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
         );
         let at = Point3::new(10.0, 0.0, 0.0);
         let hull = [

@@ -130343,3 +130343,16 @@ t 2 under Prove is beyond the pin (the pin refuses); it builds at the truth, so 
 - retries: none (the used-seed halving was removed).
 - slow-downs: Prove t 1 is 1.51x the pin (it was refused on main); the per-walk `on_found` search added to every march in both modes (the census counts are identical; per-op counts on other cases not measured).
 - solidcore bugs: none. pin-shape: none. forgone: node-slot freeing / re-targeted arrivals (railed-shell-3's option B).
+## PF4687 as built (12-16, area-bl16-user-1): a concave round run on past a rim round fills the tip under the hull
+
+SolidCraft user design bl16case, Fillet2: the apex edge of a triangular hole through a disc r50 x 10 with its top rim rounded r10. The apex edge (0, 42) ends on the torus, not on the top plane. The pin refuses r2 as `TooLarge` with a fit of 0.490188: its rails end only on the end face the edge ends on, and 0.490 is where they reach the plane / torus seam. scx refused it as `Concave` (a run-on past a curved end face). The r2 round's face lies wholly under the top plane (its arc reaches rho 35.365 < 40), so the valid result is the disc less the triangle with its tip filled. This is beyond the pin (docs/12 `apex-round-past-rim-refused-too-large`, PF4688 X).
+
+**Built.** `crease::fill_cap`: a concave straight round run on past a curved end face alone keeps its region inside the solid that face's surface bounds (`end_wall`, `inside`). That solid is now the torus's convex hull (`EndSolid::hull_made`, the revolved rectangle plus half disc). It is taken only where each rail that crosses the hull's disc nearer the axis than the core circle ends there, on a straight edge shared with a plane lying on that disc that borders the torus (`rail_ends_on_disc`): the disc's top beside its rim round. The region is then `W ∩ hull`, and the union adds the filled tip. Any other case refuses as before.
+
+Tests: scx-blend `apex_round_past_rim::the_apex_round_fills_the_tip_under_the_top_plane_and_the_rim_round`. r2, 0.49 and 0.4 all build, 7 faces, Full clean, a solid. At r2 the added volume is the closed-form fill 114.485981986 (to 1e-8): the tip area 4 (4.2 - pi / 2 + a) = 11.451787416 times 10, less 0.031892177 the torus takes past rho 40. On the real operand (sc-calls `blend_with-bl16case-d1e6b88b12b2`) it passes: 35.6 ms release, Sample.
+- retries: none.
+- slow-downs: none. Before this, the case was refused before any Boolean; the new path costs one hull revolve and one Intersect, only on cases that were refused.
+- sampled: none.
+- pin-shape: none.
+- solidcore bugs: `apex-round-past-rim-refused-too-large` (PF4688).
+- forgone: none.
