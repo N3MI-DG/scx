@@ -2690,10 +2690,20 @@ fn ready(
         if kind == Some(CornerKind::Join(JoinKind::Cliff)) {
             let runs_on = matches!(a, TraceEnd::Join { .. }) || matches!(b, TraceEnd::Join { .. });
             let onto = [leave(0, end), leave(1, end)].map(|l| l.map(Leave::onto));
-            return Ok(match cliff_face(body, plan, v, run.faces()) {
-                Some(f) if runs_on && onto.iter().flatten().all(|&o| o == f) => EndAt::Cut(v, f),
-                _ => EndAt::Corner(v),
-            });
+            // a tangent cliff's rim may be in two pieces, each with its own face of the
+            // cliff (#33487): the one beside this end
+            let tangent = plan
+                .corner(v)
+                .and_then(|c| crate::cliff::tangent_cliff(body, plan, c))
+                .and_then(|t| t.beside(body, e, v, end));
+            return Ok(
+                match tangent.or_else(|| cliff_face(body, plan, v, run.faces())) {
+                    Some(f) if runs_on && onto.iter().flatten().all(|&o| o == f) => {
+                        EndAt::Cut(v, f)
+                    }
+                    _ => EndAt::Corner(v),
+                },
+            );
         }
         // a rolling ball of varying radius at a break of its law (row PT200): the touch
         // circles either side differ, so the corner ball's builder ends both pieces
@@ -4218,6 +4228,25 @@ impl Ctx<'_> {
             };
             let q = rail.end_point(end);
             if self.foot_within(x.id(), q, reach, budget)? {
+                continue;
+            }
+            // the rail ends on another side edge at the vertex on the same face: a tangent
+            // cliff's rim in two pieces (#33487), the rail beside the other piece, which it
+            // crosses short of the seam
+            let mut sibling = false;
+            for y in vx.edges() {
+                if y.id() != x.id()
+                    && y.id() != self.edge()
+                    && !seam_of_f(y.id())
+                    && y.fins().any(|fin| fin.face == f)
+                    && y.fins().any(|fin| fin.face == rail.face())
+                    && self.foot_within(y.id(), q, reach, budget)?
+                {
+                    sibling = true;
+                    break;
+                }
+            }
+            if sibling {
                 continue;
             }
             let mut past = false;
