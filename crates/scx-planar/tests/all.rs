@@ -16,6 +16,7 @@ mod conic_boolean;
 mod conic_held;
 mod control_spline;
 mod crossings;
+mod cubic_pairs;
 mod curve_pinches;
 mod curve_regions;
 mod cut_touching_at_a_point;
