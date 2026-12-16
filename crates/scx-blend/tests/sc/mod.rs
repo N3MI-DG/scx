@@ -184,17 +184,29 @@ fn edge_reach(e: &scx_brep::Edge<'_>, p: Point3) -> f64 {
     }
 }
 
-/// The edges of `b` that SolidCraft's picks can take: every edge but a seam (one face on
-/// both sides, no edge of the part). A pick where a seam ends on a rim is the rim's whatever
-/// the edges' order (PF4812: the pin's order puts a cylinder's seam first).
-pub fn part_edges(b: &Brep) -> Vec<EdgeId> {
-    b.edges()
+/// The edges a SolidCraft pick at `q` chooses among: the part's edges (a seam, one face on
+/// both sides, left out) when one of them passes through `q`, else every edge. A pick where
+/// a seam ends on a rim is the rim's whatever the edges' order (PF4812: the pin's order puts
+/// a cylinder's seam first), and a pick on a seam alone is the seam's.
+pub fn pick_edges(b: &Brep, q: Point3) -> Vec<EdgeId> {
+    let part: Vec<EdgeId> = b
+        .edges()
         .filter(|e| {
             let mut fs = e.fins().map(|f| f.face);
             fs.next().is_none_or(|f0| fs.any(|f| f != f0))
         })
         .map(scx_brep::Edge::id)
-        .collect()
+        .collect();
+    let on_part =
+        scx_bodyq::closest_to_point(b, &[], &part, q, &mut Budget::unlimited(), &Stop::new())
+            .ok()
+            .flatten()
+            .is_some_and(|near| near.distance.mm() < 1e-6);
+    if on_part {
+        part
+    } else {
+        b.edges().map(scx_brep::Edge::id).collect()
+    }
 }
 
 /// The edge of `b` a SolidCraft pick at `p` names: the one passing nearest it, which must be
