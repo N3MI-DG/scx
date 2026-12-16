@@ -100,13 +100,22 @@ fn split_out(rec: &FaceRecord, loops: &mut Vec<LoopRecord>, slits: &BTreeSet<Edg
 
 /// Which of a slit's two runs a loop of face `rec` keeps, where neither runs out and back: by
 /// the signs of the loop's and the runs' areas (module docs), `Some(true)` for `inner`,
-/// `Some(false)` for `outer`, `None` where they do not say.
+/// `Some(false)` for `outer`, `None` where they do not say. Only on a surface with no
+/// periodic direction: on a cylinder, cone, sphere or torus a run can go round the wrap, so
+/// its sign in uv does not tell an outer loop from a hole.
 fn kept_by_area(
     rec: &FaceRecord,
     whole: &[EdgeUse],
     inner: &[EdgeUse],
     outer: &[EdgeUse],
 ) -> Option<bool> {
+    let dom = rec.surface.domain();
+    if [dom.u, dom.v]
+        .iter()
+        .any(|d| matches!(d, ParamDomain::Periodic { .. }))
+    {
+        return None;
+    }
     let signs = loop_signs(rec, &[whole, inner, outer]);
     match signs.as_slice() {
         [
@@ -347,12 +356,9 @@ mod tests {
         );
     }
 
-    /// A cut from a square's outer side to a square hole, used once each way (a sheet sewn to
-    /// itself along a cut): the loop counter-clockwise, the run round the outside too and the
-    /// run round the hole clockwise, so the loop keeps the outside and the hole becomes its
-    /// own loop, the cut gone.
-    #[test]
-    fn a_cut_from_the_outside_to_a_hole_parts_them_by_their_areas() {
+    /// A cut (edge 9) from a square's outer side (edges 1-5) to a square hole (edges 11-15),
+    /// used once each way, as a sheet sewn to itself along a cut leaves it, in uv on `surface`.
+    fn cut_to_a_hole(surface: Surface) -> FaceRecord {
         let outer = [
             (10.0, 5.0),
             (10.0, 10.0),
@@ -370,11 +376,35 @@ mod tests {
         uses.push(seg(9, (10.0, 5.0), (7.0, 5.0), true));
         uses.extend(ring(11, &hole));
         uses.push(seg(9, (7.0, 5.0), (10.0, 5.0), false));
-        let got = without(&face(vec![LoopRecord::new(uses)]), &slits(&[9])).unwrap();
+        let s = ShellId::from_raw(0);
+        FaceRecord::new(surface, [s, s], vec![LoopRecord::new(uses)])
+    }
+
+    /// The cut to a hole on a plane: the loop counter-clockwise, the run round the outside
+    /// too and the run round the hole clockwise, so the loop keeps the outside and the hole
+    /// becomes its own loop, the cut gone.
+    #[test]
+    fn a_cut_from_the_outside_to_a_hole_parts_them_by_their_areas() {
+        let f = cut_to_a_hole(Surface::Plane(Plane::new(Frame::WORLD)));
+        let got = without(&f, &slits(&[9])).unwrap();
         let fwd = |e: &[u32]| e.iter().map(|&e| (e, true)).collect::<Vec<_>>();
         assert_eq!(
             ids(&got),
             vec![fwd(&[1, 2, 3, 4, 5]), fwd(&[11, 12, 13, 14, 15])]
         );
+    }
+
+    /// The same cut on a cylinder is left: a run there can go round the wrap, so its sign in
+    /// uv does not tell an outer loop from a hole (a torus wall holed across its seam once
+    /// lost its hole's side this way; scx-boolean `pole_ball_union`).
+    #[test]
+    fn a_cut_to_a_hole_on_a_periodic_surface_is_left() {
+        let cyl = scx_surface::Cylinder::new(
+            Frame::WORLD,
+            scx_num::units::Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        assert!(without(&cut_to_a_hole(Surface::Cylinder(cyl)), &slits(&[9])).is_none());
     }
 }
