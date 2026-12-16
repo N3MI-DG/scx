@@ -109,6 +109,13 @@
 //!   keep their edges with the face that moves where only one does, else with the face of
 //!   smaller id.
 //!
+//!   A NURBS edge between two pieces of one cylinder whose new surfaces are coaxial
+//!   cylinders (a pocket split into a bore by a sketched outline, the bore around it moved,
+//!   PF3028) steps as such an arc does: its rails are the edge's piece carried along the
+//!   normal, radially, onto each new cylinder (an affine map, so each rail is the edge's
+//!   control points mapped, exact), the wall the pin's ruled net between them, and its ends
+//!   corners or mitres on the normal lines through the old ends.
+//!
 //! - Or the edge is an open arc of a circle in the two faces' plane, both faces planes before
 //!   and after (an imprinted circle crossing a block's edge, PF1944). The pin rules its wall
 //!   between the two offset arcs; here it is closed form: the rails are the circle carried
@@ -408,7 +415,7 @@ impl Straight {
 /// faces and wall plane (a point and its normal), or an arc between revolved pieces.
 enum Across {
     Plane([FaceId; 2], (Point3, Vec3)),
-    Arc(RevArc),
+    Arc(Box<RevArc>),
 }
 
 impl Across {
@@ -436,26 +443,63 @@ enum ArcEnd {
 
 /// An open arc between two pieces of one cylinder or cone ([`Work::rev_arc`]): its faces,
 /// its interval, and its rails on each face's new surface (in the faces' order), circles
-/// about the axis run as the arc ran.
-#[derive(Clone, Copy)]
+/// about the axis run as the arc ran, or a NURBS edge's rails on coaxial cylinders.
+#[derive(Clone)]
 struct RevArc {
     faces: [FaceId; 2],
     interval: Extent1d,
-    rails: [Circle; 2],
+    rails: [Lift; 2],
+}
+
+/// One rail of a [`RevArc`], with the way an old point is carried onto it along the old
+/// surface's normal.
+#[derive(Clone)]
+enum Lift {
+    /// A circle about the axis: a point goes to the circle's point at its angle.
+    Circle(Circle),
+    /// A NURBS edge between two pieces of one cylinder carried radially onto a coaxial
+    /// cylinder (PF3028): the map scaling distances from the axis by the radii's ratio, and
+    /// the rail, the edge's piece over its interval mapped by it (exact: an affine image of a
+    /// NURBS curve is its control points' image).
+    Radial(scx_num::math::Affine, Curve),
+}
+
+impl Lift {
+    fn curve(&self) -> Curve {
+        match self {
+            Self::Circle(c) => Curve::Circle(*c),
+            Self::Radial(_, c) => c.clone(),
+        }
+    }
 }
 
 impl RevArc {
     /// The rails' points at the angle of `p` about their axis: the old point at that angle
     /// moved along the normal onto each new surface. `None` for `p` on the axis.
     fn corners(&self, p: Point3) -> Option<[Point3; 2]> {
-        let at = |c: &Circle| {
-            let (o, z) = (c.frame().origin(), *c.frame().z());
-            let off = p - o;
-            let radial = (off - z * off.dot(z)).normalized()?;
-            Some(o + *radial * c.radius().mm())
+        let at = |l: &Lift| match l {
+            Lift::Circle(c) => {
+                let (o, z) = (c.frame().origin(), *c.frame().z());
+                let off = p - o;
+                let radial = (off - z * off.dot(z)).normalized()?;
+                Some(o + *radial * c.radius().mm())
+            }
+            Lift::Radial(map, _) => Some(map.apply(p)),
         };
         Some([at(&self.rails[0])?, at(&self.rails[1])?])
     }
+}
+
+/// The map carrying a point on the cylinder of radius `from` about the axis through `o`
+/// along the unit `z` radially onto the coaxial cylinder of radius `to`: distances from the
+/// axis scaled by `to / from`, `p' = o + Z (p - o) + k (I - Z) (p - o)` with `Z = z z^T`.
+fn radial_map(o: Point3, z: Vec3, from: f64, to: f64) -> scx_num::math::Affine {
+    let k = to / from;
+    let col = |e: Vec3| e * k + z * ((1.0 - k) * z.dot(e));
+    let [x, y, w] = [col(Vec3::X), col(Vec3::Y), col(Vec3::Z)];
+    let ov = o - Point3::ORIGIN;
+    let image = x * ov.x + y * ov.y + w * ov.z;
+    scx_num::math::Affine::from_axes(x, y, w, Point3::ORIGIN + (ov - image))
 }
 
 /// An arc's rails: its circle or ellipse `c` (over `interval`) carried along the axis onto
@@ -1645,7 +1689,7 @@ impl Work<'_, '_> {
                 _ => None,
             });
         }
-        Ok(self.rev_arc(x)?.map(Across::Arc))
+        Ok(self.rev_arc(x)?.map(|a| Across::Arc(Box::new(a))))
     }
 
     /// The line up a step's end at the old vertex `old` where it meets the step `across`: a
@@ -1682,17 +1726,23 @@ impl Work<'_, '_> {
     /// The open arc `e` about the axis between two pieces of one cylinder or one cone
     /// (PF2019, module docs), whose faces' new surfaces are parallel to the old about the same
     /// axis and apart there: its rails, the arc moved along the normal onto each new surface.
+    /// A NURBS edge between two pieces of one cylinder whose new surfaces are coaxial
+    /// cylinders steps the same way (PF3028, [`Self::radial_nurbs`]).
     /// `None` for any other edge.
     fn rev_arc(&self, e: EdgeId) -> Result<Option<RevArc>, LocalError> {
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let ends = edge.geometry().ends;
-        let EdgeShape::Curve {
-            curve: Curve::Circle(circle),
-            interval,
-        } = &edge.geometry().shape
-        else {
-            return Ok(None);
+        let (circle, interval) = match &edge.geometry().shape {
+            EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval,
+            } => (circle, interval),
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                interval,
+            } if ends[0] != ends[1] => return Ok(self.radial_nurbs(e, n, *interval)),
+            _ => return Ok(None),
         };
         if ends[0] == ends[1] {
             return Ok(None);
@@ -1762,8 +1812,62 @@ impl Work<'_, '_> {
         Ok(Some(RevArc {
             faces: [f0, f1],
             interval: *interval,
-            rails: [r0, r1],
+            rails: [Lift::Circle(r0), Lift::Circle(r1)],
         }))
+    }
+
+    /// The NURBS edge `e` (`n` over `interval`, open) between two pieces of one cylinder
+    /// whose new surfaces are cylinders about its axis, apart (a pocket split into a bore by a
+    /// sketched outline, the bore around it moved, PF3028): its rails are the edge's piece
+    /// carried along the old normal, radially, onto each new cylinder ([`radial_map`]). The
+    /// pin's wall between the two offset edges (`create_step_wall`, `create_ruled_surface`
+    /// between the trimmed rails) is ruled along those normals ([`arc_wall`]'s ruled net), and
+    /// its ends lie on the normal lines through the old ends, as an arc's. `None` for any
+    /// other edge.
+    fn radial_nurbs(
+        &self,
+        e: EdgeId,
+        n: &scx_nurbs::NurbsCurve<3>,
+        interval: Extent1d,
+    ) -> Option<RevArc> {
+        let body = self.body;
+        let fins: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+        let [f0, f1] = fins[..] else {
+            return None;
+        };
+        if f0 == f1 {
+            return None;
+        }
+        let cyl = |s: &Surface| match s {
+            Surface::Cylinder(c) => Some(*c),
+            _ => None,
+        };
+        let (a, b) = (
+            cyl(body.face(f0)?.surface())?,
+            cyl(body.face(f1)?.surface())?,
+        );
+        let (c, d) = (
+            cyl(self.surface_of(f0).ok()?)?,
+            cyl(self.surface_of(f1).ok()?)?,
+        );
+        if !self.one_cylinder(&a, &b) || !self.coaxial(&a, &c) || !self.coaxial(&a, &d) {
+            return None;
+        }
+        if (c.radius().mm() - d.radius().mm()).abs() <= self.tol {
+            return None;
+        }
+        let piece = Curve::Nurbs(std::sync::Arc::new(n.trimmed(interval).ok()?));
+        let (o, z) = (a.frame().origin(), *a.frame().z());
+        let lift = |to: &Cylinder| {
+            let map = radial_map(o, z, a.radius().mm(), to.radius().mm());
+            let (rail, _) = piece.transformed(&map).ok()?;
+            Some(Lift::Radial(map, rail))
+        };
+        Some(RevArc {
+            faces: [f0, f1],
+            interval,
+            rails: [lift(&c)?, lift(&d)?],
+        })
     }
 
     /// The step across the arc `e` between revolved pieces ([`Self::rev_arc`]), its wall the
@@ -1852,10 +1956,11 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         // The rails in the faces' order.
+        let [r0, r1] = ca.rails;
         let rails = if faces == ca.faces {
-            ca.rails
+            [r0, r1]
         } else {
-            [ca.rails[1], ca.rails[0]]
+            [r1, r0]
         };
         let arc = RevArc {
             faces,
@@ -1905,7 +2010,7 @@ impl Work<'_, '_> {
             kind: Kind::Open(
                 [a, b],
                 Some(Rails {
-                    curves: arc.rails.map(Curve::Circle),
+                    curves: [arc.rails[0].curve(), arc.rails[1].curve()],
                     high: arc.interval,
                     low: arc.interval,
                 }),

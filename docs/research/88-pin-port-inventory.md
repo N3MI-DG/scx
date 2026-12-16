@@ -131371,6 +131371,18 @@ arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.
   the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
 - Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
 
+## PF3028 as built (12-16, offset-pocket-1)
+
+A pocket split into a tube's bore by a sketched outline (2 lines, 7 cubics projected along the sketch normal) stays put
+while the rest of the bore is offset 4 toward the axis (SolidCraft `offset_face_keeps_split_pocket_regardless_of_spline_outline_direction`,
+#21864, PF3018 B1). Main refused `TopologyChanges { faces: [1, 4] }`: the cubics' edges are NURBS curves on the cylinder, and the
+step code knew only straight rulings (PF2018) and arcs about the axis (PF2019) between pieces of one cylinder.
+`scx_local::replace::step::Work::radial_nurbs` reads such a NURBS edge as `RevArc` does an arc: rails are the edge's piece carried
+radially onto each new coaxial cylinder (`radial_map`, an affine map, so each rail is the control points mapped, exact), the wall
+is the pin's ruled net between them (`create_step_wall` / `create_ruled_surface`, scx `ruled_wall`), and its ends are corners or
+mitres on the normal lines through the old ends (`Lift::Radial` gives the corner points by the same map). Both outline directions
+build Solid at the closed form `pi (101^2 - 95^2) 400 - A (99^2 - 95^2) / 2` (1477519.98, 1e-3). No sampled site (the rails are
+exact images of the edge), no retry. Pin: builds 1477519.984 via SMLib's step wall (ruled between the two offset edges' NURBS).
 ## PF4813 as built (12-16, area-blend-seam-2): #32240's ball-beside cases run under Sample
 
 **The problem.** On CI, rim_split_points' #32240 cases took 101.7 s, against 18.1 s for the pin's `issue_32240_tests`.
