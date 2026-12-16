@@ -131602,6 +131602,42 @@ triangles the mesh dropped is still found. Ported at logic level:
   `scx-boolean tapped_wall::a_counterbored_holes_narrow_wall_runs_below_the_counterbore` (narrow wall 3..10
   below the entry, the pin probe gives z 0..7 on the same plate).
 - SolidCraft adapter item: coord/swap-time-solidcraft.md "PF4754".
+
+
+## PF4802 as built (12-16, area-pocket-chamfer-1): a chamfer's two ends meet behind a bore (pin #32020)
+
+The case is #32241's ball pocket (ball r5 at the plate's top, bore r8 just past the ball's seam), its rim chamfered 3. The chamfer's foot on the ball is the circle r4.1 at depth 2.862. The bore comes no nearer the axis than 4.21, so the foot passes behind the bore, and the foot rail never crosses the ball's edge on the bore. scx refused with `Geom RunOut`: `crest_at` built crest caps for round (Circle) sections only.
+
+**The pin's route** (#32020, `blend_corner/end.rs` `cap_end_whose_rail_misses_side_edge`, `blends_meet`):
+- A rail that misses its side edge, where the side edge's far vertex is another End of the same blend, is a facing end.
+- The two ends' cap planes are the same plane `P`, square to the rail where the side edge comes nearest it. Both ends meet there on one section `[T, D]` and build no cap (`BlendEnd::Met`, no patch).
+- The side edge lies wholly in the band the blend takes and goes.
+- `blends_meet` refuses two met ends whose `[T, D]` differ.
+
+**Ported** (scx-blend):
+- `geom::crest_at` takes a chord section as well as an arc. The chord is crossed near `Q` in closed form (`chord_within`, a line against a sphere of the crest's reach). No sampling.
+- `insert::facing_crests` finds the crest ends that name the same side edge.
+- `Insert::all` makes the shared section once. The second end checks that the section ends at its own `T` and `D` (`blends_meet`) and refuses `InsertError::Rib` otherwise. Neither end gets a `Q` vertex or a cap.
+- `Insert::meet_crests` drops the side edge from the ball's and the bore's loops, removes it, and closes the bore's gap with both cuts.
+- The pin's `extend_to_facing_end` (the solver's extension angle `(360 - span)/2`) is not needed. scx runs the analytic section on, and `crest_at` trims it at the crest plane, which both ends share.
+
+**Result.** All five bore places build at the pin's volume, 115.025871 at the four places and 112.144426 at (10, 6.4), and they are Full-clean. The along-the-rim closed form matches to 1e-6. The topology is the pin's: the side edge is gone and the ball's foot circle is closed. `rim_split_points.rs` `a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends` is no longer ignored.
+
+retries: none. sampled: none. slow-downs: none (one scan of the faces' ends for crest ends per blend). pin-shape: none. solidcore bugs: none. forgone: the pin's extension angle (not needed, see above).
+
+## PF4802 slice 2 as built (12-16, area-pocket-chamfer-2): met ends narrowed to the pin's rule
+
+CI on slice 1 found two regressions. Both are fixed here.
+
+**Two rounds on a curved wall met where the pin refuses.** `curved_wall_turn` (rt 8, h 6, cx 12, rc 26, r 2/2) built. Each half of each round is its own chain, and two crest ends of different chains named the one torus x cylinder wall edge, so `facing_crests` paired them. The pin's `facing_end` (fillet_geom/p2.rs, `calc_rail_int_edgeuse_with_solvers`) is set only where the side edge's far vertex is another End of the same open chain. `facing_crests` now pairs two crest ends only when they are on one chain and `e_k` runs from one end's vertex to the other's. The second end's `blends_meet` check now compares its `T` and `D` with the first end's section ends within the corner tolerance (`turn::corner_tol`, the pin's `approx_tol_3d`), not by `vertex_at` within the insert's reach.
+
+**#32020's beside-seam case landed worse.** It had refused `geom_past_side_edge` and now gave `geom_run_out`. In that case the ball's seam splits the side edge 0.007 mm beside the low point. The first end's chord crest now passed `crest_at`. The second end's piece of the side edge ends at the seam's vertex, so its rail found no crossing (`Missed::NoCrossing`), and `end_fit` found no fit there. The pin walks the side edge across the seam's vertex (`side_edge_pieces`; the recursion in `calc_rail_int_edgeuse_with_solvers`) and meets the ends beyond it. That walk is not ported for crests. Instead, a chord crest whose side edge runs on across a seam's vertex (`chain::side_chain` not empty) refuses in `crest_at`, as every chord crest did before. The case lands where it did on main.
+
+**Siblings.** `32020-...-at-side-y-plus` (main: `geom_run_out`) and `-y-minus` (main: refused `geom_past_side_edge`) now build `built truth`, Full-clean: their side edge is one edge between the two ends. `-x-plus` stays `geom_run_out`: its low point lies at the seam's vertex, and its first rail finds no crossing, as on main.
+
+Open: the pieces walk for met crests (x-plus, beside-seam), with the seam edge re-ended on the chamfer's rail. This needs a row.
+
+retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4822 as built (12-16, chamfer-reach-1)
 
 **Case.** A chamfer between a plate and a round wall standing on it (a ring of tube 3 level with the plate, one sunk by half its tube, a ball of radius 10 sunk by 5, a cylinder lying in the plate, a ring cut level at z = 2): the pin's #31445 ops tests. Each size up to the largest that fits (where the line from the plate's foot touches the wall: 3, 2.0521, 6.8404) builds its closed form; every size past it is refused.
