@@ -903,3 +903,7 @@ No clean rate exists. If a line-for-line logic port runs at 1-3k pin LOC per bui
 - Measured: the failing counts and dates; merges per day; rows closed and created per day; roster size; branch age; ledger LOC by area and day; the two labelled samples (by-hand labels, so subjective per item but recorded in scratch `rules-sample.tsv` and `repl-sample.tsv`).
 - Judgement: what the flat 223 → 217 means; plumbing versus decision logic as the place where keeping scx's design is natural; the builder-day estimate and the verification multiplier.
 
+
+## Update 12-16: SolidCraft round 23 (gate 938)
+
+Failing: 190 (187 failed, 3 timed out), down from 217 at gates 911/928. Pin column: 182 pass, 1 fail, 7 n/a. The class split above was taken at 911; the 938 list is coord-side (not re-classed here).
