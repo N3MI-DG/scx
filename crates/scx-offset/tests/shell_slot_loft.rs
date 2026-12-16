@@ -8,10 +8,11 @@
 //! knot, a pole sliver at the extended wall's knot line); scx fits each pcurve over its edge's
 //! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`). Since row PF2409 the
 //! walls' offsets go on Ruled past the corner rulings, where they part. At 1 the shell builds
-//! under `Proofs::Sample` at the pin's volume, the march tracing the walls' offsets as the pin
-//! traces them (row PF2941), and under `Proofs::Prove` it is refused by name at the slot's
-//! tangent corner ends, as at 0.5 in both modes; the pin kernel refuses at 0.5. At 2 scx
-//! refuses for another cause (PF2487, PF2779), as the pin kernel does.
+//! in both modes at the pin's volume, the march tracing the walls' offsets as the pin traces
+//! them (row PF2941); at 0.5 it is refused by name at the slot's tangent corner ends in both
+//! modes, as the pin kernel refuses. At 2 the pin kernel refuses, as scx does under
+//! `Proofs::Sample` (PF2487, PF2779); under `Proofs::Prove` scx builds it at the integrated
+//! volume (beyond the pin).
 //! The same sketches lofted as the pin's engine lofts them (walls tangent along the corner
 //! rulings) shell with both caps open (row PF2722).
 
@@ -232,7 +233,7 @@ fn corner_wedges(b: &Brep, t: f64) -> f64 {
 }
 
 /// The pin kernel's `shell` of this loft 1 thick open at its bottom ([`INTEGRATED`]).
-const PIN_ONE_THICK: f64 = 2229.107_754_700_646;
+const PIN_ONE_THICK: f64 = 2_229.107_754_700_646;
 
 /// What `b` owes: its records' (`scx_brep::op::deferred`) and its body-level notes'
 /// (`Brep::noted`), where a section's sampled march notes what it owes.
@@ -244,7 +245,7 @@ fn owed(b: &Brep) -> Vec<Owed> {
         .collect()
 }
 
-/// Open at its bottom at 1, under `Proofs::Sample`: a solid with no Full-check finding at the
+/// Open at its bottom at 1, in both modes: a solid with no Full-check finding at the
 /// integrated volume and its corner wedges, within 1e-5 relative (the offset walls' fit), and
 /// at the pin's within 1e-6 (row PF2941). Before row PF2409 scx built it with the walls'
 /// offsets continued Natural past the corner rulings: the volume held, but the cavity's corner
@@ -253,65 +254,76 @@ fn owed(b: &Brep) -> Vec<Owed> {
 /// With the walls Ruled, two walls' offsets meet in three curves about each tangent corner
 /// end, which pass beside each other near tangentially (0.08 apart below the open bottom,
 /// 0.004 near the top) with no crossing; the pin traces them from its start points. The
-/// march's sampled arm does the same: the survey's nodes there are no crossings
-/// (`Owed::NodeNotCrossing`), a trace whose start or first step is on a curve already found
-/// is dropped (`Owed::TraceOnFoundCurve`), and each step passes the pin's span test, so no
-/// step hops from one curve to the next. The result is marked sampled. Under Prove the march is refused there
-/// ([`a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`]);
-/// at 0.5 it is refused in both modes, as the pin's shell is.
+/// march does the same: the survey's nodes there are no crossings (`Owed::NodeNotCrossing`),
+/// and a trace whose start or first step is on a curve already found is dropped
+/// (`Owed::TraceOnFoundCurve`), both sampled arms whose Prove arms are pending, so Prove takes
+/// them too. Under `Proofs::Sample` each step also passes the pin's span test (the sampled arm
+/// of `MarchCert`), so no step hops from one curve to the next; under Prove the spans are
+/// certified. At 0.5 it is refused in both modes, as the pin's shell is
+/// ([`a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`]).
 #[test]
 fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     let b = slot_to_circle();
     let bottom = cap(&b, 0.0);
     let (t, integrated) = INTEGRATED[1];
     let want = integrated + corner_wedges(&b, t);
-    let made = shelled_under(Proofs::Sample, &b, &[bottom], t);
-    let v = vol(&made);
-    assert!(
-        (v - want).abs() <= 1e-5 * want,
-        "t {t}: {v} against the integrated {want}"
-    );
-    assert!(
-        (v - PIN_ONE_THICK).abs() <= 1e-6 * PIN_ONE_THICK,
-        "t {t}: {v} against the pin's {PIN_ONE_THICK}"
-    );
-    // The sections' spans are the march's sampled arm's (`Owed::MarchCert`). What the march
-    // itself owes (`Traced::owed`) is not carried onto the body by the replacement.
-    let owes = owed(&made);
-    assert!(owes.contains(&Owed::MarchCert), "{owes:?}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = shelled_under(proofs, &b, &[bottom], t);
+        let v = vol(&made);
+        assert!(
+            (v - want).abs() <= 1e-5 * want,
+            "{proofs:?} t {t}: {v} against the integrated {want}"
+        );
+        assert!(
+            (v - PIN_ONE_THICK).abs() <= 1e-6 * PIN_ONE_THICK,
+            "{proofs:?} t {t}: {v} against the pin's {PIN_ONE_THICK}"
+        );
+        // Under Sample the sections' spans are the march's sampled arm's (`Owed::MarchCert`).
+        // What the march itself owes (`Traced::owed`) is not carried onto the body by the
+        // replacement (row PF4654).
+        let owes = owed(&made);
+        assert_eq!(
+            owes.contains(&Owed::MarchCert),
+            proofs == Proofs::Sample,
+            "{proofs:?}: {owes:?}"
+        );
+    }
 }
 
-/// Row PF2409: at 1 and 0.5, open at its bottom. The slot's lines meet its arcs tangentially,
-/// so at each corner ruling's bottom end the two walls' normals agree, and their inward offsets
-/// meet tangentially at that end's offset, below the open bottom (at (-20, -9.05, -0.31) at 1),
-/// off both walls in their continuations: the corner ruling's walls part above it, so both are
-/// continued Ruled there. The general intersector does not make the section through that
-/// tangent contact (unresolved beside it at 0.5; at 1 its march meets a seed twice past it),
-/// and the shell names it: `TangentEndOutside` at the edge and its tangent end, the section's
-/// own refusal kept as the source. The pin builds at 1 (row PF2941), which scx builds under
-/// `Proofs::Sample`; the Prove arms of the march's sites there are pending.
+/// Row PF2409: at 0.5, open at its bottom. The slot's lines meet its arcs tangentially, so at
+/// each corner ruling's bottom end the two walls' normals agree, and their inward offsets meet
+/// tangentially at that end's offset, below the open bottom, off both walls in their
+/// continuations: the corner ruling's walls part above it, so both are continued Ruled there.
+/// The general intersector does not make the section through that tangent contact (unresolved
+/// beside it under Prove, stalled under Sample), and the shell names it in both modes:
+/// `TangentEndOutside` at the edge and its tangent end, the section's own refusal kept as the
+/// source. The pin's shell refuses at 0.5 too. At 1 both modes build since row PF2941
+/// ([`a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes`]).
 #[test]
 fn a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends() {
     let b = slot_to_circle();
-    for t in [1.0, 0.5] {
-        let e = with_cx(|cx| shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx))
-            .map(|_| ())
-            .unwrap_err();
+    let t = INTEGRATED[2].0;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let e = with_proofs(proofs, |cx| {
+            shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx)
+        })
+        .map(|_| ())
+        .unwrap_err();
         let OffsetError::TangentEndOutside { at, cause, .. } = e else {
-            panic!("t {t}: {e:?}");
+            panic!("{proofs:?} t {t}: {e:?}");
         };
         assert!(
             (at.x.abs() - 20.0).abs() < 1e-9
                 && (at.y.abs() - 10.0).abs() < 1e-9
                 && at.z.abs() < 1e-9,
-            "t {t}: {at:?}"
+            "{proofs:?} t {t}: {at:?}"
         );
         assert!(
             matches!(
                 cause,
                 SsiError::Stalled { .. } | SsiError::Unresolved { .. }
             ),
-            "t {t}: {cause:?}"
+            "{proofs:?} t {t}: {cause:?}"
         );
     }
 }
@@ -322,17 +334,28 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_cor
 /// (bounds 3.9e-6 and 4.6e-6 against the aim 5e-6, where the interval measure's fit had about
 /// 4.9e-6 and 5.0e-6): their section traces those branches elsewhere, one 6.7e-6 off a wall,
 /// and edge 2 takes it, so the shell is refused with the branch's point. The pin kernel's
-/// `shell` of this loft refuses at 2 too ([`INTEGRATED`]): parity. The build before depended
-/// on where the older nets' branches happened to trace. Certifying that branch is row PF2779.
-/// Since row PF2409 (the walls continued Ruled past the corner rulings) the march stalls at
-/// that tangency near the top ((-5.70, -2.85, 18.83), PF2533's) before any branch is kept.
+/// `shell` of this loft refuses at 2 too ([`INTEGRATED`]). Certifying that branch is row
+/// PF2779. Since row PF2409 (the walls continued Ruled past the corner rulings) the march
+/// stalls at that tangency near the top ((-5.70, -2.85, 18.83), PF2533's) before any branch is
+/// kept; under `Proofs::Sample` it still does (parity with the pin). Since row PF2941 the
+/// proved march traces the offsets' near-tangent curves from the seeds (no crossing node
+/// there, no trace along a curve already found) and the shell builds under `Proofs::Prove` at
+/// the integrated volume and its corner wedges, Full clean: beyond the pin.
 #[test]
-fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom_is_refused() {
+fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom_builds_proved_only() {
     let b = slot_to_circle();
-    let t = INTEGRATED[0].0;
-    let e = with_cx(|cx| shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx))
-        .map(|_| ())
-        .unwrap_err();
+    let (t, integrated) = INTEGRATED[0];
+    let want = integrated + corner_wedges(&b, t);
+    let v = vol(&shelled(&b, &[cap(&b, 0.0)], t));
+    assert!(
+        (v - want).abs() <= 1e-5 * want,
+        "t {t}: {v} against the integrated {want}"
+    );
+    let e = with_proofs(Proofs::Sample, |cx| {
+        shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx)
+    })
+    .map(|_| ())
+    .unwrap_err();
     assert!(
         matches!(
             e,
@@ -374,12 +397,18 @@ fn a_slot_to_circle_loft_shells_open_at_both_ends() {
 /// bottom, and both strands cross the bottom's plane about 0.05 apart. The bottom corner is the
 /// meet of the faces themselves, so the corner edges between two walls (the loft's four and the
 /// cavity's four) run up from the open bottom without turning back: no V is kept in any of them.
-/// Under `Proofs::Sample` (row PF2941): under Prove it is refused since the walls part Ruled
-/// past the corner rulings (row PF2409).
+/// In both modes (row PF2941).
 #[test]
 fn the_shell_one_thick_keeps_no_v_in_its_corner_edges() {
     let b = slot_to_circle();
-    let made = shelled_under(Proofs::Sample, &b, &[cap(&b, 0.0)], 1.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        corner_edges_turn_no_v(&shelled_under(proofs, &b, &[cap(&b, 0.0)], 1.0), proofs);
+    }
+}
+
+/// The corner edges between two walls of `made` (eight) run up from the open bottom without
+/// turning back.
+fn corner_edges_turn_no_v(made: &Brep, proofs: Proofs) {
     let mut corners = 0;
     for e in made.edges() {
         let walls: Vec<&Surface> = e.uses().map(|u| u.face().surface()).collect();
@@ -403,10 +432,10 @@ fn the_shell_one_thick_keeps_no_v_in_its_corner_edges() {
         let up = z[64] > z[0];
         assert!(
             z.windows(2).all(|w| (w[1] > w[0]) == up),
-            "a corner edge turns back: {z:?}"
+            "{proofs:?}: a corner edge turns back: {z:?}"
         );
     }
-    assert_eq!(corners, 8);
+    assert_eq!(corners, 8, "{proofs:?}");
 }
 
 /// The area at height `z` inside the inward offsets `t` thick of [`slot_to_circle_joined`]'s
