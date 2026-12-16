@@ -260,7 +260,15 @@ pub(crate) fn folds_first(
         let Some(over) = clamped(fb, &face.surface().domain()) else {
             return Ok(());
         };
-        fold_on(face.surface(), along, over, &OnFace(face), budget, stop)
+        let width = body.resolution().approx().mm();
+        fold_on(
+            face.surface(),
+            along,
+            (over, &OnFace(face)),
+            width,
+            budget,
+            stop,
+        )
     })
     .map(|_| ())
 }
