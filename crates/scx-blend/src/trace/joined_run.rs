@@ -193,6 +193,11 @@ fn march_joined(
     let at_seam = unrolled.iter().any(Option::is_some);
     let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
+    // a support unrolled across its seam is no longer the face's surface ruled past its domain
+    let mut ruled = first.ruled;
+    for (r, u) in ruled.iter_mut().zip(&unrolled) {
+        *r &= u.is_none();
+    }
     let tracer = Tracer {
         sides: super::Sides::default(),
         body,
@@ -210,6 +215,7 @@ fn march_joined(
         past: [true, true],
         unrolled,
         swapped: [None, None],
+        ruled,
         // across an unrolled seam the trace is the pin's sampled one, as a single link's
         // (research 80 `SE1j`)
         sampled: first

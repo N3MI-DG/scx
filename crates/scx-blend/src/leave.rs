@@ -75,7 +75,7 @@ use crate::chain::{accuracy, curve_of};
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
-mod iso;
+pub(crate) mod iso;
 mod patch;
 mod sampled;
 mod seam;
@@ -645,6 +645,34 @@ fn leave_read(
         };
         {
             stop.check()?;
+            // row PF1955: on the face's own NURBS surface ruled past its domain (the pin's
+            // G1R), the face's old boundary is a knot line of the support, and the rail's
+            // crossing of an edge there is read in the face's parameters, as the pin
+            // classifies its rail on the face in `uv` (`curve_on_classify`): where the edge's
+            // pcurve is an iso line, by the foot's own parameter crossing it ([`iso`]), held
+            // to the edge's span as every crossing is. The support's parameters are the
+            // face's; the square system's stations straddling the knot line are not proved.
+            // The edge's seam is smooth or a kink as `crate::sides` reads it, as for any
+            // crossing read on an iso line below: a rail on a helix piece ruled past its open
+            // end crosses the smooth seam to the next piece and rolls on across it (row
+            // PF1955, pt-859a93d35e74df8c)
+            if lv.run.ruled().get(j).copied().unwrap_or(false)
+                && let Some((axis, at)) = iso::pcurve_iso(body, face_id, c, iso::iso_of)
+            {
+                let scale = lv.station(bracket[0], budget)?.offsets();
+                let scale = scale[0].abs().max(scale[1].abs());
+                match crate::sides(body, c.edge, scale, budget, stop) {
+                    Err(TraceError::Smooth { .. }) => fenced.push(k),
+                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    Ok(_) | Err(_) => kinked.push(k),
+                }
+                let gauge = [(k, Gauge::Iso { axis, at })];
+                match lv.by_forms(&candidates, &gauge, bracket, end, &mut best, budget, stop) {
+                    Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
             match patch::root(&lv, c, across, bracket, budget, stop) {
                 Ok(Some(root)) => {
                     lv.offer(&mut best, k, c, root, end, budget, stop)?;

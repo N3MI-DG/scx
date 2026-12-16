@@ -1089,6 +1089,59 @@ impl Draft {
         Err(Refusal::Left(Why::Uses))
     }
 
+    /// [`Draft::join_curves_at`] where a face's uses may need fitted pcurves: a face whose
+    /// exact writer asks for a fit ([`PcurveWriteError::NeedsFit`], a traced curve on a
+    /// spline face) is written by [`Draft::write_pcurves_fitting`] under [`Proofs::Prove`],
+    /// taken only where every fit is proved and none raised (as
+    /// [`Draft::join_edges_at_fitting`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::join_curves_at`]; [`Why::Uses`] also where a fit is not proved or is
+    /// raised. The draft is unchanged.
+    pub fn join_curves_at_fitting(
+        &mut self,
+        vertex: VertexId,
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<EdgeJoin, Refusal> {
+        if self.t.vertices.get(vertex).is_none() {
+            return Err(Absent {
+                entity: vertex.into(),
+            }
+            .into());
+        }
+        let backup = self.clone();
+        let mut stars = Stars::of(&self.t);
+        if let Some(e) = self.facing_at(vertex, &stars) {
+            self.turn_edge(e);
+        }
+        let plan = match self.splice(vertex, &stars, *doc) {
+            Ok(plan) => plan,
+            Err(skip) => {
+                *self = backup;
+                return Err(skip.into());
+            }
+        };
+        let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
+        let join = self.apply_join(plan, &mut stars);
+        for f in faces {
+            let ok = match self.write_pcurves(f, doc) {
+                Ok(()) => true,
+                Err(PcurveWriteError::NeedsFit { .. }) => self
+                    .write_pcurves_fitting(f, doc, Proofs::Prove, budget, stop)
+                    .is_ok_and(|fitted| fitted.iter().all(|u| u.proved && u.raise.is_none())),
+                Err(_) => false,
+            };
+            if !ok {
+                *self = backup;
+                return Err(Refusal::Left(Why::Uses));
+            }
+        }
+        Ok(join)
+    }
+
     /// The higher id of the two edges at `v` where both run into it or both out of it, each
     /// with its other end elsewhere and a curve; `None` otherwise.
     fn facing_at(&self, v: VertexId, stars: &Stars) -> Option<EdgeId> {

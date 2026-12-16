@@ -370,6 +370,14 @@ fn offset_faces_as(
         let done = offset_faces_as(&read.body, asks, offsetting, join, cx)?;
         return crate::read_nets::back(read, asks, done, cx);
     }
+    // A thread's end round whose seam the screw's end crosses is turned half a turn first,
+    // as the pin's `RoundedSeam::Turn` (row PF4597, `crate::rounded_seam`); the face ids stand.
+    if let Some(turn) = crate::rounded_seam::crossed(body, asks)
+        && let Some(step) = crate::rounded_seam::turned(body, &turn, cx)
+    {
+        let done = offset_faces_as(&step.body, asks, offsetting, join, cx)?;
+        return Ok(done.after(|d| step.then(d)));
+    }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
     // join takes the rest on the carried body, whose face ids stand.
     let made = match crate::revolved::carry(body, asks, cx) {

@@ -157,6 +157,7 @@ mod rise;
 mod round_face;
 mod round_joint;
 mod section_nearest;
+mod section_rates;
 mod sheet_seam;
 mod shell_side;
 mod side;
@@ -244,7 +245,7 @@ pub use reads::{
     EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, closest_to_point, edge_at,
     edge_closest_point, edge_distance, face_contains, face_contains_except, face_interior,
     face_line_hits, face_line_nearest, face_normal_angle, face_uv, faces_against, faces_at,
-    outward_normal, point_within_face_outline, rim_edges, turn_to_parallel,
+    outward_normal, point_on_face, point_within_face_outline, rim_edges, turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,

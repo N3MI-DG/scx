@@ -410,6 +410,14 @@ pub enum TraceError {
         /// Why.
         cause: ProceduralError,
     },
+    /// A NURBS support's ruled extension past its domain (row `PF1955`, the pin's G1R) was
+    /// refused.
+    Extended {
+        /// The support's face.
+        face: FaceId,
+        /// Why.
+        cause: scx_nurbs_surface::NurbsSurfaceError,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -458,6 +466,7 @@ impl TraceError {
             Self::Support { cause, .. } => cause.kind(),
             // a fading round is not built (the pin's `RoundFades` is its `Unsupported` too)
             Self::RoundFades { .. }
+            | Self::Extended { .. }
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
@@ -560,6 +569,7 @@ impl TraceError {
             Self::CreaseOnClosed { .. } => "trace_crease_on_closed",
             Self::ContinuesTangentially { .. } => "trace_continues_tangentially",
             Self::Support { .. } => "trace_support",
+            Self::Extended { .. } => "trace_extended",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
             Self::Foot(_) => "trace_foot",
@@ -767,6 +777,10 @@ impl fmt::Display for TraceError {
                 f,
                 "no support for the chamfer along the closed edge is proved within the \
                  offset's bound: {cause}"
+            ),
+            Self::Extended { cause, .. } => write!(
+                f,
+                "a traced face's own surface is not continued past its domain: {cause}"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),

@@ -6,7 +6,10 @@
 // incidence lists remove in constant time; the star of a vertex has no 128-face limit and
 // is computed once per vertex taken from the queue; `propose`'s out-parameter and `star`'s
 // mode flag went with the restructure; a degenerate face protects its corners rather than
-// refusing the mesh; a deviation is reported on request (ruling J, Q11).
+// refusing the mesh; a deviation is reported on request (ruling J, Q11). Display levels
+// (row PF4657) place the merged vertex as solidcore at 1d20f9686b `cad-geom` `simplify.rs`
+// `Collapser::target` does ([`Place::Optimum`]), and run one reduction through every target as
+// its `make_levels` does ([`Collapser`]).
 //! Mesh reduction by endpoint collapses ([`reduce`]).
 //!
 //! An interior vertex merges into a neighbour, and the triangles around it follow, while the
@@ -29,6 +32,11 @@
 //! and the target is a lower limit: the result can keep more triangles when the guards stop
 //! it. Every position of the result is one of the input's, in input order. The quadrics
 //! order the work and bound nothing; a deviation is the distance proof's (`Report`).
+//!
+//! Display levels ([`crate::levels`]) run the same collapses with [`Place::Optimum`]: the
+//! merged vertex goes to the point of least summed quadric (the pin's simplifier), so a curved
+//! surface keeps its volume rather than shrinking onto its chords. The guards then cover both
+//! endpoints' stars, as both change.
 
 mod guard;
 mod protect;
@@ -65,13 +73,25 @@ const BAND_SHIFT: u32 = 50;
 /// Each triangle's three corner normals.
 type CornerNormals = Vec<[Vec3; 3]>;
 
+/// Where a collapse of `from` into `to` puts the merged vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// At `to`: every position is one of the input's ([`reduce`]).
+    Endpoint,
+    /// At the point of least merged quadric when that lies within twice the edge's length of
+    /// its middle, else at whichever of `to`, `from` and the middle costs least: the pin's
+    /// `Collapser::target` (`cad-geom` `simplify.rs`), for display levels. A kept vertex keeps
+    /// its place, so a collapse into one stays at it.
+    Optimum,
+}
+
 /// How far [`reduce`] goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     /// Collapse while at least this many triangles would remain: a lower limit.
     Triangles(usize),
     /// Collapse while more than this many triangles remain: an upper limit the guards may
-    /// still stop short of (the pin's `Collapser::collapse_to`, which display levels use).
+    /// still stop short of (the pin's `Collapser::collapse_to`).
     AtMost(usize),
 }
 
@@ -145,7 +165,7 @@ pub fn reduce(
         Target::Triangles(target) => target.saturating_add(2),
         Target::AtMost(target) => target.saturating_add(1),
     };
-    let mut work = Work::new(mesh, normals)?;
+    let mut work = Work::new(mesh, normals, Place::Endpoint)?;
     work.run(floor, budget, stop)?;
     let collapsed = work.remaining != mesh.triangles().len();
     let (out, out_normals) = work.finish()?;
@@ -162,6 +182,36 @@ pub fn reduce(
         normals: out_normals,
         deviation,
     })
+}
+
+/// One reduction run through a descending list of targets, for display levels: the pin's
+/// `make_levels`, whose one collapser goes on from each level to the next, so the quadrics
+/// keep the original's planes. Collapses place the merged vertex at [`Place::Optimum`].
+pub(crate) struct Collapser(Work);
+
+impl Collapser {
+    /// The collapser of `mesh`.
+    pub(crate) fn new(mesh: &TriMesh) -> Result<Self, MeshError> {
+        Ok(Self(Work::new(mesh, None, Place::Optimum)?))
+    }
+
+    /// Collapses while more than `target` triangles remain (the pin's `collapse_to`), as far
+    /// as the guards let it; the triangles left. Charges and polls as [`reduce`].
+    pub(crate) fn collapse_to(
+        &mut self,
+        target: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<usize, MeshError> {
+        stop.check()?;
+        self.0.run(target.saturating_add(1), budget, stop)?;
+        Ok(self.0.remaining)
+    }
+
+    /// The mesh as it stands: the remaining vertices in input order, and the live faces.
+    pub(crate) fn mesh(&self) -> Result<TriMesh, MeshError> {
+        Ok(self.0.finish()?.0)
+    }
 }
 
 fn check_normals(mesh: &TriMesh, normals: &[[Vec3; 3]]) -> Result<(), MeshError> {
@@ -221,9 +271,11 @@ struct OnLink {
 }
 
 /// The mesh as reduction edits it.
-struct Work<'a> {
-    positions: &'a [Point3],
-    /// The input's accuracy: the kept positions are its own.
+struct Work {
+    /// The positions: the input's, and under [`Place::Optimum`] the merged vertices' places.
+    positions: Vec<Point3>,
+    place: Place,
+    /// The input's accuracy.
     accuracy: Length,
     origin: Point3,
     faces: Vec<Option<[u32; 3]>>,
@@ -253,14 +305,19 @@ struct Work<'a> {
     /// The loads so far, and the candidates: the stamps of [`OnLink`].
     loads: u64,
     candidates: u64,
-    /// The candidate collapse's changed triangles, in `incident` order.
+    /// The candidate collapse's changed triangles: `from`'s in `incident` order, then, when
+    /// the merged vertex moves, `to`'s from [`Work::moved_from`].
     fan: Vec<Change>,
+    /// Where `to`'s changed triangles start in `fan`.
+    moved_from: usize,
     /// The faces of the star being collapsed not yet found clear.
     unclear: Vec<Change>,
 }
 
-/// Whether a collapse may go ahead, and the corner normal the merged corners take.
+/// Whether a collapse may go ahead: where the merged vertex goes, and the corner normal the
+/// merged corners take.
 struct Collapse {
+    at: Point3,
     normal: Option<Vec3>,
 }
 
@@ -268,8 +325,8 @@ fn bounds(t: Tri) -> Option<Extent3d> {
     Extent3d::hull(t)
 }
 
-impl<'a> Work<'a> {
-    fn new(mesh: &'a TriMesh, normals: Option<&[[Vec3; 3]]>) -> Result<Self, MeshError> {
+impl Work {
+    fn new(mesh: &TriMesh, normals: Option<&[[Vec3; 3]]>, place: Place) -> Result<Self, MeshError> {
         let positions = mesh.positions();
         let faces: Vec<[u32; 3]> = mesh.triangles().iter().map(|t| t.map(|v| v.0)).collect();
         let origin = positions
@@ -321,7 +378,8 @@ impl<'a> Work<'a> {
         }
         let n = faces.len();
         let mut work = Self {
-            positions,
+            positions: positions.to_vec(),
+            place,
             accuracy: mesh.accuracy(),
             origin,
             faces: faces.into_iter().map(Some).collect(),
@@ -343,6 +401,7 @@ impl<'a> Work<'a> {
             loads: 0,
             candidates: 0,
             fan: Vec::new(),
+            moved_from: 0,
             unclear: Vec::new(),
         };
         for v in (0_u32..).take(positions.len()) {
@@ -390,7 +449,7 @@ impl<'a> Work<'a> {
                     continue;
                 };
                 // The cost orders candidates; it never overrides a guard.
-                let Some(collapse) = self.candidate(from, to, budget, stop)? else {
+                let Some(collapse) = self.candidate(from, to, &merged, budget, stop)? else {
                     continue;
                 };
                 self.apply(from, to, merged, &collapse, priority)?;
@@ -472,12 +531,34 @@ impl<'a> Work<'a> {
     fn rank(&self, from: u32, to: u32) -> Option<Rank> {
         let a = self.position(from)?;
         let b = self.position(to)?;
-        let cost = self
-            .quadric(from)
-            .merge(&self.quadric(to))?
-            .at(b - self.origin)?;
+        let (_, cost) = self.placed(from, to, &self.quadric(from).merge(&self.quadric(to))?)?;
         let d = b - a;
         Some((cost.to_bits(), d.dot(d).to_bits(), to))
+    }
+
+    /// Where collapsing `from` into `to`, with merged quadric `merged`, puts the vertex
+    /// ([`Place`]), and the quadric's value there.
+    fn placed(&self, from: u32, to: u32, merged: &Quadric) -> Option<(Point3, f64)> {
+        let b = self.position(to)? - self.origin;
+        if self.place == Place::Endpoint || self.kept.get(to as usize).copied().unwrap_or(true) {
+            return Some((self.origin + b, merged.at(b)?));
+        }
+        let a = self.position(from)? - self.origin;
+        let mid = (a + b) * 0.5;
+        // The pin's: the best point when it lies near the edge (within twice its length of
+        // its middle), else the best of its ends and middle; the survivor first on a tie.
+        let reach = (a - b).length_squared() * 4.0;
+        let best = merged
+            .best()
+            .filter(|p| (*p - mid).length_squared() <= reach);
+        let mut least: Option<(Vec3, f64)> = None;
+        for p in best.into_iter().chain([b, a, mid]) {
+            let cost = merged.at(p)?;
+            if least.is_none_or(|(_, c)| cost < c) {
+                least = Some((p, cost));
+            }
+        }
+        least.map(|(p, cost)| (self.origin + p, cost))
     }
 
     fn enqueue(&mut self, v: u32, priority: u16) {
@@ -516,6 +597,7 @@ impl<'a> Work<'a> {
         &mut self,
         from: u32,
         to: u32,
+        merged: &Quadric,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Collapse>, MeshError> {
@@ -557,56 +639,61 @@ impl<'a> Work<'a> {
                 Some(n)
             }
         };
+        let Some((at, _)) = self.placed(from, to, merged) else {
+            return Ok(None);
+        };
+        // `to` moves too: its star changes as well as `from`'s.
+        let moved = Some(at) != self.position(to);
         // Folds: each changed triangle turns by less than the fold angle.
         self.fan.clear();
-        for &id in self
-            .incident
-            .get(from as usize)
-            .map_or(&[][..], Vec::as_slice)
-        {
-            let Some(f) = self.faces.get(id as usize).copied().flatten() else {
+        let mut i = 0;
+        while let Some(&id) = self.incident(from).get(i) {
+            i += 1;
+            let Some(f) = self.face(id) else {
                 return Ok(None);
             };
             if f.contains(&to) {
                 continue;
             }
             let face = f.map(|v| if v == from { to } else { v });
-            let Some(new) = corners(self.positions, face) else {
+            if !self.change(id, face, to, at) {
                 return Ok(None);
-            };
-            let old = self.face_normals.get(id as usize).copied().flatten();
-            let normal = FaceNormal::of(new);
-            let turned = old.zip(normal).is_none_or(|(n, m)| !n.within(m, FOLD_COS));
-            let Some(b) = bounds(new).filter(|_| !turned) else {
-                return Ok(None);
-            };
-            self.fan.push(Change {
-                id,
-                facet: Facet {
-                    ids: face,
-                    points: new,
-                    normal,
-                },
-                bounds: b,
-            });
+            }
+        }
+        self.moved_from = self.fan.len();
+        if moved {
+            let mut i = 0;
+            while let Some(&id) = self.incident(to).get(i) {
+                i += 1;
+                let Some(f) = self.face(id) else {
+                    return Ok(None);
+                };
+                if !f.contains(&from) && !self.change(id, f, to, at) {
+                    return Ok(None);
+                }
+            }
         }
         let Some(patch) = self.fan.iter().map(|c| c.bounds).reduce(Extent3d::union) else {
             return Ok(None);
         };
-        // No crossing erased: the star, once, against every other face.
-        if !self.clear_star(from, budget, stop)? {
+        // No crossing erased: the changing stars, once, against every other face.
+        let star = Star {
+            from,
+            to: moved.then_some(to),
+        };
+        if !self.clear_star(star, budget, stop)? {
             return Ok(None);
         }
-        // Crossings: each changed triangle against every face outside `from`'s star.
+        // Crossings: each changed triangle against every face outside the changing stars.
         let mesh = Mesh {
-            positions: self.positions,
+            positions: &self.positions,
             faces: &self.faces,
             normals: &self.face_normals,
         };
         let crossed = self
             .tree
             .visit(&patch, 0.0, &mut self.space, |other, near| {
-                let Some(ids) = mesh.ids(other).filter(|ids| !ids.contains(&from)) else {
+                let Some(ids) = mesh.ids(other).filter(|ids| !star.holds(ids)) else {
                     return ControlFlow::Continue(());
                 };
                 against(&self.fan, near, || mesh.facet(other, ids), budget, stop)
@@ -623,28 +710,63 @@ impl<'a> Work<'a> {
                 }
             }
         }
-        Ok(Some(Collapse { normal }))
+        Ok(Some(Collapse { at, normal }))
     }
 
-    /// Whether the faces of `from`'s star cross nothing. Each is checked once: a face found
-    /// clear stays so.
+    /// Adds face `id`, to become `face` with vertex `to` at `at`, to the fan; whether it turns
+    /// by less than the fold angle (and has corners and a box).
+    fn change(&mut self, id: u32, face: [u32; 3], to: u32, at: Point3) -> bool {
+        let Some(mut new) = corners(&self.positions, face) else {
+            return false;
+        };
+        for (p, &v) in new.iter_mut().zip(&face) {
+            if v == to {
+                *p = at;
+            }
+        }
+        let old = self.face_normals.get(id as usize).copied().flatten();
+        let normal = FaceNormal::of(new);
+        let turned = old.zip(normal).is_none_or(|(n, m)| !n.within(m, FOLD_COS));
+        let Some(b) = bounds(new).filter(|_| !turned) else {
+            return false;
+        };
+        self.fan.push(Change {
+            id,
+            facet: Facet {
+                ids: face,
+                points: new,
+                normal,
+            },
+            bounds: b,
+        });
+        true
+    }
+
+    /// Whether the faces of `star` cross nothing. Each is checked once: a face found clear
+    /// stays so.
     fn clear_star(
         &mut self,
-        from: u32,
+        star: Star,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, MeshError> {
         let mesh = Mesh {
-            positions: self.positions,
+            positions: &self.positions,
             faces: &self.faces,
             normals: &self.face_normals,
         };
         self.unclear.clear();
-        for &id in self
-            .incident
-            .get(from as usize)
-            .map_or(&[][..], Vec::as_slice)
-        {
+        let empty: &[u32] = &[];
+        let at = |v: Option<u32>| {
+            v.and_then(|v| self.incident.get(v as usize))
+                .map_or(empty, Vec::as_slice)
+        };
+        // `to`'s faces on the collapsing edge are `from`'s too: listed once.
+        let to_only = at(star.to).iter().filter(|&&id| {
+            mesh.ids(id as usize)
+                .is_none_or(|ids| !ids.contains(&star.from))
+        });
+        for &id in at(Some(star.from)).iter().chain(to_only) {
             if self.clear.get(id as usize).copied().unwrap_or(false) {
                 continue;
             }
@@ -657,7 +779,7 @@ impl<'a> Work<'a> {
             };
             self.unclear.push(Change { id, facet, bounds });
         }
-        let Some(star) = self
+        let Some(span) = self
             .unclear
             .iter()
             .map(|c| c.bounds)
@@ -665,7 +787,7 @@ impl<'a> Work<'a> {
         else {
             return Ok(true);
         };
-        let crossed = self.tree.visit(&star, 0.0, &mut self.space, |other, near| {
+        let crossed = self.tree.visit(&span, 0.0, &mut self.space, |other, near| {
             // A clear face crosses none of these either.
             if self.clear.get(other).copied().unwrap_or(false) {
                 return ControlFlow::Continue(());
@@ -674,7 +796,7 @@ impl<'a> Work<'a> {
                 return ControlFlow::Continue(());
             };
             // Two faces of the star are one pair, tested from the lower.
-            let in_star = ids.contains(&from);
+            let in_star = star.holds(&ids);
             let others = self
                 .unclear
                 .iter()
@@ -735,12 +857,16 @@ impl<'a> Work<'a> {
         if let Some(q) = self.quadrics.get_mut(to as usize) {
             *q = merged;
         }
+        if let Some(p) = self.positions.get_mut(to as usize) {
+            *p = collapse.at;
+        }
         let star = self
             .incident
             .get_mut(from as usize)
             .map_or_else(Vec::new, core::mem::take);
         let fan = core::mem::take(&mut self.fan);
-        let mut changes = fan.iter();
+        let (from_changes, to_changes) = fan.split_at(self.moved_from.min(fan.len()));
+        let mut changes = from_changes.iter();
         for id in star {
             let Some(f) = self.faces.get(id as usize).copied().flatten() else {
                 continue;
@@ -772,45 +898,62 @@ impl<'a> Work<'a> {
                 {
                     *c = n;
                 }
-                if let Some(slot) = self.faces.get_mut(id as usize) {
-                    *slot = Some(change.facet.ids);
-                }
-                if let Some(slot) = self.face_normals.get_mut(id as usize) {
-                    *slot = change.facet.normal;
-                }
-                if !self.tree.refit(id as usize, change.bounds) {
-                    return Err(MeshError::Refused(MeshRefusal::NotFinite {
-                        at: Corner {
-                            triangle: TriangleId(id),
-                            corner: 0,
-                        },
-                    }));
-                }
-                if let Some(c) = self.clear.get_mut(id as usize) {
-                    *c = true;
-                }
+                self.settle(change)?;
             }
-            for v in f {
-                if v == from || self.kept.get(v as usize).copied().unwrap_or(true) {
-                    continue;
-                }
-                // Flat regions have many zero-cost ties: let untouched stars go first
-                // rather than growing one long fan in vertex order.
-                if priority == 0
-                    && let Some(state) = self.queued.get_mut(v as usize)
-                    && *state == Queued::Ready
-                {
-                    *state = Queued::Deferred;
-                }
-                self.enqueue(v, priority);
-            }
+            self.touch(f, from, priority);
+        }
+        // `to`'s other faces moved with it.
+        for change in to_changes {
+            self.settle(change)?;
+            self.touch(change.facet.ids, from, priority);
         }
         self.fan = fan;
         Ok(())
     }
 
+    /// Face `change.id` takes its changed corners, normal and box, and is clear.
+    fn settle(&mut self, change: &Change) -> Result<(), MeshError> {
+        let id = change.id;
+        if let Some(slot) = self.faces.get_mut(id as usize) {
+            *slot = Some(change.facet.ids);
+        }
+        if let Some(slot) = self.face_normals.get_mut(id as usize) {
+            *slot = change.facet.normal;
+        }
+        if !self.tree.refit(id as usize, change.bounds) {
+            return Err(MeshError::Refused(MeshRefusal::NotFinite {
+                at: Corner {
+                    triangle: TriangleId(id),
+                    corner: 0,
+                },
+            }));
+        }
+        if let Some(c) = self.clear.get_mut(id as usize) {
+            *c = true;
+        }
+        Ok(())
+    }
+
+    /// Queues again the vertices of face `f` but `from` and the kept ones.
+    fn touch(&mut self, f: [u32; 3], from: u32, priority: u16) {
+        for v in f {
+            if v == from || self.kept.get(v as usize).copied().unwrap_or(true) {
+                continue;
+            }
+            // Flat regions have many zero-cost ties: let untouched stars go first
+            // rather than growing one long fan in vertex order.
+            if priority == 0
+                && let Some(state) = self.queued.get_mut(v as usize)
+                && *state == Queued::Ready
+            {
+                *state = Queued::Deferred;
+            }
+            self.enqueue(v, priority);
+        }
+    }
+
     /// The reduced mesh: used positions in input order, live faces in id order.
-    fn finish(self) -> Result<(TriMesh, Option<CornerNormals>), MeshError> {
+    fn finish(&self) -> Result<(TriMesh, Option<CornerNormals>), MeshError> {
         let mut remap = vec![None; self.positions.len()];
         let mut positions = Vec::new();
         for ((p, list), r) in self.positions.iter().zip(&self.incident).zip(&mut remap) {
@@ -843,6 +986,20 @@ impl<'a> Work<'a> {
             TriMesh::checked(positions, triangles, self.accuracy)?,
             normals,
         ))
+    }
+}
+
+/// The stars a collapse changes: `from`'s, and `to`'s when the merged vertex moves.
+#[derive(Clone, Copy)]
+struct Star {
+    from: u32,
+    to: Option<u32>,
+}
+
+impl Star {
+    /// Whether a face with corners `ids` is in one of the stars.
+    fn holds(self, ids: &[u32; 3]) -> bool {
+        ids.contains(&self.from) || self.to.is_some_and(|to| ids.contains(&to))
     }
 }
 

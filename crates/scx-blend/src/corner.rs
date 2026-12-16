@@ -5865,14 +5865,15 @@ pub(crate) fn mitre(
     // two nets (chamfers or chords on curved supports, row `BL9n`); two that share no
     // support, stepped (row `PF1192` a, the pin's `calc_rail_limited_fillet_pair`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
-        let apart = |all: &[Vec<BlendFace>]| -> Result<bool, CornerError> {
-            let [xa, xb] = crate::turn::side_ends(body, v, all, [a, b])?;
-            Ok(!((xa - xb).length() <= reach))
-        };
+        // apart where their side rails cross the side edge apart (the pin's
+        // `adjust_topology_nx2`, [`crate::turn::side_ends_on_edge`])
+        let ([xa, xb], _) =
+            crate::turn::side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
+        let apart = !((xa - xb).length() <= reach);
         // on one plane support, their side rails leaving apart: the pin's concave corner
         // with its bevel-gap patch (row `PF4342`, #31415), as a round and a net's (row
         // `PF1144`)
-        if apart(all)? && plane_shared(body, all, [a, b])? {
+        if apart && plane_shared(body, all, [a, b])? {
             return crate::turn::net_side_turn(
                 body,
                 all,
@@ -5885,7 +5886,7 @@ pub(crate) fn mitre(
                 proofs,
             );
         }
-        if crate::turn::share_no_support(all, [a, b])? || apart(all)? {
+        if crate::turn::share_no_support(all, [a, b])? || apart {
             return crate::turn::stepped_mitre(
                 body,
                 plan,

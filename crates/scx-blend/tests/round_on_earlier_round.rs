@@ -12,13 +12,13 @@
 //! (`PcurveOffEdge` on edge 16, face 2) while the deferred record's stations missed it.
 //!
 //! Volumes: the rounds run past the walls' ends to the end planes, so the ball there rolls on
-//! each wall's continuation past its last knot. scx continues a spline wall by its last
-//! polynomial piece. The removed volume integrated in closed sections (the strip between the
-//! wall and its offset by the arc's width at each height, cut by the end planes, the wall
-//! continued by its last piece) is 474.708 - 0.025 for the first round and 303.805 + 0.008
-//! for the second: slab 12000, then 11525.316992 and 11221.519867. Continued along its end
-//! tangent, as the pin continues it, the same integral gives 11525.292192 and 11221.486912,
-//! and the pin's first round reads 11525.292191.
+//! each wall's continuation past its last knot, which scx continues along its end tangent, as
+//! the pin does (row PF1955, the ruled extension). The removed volume integrated in closed
+//! sections (the strip between the wall and its offset by the arc's width at each height, cut
+//! by the end planes, the wall continued along its end tangent) gives slab 12000, then
+//! 11525.292192 and 11221.486912; the pin's first round reads 11525.292191. (Continued by its
+//! last polynomial piece instead, as scx did before PF1955, the same integral gives
+//! 11525.316992 and 11221.519867.)
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -88,7 +88,7 @@ fn a_round_ending_on_an_earlier_round_is_full_clean() {
     let first = round(&slab(), 1, 5.0, Proofs::Defer).unwrap();
     full_clean(&first);
     assert!(
-        (vol(&first) - 11_525.316_992).abs() < 5e-3,
+        (vol(&first) - 11_525.292_192).abs() < 5e-3,
         "{}",
         vol(&first)
     );
@@ -101,7 +101,7 @@ fn a_round_ending_on_an_earlier_round_is_full_clean() {
     assert_eq!(counts, (8, 18, 12));
     full_clean(&second);
     assert!(
-        (vol(&second) - 11_221.519_867).abs() < 5e-3,
+        (vol(&second) - 11_221.486_912).abs() < 5e-3,
         "{}",
         vol(&second)
     );
@@ -115,12 +115,12 @@ fn a_round_ending_on_an_earlier_round_proved_is_full_clean() {
     let second = round(&first, 7, 4.0, Proofs::Prove).unwrap();
     full_clean(&second);
     assert!(
-        (vol(&first) - 11_525.316_992).abs() < 1e-5,
+        (vol(&first) - 11_525.292_192).abs() < 1e-5,
         "{}",
         vol(&first)
     );
     assert!(
-        (vol(&second) - 11_221.519_867).abs() < 1e-5,
+        (vol(&second) - 11_221.486_912).abs() < 1e-5,
         "{}",
         vol(&second)
     );

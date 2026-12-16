@@ -250,6 +250,26 @@ fn rounds_on_a_sphere_trimmed_blocks_top_edges_0_and_1_meet_the_closed_form() {
     top_edges_below_the_crossing(3);
 }
 
+/// SolidCraft's `eval_cut_join_and_certified_retry_stay_identical_without_quadratic_body_scans`
+/// (its `TooLargeFillet`, SolidCraft gate 911 G1, row `PF4599`): the four top edges rounded 5,
+/// far past the crossing. The pin refuses it; the round exists (each top edge's cylinder, the
+/// neighbours mitred, trimmed by the sphere), and scx builds it a valid solid at the closed
+/// form's volume. SolidCraft's expectation of a refusal is the test's, not scx's.
+#[test]
+fn rounds_on_a_sphere_trimmed_blocks_four_top_edges_at_5_meet_the_closed_form() {
+    let (part, top) = sphere_trimmed_block();
+    let b = blended(
+        "all four round 5",
+        &part,
+        top.to_vec(),
+        &Size::Radius(mm(5.0)),
+        Section::Circle,
+    );
+    assert_eq!(class(&b), Class::Solid);
+    let want = mitred_sphere_block_volume(5.0, [true; 4]);
+    assert!(rel(vol(&b), want) < 1e-9, "{} against {want}", vol(&b));
+}
+
 /// Case `which` of the four above (a test each since TB7; one test before), with the same setup
 /// checks: the crossing fit, and the block's volume before and after.
 fn top_edges_below_the_crossing(which: usize) {
