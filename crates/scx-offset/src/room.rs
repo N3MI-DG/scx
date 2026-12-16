@@ -209,8 +209,8 @@ fn box_distance(bx: &Extent3d, p: Point3) -> f64 {
     sum.sqrt()
 }
 
-/// What the search asks of a witness beyond the wall (the pin's `Margin::resolution`): a
-/// cavity at least [`RESOLUTION`] zones across, whatever the part's size or the wall.
+/// What the search asks of a witness beyond the wall (the pin's `Margin`): a cavity at least
+/// some width across, whatever the part's size or the wall.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Margin {
     /// The direct step's length inward from a sample.
@@ -222,10 +222,18 @@ struct Margin {
 }
 
 impl Margin {
+    /// A cavity [`RESOLUTION`] zones across (the pin's `Margin::resolution`).
     fn resolution(wall: f64, zone: f64) -> Self {
-        let half = 0.5 * RESOLUTION * zone;
+        Self::cavity_width(wall, RESOLUTION * zone)
+    }
+
+    /// A cavity `width` across (the pin's `Margin::cavity_width`): a witness past half the
+    /// width leaves room for a ball that wide; the direct step goes the full width past the
+    /// wall so it can clear the claim despite rounding.
+    fn cavity_width(wall: f64, width: f64) -> Self {
+        let half = 0.5 * width;
         Self {
-            step: wall + 2.0 * half,
+            step: wall + width,
             found: wall + half,
             claim: wall + half,
         }
@@ -260,7 +268,37 @@ pub(crate) fn wall_room(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<WallRoom>, OffsetError> {
-    search(body, open, wall, Walls::Shell, budget, stop)
+    search(
+        body,
+        open,
+        wall,
+        Walls::Shell,
+        Margin::resolution,
+        budget,
+        stop,
+    )
+}
+
+/// [`wall_room`] as an inward shell asks it (the pin's `shell_wall_room_of_proved`, which
+/// `shell_with` runs before it builds): with no face open a cavity one zone across is enough
+/// (the pin's `Margin::cavity_width` of the body's tolerance, the resolution at which the
+/// kernel separates vertices), with any face open [`RESOLUTION`] zones, as [`wall_room`].
+///
+/// # Errors
+/// As [`wall_room`].
+pub(crate) fn shell_room(
+    body: &Brep,
+    open: &[FaceId],
+    wall: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<WallRoom>, OffsetError> {
+    let margin = if open.is_empty() {
+        Margin::cavity_width
+    } else {
+        Margin::resolution
+    };
+    search(body, open, wall, Walls::Shell, margin, budget, stop)
 }
 
 /// [`wall_room`] for an inward move of the faces `picked` of `body` by `wall`, every other
@@ -291,7 +329,7 @@ pub(crate) fn face_offset_room(
         }
         _ => Walls::Shell,
     };
-    search(body, &open, wall, walls, budget, stop)
+    search(body, &open, wall, walls, Margin::resolution, budget, stop)
 }
 
 /// What the offset faces of a room search are (the pin's `planar_face_offset` flag).
@@ -310,6 +348,7 @@ fn search(
     open: &[FaceId],
     wall: f64,
     kind: Walls,
+    margin: fn(f64, f64) -> Margin,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<WallRoom>, OffsetError> {
@@ -327,7 +366,7 @@ fn search(
         return Ok(None);
     }
     let zone = body.resolution().zone().mm();
-    let m = Margin::resolution(wall, zone);
+    let m = margin(wall, zone);
     let min_seed = m.step - wall;
     let initial_seed = min_seed.max(1e3 * zone);
     if !m.step.is_finite() || !initial_seed.is_finite() {

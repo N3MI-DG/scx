@@ -141,18 +141,36 @@ fn prism() -> Brep {
     extrude(outer, vec![], 0.0, 30.0).body
 }
 
-/// PF1699: shelled closed by -5, past its room, the prism is refused (the pin: `NoRoom`), not
-/// handed back unhollowed. The room is not measured on the plane reading of a section with
-/// an arc, so the refusal is `NoSolid`.
+/// PF1699: shelled closed by -5, past its room, the prism is refused, not handed back
+/// unhollowed, named by the room test as the pin names it (`WallLeavesNoRoom`, row PF4924):
+/// a closed shell's witness had to be more than the wall and half a zone in, and the deepest
+/// point inside is the section's incentre, its inradius from the base and both sides
+/// `10 x + 9 y = 100`: `100 / (9 + sqrt(181))`, 4.4537 (the arc, radius 20, stands farther).
+/// The pin's search reaches 4.451516 at -5 and -4.5 alike.
 #[test]
 fn pf1699_closed_prism_past_its_room_refuses() {
     let body = prism();
+    let zone = Document::default().resolution().zone().mm();
+    let inradius = 100.0 / (9.0 + 181.0_f64.sqrt());
     for t in [-5.0, -4.5] {
         let r = with_cx(|cx| shell(&body, &[], mm(t), Join::Extend, cx));
+        let Err(scx_offset::OffsetError::NoRoom {
+            wall,
+            needs,
+            deepest: Some(deepest),
+        }) = r
+        else {
+            panic!("t {t}: {:?}", r.map(|d| d.changes));
+        };
+        assert_eq!(wall.mm(), -t);
         assert!(
-            matches!(r, Err(scx_offset::OffsetError::NoSolid)),
-            "t {t}: {:?}",
-            r.map(|d| d.changes)
+            (needs.mm() - (-t + 0.5 * zone)).abs() <= 1e-12,
+            "t {t}: {needs:?}"
+        );
+        let deepest = deepest.mm();
+        assert!(
+            deepest <= inradius + 1e-9 && deepest > inradius - 1e-2,
+            "t {t}: {deepest} vs {inradius}"
         );
     }
 }

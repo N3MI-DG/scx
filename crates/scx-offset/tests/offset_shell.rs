@@ -305,9 +305,33 @@ fn an_ell_shells_round_its_inside_corner() {
         300.0 * 10.0 - (w * w - 100.0) * (10.0 - t),
     );
     // The faces extend (no round), so the inset L is empty from half an arm (5) on: the
-    // cavity vanishes rather than changing topology, a typed refusal with no body.
+    // cavity vanishes rather than changing topology, a typed refusal with no body, named by
+    // the room test as the pin names it (`WallLeavesNoRoom`, row PF4924): a witness had to be
+    // more than the wall and five zones in (the top is open), and the deepest point inside is
+    // on the L's medial axis at `(a, a)`, as far from the outer walls as from the inside
+    // corner `(10, 10)`: `a = sqrt(2) (10 - a)`, `a = 10 sqrt(2) / (1 + sqrt(2))` (5.858;
+    // the pin's search reaches 5.857863).
     let e = shelled(&b, &[top], -6.0).unwrap_err();
-    assert!(matches!(e, OffsetError::NoSolid), "{e:?}");
+    let OffsetError::NoRoom {
+        wall,
+        needs,
+        deepest: Some(deepest),
+    } = e
+    else {
+        panic!("{e:?}");
+    };
+    let zone = doc().resolution().zone().mm();
+    let deepest_truth = 10.0 * 2.0_f64.sqrt() / (1.0 + 2.0_f64.sqrt());
+    assert_eq!(wall.mm(), 6.0);
+    assert!(
+        (needs.mm() - (6.0 + 5.0 * zone)).abs() <= 1e-12,
+        "{needs:?}"
+    );
+    let deepest = deepest.mm();
+    assert!(
+        deepest <= deepest_truth + 1e-9 && deepest > deepest_truth - 1e-2,
+        "{deepest} vs {deepest_truth}"
+    );
 }
 
 #[test]
