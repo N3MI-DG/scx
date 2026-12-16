@@ -2311,6 +2311,17 @@ type Carried = (
     Vec<Arc<Procedural>>,
 );
 
+/// A blend's surface as its placed net, which its points are exactly
+/// ([`Procedural::exact_net`]); `None` for any other surface.
+fn net_of_blend(s: &Surface) -> Option<Surface> {
+    match s {
+        Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Blend(_)) => {
+            p.exact_net().map(|n| Surface::Nurbs(Arc::new(n.clone())))
+        }
+        _ => None,
+    }
+}
+
 /// A certified traced section ([`Work::trace`]).
 pub(crate) enum Trace {
     /// The surfaces are one where they meet, and no branch leaves the overlap.
@@ -3558,6 +3569,11 @@ impl Work<'_, '_> {
         // `general::intersect`, bit for bit (no gaps, no rim crossings, not sampled). Only the
         // replacement's own sections, which record what they take (`Work::sampled`).
         let proofs = self.sampled.as_ref().map_or(Proofs::Prove, |s| s.proofs);
+        // A blend's points are its placed net's exactly, on the same parameters
+        // ([`Procedural::exact_net`]): the general method, which reads no procedural surface,
+        // traces the net (a band's blend side grown to its cap, row PF2414).
+        let (na, nb) = (net_of_blend(sa), net_of_blend(sb));
+        let (sa, sb) = (na.as_ref().unwrap_or(sa), nb.as_ref().unwrap_or(sb));
         let mut mark = None;
         let (t, _) = general::intersect_crossing_under(
             sa,
@@ -4006,6 +4022,20 @@ impl Work<'_, '_> {
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        for e in vx.edges() {
+            faces.extend(self.around(e.id())?);
+        }
+        // Two hits as far from the old point as each other (a line cutting a circle either
+        // side of its old tangent point) go to the round's side: the one nearer the vertices
+        // of the curved faces around the vertex. Those may lie evenly about the point (a half
+        // cylinder's four corners, #25032): then the middles of their edges tell. So too two
+        // sections of an edge as near the old point as each other (row PF4827: a wall moved
+        // in across a half cylinder it was tangent to meets it in two rulings, one either side
+        // of the old edge), whichever of the vertex's edges is read first.
+        let prefer: Vec<Point3> = [false, true]
+            .into_iter()
+            .filter_map(|middles| self.centroid(&faces, middles))
+            .collect();
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first.
@@ -4013,7 +4043,6 @@ impl Work<'_, '_> {
         for e in vx.edges() {
             let id = e.id();
             let fins = self.around(id)?;
-            faces.extend(&fins);
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
                 cands.push((1, c.clone(), fins, None));
                 continue;
@@ -4043,8 +4072,14 @@ impl Work<'_, '_> {
                     // A loose branch is refused where it is picked (row PF2487).
                     let picked = c.picks().map(|ps| {
                         ps.pick(id, |ps| {
-                            let near =
-                                nearest_piece(ps, old, &mut self.feet, self.budget, self.stop)?;
+                            let near = nearest_piece_toward(
+                                ps,
+                                old,
+                                (&prefer, self.tol),
+                                &mut self.feet,
+                                self.budget,
+                                self.stop,
+                            )?;
                             Some(self.along(e, v, ps).unwrap_or(near))
                         })
                     });
@@ -4097,14 +4132,6 @@ impl Work<'_, '_> {
         let touching = self.touching_at(&faces, old)?;
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
-        // Two hits as far from the old point as each other (a line cutting a circle either
-        // side of its old tangent point) go to the round's side: the one nearer the vertices
-        // of the curved faces around the vertex. Those may lie evenly about the point (a half
-        // cylinder's four corners, #25032): then the middles of their edges tell.
-        let prefer: Vec<Point3> = [false, true]
-            .into_iter()
-            .filter_map(|middles| self.centroid(&faces, middles))
-            .collect();
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
@@ -5411,17 +5438,46 @@ fn nearest_piece(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Curve> {
-    ps.iter()
-        .filter_map(|pc| {
-            let d = feet
-                .invert(&pc.curve, p, None, budget, stop)
-                .ok()?
-                .foot()
-                .distance;
-            Some((d, &pc.curve))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, c)| c.clone())
+    nearest_piece_toward(ps, p, (&[], 0.0), feet, budget, stop)
+}
+
+/// The piece whose curve passes nearest `p`; pieces as near `p` as each other (within `tol`)
+/// told apart by their nearness to each of `prefer` in turn, as [`Work::hit_contact`] tells
+/// hits apart (row PF4827), so the pick never rests on the pieces' order.
+fn nearest_piece_toward(
+    ps: &[IntersectionCurve],
+    p: Point3,
+    (prefer, tol): (&[Point3], f64),
+    feet: &mut Feet,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Curve> {
+    fn nearest<'a>(tied: &[(f64, &'a Curve)]) -> Option<(f64, &'a Curve)> {
+        tied.iter().copied().min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+    let mut dist = |c: &Curve, q: Point3| {
+        feet.invert(c, q, None, budget, stop)
+            .ok()
+            .map(|i| i.foot().distance)
+    };
+    let mut tied: Vec<(f64, &Curve)> = ps
+        .iter()
+        .filter_map(|pc| Some((dist(&pc.curve, p)?, &pc.curve)))
+        .collect();
+    let mut best = nearest(&tied)?;
+    for &q in prefer {
+        if tied.len() < 2 {
+            break;
+        }
+        let near = best.0;
+        tied.retain(|&(d, _)| d <= near + tol);
+        tied = tied
+            .into_iter()
+            .filter_map(|(_, c)| Some((dist(c, q)?, c)))
+            .collect();
+        best = nearest(&tied)?;
+    }
+    Some(best.1.clone())
 }
 
 /// A direction's working range over feet from `lo` to `hi`, grown by `m`.
@@ -5452,6 +5508,50 @@ fn overrun(t: f64, (lo, hi): (f64, f64), period: Option<f64>) -> f64 {
 fn is_collapsed(body: &Brep, e: EdgeId) -> Result<bool, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
     Ok(matches!(edge.geometry().shape, EdgeShape::Collapsed))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod piece_tie_tests {
+    use super::*;
+
+    fn ruling(x: f64) -> IntersectionCurve {
+        let line = Line::new(Point3::new(x, 4.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        IntersectionCurve::new(
+            Curve::Line(line),
+            Extent1d::new(0.0, 10.0).unwrap(),
+            analytic::Contact::Transversal,
+        )
+    }
+
+    fn picked(ps: &[IntersectionCurve], prefer: &[Point3]) -> f64 {
+        let got = nearest_piece_toward(
+            ps,
+            Point3::new(20.0, 5.0, 0.0),
+            (prefer, 2.0e-5),
+            &mut Feet::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        got.point(0.0).x
+    }
+
+    /// Row PF4827: the wall `y = 5` moved in to `y = 4` across the half cylinder r 5 about
+    /// `x = 20` it was tangent to meets the cylinder in the rulings `x = 17` and `x = 23`, as
+    /// near the old edge as each other; the piece on the round's side (`prefer`, the round's
+    /// corners' mean) is picked, whichever order the pieces come in. With nothing to prefer
+    /// the nearest is the first, as before.
+    #[test]
+    fn two_pieces_as_near_the_old_point_go_to_the_rounds_side_in_either_order() {
+        let round = [Point3::new(22.5, 0.0, 5.0)];
+        for ps in [[ruling(17.0), ruling(23.0)], [ruling(23.0), ruling(17.0)]] {
+            assert_eq!(picked(&ps, &round), 23.0);
+        }
+        assert_eq!(picked(&[ruling(17.0), ruling(23.0)], &[]), 17.0);
+        // a piece nearer the old point wins outright, wherever the round lies
+        assert_eq!(picked(&[ruling(19.0), ruling(23.0)], &round), 19.0);
+    }
 }
 
 #[cfg(test)]

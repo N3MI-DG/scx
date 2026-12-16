@@ -15,7 +15,8 @@
 //! the axis, `rho + d cos v`, is zero at `cos v* = -rho / d`, the apex `(axis, h*)`,
 //! `h* = d sin v* = sqrt(d^2 - rho^2)`. Over the disc the offset is the space under the tube's
 //! part `v in [pi/2, v*]` (the apple of the spindle torus of major radius `rho` and minor `d`,
-//! [`SpindlePart`], with a pole at the apex), the dimple above it left out. Inside the hole every
+//! [`SpindlePart`]; down to the apex, the revolution of the tube's arc that ends there, its
+//! pole), the dimple above it left out. Inside the hole every
 //! point is within `rho <= d` of the wall: the hole is filled. A floor at depth `depth`, moved
 //! to `u = d - depth`, cuts the dimple where `u > h*`: its offset is the disc of radius
 //! `rho - sqrt(d^2 - u^2)` at `u`, and the torus runs from the top's circle down to that disc's.
@@ -53,7 +54,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Plane, SpindlePart, Surface, TorusPart};
+use scx_surface::{Plane, Procedural, Revolution, SpindlePart, Surface, TorusPart};
 
 use super::{apart, apex_height, outward, plane, radial};
 
@@ -441,18 +442,36 @@ fn hole_in_top(
     draft.write_pcurves_kept(top, &doc, &mut kept).ok()
 }
 
-/// The pieces the dimple down to its apex is built in: each a third of a turn.
-const APEX_PIECES: usize = 3;
+/// The meridians' turn from the top down to the apex at `h_star`: `asin(rho / d)`, a quarter
+/// turn exactly for a horn (`h_star` 0).
+fn dip(rho: f64, d: f64, h_star: f64) -> f64 {
+    if h_star > 0.0 {
+        fmath::asin((rho / d).min(1.0))
+    } else {
+        core::f64::consts::FRAC_PI_2
+    }
+}
 
-/// The dimple down to its apex at `h_star > 0`, in [`APEX_PIECES`] pieces: the top's circle as
-/// arcs of a third of a turn, the meridians from their ends down to the apex, and one apple
-/// face over each arc, closed at the apex by a collapsed edge as a round corner's torus patch
-/// is ([`super::cornered`]). The pin's one torus face with a seam would need a pole at the
-/// apex, which [`scx_surface::Revolution::poles`] finds only at the ends of the generator's
-/// range (the apple's runs on in whole quarter arcs past it); without one, a piece's two
-/// meridians meet at the apex as a point, which the pcurve writer reads apart from a whole turn
-/// only for a piece short of half a turn.
-fn apexed(
+/// The dimple's skin down to its apex: the circle of radius `d` about the rim's point
+/// `ring.centre + rho e_r` in the meridian plane, from the top (`d a` over that point) turned
+/// by `dip` towards the axis (along `-e_r`), revolved about the axis through `ring.centre`
+/// along `a`. The arc's end is the apex, on the axis: the revolution's pole
+/// ([`scx_surface::Revolution::poles`]). `None` where it is not made.
+fn skin_to_apex(ring: &Ring, dip: f64) -> Option<Surface> {
+    let (a, e_r) = (ring.a, ring.e_r);
+    let frame = Frame::new(ring.centre + e_r * ring.rho, e_r.cross(a), a)?;
+    let circle = Circle::new(frame, Length::from_mm(ring.d), Sense::Forward).ok()?;
+    let range = Extent1d::new(0.0, dip)?;
+    let rev = Revolution::new(&Curve::Circle(circle), range, ring.centre, a).ok()?;
+    Some(Surface::Procedural(Arc::new(Procedural::new(rev).ok()?)))
+}
+
+/// The dimple down to its apex at `h_star` over the rim (`0` for a horn, `d == rho`), as the
+/// pin's: the top's circle, a seam meridian turned down to the apex (`asin(rho / d)`, a quarter
+/// turn for a horn), and one apple face closed there by a collapsed edge.
+/// Its surface is [`skin_to_apex`]'s, whose generator ends at the apex, so
+/// [`scx_surface::Revolution::poles`] reads the apex as its pole (row PF4825).
+fn pointed(
     draft: &mut Draft,
     ring: &Ring,
     h_star: f64,
@@ -462,95 +481,12 @@ fn apexed(
     let (a, e_r, rho, d) = (ring.a, ring.e_r, ring.rho, ring.d);
     let (_, _, top_front_out) = faces.top;
     let (surface, sides, torus_front_out) = faces.apple;
-    let piece = 2.0 * core::f64::consts::PI / 3.0;
-    let dip = fmath::asin((rho / d).min(1.0));
-    let e_y = a.cross(e_r);
-    let dirs: [Vec3; APEX_PIECES] = core::array::from_fn(|k| {
-        #[allow(clippy::cast_precision_loss)] // k < 3
-        let t = piece * k as f64;
-        e_r * fmath::cos(t) + e_y * fmath::sin(t)
-    });
-    let ends = dirs.map(|e| ring.at(e, 0.0));
-    let mut vs = Vec::with_capacity(APEX_PIECES);
-    for &p in &ends {
-        vs.push(draft.add_vertex(VertexRecord::new(p)).ok()?);
-    }
-    let va = draft
-        .add_vertex(VertexRecord::new(ring.centre + a * h_star))
-        .ok()?;
-    let top_centre = ring.centre + a * d;
-    // the arcs, each counter-clockwise about `a` from one end to the next; the meridians
-    let (mut arcs, mut meridians) = (Vec::new(), Vec::new());
-    for k in 0..APEX_PIECES {
-        let next = (k + 1) % APEX_PIECES;
-        let (p, v) = (*ends.get(k)?, *vs.get(k)?);
-        arcs.push(arc_edge(
-            draft,
-            top_centre,
-            a,
-            rho,
-            (p, v),
-            *vs.get(next)?,
-            piece,
-        )?);
-        let e = *dirs.get(k)?;
-        meridians.push(arc_edge(
-            draft,
-            ring.centre + e * rho,
-            e.cross(a),
-            d,
-            (p, v),
-            va,
-            dip,
-        )?);
-    }
-    // the top: clockwise about `a` read outward, the arcs taken in turn the way it runs
-    let top_sense = outward(Sense::Reversed, top_front_out);
-    let mut ring_uses: Vec<(EdgeId, Sense)> = arcs.iter().map(|&e| (e, top_sense)).collect();
-    if top_sense == Sense::Reversed {
-        ring_uses.reverse();
-    }
-    hole_in_top(draft, faces, ring_uses, doc)?;
-    // each piece: its arc the other way to the top's (read outward), down the meridian at the
-    // arc's far end, round the apex, up the other
-    let arc_sense = outward(Sense::Forward, torus_front_out);
-    for (k, &arc) in arcs.iter().enumerate() {
-        let (from, to) = (*meridians.get(k)?, *meridians.get((k + 1) % APEX_PIECES)?);
-        let (down, up) = if arc_sense == Sense::Forward {
-            (to, from)
-        } else {
-            (from, to)
-        };
-        let pole = draft
-            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [va, va]))
-            .ok()?;
-        let uses = vec![
-            (arc, arc_sense),
-            (down, Sense::Forward),
-            (pole, Sense::Forward),
-            (up, Sense::Reversed),
-        ];
-        let loops = draft.exact_loops(surface, &[uses], &doc).ok()?;
-        draft
-            .add_face(FaceRecord::new(surface.clone(), sides, loops))
-            .ok()?;
-    }
-    Some(())
-}
-
-/// The dimple of a horn (`d == rho`, apex on the rim's plane at the axis), as the pin's: the
-/// top's circle, a seam meridian turned a quarter turn down to the apex, and one apple face
-/// closed there by a collapsed edge. The horn's generator range ends on the axis, so
-/// [`scx_surface::Revolution::poles`] reads the apex as its pole. (The pieces of [`apexed`]
-/// build here too, but the full check leaves their contact with the top undecided at a
-/// radius of 20.)
-fn horned(draft: &mut Draft, ring: &Ring, faces: &Faces<'_>, doc: Document) -> Option<()> {
-    let (a, e_r, rho, d) = (ring.a, ring.e_r, ring.rho, ring.d);
-    let (_, _, top_front_out) = faces.top;
-    let (surface, sides, torus_front_out) = faces.apple;
+    let dip = dip(rho, d, h_star);
     let start = ring.at(e_r, 0.0);
     let vc = draft.add_vertex(VertexRecord::new(start)).ok()?;
-    let vb = draft.add_vertex(VertexRecord::new(ring.centre)).ok()?;
+    let vb = draft
+        .add_vertex(VertexRecord::new(ring.centre + a * h_star.max(0.0)))
+        .ok()?;
     let circle = circle_edge(draft, ring.centre + a * d, a, rho, start, vc)?;
     hole_in_top(
         draft,
@@ -565,7 +501,7 @@ fn horned(draft: &mut Draft, ring: &Ring, faces: &Faces<'_>, doc: Document) -> O
         d,
         (start, vc),
         vb,
-        core::f64::consts::FRAC_PI_2,
+        dip,
     )?;
     let pole = draft
         .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [vb, vb]))
@@ -685,18 +621,34 @@ pub(crate) fn dimpled(
             } else {
                 (top_sides[1], top_sides[0])
             };
-            // the apple of the spindle torus about the axis, its tube the circle of radius d
-            // about the rim, and its natural normal against the outward one (away from the
-            // tube's centre, into the dimple) half way down to the apex
-            let frame = Frame::new(rim.centre, a, e_r)?;
-            let part = SpindlePart::new(
-                &frame,
-                Length::from_mm(rho),
-                Length::from_mm(d),
-                TorusPart::Apple,
-            )
-            .ok()?;
-            let surface = Surface::Procedural(Arc::new(part.surface().clone()));
+            let ring = Ring {
+                centre: rim.centre,
+                a,
+                e_r,
+                rho,
+                d,
+            };
+            // the skin: the apple of the spindle torus about the axis, its tube the circle of
+            // radius d about the rim; down to a raised floor the spindle part itself, down to
+            // the apex the revolution of the tube's arc from the top to the apex alone, whose
+            // generator ends on the axis there, so the apex is its pole (row PF4825: the
+            // spindle part's generator runs on past it, and a seamed loop through a point that
+            // is no pole winds); then its natural normal against the outward one (away from
+            // the tube's centre, into the dimple) half way down to the apex
+            let surface = match floor_at {
+                Some(_) => {
+                    let frame = Frame::new(rim.centre, a, e_r)?;
+                    let part = SpindlePart::new(
+                        &frame,
+                        Length::from_mm(rho),
+                        Length::from_mm(d),
+                        TorusPart::Apple,
+                    )
+                    .ok()?;
+                    Surface::Procedural(Arc::new(part.surface().clone()))
+                }
+                None => skin_to_apex(&ring, dip(rho, d, h_star))?,
+            };
             let half = 0.5 * fmath::asin((rho / d).min(1.0));
             let probe = rim_point + e_r * (-d * fmath::sin(half)) + a * (d * fmath::cos(half));
             let uv = surface
@@ -711,13 +663,6 @@ pub(crate) fn dimpled(
             } else {
                 [inside, outside]
             };
-            let ring = Ring {
-                centre: rim.centre,
-                a,
-                e_r,
-                rho,
-                d,
-            };
             let faces = Faces {
                 top: (top, &top_surface, top_front_out),
                 apple: (&surface, sides, torus_front_out),
@@ -725,9 +670,7 @@ pub(crate) fn dimpled(
             };
             match floor_at {
                 Some(u) => floored(&mut draft, &ring, u, &faces, doc)?,
-                // a horn (`d == rho`): its pole is an end of its generator's range
-                None if h_star <= 0.0 => horned(&mut draft, &ring, &faces, doc)?,
-                None => apexed(&mut draft, &ring, h_star, &faces, doc)?,
+                None => pointed(&mut draft, &ring, h_star, &faces, doc)?,
             }
         }
     }

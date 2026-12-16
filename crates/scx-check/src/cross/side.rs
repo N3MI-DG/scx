@@ -51,6 +51,17 @@
 //! beside a seam vertex (`Unresolved`, 8.7e-6); the wall's rim row is on the plane to
 //! rounding and the other wall's hull reaches past it by rounding, so the reach is far under
 //! the allowance.
+//!
+//! **A procedural face's net** (row `PF4833`: the pin's one seamed dimple face over a through
+//! hole's rim grown past its radius, the revolution of the tube's arc from the top down to the
+//! apex, tangent to the grown top along the rim circle). A procedural face against a plane is
+//! read as its net, within its certified bound `pad` of the face at the same parameters
+//! (`cross` module doc, "Procedural faces as their nets"). A common point of the plane and the
+//! face is then a point of the net within `pad` of the plane, read as the other face beyond a
+//! rim's plane is (`E` for `pad`), and the face's point at a parameter lies within `pad` of
+//! the net's, so the reach along the face is the net's plus `2 pad`. Asked whole, the pair's
+//! pieces held both the tangent rim and the apex row, whose critical set is not isolated, and
+//! the intersector refused at a piece the size of the hole's radius.
 
 use core::cell::OnceCell;
 use scx_brep::{EdgeShape, Face, UseGeom};
@@ -76,16 +87,28 @@ pub(super) fn meets_near_sides_only(
     a: &Surface,
     b: &Surface,
     boxes: [Extent2d; 2],
+    pads: [f64; 2],
     allowed: f64,
     mut fits: impl FnMut(usize, Extent2d, f64) -> bool,
 ) -> bool {
     let (plane, s, n, k) = match (a, b) {
         (Surface::Plane(p), Surface::Nurbs(n)) => (p, b, n, 1),
         (Surface::Nurbs(n), Surface::Plane(p)) => (p, a, n, 0),
-        _ => return beyond_rims(a, b, boxes, allowed, fits),
+        _ if pads == [0.0; 2] => return beyond_rims(a, b, boxes, allowed, fits),
+        _ => return false,
     };
     let f = plane.frame();
     let at = (f.origin(), f.z().as_vec());
+    // A procedural face's net within `pad` of it (module doc, "A procedural face's net").
+    let pad = pads.get(k).copied().unwrap_or(f64::INFINITY);
+    let extra = if pad > 0.0 {
+        match homogeneous(pad, at.1, n) {
+            Some(e) => e,
+            None => return false,
+        }
+    } else {
+        0.0
+    };
     // perf: the exact heights are read only where the rough ones leave a side whose far rows
     // may all lie on one side of the plane (row PF3162): one interval height a control first.
     let rough = rough_heights(at, n);
@@ -102,11 +125,12 @@ pub(super) fn meets_near_sides_only(
         [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
             [false, true].into_iter().any(|high| {
                 let side = Side { way, axis, high };
-                let Some((reach, strip)) = within(s, n, &heights, side, 0.0) else {
+                let Some((reach, strip)) = within(s, n, &heights, side, extra) else {
                     return false;
                 };
-                // What the reach leaves of the allowance, rounded down.
-                let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
+                // What the reach, and twice the pad, leave of the allowance, rounded down.
+                let reach = Ivl::from(reach).add_ulp(Ivl::from(2.0).mul_ulp(Ivl::from(pad)));
+                let room = Ivl::from(allowed).sub_ulp(reach).lo;
                 room >= 0.0 && fits(k, strip, room)
             })
         })
@@ -656,8 +680,11 @@ mod tests {
     /// 2903's allowance.
     const ALLOWED: f64 = 3.2e-4;
 
+    /// Neither face read as a procedural face's net.
+    const NO_PADS: [f64; 2] = [0.0; 2];
+
     fn meets(a: &Surface, b: &Surface) -> bool {
-        meets_near_sides_only(a, b, [unit(), unit()], ALLOWED, |_, _, _| true)
+        meets_near_sides_only(a, b, [unit(), unit()], NO_PADS, ALLOWED, |_, _, _| true)
     }
 
     /// The unit square, every test net's domain.
@@ -680,6 +707,7 @@ mod tests {
             &floor(),
             &corner(0.0),
             [unit(), unit()],
+            NO_PADS,
             0.0,
             |_, _, _| true
         ));
@@ -695,6 +723,7 @@ mod tests {
             &floor(),
             &corner(ulp),
             [unit(), unit()],
+            NO_PADS,
             0.0,
             |_, _, _| true
         ));
@@ -704,6 +733,7 @@ mod tests {
             &floor(),
             &corner(ulp),
             [unit(), unit()],
+            NO_PADS,
             ALLOWED,
             acc
         ));
@@ -713,6 +743,7 @@ mod tests {
             &floor(),
             &corner(ulp),
             [unit(), unit()],
+            NO_PADS,
             ALLOWED,
             other
         ));
@@ -871,6 +902,7 @@ mod tests {
             &up,
             &down,
             [unit(), unit()],
+            NO_PADS,
             1e-5,
             |k, strip, room| {
                 strips.push((k, strip, room));
@@ -890,8 +922,125 @@ mod tests {
             &up,
             &down,
             [unit(), unit()],
+            NO_PADS,
             1e-5,
             |_, _, _| false
+        ));
+    }
+
+    /// Row PF4833 (the pin's one seamed dimple face over a through hole's rim grown past its
+    /// radius, rho 3 by d 4): the plane of the grown top against the revolution of the tube's
+    /// arc from the top down to the apex, tangent to it along the rim circle. The procedural
+    /// face is read as its net, a pad from it: the net's rim row and its tangent row lie on the
+    /// plane, its apex row below, so every common point lies beside the rim's side, within the
+    /// allowance once the pad's twice is taken from it. A pad that takes the allowance, the
+    /// procedural surface not read as its net, or the plane lowered through the dimple is not
+    /// decided.
+    #[test]
+    fn a_dimple_leaving_its_top_tangentially_meets_it_only_beside_the_rim() {
+        use scx_curve::{Circle, Curve};
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        use scx_surface::{Procedural, Revolution};
+        let (rho, d, top) = (3.0f64, 4.0f64, 8.0f64);
+        let skin = |reach: f64| {
+            let (a, e_r) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let centre = Point3::new(0.0, 0.0, top - d);
+            let frame = Frame::new(centre + e_r * rho, e_r.cross(a), a).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(d), Sense::Forward).unwrap();
+            let range = Extent1d::new(0.0, reach).unwrap();
+            let rev = Revolution::new(&Curve::Circle(circle), range, centre, a).unwrap();
+            Procedural::new(rev).unwrap()
+        };
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, top),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let dimple = skin(fmath::asin(rho / d));
+        let net = Surface::Nurbs(Arc::clone(dimple.shared_net()));
+        let pad = dimple.bound();
+        assert!((0.0..1e-12).contains(&pad), "{pad}");
+        let allowed = 1e-5;
+        let boxes = [unit(), dimple.shared_net().domain()];
+        let mut strips = Vec::new();
+        assert!(meets_near_sides_only(
+            &plane,
+            &net,
+            boxes,
+            [0.0, pad],
+            allowed,
+            |k, strip, room| {
+                strips.push((k, strip, room));
+                true
+            }
+        ));
+        let (k, strip, room) = strips.pop().unwrap();
+        assert_eq!(k, 1);
+        // the reach (the nets beside the rim and the pads twice) fits in the allowance
+        assert!(room > 0.0 && room < allowed - 2.0 * pad, "{room} {pad}");
+        // the strip is a sliver beside one side of the net's domain
+        let whole = dimple.shared_net().domain();
+        let (w, h) = (strip.x_max() - strip.x_min(), strip.y_max() - strip.y_min());
+        let (ww, wh) = (whole.x_max() - whole.x_min(), whole.y_max() - whole.y_min());
+        assert!(
+            (w == ww && h < 1e-6 * wh) || (h == wh && w < 1e-6 * ww),
+            "{strip:?}"
+        );
+        assert!(meets_near_sides_only(
+            &net,
+            &plane,
+            [boxes[1], boxes[0]],
+            [pad, 0.0],
+            allowed,
+            |_, _, _| true
+        ));
+        // the pad's twice takes the allowance
+        assert!(!meets_near_sides_only(
+            &plane,
+            &net,
+            boxes,
+            [0.0, allowed],
+            allowed,
+            |_, _, _| true
+        ));
+        // the procedural surface itself is not read
+        let procedural = Surface::Procedural(Arc::new(dimple));
+        assert!(!meets_near_sides_only(
+            &plane,
+            &procedural,
+            boxes,
+            [0.0, pad],
+            allowed,
+            |_, _, _| true
+        ));
+        assert!(!meets_near_sides_only(
+            &plane,
+            &procedural,
+            boxes,
+            NO_PADS,
+            allowed,
+            |_, _, _| true
+        ));
+        // the plane lowered by 0.1 cuts through the dimple: not decided
+        let lowered = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, top - 0.1),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        assert!(!meets_near_sides_only(
+            &lowered,
+            &net,
+            boxes,
+            [0.0, pad],
+            allowed,
+            |_, _, _| true
         ));
     }
 }

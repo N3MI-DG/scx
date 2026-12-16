@@ -821,9 +821,18 @@ pub struct Trace {
     /// ([`crate::retried`]): a link of a closed chamfer chain kept its middle's wedge where its
     /// narrowest station's search refused (`crate::wedge`, RD16).
     retried: Option<Owed>,
+    /// The warnings on links whose faces bend on an exact section, read on the straight
+    /// section and so chamfered at other sizes than asked (row `PF4823`,
+    /// [`crate::chamfer_section::on_chain`]).
+    straight: Vec<scx_brep::op::Warning>,
 }
 
 impl Trace {
+    /// The warnings on its links chamfered at other sizes than asked (the field's docs).
+    pub(crate) fn straight(&self) -> &[scx_brep::op::Warning] {
+        &self.straight
+    }
+
     /// The proof owed for a refusal the trace's reads took as the pin takes it (the field's
     /// docs); `None` where none was.
     pub(crate) fn retried(&self) -> Option<Owed> {
@@ -1342,7 +1351,7 @@ fn trace_links(
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, size);
     let edges: Vec<EdgeId> = links.iter().map(super::chain::Link::edge).collect();
-    crate::chamfer_section::on_chain(
+    let straight = crate::chamfer_section::on_chain(
         body,
         &edges,
         &sizes,
@@ -1919,6 +1928,7 @@ fn trace_links(
         lone_off,
         centred,
         retried,
+        straight,
     })
 }
 
@@ -2878,7 +2888,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let mut measured = unfolded.value;
         let sizes = chain.link_sizes(body, size);
         let edges: Vec<EdgeId> = chain.links().iter().map(super::chain::Link::edge).collect();
-        crate::chamfer_section::on_chain(
+        // the chain's trace notes the links read on the straight section
+        let _straight = crate::chamfer_section::on_chain(
             body,
             &edges,
             &sizes,
@@ -4977,33 +4988,31 @@ fn run<R: Reach>(
                 *l = o;
             }
         }
-        // a run between seam balls (row PF2076) solves its middle station from the feet of
-        // the spine's own middle centre: the edge's feet there are a ball's width off a
-        // centre curve that can be far narrower than the ball
-        let spine_seeds = if seamed {
-            let c = centres.spine.point(tm);
-            let mut feet = seeds;
-            for (s, slot) in tracer.blend.supports().iter().zip(&mut feet) {
-                if let Err(err) = budget.charge(1) {
-                    return Some(Err(err.into()));
-                }
-                if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
-                    *slot = f.foot().at;
-                }
+        // a run on the centre curve solves its middle station from the feet of the spine's
+        // own middle centre (row PF2076 between seam balls; row PF2842 every such run): the
+        // edge's feet there are a ball's width off a centre curve that can be far narrower
+        // than the ball, and where the edge's middle lies near a knife tip the centres in its
+        // plane are farther off still (the knife-tip loop with the sphere's seam at 90 or 270
+        // degrees: its long link's middle plane holds a centre 23 mm off the edge at r 3,
+        // past both the chain's seeds and the link's own), decided up front from the spine
+        let mut spine_seeds = seeds;
+        let c = centres.spine.point(tm);
+        for (s, slot) in tracer.blend.supports().iter().zip(&mut spine_seeds) {
+            if let Err(err) = budget.charge(1) {
+                return Some(Err(err.into()));
             }
-            Some(feet)
-        } else {
-            None
-        };
+            if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
+                *slot = f.foot().at;
+            }
+        }
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),
             ..tracer
         };
-        let first_at = |on: &Tracer<'_>, budget: &mut Budget| match spine_seeds {
-            Some(feet) => first_station(on, &reading, tm, feet, None, &size, budget, stop),
-            None => first_at(on, budget),
+        let first_at = |on: &Tracer<'_>, budget: &mut Budget| {
+            first_station(on, &reading, tm, spine_seeds, None, &size, budget, stop)
         };
         // the middle station on the spine with a foot off its face: from an end's section
         // instead, where there is one (as below)

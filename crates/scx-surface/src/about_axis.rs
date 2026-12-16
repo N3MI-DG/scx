@@ -21,6 +21,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use crate::Surface;
+use scx_curve::arcs::Arcs;
 
 /// The line a surface's parametrisation turns about: a cylinder's, cone's, sphere's or
 /// torus's frame z through its origin, a revolution's axis. `None` for any other surface.
@@ -39,6 +40,40 @@ fn own_axis(surface: &Surface) -> Option<(Point3, Vec3)> {
         _ => return None,
     };
     Some((axes.o, axes.z))
+}
+
+/// A cylinder's, cone's, sphere's or torus's turn ([`turn_of`]): `S(u, v)` is `S(0, v)`
+/// turned by `arcs.angle(u)` radians about the line through `origin` along `axis`
+/// (right-handed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// A point of the axis: the frame's origin.
+    pub origin: Point3,
+    /// The axis, `X × Y` of the frame (the way `u` turns, whatever the surface's sense).
+    pub axis: UnitVec3,
+    /// The arcs of `u`: `arcs.angle(u)` is the angle `u` has turned from `S(0, v)`.
+    pub arcs: Arcs,
+}
+
+/// The turn of an analytic surface of revolution (the pin's `eval_surface` draws exactly
+/// these four as a revolution, PF4705): `u` is the angle about the frame's z in each, as
+/// quarter arcs (a cylinder's by arc length). `None` for any other surface, a revolution
+/// procedural included.
+#[must_use]
+pub fn turn_of(surface: &Surface) -> Option<Turn> {
+    let (frame, arcs) = match surface {
+        Surface::Cylinder(k) => (k.frame(), k.arcs()),
+        Surface::Cone(k) => (k.frame(), crate::cone::U),
+        Surface::Sphere(k) => (k.frame(), crate::sphere::U),
+        Surface::Torus(k) => (k.frame(), crate::torus::TURN),
+        _ => return None,
+    };
+    let axis = frame.x().as_vec().cross(frame.y().as_vec()).normalized()?;
+    Some(Turn {
+        origin: frame.origin(),
+        axis,
+        arcs,
+    })
 }
 
 /// The distance of `q` from the line through `p` along `v` (not zero).

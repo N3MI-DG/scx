@@ -3862,7 +3862,9 @@ impl Found {
     /// the whole zone as the bar the later stages built wrong or undecided bodies (73
     /// §25.2, §27). `surfaces` are the two the branches were traced on. With `owed`, the answer
     /// is sampled ([`general::intersect_sampled`]): every branch is kept Sampled at what its
-    /// certificate bounds.
+    /// certificate bounds. With `decided` (the march's sampled arm), a transversal branch
+    /// within the bar is re-traced as the pin's Hermite spans too (PF4809), the march's own
+    /// spans kept where those fail the pin's test.
     fn traced(
         t: Traced,
         res: Resolution,
@@ -3896,6 +3898,8 @@ impl Found {
                 OnSurface::Within(w) => *w <= tol,
             });
             let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
+            // Whether the branch was re-traced as the pin's marcher emits it (PF4809).
+            let mut pin_form = false;
             let sampled = if loose && !speck {
                 // Spans proved against the walls in a crossing strip stay as traced (PF3006,
                 // ruling 12-12 option (A)); the rest is re-traced between them.
@@ -3947,6 +3951,40 @@ impl Found {
                     }
                     None => return Err(uncertified(&b.curve)),
                 }
+            } else if decided.is_some() && contact == Contact::Transversal && !speck {
+                // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
+                // pin's marcher does: Hermite cubic spans within the approximation tolerance,
+                // judged by the pin's span test (`trace_curve_with`, `test_span_accuracy`; row
+                // PF4809, as PF4627 for a projection), where the march's chords keep within
+                // half of it (a coil's rim on a rod's end: 288 controls, now 136, the pin
+                // 109). The record stays the march's decision, at the refit's sampled
+                // deviation.
+                // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
+                let walls = c.walls.clone();
+                match refit_keeping(
+                    &b.curve,
+                    &b.pcurves,
+                    contact,
+                    walls.as_deref().unwrap_or(&[]),
+                    surfaces,
+                    tol.mm(),
+                    None,
+                    budget,
+                    stop,
+                )? {
+                    Some((curve, pcurves, dev)) => {
+                        b.curve = Arc::new(curve);
+                        b.pcurves = general::within_domains(&pcurves, surfaces);
+                        pin_form = true;
+                        Some(dev)
+                    }
+                    // fallback (declared, PF4809): where the Hermite spans do not pass the
+                    // pin's test, the march's own spans, as before
+                    None => owed.map(|owed| Taken {
+                        dev: stated_dev(c),
+                        owed,
+                    }),
+                }
             } else {
                 owed.map(|owed| Taken {
                     dev: stated_dev(c),
@@ -3963,6 +4001,7 @@ impl Found {
             // owes a proof besides, the section keeps that debt's name and the decision is
             // recorded beside it, never in its place (PF3627 D: `Imprint::decided`).
             let sampled = match (decided, sampled) {
+                (Some(basis), Some(m)) if pin_form => Some(Measured { acc: m.acc, basis }),
                 (Some(_), Some(m)) => Some(m),
                 (Some(basis), None) => {
                     let acc = Accuracy::new(Length::from_mm(stated_dev(c)))
@@ -6041,6 +6080,7 @@ fn pairs<'o>(
     };
     let mut beside = Vec::new();
     let mut off = Vec::new();
+    let mut pole_along: Vec<PoleAlong> = Vec::new();
     let mut fresh = Vec::new();
     let mut made = Vec::new();
     let mut touching: Vec<Touching> = Vec::new();
@@ -6053,7 +6093,7 @@ fn pairs<'o>(
     }
     let mut readings = found.readings.clone();
     let twins = crate::twin_faces::TwinFaces::of(ops, &found.pairs);
-    for &(fa, fb) in &found.pairs {
+    for (at, &(fa, fb)) in found.pairs.iter().enumerate() {
         stop.check()?;
         // A pair standing for one operand's own two faces meets only where stage 2 found
         // (`TwinFaces`, row PF4180).
@@ -6130,10 +6170,8 @@ fn pairs<'o>(
             };
             match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
-                crate::tangent_along::Tangent::Not => {
-                    return Err(crate::given::false_fact(fact));
-                }
-                crate::tangent_along::Tangent::NoProof | crate::tangent_along::Tangent::Unread => {
+                // No outcome of the check refutes the fact (PF2753): unsupported, not false.
+                crate::tangent_along::Tangent::NoProof => {
                     return Err(BooleanError::Unsupported(BooleanUnsupported::TangentFact {
                         fact,
                     }));
@@ -6475,8 +6513,10 @@ fn pairs<'o>(
         }
         // An opened mouth's edge from the pole runs inside the mouth to the mouth's edge
         // (PF2787, [`mouth_ends`]): opened with the plane's piece there, no contact.
+        // A pole's edge that is the rim of a face opened with the other (PF2936) is that
+        // mouth's closing arc; one whose mouth pair is still to be read waits for it.
         if !out.opened.contains(&[fa, fb]) {
-            pole_edge_along(
+            for p in pole_edge_along(
                 ops,
                 &of,
                 (res.zone().mm() + reach, reach),
@@ -6484,7 +6524,16 @@ fn pairs<'o>(
                 &near,
                 budget,
                 stop,
-            )?;
+            )? {
+                let later = found.pairs.get(at + 1..).unwrap_or_default();
+                if p.mouths(ops).any(|m| out.opened.contains(&m)) {
+                    continue;
+                }
+                if !p.mouths(ops).any(|[a, b]| later.contains(&(a, b))) {
+                    return Err(p.refused());
+                }
+                pole_along.push(p);
+            }
         }
         if welded {
             for (p, short) in weld_seams(
@@ -6696,6 +6745,14 @@ fn pairs<'o>(
                 out.clipped.push(([fa, fb], at));
             }
         }
+    }
+    // A pole's edge lying along a face that waited for its mouth pair, now read: refused by
+    // name where that pair was not opened.
+    if let Some(p) = pole_along
+        .iter()
+        .find(|p| !p.mouths(ops).any(|m| out.opened.contains(&m)))
+    {
+        return Err(p.refused());
     }
     // The pieces proved off the edge their samples read them along, now that every pair's
     // coincidence is known: one that would stand beside a crease as a section of its own
@@ -7186,8 +7243,45 @@ fn weld_seams(
     Ok(out)
 }
 
-/// Refuses a pair where an edge of one face runs from a pole vertex along the other face
-/// (`BO32d`): the vertex is a merged point at the pole (within `zone` of it, the vertex within
+/// An edge of one operand's face running from a pole vertex along a face of the other
+/// ([`pole_edge_along`]).
+#[derive(Clone, Copy, Debug)]
+struct PoleAlong {
+    side: Side,
+    edge: EdgeId,
+    /// The face of the other operand it lies along.
+    other: FaceId,
+}
+
+impl PoleAlong {
+    /// The pairs (A's face, B's face) of each face the edge bounds with [`Self::other`]. Where
+    /// one is opened ([`FaceFace::opened`]) the edge is that face's rim, and its lying stretch
+    /// the mouth's closing arc (PF2887: the rim's arc between the mouth's lines, within the
+    /// zone), built with the mouth, not a contact (PF2936: a capsule's ball whose pole sits at
+    /// the touch, its edge the rod's cap rim).
+    fn mouths<'a>(&self, ops: Operands<'a>) -> impl Iterator<Item = [FaceId; 2]> + 'a {
+        let (side, other) = (self.side, self.other);
+        ops.of(side)
+            .edge(self.edge)
+            .into_iter()
+            .flat_map(Edge::fins)
+            .map(move |fin| match side {
+                Side::A => [fin.face, other],
+                Side::B => [other, fin.face],
+            })
+    }
+
+    /// The edge refused by name.
+    const fn refused(&self) -> BooleanError {
+        BooleanError::Unsupported(BooleanUnsupported::PoleEdgeAlong {
+            operand: self.side.operand(),
+            edge: self.edge,
+        })
+    }
+}
+
+/// The edges of a pair where one face runs from a pole vertex along the other face
+/// (`BO32d`), refused unless the edge closes an opened mouth ([`PoleAlong::mouths`]): the vertex is a merged point at the pole (within `zone` of it, the vertex within
 /// coincidence of the other face), the same edge meets the other face again at a merged
 /// point beyond the zone, and the edge's point halfway between the two, by parameter, lies
 /// inside the other face within `reach`. The stages read such a contact as two points and a
@@ -7203,7 +7297,8 @@ fn pole_edge_along(
     near: &[usize],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), BooleanError> {
+) -> Result<Vec<PoleAlong>, BooleanError> {
+    let mut out = Vec::new();
     for (k, (o, other)) in of.iter().zip(of.iter().rev()).enumerate() {
         let body = ops.of(o.side);
         for pole in poles(o.face.surface()) {
@@ -7253,19 +7348,18 @@ fn pole_edge_along(
                         let mid = curve.point(0.5 * (t + tv));
                         let foot = face_foot(other.face, other.side, mid, budget, stop)?;
                         if foot.side == Some(UvSide::Inside) && foot.distance <= reach {
-                            return Err(BooleanError::Unsupported(
-                                BooleanUnsupported::PoleEdgeAlong {
-                                    operand: o.side.operand(),
-                                    edge,
-                                },
-                            ));
+                            out.push(PoleAlong {
+                                side: o.side,
+                                edge,
+                                other: other.face.id(),
+                            });
                         }
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// The branch points of a pair's answer (the closed forms' tangent points, the general

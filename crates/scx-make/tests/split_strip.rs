@@ -35,11 +35,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Plane, Surface};
+
+/// The default document's resolution, which every sweep here is written for.
+const RES: Resolution = Resolution::DEFAULT;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -124,7 +127,7 @@ fn strip_sheet(s: &Swept, cx: &mut Cx<'_>) -> Result<Made<FaceId>, MakeError> {
 #[test]
 fn an_extrusion_strip_is_a_sheet_on_its_exact_image() {
     let pieces = spline();
-    let strips = sweep(&pieces, UnitVec3::Z, &reach()).unwrap();
+    let strips = sweep(&pieces, UnitVec3::Z, &reach(), RES).unwrap();
     assert_eq!(strips.len(), 6, "a line, four extrusions, a line");
     with_cx(|cx| {
         for (k, s) in strips.iter().enumerate().skip(1).take(4) {
@@ -165,7 +168,7 @@ fn an_extrusion_strip_is_a_sheet_on_its_exact_image() {
 
 #[test]
 fn a_box_past_an_extrusions_domain_is_refused() {
-    let strips = sweep(&spline(), UnitVec3::Z, &reach()).unwrap();
+    let strips = sweep(&spline(), UnitVec3::Z, &reach(), RES).unwrap();
     let s = &strips[1];
     let (u, v) = (s.u.unwrap(), s.v.unwrap());
     let b = Extent2d::from_bounds(u.min(), v.min(), u.max() + 0.5, v.max()).unwrap();
@@ -183,7 +186,7 @@ fn a_block_top_splits_along_a_spline_through_five_points() {
     let pieces = spline();
     with_cx(|cx| {
         let made = the_block(cx);
-        let strips = sweep(&pieces, UnitVec3::Z, &reach()).unwrap();
+        let strips = sweep(&pieces, UnitVec3::Z, &reach(), RES).unwrap();
         let sheets: Vec<Made<FaceId>> =
             strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
         let tools: Vec<Tool<'_>> = sheets
@@ -337,7 +340,7 @@ fn a_curved_sheet_split_by_its_own_section_arc_is_halved() {
         let pad = 100.0;
         let reach =
             Extent3d::from_bounds(-pad, -pad, -pad, 40.0 + pad, 8.0 + pad, 30.0 + pad).unwrap();
-        let strips = sweep(std::slice::from_ref(&arc), dir, &reach).unwrap();
+        let strips = sweep(std::slice::from_ref(&arc), dir, &reach, RES).unwrap();
         let sheets: Vec<Made<FaceId>> =
             strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
         let tools: Vec<Tool<'_>> = sheets
@@ -425,7 +428,7 @@ fn flat_line(a: [f64; 2], b: [f64; 2]) -> Piece {
 fn split_flat(pieces: &[Piece], dir: UnitVec3) -> Result<Vec<f64>, BooleanError> {
     with_cx(|cx| {
         let made = flat_sheet(cx);
-        let strips = sweep(pieces, dir, &reach()).unwrap();
+        let strips = sweep(pieces, dir, &reach(), RES).unwrap();
         let sheets: Vec<Made<FaceId>> =
             strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
         let tools: Vec<Tool<'_>> = sheets
@@ -621,7 +624,7 @@ fn a_spline_across_the_sheet_splits_it_in_two() {
         let pad = 100.0;
         let reach =
             Extent3d::from_bounds(-pad, -pad, -pad, 40.0 + pad, 8.0 + pad, 30.0 + pad).unwrap();
-        let strips = sweep(std::slice::from_ref(&piece), UnitVec3::Y, &reach).unwrap();
+        let strips = sweep(std::slice::from_ref(&piece), UnitVec3::Y, &reach, RES).unwrap();
         let sheets: Vec<Made<FaceId>> =
             strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
         let tools: Vec<Tool<'_>> = sheets
@@ -646,4 +649,118 @@ fn a_spline_across_the_sheet_splits_it_in_two() {
             "{found:?}"
         );
     });
+}
+
+/// PF2810 (from as-review-1's probes of PF2694): an arc of radius 10 about `x = 20` run a
+/// hair `eps` past its fold at `x = 10`. The part past the fold runs `10 (1 - cos eps)`
+/// across the sweep, under the zone for every `eps` here, inside the band of the part before
+/// the fold: it is left out, and the sheet is halved as by the arc stopped at the fold. On
+/// main its strip reached `face` as a sheet with sides shorter than the resolution and failed
+/// `Defect(Finish(EdgeTooShort))`.
+#[test]
+fn an_arc_a_hair_past_a_fold_halves_the_sheet() {
+    use core::f64::consts::PI;
+    for eps in [1.5e-5, 3.2e-5, 1e-4, 3e-4, 1e-3, 1.4e-3] {
+        let areas = split_flat(&[flat_arc(20.0, 10.0, -PI / 2.0, PI + eps)], UnitVec3::Z)
+            .unwrap_or_else(|e| panic!("eps {eps}: {e:?}"));
+        halved(&areas);
+    }
+}
+
+/// A face's box with a side no longer than the resolution's zone is refused by name
+/// (PF2810), on a plane and on a cylinder; one just past the zone is made.
+#[test]
+fn a_box_thinner_than_the_resolution_is_refused() {
+    let zone = Document::default().resolution().zone().mm();
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let cyl = Surface::Cylinder(
+        Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
+    );
+    with_cx(|cx| {
+        for s in [&plane, &cyl] {
+            for (du, dv) in [(0.5 * zone, 10.0), (10.0, 0.5 * zone), (zone, 10.0)] {
+                let b = Extent2d::from_bounds(0.0, 0.0, du, dv).unwrap();
+                let e = face(s, &Bound::Box(b), cx).map(|_| ()).unwrap_err();
+                assert!(
+                    matches!(e, MakeError::Refused(Refusal::SideTooShort { .. })),
+                    "{du} x {dv}: {e:?}"
+                );
+            }
+            let b = Extent2d::from_bounds(0.0, 0.0, 2.0 * zone, 10.0).unwrap();
+            let made = face(s, &Bound::Box(b), cx).unwrap();
+            let found = scx_check::check(&made.body, cx, Scope::Full).unwrap();
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{found:?}"
+            );
+        }
+    });
+}
+
+/// The cubic NURBS in the plane `y = 15` on the control points `(x, z)` given.
+fn flat_cubic(xz: [[f64; 2]; 4]) -> Piece {
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = xz.iter().map(|[x, z]| [*x, 15.0, *z]).collect();
+    Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+        span: Extent1d::new(0.0, 1.0).unwrap(),
+    }
+}
+
+/// A spline in a plane that holds the sweep (PF2792): the cubic `(-5, 10)`, `(70, 25)`,
+/// `(-30, 30)`, `(45, 35)` in `y = 15` folds twice inside the sheet (at `x` about 24.7 and
+/// 15.3) and its ends lie past both sides, so its three stacked strips halve the sheet. On
+/// main its extrusion was folded there.
+#[test]
+fn a_flat_spline_folding_inside_the_sheet_halves_it() {
+    let s = flat_cubic([[-5.0, 10.0], [70.0, 25.0], [-30.0, 30.0], [45.0, 35.0]]);
+    let strips = sweep(std::slice::from_ref(&s), UnitVec3::Z, &reach(), RES).unwrap();
+    assert!(
+        strips
+            .iter()
+            .all(|w| matches!(w.surface, Surface::Plane(_))),
+        "{strips:?}"
+    );
+    halved(&split_flat(&[s], UnitVec3::Z).unwrap());
+}
+
+/// Random flat cubic splits (300, fixed seed) in `y = 15`, swept at up to 54 degrees off z
+/// within that plane: each builds Full-clean with the sheet halved, or whole where the union
+/// misses it, or is refused by name; none fails as a defect.
+#[test]
+fn random_flat_spline_splits_build_or_refuse_by_name() {
+    let mut s: u64 = 0x0fed_cba9_8765_4321;
+    let mut f = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        #[allow(clippy::cast_precision_loss)]
+        let x = (s >> 11) as f64 / (1u64 << 53) as f64;
+        x
+    };
+    let mut built = 0;
+    for case in 0..300 {
+        let mut xz = [[0.0; 2]; 4];
+        for q in &mut xz {
+            *q = [80.0 * f() - 20.0, 40.0 * f()];
+        }
+        let ang = 0.6 * core::f64::consts::PI * f() - 0.3 * core::f64::consts::PI;
+        let d = Vec3::new(scx_num::fmath::sin(ang), 0.0, scx_num::fmath::cos(ang))
+            .normalized()
+            .unwrap();
+        let piece = flat_cubic(xz);
+        if sweep(std::slice::from_ref(&piece), d, &reach(), RES).is_err() {
+            continue;
+        }
+        match split_flat(&[piece], d) {
+            Ok(areas) if areas.len() == 1 => assert!((areas[0] - 1200.0).abs() <= 1e-9, "{case}"),
+            Ok(areas) => {
+                halved(&areas);
+                built += 1;
+            }
+            Err(BooleanError::Refused(_)) => {}
+            Err(e) => panic!("case {case} {xz:?} {ang}: {e:?}"),
+        }
+    }
+    assert!(built >= 100, "{built}");
 }

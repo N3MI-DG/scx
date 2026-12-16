@@ -279,11 +279,14 @@ fn emit(
             plan.triangles.push([a, b, c]);
         }
         match form {
-            Ok(form) => {
+            Ok((form, map)) => {
+                // The nodes in the form's parameters (the pin's `Params::to_eval`); the
+                // surface's own `uv` stay in `plan.uv` until the poles are read.
+                let form_uv: Vec<Point2> = plan.uv.iter().map(|uv| map.apply(*uv)).collect();
                 // The orientation from the mesh: the form's normal against a corner's off a
                 // pole.
                 let sign = (0..count).find_map(|k| {
-                    let (uv, n) = (plan.uv.get(k)?, given.get(k)?);
+                    let (uv, n) = (form_uv.get(k)?, given.get(k)?);
                     if *kinds.get(k)? != CornerPole::Off {
                         return None;
                     }
@@ -324,6 +327,7 @@ fn emit(
                 } else if form.gap > 0.0 {
                     stats.approximated.push((id, Length::from_mm(form.gap)));
                 }
+                plan.uv = form_uv;
                 plan.gap = Length::from_mm(form.gap);
                 plan.surface = Some(u32::try_from(surfaces.len()).map_err(|_| lost(id))?);
                 surfaces.push(form.surface);

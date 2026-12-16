@@ -1336,3 +1336,63 @@ fn an_opened_mouth_keeps_a_decided_mark_on_the_rim() {
         }
     }
 }
+
+/// A capsule: a rod r 2 along x from 5 to 15, its top ruling at `8 + d + 2`, and a ball r 2
+/// at each end, the balls' poles up (at the ends of the top ruling) or turned onto the rod's
+/// axis.
+fn capsule(d: f64, poles_up: bool) -> Brep {
+    let zc = 8.0 + d;
+    let doc = Document::default();
+    let rod = cylinder(
+        &Frame::new(
+            Point3::new(5.0, 10.0, zc),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+        Length::from_mm(2.0),
+        Length::from_mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let ball = |x: f64| {
+        let (axis, seam) = if poles_up {
+            (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0))
+        } else {
+            (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0))
+        };
+        let frame = Frame::new(Point3::new(x, 10.0, zc), axis, seam).unwrap();
+        sphere(&frame, Length::from_mm(2.0), &doc).unwrap().body
+    };
+    let rod_ball = run_with(&rod, &ball(5.0), BooleanOp::Union, Contacts::Refused).unwrap();
+    run_with(&rod_ball, &ball(15.0), BooleanOp::Union, Contacts::Refused).unwrap()
+}
+
+#[test]
+fn a_capsule_whose_ball_poles_sit_at_its_touch_opens_as_one_turned_does() {
+    // PF2936 (pinch-review-3 on PF2887): a block 20 x 20 x 10 less a capsule whose top ruling
+    // stands `d` past the block's top, the balls' poles at the ends of the ruling. A ball's
+    // rim (the rod's cap circle) then runs from the pole along the top within the zone, and
+    // was refused `PoleEdgeAlong` (BO32d's guard) where the same capsule with its poles turned
+    // onto the axis opened its mouth (PF2887). That edge is the opened mouth's closing arc:
+    // the two capsules are one point set and now build alike, the mouth opened within the
+    // zone either way, Full-check clean, the lost volume the capsule's closed form below the
+    // top to the record's bound; past the zone exact. The pin builds every one of these
+    // (edges of four fins within the zone, 4000 - 159.174 = 3840.826).
+    let blk = boxed([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    let whole = volume(&blk);
+    let cap = |h: f64| PI * h * h * (6.0 - h) / 3.0;
+    for d in [2e-5, 9e-6, 5e-6, 1e-6, 0.0, -5e-6, -9e-6, -2e-5] {
+        let want = 10.0 * disc_short_of(2.0, 2.0 - d) + 32.0 / 3.0 * PI - cap(d.max(0.0));
+        let mut lost = [0.0; 2];
+        for (k, up) in [true, false].into_iter().enumerate() {
+            let tag = format!("d {d} poles up {up}");
+            let got = done(&blk, &capsule(d, up), BooleanOp::Subtract);
+            lost[k] = whole - volume(&got.body);
+            let opened = opened_within(&got, lost[k], want, &tag);
+            assert_eq!(opened, -ZONE < d && d < ZONE, "{tag}");
+        }
+        assert!((lost[0] - lost[1]).abs() <= 1e-9 * want, "d {d}: {lost:?}");
+    }
+}

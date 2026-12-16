@@ -289,7 +289,7 @@ fn a_spheres_poles_are_drawn_by_the_shader() {
         for face in &p.faces {
             assert!(face.poles.is_empty(), "{:?}", face.poles);
             let s = &p.surfaces[face.surface.unwrap() as usize];
-            assert!(matches!(s, PlanSurface::Nurbs { .. }));
+            assert!(matches!(s, PlanSurface::Revolved { .. }));
             for (t, local) in face.triangles.iter().enumerate() {
                 for (c, &k) in local.iter().enumerate() {
                     let i = face.index[k as usize] as usize;

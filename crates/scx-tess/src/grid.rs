@@ -1667,22 +1667,7 @@ impl Grids {
     /// mark ([`crate::curved::Rules::folds`]); otherwise (`None`) such a triangle fails, as
     /// every proved one and every one under [`Proofs::Defer`], which decides as Prove does.
     pub(crate) fn folds(&self) -> Option<Basis> {
-        let sampled = matches!(self.quality, Quality::Sampled);
-        let held = self.edges.fork_decision_when(
-            DecisionSite::SampledDisplayFold,
-            &mut (),
-            (),
-            |(), ()| Ok::<_, Infallible>(sampled),
-            |(), ()| Ok(false),
-            |(), lic, ()| crate::sampled::holds_folds(lic),
-        );
-        let held = match held {
-            Ok(held) => held,
-            Err(never) => match never {},
-        };
-        let mut basis = None;
-        let held = held.settle_with(|m| basis = Some(m.site().basis()));
-        basis.filter(|_| held)
+        fold_site(matches!(self.quality, Quality::Sampled), self.edges)
     }
 
     /// The body's longest lattice side for a display mesh ([`crate::sampled::longest`]),
@@ -1712,6 +1697,26 @@ impl Grids {
             })
             .as_deref()
     }
+}
+
+/// The display fold's decision site ([`Grids::folds`], row PF4501) for a mesh `sampled` or not,
+/// under the mode `mode`: its mark where its Sample arm holds folds, else `None`.
+fn fold_site(sampled: bool, mode: Proofs) -> Option<Basis> {
+    let held = mode.fork_decision_when(
+        DecisionSite::SampledDisplayFold,
+        &mut (),
+        (),
+        |(), ()| Ok::<_, Infallible>(sampled),
+        |(), ()| Ok(false),
+        |(), lic, ()| crate::sampled::holds_folds(lic),
+    );
+    let held = match held {
+        Ok(held) => held,
+        Err(never) => match never {},
+    };
+    let mut basis = None;
+    let held = held.settle_with(|m| basis = Some(m.site().basis()));
+    basis.filter(|_| held)
 }
 
 impl Grid {
@@ -1843,6 +1848,13 @@ impl Grid {
         let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
         grid.set_aspect(aspect);
         Some(grid)
+    }
+
+    /// The display fold's decision site ([`Grids::folds`], row PF4501) for this grid's face:
+    /// its mark where a sampled grid's folds are kept under the site's Sample arm (the pin's
+    /// display plan mends no fold), else `None`.
+    pub(crate) fn folds(&self) -> Option<Basis> {
+        fold_site(self.sampled, self.mode)
     }
 
     /// [`Grid::of`] a face on `surface` whose `uv` box is `[lo, hi]`, every cell bounded.
