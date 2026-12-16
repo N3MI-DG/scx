@@ -1063,8 +1063,8 @@ fn conic(a: f64, ratio: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, Curv
 /// closed edge and one on an open one, so its samples lie on the steps `initial · 2^k` divide
 /// the interval into. A conic's closed-form count, `count`, is raised to the least such
 /// `initial · 2^k` (`least` three or more: a closed edge). The samples then fall where the
-/// pin's do: an open arc's middle (the tip of a sphere's cap on its seam) and a closed
-/// circle's quarter points are samples, so the mesh reaches the extremes the pin's reaches.
+/// pin's do: an open arc's middle and a closed circle's quarter points are samples, so an
+/// edge's mesh reaches the extremes the pin's reaches (a screw's side in a drawing view).
 /// More segments only, each a whole number of the proved ones' steps or less: the chord,
 /// angle and length bounds `count` holds still hold.
 fn halvings(count: u64, least: u64) -> Result<u64, CurveSampleError> {
@@ -3167,14 +3167,13 @@ mod tests {
         assert_eq!((s.segments(), s.owed()), (1, Some(Owed::SampledEdgeChord)));
     }
 
-    /// PF4652 (SolidCraft's `the_assembly_sheets_views_keep_what_they_show_through_the_model`
-    /// and `an_overall_size_reads_to_the_tangent_of_a_spherical_cap`): the Prove arm's conic
-    /// count is the pin's, four times a power of two round a whole circle and a power of two
-    /// along an open arc, so the arc's middle and the circle's quarter points are samples, as
-    /// the pin's bisection makes them. A screw of radius 3 at SolidCraft's display chord
-    /// reaches its side's extreme within 0.01 mm (the closed form's 26 segments miss it by
-    /// 0.019 mm from SolidCraft's seam angle 0.6131); a sphere's seam over 2.53 radians reaches
-    /// the cap's tip exactly (25 segments missed it by 0.0128 mm).
+    /// PF4652 (SolidCraft's `the_assembly_sheets_views_keep_what_they_show_through_the_model`):
+    /// the Prove arm's conic count is the pin's, four times a power of two round a whole circle
+    /// and a power of two along an open arc, so the arc's middle and the circle's quarter
+    /// points are samples, as the pin's bisection makes them. A screw of radius 3 at
+    /// SolidCraft's display chord reaches its side's extreme within 0.01 mm (the closed form's
+    /// 26 segments miss it by 0.019 mm from SolidCraft's seam angle 0.6131); an open arc
+    /// symmetric about its middle has the middle as a sample.
     #[test]
     fn a_proved_conic_takes_the_pins_count() {
         let o = Point3::new(1.0, -2.0, 3.0);
