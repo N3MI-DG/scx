@@ -77,6 +77,9 @@ pub(super) enum SizeAt<T> {
     /// A chamfer's setbacks along each support, the offsets following the feet's normals
     /// ([`Size::Setbacks`]).
     Setbacks(T, T),
+    /// A chamfer's straight distances from the spine's point to each foot, in the station's
+    /// plane ([`Size::Chords`]).
+    Chords(T, T),
 }
 
 /// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
@@ -87,6 +90,7 @@ pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
         Size::ChordWidth(w) => SizeAt::Width(T::lift(w.mm())),
         Size::Offsets([l1, l2]) => SizeAt::Radii(T::lift(l1.mm()), T::lift(l2.mm())),
         Size::Setbacks([d1, d2]) => SizeAt::Setbacks(T::lift(d1.mm()), T::lift(d2.mm())),
+        Size::Chords([d1, d2]) => SizeAt::Chords(T::lift(d1.mm()), T::lift(d2.mm())),
         Size::Law(law) => {
             let v = law.at(t);
             match law.measure() {
@@ -102,6 +106,9 @@ pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
 fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec3<T>) -> Value<T> {
     let zero = T::lift(0.0);
     let o = Vec3::new(zero, zero, zero);
+    if let SizeAt::Chords(d1, d2) = size {
+        return chords(a, b, [d1, d2], c, d);
+    }
     // the change of m_1 - m_2 along each unknown
     let dm = [a.mu, a.mv, -b.mu, -b.mv];
     // each support's offset and their changes along each unknown
@@ -115,6 +122,8 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
             let dr = dm.map(|k| -(r * gap.dot(k)) / q);
             (r, r, dr, dr)
         }
+        // the feet alone ([`chords`], above)
+        SizeAt::Chords(..) => (zero, zero, [zero; 4], [zero; 4]),
         SizeAt::Setbacks(d1, d2) => {
             // q = m_1 . m_2, s^2 = 1 - q^2: r_1 = (d_2 + d_1 q) / s, r_2 = (d_1 + d_2 q) / s,
             // and r_1' = q' r_2 / s^2, r_2' = q' r_1 / s^2
@@ -143,6 +152,36 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
         columns,
         centres: [v1, v2],
         radii: [r1, r2],
+    }
+}
+
+/// The station's system of a chamfer held by its feet's straight distances `ds` from the
+/// spine's point `c` ([`Size::Chords`]): each foot `F_k` in the station's plane,
+/// `(F_k - c) . D = 0`, and `ds[k]` from `c`, `(|F_k - c|^2 - d_k^2) / 2 = 0`, each pair in its
+/// own foot's two parameters. Both offset points are the spine's point and the offsets the
+/// distances: a chord reads only the feet.
+fn chords<T: Trig>(a: &Foot<T>, b: &Foot<T>, ds: [T; 2], c: Vec3<T>, d: Vec3<T>) -> Value<T> {
+    let zero = T::lift(0.0);
+    let half = T::lift(0.5);
+    let [d1, d2] = ds;
+    let (e1, e2) = (a.p - c, b.p - c);
+    let f = [
+        e1.dot(d),
+        (e1.dot(e1) - d1 * d1) * half,
+        e2.dot(d),
+        (e2.dot(e2) - d2 * d2) * half,
+    ];
+    let columns = [
+        [a.su.dot(d), e1.dot(a.su), zero, zero],
+        [a.sv.dot(d), e1.dot(a.sv), zero, zero],
+        [zero, zero, b.su.dot(d), e2.dot(b.su)],
+        [zero, zero, b.sv.dot(d), e2.dot(b.sv)],
+    ];
+    Value {
+        f,
+        columns,
+        centres: [c, c],
+        radii: [d1, d2],
     }
 }
 
@@ -1310,7 +1349,7 @@ pub(super) fn crossing_feet(
             let g = m1 - m2;
             w / g.dot(g).sqrt()
         }
-        SizeAt::Setbacks(..) => Ivl::whole(),
+        SizeAt::Setbacks(..) | SizeAt::Chords(..) => Ivl::whole(),
     };
     let c = p1 + m1 * r;
     let out = CrossingFeet {

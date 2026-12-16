@@ -376,6 +376,7 @@ mod thread_end;
 mod threaded_rim;
 mod tight_on_wall_edge;
 mod tiny_arc_chamfer;
+mod toilet_rim_chamfer;
 mod too_large;
 mod torus_ball_corner;
 mod torus_corner;
