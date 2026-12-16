@@ -1450,15 +1450,7 @@ impl fmt::Display for InsertError {
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend was stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
-            Self::BreaksThrough(b) => match b.fit() {
-                Some(fit) => write!(
-                    f,
-                    "{} breaks through the wall behind it; the largest radius that fits is {} mm",
-                    b.by(),
-                    fit.mm()
-                ),
-                None => write!(f, "{} breaks through the wall behind it", b.by()),
-            },
+            Self::BreaksThrough(b) => write!(f, "{} breaks through the wall behind it", b.by()),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the size asked along the edge is too large; it builds up to {fits} mm \
