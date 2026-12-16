@@ -130030,6 +130030,19 @@ Hand-back lines:
 - Tests (scx-make `revolve_runs`): `an_uncapped_revolve_keeps_a_two_arc_run_as_two_walls` (half disc of two quarter arcs, with and without a join mark, two frames: 5 faces, arcs two walls; `revolve_sheet` 4 faces), `an_uncapped_revolve_turns_a_spline_of_two_cubics_as_one_wall` (joins honoured: one wall, as the solid's; none: two).
 - Cost: no op change for existing entries. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4608 slice 1 as built (12-16, area-sc911-bool-2): a touch beside a lying edge is on that edge
+
+**What failed.** SolidCraft gate 911, group G12, the debossed band: a cylinder with a stadium debossed 0.2 and chamfered 0.2 (and 0.2 less 1e-12), cut by a revolved band whose outer wall lies on the cylinder's. The chamfer's NURBS edges rise to `6e-8` under the band at the rim, with no vertex there. scx refused the cut as `NonManifold`, where the pin builds one solid of volume 0.4219.
+
+**Cause.** In stage 2 the chamfer edge's tangent hit on the band face was a contact of that edge alone. It sat inside the lying piece of the rim edge, which lies on the same band face within coincidence. `cells::touches` then found the touch Near a kept piece's boundary with no vertex there. The pin classifies such a point against its own body's topology: `IIREdgeBrep` gives an `Edge` class when the point is within the edge's tolerance, and the edge is split there.
+
+**Port.** `contact::touches_on_lying` runs after `unnamed_crossings`. For each tangent edge-face contact, it takes a certified foot (`edge_foot`) on every stage-2 span of the same side on that face, other edges only. A foot within coincidence and inside the span adds a touching contact of that edge with the face. Stage 3 merges it with the hit, so the rim is cut at the touch. The record builds under Prove and Sample: 12 faces, one shell, volume 0.42185983, contract Proved.
+
+**Not ported.** `collapse_proved_coincident_two_edge_faces` (post-boolean sliver collapse) is not needed for this case. Its ledger row stays unmapped.
+
+**Open.** A constructed pocket (round wall over a cylindrical floor, pinched under the rim) still fails. Base refuses it as `NonManifold`. With the port, the wall face's loop does not wind once (`Winds`), and the call is refused as a NURBS imprint at the rim. The test `pocket_pinched_at_rim` holds that case, ignored, as the follow-up PF4701 (L).
+
+- retries: none. sampled: the new foot's `owed` (NurbsEdgeFoot on curved NURBS edges) marks the contact as owed. pin-shape: none. solidcore bugs: none. slow-downs: one pass over the tangent contacts only; see the hand-back.
 ## sc911-surfb port slice 1 as built (12-16, area-sc911-surfb-1): boundary surfaces refuse missing curves first, and cornered curves (PF4615)
 
 **Pin route.** `solidcore-ops` `network::boundary_surface` builds the network (`nurbs::network`) before it reads the built face for flat corners, so curves that miss are refused as `Miss` ("don't meet") even where a flat corner would also be found. Its `fit_direction` breaks at a curve joint turning by more than `TANGENT_TOL` (0.0175 rad); a joint not at a crossing that its fit cannot meet within the fit tolerance refuses the network as `NotFitted`, naming the curve's `sharpest_joint` (point and angle).
