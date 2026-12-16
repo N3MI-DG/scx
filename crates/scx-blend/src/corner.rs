@@ -4330,10 +4330,14 @@ fn join_read(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> bool {
         .zip(chain.leaves())
         .filter(|(run, _)| run.edge() == e)
         .all(|(run, read)| {
-            run.ends().iter().enumerate().all(|(j, rail)| {
-                !matches!(rail.get(end), Some(TraceEnd::Boundary { .. }))
-                    || read.iter().any(|l| l.rail() == j && l.end() == end)
-            })
+            // row PF4846: the first link at a Join across a sharp side edge ends on its own
+            // section where its rail crosses that edge, read by the trace itself
+            // (`Run::joined_feet`, row PF4403), not by the plan's crossings
+            run.joined_feet(at).is_some()
+                || run.ends().iter().enumerate().all(|(j, rail)| {
+                    !matches!(rail.get(end), Some(TraceEnd::Boundary { .. }))
+                        || read.iter().any(|l| l.rail() == j && l.end() == end)
+                })
         })
 }
 

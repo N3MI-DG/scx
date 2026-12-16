@@ -133007,3 +133007,29 @@ Route evaluation: scx had no route of its own at either site (a refusal), so eac
   7.45G (Prove; the side turns, the second replacement is refused too). The parted pin's refusals are unchanged
   (8.34G, 7.20G). The seam pin at -0.2 is 4.8x the pin under Sample; most of the work is interval boxes of the
   traced section against its surfaces (`Arcs::cos_sin_at`, `eval_over`, `gap::on_arcs`), not the new code.
+
+## PF4846 as built (12-16, area-chain-dir-1): a creased chain's blend does not depend on its direction
+
+The chain through a plate's creased top edges takes its direction from the first asked edge, and at each Join
+across a sharp side edge the shared section is the first link's (`trace` cuts, `join_plane`; the pin's
+`calc_join_section` takes geoms[0] the same way). Drawing the plate's outline the other way round flips the
+line rim and so the chain: three `creased_side_edges` groups then failed on the extrude-order branch (PF4826).
+Reproduced on main by `plate_drawn(.., back)`; the three tests now run both ways.
+
+- **Short rail closed on itself** (two creases, r 1, short arc s 3e-5): arcs->line, the short arc's rail between
+  its two Join sections is 1.99e-5 long and the reach 2.0e-5, so `vertex_within`'s other-old-vertex clause
+  (PF2120) took its end for its start's new vertex: a zero-length closed edge, `VertexNotManifold`. Fix: the
+  rail's last end is never merged into its own first vertex when the rail stays within reach of its start
+  (`Insert::vertex_within`'s `apart`); PF2120's rim round, which leaves the reach, still closes.
+- **Smooth End refused at the chain's start** (two creases, r 1, R 1000 convex s .03): `join_read` asked the plan's
+  crossings for the first link's rail ends at the Join, but that link ends on its own section, read by the trace
+  (`Run::joined_feet`, PF4403); it now counts as read, and the smooth cap (BL10) builds.
+- **Pin** (22d4cd3e4c, same plates both ways and both ask orders): builds all four ways on two creases and the
+  convex chain (one blend face for the G1 chain, 9 faces against scx's 11); chain r .3 n 3 builds three ways and is
+  `NotSolidBecause(Invalid)` drawn forward with the asks reversed.
+- **Left** (follow-up row): drawn the other way, chain r .3 n 3 and n 5 and r 1 alt are Full-clean but for
+  `SsiRefused` undecided items (size ~6e-6, the shared-section corner); r .3 n 2 s .03 refuses a torus/plane SSI.
+  These cases run one way only in `a_chain_of_short_walls_shares_the_bound_along_it` (`both` false).
+- **Cost:** two curve points per rail end on a written rail, one `joined_feet` look-up per smooth End; not measured.
+
+retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-shape: none. forgone: none.
