@@ -133880,3 +133880,34 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
 - SolidCraft [131]: the vertex the test wants is where the junction's slit (not an operand of the flat's union) meets the arc. The flat's DXF now splits its outline at the slits' ends (adapter, swap-time doc "sc-911 G1"), green on the fork.
 - Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
 - sampled: none. retries: none. pin-shape: none.
+
+## PF4997 / PF4702 as built (12-16)
+
+SolidCraft test `cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim` ([68]): after
+PF4608 the band less the sleeve builds 12 faces, 1 shell, volume 0.42186, contract proved,
+under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
+
+- Cause. SolidCraft plans the validity check's coarse mesh with `scx_tess::display_plan` under
+  `Proofs::Prove`. That plan leaves the pocket's four NURBS arc walls out, as
+  `Defect(Refinement)`.
+  - Each wall is a crescent between the rim and the chamfer edge. It is 9e-4 wide at the
+    straight walls and closes tangentially at the arc's apex.
+  - The rim's segment from the apex to the first point where the strip is a zone wide is kept
+    whole (`curved::unresolved`). That segment is 0.186 long, and its chord dips 0.0087 into a
+    strip at most 1.2e-4 wide.
+  - `side_folds` finds that the side folds, but the side is not cuttable. The centroids added
+    each round therefore fall onto the rim (v shrinks threefold a round), until the 32 rounds
+    end.
+- The pin. Its validity check counts faces on its mesher's plan, which is sampled. scx's
+  counterpart is the plan under Defer or Sample, and that plan meshes all 12 faces.
+- What was done.
+  - The [68] fix is an adapter item: the coarse plan of the validity check is made under the
+    sampled plan, as the pin's is.
+  - The proved plan's refusal is PF5048 (tier L).
+- Test (PF4702). `scx-boolean` `band_less_debossed_sleeve`, on the two operands SolidCraft
+  hands the boolean, saved as records in `tests/data/pf4702`:
+  - 12 faces, one solid, one shell, volume in SolidCraft's bounds, contract proved, under
+    Prove and Sample;
+  - the coarse plan whole under Defer and Sample;
+  - the proved plan whole, ignored until PF5048.
+- Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
