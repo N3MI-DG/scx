@@ -227,6 +227,67 @@ fn cylinder_to_a_larger_radius() {
     }
 }
 
+/// The pin's `a_cylinder_given_a_wider_cylinder_with_its_seam_turned_is_built_on_its_own_parameters`
+/// (#28437): the wall given a coaxial cylinder of radius 7.5 whose seam is turned 1 rad about
+/// the axis builds the wider cylinder, `pi 7.5^2 10`.
+#[test]
+fn cylinder_to_a_larger_radius_with_its_seam_turned() {
+    let m = cylinder();
+    let turned = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(scx_num::fmath::cos(1.0), scx_num::fmath::sin(1.0), 0.0),
+    )
+    .unwrap();
+    let wall = Surface::Cylinder(Cylinder::new(turned, mm(7.5), Sense::Forward).unwrap());
+    let done = replace(&m.body, &[(m.faces.wall, wall)]).unwrap();
+    close(vol(&done.body), PI * 7.5 * 7.5 * 10.0);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// The pin's `a_hole_wall_given_a_coaxial_cylinder_of_another_radius_is_built_on_its_own_parameters`
+/// (#28437): a 10 x 10 x 2 plate with a hole of radius 2 at (5, 5), its wall (a full turn,
+/// facing the axis) given the coaxial cylinder of radius 3 or 1.5, is the plate less the new
+/// hole, `200 - 2 pi r^2`.
+#[test]
+fn a_hole_wall_to_another_radius() {
+    let doc = Document::default();
+    let plate = scx_make::block(
+        &frame_at(0.0, 1.0),
+        [mm(10.0), mm(10.0), mm(2.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let axis = Frame::new(
+        Point3::new(5.0, 5.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = scx_make::cylinder(&axis, mm(2.0), mm(4.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let holed = with_cx(|cx| {
+        scx_boolean::boolean(&plate, &hole, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let (wall, sense) = holed
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some((f.id(), c.sense())),
+            _ => None,
+        })
+        .unwrap();
+    for r in [3.0, 1.5] {
+        let given = Surface::Cylinder(Cylinder::new(axis, mm(r), sense).unwrap());
+        let done = replace(&holed, &[(wall, given)]).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        close(vol(&done.body), 200.0 - 2.0 * PI * r * r);
+        assert_eq!(class(&done.body), Class::Solid, "{r}");
+    }
+}
+
 #[test]
 fn cylinder_cap_moved() {
     let m = cylinder();

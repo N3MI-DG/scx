@@ -139,8 +139,11 @@ fn a_round_whose_section_reaches_a_slot_in_its_end_face_is_refused_past_the_clos
             panic!("r = {r}: not refused as breaking through");
         };
         assert!(matches!(b.by(), Breaker::Round { edge: e, ask: 0 } if e == edge));
-        let got = b.fit().expect("a closed-form fit").mm();
+        let got = b.opens().expect("a closed-form fit").mm();
         assert!((got - fit).abs() < 1e-9, "fit {got}");
+        // named less the pin's fit margin, a thousand zones (row PF4725)
+        let named = b.fit().expect("a named fit").mm();
+        assert!((got - named - 1000.0 * 1e-5).abs() < 1e-12, "named {named}");
         let at = b.at();
         assert!(at.x > 18.0 - 1e-9 && at.x < 20.0 + 1e-9, "{at:?}");
         assert_eq!(InsertError::BreaksThrough(b).name(), "blend_breaks_through");

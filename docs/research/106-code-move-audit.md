@@ -907,3 +907,14 @@ No clean rate exists. If a line-for-line logic port runs at 1-3k pin LOC per bui
 ## Update 12-16: SolidCraft round 23 (gate 938)
 
 Failing: 190 (187 failed, 3 timed out), down from 217 at gates 911/928. Pin column: 182 pass, 1 fail, 7 n/a. The class split above was taken at 911; the 938 list is coord-side (not re-classed here).
+
+## Update 12-16: blend solvers re-scoped by measurement (PF4724)
+
+The "median 2.1x" behind the blend solvers' move (Per-area calls, row 1) came from a survey that counted the harness's
+Full check. Op only (perf-scan-2, 705 fillet groups, instructions:u), scx's Sample arm takes 0.78e12 and the pin
+2.97e12 in all; scx's Prove arm 1.66e12. Only 3 blend-trace cases are over 2x the pin under Sample. The move is therefore
+no wholesale port of the solvers. PF4724 keeps two kinds of work, each a port of the pin's route at the one site
+concerned, never layered on scx's: (a) those 3 cases; (b) the cases the opt-in Sample census (PF4740, CI job
+`sample-census`) finds refused or worse under Sample where the pin builds. The first such bucket found by a sweep, a
+convex turn whose shallower round stands on a torus wall (PF4741), was a missing side-face kind in `turn::runs_on`:
+the pin marches every side face, and scx now does too.

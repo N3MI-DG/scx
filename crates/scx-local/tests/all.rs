@@ -19,6 +19,7 @@ mod fans;
 mod junction;
 mod mate;
 mod move_faces;
+mod net_check;
 mod net_edit;
 mod net_edit_plane;
 mod outcome;

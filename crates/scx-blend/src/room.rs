@@ -62,10 +62,14 @@
 //! is cut once the arc reaches inside it, `|C(r) - c| = r - rho`. The ball's centre runs
 //! straight out of the edge, `C(r) = E + r d` with `d = (m0 + m1) / (1 + m0.m1)` from the two
 //! planes' normals toward the ball, so each is a quadratic in `r` and its larger root is the
-//! size at which the arc reaches that obstacle. [`BreaksThrough::fit`] is the least such
+//! size at which the arc reaches that obstacle. [`BreaksThrough::opens`] is the least such
 //! root under the asked radius when every crossed face is a plane parallel or square to the
 //! spine or such a cylinder: every size below it keeps clear of every obstacle found. Any
-//! other crossed face, size or section gives no fit (`None`), not a guess.
+//! other crossed face, size or section gives no fit (`None`), not a guess. The bound is open
+//! (at it the arc touches the obstacle), so the size named, [`BreaksThrough::fit`], is that
+//! root less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies of the round's
+//! rails; the pin's `refuse_blends_breaking_through`, which notes the size its
+//! `creation_band_breaks_through` finds less `fit_margin`, row PF4725).
 //!
 //! **Pairs across a partner round** (row `NP1`): a new face and a face it shares no vertex
 //! with, where a face of the same pass shares an edge with each (a turn's round, the other
@@ -133,6 +137,7 @@ pub struct BreaksThrough {
     by: Breaker,
     at: Point3,
     depth: Length,
+    opens: Option<Length>,
     fit: Option<Length>,
 }
 
@@ -166,6 +171,14 @@ impl BreaksThrough {
     /// The radius at which the round reaches the cavity, where it has a closed form (module
     /// docs): every smaller radius keeps clear of what it crosses. `None` where no closed
     /// form is claimed.
+    #[must_use]
+    pub const fn opens(&self) -> Option<Length> {
+        self.opens
+    }
+
+    /// The largest radius named as fitting: [`Self::opens`] less the pin's fit margin
+    /// ([`crate::plan::FIT_MARGIN`] accuracies of the round's rails, module docs), since the
+    /// bound is open. `None` where no closed form is claimed.
     #[must_use]
     pub const fn fit(&self) -> Option<Length> {
         self.fit
@@ -520,15 +533,24 @@ pub(crate) fn breaks(
             }
         })
         .collect();
-    let fit = made
+    let opens = made
         .iter()
         .find(|m| m.face() == face)
         .and_then(|m| fit(out, m, &across));
+    // the pin's `fit_margin`: a thousand of the rounded edge's tolerances, here its rails'
+    let margin = || {
+        out.face(face).map_or(0.0, |f| {
+            f.uses()
+                .map(|u| crate::chain::accuracy(out, u.edge()))
+                .fold(out.resolution().zone().mm(), f64::max)
+        }) * crate::plan::FIT_MARGIN
+    };
     Err(InsertError::BreaksThrough(Box::new(BreaksThrough {
         by,
         at,
         depth: Length::from_mm(depth),
-        fit: fit.map(Length::from_mm),
+        opens: opens.map(Length::from_mm),
+        fit: opens.map(|o| Length::from_mm((o - margin()).max(0.0))),
     })))
 }
 

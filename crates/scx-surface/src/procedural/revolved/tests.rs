@@ -169,7 +169,7 @@ fn an_offset_past_every_centre_of_curvature_collapses_everywhere() {
     let r = whole(&oblate, -12.5, 1e-7).unwrap();
     assert!((12.0 - 1e-9..12.5).contains(&r), "{r}");
     // A surface that is no revolution has no such collapse.
-    let plane = Surface::Plane(crate::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(crate::Plane::new(Frame::WORLD));
     assert_eq!(whole(&plane, -1.0, 1e-7), None);
 }
 
@@ -791,5 +791,124 @@ fn deferring_the_meridian_fit_moves_no_refusal() {
             matches!(e, RevolvedError::Collapses { .. }),
             "{proofs:?}: {e:?}"
         );
+    }
+}
+
+/// Row PF4546: a circle's arcs turned about the axis offset to the torus itself
+/// (`RevolvedOffset::torus`), its sense the offset's side: a ring torus's outer half moved
+/// out and in is the ring torus of tube `2 + d` about the same circle of radius 10, every
+/// point of the offset on it; a barrel's arc, whose circle's centre lies across the axis
+/// (the tube reaching it, a spindle), keeps the revolution only.
+#[test]
+fn a_circle_generator_offsets_to_its_torus() {
+    let ring = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [10.0, 0.0, -2.0],
+            [12.0, 0.0, -2.0],
+            [12.0, 0.0, 0.0],
+            [12.0, 0.0, 2.0],
+            [10.0, 0.0, 2.0],
+        ],
+        Some(vec![1.0, H, 1.0, H, 1.0]),
+    )
+    .unwrap();
+    let s = revolution(&ring);
+    for d in [0.5, -1.5] {
+        let off = offset(&s, d).unwrap().unwrap();
+        let t = off.torus.expect("a ring torus");
+        assert_eq!((t.major().mm(), t.sense()), (10.0, Sense::Forward), "d {d}");
+        assert!((t.minor().mm() - (2.0 + d)).abs() <= 1e-12, "d {d}");
+        for u in samples() {
+            for v in samples() {
+                let p = off.surface.point(Point2::new(u, v));
+                let rho = (p.x * p.x + p.y * p.y).sqrt();
+                let gap = (scx_num::fmath::hypot(rho - 10.0, p.z) - (2.0 + d)).abs();
+                assert!(gap <= off.bound + 1e-9, "d {d} at ({u}, {v}): {gap:e}");
+            }
+        }
+    }
+    let (c, z0) = (-10.0, 13.4);
+    let sin = 13.4 / 24.0;
+    let cos = (1.0 - sin * sin).sqrt();
+    let end = c + 24.0 * cos;
+    let barrel = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [end, 0.0, 0.0],
+            [c + 24.0 / cos, 0.0, z0],
+            [end, 0.0, 2.0 * z0],
+        ],
+        Some(vec![1.0, cos, 1.0]),
+    )
+    .unwrap();
+    let off = offset(&revolution(&barrel), 3.0).unwrap().unwrap();
+    assert_eq!(off.meridian.degree(), 2, "the concentric arc");
+    assert_eq!(off.torus, None, "a spindle keeps the revolution");
+}
+
+/// Row PF4546: a generator that is arcs of one circle offsets to the concentric arcs, the net
+/// scaled about the centre with its weights and knots kept (the pin's torus to torus): a
+/// barrel's arc (centre across the axis, one segment) moved in and out, and a ring torus's
+/// outer half (two quarters) moved out. Each point at `v` is the generator's at `v` moved
+/// along its radius by `d`, within the reading's bound.
+#[test]
+fn a_circle_generator_offsets_to_the_concentric_arc() {
+    let (c, z0) = (-10.0, 13.4);
+    let sin = 13.4 / 24.0;
+    let cos = (1.0 - sin * sin).sqrt();
+    let end = c + 24.0 * cos;
+    let barrel = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [end, 0.0, 0.0],
+            [c + 24.0 / cos, 0.0, z0],
+            [end, 0.0, 2.0 * z0],
+        ],
+        Some(vec![1.0, cos, 1.0]),
+    )
+    .unwrap();
+    let ring = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [10.0, 0.0, -2.0],
+            [12.0, 0.0, -2.0],
+            [12.0, 0.0, 0.0],
+            [12.0, 0.0, 2.0],
+            [10.0, 0.0, 2.0],
+        ],
+        Some(vec![1.0, H, 1.0, H, 1.0]),
+    )
+    .unwrap();
+    // (generator, centre, radius, offsets): the barrel's normal points out of its circle.
+    let cases = [
+        (
+            &barrel,
+            Point3::new(c, 0.0, z0),
+            24.0,
+            vec![-5.5, -11.0, 3.0],
+        ),
+        (&ring, Point3::new(10.0, 0.0, 0.0), 2.0, vec![0.5, 1.5]),
+    ];
+    for (g, centre, r, ds) in cases {
+        let s = revolution(g);
+        for d in ds {
+            let off = offset(&s, d).unwrap().unwrap();
+            let m = &off.meridian;
+            assert_eq!(m.degree(), 2, "d {d}: fitted, not the concentric arc");
+            assert_eq!(m.knot_vector(), g.knot_vector());
+            assert_eq!(m.weights(), g.weights());
+            // the reading's gap: rounding of the net's size, far inside any fit's aim
+            assert!(off.bound <= 1e-9 * 40.0, "d {d}: {}", off.bound);
+            for v in samples() {
+                let p = Point3::from_array(g.point_over(v, Approach::Above));
+                let want = centre + (p - centre) * ((r + d) / r);
+                let got = Point3::from_array(m.point_over(v, Approach::Above));
+                assert!(
+                    (got - want).length() <= off.bound + 1e-12,
+                    "d {d} at {v}: {got:?} vs {want:?}"
+                );
+            }
+        }
     }
 }

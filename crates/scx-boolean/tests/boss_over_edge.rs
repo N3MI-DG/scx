@@ -140,3 +140,70 @@ fn every_overhang_within_the_contact_tolerance_touches() {
         assert_eq!(body.faces().count(), 8, "over {over:e}");
     }
 }
+
+/// A boss r `r`, `hb` high, its seam `seam` rad off +X, on a block 60 x 40 x 25 scaled by
+/// `scale` (the block about the origin in x and y), its foot circle past the block's +X side
+/// by `over`.
+fn union_scaled(scale: f64, r: f64, hb: f64, seam: f64, over: f64) -> Done<NoItems> {
+    let doc = Document::default();
+    let (x, y, z) = (60.0 * scale, 40.0 * scale, 25.0 * scale);
+    let b = block(
+        &turned([-x / 2.0, -y / 2.0, 0.0], 0.0),
+        [x, y, z].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let c = cylinder(
+        &turned([x / 2.0 - r + over, 0.0, z], seam),
+        Length::from_mm(r),
+        Length::from_mm(hb),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(&b, &c, BooleanOp::Union, &mut cx).unwrap()
+}
+
+/// The pin's `a_boss_overhanging_a_block_edge_by_the_tolerance_sum_is_valid` (#30393, its
+/// #30012): a boss r 5, 10 high, seam at 0.6131 rad, overhanging a block's edge by the pin's
+/// tolerance sum (2e-5) and up to 1e-12 past it, at full size and a hundredth of it, is one
+/// valid solid whose volume is the block's and the boss's. The pin refused those past 2e-5
+/// ("Face has Coincident Edges", its sampled test reading the sliver's gap within tolerance)
+/// and now keeps the sliver (9 faces); at 1.5e-5 it drops it (8). scx keeps every sliver at
+/// or past the resolution (Brett's 12-10 sub-resolution ruling; 9 faces at each).
+#[test]
+fn a_boss_overhanging_a_block_edge_by_the_tolerance_sum_is_valid() {
+    for scale in [1.0_f64, 0.01] {
+        let (r, hb) = (5.0 * scale, 10.0 * scale);
+        let want = 60.0 * 40.0 * 25.0 * (scale * scale * scale) + PI * r * r * hb;
+        for over in [1.5e-5, 2e-5, 2e-5 + 1e-14, 2e-5 + 1e-13, 2e-5 + 1e-12] {
+            let label = format!("{scale} {over:e}");
+            let done = union_scaled(scale, r, hb, 0.6131, over);
+            passes(&done.body, &label);
+            assert_eq!(done.body.faces().count(), 9, "{label}");
+            let v = volume(&done.body);
+            assert!((v - want).abs() <= 1e-9 * want, "{label}: {v} {want}");
+        }
+    }
+}
+
+/// The pin's `a_boss_overhanging_a_block_edge_resolves_its_bottom_sliver` (#30393): a boss
+/// r 5, 10 high (its seam on +X) over a block's edge by -2e-5 to 1e-4 joins as one valid solid
+/// whose volume is the two added (they touch only at the top face). The boss's seam lies on
+/// the apex of its overhang here; the union stops on a defect (`LooseSpan` on the boss's
+/// first edge) where the pin builds.
+#[test]
+#[ignore = "PF4757: the union stops on Defect(LooseSpan) with the boss's seam on the overhang's apex; the pin builds"]
+fn a_boss_overhanging_a_block_edge_resolves_its_bottom_sliver() {
+    let want = 60000.0 + 250.0 * PI;
+    for over in [2e-5, -2e-5, 0.0, 1e-5, 3e-5, 5e-5, 1e-4] {
+        let label = format!("{over:e}");
+        let done = union_scaled(1.0, 5.0, 10.0, 0.0, over);
+        passes(&done.body, &label);
+        let v = volume(&done.body);
+        assert!((v - want).abs() <= 1e-9 * want, "{label}: {v} {want}");
+    }
+}

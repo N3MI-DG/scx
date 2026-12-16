@@ -2486,3 +2486,76 @@ fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
         assert!(f.bound <= 2e-5, "{d}: {f:?}");
     }
 }
+
+/// Half a cone round its apex: the face between two rulings half a turn apart, its base
+/// arc and its apex's collapsed edge. The pole pass runs half a turn, which rounds to a whole
+/// period either way ([`f64::round`] of a half): where its side of the pole's line was read
+/// the other way round, the loop wound by a whole turn and the pass was made a point, which
+/// left the loop open by half a turn at the apex (a hole drilled at a cone's apex,
+/// SolidCraft's apex hole beside another body's face). Each half, either way round, closes
+/// in uv with the pole pass half a turn.
+#[test]
+fn half_a_cone_round_its_apex_closes_with_a_half_turn_pole_pass() {
+    let doc = doc();
+    let c = Cone::new(Frame::WORLD, mm(5.0), -fmath::atan(0.5), FWD).unwrap();
+    let apex = c.pole().point;
+    let cone = Surface::Cone(c);
+    let period = cone.domain().u.period().unwrap();
+    let base = Curve::Circle(Circle::new(Frame::WORLD, mm(5.0), FWD).unwrap());
+    for from in [FRAC_PI_2, 1.5 * core::f64::consts::PI] {
+        let (mut d, _) = solid();
+        let to = from + core::f64::consts::PI;
+        let (pa, pb) = (base.point(from), base.point(to));
+        let (va, v1, v2) = (vertex(&mut d, apex), vertex(&mut d, pa), vertex(&mut d, pb));
+        let pole = d
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [va, va]))
+            .unwrap();
+        let down = edge(
+            &mut d,
+            Curve::Line(Line::new(apex, pa - apex).unwrap()),
+            span(0.0, 1.0),
+            [va, v1],
+        );
+        let arc = edge(&mut d, base.clone(), span(from, to), [v1, v2]);
+        let up = edge(
+            &mut d,
+            Curve::Line(Line::new(apex, pb - apex).unwrap()),
+            span(0.0, 1.0),
+            [va, v2],
+        );
+        let ways = [
+            vec![(pole, FWD), (down, FWD), (arc, FWD), (up, REV)],
+            vec![(up, FWD), (arc, REV), (down, REV), (pole, REV)],
+        ];
+        for lp in ways {
+            let records = d
+                .exact_loops(&cone, core::slice::from_ref(&lp), &doc)
+                .unwrap_or_else(|e| panic!("from {from}: {e:?}"));
+            let uses = &records[0].uses;
+            let ends: Vec<[Point2; 2]> = uses
+                .iter()
+                .map(|u| match &u.geom {
+                    UseGeom::Pcurve { curve, interval } => {
+                        let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                        if u.sense == FWD { [a, b] } else { [b, a] }
+                    }
+                    UseGeom::Point(p) => [*p, *p],
+                })
+                .collect();
+            for (k, e) in ends.iter().enumerate() {
+                let next = ends[(k + 1) % ends.len()][0];
+                assert!(
+                    (e[1] - next).length() <= 1e-9,
+                    "from {from} {lp:?}: use {k} ends at {:?}, the next starts at {next:?}",
+                    e[1]
+                );
+            }
+            let at = uses.iter().position(|u| u.edge == pole).unwrap();
+            let turn = (ends[at][1] - ends[at][0]).x.abs();
+            assert!(
+                (turn - 0.5 * period).abs() <= 1e-12,
+                "from {from}: pole turns {turn}"
+            );
+        }
+    }
+}

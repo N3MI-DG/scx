@@ -11,12 +11,13 @@ use std::sync::Arc;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
+use scx_num::vector3d::Point3;
 
 use crate::body::{BodyCells, FaceTree, Seed};
 use crate::draft::Draft;
 use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
 use crate::op::{Removed, owing};
-use crate::record::{EdgeAdj, EdgeGeom, FaceRecord, ShellRecord};
+use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
 use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Vertex};
@@ -427,6 +428,42 @@ impl Brep {
     #[must_use]
     pub fn bounding_box(&self) -> Option<Extent3d> {
         self.cells.boxes(&self.t, self.resolution).body()
+    }
+
+    /// The points a body's size is read from: its vertices, and each edge's curve at a quarter,
+    /// a half and three quarters of its interval (a collapsed edge adds none), finite ones only.
+    /// The pin's measure of a body (SolidCraft's `span_of` on solidcore, `mesher::size::extent`
+    /// in its mesher): three points along a closed edge keep a cylinder or a sphere, whose
+    /// vertices can all sit on one seam, as wide as it is.
+    #[must_use]
+    pub fn span_points(&self) -> Vec<Point3> {
+        let mut points: Vec<Point3> = self.vertices().map(Vertex::point).collect();
+        for e in self.edges() {
+            if let EdgeShape::Curve { curve, interval } = e.shape() {
+                let (t0, t1) = (interval.min(), interval.max());
+                points.extend((1..4).map(|i| curve.point(t0 + (t1 - t0) * f64::from(i) / 4.0)));
+            }
+        }
+        points.retain(|p| p.is_finite());
+        points
+    }
+
+    /// The body's size (mm): the diagonal of the axis box of [`Brep::span_points`], as the pin
+    /// measures a body for its tolerances (a display mesh's chord is a thousandth of it). Not
+    /// [`Brep::bounding_box`]'s, which holds every face grown by its accuracy and so is larger
+    /// (a circle's box is its control net's). Zero for a body with no point.
+    #[must_use]
+    pub fn span(&self) -> f64 {
+        let points = self.span_points();
+        let Some(first) = points.first() else {
+            return 0.0;
+        };
+        let (mut lo, mut hi) = (*first, *first);
+        for p in &points {
+            lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+        (hi - lo).length()
     }
 
     /// The faces whose box ([`Face::bounding_box`]) meets `b`, and every face with no box,
