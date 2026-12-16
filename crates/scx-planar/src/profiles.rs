@@ -193,6 +193,8 @@ pub fn find_profiles(
             geo: edge.geo.reversed(),
             faces: edge.faces.clone(),
             srcs: Vec::new(),
+            curves: Vec::new(),
+            chord: false,
         });
     }
     let near = SAMPLED_NEAR * tol;
@@ -579,7 +581,11 @@ pub(crate) fn exact_loop_on(
         }
     }
     let leads = match glue {
-        Some(reach) => glue_vertices(&mut items, zone, reach),
+        Some(reach) => {
+            let mut leads = glue_vertices(&mut items, zone, reach);
+            moved_ends(&items, reach, &mut leads);
+            leads
+        }
         None => Vec::new(),
     };
     let mut out = Vec::with_capacity(items.len());
@@ -712,6 +718,51 @@ fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>
         }
     }
     leads
+}
+
+/// Each run of `items` ending at its curve's end where the plain segment next to it starts
+/// (or ends) off that end, within `reach`: carried there ([`Lead`]), where no other lead
+/// carries that end. A chorded curve's vertex read onto a line of the other operand moves to
+/// its foot there (PF4970, `boolean::read_lines`), as the pin's glued vertex moves; the
+/// curve, put back exact, ends at its own vertex, and is carried over a short part to the
+/// moved one.
+fn moved_ends(items: &[Item], reach: f64, leads: &mut [[Option<Lead>; 2]]) {
+    let m = items.len();
+    if m < 2 {
+        return;
+    }
+    for i in 0..m {
+        let j = (i + 1) % m;
+        match (items.get(i), items.get(j)) {
+            (Some(&Item::Run(r)), Some(&Item::Plain(p))) if at_end(r.b) => {
+                let (v, to) = (at(&r.seg, r.b), p.start());
+                if v != to
+                    && dist(v, to) <= reach
+                    && let Some([_, end @ None]) = leads.get_mut(i)
+                {
+                    *end = Some(Lead {
+                        to,
+                        seg: p,
+                        at: 0.0,
+                    });
+                }
+            }
+            (Some(&Item::Plain(p)), Some(&Item::Run(t))) if at_end(t.a) => {
+                let (v, to) = (at(&t.seg, t.a), p.end());
+                if v != to
+                    && dist(v, to) <= reach
+                    && let Some([start @ None, _]) = leads.get_mut(j)
+                {
+                    *start = Some(Lead {
+                        to,
+                        seg: p,
+                        at: 1.0,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// How far apart, in zones, a run and the curve it is carried to are where the part carried
@@ -1260,6 +1311,8 @@ fn edges_of(groups: &[Vec<Sub>]) -> Vec<Kept> {
                 geo: rep.geo,
                 faces: Pair { a, b: Vec::new() },
                 srcs: Vec::new(),
+                curves: Vec::new(),
+                chord: false,
             })
         })
         .collect()
