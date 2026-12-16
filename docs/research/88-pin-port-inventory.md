@@ -129878,6 +129878,12 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - Tests: scx-make `extrude_sheet::a_circle_of_two_half_arcs_extruded_open_joined_is_one_tube`, `extrude_sheet::an_open_half_circle_of_two_arcs_and_a_line_joined_is_two_walls`, `drawn_profiles::a_lobed_profile_extruded_with_its_arcs_joined_sweeps_one_wall_per_circle_run` (each also checks the as-given entry keeps a wall per arc).
 - Cost: the as-given entries are unchanged (one extra branch per ring). The joined entries do one `join_circle_runs` walk per loop or chain.
 - sampled: none. retries: none. slow-downs: none (not measured: no op changes on the as-given entries). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4611 slice 1 as built (12-06, area-sc911-blendmisc-1): picks by points pass over collapsed edges
+
+- `scx_bodyq::pick_points::pick_by_points` drops edges of `EdgeShape::Collapsed` (a cone's apex, a pole) from the nearest row before the tie rule runs. The pin's ops `pick::edges` measures no distance to such an edge, and SolidCraft's blend picks (`blend_smlib::resolve`) measure none to its mesh polyline of no segment, so neither picks one or counts it as a tie. Before, a blend pick at a drill point's apex reached `sharp_first` with the collapsed edge and refused `Collapsed`; now it takes the seam, as the pin does, and the blend then refuses or builds as the pin's does.
+- Test: `scx-bodyq/tests/pick_by_points.rs` `a_pick_at_a_cone_s_apex_takes_the_seam_not_the_collapsed_edge` (default rule and the blend rule).
+- Cost: one filter over the candidate row per pick; no retry, nothing sampled.
+- G15 findings that are not kernel gaps: the arc-corner fillet volumes (removed 67.0503 by exact volume on both kernels, to 1e-9) differ only in mesh volume; the grazing cut at diameter 15.10 builds a closed valid body on scx (846.063 mm3, between the 15.09 and 15.11 volumes, which match the pin's to 1e-12) where the pin's check reports a curve cusp; the hole-callout start-face check reads its ray side from a mesh triangle (adapter).
 
 ## PF4602 slice 1 as built (12-15, area-sc911-sketch-1): sketch projection keeps the pin's exact kinds
 
