@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-cadir-model"
-description = "solidcorex layer 0: the neutral CAD model's data types and entity keys (plain data, string ids, carriers by kind), with no dependencies, so an application can write and read a model without linking the kernel"
+description = "solidcorex layer 0: the neutral CAD model's data types and entity keys and its JSON form (plain data, string ids, carriers by kind), with no dependencies, so an application can write and read a model without linking the kernel"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -10,7 +10,7 @@ publish.workspace = true
 
 # Standard library only (PF1645): the reader and writer stay in scx-cadir, which re-exports
 # every type here, so a non-scx kernel adapter can name `Model` without scx-step and the crates
-# below it.
+# below it. Its JSON form (`json`, PF4968) is written and read here with std alone.
 [dependencies]
 
 [lints]

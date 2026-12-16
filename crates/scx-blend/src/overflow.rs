@@ -2268,15 +2268,23 @@ impl At<'_> {
             )
             .map_err(|_| RollWhy::NotExact)
         );
-        let Some(round @ ExactRound::Torus(tor)) = blend.exact() else {
+        // a ring torus, or a spindle torus's apple band (row `PF4988`: the ball's centre
+        // circle nearer the axis than the ball, the pin's torus of major radius under its
+        // minor, as a disc's rim rounded past both its wall and the axis's reach)
+        let Some(round) = blend.exact() else {
             return Ok(Err(RollWhy::NotExact));
         };
-        let (rho_t, z_t) = rz(tor.frame().origin());
+        let (frame_t, major_t, minor_t) = match &round {
+            ExactRound::Torus(t) => (*t.frame(), t.major().mm(), t.minor().mm()),
+            ExactRound::Spindle(k) => (*k.frame(), k.major().mm(), k.minor().mm()),
+            _ => return Ok(Err(RollWhy::NotExact)),
+        };
+        let (rho_t, z_t) = rz(frame_t.origin());
         if !(rho_t <= tol
             && (z_t - z_c).abs() <= tol
-            && Vec3::from(tor.frame().z()).cross(a).length() <= 1e-9
-            && (tor.major().mm() - rho_c).abs() <= tol
-            && (tor.minor().mm() - rr).abs() <= tol)
+            && Vec3::from(frame_t.z()).cross(a).length() <= 1e-9
+            && (major_t - rho_c).abs() <= tol
+            && (minor_t - rr).abs() <= tol)
         {
             return Ok(Err(RollWhy::NotExact));
         }

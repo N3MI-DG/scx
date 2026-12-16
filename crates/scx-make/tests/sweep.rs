@@ -26,7 +26,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
     LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
-    sweep,
+    comes_back_turned, sweep, sweep_open,
 };
 
 /// The plain sweep: no law.
@@ -39,7 +39,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Polycurve, Region, Segment};
 use scx_surface::Surface;
 use scx_testkit::bodies::check::{Tolerance, violations};
 use scx_testkit::profile::Seg;
@@ -1692,10 +1692,13 @@ fn refuses_an_arc_past_a_turn() {
     );
 }
 
+/// Out of its plane, a closed polyline brings the frame back turned (here by 60 degrees: a
+/// square's corners would match again only at 90), which the exact walls refuse. PF4922: the
+/// turn is read up front ([`comes_back_turned`]), so `scx_paths::sweep_point_path` takes such
+/// a loop on its skin instead, which spreads the turn along it (scx-paths
+/// `a_closed_polyline_that_turns_the_profile_is_skinned`: the square's area times the length).
 #[test]
 fn refuses_a_closed_path_that_turns_the_profile() {
-    // Out of its plane, a closed polyline brings the frame back turned (here by 60
-    // degrees: a square's corners would match again only at 90).
     let pieces = polyline(&[
         Point3::ORIGIN,
         p3(0.0, 0.0, 10.0),
@@ -1707,6 +1710,117 @@ fn refuses_a_closed_path_that_turns_the_profile() {
     assert!(
         matches!(e, MakeError::Refused(Refusal::ClosedTurned { .. })),
         "{e:?}"
+    );
+    let res = doc().resolution();
+    assert!(comes_back_turned(
+        &path(&pieces),
+        &PLAIN,
+        &plain(),
+        fmath::hypot(0.5, 0.5),
+        res
+    ));
+}
+
+/// The pin's `rounded_loop` (solidcore-sweep `sweep/segments.rs` tests): legs `(direction,
+/// length)` from the origin, each line followed by a quarter arc of radius `r` onto the next
+/// leg's direction.
+fn rounded_loop(legs: &[(Vec3, f64)], r: f64) -> Vec<Piece> {
+    let mut at = Point3::ORIGIN;
+    let mut out = Vec::new();
+    for (i, &(d, leg)) in legs.iter().enumerate() {
+        let (next, _) = legs[(i + 1) % legs.len()];
+        let end = at + d * leg;
+        out.push(line(at, end));
+        let centre = end + next * r;
+        out.push(Piece::Arc {
+            centre,
+            axis: d.cross(next).normalized().unwrap(),
+            start: end,
+            angle: FRAC_PI_2,
+        });
+        at = centre + d * r;
+    }
+    out
+}
+
+/// The pin's `a_closed_path_whose_frame_comes_back_turned_is_refused` (a6b0e4fa843, the
+/// #30761 review), PF4922: legs +x 6, +y 4, +z 4, +y 4, -z 4, -y 2, -x 6 and -y 6, rounded
+/// with radius 1, close smoothly without crossing, and bring the frame back with its y and z
+/// axes turned half a turn. The exact walls refuse the loop before building any wall, as a
+/// solid and as a sheet (`Refusal::ClosedTurned`; the pin's segments sweep refuses it as
+/// invalid input), and [`comes_back_turned`] says so up front, so `scx_paths` skins it (as
+/// the pin's curve sweep then builds it). A rounded square in `z = 0`, whose turns add up to
+/// a whole turn about `z`, brings the frame back and sweeps Pappus' solid.
+#[test]
+fn a_closed_loop_whose_frame_comes_back_turned_is_refused() {
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let twisted = rounded_loop(
+        &[
+            (x, 6.0),
+            (y, 4.0),
+            (z, 4.0),
+            (y, 4.0),
+            (-z, 4.0),
+            (-y, 2.0),
+            (-x, 6.0),
+            (-y, 6.0),
+        ],
+        1.0,
+    );
+    // the pin's profile: the rectangle 0 <= y <= 0.5, |z| <= 0.15 in the plane x = 0
+    let start = Frame::new(Point3::ORIGIN, x, y).unwrap();
+    let rect = polygon(&[[0.0, -0.15], [0.5, -0.15], [0.5, 0.15], [0.0, 0.15]]);
+    let res = doc().resolution();
+    let reach = fmath::hypot(0.5, 0.15);
+    assert!(comes_back_turned(
+        &path(&twisted),
+        &PLAIN,
+        &start,
+        reach,
+        res
+    ));
+    let e = refusal(&[rect], &start, &twisted);
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::ClosedTurned { .. })),
+        "{e:?}"
+    );
+    let chain = Polycurve::new(
+        vec![Segment::line(
+            Point2::new(0.0, -0.15),
+            Point2::new(0.5, 0.15),
+        )],
+        res,
+    )
+    .unwrap();
+    let e = sweep_open(
+        &chain,
+        &start,
+        &path(&twisted),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::ClosedTurned { .. })),
+        "{e:?}"
+    );
+    let flat = rounded_loop(&[(x, 4.0), (y, 4.0), (-x, 4.0), (-y, 4.0)], 1.0);
+    assert!(!comes_back_turned(&path(&flat), &PLAIN, &start, reach, res));
+    let centred = square(0.4);
+    let m = sweep(
+        &region(&[centred]),
+        &start,
+        &path(&flat),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let got = measure_to(&m.body, 1e-9).unwrap();
+    assert_within(
+        got.volume,
+        got.error.volume,
+        0.16 * (16.0 + 2.0 * PI),
+        "flat loop",
     );
 }
 

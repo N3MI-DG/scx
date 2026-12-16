@@ -300,6 +300,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
+- [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
 
 ## Wrong solids
 
@@ -563,7 +564,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: the same solid for every `s` (528.3185307 before the chamfer), so the same chamfer. A chamfer's sizes become fixed offsets at one wedge per chain (research 80, `BL54a`), so its truth is the unsplit rim's: the pin's own body with the seam at a ridge end (`s` = 0 or 180), 501.910445313506.
 - solidcore (ba1011fe0d, probe): the wedge is read at each edge's parameter middle and the chain takes the narrowest, so the seam's vertex moves it: 508.578126 at `s` = 30 or 150, 507.374545 at 60 or 120, 506.609530 at 75 or 105, 506.019328 at 85 or 95, 505.697201 at 90, 501.910445 at 0 or 180 (1.3% apart); at 10, 170, -10 and within 2 of the ridge it refuses. The rim is one rational quadratic split at the seam, so the middles are not the angular ones: 14.468 and 104.468 degrees at `s` = 30.
 - scx: the same rule, on an exact ellipse whose parameter is the angle, so the middles are 15 and 105 degrees: 508.539069 at 30 (-7.7e-5 from the pin), 507.272174 at 60 (-2.0e-4, and Full check undecided). Read at the pin's middle points instead, scx gives the pin's bodies to 9e-9 (508.578121533, 507.374543075, Full-clean): the gap is the curves' parametrisation, not the wedge code.
-- Evidence: research 88, "PF2953 (a) as found".
+- scx since row PF2971 (12-16): the wedge is read once per split run (links that only a seam's vertex parts), at the run's middle, so every seam off the ridge ends gives the seam-free body: 26 seams from 30 to 150 and -60 to -95 within 4e-8 of 501.910445, Full-clean (90 and -90 within 3.4e-11). The pin's per-link answers stay as above (pin 22d4cd3e4c: 508.578126 at 30, 505.697201 at 90, 505.697234 at 90.0005). Still refused in scx: 0 and 180 (`Corner Turn`, row PF4882; the pin builds the seam-free body there), and 10, 170, -10 and within 2 of the ridge (the pin refuses too).
+- Second input, the pin's own test (`open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`, SolidCraft #21938): a shaft of radius 5 less the plane x = 3 + z tan 8 degrees; the flat's side edge runs up from the bottom cap to the peak at x = 5 and back, and the cylinder's seam at x = 5 splits it at the peak. The faces' normals part by 8 degrees at the peak and by 27.7 at the pieces' middles. The pin (22d4cd3e4c, probe) builds an equal chamfer up to 0.977417 there (2079.133556, valid) and names that fit, read at the pieces' middles. Turn the cylinder's seam off the edge (90 or 180 degrees about z, the same solid) and the pin refuses every chamfer from 0.28 up: fits 0.209 at 90, 0.278 or 0 at 180; 0.2776 itself is refused at 90 and built at 0. So the 0.28 to 0.977 chamfers are the seam's, not the solid's. scx since PF2971 reads the split edge as one run at its middle, the peak: fit 0.2776403 (the round's fit 3.9704 times tan 4 degrees), which rolls the same ball as the pin's 0.977 at the middles' wedge (the round's fit), so it builds the pin's body, 2079.133556, in the test's budget (2079.478140 with the seam at the peak or turned off it, alike within 1.2e-10, Full-clean, in four times that budget, where the run on past the net's open end goes further); 0.5 up refused with the seam anywhere. A closed chain that is one split run (a ring split only by seams, as a sphere's and a cylinder's intersection loop) keeps its links' own readings and the pin's closed-chain rules.
+- Third input, carried (row PF2971 slice 4, 12-16): a run whose ends are tangent ends, the pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds` (two pipes of radius 10 crossing square, the z pipe's seam at +x splitting the half ellipse in z = x at its middle (10, 0, 10)). The wedge is 90 degrees at the middle and 120 at the pieces' middles, so the pin adds `(2/3) r (d tan 60)²` = 20 d² (5, 20, 80 at 0.5, 1, 2); with each pipe turned 90 degrees about its own axis (the same solid) it adds `(20/3) d²` (1.6667, 6.6667, 26.6667, pin probe), the run read at its middle. scx keeps the pin's per-piece reading for every run with a tangent end, and so carries this seam dependence: read at the run's middle, `14283-chamfer-tangent-bore-edges#3` (the same shape, the wedge 70.53 at the run's middle, 141.56 at the pieces') stalls at its tangent end, while the case's analytic truth (740832.7227191) is the per-piece body, which the pin and scx build. The run-middle reading of tangent-ended runs is row PF2971's follow-up.
+- Evidence: research 88, "PF2953 (a) as found" and "PF2971 as built".
 - Seen: current pin.
 
 ### `blend-end-wall-by-order-round-the-vertex`
@@ -4231,4 +4235,40 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 100 against 90 builds 90 slivers, 7.644e-5 (PF4874; the ten within the section tolerance are one edge with `b`'s, as the pin's whole-edge rule reads them); 128 against 120 is still undecided (PF4874 slice 2).
 - Row: none for the pin's refusal (no scx work beyond PF4874).
 - Evidence: research 88, "PF4874 as built (12-16, area-chorded-bool-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `closed-polyline-turned-frame-refused`
+
+**A square swept by the plain (Follow) frame round a closed polyline that does not lie in a plane, whose frame comes back turned, is refused by the pin; the tube exists.**
+
+- Input: scx-make's `refuses_a_closed_path_that_turns_the_profile` path through scx-paths: the closed polyline (0,0,0), (0,0,10), (10,0,10), (0,10,0), back to the start (corners throughout, closing on one), a 1 mm square about the path's start square to it.
+- Truth: a valid solid whose every section square to a run is the square, mitred at the corners: volume = area x length = 30 + 10 sqrt 3 = 47.3205 (a mitre loses on one side what it gains on the other, the centroid on the path).
+- solidcore (pin 22d4cd3e4c, release probe, `sweep_placed`, Follow, capped): refuses, `Status(1001)`. Its exact closed segments sweep takes only smooth loops; its curve sweep refuses the cornered loop.
+- scx: builds on the skin (each run mitred, the closing turn of 60 degrees spread along the loop), `Solid`, Sampled `Owed::PathSkin`, volume within 1e-3 of the truth (scx-paths `a_closed_polyline_that_turns_the_profile_is_skinned`).
+- Row: none (no scx work; PF4922 built it).
+- Evidence: research 88, "PF4922 as built (12-16, area-closed-sweep-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `open-arc-round-past-its-wall-status-1001`
+
+**solidcore refuses a round on an open top arc whose ball is taller than the wall below the arc, where the round run whole about the arc's axis and cut by the faces that end the arc is a valid solid.**
+
+- Input: SolidCraft's `circle_bite` (row PF4981): a disc r 50, z 0..20, less an r 10 cylinder centred at (49.47097334849989, -7.254157149663473); a round of 22 on the top rim's arc between the bite's corners.
+- Truth: the wall too short for the ball, the ball tangent to the top and through the bottom rim (the pin's outline rule for closed rims) has its centre at rho 50 - sqrt(480), z -2, so the round leaves the top at rho 28.09 and meets the bottom plane at its rim (rho 50), the wall gone. Run whole about the axis and cut by the bite's wall, the solid is the disc of revolution less the bite's part of it: 126673.163685949 by a closed form for the disc and tanh-sinh quadrature over the bite (checked against the lens's closed form to 3e-13).
+- solidcore (pin v0.64): `Status(1001)`; its outline route (`fillet_outline`) takes only closed circle rims.
+- scx: builds 4 faces (top, torus major 28.09 minor 22, the bite's wall, bottom), Full-check clean, the volume to 1e-9 (PF4981, `outline.rs`, open arcs turned whole); radii 20.5 to 25 build at their derived volumes.
+- Row: none for the pin's refusal (PF4981 is the scx work).
+- Evidence: research 88, "PF4981 and PF4988 as built (12-16, area-circle-bite-1)".
+- Seen: pin v0.64.
+
+### `planar-boolean-keeps-a-vertex-between-arcs-of-one-circle`
+
+**solidcore's planar boolean keeps a vertex where its answer runs from one operand's arc onto another arc of the same circle, though no other edge of the answer meets that point: the outline has two arcs where a user sees one.**
+
+- Input: the union of two panels side by side along x = 50, each with a quarter of a round notch (centre (50, -20), r 5) cut from its far corner; also the same with a bump, a disc with the half disc on its circle, a plate less a circle drawn as two arcs (scx-planar `tests/arc_joins.rs`, `region_boolean.rs`), and SolidCraft sc-911 [131]'s flat union of two flange panels.
+- Truth: the outline is the plate less a half disc; at (50, -15) only the two arcs meet, which lie on one circle and continue each other, so the boundary there is one arc (45, -20) to (55, -20); same area either way (400 - 12.5 pi).
+- solidcore (pin 22d4cd3e4c, probe of `prism::planar_regions_boolean`): `laallll`, two quarter arcs meeting at (50, -15); the disc with a half disc gives two half arcs; the plate less the two-arc circle three arcs. Its brep join (`vertex::is_topological_vertex`) joins edges other than lines only at one parameter of one curve, and each operand arc holds its own curve.
+- scx: one arc in each case (pieces of one curve join by shape where nothing else of the answer meets them; Brett 12-16 on decision D2, PF4958).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4958 as built (12-16, area-arc-join-1)".
 - Seen: pin 22d4cd3e4c.

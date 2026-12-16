@@ -11,6 +11,9 @@
 //! hostile. scx-cadir's reader checks each one and refuses with a typed cause; the model stays a
 //! value a test can write directly.
 //!
+//! [`json`] writes a model as JSON text and reads it back, the same value bit for bit (PF4968),
+//! so an application can keep or send a model without a serialisation of its own.
+//!
 //! The crate is the standard library only, so a kernel adapter that is not scx can write and
 //! read a model without linking scx's kernel crates. scx-cadir (the reader and writer)
 //! re-exports everything here, so its paths (`scx_cadir::Model`, `scx_cadir::key::key`) are
@@ -19,6 +22,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod geometry;
+pub mod json;
 pub mod key;
 pub mod model;
 
