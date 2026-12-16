@@ -130979,3 +130979,12 @@ Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and 
 PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4768 as built (12-16)
+
+**Case.** SolidCraft's `thin_round_corner_patches_mesh_every_face_at_every_quality_and_refinement` (the PF3866 body: cylinder r 29.786 h 10 less a box 54.8 x 45.6 x 10 at z 11, its pocket floor rounded r 0.5) panicked "Ultra step 4: no display" at SolidCraft gate 948.
+
+**Cause.** SolidCraft gives up on a refinement step whose sampled display (`display_plan` under `Proofs::Defer`) errs or takes past its 5 s budget; the pin's SolidCraft has no budget there. Ultra's fourth step (chord 0.000736, angle 0.0305 rad, body size 117.805 as SolidCraft measures it) is the costliest. On main every step of the ladder meshes every face, none lenient, under Defer and Sample; Ultra step 4 costs scx 20.8G instructions:u (test profile, debug assertions on, as SolidCraft builds scx; 1.56 s on one core) against the pin's 7.6G (0.65 s, release) at the same tolerance. That margin is crossed under SolidCraft's loaded parallel test run. The cost belongs to the display-mesh port (PF4723); no scx code changes here.
+
+**Tests.** New `tess_corner_patches::solidcrafts_display_ladder_meshes_every_face_at_every_refinement`: SolidCraft's whole ladder (4 qualities x 5 steps) under Defer, and Ultra step 4 under Sample too, every face meshed, none lenient. No pin test to port (the pin's display has no such ladder test).
+
+- mapping: none (no pin function ported). retries: none. slow-downs: none (test only). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
