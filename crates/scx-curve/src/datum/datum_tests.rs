@@ -542,6 +542,30 @@ fn a_spline_doubling_back_on_its_line_is_not_straight() {
     );
 }
 
+/// PF4739: an edge on one side of a closed rectangle profile (the loft's side edge, whose
+/// curve is the whole profile) is straight over its own interval, though the whole curve is
+/// not. The degree-1 corners at 1, 2, 3 are knots, so the side's piece is exact.
+#[test]
+fn a_side_of_a_rectangle_profile_is_straight_over_its_interval() {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).expect("knots");
+    let corners = vec![
+        [-20.0, -15.0, 6.0],
+        [20.0, -15.0, 6.0],
+        [20.0, 15.0, 6.0],
+        [-20.0, 15.0, 6.0],
+        [-20.0, -15.0, 6.0],
+    ];
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(k, corners, None).expect("a profile"),
+    ));
+    let side = line_of(&c, ext(1.0, 2.0), &tol()).expect("the side is straight");
+    assert!(side.direction.y > 1.0 - 1e-12, "{side:?}");
+    assert_eq!(
+        line_of(&c, ext(0.5, 1.5), &tol()),
+        Err(DatumError::NotStraight)
+    );
+}
+
 /// The pin's `a_plane_along_a_circle_read_through_ops_faces_out` (#26950): a plane along a
 /// path whose directions are read from the curve itself, as a design's edge path is. A
 /// quarter of the way round a circle of radius 10 in XY, anticlockwise, the plane faces out

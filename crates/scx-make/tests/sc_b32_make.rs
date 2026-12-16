@@ -184,3 +184,70 @@ fn frames_read_a_plane_and_a_cylinder_wall() {
         );
     }
 }
+
+/// The pin's `a_reflected_torus_keeps_its_radii_and_domains` (#33002): a torus of 40 and 12
+/// about (10, 0, 4) mirrored in the plane x = 0 is a torus of the same radii about
+/// (-10, 0, 4) on every face, its vertices the mirror images (the pin also holds each face's
+/// uv domain, which scx's face does not carry), clean under the full check,
+/// and of volume `2 pi^2 40 12^2`. (The pin's mirrored spindle-torus patch has no twin: scx's
+/// maker refuses a spindle torus.)
+#[test]
+fn a_mirrored_torus_keeps_its_radii() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::math::Affine;
+    let doc = Document::default();
+    let ring = torus(
+        &Frame::new(
+            Point3::new(10.0, 0.0, 4.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(40.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let before: Vec<Point3> = ring
+        .vertices()
+        .map(|v| {
+            let p = v.point();
+            Point3::new(-p.x, p.y, p.z)
+        })
+        .collect();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let mut d = ring.edit();
+    d.transform(&mirror, &doc).unwrap();
+    let image = d.finish(&doc).unwrap().0;
+    let after: Vec<Point3> = image.vertices().map(scx_brep::Vertex::point).collect();
+    assert_eq!(before.len(), after.len());
+    for (p, q) in before.iter().zip(&after) {
+        assert!(p.distance(*q) < 1e-9, "{p:?} {q:?}");
+    }
+    assert_eq!(ring.faces().count(), image.faces().count());
+    for f in image.faces() {
+        let Surface::Torus(t) = &f.record().surface else {
+            panic!("{:?}", f.record().surface)
+        };
+        assert!((t.major().mm() - 40.0).abs() < 1e-9 && (t.minor().mm() - 12.0).abs() < 1e-9);
+        let o = t.frame().origin();
+        assert!(o.distance(Point3::new(-10.0, 0.0, 4.0)) < 1e-9, "{o:?}");
+    }
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&image, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    let v = scx_mass::volume(
+        &image,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = 2.0 * core::f64::consts::PI * core::f64::consts::PI * 40.0 * 12.0 * 12.0;
+    assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+}

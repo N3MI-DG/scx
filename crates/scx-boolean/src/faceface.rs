@@ -5402,6 +5402,22 @@ fn edge_dips(
                 if matches!((fc.surface(), e), (Surface::Plane(_), Curve::Circle(_))) {
                     continue;
                 }
+                // PF4072 (the coordinator's 12-16 G25 ruling): a circle whose plane supports
+                // the face's solid touches it at the point alone, exactly: no lens.
+                let capture = ops.capture();
+                if supported_dip(fc, e, q.at, capture).is_some_and(|b| {
+                    b <= crate::points::own_accuracies(
+                        ops,
+                        side.other(),
+                        ed,
+                        None,
+                        fc,
+                        q.at,
+                        capture,
+                    )
+                }) {
+                    break 'sides;
+                }
                 let Some(over) =
                     dip_stretch(fc, side, e, interval, tq, ops.capture(), budget, stop)?
                 else {
@@ -5464,6 +5480,67 @@ fn edge_dips(
         }
     }
     Ok(dips)
+}
+
+/// PF4072: how far, at most, the circle `e` reaches into the solid of `face` (a cylinder or a
+/// sphere whose solid is its inside) within `length` of the touch `at`, read from the
+/// circle's plane alone, in mm, enclosed in intervals; `None` for other curves and surfaces,
+/// or where the solid is not the inside. The inside of a cylinder or a sphere is convex: a
+/// plane leaves it wholly on one side of its distance `h` from the axis (the centre), so a
+/// curve in that plane reaches in at most `r - h`. Where the plane's normal leans `d` (its
+/// cosine with the axis) off square to the axis, the plane comes nearer the axis by
+/// `d / sqrt(1 - d^2)` for each unit along it, `d L / sqrt(1 - d^2)` within `L` of the touch
+/// (`h` read at the touch moved into the plane). A countersink's rim circle in the plane
+/// tangent to a r1000 cylinder's side (SolidCraft's countersunk hole on a plane tangent to a
+/// cylinder at eps 0, sc-911 G25 [77]) touches the side at two points and nowhere else, its
+/// bound `1.1e-13`; [`dip_stretch`] read the foot's rounding there as a dip (proved to
+/// `4.8e-12` over `2.2e-5` of the rim, past the operands' own `3.2e-12`) and the build removed
+/// a lens at each touch.
+// perf: per tangent edge touch of a circle on a cylinder or a sphere, a few interval dot
+// products and one square root, where [`dip_stretch`]'s walk and [`dip_depth`]'s gap searches
+// no longer run for a supported touch.
+fn supported_dip(face: Face<'_>, e: &Curve, at: Point3, length: f64) -> Option<f64> {
+    let Curve::Circle(c) = e else {
+        return None;
+    };
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let m = c.frame().z().as_vec().map(Ivl::from);
+    let centre = c.frame().origin().map(Ivl::from);
+    // the touch moved into the circle's plane
+    let p = at.map(Ivl::from);
+    let rise = dot(p - centre, m);
+    let on = p - m.map(|x| x * rise);
+    let (depth, sense) = match face.surface() {
+        Surface::Cylinder(k) => {
+            let a = k.frame().z().as_vec().map(Ivl::from);
+            let o = k.frame().origin().map(Ivl::from);
+            let lean = dot(m, a);
+            let w = m - a.map(|x| x * lean);
+            let wl = dot(w, w).sqrt();
+            if !wl.is_positive() {
+                return None;
+            }
+            let h = Ivl::from(dot(on - o, w).mig()) / wl;
+            let slack = Ivl::from(lean.mag()) * Ivl::from(length) / wl;
+            (Ivl::from(k.radius().mm()) - h + slack, k.sense())
+        }
+        Surface::Sphere(k) => {
+            let o = k.frame().origin().map(Ivl::from);
+            let h = Ivl::from(dot(on - o, m).mig());
+            (Ivl::from(k.radius().mm()) - h, k.sense())
+        }
+        _ => return None,
+    };
+    // Front is along the surface's normal, outward for a forward surface.
+    let (inside, outside) = match sense {
+        scx_num::frame::Sense::Forward => (FaceSide::Back, FaceSide::Front),
+        scx_num::frame::Sense::Reversed => (FaceSide::Front, FaceSide::Back),
+    };
+    let solid = |s: FaceSide| face.shell(s).region().is_solid();
+    if !solid(inside) || solid(outside) {
+        return None;
+    }
+    Some(depth.hi.max(0.0)).filter(|b| b.is_finite())
 }
 
 /// The stretch of the curve `e` (its edge's `interval`) about `tq` over which it stands past

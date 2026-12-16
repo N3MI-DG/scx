@@ -1514,6 +1514,60 @@ fn closed_form_errors(
         .collect()
 }
 
+/// The smallest sine of the angle between `edge` of `side` and the other side's edge each
+/// member of `at` lies on, at the members' parameters (PF4072): how far along the edge a
+/// crossing of the two moves within their tubes, per unit of the tubes' width. 1 where a
+/// member lies on a face or a vertex (no such stretch is read), where the members lie on
+/// different edges (not one pair of curves), where a tangent is not
+/// defined, and where the two curves run along each other to the contacts' reach over the
+/// edge's size (they cross nowhere; as [`closed_form_errors`] reads them).
+fn crossing_sine(ops: Operands<'_>, (side, edge): (Side, EdgeId), at: &Crossings) -> f64 {
+    let curve_of = |s: Side, e: EdgeId| -> Option<&Curve> {
+        match &ops.of(s).edge(e)?.geometry().shape {
+            EdgeShape::Curve { curve, .. } => Some(curve),
+            EdgeShape::Collapsed => None,
+        }
+    };
+    let Some(curve) = curve_of(side, edge) else {
+        return 1.0;
+    };
+    let size = ops
+        .of(side)
+        .edge(edge)
+        .and_then(scx_brep::Edge::bounding_box)
+        .map_or(0.0, |b| {
+            let d = b.size();
+            d.x.max(d.y).max(d.z)
+        });
+    let reach = at.iter().map(|&(_, _, _, r, _)| r).fold(0.0, f64::max);
+    let unit = |c: &Curve, t: f64| {
+        let d = c.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
+        let n = d.length();
+        (n > 0.0).then(|| d / n)
+    };
+    let mut least = 1.0_f64;
+    let mut pair = None;
+    for &(_, _, on, _, t) in at {
+        let On::Edge { edge: g, t: tg } = on else {
+            return 1.0;
+        };
+        // One pair of curves: every member on the same edge of the other side.
+        if *pair.get_or_insert(g) != g {
+            return 1.0;
+        }
+        let Some(sine) = curve_of(side.other(), g)
+            .and_then(|gc| Some(unit(curve, t)?.cross(unit(gc, tg)?).length()))
+        else {
+            return 1.0;
+        };
+        if sine * size <= reach {
+            return 1.0;
+        }
+        least = least.min(sine);
+    }
+    least
+}
+
 /// The edges two crossings of which (no tangent contact) one component `group` holds, each
 /// with the place they merge to (the members' mean), where the piece between them is removed:
 /// the two members farthest apart on the edge stand past the edge's own recorded accuracy,
@@ -1634,12 +1688,22 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             e.sort_by(|a, b| b.total_cmp(a));
             e.iter().take(2).sum::<f64>()
         };
+        // PF4072: the accuracies are the widths of the two curves' tubes across them; where
+        // every member crosses an edge of the other side, two crossings of one pair of
+        // curves stand within the tubes' crossing, which runs along the edge their sum over
+        // the sine of the curves' angle ([`crossing_sine`]): a crest helix crossing a hole's
+        // rim on the cylinder they both lie on (a modelled thread into a bore, the rim
+        // fitted to `4.7e-7`, the two crossings `5.5e-7` apart) is one place.
         // Within those accuracies, the rounding and the solvers' zero the crossings are one
         // exact place: nothing is removed. Silence is decided in 3D, never by parameter (the
         // coordinator's 12-13 PF3679 ruling): on a fast-parameter edge crossings whose
         // parameters agree to the numeric zero can stand microns apart, and that piece is
         // gone with a warning.
-        if spread <= mine + theirs + rounding + zero {
+        // perf: the angles are read only where the tubes' width alone would remove a piece.
+        let one_place = |tubes: f64| spread <= tubes + rounding + zero;
+        if one_place(mine + theirs)
+            || one_place((mine + theirs) / crossing_sine(ops, (side, edge), &at))
+        {
             continue;
         }
         out.push(Shortened {

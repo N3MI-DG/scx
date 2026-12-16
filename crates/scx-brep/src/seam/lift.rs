@@ -41,12 +41,15 @@ fn meridian(c: &scx_curve::Circle, frame: &Frame, reach: f64) -> bool {
 pub(super) fn at_height(curve: &Curve, interval: Extent1d, frame: &Frame, h: f64) -> Option<f64> {
     let z = frame.z().as_vec();
     let (lo, hi) = (interval.min(), interval.max());
+    let linear = || {
+        let height = |t: f64| (curve.point(t) - frame.origin()).dot(z);
+        let (h0, h1) = (height(lo), height(hi));
+        lo + (hi - lo) * ((h - h0) / (h1 - h0))
+    };
     let s = match curve {
-        Curve::Line(_) => {
-            let height = |t: f64| (curve.point(t) - frame.origin()).dot(z);
-            let (h0, h1) = (height(lo), height(hi));
-            lo + (hi - lo) * ((h - h0) / (h1 - h0))
-        }
+        Curve::Line(_) => linear(),
+        // Row `PF4669`: a ruling kept as the net's iso line, a segment at linear speed.
+        Curve::Nurbs(n) if straight(n) => linear(),
         Curve::Circle(c) => {
             let r = c.radius().mm();
             let sign = match c.sense() {
@@ -76,6 +79,16 @@ pub(super) fn at_height(curve: &Curve, interval: Extent1d, frame: &Frame, h: f64
         _ => return None,
     };
     s.is_finite().then_some(s)
+}
+
+/// Whether `n` is a segment run at linear speed: of degree 1 on two points, with no weights
+/// or equal ones (a ruling as a net's iso line, row `PF4669`), so its height along an axis
+/// is linear in its parameter.
+fn straight(n: &scx_nurbs::NurbsCurve<3>) -> bool {
+    n.degree() == 1
+        && n.points().len() == 2
+        && n.weights()
+            .is_none_or(|w| w.windows(2).all(|p| matches!(p, [a, b] if a == b)))
 }
 
 /// A seam to move off a feature.
@@ -123,9 +136,12 @@ where
     let EdgeShape::Curve { curve, .. } = &e.shape else {
         return None;
     };
-    // a cylinder's or cone's ruling, or a sphere's meridian (row `PF39`)
+    // a cylinder's or cone's ruling, or a sphere's meridian (row `PF39`); a ruling kept as
+    // a net's straight iso line where a Boolean read the net as its cylinder or cone (row
+    // `PF4669`)
     let shaped = match (&read.surface, curve) {
         (Surface::Cylinder(_) | Surface::Cone(_), Curve::Line(_)) => true,
+        (Surface::Cylinder(_) | Surface::Cone(_), Curve::Nurbs(n)) => straight(n),
         (Surface::Sphere(_), Curve::Circle(c)) => meridian(c, frame, e.reach),
         _ => false,
     };
@@ -219,6 +235,33 @@ impl Lift {
         let (lo, hi) = (interval.min(), interval.max());
         let mut found = None;
         for a in self.arcs.iter().filter_map(|&i| read.edges.get(i)) {
+            if let EdgeShape::Curve {
+                curve: arc @ Curve::Nurbs(_),
+                interval: over,
+            } = &a.shape
+            {
+                // Row `PF4669`: an arc kept as a NURBS curve on its circle about the axis.
+                let (h, _) = super::circle_about(arc, frame, a.reach)?;
+                let s = at_height(curve, *interval, frame, h)?;
+                let p = rot.point(curve.point(s));
+                let reach = a.reach.max(e.reach);
+                let Some(t) = super::nurbs_at(arc, *over, p, reach) else {
+                    continue;
+                };
+                if found.is_some() {
+                    return None;
+                }
+                let grown = if end == 0 {
+                    Extent1d::new(s, hi)
+                } else {
+                    Extent1d::new(lo, s)
+                }?;
+                if (curve.point(grown.max()) - curve.point(grown.min())).length() <= reach {
+                    return None;
+                }
+                found = Some((Onto { arc: a.id, t }, grown));
+                continue;
+            }
             let EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 interval: over,

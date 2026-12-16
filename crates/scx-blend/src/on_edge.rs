@@ -74,12 +74,12 @@ use std::sync::Arc;
 
 use scx_bodyq::{Lies, curve_lies_on_face};
 use scx_bodyq::{PointClass, classify_point};
-use scx_boolean::{BooleanOp, Tool, boolean, split};
+use scx_boolean::{BooleanError, BooleanOp, Tool, analytic_reading, boolean, split};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1487,7 +1487,26 @@ pub(crate) fn cut_strip(
     let du: Vec3 = t.sect.frame.z().into();
     let ends = [o, o + du * t.length];
     let res = cx.doc.resolution();
-    Ok(on_end_faces(&strip, ends, t.cuts.iter().map(|(c, _)| c), res).then_some(strip))
+    // Each such end's surface, and the analytic surface the cuts' Booleans wrote it as on the
+    // strip (row `PF4669`: a NURBS end read as its cylinder), so its faces are found on either.
+    // perf: one structure test per such end, and a recognition only where a NURBS end's net
+    // has a cone's, cylinder's, plane's or sphere's structure (not measured)
+    let mut ends_by: Vec<(&Surface, Option<Surface>)> = Vec::new();
+    for (c, _) in t
+        .cuts
+        .iter()
+        .filter(|(c, _)| matches!(c.reach, Reach::Within(_)))
+    {
+        let read = match analytic_reading(&c.by, res, budget, cx.stop) {
+            Ok(r) => r,
+            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+            // not read: the strip's faces on the end cannot be told, so it is not kept
+            Err(_) => return Ok(None),
+        };
+        ends_by.push((&c.by, read));
+    }
+    Ok(on_end_faces(&strip, ends, &ends_by, res).then_some(strip))
 }
 
 /// [`cut_strip`]'s strip before its end faces are proved: whole, or in parts.
@@ -1581,8 +1600,9 @@ fn cut_strip_parts(
     )
 }
 
-/// Whether every face of `strip` on the surface of an end `cuts` reaches by its face's extent
-/// ([`Reach::Within`]) is that end's own crossing: the cut of the strip's corner along the edge
+/// Whether every face of `strip` on the surface of an end reaching by its face's extent
+/// ([`Reach::Within`]; `by`: each such end's surface and the analytic surface a Boolean writes
+/// it as, [`analytic_reading`]) is that end's own crossing: the cut of the strip's corner along the edge
 /// (`P`'s line, the edge itself) by the surface at the edge's end, so a vertex of the face is
 /// at one of `ends`, the edge's end points, within the resolution's accuracy. A face on the
 /// surface with no such vertex is a crossing elsewhere along the strip (row `PF3344`'s second
@@ -1591,10 +1611,10 @@ fn cut_strip_parts(
 /// cylinder) are not read. The crossing's face itself may leave the end face's trim (on its
 /// surface continued, where the strip stands proud of the face), so the test is the vertex,
 /// not the trim.
-fn on_end_faces<'c>(
+fn on_end_faces(
     strip: &Brep,
     ends: [Point3; 2],
-    cuts: impl Iterator<Item = &'c EndCut>,
+    by: &[(&Surface, Option<Surface>)],
     res: Resolution,
 ) -> bool {
     let tol = res.approx().mm();
@@ -1602,19 +1622,23 @@ fn on_end_faces<'c>(
         return false;
     };
     let at_end = |q: Point3| ends.iter().any(|e| (q - *e).length() <= tol);
-    cuts.filter(|c| matches!(c.reach, Reach::Within(_)))
-        .all(|c| {
-            strip
-                .faces()
-                .filter(|f| same_surface(f.surface(), &c.by, &over, res))
-                .all(|f| {
-                    face_edges(strip, f.id()).into_iter().any(|e| {
-                        strip
-                            .edge(e)
-                            .is_some_and(|x| at_end(x.start().point()) || at_end(x.end().point()))
-                    })
+    by.iter().all(|(by, read)| {
+        strip
+            .faces()
+            .filter(|f| {
+                same_surface(f.surface(), by, &over, res)
+                    || read
+                        .as_ref()
+                        .is_some_and(|r| same_surface(f.surface(), r, &over, res))
+            })
+            .all(|f| {
+                face_edges(strip, f.id()).into_iter().any(|e| {
+                    strip
+                        .edge(e)
+                        .is_some_and(|x| at_end(x.start().point()) || at_end(x.end().point()))
                 })
-        })
+            })
+    })
 }
 
 /// A part of the strip ([`cut_strip`], row `PF3344`): the ends that cut it, the span swept

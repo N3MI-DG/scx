@@ -380,6 +380,21 @@ fn written_as_nurbs(floor: Brep) -> Brep {
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
+/// PF4669: the faces of `b` (built on a floor round written as NURBS) and how many lie on
+/// the floor round's radius-20 cylinder. The blend's Boolean reads the floor round's net as
+/// its cylinder (as the pin's merge copy does) and frames it at the net's own seam; a piece
+/// of the floor the notch round's work cuts from the net before that read is not on a surface
+/// equal to it when the merge runs, so it stays a face of its own on the same cylinder: the
+/// analytic twin's 8 faces and one more, the volume the pin's. Owed: row `PF4713` (the merge to
+/// join a net with the analytic it reads as, back to the pin's 8 faces).
+fn nurbs_floor_faces(b: &Brep) -> (usize, usize) {
+    let on_floor = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-6))
+        .count();
+    (b.faces().count(), on_floor)
+}
+
 #[test]
 fn a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned() {
     // row PF3472: the floor round's cylinder written as its exact NURBS image over the
@@ -388,7 +403,8 @@ fn a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned
     // does. Its reach is read in a frame along the edge (`span_along`), the same whatever
     // the turn: on world coordinates, turned 18 degrees about z, it read too far and the
     // notch round refused `Unrolled`/`Concave`. Depth 80: the pin's volume for the
-    // cylinder (72162.395677), 8 faces, Full clean, each turn
+    // cylinder (72162.395677), 8 faces (9 since PF4669, [`nurbs_floor_faces`]), Full clean,
+    // each turn
     let (d, r, pin) = (80.0, 5.1, 72162.395677);
     for (k, t) in [
         ([0.0, 0.0, 1.0], 0.0),
@@ -400,7 +416,7 @@ fn a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned
         let floor = written_as_nurbs(round(&m.notched(d, 15.0), m.at(FLOOR_FRONT), 20.0));
         let b = round(&floor, m.at([10.0, 0.5 * d, 15.0]), r);
         full_clean(&b);
-        assert_eq!(b.faces().count(), 8, "turn {t} about {k:?}");
+        assert_eq!(nurbs_floor_faces(&b), (9, 2), "turn {t} about {k:?}");
         let v = vol(&b);
         assert!(
             (v - pin).abs() <= 1e-6,
@@ -537,7 +553,8 @@ fn a_notch_round_beside_a_nurbs_floor_round_far_from_the_origin_builds_as_at_the
     // Edge(30), site: AfterFoot })`, behind it imprint's `Piece` defect on operand 0's edge
     // 46: the far-offset rounding root of PF3516 (a root past a curve's end on a plane to
     // rounding is the end's), which this shape reaches too. The analytic twin's body, the
-    // pin's (43495.089917), 8 faces, Full clean, as at the origin
+    // pin's (43495.089917), 8 faces (9 since PF4669, [`nurbs_floor_faces`]), Full clean, as
+    // at the origin
     let (d, r, pin) = (50.0, 5.1, 43495.089917);
     for k in [[1.0, 2.0, 3.0], [0.6, 0.0, 0.8]] {
         let m = Moved {
@@ -548,7 +565,7 @@ fn a_notch_round_beside_a_nurbs_floor_round_far_from_the_origin_builds_as_at_the
         let floor = written_as_nurbs(round(&m.notched(d, 15.0), m.at(FLOOR_FRONT), 20.0));
         let b = round(&floor, m.at([10.0, 0.5 * d, 15.0]), r);
         full_clean(&b);
-        assert_eq!(b.faces().count(), 8, "about {k:?}");
+        assert_eq!(nurbs_floor_faces(&b), (9, 2), "about {k:?}");
         let v = vol(&b);
         assert!(
             (v - pin).abs() <= 1e-6,

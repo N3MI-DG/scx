@@ -12150,6 +12150,7 @@ impl Insert<'_> {
             self.fit_face(face, &new_edges)?;
         }
         let mut beside = Vec::new();
+        let mut parted = Vec::new();
         for face in along(&knots) {
             // row PF4355: two rails split at both crossings of a lens, their loops pinched
             // at the first, turn back along each other at it: one edge between the two
@@ -12159,14 +12160,14 @@ impl Insert<'_> {
                 .map(|k| k.vertex)
                 .collect();
             self.unfold(face, &mut turns, &mut beside, &mut new_edges, budget)?;
-            self.part(face, &mut beside, &mut new_edges, budget)?;
+            self.part(face, &mut beside, &mut new_edges, &mut parted, budget)?;
         }
         beside.sort_unstable();
         beside.dedup();
         for face in beside {
             self.fit_face(face, &new_edges)?;
         }
-        self.lies_on_itself(&knots, budget)?;
+        self.lies_on_itself(&knots, &parted, budget)?;
         for (id, face, (c, r), [on_blend, on_face]) in side_cuts {
             let blend = ids.get(c).and_then(|x| x.get(r)).copied();
             for (face, off) in [(blend, on_blend), (Some(face), on_face)] {
@@ -19703,12 +19704,35 @@ impl Insert<'_> {
     /// ([`LoopRecord::is_outer`]); where it does not show, or the face has other loops to share
     /// out between two pieces, the face is left as it is and refused
     /// ([`Insert::lies_on_itself`]). The pin cuts the body with the fillet B-rep
-    /// (`merge_fillet`), whose regions part the face the same way.
+    /// (`merge_fillet`), whose regions part the face the same way: every piece, so a new
+    /// piece is parted on its own bridges too (row `PF4761`: a tube's top consumed by its
+    /// outer and inner rims, swept at its inner corners, is four corner pieces joined by
+    /// three strips after the first parting, all in the new piece). Each new piece is pushed
+    /// on `parted`.
     fn part(
         &mut self,
         face: FaceId,
         beside: &mut Vec<FaceId>,
         new_edges: &mut Vec<EdgeId>,
+        parted: &mut Vec<FaceId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let mut open = vec![face];
+        while let Some(face) = open.pop() {
+            self.part_one(face, beside, new_edges, &mut open, parted, budget)?;
+        }
+        Ok(())
+    }
+
+    /// [`Insert::part`] on one face: its bridges in turn, each new piece pushed on `open` and
+    /// `parted`.
+    fn part_one(
+        &mut self,
+        face: FaceId,
+        beside: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        open: &mut Vec<FaceId>,
+        parted: &mut Vec<FaceId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         while let Some(bridge) = self.bridge(face, budget)? {
@@ -19749,6 +19773,8 @@ impl Insert<'_> {
                     ))?;
                     self.draft.derive(id, Origin::Face(face))?;
                     loops = vec![a];
+                    open.push(id);
+                    parted.push(id);
                 }
                 [Some(o), Some(h)] if o != h && bridge.in_loop == 0 => {
                     let (outer, hole) = if o { (a, b) } else { (b, a) };
@@ -19807,9 +19833,15 @@ impl Insert<'_> {
     /// where rails run together (`along` in `knots`, row `PF833`): its two sides of the stretch
     /// have nothing between them. What is left after the folds ([`Insert::unfold`]) and the
     /// partings ([`Insert::part`]): two neighbours that turn back where no edge collapsed, a
-    /// pair in two loops, or a parting whose loops' turns do not show.
-    fn lies_on_itself(&self, knots: &[Knot], budget: &mut Budget) -> Result<(), InsertError> {
-        for face in along(knots) {
+    /// pair in two loops, or a parting whose loops' turns do not show. The pieces the
+    /// partings made (`parted`) are read too.
+    fn lies_on_itself(
+        &self,
+        knots: &[Knot],
+        parted: &[FaceId],
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        for face in along(knots).into_iter().chain(parted.iter().copied()) {
             let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
                 continue;
             };

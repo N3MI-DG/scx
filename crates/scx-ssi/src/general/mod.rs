@@ -760,15 +760,31 @@ fn moved(
                 );
                 // A fitted form is sampled (a side proved planar is the field side up front, row
                 // PF2114, and never comes here).
-                if let Some(t) =
-                    algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?
-                {
-                    return Ok((t, Some(Owed::FittedForm)));
-                }
+                // A fitted form that finds nothing on a pair the survey could not part may be
+                // two patches that are one surface over a region (a patch cut from the other,
+                // its net rounded), which the pin's `CoincidenceCheck` answers before any form
+                // (PF4718). The sides' reading ([`rim_curves::trace`], which finds such a
+                // region) is asked next, and the form's empty answer stands only where that
+                // reading has none.
+                let fitted =
+                    algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?;
+                let fitted = match fitted {
+                    Some(t)
+                        if !(t.branches.is_empty()
+                            && t.touches.is_empty()
+                            && t.coincident.is_empty()) =>
+                    {
+                        return Ok((t, Some(Owed::FittedForm)));
+                    }
+                    empty => empty,
+                };
                 if let Some((t, owed)) =
                     rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
                 {
                     return Ok((t, Some(owed)));
+                }
+                if let Some(t) = fitted {
+                    return Ok((t, Some(Owed::FittedForm)));
                 }
                 if tangent
                     && let Some((t, owed)) =
