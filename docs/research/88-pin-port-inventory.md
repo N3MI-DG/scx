@@ -130286,6 +130286,26 @@ vertex):
     undecided LoopsCross where main's section mitre was clean. The pin refuses all three
     (CalcFilletIntFillet), so they are beyond the pin.
 - Wall time: Sample 8.1 s against main's 16.0 s; Prove 25.4 s against 40.6 s.
+## PF4614 sc-911 G18 tess-pole slice 1 as built (12-16)
+
+SolidCraft's `a_cones_apex_has_each_triangles_normal_on_the_gpu` refused the cone's display plan on the GPU
+(`PoleNodes { face: 0 }`). The pin's plan names a pole node only where its evaluator has no normal (a pole of
+higher order, `pole::plan_poles`); a first-order pole whose normal turns (a cone's apex) is split per triangle
+(`pole::split_turning`) and left to the shader's step inside. scx also named a split copy whose CPU shader twin
+missed the shader's 1e-3 agreement: on the test's cone (radius 10, height 20, generator knots over 20 mm) the
+step turns by 1.24e-2 at the apex, so all 70 apex copies were named. `scx_tess::plan::display_plan` now names
+only higher-order poles, as the pin; SolidCraft's own GPU bound at the apex is 3e-2.
+
+- Mapping: pin `solidcore_tess::pole::plan_poles -> scx_tess::plan::display_plan` (replaced: the mesher's order
+  per corner); `pole::turning -> scx_tess::curved::pole_normal` (order 1 limit, split per triangle).
+- Test: `scx-tess/tests/display_plan.rs::a_cone_apex_is_split_per_triangle` now also takes SolidCraft's cone and
+  asserts no pole node and the twin within 3e-2 of the mesh's limit normal at every apex copy.
+- Sampled: none. Retries: none. Slow-downs: none (one shader-twin evaluation per split pole copy removed).
+- Left in G18: `rational_sphere_pole_normals_follow_rigid_placements_on_cpu_and_gpu` is the form, not the
+  naming: unplaced the GPU pole normals are within 6e-4; placed (translation 10, 20, 30) up to 3.3e-3, from f32
+  cancellation in the placed NURBS net's derivatives at the pole. The pin draws spheres (and every analytic
+  revolution) on a revolved form with its placement kept as a separate affine (`eval::surface_plan::eval_surface`),
+  so its shader works in local coordinates. Its own row.
 
 ## sc911-outline slice 1 as built (12-16, area-sc911-outline-1): an edge of a freeform face is placed on the outline by the pin's samples (PF4680)
 

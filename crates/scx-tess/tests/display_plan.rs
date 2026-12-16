@@ -312,48 +312,67 @@ fn a_spheres_poles_are_drawn_by_the_shader() {
 }
 
 /// The plan side of the pin's `a_cone_apex_has_the_limit_normal_of_each_of_its_triangles`: a
-/// cone's apex is split per triangle at its foot (one fixed copy per way in), each copy
-/// either drawn by the shader within its agreement of the mesh's limit normal or named a
-/// `Limit` pole node; every node on the form.
+/// cone's apex is split per triangle at its foot (one fixed copy per way in), and no copy is
+/// named a pole node: the apex is of first order, so the shader draws each copy from its step
+/// inside, as the pin's plan leaves it (PF4614; SolidCraft's
+/// `a_cones_apex_has_each_triangles_normal_on_the_gpu` refused the plan for its pole nodes).
+/// The shader's normal there (its CPU twin) is within SolidCraft's GPU bound at the apex,
+/// `3e-2`, of the mesh's limit normal; every node on the form. The cone is that test's, 10 mm
+/// radius and 20 mm high, whose 20 mm generator makes the shader's step turn by about 1e-2.
 #[test]
 fn a_cone_apex_is_split_per_triangle() {
-    let body = cone(&at(), [mm(4.0), mm(0.0)], mm(10.0), &Document::default())
-        .unwrap()
-        .body;
-    let p = display(&body, 0.01);
-    on_forms("cone", &p);
-    let m = p.mesh();
-    let mut tri = 0;
-    let mut copies = 0;
-    for face in &p.faces {
-        let Some(s) = face.surface else {
-            tri += face.triangles.len();
-            continue;
-        };
-        let s = &p.surfaces[s as usize];
-        for (t, local) in face.triangles.iter().enumerate() {
-            for (c, &k) in local.iter().enumerate() {
-                let i = face.index[k as usize];
-                if face.index.iter().filter(|j| **j == i).count() < 3 {
-                    continue;
-                }
-                copies += 1;
-                assert!((k as usize) < face.fixed.len());
-                let named = face.poles.iter().any(|q| q.node == k);
-                if !named {
+    // SolidCraft's bound at the apex between its GPU normal and the CPU's.
+    const APEX: f64 = 3e-2;
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for (body, chord) in [
+        (
+            cone(&at(), [mm(4.0), mm(0.0)], mm(10.0), &Document::default())
+                .unwrap()
+                .body,
+            0.01,
+        ),
+        (
+            cone(&up, [mm(10.0), mm(0.0)], mm(20.0), &Document::default())
+                .unwrap()
+                .body,
+            0.01,
+        ),
+    ] {
+        let p = display(&body, chord);
+        on_forms("cone", &p);
+        let m = p.mesh();
+        let mut tri = 0;
+        let mut copies = 0;
+        for face in &p.faces {
+            assert!(face.poles.is_empty(), "{:?}", face.poles);
+            let Some(s) = face.surface else {
+                tri += face.triangles.len();
+                continue;
+            };
+            let s = &p.surfaces[s as usize];
+            for (t, local) in face.triangles.iter().enumerate() {
+                for (c, &k) in local.iter().enumerate() {
+                    let i = face.index[k as usize];
+                    if face.index.iter().filter(|j| **j == i).count() < 3 {
+                        continue;
+                    }
+                    copies += 1;
+                    assert!((k as usize) < face.fixed.len());
                     let n = s.shader_normal(face.uv[k as usize]).unwrap();
                     let n = if face.flip { -n } else { n };
                     let mesh_n = m.normals[tri + t][c].normalized().unwrap().as_vec();
-                    assert!(
-                        (n - mesh_n).length() <= SHADER_AGREEMENT,
-                        "{n:?} {mesh_n:?}"
-                    );
+                    assert!((n - mesh_n).length() <= APEX, "{n:?} {mesh_n:?}");
                 }
             }
+            tri += face.triangles.len();
         }
-        tri += face.triangles.len();
+        assert!(copies > 8, "{copies}");
     }
-    assert!(copies > 0);
 }
 
 /// PF2835: under `Proofs::Defer` the plan's faces are held as the sampled display mesh's (the
