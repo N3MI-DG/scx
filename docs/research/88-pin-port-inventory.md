@@ -130209,6 +130209,7 @@ Two commits on area-railed-shell-4-1 (railed-shell-3's slice, then railed-shell-
 
 **Prove follow-up (railed-shell-4, the pending-site rule, proved-sampled-porting rule 2).**
 - TraceOnFoundCurve and NodeNotCrossing have no Prove arm, so Prove takes their sampled arms too; the march's answer owes their codes (`Marched::owed`; not yet carried onto the body, PF4654).
+- Except a seed walk's first-step drop (`March::first_on_found` in `walk`), which stays Sample only: under Prove it dropped `scx-rig ops a_twisted_strip_joins_and_meets_its_turned_copy` at 89.9 degrees (loose_section; main builds it, the pin refuses it). There a seed off every found curve takes its first step onto the end of a found rim-to-rim arc where the surfaces are near tangent, a curve of its own. (The pin then traces back from that start, `trace_back`; scx skips the backward walk when the forward one is dropped. Walking it back did not save the case.)
 - The span test stays MarchCert's Sample arm (Prove certifies its spans).
 - CI of the first commit failed four Sample tests; each was read, none blessed:
   - `a_queried_sampled_march_is_the_sampled_one_left_uncompacted`, `the_room_checks_sampled_march_seeds_at_the_pins_start_points` (scx-ssi), `sampled_seeding_finds_every_curve_and_owes_the_interior_start` (survey): stalled at a step under the resolution. Cause: the used-seed step halving (a rim exit at a used seed the walk never met was halved as a no-good point). Where two curves of a crossing pair meet at one rim seed (the T pipe, perpendicular cylinders), the second arc's true end is such a seed, so every step was halved until it stalled. The halving was not the pin's (the pin halves on its span test), and the slot loft builds at 1 without it in both modes, so it is removed.
@@ -130230,9 +130231,9 @@ t 2 under Prove is beyond the pin (the pin refuses); it builds at the truth, so 
 **Costs** (instructions:u, one pinned core, release; op = the shell run minus a load-only run of the same test, 5.7 M; best of 3):
 - slot_to_circle t 1, Sample: 29.146 G; Prove: 114.915 G. The pin: 76.25 G (railed-shell-3's probe, op only). Sample is 0.38x the pin; Prove is 1.51x the pin (Prove certifies every span; the pin samples).
 - Base refused t 1 in both modes, so there is no base figure for the op. The refused cases (t 0.5 both modes, t 2 Sample) were not measured against main: not measured (the base release build sat behind the shared lane).
-- Added work: `on_found` (a nearest-span search over the runs found so far) at each walk's start and first step, now in Prove too; the span test per Sample step.
+- Added work: `on_found` (a nearest-span search over the runs found so far) at each seed start and node's first step, now in Prove too (a seed walk's first step under Sample); the span test per Sample step.
 
-- sampled: `March::on_found` / `first_on_found` / `leave_node` (TraceOnFoundCurve 255: pending, Prove runs the sampled arm); the node skip in `march` (NodeNotCrossing 57: pending, Prove runs the sampled arm); `March::span_reads` (MarchCert's Sample arm; Prove certifies).
+- sampled: `March::on_found` at seed starts and `leave_node` (TraceOnFoundCurve 255: pending, Prove runs the sampled arm); `first_on_found` in a seed walk (TraceOnFoundCurve, Sample only); the node skip in `march` (NodeNotCrossing 57: pending, Prove runs the sampled arm); `March::span_reads` (MarchCert's Sample arm; Prove certifies).
 - retries: none (the used-seed halving was removed).
 - slow-downs: Prove t 1 is 1.51x the pin (it was refused on main); the per-walk `on_found` search added to every march in both modes (the census counts are identical; per-op counts on other cases not measured).
 - solidcore bugs: none. pin-shape: none. forgone: node-slot freeing / re-targeted arrivals (railed-shell-3's option B).

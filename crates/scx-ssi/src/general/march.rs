@@ -2994,7 +2994,7 @@ impl March<'_, '_> {
     /// The march from `st` along `sign` times `n_A x n_B` until it ends (module docs), as
     /// runs cut at seams. `first` is a vertex before `st` (a node it left) with the step
     /// taken from it. `found` holds the arcs the march has made so far: a walk from a seed
-    /// whose first step lies on one of them is dropped (no runs,
+    /// whose first step lies on one of them is dropped under the sampled rule (no runs,
     /// `Owed::TraceOnFoundCurve`), as the pin drops a trace whose second point does.
     fn walk(
         &mut self,
@@ -3202,12 +3202,16 @@ impl March<'_, '_> {
                 }
                 return Err(stalled(next.p, h));
             };
-            // `Owed::TraceOnFoundCurve`'s Sample arm at a walk from a seed (row PF2941; taken
-            // under every rule while its Prove arm is pending): the pin's trace stops at its second point on a curve already found (`point_count ==
+            // `Owed::TraceOnFoundCurve`'s Sample arm at a walk from a seed (row PF2941): the
+            // pin's trace stops at its second point on a curve already found (`point_count ==
             // 0`), and a step clipped at the rim stops there only when the span's middle is
-            // on that curve too. Nothing of the walk is kept.
+            // on that curve too. Nothing of the walk is kept. Sample only: a seed off every
+            // found curve whose first step runs onto one's end where the surfaces are near
+            // tangent starts a curve of its own (the twisted strip turned 89.9 degrees, which
+            // the pin refuses and Prove builds), so Prove walks it.
             if from_seed
                 && steps == 0
+                && self.rule.samples()
                 && self.first_on_found(&st, &fr, &next, &nfr, sign, exit.is_some(), found)?
             {
                 self.sampled_owed.push(Owed::TraceOnFoundCurve);
