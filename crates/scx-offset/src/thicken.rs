@@ -811,8 +811,9 @@ fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
 /// normals up to 1.9e-3 rad apart beside the ends) leave their offsets that far apart across
 /// the edge: its image on one face's offset lies off the other's, so the edge is a crease.
 /// Within the sector it is met as a near-G1 join ([`near_tangent_meet`]); past it, as a crease
-/// bent between tangent ends (row `PF1465`). An edge without two pcurves, or whose normals
-/// are not enclosed, is read as before (smooth).
+/// bent between tangent ends (row `PF1465`). An edge without two pcurves, or with a point
+/// whose normal is not enclosed (a pole), is read as before (smooth); a piece whose normals
+/// are not enclosed over it is halved, and a crease outside the sector if it stays so.
 ///
 /// # Errors
 ///

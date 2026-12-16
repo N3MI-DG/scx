@@ -187,8 +187,10 @@ pub(crate) struct Parting {
 /// sector the same way: every point within it proved, or not. Two patches joined near G1 only
 /// (SolidCraft's Forms box: normals up to 1.9e-3 rad apart beside the ends, agreeing at the
 /// ends and middle) part between those points, where no sample need fall.
-/// `None` where a normal is not enclosed (a pole, or a surface with no enclosure of its
-/// partials).
+/// `None` where a normal is not enclosed at a point of the edge (a pole, or a surface with no
+/// enclosure of its partials); a piece whose normals are not enclosed over it is halved like
+/// one that straddles the limit, and one still not enclosed after [`PARTING_SPLITS`] halvings
+/// makes the edge a crease outside the sector (its widest unbounded).
 ///
 /// # Errors
 ///
@@ -227,18 +229,30 @@ pub(crate) fn parting(
         // Once the edge is a crease only the sector is asked.
         let limit = if out.smooth { tol } else { sector_limit };
         let m = a + 0.5 * (b - a);
-        let (Some(over), Some(mid)) = (
-            moves_apart(faces, reach, (a, b)),
-            moves_apart(faces, reach, (m, m)),
-        ) else {
+        // A point whose normal is not enclosed (a pole) leaves the edge unread, as before.
+        let Some(mid) = moves_apart(faces, reach, (m, m)) else {
             return Ok(None);
+        };
+        let halved = depth < PARTING_SPLITS && a < m && m < b;
+        // A piece whose normals are not enclosed over it (`|N|`'s enclosure reaching zero
+        // over a wide piece) is undecided: halved while it may be, else a crease not proved
+        // within the sector.
+        let Some(over) = moves_apart(faces, reach, (a, b)) else {
+            if halved {
+                queue.push_back((a, m, depth + 1));
+                queue.push_back((m, b, depth + 1));
+            } else {
+                out.smooth = false;
+                out.sector = false;
+                out.widest = f64::INFINITY;
+            }
+            continue;
         };
         let (top, past) = (over.norm().hi, mid.norm().lo);
         if top <= limit {
             out.widest = out.widest.max(top);
             continue;
         }
-        let halved = depth < PARTING_SPLITS && a < m && m < b;
         if past > limit || !halved {
             // past the zone (or not proved within it): a crease; past the sector, or not
             // proved within it: not in the sector
@@ -2003,6 +2017,57 @@ mod tests {
         let got = parting(
             (&edge, unit),
             [(&sa, &pa), (&sb, &pb)],
+            1.0,
+            1.0e-5,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(got.smooth && got.sector && got.widest <= 1.0e-5, "{got:?}");
+    }
+
+    /// A parting over an edge whose faces' normals turn so far along it that no enclosure
+    /// over the whole edge holds them off zero (CodeRabbit on PR #16): the unit cylinder about
+    /// `z` along its circle `v = 0` for half a turn, read on one face at `u` and on the other
+    /// at `u + delta` (its pcurve moved round by `delta`), so the two normals stand `delta`
+    /// apart at every point and the moves `h = 1` long part by `2 sin(delta / 2)`. The
+    /// whole edge's `|N|` is enclosed down to zero, so the edge is halved, not read smooth:
+    /// at `delta = 1e-3` it is a crease within the half-degree sector, at `delta = 0` smooth.
+    #[test]
+    fn a_parting_whose_normals_turn_round_the_edge_is_halved_not_read_smooth() {
+        use scx_curve::{Circle, Curve2, Line2};
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_surface::Cylinder;
+        let cyl = Surface::Cylinder(
+            Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let edge =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let half = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        let along =
+            |du: f64| Curve2::Line(Line2::new(Point2::new(du, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let delta = 1.0e-3_f64;
+        let (pa, pb) = (along(0.0), along(delta));
+        let got = parting(
+            (&edge, half),
+            [(&cyl, &pa), (&cyl, &pb)],
+            1.0,
+            1.0e-5,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        let exact = 2.0 * (0.5 * delta).sin();
+        assert!(!got.smooth && got.sector, "{got:?}");
+        assert!(got.widest >= 0.99 * exact, "{got:?} < {exact}");
+        let got = parting(
+            (&edge, half),
+            [(&cyl, &pa), (&cyl, &pa)],
             1.0,
             1.0e-5,
             &mut budget,
