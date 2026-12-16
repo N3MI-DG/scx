@@ -438,6 +438,117 @@ impl Triangulation {
         }
         Ok(())
     }
+
+    /// The points held, those given to `new` then each insert's, in index order.
+    #[must_use]
+    pub fn points(&self) -> &[Point2] {
+        self.t.p.get(..self.t.n as usize).unwrap_or_default()
+    }
+
+    /// Delaunay refinement of the region's triangles to the smallest angle `rule` asks, every
+    /// segment kept whole (the pin's flat fill: spade's `refine` with its constraint edges
+    /// kept and its outer faces left out, `solidcore_tess::mesher::cdt::triangulate_impl`). A
+    /// triangle of the region whose circumradius is more than `1 / (2 sin angle)` of its
+    /// shortest side, and whose area is at least `rule.least_area`, gets a point at its
+    /// circumcentre, unless the circumcentre lies outside the region, on a segment or a point,
+    /// or inside the diametral circle of a segment the point's insertion would reach (its
+    /// cavity's): such a triangle is left as it is. Triangles are taken first in index order,
+    /// then as each point makes them, until none is left or `rule.most` points are added.
+    /// Returns the points added (indexed on from the points held before, [`Triangulation::points`]).
+    ///
+    /// One unit of `budget` per triangle looked at, on top of each insertion's.
+    ///
+    /// # Errors
+    ///
+    /// [`CdtError::Parity`] for segments that bound no region (a lenient triangulation is not
+    /// refined: nothing is added); [`CdtError::Exhausted`] when the budget runs out;
+    /// [`CdtError::Lost`] for a bug.
+    pub fn refine_kept(&mut self, rule: &Refine, budget: &mut Budget) -> Result<usize, CdtError> {
+        if self.lenient == Lenient::Yes || rule.most == 0 {
+            return Ok(0);
+        }
+        let sin = scx_num::fmath::sin(rule.angle);
+        if sin.partial_cmp(&0.0) != Some(Ordering::Greater) {
+            return Ok(0);
+        }
+        // Circumradius over shortest side, squared, past which a triangle is refined.
+        let limit = (0.5 / sin) * (0.5 / sin);
+        let mut inner = self.t.sides(self.lenient)?;
+        let mut queue: VecDeque<u32> = (0..)
+            .zip(&inner)
+            .filter_map(|(t, &i): (u32, &bool)| i.then_some(t))
+            .collect();
+        let mut added = 0usize;
+        while added < rule.most
+            && let Some(t) = queue.pop_front()
+        {
+            budget.charge(1)?;
+            if !inner.get(t as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            let [a, b, c] = self.t.tri(t)?.v;
+            let (pa, pb, pc) = (self.t.pt(a)?, self.t.pt(b)?, self.t.pt(c)?);
+            let Some(centre) = circumcentre(pa, pb, pc) else {
+                continue;
+            };
+            let area = 0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)).abs();
+            if area < rule.least_area {
+                continue;
+            }
+            let d2 = |p: Point2, q: Point2| (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y);
+            let shortest = d2(pa, pb).min(d2(pb, pc)).min(d2(pc, pa));
+            if d2(centre, pa).partial_cmp(&(limit * shortest)) != Some(Ordering::Greater) {
+                continue;
+            }
+            if !self.t.takes(centre, &inner)? {
+                continue;
+            }
+            let q = self.t.n;
+            self.insert(&[centre], budget)?;
+            added += 1;
+            inner.resize(self.t.tris.len(), false);
+            for r in self.t.fan(q)? {
+                if let Some(slot) = inner.get_mut(r.t as usize) {
+                    *slot = true;
+                }
+                queue.push_back(r.t);
+            }
+        }
+        Ok(added)
+    }
+}
+
+/// What [`Triangulation::refine_kept`] aims for and how far it may go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refine {
+    /// The smallest angle (radians) a triangle keeps, where its segments allow.
+    pub angle: f64,
+    /// Triangles of smaller area are left as they are.
+    pub least_area: f64,
+    /// The most points added.
+    pub most: usize,
+}
+
+/// The centre of the circle through `a`, `b`, `c`; none for three in a line.
+fn circumcentre(a: Point2, b: Point2, c: Point2) -> Option<Point2> {
+    let (bx, by) = (b.x - a.x, b.y - a.y);
+    let (cx, cy) = (c.x - a.x, c.y - a.y);
+    let d = 2.0 * (bx * cy - by * cx);
+    if d == 0.0 || !d.is_finite() {
+        return None;
+    }
+    let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
+    let x = a.x + (cy * b2 - by * c2) / d;
+    let y = a.y + (bx * c2 - cx * b2) / d;
+    (x.is_finite() && y.is_finite()).then(|| Point2::new(x, y))
+}
+
+/// Whether `q` lies strictly inside the circle on the segment from `a` to `b` as diameter
+/// (spade's `is_encroaching_edge`).
+fn encroaches(a: Point2, b: Point2, q: Point2) -> bool {
+    let (mx, my) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+    let r2 = 0.25 * ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+    (q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my) < r2
 }
 
 /// The indices of `p` along a Hilbert curve over their box, ties in `(x, y)` order (equal
@@ -658,6 +769,11 @@ impl Cdt {
 
     /// The triangle holding `q`: a visibility walk, which ends on a Delaunay triangulation.
     fn locate(&self, q: u32) -> Result<Found, CdtError> {
+        self.locate_at(self.pt(q)?)
+    }
+
+    /// The triangle holding the place `q`, as [`Cdt::locate`] finds a point's.
+    fn locate_at(&self, q: Point2) -> Result<Found, CdtError> {
         let mut t = self.last;
         for _ in 0..=4 * self.tris.len() + 8 {
             let tri = self.tri(t)?;
@@ -665,7 +781,7 @@ impl Cdt {
             let mut next = None;
             for k in 0..3 {
                 let [_, a, b] = turn(tri.v, k);
-                match self.orient(a, b, q)? {
+                match orient2d(self.pt(a)?, self.pt(b)?, q) {
                     Ordering::Less => {
                         next = Some(nth(tri.n, k));
                         break;
@@ -1087,8 +1203,90 @@ impl Cdt {
         Ok(made)
     }
 
-    /// The triangles on the odd side of the constraints, input corners only.
-    fn inside(&self, lenient: Lenient) -> Result<Vec<[u32; 3]>, CdtError> {
+    /// Whether each triangle is the region's: on the odd side of the constraints, with input
+    /// corners only (as [`Cdt::inside`] takes them).
+    fn sides(&self, lenient: Lenient) -> Result<Vec<bool>, CdtError> {
+        let mut out = vec![false; self.tris.len()];
+        for (slot, (tri, s)) in out
+            .iter_mut()
+            .zip(self.tris.iter().zip(self.parity(lenient)?))
+        {
+            *slot = s == 1 && tri.v.iter().all(|&v| v < self.n);
+        }
+        Ok(out)
+    }
+
+    /// Whether a point at `q` may go in ([`Triangulation::refine_kept`]): strictly inside a
+    /// triangle of the region (`inner`) or on a side of it that is no segment, at no point,
+    /// and inside the diametral circle of no segment its insertion's cavity reaches (the
+    /// triangles whose circumcircle holds it, walked across sides that are no segment).
+    fn takes(&self, q: Point2, inner: &[bool]) -> Result<bool, CdtError> {
+        let is_inner = |t: u32| inner.get(t as usize).copied().unwrap_or(false);
+        // Past the enclosing triangle (a sliver's circumcentre far out) is outside the region,
+        // and the walk would leave the triangulation.
+        let n = self.n;
+        let corners = [self.pt(n)?, self.pt(n + 1)?, self.pt(n + 2)?];
+        let [s0, s1, s2] = corners;
+        if [(s0, s1), (s1, s2), (s2, s0)]
+            .iter()
+            .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
+        {
+            return Ok(false);
+        }
+        let mut todo: Vec<(u32, usize)> = Vec::new();
+        match self.locate_at(q)? {
+            Found::Inside(t) => {
+                if !is_inner(t) {
+                    return Ok(false);
+                }
+                todo.extend([(t, 0), (t, 1), (t, 2)]);
+            }
+            Found::OnSide(t, k) => {
+                let tri = self.tri(t)?.turned(k);
+                let [u, ..] = tri.n;
+                if !is_inner(t) || tri.c[0] > 0 || u == NONE {
+                    return Ok(false);
+                }
+                for v in tri.v {
+                    if self.pt(v)? == q {
+                        return Ok(false);
+                    }
+                }
+                let (_, j) = self.facing(t, u)?;
+                todo.extend([
+                    (t, (k + 1) % 3),
+                    (t, (k + 2) % 3),
+                    (u, (j + 1) % 3),
+                    (u, (j + 2) % 3),
+                ]);
+            }
+        }
+        let mut steps = 4 * self.tris.len() + 8;
+        while let Some((t, k)) = todo.pop() {
+            steps = steps.checked_sub(1).ok_or(CdtError::Lost)?;
+            let Tri {
+                v: [_, b, c],
+                n: [u, ..],
+                c: [m, ..],
+            } = self.tri(t)?.turned(k);
+            if m > 0 || u == NONE {
+                if encroaches(self.pt(b)?, self.pt(c)?, q) {
+                    return Ok(false);
+                }
+                continue;
+            }
+            // u is (d, c, b), counter-clockwise.
+            let (ut, j) = self.facing(t, u)?;
+            let [d, ..] = ut.v;
+            if incircle(self.pt(d)?, self.pt(c)?, self.pt(b)?, q) == Ordering::Greater {
+                todo.extend([(u, (j + 1) % 3), (u, (j + 2) % 3)]);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Each triangle's side of the constraints: 1 the odd side, 0 the even.
+    fn parity(&self, lenient: Lenient) -> Result<Vec<u8>, CdtError> {
         const UNSEEN: u8 = 2;
         let mut side = vec![UNSEEN; self.tris.len()];
         let start = *self.at.get(self.n as usize).ok_or(CdtError::Lost)?;
@@ -1113,6 +1311,12 @@ impl Cdt {
                 }
             }
         }
+        Ok(side)
+    }
+
+    /// The triangles on the odd side of the constraints, input corners only.
+    fn inside(&self, lenient: Lenient) -> Result<Vec<[u32; 3]>, CdtError> {
+        let side = self.parity(lenient)?;
         let mut out = Vec::new();
         for (tri, &s) in self.tris.iter().zip(&side) {
             if s == 1 {
@@ -1609,6 +1813,58 @@ mod tests {
             check(&pts, &segs, &tris, 2 * (pts.len() - rim) + rim - 2 + 2);
             assert_eq!(shape(&pts, &tris), shape(&pts, &run(&pts, &segs).unwrap()));
         }
+    }
+
+    /// PF4723: the pin's flat fill. A disc's 56 rim points (a fan of slivers in the plain
+    /// constrained Delaunay) get inner points at slivers' circumcentres; every segment stays
+    /// whole, the region and its area are the same, the triangulation is Delaunay, and no more
+    /// points are added than asked.
+    #[test]
+    fn refining_keeps_every_segment_and_adds_inner_points() {
+        let n = 56;
+        let rim: Vec<Point2> = (0..n)
+            .map(|i| {
+                let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                p(10.0 * fmath::cos(a), 10.0 * fmath::sin(a))
+            })
+            .collect();
+        let (mut pts, segs) = rings(&[rim]);
+        let bare = run(&pts, &segs).unwrap();
+        let mut t = Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        let rule = Refine {
+            angle: 15f64.to_radians(),
+            least_area: 1e-12,
+            most: pts.len(),
+        };
+        let added = t.refine_kept(&rule, &mut Budget::unlimited()).unwrap();
+        assert!(added > 0 && added <= pts.len(), "{added}");
+        pts = t.points().to_vec();
+        assert_eq!(pts.len(), 56 + added);
+        let tris = t.triangles().unwrap();
+        // Euler: two triangles an inner point, one a rim point, less two.
+        check(&pts, &segs, &tris, 2 * added + 56 - 2);
+        assert!((area(&pts, &tris) - area(&pts, &bare)).abs() < 1e-9);
+        // The same points and segments again: the same triangles.
+        let mut again = Triangulation::new(
+            t.points().get(..56).unwrap(),
+            &segs,
+            Lenient::No,
+            &mut Budget::unlimited(),
+        )
+        .unwrap();
+        assert_eq!(
+            again.refine_kept(&rule, &mut Budget::unlimited()).unwrap(),
+            added
+        );
+        assert_eq!(again.triangles().unwrap(), tris);
+        // A lenient triangulation, or none asked, adds nothing.
+        let mut none =
+            Triangulation::new(&pts[..56], &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        let zero = Refine { most: 0, ..rule };
+        assert_eq!(
+            none.refine_kept(&zero, &mut Budget::unlimited()).unwrap(),
+            0
+        );
     }
 
     /// PF2823: a point inserted on a segment splits it, both halves kept, as in a fresh run.

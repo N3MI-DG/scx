@@ -131031,3 +131031,71 @@ box 2, box - cylinder 2). Volumes are unchanged (109172.061505598, the closed fo
   line keeps two regions).
 - Cost: one pass over each operand's edges (fin count), the faces compared only at edges of four fins or more; one
   union-find join per face on a listed piece.
+## PF4757 as built (12-16, area-boss-edge-1)
+
+scx-boolean `boss_over_edge::a_boss_overhanging_a_block_edge_resolves_its_bottom_sliver` (the pin's #30393 test, ignored
+by repin-c8) differs from the pin's test in one way: its boss has its seam on the overhang's apex (seam 0), the pin's on
+the far side. On current main only over = 1e-5 (the contact tolerance) failed, `Defect(LooseSpan)` on the boss's foot
+circle; 2e-5 had been fixed meanwhile. Cause: the foot circle lies on the block's top face except a 0.004 rad gap round
+its seam vertex, which the merge holds on the block's top edge (a tangent point); stage 2's window leaves the circle's
+piece open at both ends, and the only cut on the edge (the seam vertex, t = 0 and 2 pi) lies in that gap, so `lying` had
+no rule for it. With the seam a little off the apex the same touch is cut inside the piece and `bridged` carries each
+one-open-ended piece to it.
+
+Pin probe (45f4a1dfd5, `make_cylinder` seam +X): both seams, every overhang of the test, are valid solids of volume
+60000 + 250 pi (apex at 1e-5: 8 faces, 16 edges; scx now the same). At 2e-5 with the seam at the apex the pin drops the
+sliver (8 faces); scx keeps it (9), the 12-10 sub-resolution ruling, as the other tests in the file already state.
+
+Route: the pin's interval classification (`CurveClassification::ends_on_edge` and its neighbours) is replaced in scx by
+`faceface::along_ends` / `judge` / `bridged` (ledger 16292); the fix stays in that route. `bridged` now also takes a
+closed curve's piece open at both ends: each end is carried to the cut beyond it, the way it runs, under the same gap
+tests as a one-open-ended piece (`gap_on_edge`, the old body, unchanged), and the piece becomes the loop from the touch
+back to it. Where the two ends reach two different points (seam a hair off the apex: seam vertex and tangent point),
+the stretch between them round the rest of the period must pass the same gap tests; otherwise (a bore end circle over a
+pocket top within the resolution, tangent to both sides: api_cases, CI run 1 of this branch) the piece is left to stage
+2 as before. Pieces with one open end read exactly as before; nothing is sampled.
+
+- Tests: the #30393 test un-ignored and run at both seams (apex and the pin's far side) with face counts;
+  `a_boss_touching_a_block_edge_at_its_seam_vertex_joins` (seam 0, +-1e-3, 0.6131 at 1e-5).
+- Sweep (coord notes, boss-edge-1): seams 0.0005-0.001 off the apex at overhang 1.0001e-5 to 1.001e-5 build on main
+  with an `EdgeOffFace` Full-check finding (gap = the overhang, allowed 1e-5; 8 faces, 18 edges) where the pin builds a
+  valid 8-face solid; not this slice, row asked for.
+- sampled: none. retries: none. slow-downs: none on cases that built before (the one-open-end path is the same code);
+  the newly built case is measured in the hand-back.
+## PF4723 slice 3 / PF4707 / PF4708 as built (12-16, area-move-tess-2): the pin's flat fill (Sample arm), no drawn collapsed edge, levels lit smoothly
+
+**What differed.** The pin's display plan (`solidcore_tess::plan`, `Purpose::Display`, the plan SolidCraft draws at `display_tolerance`) fills a planar face by spade's `refine` on the boundary's CDT: constraint edges kept (never split), outer faces excluded, a 15 degree angle limit, least area `(1e-3 chord)^2`, at most as many new points as the boundary has. On the round bar (r10 h40, chord 0.0462) its caps have 94 and 96 triangles, the wall 1232, total 1422. scx filled a plane with the boundary's CDT alone (Prove: 62 triangles a cap). The `mesh()` spec route (lattice seeds, `cdt::mesh`, 3D shaping) is not the display route; the earlier reading that the caps differ by mesh seeds was wrong.
+
+**Port.** `scx_algo::cdt::Triangulation::refine_kept` (with `Refine { angle, least_area, most }`): a FIFO over the region's triangles; a triangle with area at least `least_area` whose circumradius over shortest side is past `1/(2 sin angle)` gets its circumcentre, unless the centre is outside its enclosing triangle's region, on a segment or a point, or inside the diametral circle of a segment its insertion cavity reaches (spade's encroachment skip with `keep_constraint_edges`: no split, no revisit). Inserted by the exact CDT's own insert and Lawson flips. `scx_tess::face::plane_face` runs it under `PlaneFill::Flat`, which `Grids::plane_fill` gives for `Quality::Sampled` (the display plan under `Proofs::Defer`/`Sample`); `Proofs::Prove` keeps the boundary-only fill. Plane triangles are exact at any vertex placement, so the arm carries no Owed tag. The new points are placed on the plane through its frame.
+
+**PF4707.** `plan_run` (display plan, plan, display mesh, guided, iso) drops a collapsed edge's polyline: the pin's plan draws a sphere's two pole edges not at all. Topology keeps them; the certified `tessellate` keeps the vertex-twice polyline. Contract: scx-tess-model `EdgePolyline` doc. Tests: scx-tess `sc_g17_round_bar::a_sampled_plan_fills_the_bars_ends_as_the_pins` (wall exact, ends within 4 of the pin's; Sample pick depth 0.0117 as the pin's, Prove 0.0089), scx-algo `cdt` unit test `refining_keeps_every_segment_and_adds_inner_points`. Test `display_plan::a_spheres_display_mesh_draws_its_seam_alone` (r8 sphere: one drawn polyline, the seam; the pin's r8 display mesh has one edge, 33 points).
+
+**PF4708.** SolidCraft's `a_level_of_a_smooth_mesh_is_lit_smoothly` as scx-mesh `levels::every_level_of_a_smooth_sphere_is_lit_smoothly` (SolidCraft's targets 1600/400/100 and precision). The pin's levels of that mesh pass at least `along` 0.9989, 0.9972, 0.9769 (probe).
+
+- retries: none. slow-downs: Sample display plans of planar faces add up to one point per boundary point (bar: caps 96 and 98 against the pin's 94 and 96, wall 1232 as the pin's, total 1426 against 1422); cost in the hand-back. sampled: none new (planes exact). pin-shape: none. solidcore bugs: none. forgone: the pin's Purpose::Display flat fill on a lenient face (scx keeps the boundary fill there, as the pin skips refine for lenient fills too).
+## PF4644 as built (12-16, area-sweep-union-perf-1): a curved profile translated along a line sweeps exact oblique walls
+
+**What was slow.** sc-calls `boolean-b11b7977175b` (SolidCraft's `a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point`, two sweeps of one r20 circle down slanting lines onto a disc, unioned) took 42.3G instructions in the union under Sample and 74.9G under Prove. Its operands' walls were procedural sweeps: PF4240 sent a parallel profile along one straight line to the plain walls only when every segment was a line, because `walls::oblique_wall` had no form for a whole circle. So circles stayed on the procedural `along` walls, about 1500 poles each.
+
+**The pin's route.** `build::sweep_with` → `smlib_sweep` → `Brep::sweep_placed` → `create_linear_sweep` / `extrude_crv`: the exact rational extrusion of the profile's own NURB. For a circle that is a 9×2 rational net with u knots [0,0,0,.25,.25,.5,.5,.75,.75,1,1,1].
+
+**As built.**
+- `scx_make::sweep::joined_along`: the PF4240 linear-translate route now takes any unpinched profile, not only lines.
+- `walls::oblique_wall` and `nurbs_rim` have a `Segment::Circle` arm. A whole circle's rim is its four rational quadratic quarter arcs from its seam (`arc_nurbs` with its ends equal), and its wall is the ruled net between the two rims: the pin's 9×2 net.
+- `rim()` reads circles on the oblique plan as it already read arcs.
+- Results are unchanged: union [7,12,8], volume 94510.905704412 (PF4403's derivation), Full check clean in `sweep_two_of_one_circle.rs`.
+
+**Measured** (union op only, instructions:u, best of 3, call minus load, release build, pinned core):
+
+| case | before | after | pin |
+|---|---|---|---|
+| operands built as SolidCraft's (Parallel, scx-make), Sample | 42.26G | 3.40G | 1.10G (its own exact walls) |
+| same, Prove | 73.88G | 4.11G | 1.10G |
+| sc-calls capture (old procedural nets), Sample / Prove | 42.32G / 77.17G | unchanged (operands are recorded) | 6.1G on the same nets (STEP of scx's nets) |
+
+The row's "pin 6.0G" was the pin unioning scx's 1500-pole nets. On its own exact walls the pin takes 1.10G, so scx is still 3.1× the pin (Sample). The profile after the change is spread over interval jet evaluation (`NurbsCurve::jet_over_with<Ivl>`, `derivs_over<Ivl>`, `blend_by<Ivl>`, `Ivl::mul`), so the next step is a separate row.
+
+- Tests: `sweep_along.rs` `a_parallel_circle_along_a_slanted_line_is_its_exact_oblique_extrusion` (closed, no procedural faces, one rational net with 4×12 knots, volume 400π·32).
+- `scx-offset` `shell_swept_tube_seam` (PF4402) shelled this same kind of tube, a circle kept parallel along one line, on its procedural wall. It now shells the exact rational wall: [5,6,4] as before. Its cavity is checked against the truth (the inner wall is the cylinder of the ellipse section offset 0.5, giving 1865.3468448103), no further off than the pin's own shell of its exact tube (1865.3455815, 1.3e-3 under); scx gives 1865.3457621. It was the pin's figure on scx's procedural net. The procedural closed-net shell path keeps no test of its own here.
+- sampled: none added. retries: none. pin-shape: none.
+- Not covered: a PLAIN (perpendicular) profile drawn off the path's start and carried back (`carry_back`, the `oblique` procedural route) still sweeps procedural walls along a straight line.
