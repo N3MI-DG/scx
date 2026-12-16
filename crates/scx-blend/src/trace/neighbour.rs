@@ -200,6 +200,14 @@ pub(super) fn on_neighbour(
             },
             unrolled: tracer.unrolled,
             swapped: tracer.swapped,
+            // the swapped slot is the neighbour's surface
+            ruled: {
+                let mut r = tracer.ruled;
+                if let Some(x) = r.get_mut(k) {
+                    *x = false;
+                }
+                r
+            },
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,

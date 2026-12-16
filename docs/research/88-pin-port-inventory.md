@@ -129276,6 +129276,267 @@ The controls give the same answers as scx: the hairpin at h = 200 is reparametri
 - The findings are the same: shapes 4; Full 3, plus 6 undecided.
 - The pin cannot take b817 whole. Its `assert_valid` on edges 57 and 58 is 26.6 ms, at most 232 M each (check-time-3).
 - The splitter changes run only inside the heal's split edit. `least_inside` costs 16 radius readings per knot span, once per `small_radius` that fails test 14.
+## PF1955 in progress (12-15, area-g1r-offset-1): a traced round runs on past its face on the support ruled past it
+
+**Rows.** The spline prism (`spline_prism_rim`) rounded 4 on its cubic top edge refused `Unrolled { NotLine }`: past
+the edge's ends the round runs on to the end walls, and scx continued the spline wall by its cubic's own polynomial,
+which curls short of `x = 20`. The pin continues a B-spline support by a ruled tangent extension (G1R,
+`evaluate_point_on_extended_surface`), which `g1r_cert` certifies G1 (tangent-continuous) across each grown side.
+
+**Built (offset-47's extension, rebased).** A run's own NURBS support is continued one domain past each side that does
+not close exactly (`trace::ruled_past`, `extended_over(.., SideContinuity::Ruled)`); a closed direction is wrapped by
+its period. The r4 prism builds 2550.2469458527 (the pin 2550.246945699933), r4 with three r1 rounds
+2543.62864935 (the pin 2543.6286492012127); fillets/1213 is back to truth.
+
+**Leave across the old boundary (fix 1).** The face's old boundary is now a knot line of its support. The square
+system's stations straddling a knot line are not proved, so `patch::root` found no root on an edge whose pcurve runs
+along it (fillets/12034: NoCrossing on face 5, the rail ending on `v = 1`). A run records which supports are their
+face's own surface ruled past it (`Run::ruled`, plumbed as `swapped` is); on such a support a NURBS-across edge whose
+pcurve on the face is an iso line is crossed where the foot's parameter crosses it (`Gauge::Iso` through `by_forms`,
+`iso::pcurve_iso`), decided up front, not as a fallback: the pin classifies the rail on its original face in `uv`
+(`classify_rail` -> `curve_on_classify`).
+
+**Section mitre on the definitions (fix 2).** Then 12034 and `side_edge_turn::the_rim` refused
+`SectionMitre { NoStation }` at the side point. The wall is only G1 at its old boundary, so the centre curve has a
+corner there and the rails' tangent turned across (`n x T`) jumps: the last station 2-cycled with a residual of
+3.7e-6 (the rim test) and 1.3e-10 (12034's fitted rails) against 1e-12 of the size. The pin's `meet` evaluates the
+rounds as themselves (`NetScope::exact`, `S(u, v)`). `Sections::meet` now reads each station point on the round's
+blend: the plane foot and the section's direction across from the ball's two feet and centre (`Blend::feet_from`),
+continuous through the corner; the Newton step keeps the rails' jets. The rim's last station settles to 1.8e-13.
+Forgone: accepting a residual up to the rails' own jump at a joint (scx's own design; filed tier L by the
+coordinator).
+
+**Tests.** `spline_prism_rim` r4 and r4 + three r1 (the pin's volumes), `side_edge_turn::the_rim` (the 12034 model; fails with the extension alone, passes with both fixes), offset
+`a_spline_prism_s_top_rounded_4_shell_refuses_on_its_round`: the r4 body to 1e-10 of the pin, and its shell by 2
+refuses on the procedural round (`Unsupported(Kind)`); the pin builds 1653.00348873767 on its blend route (a row of
+its own). The r4 + three r1 shell refuses `Local(Defect(Surface(NotExact)))` after 84 s; the pin builds
+1646.3851922389504 (a row of its own). sampled: none. solidcore bugs: none. pin-shape: none. Ledger:
+`section_mitre::meet`, `end::classify_rail_end` notes.
+
+**Where the ruling applies (area-g1r-offset-2).** Ruling every traced own NURBS support made each old boundary a
+knot line other rounds' rails crossed (`Rail { KnotLine }`: 14 crate tests, 11 difftests). The pin extends lazily, when
+a station is first evaluated outside the base's domain (`extend_from_base`); scx decides the sides before the march
+(`trace::ruled_past`): a side grows where it is not closed, of degree above 1 along its axis (a degree-1 end piece
+carried on is already its ruled extension), not the edge's own side (`edge_side`), and the run-on past an open end
+may reach it (`reaches_side`, the WR-609 reach). An open end cut square by plane end faces (`square_end`) keeps nothing
+past it; a net read as a quadric continues as the quadric; a `Reach::SOLVED` reading runs past nothing.
+`round_on_earlier_round` now expects the pin's volumes (11525.292192, 11221.486912).
+
+**Not landed (12-15).** Still red: `extrusion_round::the_round_of_an_extruded_cubic_needs_few_spans` (77 spans against
+64: the ruled sides' knot lines split spans), `wall_rail_on_rim` under Prove (`Undecided { edge 3, boundary 12 }`;
+faces 1 and 3, degree (3, 1), ruled on their u sides), and two loft-rim mitre difftests: `a_turn_mitre_s_nets_are_
+sampled_decisions_under_sample_only` (Sample only: `turn::split_of` finds the side rails at one distance,
+`Apart { gap: 0 }`) and `a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images` (Full check
+`SsiRefused Unresolved` between round faces). On those lofts each face is its own one-span NURBS, so the run-on past
+the crease reads the ruled span as the pin's does; the failures are downstream of that.
+
+**Area-g1r-offset-3 (12-15).** `wall_rail_on_rim` builds under Prove again: the round above's leave at the end-plane
+corner read its window through the ruled span's home over the old boundary (`[-1.0e-16, -5.5e-17]`, short of the
+spine's end knot `0`), so `geom::leaves_at` took the window's middle, the wall copy's closed form refused (its `over`
+began before the spine's domain), and the round below found no iso to read the fitted pcurve's crossing by. The window
+is now read to the parameter's rounding (`gamma(4)` times the spine domain's magnitude). `extrusion_round` counts its
+spans apart: 28 over the cubic's own parameters (bound 40), 77 in all (bound 96), the 49 past the ends being the general
+series over the wall ruled on, where the profile carried on agreed with the closed form (16 before).
+Still red, both loft-rim mitres. `a_turn_mitre_s_nets_...` (Sample): the two nets' side rails run on past the vertex
+over supports ruled past their faces, and under Sample each is the sampled trace's fit, 1.7e-5 off its support
+(`FaceRail::bound`), mirror-wise, so their ends read 3.4e-5 apart against the corner's reach 2.3e-5: `corner::mitre`
+takes the stepped route and `split_of` ties. Allowing the side rails' bounds in both `apart` tests (`corner::mitre`,
+`turn::net_mitre`) gets past that and then refuses `Rib` (the rib's ends meet no rail end within reach). The pin picks
+the corner by topology (`calc_fillet_int_fillet_with_context`: a bevel corner, else the FilletXFillet edge), not by the
+side ends' distance; ruled off, the sampled rails ended on the face's domain end. `a_mitre_net_s_smooth_joint_...`:
+not investigated further (Full check `SsiRefused Unresolved` faces 2/13 and 4/14, sizes 7-8e-6).
+
+**Area-g1r-offset-4 (12-15): the loft-rim mitres.** `a_turn_mitre_s_nets_...` builds under Sample at the pin's topology.
+The corner is picked as the pin's `adjust_topology_nx2` (`fillet_corner/p3.rs`) picks it: each side rail's crossing is
+read by its foot on the side edge (`turn::side_ends_on_edge`, the pin's `calc_rail_int_edgeuse`), not by the rail
+ends' distance across it, so sampled side rails standing off the edge mirror-wise (1.7e-5 to 2.3e-5) still cross it
+once and take the mitre (`corner::mitre`, `turn::net_mitre`). Their ends then share the pin's one `RailXEdgeuse`
+vertex, made at that crossing (`BlendFace::side_meet`, `Insert::rail_end_vertex`), each end's distance recorded on
+it under the face's sampled basis (its `Owed`, or the basis it owes); under Prove the ends are on the edge to 1e-13
+and nothing changes. A sampled rail's use also owes its gap as the check reads it at the piece's ends (the face's
+own surface, the written curve: `written_end_excess`), which exceeded the stations' reading on the support by
+4e-16 (`PcurveOffEdge` at the side rail's end). No reach or bound loosened. The test asks the Prove body's vertex,
+edge and face counts under Sample and a clean Full check in every mode.
+`a_mitre_net_s_smooth_joint_...` stays red (row PF4480, P): the Full check leaves `SsiRefused { Unresolved }`
+about 1e-5 from each of the four vertices where two rounds touch tangentially at a vertex alone (size under 1e-5).
+There the mitre net's rails now end about 1e-6 apart, recorded on the vertex (Sampled `MitreNet`, 1.12e-6), and the
+vertex stands 1.1e-6 from main's, so `scx-check`'s shared-corner ball (`cross/corner.rs`) reads that gap and its inner
+disc shrinks. The pin builds the case valid (probe, pin 22ba5d37ce: volume 54445.418762915, `check(All)` valid, 18
+faces, 40 edges, 24 vertices) with that vertex at main's to 1e-10 (its tolerance 8.4e-5): the run-on past the walls
+ruled moves the corner, the pin's does not. Unfinished: find which rail end moves and port the pin's route there.
+sampled: no new site (the side vertex records under the face's existing
+basis). retries: none. solidcore bugs: none. pin-shape: none. Ledger: `adjust_topology_nx2_with`,
+`calc_rail_int_edgeuse_with_solvers` notes.
+
+**Area-g1r-offset-5 (12-15): PF4480 found, not fixed; the cone-rib turn fixed.** The vertex is not PF4480's cause.
+The two side rails' crossings lie 2.2e-6 apart along the crease, and that is pin parity: the pin's record holds the
+same moved rail-edge end to 1e-14, and its tolerance of 8.4e-5 covers the gap. With ruling off, the test passes with
+those same rails. The cause is the ruled run-on itself:
+- Face 1's ruled support carries a C1 knot (multiplicity 2) at its old boundary `v = 9`, which is the crease edge at
+  the corner.
+- Edge 7's run records a `NetJoint` there (`t = 8.9945815404`).
+- The mitre trims round 13 at `t = 8.9945815421`, 1.7e-9 inside that joint. So the round's net has a joint at its
+  corner vertex, and `scx-check`'s shared-corner ball (`cross/corner.rs`) cannot decide the vertex-only contact
+  (`SsiRefused Unresolved`, 8e-6).
+Dropping that joint did not help: it made more pairs undecided, including `Procedural` refusals. Snapping the
+mitre's end onto the joint did not help either.
+
+The coordinator's choice (a) is on the branch, for review: `ruled_past` takes no open end at a corner where another
+asked edge ends too (`closed::Rims::cornered`, read through `Rims::runs_on`). It makes PF4480 pass, but it is too
+broad: the scx-blend test `spline_prism_rim::a_spline_top_edge_rounded_4_beside_straight_rounds_of_1` (pin
+2543.6286492012127) now refuses, because its r4 round must run on its ruled wall past the corners where the r1
+rounds end.
+
+The pin has no gate that tells the two cases apart:
+- Its solver grows every offset base's domain at both ends, along and across, by the extension factor
+  (`FilletSolver::setup_offset_extension`, `fillet_solver/p1.rs`).
+- WR-609's trace reach only adds to that: across the edge, and along it only at an obtuse corner with a straight
+  side edge (`session/trace_reach.rs`, `oblique_end_reach`).
+- Its faces there are procedural over the fitted leader and seeds, so no net joint sits at the corner.
+PF4480 is therefore a representation gap (a net joint at a corner vertex), not a ruling choice. The next step is
+the net or the check, not `ruled_past`: either build the net without a joint 2e-9 short of its trimmed end, or have
+the corner proof take a joint outside the face's trims. That needs a ruling first.
+
+The branch's `side_ends_on_edge` (offset-4) broke the three `a_cone_rib_s_end_round_meets_its_root_round_...`
+difftests; main passes them, and bisection found the side-vertex commit. The foot on the side edge is clamped to the
+edge's interval, so a side rail that runs on past the edge onto its face continued (the pin's side-face turn, row
+PF1631) read as the edge's end, 0.26 from the other rail: `CornerSolve Apart`. Now only an end within the corner's
+reach of its foot reads on the edge. Any other end reads as its own, and no side vertex is shared.
+
+PF4403 (sc-defects-3) landed first with its own `Insert::rail_end_vertex`. The side-meet target is folded into it:
+one function that takes the Join section's foot, else the turn mitre's sampled side vertex, with the same
+recording.
+
+Span cost (row PF4508, Q): extrusion_round's run-on takes 49 spans under Prove (77 in all) and 33 under Sample (79
+in all). The pin's round on the same part (probe, pin 22ba5d37ce, volume 5973.841933527) is procedural over its
+march: 10 of its 44 leader spans (and 10 of its 66 seed spans) are in the run-on. scx's count comes from the net
+certificate's general series; the pin's spans are its march steps.
+
+sampled: no new site. retries: none. solidcore bugs: none. pin-shape: none. Ledger: `end_runs_on` and
+`extend_toward` notes.
+
+**Area-g1r-offset-6 (12-15): PF4480 fixed by holding the joint as the net's end (ruling: route (i)).**
+The predecessor's `Rims::cornered` (no ruled run-on at a corner of asked edges) is dropped. The
+ruled run-on stays as it is, and only the net is changed. The ruling asked for the net to have
+no joint just short of its trimmed end, which is the pin's result shape: its faces are
+procedural over the fitted leader, with no joint at the corner. The rule is kept to the cause,
+a knot within tolerance of the trimmed end:
+- `turn::hold_end_joints` runs once after the corners are routed and before the setbacks.
+- It looks at each net face whose net proves nothing across its joints (sampled or deferred).
+- At each end it looks for a joint of the net that lies past the face's trimmed end, with the
+  rails at that joint within the approximation tolerance of their ends.
+- If it finds one, it builds the net again over the same run. The joint is taken as the run's
+  end there (`BlendNet::held_at`): the joints beyond it are dropped, and its span is widened to
+  the run's end. The run-on past the joint is then read on the line's far piece, the piece the
+  face lies on. The run's stations are kept.
+
+On `pt-c74a6bf134757d2c` all sixteen mitred ends of rounds 10 to 17 had such a joint, 1.2e-9
+to 1.7e-9 past the trimmed end, on face 1's old-boundary knot line (ruled, `v = 9`).
+
+A certified net is left alone. Its joints' crossing boxes are proved over their spans, and a
+widened span would no longer be the one proved. A net that will not build held also keeps its
+old form. Nothing is retried.
+
+What did not work, kept for the record:
+- Cutting the net's run at the trimmed end, at the joint, or between the two.
+- Dropping the joint outright.
+- Dropping the ruled-exit joints when `closing_net` builds the net.
+
+Each of these rebuilt the end region without its cut blend. The side rails then read off the
+rebuilt net, by 1.7e-5 to 6.9e-5 (`Unbounded`), or two of the four vertex contacts stayed
+undecided.
+
+With the joint held, the case builds Sampled (`MitreNet`), and the Full check reads a solid
+with no finding and nothing undecided. The pin (22ba5d37ce) builds it valid: 18 faces, 40
+edges, 24 vertices, volume 54445.418762915. The PF4480 test's doc comment now says so; it
+used to say the pin refuses the case.
+
+`side_ends_on_edge` (offset-5's cone-rib fix) read an end as on the side edge only within the
+corner's `reach` of its foot. On `pt-9c4050fffb0588f5` under Sample, one sampled side rail
+stands 2.2837e-5 off the edge, which is past the reach of 2.2724e-5 but within the rail's
+bound. As a result, `a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only` failed
+(`CornerSolve`). The test now allows the reach plus the rail's bound, which is the most a
+sampled rail stands off its support. The cone-rib rails, 0.26 off, still read as their own
+ends.
+
+sampled: no new site; the held net keeps the face's basis (`MitreNet` here). retries: none.
+slow-downs: one net rebuilt per held end (sixteen on this case); other cases not counted.
+solidcore bugs: none. pin-shape: none. Ledger: `setup_offset_extension` and
+`adjust_topology_nx2_with` notes.
+
+## PF1955 + PF4480 as built (12-15, area-g1r-offset-7): the ruled support read as the pin reads it; 859a rolls on again
+
+Follows "Area-g1r-offset-6". It fixes the three cases that branch made worse than main, which started at the
+eager `trace::ruled_past` (row PF1955).
+
+- **The support, pin-shaped.** The pin's offset surface reads its base inside the base's natural domain and its
+  G1R extension only outside it (`surface::offset_surface::OffsetSurface::select_surface`). `ruled_past` now builds
+  that shape as one NURBS: the new `NurbsSurface::ruled_around` builds the ruled span exactly as
+  `extended_over(.., Ruled)` does, but keeps the old side's knot at full multiplicity. The face's control net is
+  unchanged, so inside its domain the support is the face itself (to rounding, not to `EXTEND_REMOVAL`). Across the
+  old side it is C1, as the pin's base and extension are. Test:
+  `extend_side::the_ruled_support_is_the_base_inside_and_ruled_outside`.
+- **pt-062092aada2c187e#0 and pt-bac8e6ead49a6121#0, certified -> sampled on purpose.**
+  - What happens: at each of the 4 turn mitres, the general intersector's branch certifies on its surfaces
+    (8.9e-7), but its curve bound to the surfaces is 3.25e-5, past `res.approx()` 5e-6. So `traced_mitre` is
+    Uncertified, and the rib is the pin's sampled two-point trace (`Owed::RibTrace`, pending class).
+  - Cause: the curvature jump across the face's old v side, where the base meets the ruled span (C1). The nets
+    carry a joint there (t = k ± 0.00323).
+  - The knot removal is not the cause. With the knot kept (base exact inside), the bound is 3.25e-5 again, the
+    same to 3 digits.
+  - Main certifies only because its support there was the face's end polynomial carried on (no seam). The pin
+    extends the same faces with G1R and samples this rib (pin log on this case: about 1745 evaluations per face
+    past the v sides).
+  - Ruled by the coordinator (12-15, option d): both still build under Prove (built, owed RibTrace), at the pin's
+    volume. Their count rows change on purpose from `built -` to `built sampled owed=RibTrace`.
+  - Certifying the rib across the joint (an SSI knot where a branch crosses a net's joint line) is PF4542 (L).
+- **pt-859a93d35e74df8c#0 builds again.**
+  - What happened: the chained roll-on (`trace::roll_on::chained`) of the last helix piece rolls on across edge
+    207, from face 82 (ruled past its open end) to face 83. The leave on the ruled support was read only on the
+    iso gauge (`leave::leave_read`, the PF1955 branch). That branch never classified the edge's seam, so the
+    crossing came out `smooth = false` and the chain stopped (`trace_roll_on`).
+  - Fix: the branch now classifies the seam by `crate::sides`, as the undecided iso path below it does (smooth ->
+    fenced, else kinked).
+  - The pin extends every helix piece at its seams by up to about 0.04 in u. scx needs no such extension here: the
+    roll-on across the seam is the existing route, and it now runs.
+- **Under Sample, a run on a ruled support is traced certified.** The sampled march (decision site
+  `SampledTrace`) across the old side's knot line ended in a loop or a refused rib where the certified
+  trace builds: pt-9e4f424c58ab9c8a#0 (`blend_loop`), pt-da588ecde74236e9#0 (`BL7n`) and
+  13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 (`blend_loop`), all built by the pin and by main
+  under Sample, first lost at the ruled support's first commit. Found by turning the decision sites off one
+  at a time: with `SampledTrace` off each builds at the pin's volume. The site's up-front `when` now also asks
+  that neither support is ruled (`Tracer::ruled`), a route chosen before either arm runs, never a retry.
+  The sampled march reading the knot line is PF4550 (Q).
+- **ScxRetry, left as it is.** Under Sample before the guard, 062092 and bac8e counted `owed=ScxRetry`:
+  `turn::traced_or_marched` (PF1216) tries the certified mitre first and owes the retry whichever arm takes
+  over, and the Sample arm's two-point trace records a decision, so the retry was the least owed left. With
+  the guard both count `built -` under Sample, as on main. Going straight to the pin's two-point trace under
+  Sample is PF4551 (P).
+
+Census against main b83205c5 (fillets, fillets_bt, fillets_pin_tests):
+- default (Prove): the two rows above change as ruled. Four fillets_bt rows land better than main's count
+  file records (12906-...-d8#5 refused truth; 20515-...-d1-5#7, #22, #25 built where the pin refuses), left
+  for their own bless. Nothing is worse.
+- sample: the same rows as main but one: 4143-fillet-notch-rim-on-bspline-ramp#3 goes from `built truth` to
+  `built sampled owed=FoldUnproved`, its row under Prove (the certified trace's own fold mark), as the guard
+  takes its ruled run certified. Nothing is lost. blend_replay: default passes; under Sample the same
+  rows move against the count file as on main.
+
+Costs (op-only, instructions:u, pin-cost.sh, 12-15), main b83205c5 -> this branch, scx op in Ginstr (scx/pin):
+- pt-062092aada2c187e#0 (pin 21.38): Sample 2.63 -> 7.02 (0.12 -> 0.33), Prove 12.09 -> 14.96 (0.57 -> 0.70).
+  pt-bac8e6ead49a6121#0 is the same to 0.01.
+- pt-859a93d35e74df8c#0 (pin 414.1): Sample 35.11 -> 37.90 (0.08 -> 0.09), Prove 335.77 -> 336.04 (0.81).
+- The three Sample cases the guard takes certified: pt-9e4f424c58ab9c8a#0 (pin 5.92) 0.32 -> 1.09
+  (0.05 -> 0.18); pt-da588ecde74236e9#0 (pin 11.08) 0.32 -> 1.04 (0.03 -> 0.09);
+  13682-...-loft-rim-d1#0 (pin 5.74) 0.28 -> 1.41 (0.05 -> 0.25). Prove on the branch: 3.69, 3.31, 3.34.
+
+sampled: no new site (RibTrace 0, an existing pending site, on the two cases above). retries: none.
+slow-downs: the turn mitres of 062092/bac8e x2.7 under Sample, x1.24 under Prove, the ruled
+Sample runs x3.4 to x5 (all still at or under a third of the pin); 859a +8% under Sample. solidcore bugs: none. pin-shape: none (the support is the pin's own shape).
+forgone: PF4542 (L), an SSI knot at a net's joint line to certify the mitre rib there; PF4550 (Q), the
+sampled march across a ruled support's knot line; PF4551 (P), Sample's mitre straight to the pin's two-point
+trace. Ledger:
+`select_surface`, `extend_toward` (notes).
 
 ## check-memo port slice 2 as built (12-16, area-check-memo-1/-2, PF4571): curve scans kept in the caller's scratch
 

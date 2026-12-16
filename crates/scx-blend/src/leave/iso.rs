@@ -73,6 +73,19 @@ fn iso_read(
     if !same {
         return None;
     }
+    pcurve_iso(body, face, c, read)
+}
+
+/// The iso line `(axis, value)` that candidate `c`'s edge's pcurve on `face` is, in the
+/// face's own parameters, the pcurve read by `read`; `None` where it is none, or where the
+/// edge has two uses on the face (a seam).
+pub(super) fn pcurve_iso(
+    body: &Brep,
+    face: FaceId,
+    c: &Candidate<'_>,
+    read: fn(&Curve2) -> Option<(usize, f64)>,
+) -> Option<(usize, f64)> {
+    let f = body.face(face)?;
     let mut found = None;
     for lp in f.loops() {
         for u in lp.uses() {
@@ -94,7 +107,7 @@ fn iso_read(
 
 /// The parameter and value that `curve` holds constant, where it is a line of constant `u`
 /// or `v` exactly.
-pub(super) fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
+pub(crate) fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
     match curve {
         Curve2::Line(l) => {
             let (o, d) = (l.origin(), l.direction());
