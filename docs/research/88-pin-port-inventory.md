@@ -132861,3 +132861,21 @@ The seam-0 bodies cost 1.0-1.8x the same body with its seam at 90 (the family's 
 - retries: none. sampled: none. pin-shape: none. forgone: none. solidcore bugs:
   `hair-wedge-just-over-resolution-empty` (PF4898, X; scx builds the truth there, so it is not a
   carried bug).
+
+## PF4759 as built (12-16, area-move-blendsolve-7): a round ending under a taller wall is the pin's before its executives judge it
+
+Case 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc #5 was refused under Sample (`blend_too_large`,
+`InsertError::IntoMaterial`); Prove and the pin both build it. The pin never asks its executives about the round:
+`solidcore_ops::blend::wall_carried_down::round_ending_under_a_wall` runs first, and where one radius holds across the
+picks, `may_apply` holds and `plan` finds the wall, it builds `B - (R \ P)` itself. Its executives then see only local
+models, where the face the rail runs on is the frame's top with the disc still on it, so the rail fits. scx builds the
+same round in the crease trim (`crease::turned_end_wall`, PF3898), but its sampled rails judgement (`off_judge`, the
+pin's executive `rails_fit_their_faces_with_crossings_with_ops` and `choose_cliff_overflow`) reads the real body. The
+arc's rail is off the arm's top at every station, nearest the cylinder's concave foot, so it answered IntoMaterial.
+
+Built: `scx_blend::carried_down::may_hold`, the pin's dispatch test in scx shape: the sizes all one round radius,
+`may_apply` (`chain_of`'s ends, `leaves_alongside`, `same_way`, `far_vertex`) and `ground_of` (with `upright`). Where it
+holds, `off_judge` leaves an IntoMaterial reading to the build (`None`), as the pin leaves the round to its own builder.
+Not ported: the rest of `plan` (`tangent_end`, `runs_under`, `goes_on`), so where the gate holds and the pin's plan
+does not, the pin's executives refuse what scx's build decides. Test: `wall_carried_down.rs`
+`a_round_under_a_taller_wall_builds_under_every_proofs_mode` (Prove, Defer, Sample at the closed form, 1e-6).
