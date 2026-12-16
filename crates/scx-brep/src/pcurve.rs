@@ -3422,8 +3422,10 @@ fn decided_passes(
 /// also stands on: BO24's fitted sections through a sphere's pole) gets a whole turn at
 /// the pass where its ends meet at one angle ([`toward`] reads a gap of zero as the whole
 /// turn), and then winds by `w`. That pass is made no turn instead, and the uses after it
-/// in the walk move back by `w` periods. Gives the loop's new end; `None` when no pole
-/// segment turns by exactly `w`.
+/// in the walk move back by `w` periods. A pass of half a turn (its ends across the pole,
+/// which side of the pole's line the face lies on read the other way round) rounds to `w`
+/// alike, and turns the other half way instead. Gives the loop's new end; `None` when no
+/// pole segment turns by `w` whole periods, rounded.
 fn unturned(
     items: &[Item],
     placed: &mut [Option<(UseGeom, [Point2; 2])>],
@@ -3449,8 +3451,24 @@ fn unturned(
             continue;
         };
         if j == turn {
-            *geom = UseGeom::Point(ends[0]);
-            ends[1] = ends[0];
+            // A pass of half a turn (which `whole` rounds to `w`) turns that much less, the
+            // other half way round its pole (the pin's pole junction a period less,
+            // `eval/pcurve.rs` `close`). Any other pass is made no turn, as before: one a hair
+            // short of `w` periods leaves its loop open by the hair, which is refused.
+            let back = ends[1] + d;
+            let rest = back - ends[0];
+            let half =
+                |r: f64, p: Option<f64>| p.is_some_and(|p| 2.0 * r.abs() >= p * (1.0 - 1e-12));
+            if half(rest.x, periods[0]) || half(rest.y, periods[1]) {
+                *geom = match pole_segment(ends[0], back, item.sense, item.edge) {
+                    Ok(g) => g,
+                    Err(e) => return Some(Err(e)),
+                };
+                ends[1] = back;
+            } else {
+                *geom = UseGeom::Point(ends[0]);
+                ends[1] = ends[0];
+            }
         } else {
             *geom = match moved(geom, [-w[0], -w[1]], periods) {
                 Some(g) => g,
