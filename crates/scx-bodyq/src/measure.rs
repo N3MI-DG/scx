@@ -29,7 +29,10 @@ use std::sync::Arc;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, recognize};
 
@@ -103,9 +106,31 @@ fn normal_on(
         return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
     }
     let sign = if front { -1.0 } else { 1.0 };
-    Ok(f.surface()
+    let surface = f.surface();
+    Ok(surface
         .normal(foot.uv, ABOVE)
+        .filter(|n| proved_within_one(surface, foot.uv, n.as_vec()))
         .map(|n| (n.as_vec() * sign, band)))
+}
+
+/// Whether the exact unit normal of `surface` at `uv` is proved within 1 of `n`: the pin's
+/// `query::normal::certify`, which `face_normal_at_point` asks for and which refuses a normal
+/// whose bound is not below 1. A point a rounding away from a cone's apex or a pole, whose
+/// evaluated normal points somewhere but whose exact one is not known to point anywhere near
+/// it (`S_u x S_v` not proved apart from zero), has none, as at the pole itself. Where scx
+/// has no enclosure of the surface's normal (some procedural kinds) the evaluated normal
+/// stands, as before.
+fn proved_within_one(surface: &Surface, uv: Point2, n: Vec3) -> bool {
+    let Some(normal) = Extent2d::from_point(uv).and_then(|b| surface.normal_over(b)) else {
+        return true;
+    };
+    let length = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+    let off = |v: f64, c: Ivl| {
+        let d = Ivl::from(v) - c / length;
+        d * d
+    };
+    let bound = (off(n.x, normal.x) + off(n.y, normal.y) + off(n.z, normal.z)).sqrt();
+    bound.hi < 1.0
 }
 
 /// The unit normal of face `face` at `p`, or `None` when `p` is not on the face's surface

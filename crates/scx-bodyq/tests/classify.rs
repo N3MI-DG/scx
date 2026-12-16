@@ -280,3 +280,35 @@ fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
         PointClass::On(Entity::Edge(edge.id()))
     );
 }
+
+/// A point off a corner by up to a coincidence along each axis at once is on its vertex, as
+/// the pin's boundary solve takes it (its vertex box grown by the zone, `vertex-box-band` in
+/// docs/12): `0.7` coincidence along every axis is `1.21` away. Past the band on one axis it
+/// is outside. SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band`
+/// (points 16 and 17) asks this of a tube's outer and inner corners.
+#[test]
+fn a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex() {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    let mm = Length::from_mm(10.0);
+    let made = scx_testkit::bodies::made::block(&Frame::WORLD, [mm, mm, mm], &Document::default())
+        .unwrap();
+    let body = &made.body;
+    let off = 0.7 * C;
+    for corner in [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0], [10.0, 0.0, 0.0]] {
+        let away = |s: f64| corner.map(|x: f64| if x == 0.0 { x - s } else { x + s });
+        assert!(
+            matches!(class(body, away(off)), PointClass::On(Entity::Vertex(_))),
+            "{corner:?}: {:?}",
+            class(body, away(off))
+        );
+        assert_eq!(
+            class(body, away(1.2 * C)),
+            PointClass::In(RegionId::OUTSIDE),
+            "{corner:?}"
+        );
+    }
+    let mut p = [-off, -off, -off];
+    p[0] = -1.2 * C;
+    assert_eq!(class(body, p), PointClass::In(RegionId::OUTSIDE));
+}
