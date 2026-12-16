@@ -38,6 +38,11 @@
 //!   share, lies within that vertex's allowance: a crossing there is at the vertex, as one
 //!   found by halving would be read (row `PF3333`: a cavity just past the resolution across,
 //!   its rims wholly beside the seam's end, cut 4096 times without it);
+//! - a piece that runs from its own edge's end lies wholly, by its enclosure, within the
+//!   allowance at an edge's end of that vertex: where the pieces meet, the vertex lies within
+//!   that allowance of the other edge, the stop the readings below take as no crossing. Two
+//!   loops that touch where one has a vertex and the other runs on are cut there into pieces
+//!   that share only the vertex's `x`, whose `D` no reading tells the sign of;
 //! - the edges leave a vertex they share as a tangent departure: from the vertex past the
 //!   pieces, `D` keeps within the sum of the two edges' recorded accuracies on one side of
 //!   zero and ends clear on the other (`Pair::departs`, row `PF3041`: a round's sampled end
@@ -852,6 +857,18 @@ impl Pair<'_, '_> {
             .any(|(i, row)| row.iter().any(|hit| *hit) && self.arm_within(self.a, pa, i))
     }
 
+    /// Whether either piece runs from its own edge's end and lies wholly within the allowance
+    /// at an edge's end of that vertex, by the piece's certified enclosure: wherever the two
+    /// pieces meet, that vertex lies within the allowance of the other edge, a stop
+    /// ([`look`]), however finely they are cut (module doc, **Clear**).
+    fn at_own_end(&self, pa: &Piece, pb: &Piece) -> bool {
+        let held = |e: &Bound<'_>, p: &Piece| {
+            side(&p.p) <= 2.0 * self.end
+                && (0..2).any(|i| p.ends.get(i) == Some(&true) && self.arm_within(e, p, i))
+        };
+        held(self.a, pa) || held(self.b, pb)
+    }
+
     /// Whether the two pieces lie where the edges leave a vertex they share as a tangent
     /// departure (row `PF3041`): over a window from the vertex past the pieces' far ends, in
     /// frame `f`, `D` is enclosed at most [`Self::slack`] on one side of zero, the sum of the
@@ -1200,6 +1217,10 @@ impl Pair<'_, '_> {
             }
             // Every crossing told here would be within a shared vertex's reach, so dropped.
             if self.in_joint(&pa) {
+                continue;
+            }
+            // Every crossing here is an edge's end vertex on the other edge, within the allowance.
+            if self.at_own_end(&pa, &pb) {
                 continue;
             }
             if let (Some((i, j)), 1) = (shared, joints) {

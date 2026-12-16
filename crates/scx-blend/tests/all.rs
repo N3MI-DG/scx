@@ -346,6 +346,7 @@ mod torus_corner;
 mod torus_groove_rim_chamfer;
 mod torus_pair_turn;
 mod touching_flat;
+mod touching_loops;
 mod touching_pipes;
 mod touching_rails;
 mod trace;

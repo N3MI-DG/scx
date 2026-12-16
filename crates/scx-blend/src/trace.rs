@@ -4988,33 +4988,31 @@ fn run<R: Reach>(
                 *l = o;
             }
         }
-        // a run between seam balls (row PF2076) solves its middle station from the feet of
-        // the spine's own middle centre: the edge's feet there are a ball's width off a
-        // centre curve that can be far narrower than the ball
-        let spine_seeds = if seamed {
-            let c = centres.spine.point(tm);
-            let mut feet = seeds;
-            for (s, slot) in tracer.blend.supports().iter().zip(&mut feet) {
-                if let Err(err) = budget.charge(1) {
-                    return Some(Err(err.into()));
-                }
-                if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
-                    *slot = f.foot().at;
-                }
+        // a run on the centre curve solves its middle station from the feet of the spine's
+        // own middle centre (row PF2076 between seam balls; row PF2842 every such run): the
+        // edge's feet there are a ball's width off a centre curve that can be far narrower
+        // than the ball, and where the edge's middle lies near a knife tip the centres in its
+        // plane are farther off still (the knife-tip loop with the sphere's seam at 90 or 270
+        // degrees: its long link's middle plane holds a centre 23 mm off the edge at r 3,
+        // past both the chain's seeds and the link's own), decided up front from the spine
+        let mut spine_seeds = seeds;
+        let c = centres.spine.point(tm);
+        for (s, slot) in tracer.blend.supports().iter().zip(&mut spine_seeds) {
+            if let Err(err) = budget.charge(1) {
+                return Some(Err(err.into()));
             }
-            Some(feet)
-        } else {
-            None
-        };
+            if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
+                *slot = f.foot().at;
+            }
+        }
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),
             ..tracer
         };
-        let first_at = |on: &Tracer<'_>, budget: &mut Budget| match spine_seeds {
-            Some(feet) => first_station(on, &reading, tm, feet, None, &size, budget, stop),
-            None => first_at(on, budget),
+        let first_at = |on: &Tracer<'_>, budget: &mut Budget| {
+            first_station(on, &reading, tm, spine_seeds, None, &size, budget, stop)
         };
         // the middle station on the spine with a foot off its face: from an end's section
         // instead, where there is one (as below)

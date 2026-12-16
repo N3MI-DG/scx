@@ -755,6 +755,28 @@ fn edges_of_a_curved_face_closer_than_their_chords_sag_mesh_whole() {
     }
 }
 
+/// A round whose rail on a plate's top touches two holes' rims, at one hole's seam vertex and
+/// on the other's rim at its own seam (`scx-blend`'s `touching_loops`, r 12): each touch is one
+/// node of both loops, and the mesh is whole at each chord.
+#[test]
+fn loops_touching_at_a_node_of_one_share_it_and_mesh_whole() {
+    let b = read(include_str!("data/rail_touches_two_holes.txt"));
+    let (area, volume) = measure(&b);
+    for chord in [0.02, 0.05, 0.1, spec(&b).chord().mm()] {
+        let s = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let m = mesh(&b, &s).unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
+        sound(&m, chord, area, volume);
+        for touch in [Point3::new(16.0, 25.0, 8.0), Point3::new(64.0, 25.0, 8.0)] {
+            let near = m
+                .positions
+                .iter()
+                .filter(|p| (**p - touch).length() <= zone())
+                .count();
+            assert_eq!(near, 1, "chord {chord}: points at {touch:?}");
+        }
+    }
+}
+
 /// Row `TG153` (bodyq 12): the pin's `untangle` on a curved face. A cylinder of radius 10
 /// between two planes `z = 0.3 x` and `z = 0.5 x + 2.003` is 0.003 thick at `x = -10` (the
 /// middle of its wall, away from the seam), closer than the chords of the two ellipse edges
