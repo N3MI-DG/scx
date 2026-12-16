@@ -132013,3 +132013,45 @@ row PF4839 (X).
 - Tests: + `knife_tip_loop::the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn` (four seams at r 3, against `opened_volume`). None removed.
 - `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
 - sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
+
+## PF4837 as built (12-16, ball-gap-1)
+
+Two r5 balls 1.778e-5 apart along x (PF2898's case, `close_balls`): under `Proofs::Sample` the union and the
+intersection cost 1.71G against the pin's 0.44G/0.55G. Four fifths of that was `scx_boolean::build::spliced`
+(the merged faces) writing its loops through `Draft::exact_loops`, whose `standing_off` certified the gap of the
+crossing circle from its chart pcurves (`OnChart` on the sphere, `scx_surface::gap::search` over `PcurveField`):
+beside the poles the chart's interval jets are wide and the search cuts deep. The exact writers ran Prove in every
+mode. The pin raises every trim it sets the same way, an operation's exact trims too
+(`solidcore::topology::edgeuse::p3::trim_raise_distance`): with "Certify geometry" off the trim's distance is
+sampled (`sampled_trim_raise_distance`). scx already has that as the Sample arm of the bound site
+`PcurveEdgeGap` (`standing_off_under`, PF3758), reached by the fitting writer only.
+
+- `Draft::exact_loops_under(surface, loops, doc, proofs)`: `exact_loops` under the caller's proofs, as
+  `KeptUses::under` already resolves a face's uses; `exact_loops` is it under Prove.
+- `spliced` writes the merged face (both its calls) under `m.proofs`. Prove and Defer are unchanged; under Sample a
+  standing-off use whose gap seen twice is within its reach records `Deferred { PcurveEdgeGap }`, any other is
+  proved as before (a `PastReach` refusal stays proved).
+- The other exact writers (`slit`, `run_on`, `quadric`, `section`, `planar`, `kept_uses`) still prove: not reached
+  by this case; their Sample arm is the same one-line change where a case shows the cost.
+
+Route evaluation: one route (the existing site's two arms); no scx-own design was layered. Correctness: same counts
+(2 faces, 6 edges) in all modes, closed-form lens; the Full check proves each deferred gap in place (test below).
+
+Cost, instructions:u, op only (run minus load-only run), release, one P-core, same machine; pin 45f4a1dfd5 probe
+(`make_sphere` + `boolean`, A first, one call per process):
+
+| op | pin | scx Sample before | after | scx Prove (= Defer) before / after |
+|----|-----|-------------------|-------|------------------------------------|
+| union | 0.439G | 1.714G (3.9x) | 0.350G (0.80x) | 7.159G / 7.159G (16.3x) |
+| intersect | 0.547G | 1.712G (3.1x) | 0.352G (0.64x) | 7.157G / 7.157G (13.1x) |
+| subtract | 0.558G | 0.342G | 0.342G (0.61x) | 5.787G / 5.787G (10.4x) |
+
+Test: `close_balls::balls_a_little_apart_under_sample_read_the_circles_gaps_at_samples` (each op under Prove and
+Sample: built, Full-clean, volume within its error of the lens, same counts; union/intersect record sampled gaps
+under Sample, none under Prove). No pin test applies (the pin's sampled raise has no test on a boolean).
+
+retries: none. slow-downs: none (Sample faster; Prove/Defer unchanged). sampled: `PcurveEdgeGap` (existing site,
+`scx-brep` `standing_off_under`), prove+sample, a new caller (the Boolean's merged faces). solidcore bugs: none.
+pin-shape: none. forgone: the Prove path's gap of an exact chart pcurve on its own analytic surface has a closed form
+(on a sphere the chart is the radial projection, so the gap is `| |C(t) - o| - R |`, a trig polynomial for a
+circle); not built (Prove perf after the swap, tier L).
