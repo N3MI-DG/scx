@@ -6774,6 +6774,11 @@ fn blend_metered(
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
     }
+    // a chamfer read on the straight section where its faces' curves hold none of the sizes
+    // asked is built at other sizes, named on its edge (row PF4823)
+    for w in plan.straight() {
+        cx.scratch.note_warning(w);
+    }
     // a convex blend that would take all of the part between its rails somewhere along its
     // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
     // the pin's `refuse_blends_cutting_the_part`, #21937): after the trace, as the pin's
