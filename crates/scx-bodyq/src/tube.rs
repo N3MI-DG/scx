@@ -232,6 +232,102 @@ fn revolution_axis(surface: &Surface) -> Option<(Vec3, Vec3, bool)> {
     }
 }
 
+/// Whether `curve` is an exact circle about the line through `o` along the unit `a` (the
+/// pin's `tangent_edge::exact_circle_about`, #33435): a circle whose centre is on the line and
+/// whose plane is square to it, or a NURBS curve that is one piece by piece, of degree 2 in
+/// Bezier form (its end knots tripled, each inner knot doubled), each span a circular arc in
+/// its rational quadratic form: its ends at one distance `rho` from the axis in one plane square
+/// to it, its middle control point where the ends' tangents meet and its middle weight
+/// `cos(theta / 2)` of the ends' (`theta` the arc's turn), each to `1e-10` of the radius (plus
+/// the rounding of its coordinates). Such a curve is the circle (up to the rounding of its
+/// data), its curvature `1 / rho` everywhere; anything else (a fit, a raised degree, a
+/// polynomial curve) is not taken.
+fn exact_circle_about(curve: &Curve, o: Vec3, a: Vec3) -> bool {
+    match curve {
+        Curve::Circle(c) => {
+            let f = c.frame();
+            let off = (f.origin() - scx_num::vector3d::Point3::ORIGIN) - o;
+            let rho = c.radius().mm();
+            let eps = 1e-10 * rho + 8.0 * f64::EPSILON * (off + o).length();
+            (off - a * off.dot(a)).length() <= eps && (*f.z()).cross(a).length() <= 1e-10
+        }
+        Curve::Nurbs(n) => exact_nurbs_circle_about(n, o, a),
+        _ => false,
+    }
+}
+
+/// [`exact_circle_about`] for a NURBS curve.
+fn exact_nurbs_circle_about(cn: &scx_nurbs::NurbsCurve<3>, o: Vec3, a: Vec3) -> bool {
+    let (pts, u) = (cn.points(), cn.knots());
+    let n = pts.len();
+    if cn.degree() != 2 || n < 3 || n % 2 == 0 || u.len() != n + 3 {
+        return false;
+    }
+    // knots repeated exactly: compared as they are
+    #[allow(clippy::float_cmp)]
+    let same = |i: usize, j: usize| u.get(i).is_some_and(|x| Some(x) == u.get(j));
+    // the ends' knots tripled (clamped) and the inner ones doubled: each span its own arc
+    if !(same(0, 1) && same(1, 2) && same(n, n + 1) && same(n + 1, n + 2)) {
+        return false;
+    }
+    let spans = (n - 1) / 2;
+    if (1..spans).any(|i| !same(1 + 2 * i, 2 + 2 * i)) {
+        return false;
+    }
+    let weights = cn.weights();
+    let point = |j: usize| -> Option<(Vec3, f64)> {
+        let w = match weights {
+            Some(ws) => *ws.get(j)?,
+            None => 1.0,
+        };
+        if !(w.is_finite() && w > 0.0) {
+            return None;
+        }
+        let [x, y, z] = *pts.get(j)?;
+        Some((Vec3::new(x, y, z), w))
+    };
+    let Some((first, _)) = point(0) else {
+        return false;
+    };
+    let off = first - o;
+    let height = off.dot(a);
+    let rho = (off - a * height).length();
+    if !(rho.is_finite() && rho > 0.0) {
+        return false;
+    }
+    // the circle's own scale, with the rounding of its coordinates (not its distance along
+    // the axis from `o`, which any point of the axis may be)
+    let eps = 1e-10 * rho + 8.0 * f64::EPSILON * first.length();
+    let centre = o + a * height;
+    for i in 0..spans {
+        let (Some((p0, w0)), Some((p1, w1)), Some((p2, w2))) =
+            (point(2 * i), point(2 * i + 1), point(2 * i + 2))
+        else {
+            return false;
+        };
+        let (r0, r2) = (p0 - centre, p2 - centre);
+        // the ends on the circle, in its plane, the middle point in it too
+        let on = |r: Vec3| (r.length() - rho).abs() <= eps && r.dot(a).abs() <= eps;
+        if !on(r0) || !on(r2) || ((p1 - o).dot(a) - height).abs() > eps {
+            return false;
+        }
+        // the middle point where the ends' tangents meet
+        if (p1 - p0).dot(r0).abs() > eps * rho || (p1 - p2).dot(r2).abs() > eps * rho {
+            return false;
+        }
+        // its weight cos(theta / 2) of the ends' (theta < pi for a Bezier arc)
+        let cos_theta = r0.dot(r2) / (rho * rho);
+        if cos_theta.partial_cmp(&-1.0) != Some(core::cmp::Ordering::Greater) {
+            return false;
+        }
+        let half = ((1.0 + cos_theta) / 2.0).max(0.0).sqrt();
+        if (w1 / (w0 * w2).sqrt() - half).abs() > 1e-10 {
+            return false;
+        }
+    }
+    true
+}
+
 /// The largest radius `r` proved to keep a tube a tolerance `tol` clear of its fold where
 /// `max u . k <= hi`: `(r + tol) hi < 1` in rounded interval arithmetic; `None` for none (the
 /// pin's `tangent_edge::largest_clear`, #33291).
@@ -410,6 +506,12 @@ impl Tube<'_, '_> {
         if !parallel || (!other.2 && !on_axis) {
             return None;
         }
+        // the symmetry holds of the edge's curve only where it is an exact circle about the
+        // axis; a B-spline fitted to a circle (an imported part's) has its curvature move
+        // between the points read, and is decided piece by piece instead (the pin's #33435)
+        if !exact_circle_about(self.edge.curve, o, axis) {
+            return None;
+        }
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for j in 0..=4u32 {
             let s = self.edge.lo + (self.edge.hi - self.edge.lo) * f64::from(j) / 4.0;
@@ -585,5 +687,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A circle at height 4 about the z axis, radius `r`, as a `Curve::Circle` over
+    /// `from..to` degrees and as its NURBS form (rational quadratic arcs).
+    fn circle(z: f64, r: f64, from: f64, to: f64) -> (Curve, Curve) {
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector3d::Point3;
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let c = Curve::Circle(
+            scx_curve::Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap(),
+        );
+        let over = Extent1d::new(from.to_radians(), to.to_radians()).unwrap();
+        let n = Curve::Nurbs(c.nurbs_form(over).unwrap().curve);
+        (c, n)
+    }
+
+    /// The pin's `a_fitted_circle_is_not_taken_as_an_exact_one` (#33435): a circle as a conic
+    /// (rational quadratic arcs) is an exact circle about its axis; the circle about another
+    /// axis is not; the gate is the circle's wherever the axis is read from; a middle point off
+    /// the tangents by 1e-7 of the radius, unclamped knots and a polynomial curve on the same
+    /// control points are not circles.
+    #[test]
+    fn a_fitted_circle_is_not_taken_as_an_exact_one() {
+        let (o, a) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        for (from, to) in [(0.0, 360.0), (0.0, 90.0), (30.0, 250.0)] {
+            let (c, n) = circle(4.0, 2.0, from, to);
+            for curve in [&c, &n] {
+                assert!(exact_circle_about(curve, o, a), "{from}..{to}");
+                // the same circle about another axis is not this one
+                assert!(
+                    !exact_circle_about(curve, Vec3::new(0.1, 0.0, 0.0), a),
+                    "{from}..{to}"
+                );
+                assert!(
+                    !exact_circle_about(curve, o, Vec3::new(0.0, 0.6, 0.8)),
+                    "{from}..{to}"
+                );
+            }
+        }
+        // the axis read through another of its points, and the circle far along it
+        let (_, n) = circle(4.0, 2.0, 0.0, 90.0);
+        assert!(exact_circle_about(&n, Vec3::new(0.0, 0.0, 10000.0), a));
+        let (c_far, n_far) = circle(10000.0, 1.0, 0.0, 90.0);
+        assert!(exact_circle_about(&c_far, o, a));
+        assert!(exact_circle_about(&n_far, o, a));
+        let Curve::Nurbs(far) = &n_far else {
+            unreachable!()
+        };
+        let rebuilt = |points: Vec<[f64; 3]>, knots: Vec<f64>, weights: Option<Vec<f64>>| {
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, weights).unwrap(),
+            ))
+        };
+        let w = far.weights().map(<[f64]>::to_vec);
+        // its middle control point moved off the tangents by 1e-7 of the radius
+        let mut moved = far.points().to_vec();
+        moved[1][1] += 1e-7;
+        assert!(!exact_circle_about(
+            &rebuilt(moved, far.knots().to_vec(), w.clone()),
+            o,
+            a
+        ));
+        // a quarter circle's data on unclamped knots is another curve
+        assert_eq!(far.points().len(), 3, "one Bezier span");
+        assert!(!exact_circle_about(
+            &rebuilt(
+                far.points().to_vec(),
+                vec![-2.0, -1.0, 0.0, 1.0, 2.0, 3.0],
+                w
+            ),
+            o,
+            a
+        ));
+        // a polynomial curve on the same control points (a fit of the circle without its
+        // weights): near the circle, its curvature moving along it
+        let (_, whole) = circle(4.0, 2.0, 0.0, 360.0);
+        let Curve::Nurbs(whole) = &whole else {
+            unreachable!()
+        };
+        assert!(!exact_circle_about(
+            &rebuilt(whole.points().to_vec(), whole.knots().to_vec(), None),
+            o,
+            a
+        ));
+    }
+
+    /// The pin's `a_fitted_circles_curvature_peaks_between_the_points_the_closed_form_reads`
+    /// (#33435), its gate half: a cubic B-spline near a circle about the axis (the kind of
+    /// edge an imported part carries) is not taken as the circle, so its tube is decided piece
+    /// by piece, not by the five-point closed form.
+    #[test]
+    fn a_fitted_circle_goes_to_the_certificate() {
+        let points: Vec<[f64; 3]> = (0..=8)
+            .map(|i| {
+                let t = std::f64::consts::FRAC_PI_4 * f64::from(i);
+                [
+                    2.0 * scx_num::fmath::cos(t),
+                    2.0 * scx_num::fmath::sin(t),
+                    4.0,
+                ]
+            })
+            .collect();
+        let knots = vec![
+            0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0, 6.0,
+        ];
+        let fit = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap(),
+        ));
+        assert!(!exact_circle_about(
+            &fit,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0)
+        ));
     }
 }
