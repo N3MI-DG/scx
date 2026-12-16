@@ -11,10 +11,12 @@
 //!
 //! **The box.** The image is taken over the face's [`uv_box`](scx_brep::Face::uv_box),
 //! intersected with the surface's domain: a bounded direction (a procedural surface's
-//! generator, a cone's apex side) is cut to its ends, and a periodic direction to one period
-//! from the box's start. A face whose loops cross a seam has a box that starts or ends a
-//! rounding past the seam, which the kinds' images already take within their turn's slack
-//! (PF3011); the cut keeps a box from ever holding more than one turn.
+//! generator, a cone's apex side) is cut to its ends. A periodic direction is not cut: a face
+//! whose loops cross a seam has a box that starts or ends a rounding past the turn, which the
+//! kinds' images take within their turn's slack (PF3011). A box the kind refuses as more than
+//! one turn keeps its face ([`Kept::PastTurn`]): cutting it to one period would leave the
+//! loops past the cut off the image (PF4789: a cone's full turn ending past its domain, a
+//! pipe's face whose loops sit either side of the seam).
 //!
 //! **What stays.** A NURBS face stays (it is its own image); a procedural surface with no
 //! exact net (a sweep: [`ProceduralError::Inexact`](scx_surface::ProceduralError)) stays and
@@ -27,6 +29,7 @@ use scx_brep::{Brep, Document, FaceId, FinishCause};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{ProceduralError, Surface, SurfaceError};
 
 /// Why a face of a twin keeps its own surface.
@@ -40,6 +43,9 @@ pub enum Kept {
     Inexact,
     /// The face has no bounded uv box to take the image over.
     NoBox,
+    /// The face's uv box runs past one turn of a periodic direction, more than the kind's
+    /// image takes, so no image in the same uv holds all its loops.
+    PastTurn,
 }
 
 /// A body's NURBS twin, and what it rewrote.
@@ -113,6 +119,9 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
             Err(SurfaceError::Procedural(ProceduralError::Inexact { .. })) => {
                 kept.push((id, Kept::Inexact));
             }
+            Err(SurfaceError::OutsideDomain { axis, .. }) if periodic(s, axis) => {
+                kept.push((id, Kept::PastTurn));
+            }
             Err(cause) => {
                 return Err(TwinError::Image {
                     face: id,
@@ -139,8 +148,8 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
     })
 }
 
-/// `b` cut to `s`'s domain: a bounded end taken in, a periodic direction to one period from
-/// its start (module docs). `None` when nothing bounded is left.
+/// `b` cut to `s`'s domain: a bounded end taken in, a periodic direction left as it is
+/// (module docs). `None` when nothing bounded is left.
 fn in_domain(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     let d = s.domain();
     let u = cut(d.u, b.x_interval())?;
@@ -154,10 +163,60 @@ fn cut(d: ParamDomain, x: Extent1d) -> Option<Extent1d> {
         return None;
     }
     match d {
-        ParamDomain::Periodic { period, .. } => Extent1d::new(lo, hi.min(lo + period)),
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => Some(x),
         ParamDomain::Bounded(e) => Extent1d::new(lo.max(e.min()), hi.min(e.max())),
         ParamDomain::AtLeast { from, .. } => Extent1d::new(lo.max(from), hi),
         ParamDomain::AtMost { to, .. } => Extent1d::new(lo, hi.min(to)),
-        ParamDomain::Unbounded => Some(x),
+    }
+}
+
+/// Whether `s` is periodic along `axis`.
+fn periodic(s: &Surface, axis: ParamAxis) -> bool {
+    let d = s.domain();
+    let a = match axis {
+        ParamAxis::U => d.u,
+        ParamAxis::V => d.v,
+    };
+    matches!(a, ParamDomain::Periodic { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_surface::Cylinder;
+
+    fn pipe() -> Surface {
+        let c = Cylinder::new(Frame::WORLD, Length::from_mm(8.0), Sense::Forward).unwrap();
+        Surface::Cylinder(c)
+    }
+
+    /// PF4789: a periodic direction is not cut to one period (that left the loops past the cut
+    /// off the image); a box past one turn is refused by the kind as outside its domain, along
+    /// the periodic axis, which `nurbs_twin` reads as [`Kept::PastTurn`].
+    #[test]
+    fn a_box_past_one_turn_is_kept_not_cut() {
+        let s = pipe();
+        let turn = match s.domain().u {
+            ParamDomain::Periodic { period, .. } => period,
+            other => panic!("cylinder u: {other:?}"),
+        };
+        let wide = Extent2d::from_intervals(
+            Extent1d::new(-0.25 * turn, 1.25 * turn).unwrap(),
+            Extent1d::new(0.0, 10.0).unwrap(),
+        );
+        assert_eq!(in_domain(&s, wide), Some(wide));
+        match s.to_nurbs(&wide) {
+            Err(SurfaceError::OutsideDomain { axis, .. }) => assert!(periodic(&s, axis)),
+            other => panic!("a box of 1.5 turns: {other:?}"),
+        }
+        let one = Extent2d::from_intervals(
+            Extent1d::new(-0.25 * turn, 0.75 * turn).unwrap(),
+            Extent1d::new(0.0, 10.0).unwrap(),
+        );
+        assert!(s.to_nurbs(&in_domain(&s, one).unwrap()).is_ok());
     }
 }
