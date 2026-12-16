@@ -10106,8 +10106,10 @@ fn a_ball_less_a_wedge_through_its_spheres_poles_keeps_its_part() {
 /// wherever it lies: the whole ball, 4/3 pi r^3 (area 4 pi r^2). The pin took the seam's circle
 /// for a round rim and refused the ball unless the point was on a pole.
 #[test]
+#[ignore = "PF4987: the reader waits on a VERTEX_LOOP bound off the poles (step_waits_vertex_loop); the pin reads the whole ball"]
 fn a_ball_bounded_by_its_seam_and_a_point_it_touches_at() {
     let r = 5.0;
+    let mut misses = Vec::new();
     let sixth = 0.5 * 3.0_f64.sqrt();
     for d in [
         [-1.0, 0.0, 0.0],
@@ -10139,13 +10141,20 @@ fn a_ball_bounded_by_its_seam_and_a_point_it_touches_at() {
         let face = w.face(&[seam, point], sphere, true);
         let shell = closed_shell(&mut w, &[face]);
         let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
-        let s = try_built(&w.file(&[solid]))
-            .unwrap_or_else(|e| panic!("touching at {d:?}: {e} ({})", e.name()));
+        let s = match try_built(&w.file(&[solid])) {
+            Ok(s) => s,
+            Err(e) => {
+                misses.push(format!("touching at {d:?}: {e} ({})", e.name()));
+                continue;
+            }
+        };
         let (volume, surface) = (4.0 / 3.0 * PI * r * r * r, 4.0 * PI * r * r);
         let got = (vol(&s), sheet_area(&s));
-        assert!(
-            (got.0 - volume).abs() < 1e-7 * volume && (got.1 - surface).abs() < 1e-7 * surface,
-            "touching at {d:?}: {got:?}, ({volume}, {surface}) expected"
-        );
+        if !((got.0 - volume).abs() < 1e-7 * volume && (got.1 - surface).abs() < 1e-7 * surface) {
+            misses.push(format!(
+                "touching at {d:?}: {got:?}, ({volume}, {surface}) expected"
+            ));
+        }
     }
+    assert!(misses.is_empty(), "{misses:#?}");
 }

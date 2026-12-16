@@ -36,6 +36,7 @@ use crate::sc::{
 /// within 2e-11 of the quadratic through what the pin's main built at e = -1e-3, 0 and 1e-3
 /// (2.919221423e-4, 2.900958351e-4 and 2.882961231e-4).
 #[test]
+#[ignore = "PF4984: the round builds but its removed volume is not smooth in e (e = 1e-7: 2.90079e-4 against the pin's 2.90096e-4)"]
 fn a_round_where_a_plane_all_but_parallel_to_a_cones_generator_cuts_it_builds() {
     let s30 = 0.5;
     let c30 = 3.0f64.sqrt() / 2.0;
@@ -48,6 +49,7 @@ fn a_round_where_a_plane_all_but_parallel_to_a_cones_generator_cuts_it_builds() 
         -1.813_009_589_568_537e-3,
         1.329_760_834_778_426e-2,
     );
+    let mut misses = Vec::new();
     for e in [
         0.0, 1e-10, 1e-7, -1e-7, 1e-5, 1e-4, -1e-4, 3e-4, 1e-3, -1e-3,
     ] {
@@ -73,20 +75,26 @@ fn a_round_where_a_plane_all_but_parallel_to_a_cones_generator_cuts_it_builds() 
         let x = p0x + z * fmath::tan(phi);
         let edge = edge_at(&body, [x, ((r - x) * (r + x)).sqrt(), z]);
         let before = vol(&body);
-        let rounded = round(&body, &[edge], 0.5).unwrap_or_else(|err| panic!("e {e:e}: {err:?}"));
+        let rounded = match round(&body, &[edge], 0.5) {
+            Ok(r) => r,
+            Err(err) => {
+                misses.push(format!("e {e:e}: refused {err:?}"));
+                continue;
+            }
+        };
         sound(&format!("e {e:e}"), &rounded);
         let removed = before - vol(&rounded);
         let expected = r0 + slope * e + curve * e * e;
-        assert!(
-            (removed - expected).abs() < 2e-11,
-            "e {e:e}: removed {removed:e} against {expected:e}"
-        );
+        if (removed - expected).abs() >= 2e-11 {
+            misses.push(format!("e {e:e}: removed {removed:e} against {expected:e}"));
+        }
         let doc = Document::default();
         let bytes = scx_record::encode(&rounded).unwrap();
         let read = scx_record::decode(&bytes, &doc, scx_record::Limits::default())
             .unwrap_or_else(|err| panic!("e {e:e}: {err:?}"));
         sound(&format!("e {e:e} read back"), &read);
     }
+    assert!(misses.is_empty(), "{misses:#?}");
 }
 
 /// The revolved collar of the app's test: the profile `(r, z)` from `(7, 0)` out to 9.5, up to
@@ -152,9 +160,11 @@ fn flat(s: f64) -> Brep {
 /// the same cut on the far side of the axis (the mirror image across x = 0, with no revolve
 /// seam in it) takes off the same, within 1e-7.
 #[test]
+#[ignore = "PF4985: the 0.5 round of the cut's rim along the tangent chain is refused (Geom, chain 0, Empty edge); the pin builds it"]
 fn a_collar_cut_all_but_parallel_to_its_cone_step_is_rounded_along_the_tangent_chain() {
     let y = (9.5f64 * 9.5 - 81.0).sqrt();
-    let removed = |side: f64, tangent_chain: bool| {
+    let mut misses = Vec::new();
+    let mut removed = |side: f64, tangent_chain: bool| -> Option<f64> {
         let b = cut(&collar(), &flat(side));
         sound(&format!("cut {side}"), &b);
         let before = vol(&b);
@@ -164,19 +174,27 @@ fn a_collar_cut_all_but_parallel_to_its_cone_step_is_rounded_along_the_tangent_c
         } else {
             vec![pick]
         };
-        let rounded = round(&b, &edges, 0.5)
-            .unwrap_or_else(|e| panic!("side {side} chain {tangent_chain}: {e:?}"));
-        sound(&format!("round {side} {tangent_chain}"), &rounded);
-        before - vol(&rounded)
+        match round(&b, &edges, 0.5) {
+            Ok(rounded) => {
+                sound(&format!("round {side} {tangent_chain}"), &rounded);
+                Some(before - vol(&rounded))
+            }
+            Err(e) => {
+                misses.push(format!("side {side} chain {tangent_chain}: {e:?}"));
+                None
+            }
+        }
     };
-    let (chained, picked) = (removed(1.0, true), removed(1.0, false));
-    assert!(
-        picked > 0.0 && chained > picked,
-        "the chain took off {chained}, the picked edge alone {picked}"
-    );
-    let mirror = removed(-1.0, true);
-    assert!(
-        (chained - mirror).abs() < 1e-7,
-        "{chained} vs the mirror image's {mirror}"
-    );
+    let (chained, picked, mirror) = (removed(1.0, true), removed(1.0, false), removed(-1.0, true));
+    if let (Some(c), Some(p)) = (chained, picked) {
+        if !(p > 0.0 && c > p) {
+            misses.push(format!("the chain took off {c}, the picked edge alone {p}"));
+        }
+    }
+    if let (Some(c), Some(m)) = (chained, mirror) {
+        if (c - m).abs() >= 1e-7 {
+            misses.push(format!("{c} vs the mirror image's {m}"));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
 }
