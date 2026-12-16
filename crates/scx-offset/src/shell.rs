@@ -483,6 +483,14 @@ pub(crate) fn hollow(
     if let Some(answer) = decided(body, body, &opened, pair.region, t, join, Some(&mut *cx)) {
         return answer;
     }
+    // An inset whose edge passes the opening's plane, the body reaching past it: each side's
+    // cavity is made apart and the two united (the pin's `past_opening`, row PF4621),
+    // decided up front from the faces' closed forms.
+    if t < 0.0 && join == Join::Extend {
+        if let Some(done) = crate::past_opening::shell_past_opening(body, &opened, -t, cx)? {
+            return Ok(done);
+        }
+    }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
     if t < 0.0 && join == Join::Extend {

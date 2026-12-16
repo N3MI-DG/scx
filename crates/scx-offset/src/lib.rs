@@ -42,6 +42,7 @@ mod open_lens;
 mod outline;
 mod overhang;
 mod passed;
+mod past_opening;
 mod passes;
 mod planar;
 mod reach;

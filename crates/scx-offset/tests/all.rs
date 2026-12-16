@@ -123,6 +123,7 @@ mod shell_moved_crease;
 mod shell_open_features;
 mod shell_open_nurbs_face;
 mod shell_open_smooth;
+mod shell_past_opening;
 mod shell_periodic_seam;
 mod shell_pin_cases;
 mod shell_railed_loft;
