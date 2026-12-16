@@ -131869,6 +131869,31 @@ retries: none added; the dome now reaches the existing Owed::ScxRetry seam route
 replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
 measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
 exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+## PF4705 as built (12-16, area-sc948-pole-1): pole faces drawn as placed revolutions (SolidCraft G18 [189])
+
+**Cause.** SolidCraft's [189] moves a sphere's display plan by two rigid placements. Its GPU normal at the south pole was 2.3e-3 off, against a 2e-3 bound. A net form is moved by moving its control points, so at 37 mm out the shader's f32 differences of control points drown the small tangents next to a pole.
+
+**Port.** From the pin's `eval_surface` and `transformed_parts`: `PlanSurface::Revolved` gains `placement` (the pin's `transform`), and `PlanSurface::transformed` composes a motion into it, leaving the profile, origin and axis where the surface was made. `scx_surface::turn_of` gives a revolution's origin, axis and the arcs of its `u`. `scx_tess::form_of` returns the form together with the face's `uv` map (`FormUv`, the pin's `Params`). The model twin now follows the shader's `revolved_end` and its REVOLVED arm of `available_step`.
+
+**Route (differs from the pin's; see coord route-tradeoffs).**
+- Revolved is used only where the face's profile meets the axis at an end (a sphere's pole, a cone's apex).
+- The angle is measured from the face's middle `u`, and the profile parameter is mapped onto `[-1, 1]`. The shader's first step from a pole is `1e-4 (1 + max(|u|, |v|))`, so the pin's angle from `u = 0` with the profile on its own `[0, 1]` sits 2.05e-3 off at a pole near a whole turn (twin, measured). scx's route measures 5.83e-4 there and 3.68e-4 at a cone's apex (the pin route gives 1.88e-3). Before this change, the nets measured 5.66e-4 at the sphere pole and 1.245e-2 at the cone apex.
+- Cylinders, tori, sphere bands and frusta keep their exact nets, with twin error at 1e-15. As revolutions, every node at a profile end would take a stepped normal: about 4e-4 on a cylinder's edges, and about 4e-3 at the pin's torus seam (estimated from the step: 5.7 rad per unit of profile there times 7.3e-4).
+
+**Tests.**
+- `form::tests::faces_reaching_the_axis_draw_as_revolutions_and_the_rest_as_nets`: every kind agrees with its surface; which faces turn; the whole sphere's map.
+- `form::tests::a_motion_moves_the_placement_not_the_profile` and `a_profile_end_takes_its_normal_a_step_inside` (scx-tess-model).
+- `tests/sc_g18_placed_pole.rs`, an f32 emulation of SolidCraft's `tess.wgsl` on the packed form. [189]'s two placements, and SolidCraft's `a_spheres_pole_normal_is_the_surfaces_normal_on_the_gpu` (r 12), hold within 2e-3 of the exact normal, and within 1e-4 of the moved f64 twin.
+
+**Cost.** The display plan over the 71-body tess corpus, op-only instructions:u (G):
+- Sample: 2.566 to 2.573 (+0.3%).
+- Prove: 30.378 to 30.381.
+- The pin: 3.693.
+- All 71 meshes are bit-identical before and after. Only the form of pole faces changes.
+
+- mapping: solidcore::eval::surface_plan::eval_surface -> scx_tess::form::form_of (route differs, above); ::Params::to_eval -> scx_tess::form::FormUv::apply; ::arc -> replaced (to_nurbs + iso); solidcore_tess::plan::TessPlan::transformed_parts -> scx_tess_model::form::PlanSurface::transformed (whole).
+- retries: none. slow-downs: +0.3% Sample on the plan (one profile per pole face). sampled: none. pin-shape: none. forgone: Revolved for faces off the axis (stepped normals at profile ends). solidcore bugs: the pin's analytic revolutions take their pole normal 2.05e-3 off (angle from u = 0) and its torus seam about 4e-3 off on the GPU (for docs/12 via main).
+- Adapter (SolidCraft viewport-gpu packs Revolved again): coord swap-time-solidcraft "sc-911 G18".
 
 ## PF4833, PF4825, PF4832 as built (12-16, area-dimple-ssi-1): one seamed dimple face per rim, and the check that decides it
 
