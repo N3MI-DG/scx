@@ -571,6 +571,29 @@ mod narrow;
 mod side;
 mod wedge;
 
+/// The uv box a pair asks of face `f`: its [`Face::uv_box`], the hull of its pcurves'
+/// enclosures, unless `f` is on a torus and that box spans more than a turn in either
+/// direction, which no region on one chart does: a pcurve charted on a torus is enclosed
+/// through its 3-D box, and the box of an arc a third of the way round holds points near the
+/// axis, over which the tube's angle is every angle (row `PF4570`, a round's offset on its
+/// torus beside a thread's flank: a tube angle box of 1.25 turns, which the general
+/// intersector could not cover in its share). Then the region's own enclosure
+/// ([`Face::uv_enclosure`], as tight as its extent), decided from the box before anything
+/// is asked. Other kinds keep their box (perf: the extent search is paid on such a torus face
+/// only).
+fn asked_box(f: Face<'_>) -> Option<Extent2d> {
+    let bx = f.uv_box()?;
+    let Surface::Torus(_) = f.surface() else {
+        return Some(bx);
+    };
+    // a turn is 1 in both directions; past it by more than its rounding
+    let past = |w: f64| w - 1.0 > 1e-9;
+    if past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()) {
+        return f.uv_enclosure().or(Some(bx));
+    }
+    Some(bx)
+}
+
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
 /// face's boundary without sharing its edge keeps `f` near zero over its whole length and
@@ -1552,7 +1575,7 @@ fn pair<'n, 'b: 'n>(
         allowed: Length::from_mm(allowed),
         why,
     };
-    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (a.uv_box(), b.uv_box(), bounds_a, bounds_b)
+    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (asked_box(a), asked_box(b), bounds_a, bounds_b)
     else {
         out.undecided.push(open(Why::Enclosure));
         return Ok(());

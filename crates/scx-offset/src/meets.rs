@@ -57,6 +57,9 @@
 //!   surface). Continuing the base first would carry its meridian past the axis, where it is
 //!   no revolution, and leave the fitted definition a fold it cannot decide (row `PF1737`:
 //!   a bore through a spheroid, whose ellipse continued past its rims crosses the axis).
+//!   A circle's arcs turned about the axis (a round's corner) offset to their torus, which
+//!   the face takes whole (row `PF4546`): the pin keeps the `SurfOfRevolution`, scx the exact
+//!   torus the closed-form sections read.
 //! - **A screw.** A net read as a screw sweep (`scx_surface::net_screw`: a thread's flank,
 //!   which SolidCraft records as a screw sweep and scx imports as its net), or a procedural
 //!   screw sweep, is offset as the pin offsets the definition (`ScrewOffsetSection`, #14683):
@@ -328,19 +331,35 @@ pub(crate) fn meet_revolved(
     if along.mm() == 0.0 {
         return Ok(None);
     }
+    let screw = |budget: &mut Budget| {
+        screwed(s, along, (aim, proofs), budget, stop)
+            .map(|m| m.map(|(made, bound)| (made, bound, None)))
+    };
     let made = match s {
         Surface::Nurbs(_) => match revolved(s, along, (aim, proofs), budget, stop)? {
             Some(made) => Some(made),
             // A thread's flank read as its screw (row PF3907, ruled 12-14).
-            None => screwed(s, along, (aim, proofs), budget, stop)?,
+            None => screw(budget)?,
         },
         // A screw sweep of scx's own takes the route as it is.
-        Surface::Procedural(_) => screwed(s, along, (aim, proofs), budget, stop)?,
+        Surface::Procedural(_) => screw(budget)?,
         _ => None,
     };
-    let Some((made, bound)) = made else {
+    let Some((made, bound, torus)) = made else {
         return Ok(None);
     };
+    // A circle's arcs turned about the axis offset to a torus (`RevolvedOffset::torus`, row
+    // PF4546): the replacement writes the face's pcurves again, so the face takes the torus
+    // itself, closed in both directions (no margin to continue), as the pin's offset of a
+    // torus is a torus. Decided by the reading, before anything is met.
+    if let Some(t) = torus {
+        return Ok(Some(Meet::Revolved {
+            net: Surface::Torus(t),
+            bound,
+            deferred: made.deferred.is_some(),
+            definition: None,
+        }));
+    }
     let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
     let margins =
         extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);

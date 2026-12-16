@@ -31,6 +31,13 @@
 //! ([`one_circle`], within [`RECOGNISED`], whose gap is the bound) takes it; any other, a
 //! pole or a range cut at the axis takes the fit. Closer than any fit, and no search, and its
 //! margins continue along the circle (a rational quadratic end piece's own continuation).
+//! The offset is also read as the torus it is ([`RevolvedOffset::torus`], slice 2): the
+//! circle's centre and the offset radius about the axis, decided from the two radii, a ring
+//! torus only (a tube reaching the axis, a spindle, horn or sphere, keeps the revolution).
+//! The surface stays the net on the source's `uv` (a torus's angles are no affine image of
+//! the arcs' rational parameter, so no pcurve would carry over); a caller that writes the
+//! face's pcurves again takes the torus. Where the pin keeps its `SurfOfRevolution`, scx gives
+//! the exact torus, which the closed-form sections and the check read as one.
 //!
 //! **Under `Proofs::Defer`** (research 99, row PF2826) the meridian's fit is
 //! [`fit_within_under`]'s: the same search, each span's certificate replaced by its sampled
@@ -118,8 +125,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::trig::{Ranged, Trig};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -127,7 +136,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::dual::D1;
 use super::{Definition, FRAC_1_SQRT_2, Procedural, ProceduralError, Profile, Revolution};
-use crate::Surface;
+use crate::{Surface, Torus};
 
 /// The pieces the regularity checks bisect the generator's range into before the offset is
 /// [`RevolvedError::Undecided`].
@@ -171,6 +180,12 @@ pub struct RevolvedOffset {
     /// [`scx_num::cert::Owed::FitWithin`] (module docs, "Under `Proofs::Defer`"). A caller
     /// that holds the operation's context notes it on the face it builds (row PF2826).
     pub deferred: Option<Basis>,
+    /// The torus the offset is, where the generator reads as one circle's arcs (module docs,
+    /// "A circle") whose centre stands off the axis by more than the offset tube's radius:
+    /// [`Self::surface`] is its exact image on the source's `uv`, and a caller that writes
+    /// its face's pcurves again takes the torus itself. `None` for any other offset, and for
+    /// a spindle, horn or sphere (the tube reaching the axis), which keep the revolution.
+    pub torus: Option<Torus>,
 }
 
 /// Why a revolution's offset is not built ([`offset_revolved`]). Errors follow research 62
@@ -370,6 +385,8 @@ pub fn offset_revolved(
                             Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
                             other => other,
                         },
+                        // the swapped reading's normal is the other way: the source's sense
+                        torus: o.torus.map(|t| t.placed(*t.frame(), t.sense().reversed())),
                         ..o
                     })
                 }),
@@ -546,7 +563,8 @@ pub(crate) fn revolution_offset(
     stop: &Stop,
 ) -> Result<RevolvedOffset, RevolvedError> {
     let meridian = Meridian::new(r, d)?;
-    let (curve, bound, deferred) = meridian.fitted(within, proofs, budget, stop)?;
+    let (curve, bound, deferred, circle) = meridian.fitted(within, proofs, budget, stop)?;
+    let torus = circle.and_then(|c| c.torus(r.origin, r.axis.as_vec()));
     let curve = Arc::new(curve);
     let made = Revolution::new(
         &Curve::Nurbs(Arc::clone(&curve)),
@@ -563,6 +581,7 @@ pub(crate) fn revolution_offset(
         axis: r.axis.as_vec(),
         bound,
         deferred,
+        torus,
     })
 }
 
@@ -796,19 +815,20 @@ impl<'a> Meridian<'a> {
     }
 
     /// The fitted meridian, its bound (its estimate under [`Proofs::Defer`]) and the basis
-    /// of a deferred fit, regularity checked first (proved in both modes).
+    /// of a deferred fit, regularity checked first (proved in both modes); with the offset
+    /// circle where the meridian is the concentric arc.
     fn fitted(
         &self,
         within: f64,
         proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(NurbsCurve<3>, f64, Option<Basis>), RevolvedError> {
+    ) -> Result<(NurbsCurve<3>, f64, Option<Basis>, Option<Tube>), RevolvedError> {
         self.regular(within, budget, stop)?;
         // A circle's arc offsets to the concentric arc (module docs, "A circle"), as the pin
         // offsets a torus to a torus and a circle generator to a circle: decided up front.
-        if let Some((curve, bound)) = self.concentric()? {
-            return Ok((curve, bound, None));
+        if let Some((curve, bound, circle)) = self.concentric()? {
+            return Ok((curve, bound, None, Some(circle)));
         }
         let range = self.range;
         let start = self.slope(range.min(), Approach::Above).1;
@@ -838,7 +858,12 @@ impl<'a> Meridian<'a> {
                 ended: fitted.ended,
             });
         }
-        Ok((fitted.curve, fitted.bound + self.cut_gap, fitted.deferred))
+        Ok((
+            fitted.curve,
+            fitted.bound + self.cut_gap,
+            fitted.deferred,
+            None,
+        ))
     }
 
     /// A circle's offset meridian in closed form (module docs, "A circle"): the generator's
@@ -852,7 +877,7 @@ impl<'a> Meridian<'a> {
     ///
     /// [`RevolvedError::Collapses`] where the scale is not positive (the offset passes the
     /// circle's centre; [`Meridian::regular`] refuses that first); the scaled net refused.
-    fn concentric(&self) -> Result<Option<(NurbsCurve<3>, f64)>, RevolvedError> {
+    fn concentric(&self) -> Result<Option<(NurbsCurve<3>, f64, Tube)>, RevolvedError> {
         if self.cut_gap != 0.0 || self.poles.iter().any(Option::is_some) {
             return Ok(None);
         }
@@ -897,7 +922,18 @@ impl<'a> Meridian<'a> {
         // turned by at most that over the radius, moves the offset by `|d|` times that.
         let gap = slack + 2.0 * RECOGNISED * size;
         let bound = gap * (k + self.d.abs() / r);
-        Ok(Some((curve, bound)))
+        // The normal `t x g'` is `S_u x S_v`: out of the tube is a torus's forward sense.
+        let sense = if out > 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let tube = Tube {
+            centre,
+            radius: k * r,
+            sense,
+        };
+        Ok(Some((curve, bound, tube)))
     }
 
     /// `λ > 0` over the range, and the offset parallels' radius positive off the poles
@@ -1224,7 +1260,8 @@ impl NurbsRevolution {
         stop: &Stop,
     ) -> Result<RevolvedOffset, RevolvedError> {
         let r = self.revolution()?;
-        let (g, bound, deferred) = Meridian::new(&r, d)?.fitted(within, proofs, budget, stop)?;
+        let (g, bound, deferred, circle) =
+            Meridian::new(&r, d)?.fitted(within, proofs, budget, stop)?;
         let x = self.x;
         let t = self.z.cross(x);
         let mut off_plane = 0.0_f64;
@@ -1282,6 +1319,7 @@ impl NurbsRevolution {
             axis: self.z,
             bound: bound + off_plane + self.slack,
             deferred,
+            torus: circle.and_then(|c| c.torus(self.centre, self.z)),
         })
     }
 }
@@ -1304,6 +1342,35 @@ fn bezier(k: &KnotVector) -> bool {
         return false;
     };
     *first == p + 1 && *last == p + 1 && inner.iter().all(|&(_, c)| c == p)
+}
+
+/// The offset meridian's circle (module docs, "A circle"): its centre, its radius, and
+/// whether the offset's normal points out of the tube ([`Sense::Forward`]) or into it.
+#[derive(Clone, Copy, Debug)]
+struct Tube {
+    centre: Point3,
+    radius: f64,
+    sense: Sense,
+}
+
+impl Tube {
+    /// The torus this circle sweeps about the axis through `origin` along `axis` (the
+    /// circle's plane holds the axis: the generator's half-plane, [`Meridian::new`]), `u = 0`
+    /// through the circle's centre; `None` where the tube reaches the axis (a spindle, a horn,
+    /// a sphere: [`Torus::new`] holds a ring torus only), decided from the two radii.
+    fn torus(self, origin: Point3, axis: Vec3) -> Option<Torus> {
+        let z = axis.normalized()?.as_vec();
+        let foot = origin + z * (self.centre - origin).dot(z);
+        let major = (self.centre - foot).length();
+        let frame = Frame::new(foot, z, self.centre - foot)?;
+        Torus::new(
+            frame,
+            Length::from_mm(major),
+            Length::from_mm(self.radius),
+            self.sense,
+        )
+        .ok()
+    }
 }
 
 /// A chain of rational quadratic segments (`pts` of an odd count, each even point a
