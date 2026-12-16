@@ -132333,9 +132333,15 @@ within; whether a rebuild opens it or refuses is the operation's decision. An un
 `StitchUnsupported::Thin` (new variant), never guessed.
 
 Tests (crates/scx-stitch/tests/rebase_preview.rs): the row's plate with a 5e-5 wall rebased to 1e-4 lists the wall
-(Material, Proved, bracket holds 5e-5) and nothing else; the same at 4e-5, 1e-5, 1e-6 lists nothing; a 5e-5 slot is a
+(Material, Proved, bracket holds 5e-5), plus the pocket's two end faces against the plate's side (they come within
+5e-5 of it at the pocket's corners), and nothing else; the same at 4e-5, 1e-5, 1e-6 lists nothing; a 5e-5 slot is a
 gap with its floor edges and corner pairs; a 5e-5 thick plate lists its wall, four upright edges and their end pairs; a
 3e-5 cube lists 6 faces, 12 edges, 28 pairs; deterministic.
+
+Cost (instructions:u, one P-core, test profile, op only = N calls minus 0 calls, per call): the row's plate (10 faces)
+3.3M; testkit Holed size 8 (17 faces) 0.28M; testkit Torus size 6 (36 curved faces) 309M, nearly all in
+`thin_places` (torus patches' boxes overlap, so most pairs run the certified contact search). The pin has no
+counterpart. The torus figure is a candidate tier-Q row (prune pairs whose faces are proved apart by a cheaper bound).
 
 retries: none. slow-downs: none to existing ops (new query only). sampled: none (thin_places certified, box tests
 certified). solidcore bugs: none. pin-shape: none. forgone: none.
