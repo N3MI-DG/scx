@@ -133700,3 +133700,43 @@ The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before a
 
 - slow-downs: these refusals cost 10x (prism) and 33x (ell) main's, the one room search (up to 2048 samples' closest-point climbs), refusal path only (`// perf:` at `shell::no_room`); 20x under the pin. Shells that build: unchanged (the search never runs). retries: none. sampled: no new site (the room search is the PF4474 sampled search; a NotShown claims nothing and only names a refusal). pin-shape: none. solidcore bugs: none. forgone: none.
 - Tests: `shell_gist_1207::pf1699_closed_prism_past_its_room_refuses` (NoRoom, needs = wall + zone/2, deepest within 1e-2 under the inradius closed form), `offset_shell::an_ell_shells_round_its_inside_corner` (-6: NoRoom, needs = wall + 5 zones, deepest within 1e-2 under the medial-axis closed form). Pin tests: the pin's room cases are the PF4474 ports; nothing new to port.
+
+## PF4981 and PF4988 as built (12-16, area-circle-bite-1): rounds past a short wall
+
+Two SolidCraft user cases where a top rim's round is taller than the wall under it.
+
+**PF4988 (pin parity, `circle_overfillet`).** A cylinder r 25, z 0..19, top rim rounded r 20. The rolling ball,
+tangent to the top and the wall, has its centre at rho 5, z -1. That is nearer the axis than its radius, so the round
+is a spindle torus's apple band (`ExactRound::Spindle`), not a ring torus. The crease rim route (`overflow.rs` `rim`,
+BL36) took only `ExactRound::Torus`, so the chain fell through to the crease trim, which refused it. `rim` now reads the
+centre circle and radius from either form. The result is 3 faces at V 26233.37523373773 (pin 26233.375233737712,
+closed form 26233.375233737723), Full-check clean. The pin's route is the same (its torus of major radius under its
+minor). The default (keep edges) and roll-past options both build it this way: the outline route does not take this
+rim.
+
+**PF4981 (beyond the pin, `circle_bite`).** A disc r 50, z 0..20, less an r 10 bite at (49.471, -7.254); the top arc
+between the bite's corners rounded r 22. The pin refuses (`Status(1001)`; its `fillet_outline` takes closed circle
+rims only). scx now takes an open circular arc on the outline route (`outline.rs`, `touch` and `rims_of_face`) when:
+
+- both ends of the arc stop on one face `g` (the bite's wall);
+- every other edge of the rolled-off wall has a fin on `g`;
+- every other edge of the body is clear of the turned section's box (`open_arc_clear`).
+
+The section is then turned whole about the arc's axis and subtracted, so `g` cuts the round where it meets it. The
+ball is the closed-rim outline's: tangent to the top, through the bottom rim (centre rho 50 - sqrt(480), z -2), as
+scx and the pin build for the whole disc (3 faces, torus major 28.09). The result is 4 faces (top, torus, the bite's
+wall, bottom) at 126673.16368594929, matching an independent derivation to 1e-9 (a closed form for the disc of
+revolution, minus the bite's part by tanh-sinh quadrature checked against the lens's closed form to 3e-13). Radii
+20.5, 24 and 25 build at their derived volumes. An arc ended by two different faces (two bites) is still refused.
+
+- **Tests:** `scx-blend` `circle_bite::` `the_quadrature_reads_the_bite_s_lens`,
+  `the_user_s_bite_rounded_past_its_wall_keeps_the_bottom_rim`,
+  `rounds_past_the_wall_keep_the_bottom_rim_at_the_derived_volume`, `an_arc_between_two_bites_is_not_turned_whole`,
+  `a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom` (PF4988).
+- **Cost** (instructions, the blend op alone): PF4988 88M; PF4981 3.99G (the torus/cylinder intersection of the
+  subtract, and the room check's face-pair crossings); the whole disc 24M. The pin refuses PF4981, so it has no number
+  there.
+
+retries: none. slow-downs: none on existing paths (new capability). sampled: none. solidcore bugs:
+`open-arc-round-past-its-wall-status-1001`. pin-shape: none. forgone: none.
+

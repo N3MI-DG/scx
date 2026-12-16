@@ -1,0 +1,313 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF4981` (a SolidCraft user's part, `circle_bite`): a disc `r 50`, 20 high, with a
+//! bite `r 10` cut through it about `(49.470973.., -7.254157..)`, a point on the disc's rim;
+//! its top rim's big arc, from one corner of the bite to the other, rounded `r 22`. The round is
+//! taller than the wall, so it keeps the wall's bottom edge (the default
+//! [`EdgeOverflow::KeepEdges`](scx_blend::EdgeOverflow)): in `(rho, z)` the ball is tangent to
+//! the top and passes through the bottom rim `(50, 0)`, its centre `(rc, -2)` with
+//! `rc = 50 - sqrt 480`. The round is reached in front of the bite too (the bite reaches in to
+//! `rho = 40`, the round to `rc`), so it is the round continued until it meets itself, cut by
+//! the bite's wall: the top is the whole disc `rho <= rc`, the outer wall is gone, and the bite
+//! cuts a hole through the torus band. The pin refuses the part (status 1001, beyond the pin
+//! for this case by the owner's ask).
+//!
+//! The volume is derived here, not read from scx: over the plan, the height is `20` inside
+//! `rc` and the ball's arc `-2 + sqrt(484 - (rho - rc)²)` out to 50, less the bite. The disc's
+//! part is in closed form; the bite's, `∫ 2 theta(rho) rho h(rho)` over `rho` in `[40, 50]`
+//! with `theta` the bite's half-angle at `rho`, is a one-dimensional tanh-sinh quadrature,
+//! checked on the bite's plain area against the two-circle lens in closed form.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, PlainCx};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+/// The bite's centre, as the user's sketch places it (on the disc's rim).
+const BITE: [f64; 2] = [49.470_973_348_499_89, -7.254_157_149_663_473];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    f(&mut PlainCx::new().cx(&Document::default()))
+}
+
+fn upright(x: f64, y: f64) -> Frame {
+    Frame::new(
+        Point3::new(x, y, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn cylinder(x: f64, y: f64, r: f64) -> Brep {
+    with_cx(|cx| scx_make::cylinder(&upright(x, y), mm(r), mm(20.0), cx))
+        .unwrap()
+        .body
+}
+
+/// The disc less one bite `r 10` about each of `bites`.
+fn part(bites: &[[f64; 2]]) -> Brep {
+    let mut body = cylinder(0.0, 0.0, 50.0);
+    for b in bites {
+        let bite = cylinder(b[0], b[1], 10.0);
+        body = with_cx(|cx| boolean(&body, &bite, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    body
+}
+
+/// The top rim's arc of the disc's radius through the point at angle `at` (radians).
+fn top_arc(body: &Brep, at: f64) -> EdgeId {
+    let q = Point3::new(50.0 * fmath::cos(at), 50.0 * fmath::sin(at), 20.0);
+    body.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => {
+                (c.radius().mm() - 50.0).abs() < 1e-9
+                    && (c.frame().origin().z - 20.0).abs() < 1e-9
+                    && on_arc(e, q)
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// Whether `q` lies on edge `e`'s arc (a sample of a thousand within 0.2 of it).
+fn on_arc(e: &scx_brep::Edge<'_>, q: Point3) -> bool {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return false;
+    };
+    (0..=1000).any(|k| {
+        let t = interval.min() + interval.length() * f64::from(k) / 1000.0;
+        (curve.point(t) - q).length() < 0.2
+    })
+}
+
+fn rounded(body: &Brep, e: EdgeId, r: f64) -> Result<Brep, InsertError> {
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    with_cx(|cx| blend(body, &asks, cx)).map(|d| d.done.body)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// `∫ g` over `[a, b]` by tanh-sinh quadrature, halving the step until two agree to 1e-14.
+fn tanh_sinh(g: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let (c, m) = ((a + b) / 2.0, (b - a) / 2.0);
+    let sum = |h: f64| {
+        let mut s = 0.0;
+        for k in 0..100_000 {
+            let t = f64::from(k) * h;
+            let u = PI / 2.0 * fmath::sinh(t);
+            let w = PI / 2.0 * fmath::cosh(t) / (fmath::cosh(u) * fmath::cosh(u));
+            let x = fmath::tanh(u);
+            if w < 1e-300 || 1.0 - x.abs() < 1e-17 {
+                break;
+            }
+            s += w * g(c + m * x);
+            if k > 0 {
+                s += w * g(c - m * x);
+            }
+        }
+        s * h * m
+    };
+    let (mut h, mut last) = (1.0, f64::NAN);
+    for _ in 0..12 {
+        let v = sum(h);
+        if (v - last).abs() <= 1e-14 * v.abs() {
+            return v;
+        }
+        last = v;
+        h /= 2.0;
+    }
+    last
+}
+
+/// The bite's half-angle seen from the axis at radius `rho`.
+fn theta(rho: f64, d: f64) -> f64 {
+    fmath::acos(((rho * rho + d * d - 100.0) / (2.0 * d * rho)).clamp(-1.0, 1.0))
+}
+
+/// The part's volume after the round `r` keeping the bottom rim (module docs), derived
+/// independently of scx.
+fn truth(r: f64) -> f64 {
+    let d = fmath::hypot(BITE[0], BITE[1]);
+    let zc = 20.0 - r;
+    let u = (r * r - zc * zc).sqrt();
+    let rc = 50.0 - u;
+    let h = |rho: f64| {
+        if rho <= rc {
+            20.0
+        } else {
+            zc + (r * r - (rho - rc) * (rho - rc)).max(0.0).sqrt()
+        }
+    };
+    // 2 pi ∫ rho h over the disc: 20 rc²/2 + ∫_0^u (w + rc)(zc + sqrt(r² - w²)) dw
+    let q = (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0;
+    let disc = 2.0
+        * PI
+        * (10.0 * rc * rc
+            + zc * (u * u / 2.0 + rc * u)
+            + (r * r * r - {
+                let s = (r * r - u * u).sqrt();
+                s * s * s
+            }) / 3.0
+            + rc * q);
+    let bite = tanh_sinh(
+        |x| 2.0 * theta(x, d) * x * h(x),
+        d - 10.0,
+        50.0_f64.min(d + 10.0),
+    );
+    disc - bite
+}
+
+/// The quadrature on the bite's plain area, against the lens of the two circles.
+#[test]
+fn the_quadrature_reads_the_bite_s_lens() {
+    let d = fmath::hypot(BITE[0], BITE[1]);
+    let got = tanh_sinh(|x| 2.0 * theta(x, d) * x, d - 10.0, 50.0_f64.min(d + 10.0));
+    let (r1, r2) = (50.0_f64, 10.0_f64);
+    let a1 = fmath::acos((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1));
+    let a2 = fmath::acos((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2));
+    let k = ((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)).sqrt();
+    let lens = r1 * r1 * a1 + r2 * r2 * a2 - k / 2.0;
+    assert!((got - lens).abs() <= 1e-11 * lens, "{got} != {lens}");
+}
+
+#[test]
+fn the_user_s_bite_rounded_past_its_wall_keeps_the_bottom_rim() {
+    let body = part(&[BITE]);
+    let e = top_arc(&body, PI);
+    let out = rounded(&body, e, 22.0).unwrap();
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{report:?}"
+    );
+    let want = truth(22.0);
+    assert!((want - 126_673.163_685_949).abs() <= 1e-6, "{want}");
+    let v = vol(&out);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    // the top, the round, the bite's wall and the bottom
+    assert_eq!(out.faces().count(), 4);
+    let rc = 50.0 - 480.0_f64.sqrt();
+    let torus = out
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Torus(t) => Some(*t),
+            _ => None,
+        })
+        .unwrap();
+    assert!((torus.major().mm() - rc).abs() <= 1e-9);
+    assert!((torus.minor().mm() - 22.0).abs() <= 1e-9);
+}
+
+/// Every round from just past the wall's height up to the last one whose torus stays clear of
+/// the axis keeps the bottom rim, at the derived volume.
+#[test]
+fn rounds_past_the_wall_keep_the_bottom_rim_at_the_derived_volume() {
+    let body = part(&[BITE]);
+    let e = top_arc(&body, PI);
+    for r in [20.5, 24.0] {
+        let out = rounded(&body, e, r).unwrap();
+        let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "r {r}");
+        let (v, want) = (vol(&out), truth(r));
+        assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} != {want}");
+    }
+}
+
+/// With a second bite on the far side, the arc's ends are on two faces: its region is not
+/// turned whole (it would take the other arc's material), so the round is left to the routed
+/// path, which refuses it as before.
+#[test]
+fn an_arc_between_two_bites_is_not_turned_whole() {
+    let body = part(&[BITE, [-50.0, 0.0]]);
+    let e = top_arc(&body, PI / 2.0);
+    assert!(rounded(&body, e, 22.0).is_err());
+}
+
+/// Row `PF4988` (the pin's parity): a cylinder `r 25`, `z 0..19`, its top rim rounded `r 20`.
+/// The ball, tangent to the top and passing through the rim, has its centre at `rho 5`,
+/// `z -1`: past the wall (it reaches `rho 5 + sqrt(399) < 25` at the bottom) and nearer the
+/// axis than its radius, so the round is a spindle torus's apple band from the top disc `r 5`
+/// down to the bottom, the wall gone. With `u = z + 1` the section's radius is
+/// `5 + sqrt(400 - u^2)`, so the volume is
+/// `pi [25 u + 10 (u/2 sqrt(400 - u^2) + 200 asin(u/20)) + 400 u - u^3/3]` from `u 1` to `20`
+/// (the pin's 26233.375233737712: 3 faces).
+#[test]
+fn a_rim_rounded_past_the_wall_and_the_axis_runs_onto_the_bottom() {
+    let body = with_cx(|cx| scx_make::cylinder(&upright(0.0, 0.0), mm(25.0), mm(19.0), cx))
+        .unwrap()
+        .body;
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => (c.frame().origin().z - 19.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let out = rounded(&body, e, 20.0).unwrap();
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{report:?}"
+    );
+    let f = |u: f64| {
+        25.0 * u
+            + 10.0 * (u / 2.0 * (400.0 - u * u).sqrt() + 200.0 * fmath::asin(u / 20.0))
+            + 400.0 * u
+            - u * u * u / 3.0
+    };
+    let want = PI * (f(20.0) - f(1.0));
+    assert!((want - 26_233.375_233_737_712).abs() <= 1e-6, "{want}");
+    let v = vol(&out);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    // the top disc, the round and the bottom
+    assert_eq!(out.faces().count(), 3);
+}

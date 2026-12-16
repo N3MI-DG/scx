@@ -36,8 +36,23 @@
 //! along the rim (that surface in place of the face, the round's rail the rim); here the
 //! decision is the pin's and the round is written in closed form.
 //!
+//! **Open arcs** (row `PF4981`, beyond the pin, whose outline takes only a closed circle: a
+//! disc with a bite `r 10` cut through its rim, the rim's big arc rounded `r 22` past the 20 mm
+//! wall). An open circular edge is decided as a closed one, in the same section, where its two
+//! end vertices each have one other face and that is one face `g` (the bite's wall, any
+//! surface); the face rolled off is the strip between the edge and its far rim (a coaxial arc
+//! covering the edge's turn) closed on `g` at both ends; and no edge of the body on none of
+//! the kept face, the face rolled off, the face across and `g` reaches the region's `(rho, z)`
+//! box ([`open_arc_clear`]). The region is then turned whole, as a closed rim's: past the arc's
+//! ends it is the round continued until `g` cuts it, or until it meets itself where `g` does
+//! not reach across the section (the bite reaches in to `rho = 40`, the round to `rc = 28.09`,
+//! so the round passes in front of the bite and the bite cuts a hole through its band). Ends
+//! on two faces (a disc with two bites) are not taken: the whole turn would reach the other
+//! arc's material.
+//!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
-//! a NURBS face or rim, an open circular edge, an end vertex of more than three edges. A
+//! a NURBS face or rim, an open circular edge other than above, an end vertex of more than
+//! three edges. A
 //! decided round whose region or Boolean does not finish is refused by name
 //! ([`InsertError::KeptEdge`]); it is not rolled past instead (the pin's own choice of rolling
 //! past after a failure lives in the application, which asks again with
@@ -339,6 +354,23 @@ fn rims_of_face(
     stop: &Stop,
 ) -> Result<Vec<Point2>, InsertError> {
     let mut rims = Vec::new();
+    // an open arc's turn about the axis (row PF4981), from its start's radial
+    let open = body.edge(e).is_some_and(|x| x.start().id() != x.end().id());
+    let e_arc = match (spine, body.edge(e).map(scx_brep::Edge::shape)) {
+        (
+            Spine::Turned { o, a },
+            Some(EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            }),
+        ) if open => {
+            let d = ends[0] - o;
+            (d - a * d.dot(a))
+                .normalized()
+                .map(|r0| (*r0, arc_about(o, a, *r0, c, *interval)))
+        }
+        _ => None,
+    };
     for x in face_edges(body, face) {
         if x == e {
             continue;
@@ -375,11 +407,22 @@ fn rims_of_face(
                 else {
                     continue;
                 };
-                // a whole circle about the same axis
+                // a whole circle about the same axis; about an open arc (row PF4981) an arc
+                // about it whose turn covers the edge's does too
                 let za: Vec3 = c.frame().z().into();
                 let d = c.frame().origin() - o;
                 let coaxial = za.cross(a).length() <= DIR_TOL && (d - a * d.dot(a)).length() <= tol;
-                if !coaxial || xe.start().id() != xe.end().id() {
+                let whole = xe.start().id() == xe.end().id();
+                let covers = || {
+                    let EdgeShape::Curve { interval, .. } = xe.shape() else {
+                        return false;
+                    };
+                    let rho = c.radius().mm();
+                    e_arc.is_some_and(|(r0, at)| {
+                        rho > tol && arc_covers(arc_about(o, a, r0, c, *interval), at, tol / rho)
+                    })
+                };
+                if !coaxial || !(whole || covers()) {
                     continue;
                 }
                 Point2::new(c.radius().mm(), d.dot(a))
@@ -587,7 +630,10 @@ fn touch(
     };
     // the round's ends are cut by planes, as the cliff overflow's are: every other face at the
     // edge's ends is planar; here one such face at each end of an open edge (a vertex of
-    // three edges), the end the region is cut by
+    // three edges), the end the region is cut by. An open arc's ends are one face of any
+    // surface instead (row `PF4981`, module docs: **Open arcs**): its region is turned whole
+    // and that face cuts it.
+    let arc = matches!(curve, Curve::Circle(_));
     let mut ends: Vec<FaceId> = Vec::new();
     if !closed {
         for v in [vs, ve] {
@@ -598,44 +644,46 @@ fn touch(
             let [g] = others.as_slice() else {
                 return Ok(None);
             };
-            if !matches!(
-                body.face(*g).map(scx_brep::Face::surface),
-                Some(Surface::Plane(_))
-            ) {
+            if !arc
+                && !matches!(
+                    body.face(*g).map(scx_brep::Face::surface),
+                    Some(Surface::Plane(_))
+                )
+            {
                 return Ok(None);
             }
             ends.push(*g);
         }
+        if arc && !matches!(ends.as_slice(), [g0, g1] if g0 == g1) {
+            return Ok(None);
+        }
     }
-    // the section at the edge's start: straight (a line edge) or turned (a closed circle)
+    // the section at the edge's start: straight (a line edge) or turned (a circle, closed or
+    // an open arc turned whole)
     let p3 = ed.start().point();
-    let (spine, spine_curve, over) = match curve {
-        Curve::Circle(c) if closed => {
-            let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
-            (Spine::Turned { o, a }, curve.clone(), *interval)
-        }
-        Curve::Circle(_) => return Ok(None),
-        _ => {
-            let Some((l, [_, p_end])) = line_edge(body, e) else {
-                return Ok(None);
-            };
-            let Some(du) = unit(&l) else {
-                return Ok(None);
-            };
-            let length = (p_end - p3).dot(du);
-            let over = match curve {
-                Curve::Line(_) => Some(*interval),
-                _ => Extent1d::new(0.0, length).filter(|x| x.length() > 0.0),
-            };
-            let (Some(over), Ok(line)) = (over, Line::new(p3, du)) else {
-                return Ok(None);
-            };
-            let spine_curve = match curve {
-                Curve::Line(_) => curve.clone(),
-                _ => Curve::Line(line),
-            };
-            (Spine::Straight { du }, spine_curve, over)
-        }
+    let (spine, spine_curve, over) = if let Curve::Circle(c) = curve {
+        let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
+        (Spine::Turned { o, a }, curve.clone(), *interval)
+    } else {
+        let Some((l, [_, p_end])) = line_edge(body, e) else {
+            return Ok(None);
+        };
+        let Some(du) = unit(&l) else {
+            return Ok(None);
+        };
+        let length = (p_end - p3).dot(du);
+        let over = match curve {
+            Curve::Line(_) => Some(*interval),
+            _ => Extent1d::new(0.0, length).filter(|x| x.length() > 0.0),
+        };
+        let (Some(over), Ok(line)) = (over, Line::new(p3, du)) else {
+            return Ok(None);
+        };
+        let spine_curve = match curve {
+            Curve::Line(_) => curve.clone(),
+            _ => Curve::Line(line),
+        };
+        (Spine::Straight { du }, spine_curve, over)
     };
     let Ok(rd) = read(body, e, interval.min(), budget, stop) else {
         return Ok(None);
@@ -808,6 +856,20 @@ fn touch(
     let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {
         return Ok(None);
     };
+    if let (Spine::Turned { o, a }, false) = (spine, closed)
+        && !open_arc_clear(
+            body,
+            (e, far),
+            [kept, off, onto],
+            &ends,
+            (o, a),
+            [p, f, q],
+            (c, r),
+            tol,
+        )
+    {
+        return Ok(None);
+    }
     let (length, cuts, past) = match spine {
         Spine::Straight { du } => {
             let length = (ed.end().point() - p3).dot(du);
@@ -867,6 +929,115 @@ fn touch(
         kept_centre: None,
         kept_side: side_k,
     }))
+}
+
+/// Whether an open arc's region may be turned whole (row `PF4981`, module docs: **Open
+/// arcs**): its two ends on one face `g` (`ends`), not the kept face, the face rolled off or
+/// the face across; the face rolled off a strip between the edge and the far rim `far` closed
+/// on `g` at both ends; and no edge of the body on none of those four faces reaching the
+/// `(rho, z)` box of the section region `P F (arc) Q` turned about the axis (each edge's box
+/// proved clear of it, else not taken).
+#[allow(clippy::too_many_arguments)]
+fn open_arc_clear(
+    body: &Brep,
+    (e, far): (EdgeId, EdgeId),
+    [kept, off, onto]: [FaceId; 3],
+    ends: &[FaceId],
+    (o, a): (Point3, Vec3),
+    [p, f, q]: [Point2; 3],
+    (c, r): (Point2, f64),
+    tol: f64,
+) -> bool {
+    let [g, g1] = ends else {
+        return false;
+    };
+    if g != g1 || [kept, off, onto].contains(g) {
+        return false;
+    }
+    if face_edges(body, off)
+        .into_iter()
+        .any(|x| x != e && x != far && !faces_of(body, x).contains(g))
+    {
+        return false;
+    }
+    // the section region's box: P, F, Q and the ball's extremes on its arc from F to Q
+    let (mut lo, mut hi) = (p, p);
+    let mut take = |x: Point2| {
+        lo = Point2::new(lo.x.min(x.x), lo.y.min(x.y));
+        hi = Point2::new(hi.x.max(x.x), hi.y.max(x.y));
+    };
+    take(f);
+    take(q);
+    let ang = |x: Point2| scx_num::fmath::atan2(x.y - c.y, x.x - c.x);
+    let (tf, tq) = (ang(f), ang(q));
+    let wrap = |x: f64| {
+        let t = core::f64::consts::TAU;
+        x - t * (x / t).round()
+    };
+    let sweep = wrap(tq - tf);
+    for k in 0..4 {
+        let t = f64::from(k) * core::f64::consts::FRAC_PI_2;
+        let along = wrap(t - tf) * sweep.signum();
+        if along >= 0.0 && along <= sweep.abs() {
+            take(Point2::new(
+                c.x + r * scx_num::fmath::cos(t),
+                c.y + r * scx_num::fmath::sin(t),
+            ));
+        }
+    }
+    let near = [kept, off, onto, *g];
+    body.edges().all(|x| {
+        if faces_of(body, x.id()).iter().any(|h| near.contains(h)) {
+            return true;
+        }
+        let Some(bx) = x.bounding_box() else {
+            return false;
+        };
+        let m = bx.mid();
+        let half = (bx.max() - bx.min()).length() / 2.0;
+        let d = m - o;
+        let z = d.dot(a);
+        let rho = (d - a * z).length();
+        z + half < lo.y - tol
+            || z - half > hi.y + tol
+            || rho + half < lo.x - tol
+            || rho - half > hi.x + tol
+    })
+}
+
+/// Arc `c` over `over` about the axis `(o, a)` (row `PF4981`): the angle of its start from the
+/// unit radial `r0` (right-handed about `a`) and its signed sweep, positive turning
+/// right-handed about `a`.
+fn arc_about(o: Point3, a: Vec3, r0: Vec3, c: &scx_curve::Circle, over: Extent1d) -> (f64, f64) {
+    let side = a.cross(r0);
+    let d = c.point(over.min()) - o;
+    let start = scx_num::fmath::atan2(d.dot(side), d.dot(r0));
+    let z: Vec3 = c.frame().z().into();
+    let forward = matches!(c.sense(), scx_num::frame::Sense::Forward);
+    let sign = if (z.dot(a) > 0.0) == forward {
+        1.0
+    } else {
+        -1.0
+    };
+    (start, sign * over.length())
+}
+
+/// Whether arc `x` covers arc `e`, each its start angle and signed sweep ([`arc_about`]), to
+/// within the angle `tol`.
+fn arc_covers((xs, xw): (f64, f64), (es, ew): (f64, f64), tol: f64) -> bool {
+    use core::f64::consts::TAU;
+    let (lx, le) = (xw.abs(), ew.abs());
+    // e's start along x from x's start, in x's way round, in [-tol, TAU - tol)
+    let u = (es - xs) * xw.signum();
+    let mut u0 = u - TAU * (u / TAU).floor();
+    if u0 >= TAU - tol {
+        u0 -= TAU;
+    }
+    if xw.signum() == ew.signum() {
+        u0 >= -tol && u0 + le <= lx + tol
+    } else {
+        u0 - le >= -tol && u0 <= lx + tol
+    }
 }
 
 /// The rim edge of face `off` whose point in the section is `q` (the first such edge).
