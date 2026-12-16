@@ -20,6 +20,7 @@ pub mod bless;
 pub mod boundaries;
 pub mod checks;
 pub mod facade;
+pub mod form_twin;
 pub mod harness;
 pub mod odes;
 pub mod pin_arc;
