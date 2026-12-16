@@ -547,6 +547,10 @@ impl fmt::Display for DeleteRefusal {
             }
             Self::NotALoopEdge { .. } => "a loop's own rebuild names an edge on no gap cycle",
             Self::LoopRebuildsDiffer { .. } => "two loop rebuilds of one gap cycle differ",
+            Self::LaterRoundCorner { .. } => {
+                "a deleted round ends in the corner of a round made after it, which could not \
+                 be rebuilt for a sharp edge; take off the later round first"
+            }
         })
     }
 }

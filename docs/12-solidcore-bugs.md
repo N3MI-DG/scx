@@ -1952,7 +1952,8 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Truth: every section is a C2 cubic spline, and each keeps its own shape on its own parameter, so all its knots stay simple when the column's curves are brought to one knot vector (inserting the other sections' knots changes no curve). A skin through C2 curves on one knot vector with simple knots is C2 along the sections: there is no crease.
 - solidcore (current pin, probe of `loft_runs` on the same Bezier pieces): the column has 3532 knots, 118 of them triple and 9 double. `unify_column` moves breaks of different sections within `near` (here 1e-6 in parameter) to their mean without asking whether the break is smooth in its own curve; moved, the spans either side are stretched by different factors, so the knot cannot be removed again and stays at full multiplicity. The sections stay G1 at those knots, but their speed ratios differ from section to section, so the skin creases between them (SolidCraft measured up to 0.0046 degrees; 144 joints lost parametric C2).
 - scx before PF2889: the same (3523 knots, 118 triple). scx now moves only a break of full multiplicity in its own curve (to the mean, or onto held breaks beside it); a simple or partial knot is held, and moves only to meet held knots a rounding away (`REMOVAL` roundings of 1, as sections of one shape placed apart give). The fuselage column has 3313 knots, all simple: 210 fewer control points per section (3309 against 3519), no C0 knot line, and its closest control points 2.1e-3 apart (1.5e-4 before).
-- Evidence: `scx-make/src/loft/runs.rs` tests `near_simple_knots_of_other_sections_are_held_and_stay_simple`, `held_knots_a_rounding_apart_are_one_simple_knot`, `a_free_corner_moves_onto_a_held_knot_beside_it`; research 88, "PF2889 as built".
+- scx since PF4876: a held knot still goes to the mean, as the pin moves it, where the move keeps its curve tangent by the kernel's rule: its speed ratio there stays within `SAME` (1e-6, the pin's `ONE_DERIVATIVE`) of 1, as sections at a joint between runs must agree to be left as they are. The skin then turns across the shared knot by less than the angular zero. SolidCraft's sections alike to a millionth (half circles of radius 15 and 20, seven fit points; joints 7.2e-8 apart, ratios moved 4.3e-7) share five knots as on the pin (bit-close knots, 17 control points a row, closest 2.564 mm, turn 2.3e-12 degrees); before, nine simple knots. A move that changes the ratio by more stays held (the fuselage's creases of up to 0.0046 degrees came from moves of up to 1e-6 across spans near 1/120, ratios near 2e-4); its knots a few 1e-9 apart may now share, each within the rule. The fuselage capture was not re-run for PF4876 (not kept).
+- Evidence: `scx-make/src/loft/runs.rs` tests `near_simple_knots_of_other_sections_are_held_and_stay_simple`, `held_knots_a_rounding_apart_are_one_simple_knot`, `a_free_corner_moves_onto_a_held_knot_beside_it`; research 88, "PF2889 as built". PF4876: `held_knots_share_the_mean_only_where_they_stay_tangent`, `tests/loft_runs.rs` `sections_alike_within_a_millionth_share_their_knots`; research 88, "PF4876 as built".
 - Seen: current pin (probed).
 
 
@@ -4113,4 +4114,40 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 7560.569773965774, the closed form to 1e-9, class Solid (the grown hole breaks through the side, `scx_offset::breakthrough`).
 - Row: PF4854 (beyond pin on that row's case).
 - Evidence: research 88, "PF4854 as built (12-16, area-offset-breakthrough-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `hair-wedge-just-over-resolution-empty`
+
+**A cube cut by a plane a hair steep through its top's middle comes back empty when the wedge it leaves is a little thicker than the resolution at its end.**
+
+- Input: the cube (-5,-5,-10)-(5,5,0) less the block (-20,-20,-30)+(40,40,30) turned atan(s) about x, so its top is z = s·y (the pin's #33546 test `a_wedge_a_hair_steep_is_cut_or_empty_never_refused`), for s just over 2e-6.
+- Truth (closed form): the wedge under the half of the top where y < 0, volume 125 s, 5 s thick at its end. At s = 2.0000001e-6 and 2.000001e-6 it is 1.00000005e-5 and 1.000005e-5 thick there, above the 1e-5 resolution, so it stays (Brett 12-10, ruling (e): nothing at or above the resolution is removed).
+- solidcore (pin 22d4cd3e4c, all fixes, release probe): empty (`None`) up to and including s = 2.000001e-6. It builds the wedge, manifold and at 125 s, from 2.00001e-6 on.
+- scx: empty, with a FeatureRemoved warning and a record, up to s = 2e-6, where the wedge is no thicker than the resolution and its faces are within the coincidence reach (PF4881). From 2.0000001e-6 on it builds the exact wedge, at 125 s.
+- Row: PF4898 (X).
+- Evidence: research 88, "PF4881 as built (12-16, area-hair-wedge-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `revolution-angle-from-u0-pole-normals-off`
+
+**solidcore's analytic revolutions measure the GPU angle from u = 0, so a sphere's pole normals far from the origin are off by more than SolidCraft's bound in f32.**
+
+- Input: SolidCraft G18 [189], a sphere's display plan moved by a rigid placement (37 mm from the origin), pole faces drawn on the GPU in f32.
+- Truth: the sphere's normals at the pole.
+- solidcore (pin 22d4cd3e4c): the revolution's angle is measured from u = 0, so the pole normals are 2.05e-3 off at 37 mm (SolidCraft's bound is 2e-3). Its torus seam is estimated at about 4e-3 off (not measured).
+- scx: pole and apex faces are drawn as `PlanSurface::Revolved` with the angle measured from the face's middle: 5.83e-4 off (PF4705, dc47854d51).
+- Row: none (no scx work; Brett 12-16, pin bugs with no scx work are recorded here only). PF4851 closed.
+- Evidence: research 88, "PF4705 as built (12-16, area-sc948-pole-1)".
+- Seen: pin 22d4cd3e4c.
+
+### `face-on-short-side-merge-bad-gap`
+
+**solidcore's `face_on` merges a side shorter than the resolution into a vertex at one end of the run, and the result fails its own Level2 check.**
+
+- Input: scx-make `tests/region_short_side.rs` boxes (a sphere ring near the pole, a lune with both rings short, a region thinner than the resolution across), made as faces.
+- Truth: one face whose sub-resolution side is a single vertex, edges meeting within the resolution; the thin region has no valid face (thinner than the resolution).
+- solidcore (pin 22d4cd3e4c): merges at one end of the short run; its own check then fails with Bad Gap 6.0e-6 > 5e-6 (ring), 2 Bad Gaps (lune); the thin region builds 2 edges with a Bad Gap and Coincident Edges.
+- scx: merges at the run's uv middle, Full-check clean, Removed{Collapsed} + FeatureRemoved warning; the thin region is refused (PF4835).
+- Row: none (no scx work).
+- Evidence: research 88, "PF4835 as built (12-16, area-short-side-1)".
 - Seen: pin 22d4cd3e4c.

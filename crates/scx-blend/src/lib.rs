@@ -97,6 +97,7 @@ mod crease_ring;
 mod crease_sheet;
 mod crease_trim;
 mod crossing_ends;
+mod delete_later;
 mod end_face;
 mod end_fits;
 mod error;
@@ -186,6 +187,7 @@ pub use corner::{
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
+pub use delete_later::delete_faces_past_later_round;
 pub use end_face::EndFaceStep;
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};

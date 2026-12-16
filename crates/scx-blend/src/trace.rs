@@ -1261,7 +1261,11 @@ fn first_waiting<A, B>(waiting: &[(usize, A, B, TraceError)], e: TraceError) -> 
 /// Row `PF101`: per join of edge `e` (`joins`, the links across them `beside`), whether the
 /// link across was traced (`traced`) on `e`'s own two faces, joined there, and runs on
 /// smoothly into `e` ([`crate::chain::runs_on`]): the chain's run on those faces goes on past
-/// the join, as at a split of its faces ([`split_on_its_faces`], row `PF1906`).
+/// the join, as at a split of its faces ([`split_on_its_faces`], row `PF1906`). Row `PF4890`:
+/// or on one of `e`'s faces at a plain Join (`plain`, [`Chain::plain_at`]: the side edge
+/// between the other two read smooth), the pin's smooth sequence of edges traced as one spine
+/// from its end section (`c3_trace_start`): pin #30837's step round, whose foot on the step's
+/// wall is on the wall only from the join with the round run up the bottom round.
 ///
 /// # Errors
 ///
@@ -1271,6 +1275,7 @@ fn on_beside<'r>(
     e: EdgeId,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
+    plain: [bool; 2],
     traced: impl Fn(EdgeId) -> Option<&'r Run>,
 ) -> Result<[bool; 2], TraceError> {
     let Some(edge) = body.edge(e) else {
@@ -1279,7 +1284,7 @@ fn on_beside<'r>(
     let mut own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
     own.sort_unstable();
     let mut out = [false; 2];
-    for ((slot, join), x) in out.iter_mut().zip(joins).zip(beside) {
+    for (((slot, join), x), plain) in out.iter_mut().zip(joins).zip(beside).zip(plain) {
         let (Some(v), Some(x)) = (join, x) else {
             continue;
         };
@@ -1288,7 +1293,13 @@ fn on_beside<'r>(
         };
         let mut faces = r.faces();
         faces.sort_unstable();
-        *slot = own == faces && r.joined_at(Some(v)) && crate::chain::runs_on(body, e, x, v)?;
+        // row PF4890: or on one of `e`'s faces, the other two meeting smoothly at the join
+        // (a plain Join, [`Chain::plain_at`]): the pin's smooth sequence, one spine traced
+        // from its end section on (`c3_trace_start`)
+        let shares = faces.iter().filter(|f| own.contains(f)).count();
+        *slot = (own == faces || (plain && shares == 1))
+            && r.joined_at(Some(v))
+            && crate::chain::runs_on(body, e, x, v)?;
     }
     Ok(out)
 }
@@ -1508,7 +1519,14 @@ fn trace_links(
         }
         let ask = LinkAsk {
             waits,
-            on_beside: on_beside(body, link.edge(), joins, beside, traced)?,
+            on_beside: on_beside(
+                body,
+                link.edge(),
+                joins,
+                beside,
+                joins.map(|j| j.is_some_and(|v| chain.plain_at(v))),
+                traced,
+            )?,
             ..ask_of(link.edge(), m, joins, beside, across_of(k, link, joins))
         };
         let begun = match started::<Whole, _>(&ask, n, tv, same, budget) {
@@ -1554,7 +1572,7 @@ fn trace_links(
                 .find(|(r, _)| r.edge() == x)
                 .map(|s| &s.0)
         };
-        let on_beside = on_beside(body, ask.e, ask.joins, ask.beside, traced)?;
+        let on_beside = on_beside(body, ask.e, ask.joins, ask.beside, ask.plain, traced)?;
         let ask = LinkAsk { on_beside, ..ask };
         let Some((t, r)) = started_at_join(&ask, tv, budget)? else {
             return Err(outside);
@@ -4195,7 +4213,8 @@ fn run<R: Reach>(
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces)
-        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()));
+        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()))
+        .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
         .into_iter()
@@ -4706,7 +4725,9 @@ fn run<R: Reach>(
     // runs on unbroken, and the pin traces the chain as one from its end section. Row
     // PF101: so is one whose link across the join was traced on this link's own two faces,
     // joined there and running on smoothly ([`on_beside`]): the chain's run on those faces
-    // goes on unbroken past the join, as at a split
+    // goes on unbroken past the join, as at a split. Row PF4890: and one whose link across
+    // shares one of its faces, the other two meeting smoothly there (a step's round run up
+    // a bottom round, its foot on the step's wall only from the join)
     let beside_on = |v: VertexId| {
         joins
             .iter()
@@ -7964,6 +7985,69 @@ fn seam_at_joint(
                                     joins.iter().flatten().any(|v| {
                                         (*v == xe.start().id() || *v == xe.end().id())
                                             && leans_toward(body, x, e, *v, size)
+                                    })
+                                })
+                        })
+                })
+        })
+    })
+}
+
+/// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
+/// face turns from `e` (row `PF4882`: a cylinder's rim chamfered whole under a ridge roof, its
+/// seam at the ridge's end), leaning back along `e` there ([`leans_toward`] `e`, at the blend's
+/// `size`): a NURBS face with no period that closes exactly along one axis, as
+/// [`seam_at_joint`] reads it at a joined end. The rail beside `e` on that face meets the cut
+/// before the turn's vertex and runs on across it to the turn's mitre, which cuts it back
+/// where the two rails cross; the pin traces it so on the face's domain continued past its
+/// seam. Topology, the surface's kind, its exact closing and the tangents at the vertex only,
+/// decided before the march.
+fn seam_at_turn(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    joins: [Option<VertexId>; 2],
+    rims: &closed::Rims<'_>,
+    size: f64,
+) -> Option<FaceId> {
+    let edge = body.edge(e)?;
+    let turns: Vec<VertexId> = edge
+        .ends()
+        .into_iter()
+        .filter(|v| !joins.contains(&Some(*v)) && rims.runs_on(*v, e))
+        .collect();
+    if turns.is_empty() {
+        return None;
+    }
+    faces.into_iter().find(|&f| {
+        body.face(f).is_some_and(|face| {
+            let d = face.surface().domain();
+            let Surface::Nurbs(n) = face.surface() else {
+                return false;
+            };
+            // another asked edge on `f` at `v`: the turn's two blends share `f`
+            let turns_on_f = |v: VertexId| {
+                body.vertex(v).is_some_and(|vx| {
+                    vx.edges().any(|x| {
+                        x.id() != e && rims.is_asked(x.id()) && x.fins().any(|fin| fin.face == f)
+                    })
+                })
+            };
+            d.u.period().is_none()
+                && d.v.period().is_none()
+                && unroll::closed_axis(n).is_some()
+                && face.loops().any(|lp| {
+                    let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
+                    lp.uses().any(|u| u.record().edge == e)
+                        && lp.uses().any(|u| {
+                            let x = u.record().edge;
+                            x != e
+                                && twice(x)
+                                && body.edge(x).is_some_and(|xe| {
+                                    turns.iter().any(|&v| {
+                                        (v == xe.start().id() || v == xe.end().id())
+                                            && turns_on_f(v)
+                                            && leans_toward(body, x, e, v, size)
                                     })
                                 })
                         })
