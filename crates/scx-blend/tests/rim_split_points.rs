@@ -636,12 +636,12 @@ fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 /// rounded by the rod's radius: half a ball. Row PF4803: the ball's rail on the rod lies on
 /// the rod's far arcs, which the blend rides, and the ring of no width between is removed.
 /// The pin splits the half ball in four, a quarter from each rod face. scx first takes out the
-/// rod's four seams (one cylinder: `own_splits`, the pin's `without_splits_at_picks`), keeps
-/// one as the tube's own seam, and joins the end's quarter arcs where their circle records
-/// are equal: here two pairs, so the ball comes in two halves (eight faces, not ten; the same
-/// solid). Row PF4827: how many arcs join rests on which seam is kept and on the arcs' circles
-/// being two records an ulp apart, so the count followed the primitives' order (nine before
-/// PF4812); a follow-up row makes it independent of order.
+/// rod's four seams (one cylinder: `own_splits`, the pin's `without_splits_at_picks`) and keeps
+/// one as the tube's own seam. The end's four quarter arcs lie on one circle written as two
+/// records an ulp apart (corner minus radius, corner plus radius): row PF4836 keeps all four
+/// apart (`own_splits::circles_held`), so the ball comes in the pin's four quarters whatever
+/// the primitives' order. Before it the equal pairs alone were joined, and the count followed
+/// the order (nine on main before PF4812, eight after it, row PF4827).
 #[test]
 fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     let r = 0.85;
@@ -677,6 +677,75 @@ fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     assert!(report.list.is_empty(), "{:?}", report.list.first());
     let (v, want) = (vol(&b), 4.6 * 6.4 * 3.0 + 2.0 / 3.0 * PI * r * r * r);
     assert!((v - want).abs() < 1e-6, "{v} for {want}");
-    // the flat end and the rod's faces are gone: the box's six and the ball's two halves
-    assert_eq!((rod.faces().len(), b.faces().len()), (11, 8));
+    // the flat end and the rod's faces are gone: the box's six and the ball's four quarters
+    assert_eq!((rod.faces().len(), b.faces().len()), (11, 10));
+}
+
+/// Row PF4836: the same rod built from its primitives in other orders (the union's operands
+/// swapped, the blocks made from their far corners, the asked edges in reverse) ends in the
+/// same four quarters: the joins do not rest on which arc came with which circle record.
+#[test]
+fn a_rod_tongues_quarter_ball_does_not_follow_the_primitives_order() {
+    let r = 0.85;
+    let far = |lo: [f64; 3], hi: [f64; 3]| {
+        let f = Frame::new(
+            Point3::new(hi[0], hi[1], lo[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::block(&f, [0, 1, 2].map(|i| mm(hi[i] - lo[i])), cx))
+            .unwrap()
+            .body
+    };
+    let (tab, tongue) = ([16.5, 5.55, 0.0], [21.1, 11.95, 3.0]);
+    let (lo, hi) = ([17.95, 4.7, 0.9], [19.65, 5.55, 2.6]);
+    let corners = [[19.65, 2.6], [17.95, 2.6], [17.95, 0.9], [19.65, 0.9]];
+    for (swap, turn, reverse) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let (a, b) = if turn {
+            (far(tab, tongue), far(lo, hi))
+        } else {
+            (bx(tab, tongue), bx(lo, hi))
+        };
+        let part = if swap {
+            op(&b, &a, BooleanOp::Union)
+        } else {
+            op(&a, &b, BooleanOp::Union)
+        };
+        let mut sides = edges_where(&part, |p| {
+            p.y > 4.7 - 1e-9
+                && p.y < 5.55 + 1e-9
+                && corners
+                    .iter()
+                    .any(|&[x, z]| (p.x - x).abs() < 1e-9 && (p.z - z).abs() < 1e-9)
+        });
+        let round = |b: &Brep, mut edges: Vec<EdgeId>| {
+            if reverse {
+                edges.reverse();
+            }
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            with_cx(|cx| blend_with(b, &[ask], &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .done
+                .body
+        };
+        sides.sort_unstable();
+        let rod = round(&part, sides);
+        let end = edges_where(&rod, |p| (p.y - 4.7).abs() < 1e-9);
+        let b = round(&rod, end);
+        let case = format!("swap {swap}, turn {turn}, reverse {reverse}");
+        let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "{case}: {:?}", report.list.first());
+        let (v, want) = (vol(&b), 4.6 * 6.4 * 3.0 + 2.0 / 3.0 * PI * r * r * r);
+        assert!((v - want).abs() < 1e-6, "{case}: {v} for {want}");
+        assert_eq!((rod.faces().len(), b.faces().len()), (11, 10), "{case}");
+    }
 }
