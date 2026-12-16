@@ -111,6 +111,7 @@ mod revolve_ellipse;
 mod revolve_far_tiny_hole;
 mod revolve_open;
 mod revolve_options;
+mod revolve_outline;
 mod revolve_runs;
 mod revolve_sheet_tp;
 mod rod_into_thread;

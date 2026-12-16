@@ -4,6 +4,7 @@
 
 mod acute_mitre_seam;
 mod apex_end_chamfer;
+mod apex_round_past_rim;
 mod apex_trim;
 mod arc_side_turn;
 mod arc_upright_turn;

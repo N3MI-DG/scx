@@ -66,6 +66,9 @@ pub const MAX_SAMPLES: usize = 512;
 pub const BETWEEN_STATIONS: core::ops::RangeInclusive<usize> = 5..=401;
 /// The crown range every bridge takes.
 pub const CROWN: core::ops::RangeInclusive<f64> = -0.9..=3.0;
+/// The most a boundary surface's curve may turn at a joint of its pieces, in radians (the
+/// pin's `TANGENT_TOL` of `nurbs::network`, the angle past which its fit breaks at a joint).
+pub const CORNER_TURN: f64 = 0.0175;
 /// The share of the direction towards the other boundary a support face must hold at a
 /// chain's edge (the pin's `support_faces` threshold).
 pub const MIN_IN_PLANE: f64 = 0.2;
@@ -155,6 +158,12 @@ pub enum BridgeError {
         /// The curve.
         curve: usize,
     },
+    /// A point stands for a curve that is neither the first nor the last of its direction: a
+    /// point can stand only for a side (the pin's `PointInside`).
+    PointInside {
+        /// The curve (the u-curves counted first, then the v-curves).
+        curve: usize,
+    },
     /// A curve not held G1 or G2 has a tangent strength other than 1 (the pin's "a tangent
     /// strength applies only to a curve with G1 or G2").
     StrengthUnheld {
@@ -172,6 +181,31 @@ pub enum BridgeError {
         v: usize,
         /// The corner.
         at: Point3,
+    },
+    /// A u-curve and a v-curve of a network of two curves each way do not meet: their ends
+    /// are further apart than the zone (the pin's network `Miss`, read on the patch's loop).
+    /// The network's curves are joined before its corners are judged, as the pin builds the
+    /// network before it looks for a flat corner.
+    Miss {
+        /// The one curve (the u-curves counted first, then the v-curves).
+        a: usize,
+        /// The other.
+        b: usize,
+        /// How far apart their nearest ends are.
+        gap: Length,
+    },
+    /// A curve of a loft or of a network of two curves each way turns at a joint of its pieces
+    /// by more than [`CORNER_TURN`]: no smooth surface runs through it (the pin's `NotFitted`
+    /// naming the curve's sharpest joint, its fit refusing a corner that is not at a
+    /// crossing). Built through, the face would crease along the joint's iso line, which the
+    /// surface check flags.
+    Corner {
+        /// The curve (the u-curves counted first, then the v-curves).
+        curve: usize,
+        /// The joint.
+        at: Point3,
+        /// How far the curve turns there, in radians.
+        turn: f64,
     },
     /// The plane loop of a network with a flat corner bounds no region.
     Region(CurveRegionsError),
@@ -294,6 +328,9 @@ impl fmt::Display for BridgeError {
             Self::NoFace { .. } => f.write_str(
                 "a curve held for continuity is not an edge or an edge chain: it has no face",
             ),
+            Self::PointInside { .. } => {
+                f.write_str("a point lies inside the network: a point can only stand for a side")
+            }
             Self::InnerHeld { .. } => {
                 f.write_str("a curve held for continuity lies inside the network or the loft")
             }
@@ -306,6 +343,20 @@ impl fmt::Display for BridgeError {
                  directions run parallel there; give sides that meet at an angle at every \
                  corner, or a loop of curves in one plane",
                 at.x, at.y, at.z
+            ),
+            Self::Miss { gap, .. } => write!(
+                f,
+                "two curves of the network don't meet: their ends are {} mm apart",
+                gap.mm()
+            ),
+            Self::Corner { at, turn, .. } => write!(
+                f,
+                "a curve turns by {} degrees at ({}, {}, {}): a curve with a sharp corner can't \
+                 be part of a boundary surface",
+                turn.to_degrees(),
+                at.x,
+                at.y,
+                at.z
             ),
             Self::Region(e) => write!(f, "the plane loop: {e}"),
             Self::Unsupported(u) => write!(f, "not built: {u}"),
@@ -1254,6 +1305,17 @@ pub fn boundary_surface(
     {
         return Err(BridgeError::StrengthUnheld { curve });
     }
+    // a point stands only for a side: the first or last curve of its direction
+    for (at, cs) in [(0, u), (u.len(), v)] {
+        let last = cs.len().saturating_sub(1);
+        if let Some(k) = cs
+            .iter()
+            .enumerate()
+            .position(|(k, c)| k != 0 && k != last && matches!(c.source, CurveSource::Point(_)))
+        {
+            return Err(BridgeError::PointInside { curve: at + k });
+        }
+    }
     if v.is_empty() && u.len() >= 2 {
         // Curves in one direction: the skin through them (the pin's `network_surface` with no
         // cross curves, `S = P_u`), its first and last curve held against their faces.
@@ -1262,6 +1324,7 @@ pub fn boundary_surface(
             .enumerate()
             .map(|(k, c)| side_of(k, c, *doc))
             .collect::<Result<_, _>>()?;
+        refuse_corners(&sides, 0)?;
         let (Some((first, rest)), Some(end)) = (u.split_first(), u.last()) else {
             return Err(BridgeError::Curves { us: u.len(), vs: 0 });
         };
@@ -1334,12 +1397,25 @@ pub fn boundary_surface(
         .enumerate()
         .map(|(k, c)| side_of(u.len() + k, c, *doc))
         .collect::<Result<_, _>>()?;
-    if let Some(corner) = flat_corner(&us, &vs, doc.resolution().zone().mm()) {
+    let zone = doc.resolution().zone().mm();
+    // The pin builds the network (refusing curves that miss) before it looks for a flat
+    // corner: a network of two each way whose loop does not close is the patch's to refuse.
+    let closes = match (us.as_slice(), vs.as_slice()) {
+        ([u0, u1], [v0, v1]) => loop_runs(&[u0, v1, u1, v0], zone).is_some(),
+        _ => true,
+    };
+    if closes && us.len() == 2 && vs.len() == 2 {
+        // a network of two each way meets only at its ends: no joint inside a curve is at a
+        // crossing
+        refuse_corners(&us, 0)?;
+        refuse_corners(&vs, u.len())?;
+    }
+    if closes && let Some(corner) = flat_corner(&us, &vs, zone) {
         return flat_loop(&us, &vs, corner, cx);
     }
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
         let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
-        let m = scx_make::coons(&sides, cx).map_err(BridgeError::Patch)?;
+        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, u.len()))?;
         return Ok(Made {
             body: m.body,
             faces: plain(m.faces.face),
@@ -1350,6 +1426,65 @@ pub fn boundary_surface(
         body: m.body,
         faces: plain(m.faces.face),
     })
+}
+
+/// [`BridgeError::Corner`] for the first of `sides` (curve `at` the first) that turns at a
+/// joint by more than [`CORNER_TURN`]: the sharpest joint of that curve. The joints are the
+/// inner knots of its NURBS form of full multiplicity inside its interval (where a chain's
+/// pieces meet, `scx_make::chain_side`); the turn is the angle between the one-sided
+/// tangents there (the pin's `breaks_at` on a curve, its `sharpest_joint` named).
+fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
+    for (k, s) in sides.iter().enumerate() {
+        let Curve::Nurbs(form) = &s.curve else {
+            continue;
+        };
+        let kv = form.knot_vector();
+        let (lo, hi) = (s.interval.min(), s.interval.max());
+        let mut sharpest: Option<(f64, Point3)> = None;
+        for (t, m) in kv.breakpoints() {
+            if t <= lo || t >= hi || m < kv.degree() {
+                continue;
+            }
+            let (before, after) = (
+                s.curve.jet::<1>(t, Approach::Below),
+                s.curve.jet::<1>(t, Approach::Above),
+            );
+            let (l, r) = (before.d[0], after.d[0]);
+            let turn = l.angle_between(r).unwrap_or(f64::NAN);
+            // a piece that stands still turns by no number: a corner too
+            if (turn.is_nan() || turn > CORNER_TURN)
+                && sharpest.is_none_or(|(worst, _)| turn.is_nan() || turn > worst)
+            {
+                sharpest = Some((turn, before.point));
+            }
+        }
+        if let Some((turn, point)) = sharpest {
+            return Err(BridgeError::Corner {
+                curve: at + k,
+                at: point,
+                turn,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The Coons patch's refusal of a network of two curves each way (`us` u-curves): a loop that
+/// does not close at a join ([`scx_make::PatchRefusal::Gap`]) is the two curves either side
+/// of it not meeting ([`BridgeError::Miss`]); the loop runs `u0, v1, u1, v0`.
+fn missed(e: PatchError, us: usize) -> BridgeError {
+    match e {
+        PatchError::Refused(scx_make::PatchRefusal::Gap { join, gap }) => {
+            let ids = [0, us + 1, 1, us];
+            let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
+            BridgeError::Miss {
+                a: id(join),
+                b: id(join + 1),
+                gap,
+            }
+        }
+        other => BridgeError::Patch(other),
+    }
 }
 
 /// Where a boundary u-curve and a boundary v-curve of a network meet tangent to each other: a
