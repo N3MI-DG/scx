@@ -13,6 +13,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -231,6 +232,46 @@ fn a_pin_whose_seam_a_ball_moves_across_offsets_to_the_part_made_at_its_new_radi
         let body = seam_part(4.57, false);
         let out = moved(&body, &side_faces(&body), d).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         built(&what, &out, &seam_part(4.57 + d, false), 1e-8);
+    }
+}
+
+/// Row PF4905: the gate of the pin moved in by 0.2 asks the side and the ball across their
+/// traced edge, whose band reads how far each trim lies from the edge. Under `Proofs::Sample`
+/// those lifts are read at the pin's trim samples (decision site `GateLiftSampled`, marked on
+/// the result); under Prove and Defer they are searched as before (unmarked; the search to a
+/// quarter of the zone was most of the move's work). Every mode builds the part made again at
+/// the new radius, with the same faces, edges and vertices.
+#[test]
+fn the_seam_pin_gate_reads_trim_lifts_by_samples_under_sample_only() {
+    let body = seam_part(4.57, false);
+    let asks: Vec<(FaceId, Length)> = side_faces(&body).iter().map(|&f| (f, mm(-0.2))).collect();
+    let want = seam_part(4.37, false);
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let what = format!("{proofs:?}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = offset_faces(&body, &asks, Join::Extend, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        built(&what, &out, &want, 1e-8);
+        assert_eq!(
+            [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count()
+            ],
+            [4, 7, 5],
+            "{what}"
+        );
+        let marked = scx_brep::op::decided(&out)
+            .iter()
+            .any(|&(_, o)| o == Owed::GateLiftSampled);
+        assert_eq!(marked, proofs == Proofs::Sample, "{what}");
     }
 }
 
