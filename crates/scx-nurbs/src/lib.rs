@@ -5,6 +5,7 @@
 //!   span finding ([`Approach`]), knot insertion and removal at the knot level;
 //! - [`Basis`], [`BasisDerivs`], [`BasisJet`]: the non-vanishing B-spline basis functions at a parameter and
 //!   their derivatives;
+//! - [`bezier_chain`]: loose Bézier pieces sorted into the chains that run on smoothly;
 //! - [`bezier`]: binomials, Bernstein polynomials, Bezier degree elevation, reduction and
 //!   subdivision;
 //! - [`NurbsCurve`]: a validated curve in `D` dimensions, polynomial or rational, with
@@ -56,6 +57,7 @@
 pub mod arc_length;
 mod basis;
 pub mod bezier;
+pub mod bezier_chain;
 pub mod circle_deviation;
 mod coarse;
 mod compatible;

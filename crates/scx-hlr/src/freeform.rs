@@ -101,13 +101,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
+use scx_num::invert::Inversion;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::general::{Interrupted, StallWhy, ZeroChain, ZeroRim, trace_zeros_on_rim};
-use scx_surface::Surface;
+use scx_surface::{Definition, Surface, net_revolution};
 
 use crate::error::HlrError;
 use crate::silhouette::{
@@ -894,6 +895,95 @@ fn transpose(b: &Bounded) -> Option<Bounded> {
     })
 }
 
+/// How far a NURBS net may stand from the exact revolution of its meridian for its
+/// silhouette square to the axis to be the turned meridian, exactly (mm): the pin's chart of
+/// a free-form patch as a revolution (`revolution(1e-9)`, solidcore-hlr `hlr.rs`).
+const REVOLUTION_EXACT: f64 = 1e-9;
+
+/// A face's surface read as a revolution ([`Run::turned`]).
+struct Turning {
+    /// A point of the axis.
+    centre: Point3,
+    /// The axis, unit.
+    axis: Vec3,
+    /// The meridian, in the surface's parameter that does not turn.
+    meridian: NurbsCurve<3>,
+    /// Whether `u` turns (else `v`).
+    turn_u: bool,
+}
+
+/// `surface` as a revolution of a NURBS meridian: a procedural revolution's generator, or a
+/// net read as a revolution within [`REVOLUTION_EXACT`]; `None` otherwise.
+fn revolution_of(surface: &Surface) -> Option<Turning> {
+    match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => Some(Turning {
+                centre: r.origin(),
+                axis: r.axis().as_vec(),
+                meridian: r.generator_nurbs()?,
+                turn_u: true,
+            }),
+            _ => None,
+        },
+        Surface::Nurbs(n) => {
+            let r = net_revolution(n)?;
+            (r.gap <= REVOLUTION_EXACT).then(|| Turning {
+                centre: r.centre,
+                axis: r.axis,
+                meridian: r.meridian,
+                turn_u: r.turn == ParamAxis::U,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The unit radial direction of the half-plane of the axis (through `centre` along the unit
+/// `axis`) that holds `c`'s control points, the farthest one's; `None` where they leave it
+/// (off it across, or behind the axis, by more than a rounding of their reach) or all lie
+/// on the axis.
+fn radial_of(c: &NurbsCurve<3>, centre: Point3, axis: Vec3) -> Option<Vec3> {
+    let radial: Vec<Vec3> = c
+        .points()
+        .iter()
+        .map(|&p| {
+            let r = Point3::from_array(p) - centre;
+            r - axis * r.dot(axis)
+        })
+        .collect();
+    let far = radial
+        .iter()
+        .copied()
+        .max_by(|p, q| p.length().total_cmp(&q.length()))?;
+    let reach = far.length();
+    let g = far.normalized()?.as_vec();
+    let slack = 1e-12 * reach.max(1.0);
+    radial
+        .iter()
+        .all(|r| r.dot(g) >= -slack && (*r - g * r.dot(g)).length() <= slack)
+        .then_some(g)
+}
+
+/// `c` turned about the axis through `centre` along the unit `axis` by the angle whose
+/// cosine and sine are `cos` and `sin`: its control points turned, its weights and knots
+/// kept, so the same curve turned exactly.
+fn turned_curve(
+    c: &NurbsCurve<3>,
+    centre: Point3,
+    axis: Vec3,
+    cos: f64,
+    sin: f64,
+) -> Option<NurbsCurve<3>> {
+    let turn = |v: Vec3| v * cos + axis.cross(v) * sin + axis * (axis.dot(v) * (1.0 - cos));
+    let pts: Vec<[f64; 3]> = c
+        .points()
+        .iter()
+        .map(|&p| (centre + turn(Point3::from_array(p) - centre)).to_array())
+        .collect();
+    let kv = KnotVector::new(c.degree(), c.knots().to_vec()).ok()?;
+    NurbsCurve::new(kv, pts, c.weights().map(<[f64]>::to_vec)).ok()
+}
+
 fn lerp(a: f64, b: f64, s: f64) -> f64 {
     if s == 0.0 {
         a
@@ -977,6 +1067,9 @@ impl Run<'_, '_> {
         let tol = Tolerances::of(&fbox, self.res).ok_or(HlrError::Defect {
             reason: "a resolution's approximation accuracy is not an accuracy",
         })?;
+        if let Some(found) = self.turned(view, &uv, tol.near(None))? {
+            return Ok(Ok(found));
+        }
         let Surface::Nurbs(n) = face.surface() else {
             return Ok(Err(Why::Freeform));
         };
@@ -1009,7 +1102,7 @@ impl Run<'_, '_> {
         let d = view.d().as_vec();
         let mut out = Vec::with_capacity(traced.len());
         for t in traced {
-            let (on_face, meets) = self.trim_traced(&t, &bounds, d)?;
+            let (on_face, meets) = self.trim_uv(t.uv(), t.range(), t.closed(), &bounds, d)?;
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
             }
@@ -1026,20 +1119,147 @@ impl Run<'_, '_> {
         Ok(Ok(out))
     }
 
-    /// The part of `t` on the face: the curve is cut where it crosses the face's boundary
-    /// in uv (inclusive: an extra cut changes nothing), and the middle of each span is
+    /// A face that is a revolution of a spline seen square to its axis: its silhouettes are
+    /// its meridian turned into the two half-planes that face the view sideways, exactly
+    /// (the meridian plane there holds the view direction, so the normal along the whole
+    /// meridian is square to it). `None` for any other face or view, which is traced.
+    ///
+    /// The pin's square-to-axis arm of `rev_silhouette` (solidcore-hlr `hlr/surface.rs`),
+    /// reached by its chart of a free-form patch that is a revolution (`hlr.rs`,
+    /// `revolution(1e-9)`): square to the axis to a few ulps of the dot of two unit
+    /// vectors, a net read as a revolution within 1e-9 mm ([`REVOLUTION_EXACT`]). Each
+    /// turned meridian is trimmed to the face by its line of constant turn in uv, found by
+    /// inverting its points; a meridian off the face (a part turn) has none there.
+    fn turned(
+        &mut self,
+        view: &View,
+        uv: &Extent2d,
+        near: f64,
+    ) -> Result<Option<Vec<Silhouette>>, HlrError> {
+        let face = self.face;
+        let Some(rev) = revolution_of(face.surface()) else {
+            return Ok(None);
+        };
+        let d = view.d().as_vec();
+        if d.dot(rev.axis).abs() > 4.0 * f64::EPSILON {
+            return Ok(None);
+        }
+        let Some(g) = radial_of(&rev.meridian, rev.centre, rev.axis) else {
+            return Ok(None);
+        };
+        // Both unit and square to each other: unit.
+        let side = rev.axis.cross(d);
+        let bounds = boundary(face);
+        let mut out = Vec::with_capacity(2);
+        for r in [side, -side] {
+            let (c, s) = (g.dot(r), g.cross(r).dot(rev.axis));
+            let Some(curve) = turned_curve(&rev.meridian, rev.centre, rev.axis, c, s) else {
+                return Ok(None);
+            };
+            let range = curve.domain();
+            let Some(line) = self.turn_line(&curve, rev.turn_u, uv, near)? else {
+                continue;
+            };
+            let closed = match (curve.points().first(), curve.points().last()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            let (on_face, meets) = self.trim_uv(&line, range, closed, &bounds, d)?;
+            if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
+                continue;
+            }
+            out.push(Silhouette {
+                face: face.id(),
+                curve: SilhouetteCurve::Spline(Arc::new(curve)),
+                accuracy: Exactness::Exact,
+                on_face,
+                meets,
+            });
+        }
+        Ok(Some(out))
+    }
+
+    /// The line in uv a meridian `curve` of the face's revolution runs along: the turn's
+    /// parameter fixed (`turn_u`: `u` turns), the other the curve's own. Read by inverting
+    /// three of its points off the axis, which must agree with it there; `None` where one
+    /// is off the face or they disagree (the surface's other parameter is not the curve's).
+    fn turn_line(
+        &mut self,
+        curve: &NurbsCurve<3>,
+        turn_u: bool,
+        uv: &Extent2d,
+        near: f64,
+    ) -> Result<Option<NurbsCurve<2>>, HlrError> {
+        let face = self.face;
+        let id = face.id();
+        let range = curve.domain();
+        let (lo, hi) = (range.min(), range.max());
+        let mut fixed: Option<f64> = None;
+        for f in [0.25, 0.5, 0.75] {
+            let t = lerp(lo, hi, f);
+            let Ok(p) = curve.point(t, Approach::Above) else {
+                return Ok(None);
+            };
+            self.budget.charge(1)?;
+            let inv = face
+                .surface()
+                .invert(
+                    Point3::from_array(p),
+                    None,
+                    Some(uv),
+                    self.budget,
+                    self.stop,
+                )
+                .map_err(|e| HlrError::surface(id, e))?;
+            let Inversion::Inside(foot) = inv else {
+                return Ok(None);
+            };
+            if foot.distance > near || foot.distance.is_nan() {
+                return Ok(None);
+            }
+            let (turn, along) = if turn_u {
+                (foot.at.x, foot.at.y)
+            } else {
+                (foot.at.y, foot.at.x)
+            };
+            // The curve's parameter is the surface's other one; the turn the same at each.
+            let eps = 1e-9 * (1.0 + lo.abs().max(hi.abs()));
+            if (along - t).abs() > eps || fixed.is_some_and(|w| (w - turn).abs() > eps) {
+                return Ok(None);
+            }
+            fixed.get_or_insert(turn);
+        }
+        let Some(w) = fixed else {
+            return Ok(None);
+        };
+        let ends = if turn_u {
+            [[w, lo], [w, hi]]
+        } else {
+            [[lo, w], [hi, w]]
+        };
+        let Ok(kv) = KnotVector::new(1, vec![lo, lo, hi, hi]) else {
+            return Ok(None);
+        };
+        Ok(NurbsCurve::new(kv, ends.to_vec(), None).ok())
+    }
+
+    /// The part on the face of the curve whose image in uv is the polyline `uv` (degree 1)
+    /// over `range` (`closed`: a loop): the curve is cut where `uv` crosses the face's
+    /// boundary (inclusive: an extra cut changes nothing), and the middle of each span is
     /// classified. A straight boundary piece is crossed segment against segment; a curved
     /// pcurve by [`Run::bend_crossings`]. With it, where the silhouette meets each crossed
     /// edge, refined along the edge itself ([`Run::edge_meet`]), so the drawing's cut on the
     /// edge does not rest on the traced curve's deviation.
-    fn trim_traced(
+    fn trim_uv(
         &mut self,
-        t: &TracedSilhouette,
+        uv: &NurbsCurve<2>,
+        range: Extent1d,
+        closed: bool,
         bounds: &Boundary<'_>,
         d: Vec3,
     ) -> Result<(OnFace, Vec<EdgeMeet>), HlrError> {
-        let knots = t.uv().knots();
-        let pts = t.uv().points();
+        let knots = uv.knots();
+        let pts = uv.points();
         let mut chords = Vec::with_capacity(pts.len().saturating_sub(1));
         for (k, w) in pts.windows(2).enumerate() {
             if let (Some(&[ax, ay]), Some(&[bx, by]), Some(&ta), Some(&tb)) =
@@ -1066,7 +1286,6 @@ impl Run<'_, '_> {
                 }
             }
         }
-        let range = t.range();
         for bend in &bounds.bends {
             let Some(found) = self.bend_crossings(bend, &chords)? else {
                 return Ok((
@@ -1101,13 +1320,14 @@ impl Run<'_, '_> {
         let face = self.face;
         let mut keep = |x: f64| -> Result<Option<bool>, HlrError> {
             self.budget.charge(1)?;
-            Ok(match face.contains_uv(t.uv_at(x)) {
+            let [u, v] = lerp_at(uv.knots(), uv.points(), x);
+            Ok(match face.contains_uv(Point2::new(u, v)) {
                 Some(UvSide::Inside | UvSide::Near) => Some(true),
                 Some(UvSide::Outside) => Some(false),
                 None => None,
             })
         };
-        let pieces = pieces(range, t.closed(), splits, &mut keep)?;
+        let pieces = pieces(range, closed, splits, &mut keep)?;
         let on_face = match pieces {
             Some(p) => OnFace::Proved(p),
             None => OnFace::Undecided {
