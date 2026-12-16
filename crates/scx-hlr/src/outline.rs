@@ -533,6 +533,7 @@ impl<'a> FaceState<'a> {
         let mut run = Run {
             face,
             res,
+            omitted: &|_| false,
             budget,
             stop,
         };

@@ -39,7 +39,9 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{CrossError, Curve2, crossings};
-use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as};
+use scx_surface::{
+    Contact, CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as,
+};
 
 mod cover;
 
@@ -50,7 +52,7 @@ use crate::project::{
     Drawn, Lens, NoImage, Piece, chorded, finer, flush, meet, point_segment, segment_gap,
 };
 use crate::scene::Scene;
-use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
+use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body_omitting, rims};
 use crate::tolerance::{ROUNDING, Tolerances};
 use crate::view::View;
 
@@ -1101,9 +1103,11 @@ impl<'a> Work<'a, '_> {
                     Source::Silhouette { .. } => None,
                 })
                 .collect();
-            let found = of_body(
+            let omissions = self.omissions;
+            let found = of_body_omitting(
                 &mut Faces::new(body),
                 &lens.local,
+                &|e| omissions.omits(i, e),
                 self.budget,
                 self.stop,
                 &scx_brep::op::NoTrace,
@@ -1965,8 +1969,14 @@ impl<'a> Work<'a, '_> {
         let mut unplaced = false;
         for h in hits {
             let got = match h {
-                CurveSurfaceHit::Point { t, uv, .. } => {
+                CurveSurfaceHit::Point { t, uv, contact, .. } => {
                     if t <= c {
+                        continue;
+                    }
+                    // A touch the ray passes off the surface at is no hit (the pin finds no
+                    // root there): the uprights of a stadium of cubics, beside their own walls
+                    // (PF4651).
+                    if !pin_root(&surface, uv, line.point(t), contact, &face) {
                         continue;
                     }
                     match face.contains_uv(uv) {
@@ -2440,6 +2450,27 @@ fn probe(k: u32) -> f64 {
         k >>= 1;
     }
     f
+}
+
+/// Whether a meeting of a ray with `surface`, at `at` on the ray and `uv` on the surface,
+/// is a root in the pin's ray test (solidcore hlr `surface.rs` `Nurbs::ray`: a spline
+/// patch's Newton root is kept only within `1e-9 * (1 + size)` of the surface, `size` its
+/// grid's diagonal; the face's box here). A crossing is one; a tangent contact (the
+/// intersector's touch within its tolerance) is one only within that distance: past it the
+/// ray passes off the surface, and the pin finds no hit there. The 1e-9 is the pin's
+/// constant.
+///
+/// The pin's grazing flag (a root with no crossing, which decides nothing) is not ported
+/// here: the pin raises it by surface kind (a plane or spline normal square to the ray
+/// within 1e-6, a quadric's double root, a torus dip), and a flag on the normal alone
+/// leaves the torus drawing's spans uncertain where the pin draws them.
+fn pin_root(surface: &Surface, uv: Point2, at: Point3, contact: Contact, face: &Face<'_>) -> bool {
+    if contact == Contact::Crossing {
+        return true;
+    }
+    // the face's size, as the pin's `size_hint` (its patch grid's diagonal) scales a root
+    let size = face.bounding_box().map_or(0.0, |b| b.size().length());
+    surface.point(uv).distance(at) <= 1e-9 * (1.0 + size)
 }
 
 /// An analytic surface's normal at `uv` (a NURBS face never reaches here: its ray is
