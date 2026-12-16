@@ -164,7 +164,7 @@ pub enum BuildError {
         size: f64,
     },
     /// An edge of a spline face that runs past the patch's end farther than the patch is
-    /// continued (5% of its end span, the pin's `MAX_EXTENSION`): the pin's record refuses
+    /// continued (10% of its end span, the pin's `MAX_EXTENSION`): the pin's record refuses
     /// its pcurve there, outside the surface's natural domain.
     PastPatch {
         /// The face.

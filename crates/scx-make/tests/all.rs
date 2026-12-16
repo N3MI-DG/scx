@@ -211,6 +211,7 @@ mod torus_profiles;
 mod tp_kernel_d;
 mod tube_caps_union;
 mod twisted_cut;
+mod twisted_square_cut;
 mod utah_teapot;
 mod vertex_on_spline_rim;
 mod wedge;
