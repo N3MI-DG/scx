@@ -3259,6 +3259,8 @@ struct SharedNet {
     net_bound: Option<f64>,
     sampled: Option<Basis>,
     floor: Option<f64>,
+    /// A walled net's plane foot as its fit gave it ([`BlendNet::walled_foot`]).
+    foot: Option<Arc<NurbsCurve<3>>>,
 }
 
 /// The stations at a net's knots, solved once for both rails where a rail's pcurve is
@@ -7081,6 +7083,7 @@ impl Ctx<'_> {
         // the net's `u` at a spine parameter: itself, or on a revolution net the arcs map's
         // (ruled 12-06, "exact rational rounds, amended")
         let leader = net.leader();
+        let foot = net.walled_foot().cloned();
         let p = self.oriented(net, along, t)?;
         let proof = p.proof();
         let grid = p.net().clone();
@@ -7093,6 +7096,7 @@ impl Ctx<'_> {
             net_bound,
             sampled,
             floor,
+            foot,
         })
     }
 
@@ -7169,6 +7173,15 @@ impl Ctx<'_> {
                         x.radius(),
                         self.tol,
                     )
+                });
+                // On the plane of a walled net the rail is the plane foot as the fit gave it,
+                // its knots once: the pin's plane rail (`wall_and_plane_round`, row PF4609),
+                // the net's row (the same curve in Bézier form) within `copied` of it
+                let copy = copy.or_else(|| {
+                    extrusion
+                        .filter(|x| x.wall() != i)
+                        .and(n.foot.as_ref())
+                        .and_then(|f| foot_copy(f, &row, over, self.tol))
                 });
                 let (curve, copied) = match copy {
                     Some((c, gap)) => (c, gap),
@@ -8861,6 +8874,61 @@ fn wall_copy(
         .map(|(a, b)| fmath::hypot(fmath::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]))
         .fold(0.0_f64, f64::max);
     (gap <= tol).then(|| (Curve::Nurbs(Arc::new(copy)), gap))
+}
+
+/// The plane rail of a walled net (row PF4609, [`BlendNet::walled_foot`]) as the fit gave it:
+/// the plane foot `foot`, one compact quintic, its knots as the fit holds them. With it the
+/// certified distance between it and the net's plane row `row` over the rail's run `over`,
+/// as [`wall_copy`] reads its copy: the foot trimmed to where both are defined, its knots
+/// raised to the row's (each of the net's span ends a knot `degree` times), the two
+/// polynomial curves on one knot vector within their control points' largest distance.
+///
+/// `None` where the row is rational or off the foot's knots (a net turned or cut), `over`
+/// leaves the foot's domain, or the foot is farther from the row than the round's fit
+/// tolerance `tol`: the gap is certified either way, and is added to the rail's bound.
+fn foot_copy(
+    foot: &Arc<NurbsCurve<3>>,
+    row: &NurbsCurve<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<(Curve, f64)> {
+    if row.weights().is_some_and(|w| w.iter().any(|&w| w != 1.0)) || foot.weights().is_some() {
+        return None;
+    }
+    let dom = foot.domain();
+    if !(over.min() >= dom.min() && over.max() <= dom.max()) {
+        return None;
+    }
+    let along = row.domain().intersect(dom)?;
+    let row_laid = if along == row.domain() {
+        row.clone()
+    } else {
+        row.trimmed(along).ok()?
+    };
+    let mut laid = if along == dom {
+        (**foot).clone()
+    } else {
+        foot.trimmed(along).ok()?
+    };
+    let mut ends: Vec<f64> = row_laid.knots().to_vec();
+    ends.dedup();
+    for &k in ends.iter().filter(|&&k| k > along.min() && k < along.max()) {
+        let want = row_laid.knot_vector().multiplicity(k);
+        let have = laid.knot_vector().multiplicity(k);
+        if want > have {
+            laid = laid.insert_knot(k, want - have).ok()?;
+        }
+    }
+    if laid.knots() != row_laid.knots() {
+        return None;
+    }
+    let gap = laid
+        .points()
+        .iter()
+        .zip(row_laid.points())
+        .map(|(a, b)| fmath::hypot(fmath::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]))
+        .fold(0.0_f64, f64::max);
+    (gap <= tol).then(|| (Curve::Nurbs(foot.clone()), gap))
 }
 
 /// The nearest to `p` of `runs` (each a curve over its domain, with a key), by its distance to

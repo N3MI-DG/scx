@@ -289,6 +289,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
+- [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 
 ## Wrong solids
 
@@ -2495,6 +2496,13 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `cci-trim-wrong-interval`
+
+**After its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.** In `global_curve_intersect_body` (curve p8.rs, the interval trim after `global_coincidence_checker`), the fourth case, a range ending at the second interval's max, sets `ivl1` to `(ivl2.min, range.min)` (the port keeps upstream's `sIvl1`) where the other three cases trim the interval of their own curve. The truth: the range removes its stretch from the second curve's interval, which is the reading of the other three cases and the case's own comment. The general solve then runs over a first interval in the wrong curve's parameters: meetings outside it are missed, or it is empty. Not run; read from the code.
+- scx: the Sample arm of `Curve::meetings_under` (row PF4563 slice 2, `meetings::seeded::trimmed`) trims the second interval.
+
+Evidence: research 88, "PF4563 slice 2 as built". Current pin, by reading.
 
 ### `drafted-spline-wall-ruled-past-its-fold`
 
