@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -52,7 +53,7 @@ fn extent(curves: &[(&Curve, Extent1d)], tol: f64) -> AxialExtent {
 /// inside the third arc (neither an end nor its middle), the range is `[0, 220]`.
 #[test]
 fn an_elliptical_rim_reaches_its_peak_as_a_conic_and_as_nurbs() {
-    let r_y = f64::hypot(100.0, 20.0);
+    let r_y = fmath::hypot(100.0, 20.0);
     let f = Frame::new(
         Point3::new(0.0, 0.0, 200.0),
         Vec3::new(1.0, 0.0, 0.0).cross(Vec3::new(0.0, 100.0 / r_y, -20.0 / r_y)),
@@ -150,7 +151,7 @@ fn a_spline_past_the_halving_budget_is_not_within_tolerance() {
         .axial_extent(ivl(0.0, 1.0), Point3::ORIGIN, up(), 1e-9)
         .unwrap();
     let s: f64 = 4.0 / 7.0;
-    let peak = 10.0 * (1.0 - s).powi(2) + 24.0 * s * (1.0 - s) + 10.5 * s * s;
+    let peak = 10.0 * (1.0 - s) * (1.0 - s) + 24.0 * s * (1.0 - s) + 10.5 * s * s;
     assert!(e.within_tolerance, "{e:?}");
     assert_eq!(e.range[0], 10.0);
     assert!(
@@ -172,7 +173,7 @@ fn lines_and_tilted_circles_read_in_closed_form() {
     let tilt = 0.3_f64;
     let f = Frame::new(
         Point3::new(0.0, 0.0, 5.0),
-        Vec3::new(tilt.sin(), 0.0, tilt.cos()),
+        Vec3::new(fmath::sin(tilt), 0.0, fmath::cos(tilt)),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
@@ -180,7 +181,7 @@ fn lines_and_tilted_circles_read_in_closed_form() {
     let e = c
         .axial_extent(ivl(0.0, TAU), Point3::ORIGIN, up(), 1e-9)
         .unwrap();
-    let amp = 4.0 * tilt.sin();
+    let amp = 4.0 * fmath::sin(tilt);
     assert!(
         (e.range[0] - (5.0 - amp)).abs() < 1e-12 && (e.range[1] - (5.0 + amp)).abs() < 1e-12,
         "{e:?}"

@@ -48,7 +48,7 @@ fn a_counterbored_holes_narrow_wall_runs_below_the_counterbore() {
     let walls: Vec<_> = body
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 2.0).abs() <= 1e-9))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(walls.len(), 1, "one narrow wall");
     let e = cylinder_extent(body, walls[0], doc.resolution().zone()).unwrap();
