@@ -4855,7 +4855,8 @@ impl Ctx<'_> {
     /// past the section where it `fills`), its sides as a smooth vertex's cap's. Refused as
     /// [`GeomError::Grazes`] where `Q` lies within the rib reach of `T` or of `D` (the cap
     /// has no thickness), naming the radius whose rail reaches the edge; as
-    /// [`GeomError::RunOut`] where the section is no arc, or `e_k` or `f` does not cross it.
+    /// [`GeomError::RunOut`] where the section is neither an arc nor a chord (row PF4802), or
+    /// `e_k` or `f` does not cross it.
     #[allow(clippy::too_many_arguments)]
     fn round_crest(
         &self,
@@ -8563,7 +8564,9 @@ fn crest_at(
         SurfaceError::Stopped => GeomError::Stopped,
         _ => refused,
     };
-    if run.blend().section() != Section::Circle {
+    // the pin's cap takes any section (its `fillet_surface` crossed by `E ∩ P`): an arc's or
+    // a chord's here, each crossed in closed form near `Q` below (row PF4802)
+    if !matches!(run.blend().section(), Section::Circle | Section::Chord) {
         return Err(refused);
     }
     // the rib reach at the crest's station: the run's bound there, not over the whole run
@@ -8636,7 +8639,11 @@ fn crest_at(
     let fb = face.uv_box().ok_or(refused)?;
     // a crossing within the reach of `Q` refuses the cap, so the section's stretch there is
     // searched first; where `Q` is farther than that from the section there is none
-    if let Some(near) = circle_within(c, r, [tp - c, n.cross(tp - c)], q, reach)
+    let near = match arc {
+        Curve::Line(_) => chord_within([tp, far], q, reach),
+        _ => circle_within(c, r, [tp - c, n.cross(tp - c)], q, reach),
+    };
+    if let Some(near) = near
         .and_then(|w| w.intersect(arc_over))
         .filter(|w| w.length() > 0.0)
     {
@@ -8687,6 +8694,26 @@ fn circle_within(c: Point3, r: f64, [x, y]: [Vec3; 2], q: Point3, reach: f64) ->
     let half = 2.0 * fmath::atan2(sin2.sqrt(), (1.0 - sin2).sqrt());
     let at = fmath::atan2(v.dot(y), v.dot(x));
     Extent1d::new(at - half, at + half)
+}
+
+/// The parameters, `0` at `a` to `1` at `b`, at which the chord from `a` to `b` is within
+/// `reach` of `q` ([`circle_within`]'s for a chamfer's section, row PF4802): `None` where it
+/// is nowhere.
+fn chord_within([a, b]: [Point3; 2], q: Point3, reach: f64) -> Option<Extent1d> {
+    let d = b - a;
+    let dd = d.dot(d);
+    if !(dd > 0.0) {
+        return None;
+    }
+    // |a + s d - q|^2 = reach^2: s = s0 -+ sqrt(h / dd), s0 the foot of q
+    let s0 = (q - a).dot(d) / dd;
+    let off = a + d * s0 - q;
+    let h = reach * reach - off.dot(off);
+    if !(h > 0.0) {
+        return None;
+    }
+    let half = (h / dd).sqrt();
+    Extent1d::new(s0 - half, s0 + half)
 }
 
 /// The section of `blend` along edge `e` from `f0` to `f1` around centre `c`, radius `r`, in

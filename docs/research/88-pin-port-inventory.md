@@ -131583,3 +131583,25 @@ triangles the mesh dropped is still found. Ported at logic level:
   `scx-boolean tapped_wall::a_counterbored_holes_narrow_wall_runs_below_the_counterbore` (narrow wall 3..10
   below the entry, the pin probe gives z 0..7 on the same plate).
 - SolidCraft adapter item: coord/swap-time-solidcraft.md "PF4754".
+
+
+## PF4802 as built (12-16, area-pocket-chamfer-1): a chamfer's two ends meet behind a bore (pin #32020)
+
+The case is #32241's ball pocket (ball r5 at the plate's top, bore r8 just past the ball's seam), its rim chamfered 3. The chamfer's foot on the ball is the circle r4.1 at depth 2.862. The bore comes no nearer the axis than 4.21, so the foot passes behind the bore, and the foot rail never crosses the ball's edge on the bore. scx refused with `Geom RunOut`: `crest_at` built crest caps for round (Circle) sections only.
+
+**The pin's route** (#32020, `blend_corner/end.rs` `cap_end_whose_rail_misses_side_edge`, `blends_meet`):
+- A rail that misses its side edge, where the side edge's far vertex is another End of the same blend, is a facing end.
+- The two ends' cap planes are the same plane `P`, square to the rail where the side edge comes nearest it. Both ends meet there on one section `[T, D]` and build no cap (`BlendEnd::Met`, no patch).
+- The side edge lies wholly in the band the blend takes and goes.
+- `blends_meet` refuses two met ends whose `[T, D]` differ.
+
+**Ported** (scx-blend):
+- `geom::crest_at` takes a chord section as well as an arc. The chord is crossed near `Q` in closed form (`chord_within`, a line against a sphere of the crest's reach). No sampling.
+- `insert::facing_crests` finds the crest ends that name the same side edge.
+- `Insert::all` makes the shared section once. The second end checks that the section ends at its own `T` and `D` (`blends_meet`) and refuses `InsertError::Rib` otherwise. Neither end gets a `Q` vertex or a cap.
+- `Insert::meet_crests` drops the side edge from the ball's and the bore's loops, removes it, and closes the bore's gap with both cuts.
+- The pin's `extend_to_facing_end` (the solver's extension angle `(360 - span)/2`) is not needed. scx runs the analytic section on, and `crest_at` trims it at the crest plane, which both ends share.
+
+**Result.** All five bore places build at the pin's volume, 115.025871 at the four places and 112.144426 at (10, 6.4), and they are Full-clean. The along-the-rim closed form matches to 1e-6. The topology is the pin's: the side edge is gone and the ball's foot circle is closed. `rim_split_points.rs` `a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends` is no longer ignored.
+
+retries: none. sampled: none. slow-downs: none (one scan of the faces' ends for crest ends per blend). pin-shape: none. solidcore bugs: none. forgone: the pin's extension angle (not needed, see above).
