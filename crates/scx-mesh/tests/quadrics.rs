@@ -570,13 +570,21 @@ fn the_mesh_is_within_its_chord_of_the_made_body_to_a_tenth_of_a_micron() {
         let mut b = Budget::unlimited();
         match mesh_to_body(&mesh, body, Aim::Within(mm(1e-4)), &mut b, &Stop::new()).unwrap() {
             // The mesh is inscribed: a chord's midpoint is off the surface by up to a chord.
+            // A bound read to a tenth of a micron over a mesh at its chord can lie up to that
+            // much above it (PF4684: the proved sphere's division-line mesh read 0.010063 over
+            // 0.009966, its sag 0.0099912), so such a mesh is read again finer.
             Proof::Proven { deviation, lower } => {
-                assert!(
-                    deviation.mm() <= CHORD + 1e-9,
-                    "case {k}: {}",
-                    deviation.mm()
-                );
                 assert!(deviation.mm() - lower.mm() <= 1e-4 + 1e-12, "case {k}");
+                let upper = if deviation.mm() <= CHORD + 1e-9 {
+                    deviation.mm()
+                } else {
+                    let fine = Aim::Within(mm(1e-8));
+                    match mesh_to_body(&mesh, body, fine, &mut b, &Stop::new()).unwrap() {
+                        Proof::Proven { deviation, .. } => deviation.mm(),
+                        other => panic!("case {k}: {other:?}"),
+                    }
+                };
+                assert!(upper <= CHORD + 1e-9, "case {k}: {upper}");
             }
             other => panic!("case {k}: {other:?}"),
         }

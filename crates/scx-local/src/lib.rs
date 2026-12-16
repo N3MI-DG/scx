@@ -30,7 +30,8 @@
 //!   boundary of its surface.
 //! - [`move_face_cvs`] and [`move_face_net`] (PT22): an untrimmed NURBS face's control
 //!   points moved, its net neighbours' seams kept shut and its planar neighbours following,
-//!   exactly; [`face_net`] and [`tied_points`] read the nets and their ties.
+//!   exactly; [`face_net`] and [`tied_points`] read the nets and their ties;
+//!   [`face_net_check`] finds a net's near points, uneven creases and removable knots.
 //!
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
@@ -54,6 +55,7 @@ mod feet;
 mod junction;
 mod loops;
 mod motion;
+mod net_check;
 mod part;
 pub mod passes;
 mod project_trim;
@@ -83,9 +85,9 @@ pub use delete::{
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
-    AXIS_ALONG_PULL, DraftPicks, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION,
-    MissedWall, PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, draft_faces, draft_picks, draft_surfaces,
-    missed_wall,
+    AXIS_ALONG_PULL, CutThrough, DraftPicks, DraftRefusal, DraftUnsupported, Drafted,
+    HINGE_CONDITION, MissedWall, PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, THROUGH_POINTS, draft_faces,
+    draft_picks, draft_surfaces, missed_wall,
 };
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
@@ -98,6 +100,7 @@ pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_ve
 pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use loops::nurbs_spans;
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
+pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,

@@ -792,9 +792,15 @@ pub fn face_line_nearest(
         .map(|h| h.point))
 }
 
-/// The rim of the faces `faces`: the edges with a face of the set on one side and a face
-/// outside it on another, in id order. A seam (the same face on both sides) and an edge
-/// between two faces of the set are not on it. Empty where the faces close up on their own.
+/// The rim of the faces `faces`: the edges a face of the set uses exactly once, in id order
+/// (the pin's ops `measure::rim_edges`, `on_set == 1`), and the edges the set uses more than
+/// once that a face outside it also meets. So an edge between the set and a face outside it is
+/// on the rim, and so is a sheet's free edge, which no face lies across. A seam (the same face
+/// on both sides) and an edge between two faces of the set are not on it. Past the pin: where a
+/// face of the set is slit along an edge that faces outside it also meet (an edge of four
+/// fins), the pin leaves the edge off the rim and reads past it; here it stays on, so
+/// [`crate::outline_cuts`] refuses it as not manifold rather than guessing. Empty where the faces
+/// close up on their own.
 ///
 /// # Errors
 ///
@@ -807,15 +813,14 @@ pub fn rim_edges(body: &Brep, faces: &[FaceId]) -> Result<Vec<EdgeId>, BodyqErro
     }
     let mut out = Vec::new();
     for e in body.edges() {
-        let (mut within, mut outside) = (false, false);
-        for u in e.uses() {
+        let (on_set, outside) = e.uses().fold((0_usize, 0_usize), |(on, off), u| {
             if set.contains(&u.lp().face().id()) {
-                within = true;
+                (on + 1, off)
             } else {
-                outside = true;
+                (on, off + 1)
             }
-        }
-        if within && outside {
+        });
+        if on_set == 1 || (on_set > 1 && outside > 0) {
             out.push(e.id());
         }
     }

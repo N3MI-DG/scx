@@ -384,7 +384,7 @@ fn loft_within(
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
         stop.check()?;
-        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves)?;
+        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
     }
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
@@ -707,6 +707,7 @@ impl Plan {
                 )
             },
             free.then_some(&mut leave as &mut ChordEnds<'_>),
+            stop,
         )?;
         Ok(Self {
             placed,

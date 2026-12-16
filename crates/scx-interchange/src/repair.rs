@@ -61,7 +61,8 @@
 //! separated.
 //!
 //! The pin's `faceted_exchange::repair` (DC-740: SolidCraft calls it to repair a mesh), ported
-//! whole. Deviations: corners are [`Point3`]s; cancel is the caller's [`Stop`]; the refusal is
+//! whole. Deviations: corners are [`Point3`]s; cancel is the caller's [`Stop`], each of its polls
+//! charging the caller's [`Budget`] one unit; the refusal is
 //! [`RepairRefusal`]; the turn of the facets as given cannot fail after the input checks, so a
 //! failure is refused rather than passed over as the pin does; [`Repaired::owed`] records the
 //! pin's two retries ([`Owed::PinRetry`]: held-piece rounds RD56, fold-merge passes RD57). No
@@ -74,7 +75,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::difference;
 use crate::error::{MeshRefusal, RepairRefusal};
 use crate::mesh::{Mesh, weld_mapped};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath as det;
 use scx_num::vector3d::{Point3, Vec3};
@@ -165,15 +166,30 @@ pub struct Repaired {
 
 /// `triangles` over `positions` (mm) repaired as the module says. A mesh that cannot be closed
 /// comes back as far as it got, with the edges still open or crowded counted in the report.
-/// `cancel` is read between steps and between holes.
+/// `cancel` is read between steps and between holes, and each such read charges one unit of
+/// `budget` (so a caller's limit stops the repair there too).
 ///
 /// # Errors
 /// [`RepairRefusal::Invalid`] for malformed input, [`RepairRefusal::Limit`] past the work limits,
-/// [`RepairRefusal::Cancelled`] when `cancel` is set.
+/// [`RepairRefusal::Cancelled`] when `cancel` is set, [`RepairRefusal::Exhausted`] when `budget`
+/// runs out.
 pub fn repair(
     positions: &[V3],
     triangles: &[Tri],
+    budget: &mut Budget,
     cancel: &Stop,
+) -> Result<Repaired, RepairRefusal> {
+    let polls = Polls::new(budget, cancel);
+    let answer = repair_polled(positions, triangles, &polls);
+    budget.record(polls.made.load(Ordering::Relaxed));
+    answer
+}
+
+/// [`repair`] with its polls counted by `polls`.
+fn repair_polled(
+    positions: &[V3],
+    triangles: &[Tri],
+    polls: &Polls<'_>,
 ) -> Result<Repaired, RepairRefusal> {
     if triangles.len() > MOST_TRIANGLES {
         return Err(RepairRefusal::Limit);
@@ -216,7 +232,7 @@ pub fn repair(
             (Some(points), given)
         };
         let points = points.as_deref().unwrap_or(positions);
-        match attempt(points, &given, cancel)? {
+        match attempt(points, &given, polls)? {
             Attempt::Done(repaired, given) => break Some((repaired, *given)),
             // RETRY (declared, RD56, PF1517, Owed::PinRetry): the pin's own held-piece rounds
             // (`repair`'s loop over `attempt`): where a round would erase a closed piece, the
@@ -243,13 +259,50 @@ pub fn repair(
     };
     let Some((mut repaired, given)) = repaired else {
         // Every piece would be erased: the mesh is kept as given.
-        return keep_whole(positions, triangles, &held, None, cancel);
+        return keep_whole(positions, triangles, &held, None, polls);
     };
     if held.is_empty() {
         return Ok(repaired);
     }
     repaired.report.triangles_before = triangles.len();
-    keep_whole(positions, triangles, &held, Some((repaired, given)), cancel)
+    keep_whole(positions, triangles, &held, Some((repaired, given)), polls)
+}
+
+/// The repair's polls of its stop (the pin's calls of its `cancelled`), between steps and
+/// between holes, each charging one unit of the caller's budget. Each poll ends a turn of a
+/// loop that can run long, which charges the budget as every such loop does (PF1434, PF4625):
+/// the caller's limit then stops the repair at a poll, as the pin's counted `cancelled` did.
+/// The count is atomic so the poll stays a shared `Fn`; [`repair`] records it on the budget.
+struct Polls<'a> {
+    cancel: &'a Stop,
+    /// The budget's limit and the units left in it when the repair began.
+    limit: u64,
+    left: u64,
+    /// The polls made.
+    made: AtomicU64,
+}
+
+impl<'a> Polls<'a> {
+    fn new(budget: &Budget, cancel: &'a Stop) -> Self {
+        Self {
+            cancel,
+            limit: budget.limit(),
+            left: budget.remaining(),
+            made: AtomicU64::new(0),
+        }
+    }
+
+    /// [`RepairRefusal::Cancelled`] once the stop is set, else one unit charged
+    /// ([`RepairRefusal::Exhausted`] past the budget's limit, as [`Budget::charge`]).
+    fn poll(&self) -> Result<(), RepairRefusal> {
+        if self.cancel.is_set() {
+            return Err(RepairRefusal::Cancelled);
+        }
+        if self.made.fetch_add(1, Ordering::Relaxed) >= self.left {
+            return Err(RepairRefusal::Exhausted(Exhausted { limit: self.limit }));
+        }
+        Ok(())
+    }
 }
 
 /// The closed pieces of `triangles` at `held` put back as they were given (points with the very
@@ -259,7 +312,7 @@ fn keep_whole(
     triangles: &[Tri],
     held: &[usize],
     repaired: Option<(Repaired, Given)>,
-    cancel: &Stop,
+    polls: &Polls<'_>,
 ) -> Result<Repaired, RepairRefusal> {
     let same = same_points(positions)?;
     let (
@@ -280,13 +333,7 @@ fn keep_whole(
             Given::default(),
         )
     });
-    let stop = || {
-        if cancel.is_set() {
-            Err(RepairRefusal::Cancelled)
-        } else {
-            Ok(())
-        }
-    };
+    let stop = || polls.poll();
     // The held pieces over corners of their own, after the repaired mesh's.
     let mut at: HashMap<u32, u32> = HashMap::new();
     let mut held_points: Vec<V3> = Vec::new();
@@ -418,14 +465,12 @@ enum Attempt {
 }
 
 /// One round of [`repair`] over `triangles`, already checked.
-fn attempt(positions: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Attempt, RepairRefusal> {
-    let stop = || {
-        if cancel.is_set() {
-            Err(RepairRefusal::Cancelled)
-        } else {
-            Ok(())
-        }
-    };
+fn attempt(
+    positions: &[V3],
+    triangles: &[Tri],
+    polls: &Polls<'_>,
+) -> Result<Attempt, RepairRefusal> {
+    let stop = || polls.poll();
     let mut report = RepairReport {
         triangles_before: triangles.len(),
         ..RepairReport::default()

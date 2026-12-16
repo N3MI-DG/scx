@@ -34,7 +34,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
 use scx_surface::{
     BlendSurface, Collapse, Cone, Definition, FaceRegion, Offset, OffsetError, Procedural,
-    ProceduralError, RevolvedError, ScrewedError, Surface, UvMap, WholeBox, offset_revolved,
+    ProceduralError, RevolvedError, ScrewedError, Surface, Torus, UvMap, WholeBox, offset_revolved,
     offset_screwed,
 };
 
@@ -521,7 +521,7 @@ fn defined(
     // that is no revolution) it is refused by name.
     // The public offset holds no record for the fit's distance from the exact offset: only
     // the join's caller reads it ([`crate::meets::meet_surface`], row PF2849).
-    if let Some((made, _)) = revolved(surface, d, (aim, Proofs::Prove), budget, stop)? {
+    if let Some((made, ..)) = revolved(surface, d, (aim, Proofs::Prove), budget, stop)? {
         return Ok(made);
     }
     let (regular, region) = regular
@@ -539,14 +539,16 @@ fn defined(
 /// PF2826); every check before it is proved in both modes. With the offset, the bound of its
 /// gap from the exact offset at the same `uv` ([`scx_surface::RevolvedOffset::bound`]: the
 /// meridian's fit, its cut gap, and a net's off-plane and slack; the fit's part its sampled
-/// estimate under Defer).
+/// estimate under Defer), and the torus the offset is where the generator is a circle's arcs
+/// ([`scx_surface::RevolvedOffset::torus`]), for a caller that writes the face's pcurves
+/// again.
 pub(crate) fn revolved(
     surface: &Surface,
     d: Length,
     (aim, proofs): (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(SurfaceOffset, f64)>, OffsetSurfaceError> {
+) -> Result<Option<(SurfaceOffset, f64, Option<Torus>)>, OffsetSurfaceError> {
     match offset_revolved(surface, d.mm(), aim, proofs, budget, stop) {
         Ok(Some(o)) => Ok(Some((
             SurfaceOffset {
@@ -554,6 +556,7 @@ pub(crate) fn revolved(
                 ..SurfaceOffset::new(o.surface, UvMap::IDENTITY, Route::Revolved)
             },
             o.bound,
+            o.torus,
         ))),
         Err(e) => from_revolved(e, d.mm()).map_or(Ok(None), Err),
         Ok(None) => Ok(None),

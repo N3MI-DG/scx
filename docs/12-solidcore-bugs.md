@@ -133,6 +133,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Hidden lines**
 
 - [`hidden-line-sliver-missed`](#hidden-line-sliver-missed): a short visible or hidden stretch of a curved edge is missed.
+- [`edge-on-arc-line-short`](#edge-on-arc-line-short): an arc seen edge-on in a projected outline is drawn as a line that stops short of the arc's reach.
 
 **Files in and out**
 
@@ -1454,6 +1455,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`, `eval/outline.rs`.
 - Seen: earlier pin. The 32 samples are still in the current source.
 
+### `edge-on-arc-line-short`
+
+**An arc seen edge-on in a projected outline is drawn as a line that stops short of the arc's reach.**
+
+- Input: a conic piece of an outline (a rim of a partial cylinder, a silhouette) whose control lies on its chord's line, and which runs past an end and back; e.g. a unit circle's arc seen edge-on with its extreme between two samples.
+- Truth: the line from the conic's least to its greatest reach along the chord, at the zeros of its hodograph (closed form).
+- solidcore: `flat_conic` takes the reach at 65 even parameter samples, short by up to 4.3e-4 of the radius (0.043 mm on a radius of 100; 1.4e-5 on the pin's own test conic).
+- scx: exact (`scx_planar::tidy::flat_conic`, PF4722).
+- Evidence: solidcore `eval/outline/pieces.rs` `flat_conic`; scx test `tidy::tests::a_conic_seen_edge_on_is_the_line_it_covers`.
+- Seen: pin a10f65bfd5.
+
 ## Files in and out
 
 ### `step-units-guessed`
@@ -2304,6 +2316,8 @@ Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright
 ### `check-passes-non-manifold-vertex`
 
 **solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's names the vertex.** SolidCraft builds such parts on purpose: two blocks joined only at a corner point (`fillets/cov-chamfer-concave-edge-through-up-down-joined-squares`, body `b12`, vertex at (0, 0, 0); `shell/cov-shell-up-down-joined-squares-open-at-a-side-wall`, `b15`), and a hole whose rim touches the bottom face, so the material between them has no thickness at two points (`fillets/1390-chamfer-hole-rim-touching-bottom`, `b13`, vertices at (10, 0, 0) and (10, 20, 0)). A third kind (check2, PF1488 shell/offset): two pins overlapping by 2.5e-6, under the record's 3e-5 tolerance, so their rims meet in one vertex (`shell/24992-offset-face-past-two-pins-overlapping-by-a-hair`, `b17`, vertex at (1.5, 2.5e-6, -0.14); the offset's result keeps it). Truth, from the records alone: walking the corners of the faces at each of those vertices (each loop's use ending there and the next use) gives two separate cycles, three faces in each, so the boundary there is two cones meeting at a point, not one disc. solidcore: `check(All)` is valid (it has no vertex-manifold test). scx: `scx_check` at every scope lists `Finding::VertexNotManifold { pieces: 2 }`. The contract already allows such a vertex where contacts are allowed (PINCHED POLE ruling, 12-06). Neither answer is wrong about the solid; SolidCraft's feature check must not fail on this finding alone (PF1488 mapping). A fourth body: the touching sew (`sew_touching`) of a 10 x 6 x 2 plate whose triangular cut-out (0, 3) (2, 3.5) (2, 2.5) touches the outline's side x = 0 at its corner, so the plate touches itself along the line x = 0, y = 3 (four walls on one edge). solidcore builds it with each cap one loop through the corner twice, the line two edges sharing both end vertices, and its check passes it; scx's check finds VertexNotManifold { pieces: 2 } at (0, 3, 0) and (0, 3, 2). scx's sew (since PF1548) makes the line one radial edge of four fins with one vertex at each end, which scx's check admits under `Contacts::Radial` and the default contract refuses as a non-manifold edge, naming it; it no longer gives the pin's two edges (it refused `SewFault::Pinch` before, coordinator ruling 12-06 SEW: A SOLID THAT TOUCHES ITSELF ALONG A LINE; `scx-make tests/sew.rs` `a_cut_out_touching_the_outline_at_a_corner_closes_on_a_radial_edge`, volume 118). The same holds for a ring of blocks whose ends touch along a line (`a_contact_line_whose_ends_meet_other_walls_closes_on_a_radial_edge`, volume 20), where the pin splits the line's ends into two coincident vertices each. The Boolean union of two cubes touching only at a corner (0..10 cubed and 10..20 cubed, SolidCraft's `cubes_touching_along_an_edge_or_at_a_vertex_unite_into_two_solids`, PF3050) is the same: solidcore splits the corner into one vertex per cube (24 edges) and its check passes; scx keeps one shared vertex (04 D5/BO7), and its Full check lists exactly that `VertexNotManifold { pieces: 2 }` (`crates/scx-boolean/tests/sc_b8/history.rs` `cubes_touching_at_a_vertex_unite_into_two_solids`). The pin's two coincident vertices would fail scx's Full check another way (vertex clearance; shells touching where no record holds the contact). Evidence: research 88, "check1 slice 1 as built" (PF1499), "surfacing3 slice 1 as built" (KC-24) and "surfacing5 slice 1 as built" (PF1548). Current pin.
+
+A torus cut by a cylinder that touches its inner equator from inside is another (row PF4742): torus(20, 10) cut by the plane z = 3 or 6 and by the cylinder of radius 22 about (12, 0), whose wall x = -10 touches the torus's inner equator (radius 10) at (-10, 0, 0). The faces round that vertex are two pieces (truth: the cylinder and the torus are tangent there, so the material between them has no thickness at that point). scx's check names the vertex on the input. After the top's two arcs are rounded (the PF4741 sweep), it names the same vertex on the result, and nothing else. solidcore (pin a10f65bfd5) calls both the input and the round's result valid. Test: `crates/scx-blend/tests/curved_wall_turn.rs`. Seen: pin a10f65bfd5.
 
 ### `delete-reach-from-old-face`
 
@@ -3937,4 +3951,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin a10f65bfd5, SolidCraft v0.64): refuses, "the fillet is larger than the faces beside its edges allow, at the edge at (0.000, 42.000, 4.899); it builds at a radius of 0.490188 mm" (`blend::fillet_executive::session::finish`). The fit is the radius at which the rails reach the plane / torus seam circle (rho 40, 0.4901976 in closed form): the pin takes the rails' end only on the end face the edge ends on.
 - scx: builds it (row PF4687): the region kept in the torus's convex hull, whose disc is the top face (`scx-blend` `apex_round_past_rim`). Recorded beyond the pin as row PF4688 (X).
 - Evidence: research 88, "PF4687 as built (area-bl16-user-1)".
+- Seen: pin a10f65bfd5.
+
+### `rim-edges-reads-past-four-fin-edge`
+
+**Asked for the outline of a face set where an edge is used twice by the set and also met by faces outside it (a four-fin, non-manifold edge), the pin drops that edge from the rim and returns an outline that reads past it silently.**
+
+- Input: four fins meeting on one edge; two of them form the face set, the other two lie outside it (`scx-make` test `outline_cuts_rims::a_rim_edge_with_two_faces_across_it_is_not_manifold`).
+- Truth: the set's boundary at that edge is not a manifold rim (two outside faces meet it), so no single outline is defined there; the operation should say so.
+- solidcore (pin a10f65bfd5): `measure::rim_edges` keeps only edges with `on_set == 1`; this edge has `on_set == 2`, so it is not on the rim and the outline call returns an empty cut list with no refusal.
+- scx: takes the pin's `on_set == 1` rule for ordinary edges (row PF4628, so a sheet's free edge is on the rim and is refused as OneSided), but keeps an edge used more than once by the set that an outside face also meets on the rim, and refuses it as NonManifold (`scx-bodyq` `rim_edges`).
+- Evidence: research 88, "PF4628 sc-911 G35 part b, slice 1 as built (12-16, area-sc911-g35b-1)".
 - Seen: pin a10f65bfd5.

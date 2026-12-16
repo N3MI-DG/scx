@@ -123,3 +123,41 @@ fn a_rim_is_cut_exactly_where_a_bar_over_it_crosses_it() {
         "seen {seen}"
     );
 }
+
+/// The pin's `a_hidden_edge_under_a_visible_edge_is_hidden` (#31049, solidcore hlr
+/// `runs_inside_its_body`): the cube [0, 10]^3 seen along (-1, -1, -0.5). The back upright
+/// edge x = y = 0 falls on screen on the front one, x = y = 10, for its lower half, where its
+/// rays leave the cube exactly through that front edge (they may graze its faces): they run
+/// inside the cube first, so the whole back edge is hidden. The other uprights are seen.
+#[test]
+fn a_hidden_edge_under_a_visible_edge_is_hidden() {
+    let doc = Document::default();
+    let cube = made::block(&Frame::WORLD, [mm(10.0), mm(10.0), mm(10.0)], &doc).unwrap();
+    let body = &cube.body;
+    let bodies = [(body, Frame::WORLD)];
+    let d = draw(&bodies, &View::new(v(-1.0, -1.0, -0.5), Vec3::Z).unwrap());
+    let mut upright = 0;
+    for line in &d.lines {
+        let Source::Edge(e) = line.source else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            continue;
+        };
+        let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+        if (a.x - b.x).abs() > 1e-9 || (a.y - b.y).abs() > 1e-9 {
+            continue;
+        }
+        upright += 1;
+        let back = a.x.abs() < 1e-9 && a.y.abs() < 1e-9;
+        for s in &line.spans {
+            let want = if back {
+                matches!(s.visibility, scx_hlr::Visibility::Hidden { .. })
+            } else {
+                s.visibility == scx_hlr::Visibility::Visible
+            };
+            assert!(want, "upright at ({}, {}): {line:?}", a.x, a.y);
+        }
+    }
+    assert_eq!(upright, 4);
+}

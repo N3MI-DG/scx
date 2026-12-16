@@ -179,9 +179,6 @@ fn outline_cuts_refuse_what_they_cannot_read() {
 /// is 1e-3 while the face is met to the document's resolution (1e-5): at 5e-4 the outline
 /// passes the edge's point (the meeting is wanted) and still misses the face; on the face it
 /// cuts there, and past the coincidence it passes the edge by and cuts nothing.
-///
-/// (The pin's `OneSided` has no scx test: a rim edge has a use outside the set by definition,
-/// so `across` always finds that face and the refusal cannot be reached from a body.)
 #[test]
 fn an_outline_off_the_face_across_a_rim_edge_is_no_cut() {
     use scx_num::cert::{Basis, Recorded};
@@ -256,4 +253,70 @@ fn front_face(body: &Brep) -> FaceId {
         })
         .unwrap()
         .id()
+}
+
+/// A sheet's free edge is on the rim of its face (the pin's `rim_edges`: a face of the set
+/// uses it once), and no face lies across it, so where an outline crosses it nothing says
+/// which way the faces go on: `OneSided`, naming the edge (the pin's `across`, "a rim edge
+/// without exactly one face across it"; SolidCraft's dimension of a sphere face copied out as
+/// a sheet). The square sheet [0, 2] x [0, 2] in z = 0, both sides the outside; the outline is
+/// the line along y in the plane x = 1, which meets the edge y = 0 first, at (1, 0, 0).
+#[test]
+fn an_outline_across_a_sheets_free_edge_is_one_sided() {
+    use scx_brep::{Draft, EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, VertexRecord};
+    use scx_surface::{Plane, Surface};
+    let doc = Document::default();
+    let mut draft = Draft::new();
+    let outside = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+    let v: Vec<_> = corners
+        .iter()
+        .map(|c| {
+            draft
+                .add_vertex(VertexRecord::new(Point3::new(c[0], c[1], 0.0)))
+                .unwrap()
+        })
+        .collect();
+    let edges: Vec<_> = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let (p, q) = (Point3::new(a[0], a[1], 0.0), Point3::new(b[0], b[1], 0.0));
+            draft
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                    [v[i], v[(i + 1) % 4]],
+                ))
+                .unwrap()
+        })
+        .collect();
+    let surface = Surface::Plane(Plane::new(Frame::WORLD));
+    let ring: Vec<_> = edges.iter().map(|&e| (e, Sense::Forward)).collect();
+    let loops = draft.exact_loops(&surface, &[ring], &doc).unwrap();
+    let face = draft
+        .add_face(FaceRecord::new(surface, [outside, outside], loops))
+        .unwrap();
+    let sheet = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let rim = scx_bodyq::rim_edges(&sheet, &[face]).unwrap();
+    assert_eq!(rim, edges, "every free edge is on the rim");
+    let line =
+        Curve::Line(Line::new(Point3::new(1.0, -1.0, 0.0), Vec3::new(0.0, 4.0, 0.0)).unwrap());
+    let got = cuts(
+        &sheet,
+        &[face],
+        &line,
+        [0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        got,
+        Err(BodyqError::Refused(BodyqRefusal::OneSided {
+            edge: edges[0]
+        }))
+    );
 }

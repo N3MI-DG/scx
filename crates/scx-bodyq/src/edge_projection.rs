@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! A body's edges projected onto a sketch plane without changing the body (the pin's ops
 //! `spline_projection` edge readers). Each reads the edge's curve over its interval and
-//! hands it to [`scx_planar`]'s exact projections; the tolerance is the body's zone.
+//! hands it to [`scx_planar`]'s exact projections; the tolerance is the body's zone, except
+//! for [`end_tangent_circle_projection`], which reads to the caller's tolerance as the pin's
+//! does (the app reads a variable round's end as its ball's circle to a looser one).
 //!
 //! | pin (ops `spline_projection`) | here |
 //! |---|---|
@@ -36,6 +38,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_planar::{Seg2, SketchImage, SketchPiece, SketchProjectionError};
 use scx_surface::Surface;
 
@@ -138,14 +141,17 @@ pub fn edge_has_parallel_projection(
     })
 }
 
-/// A free-form boundary of a cylinder face projected along the cylinder's axis
-/// ([`scx_planar::cylinder_projection`]): the arc of the support's circle. `None` for a line,
-/// circle or ellipse (they keep their own projection), an edge on no cylinder face, or one
-/// whose cylinder faces give different arcs (ambiguous).
+/// A boundary of a cylinder face held as an ellipse or a free-form curve, projected along the
+/// cylinder's axis ([`scx_planar::cylinder_projection`]): the arc of the support's circle.
+/// `None` for a line or a circle (they keep their own projection), an edge on no cylinder face,
+/// or one whose cylinder faces give different arcs (ambiguous). The pin passes over an ellipse
+/// too, but holds as a spline the edges scx holds as exact elliptic arcs, such as where two
+/// equal rounds of a box's corner meet: an ellipse on the cylinder is read here, as the pin
+/// reads the spline it holds there.
 #[must_use]
 pub fn cylinder_edge_projection(body: &Brep, edge: EdgeId, target: &Frame) -> Option<Vec<Seg2>> {
     let (curve, extent) = edge_curve(body, edge)?;
-    if matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
         return None;
     }
     let mut found: Option<Vec<Seg2>> = None;
@@ -191,12 +197,20 @@ pub fn circle_edge_projection(
     })
 }
 
-/// A planar free-form edge read in `target` as the arc of the circle its ends and the
-/// directions it leaves them in give ([`scx_planar::end_tangent_circle`]): the end of a
-/// variable round, whose radius there is that circle's. `Ok(None)` for a line, circle or
-/// ellipse (they keep their own projection) and an edge that is no such arc. The caller checks
-/// that the edge lies in a plane parallel to `target` ([`edge_has_parallel_projection`]). The
-/// pin's ops `spline_projection::end_tangent_circle_projection`, read to the body's zone.
+/// A planar edge held as an ellipse or a free-form curve, read in `target` as the arc of the
+/// circle its ends and the directions it leaves them in give ([`scx_planar::end_tangent_circle`]),
+/// the edge proved to keep within `tolerance` of it: the end of a variable round, whose radius
+/// there is that circle's. `Ok(None)` for a line or a circle (they keep their own reading), a
+/// `tolerance` not above zero, and an edge that is no such arc. The caller checks that the edge
+/// lies in a plane parallel to `target` ([`edge_has_parallel_projection`]). The pin's ops
+/// `spline_projection::end_tangent_circle_projection`, which takes its `tol` from the caller
+/// too: a variable round's end bulges off the ball it ends on by about
+/// `((sqrt 2 - 1)^2 / 2) r r'^2` where the radius changes, so it is read as that ball's circle
+/// only to a tolerance looser than the body's zone (SolidCraft's drawing dimensions pass `1e-5`
+/// of the part's size, the pin's `round_edge_tolerance_at`). The pin holds that end as a spline
+/// and passes over an ellipse; scx holds the end of a straight law between two planes as an
+/// exact elliptic arc, so an ellipse is read too, as the pin reads the spline it holds there.
+/// A whole ellipse has no ends and gives no such circle.
 ///
 /// # Errors
 ///
@@ -205,15 +219,16 @@ pub fn end_tangent_circle_projection(
     body: &Brep,
     edge: EdgeId,
     target: &Frame,
+    tolerance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Seg2>, SketchProjectionError> {
     let Some((curve, extent)) = edge_curve(body, edge) else {
         return Ok(None);
     };
-    if matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
         return Ok(None);
     }
     metered(cx, |budget, stop| {
-        scx_planar::end_tangent_circle(curve, extent, target, tol(body), budget, stop)
+        scx_planar::end_tangent_circle(curve, extent, target, tolerance.mm(), budget, stop)
     })
 }

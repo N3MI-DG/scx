@@ -438,6 +438,7 @@ fn skin_along(
         zone,
         |v| plan.skin(&compatible, v),
         None,
+        stop,
     )?;
     Ok(Skin {
         plan,
