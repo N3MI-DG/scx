@@ -247,11 +247,7 @@ impl Work {
 /// where the proof needs more. The decision site `CoincideBudget` (code 59, row PF4645) asks
 /// it before its arms: a pair within the budget is answered as [`full`] answers it, unmarked;
 /// only a pair past it reaches [`sampled::spent`] under Sample, or [`full`] under Prove.
-#[must_use]
-#[expect(
-    clippy::option_option,
-    reason = "the outer `None` is the budget spent, the inner the certificate's own answer"
-)]
+// The outer `None` is the budget spent, the inner the certificate's own answer.
 pub fn within_budget(
     a: &NurbsSurface<3>,
     b: &NurbsSurface<3>,
@@ -275,7 +271,6 @@ pub mod sampled {
     /// ([`super::within_budget`] is `None`) answers not certified, which the caller's general
     /// method then reads, as the pin's boolean falls back to its tolerance checks; [`super::full`]
     /// (the Prove arm) has no budget.
-    #[must_use]
     pub fn spent(licence: &Licence<'_>) -> Unproved<Option<Coincidence>> {
         licence.unproved(None)
     }
