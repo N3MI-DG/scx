@@ -1171,3 +1171,37 @@ fn a_pole_used_as_a_point_on_a_nets_collapsed_side_is_open() {
     d.face_mut(face).unwrap();
     d.finish_checking_all(&Document::default()).unwrap();
 }
+
+/// `finish_sides_carried` (PF4800) checks every invariant but the orientation, which the
+/// bodies it names carry in: a block whose shells are swapped (inside out), which `finish`
+/// refuses by its side, finishes. The result's sides hold for its next edit exactly where
+/// every body named had them hold: carried from bodies `finish` checked, an edit that
+/// writes nothing finishes on what they proved; carried with one finished unoriented among
+/// them, the edit is checked whole and the block is refused as inside out.
+#[test]
+fn carried_sides_are_not_checked_and_hold_only_where_their_sources_do() {
+    let doc = Document::default();
+    let inside_out = || {
+        let mut d = Draft::new();
+        let [outer, inner] = solid_shells(&mut d);
+        add_block(&mut d, [inner, outer], 0.0);
+        d
+    };
+    let orientation = |r: Result<
+        (scx_brep::Brep, scx_brep::Changes),
+        Box<scx_brep::Unfinished>,
+    >| {
+        matches!(r.map(|_| ()), Err(e) if matches!(e.cause, FinishCause::Orientation(_)))
+    };
+    assert!(orientation(inside_out().finish(&doc)));
+    let (held, _) = block().0.finish(&doc).unwrap();
+    let (loose, _) = block().0.finish_unoriented(&doc).unwrap();
+    let (carried, _) = inside_out().finish_sides_carried(&doc, &[&held]).unwrap();
+    assert!(carried.edit().finish(&doc).is_ok());
+    let (unheld, _) = inside_out()
+        .finish_sides_carried(&doc, &[&held, &loose])
+        .unwrap();
+    assert!(orientation(unheld.edit().finish(&doc)));
+    // The check `finish_sides_carried` leaves out is still the caller's to ask.
+    assert!(orientation(carried.edit().finish_checking_all(&doc)));
+}

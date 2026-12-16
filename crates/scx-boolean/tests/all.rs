@@ -12,6 +12,7 @@ mod bo29_operands;
 mod bore_wall;
 mod boss_over_edge;
 mod boxes_a_hair_apart;
+mod carried_sides;
 mod cavity_pieces;
 mod close_balls;
 mod cone_apex_hole;

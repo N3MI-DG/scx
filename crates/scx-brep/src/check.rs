@@ -88,13 +88,15 @@ pub(crate) fn run(
 }
 
 /// Every check over the instances `touched` names, in the order [`run`] takes them, with
-/// the same first failure. On success, the faces whose geometry check ran: those whose
-/// boxes may differ from the body the draft was made from.
+/// the same first failure; the orientation check only where `oriented`, as in [`run`]. On
+/// success, the faces whose geometry check ran: those whose boxes may differ from the body
+/// the draft was made from.
 pub(crate) fn run_touched(
     t: &Tables,
     pending: &BTreeSet<EdgeId>,
     res: Resolution,
     touched: &Touched,
+    oriented: bool,
 ) -> Result<Vec<FaceId>, FinishCause> {
     if let Some(&edge) = pending.first() {
         return Err(FinishCause::MissingCurve { edge });
@@ -162,6 +164,9 @@ pub(crate) fn run_touched(
     radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
     // The orientation of a shell reads its faces' surfaces and uses and which shells they
     // name: a changed face marks both its shells.
+    if !oriented {
+        return Ok(faces);
+    }
     match plan.shells.as_deref() {
         None => orient::check(t, Sel::All),
         Some(named) => {
