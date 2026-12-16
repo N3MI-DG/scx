@@ -206,6 +206,10 @@ pub fn project_onto_face(
     // distance counts a foot on the face's boundary (PF2723: a sphere's pole, where the foot's
     // uv lies on the collapsed edge's pcurve, so is neither inside nor outside its loops).
     let reach = Length::from_mm(size * 1e-3 + 1e-6);
+    // How near the fitted images keep to the true projection: the pin's curve tolerance, a
+    // millionth of the body's size and at least 1e-6 (`smlib_sweeps::curve_tolerance`), its
+    // `approx_tol_3d` (PF4627).
+    let fit_within = Length::from_mm((size * 1e-6).max(1e-6));
     let picked = pick_at(body, &[face_at], EntityKind::Face, reach, budget, stop)
         .map_err(ProjectCause::Body)?;
     let face = match picked.first().and_then(|hits| hits.first()) {
@@ -219,8 +223,17 @@ pub fn project_onto_face(
     for s in segs {
         let (curve, extent) = curve_of(frame, s)?;
         pieces.extend(
-            project_curve_onto_body(body, Some(&[face]), &curve, extent, along, budget, stop)
-                .map_err(ProjectCause::Body)?,
+            project_curve_onto_body(
+                body,
+                Some(&[face]),
+                &curve,
+                extent,
+                along,
+                fit_within,
+                budget,
+                stop,
+            )
+            .map_err(ProjectCause::Body)?,
         );
     }
     if pieces.is_empty() {
