@@ -131,6 +131,7 @@ mod lens;
 mod mouths;
 mod prism;
 mod rebuild;
+mod rejoin;
 mod sections;
 #[cfg(test)]
 mod tests;
@@ -543,6 +544,16 @@ fn closed_facing(
         .any(|s| s.wires().next().is_some() || s.lone_vertices().next().is_some());
     if wired {
         return Err(LocalCause::WireOrVertex.into());
+    }
+    // Deleted pieces of a split plane face, each joined on its plane to a piece that stays:
+    // that piece covers them, and nothing else moves (#32212, the pin's `rejoin_split_pieces`,
+    // tried before any other heal). Only the plain heal: no reach, no other rebuild.
+    let plain = rebuild == Rebuild::Extend
+        && loops.iter().all(|(_, r)| *r == Rebuild::Extend)
+        && reach.is_empty()
+        && facing == Facing::Out;
+    if plain && let Some(done) = rejoin::rejoin_split_pieces(body, &gone, cx)? {
+        return Ok((done, false));
     }
     let tol = res.xsect().mm();
     if let Some(wider) = round_junction(body, &gone, tol) {
@@ -4495,11 +4506,7 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
     let face = |f: FaceId| work.body.face(f).ok_or_else(|| absent(f.into()));
     let (a, b) = (face(fa)?.surface(), face(fb)?.surface());
     Ok(match (a, b) {
-        (Surface::Plane(p), Surface::Plane(q)) => {
-            let (f, g) = (p.frame(), q.frame());
-            let (n, m) = (*f.z(), *g.z());
-            n.x == m.x && n.y == m.y && n.z == m.z && dot_from(f, g.origin()).sign() == 0
-        }
+        (Surface::Plane(p), Surface::Plane(q)) => one_plane(p, q),
         (Surface::Cylinder(p), Surface::Cylinder(q)) => {
             p.radius().mm() == q.radius().mm()
                 && p.sense() == q.sense()
@@ -4548,6 +4555,14 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
         }
         _ => false,
     })
+}
+
+/// Whether planes `p` and `q` are one, exactly on their stored numbers: equal normals and
+/// `q`'s origin on `p` ([`one_surface`]'s planes).
+fn one_plane(p: &Plane, q: &Plane) -> bool {
+    let (f, g) = (p.frame(), q.frame());
+    let (n, m) = (*f.z(), *g.z());
+    n.x == m.x && n.y == m.y && n.z == m.z && dot_from(f, g.origin()).sign() == 0
 }
 
 /// Whether the cone of radius `r` (at its origin `oq`) and slope `k` (both read along `p`'s
