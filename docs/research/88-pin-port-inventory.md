@@ -131869,6 +131869,36 @@ retries: none added; the dome now reaches the existing Owed::ScxRetry seam route
 replace vertex computes `prefer` once per placed vertex also on its two early returns (a scan of the faces' uses; not
 measured, below noise of one vertex solve); the pole-cycle read is one pass over cycles already built (the dome skips one
 exact-writer attempt). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4724 slice 2 as built (12-16, move-blendsolve-5): the two-point trace takes the pin's acceptance of a solve that ran out
+
+pt-c74a6bf1 and pt-df526fda refused `blend_mitre` under Sample (the pin and Prove build them). Their mitre's two-point trace
+(`sampled::two_point_mitre`, `scx_ssi::two_point::between_points`) stalled at `h < 1e-13`: the round nets of the loft's
+shallow creases cross nearly tangent, so the point solve's Newton step only halves along the nearly shared direction while the
+points already coincide (380 solves ran all 32 iterations, residual and gap ~1e-15, step ~1e-10 against the stop at a
+millionth of the tolerance), and every one returned no point. The pin's point solve (`local_surface_intersect`,
+`surface/surface/p11.rs`) runs `LocalSolveNd::solve_it` (`geom/local_solve_nd.rs`) at an acceptable accuracy of `4 tol`, which
+takes the best point read when its iterations run out, and keeps it where the surfaces' points lie within `tol`. That
+acceptance is ported (`Surfaces::pin_accepts`) into both of the trace's solves: the step's point solve (`refine`) and the solve
+onto the parameter row a step is clipped to (`on_row`).
+
+- Both solves take it. With `refine` alone (move-blendsolve-4's first version and its variants: round-off stop, best point
+  only after the iterations, or the pin's converged exit of `SspIntersectEnfo::evaluate`), creased_island's chamfer mitre
+  refused (`Unresolved` 3.9e-6): the trace now grew its step to the row, `on_row` still ran out there (step 7e-12, gap 6e-16)
+  and gave no point, so the step was not clipped and the trace ran past A's shared row and stalled beyond it. On main it
+  reached the row only because the refused point solves kept its step short.
+- Kept from scx (not the pin's): 32 iterations (the pin's 20), no step cutting and no out-of-bounds handler (a point outside
+  the domain, no partials, a singular system or a NaN step still give no point), no round-off stop (the best point read is
+  the same answer), and the pin's near-tangent polish (`SsiNormalizeEnfo` / closest approach within 3 degrees) is not
+  ported: the accepted points already lie within `tol` and were within 1e-15 on these cases.
+- Moved under Sample: pt-c74a6bf1, pt-df526fda (refused -> built, Full check 1 warned 0 fail). creased_island unchanged.
+- Tests: `a_touching_pair_is_refined_to_the_pins_acceptance` (two_point.rs: a floor and the trough `z = v^2` touching it,
+  where Newton halves; the point solve and the row solve both take the pin's point); creased_island's
+  `a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` guards the row solve; the corpus cases are in the
+  count files (Sample census).
+- Only `between` / `between_points` read `Surfaces`, and both are Sample arms (their callers' Owed tags); `mixed::round`'s
+  trace has its own pair. retries: none. slow-downs: a solve that ran out now also reads the gap of its best point (one
+  evaluation of each surface), only where it gave no point before. sampled: none new. pin-shape: none.
 ## PR59 as built (12-16, area-pr59-land-1): outside PR #59 by @jyviko, a face whose two loops touch at a point
 
 Landed from tangency-labs/scx PR #59 (four commits by @jyviko, kept as written; summary in the PR body): `scx-check` loops.rs drops a pair of pieces where one runs from its own edge's end and lies wholly, by its enclosure, within the end allowance of that vertex (`Pair::at_own_end`); `scx-tess` makes a planar face's boundary sample within the zone of another loop's node that node (`boundary::same_node`, `face::cut_edges`), on refused faces only.
@@ -131993,3 +132023,64 @@ row PF4839 (X).
 - **Tests:** `scx-offset` `holed_block_reblend::the_rounded_holed_block_shells_inward_by_2` now asserts the build under Prove and Sample (cavity within 1e-7 of the pin's, 64 faces, Full clean) in place of the refusal it pinned. Removed: none.
 - **Costs** (instructions:u, one core, best of 3; op = shell run less the load-only run): scx (dev profile, opt-level 2 with debug assertions on, so scx reads high) Prove 13.77e9, Sample 12.29e9; the pin (release) 46.06e9 (48.83e9 less 2.77e9); main refused at 21.9e9 (SD372, 12-12).
 - **sampled:** `scx-local/src/delete.rs` `continue_blend`, `Owed::SurfaceClosure` (existing tag, the pin's `base_is_closed`), arms: as the extended closure's growth (pending), cases: the holed block. **retries:** none new (the spine growth's existing RD4 back-off may note `Owed::PinRetry`; it did not run here). **slow-downs:** none (a refusal became a build, under the pin's cost). **solidcore bugs:** none. **pin-shape:** none.
+
+## PF2792 as built (12-16, area-sweep-planar-1): a NURBS piece in a plane that holds the sweep is plane strips
+
+- **Row.** PF2792 (tier P, from PF2694): `curve_sweep::sweep` sent a NURBS piece (and a
+  parabola's or hyperbola's exact form) lying in a plane that holds the sweep direction to
+  `extruded`. `Extrusion::new` reads no flat case for a NURBS generator, so it built the
+  extrusion, folded where the curve's tangent runs along the sweep (`S_u x S_v = 0` on that
+  ruling, the normal turning over across it). Still so on main a57d32bc.
+- **The pin.** `geom::curve_sweep::extruded_rows` translates every such piece's Bezier along
+  the sweep, so it writes the same folded patch, and Split Face (SolidCraft's
+  `kernel-solidcore` `curves3d_tool` + `split_faces_with_map`) hands it to SMLib. On a block
+  top `[0, 40] x [0, 30]` at `z = 20` split by a Bezier in `y = 15` swept along `+z`, the pin
+  halves the top (600 and 600, SMLib Valid) for a cubic folding twice inside the top
+  (control `(x, z)`: `(-5, 10)`, `(70, 25)`, `(-30, 30)`, `(45, 35)`), a monotone cubic and a
+  quadratic folding outside it. Its only test of its own here is the no-area refusal (all
+  control points on a line along the sweep).
+- **Route.** Decided up front from the net (`nurbs_piece`): `flat_across` finds the plane
+  holding the sweep that every control point of the piece's net over its span lies in (within
+  16 roundings of the net's size, the extrusion's flat bound), and `fold_strips` writes one
+  chord's `line_strip` per part on which the run across, `g = C.w`, is monotone. On each
+  Bezier span `g' ` has the sign of `N' W - N W'` (exact Bernstein products of the net's
+  runs across and weights); its roots (`bernstein_roots`) and the knots (a C0 net may turn
+  back there) part the span, and consecutive pieces running the same way join into one
+  part. A piece of no run across (within the PF2694 no-area band) is left out and joins the
+  next part its way. An end part running across no more than the resolution's zone and no
+  more than its neighbour past the same fold is left out, PF2810's rule for conics (merged
+  while this was built): its band lies inside the neighbour's. Not isolated roots (a tangent along the sweep where the curve does not
+  turn back, roots closer than the finder resolves) are a typed `SweepUnsupported::Folds`.
+  A net on a line along the sweep is refused `AlongSweep`, the pin's `extruded_rows` test
+  (main built its extrusion of no area). Same point set as the pin's patch, unfolded; same
+  exactness argument as PF2694's conics. The pin's folded patch is not ported: the row
+  forbids it, and a split along it needs SMLib's handling of a degenerate ruling.
+- **Truth.** Rational form of the PF2694 arc gives the conic route's strips to 1e-12; a cubic's
+  folds at its closed-form roots `1/2 -+ sqrt(17500)/700`; a parabola folds at its vertex;
+  a degree-1 zigzag turns back at its knots and a tent joins its two spans; the rational
+  form of an arc 1e-3 rad past a fold drops the thin end as the arc route does. Block/sheet
+  splits halve the sheet (600/600, Full clean), as the pin.
+- **Tests.** scx-boolean `curve_sweep::tests`: `a_flat_spline_is_strips_between_its_folds`,
+  `a_flat_arcs_rational_form_sweeps_as_the_arc`, `a_flat_parabola_folds_at_its_vertex`,
+  `a_flat_polyline_turns_back_at_its_knots`, `the_nurbs_plane_route_is_the_flat_bound`,
+  `a_nurbs_along_the_sweep_is_refused`, `a_flat_spline_a_hair_past_a_fold_drops_the_thin_end`. scx-make `split_strip`:
+  `a_flat_spline_folding_inside_the_sheet_halves_it`,
+  `random_flat_spline_splits_build_or_refuse_by_name` (300 random flat cubics, at up to 54
+  degrees within the plane: built halves or whole, or refused by name; none a defect). No
+  pin tests to port beyond the no-area refusal (ported). No tests removed.
+- **Main before this** (same probe, `y = 15`, sweep `+z`): every case extruded. Two folds
+  inside the top: built, but the Full check finds 1 defect and 2 undecided (the folded
+  rulings). Monotone cubic and a quadratic folding outside the top: built clean.
+- **Costs** (release, one core, `instructions:u` best of 3, op = run minus a
+  load-only run; the pin's op includes SolidCraft's Split Face wrapper and SMLib):
+
+  | case | pin | main before | this branch |
+  |---|---|---|---|
+  | two folds inside | 119.2M | 753.9M (check fails) | 2.70M |
+  | monotone | 48.0M | 3.17M | 1.91M |
+  | quadratic, fold outside | 53.9M | 52.2M | 2.20M |
+  | non-flat cubic (`z = 0` plane, extruded either way) | n/a | 98.05M | 98.06M (+2.4k, the `flat_across` read) |
+
+- retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
+  none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
+  none. forgone: none.
