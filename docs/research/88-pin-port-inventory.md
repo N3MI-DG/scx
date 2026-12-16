@@ -129490,3 +129490,33 @@ step short closes here, because a net's period is proved to the rounding scale
 modes and all 14 tests pass. The only change is the rod R2 +0.05 case above, which now builds.
 Branch CI passed (19159 tests, difftest 801/801, rig, wasm, aarch64), so the scx-make
 seam_turn and thread tests pass too.
+
+## sc911-geom slice 2 as built (12-16, area-sc911-geom-2): display levels place merged vertices as the pin does (PF4657)
+
+**Gap.** SolidCraft's `simplify::tests::a_sphere_comes_down_to_each_target_within_its_error` (G11 [186]) on a 100-segment sphere of radius 50: the coarsest level (618 triangles) was 2.35% small with a certified deviation of 1.16 mm (the test allows 2% and wants under 1 mm). scx's levels kept every vertex at an input position, so a convex surface shrank onto its chords; each level also restarted the reduction from the level before, so its quadrics forgot the original's planes.
+
+**Pin route.** `cad-geom` `simplify.rs`: `make_levels` runs one `Collapser` through every target (`collapse_to`); `Collapser::target` puts the merged vertex at `Quadric::best` (the 3x3 solve, `None` below a determinant of 1e-12 times the cube of the diagonal's size) when that lies within twice the edge's length of its middle, else at the least costly of the survivor, the other end and the middle.
+
+**Port.** `reduce::Place::Optimum` (`Work::placed`) is the pin's `target`, with the pin's candidates in the pin's order (survivor first on a tie) and `Quadric::best` ported as written; the choice is made up front from the quadric's rank and cost, not tried and retried. A kept vertex (boundary, crease, seam: scx's guards) keeps its place, so a collapse into one stays there. When the survivor moves its star changes too, so the fold and exact crossing guards now cover both stars (`Star`, `Work::change`). `reduce::Collapser` is one `Work` run through the targets as `make_levels` does (`collapse_to`, then the mesh as it stands). `reduce` itself (`Place::Endpoint`) is unchanged. The deviation stays scx's certified `mesh_hausdorff` bound, which holds for moved vertices: no Owed site.
+
+**Result** (sphere r 50, three targets, deviation enclosed to 0.1% of the size as SolidCraft does; pin's error is its sampled one):
+
+| segments, level | scx before (sc911-geom-1) | scx after | pin |
+|---|---|---|---|
+| 100, 9900 | not recorded | vol -0.076%, dev 0.204 | vol -0.073%, err 0.034 |
+| 100, 2474 | | vol -0.228%, dev 0.285 | vol -0.222%, err 0.142 |
+| 100, 618 | vol -2.35%, dev 1.16 | vol -0.822%, dev 0.557 | vol -0.817%, err 0.523 |
+| 24, 552 | | vol -1.42%, dev 0.44 | vol -1.30%, err 0.566 |
+| 24, 138 | | vol -3.60%, dev 1.86 | vol -3.98%, err 1.936 |
+
+(scx's dev includes up to 0.173 mm of enclosure slack on the 100-segment sphere.) [186] passes on the SolidCraft-on-scx tree 1a07e1d499 with this branch.
+
+Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_three`; `levels::a_100_segment_sphere_keeps_its_volume_and_error_at_each_level` (SolidCraft's [186] at its size); `a_sphere_comes_down_to_each_target_within_its_certified_deviation` now checks points within the deviation plus the sag of the sphere (the pin's form) rather than on it, and volume within 4% (pin 1.30% / 3.98%) rather than 12%.
+
+**Costs** (instructions:u, release, one core, 100-segment sphere, three levels as SolidCraft asks; sphere building and weld, 0.18G, subtracted): reduction alone 1.18G (main b747ef3a79) -> 1.60G (+36%: the best-point solve per ranked candidate and the guards over the survivor's star); with the certified deviation 40.80G -> 61.37G (+50%: the Hausdorff proof works harder on vertices off the input). The pin's whole op (its collapse and sampled two-way error) is 1.25G. The level's certified bound was already about 33x the pin's op on main and is now about 49x; display only.
+- retries: none (the pin's candidate choice is made up front, by cost; no fallback after a refusal).
+- slow-downs: the figures above; `// perf:` at the `mesh_hausdorff` call in `levels`.
+- sampled: none (the deviation stays certified).
+- pin-shape: none.
+- forgone: none.
+- solidcore bugs: none.

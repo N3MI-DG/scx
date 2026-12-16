@@ -111,17 +111,58 @@ fn a_sphere_comes_down_to_each_target_within_its_certified_deviation() {
         let dev = l.deviation.expect("proven").mm();
         assert!(dev >= last, "the deviation grows: {dev} after {last}");
         last = dev;
-        // Every kept position is an input's, so it lies on the sphere; the faces bow in
-        // from it by the deviation at most.
+        // Each point within the deviation of the sphere (the input's faces lie within their
+        // sag of it).
+        let sag = 50.0 * (1.0 - cos(std::f64::consts::PI / 24.0));
         for q in l.mesh.positions() {
-            assert!((q.to_vec().length() - 50.0).abs() < 1e-9);
+            let r = q.to_vec().length();
+            assert!(
+                (r - 50.0).abs() <= dev + sag,
+                "{r} from the centre, deviation {dev}"
+            );
         }
         assert!(dev < 25.0, "deviation {dev}");
-        // A shell inside the sphere holding the whole input within `dev` of it.
-        assert!((volume(&l.mesh) - exact).abs() < exact * 0.12);
+        // Merged vertices at their quadrics' least points keep the volume: the pin's levels
+        // here are 1.30% and 3.98% small.
+        let v = volume(&l.mesh);
+        assert!((v - exact).abs() < exact * 0.04, "volume {v} vs {exact}");
     }
     // The same mesh gives the same levels.
     assert_eq!(run(&m, &targets), made);
+}
+
+/// SolidCraft's `simplify::tests::a_sphere_comes_down_to_each_target_within_its_error` (the
+/// pin's test, at its size): a 100-segment sphere of radius 50 comes down to a quarter, a
+/// sixteenth and a sixty-fourth of its triangles with its volume within 2% and each level's
+/// deviation, enclosed as SolidCraft encloses it (a thousandth of the mesh's size), under 1 mm.
+/// Endpoint collapses left the coarsest level (618 triangles) 2.35% small at 1.16 mm (PF4657);
+/// merged vertices at their quadrics' least points, as the pin places them, keep it.
+#[test]
+fn a_100_segment_sphere_keeps_its_volume_and_error_at_each_level() {
+    let m = mesh(&sphere(50.0, 100));
+    let full = m.triangles().len();
+    let targets = [full / 4, full / 16, full / 64];
+    let within = Report::Deviation {
+        within: Length::from_mm(100.0 * 3.0_f64.sqrt() * 1e-3),
+    };
+    let made = levels(&m, &targets, within, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(made.len(), 3);
+    let exact = 4.0 / 3.0 * std::f64::consts::PI * powi(50.0_f64, 3);
+    let mut last = 0.0;
+    for (l, target) in made.iter().zip(targets) {
+        let n = l.mesh.triangles().len();
+        assert!(n <= target, "{n} > {target}");
+        l.mesh.check_closed().unwrap();
+        let dev = l.deviation.expect("proven").mm();
+        assert!(dev >= last, "the deviation grows: {dev} after {last}");
+        last = dev;
+        let v = volume(&l.mesh);
+        assert!(
+            (v - exact).abs() < exact * 0.02,
+            "{n}: volume {v} vs {exact}"
+        );
+        assert!(dev < 1.0, "{n}: deviation {dev}");
+    }
 }
 
 /// A level never has more triangles than its target, as the pin's `collapse_to` goes on while
