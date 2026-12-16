@@ -131371,6 +131371,22 @@ arm: Owed ChordArrangement); the pin is `planar_regions_boolean` at 1.887e-5. 5.
   the test's operands at any tolerance; the first record used the case's whole 124-cubic ellipse, a dump no longer kept.
 - Pictures: coord/pictures/G26-45/shift_6e-6.png (scx before, scx after, pin, truth).
 
+## PF3040 as built (12-16)
+
+**Case.** SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3 in a circle at x = 2 + sqrt 5, wedge `acos(-2/3)`), its rim chamfered along the sphere at a shallow angle: 0.3 at 5 degrees, 1 at 5, 1 at 15 (SolidCraft `blend.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`, PF3018 batch B3). On the faces' curves these sizes have no chamfer: at 0.3/5 and 1/15 the offsets' setbacks on the straight section fold (the cylinder's is behind the edge), at 1/5 the line misses the cylinder. scx refused them (`NoSectionChamfer`, `AngleMissesFace`; coordinator ruling 12-08 on PF2094). The pin reads the sizes on the straight section instead and builds one valid solid, which SolidCraft's test expects.
+
+**Ported.** The pin's fallback in `prepare_sized_offsets` (its `Section::NoChamfer` arm) and `chamfer_section::blocked_by` (#31445) with `Support::leaving` and `Support::cuts`:
+- `chamfer_section::measured`: a size with no chamfer on the exact section is read on the straight section (`Ok(None)`) unless `blocked_by` names a face that bends away into the line's path; then it stays refused by name as before.
+- `chamfer_section::on_chain`: `AngleNotHeld` (row BL30) is raised only where the section is not exact (or a link is measured at another wedge than its own). A distance and angle on an exact section that the chain does not take (no chamfer there, or links that disagree) keeps the straight section, as the pin's `chamfer = match curved { Some(..) if whole_chain .. }` does.
+- `crease.rs`'s caller of `measured` already took `Ok(None)` as the straight section.
+
+**Not ported.** `two_offsets::face_reaches`, `FilletSession::larger_than_face` and `chamfer_section::foot_of_offsets`: where `blocked_by` names a face, the pin refuses (`NoRoom(RailLeavesFace)`) only if the straight section's foot lands on that face and builds past the face's end. scx refuses every blocked size (a superset of the pin's refusals, the same as main), under its own names.
+
+**Truth.** The straight section's chamfer has a closed form: the cylinder's setback `d sin a / sin(w + a)`, the offsets `r_s = (d_c - d cos w)/sin w`, `r_c = (d - d_c cos w)/sin w`, the point standing off both, its feet on the cylinder and on the sphere's radius through it, and the volume taken off by Pappus round that section (`pin_removed`). The test compares each to 1e-6 and checks Full clean. It is the pin's answer, not the asked sizes: docs/12 `chamfer-section-straight-fallback` (carried).
+
+**Tests.** `sc_curved_chamfers.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section` un-ignored, with the closed form added. Unit tests: the pin's `a_face_that_bends_away_is_in_the_way_of_a_chamfer_past_its_tangent` (ported), `a_shallow_angle_on_the_sphere_has_no_section_chamfer_and_nothing_in_its_way` (new). The pin's ops tests of #31445 (ring, sunk ring, ball, cylinder on a plate) are not ported: their past-the-top builds need `face_reaches`.
+
+retries: none. sampled: none. slow-downs: one `blocked_by` (closed form, a few flops) per link whose exact section has no chamfer; those links built nothing before. solidcore bugs: `chamfer-section-straight-fallback`, now carried. pin-shape: none. forgone: none.
 ## PF3028 as built (12-16, offset-pocket-1)
 
 A pocket split into a tube's bore by a sketched outline (2 lines, 7 cubics projected along the sketch normal) stays put
