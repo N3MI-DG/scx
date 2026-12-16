@@ -45,6 +45,7 @@ mod loft_bulge_box;
 mod loft_capped;
 mod loft_centerline;
 mod loft_check_since;
+mod loft_cone_kept;
 mod loft_connectors;
 mod loft_corners;
 mod loft_cut_rejoined;
