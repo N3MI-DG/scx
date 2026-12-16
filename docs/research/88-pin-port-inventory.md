@@ -128891,3 +128891,53 @@ profile with debug assertions on, which over-counts scx; the pin is release):
 The refused R2 0.05 costs less than on main. It now refuses at edge 30's flipped ends instead of edge 26's section.
 Sampled: none. Retries: none. Slow-downs: none measured (`moved_arc` runs only where both
 faces' quadric images fail on an arc edge: one arc proof and nine samples).
+
+## PF4544 as built (12-15, area-uvgap-1): a circle's rim pcurves read through its centre's map
+
+**The case.** PF3594's wedge (`rod_into_thread`, the rod moved `3e-6` down under the thread
+seamed at its start rim's top). The rod less the thread failed the testkit contract with one
+`UvGap` in every frame and mode. On the screw wall (procedural), the rod's end circle is split
+at a vertex. In the plain frame the pieces are edges 8 and 0, at `t = 6.2793`. Their rim
+pcurves are `AngleLine`s at `u = 0`, with `v` ends `0.5006828` and `0.5006841`, which open
+`1.3e-6` in uv (about `3.3e-6` mm).
+
+**Cause.** `conic_copy` (scx-surface `pcurve.rs`, behind `sweep_rims` and `extrusion_rims`)
+read the curve's angle on the rim at each piece's own start. The circle stands off the rim
+by the centres' offset (`3e-6`), so pieces anchored at different points give different
+lines.
+
+**The pin.** The pin (22ba5d37ce, probe on the same case: op `rt`, rim at the top, moved
+`-3e-6`, with the four frames) has no uv gap past `1e-9` on the rod less the thread in any
+frame. It splits one trim curve at the vertex, so both pieces come from one map. Its counts
+are 3 faces, 5 edges, 4 vertices. Its union does have uv joints of `2.8e-6` and `7.5e-7`;
+scx's union is clean.
+
+**Fix.** A circle's or an ellipse's points are read carried by the offset of the rim's centre
+from the curve's centre. That is one map for the whole curve, chosen from the curve's kind (a
+curve with no centre is read where it stands). Pieces split at a vertex then end at one uv
+there. A circle's image stands off it by at most the centres' offset plus the radii's
+difference. The candidates are the same as before (one per rim end), and the lifting check
+decides as before. The rod less the thread now has 3, 5, 4 (the pin's; it was 3, 6, 5).
+
+**Not taken.** (a) Joining ends on procedural walls (PF801's `common_ends` skips them): our
+own design, rejected. (b) Accepting only rim lines that stand exactly: every frame then
+passes the contract, but the rim pieces fall to NURBS fits and the rod less the thread grows
+to 3, 8, 7, away from the pin.
+
+**Left.** In the frame turned `0.7` rad and moved `(3, -2, 1)`, the rod's circle is one edge
+between two section edges. Its centred line ends `1.3e-6` in uv from their ends at both
+vertices, where the pin's meet. That is PF4595 (P). This test stays on Full under Sample.
+Under Prove it stays unchecked (PF4543).
+
+**Cost** (instructions:u, best of 3, op only: the three operations of a frame minus the same
+run that builds the operands and stops; the pin's probe the same way). Plain frame: Sample
+12.05G before, 12.19G after (+1.2%), Prove 30.59G to 30.77G (+0.6%), pin 5.33G. Turned
+0.7 rad: Sample 13.73G to 13.91G (+1.3%), Prove 21.58G to 21.81G (+1.0%), pin 8.74G. The
+read itself adds one vector sum per angle; the rest follows the changed rim pieces downstream.
+
+**Census.** `pin_tests_booleans_progress` under Prove passes (branch CI), and under Sample
+lands the same rows as main (three rows land `no_exact_pcurve` on main too): 0 built to not
+built.
+
+**Tests.** `rod_into_thread`: the plain, far and far-turned frames ask the contract under both
+proofs (6 tests). The unit test `pieces_of_one_circle_off_a_rim_meet_in_uv_read_about_its_centre`.
