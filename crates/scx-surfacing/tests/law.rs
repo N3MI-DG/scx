@@ -451,8 +451,10 @@ fn a_law_extension_up_to_sketch_curves() {
 /// the axis); up to z = 22 the rulings are 2 / cos 60 = 4 long, a quarter of the cone frustum
 /// from radius 10 to 10 - 4 sin 60 with slant 4, pi/4 (20 - 2 sqrt 3) 4 more: pi (120 - 2 sqrt 3)
 /// (scx's exact area; the pin meshes to 1e-3). Up to z = 26 (rulings 12 long, past the fold)
-/// it is refused as a fold. The square at 0 degrees up to x = 500 (far out, short of the long
-/// strip's 50 sizes): 10 x 500 = 5000.
+/// it is refused as a fold. Up to a whole slab z 22 to 22.2 over the whole arc (x, y -1 to 12,
+/// SolidCraft's case at 22d4cd3e4c): its underside stops it, the same area. The square at 0
+/// degrees up to x = 500 (far out, short of the long strip's 50 sizes): 10 x 500 = 5000. (The
+/// slabs over only part of the arc, #31077: [`a_law_extension_up_to_part_of_a_slab_short_of_a_fold`].)
 #[test]
 fn a_law_extension_up_to_a_target_short_of_a_fold_or_far_out() {
     let c = quarter_cylinder();
@@ -481,11 +483,62 @@ fn a_law_extension_up_to_a_target_short_of_a_fold_or_far_out() {
         up_to_plane(&c, &top, -60.0, p(0.0, 0.0, 26.0), z).unwrap_err(),
         LawError::Refused(LawRefusal::FoldsBefore)
     );
+    let whole = cuboid(p(-1.0, -1.0, 22.0), [13.0, 13.0, 0.2]);
+    let out = up_to_body(&c, &top, -60.0, &whole).unwrap();
+    assert!(
+        rel(area_of(&out), want) < 1e-9,
+        "whole slab: {} vs {want}",
+        area_of(&out)
+    );
+    assert!(
+        (vertex_box(&out).1.z - 22.0).abs() < 1e-9,
+        "whole slab: {:?}",
+        vertex_box(&out)
+    );
     let s = square();
     let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
     let out = up_to_plane(&s, &e, 0.0, p(500.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     assert!(rel(area_of(&out), 5000.0) < 1e-9, "{}", area_of(&out));
     assert!((vertex_box(&out).1.x - 500.0).abs() < 1e-9);
+}
+
+/// SolidCraft's `a_law_extension_up_to_a_target_short_of_a_fold_or_far_out` at 22d4cd3e4c
+/// (`surface_extend.rs`, #31077), its slabs over part of the arc: the quarter cylinder's top
+/// arc leaning 60 degrees in, up to a slab z 22 to 22.2 over x -1 to 3 only. The long strip
+/// folds and each shorter one misses the slab in part; the underside's plane, extended, stops
+/// the rest at a strip built short of the fold: the same area as up to the plane z = 22,
+/// pi (120 - 2 sqrt 3). A slab z 26 to 26.2 over x -1 to 3 lies past the fold: refused as one.
+/// scx misses the first (part of the strip never meets the body).
+#[test]
+#[ignore = "PF4942: up to a body smaller than the extension, stop on its faces' surfaces extended (pin #31350)"]
+fn a_law_extension_up_to_part_of_a_slab_short_of_a_fold() {
+    let c = quarter_cylinder();
+    let top = [edge_at(
+        &c,
+        p(
+            10.0 * fmath::cos(FRAC_PI_4),
+            10.0 * fmath::sin(FRAC_PI_4),
+            20.0,
+        ),
+    )];
+    let want = PI * (120.0 - 2.0 * 3f64.sqrt());
+    let part = cuboid(p(-1.0, -1.0, 22.0), [4.0, 13.0, 0.2]);
+    let out = up_to_body(&c, &top, -60.0, &part).unwrap();
+    assert!(
+        rel(area_of(&out), want) < 1e-9,
+        "{} vs {want}",
+        area_of(&out)
+    );
+    assert!(
+        (vertex_box(&out).1.z - 22.0).abs() < 1e-9,
+        "{:?}",
+        vertex_box(&out)
+    );
+    let past = cuboid(p(-1.0, -1.0, 26.0), [4.0, 13.0, 0.2]);
+    assert_eq!(
+        up_to_body(&c, &top, -60.0, &past).unwrap_err(),
+        LawError::Refused(LawRefusal::FoldsBefore)
+    );
 }
 
 /// The pin's `a_law_extension_up_to_a_target_short_of_its_corners_meeting`: the square with
@@ -635,7 +688,8 @@ fn owes(b: &Brep, owed: scx_num::cert::Owed) -> bool {
 /// The pin's `a_law_extension_up_to_a_whole_body`: a box from x = 13 to 20 over the edge's
 /// whole length, z -5 to 5. At 0 degrees the strip stops on the face x = 13, 130; at 30
 /// degrees it rises 3 tan 30 by then, still on that face, 100 + 30 / cos 30. The square stays
-/// whole. A box over only half the edge leaves part of the strip that never meets it: missed.
+/// whole. A box beside the strip (y 15 to 25) is met nowhere: missed (SolidCraft's case at
+/// 22d4cd3e4c; a box over only half the edge is [`a_law_extension_up_to_half_a_body`]).
 /// From the pin's `law_extensions_refused`: a box from x = 20, 100 + 10 x 10. The strip off
 /// one straight edge of a plane runs one way, so the stop proves its sides and owes nothing.
 #[test]
@@ -655,14 +709,30 @@ fn a_law_extension_up_to_a_whole_body() {
     );
     assert_eq!(out.faces().len(), 2);
     assert!(vertex_box(&out).0.x.abs() < 1e-9);
-    let half = cuboid(p(13.0, -5.0, -5.0), [7.0, 10.0, 10.0]);
+    let aside = cuboid(p(13.0, 15.0, -5.0), [7.0, 10.0, 10.0]);
     assert_eq!(
-        up_to_body(&s, &e, 0.0, &half).unwrap_err(),
+        up_to_body(&s, &e, 0.0, &aside).unwrap_err(),
         LawError::Refused(LawRefusal::Missed)
     );
     let far = cuboid(p(20.0, -5.0, -5.0), [10.0, 20.0, 10.0]);
     let out = up_to_body(&s, &e, 0.0, &far).unwrap();
     assert!(rel(area_of(&out), 200.0) < 1e-9, "{}", area_of(&out));
+}
+
+/// SolidCraft's `a_law_extension_up_to_a_whole_body` at 22d4cd3e4c (`surface_extend.rs`,
+/// #31077): a box from x = 13 to 20 over only half the edge (y -5 to 5). The plane of the face
+/// it meets first, x = 13, extended, stops the rest of the strip too: 100 + 10 x 3 = 130, two
+/// faces. scx misses it (part of the strip never meets the body).
+#[test]
+#[ignore = "PF4942: up to a body smaller than the extension, stop on its faces' surfaces extended (pin #31350)"]
+fn a_law_extension_up_to_half_a_body() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let half = cuboid(p(13.0, -5.0, -5.0), [7.0, 10.0, 10.0]);
+    let out = up_to_body(&s, &e, 0.0, &half).unwrap();
+    assert!(rel(area_of(&out), 130.0) < 1e-9, "{}", area_of(&out));
+    assert_eq!(out.faces().len(), 2);
+    assert!((vertex_box(&out).1.x - 13.0).abs() < 1e-9);
 }
 
 /// A turning strip up to a body: the quarter cylinder's top arc continued at 0 degrees (the
