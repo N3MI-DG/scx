@@ -71,7 +71,8 @@ mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
 pub use crossing::{
-    Cavity, Resolved, resolve_crossing_loops, resolve_plane_loops_crossing_themselves,
+    Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
+    resolve_plane_loops_crossing_themselves,
 };
 pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, REBUILD_MAX_SAMPLES, Rebuilt,

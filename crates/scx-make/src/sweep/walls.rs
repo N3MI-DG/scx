@@ -2055,6 +2055,12 @@ fn oblique_wall(
             let rim = |p: &Place| arc_nurbs(centre, start, end, sense, &|q| p.point(q));
             [rim(from)?, rim(to)?]
         }
+        // a whole circle: its rational quadratic quarter arcs from its seam round to it
+        // (PF4644, the pin's `create_linear_sweep` of the circle's own NURB)
+        Segment::Circle { .. } => [
+            nurbs_rim(from, (s, None), at)?,
+            nurbs_rim(to, (s, None), at)?,
+        ],
         _ if s.is_general() => [
             general_rim(from, (s, form), at)?,
             general_rim(to, (s, form), at)?,
@@ -2118,6 +2124,15 @@ fn nurbs_rim(
             end,
             sense,
         } => arc_nurbs(centre, start, end, sense, &|q| place.point(q)),
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            sense,
+        } => {
+            let p = Point2::new(centre.x + radius * seam.x, centre.y + radius * seam.y);
+            arc_nurbs(centre, p, p, sense, &|q| place.point(q))
+        }
         _ => general_rim(place, (s, None), at),
     }
 }
@@ -3830,7 +3845,7 @@ impl<'p, 'd> Build<'p, 'd> {
         };
         let next_to_arc = self.oblique_arc(k) || before.is_some_and(|b| self.oblique_arc(b));
         let oblique_arc = match s {
-            Segment::Arc { .. } if self.plan.oblique => {
+            Segment::Arc { .. } | Segment::Circle { .. } if self.plan.oblique => {
                 Some(nurbs_rim(&place, (&s, None), self.at(l, i)?)?)
             }
             Segment::Line { .. } if next_to_arc => {

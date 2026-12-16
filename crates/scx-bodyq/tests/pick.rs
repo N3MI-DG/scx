@@ -208,17 +208,22 @@ fn a_ray_just_past_a_rim_is_picked_by_its_edge() {
 fn ties_in_depth_are_ordered_by_id() {
     let b = body("block world");
     let (lo, size) = extent(&b);
-    // Along z up the block's x = lo face: it meets the bottom and the top where the face
-    // does, and the face's own stretch starts at the bottom's depth.
+    // Along z up the block's x = lo face: the ray lies along the face, so the face has no hit
+    // (the pin's `face_hits`, a stretch along a face is none); it meets the bottom and the top.
     let o = [lo[0], lo[1] + 0.7, lo[2] - 3.0];
     let h = faces(&b, o, [0.0, 0.0, 1.0], 0.0);
-    assert!(h.len() >= 3, "{h:?}");
-    close(&depths(&h)[..2], &[3.0, 3.0]);
+    close(&depths(&h), &[3.0, 3.0 + size[2]]);
+    // At 45 degrees through the bottom's x = lo edge: the bottom and the x = lo face tie at
+    // its depth sqrt 2, then the top at 2.5 sqrt 2 (z = 1.5 at x = 1.5).
+    let o = [lo[0] - 1.0, lo[1] + 0.7, lo[2] - 1.0];
+    let h = faces(&b, o, [1.0, 0.0, 1.0], 0.0);
+    let r2 = 2.0f64.sqrt();
+    close(&depths(&h), &[r2, r2, 2.5 * r2]);
+    assert_ne!(h[0].entity, h[1].entity, "{h:?}");
     for w in h.windows(2) {
         let (x, y) = ((w[0].depth, w[0].entity), (w[1].depth, w[1].entity));
         assert!(x.0 < y.0 || (x.0 == y.0 && x.1 < y.1), "{h:?}");
     }
-    let _ = size;
 }
 
 #[test]

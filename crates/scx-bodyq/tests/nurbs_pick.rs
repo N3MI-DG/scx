@@ -3,7 +3,7 @@
 //! (the exact rational image of the analytic face) gives the closed-form depths the analytic
 //! bodies do: crossings, grazing dips within the aperture, shallow chords near a tangent
 //! (upstream #23181, #22030), shallow and tangent sphere rays (tangent, inset and just outside), and edges and corners
-//! where several faces meet at one depth (#22030).
+//! where several faces meet at one depth (#22030; a face the ray lies along has none there).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -253,16 +253,16 @@ fn tangent_and_inset_rays_on_a_nurbs_sphere_are_the_closed_forms() {
     }
 }
 
-/// #22030: a ray up the block's corner edge meets the bottom and the two side faces at the
-/// bottom's depth, on the NURBS twin as on the analytic block.
+/// A ray up the block's corner edge, or up one of its sides, lies along the sides there: they
+/// have no hit (the pin's `face_hits`, a stretch along a face is none, its ends included), so
+/// it meets the bottom alone at the bottom's depth, on the NURBS twin as on the analytic block.
 #[test]
 fn a_ray_up_a_nurbs_corner_meets_every_face_there() {
     let [(_, a), (_, t)] = both("block world");
     for o in [[0.0, 0.0, -3.0], [0.0, 0.7, -3.0], [1.0, 0.0, -3.0]] {
         let x = faces(&a, o, [0.0, 0.0, 1.0], 0.0);
         let y = faces(&t, o, [0.0, 0.0, 1.0], 0.0);
-        // The same faces, each at the same depth within the resolution: a face lying along
-        // the ray starts where the search's overlap run does, within the zone of the edge.
+        // The same faces, each at the same depth within the resolution.
         let keyed = |h: &[RayPicked]| -> Vec<(Entity, f64)> {
             let mut k: Vec<(Entity, f64)> = h.iter().map(|h| (h.entity, h.depth)).collect();
             k.sort_by_key(|k| k.0);
@@ -276,6 +276,10 @@ fn a_ray_up_a_nurbs_corner_meets_every_face_there() {
                 "{o:?}: {x:?} vs {y:?}"
             );
         }
-        assert!(x.iter().filter(|h| (h.depth - 3.0).abs() < EPS).count() >= 2);
+        assert_eq!(
+            x.iter().filter(|h| (h.depth - 3.0).abs() < EPS).count(),
+            1,
+            "{o:?}: {x:?}"
+        );
     }
 }

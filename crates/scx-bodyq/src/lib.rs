@@ -170,6 +170,11 @@ mod thin;
 mod tight;
 mod trimmed_face;
 mod tube;
+mod twin;
+
+// The shared test helpers (`tests/common`, also read by this crate's unit tests) name the crate.
+#[cfg(test)]
+extern crate self as scx_bodyq;
 mod walls;
 
 pub use betti::{Betti, betti};
@@ -180,8 +185,8 @@ pub use cap::{
 pub use classify::{PointClass, classify_point, classify_point_sampled, ray_region_sampled};
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
-    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, Reached, Witness,
-    contact, curve_contact, faces_contact,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
+    Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
 };
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,
@@ -284,6 +289,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
+pub use twin::{Kept, Twin, TwinError, nurbs_twin};
 pub use walls::{Draft, MOST_DRAFT, walls_draft};
 
 #[cfg(test)]

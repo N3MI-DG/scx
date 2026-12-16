@@ -42,19 +42,24 @@ fn bar() -> Brep {
     .body
 }
 
-/// The nearest hit of the ray from `o` along `d` on the plan's mesh at a size of `size`.
-fn pick(body: &Brep, size: f64, o: Point3, d: Vec3) -> Point3 {
+/// The bar's display plan at a size of `size` under `proofs`.
+fn plan(body: &Brep, size: f64, proofs: Proofs) -> scx_tess::TessPlan {
     let spec = MeshTolerance::display(size * 1e-3)
         .spec(size, body.resolution())
         .unwrap();
-    let (plan, _) = display_plan(
-        body,
-        &spec,
-        Proofs::Prove,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    display_plan(body, &spec, proofs, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .0
+}
+
+/// The nearest hit of the ray from `o` along `d` on the plan's mesh at a size of `size`.
+fn pick(body: &Brep, size: f64, o: Point3, d: Vec3) -> Point3 {
+    pick_in(body, size, Proofs::Prove, o, d)
+}
+
+/// [`pick`] on the plan under `proofs`.
+fn pick_in(body: &Brep, size: f64, proofs: Proofs, o: Point3, d: Vec3) -> Point3 {
+    let plan = plan(body, size, proofs);
     let m = plan.mesh();
     let mut best = f64::INFINITY;
     for t in &m.triangles {
@@ -103,5 +108,36 @@ fn a_pick_on_the_round_bar_lies_within_the_band_of_its_face() {
     assert!(
         deep <= CURVED_FACE_BAND,
         "the pick lies {deep} mm inside the face"
+    );
+}
+
+/// PF4723: a sampled display plan fills the bar's flat ends as the pin's display does (its
+/// flat fill: the boundary's constrained Delaunay refined to 15 degrees, the boundary kept,
+/// at most as many inner points as boundary points). The pin's plan of this bar (read off by
+/// a probe): 1422 triangles, the wall 56 x 11 x 2 = 1232, the ends 94 and 96. scx's refinement
+/// visits triangles in its own order, so an end may differ by a few (96 and 98 when written).
+/// A proved plan keeps each end its boundary's triangulation alone (62 triangles each when
+/// written: Prove places its own boundary points).
+#[test]
+fn a_sampled_plan_fills_the_bars_ends_as_the_pins() {
+    let body = bar();
+    let size = body.span();
+    let per_face = |p: &scx_tess::TessPlan| {
+        let mut per = std::collections::BTreeMap::<scx_tess_model::FaceIndex, usize>::new();
+        for f in &p.mesh().face_of {
+            *per.entry(*f).or_default() += 1;
+        }
+        per.into_values().collect::<Vec<_>>()
+    };
+    let sampled = per_face(&plan(&body, size, Proofs::Sample));
+    assert_eq!(sampled.len(), 3, "{sampled:?}");
+    assert_eq!(sampled[0], 1232, "the wall: {sampled:?}");
+    for (end, pin) in [(sampled[1], 94), (sampled[2], 96)] {
+        assert!(end.abs_diff(pin) <= 4, "an end has {end}, the pin's {pin}");
+    }
+    let proved = per_face(&plan(&body, size, Proofs::Prove));
+    assert!(
+        proved[1] < sampled[1] && proved[2] < sampled[2],
+        "{proved:?}"
     );
 }

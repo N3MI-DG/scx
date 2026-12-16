@@ -191,7 +191,7 @@ jobs:
       - name: Run the differential tests
         if: needs.gate.outputs.passed != 'true'
         run: |
-          cargo nextest run -p scx-difftest -E 'not test(=t_rig::rig_corpus_progress)' # no doctests; the rig cases run in `rig`
+          cargo nextest run -p scx-difftest -E 'not (test(=t_rig::rig_corpus_progress) | test(/^t_[a-z]+::form_twin_/))' # no doctests; the rig cases run in `rig`, the form twins in `form-twin`
           cargo nextest run -p scx-testkit --test nurbs --run-ignored only # the full sweeps `tests` skips
           cargo nextest run -p scx-testkit --test ssi_truth --run-ignored only # the SSI truths' full sweeps
       - name: Build the differential tests without running them (the same tree passed)
@@ -240,6 +240,58 @@ jobs:
         run: cargo xtask warm-target prepare --target target
       - name: Run the rig cases
         run: cargo nextest run -p scx-difftest -E 'test(=t_rig::rig_corpus_progress)'
+
+  # The form-twin pass (row PF4726, tests/diff/form_twin.rs): every built fillet and Boolean corpus
+  # call rerun on the NURBS twins of its inputs, against form_twin_*_count.txt. A pass runs each
+  # call twice (base and twin) with two Full checks, more than the corpora's progress tests: in
+  # `difftest` it held the job past its 45 minutes (12-16). Opt-in, as `sample-census`: it runs
+  # only on branches with `form-twin` in the name, each pass in parts (SCX_FORM_TWIN_SHARD=i/n,
+  # every n-th call), one runner a part. Each call's line streams to the log (--no-capture).
+  # It mounts `difftest`'s build disk and never writes it.
+  form-twin:
+    needs: gate
+    if: ${{ !cancelled() && contains(github.ref, 'form-twin') }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pass: t_fillets::form_twin_fillets, shard: 0/6 }
+          - { pass: t_fillets::form_twin_fillets, shard: 1/6 }
+          - { pass: t_fillets::form_twin_fillets, shard: 2/6 }
+          - { pass: t_fillets::form_twin_fillets, shard: 3/6 }
+          - { pass: t_fillets::form_twin_fillets, shard: 4/6 }
+          - { pass: t_fillets::form_twin_fillets, shard: 5/6 }
+          - { pass: t_booleans::form_twin_booleans, shard: 0/4 }
+          - { pass: t_booleans::form_twin_booleans, shard: 1/4 }
+          - { pass: t_booleans::form_twin_booleans, shard: 2/4 }
+          - { pass: t_booleans::form_twin_booleans, shard: 3/4 }
+    name: form-twin (${{ matrix.pass }} ${{ matrix.shard }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-difftest-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: 'false'
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target
+      - name: Run the form-twin pass
+        env:
+          SCX_FORM_TWIN_SHARD: ${{ matrix.shard }}
+        run: cargo nextest run -p scx-difftest --no-capture -E 'test(=${{ matrix.pass }})'
 
   # Fast mode's dual-mode gate (row PF2484, research 99): the corpus progress tests, rig's
   # included, with their operations under `Proofs::Defer` (`SCX_DIFFTEST_PROOFS=defer`,
