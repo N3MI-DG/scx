@@ -133701,6 +133701,66 @@ The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before a
 - slow-downs: these refusals cost 10x (prism) and 33x (ell) main's, the one room search (up to 2048 samples' closest-point climbs), refusal path only (`// perf:` at `shell::no_room`); 20x under the pin. Shells that build: unchanged (the search never runs). retries: none. sampled: no new site (the room search is the PF4474 sampled search; a NotShown claims nothing and only names a refusal). pin-shape: none. solidcore bugs: none. forgone: none.
 - Tests: `shell_gist_1207::pf1699_closed_prism_past_its_room_refuses` (NoRoom, needs = wall + zone/2, deepest within 1e-2 under the inradius closed form), `offset_shell::an_ell_shells_round_its_inside_corner` (-6: NoRoom, needs = wall + 5 zones, deepest within 1e-2 under the medial-axis closed form). Pin tests: the pin's room cases are the PF4474 ports; nothing new to port.
 
+## PF2971 as built (12-16, area-chain-wedge-1 + area-chain-wedge-2): a chamfer's chain wedge per split run
+
+Built beyond the pin for our own case (12-16 rule). Case: the LEAN sym c1 chamfer (88 "PF2953 (a) as found"): a cylinder r 5 under a ridge roof of slopes 0.6, its side a NURBS face with its seam at `s`, the whole rim chamfered 1. Truth: the seam-free body, the pin's own at `s` = 0, 501.910445313506 (docs/12 `chamfer-wedge-at-link-middle`).
+
+**The pin.** `two_offsets::chain_wedge` takes one wedge per edge, read at the edge's parameter middle (`prepare_sized_offsets`, `interval.evaluate(0.5)`), and the chain takes the planar anchor or else the narrowest. A seam that splits a plane's rim moves that reading: pin 22d4cd3e4c gives 508.578126 at 30, 507.374545 at 60, 505.697201 at 90, 505.697234 at 90.0005, 505.697333 at 90.002, 501.910445 at 0 and 180; refuses at 10 (`Vertex Comp`).
+
+**As built.**
+- `scx_blend::chain::measure_chain` reads the wedge once per split run. `split_runs` groups consecutive links joined only by a split: the next link carries the same curve on between the same two faces past a seam's end or a bare vertex (`seam_step(.., bare = true)`); a closed chain wraps. `run_middle` gives the run's middle: the parameter middle when every link has one `Curve`, else the arc-length middle (`Curve::length_bracket` / `parameter_at_length` at the edge's accuracy). Every link of the run takes that reading's wedge; a run of one link is read as before. The planar-anchor, narrowest, #25530 and #30528 rules are unchanged and see run wedges. Each link keeps its own middle `Reading`.
+- With the seam at the run's middle (90, -90, 90.0005, 89.9995), the section at the seam's vertex holds (or passes within the zone of) the seam. The rail on the cylinder then met the face's own seam at, or within 1.2e-6 of, the join's station, and its exit there read as a leaving with no crossing (`Overflow::Unsettled { NoCrossing }` on the link's run; the seam is no leave candidate). `Tracer::march` now drops such an exit (`Tracer::on_own_seam_at`, `Tracer::near_join_section`): the march is toward a join `v`, the exit's outside station's spine point lies within the zone of the join's, and the rail's foot there lies within the tolerance and the edge's accuracy of a seam of its own face (both fins on it) that ends at `v`. Past such a seam the rail is on the same face again, where the next link's rail runs on; this is the case `leans_toward` describes (a seam square to the chain at the joint, met by both rails at the joint's section within the zone).
+
+**Results** (scx-blend dev build, probe over 39 seams, Full check): 26 seams build, each within 4.0e-8 of 501.910445 and Full-clean (90 within 9.5e-13, -90 within 3.4e-11); main built 24 of them at 505.697 to 508.539 (seam-dependent, as the pin) and refused 90.002 / 89.998 (`EdgeEndOffVertex`), which now build. No seam main builds is refused. Unchanged refusals: 0 and 180 (`Corner Turn`, row PF4882; the pin builds), 10, 170, 178, 2, 179.9, 0.1, -0.1, -2, -10 (main `CornerSolve Apart`, now `Overflow NoCrossing`; the pin refuses within 10 of the ridge), 120 (the probe's pick point lies on the seam's vertex there; probe artifact). Pictures with the hand-back (the chamfer's rail on the cylinder, drop below the rim by angle: main's split rim's chamfer narrows to 0.65 at 90, the branch's is the other rim's mirror).
+
+**Cost** (probe built with debug assertions off, one pinned core, instructions:u, op only = blend run minus run without the blend, best of 3; pin = release probe at 22d4cd3e4c, same method):
+
+| seam | main | branch | pin |
+|---|---|---|---|
+| 30 (built) | 7.18G | 8.33G (+16%) | 0.695G |
+| 90 (built) | 11.62G | 15.74G (+35%) | 0.672G |
+| 90.0005 (built) | 5.32G | 7.51G (+41%) | 0.681G |
+| 10 (refused everywhere) | 6.30G | 6.06G (-4%) | 0.439G |
+
+The added reading is one edge reading per split run of two or more links; the rest is the trace of the other (wider) chamfer: the run wedge makes the split rim's chamfer the full one, as on the other rim. scx is 10-23x the pin on this family on main already.
+
+- Tests: `chain_wedge_per_run.rs`: seams 30, 60, 150, -60, 95 and 90, 90.0005, 89.9995, -90 at the seam-free body within 5e-8, Full-clean. No pin test exists for this (the pin's answer is the seam-dependent one).
+- retries: none. sampled: none new (the runs keep their `TraceAtSeam` / `TraceContraction` marks). slow-downs: +16% to +41% op on the built cases above (the wider chamfer's trace plus one reading per run), refused case -4%. pin-shape: none. solidcore bugs: `chamfer-wedge-at-link-middle` (updated, not carried). forgone: none.
+
+### PF2971 slice 3 (12-16, area-chain-wedge-3): rings, and the open shaft's chamfer fit
+
+The first CI of the per-run wedge failed 9 scx-blend tests. Two causes:
+- **Rings.** A closed chain that is one split run (the sphere less cylinder knife-tip loop, the cone-apex ring: one intersection loop split only by the faces' seams) was read at one "middle", which a ring does not have, and its rounds refused (`Unrolled NotLine`). `split_runs` now keeps one run per link for such a ring, so its links keep their own readings and the closed-chain rules (#25530's narrowest station, #30528) measure it, as the pin does. All knife_tip_loop tests (KNL1's included) and the cone-apex round pass again.
+- **The open shaft flat** (pin test `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`): the same shape as the LEAN case, one open run of two pieces split at the cylinder's seam at the run's middle, the peak, where the faces' normals part by 8 degrees (27.7 at the pieces' middles). The pin's chamfer fit 0.977417 is read at the pieces' middles. Probe, same solid with the cylinder turned about z so its seam leaves the edge (the edge one piece):
+
+| seam, chamfer | pin 22d4cd3e4c | scx main | scx branch |
+|---|---|---|---|
+| rot 0, 0.25 | 2289.650161 | 2289.650161 | 2197.909907 |
+| rot 0, 0.2776 | 2289.183241 | 2289.183241 | 2079.478140 |
+| rot 0, 0.5 | 2281.347836 | 2281.347836 | refused, fit 0.27764 |
+| rot 0, 0.977417 | 2079.133556 | 2079.133556 | refused, fit 0.27764 |
+| rot 0, 2 | refused, fit 0.977417 | refused, fit 0.977417 | refused, fit 0.27764 |
+| rot 90, 0.25 / 0.2776 | refused, fit 0.209 | 2197.909907 / 2079.478140 | same |
+| rot 90, 0.5 to 2 | refused, fit 0.209 | refused, fit 0.2077 | same |
+| rot 180, 0.25 / 0.2776 | refused, fit 0.278 | 2197.909907 / 2079.478140 | same |
+| rot 180, 0.5 to 2 | refused, fit 0 | refused, fit 0 | same |
+| round 3, any rot | 2281.199319 | 2281.199319 | 2281.199319 |
+
+With the seam off the edge both kernels refuse every chamfer from 0.5 up (the pin from 0.209), so the pin's 0.5 to 0.977 chamfers at rot 0 are the seam's, not the solid's (docs/12 `chamfer-wedge-at-link-middle`, second input). The branch gives rot 0 the seam-free answers (0.25 and 0.2776 equal rot 90/180 within 1.2e-10, Full-clean) and names the fit 0.2776403 = the round's fit 3.9704410 times tan 4 degrees (to 8e-13). Changed expectations in `open_shaft_flat.rs`: the chamfer at the pin's fit (2 tests) becomes the chamfer at the seam-free fit, which rolls the same ball (the round's fit) and so builds the pin's body, 2079.133556 (CI, test budget; the probe's 2079.478 above is at four times the budget, where the run on past the net's open end goes further); the chamfer of 2 names 0.27764 (was 0.977417). Coordinator's condition (12-16): a refusal of a chamfer the pin builds is accepted only with the seam-rotation proof above.
+
+retries: none. slow-downs: none added by this slice (the ring rule skips the run reading for rings: one reading fewer than the first slice). sampled: none. pin-shape: none. solidcore bugs: `chamfer-wedge-at-link-middle` (second input added, not carried). forgone: none.
+
+### PF2971 slice 4 (12-16, area-chain-wedge-4): tangent-ended runs keep their pieces' wedges
+
+The rebased branch stalled `14283-chamfer-tangent-bore-edges#3` (`trace_stalled` at t = 87.09, 0.04 short of the tangent end); main and the pin build it at the case's analytic truth (740832.7227191, abs 0.03). Probe (prints, the CI-named case): the cause is the run reading, not the seam-at-join march rule (with that rule off it still stalls; with run reading off it builds 740832.722566520). The two picked spline edges are one split run, tangent end to tangent end, cut at its middle by the revolved cut's seam: the wedge is 70.53 degrees there, its sharpest point, and 141.56 at the pieces' middles. Offsets fixed at 70.53 do not run out at the tangent ends.
+
+The crossing-pipe trio (`pt-6a66dd49329cd077`, `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8`, the pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`) is the same shape: a half ellipse, tangent ends, the z pipe's seam at its middle; 90 degrees there, 120 at the pieces' middles. scx added volume, measured on the branch before this slice: 1.666666652 / 6.666666657 / 26.666666644 at 0.5 / 1 / 2 = `(20/3) d²` (the closed form for the run read at its middle, the pin's answer with the pipes turned); main and the pin: 4.999999990 / 19.999999979 / 80.000000028 = 20 d² = `(2/3) r (d tan 60)²`.
+
+Choice (both shapes alike, so one rule; decided up front from the geometry): a split run that ends where its faces meet tangentially (`chain::run_vanishes`, the trace's `tangent_end` at the run's first and last ends, within the zone over the ball's size) keeps its links' own wedges, as the pin reads them. 14283 builds again at its truth (740832.722566520); the trio is back at the pin's 20 d² (guarded by the trio's count lines and 14283's fillets/rig rows; the scx-made pipes of `chamfer_angle::a_chamfer_whose_faces_turn_tangent_at_its_ends_builds` do not form a split run there, their links are read alone and add (20/3) d², on main as here), and its seam dependence is carried (docs/12 `chamfer-wedge-at-link-middle`, third input). Runs without a tangent end (the LEAN roof rims, the open shaft flat) keep the run reading: rings and the open shaft's seam-free fit (slices 1-3) are unchanged. The fillet pin-test rows `pt-6f3a7fc59b261c24` (refused `blend_too_large`, the open shaft's chamfer 0.977 past the seam-free fit) and `pt-c968874193b59312` (refused `blend_too_large`) are blessed as judged in slice 3; the trio's rows need no bless (main's lines).
+
+Route trade-off: the seam-free reading is given up on tangent-ended runs (coord route-tradeoffs line; follow-up row asked). Cost: up to two tangent readings per split run of two or more links (not measured; at most two `read` calls per run, once per chain measurement), and a tangent-ended run skips the run's middle reading.
+
+retries: none. slow-downs: up to two edge readings per split run of 2+ links (not measured). sampled: none. pin-shape: per-piece wedge on tangent-ended runs (the pin's), the run-middle alternative is the follow-up. solidcore bugs: `chamfer-wedge-at-link-middle` third input, carried. forgone: run-middle reading for tangent-ended runs (row asked).
 ## PF4981 and PF4988 as built (12-16, area-circle-bite-1): rounds past a short wall
 
 Two SolidCraft user cases where a top rim's round is taller than the wall under it.
