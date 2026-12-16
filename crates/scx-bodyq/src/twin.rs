@@ -72,13 +72,10 @@ pub enum TwinError {
 impl std::fmt::Display for TwinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Image { face, over, cause } => {
-                write!(
-                    f,
-                    "no NURBS image of face {face:?} over {over:?}: {cause:?}"
-                )
+            Self::Image { cause, .. } => {
+                write!(f, "a face has no NURBS image over its uv box: {cause}")
             }
-            Self::Finish(c) => write!(f, "the twin does not finish: {c:?}"),
+            Self::Finish(c) => write!(f, "the twin does not finish: {c}"),
         }
     }
 }
