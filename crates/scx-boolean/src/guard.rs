@@ -412,7 +412,16 @@ pub(crate) fn thin_at_contacts(
                 } else {
                     depth
                 };
-                if depth >= zone {
+                // PF4881: a coincident pair stage 4 read as one place (its faces within the
+                // coincidence reach of each other) whose film is proved within that reach is
+                // one place here too, though not under the zone: a solid between its faces at
+                // most the resolution thick at its thickest is gone with the rest (a cube cut
+                // at slope 2e-6 through its top's middle, the wedge 1e-5 thick at its end; the
+                // pin returns it empty). Past the reach, and at any other contact at or past the
+                // zone, it stays refused (ruling (e)).
+                if whole && depth >= zone && depth <= ops.coincidence(None, None) {
+                    thin.at_reach(faces, depth);
+                } else if depth >= zone {
                     return Err(thinner(faces));
                 }
                 if walled {
@@ -2276,6 +2285,11 @@ pub(crate) struct Thin {
     /// side of the planes' crossing ([`pair_depth`] with a side), the largest read: a sheet
     /// dropped on that pair is proved under the zone by it (PF3261/PF3262).
     pub(crate) depths: BTreeMap<[FaceId; 2], f64>,
+    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read
+    /// the pair at, but not under the zone, with that proved depth, the largest read
+    /// (PF4881): the pair is one place, so a sheet dropped on it is proved by the reach, and
+    /// the solid recorded at that depth, not the zone.
+    pub(crate) at_reach: BTreeMap<[FaceId; 2], f64>,
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
     /// so (D5), its pieces named and the result recording it (Brett 12-12 ruling (b),
@@ -2296,6 +2310,13 @@ impl Thin {
         if !self.lost.contains(&faces) {
             self.lost.push(faces);
         }
+    }
+
+    /// The depth `depth` proved at the coincident pair `faces` within its reach but not under
+    /// the zone, the largest kept (PF4881).
+    fn at_reach(&mut self, faces: [FaceId; 2], depth: f64) {
+        let d = self.at_reach.entry(faces).or_insert(depth);
+        *d = d.max(depth);
     }
 
     /// The one-sided depth `depth` proved at the coincident pair `faces`, the largest kept.
@@ -2531,6 +2552,7 @@ pub(crate) fn sheets(
         let mut lone = true;
         let mut proved = true;
         let zone = ops.a.resolution().zone().mm();
+        let reach = ops.coincidence(None, None);
         while let Some(i) = todo.pop() {
             let Some(d) = dropped.get(i) else {
                 continue;
@@ -2556,7 +2578,8 @@ pub(crate) fn sheets(
                     .or_else(|| thin.depths.get(&p).copied())
                     .or_else(|| facing_bound(ops, d))
                     .unwrap_or_else(|| pair_depth(ops, p, None));
-                bound < zone
+                // PF4881: a pair read as one place within its reach is proved by the reach.
+                bound < zone || (thin.at_reach.contains_key(&p) && bound <= reach)
             });
             lone &= pairs
                 .iter()
