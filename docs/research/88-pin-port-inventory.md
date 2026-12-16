@@ -130522,6 +130522,14 @@ Unit move 5 (research 106 B.4) starts with an audit: which of the pin's rule-onl
 - `calc_nx2_vert_fillet_x_fillet`, named in PF4376, is dead code in the pin (ledger not-needed); the pin's turn mitre there is the session's ordinary nx2 corner.
 - Kept from scx: the crease B \ W route where its conditions hold, the corner ball and law corners, `Blend::exact()` and the closed forms, the setback fill (already the pin's).
 - retries: none. slow-downs: none (no code). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+## PF4628 sc-911 G35 part b, slice 1 as built (12-16, area-sc911-g35b-1): a sheet's free edge is on the rim
+
+- SolidCraft's `a_free_edge_across_the_contour_is_refused_with_its_cause` dimensions the sphere face of a ball on a boss copied out as a sheet. Its rim circle is a free edge. The pin's `rim_edges` (ops measure.rs) keeps an edge a face of the set uses exactly once (`on_set == 1`), so the free edge is on the rim and `across` refuses it ("a rim edge without exactly one face across it"). scx's `scx_bodyq::rim_edges` kept only edges with a set face and an outside face, so the free edge was dropped, no cut was made and the dimension read a whole turn (0, 2 pi).
+- Port: `rim_edges` counts the set's uses of each edge and keeps those used once, as the pin does, so `outline_cuts` now reaches `BodyqRefusal::OneSided` from a body. Solids are unchanged (every edge two uses).
+- Kept past the pin: an edge the set uses twice that faces outside it also meet (the four-fin line of contact in scx-make `outline_cuts_rims::a_rim_edge_with_two_faces_across_it_is_not_manifold`) stays on the rim, so it is refused as `NonManifold`. The pin's `on_set == 1` leaves it off and reads past it (`Ok([])` on that body), a silent answer; the refusal is the more correct one. Candidate docs/12 entry for main.
+- Test: scx-bodyq `outline_cuts::an_outline_across_a_sheets_free_edge_is_one_sided` (a square sheet: its four free edges are the rim; a line across one is OneSided naming it). The old note that OneSided could not be reached is removed.
+- SolidCraft adapter: the test also wants the pin's wording; `Body::outline_cuts` maps OneSided and NonManifold to it (coord swap-time doc, sc-911 G35).
+- Pin functions: ops `measure::rim_edges`, `measure::Body::rim_edges` (ported; were duplicate). retries: none. slow-downs: none (one count per edge use, as before). sampled: none.
 
 ## PF4721 slice 1 as built (12-16, area-move-hlr-1): the pin's grazing roots and the run-inside rescue (unit move 1, HLR visibility)
 
