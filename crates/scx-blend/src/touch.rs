@@ -2474,6 +2474,126 @@ mod tests {
         }
     }
 
+    /// A band, its run, its own edge's ends, and the box `[x0, x1] x [y0, y1]` the rails
+    /// are drawn in.
+    type Probe<'a> = (FaceRail, &'a [RunEdge<'a>], Option<[Point3; 2]>, [f64; 4]);
+
+    /// The two closed forms against the band test read densely (landing PR #15): rails of
+    /// lines and arcs drawn at random about three bands (the band beside a straight edge at
+    /// y = 2, a slanted one from y = 2 to y = 6, and a tube's top, rim of radius 10 and band
+    /// rail of radius 8), in the band's plane and off it. Wherever either form proves a rail
+    /// clear, the rail cut in 64 pieces, each read at the band test's own samples, has no
+    /// point inside. The forms must also prove some rails and leave others, so the check is
+    /// not empty either way.
+    #[test]
+    fn the_band_closed_forms_clear_no_rail_the_dense_samples_find_inside() {
+        use core::f64::consts::{PI, TAU};
+        let tol = 1e-6;
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rnd = move |lo: f64, hi: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let unit = f64::from(u32::try_from(seed >> 40).unwrap()) / f64::from(1_u32 << 24);
+            lo + (hi - lo) * unit
+        };
+        let circle = |o: Point3, axis: Vec3, x: Vec3, r: f64| {
+            let frame = Frame::new(o, axis, x).unwrap();
+            Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x_axis = Vec3::new(1.0, 0.0, 0.0);
+        // each piece of `r` (a curve over `[lo, hi]`) read at the samples
+        let inside_anywhere =
+            |c: &Curve, lo: f64, hi: f64, band: &FaceRail, run: &[RunEdge<'_>], own| {
+                (0..64).any(|k| {
+                    let at = |i: u32| lo + (hi - lo) * f64::from(i) / 64.0;
+                    let piece = rail(c.clone(), at(k), at(k + 1));
+                    let mut budget = scx_num::budget::Budget::unlimited();
+                    !rail_in_band(&piece, band, run, own, tol, &mut budget, &Stop::new())
+                        .ok()
+                        .unwrap()
+                        .is_empty()
+                })
+            };
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let straight = edge_run(&edge);
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        let rim = circle(p(0.0, 0.0), z, x_axis, 10.0);
+        let tube = [RunEdge {
+            curve: &rim,
+            over: Extent1d::new(0.0, TAU).unwrap(),
+            ends: [p(10.0, 0.0), p(10.0, 0.0)],
+            free: [false, false],
+        }];
+        let bands: [Probe<'_>; 3] = [
+            (
+                line(p(0.0, 2.0), p(100.0, 2.0)),
+                &straight,
+                own,
+                [-20.0, 120.0, -8.0, 12.0],
+            ),
+            (
+                line(p(0.0, 2.0), p(100.0, 6.0)),
+                &straight,
+                own,
+                [-20.0, 120.0, -8.0, 14.0],
+            ),
+            (
+                rail(circle(p(0.0, 0.0), z, x_axis, 8.0), 0.0, TAU),
+                &tube,
+                None,
+                [-14.0, 14.0, -14.0, 14.0],
+            ),
+        ];
+        let mut tally = [[0_u32; 2]; 2];
+        for (band, run, own, [x0, x1, y0, y1]) in &bands {
+            for k in 0..120 {
+                let off = if k % 3 == 0 { rnd(-2.0, 2.0) } else { 0.0 };
+                let (c, lo, hi) = if k % 2 == 0 {
+                    let a = Point3::new(rnd(*x0, *x1), rnd(*y0, *y1), off);
+                    let b = Point3::new(rnd(*x0, *x1), rnd(*y0, *y1), off + rnd(-1.0, 1.0));
+                    (Curve::Line(Line::new(a, b - a).unwrap()), 0.0, 1.0)
+                } else {
+                    let o = Point3::new(rnd(*x0, *x1), rnd(*y0, *y1), off);
+                    let (axis, x) = if k % 5 == 0 {
+                        (Vec3::new(0.0, 1.0, 0.0), x_axis)
+                    } else {
+                        (z, x_axis)
+                    };
+                    let from = rnd(0.0, TAU);
+                    (
+                        circle(o, axis, x, rnd(0.5, 20.0)),
+                        from,
+                        from + rnd(0.1, PI),
+                    )
+                };
+                let r = rail(c.clone(), lo, hi);
+                for (form, cleared) in [
+                    straight_band_clear(&r, band, run, *own, tol),
+                    reach_band_clear(&r, band, run, *own, tol),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    tally[form][usize::from(cleared)] += 1;
+                    if cleared {
+                        assert!(
+                            !inside_anywhere(&c, lo, hi, band, run, *own),
+                            "form {form} cleared a rail found inside: {c:?} over [{lo}, {hi}]"
+                        );
+                    }
+                }
+            }
+        }
+        for (form, [left, cleared]) in tally.into_iter().enumerate() {
+            assert!(
+                left >= 20 && cleared >= 20,
+                "form {form}: {left} left, {cleared} cleared"
+            );
+        }
+    }
+
     /// The band between the rail at y = 2 and its edge at y = 0: a rail at y = 1 beside the
     /// edge is inside at every sample; one at y = 3, outside the band, and one past the
     /// edge's end, beside the band (the pin's #18563), at none.
