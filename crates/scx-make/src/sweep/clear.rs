@@ -62,6 +62,37 @@
 //!   arcs alone the frame turns exactly about `B`, so at a section `f = (B x n0) . w` (`w` as
 //!   in "Local"), and the leading `R` (not the one in `H`) may be read as the most of that
 //!   over the caller's [`Spread`] of `w` (PF3443).
+//! - **Quarter turn** (PF4864; the whole path in one plane, as for the bent window). The
+//!   bent window still needs a stretch short against the margin `1 - kappa R / a`; over a
+//!   stretch whose tangent turns little the sections stay apart whatever its length, right up
+//!   to the fold limit. Write the frame at `s` as `(t, N = B x t, B)`, the profile plane's
+//!   normal there `n = a t + beta N + c B` (the same `a`, `beta`, `c` all along, as the frame
+//!   turns about `B` with the tangent; `a > 0` taking `n`'s sense), `A = sqrt(a^2 + beta^2)`,
+//!   `gamma = atan2(beta, a)` the angle from `t` to `n`'s part in the plane, `u = (a, beta) /
+//!   A` and `l = (-beta, a) / A` (unit, in the frame's `(t, N)`). A point `X` of section `s`
+//!   at height `z = B . (X - p(s))` has its part in the plane off `p(s)` equal to `w = d u + lam
+//!   l` in the frame, where `d` depends on `z` alone (the plane's equation `n . (X - p) = n0 .
+//!   (origin - p0)`) and `A lam = (B x n) . (X - p(s)) = f`, so `|lam| <= R' / A`, `R'` the
+//!   bent window's most `|f|`. Should `X` lie on sections `s1 < s2` (the same `z`: the path
+//!   lies in the plane), with the tangent's angle `phi` (from `s1`'s) reaching `Delta` at `s2`,
+//!   the chord is `p2 - p1 = w1 - e^{i Delta} w2` in `s1`'s frame, and reading it along `e^{i
+//!   Delta / 2} u` the `d` terms cancel: `(lam1 + lam2) sin(Delta / 2) = integral of cos(phi -
+//!   Delta / 2 - gamma) ds` over the path between. Where every `phi` there lies within a quarter
+//!   turn of `Delta / 2 + gamma`, the integrand is positive, and the tangent, turning at most
+//!   `kappa` a unit length, spends at least `dphi / kappa` of length on each angle between `0`
+//!   and `Delta`: the integral is at least `2 sin(|Delta| / 2) cos(gamma) / kappa`, so `|lam1 +
+//!   lam2| >= 2 a / (kappa A)`, past `2 R' / A` while `kappa R' < a`. (At `Delta = 0` the two
+//!   planes are parallel, `u . (p2 - p1) > 0` apart.) Every `phi` and `Delta` lies within the
+//!   stretch's turn `T` of the others, so the rule reads: `kappa R' < a` and `T + |gamma| <
+//!   pi / 2`, `|gamma|` from `tan |gamma| = |beta| / a`, `beta^2 = 1 - a^2 - c^2`. Held by
+//!   the stretch's curvature bound and its normals' turn bound (the tangent's in the plane),
+//!   no cut finer; a profile square to the path in its plane (`beta = 0`) reads up to a quarter
+//!   turn, a leaning one less by its lean in the plane. As for the local rule and the bent
+//!   window, it proves the sections do not meet (not a zone apart), for the frame turning
+//!   exactly with the tangent; the stations' frames, off it by at most the spans' `slack` `S`,
+//!   are read by taking `a - S` for `a` and `|gamma| + S` for `|gamma|`, and a smooth joint's
+//!   tangent jump (within the zone over the reach) is held, as by those rules, only within the
+//!   skin's own Sampled accuracy (`Owed::PathSkin`).
 //! - **Apart** (the balls). Sections in the balls of radius `R` about points of two boxes more
 //!   than `2 R` (and the zone) apart do not meet.
 //! - **Feet apart** (PF3443). Writing `q - p0 = w + o' n0` (`o' n0` the foot of `p0` on
@@ -127,15 +158,11 @@ use crate::error::Refusal;
 use crate::frames::Rotation;
 
 /// The most pairs of parts tried before the guard refuses. A skin path (cubic spans) whose
-/// sections stack within a few thousandths of the fold limit (cs-review-2's hairpins and
-/// rings at `kappa R / a` 0.99 by the arc, 0.998 by the cubic's own curvature) settles in
-/// 79K to 358K pairs; the pin builds them unchecked (PF2848). A path that runs into itself
-/// refuses at [`LEAST`] long before this.
-// perf: a pair costs about 11.5K instructions; those near-fold skins now build at 6.5G
-// (hairpin) and 10.3G (ring) where main refused at 3.4G and 6.3G, the pin 1.1G and 1.6G
-// (PF2848, research 88). A slow-down row is filed for a rule that settles them in fewer
-// pairs.
-pub const MOST_PAIRS: usize = 1 << 19;
+/// sections stack within a thousandth of the fold limit (cs-review-2's hairpins and rings at
+/// `kappa R / a` 0.99 to 0.9915 by the arc, 0.998 to 0.9995 by the cubic's own curvature)
+/// settles in 606 to 1,750 pairs by the quarter-turn rule (PF4864; 79K to 358K without it,
+/// PF2848). A path that runs into itself refuses at [`LEAST`] or here.
+pub const MOST_PAIRS: usize = 1 << 15;
 
 /// Parts finer than the reach over this are not cut again: a pair of them not proved apart
 /// is refused.
@@ -507,6 +534,21 @@ impl Stretches {
             drift: bend.map_or(0.0, |axis| {
                 (axis.as_vec().dot(first.normal).abs() * sections.reach + sections.off.abs())
                     * (1.0 + gamma(8))
+            }),
+            // `pi / 2 - |gamma|`, `tan |gamma| = |beta| / a` with `beta` the normal's part
+            // across the tangent in the plane: `beta^2 = 1 - a^2 - c^2`, `c = |B . n0|`
+            // (module docs, "Quarter turn"); `|beta|` rounded up, the angle down
+            // the stations' frames off the closed form (the spans' `slack`, at most `S`) move
+            // `a` and the angle `gamma` by at most `S`: `a` read as `a - S`, `gamma` as `|gamma|
+            // + S`
+            quarter: bend.map(|axis| {
+                let slack = list.iter().map(|s| s.slack).fold(0.0_f64, f64::max);
+                let (a, c) = (sections.lean, axis.as_vec().dot(first.normal).abs());
+                let beta = ((1.0 - a * a - c * c).max(0.0) + gamma(16)).sqrt();
+                let most = fmath::atan2(a * (1.0 - gamma(8)), beta) * (1.0 - gamma(8))
+                    - slack * (1.0 + gamma(4))
+                    - gamma(8);
+                (most, a * (1.0 - gamma(4)) - slack * (1.0 + gamma(4)))
             }),
         };
         guard.settle()
@@ -1199,6 +1241,11 @@ struct Guard<'a> {
     /// The most `|e|` there: the carried point's height off the plane times `|B . n|`, plus
     /// the profile plane's offset from the path's start.
     drift: f64,
+    /// Where the whole path lies in one plane: the most its tangent may turn over a stretch
+    /// for the quarter-turn rule (module docs, "Quarter turn"), `pi / 2` less the angle in
+    /// the plane between the tangent and the profile plane's normal, and the lean `a` there,
+    /// both less the stations' slack (rounded down).
+    quarter: Option<(f64, f64)>,
 }
 
 impl Guard<'_> {
@@ -1323,7 +1370,50 @@ impl Guard<'_> {
         {
             return true;
         }
-        self.bend && self.bent(kappa, len)
+        self.bend && (self.bent(kappa, len) || self.quarter_turn(kappa, self.turn(p, q)))
+    }
+
+    /// The most the normals over the path from the start of `p` to the end of `q` turn
+    /// together (as [`Guard::length`] reads its length).
+    fn turn(&self, p: &Read, q: &Read) -> f64 {
+        let leaf = |i: usize, t0: f64, t1: f64| {
+            self.leaves
+                .get(i)
+                .map_or(f64::INFINITY, |s| s.sub(t0, t1).turn)
+        };
+        if core::ptr::eq(p, q) {
+            return match p.t {
+                Some(t) => leaf(p.lo, t[0], t[1]),
+                None => self.tree.turn(p.lo, p.hi),
+            };
+        }
+        if let (Some(tp), Some(tq)) = (p.t, q.t)
+            && p.lo == q.lo
+        {
+            return leaf(p.lo, tp[0], tq[1]);
+        }
+        let (mut lo, mut hi, mut sum) = (p.lo, q.hi, 0.0);
+        if let Some(tp) = p.t {
+            sum += leaf(p.lo, tp[0], 1.0);
+            lo += 1;
+        }
+        if let Some(tq) = q.t {
+            sum += leaf(q.lo, 0.0, tq[1]);
+            hi -= 1;
+        }
+        if lo < hi {
+            sum += self.tree.turn(lo, hi);
+        }
+        sum * (1.0 + gamma(2))
+    }
+
+    /// Whether, the whole path lying in one plane, sections over a stretch of it whose
+    /// curvature is at most `kappa` and whose tangent turns at most `turn` cannot meet (module
+    /// docs, "Quarter turn").
+    fn quarter_turn(&self, kappa: f64, turn: f64) -> bool {
+        self.quarter.is_some_and(|(most, lean)| {
+            kappa * self.across * (1.0 + gamma(8)) < lean && turn < most
+        })
     }
 
     /// The most the path from the start of `p` to the end of `q` is long (as [`Guard::local`]
