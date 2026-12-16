@@ -22,7 +22,9 @@ use scx_tess::{
     MESH_MIN_ANGLE, MeshTolerance, PlanSurface, SHADER_AGREEMENT, TessPlan, TessSpec, display_plan,
     plan,
 };
-use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
+use scx_testkit::bodies::made::{
+    block, cone, cylinder, sphere, sphere_cap, sphere_cap_across_seam, torus,
+};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -701,6 +703,50 @@ fn a_cylinders_wall_keeps_its_rulings_in_every_mode() {
                 (near.z - 10.0).abs() < 1e-9,
                 "{proofs:?}: at {phi} the nearest is at z {}",
                 near.z
+            );
+        }
+    }
+}
+
+/// PF4684: a sphere cap whose tip is on the sphere's seam, at the seam's middle, as SolidCraft
+/// cuts a sphere with a box (radius 10, cut 3 from the centre; SolidCraft's
+/// `an_overall_size_reads_to_the_tangent_of_a_spherical_cap`). Its display mesh at SolidCraft's
+/// tolerance (a thousandth of the body's size, the display angle) reaches the tip exactly under
+/// every mode, as the pin's does (its seam edge's middle sample), and so does the same cap beside
+/// the seam (the pin's middle division lines): a drawing view centres the cap's outline on the
+/// mesh's extent.
+#[test]
+fn a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam() {
+    use scx_num::cert::Proofs;
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let across = sphere_cap_across_seam(&frame, mm(10.0), mm(3.0), &doc)
+        .unwrap()
+        .body;
+    let beside = sphere_cap(&frame, mm(10.0), mm(3.0), &doc).unwrap().body;
+    for (name, body) in [("across", across), ("beside", beside)] {
+        let chord = scx_tess::extent(&body) * 1e-3;
+        let s = TessSpec::new(mm(chord), body.resolution())
+            .unwrap()
+            .with_angle(scx_tess::DISPLAY_ANGLE)
+            .unwrap();
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            let (p, _) =
+                display_plan(&body, &s, proofs, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let far = p
+                .mesh()
+                .positions
+                .iter()
+                .map(|q| q.y)
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (far - 10.0).abs() < 1e-9,
+                "{name} {proofs:?}: the mesh reaches y {far}"
             );
         }
     }
