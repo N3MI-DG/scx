@@ -131293,6 +131293,27 @@ Both are `#[ignore]`d in the test file under their rows.
 - The five changed functions keep their state, with a note.
 
 retries: none. sampled: none (the pin's sampled foot is certified here). solidcore bugs: none. slow-downs: one foot on the chain edge's curve per side edge at a chain end that ends on a seam split (`// perf:` at the site); on the ported tests there is no change in the built cases. forgone: the pin's `section_cut` test of a ball piece; scx keeps its length test (they agree on every known case). pin-shape: none.
+
+## PF4800 as built (12-16): the Boolean carries its shells' sides
+
+**Row.** PF4800 (tier S, part of PF4340, SolidCraft aircraft feature 463: 150 cuts). Ruled D6 (going ahead, carry): the Boolean takes each closed shell's side from its operands, as the pin does. The pin measures no volume after a Boolean. Ops don't self-check (Brett 12-08), so the orientation check is the caller's.
+
+**What was slow.** `build::selected` finished its draft with `Draft::finish`, whose touched-path check ran `check::orient` on every shell the cut changed. On the aircraft skin the cheap tests do not decide: the support-plane test fails because the NURBS skin's cached boxes reach about 1e-5 past face 2's plane. So `shell_measured` fell through to `volume_of` → `curved_flux`, a Gauss quadrature over every face of the shell, on every cut. That is 0.16 s per cut at about 250 faces, and 24.5 s of the chain's 129 s (aircraft-463-1's LBR profiles).
+
+**As built.**
+- `scx_brep::Draft::finish_sides_carried(doc, from)`. It runs every finish check except the orientation check, on the touched path or the whole path just as `finish` does.
+- The resulting body's sides hold for its next edit (`Brep`'s `oriented` flag, so its next `finish` checks only what that edit touched) only if every body in `from` had its sides hold. If any of them came from `finish_unoriented`, the result is treated as unoriented, and its next edit is checked whole, orientation included.
+- `check::run_touched` takes the `oriented` switch that `check::run` already had. `Brep::from_tables_seeded` takes the flag.
+- `scx_boolean::build::selected` calls `finish_sides_carried(&doc, &[ops.a, ops.b])`. No other finish changed: `pinch::nest`'s trial body was already unoriented, and imprint and the other ops keep `finish`.
+- Callers that relied on the check: none found. A search of all crates for code that reads a Boolean's result as orientation-checked found nothing. The checks that tests use are `scx_check::contract`, which proves every result outward by the certified volume sign (123 uses in scx-boolean's tests), and the difftest volume comparison against the pin.
+
+**Census.** CI on the change (53926c832, base 747f4bef22) passed: 19356 tests, 801 difftests, rig. No test or difftest result changed, so no case that the old in-op check refused or flagged turns up. One limit: the check's Undecided/Inward verdicts on cases the suites do not hold are now visible only to a caller's contract.
+
+**Tests.**
+- scx-brep `finish::carried_sides_are_not_checked_and_hold_only_where_their_sources_do`: an inside-out block finishes under `finish_sides_carried`. Carried from a checked body, an edit that writes nothing finishes. Carried with one unoriented body among the sources, the next edit is checked whole and refused (Orientation). `finish_checking_all` still refuses it.
+- scx-boolean `carried_sides::a_ball_cut_again_and_again_keeps_its_sides`: a ball bored by six rods in turn, then given a cavity, then unioned with a separate block. After every step the contract proves the result outward and `finish_checking_all` agrees. Volumes fall with each cut, the cavity takes 4π/3 and the block adds 8.
+
+- sampled: none. retries: none. pin-shape: none (this is the pin's own route). forgone: none (options (a) cache each face's flux and (c) slack in the support plane were set aside by D6, not by this slice). solidcore bugs: none.
 ## PF4751 as built (12-16, area-shell-closed-1): a closed shell that loses its cavity is refused by name
 
 **The pin's fix.** #29729 (issue #29727): `solidcore_ops::offset::shell_with` refuses an inward shell with no face open whose result has no region more than the body (`Error::Internal`, "the closed shell came out with no cavity"), where it used to replace the body with that result, so the shell came back as the solid unchanged with no error.
