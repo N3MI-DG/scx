@@ -1072,31 +1072,43 @@ fn landed(e: &InsertError) -> Land {
 }
 
 fn scx_run(c: &Call) -> Land {
+    scx_run_read(c, |_, _| ()).0
+}
+
+/// [`scx_run`], and what `read` makes of the body it built (with the build's context, as
+/// [`scx_built`] hands it), so a test that judges a call both ways builds it once. `None` where
+/// the call builds no body (a `blend_setback_open` call, or one that lands without a body).
+fn scx_run_read<T>(c: &Call, read: impl FnOnce(&Brep, &mut Cx) -> T) -> (Land, Option<T>) {
     if c.op == "blend_setback_open" {
-        return scx_opened(c);
+        return (scx_opened(c), None);
     }
+    let mut read = Some(read);
+    let mut read_of = None;
     let land = scx_built_from(c, |body, changes, work, asks, cx, input| {
-        if crate::proofs::op_only().is_some() {
+        let land = if crate::proofs::op_only().is_some() {
             // the cost tooling's like-for-like mode (`coord/pin-cost.sh`): the operation and its
             // volume, as the pin's recorder runs them, without the harness's checks
-            return Land::Built {
+            Land::Built {
                 volume: scx_volume(&body),
                 contract: Ok(()),
                 work,
                 owed: sampled::owed(&body),
-            };
-        }
-        boundaries::look_from(&body, input, changes);
-        let contract = keeps_contract(&body, input, cx)
-            .and_then(|()| forward::check(&body, one_size(asks), ZONE_DEFAULT));
-        Land::Built {
-            volume: scx_volume(&body),
-            contract,
-            work,
-            owed: sampled::owed(&body),
-        }
+            }
+        } else {
+            boundaries::look_from(&body, input, changes);
+            let contract = keeps_contract(&body, input, cx)
+                .and_then(|()| forward::check(&body, one_size(asks), ZONE_DEFAULT));
+            Land::Built {
+                volume: scx_volume(&body),
+                contract,
+                work,
+                owed: sampled::owed(&body),
+            }
+        };
+        read_of = read.take().map(|f| f(&body, cx));
+        land
     });
-    land.unwrap_or_else(|l| l)
+    (land.unwrap_or_else(|l| l), read_of)
 }
 
 /// A `blend_setback_open` call as scx runs it: `scx_blend::blend_open` of the rig's asks, the
@@ -3534,90 +3546,136 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
 /// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
 /// PF2335, except where the corner pole read decides them (PF2643, below).
-#[test]
-fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
+#[expect(
+    clippy::panic,
+    clippy::expect_used,
+    reason = "a test helper: a case that does not build, or lands wrong, fails the test"
+)]
+fn a_spline_mitre_round_runs_on_the_centre_ellipse(name: &str, pin: f64, nets: usize) {
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
     }
-    // the pin's volumes (`fillets_pin_tests_pin.txt`, f64 bits 40c1dfea39939c45,
-    // 40b03c4a3c2fc44e, 40b974bfbb5b15e4, 40b02bd951e4afa1, 40c1dd99f715551c): 60 degrees
-    // R 1.7, 30 degrees R 1.7, 45 degrees R 1.95, 30 degrees R 1.9, and 60 degrees R 1.9,
-    // which built before only by the pin's retry (sampled, `Owed::PinRetry`)
-    // The last column is how many pairs the Full check leaves undecided (below).
-    for (name, pin, nets) in [
-        ("pt-0de850a5863d4d42", 9_151.829_882_098_487, 2),
-        // row PF2438: 30 degrees R 1.7's two pairs are decided by the rim contact (the band
-        // counts only a slope row against the rest's sign), Solid with no findings
-        ("pt-1706c53358de6b42", 4_156.289_980_874_468, 0),
-        ("pt-79376c5043f77c86", 6_516.748_952_572_674, 2),
-        ("pt-fb69463afbda2034", 4_139.848_905_842_665, 0),
-        // row PF2643: 60 degrees R 1.9's two pairs (faces 0 and 1 against face 9) are
-        // decided by the corner pole read (`scx-check` `cross::corner`, a pole face read past
-        // its band on its own chart): Solid with no findings. As a sanity check, not a
-        // proof: a mesh scan of all 45 face pairs at chords 0.01 and 0.0025 mm finds no
-        // crossing.
-        ("pt-03f7d800b1b08368", 9_147.202_852_884_824, 0),
-        // row PF2221 slice 2: 45 degrees R 1.995 and 30 degrees R 1.99, whose march stalled
-        // near the seam's vanishing tip; now the closed-form run on the NURBS spine (rails its
-        // affine images, `closed::mitre`) (bits 40b972ae35d0cfc1, 40b023d4b48daee0)
-        ("pt-2b540f49d49be709", 6_514.680_508_661_958, 2),
-        ("pt-c8f98506ad72dd3d", 4_131.830_880_027_002, 0),
-    ] {
-        let cs = calls_in(&dir, |n| n.contains(name));
-        let c = cs.first().expect("the case is in the pin tests' corpus");
-        let land = scx_run(c);
-        let Land::Built {
-            volume,
-            contract,
-            owed,
-            ..
-        } = &land
-        else {
-            panic!("{name}: {} {}", land.category(), land.why());
-        };
-        assert_eq!(contract, &Ok(()), "{name}");
-        assert_eq!(*owed, None, "{name}");
-        let v = volume.clone().expect("the volume");
-        assert!(
-            (v - pin).abs() <= 1e-9 * pin,
-            "{name}: {v} against the pin's {pin}"
-        );
-        let read = scx_built(c, |body, _, _, cx, _| {
-            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
-                .map_err(|e| format!("check {e:?}"))?;
-            if found.class != scx_check::Class::Solid || !found.list.is_empty() {
-                return Err(format!("{}: {:?}", found.class.name(), found.list));
-            }
-            let counts = [
-                body.faces().count(),
-                body.edges().count(),
-                body.vertices().count(),
-            ];
-            if counts != [10, 22, 13] {
-                return Err(format!("counts {counts:?}"));
-            }
-            // row PF2335: the legs' cylinders (faces 0 and 1) against the seam's net round
-            // (face 9). Every case now proves the band on edges 19 and 20 (row PF2404: each
-            // cylinder's pcurve lies about a millimetre off its box's side, so it gets a tube);
-            // at 30 degrees R 1.9 and R 1.99 the rest of both pairs is decided apart too,
-            // Solid with no findings and the volume the pin's
-            let net = |u: &scx_check::Undecided| {
-                matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
-                    if a.index() < 2 && b.index() == 9)
-            };
-            if found.undecided.len() != nets || !found.undecided.iter().all(net) {
-                return Err(format!("undecided {:?}", found.undecided));
-            }
-            Ok(())
-        });
-        match read {
-            Ok(Ok(())) => {}
-            Ok(Err(why)) => panic!("{name}: {why}"),
-            Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
+    let cs = calls_in(&dir, |n| n.contains(name));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    // the call is built once: the landing's checks, then the Full check of the same body
+    let (land, read) = scx_run_read(c, |body, cx| {
+        let found = scx_check::check(body, cx, scx_check::Scope::Full)
+            .map_err(|e| format!("check {e:?}"))?;
+        if found.class != scx_check::Class::Solid || !found.list.is_empty() {
+            return Err(format!("{}: {:?}", found.class.name(), found.list));
         }
+        let counts = [
+            body.faces().count(),
+            body.edges().count(),
+            body.vertices().count(),
+        ];
+        if counts != [10, 22, 13] {
+            return Err(format!("counts {counts:?}"));
+        }
+        // row PF2335: the legs' cylinders (faces 0 and 1) against the seam's net round
+        // (face 9). Every case now proves the band on edges 19 and 20 (row PF2404: each
+        // cylinder's pcurve lies about a millimetre off its box's side, so it gets a tube);
+        // at 30 degrees R 1.9 and R 1.99 the rest of both pairs is decided apart too,
+        // Solid with no findings and the volume the pin's
+        let net = |u: &scx_check::Undecided| {
+            matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                if a.index() < 2 && b.index() == 9)
+        };
+        if found.undecided.len() != nets || !found.undecided.iter().all(net) {
+            return Err(format!("undecided {:?}", found.undecided));
+        }
+        Ok(())
+    });
+    let Land::Built {
+        volume,
+        contract,
+        owed,
+        ..
+    } = &land
+    else {
+        panic!("{name}: {} {}", land.category(), land.why());
+    };
+    assert_eq!(contract, &Ok(()), "{name}");
+    assert_eq!(*owed, None, "{name}");
+    let v = volume.clone().expect("the volume");
+    assert!(
+        (v - pin).abs() <= 1e-9 * pin,
+        "{name}: {v} against the pin's {pin}"
+    );
+    match read {
+        Some(Ok(())) => {}
+        Some(Err(why)) => panic!("{name}: {why}"),
+        None => panic!("{name}: no body to check"),
     }
 }
+
+// The pin's volumes (`fillets_pin_tests_pin.txt`, f64 bits 40c1dfea39939c45,
+// 40b03c4a3c2fc44e, 40b974bfbb5b15e4, 40b02bd951e4afa1, 40c1dd99f715551c): 60 degrees
+// R 1.7, 30 degrees R 1.7, 45 degrees R 1.95, 30 degrees R 1.9, and 60 degrees R 1.9,
+// which built before only by the pin's retry (sampled, `Owed::PinRetry`). The last column is
+// how many pairs the Full check leaves undecided (above). One test a case (they were one
+// loop of seven, 327 s on CI, the difftest job's tail).
+macro_rules! spline_mitre_case {
+    ($test:ident, $name:literal, $pin:expr, $nets:expr) => {
+        #[test]
+        fn $test() {
+            a_spline_mitre_round_runs_on_the_centre_ellipse($name, $pin, $nets);
+        }
+    };
+}
+
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_60_degrees_r_1_7,
+    "pt-0de850a5863d4d42",
+    9_151.829_882_098_487,
+    2
+);
+// row PF2438: 30 degrees R 1.7's two pairs are decided by the rim contact (the band counts
+// only a slope row against the rest's sign), Solid with no findings
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_30_degrees_r_1_7,
+    "pt-1706c53358de6b42",
+    4_156.289_980_874_468,
+    0
+);
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_45_degrees_r_1_95,
+    "pt-79376c5043f77c86",
+    6_516.748_952_572_674,
+    2
+);
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_30_degrees_r_1_9,
+    "pt-fb69463afbda2034",
+    4_139.848_905_842_665,
+    0
+);
+// row PF2643: 60 degrees R 1.9's two pairs (faces 0 and 1 against face 9) are decided by the
+// corner pole read (`scx-check` `cross::corner`, a pole face read past its band on its own
+// chart): Solid with no findings. As a sanity check, not a proof: a mesh scan of all 45 face
+// pairs at chords 0.01 and 0.0025 mm finds no crossing.
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_60_degrees_r_1_9,
+    "pt-03f7d800b1b08368",
+    9_147.202_852_884_824,
+    0
+);
+// row PF2221 slice 2: 45 degrees R 1.995 and 30 degrees R 1.99, whose march stalled near the
+// seam's vanishing tip; now the closed-form run on the NURBS spine (rails its affine images,
+// `closed::mitre`) (bits 40b972ae35d0cfc1, 40b023d4b48daee0)
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_45_degrees_r_1_995,
+    "pt-2b540f49d49be709",
+    6_514.680_508_661_958,
+    2
+);
+spline_mitre_case!(
+    a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_30_degrees_r_1_99,
+    "pt-c8f98506ad72dd3d",
+    4_131.830_880_027_002,
+    0
+);
 
 /// Row PF2564: pt-d9128fea's corner patches meet their neighbouring blend nets smoothly along
 /// edges about 1.5 mm long with bands about 2 mm deep, so a piece's box near one end of the
