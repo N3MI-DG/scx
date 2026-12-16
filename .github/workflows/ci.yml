@@ -278,6 +278,59 @@ jobs:
           SCX_DIFFTEST_PROOFS: defer
         run: cargo nextest run -p scx-difftest -E 'test(/_progress$/)'
 
+  # The Sample census of the fillet corpora (row PF4740): the three fillet progress tests with
+  # their operations under `Proofs::Sample` (SolidCraft's default call), blessing the count files
+  # so every case's Sample landing is written, then the difference from the count files blessed
+  # under Prove, printed to the log and the step summary (each line keeps the pin's landing,
+  # `pin=`). Opt-in: it runs only on branches with `sample-census` in the name, so the default
+  # run's time is unchanged. It never blocks the run (`continue-on-error`); it fails, and so its
+  # log reaches the branch record, when any case lands otherwise under Sample. It mounts
+  # `difftest`'s build disk and never writes it.
+  sample-census:
+    needs: gate
+    if: ${{ !cancelled() && contains(github.ref, 'sample-census') }}
+    continue-on-error: true
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-difftest-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: 'false'
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target
+      - name: Land the fillet corpora under Proofs::Sample
+        continue-on-error: true # the bless run still fails on a case off its truth; the census below reads the files
+        env:
+          SCX_DIFFTEST_PROOFS: sample
+          SCX_BLESS_FILLETS: "1"
+        run: cargo nextest run -p scx-difftest --no-fail-fast -E 'test(=t_fillets::fillets_corpus_progress) | test(=t_fillets::pin_tests_fillets_progress) | test(=t_fillets::bt_fillets_progress)'
+      - name: The census, Sample against the count files blessed under Prove
+        run: |
+          files=$(ls crates/scx-difftest/tests/diff/fillets*_count.txt)
+          git diff --no-color --unified=0 -- $files | grep -E '^[-+][^-+]' > census.diff || true
+          for f in $files; do
+            n=$(git diff --numstat -- "$f" | awk '{print $1}')
+            echo "census: $(basename "$f") $(wc -l < "$f") cases, ${n:-0} land otherwise under Sample"
+          done | tee census.txt
+          { echo '### Sample census (PF4740)'; echo '```'; cat census.txt; echo; cat census.diff; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "census: - is the Prove count line, + the Sample one"
+          cat census.diff
+          test ! -s census.diff
+
   # On main and the gate branches: it keeps the bench crate from rotting, and a gate catches a
   # break before main does. It runs beside the tests (about 2.5 minutes), so a gate waits no longer.
   bench-compile:
