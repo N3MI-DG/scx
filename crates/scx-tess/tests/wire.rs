@@ -207,11 +207,8 @@ fn circle_edges_hold_the_chord_against_the_exact_circle_at_the_pins_halving_coun
             let segments = line.points.len() - 1;
             let expected = match (name.split(' ').next().unwrap(), r) {
                 ("cylinder" | "cone", 10.0) => 128,
-                ("cone", 4.0) => 64,
-                ("apex", 6.0) => 64,
-                ("sphere", 7.0) => 64,
                 ("torus", 15.0) => 512,
-                ("torus", 3.0) => 64,
+                ("cone", 4.0) | ("apex", 6.0) | ("sphere", 7.0) | ("torus", 3.0) => 64,
                 other => panic!("{name}: no expected count for {other:?}"),
             };
             assert_eq!(segments, expected, "{name} r {r}");
