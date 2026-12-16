@@ -132309,3 +132309,32 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+
+## PF4819 as built (12-16, area-law-shell-1): a law round's offset is the law less the wall
+
+Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_shell_no_cavity.rs`). SolidCraft's `shell_regressions` case is a cone r 2 to r 1, 3 tall. Its top rim is rounded by a degree-1 rolling-ball law, 0.14 / 0.28 / 0.14, and the body is shelled 0.12 inward with no face open. scx refused this before any Boolean, because a radius law had no offset as a blend (`BlendWhy::Size`).
+
+**The pin.** `procedural_offset` returns `None` for a law, so the pin offsets the round as its net (`Definition::Offset`). Its kernel run gives 5.000196 mm³ in two shells, which its own `check(CheckLevel::All)` rejects (docs/12 `law-round-closed-shell-invalid`). SolidCraft at the pin refuses the shell. Recipe: none ported. The pin's route builds an invalid body, so the design is scx's own.
+
+**As built.**
+- `scx_offset::blends::found`: a stored law blend whose face and both supports are asked at one distance `d` (`law_in_place`) is taken off whole. That means every piece `law_split` cut it into (`law_pieces`: one law along one spine, end to end, the same kind and degree) and the corner balls beside them.
+- The law is asked again on the moved edge as one `EdgeLaw` B-spline (`law_round`). Its control values are the pieces' Bernstein values less `s0 d`, with each interior break repeated to the degree.
+- This works because a rolling-ball round is the envelope of its balls, and the offset of an envelope is the envelope of the balls' offsets. That gives the same centres with radius `r(t) - s0 d`, the law form of a constant round's `r - s0 d`.
+- `follow` puts the law's start on the moved edge's vertex once the moved edge keeps the old spine's stations (`law_stations_kept`). The edge must be closed. At eight shares of its run, it must lie in the spine's normal plane at the same share, within the zone. Where it runs against the spine, the law is `EdgeLaw::reversed`.
+- Anything else stays the `BlendWhy::Size` refusal, as before: a law value not above `s0 d`, a cross-section round of a varying law, an open edge, or stations not kept.
+- New on `scx_blend::EdgeLaw`: `starting_at` and `reversed`, with a unit test that a reversed law is its mirror.
+- Law-sized blends are exempt from the chain check of `found`, since their pieces and balls meet each other and come off together.
+
+**Truth.** Meridian-section integrals give: rounded solid 21.964164063, cavity 16.963968498, hollow 5.000195565 (the corner triangle less the union of the ball sections, converged to 1e-9). scx gives 5.000195565 in two shells. The Full check finds nothing. Its undecided list is only the law pieces' crease, one pair in each skin; the input round has the same (`SsiRefused`, Unresolved, size 1e-5).
+
+**The wall.** On the corner's bisector, a point 0.06 inside the outer round is material and a point 0.16 inside is cavity. This holds at angle 0 (law 0.14) and at pi (law 0.28). A law carried round the wrong way fails the pi station.
+
+**Cost** (release probe, one pinned core, instructions:u, shell op only = shell run minus round-only run, best of 3):
+
+| case | before (main) | after | pin |
+|---|---|---|---|
+| shell -0.12, Prove | refused (`BlendWhy::Size`, no Boolean) | 75.6G | 221.2G |
+| shell -0.12, Sample | refused | 18.8G (5.000196229 mm³, 6.6e-7 over truth, as the pin's) | 221.2G |
+
+- Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
+- retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
