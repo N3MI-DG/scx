@@ -131275,6 +131275,30 @@ Both are `#[ignore]`d in the test file under their rows.
 
 retries: none. sampled: none (the pin's sampled foot is certified here). solidcore bugs: none. slow-downs: one foot on the chain edge's curve per side edge at a chain end that ends on a seam split (`// perf:` at the site); on the ported tests there is no change in the built cases. forgone: the pin's `section_cut` test of a ball piece; scx keeps its length test (they agree on every known case). pin-shape: none.
 
+## PF4814 as built (12-16, area-a463-ssi-1): the face-face stage keeps each face's cells for its later pairs
+
+Part of PF4340 (SolidCraft aircraft feature 463, 150 subtracts from the fuselage). After PF4799, cut 58 was led by `BoxTree::build`, `Keys::select` and `SideCells::new` (about 21%). The Boolean's face-face stage (`faceface::pairs`) asked `general::intersect_crossing_under` for each face pair with nothing kept, so each pair worked out each face's Bézier cells, their certified boxes and box tree, its extent on its knots and its move into the pair's frame again. A fuselage face is in many pairs. The pin keeps one cache a face for the whole solve (`boolean/topology_intersector/p1.rs` `with_face_caches`, `solve_with_face_caches`), built once and read by every pair.
+
+- `scx_ssi::general::intersect_crossing_kept` is `intersect_crossing_under` with a `KeptCells` store (the PF3428 store scx-check's cross check already uses: cells and box tree by surface and extent, PF3625's knotted extents and frame moves). `march_cert` now hands its arms a context, so the kept and plain asks share the one MarchCert fork.
+- `faceface::stage` holds one `KeptCells` for both passes; a pair whose two faces are read as their own surfaces (borrowed from the operands, so their addresses hold for the stage) asks through it. A pair with a procedural face read through a net made for that pair asks as before (the net does not outlive the pair).
+- What is kept depends on the surface, the extent and the frame alone, and a kept entry charges the units its making charged, so answers and budgets are the bits made afresh: all 150 bodies of the chain hash the same before and after (scx-record bytes), and the same as PF4799's.
+
+**Measured** (release probe, one pinned core, instructions:u, op only = cut run minus load-only run, best of 3):
+
+| case | before (main) | after |
+|---|---|---|
+| cut 20, Sample | 16.43G | 13.95G |
+| cut 58, Sample | 36.06G | 21.80G |
+| cut 58, Prove (one run) | 36.78G | 22.50G |
+| cut 100, Sample | 14.53G | 12.83G |
+| 150-cut chain, Sample (sum of op times; whole-run instructions; both runs at once on two cores) | 98.3 s, 1221.5G | 63.5 s, 949.2G |
+
+No pin figure: the pin cannot read scx's STEP of these operands (PF4801).
+
+- After this change cut 58's profile is led by `Implicit::local` interval work, `interval::point_times` and NURBS evaluation; no box-tree build above 2%.
+- Test: scx-ssi `general::tests::kept_crossing_asks_give_the_same_answer_work_mark_and_cut` (each marched pair, in place and far off, under Prove and Sample, twice in both orders on one store: bits, units, mark, owed and the one-unit-short cut as the plain ask; one entry a surface).
+- Ledger: `with_face_caches`, `solve_with_face_caches`, `surface_solve_with_face_caches` target `faceface::stage` with the kept cells.
+- sampled: none. retries: none. slow-downs: none (memory: one `SideCells` a face surface, extent and frame for one Boolean's stage). pin-shape: none. forgone: none. solidcore bugs: none.
 ## PF4769 as built (12-16, area-sliver-45-1)
 
 SolidCraft sc-911 G26 [45] past PF4746: the zone piece's cubic moved 6e-6 to 5e-5 farther outside the elliptical
