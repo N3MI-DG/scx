@@ -6728,8 +6728,14 @@ fn blend_after(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
+    // the warnings a refused blend noted go with it: its result is not kept, and a caller that
+    // builds another route names only what that one built (row PF4830)
+    let noted = cx.scratch.owed_mark();
     let done = blend_metered(body, asks, opts, earlier, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
+    if done.is_err() {
+        drop(cx.scratch.take_warnings(noted));
+    }
     done
 }
 

@@ -131723,6 +131723,19 @@ retries: none. sampled: none. slow-downs: per link whose exact section has no ch
 **Tests.** `sc_curved_chamfers.rs::a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section` asserts the one note on the rim with its asked and built sizes. Unit tests `offsets_meet_off_each_face_s_circle`, `a_straight_section_s_chamfer_is_built_at_its_curves_sizes`.
 
 retries: none. sampled: none. slow-downs: one offset-circle meeting (a few dozen flops) per link on an exact section read straight; those links did nothing more before. solidcore bugs: none new (`chamfer-section-straight-fallback`, carried, now named on the result). pin-shape: none. forgone: none.
+## PF4830 as built (12-16, area-chamfer-note-2): the crease roll's straight-read chamfer named; a refused blend's warnings dropped
+
+**The ask.** Two items `PF4823` left: the crease trim's rounds (`crease::section`, a chamfer beside a wall that bends in the section, measured once at the edge's start) read on the straight section silently; and a warning a `blend_metered` route noted stayed on the scratch when that route refused, so a caller that went on to build another route (e.g. `blend_once` answered `Unsupported` and the caller keeps the body) could report a warning on something it did not build.
+
+**The pin.** Says nothing in either place (no warning exists there); nothing to port.
+
+**Built.**
+- `crease::Round::note`: where `chamfer_section::measured` gives `Measure::Exact { curved: None, .. }` in `crease::section`, the round keeps `Exact::note(tol)` (the same tolerance as the trace's). `crease::take` notes the rounds' notes on the scratch only once the trim is built (after its last refusal), and skips an edge the chain's trace already named (`Plan::straight`), so a link is named once. In practice the new names come from chains with no trace (`Overflow::Off`): a traced chain's links are measured by `on_chain` at the same wedge and already named.
+- `insert::blend_after`: takes a mark before `blend_metered` and, where it refuses, drops the warnings noted since (`Scratch::take_warnings`). Owed notes are not touched (a retry's `Owed` stays recorded as before).
+
+**Tests.** None new: no test body reaches the crease trim with an untraced chamfer chain on an exact section read straight, and the refusal-then-other-route path has no case that notes a warning first. Existing `sc_curved_chamfers` (one note on the sphere-ended pin) guards that a built blend keeps its note. Gaps in coord/test-gaps.md.
+
+retries: none. sampled: none. slow-downs: per crease round on an exact section read straight, one offset-circle meeting (a few dozen flops); per `blend_after`, one mark (three lengths). solidcore bugs: none. pin-shape: none. forgone: none.
 
 ## PF2753 as built (12-16): `tangent_along` proves or says no proof, never refutes
 
