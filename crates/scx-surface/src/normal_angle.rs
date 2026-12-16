@@ -111,6 +111,13 @@ impl Surface {
         if stack.is_empty() {
             return Ok(None);
         }
+        // a cone's normals all lie on one circle about its axis (the pin's
+        // `ConeNormalCircle::interval`): the pieces' hull is cut down to it, and stands in for
+        // a hull the pieces do not prove
+        let circle = match self {
+            Self::Cone(c) => cone_circle_interval(c, [lo.y, hi.y], d),
+            _ => None,
+        };
         let (mut lo, mut hi) = (PI, 0.0_f64);
         while let Some((r, depth)) = stack.pop() {
             stop.check().map_err(|_| SurfaceError::Stopped)?;
@@ -123,7 +130,7 @@ impl Surface {
                 Some((a, h)) => {
                     let theta = fmath::atan2(a.cross(d).length(), a.dot(d));
                     if !theta.is_finite() {
-                        return Ok(None);
+                        return Ok(circle);
                     }
                     let up = theta * (1.0 + gamma(8)) + gamma(8) + h;
                     let down = theta * (1.0 - gamma(8)) - gamma(8) - h;
@@ -135,11 +142,19 @@ impl Surface {
                         stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1)));
                     }
                 }
-                None if last => return Ok(None),
+                None if last => return Ok(circle),
                 None => stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1))),
             }
         }
-        Ok(Some([lo.max(0.0), hi.min(PI)]))
+        let hull = [lo.max(0.0), hi.min(PI)];
+        Ok(match circle {
+            // both are proved: their meet (the pin's `intersect_intervals`)
+            Some([a, b]) => {
+                let (lo, hi) = (hull[0].max(a), hull[1].min(b));
+                (lo <= hi).then_some([lo, hi])
+            }
+            None => Some(hull),
+        })
     }
 
     /// Whether the normal `S_u x S_v` is proved nonzero at every point of the surface over
@@ -265,6 +280,33 @@ impl Surface {
             (x, y) => x.or(y),
         }
     }
+}
+
+/// The angles between `d` and the normals `S_u x S_v` of cone `c` over `v` in `vs`, closed
+/// form (the pin's `ConeNormalCircle::interval`, `solidcore-kernel` `query/face_normal_angle.rs`):
+/// on one nappe every normal makes the angle `beta = pi/2 - |a|` with the axis turned toward
+/// it, so from a `d` at `theta` to that axis the normals' angles run from `|theta - beta|` to
+/// `pi - |pi - theta - beta|`, widened by the pin's `gamma(16) pi` for rounding. `None` where
+/// `vs` reaches the apex (no one nappe, or a point with no normal) or a number is not finite.
+fn cone_circle_interval(c: &crate::Cone, vs: [f64; 2], d: Vec3) -> Option<[f64; 2]> {
+    let (r, k) = (c.radius().mm(), c.slope());
+    let [rho0, rho1] = vs.map(|v| r + k * v);
+    // the radius is affine in `v`: one strict sign at both ends keeps the box on one nappe
+    if !(rho0.is_finite() && rho1.is_finite() && rho0 * rho1 > 0.0) {
+        return None;
+    }
+    // `S_u x S_v` is `(s D - k z) cos(a) sign(rho)` ([`crate::Cone::normal`]): its part along
+    // the frame's z is `-sin(a) sign(rho)`, so the normals lean toward `-z sign(a rho)`
+    let a = c.half_angle();
+    let toward = if (a > 0.0) == (rho0 > 0.0) { -1.0 } else { 1.0 };
+    let axis = *c.frame().z() * toward;
+    let theta = fmath::atan2(axis.cross(d).length(), axis.dot(d));
+    let beta = FRAC_PI_2 - a.abs();
+    // the pin's rounding allowance for this bound
+    let roundoff = gamma(16) * PI;
+    let lo = ((theta - beta).abs() - roundoff).max(0.0);
+    let hi = (PI - (PI - (theta + beta)).abs() + roundoff).min(PI);
+    (theta.is_finite() && beta.is_finite()).then_some([lo, hi])
 }
 
 /// The cone of the normal box `n` about its middle (module docs); `None` where it holds a

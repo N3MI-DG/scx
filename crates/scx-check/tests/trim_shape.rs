@@ -13,9 +13,9 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Draft, UseGeom};
-use scx_check::{Finding, Findings, Scope, TrimFault};
+use scx_check::{CheckError, Finding, Findings, Scope, TrimFault};
 use scx_curve::Curve2;
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
@@ -169,4 +169,128 @@ fn a_pcurve_offered_in_place_of_a_use_is_read_as_the_check_reads_it_there() {
     };
     let full = found(&finish(d), Scope::Full);
     assert_eq!(trims(&full), sharp.iter().collect::<Vec<_>>());
+}
+
+/// `b` checked under `scope` and `proofs` with `budget` units, in `scratch`.
+fn checked_in(
+    b: &Brep,
+    scratch: &mut Scratch,
+    scope: Scope,
+    proofs: Proofs,
+    budget: Option<u64>,
+) -> Result<Findings, CheckError> {
+    let doc = Document::with_resolution(b.resolution());
+    let mut settings = Settings::new().with_proofs(proofs);
+    if let Some(limit) = budget {
+        settings = settings.with_budget(limit);
+    }
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, scope)
+}
+
+/// Bodies with NURBS trims (row PF4571's memo): the block's first use as the quadratic with
+/// no bump (it passes) and with the bump (`Sharp`).
+fn nurbs_trimmed() -> Vec<(&'static str, Brep)> {
+    const W: f64 = 2e-5;
+    const H: f64 = 4e-6;
+    let made = |h: f64| {
+        let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+        let f = d.faces().next().unwrap().id();
+        let u = &mut d.face_mut(f).unwrap().loops[0].uses[0];
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            interval,
+        } = &u.geom
+        else {
+            panic!("a block's use is a line");
+        };
+        let trim = bump(l, *interval, W, h);
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(trim)),
+            interval: *interval,
+        };
+        finish(d)
+    };
+    vec![("smooth", made(0.0)), ("bump", made(H))]
+}
+
+const PROOFS: [Proofs; 3] = [Proofs::Prove, Proofs::Defer, Proofs::Sample];
+
+/// The trim readings kept in the scratch give the cold answer, in each proofs mode and under
+/// `Full` and `Feature`, with one scratch across them all, and a second check adds no entry.
+#[test]
+fn a_warm_trim_check_gives_the_cold_answer() {
+    for (what, b) in nurbs_trimmed() {
+        let mut warm = Scratch::default();
+        for scope in [Scope::Full, Scope::Feature] {
+            for proofs in PROOFS {
+                let cold = checked_in(&b, &mut Scratch::default(), scope, proofs, None);
+                let first = checked_in(&b, &mut warm, scope, proofs, None);
+                let kept = warm.len();
+                let again = checked_in(&b, &mut warm, scope, proofs, None);
+                assert_eq!(
+                    warm.len(),
+                    kept,
+                    "{what} {scope:?} {proofs:?}: the second check hits"
+                );
+                assert_eq!(cold, first, "{what} {scope:?} {proofs:?}");
+                assert_eq!(cold, again, "{what} {scope:?} {proofs:?}");
+            }
+        }
+        assert!(!warm.is_empty(), "{what}: nothing kept");
+    }
+}
+
+/// A kept reading charges its recorded work: at every limit the warm check gives the cold
+/// one's answer, running out where the cold one does.
+#[test]
+fn a_warm_trim_check_runs_out_where_the_cold_one_does() {
+    for (what, b) in nurbs_trimmed() {
+        let full = checked_in(
+            &b,
+            &mut Scratch::default(),
+            Scope::Full,
+            Proofs::Sample,
+            None,
+        )
+        .unwrap()
+        .spent
+        .work;
+        let mut warm = Scratch::default();
+        checked_in(&b, &mut warm, Scope::Full, Proofs::Sample, None).unwrap();
+        let step = (full / 40).max(1);
+        for limit in (0..=full).step_by(step as usize).chain([full]) {
+            let cold = checked_in(
+                &b,
+                &mut Scratch::default(),
+                Scope::Full,
+                Proofs::Sample,
+                Some(limit),
+            );
+            let hot = checked_in(&b, &mut warm, Scope::Full, Proofs::Sample, Some(limit));
+            assert_eq!(cold, hot, "{what} limit {limit}");
+        }
+    }
+}
+
+/// A scratch filled by one body gives each other body its cold answer: the bumped block's
+/// readings are kept, then the smooth block (the same faces, one trim another) is checked in
+/// that scratch, and the bumped block again.
+#[test]
+fn a_scratch_filled_by_one_body_gives_another_its_cold_answer() {
+    let bodies = nurbs_trimmed();
+    let mut warm = Scratch::default();
+    checked_in(&bodies[1].1, &mut warm, Scope::Full, Proofs::Sample, None).unwrap();
+    for (what, b) in &bodies {
+        let cold = checked_in(
+            b,
+            &mut Scratch::default(),
+            Scope::Full,
+            Proofs::Sample,
+            None,
+        );
+        let hot = checked_in(b, &mut warm, Scope::Full, Proofs::Sample, None);
+        assert_eq!(cold, hot, "{what}");
+    }
 }

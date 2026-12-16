@@ -436,7 +436,26 @@ fn march_piece(
     };
     let join = (at.to == Toward::Join).then_some(at.vertex);
     let dir = if at.end == 1 { 1.0 } else { -1.0 };
-    if !((limit - at.t) * dir > 0.0) {
+    // row PF2076: a crossing at the run's own end, its seam ball (`Run::seam_cross`): the run
+    // ends there, and the piece is marched on its own spine from the ball's station plane to
+    // the End's plane at the edge's end, parametrized over the edge's last stretch as long as
+    // the seam's foot lies short of that plane (a parametrization only: the spine is the new
+    // pair's centre curve between those planes)
+    let seam = run
+        .seam_cross(at.end)
+        .filter(|c| at.to == Toward::End && c.rail == swap && c.onto == at.onto);
+    let seam_end = seam.is_some();
+    let start = match seam {
+        Some(c) => {
+            let jet = edge_curve.jet::<1>(limit, Approach::Below);
+            let Some(along) = jet.d[0].normalized() else {
+                return Ok(None);
+            };
+            limit - dir * (c.foot - jet.point).dot(along.as_vec()).abs()
+        }
+        None => at.t,
+    };
+    if !((limit - start) * dir > 0.0) {
         return Ok(None);
     }
 
@@ -511,17 +530,18 @@ fn march_piece(
         };
         Spine::from(scx_curve::Curve::Line(line))
     } else if at.to == Toward::End && !free && own.spine().single() != Some(edge_curve) {
-        let side = if dir > 0.0 {
-            Approach::Above
-        } else {
+        // read on the run's side of the crossing where it is the run's own end (row PF2076)
+        let side = if (dir > 0.0) == seam_end {
             Approach::Below
+        } else {
+            Approach::Above
         };
         let from = own.spine().jet::<1>(at.t, side);
         let plane = Some((from.point, from.d[0]));
         let (span, planes) = if dir > 0.0 {
-            ([at.t, limit], [plane, None])
+            ([start, limit], [plane, None])
         } else {
-            ([limit, at.t], [None, plane])
+            ([limit, start], [None, plane])
         };
         match super::open_centre_spine(
             edge_curve,
@@ -531,6 +551,7 @@ fn march_piece(
             before.offsets(),
             None,
             planes,
+            false,
             tol,
             budget,
             stop,
@@ -580,7 +601,7 @@ fn march_piece(
     // leaves along the seam, so the ball touching both there is one ball), within the
     // tolerance and the two stations' bounds
     budget.charge(1)?;
-    let Ok(first) = tracer.blend.station_from(at.t, seeds) else {
+    let Ok(first) = tracer.blend.station_from(start, seeds) else {
         return Ok(None);
     };
     // over a slight crease (row PF2075) the ball is the run's turned onto the new face
@@ -678,13 +699,13 @@ fn march_piece(
     }
     let lo_hi = |stop_at: f64| {
         if dir > 0.0 {
-            [at.t, stop_at]
+            [start, stop_at]
         } else {
-            [stop_at, at.t]
+            [stop_at, start]
         }
     };
     let mut rails = [lo_hi(limit); 2];
-    let mut ends = [[TraceEnd::RunsOut { t: at.t }; 2]; 2];
+    let mut ends = [[TraceEnd::RunsOut { t: start }; 2]; 2];
     for (j, end) in ends.iter_mut().enumerate() {
         if let Some(slot) = end.get_mut(at.end) {
             *slot = match (leg.exits.get(j).copied().flatten(), at.to) {
@@ -755,6 +776,7 @@ fn march_piece(
             radial: [false; 2],
             stations: Vec::new(),
             folds: None,
+            seam_crosses: [None; 2],
         },
         whole: free || gone.is_none(),
         left: gone,

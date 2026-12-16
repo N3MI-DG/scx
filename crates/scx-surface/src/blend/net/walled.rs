@@ -38,8 +38,12 @@
 //! ([`Blend::walled`]): a constant circular round between a plane and an extruded NURBS wall
 //! with a polynomial NURBS spine, where the run lies within the spine's domain. A fit that
 //! is not proved (an offset that folds, too many spans) is refused by name
-//! ([`NetError::Offset`]). Nothing falls back to the Hermite net. The pin returned `None` and
-//! traced the round instead (RD81, RD82); those fallbacks are not ported.
+//! ([`NetError::Offset`]) under the certified fit. The pin builds the walled net whatever
+//! "Certify geometry" says, so the sampled fit routes here too (row PF4609); there a refusal
+//! (the fit, a span not proved) takes the pin's fallback, the traced (Hermite) net, owing
+//! [`Owed::PinRetry`] (RD81). The net keeps its plane foot as the fit gave it
+//! ([`BlendNet::walled_foot`](super::BlendNet::walled_foot)): the pin's plane rail, its
+//! knots once.
 
 use std::sync::Arc;
 
@@ -51,8 +55,8 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
 use scx_nurbs::bezier::{bezier_spans, elevate};
+use scx_nurbs::{KnotVector, NurbsCurve};
 
 use super::square::ExtrusionRound;
 use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, station};
@@ -164,10 +168,14 @@ impl Blend {
         let form = Curve::Nurbs(w.spine.clone())
             .nurbs_form(along)
             .map_err(NetError::Offset)?;
-        let apex = form
-            .curve
-            .embed(foot.knot_vector())
-            .map_err(|_| NetError::Refused)?;
+        // the spine on the fit's knots: embedded where its knot vector lies in theirs, else
+        // (a profile smoother at its joints than its knots say, as a fitted profile kept in
+        // Bézier form is) by its pieces' blossoms, as the pin's `profile_on_knots` reads it;
+        // either way each span's apex row is bounded against the spine's own piece below
+        let apex = match form.curve.embed(foot.knot_vector()) {
+            Ok(apex) => apex,
+            Err(_) => on_knots(&form.curve, foot.knot_vector()).ok_or(NetError::Refused)?,
+        };
         let by = w.sq.normal() * (a * r);
         let wall: Vec<[f64; 3]> = apex
             .points()
@@ -221,8 +229,63 @@ impl Blend {
         )?;
         // the fit's refit took the pin's second budget, or kept its dense fit (RD80)
         net.owed = fit.owed.filter(|o| *o == Owed::PinRetry);
+        // the plane foot as the fit gave it, compact: the pin's plane rail
+        net.foot = super::Foot(Some(foot));
         Ok(Some(net))
     }
+}
+
+/// The polynomial curve `c` on the knot vector `to` (clamped on its domain, of a degree at
+/// least its own) by the blossoms of its Bézier pieces raised to `to`'s degree, each control
+/// point the blossom at `degree` consecutive knots of `to` (the pin's `profile_on_knots`).
+/// Exact up to rounding where `c` lies in the spline space of `to` (a curve smoother at its
+/// knots than its knot vector holds it), a curve near it otherwise: the caller bounds it.
+/// `None` for knots that leave `c`'s pieces, or a degree `to` cannot hold.
+fn on_knots(c: &NurbsCurve<3>, to: &KnotVector) -> Option<NurbsCurve<3>> {
+    let (p, q) = (to.degree(), c.degree());
+    let rise = p.checked_sub(q)?;
+    let ends: Vec<f64> = c.knot_vector().breakpoints().map(|(u, _)| u).collect();
+    let pieces = bezier_spans(c)?
+        .iter()
+        .zip(ends.iter().zip(ends.iter().skip(1)))
+        .map(|(span, (&a, &b))| {
+            let pts: Vec<[f64; 3]> = span.iter().map(|&(x, _)| x).collect();
+            Some((a, b, elevate(&pts, rise).ok()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if pieces.len() + 1 != ends.len() {
+        return None;
+    }
+    let k = to.knots();
+    let n = k.len().checked_sub(p + 1)?;
+    let mut points = Vec::with_capacity(n);
+    for i in 0..n {
+        let args = k.get(i + 1..=i + p)?;
+        // a span of some length among those the point's basis function covers
+        let (a, b) = (i..=i + p)
+            .filter_map(|l| Some((*k.get(l)?, *k.get(l + 1)?)))
+            .find(|(a, b)| b > a)?;
+        let mid = 0.5 * (a + b);
+        let (pa, pb, cps) = pieces.iter().find(|pc| pc.0 <= mid && mid <= pc.1)?;
+        points.push(blossom(cps, *pa, *pb, args));
+    }
+    NurbsCurve::new(to.clone(), points, None).ok()
+}
+
+/// The blossom of the Bézier `c` on `[a, b]` at the arguments `u` (as many as its degree).
+fn blossom(c: &[[f64; 3]], a: f64, b: f64, u: &[f64]) -> [f64; 3] {
+    let mut cur = c.to_vec();
+    for &uk in u {
+        let s = (uk - a) / (b - a);
+        cur = cur
+            .iter()
+            .zip(cur.iter().skip(1))
+            .map(|(&[px, py, pz], &[qx, qy, qz])| {
+                [px + s * (qx - px), py + s * (qy - py), pz + s * (qz - pz)]
+            })
+            .collect();
+    }
+    cur.first().copied().unwrap_or([f64::NAN; 3])
 }
 
 impl Walled {

@@ -274,12 +274,30 @@ pub(crate) fn leaves_read(
         out.read.clone_from(&closed.leaves);
         return Ok(out);
     }
+    // row PF2076: where rail `j` ends at a seam ball: its march ran out there, or (its exits
+    // read by samples under `Proofs::Sample`, [`crate::trace`]'s ExitSamples site) it is read
+    // leaving its face across a boundary at the ball's own station, the seam the ball's foot
+    // lies on, as the pin classifies a rail's end point on the edge it lies on
+    let at_ball = |j: usize, end: usize| {
+        let c = run.seam_cross(end).filter(|c| c.rail == j)?;
+        let t = *run.rails().get(j).and_then(|r| r.get(end))?;
+        let at = match run.ends().get(j).and_then(|e| e.get(end))? {
+            TraceEnd::RunsOut { .. } => true,
+            TraceEnd::Boundary { bracket: [a, b] } => a.min(*b) <= t && t <= a.max(*b),
+            _ => false,
+        };
+        at.then_some((c, t))
+    };
     for (j, ends) in run.ends().iter().enumerate() {
         for (end, e) in ends.iter().enumerate() {
             if bridged.get(end).copied().unwrap_or(false) {
                 continue;
             }
             if let TraceEnd::Boundary { bracket } = e {
+                // the boundary read at a seam ball is the ball's crossing, below
+                if at_ball(j, end).is_some() {
+                    continue;
+                }
                 stop.check()?;
                 match leave(body, run, j, end, *bracket, seams, budget, stop) {
                     Ok(l) => out.read.push(l),
@@ -293,6 +311,34 @@ pub(crate) fn leaves_read(
                 }
             }
         }
+    }
+    // row PF2076: a run that ends at a seam ball has its rail's crossing of the seam there,
+    // proved with the ball (the rail's foot on the seam, tangent to the face across)
+    for end in 0..2 {
+        let Some((c, t)) = run.seam_cross(end).and_then(|c| at_ball(c.rail, end)) else {
+            continue;
+        };
+        if bridged.get(end).copied().unwrap_or(false)
+            || out.read.iter().any(|l| l.rail == c.rail && l.end == end)
+        {
+            continue;
+        }
+        out.read.push(Leave {
+            rail: c.rail,
+            end,
+            t: [t, t],
+            point: c.foot,
+            bound: c.bound,
+            edge: c.seam,
+            at: c.at,
+            on_edge: c.foot,
+            gap: 0.0,
+            onto: c.onto,
+            vertex: None,
+            smooth: true,
+            slight: false,
+            owed: None,
+        });
     }
     Ok(out)
 }

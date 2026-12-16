@@ -31,18 +31,29 @@
 //! [`Owed::TrimShape`](scx_num::cert::Owed::TrimShape) as the trims' is), which only passes
 //! readings over, never fails one.
 //!
+//! **The memo** (row PF4571, the pin's `check_memo::edge_clean`). A scan is kept in the
+//! caller's scratch under the bytes of everything it reads but the knees' answers: the curve's
+//! record, the piece's ends, what the edge says of them, the resolution and the proofs. A kept
+//! scan is read only within the edge's share (it might run out in a smaller one) and only when
+//! each knee it asked, asked again of this edge, answers as it did; its recorded work is
+//! charged and its sampled mark replays, so a warm check's answer and spending are a cold
+//! one's. The `every` reading (the cusp heal's) is not kept.
+//!
 //! **Work.** The edges share what is left of the budget as the gaps do (74 R6): one unit per
 //! piece a property search looks at. Only NURBS edges are read, so a body of lines, arcs and
 //! procedural curves costs what it did.
 
+use core::convert::Infallible;
 use std::sync::Arc;
 
+use scx_brep::op::{Memo, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
 use scx_curve::{Curve, EndSupport, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsCurve;
+use scx_record::{Record, Writer};
 
 use crate::error::CheckError;
 use crate::findings::{Finding, ShapeOpen, Undecided};
@@ -58,20 +69,23 @@ use crate::trims::{bounds_plane, faces_tangent};
 /// [`Found::unchecked`] owing `Owed::SampledCurveMinimum`.
 pub(crate) fn run(
     body: &Brep,
+    scratch: &mut Scratch,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    run_on(body, None, false, proofs, knees, budget, stop)
+    run_on(body, scratch, None, false, proofs, knees, budget, stop)
 }
 
 /// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
 /// finding ([`ShapeCheck::failures_in`]: one per run for tests 12 and 14, one a test under
 /// [`Proofs::Sample`]), not only the first
 /// (`crate::shapes`, the cusp heal's reading).
+#[expect(clippy::too_many_arguments, reason = "the check's inputs, each read")]
 pub(crate) fn run_on(
     body: &Brep,
+    scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
     every: bool,
     proofs: Proofs,
@@ -158,29 +172,79 @@ pub(crate) fn run_on(
         // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
         // crossing's own knee is passed over (PF2147); asked only of a failure, and the knees
         // kept are those of the failures the check passed over (it may ask of a run's reading
-        // first, row PF4158)
-        let mut asked = Vec::new();
-        let mut pass = |test: ShapeTest, at: f64| match knee_at(edge, test, at) {
-            Some(k) => {
-                asked.push((test, at, k));
-                true
-            }
-            None => false,
-        };
-        let verdict = check
-            .run_passing_in(proofs, &mut pass, &mut sub, stop)
-            .settle_with(|m| out.unchecked.push((id, m.site().owed())))
-            .map(|(verdict, passed)| {
-                if verdict == ShapeVerdict::Passes {
-                    knees.extend(passed.iter().filter_map(|&(test, at)| {
-                        asked
-                            .iter()
-                            .find(|&&(t, a, _)| (t, a) == (test, at))
-                            .map(|&(_, _, k)| k)
-                    }));
+        // first, row PF4158). The scan reads nothing of the edge but the curve, its ends, the
+        // resolution, the proofs and these answers, so a kept scan whose answers are asked
+        // again and match is the scan (module docs, the memo).
+        let key = kept_bits(curve, [lo, hi], check.ends, res.zone().mm(), proofs);
+        let mut miss = None;
+        let mut kept = None;
+        if let Some(bits) = key {
+            match scratch.memo::<Vec<u8>, Scan>(bits_key(&bits), bits) {
+                // a kept scan within this share is this share's scan; past it the scan
+                // may run out here, so it is run
+                Memo::Hit(hit) if hit.work() <= share => {
+                    let work = hit.work();
+                    let Ok(scan) = hit.charge(|_| Ok::<(), Infallible>(()));
+                    if scan
+                        .asks
+                        .iter()
+                        .all(|&(test, at, k)| same(knee_at(edge, test, at), k))
+                    {
+                        kept = Some((scan, work));
+                    }
                 }
-                verdict
-            });
+                Memo::Hit(_) => {}
+                Memo::Miss(m) => miss = Some(m),
+            }
+        }
+        let (verdict, asked) = if let Some((scan, work)) = kept {
+            if let Some(m) = scan.mark {
+                out.unchecked.push((id, m.site().owed()));
+            }
+            sub = Budget::new(share);
+            sub.record(work);
+            let asked: Vec<(ShapeTest, f64, Knee)> = scan
+                .asks
+                .iter()
+                .filter_map(|&(test, at, k)| k.map(|k| (test, at, Knee { edge: id, ..k })))
+                .collect();
+            (Ok((scan.verdict, scan.passed)), asked)
+        } else {
+            let mut asks = Vec::new();
+            let mut pass = |test: ShapeTest, at: f64| {
+                let k = knee_at(edge, test, at);
+                asks.push((test, at, k));
+                k.is_some()
+            };
+            let decision = check.run_passing_in(proofs, &mut pass, &mut sub, stop);
+            let mark = decision.mark();
+            let scanned = decision.settle_with(|m| out.unchecked.push((id, m.site().owed())));
+            if let (Some(miss), Ok((verdict, passed))) = (miss, &scanned) {
+                let scan = Scan {
+                    verdict: *verdict,
+                    passed: passed.clone(),
+                    mark,
+                    asks: asks.clone(),
+                };
+                miss.keep(scratch, scan, sub.used());
+            }
+            let asked = asks
+                .into_iter()
+                .filter_map(|(test, at, k)| k.map(|k| (test, at, k)))
+                .collect();
+            (scanned, asked)
+        };
+        let verdict = verdict.map(|(verdict, passed)| {
+            if verdict == ShapeVerdict::Passes {
+                knees.extend(passed.iter().filter_map(|&(test, at)| {
+                    asked
+                        .iter()
+                        .find(|&&(t, a, _)| (t, a) == (test, at))
+                        .map(|&(_, _, k)| k)
+                }));
+            }
+            verdict
+        });
         match verdict {
             Ok(ShapeVerdict::Passes) => {}
             Ok(ShapeVerdict::Fails { test, at }) => {
@@ -206,6 +270,61 @@ pub(crate) fn run_on(
         budget.record(sub.used().min(share));
     }
     Ok(out)
+}
+
+/// A kept scan of one edge's curve (module docs, the memo): the verdict, the failures passed
+/// over, the sampled arm's mark if it ran, and each knee asked with its answer.
+#[derive(Clone)]
+struct Scan {
+    verdict: ShapeVerdict,
+    passed: Vec<(ShapeTest, f64)>,
+    mark: Option<Mark>,
+    asks: Vec<(ShapeTest, f64, Option<Knee>)>,
+}
+
+impl Weigh for Scan {
+    fn heap_bytes(&self) -> usize {
+        self.passed.capacity() * size_of::<(ShapeTest, f64)>()
+            + self.asks.capacity() * size_of::<(ShapeTest, f64, Option<Knee>)>()
+    }
+}
+
+/// Everything a scan reads but the knees' answers: the curve's record, the piece's ends, what
+/// the edge says of them, the resolution and the proofs. `None` when the curve has no record.
+fn kept_bits(
+    curve: &NurbsCurve<3>,
+    piece: [f64; 2],
+    ends: [EndSupport; 2],
+    res: f64,
+    proofs: Proofs,
+) -> Option<Vec<u8>> {
+    let mut w = Writer::new();
+    curve.put(&mut w).ok()?;
+    let mut bits = w.finish();
+    for x in [piece[0], piece[1], res] {
+        bits.extend(x.to_bits().to_le_bytes());
+    }
+    bits.extend(ends.map(|e| match e {
+        EndSupport::Free => 0u8,
+        EndSupport::FacesTangent => 1,
+        EndSupport::BoundsPlane => 2,
+    }));
+    // the mode as its place in `Proofs::ALL`: the key only tells the modes apart, so the scan
+    // keeps asking its own forks which arm runs (site-lint L3)
+    let mode = Proofs::ALL.iter().position(|&p| p == proofs);
+    bits.push(mode.and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
+    Some(bits)
+}
+
+/// Whether a knee asked again answers as the kept one did (the edge's id aside).
+fn same(now: Option<Knee>, kept: Option<Knee>) -> bool {
+    match (now, kept) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            (a.face, a.at, a.reading, a.radius) == (b.face, b.at, b.reading, b.radius)
+        }
+        _ => false,
+    }
 }
 
 /// The true knee ([`crate::knee`]) a test 14 failure of `edge`'s curve at `at` is, if it is

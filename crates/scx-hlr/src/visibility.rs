@@ -206,11 +206,106 @@ pub enum Pending {
 /// all fall there lies along that boundary.
 const PROBES: u32 = 63;
 
+/// The point of a crossing inside a meet's brackets `a` (on the image `ca`) and `b` (on
+/// `cb`): the pin's Newton refinement of a crossing on the exact projected curves (solidcore
+/// hlr `refine`), started from the brackets' middles. The meet's certificate already holds
+/// the crossing inside both brackets (each up to the scene's resolution wide); the
+/// refinement only places it inside them, as the pin places its cuts, rather than at their
+/// middles. Kept when it converges inside both brackets; else the middles, as before (the
+/// pin keeps its linear estimate when the curves are tangent or the iteration leaves them).
+/// An image that is no line or conic arc, or a bracket that is one parameter, is not
+/// refined.
+fn refined_meet(ca: &Curve2, a: [f64; 2], cb: &Curve2, b: [f64; 2]) -> (f64, f64) {
+    let middle = (0.5 * (a[0] + a[1]), 0.5 * (b[0] + b[1]));
+    if a[0] >= a[1] && b[0] >= b[1] {
+        return middle;
+    }
+    let (mut s, mut t) = middle;
+    // the pin's iteration count and its stopping and singular tests
+    for _ in 0..30 {
+        let (Some((p, dp)), Some((q, dq))) = (image_jet(ca, s), image_jet(cb, t)) else {
+            return middle;
+        };
+        let f = [p[0] - q[0], p[1] - q[1]];
+        // [dp, -dq] [ds, dt]^T = -f
+        let det = dp[0] * (-dq[1]) - (-dq[0]) * dp[1];
+        if det.abs()
+            <= 1e-14 * (1.0 + dp[0].abs() + dp[1].abs()) * (1.0 + dq[0].abs() + dq[1].abs())
+        {
+            return middle;
+        }
+        let ds = (-f[0] * (-dq[1]) - (-dq[0]) * (-f[1])) / det;
+        let dt = (dp[0] * (-f[1]) - (-f[0]) * dp[1]) / det;
+        s += ds;
+        t += dt;
+        if ds.abs() + dt.abs() <= 1e-15 * (1.0 + s.abs() + t.abs()) {
+            break;
+        }
+    }
+    let inside = |x: f64, r: [f64; 2]| x.is_finite() && x >= r[0] && x <= r[1];
+    if inside(s, a) && inside(t, b) {
+        (s, t)
+    } else {
+        middle
+    }
+}
+
+/// The point at `s` of an image that is a line or a conic arc (a rational quadratic
+/// Bézier), and its derivative there, as `[x, y]`; `None` for any other image.
+fn image_jet(c: &Curve2, s: f64) -> Option<([f64; 2], [f64; 2])> {
+    match *c {
+        Curve2::Line { start, end } => Some((
+            [
+                start.x + s * (end.x - start.x),
+                start.y + s * (end.y - start.y),
+            ],
+            [end.x - start.x, end.y - start.y],
+        )),
+        Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } => {
+            let r = 1.0 - s;
+            let (b0, b1, b2) = (r * r, 2.0 * s * r * weight, s * s);
+            let (d0, d1, d2) = (-2.0 * r, 2.0 * weight * (1.0 - 2.0 * s), 2.0 * s);
+            let w = b0 + b1 + b2;
+            let dw = d0 + d1 + d2;
+            if w.is_nan() || w <= 0.0 {
+                return None;
+            }
+            let n = [
+                b0 * start.x + b1 * apex.x + b2 * end.x,
+                b0 * start.y + b1 * apex.y + b2 * end.y,
+            ];
+            let dn = [
+                d0 * start.x + d1 * apex.x + d2 * end.x,
+                d0 * start.y + d1 * apex.y + d2 * end.y,
+            ];
+            let p = [n[0] / w, n[1] / w];
+            Some((p, [(dn[0] - p[0] * dw) / w, (dn[1] - p[1] * dw) / w]))
+        }
+        _ => None,
+    }
+}
+
 /// Whether an edge with a curve between the faces `around` (one per use) is drawn: all but
-/// the edges between faces of one surface (seams among them).
+/// the edges between faces of one surface (seams among them). Faces of one plane are the
+/// exception: an edge between them (an authored split of a flat face) is drawn, as the pin
+/// draws it (solidcore hlr's edge kinds: two planes are never one analytic surface there, so
+/// the edge is a tangent edge, not a seam; the caller's tangent-edge rule decides whether it
+/// shows).
 pub(crate) fn drawn_between(around: &[Face<'_>]) -> bool {
-    !matches!(around, [first, rest @ ..]
-        if !rest.is_empty() && rest.iter().all(|f| f.surface() == first.surface()))
+    match around {
+        [first, rest @ ..]
+            if !rest.is_empty() && rest.iter().all(|f| f.surface() == first.surface()) =>
+        {
+            matches!(first.surface(), Surface::Plane(_))
+                && rest.iter().any(|f| f.id() != first.id())
+        }
+        _ => true,
+    }
 }
 
 impl Scene<'_> {
@@ -1406,7 +1501,13 @@ impl<'a> Work<'a, '_> {
                         {
                             continue;
                         }
-                        let ta = ma.t(0.5 * (m.a[0] + m.a[1]));
+                        // a chord stands for its spline only within its sag: refined on exact images only
+                        let (sa, sb) = if pa.sag + pb.sag > 0.0 {
+                            (0.5 * (m.a[0] + m.a[1]), 0.5 * (m.b[0] + m.b[1]))
+                        } else {
+                            refined_meet(&pa.image, m.a, &pb.image, m.b)
+                        };
+                        let ta = ma.t(sa);
                         list.push(Crossed {
                             ti: ta,
                             ki,
@@ -1415,7 +1516,7 @@ impl<'a> Work<'a, '_> {
                             si: shared.map(|_| 0.5 * (m.a[0] + m.a[1])),
                             ca: (!ia.holds_exact(ma.t(m.a[0]), ma.t(m.a[1]), pad)).then_some(ta),
                             cb: (!ib.holds_exact(mb.t(m.b[0]), mb.t(m.b[1]), pad))
-                                .then(|| mb.t(0.5 * (m.b[0] + m.b[1]))),
+                                .then(|| mb.t(sb)),
                         });
                     }
                     for o in &found.overlaps {

@@ -51,6 +51,7 @@ owed_kinds! {
     CrestMarch = 52, "crest_march", "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge", pending;
     FacesJoint = 54, "faces_joint", "solidcore::blend::foot_blend::FootBlend::of_faces", pending;
     TrimShape = 56, "trim_shape", "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with", pending;
+    SeamRatesSampled = 58, "seam_rates_sampled", "crates/kernel-solidcore/src/continuity.rs::station", pending;
     SpineFrame = 60, "spine_frame", "solidcore::nurbs::srf_adv::p4::create_b_vectors", pending;
     FootRamp = 62, "foot_ramp", "solidcore::blend::foot_blend::FootBlend::prove_law", pending;
     RailMeetings = 100, "rail_meetings", "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails", pending;

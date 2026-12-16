@@ -23,8 +23,8 @@ use scx_planar::{Segment, Sense};
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chain, chamfer, cut, edge_at, edges_at, extrude_in, extrude_xy, frame, mm, p2, polygon,
-    rect, refused, revolve_in, round, round_chain, sound, union, vol, with_cx,
+    block, chain, chamfer, circle, cut, edge_at, edges_at, extrude_in, extrude_xy, frame, mm, p2,
+    polygon, rect, refused, revolve_in, round, round_chain, sound, union, vol, with_cx,
 };
 
 /// The size a too-large refusal names.
@@ -621,4 +621,45 @@ fn the_rib_s_foot_edges_are_chains_of_their_own() {
     let rib = rib_on_plate(1.0);
     let e = edge_at(&rib, [1.0, 0.0, 0.0]);
     assert_eq!(chain(&rib, &[e]), vec![e]);
+}
+
+/// What the round of radius `r` adds at the foot of a round boss of radius `boss` and height
+/// `h`: [`edge_contact_section`]'s section (or the ordinary round's, `r <= h`) revolved about
+/// the boss's axis, by the midpoint rule in `x` from the wall.
+fn boss_foot_round_added(r: f64, h: f64, boss: f64) -> f64 {
+    let c = if r > h {
+        (r * r - (r - h) * (r - h)).sqrt()
+    } else {
+        r
+    };
+    let n = 400_000;
+    (0..n)
+        .map(|i| {
+            let x = c * (f64::from(i) + 0.5) / f64::from(n);
+            2.0 * PI * (boss + x) * (r - (r * r - (c - x) * (c - x)).sqrt())
+        })
+        .sum::<f64>()
+        * c
+        / f64::from(n)
+}
+
+/// `blend_fit.rs::shallow_circle_boss_refuses_a_round_above_its_height` (SolidCraft gate 911
+/// G1, row `PF4599`): a boss of radius 4 and 0.3 high on a 20 x 20 x 2 plate, its foot rounded
+/// with its tangent chain. The pin refuses 0.6 naming 0.29. scx builds it as the rib's
+/// edge-contact round above (the circle tangent to the floor through the wall's top edge),
+/// revolved round the boss: a valid solid at that volume, continuous with the ordinary round at
+/// 0.29 and 0.3. SolidCraft's expectation of a refusal is the test's, not scx's.
+#[test]
+fn a_round_boss_foot_round_above_its_height_is_the_edge_contact_round() {
+    let plate = extrude_xy(rect([-10.0, -10.0], [10.0, 10.0]), vec![], 0.0, 2.0);
+    let boss = extrude_xy(circle([0.0, 0.0], 4.0), vec![], 2.0, 2.3);
+    let b = union(&plate, &boss);
+    let before = vol(&b);
+    for r in [0.29, 0.3, 0.6] {
+        let out = round_chain(&b, &[[4.0, 0.0, 2.0]], r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        sound(&format!("boss foot {r}"), &out);
+        let want = boss_foot_round_added(r, 0.3, 4.0);
+        let added = vol(&out) - before;
+        assert!((added - want).abs() < 1e-7, "{r}: added {added} vs {want}");
+    }
 }

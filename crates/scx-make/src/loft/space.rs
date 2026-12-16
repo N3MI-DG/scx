@@ -421,6 +421,23 @@ fn held(
                 }
             } else {
                 let hit = space_hit(r, on, c, reach.within, budget, stop)?;
+                // A rail that passes no nearer a section in space than the reach does not
+                // reach it (the pin's `rail_curve_hit` finding no meeting: "a guide rail does
+                // not reach section"), not a crossing off it: such a section has no plane to
+                // cross.
+                if hit
+                    .foot
+                    .distance
+                    .partial_cmp(&reach.within)
+                    .is_none_or(core::cmp::Ordering::is_gt)
+                {
+                    return Err(refused(LoftRefusal::RailCrossing {
+                        rail,
+                        at: WireAt::Section(section),
+                        fault: RailFault::Short,
+                    })
+                    .into());
+                }
                 let met = Met::once(hit.t);
                 (hit, met)
             };
