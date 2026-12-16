@@ -133209,3 +133209,15 @@ with the ring met a gap that did not close (`GapDoesNotClose`) in `Work::edge`, 
   `a_piece_goes_on_at_both_ends_where_others_start_there`,
   `a_run_leaving_and_reaching_its_ends_against_the_old_edge_is_the_other_arc`.
 - **Sampled:** none new (the -0.25/-0.29 results owe PF4886's PinRetry).
+- **Cost** (instructions:u, op only (op run less operand build), best of 3, one pinned core; scx from the probe's dev
+  profile with debug assertions on, about a third high; pin 22d4cd3e4c release). Before, all three were refusals.
+
+  | case | scx Sample | scx Prove | pin |
+  | --- | --- | --- | --- |
+  | seam pin with ring -0.2 | 173.1G | 64.2G | 45.1G |
+  | seam pin with ring -0.25 (retry) | 113.4G | 175.0G | 92.7G |
+  | seam pin with ring -0.29 (retry) | 112.6G | 172.3G | 94.3G |
+
+  Sample at -0.2 is 3.8x the pin, Prove at -0.25/-0.29 about 1.9x. The profile (Sample, -0.2) is the traced
+  section's interval boxes against its surfaces (`Arcs::cos_sin_at`, `direction_series`, `interval::point_times`,
+  `zeros::root1`), as PF4886 found; the new candidate test and restart are not visible in it.
