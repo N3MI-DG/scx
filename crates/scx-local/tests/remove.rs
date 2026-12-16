@@ -389,3 +389,104 @@ fn a_solid_no_removed_face_bounds_stays() {
     assert_eq!(class(out), Class::Mixed);
     assert!(rel(volume_of(out), 1000.0) < 1e-12);
 }
+
+/// SolidCraft's `a_free_edge_across_the_contour_is_refused_with_its_cause` (PF4910): the ball
+/// of radius 6 about the origin on the boss of radius 5 from z = -20 to 0, united, with every
+/// face but the ball's taken away (SolidCraft's copy of the sphere face as a sheet). The
+/// sheet's rim is the circle z = -sqrt 11, r = 5, now a free edge: no face lies across it.
+/// The front contour, the circle of radius 6 in y = 0, crosses it at (+-5, 0, -sqrt 11), and
+/// there nothing says which way the faces go on, so `outline_cuts` refuses as `OneSided`
+/// naming a rim edge (the pin's "a rim edge without exactly one face across it"), never the
+/// whole turn as if the contour lay on the faces all round. scx's ball face also keeps the
+/// collapsed edge at its pole (0, 0, 6), which the face uses once, so it is on the rim too.
+#[test]
+fn a_sphere_face_taken_out_as_a_sheet_refuses_its_contour_at_the_free_rim() {
+    use scx_bodyq::{BodyqError, BodyqRefusal, outline_cuts, rim_edges};
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+    let ball = scx_make::sphere(&plain(), mm(6.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let boss = cylinder(
+        &Frame::new(
+            Point3::new(0.0, 0.0, -20.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(5.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let solid = with_cx(|cx| {
+        scx_boolean::boolean(&ball, &boss, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let on_ball = |b: &Brep| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let kept = on_ball(&solid);
+    assert!(!kept.is_empty());
+    let rest: Vec<FaceId> = solid
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !kept.contains(f))
+        .collect();
+    let sheet = with_cx(|cx| remove_faces(&solid, &rest, cx))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(class(&sheet), Class::Sheet);
+    let faces = on_ball(&sheet);
+    let rim = rim_edges(&sheet, &faces).unwrap();
+    // The rim is the free circle z = -sqrt 11 and the collapsed edge at the pole (0, 0, 6)
+    // the ball's face keeps; each is used by the one face of the sheet.
+    let low = 11.0_f64.sqrt();
+    let pole = Point3::new(0.0, 0.0, 6.0);
+    let (mut circle, mut poles) = (Vec::new(), Vec::new());
+    for &id in &rim {
+        let e = sheet.edge(id).unwrap();
+        let (a, b) = (e.start().point(), e.end().point());
+        assert_eq!(e.fins().len(), 1, "{id:?} is a free edge");
+        if (a.z + low).abs() < 1e-9 && (b.z + low).abs() < 1e-9 {
+            circle.push(id);
+        } else if (a - pole).length() < 1e-9 && (b - pole).length() < 1e-9 {
+            poles.push(id);
+        } else {
+            panic!("{id:?} from {a:?} to {b:?} is neither the rim circle nor the pole");
+        }
+    }
+    assert!(!circle.is_empty(), "the free circle is on the rim: {rim:?}");
+    assert!(poles.len() <= 1, "{rim:?}");
+    let front = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let contour = Curve::Circle(Circle::new(front, mm(6.0), Sense::Forward).unwrap());
+    let got = outline_cuts(
+        &sheet,
+        &faces,
+        &contour,
+        &Extent1d::new(0.0, core::f64::consts::TAU).unwrap(),
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(&got, Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })) if rim.contains(edge)),
+        "{got:?}"
+    );
+}
