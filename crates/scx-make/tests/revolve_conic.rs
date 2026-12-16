@@ -199,3 +199,78 @@ fn a_bezier_with_an_inner_control_point_on_the_axis_is_refused() {
         "{e:?}"
     );
 }
+
+/// A cubic revolved a whole turn about the axis it starts and ends on (a lemon), seen square
+/// to the axis: its silhouettes are the profile itself turned into the two half-planes that
+/// face the view sideways, exactly (PF4602; the pin's square-to-axis `rev_silhouette`, which
+/// SolidCraft's whole-body projection reads as two splines). Each is a spline whose control
+/// points are the profile's at its radii in that half-plane, its weights none or equal, and
+/// it is whole on the face. Seen along the profile's own plane's normal one of them is the
+/// seam's meridian itself; seen at a slant to that plane neither is.
+#[test]
+fn a_revolved_cubic_seen_square_to_its_axis_has_its_profile_turned_as_silhouettes() {
+    use scx_hlr::{Exactness, OnFace, SilhouetteCurve, View, silhouettes};
+    let pts = [[0.0, 0.0], [15.0, 20.0], [15.0, 40.0], [0.0, 60.0]];
+    let r = region(vec![
+        Segment::cubic(p(pts[0]), p(pts[1]), p(pts[2]), p(pts[3])),
+        Segment::line(p(pts[3]), p(pts[0])),
+    ]);
+    for frame in frames() {
+        let doc = Document::default();
+        let m = revolve(&r, &frame, Turn::Full, &mut PlainCx::new().cx(&doc)).unwrap();
+        let (fx, axis, fz) = (frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec());
+        for d in [fz, (fz + fx * 0.75).normalized().unwrap().as_vec()] {
+            let side = axis.cross(d);
+            let view = View::along(d).unwrap();
+            let found = silhouettes(&m.body, &view, &mut PlainCx::new().cx(&doc)).unwrap();
+            assert!(found.unsupported.is_empty(), "{:?}", found.unsupported);
+            assert_eq!(found.curves.len(), 2, "{found:?}");
+            let mut sides = Vec::new();
+            for s in &found.curves {
+                assert_eq!(s.accuracy, Exactness::Exact);
+                let SilhouetteCurve::Spline(c) = &s.curve else {
+                    panic!("not a spline: {:?}", s.curve);
+                };
+                let dom = c.domain();
+                let OnFace::Proved(on) = &s.on_face else {
+                    panic!("undecided: {:?}", s.on_face);
+                };
+                assert!(
+                    on.len() == 1
+                        && (on[0].min() - dom.min()).abs() <= 1e-9
+                        && (on[0].max() - dom.max()).abs() <= 1e-9,
+                    "{on:?} of {dom:?}"
+                );
+                if let Some(w) = c.weights() {
+                    assert!(w.iter().all(|&x| (x - w[0]).abs() <= 1e-15 * w[0]), "{w:?}");
+                }
+                let mut got: Vec<Q> = c
+                    .points()
+                    .iter()
+                    .map(|&q| {
+                        let rel = Point3::from_array(q) - frame.origin();
+                        assert!(
+                            rel.dot(d).abs() <= 1e-9,
+                            "{rel:?} off the plane square to the view"
+                        );
+                        [rel.dot(side), rel.dot(axis)]
+                    })
+                    .collect();
+                if got[0][1] > got[got.len() - 1][1] {
+                    got.reverse();
+                }
+                let sign = if got[1][0] > 0.0 { 1.0 } else { -1.0 };
+                sides.push(sign);
+                assert_eq!(got.len(), pts.len(), "{got:?}");
+                for (g, w) in got.iter().zip(pts) {
+                    assert!(
+                        (g[0] - sign * w[0]).abs() <= 1e-9 && (g[1] - w[1]).abs() <= 1e-9,
+                        "{got:?}"
+                    );
+                }
+            }
+            sides.sort_by(f64::total_cmp);
+            assert_eq!(sides, [-1.0, 1.0]);
+        }
+    }
+}

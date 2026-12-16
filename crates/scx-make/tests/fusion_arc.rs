@@ -32,7 +32,7 @@ use std::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_make::{RevolveOptions, Turn, revolve_with};
+use scx_make::{Turn, revolve_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -89,15 +89,9 @@ fn half() -> Vec<Segment> {
 fn revolved(segs: Vec<Segment>, frame: &Frame, turn: Turn) -> Brep {
     let d = Document::default();
     let r = Region::new(segs, vec![], d.resolution()).unwrap();
-    revolve_with(
-        &r,
-        frame,
-        turn,
-        RevolveOptions { join_arcs: false },
-        &mut PlainCx::new().cx(&d),
-    )
-    .unwrap()
-    .body
+    revolve_joined(&r, &[], frame, turn, &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body
 }
 
 /// The frame at `o` whose y is the weld's normal (+z) and whose x is `x`.

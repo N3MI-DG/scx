@@ -129884,3 +129884,47 @@ Tests: `quadric::tests::best_is_where_three_planes_meet_and_none_below_rank_thre
 - Test: `scx-bodyq/tests/pick_by_points.rs` `a_pick_at_a_cone_s_apex_takes_the_seam_not_the_collapsed_edge` (default rule and the blend rule).
 - Cost: one filter over the candidate row per pick; no retry, nothing sampled.
 - G15 findings that are not kernel gaps: the arc-corner fillet volumes (removed 67.0503 by exact volume on both kernels, to 1e-9) differ only in mesh volume; the grazing cut at diameter 15.10 builds a closed valid body on scx (846.063 mm3, between the 15.09 and 15.11 volumes, which match the pin's to 1e-12) where the pin's check reports a curve cusp; the hole-callout start-face check reads its ray side from a mesh triangle (adapter).
+
+## PF4602 slice 1 as built (12-15, area-sc911-sketch-1): sketch projection keeps the pin's exact kinds
+
+**Causes.** Gate 911 group G4: nine SolidCraft sketch-projection tests got splines or lines where the pin gives conics, arcs or exact splines. Two kernel causes:
+
+- A circle's stretch at a slant (whole-body projection, tilted plane). `read_in_plane` reads it as one rational quadratic spline with double inner knots, as the pin's `planar_curves_within` does. The pin's outline tidy (`ops::outline::tidy_stretch`) then cuts that spline into its conic spans (`eval::outline::pieces::conic_spans`) before `round_conics` makes arcs of the circular ones. scx had no such cut: the ledger judged `conic_spans` not-needed (DC-27) because `scx_hlr::outline` images are exact conics, but SolidCraft's outline reads edge stretches through `read_in_plane`, not through those images.
+- A revolved spline seen square to its axis. The pin charts a free-form patch that is a revolution as one (`hlr.rs`, `revolution(1e-9)`), and `Rev::silhouette`'s square-to-axis arm gives the profile turned onto the outline, exactly. scx traced such a net's silhouette, and gave a procedural revolution none (`Why::Freeform`), so SolidCraft fell back to the mesh (lines).
+
+**Port.** `scx_planar::tidy::conic_spans`: a degree-2 spline with clamped ends, double inner knots and positive end weights, as its `Segment::conic` spans, the pin's weight cap kept; `None` otherwise. `scx_hlr`: `Run::turned` (freeform.rs), reached before tracing, for a procedural revolution or a net that `net_revolution` reads within 1e-9 mm, square to the axis within 4 ulps (the pin's test). Each meridian turned to the radial `±(axis × d)` is a `SilhouetteCurve::Spline` (control points turned, weights and knots kept), `Exactness::Exact`, trimmed by its line of constant turn in uv through the traced curve's uv trim (now `trim_uv`); the turn is read by inverting three points, which must agree with the curve's own parameter.
+
+**Adapter.** coord/swap-time-solidcraft.md "sc-911 G4": `tidied()` calls `conic_spans` for stretches; `plane_silhouettes` projects `SilhouetteCurve::Spline` exactly; `join_bezier_pieces` joins with `scx_make::loft::joined_pieces` (the pin's widths that keep the speed; cause of test 133, no scx change).
+
+Tests: `tidy::tests::a_rational_spline_with_double_knots_is_its_conic_spans`, `edge_projection::a_tilted_circles_stretch_is_its_conic_spans`, `revolve_conic::a_revolved_cubic_seen_square_to_its_axis_has_its_profile_turned_as_silhouettes`.
+- retries: none.
+- slow-downs: a revolution's face seen square to its axis now does three inversions instead of a trace (less work); a procedural revolution that had no silhouette now has two exact ones. Other faces: one `net_revolution` read per NURBS face before tracing (one pass over the net, nothing fitted).
+- sampled: none.
+- pin-shape: none.
+- solidcore bugs: none.
+
+## PF4602 slice 2 as built (12-16, area-sc911-sketch-2-2): an ellipse turn seamed off 0, Bézier chains
+
+**Causes.** Two more causes behind the G4 tests in gate 911:
+
+- [121] A drafted cylinder's top rim came to the sketch as a closed rational spline, not one ellipse. The edge is a `Curve::Ellipse` over `[2.1838963267948968, 8.467081633974484]`. That length is `TAU` plus one ulp, and `project_full_ellipse` asked for `TAU` exactly. The pin reads such an edge whole from its closed NURBS form over the same interval (`full_ellipse_projection`, the arm with a form). Its arm without a form asks for an exact `TAU`.
+- [136]/[137] A revolved fit spline's outline has one exact Bézier silhouette per face. The pin joins them back into one spline per side (`nurbs::bezier_chain::chains`, then doc `joined_cubic_runs`). scx had no `chains`.
+
+**Port.** `scx_planar::project_full_ellipse` takes as one turn an extent whose length is `TAU` within two ulps of its larger end, the rounding of `[a, a + TAU]`. `scx_nurbs::bezier_chain::chains` is the pin's function, whole: ends within `tol`, tangents within `1 - 5e-13` of opposite, never round a corner. Both pin tests are ported.
+
+**Still open.**
+- [136]/[137]: `scx_hlr` outline stretches refuse the edges of a NURBS face (`OutlineUndecided::Face { why: Freeform }`). The pin samples any face (32 steps, 60 bisections). This is PF4680, staffed separately.
+- [143] and [133]: adapter (coord/swap-time-solidcraft.md "sc-911 G4").
+
+Tests: `edge_projection::a_whole_ellipse_keeps_its_image_and_a_partial_one_its_spline` (extended: the seamed turn, and one a nanoradian short), and `bezier_chain` (2).
+- retries: none.
+- slow-downs: none. The turn check is two float operations.
+- sampled: none.
+- pin-shape: none.
+- solidcore bugs: none.
+## KS-57 slice 3 as built (12-16, area-sc911-ks57-3): the revolve's arc joining as separate entries (PF4679)
+
+- `RevolveOptions { join_arcs }` was the bool mode flag the 12-16 idiom ruling removed from the extrusion. It is gone, with `revolve_with`. The entries are now: `revolve` (no joins, runs of arcs of one circle joined: the pin's Revolve feature, `join_profile_arcs`, unchanged), `revolve_joined` (profile joins, each arc its own wall: the pin's `Brep::revolve`, which SolidCraft's revolve calls) and `revolve_arcs_joined` (profile joins and arc runs joined). Internally the plan takes the extrusion's `Arcs` (`Join`, `AsGiven`). `revolve_sheet`, `revolve_open` and the swept bends keep joining, as before.
+- `revolve_joined` changes meaning: it used to take the options; callers that passed the default now call `revolve_arcs_joined`. The adapter's `route/profiles.rs` `revolve_curves` calls `revolve_joined` without the options (swap-time doc, sc-911 G6).
+- Tests: scx-make `revolve_options` (both entries on a circle of arcs: walls, check, Pappus volume, `revolve` the same body as `revolve_arcs_joined`), `revolve_runs` (`joins_nothing` takes the entry), `fusion_arc`; scx-weld `fusion_cap`; scx-blend `pot_handle_round` (calls `revolve`, the same body).
+- Cost: no op change (the same plan, the flag now an enum). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none. forgone: none.
