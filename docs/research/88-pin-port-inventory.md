@@ -130664,3 +130664,25 @@ Test: `display_plan::a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam` (bo
 - `scx_bodyq::cylinder_edge_projection` now reads an elliptic arc on a cylinder face too; a line and a circle keep their own reading. Beyond the pin: an analytic elliptic rim on a cylinder (a slanted planar cut) seen along the axis now also reads as its circle's arc, where the pin's ops returns None for its `Curve::Ellipse`; the image is the same exact circle.
 - Test: scx-blend `sc_corner_rounds::where_two_rounds_meet_is_read_as_the_arc_of_the_round_seen_along` (the meeting edge is an ellipse, not parallel to the front view, read R2 about (2, 8), a quarter turn).
 - sampled: none. retries: none. slow-downs: none (one `matches!` arm; the certificate now runs on an ellipse rim only when a drawing asks). solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4741 as built (12-16, area-move-blendsolve-2): a turn's deeper round cut by a torus side face, marched
+
+A sweep of convex turns on curved walls (torus(20, rt) cut by the plane z = h and the cylinder of radius rc about
+(cx, 0), the top's torus arc rounded 2 and its cylinder arc 2 or 1.5; rt 8, 10; h 3, 6; cx 12, 18; rc 22, 26): the pin
+(a10f65bfd5) builds 28 of the 32, and scx refused 20 of those `blend_corner_solve`, the two side rails apart by
+0.25 to 2.5. In every one the shallower round stands on the torus wall. `turn::runs_on` took a plane or a quadric side
+face (PF1172) and returned no turn for any other, in both orders. The pin's `calc_fillet_int_side_face` marches every
+side face. `runs_on` now marches any curved side face (`Cut::Marched`, `corner::side_march`, the existing sampled site
+`Owed::SideFaceTurn`): one route, no new tag. All 28 build under Prove and Sample at the pin's removed volume (to
+1e-11); the 4 the pin refuses are still refused (8 3 12 26 `blend_unrolled` where the pin names the body beyond the
+sheet; 8 6 12 26 `blend_too_large` / `blend_loop` where the pin says too large at 0.698).
+
+- PF4742 (closed, not a kernel defect): for rt 10, cx 12, rc 22 the input pinches (the cylinder touches the torus's
+  inner equator at (-10, 0, 0)); the round keeps that one `VertexNotManifold`, as the input has it. The pin calls both
+  valid: docs/12 `check-passes-non-manifold-vertex`.
+- PF4758: under Prove, 3 builds (8 6 18 22 r 2/2, 10 6 18 22 r 2/2 and 2/1.5) leave the two rounds' faces' crossing at
+  the shared rails' end on the top plane undecided (`SsiRefused` Unresolved, 5e-6 to 8e-6 across); no finding.
+
+Test: `crates/scx-blend/tests/curved_wall_turn.rs` (the pin's volumes per case, the Full check against the input's).
+Sampled: `turn.rs` `Cut::Marched` -> `Owed::SideFaceTurn` (the 20 new turns). Solidcore bugs: the pinch above (existing
+entry). Ledger: `calc_fillet_int_side_face_with_context_and_error_info` stays `replaced`.
