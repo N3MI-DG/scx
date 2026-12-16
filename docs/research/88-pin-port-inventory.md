@@ -132013,3 +132013,64 @@ row PF4839 (X).
 - Tests: + `knife_tip_loop::the_round_at_3_does_not_depend_on_the_seam_s_quarter_turn` (four seams at r 3, against `opened_volume`). None removed.
 - `foot_past_a_pole` doc (band_cut.rs): past a cone's apex the parameters run onto the other nappe, a sheet the face never reaches, not back over the face.
 - sampled: none. retries: none new (note: the chain-wedge seed with its own-wedge reseed in `first_solved` is an existing retry-like path, seen on the seam-0 builds). solidcore bugs: none. pin-shape: none.
+
+## PF2792 as built (12-16, area-sweep-planar-1): a NURBS piece in a plane that holds the sweep is plane strips
+
+- **Row.** PF2792 (tier P, from PF2694): `curve_sweep::sweep` sent a NURBS piece (and a
+  parabola's or hyperbola's exact form) lying in a plane that holds the sweep direction to
+  `extruded`. `Extrusion::new` reads no flat case for a NURBS generator, so it built the
+  extrusion, folded where the curve's tangent runs along the sweep (`S_u x S_v = 0` on that
+  ruling, the normal turning over across it). Still so on main a57d32bc.
+- **The pin.** `geom::curve_sweep::extruded_rows` translates every such piece's Bezier along
+  the sweep, so it writes the same folded patch, and Split Face (SolidCraft's
+  `kernel-solidcore` `curves3d_tool` + `split_faces_with_map`) hands it to SMLib. On a block
+  top `[0, 40] x [0, 30]` at `z = 20` split by a Bezier in `y = 15` swept along `+z`, the pin
+  halves the top (600 and 600, SMLib Valid) for a cubic folding twice inside the top
+  (control `(x, z)`: `(-5, 10)`, `(70, 25)`, `(-30, 30)`, `(45, 35)`), a monotone cubic and a
+  quadratic folding outside it. Its only test of its own here is the no-area refusal (all
+  control points on a line along the sweep).
+- **Route.** Decided up front from the net (`nurbs_piece`): `flat_across` finds the plane
+  holding the sweep that every control point of the piece's net over its span lies in (within
+  16 roundings of the net's size, the extrusion's flat bound), and `fold_strips` writes one
+  chord's `line_strip` per part on which the run across, `g = C.w`, is monotone. On each
+  Bezier span `g' ` has the sign of `N' W - N W'` (exact Bernstein products of the net's
+  runs across and weights); its roots (`bernstein_roots`) and the knots (a C0 net may turn
+  back there) part the span, and consecutive pieces running the same way join into one
+  part. A piece of no run across (within the PF2694 no-area band) is left out and joins the
+  next part its way. An end part running across no more than the resolution's zone and no
+  more than its neighbour past the same fold is left out, PF2810's rule for conics (merged
+  while this was built): its band lies inside the neighbour's. Not isolated roots (a tangent along the sweep where the curve does not
+  turn back, roots closer than the finder resolves) are a typed `SweepUnsupported::Folds`.
+  A net on a line along the sweep is refused `AlongSweep`, the pin's `extruded_rows` test
+  (main built its extrusion of no area). Same point set as the pin's patch, unfolded; same
+  exactness argument as PF2694's conics. The pin's folded patch is not ported: the row
+  forbids it, and a split along it needs SMLib's handling of a degenerate ruling.
+- **Truth.** Rational form of the PF2694 arc gives the conic route's strips to 1e-12; a cubic's
+  folds at its closed-form roots `1/2 -+ sqrt(17500)/700`; a parabola folds at its vertex;
+  a degree-1 zigzag turns back at its knots and a tent joins its two spans; the rational
+  form of an arc 1e-3 rad past a fold drops the thin end as the arc route does. Block/sheet
+  splits halve the sheet (600/600, Full clean), as the pin.
+- **Tests.** scx-boolean `curve_sweep::tests`: `a_flat_spline_is_strips_between_its_folds`,
+  `a_flat_arcs_rational_form_sweeps_as_the_arc`, `a_flat_parabola_folds_at_its_vertex`,
+  `a_flat_polyline_turns_back_at_its_knots`, `the_nurbs_plane_route_is_the_flat_bound`,
+  `a_nurbs_along_the_sweep_is_refused`, `a_flat_spline_a_hair_past_a_fold_drops_the_thin_end`. scx-make `split_strip`:
+  `a_flat_spline_folding_inside_the_sheet_halves_it`,
+  `random_flat_spline_splits_build_or_refuse_by_name` (300 random flat cubics, at up to 54
+  degrees within the plane: built halves or whole, or refused by name; none a defect). No
+  pin tests to port beyond the no-area refusal (ported). No tests removed.
+- **Main before this** (same probe, `y = 15`, sweep `+z`): every case extruded. Two folds
+  inside the top: built, but the Full check finds 1 defect and 2 undecided (the folded
+  rulings). Monotone cubic and a quadratic folding outside the top: built clean.
+- **Costs** (release, one core, `instructions:u` best of 3, op = run minus a
+  load-only run; the pin's op includes SolidCraft's Split Face wrapper and SMLib):
+
+  | case | pin | main before | this branch |
+  |---|---|---|---|
+  | two folds inside | 119.2M | 753.9M (check fails) | 2.70M |
+  | monotone | 48.0M | 3.17M | 1.91M |
+  | quadratic, fold outside | 53.9M | 52.2M | 2.20M |
+  | non-flat cubic (`z = 0` plane, extruded either way) | n/a | 98.05M | 98.06M (+2.4k, the `flat_across` read) |
+
+- retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
+  none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
+  none. forgone: none.
