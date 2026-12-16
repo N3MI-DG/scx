@@ -130591,3 +130591,51 @@ Test: `display_plan::a_sphere_caps_display_mesh_reaches_its_tip_on_the_seam` (bo
 0.01, but a bound read to 1e-4 came out 0.010063 over 0.009966; a reading over the chord is now taken again at 1e-8.
 - retries: none. slow-downs: as above. sampled: none (seeds only; Prove still refines to its proved bound).
   pin-shape: none. solidcore bugs: none. forgone: none (route A set aside on correctness, not for the pin's route).
+
+
+## PF4669 slice 1 as built (12-16, area-sc911-loft-2): the Boolean's face copy reads analytics as the pin's does
+
+**What failed.** SolidCraft gate 911, group G7, `loft_intersect_that_trims_one_edge_changes_the_body`: the loft of r 45 at z -1 and r 33 at z 11 intersected with the cylinder r 35 h 10 should count one cone face. The volume was right; scx kept the loft's wall as its net.
+
+**Cause.** The pin's loft also keeps the net (a probe of the pin: rational spline wall and two planes). Its Boolean's merge copies each kept face through `copy_face_surface` -> `BSplineSurface::copy_and_add_analytics`, which reads a net as a plane, cone, sphere, surface of revolution or extrusion and takes it where the parameterisation agrees. scx's Boolean had no such copy; `scx_boolean::reading` reads nets only for stage 4's intersections.
+
+**Port (route A, coordinator ruling).** `scx_boolean::analytics::add`, called in `build::selected` after the shells are made and before the uses are ended at one uv. Each NURBS face of the result whose net has a kind's structure, as the pin's recognisers read it first, is read by `recognize_kinds` over the net's domain within the zone (no owed side). The structures are:
+- a bilinear rectangle (square at the corners within 1e-4 degrees) is a plane;
+- a rational net of degree 1 on two rows one way and 2 the other is a cone or cylinder;
+- a rational net of degree 2 both ways is a sphere.
+
+A cone or cylinder is turned about its axis so its seam runs through the net's first corner, where the net's seam is. The loops are written again on the analytic surface (`Draft::fitted_loops`: exact pcurves where they exist, else a fit). A fit that is not proved, or that raises an edge, leaves the face on its net. That choice is made before the face changes, so nothing is retried.
+
+**Differs from the pin.**
+- scx's analytic kinds hold no net, so the pcurves are written again rather than kept.
+- Surfaces of revolution and extrusion are not read back from a net. scx writes those as procedural surfaces from their definitions.
+- `copy_face_surface`'s guards for a sphere or revolution (singular sides, `assert_valid`) have no twin.
+- The plane test reads only bilinear patches. The pin's test also takes a flat net of higher degree whose parameterisation is affine.
+
+**`scx_boolean::reading` stays.** It reads the operands' nets for stage 4's intersections, before any face is kept. The pin reads those nets when they are made, not in the Boolean, so the face copy cannot stand in for it. A Boolean's result now carries its analytics to the next operation, so that read is needed only for nets that came from a maker.
+
+**Census (server-side, probe not committed).**
+- t_booleans: 412 faces written (359 planes, 33 cylinders, 20 cones). No count line changed, and the Full-check summaries are equal with and without the copy.
+- t_fillets: 12 faces written (9 cones, 3 planes). No count line changed, Full-check summaries equal.
+- Tests changed by the copy (slice 2, each with its derivation in the test): scx-boolean `nurbs::a_closed_nets_seam_stays_where_its_faces_are_joined`; scx-make `flat_nurbs_beside_plane` (4 tests, the rectangle patch is its plane); scx-make `seam_turn`: 4 closed-B-spline-wall tests (#19691) still fail and are left for a ruling. Their notch Boolean now writes the exact rational cylinder net as a cylinder, as the pin does, and `seam_room`/`turn_seam` then refuse the notched rim with `SeamShape`. The rim arcs are NURBS circles, not circles about the axis. The tests are named below; they are not changed.
+
+## PF4669 slice 2 as built (12-16, sc911-loft-3): the seam turn carries a rim kept as a NURBS circle
+
+**Why.** Once the Boolean writes a net as its cylinder, cone or sphere (slice 1), the face's edges stay as the Boolean copied them: the pin's merge copies an edge's curve as it is (`merge_edge`, `Curve::copy`), so a loft's or a closed net's rims are rational NURBS circles on an analytic face. scx's seam turn (`seam_room`, `turn_seam`) carried only `Curve::Circle` rims, so it refused those faces with `SeamShape`; the four #19691 closed-wall tests of `seam_turn` hit it after their notch or hole Boolean.
+
+**The pin's route.** The pin's `turn_seam` (topology/brep/seam_turn.rs) is generic: the seam edges are deleted, the surface turned, `complete_merged_face_seam` splits every edge the new seam crosses (a rim of any curve kind), and `delete_topological_vertex_joining` joins the two edges a G1 vertex the old seam left now holds. A NURBS rim is split and joined like any other.
+
+**Port (coordinator ruling, option a).** In scx's turn, in scx shape:
+- `seam::circle_about` reads a rim as a circle about the axis: a `Circle` as before, or a NURBS curve with positive weights whose control points stand within the reach of one plane square to the axis (the curve lies in that slab, and on the face's surface of revolution, whose section by such a plane is circles about the axis; its start gives the radius). `about_axis` and `partner` use it; two arcs of a broken rim are partners where both are circles or both NURBS, on one height and radius.
+- `seam::nurbs_rim_moved`: a closed NURBS rim is turned rigidly about the axis with its vertex (the pin's split at the new seam and join at the old, done at once: the same point set, started at the turned vertex). An arc of a broken rim is cut back to the turned vertex where it lies on it, or run on along its partner's piece from the old vertex to it (`NurbsCurve::split`, `joined`, the joint a knot of full multiplicity): the pin's split and join of the two arcs. The new place is found by `nurbs_at`, the certified inversion (`Curve::invert_within`) under a fixed work bound.
+- `lift`: a seam end on a feature lands on a NURBS arc by the same inversion; a ruling kept as the net's straight iso line (degree 1, two points, equal weights) is a ruling (`lift::straight`, `at_height`).
+- The turn back restores the records (Plain plan) or joins the lifted arc with the exact writer, as before.
+
+**Census, unit suites (with and without slice 1's copy; scx-blend, scx-boolean, scx-make).** Every test the copy changed, and what it now asserts:
+- scx-make `flat_nurbs_beside_plane` (4 tests): the rectangle patch is its plane (slice 1's own commit).
+- scx-make `seam_turn`, the four closed-B-spline-wall tests (#19691): three pass unchanged with the port above. `a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back` with the notch at 0 (alone or with one at 180) now gets the room an analytic cylinder notched alike gets (the r 10 `notched` body, checked in the test, the gap equal within 1e-4 of a turn, the margins being the zone in mm on radii 5 and 10): `Clear`, the seam in the middle third of the notch, the floor's two arcs a broken rim. The notch at +-3 degrees still lifts and turns back. The extruded twins still cover the spline route.
+- scx-boolean `nurbs::a_closed_nets_seam_stays_where_its_faces_are_joined`: the half's two wall pieces, now on one periodic cylinder, merge across the seam when the merge across operand edges is asked (one face; 9 faces; volume 125 pi + 4 unchanged). By default they stay apart, as the pin keeps them.
+- scx-blend `roll_end_off_face`, the two tests on a floor round written as NURBS: 9 faces, not the analytic twin's 8, with two of them on the radius-20 cylinder; the volume is the pin's to 1e-6 and the body is Full clean. The blend's Boolean reads the floor's net as its cylinder, framed at the net's seam. A piece of the floor cut from the net before that read is still a net when the merge runs, so its surface is not equal to the survivor's and it stays a face of its own. The pin's analytic keeps its net, so its merge may join them (main builds the case with 8 faces): a step from the pin, owed by row PF4713 (tier P). The merge would have to write the net piece's loops on the survivor's uv, which is more than a local change in `one_surface`.
+- The unit suites changed nowhere else. The predecessor's difftest census (t_booleans, t_fillets) is in slice 1's section.
+
+**Cost (pin-cost, server-side, one core).** booleans/1140 (the hollow loft cut in half and joined, nets kept): sample 4.314 -> 4.319 Ginstr (+0.1 %), prove 17.710 -> 17.714 Ginstr (+0.02 %); the pin's op 8.47 Ginstr. booleans/13 (planes only): 0.005 Ginstr on both trees (pin 0.029). The read is a structure test per kept NURBS face and a recognition only where that test passes. The prove-mode ratio (2.09x the pin) was the same before this work.
