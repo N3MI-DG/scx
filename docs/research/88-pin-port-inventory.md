@@ -133947,3 +133947,39 @@ Brett 12-16 (decision D2, withdrawn for this row): users expect one arc where tw
 - SolidCraft [131]: the vertex the test wants is where the junction's slit (not an operand of the flat's union) meets the arc. The flat's DXF now splits its outline at the slits' ends (adapter, swap-time doc "sc-911 G1"), green on the fork.
 - Tests: `arc_joins.rs` re-expected to one arc (4 cases, renamed `..._is_one_arc` / `..._is_one_circle`); `region_boolean::a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline`, `region_sources::an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse`, `region_sources::the_pins_two_half_circles_read_back_as_one_circle_naming_both_halves`, `fold_pieces::a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse` back to their pre-PF4628 answers. The sweep bend cut (PF4794) names a joined piece's wall on each profile segment it lies on.
 - sampled: none. retries: none. pin-shape: none.
+
+## PF4970 as built (12-16, area-chorded-bool-2 slice 1): a line's foreign vertex moves onto it
+
+The three 128 x 120 / 0.003 cases left by PF4874: at 8 places a chord line of one drawing straddles the other's joint of
+a cubic and a chord line (the joint 1.1e-5 to 1.8e-5 from the line), and the two lines run along each other past it.
+PF4840 drew the line through the joint; the chord from the line's end to the joint then lay within xsect of the other's
+cubic (1.4e-5 at most) though the line does not (2.2e-5), and the sliver under the line was glued. The pin
+(`test_and_split_two_edges`) splits the line where the vertex lies within its tolerance and keeps the line as the split
+edges' curve. Note: `a AND b` cannot see these slivers (its hole boundary is the ellipse there whether or not they are
+glued); `a OR b` and `a - b` can. The earlier draft (area-chorded-bool-1-2) built `a AND b` and `a OR b` but its
+`a OR b` lost the 8 caps (about 1e-6 each) and its `a - b` had 112 pieces.
+
+Built in scx-planar:
+- `boolean.rs` `read_lines` (new) and `chord_cuts`: a vertex of the other's line read onto a line past the zone
+  (within xsect, one curve as before) is cut at its foot on the line, and the vertex moves to that foot in the other
+  operand (`chorded_region`, both segments at the vertex; arcs' and conics' vertices stay). The reading line keeps its
+  geometry; where both lines read each other's vertex, they share the piece between the two feet.
+- `boolean.rs` `ring`: a piece on a chord of a chorded curve (`Kept::chord`) joins only pieces on the same curves; two
+  chords of different curves and a line between them no longer merge into one straight segment when their vertices lie
+  within the zone of one line (that merge hid the runs from the exact restore).
+- `profiles.rs` `moved_ends`: a run restored exact to its curve's own end, next to a plain segment that starts at the
+  moved vertex (within xsect), is carried there over a short part (`Lead`, as `glue_vertices` carries runs).
+
+| case (sag 2.2e-5) | main | branch | pin | truth (quadrature) |
+|---|---|---|---|---|
+| 128 x 120 / 0.003 `a - b` | Undecided | 120, 1.004504e-4 | Status(1001) | 120, 1.013686e-4 |
+| 128 x 120 / 0.003 `a` less `a AND b` | Undecided | 1.014106e-4 | 1.018318e-4 | 1.013686e-4 |
+| 128 x 120 / 0.003 `a OR b` less `b` | Undecided | 9.997451e-5 | 1.002940e-4 | 1.013686e-4 |
+
+Sweep (105 cases): only these 3 change outcome; 51 built cases move area by up to 1.5e-5 (of 11371.68; ellipse-only
+11371.68146928), from the `ring` change restoring chords that were left straight. Not yet checked against the pin per
+case. Costs: not measured.
+
+Rebased on PF4958 (area-chorded-bool-3): `ring` joins by shape (PF4958) except where either piece is a chord of a
+chorded curve, which joins only a piece on the same curves. `Group::curves` / `Kept::curves` are back, filled only in
+a chorded boolean (`arrange`'s `curves` flag); an exact boolean builds no curve lists, as on main.
