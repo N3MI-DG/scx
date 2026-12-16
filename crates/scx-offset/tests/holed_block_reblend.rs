@@ -17,7 +17,7 @@
 use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::stored_supports;
 use scx_mass::{RelAccuracy, volume};
@@ -105,10 +105,10 @@ fn vol(b: &Brep) -> f64 {
 
 /// The rounds collapse (the wall 2 passes their radius 1), so the shell drops them: every
 /// edge of a dropped round to a face that stays must be tangent, the blend rounds along the
-/// hole's cubic wall too. The rim round at the cubic's end rolls between the cap 9 and the
-/// vertical round 11, whose net its blend reads as a NURBS support: its rail to round 11 is
-/// tangent by that definition (row PF3022), and the drop reads it so.
-/// The fitted net itself makes 2.67e-8 to 2.71e-8 rad with round 11 there (at the edge's
+/// hole's cubic wall too. The rim round at the cubic's (10, 10) end rolls between the bottom
+/// cap and the vertical round there, whose net its blend reads as a NURBS support: its rail to
+/// that round is tangent by that definition (row PF3022), and the drop reads it so.
+/// The fitted net itself makes 2.67e-8 to 2.71e-8 rad with that round there (at the edge's
 /// parameter -0.953125), past the drop's 1e-8, so a proof on the nets refutes it (before
 /// PF3022 nothing was dropped and the shell fell back to re-blending face 14, refused as a
 /// chain); a tighter enclosure of the net does not move that (row PF2475).
@@ -136,21 +136,36 @@ fn the_rounded_holed_block_shells_inward_by_2() {
         let r = with_cx(|cx| scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap());
         assert!(r.is_clean(), "{proofs:?}: {r:?}");
     }
-    // the rim round at the cubic's end is a round by its stored definition, between the cap 9
-    // and round 11 (on its net) (row PF3022); its number follows the order the blend makes
-    // the rim's rounds in, which follows the rim edges' directions, so it is found by its
-    // supports
+    // the rim round at the cubic's (10, 10) end is a round by its stored definition, between
+    // the bottom cap and the vertical round there (on its net) (row PF3022); the faces'
+    // numbers follow the order the extrusion and the blend make them in, so all three are
+    // found by geometry
+    let bottom = b
+        .faces()
+        .find(|f| !mids(&b, f.id()).is_empty() && mids(&b, f.id()).iter().all(|m| m.z.abs() < 1e-9))
+        .unwrap()
+        .id();
+    let verticals: Vec<_> = b
+        .faces()
+        .filter(|f| {
+            stored_supports(&b, f.id()).is_some()
+                && mids(&b, f.id())
+                    .iter()
+                    .all(|m| (m.x - 10.0).abs() < 0.5 && (m.y - 10.0).abs() < 0.5)
+        })
+        .collect();
+    assert_eq!(verticals.len(), 1);
+    let f11 = verticals[0];
     let rounds: Vec<_> = b
         .faces()
         .filter(|f| {
             stored_supports(&b, f.id())
-                .is_some_and(|s| s.into_iter().map(scx_brep::FaceId::raw).eq([9, 11]))
+                .is_some_and(|s| s.len() == 2 && s.contains(&bottom) && s.contains(&f11.id()))
         })
         .collect();
     assert_eq!(rounds.len(), 1);
     let round = rounds[0];
-    // its rail to round 11: the edge both use
-    let f11 = b.faces().find(|f| f.id().raw() == 11).unwrap();
+    // its rail to the vertical round: the edge both use
     let rails: Vec<_> = round
         .uses()
         .map(|u| u.record().edge)
@@ -167,4 +182,18 @@ fn the_rounded_holed_block_shells_inward_by_2() {
         }
         t => panic!("{t:?}"),
     }
+}
+
+/// The midpoints of `face`'s edges.
+fn mids(b: &Brep, face: scx_brep::FaceId) -> Vec<Point3> {
+    b.face(face)
+        .unwrap()
+        .uses()
+        .filter_map(|u| {
+            let EdgeShape::Curve { curve, interval } = b.edge(u.record().edge)?.shape() else {
+                return None;
+            };
+            Some(curve.point(interval.mid()))
+        })
+        .collect()
 }
