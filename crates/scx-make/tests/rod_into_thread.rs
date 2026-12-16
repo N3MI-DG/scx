@@ -1143,9 +1143,11 @@ fn a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims() {
 /// check-clean, in every frame below, each `9e-7` under the volume here: the pin's own
 /// volume accuracy). `checks` asks a Full-clean check as well (PF4519: the sections crossing
 /// the rim stretch at its touch arrive along the touch's null direction, not the stretch's
-/// tangent, and no longer hook out along the normal there). Not the contract: the rod less
-/// the thread has a pcurve joint past the uv tolerance (`UvGap`) in every frame and mode,
-/// as before PF4519 (PF4544).
+/// tangent, and no longer hook out along the normal there); `Checks::All` asks the contract
+/// too. PF4544: the rod's end circle, split at a vertex on the thread's wall, reads both
+/// pieces' rim pcurves through one map (the rod's centre carried onto the rim's), so the
+/// pieces meet in uv there as the pin's do; before, each piece read its angle at its own
+/// start and the joint opened `1.3e-6` in uv.
 fn rim_top_moved_down_builds(angle: f64, o: [f64; 3], proofs: Proofs, checks: Checks) {
     let all = [
         (BooleanOp::Union, true),
@@ -1169,10 +1171,13 @@ fn rim_top_moved_down_builds(angle: f64, o: [f64; 3], proofs: Proofs, checks: Ch
 /// [`rim_top_moved_down_builds`] in the plain frame, sampled.
 #[test]
 fn a_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
-    rim_top_moved_down_builds(0.0, [0.0; 3], Proofs::Sample, Checks::Full);
+    rim_top_moved_down_builds(0.0, [0.0; 3], Proofs::Sample, Checks::All);
 }
 
-/// [`rim_top_moved_down_builds`] turned `0.7` rad and moved by `(3, -2, 1)`, sampled.
+/// [`rim_top_moved_down_builds`] turned `0.7` rad and moved by `(3, -2, 1)`, sampled. Not
+/// the contract: here the rod's end circle is one edge between two section edges on the
+/// thread's wall, and its centred rim pcurve ends `1.3e-6` in uv from theirs at both
+/// vertices, where the pin's meet (PF4595).
 #[test]
 fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
     rim_top_moved_down_builds(0.7, [3.0, -2.0, 1.0], Proofs::Sample, Checks::Full);
@@ -1187,38 +1192,39 @@ fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() 
     rim_top_moved_down_builds(0.7, [3.0, -2.0, 1.0], Proofs::Prove, Checks::None);
 }
 
-/// PF4514: [`rim_top_moved_down_builds`] in the plain frame, proved, Full clean. The rim
+/// PF4514: [`rim_top_moved_down_builds`] in the plain frame, proved, Full clean and the
+/// contract (PF4544). The rim
 /// stretch's deep branch from the touch refits (its sampled record owes
 /// `Owed::TangentContact`, a pending class Prove runs softened); before PF4519 its refit
 /// failed on the hooked end and the pair was refused `Uncertified`.
 #[test]
 fn a_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() {
-    rim_top_moved_down_builds(0.0, [0.0; 3], Proofs::Prove, Checks::Full);
+    rim_top_moved_down_builds(0.0, [0.0; 3], Proofs::Prove, Checks::All);
 }
 
 /// PF4514: [`rim_top_moved_down_builds`] moved by `(1000, -700, 300)`, proved, Full clean.
 #[test]
 fn a_far_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() {
-    rim_top_moved_down_builds(0.0, [1000.0, -700.0, 300.0], Proofs::Prove, Checks::Full);
+    rim_top_moved_down_builds(0.0, [1000.0, -700.0, 300.0], Proofs::Prove, Checks::All);
 }
 
 /// PF4514: [`rim_top_moved_down_builds`] turned `2.1` rad and moved by `(800, 500, -900)`,
 /// proved, Full clean.
 #[test]
 fn a_far_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() {
-    rim_top_moved_down_builds(2.1, [800.0, 500.0, -900.0], Proofs::Prove, Checks::Full);
+    rim_top_moved_down_builds(2.1, [800.0, 500.0, -900.0], Proofs::Prove, Checks::All);
 }
 
 /// [`rim_top_moved_down_builds`] moved by `(1000, -700, 300)`, sampled.
 #[test]
 fn a_far_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
-    rim_top_moved_down_builds(0.0, [1000.0, -700.0, 300.0], Proofs::Sample, Checks::Full);
+    rim_top_moved_down_builds(0.0, [1000.0, -700.0, 300.0], Proofs::Sample, Checks::All);
 }
 
 /// [`rim_top_moved_down_builds`] turned `2.1` rad and moved by `(800, 500, -900)`, sampled.
 #[test]
 fn a_far_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_sampled() {
-    rim_top_moved_down_builds(2.1, [800.0, 500.0, -900.0], Proofs::Sample, Checks::Full);
+    rim_top_moved_down_builds(2.1, [800.0, 500.0, -900.0], Proofs::Sample, Checks::All);
 }
 
 /// PF3593: the rod moved `1e-7` across along `x` ([`SEAMS`]' second), both bodies moved by
