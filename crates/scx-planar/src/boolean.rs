@@ -324,7 +324,10 @@ fn arrange_boolean(
         let mut source = 0;
         // Each operand's even chord ends, which the other's curves are also cut at where
         // they pass within the zone of one (PF4070).
-        let (ends_a, ends_b) = (ChordEnds::of(a), ChordEnds::of(b));
+        let (ends_a, ends_b) = (
+            ChordEnds::of(a, res.zone().mm()),
+            ChordEnds::of(b, res.zone().mm()),
+        );
         let mut one =
             |rs: &[&Region], other: &ChordEnds| -> Result<Vec<Region>, RegionBooleanError> {
                 rs.iter()
@@ -564,19 +567,29 @@ struct Chording<'a> {
     cut_from: &'a mut Vec<u32>,
 }
 
-/// The even chord ends of one operand's chorded curves (`i / n` of each, ends included),
-/// sorted by `x`, for the other operand's curves to be cut at too.
+/// The even chord ends of one operand's chorded curves (`i / n` of each, ends included, as
+/// [`spaced`] keeps them) and the ends of its other segments (its vertices), sorted by `x`, for
+/// the other operand's curves to be cut at too. A vertex lying on the other operand's curve is
+/// a vertex of that curve as well, as the pin's coplanar sheet Boolean puts a vertex lying
+/// within its tolerance of an edge on that edge: a chord drawn past it would leave the vertex
+/// off the chorded curve by the chord's sag (SolidCraft sc-911 G9 [43], a notch's straight
+/// side 0.48 long between two points of a spline outline, its sag 1.8e-3, undecided).
 struct ChordEnds(Vec<Point2>);
 
 impl ChordEnds {
-    fn of(rs: &[&Region]) -> Self {
+    fn of(rs: &[&Region], zone: f64) -> Self {
         let mut ends: Vec<Point2> = rs
             .iter()
             .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
-            .flat_map(|l| l.segments().iter().filter(|s| chorded(s)))
+            .flat_map(super::region::Loop::segments)
             .flat_map(|seg| {
-                let n = chords(seg);
-                (0..=n).map(move |i| at(seg, i as f64 / n as f64))
+                let cuts = if chorded(seg) {
+                    let n = chords(seg);
+                    spaced(seg, (0..=n).map(|i| i as f64 / n as f64).collect(), zone)
+                } else {
+                    vec![0.0]
+                };
+                cuts.into_iter().map(move |s| at(seg, s))
             })
             .collect();
         ends.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
@@ -628,7 +641,32 @@ fn chord_cuts(seg: &Segment, n: usize, other: &ChordEnds, zone: f64) -> Vec<f64>
     }
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
-    cuts
+    spaced(seg, cuts, zone)
+}
+
+/// The ascending cuts `cuts` of `seg` (from `0` to `1`) less each inner cut whose point lies
+/// within the `zone` of the last cut kept or of the segment's end, so no chord is shorter
+/// than the resolution (a chord that short is no segment of a region). A curve only a few
+/// zones long (a sliver piece kept where a cut meets an outline a hair from its seam,
+/// SolidCraft sc-911 G9 [43]) gets fewer chords than [`chords`] asks, down to one. Each cut
+/// left out lies within the zone of a chord end kept, so the chords still pass within the zone
+/// of every point the even cuts drew. Cuts no two of which lie within the zone are all kept.
+fn spaced(seg: &Segment, cuts: Vec<f64>, zone: f64) -> Vec<f64> {
+    let end = seg.end();
+    let mut last = seg.start();
+    let mut kept = Vec::with_capacity(cuts.len());
+    for s in cuts {
+        if s <= 0.0 || s >= 1.0 {
+            kept.push(s);
+            continue;
+        }
+        let p = at(seg, s);
+        if dist(p, last) > zone && dist(p, end) > zone {
+            kept.push(s);
+            last = p;
+        }
+    }
+    kept
 }
 
 /// `r` with each cubic and Bézier drawn as chords ([`chord_cuts`]: evenly, and where the
