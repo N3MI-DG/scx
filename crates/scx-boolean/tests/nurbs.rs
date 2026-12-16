@@ -750,9 +750,11 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
                 .unwrap()
                 .body;
         }
+        // The wall's faces, on the net or (PF4669) on the cylinder a Boolean reads it as, as the
+        // pin's merge copies each kept face through `CopyAndAddAnalytics`.
         let on_net = |b: &Brep| {
             b.faces()
-                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Cylinder(_)))
                 .map(|f| slits(&f))
                 .collect::<Vec<_>>()
         };
