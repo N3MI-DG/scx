@@ -140,7 +140,16 @@ impl fmt::Display for FoldRefusal {
             } => write!(f, "loop {loop_index} opens {gap} before edge {edge}"),
             Self::EdgeNoLength => f.write_str("an edge has no length"),
             Self::Chart(c) => write!(f, "{c}"),
-            Self::Helix(c) => write!(f, "the helix of a slanted line is not fitted: {c:?}"),
+            Self::Helix(c) => {
+                f.write_str("the helix of a slanted line is not fitted within half the tolerance")?;
+                match c {
+                    CurveNot::Unproven { bound, .. } => write!(f, ": its fit's bound is {bound}"),
+                    CurveNot::Fit(e) => write!(f, ": {e}"),
+                    CurveNot::MeetsAxis => f.write_str(": it meets the bend's axis"),
+                    CurveNot::OutsideDomain => f.write_str(": it leaves the bend's domain"),
+                    _ => Ok(()),
+                }
+            }
         }
     }
 }
