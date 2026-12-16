@@ -119,8 +119,8 @@ pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
 pub use rechart::{Chart, RechartError, nurbs_sheet_recharted, rechart};
 pub use revolve::{
-    RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_joined,
-    revolve_open, revolve_sheet, revolve_with,
+    RevolveFaces, RevolveSheetFaces, Turn, Wall, revolve, revolve_arcs_joined, revolve_joined,
+    revolve_open, revolve_sheet,
 };
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, Which, ruled};
 pub use screw::{

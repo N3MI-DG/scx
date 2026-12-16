@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! `revolve_with` (PF1273 part): `RevolveOptions::join_arcs` off turns each arc as a wall
-//! of its own (the pin's `Brep::revolve`), on joins each run of arcs of one circle into its
-//! one wall (the pin's `join_profile_arcs`, #18538), as `revolve` does.
+//! `revolve_joined` (PF1273 part) turns each arc as a wall of its own (the pin's
+//! `Brep::revolve`); `revolve_arcs_joined` joins each run of arcs of one circle into its one
+//! wall (the pin's `join_profile_arcs`, #18538), as `revolve` does (separate entries, PF4679).
 //!
 //! Truths: the face count and the walls named per segment; both bodies pass the kernel's
 //! check and enclose the same volume (Pappus); joined is `revolve`'s body.
@@ -17,7 +17,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::{RevolveOptions, Turn, Wall, revolve, revolve_with};
+use scx_make::{Turn, Wall, revolve, revolve_arcs_joined, revolve_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -100,14 +100,8 @@ fn arcs_not_joined_turn_as_walls_of_their_own() {
     ] {
         let caps = usize::from(turn != Turn::Full) * 2;
         let share = if turn == Turn::Full { 1.0 } else { 0.25 };
-        let apart = revolve_with(
-            &region,
-            &frame(),
-            turn,
-            RevolveOptions { join_arcs: false },
-            &mut PlainCx::new().cx(&doc()),
-        )
-        .unwrap();
+        let apart =
+            revolve_joined(&region, &[], &frame(), turn, &mut PlainCx::new().cx(&doc())).unwrap();
         let bad = violations(&apart.body.edit(), Tolerance::default());
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(apart.body.faces().len(), 2 + caps);
@@ -116,14 +110,9 @@ fn arcs_not_joined_turn_as_walls_of_their_own() {
         let v = volume(&apart.body);
         assert!((v - share * want).abs() <= 1e-8 * want, "{v}");
 
-        let joined = revolve_with(
-            &region,
-            &frame(),
-            turn,
-            RevolveOptions::default(),
-            &mut PlainCx::new().cx(&doc()),
-        )
-        .unwrap();
+        let joined =
+            revolve_arcs_joined(&region, &[], &frame(), turn, &mut PlainCx::new().cx(&doc()))
+                .unwrap();
         assert_eq!(joined.body.faces().len(), 1 + caps);
         let w = &joined.faces.walls[0];
         assert_eq!(face(w[0]), face(w[1]));
