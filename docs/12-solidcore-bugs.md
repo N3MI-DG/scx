@@ -4162,3 +4162,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (no scx work).
 - Evidence: research 88, "PF4835 as built (12-16, area-short-side-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `coil-cut-rim-end-off-on-net-walls`
+
+**A rod cut by a coil: the rim the coil cuts on the rod's end crosses the rod's circle 3.08e-3 mm from the exact crossing, because SolidCraft gives solidcore the coil's walls as nets within a ten-thousandth of the pitch.**
+
+- Input: SolidCraft G35 [134] (`a_design_saved_with_two_projected_coil_rims_keeps_its_picked_profiles`): a rod r 6.5, 90 long, less two coils (a circle r 10.5 centred 12 from the axis, pitch 80, 2 turns, the second half a turn on); the rims on the rod's end z = 0.
+- Truth: the rim ends on the r 6.5 circle at the angle 2 pi sqrt(10.5^2 - 5.5^2) / 80 = 0.7024815 rad, (4.9610680, 4.1997386) (closed form: at z = 0 the tube's section is the coil's circle carried back along the helix).
+- solidcore (pin 22d4cd3e4c, release probe): with SolidCraft's wall tolerance pitch * 1e-4 = 8e-3 (`smlib_sweeps.rs` `screw`), (4.9630595, 4.1973850), 3.08e-3 off; 109 controls, 36 Hermite spans. The same probe with the walls within 1e-4 ends 3.6e-5 off, within 1e-6 at (4.9610679, 4.1997388), 1.1e-6 off (121 controls). So the error is the nets' tolerance, not the march. SolidCraft's saved designs hold this rim, knot for knot.
+- scx: exact screw walls; the rim ends within 2e-6 of the closed form under every proofs mode (PF4809, 136 controls under Sample).
+- Row: PF4926 (tier L): return to the exact crossing once the swap path matches the pin here (Brett 12-16 on D7: match the pin for now, record the exactness loss for later; PF4925).
+- Evidence: research 88, "PF4809 as built (12-16, area-coil-rim-fit-1)"; PF4925 hand-back (coil-rim-fit-2) for the tolerance runs.
+- Seen: pin 22d4cd3e4c.
