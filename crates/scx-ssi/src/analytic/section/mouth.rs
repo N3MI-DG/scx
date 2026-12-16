@@ -475,8 +475,21 @@ fn arc_off_plane(l: &scx_curve::Circle, span: Extent1d, plane: &Plane) -> Option
     let (lo, hi) = (span.min(), span.max());
     let mut gap = at(lo).max(at(hi));
     // `h` is greatest at `phi` (`a + amp`) and least at `phi + pi` (`a - amp`), a turn apart.
+    // Where `(b, c)` lies on `atan2`'s cut (`b < 0`, `c` zero to its rounding: a plane whose
+    // normal points back along the circle's `x`), its angle encloses the whole turn, and every
+    // turning point would read both extremes (PF4843: a slot's arc, 6.7e-6 off a rib's face,
+    // bounded by the far side's 0.14). The angle of `(-b, -c)` is the least's, half a turn on,
+    // off the cut: the narrower of the two is read, its even turns then the least.
     let amp = (b * b + c * c).sqrt() / nn;
-    let phi = scx_num::trig::Trig::atan2(c, b);
+    let (most, least) = (
+        scx_num::trig::Trig::atan2(c, b),
+        scx_num::trig::Trig::atan2(-c, -b),
+    );
+    let (phi, peak) = if least.hi - least.lo < most.hi - most.lo {
+        (least, [a - amp, a + amp])
+    } else {
+        (most, [a + amp, a - amp])
+    };
     let pi = Ivl::from(core::f64::consts::PI);
     let turns = |x: Ivl| (x / pi).hi.floor();
     let (first, last) = (
@@ -487,11 +500,8 @@ fn arc_off_plane(l: &scx_curve::Circle, span: Extent1d, plane: &Plane) -> Option
     while k <= last {
         let crit = phi + pi * Ivl::from(k);
         if crit.hi >= lo && crit.lo <= hi {
-            let top = if k.rem_euclid(2.0) == 0.0 {
-                a + amp
-            } else {
-                a - amp
-            };
+            let [even, odd] = peak;
+            let top = if k.rem_euclid(2.0) == 0.0 { even } else { odd };
             gap = gap.max(top.mag());
         }
         k += 1.0;

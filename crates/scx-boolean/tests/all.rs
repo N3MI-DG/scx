@@ -96,6 +96,7 @@ mod reach_cap;
 mod recipes;
 mod removed_carried;
 mod removed_features;
+mod rib_lean;
 mod rim_overhang;
 mod rim_touch_hole;
 mod rim_turn;
