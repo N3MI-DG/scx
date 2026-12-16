@@ -995,11 +995,25 @@ pub(crate) fn by_boolean(
     };
     let done =
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
+    if lost_cavity(body, &done.body, opened, t) {
+        return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+            ShellWhy::NoCavity,
+        )));
+    }
     manifold(&done.body).map_err(OffsetError::Boolean)?;
     let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
     // The steps before, the offset's and the Boolean's reports all stand (row `PF3482`).
     let report = before.then(other_report).then(done.report.kind());
     Ok(Done::new(done.body, changes, report))
+}
+
+/// Whether the shell of `body` by `t` with the faces `opened` open, made as `made`, lost its
+/// cavity: an inward wall with no face open bounds a cavity of its own, a region more than the
+/// body had, so a result with no more regions than the body lost the offset's walls and is
+/// refused ([`ShellWhy::NoCavity`]), never given back as the solid (the pin's `shell_with`,
+/// #29729, issue #29727, row `PF4751`). O(1): two region counts.
+fn lost_cavity(body: &Brep, made: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> bool {
+    t < 0.0 && opened.is_empty() && made.regions().len() <= body.regions().len()
 }
 
 /// The changes of the shell's Boolean of the body and its offset (an edit of the body,
@@ -2487,6 +2501,44 @@ mod tests {
     use scx_brep::op::PlainCx;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
+
+    /// #29729 (row PF4751): a closed inward shell whose result has no region more than the
+    /// body (the body itself) lost its cavity; one with the cavity did not, and neither an
+    /// opened shell nor an outward one is judged by the count.
+    #[test]
+    fn a_closed_inward_shell_without_a_region_more_than_the_body_lost_its_cavity() {
+        let doc = Document::default();
+        let block = |cx: &mut Cx<'_>| {
+            scx_make::block(
+                &Frame::WORLD,
+                [
+                    Length::from_mm(4.0),
+                    Length::from_mm(4.0),
+                    Length::from_mm(4.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body
+        };
+        let body = block(&mut PlainCx::new().cx(&doc));
+        let none = BTreeSet::new();
+        assert!(lost_cavity(&body, &body, &none, -1.0));
+        let hollow = shell(
+            &body,
+            &[],
+            Length::from_mm(-1.0),
+            Join::Extend,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        assert_eq!(hollow.regions().len(), body.regions().len() + 1);
+        assert!(!lost_cavity(&body, &hollow, &none, -1.0));
+        let top: BTreeSet<FaceId> = body.faces().take(1).map(scx_brep::Face::id).collect();
+        assert!(!lost_cavity(&body, &body, &top, -1.0));
+        assert!(!lost_cavity(&body, &body, &none, 1.0));
+    }
 
     #[test]
     fn a_surface_is_the_same_object_by_value_or_by_allocation_never_by_equal_nets() {
