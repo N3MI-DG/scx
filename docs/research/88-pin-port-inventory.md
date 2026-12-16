@@ -130390,3 +130390,16 @@ Tests: scx-blend `apex_round_past_rim::the_apex_round_fills_the_tip_under_the_to
 - pin-shape: none.
 - solidcore bugs: `apex-round-past-rim-refused-too-large` (PF4688).
 - forgone: none.
+
+## PF4612 slice 1 as built (12-06, area-sc911-sweep-1): the pin's arc route in the library sweep
+
+**What failed.** SolidCraft gate 911, group G16: `a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` (a 12 x 24 rectangle round a circle edge of radius 60) got a ring of 8 faces where the pin gives 4. scx holds the circle edge as one arc from 0 degrees; SolidCraft splits it where the profile stands into two arcs, and `scx_make::sweep_joined` built one column of walls a path piece.
+
+**Cause.** The pin's `ops::sweep::sweep_placed` reads the path with `path_as_arc` before it sweeps piece by piece: arcs end to end about one axis are its rotational sweep, one wall a profile segment however many arcs there are. PF3060 ported that route into scx-rig's `sweep` op only, so the library route SolidCraft takes never saw it.
+
+**Port.** `path_as_arc`'s reading moved to `scx_surface::frames::one_turn` on `Piece` (the same rules: each arc's centre on the first's axis line and its axis along the first's, within the gap at its rim; consecutive ends and each end where the first's start has turned to, within the gap; at most a whole turn to a relative 1e-12). `scx_paths::path_shape::path_as_arc` reads `PathSeg` through it. `scx_make::sweep_joined` (so `sweep` too) sweeps a plain frame (`Shape::PLAIN`, the pin's untwisted, unscaled Follow) along two or more such arcs as the one arc they make (`Path::alike`), the same point set. scx-rig's own arc route (`revolve`) is left as it is.
+
+**Differs from the pin.** The one arc is swept by `scx_make::sweep`'s own walls, not a revolve: the same faces (4 for the ring), named by the sweep's roles.
+
+**Tests.** `sc_b13::sweep::a_sweep_round_a_circle_edge_begun_at_a_joint_of_its_pieces_builds` now checks the four quarters and SolidCraft's two-arc split at scales 1 and 10 and three starts: clean, Pappus volume, 4 faces, 8 edges, 4 vertices, a vertex where the profile stands.
+- retries: none. slow-downs: none (one pass over the pieces before the sweep; fewer walls after). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.

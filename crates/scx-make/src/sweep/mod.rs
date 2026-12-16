@@ -94,7 +94,7 @@ use scx_planar::{Polycurve, Region, Segment};
 
 use crate::Made;
 use crate::error::{JoinedRoute, MakeError, Refusal, Unsupported};
-use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames};
+use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames, one_turn};
 use crate::revolve::Wall;
 use scx_brep::FaceId;
 
@@ -1419,6 +1419,21 @@ pub fn sweep_joined(
     joined_region(profile, joins, plane, path, frame, cx)
 }
 
+/// `path` read as the one arc its pieces make ([`one_turn`], to the resolution's zone) for a
+/// plain sweep (`frame` [`Shape::PLAIN`]: the pin's arc route is for its `Follow` frame with
+/// no twist or scale, which `sweep_placed` sweeps by its own route) along two or more
+/// arcs end to end about one axis; `None` for any other frame or path.
+fn plain_turn(path: &Path, frame: &PathFrame, doc: Document) -> Result<Option<Path>, MakeError> {
+    if *frame != PathFrame::Shaped(Shape::PLAIN) || path.joints().nth(1).is_none() {
+        return Ok(None);
+    }
+    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    match one_turn(&pieces, doc.resolution().zone().mm()) {
+        Some(arc) => Ok(Some(path.alike(&[arc], doc.resolution())?)),
+        None => Ok(None),
+    }
+}
+
 /// `joins` as given for `profile` ([`sweep_joined`]) in the stored order of each loop
 /// ([`Region::outer`], [`Region::holes`]): the joins of a region built from those loops as
 /// stored, as [`re_origin`] and [`carry_back`] build the moved region.
@@ -1466,6 +1481,19 @@ fn joined_region(
     let doc = cx.doc;
     cx.stop.check()?;
     check(frame, doc.resolution().zone().mm())?;
+    // The pin's arc route (`ops::sweep::sweep_placed` reads the path with `path_as_arc`
+    // before it sweeps piece by piece): a plain sweep along arcs end to end about one axis is
+    // its rotational sweep, one wall a profile segment however many arcs the path has (four
+    // quarter arcs of one circle make a ring of 4 faces, not a column of walls per arc, 16).
+    // Here, the plain sweep along the one arc they make ([`one_turn`]), the same point set.
+    let one_arc;
+    let path = match plain_turn(path, frame, *doc)? {
+        Some(p) => {
+            one_arc = p;
+            &one_arc
+        }
+        None => path,
+    };
     // A pinch (`Region::with_pinches`, PF1656) along one straight line, square to it at its
     // start, is the pin's linear sweep (`ops::sweep::sweep_placed` takes any path
     // `path_as_line` reads as a line to `create_linear_sweep`), the plain sweep's

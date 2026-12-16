@@ -6,9 +6,8 @@
 //! caller's `gap`, the distance two points are one within (the pin's path gap); a path that
 //! fails one is not that shape.
 
-use core::f64::consts::TAU;
-
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_surface::frames::{Piece, one_turn};
 
 use crate::space_path::PathSeg;
 
@@ -79,63 +78,42 @@ pub fn path_as_line(segs: &[PathSeg], gap: f64) -> Option<LinePath> {
     })
 }
 
-/// `p` turned `angle` right-handed about the unit `k` through `centre`.
-fn turned(p: Point3, centre: Point3, k: Vec3, angle: f64) -> Point3 {
-    let x = p - centre;
-    let (s, c) = scx_num::fmath::sin_cos(angle);
-    centre + (x * c + k.cross(x) * s + k * (k.dot(x) * (1.0 - c)))
-}
-
-/// Whether `segs` are arcs end to end about one axis (the pin's `path_as_arc`): every piece an
-/// arc whose axis is the first's (its centre within `gap` of the first's axis line, its own
-/// axis along the first's turning the same way, within `gap` at its rim), consecutive ends
-/// within `gap`, every arc's end within `gap` of where the first's start has turned to by
-/// then, and the total turn at most a whole turn (to a relative `1e-12`, the pin's).
+/// Whether `segs` are arcs end to end about one axis (the pin's `path_as_arc`):
+/// [`scx_surface::frames::one_turn`] of the arcs, each turning right-handed about its axis
+/// as given the way its angle's sign says. Then the first's centre, the axis the path turns
+/// about and the total turn; `None` for a line, a free-form span or arcs of no one axis.
 #[must_use]
 pub fn path_as_arc(segs: &[PathSeg], gap: f64) -> Option<ArcPath> {
-    let &PathSeg::Arc {
-        a: start,
-        centre,
-        axis,
-        angle,
-    } = segs.first()?
-    else {
-        return None;
-    };
-    // the way the first arc turns, right-handed
-    let k = (axis * angle.signum()).normalized()?;
-    let kv = k.as_vec();
-    let (mut t, mut prev) = (0.0_f64, None::<Point3>);
-    for s in segs {
-        let &PathSeg::Arc {
-            a,
-            centre: c,
-            axis: ax,
-            angle: turn,
-        } = s
-        else {
-            return None;
-        };
-        let ki = (ax * turn.signum()).normalized()?.as_vec();
-        let rim = (a - c).length();
-        let coaxial = off_line(c, centre, kv) <= gap && ki.cross(kv).length() * rim <= gap;
-        let meets = prev.is_none_or(|p| (a - p).length() <= gap);
-        t += turn.abs();
-        let end = s.end();
-        if !(coaxial
-            && ki.dot(kv) > 0.0
-            && meets
-            && (turned(start, centre, kv, t) - end).length() <= gap)
-        {
-            return None;
-        }
-        prev = Some(end);
+    let pieces = segs
+        .iter()
+        .map(|s| match *s {
+            PathSeg::Arc {
+                a,
+                centre,
+                axis,
+                angle,
+            } => Some(Piece::Arc {
+                centre,
+                axis: (axis * angle.signum()).normalized()?,
+                start: a,
+                angle: angle.abs(),
+            }),
+            PathSeg::Line { .. } | PathSeg::Bezier(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    match one_turn(&pieces, gap)? {
+        Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } => Some(ArcPath {
+            centre,
+            axis,
+            angle,
+        }),
+        Piece::Line { .. } | Piece::Helix { .. } => None,
     }
-    (t > 0.0 && t <= TAU * (1.0 + 1e-12)).then_some(ArcPath {
-        centre,
-        axis: k,
-        angle: t,
-    })
 }
 
 #[cfg(test)]
