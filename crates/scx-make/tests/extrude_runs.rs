@@ -17,7 +17,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Contacts;
 use scx_curve::Curve;
-use scx_make::{ExtrudeFaces, Made, Span, extrude, extrude_joined};
+use scx_make::{ExtrudeFaces, Made, Span, extrude, extrude_arcs_joined, extrude_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -295,6 +295,114 @@ fn two_arcs_of_one_circle_drawn_as_one_curve_keep_two_cylinders() {
             "arc {i}"
         );
     }
+}
+
+/// `r` extruded `h` with each run of arcs of one circle joined (`extrude_arcs_joined`,
+/// SolidCraft's straight extrusion).
+fn arcs_joined(r: &Region, h: f64) -> Made<ExtrudeFaces> {
+    extrude_arcs_joined(r, &[], &plain(), span(h), &mut PlainCx::new().cx(&doc())).unwrap()
+}
+
+#[test]
+fn a_circle_of_two_half_arcs_joined_is_one_cylinder_with_one_seam() {
+    // SolidCraft's two three-point arcs, (10, 0) to (-10, 0) over the top and back under:
+    // SolidCraft's extrusion joins them (`smlib_extrude`'s `join_circle_runs`), and the pin
+    // gives one cylinder, one seam and one closed rim at each height (3 faces, 3 edges).
+    let segs = vec![
+        Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+        Segment::arc(p(0.0, 0.0), p(-10.0, 0.0), p(10.0, 0.0), Sense::Forward),
+    ];
+    let r = region(segs, vec![]);
+    let m = arcs_joined(&r, 20.0);
+    assert_eq!(m.body.faces().len(), 3);
+    assert_eq!(m.body.edges().count(), 3);
+    assert_eq!(m.faces.walls[0][0], m.faces.walls[0][1]);
+    assert!(matches!(wall_surface(&m, 0), Surface::Cylinder(_)));
+    contract(&m.body);
+    let want = PI * 100.0 * 20.0;
+    let got = volume(&m.body, Point3::ORIGIN);
+    assert!((got - want).abs() <= 1e-9 * want, "got {got}, want {want}");
+    // Not joined, each half keeps its wall: the pin's `sweep::extrude` takes arcs as given.
+    let given = extrude(&r, &plain(), span(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_eq!(given.body.faces().len(), 4);
+    // Same input, same body.
+    assert!(m.body.same_content(&arcs_joined(&r, 20.0).body));
+}
+
+#[test]
+fn a_slots_end_of_two_quarter_arcs_joined_is_one_cylinder() {
+    // The slot of `two_arcs_of_one_circle_drawn_as_one_curve_keep_two_cylinders`, joined as
+    // SolidCraft's extrusion joins it: the half circle is one wall, the lines their own.
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::arc(p(10.0, 5.0), p(10.0, 0.0), p(15.0, 5.0), Sense::Forward),
+        Segment::arc(p(10.0, 5.0), p(15.0, 5.0), p(10.0, 10.0), Sense::Forward),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let r = region(segs, vec![]);
+    let m = arcs_joined(&r, 4.0);
+    assert_eq!(m.body.faces().len(), 6);
+    let ws = &m.faces.walls[0];
+    assert_eq!(ws[1], ws[2]);
+    for (i, j) in [(0, 1), (1, 3), (3, 4), (0, 4)] {
+        assert_ne!(ws[i], ws[j], "segments {i} and {j}");
+    }
+    assert!(matches!(wall_surface(&m, 1), Surface::Cylinder(_)));
+    contract(&m.body);
+    let want = r.area() * 4.0;
+    let got = volume(&m.body, Point3::ORIGIN);
+    assert!((got - want).abs() <= 1e-9 * want, "got {got}, want {want}");
+}
+
+#[test]
+fn a_run_of_arcs_across_the_loops_start_joined_is_one_cylinder() {
+    // The same slot given from its second arc: the run is segments 4 and 0.
+    let segs = vec![
+        Segment::arc(p(10.0, 5.0), p(15.0, 5.0), p(10.0, 10.0), Sense::Forward),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::arc(p(10.0, 5.0), p(10.0, 0.0), p(15.0, 5.0), Sense::Forward),
+    ];
+    let r = region(segs, vec![]);
+    let m = arcs_joined(&r, 4.0);
+    assert_eq!(m.body.faces().len(), 6);
+    assert_eq!(m.faces.walls[0][4], m.faces.walls[0][0]);
+    contract(&m.body);
+}
+
+#[test]
+fn a_hole_of_arcs_the_region_turns_joined_keeps_the_given_numbers() {
+    // A square with a round hole drawn as three arcs counter-clockwise: the region runs the
+    // hole the other way, and every arc still names the hole's one wall.
+    let outer = vec![
+        Segment::line(p(-20.0, -20.0), p(20.0, -20.0)),
+        Segment::line(p(20.0, -20.0), p(20.0, 20.0)),
+        Segment::line(p(20.0, 20.0), p(-20.0, 20.0)),
+        Segment::line(p(-20.0, 20.0), p(-20.0, -20.0)),
+    ];
+    let at = |a: f64| p(5.0 * scx_num::fmath::cos(a), 5.0 * scx_num::fmath::sin(a));
+    let (a, b, c) = (0.3, 2.3, 4.8);
+    let hole = vec![
+        Segment::arc(p(0.0, 0.0), at(a), at(b), Sense::Forward),
+        Segment::arc(p(0.0, 0.0), at(b), at(c), Sense::Forward),
+        Segment::arc(p(0.0, 0.0), at(c), at(a), Sense::Forward),
+    ];
+    let r = region(outer, vec![hole]);
+    assert!(r.holes_reversed()[0]);
+    let m = arcs_joined(&r, 4.0);
+    assert_eq!(
+        m.body.faces().len(),
+        7,
+        "four sides, the hole's wall, two caps"
+    );
+    let ws = &m.faces.walls[1];
+    assert!(ws.iter().all(|&w| w == ws[0]));
+    contract(&m.body);
+    let want = r.area() * 4.0;
+    let got = volume(&m.body, Point3::ORIGIN);
+    assert!((got - want).abs() <= 1e-9 * want, "got {got}, want {want}");
 }
 
 #[test]
