@@ -338,6 +338,46 @@ fn a_line_across_a_sphere_s_pole_picked_at_the_pole_lands() {
     lands_on_ball(&r, [0.0; 3], 20.0, |q| q.y, [-10.0, 10.0]);
 }
 
+/// PF4627 (SolidCraft sc-911 G33, `project_to_surface_along_the_curves_sketch`): the same
+/// line dropped onto the sphere of 20 is a path. The fitter's image is the pin's Hermite cubic
+/// spans within its tolerance (a millionth of the body's size), a few spans per piece as the
+/// pin's (2 to 6, its quadratic arcs and cubics), not the traced branch's thousands, which
+/// `curve_segs` refused as over 1000 spans. Each span stays on the sphere within that
+/// tolerance, and the pieces reach the line's ends.
+#[test]
+fn a_line_dropped_onto_a_sphere_is_a_path_of_few_spans() {
+    let sketch = frame([0.0, 0.0, 50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let segs = [Segment::line(
+        Point2::new(-10.0, 0.0),
+        Point2::new(10.0, 0.0),
+    )];
+    let r = project_onto_face(
+        &ball([0.0; 3], 20.0),
+        Point3::new(0.0, 0.0, 20.0),
+        &sketch,
+        &segs,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    // the body's size is its box's diagonal, 40 sqrt 3
+    let tol = 40.0 * 3f64.sqrt() * 1e-6;
+    assert!(!r.pieces.is_empty());
+    for p in &r.pieces {
+        let path = scx_paths::curve_segs(&p.curve, [p.extent.min(), p.extent.max()]).unwrap();
+        assert!(path.len() <= 16, "{} spans", path.len());
+        let (a, b) = (p.extent.min(), p.extent.max());
+        for i in 0..=256 {
+            let q = p.curve.point(a + (b - a) * f64::from(i) / 256.0);
+            let off = (q.to_vec().length() - 20.0).abs();
+            assert!(
+                off <= tol && q.y.abs() <= tol,
+                "{q:?} off the sphere by {off}"
+            );
+        }
+    }
+    lands_on_ball(&r, [0.0; 3], 20.0, |q| q.y, [-10.0, 10.0]);
+}
+
 /// PF2723, the second shape: cubic pieces across the pole of a sphere off the origin, picked at
 /// that pole. Each piece's image lies above its own sketch curve: checked through the cubic's
 /// y at the image's x (its x runs one way along each piece).

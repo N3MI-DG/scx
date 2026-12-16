@@ -57,6 +57,7 @@ use scx_num::vector3d::{Point3, UnitVec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{CrossError, Curve2 as Uv, crossings};
 use scx_ssi::SsiError;
+use scx_ssi::analytic::Contact;
 use scx_surface::{ProjectError, Surface, pcurve_of, project_curve};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -101,6 +102,11 @@ pub struct OnFace {
 /// and give no run ([`ProjectError::Along`], [`Flattened`](ProjectError::Flattened),
 /// [`OnAxis`](ProjectError::OnAxis)). Each run's basis says which path cut it (module docs).
 ///
+/// `fit_within` is how near the fitter's curves keep to the true image: the pin's
+/// `approx_tol_3d` (`ParallelProjectionOptions`; SolidCraft's projection asks a millionth of the
+/// body's size). The fitter's traced branch is re-traced to it by the pin's Hermite cubic
+/// spans ([`scx_ssi::general::refit`]), as the pin's marcher emits its curves (row PF4627).
+///
 /// Work is one unit for each point placed against a face, plus the crossings' and the
 /// intersector's own; `stop` is checked before each face and each piece.
 ///
@@ -119,6 +125,7 @@ pub fn project_curve_onto_body(
     curve: &Curve,
     extent: Extent1d,
     along: UnitVec3,
+    fit_within: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<OnFace>, BodyqError> {
@@ -153,7 +160,9 @@ pub fn project_curve_onto_body(
                         surface,
                     }));
                 };
-                fit(body, face, &nurbs, back, along, budget, stop, &mut out)?;
+                fit(
+                    body, face, &nurbs, back, along, fit_within, budget, stop, &mut out,
+                )?;
                 continue;
             }
             Err(_) => return Err(BodyqError::Defect(BodyqDefect::Surface { face: id })),
@@ -578,8 +587,9 @@ fn nurbs_of(curve: &Curve, extent: Extent1d) -> Option<(NurbsCurve<3>, Back)> {
 }
 
 /// The pin's fallback for a face with no closed form: `nurbs` swept both ways along `along`
-/// meets the face's surface over its uv extent, and each branch is cut by the sampled trim.
-/// `back` maps the sweep's u (the form's parameter) back to the curve's.
+/// meets the face's surface over its uv extent, each branch is re-traced by Hermite cubic
+/// spans within `fit_within` (the pin's marcher's spans, [`scx_ssi::general::refit`]), and cut
+/// by the sampled trim. `back` maps the sweep's u (the form's parameter) back to the curve's.
 #[allow(clippy::too_many_arguments)]
 fn fit(
     body: &Brep,
@@ -587,6 +597,7 @@ fn fit(
     nurbs: &NurbsCurve<3>,
     back: Back,
     along: UnitVec3,
+    fit_within: Length,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Vec<OnFace>,
@@ -613,10 +624,11 @@ fn fit(
     let se = Extent2d::from_bounds(d.min(), 0.0, d.max(), 1.0)
         .ok_or(BodyqError::Defect(BodyqDefect::Surface { face: id }))?;
     let res = body.resolution();
+    let sweep = Surface::Nurbs(Arc::new(sweep));
     let traced = scx_ssi::general::intersect(
         face.surface(),
         &uv,
-        &Surface::Nurbs(Arc::new(sweep)),
+        &sweep,
         &se,
         // The face's surface is as accurate as the face: its edges' and vertices' records
         // are about where its boundary ends, not about the surface (research 98, PF2329 S3).
@@ -634,10 +646,41 @@ fn fit(
     let start = out.len();
     for branch in traced.branches {
         stop.check()?;
-        let image = Curve::Nurbs(branch.curve.clone());
-        let extent = branch.curve.domain();
+        // The pin's marcher emits Hermite cubic spans within the caller's tolerance, where the
+        // certified march's chords keep within half the zone (over a thousand spans for a line
+        // dropped onto a sphere, PF4627): the branch is re-traced so, judged by the pin's
+        // sampled span test and its point solve beside a touch, both owed under the fitter's
+        // `Owed::ProjectFit` (the pin method they are part of).
+        // perf: the re-trace about doubles the fitter (a line onto a sphere, 139.9M to 277.4M
+        // instructions; the pin's projection is 359.1M), paid for a path of a few spans
+        let refit = if branch.contact() == Contact::Transversal {
+            scx_ssi::general::refit(
+                &branch.curve,
+                &branch.pcurves,
+                branch.contact(),
+                [face.surface(), &sweep],
+                fit_within.mm(),
+                budget,
+                stop,
+            )
+            .map_err(|e| match e {
+                SsiError::Budget(x) => x.into(),
+                SsiError::Stopped => BodyqError::Cancelled,
+                e => fail(e.name()),
+            })?
+        } else {
+            None
+        };
+        // fallback (declared, PF4627): where the spans do not pass the test, or the surfaces
+        // touch on the branch, the traced branch itself, within half the zone
+        let (curve, pcurves) = match refit {
+            Some((c, p, _)) => (Arc::new(c), p),
+            None => (branch.curve.clone(), branch.pcurves.clone()),
+        };
+        let image = Curve::Nurbs(curve.clone());
+        let extent = curve.domain();
         let cuts = sampled_cuts(body, face, &image, extent, budget, stop)?;
-        let on_sweep = &branch.pcurves[1];
+        let on_sweep = &pcurves[1];
         let back = |t: f64| {
             let u = on_sweep.point(t).x;
             u.is_finite().then(|| back.to_source(u))

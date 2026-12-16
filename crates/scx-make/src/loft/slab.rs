@@ -51,6 +51,7 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::Stop;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -60,7 +61,7 @@ use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::grid_parameters;
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::skin::Skinned;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Regularity};
 use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -91,6 +92,7 @@ pub(super) fn skinned(
     zone: f64,
     mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
     chord_ends: Option<&mut ChordEnds<'_>>,
+    stop: &Stop,
 ) -> Result<At, LoftError> {
     let columns = wires.knot_vector().point_count();
     let mut points = wires.points().to_vec();
@@ -122,7 +124,7 @@ pub(super) fn skinned(
     let sections = corners(wires.points());
     let reach = |s: &Skinned<3>| slab.reach(&s.surface, sections);
     if reach(&level) < reach(&chords)
-        || slab.certified_closer(&chords.surface, &level.surface, sections, zone)
+        || slab.certified_closer(&chords.surface, &level.surface, sections, zone, stop)?
     {
         return Ok((slab.heights, level));
     }
@@ -213,21 +215,26 @@ impl Slab {
     /// "Proved closer"; the pin's `SectionPlanes::certified_closer`). Read on the certified
     /// hulls of each surface's Bézier patches cut into eighths across the sections; `false` is
     /// no answer.
+    ///
+    /// # Errors
+    ///
+    /// [`LoftError::Stopped`] once `stop` is set during the regularity proof.
     fn certified_closer(
         &self,
         chords: &NurbsSurface<3>,
         level: &NurbsSurface<3>,
         (lo, hi): (Point3, Point3),
         zone: f64,
-    ) -> bool {
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
         let Some(hulls) = strip_hulls(level) else {
-            return false;
+            return Ok(false);
         };
         let mut reach = 0.0_f64;
         for p in hulls.iter().flat_map(Hull::points) {
             let past = self.beyond(p).hi;
             if past.is_nan() || past > zone {
-                return false;
+                return Ok(false);
             }
             let [x, y, z] = p;
             reach = reach
@@ -246,7 +253,14 @@ impl Slab {
                     .any(|p| self.beyond(p).lo > bound)
             })
         });
-        witnessed && matches!(level.certify_regular(), Ok(Regularity::Regular))
+        if !witnessed {
+            return Ok(false);
+        }
+        match level.certify_regular(stop) {
+            Ok(r) => Ok(r == Regularity::Regular),
+            Err(NurbsSurfaceError::Stopped(s)) => Err(LoftError::Stopped(s)),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether the skin `s` of `wires` at `v` is proved to come back through its first or its last
@@ -550,6 +564,7 @@ mod tests {
                 by.map(moved).ok_or(LoftError::Defect(LoftDefect::Matching))
             },
             None,
+            &Stop::new(),
         )
         .unwrap();
         let kept = if v == LEVEL { second.unwrap() } else { first };

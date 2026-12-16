@@ -44,11 +44,12 @@
 //! | `detect_pole`, `RegularityForms::new_pole` at `d = 0` | [`NurbsSurface::pole_factors`], `Forms::new_pole` |
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, MAX_DEGREE, Poly3};
+use scx_num::budget::{Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
 
-use crate::{BernsteinForm, NurbsSurface, ParamAxis, PoleFactor, Result};
+use crate::{BernsteinForm, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Result};
 
 /// The most patches [`NurbsSurface::certify_regular`] examines.
 pub const MAX_REGULARITY_PATCHES: usize = 20_000;
@@ -411,16 +412,31 @@ impl NurbsSurface<3> {
     ///
     /// # Errors
     ///
-    /// Those of [`NurbsSurface::bernstein_over`].
-    pub fn certify_regular(&self) -> Result<Regularity> {
-        self.regular_over(&self.bernstein_patches()?)
+    /// Those of [`NurbsSurface::bernstein_over`]; [`NurbsSurfaceError::Stopped`] once `stop`
+    /// is set, read at every patch as the pin's `certify_regular_on` asks its cancel
+    /// (`k.check_cancelled`) at every box it forms or examines (PF4625: a loft whose ends fold
+    /// spends seconds here before it is refused).
+    pub fn certify_regular(&self, stop: &Stop) -> Result<Regularity> {
+        self.regular_over(&self.bernstein_patches()?, stop)
     }
 
     /// [`Self::certify_regular`] over `patches`, the surface's [`Self::bernstein_patches`].
-    fn regular_over(&self, patches: &[(Extent2d, BernsteinForm<3>)]) -> Result<Regularity> {
+    fn regular_over(
+        &self,
+        patches: &[(Extent2d, BernsteinForm<3>)],
+        stop: &Stop,
+    ) -> Result<Regularity> {
+        let stopped = || {
+            if stop.is_set() {
+                Err(NurbsSurfaceError::Stopped(Stopped))
+            } else {
+                Ok(())
+            }
+        };
         let poles = self.pole_factors();
         let mut stack: Vec<(f64, Forms)> = Vec::new();
         for (b, form) in patches {
+            stopped()?;
             let (u0, u1, v0, v1) = (b.x_min(), b.x_max(), b.y_min(), b.y_max());
             let on_band = |p: &&PoleFactor| match p.across() {
                 ParamAxis::U => p.band() == (u0, u1),
@@ -438,6 +454,7 @@ impl NurbsSurface<3> {
         }
         let mut examined = 0usize;
         while let Some((_, forms)) = stack.pop() {
+            stopped()?;
             examined += 1;
             if forms.certified() {
                 continue;
@@ -653,10 +670,11 @@ impl NurbsSurface<3> {
     ///
     /// # Errors
     ///
-    /// Those of [`NurbsSurface::bernstein_over`].
-    pub fn certify_unfolded(&self, seams: &[ParamAxis]) -> Result<Regularity> {
+    /// Those of [`NurbsSurface::bernstein_over`]; [`NurbsSurfaceError::Stopped`] as
+    /// [`Self::certify_regular`].
+    pub fn certify_unfolded(&self, seams: &[ParamAxis], stop: &Stop) -> Result<Regularity> {
         let patches = self.bernstein_patches()?;
-        if self.regular_over(&patches)? != Regularity::Regular {
+        if self.regular_over(&patches, stop)? != Regularity::Regular {
             return Ok(Regularity::NotCertified);
         }
         // the spans along each direction, as `bernstein_patches` orders its boxes (U-major)
@@ -746,14 +764,37 @@ mod tests {
         NurbsSurface::new(k.clone(), k, net, None).unwrap()
     }
 
+    /// A set stop ends the proof at its first patch (PF4625, the pin's cancel check in
+    /// `certify_regular_on`); a clear one leaves the answer as it was.
+    #[test]
+    fn a_set_stop_ends_the_regularity_proof() {
+        let stop = Stop::new();
+        stop.set();
+        let s = square(2.0, [0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            s.certify_regular(&stop),
+            Err(NurbsSurfaceError::Stopped(Stopped))
+        );
+        assert_eq!(
+            s.certify_unfolded(&[], &stop),
+            Err(NurbsSurfaceError::Stopped(Stopped))
+        );
+        assert_eq!(
+            s.certify_regular(&Stop::new()).unwrap(),
+            Regularity::Regular
+        );
+    }
+
     #[test]
     fn a_flat_square_and_a_saddle_are_regular() {
         assert_eq!(
-            square(1.0, [0.0; 4]).certify_regular().unwrap(),
+            square(1.0, [0.0; 4]).certify_regular(&Stop::new()).unwrap(),
             Regularity::Regular
         );
         assert_eq!(
-            square(2.0, [0.0, 1.0, 1.0, 0.0]).certify_regular().unwrap(),
+            square(2.0, [0.0, 1.0, 1.0, 0.0])
+                .certify_regular(&Stop::new())
+                .unwrap(),
             Regularity::Regular
         );
     }
@@ -762,7 +803,7 @@ mod tests {
     #[test]
     fn a_patch_with_no_normal_is_not_certified() {
         assert_eq!(
-            square(0.0, [0.0; 4]).certify_regular().unwrap(),
+            square(0.0, [0.0; 4]).certify_regular(&Stop::new()).unwrap(),
             Regularity::NotCertified
         );
     }
@@ -784,7 +825,10 @@ mod tests {
         )
         .unwrap();
         let s = NurbsSurface::new(k.clone(), k, net, None).unwrap();
-        assert_eq!(s.certify_regular().unwrap(), Regularity::NotCertified);
+        assert_eq!(
+            s.certify_regular(&Stop::new()).unwrap(),
+            Regularity::NotCertified
+        );
     }
 
     /// Row PF4399: a patch not certified with a point where `Q` or `X'^2` is not above 0
@@ -888,7 +932,10 @@ mod tests {
     fn a_smooth_pole_is_regular_and_a_sharp_one_is_not() {
         use crate::pole_factor::tests::{cone, polar_cap, rational};
         let cap = polar_cap();
-        assert_eq!(cap.certify_regular().unwrap(), Regularity::Regular);
+        assert_eq!(
+            cap.certify_regular(&Stop::new()).unwrap(),
+            Regularity::Regular
+        );
         let (pts, ws) = (cap.points(), cap.weights().unwrap());
         let rows: Vec<Vec<([f64; 3], f64)>> = (0..3)
             .map(|j| {
@@ -899,9 +946,12 @@ mod tests {
             .collect();
         let rows: Vec<&[([f64; 3], f64)]> = rows.iter().map(Vec::as_slice).collect();
         assert_eq!(
-            rational(2, 2, &rows).certify_regular().unwrap(),
+            rational(2, 2, &rows).certify_regular(&Stop::new()).unwrap(),
             Regularity::Regular
         );
-        assert_eq!(cone().certify_regular().unwrap(), Regularity::NotCertified);
+        assert_eq!(
+            cone().certify_regular(&Stop::new()).unwrap(),
+            Regularity::NotCertified
+        );
     }
 }

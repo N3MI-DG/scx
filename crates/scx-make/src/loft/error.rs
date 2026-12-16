@@ -1266,7 +1266,10 @@ impl From<NurbsError> for LoftError {
 
 impl From<NurbsSurfaceError> for LoftError {
     fn from(e: NurbsSurfaceError) -> Self {
-        Self::Defect(LoftDefect::Surface(e))
+        match e {
+            NurbsSurfaceError::Stopped(s) => Self::Stopped(s),
+            other => Self::Defect(LoftDefect::Surface(other)),
+        }
     }
 }
 

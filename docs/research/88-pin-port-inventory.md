@@ -130532,3 +130532,14 @@ Unit move 1 of research 106 (HLR visibility). The plan and the remaining pin fun
 - Kept from scx: zone-based coincidence instead of the pin's scene constants; `Pending` (mesh fallback) apart from `Uncertain`.
 - Tests: pin `a_hidden_edge_under_a_visible_edge_is_hidden` (#31049) ported as `sc911_views::a_hidden_edge_under_a_visible_edge_is_hidden`; the plane flag as `visibility::tests::a_plane_along_the_sight_grazes_and_a_quadric_root_does_not`; the pin's torus-root tests are already covered by `pin_cases::a_tube_hides_exactly_the_points_within_its_radius_of_the_spine_seen_from_above` (scx_surface finds the roots; no flag taken for tori).
 - retries: none. slow-downs: one normal evaluation per plane/spline hit inside a face; `runs_inside` only for grazed points with no certain hit (3 directions x faces line-surface intersections, plus one toward the eye), measured below. sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+### sc911-attach-1 slice 1: projected images as few spans (PF4627)
+
+`Surface::create_parallel_projection_curves_in` is now ported in `scx_bodyq::project::fit`. As before, the curve is swept both ways and the sweep is met with the face's surface by the general intersector. Each branch is then re-traced by `scx_ssi::general::refit`, the pin's Hermite cubic spans, within the caller's `approx_tol_3d`. `scx_paths::project_onto_face` passes SolidCraft's `curve_tolerance`: a millionth of the body's size, at least 1e-6.
+
+The traced branches had kept within half the zone. A line dropped onto a sphere of 20 came out as 5381 and 9826 points, and `curve_segs` refused them as more than 1000 spans (SolidCraft G33 [51]/[84]). Now each piece is 4 spans; the pin gives 2 to 6.
+
+- fallback: where the spans fail the pin's test, or the surfaces touch on the branch, the traced branch is used as before.
+- sampled: none new. The refit's span test and its point solve beside a touch are owed under `Owed::ProjectFit`, whose doc now names them. The sphere's branches end at its pole and report `TangentContact`; those are kept.
+- costs (instructions, line onto the sphere): 139.9M before, 277.4M after; the pin's `sweep::project_curves` is 359.1M.
+- tests: `scx-paths` `project::a_line_dropped_onto_a_sphere_is_a_path_of_few_spans`.
+- retries: none. solidcore bugs: none. pin-shape: none.
