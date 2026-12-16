@@ -22,7 +22,8 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_make::{
-    Made, MakeError, RevolveFaces, RevolveOptions, Turn, Unsupported, Wall, revolve, revolve_joined,
+    Made, MakeError, RevolveFaces, Turn, Unsupported, Wall, revolve, revolve_arcs_joined,
+    revolve_joined,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -124,12 +125,11 @@ fn volume(body: &scx_brep::Brep, frame: &Frame) -> f64 {
 }
 
 fn made(r: &Region, joins: &[Vec<bool>], frame: &Frame, turn: Turn) -> Made<RevolveFaces> {
-    revolve_joined(
+    revolve_arcs_joined(
         r,
         joins,
         frame,
         turn,
-        RevolveOptions::default(),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
@@ -248,12 +248,11 @@ fn an_inner_control_point_on_the_axis_is_refused() {
         Segment::line(p([4.0, 6.0]), p([4.0, 0.0])),
     ];
     let r = region(segs);
-    let e = revolve_joined(
+    let e = revolve_arcs_joined(
         &r,
         &[vec![false, true, false]],
         &frames()[0],
         Turn::Full,
-        RevolveOptions::default(),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap_err();
@@ -263,18 +262,26 @@ fn an_inner_control_point_on_the_axis_is_refused() {
     );
 }
 
-/// `r` turned whole with `joins` and with none (`revolve_joined` as `options` say), on the
-/// tilted frame: the joined body must be the plain one, wall for wall and to the bit in
-/// volume, where the pin's revolve joins nothing.
-fn joins_nothing(r: &Region, joins: &[Vec<bool>], options: RevolveOptions) {
+/// A revolve entry taking joins: [`revolve_joined`] or [`revolve_arcs_joined`].
+type Entry = fn(
+    &Region,
+    &[Vec<bool>],
+    &Frame,
+    Turn,
+    &mut scx_brep::op::Cx<'_>,
+) -> Result<Made<RevolveFaces>, MakeError>;
+
+/// `r` turned whole with `joins` and with none (through `entry`), on the tilted frame: the
+/// joined body must be the plain one, wall for wall and to the bit in volume, where the
+/// pin's revolve joins nothing.
+fn joins_nothing(r: &Region, joins: &[Vec<bool>], entry: Entry) {
     let frame = frames()[1];
     let turn = |joins: &[Vec<bool>]| {
-        revolve_joined(
+        entry(
             r,
             joins,
             &frame,
             Turn::Full,
-            options,
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap()
@@ -312,7 +319,7 @@ fn an_arc_and_a_cubic_drawn_as_one_curve_turn_as_their_own_walls() {
     ];
     let r = region(segs);
     let joins = vec![vec![false, false, true, false, false]];
-    joins_nothing(&r, &joins, RevolveOptions::default());
+    joins_nothing(&r, &joins, revolve_arcs_joined);
     let m = made(&r, &joins, &frames()[0], Turn::Full);
     assert_eq!(m.body.faces().len(), 5);
     assert_ne!(m.faces.walls[0][1], m.faces.walls[0][2]);
@@ -333,7 +340,7 @@ fn collinear_lines_drawn_as_one_curve_turn_as_their_own_walls() {
     ];
     let r = region(segs);
     let joins = vec![vec![false, false, true, false, false]];
-    joins_nothing(&r, &joins, RevolveOptions::default());
+    joins_nothing(&r, &joins, revolve_arcs_joined);
     let m = made(&r, &joins, &frames()[0], Turn::Full);
     assert_eq!(m.body.faces().len(), 5);
     let want = PI * (64.0 - 16.0) * 6.0;
@@ -363,7 +370,7 @@ fn half_disc_slot() -> (Vec<Segment>, f64) {
 #[test]
 fn arcs_of_one_circle_drawn_as_one_curve_join_only_as_join_arcs_says() {
     // Two quarter arcs of one circle marked as one curve: the pin's revolve joins them only
-    // through `join_arcs` (`join_profile_arcs`, #18538), never as a B-spline, so with it they
+    // through `join_arcs` (`revolve_arcs_joined`, `join_profile_arcs`, #18538), never as a B-spline, so with it they
     // turn as the circle's one torus wall and without it as two (PF2636).
     let (segs, v) = half_disc_slot();
     let r = region(segs);
@@ -375,14 +382,12 @@ fn arcs_of_one_circle_drawn_as_one_curve_join_only_as_join_arcs_says() {
         let got = volume(&m.body, &frame);
         assert!((got - v).abs() <= 1e-8 * v, "{got} vs {v}");
     }
-    let apart = RevolveOptions { join_arcs: false };
-    joins_nothing(&r, &joins, apart);
+    joins_nothing(&r, &joins, revolve_joined);
     let m = revolve_joined(
         &r,
         &joins,
         &frames()[0],
         Turn::Full,
-        apart,
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();

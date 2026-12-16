@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! A profile loop's runs of arcs of one circle, joined before a revolve turns them so the
 //! run gets one wall (the pin's `join_profile_arcs`, #18538, which the pin's Revolve feature
-//! takes by default). A revolve joins unless told not to (`RevolveOptions::join_arcs`); the
-//! walls are still reported per segment as given, each segment of a run naming the run's wall.
+//! takes by default). `revolve` and `revolve_arcs_joined` join them, `revolve_joined` does
+//! not; the walls are still reported per segment as given, each segment of a run naming the
+//! run's wall.
 
 use scx_num::certified::{Bounded, distance, gamma};
 use scx_num::fmath;
@@ -46,7 +47,7 @@ pub(crate) fn lone(segments: &[Segment]) -> Vec<ArcRun> {
 /// circle and the meetings to a tolerance instead.
 ///
 /// Public for SolidCraft's sweeps (smlib `sweeps`, through the pin's `join_profile_arcs`);
-/// a revolve here joins them itself (`RevolveOptions::join_arcs`).
+/// a revolve here joins them itself (`revolve`, `revolve_arcs_joined`).
 #[must_use]
 pub fn join_circle_arcs(segments: &[Segment]) -> Vec<ArcRun> {
     let joins = |i: usize, j: usize| match (segments.get(i), segments.get(j)) {
