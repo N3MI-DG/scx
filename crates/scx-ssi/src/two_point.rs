@@ -484,6 +484,7 @@ impl Pair<4> for Surfaces<'_> {
         tol: f64,
     ) -> Result<Option<[f64; 4]>, Self::Error> {
         let mut x = guess;
+        let mut best = None;
         for _ in 0..32 {
             if !self.inside(x) {
                 return Ok(None);
@@ -495,6 +496,11 @@ impl Pair<4> for Surfaces<'_> {
                 return Ok(None);
             };
             let f = pa - pb;
+            best = least(
+                best,
+                f.x.abs() + f.y.abs() + f.z.abs() + (pa - q).dot(t).abs(),
+                x,
+            );
             let m = [
                 [au.x, av.x, -bu.x, -bv.x, f.x],
                 [au.y, av.y, -bu.y, -bv.y, f.y],
@@ -519,7 +525,7 @@ impl Pair<4> for Surfaces<'_> {
                 return Ok(ok.then_some(x));
             }
         }
-        Ok(None)
+        Ok(self.pin_accepts(best, tol))
     }
 
     fn gap(&self, x: [f64; 4], c: Point3) -> Result<f64, Self::Error> {
@@ -745,6 +751,7 @@ impl Surfaces<'_> {
         let mut x = guess;
         *x.get_mut(k)? = row.at;
         let free: Vec<usize> = (0..4).filter(|&i| i != k).collect();
+        let mut best = None;
         for _ in 0..32 {
             if !self.inside(x) {
                 return None;
@@ -753,6 +760,7 @@ impl Surfaces<'_> {
             let (pa, au, av) = partials(self.s[0], a)?;
             let (pb, bu, bv) = partials(self.s[1], b)?;
             let f = pa - pb;
+            best = least(best, f.x.abs() + f.y.abs() + f.z.abs(), x);
             let cols = [au, av, bu * -1.0, bv * -1.0];
             let col = |j: usize| free.get(j).and_then(|&i| cols.get(i)).copied();
             let (c0, c1, c2) = (col(0)?, col(1)?, col(2)?);
@@ -780,7 +788,31 @@ impl Surfaces<'_> {
                 return ok.then_some(x);
             }
         }
-        None
+        self.pin_accepts(best, tol)
+    }
+
+    /// The pin's acceptance of a local intersection whose iterations ran out (row PF4724):
+    /// its `LocalSolveNd::solve_it` (`geom/local_solve_nd.rs`) takes the best point it read
+    /// where the sum of the equations' `|F|` is under the acceptable accuracy, which
+    /// `local_surface_intersect` (`surface/surface/p11.rs`) sets at `4 tol`, then keeps it
+    /// where the surfaces' points lie within `tol`. On a near tangent crossing (the shallow
+    /// creases of a ruled loft's round nets, pt-c74a6bf1) Newton's step only halves along the
+    /// nearly shared direction while the points already coincide, so its own stop (a step
+    /// under a millionth of `tol`) is not reached in the iterations. `best` is the least sum
+    /// read and its parameters, each read inside the domain.
+    fn pin_accepts(&self, best: Option<(f64, [f64; 4])>, tol: f64) -> Option<[f64; 4]> {
+        let (_, x) = best.filter(|&(sum, _)| sum < 4.0 * tol)?;
+        let [a, b] = Self::uv(x);
+        (self.s[0].point(a).distance(self.s[1].point(b)) <= tol).then_some(x)
+    }
+}
+
+/// `best` or `(sum, x)`, whichever has the lesser sum of the equations' `|F|`: the pin's
+/// best point read (`LocalSolveNd::solve_it`).
+fn least(best: Option<(f64, [f64; 4])>, sum: f64, x: [f64; 4]) -> Option<(f64, [f64; 4])> {
+    match best {
+        Some((b, _)) if sum.is_nan() || sum >= b => best,
+        _ => Some((sum, x)),
     }
 }
 
@@ -1052,6 +1084,81 @@ mod tests {
             );
             assert!(got.gap <= 1e-6, "{}", got.gap);
         }
+    }
+
+    /// The pin's acceptance of a local intersection point (row PF4724): a floor and the
+    /// trough `z = v^2` touching it along the x axis, where Newton only halves its distance
+    /// to the touch at each step, so its steps do not shrink below a millionth of the
+    /// tolerance within its iterations. The pin takes the best point read whose equations'
+    /// sum is within 4 tolerances and whose gap is within the tolerance, as here: near the
+    /// axis, on the plane across the trace, and on a row the step is clipped to.
+    #[test]
+    fn a_touching_pair_is_refined_to_the_pins_acceptance() {
+        let kv = |p: usize, a: f64, b: f64| {
+            KnotVector::new(p, [vec![a; p + 1], vec![b; p + 1]].concat()).unwrap()
+        };
+        let trough = NurbsSurface::new(
+            kv(1, 0.0, 10.0),
+            kv(2, -5.0, 5.0),
+            Net::new(
+                2,
+                3,
+                vec![
+                    [0.0, -5.0, 25.0],
+                    [0.0, 0.0, -25.0],
+                    [0.0, 5.0, 25.0],
+                    [10.0, -5.0, 25.0],
+                    [10.0, 0.0, -25.0],
+                    [10.0, 5.0, 25.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let trough = Surface::Nurbs(Arc::new(trough));
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let te = Extent2d::from_bounds(0.0, -5.0, 10.0, 5.0).unwrap();
+        let tol = 1e-6;
+        let pair = Surfaces {
+            s: [&floor, &trough],
+            d: [&fe, &te],
+            end: End::Row(Row {
+                side: 0,
+                axis: 0,
+                at: 9.0,
+            }),
+            tol,
+        };
+        let q = Point3::new(4.0, 0.0, 0.0);
+        let t = Vec3::new(1.0, 0.0, 0.0);
+        let got = pair
+            .refine([4.0, 1e-2, 4.0, 1e-2], q, t, tol)
+            .unwrap()
+            .unwrap();
+        assert!(
+            (got[0] - 4.0).abs() <= tol && (got[2] - 4.0).abs() <= tol,
+            "{got:?}"
+        );
+        assert!(got[3].abs() <= 1e-3, "{got:?}");
+        assert!(
+            pair.gap(got, pair.point(got).unwrap()).unwrap() <= tol,
+            "{got:?}"
+        );
+        // the step clipped to a parameter row is solved onto it by the same acceptance
+        // (creased_island's chamfer mitre ends on A's shared row so)
+        let row = Row {
+            side: 0,
+            axis: 0,
+            at: 4.0,
+        };
+        let on = pair.on_row(row, [4.5, 1e-2, 4.5, 1e-2], tol).unwrap();
+        assert!(on[0] == 4.0 && (on[2] - 4.0).abs() <= tol, "{on:?}");
+        assert!(on[3].abs() <= 1e-3, "{on:?}");
+        assert!(
+            pair.gap(on, pair.point(on).unwrap()).unwrap() <= tol,
+            "{on:?}"
+        );
     }
 
     /// The pin's two-point trace with an end point (row PF4526): a floor and a wall leaning
