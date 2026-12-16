@@ -27,7 +27,9 @@ use scx_check::{Class, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_p21::units::Units;
-use scx_step::{Built, Import, Note, ReadOptions, SolidOrSheet, Unplaced, World, import};
+use scx_step::{
+    Built, Import, ImportWarning, MappedFault, Note, ReadOptions, SolidOrSheet, import,
+};
 
 // ---------------------------------------------------------------------------------------------
 // The scx side: read, build, measure, check.
@@ -1084,19 +1086,22 @@ fn a_mapped_item_placed_by_an_operator_with_skew_axes_is_placed_on_their_orthono
 }
 
 /// `a_later_placement_can_reach_the_cube_when_the_first_overflows`: a nested mapped item whose
-/// first outer scale and nested scale multiply past the finite range places nothing: that
-/// placement is unplaced, naming the nested mapped item (#5103) as degenerate (PF3203); the
-/// second outer scale, the nested one's inverse, places the unit cube.
+/// first outer scale and nested scale multiply past the finite range places nothing: it is
+/// left out and said, naming the nested mapped item (#5103), as the pin's walk does
+/// ("mapped item #5103: non-finite composed placement", PF3203, PF5012); the second outer
+/// scale, the nested one's inverse, places the unit cube.
 #[test]
 fn a_later_placement_can_reach_the_cube_when_the_first_overflows() {
     let text = nested_scaled_cube("#5003,#5013");
     let imp = imported(&text);
     let worlds: Vec<_> = imp.read.products.placed.iter().map(|p| p.world).collect();
-    let unplaced: Vec<_> = worlds.iter().filter(|w| w.placed().is_none()).collect();
+    assert!(worlds.iter().all(|w| w.placed().is_some()), "{worlds:?}");
     assert_eq!(
-        unplaced,
-        [&World::Unplaced(Unplaced::Degenerate { entity: 5103 })],
-        "{worlds:?}"
+        imp.read.report.warnings,
+        [ImportWarning::MappedItemLeftOut {
+            item: 5103,
+            why: MappedFault::NotFinite
+        }]
     );
     let boxes = placed_boxes(&text);
     assert_eq!(boxes.len(), 1, "{boxes:?}");
@@ -1106,6 +1111,114 @@ fn a_later_placement_can_reach_the_cube_when_the_first_overflows() {
         [1.0; 3],
         "the unit cube",
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A product structure the walk cannot follow leaves out what it cannot reach, never the file
+// (row PF5012, the pin's kernel walk `node` and `rep_bodies`, SolidCraft `step_in/tests.rs`).
+
+/// `assembly_cycles_are_bounded`: A contains B contains A. Every product is somebody's
+/// component, so no root: the solid is still read, placed by no instance.
+#[test]
+fn assembly_cycles_are_bounded() {
+    let mut t = String::from(HEAD);
+    t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');\n#9=APPLICATION_CONTEXT('');\n";
+    t += &cube_entities();
+    t += &context(20, "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    t += &product(50, "A");
+    t += &product(70, "B");
+    t += "#60=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#101),#20);\n#61=SHAPE_DEFINITION_REPRESENTATION(#54,#60);\n";
+    t += "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#91=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n";
+    t += TAIL;
+    let imp = imported(&t);
+    assert_eq!((imp.built.len(), imp.unbuilt.len()), (1, 0));
+    assert!(imp.read.products.instances.is_empty());
+    assert!(imp.read.products.placed.is_empty());
+}
+
+/// `exponential_assemblies_are_bounded`: P0 uses P1 twice, P1 uses P2 twice, … 30 levels,
+/// 2^30 uses if followed blindly. The walk stops at `MAX_VISITS` instances and
+/// [`scx_step::MAX_PLACED`] bodies, says so, and the cube is read once.
+#[test]
+fn exponential_assemblies_are_bounded() {
+    let mut t = String::from(HEAD);
+    t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');\n#9=APPLICATION_CONTEXT('');\n";
+    t += &cube_entities();
+    t += &context(20, "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    let levels = 30u64;
+    for l in 0..=levels {
+        t += &product(1000 + l * 10, &format!("P{l}"));
+        if l < levels {
+            for k in 0..2 {
+                t += &format!(
+                    "#{}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{},#{},$);\n",
+                    2000 + l * 10 + k,
+                    1000 + l * 10,
+                    1000 + (l + 1) * 10
+                );
+            }
+        }
+    }
+    t += &format!(
+        "#60=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#101),#20);\n#61=SHAPE_DEFINITION_REPRESENTATION(#{},#60);\n",
+        1000 + levels * 10 + 4
+    );
+    t += TAIL;
+    let imp = imported(&t);
+    assert_eq!((imp.built.len(), imp.unbuilt.len()), (1, 0));
+    let placed = imp.read.products.placed.len();
+    assert!(placed > 0 && placed <= scx_step::MAX_PLACED, "{placed}");
+    let said: Vec<String> = imp
+        .read
+        .report
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(said.iter().any(|w| w.contains("left out")), "{said:?}");
+    assert!(
+        imp.read
+            .report
+            .warnings
+            .contains(&ImportWarning::BodiesLeftOut {
+                limit: scx_step::MAX_PLACED
+            })
+    );
+}
+
+/// `failed_mappings_keep_the_source_product`: a mapped item whose map's origin is missing, and
+/// one whose placement is not finite, place nothing and are said; the cube they would have
+/// copied is not a template then, and comes in once as its own product's.
+#[test]
+fn failed_mappings_keep_the_source_product() {
+    let missing = mapped_cube_row(MAPPED_CUBE_PRODUCT).replace(
+        "REPRESENTATION_MAP(#4000,#60)",
+        "REPRESENTATION_MAP(#99999,#60)",
+    );
+    for (text, item) in [(missing, 5003), (nested_scaled_cube("#5003"), 5103)] {
+        let imp = imported(&text);
+        let products = &imp.read.products;
+        let placed: Vec<_> = products
+            .placed
+            .iter()
+            .filter(|p| p.world.placed().is_some())
+            .collect();
+        assert_eq!(placed.len(), 1, "{:?}", products.placed);
+        let part = products.instances[placed[0].instance].part;
+        assert_eq!(products.parts[part].name, "cube");
+        let said: Vec<String> = imp
+            .read
+            .report
+            .warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            said.iter()
+                .any(|w| w.starts_with(&format!("mapped item #{item}: left out"))),
+            "{said:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1339,6 +1452,65 @@ fn the_spindle_pin_end_read_as_solidcraft_reads_it_is_one_valid_solid() {
         );
         near(vol(&b.body), volume, 1e-6, &what);
         near(area(&b.body), want_area, 1e-6, &what);
+    }
+}
+
+/// `a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it` (PF4969): the faulty
+/// STEP fixture SolidCraft's tests may read in place of `block_edge_off_its_face.step`, whose
+/// fault import takes up (above). [`scx_check::faulty::STEP_BLOCK_WITH_A_SLIT`], the block
+/// `[0, 10]^3` with a line edge from `(0, 0, 10)` to `(3, 3, 10)` its top face runs out along
+/// and back, reads as written (6, 13, 9), nothing raised or found at import, and the check
+/// reports the slit, one `Finding::Slit` for that face and edge, under `Scope::Feature` (the
+/// scope SolidCraft's kept check runs) and `Scope::Full`; `Import` and `Stitched` pass it.
+#[test]
+fn a_block_with_a_slit_is_read_with_the_slit_and_the_check_fails_it() {
+    use scx_check::Finding;
+    let imp = imported(scx_check::faulty::STEP_BLOCK_WITH_A_SLIT);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    let b = &imp.built[0];
+    assert!(matches!(b.kind, SolidOrSheet::Solid), "{:?}", b.kind);
+    let body = &b.body;
+    assert_eq!(
+        (
+            body.faces().len(),
+            body.edges().len(),
+            body.vertices().len()
+        ),
+        (6, 13, 9)
+    );
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
+    assert!(
+        b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings
+    );
+    for scope in [Scope::Import, Scope::Stitched] {
+        let r = run(|cx| scx_check::check(body, cx, scope)).unwrap();
+        assert!(r.is_clean(), "{scope:?}: {r:?}");
+    }
+    for scope in [Scope::Feature, Scope::Full] {
+        let r = run(|cx| scx_check::check(body, cx, scope)).unwrap();
+        assert!(r.undecided.is_empty(), "{scope:?}: {r:?}");
+        let [Finding::Slit { face, edge, .. }] = r.list.as_slice() else {
+            panic!("{scope:?}: one slit wanted: {r:?}");
+        };
+        let ends = body.edge(*edge).unwrap().ends().map(|v| {
+            let p = body.vertex(v).unwrap().point();
+            [p.x, p.y, p.z]
+        });
+        assert!(
+            ends == [[0.0, 0.0, 10.0], [3.0, 3.0, 10.0]]
+                || ends == [[3.0, 3.0, 10.0], [0.0, 0.0, 10.0]],
+            "{scope:?}: {ends:?}"
+        );
+        let face = body.face(*face).unwrap();
+        assert!(
+            face.loops()
+                .flat_map(|l| l.uses())
+                .all(|u| u.start().point().z == 10.0),
+            "{scope:?}: the slit's face is not the top"
+        );
     }
 }
 

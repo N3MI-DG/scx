@@ -48,6 +48,20 @@ const GAUSS_8: [(f64, f64); 8] = [
     (0.960_289_856_497_536_2, 0.101_228_536_290_376_26),
 ];
 
+/// A span's arc-length table ([`SpaceBezier::arc_table`]): the length before each of its
+/// [`LENGTH_PIECES`] equal pieces of parameter, and the whole length last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcTable([f64; LENGTH_PIECES + 1]);
+
+impl ArcTable {
+    /// The span's whole length.
+    #[must_use]
+    pub fn whole(&self) -> f64 {
+        let [.., last] = self.0;
+        last
+    }
+}
+
 /// A homogeneous point `(x w, y w, z w, w)`.
 type H = [f64; 4];
 
@@ -255,29 +269,41 @@ impl SpaceBezier {
         })
     }
 
-    /// The length before each of the pieces, and the whole length last.
-    fn lengths(&self) -> Option<Vec<f64>> {
-        let mut out = vec![0.0];
+    /// The length before each of the pieces, and the whole length last: the table
+    /// [`SpaceBezier::length_to_in`] and [`SpaceBezier::param_along_in`] read, made once by a
+    /// caller that reads many points of one span.
+    #[must_use]
+    pub fn arc_table(&self) -> Option<ArcTable> {
+        let mut out = [0.0; LENGTH_PIECES + 1];
         for i in 0..LENGTH_PIECES {
             let (a, b) = (
                 i as f64 / LENGTH_PIECES as f64,
                 (i + 1) as f64 / LENGTH_PIECES as f64,
             );
-            out.push(out.last().copied().unwrap_or(0.0) + self.length_between(a, b)?);
+            let before = *out.get(i)?;
+            *out.get_mut(i + 1)? = before + self.length_between(a, b)?;
         }
-        out.last().is_some_and(|t| t.is_finite()).then_some(out)
+        out.last()
+            .is_some_and(|t| t.is_finite())
+            .then_some(ArcTable(out))
     }
 
     /// Its length (`None` for a span that does not evaluate).
     #[must_use]
     pub fn length(&self) -> Option<f64> {
-        self.lengths()?.last().copied()
+        Some(self.arc_table()?.whole())
     }
 
     /// The point `f` (0 to 1) of the way along the span by length, and the unit direction there.
     #[must_use]
     pub fn along(&self, f: f64) -> Option<(Point3, Vec3)> {
-        let x = self.param_along(f)?;
+        self.along_in(&self.arc_table()?, f)
+    }
+
+    /// [`SpaceBezier::along`] by the span's own `table` ([`SpaceBezier::arc_table`]).
+    #[must_use]
+    pub fn along_in(&self, table: &ArcTable, f: f64) -> Option<(Point3, Vec3)> {
+        let x = self.param_along_in(table, f)?;
         Some((self.point(x)?, self.derivative(x)?.normalized()?.as_vec()))
     }
 
@@ -285,18 +311,32 @@ impl SpaceBezier {
     /// quadrature as [`SpaceBezier::length`] and [`SpaceBezier::param_along`] (its inverse).
     #[must_use]
     pub fn length_to(&self, x: f64) -> Option<f64> {
-        let table = self.lengths()?;
+        self.length_to_in(&self.arc_table()?, x)
+    }
+
+    /// [`SpaceBezier::length_to`] by the span's own `table` ([`SpaceBezier::arc_table`]).
+    #[must_use]
+    pub fn length_to_in(&self, table: &ArcTable, x: f64) -> Option<f64> {
         let x = x.clamp(0.0, 1.0);
         let k = ((x * LENGTH_PIECES as f64).floor() as usize).min(LENGTH_PIECES - 1);
         let a = k as f64 / LENGTH_PIECES as f64;
-        Some(table.get(k)? + self.length_between(a, x)?)
+        Some(table.0.get(k)? + self.length_between(a, x)?)
     }
 
     /// The parameter of the point `f` (0 to 1) of the way along the span by length (its
     /// arc-length quadrature, [`SpaceBezier::along`]'s).
     #[must_use]
     pub fn param_along(&self, f: f64) -> Option<f64> {
-        let table = self.lengths()?;
+        self.param_along_in(&self.arc_table()?, f)
+    }
+
+    /// [`SpaceBezier::param_along`] by the span's own `table` ([`SpaceBezier::arc_table`]):
+    /// the root of the length less the share wanted on the piece of the table holding it, by
+    /// Newton's method (the length's derivative is the speed) kept inside the root's bracket,
+    /// halving it where a step would leave it, to the last bit.
+    #[must_use]
+    pub fn param_along_in(&self, table: &ArcTable, f: f64) -> Option<f64> {
+        let table = &table.0;
         let want = table.last()? * f.clamp(0.0, 1.0);
         let k = table
             .partition_point(|l| *l <= want)
@@ -304,15 +344,35 @@ impl SpaceBezier {
             .min(LENGTH_PIECES - 1);
         let (a, before) = (k as f64 / LENGTH_PIECES as f64, *table.get(k)?);
         let (mut lo, mut hi) = (a, (k + 1) as f64 / LENGTH_PIECES as f64);
+        let after = *table.get(k + 1)?;
+        let share = if after > before {
+            ((want - before) / (after - before)).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let mut x = lo + (hi - lo) * share;
+        // perf: Newton converges in about five steps where halving took sixty (PF4917); the
+        // cap keeps the halving's own count of steps
         for _ in 0..60 {
-            let x = 0.5 * (lo + hi);
-            if before + self.length_between(a, x)? < want {
+            let gap = before + self.length_between(a, x)? - want;
+            if gap < 0.0 {
                 lo = x;
             } else {
                 hi = x;
             }
+            let speed = self.speed(x)?;
+            let step = x - gap / speed;
+            let next = if speed > 0.0 && step > lo && step < hi {
+                step
+            } else {
+                0.5 * (lo + hi)
+            };
+            if (next - x).abs() <= f64::EPSILON * x.abs() || hi - lo <= f64::EPSILON * hi {
+                return Some(next);
+            }
+            x = next;
         }
-        Some(0.5 * (lo + hi))
+        Some(x)
     }
 
     /// The span's piece between the parameters `a` and `b` (`0 <= a < b <= 1`), as a span of
@@ -532,6 +592,27 @@ impl PathSeg {
                 ))
             }
             Self::Bezier(b) => b.along(f),
+        }
+    }
+
+    /// The span's arc-length table ([`SpaceBezier::arc_table`]) for a span, `None` for a line
+    /// or an arc (whose points by length are in closed form): what [`PathSeg::along_in`]
+    /// reads.
+    #[must_use]
+    pub fn arc_table(&self) -> Option<ArcTable> {
+        match self {
+            Self::Bezier(b) => b.arc_table(),
+            Self::Line { .. } | Self::Arc { .. } => None,
+        }
+    }
+
+    /// [`PathSeg::along`], a span read by its `table` where one is given
+    /// ([`PathSeg::arc_table`]; the same point, its table made once for many).
+    #[must_use]
+    pub fn along_in(&self, table: Option<&ArcTable>, f: f64) -> Option<(Point3, Vec3)> {
+        match (self, table) {
+            (Self::Bezier(b), Some(t)) => b.along_in(t, f),
+            _ => self.along(f),
         }
     }
 
@@ -796,5 +877,95 @@ pub mod catmull_rom {
             )
             .collect();
         out.iter().flatten().all(|p| p.is_finite()).then_some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The inversion as it was before PF4917: sixty halvings of the table's piece.
+    fn by_halving(b: &SpaceBezier, f: f64) -> f64 {
+        let table = b.arc_table().expect("evaluates").0;
+        let want = table[LENGTH_PIECES] * f.clamp(0.0, 1.0);
+        let k = table
+            .partition_point(|l| *l <= want)
+            .saturating_sub(1)
+            .min(LENGTH_PIECES - 1);
+        let (a, before) = (k as f64 / LENGTH_PIECES as f64, table[k]);
+        let (mut lo, mut hi) = (a, (k + 1) as f64 / LENGTH_PIECES as f64);
+        for _ in 0..60 {
+            let x = 0.5 * (lo + hi);
+            if before + b.length_between(a, x).expect("evaluates") < want {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// A cubic quarter (or shorter) arc of radius `rho` turning `phi`, as the skin probes
+    /// draw a hairpin's U-turn and a ring (`h = 4/3 tan(phi / 4) rho`).
+    fn arc_cubic(rho: f64, phi: f64) -> SpaceBezier {
+        let h = 4.0 / 3.0 * fmath::tan(phi / 4.0) * rho;
+        let p0 = Point3::new(0.0, 0.0, 0.0);
+        let centre = Point3::new(0.0, rho, 0.0);
+        let p3 = centre + Vec3::new(rho * fmath::sin(phi), -rho * fmath::cos(phi), 0.0);
+        let t1 = Vec3::new(fmath::cos(phi), fmath::sin(phi), 0.0);
+        SpaceBezier::cubic([p0, p0 + Vec3::X * h, p3 - t1 * h, p3]).expect("a span")
+    }
+
+    /// Newton's root (PF4917) is the halving's to within a few units of the last place, on
+    /// the hairpins' and rings' cubic arcs, a straight cubic, an unevenly drawn one and a
+    /// rational span; and the table made once reads as the one made per call.
+    #[test]
+    fn the_newton_inversion_lands_where_the_halving_did() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let mut spans = vec![
+            arc_cubic(4.0, quarter),
+            arc_cubic(1.5, quarter),
+            arc_cubic(10.0, quarter),
+            arc_cubic(10.0, 350.0_f64.to_radians() / 4.0),
+            SpaceBezier::cubic([
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(10.0 / 3.0, 0.0, 0.0),
+                Point3::new(20.0 / 3.0, 0.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+            ])
+            .expect("a span"),
+            SpaceBezier::cubic([
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.1, 0.0, 0.0),
+                Point3::new(5.0, 3.0, 1.0),
+                Point3::new(6.0, 3.0, 4.0),
+            ])
+            .expect("a span"),
+        ];
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        spans.push(
+            SpaceBezier::new(&[[1.0, 0.0, 0.0, 1.0], [w, w, 0.0, w], [0.0, 1.0, 0.0, 1.0]])
+                .expect("a rational span"),
+        );
+        let mut worst = 0.0_f64;
+        for b in &spans {
+            let table = b.arc_table().expect("evaluates");
+            for i in 0..=2000 {
+                let f = f64::from(i) / 2000.0;
+                let newton = b.param_along_in(&table, f).expect("inverts");
+                assert_eq!(b.param_along(f), Some(newton));
+                let halved = by_halving(b, f);
+                // Parameters run over [0, 1]: count in steps of the domain's ulp at 1 (the
+                // halving stops 1e-20 short of 0 at f = 0, where Newton lands on 0), widened
+                // where the span is slow: the length is summed to an ulp of the whole, so a
+                // root is only pinned to that over the speed there.
+                let slow =
+                    table.whole() / b.speed(halved).expect("evaluates").max(f64::MIN_POSITIVE);
+                let ulps = (newton - halved).abs() / (f64::EPSILON * slow.max(1.0));
+                worst = worst.max(ulps);
+                assert!(ulps <= 8.0, "{b:?} at {f}: {newton} vs {halved}");
+            }
+        }
+        assert!(worst <= 8.0, "{worst}");
     }
 }

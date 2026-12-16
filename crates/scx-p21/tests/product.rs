@@ -382,9 +382,10 @@ fn an_assembly_with_a_shared_sub_assembly() {
         })
     );
     // Expanded: Top; Sub:1 with its Part:1; Sub:2 with its Part:1; Part:2.
-    let inst = s.instances().unwrap();
+    let inst = s.instances();
+    assert!(inst.left_out.is_empty(), "{:?}", inst.left_out);
     assert_eq!(
-        inst,
+        inst.nodes,
         [
             Node {
                 definition: 0,
@@ -422,7 +423,8 @@ fn an_assembly_with_a_shared_sub_assembly() {
 
 /// SolidCraft's `exponential_assemblies_are_bounded`: P0 uses P1 twice, P1 uses P2 twice, … 30
 /// levels. Reading is linear (31 definitions, 60 occurrences); expanding stops at
-/// [`MAX_VISITS`]. Three levels expand to 1 + 2 + 4 + 8 instances.
+/// [`MAX_VISITS`] instances, the rest left out and said once (the pin's walk, row PF5012).
+/// Three levels expand to 1 + 2 + 4 + 8 instances.
 #[test]
 fn a_sub_assembly_shared_at_every_level_is_read_once() {
     let levels = |n: u64| {
@@ -448,18 +450,21 @@ fn a_sub_assembly_shared_at_every_level_is_read_once() {
         (s.definitions.len(), s.occurrences.len(), s.roots.clone()),
         (31, 60, vec![0])
     );
+    let expanded = s.instances();
+    assert_eq!(expanded.nodes.len(), MAX_VISITS);
     assert_eq!(
-        s.instances(),
-        Err(P21Error::Exhausted(Limit::TooManyInstances {
+        expanded.left_out,
+        [P21Error::Exhausted(Limit::TooManyInstances {
             id: 1000,
             limit: MAX_VISITS
-        }))
+        })]
     );
     assert_eq!(
         Limit::TooManyInstances { id: 3, limit: 7 }.to_string(),
         "#3: expands to more than 7 instances"
     );
-    assert_eq!(structure(&levels(3)).instances().map(|i| i.len()), Ok(15));
+    let three = structure(&levels(3)).instances();
+    assert_eq!((three.nodes.len(), three.left_out.len()), (15, 0));
 }
 
 /// A representation placed twice by `MAPPED_ITEM`s: once by a placement, once by a
@@ -727,18 +732,66 @@ fn chain(n: u64) -> String {
     t
 }
 
+/// An assembly nested past [`MAX_ASSEMBLY_DEPTH`] is cut there, the definition one level too
+/// deep named; the levels above it are expanded (the pin's walk, row PF5012).
 #[test]
 fn nesting_is_bounded() {
     let depth = MAX_ASSEMBLY_DEPTH as u64;
-    let s = structure(&chain(depth));
-    assert_eq!(s.instances().map(|i| i.len()), Ok(MAX_ASSEMBLY_DEPTH + 1));
-    // The definition one level too deep, #1330, is named.
+    let s = structure(&chain(depth)).instances();
     assert_eq!(
-        refused(&chain(depth + 1)),
-        P21Error::Exhausted(Limit::TooDeep {
+        (s.nodes.len(), s.left_out.len()),
+        (MAX_ASSEMBLY_DEPTH + 1, 0)
+    );
+    let deeper = structure(&chain(depth + 1)).instances();
+    assert_eq!(deeper.nodes.len(), MAX_ASSEMBLY_DEPTH + 1);
+    assert_eq!(
+        deeper.left_out,
+        [P21Error::Exhausted(Limit::TooDeep {
             id: 1330,
             limit: MAX_ASSEMBLY_DEPTH
-        })
+        })]
+    );
+}
+
+/// SolidCraft's `assembly_cycles_are_bounded`: an assembly that uses itself is read; where a
+/// root reaches the cycle it is cut at the definition met again, named (the pin's walk, row
+/// PF5012); a cycle no root reaches expands to nothing.
+#[test]
+fn assembly_cycles_are_cut_where_they_are_met() {
+    let two = || {
+        let mut t = String::from(BASE);
+        t += &product(50, "A");
+        t += &product(70, "B");
+        t
+    };
+    // A contains B contains A: every definition is a component, so no root.
+    let cycle = structure(
+        &(two()
+            + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#91=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n"),
+    );
+    assert!(cycle.roots.is_empty());
+    assert_eq!(cycle.instances(), Default::default());
+    // R contains A contains B contains A: R, A, B expanded, the second A cut.
+    let reached = structure(
+        &(two()
+            + &product(30, "R")
+            + "#89=NEXT_ASSEMBLY_USAGE_OCCURRENCE('0','','',#30,#50,$);\n#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#91=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n"),
+    )
+    .instances();
+    assert_eq!(reached.nodes.len(), 3);
+    assert_eq!(reached.left_out, [at(50, EntityCause::Cycle)]);
+    assert_eq!(EntityCause::Cycle.to_string(), "part of a cycle");
+    // R contains A, which uses itself: R and A expanded, the use of A in A cut.
+    let itself = structure(
+        &(two()
+            + &product(30, "R")
+            + "#89=NEXT_ASSEMBLY_USAGE_OCCURRENCE('0','','',#30,#50,$);\n#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#50,$);\n"),
+    );
+    let e = itself.instances();
+    // B (#70) is a root of its own.
+    assert_eq!(
+        (e.nodes.len(), e.left_out),
+        (3, vec![at(50, EntityCause::Cycle)])
     );
 }
 
@@ -751,13 +804,6 @@ fn refusals_say_why() {
         t += &product(70, "B");
         t
     };
-    // A contains B contains A (SolidCraft's `assembly_cycles_are_bounded`).
-    let cycle = two()
-        + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#91=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n";
-    assert_eq!(refused(&cycle), at(50, EntityCause::Cycle));
-    assert_eq!(EntityCause::Cycle.to_string(), "part of a cycle");
-    let itself = two() + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#50,$);\n";
-    assert_eq!(refused(&itself), at(50, EntityCause::Cycle));
     let missing_child = two() + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#999,$);\n";
     assert_eq!(
         refused(&missing_child),
@@ -802,32 +848,55 @@ fn refusals_say_why() {
             + &context(20, MM)
             + rest
     };
+    // A mapped item that cannot be read is kept with its fault, within it, and the rest of
+    // the structure read (the pin's walk says "mapped item #n" and goes on, row PF5012).
+    let unread = |text: &str| -> P21Error {
+        let s = structure(text);
+        let item = s
+            .representations
+            .iter()
+            .flat_map(|r| &r.items)
+            .find(|i| i.entity == 110)
+            .map(|i| i.kind.clone());
+        match item {
+            Some(ItemKind::Unread(e)) => *e,
+            other => panic!("#110: {other:?}"),
+        }
+    };
+    // A map of the representation that lists it reads; the cycle is cut where bodies are
+    // walked (scx-step).
+    let cycle = structure(&mapped("#111=REPRESENTATION_MAP(#112,#60);\n"));
+    assert!(matches!(
+        cycle.representations[0].items[0].kind,
+        ItemKind::Mapped { map: 0, .. }
+    ));
     assert_eq!(
-        refused(&mapped("#111=REPRESENTATION_MAP(#112,#60);\n")),
-        at(60, EntityCause::Cycle)
-    );
-    assert_eq!(
-        refused(&mapped("#111=SHAPE_REPRESENTATION('',(),$);\n")),
-        at(
-            111,
-            EntityCause::WrongType {
-                expected: "REPRESENTATION_MAP",
-                found: "SHAPE_REPRESENTATION".into(),
-            }
+        unread(&mapped("#111=SHAPE_REPRESENTATION('',(),$);\n")),
+        within(
+            &[110],
+            at(
+                111,
+                EntityCause::WrongType {
+                    expected: "REPRESENTATION_MAP",
+                    found: "SHAPE_REPRESENTATION".into(),
+                }
+            )
         )
     );
     assert_eq!(
-        refused(&mapped("#111=REPRESENTATION_MAP(#112,#999);\n")),
-        at(999, EntityCause::Missing)
+        unread(&mapped("#111=REPRESENTATION_MAP(#112,#999);\n")),
+        within(&[110], at(999, EntityCause::Missing))
     );
     assert_eq!(
-        refused(&mapped(
-            "#111=REPRESENTATION_MAP(#112,#120);\n#120=SHAPE_REPRESENTATION('',(#101),$);\n"
-        )
-        .replace(
-            "#110=MAPPED_ITEM('',#111,#112);",
-            "#110=MAPPED_ITEM('',#111,#114);#114=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#113,0.,$);"
-        )),
+        unread(
+            &mapped(
+                "#111=REPRESENTATION_MAP(#112,#120);\n#120=SHAPE_REPRESENTATION('',(#101),#20);\n"
+            )
+            .replace(
+                "#110=MAPPED_ITEM('',#111,#112);",
+                "#110=MAPPED_ITEM('',#111,#114);#114=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#113,0.,$);"
+            )
+        ),
         within(
             &[110],
             at(
@@ -839,12 +908,14 @@ fn refusals_say_why() {
             )
         )
     );
+    // A map whose origin cannot be read is not kept; its item names it.
+    let text =
+        mapped("#111=REPRESENTATION_MAP(#113,#120);\n#120=SHAPE_REPRESENTATION('',(#101),#20);\n");
+    assert!(structure(&text).maps.is_empty());
     assert_eq!(
-        refused(&mapped(
-            "#111=REPRESENTATION_MAP(#113,#120);\n#120=SHAPE_REPRESENTATION('',(#101),$);\n"
-        )),
+        unread(&text),
         within(
-            &[111],
+            &[110, 111],
             at(
                 113,
                 EntityCause::WrongType {
@@ -909,8 +980,9 @@ fn transform_items_written_the_other_way_round() {
     assert_eq!(read_with((163, 171)), want);
 }
 
-/// A context that names no length unit gives a frame no size: the read refuses it, says why,
-/// and reads it in the length unit the caller assumes (never one of its own).
+/// A context that names no length unit gives a frame no size: the mapped item it places is
+/// kept unread, saying why (row PF5012: the rest of the structure is read), and it is read in
+/// the length unit the caller assumes (never one of its own).
 #[test]
 fn a_frame_in_a_context_without_a_length_unit() {
     let data = String::from(BASE)
@@ -919,10 +991,12 @@ fn a_frame_in_a_context_without_a_length_unit() {
         length: true,
         angle: false,
     });
-    let err = read(&file(&data)).unwrap_err();
+    let unassumed = read(&file(&data)).unwrap();
+    let kind = &unassumed.representations[0].items[1].kind;
+    assert!(matches!(kind, ItemKind::Unread(_)), "{kind:?}");
     assert!(
-        format!("{err:?}").contains(&format!("Units({missing:?})")),
-        "{err:?}"
+        format!("{kind:?}").contains(&format!("Units({missing:?})")),
+        "{kind:?}"
     );
     let assumed = read_assuming(
         &file(&data),

@@ -7,7 +7,9 @@
 //! blind r5 hole drilled in through that side, shelled 2 mm open at the far end, under
 //! Sample. Inside the shell, the trace where the hole's offset wall meets the arc side is
 //! decided by the march's sampled arm (`Decided` `MarchCert`), the offset faces' route after a
-//! refused splice is scx's retry (`Sampled` `ScxRetry`, on the seam line at `x = 0, y = 20`),
+//! refused splice is scx's retry (`Sampled` `ScxRetry`), the offset gate's crossing search reads
+//! the arc side's trim lifts at the pin's samples (`Decided` `GateLiftSampled`, row PF4905; this
+//! whole-body note records first, on the seam line at `x = 0, y = 20`),
 //! and a foot the shell's inner steps read on an edge they did not keep is stated at body
 //! level (`Sampled` `NurbsEdgeFoot`). Each family's op then runs on that body under Sample, and
 //! where it can, through the retried seam and the decided arc side, so the edges carrying the
@@ -182,10 +184,16 @@ fn face_at(b: &Brep, q: [f64; 3]) -> FaceId {
     }
 }
 
+/// The note the shell's seam carries: its gate's (row PF4905), the first of its whole-body
+/// notes to record, on its first edge (the seam); the retry records on the next.
+const SEAM: Basis = Basis::Decided {
+    owed: Owed::GateLiftSampled,
+};
+
 /// A cut across the retried seam: the seam split in two, each piece still marked; the cut's
 /// own Boolean decides traces of its own beside the shell's, all under the one note.
 fn cuts_the_seam(out: &impl Outcome) {
-    assert_eq!(warned_on(out, SHELL[1]), 2, "the seam in two pieces");
+    assert_eq!(warned_on(out, SEAM), 2, "the seam in two pieces");
     assert!(warned_on(out, SHELL[0]) > 1, "the cut's own decisions");
 }
 
@@ -217,7 +225,8 @@ fn the_shell_states_its_inner_notes_once() {
             .iter()
             .any(|w| w.kind == foot && w.entity == OUTSIDE)
     );
-    assert!(on_an_edge(&s, SHELL[1]), "the retry on the seam");
+    assert!(on_an_edge(&s, SHELL[1]), "the retry on an edge");
+    assert!(on_an_edge(&s, SEAM), "the gate's note on the seam");
 }
 
 /// The face offset: the top raised 1 mm, the seam carrying the retry rebuilt to the new top.

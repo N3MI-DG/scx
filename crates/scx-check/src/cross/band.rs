@@ -402,7 +402,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
-use crate::gaps::trim_bound;
+use crate::gaps::{Lifts, trim_bound_by};
 
 pub(super) mod crease;
 mod tube;
@@ -1042,13 +1042,14 @@ pub(super) fn banded(
     allowed: f64,
     refused: Option<Extent2d>,
     kept: &mut KeptBoxes,
+    lifts: Lifts,
     budget: &mut Budget,
 ) -> Banded {
     let laid: Vec<(EdgeId, Laid<'_>)> = shared
         .iter()
         .filter_map(|&e| {
             laid_along(
-                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, 1.0, budget,
+                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, 1.0, lifts, budget,
             )
             .map(|l| (e, Laid { defined, ..l }))
         })
@@ -1101,6 +1102,7 @@ pub(super) fn banded(
                 pads,
                 allowed,
                 RING_NARROW,
+                lifts,
                 budget,
             )
             && let Some(b) = band_of(
@@ -1172,6 +1174,7 @@ fn laid_along<'a>(
     pads: [f64; 2],
     allowed: f64,
     share: f64,
+    lifts: Lifts,
     budget: &mut Budget,
 ) -> Option<Laid<'a>> {
     let edge = body.edge(e)?;
@@ -1215,7 +1218,9 @@ fn laid_along<'a>(
         // vertices' records, the terms that do not depend on the use. A term not recorded is
         // the zone, not 0, and then the image's lift is measured (`gaps::trim_bound`, row
         // `PF2744`).
-        let acc = trim_bound(
+        // Under the sampled arm of the gate's decision site `GateLiftSampled` (row PF4905) a
+        // costly use's lift is read at the pin's trim samples (`gaps::trim_bound_by`).
+        let acc = trim_bound_by(
             found,
             [
                 edge.accuracy(),
@@ -1224,6 +1229,7 @@ fn laid_along<'a>(
                 found.bound(),
             ],
             zone,
+            lifts,
         )?;
         let UseGeom::Pcurve {
             curve: pcurve,
@@ -3949,6 +3955,7 @@ mod tests {
             1e-5,
             None,
             &mut KeptBoxes::default(),
+            Lifts::SEARCHED,
             &mut budget,
         )
         .bands;
@@ -4012,6 +4019,7 @@ mod tests {
                 1e-5,
                 refused,
                 &mut KeptBoxes::default(),
+                Lifts::SEARCHED,
                 &mut budget,
             )
             .bands;

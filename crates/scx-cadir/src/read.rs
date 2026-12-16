@@ -44,6 +44,7 @@ use scx_check::{Findings, Scope};
 use scx_curve::{Curve as MadeCurve, Curve2 as MadeCurve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense as Way;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -245,6 +246,7 @@ enum EdgeIs {
 }
 
 /// A face accepted, with what the build needs.
+#[derive(Clone)]
 struct Plan {
     face: usize,
     shell: usize,
@@ -722,7 +724,7 @@ impl<'m> Reader<'m> {
         if plans.is_empty() {
             return Err(Cause::NoFaces);
         }
-        let kind = if !refused.is_empty() {
+        let mut kind = if !refused.is_empty() {
             SolidOrSheet::Sheet
         } else if let Some(k) = kind {
             k
@@ -768,7 +770,7 @@ impl<'m> Reader<'m> {
                 Ok((body, _)) => kind == SolidOrSheet::Sheet && !open_edges(body).is_empty(),
                 Err(_) => false,
             };
-        let (body, mut parts, stitch) = if close {
+        let made = if close {
             // A shell of its own for each face, as the STEP build's `close`.
             let own: Vec<ShellSpec> = plans
                 .iter()
@@ -781,28 +783,46 @@ impl<'m> Reader<'m> {
                 })
                 .collect();
             let alone: Vec<usize> = (0..plans.len()).collect();
-            let (exploded, parts) = self
+            let sewn = self
                 .build_with(
                     &plans,
                     &alone,
                     own,
                     SolidOrSheet::Sheet,
                     uncertainty,
-                    Some(allowance),
+                    (Some(allowance), None),
                     &mut budget,
                     cx,
                 )
-                .map_err(Cause::Build)?;
-            let (sewn, parts, report) =
-                sew(&exploded, parts, kind, allowance, cx).map_err(Cause::Build)?;
+                .and_then(|(exploded, parts)| sew(&exploded, parts, kind, allowance, cx));
             // Owed::ScxRetry (PF1227, G10): scx's own retry, run only under the caller's
             // Gaps::Closing: the region's faces did not close as one shell (or a sheet kept
             // open edges), so each face is built alone and the faces sewn.
             cx.scratch.owe(Owed::ScxRetry, None);
-            (sewn, parts, Some(report))
+            sewn.map(|(sewn, parts, report)| (sewn, parts, Some(report)))
         } else {
-            let (body, parts) = built.map_err(Cause::Build)?;
-            (body, parts, None)
+            built.map(|(body, parts)| (body, parts, None))
+        };
+        // A region the finishing step refuses comes in, under Gaps::Closing, as an open
+        // surface of the faces that build, those it cannot left out and named (the pin's
+        // `without_named_faces`, row PF5012).
+        let (body, mut parts, stitch) = match made {
+            Ok(made) => made,
+            Err(why) if gaps == Gaps::Closing && !cx.stop.is_set() => {
+                let made = self.as_surfaces(
+                    &plans,
+                    &specs,
+                    ri,
+                    (uncertainty, allowance),
+                    why,
+                    refused,
+                    &mut budget,
+                    cx,
+                )?;
+                kind = SolidOrSheet::Sheet;
+                made
+            }
+            Err(why) => return Err(Cause::Build(why)),
         };
         let findings = scx_check::check(&body, cx, Scope::Import)
             .map_err(|e| Cause::Build(BuildError::Check(e)))?;
@@ -820,6 +840,147 @@ impl<'m> Reader<'m> {
             unread,
             stitch,
         })
+    }
+
+    /// The region's faces as an open surface, after the finishing step refused them all
+    /// together with `why`: the pin's `without_named_faces` (`solidcore_cadir`), as
+    /// [`scx_step::build_as_surfaces`] reads a refused STEP solid (row PF5012). Each face is
+    /// built alone, held to the region's size, and one that is refused so is left out; so is
+    /// the face `why` names. The rest are built a sheet each and sewn; where that is refused
+    /// naming a face still in, it is left out too and the rest built again, at most
+    /// [`MAX_LEFT_OUT_ROUNDS`] builds in all, each after the first the pin's retry
+    /// ([`Owed::PinRetry`]). Each face left out is added to `refused` with its cause.
+    ///
+    /// `why` stands where no face is left out, every face is, or the rounds run out.
+    #[allow(clippy::too_many_arguments)]
+    fn as_surfaces(
+        &mut self,
+        plans: &[Plan],
+        specs: &[ShellSpec],
+        ri: usize,
+        (uncertainty, allowance): (Uncertainty, f64),
+        why: BuildError,
+        refused: &mut Vec<Refusal>,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, Assembled, Option<StitchReport>), Cause> {
+        let sheet = |p: &Plan| {
+            specs.get(p.shell).copied().map_or_else(
+                || ShellSpec {
+                    entity: key(Kind::Region, ri),
+                    role: ShellRole::Sheet,
+                    reversed: false,
+                },
+                |s| ShellSpec {
+                    role: ShellRole::Sheet,
+                    ..s
+                },
+            )
+        };
+        // The box of the region's vertices: the size a face alone is held to.
+        let mut outer: Option<Extent3d> = None;
+        for p in plans {
+            for &(e, _) in p.bounds.iter().flat_map(|(ring, _)| ring) {
+                if let Ok(EdgeIs::Curve { start, end, .. } | EdgeIs::Collapsed { start, end }) =
+                    self.edge(e)
+                {
+                    for v in [start, end] {
+                        let r = self.root(v);
+                        let Ok(q) = self.vertex(r) else {
+                            continue;
+                        };
+                        if let Some(b) = Extent3d::from_point(Point3::new(q[0], q[1], q[2])) {
+                            outer = Some(outer.map_or(b, |o| o.union(b)));
+                        }
+                    }
+                }
+            }
+        }
+        let mut out: Vec<(usize, BuildError)> = Vec::new();
+        for (i, p) in plans.iter().enumerate() {
+            if cx.stop.is_set() {
+                return Err(Cause::Build(why));
+            }
+            let alone = self.build_with(
+                core::slice::from_ref(p),
+                &[0],
+                vec![sheet(p)],
+                SolidOrSheet::Sheet,
+                uncertainty,
+                (Some(allowance), outer),
+                budget,
+                cx,
+            );
+            if let Err(e) = alone {
+                out.push((i, e));
+            }
+        }
+        // The face the refusal names is left out too, built alone or not.
+        if let Some(i) = named_plan(plans, &why)
+            && !out.iter().any(|(k, _)| *k == i)
+        {
+            out.push((i, why.clone()));
+        }
+        let mut made = None;
+        for round in 0..MAX_LEFT_OUT_ROUNDS {
+            if out.is_empty() || out.len() >= plans.len() || cx.stop.is_set() {
+                break;
+            }
+            if round > 0 {
+                // The pin's retry: the faces built again without the one the last refusal
+                // named.
+                cx.scratch.owe(Owed::PinRetry, None);
+            }
+            let kept: Vec<Plan> = plans
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !out.iter().any(|(k, _)| k == i))
+                .map(|(_, p)| p.clone())
+                .collect();
+            let own: Vec<ShellSpec> = kept.iter().map(sheet).collect();
+            let at: Vec<usize> = (0..kept.len()).collect();
+            let built = self
+                .build_with(
+                    &kept,
+                    &at,
+                    own,
+                    SolidOrSheet::Sheet,
+                    uncertainty,
+                    (Some(allowance), outer),
+                    budget,
+                    cx,
+                )
+                .and_then(|(exploded, parts)| {
+                    sew(&exploded, parts, SolidOrSheet::Sheet, allowance, cx)
+                });
+            match built {
+                Ok(m) => {
+                    made = Some(m);
+                    break;
+                }
+                Err(e) => {
+                    match named_plan(plans, &e).filter(|i| !out.iter().any(|(k, _)| k == i)) {
+                        Some(i) => out.push((i, e)),
+                        None => break,
+                    }
+                }
+            }
+        }
+        let Some((body, parts, report)) = made else {
+            return Err(Cause::Build(why));
+        };
+        out.sort_by_key(|(i, _)| *i);
+        for (i, e) in out {
+            let face = plans
+                .get(i)
+                .and_then(|p| self.m.faces.get(p.face))
+                .map_or_else(String::new, |f| f.id.clone());
+            refused.push(Refusal {
+                face,
+                cause: Cause::Build(e),
+            });
+        }
+        Ok((body, parts, Some(report)))
     }
 
     /// Whether every edge of the accepted faces is used exactly twice (a general body is a
@@ -847,10 +1008,20 @@ impl<'m> Reader<'m> {
         cx: &mut Cx<'_>,
     ) -> Result<(Brep, Assembled), BuildError> {
         let at: Vec<usize> = plans.iter().map(|p| p.shell).collect();
-        self.build_with(plans, &at, shells, kind, uncertainty, join, budget, cx)
+        self.build_with(
+            plans,
+            &at,
+            shells,
+            kind,
+            uncertainty,
+            (join, None),
+            budget,
+            cx,
+        )
     }
 
-    /// The plans given to the finishing step, plan `i` in shell `at[i]`.
+    /// The plans given to the finishing step, plan `i` in shell `at[i]`, joined within `join`
+    /// and held to the size of `outer` where given.
     fn build_with(
         &mut self,
         plans: &[Plan],
@@ -858,7 +1029,7 @@ impl<'m> Reader<'m> {
         shells: Vec<ShellSpec>,
         kind: SolidOrSheet,
         uncertainty: Uncertainty,
-        join: Option<f64>,
+        (join, outer): (Option<f64>, Option<Extent3d>),
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<(Brep, Assembled), BuildError> {
@@ -870,6 +1041,10 @@ impl<'m> Reader<'m> {
             shells,
             join,
         );
+        // A face built alone is held to the region's size, not its own (row PF2870).
+        if let Some(outer) = outer {
+            asm = asm.within_body(outer);
+        }
         let stop = cx.stop;
         for (p, &shell) in plans.iter().zip(at) {
             let face = key(Kind::Face, p.face);
@@ -979,6 +1154,23 @@ impl<'m> Reader<'m> {
             stop,
         )
     }
+}
+
+/// Most builds of a refused region's kept faces together: the pin's `MAX_LEFT_OUT_ROUNDS`.
+const MAX_LEFT_OUT_ROUNDS: usize = 8;
+
+/// The plan a refusal names: the face of a [`BuildError::Pcurve`] or [`BuildError::PastPatch`],
+/// or the face, or the first face on the surface, a [`BuildError::Pending`] or
+/// [`BuildError::Geometry`] names (`scx_step`'s `named_face`).
+fn named_plan(plans: &[Plan], why: &BuildError) -> Option<usize> {
+    let e = match *why {
+        BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
+        BuildError::Pcurve { face, .. } | BuildError::PastPatch { face, .. } => face,
+        _ => return None,
+    };
+    plans
+        .iter()
+        .position(|p| key(Kind::Face, p.face) == e || key(Kind::Surface, p.surface) == e)
 }
 
 /// A model pcurve as the kernel's 2-D curve, at the same parameter; `None` where it is not
