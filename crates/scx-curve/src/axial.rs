@@ -148,10 +148,7 @@ impl AxialRange {
         let spans = bezier_spans(&form.curve)?;
         let mut pieces = Vec::with_capacity(spans.len());
         for span in spans {
-            let piece: Vec<Hom> = span
-                .iter()
-                .map(|&([x, y, z], w)| [x, y, z, w])
-                .collect();
+            let piece: Vec<Hom> = span.iter().map(|&([x, y, z], w)| [x, y, z, w]).collect();
             for h in [piece.first()?, piece.last()?] {
                 let h = self.height(point_of(*h)?)?;
                 self.meet(h);
@@ -186,7 +183,7 @@ impl AxialRange {
     fn hull(&self, piece: &[Hom]) -> Option<[f64; 2]> {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for h in piece {
-            if !(h[3] > 0.0) {
+            if h[3].is_nan() || h[3] <= 0.0 {
                 return None;
             }
             let z = self.height(point_of(*h)?)?;
@@ -223,7 +220,7 @@ impl AxialRange {
             halved += 1;
             let (left, right) = split(&c, 0.5).ok()?;
             if let Some(mid) = left.last() {
-                if !(mid[3] > 0.0) {
+                if mid[3].is_nan() || mid[3] <= 0.0 {
                     return None;
                 }
                 let h = self.height(point_of(*mid)?)?;

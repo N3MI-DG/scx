@@ -28,7 +28,12 @@ fn ivl(a: f64, b: f64) -> Extent1d {
 
 /// The radius-100 circle at `z = 0`, the cylinder's bottom rim.
 fn bottom(r: f64) -> Curve {
-    let f = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
     Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
 }
 
@@ -55,7 +60,13 @@ fn an_elliptical_rim_reaches_its_peak_as_a_conic_and_as_nurbs() {
     )
     .unwrap();
     let top = Curve::Ellipse(
-        Ellipse::new(f, Length::from_mm(100.0), Length::from_mm(r_y), Sense::Forward).unwrap(),
+        Ellipse::new(
+            f,
+            Length::from_mm(100.0),
+            Length::from_mm(r_y),
+            Sense::Forward,
+        )
+        .unwrap(),
     );
     let rim = bottom(100.0);
     // The ellipse is the one asked: its point at 3 pi / 2 is the peak.
@@ -64,7 +75,10 @@ fn an_elliptical_rim_reaches_its_peak_as_a_conic_and_as_nurbs() {
     for over in [ivl(0.0, TAU), ivl(PI, TAU)] {
         let e = extent(&[(&rim, ivl(0.0, TAU)), (&top, over)], 1e-5);
         assert!(e.within_tolerance, "{e:?}");
-        assert!(e.range[0].abs() < 1e-9 && (e.range[1] - 220.0).abs() < 1e-9, "{over:?}: {e:?}");
+        assert!(
+            e.range[0].abs() < 1e-9 && (e.range[1] - 220.0).abs() < 1e-9,
+            "{over:?}: {e:?}"
+        );
     }
 
     // The same ellipse as three exact 120-degree rational quadratic arcs.
@@ -82,10 +96,15 @@ fn an_elliptical_rim_reaches_its_peak_as_a_conic_and_as_nurbs() {
     ];
     let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 3.]).unwrap();
     let weights = vec![1.0, w, 1.0, w, 1.0, w, 1.0];
-    let nurbs = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, Some(weights)).unwrap()));
+    let nurbs = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ));
     let e = extent(&[(&rim, ivl(0.0, TAU)), (&nurbs, ivl(0.0, 3.0))], 1e-5);
     assert!(e.within_tolerance, "{e:?}");
-    assert!(e.range[0].abs() < 1e-9 && (e.range[1] - 220.0).abs() <= 1e-5, "{e:?}");
+    assert!(
+        e.range[0].abs() < 1e-9 && (e.range[1] - 220.0).abs() <= 1e-5,
+        "{e:?}"
+    );
 }
 
 /// The pin's `cylinder_axial_extent_reports_capped_subdivision_and_unreadable_edges` (its
@@ -112,7 +131,10 @@ fn a_spline_past_the_halving_budget_is_not_within_tolerance() {
         NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap(),
     ));
     let rim = bottom(10.0);
-    let e = extent(&[(&rim, ivl(0.0, TAU)), (&top, ivl(0.0, spans as f64))], 1e-5);
+    let e = extent(
+        &[(&rim, ivl(0.0, TAU)), (&top, ivl(0.0, spans as f64))],
+        1e-5,
+    );
     assert!(!e.within_tolerance, "capped subdivision must say so: {e:?}");
     // One arch alone is read to the tolerance: its peak is the quadratic's top,
     // 10 (1 - s)^2 + 24 s (1 - s) + 10.5 s^2 at s = 4/7 (546/49).
@@ -124,20 +146,28 @@ fn a_spline_past_the_halving_budget_is_not_within_tolerance() {
         )
         .unwrap(),
     ));
-    let e = one.axial_extent(ivl(0.0, 1.0), Point3::ORIGIN, up(), 1e-9).unwrap();
+    let e = one
+        .axial_extent(ivl(0.0, 1.0), Point3::ORIGIN, up(), 1e-9)
+        .unwrap();
     let s: f64 = 4.0 / 7.0;
     let peak = 10.0 * (1.0 - s).powi(2) + 24.0 * s * (1.0 - s) + 10.5 * s * s;
     assert!(e.within_tolerance, "{e:?}");
     assert_eq!(e.range[0], 10.0);
-    assert!(e.range[1] <= peak && peak - e.range[1] <= 1e-9, "{e:?} vs {peak}");
+    assert!(
+        e.range[1] <= peak && peak - e.range[1] <= 1e-9,
+        "{e:?} vs {peak}"
+    );
 }
 
 /// A line's range is its ends; a tilted circle's is its centre's height plus and minus its
 /// radius times the sine of its tilt (closed form, no halving).
 #[test]
 fn lines_and_tilted_circles_read_in_closed_form() {
-    let line = Curve::Line(Line::new(Point3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 1.0, 2.0)).unwrap());
-    let e = line.axial_extent(ivl(-1.0, 2.0), Point3::ORIGIN, up(), 1e-9).unwrap();
+    let line =
+        Curve::Line(Line::new(Point3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 1.0, 2.0)).unwrap());
+    let e = line
+        .axial_extent(ivl(-1.0, 2.0), Point3::ORIGIN, up(), 1e-9)
+        .unwrap();
     assert_eq!(e.range, [line.point(-1.0).z, line.point(2.0).z]);
     let tilt = 0.3_f64;
     let f = Frame::new(
@@ -147,9 +177,14 @@ fn lines_and_tilted_circles_read_in_closed_form() {
     )
     .unwrap();
     let c = Curve::Circle(Circle::new(f, Length::from_mm(4.0), Sense::Reversed).unwrap());
-    let e = c.axial_extent(ivl(0.0, TAU), Point3::ORIGIN, up(), 1e-9).unwrap();
+    let e = c
+        .axial_extent(ivl(0.0, TAU), Point3::ORIGIN, up(), 1e-9)
+        .unwrap();
     let amp = 4.0 * tilt.sin();
-    assert!((e.range[0] - (5.0 - amp)).abs() < 1e-12 && (e.range[1] - (5.0 + amp)).abs() < 1e-12, "{e:?}");
+    assert!(
+        (e.range[0] - (5.0 - amp)).abs() < 1e-12 && (e.range[1] - (5.0 + amp)).abs() < 1e-12,
+        "{e:?}"
+    );
     assert!(e.within_tolerance);
 }
 

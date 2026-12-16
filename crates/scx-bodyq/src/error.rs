@@ -601,7 +601,10 @@ impl fmt::Display for BodyqError {
                 write!(f, "{face}: its boundary reaches no length along its axis")
             }
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { face }) => {
-                write!(f, "{face}: its extent along its axis was not read to the tolerance")
+                write!(
+                    f,
+                    "{face}: its extent along its axis was not read to the tolerance"
+                )
             }
             Self::Unsupported(BodyqUnsupported::Fitter { face, cause }) => {
                 write!(

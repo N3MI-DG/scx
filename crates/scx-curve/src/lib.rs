@@ -45,11 +45,11 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod angle_line;
-mod axial;
 pub mod arc_def;
 pub mod arcs;
 mod area;
 mod as_arc;
+mod axial;
 mod blend;
 pub mod boost_line;
 mod chart;

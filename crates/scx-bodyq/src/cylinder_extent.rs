@@ -66,9 +66,9 @@ pub fn cylinder_extent(
     }
     let extent = range.extent().ok_or(no_extent)?;
     if !extent.within_tolerance {
-        return Err(BodyqError::Unsupported(
-            BodyqUnsupported::ExtentUndecided { face },
-        ));
+        return Err(BodyqError::Unsupported(BodyqUnsupported::ExtentUndecided {
+            face,
+        }));
     }
     Ok(CylinderExtent {
         cylinder: CylinderFace {

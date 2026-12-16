@@ -60,5 +60,8 @@ fn a_counterbored_holes_narrow_wall_runs_below_the_counterbore() {
         .range
         .map(|h| (e.cylinder.axis_point + e.cylinder.axis * h.mm() - entry).dot(inward));
     let (lo, hi) = (a.min(b), a.max(b));
-    assert!((lo - 3.0).abs() <= 1e-12 && (hi - 10.0).abs() <= 1e-12, "{lo} {hi}: {e:?}");
+    assert!(
+        (lo - 3.0).abs() <= 1e-12 && (hi - 10.0).abs() <= 1e-12,
+        "{lo} {hi}: {e:?}"
+    );
 }

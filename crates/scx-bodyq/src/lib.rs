@@ -196,6 +196,7 @@ pub use continuity::{
 pub use convex_along::{ConvexAlong, convex_along};
 pub use crease::{CreaseTurns, crease_closings, crease_turns, cylinders_touch};
 pub use curvature::{Principal, principal_curvatures};
+pub use cylinder_extent::{CylinderExtent, cylinder_extent};
 pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
@@ -213,7 +214,6 @@ pub use edge_projection::{
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
-pub use cylinder_extent::{CylinderExtent, cylinder_extent};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_pair::{

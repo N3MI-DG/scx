@@ -44,7 +44,10 @@ fn a_plate_holes_wall_runs_the_plates_thickness() {
     assert!(lo.abs() <= 1e-12 && (hi - 10.0).abs() <= 1e-12, "{e:?}");
     // The cylinder is the one `cylinder_face` gives.
     let c = cylinder_face(&plate.body, wall).unwrap();
-    assert_eq!((c.axis_point, c.radius), (e.cylinder.axis_point, e.cylinder.radius));
+    assert_eq!(
+        (c.axis_point, c.radius),
+        (e.cylinder.axis_point, e.cylinder.radius)
+    );
 }
 
 /// A solid cylinder's side: material toward the axis, the extent its height. Its caps are no
