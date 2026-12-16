@@ -288,6 +288,7 @@ mod sc_continuity;
 mod sc_corner_rounds;
 mod sc_curved_chamfers;
 mod sc_defects;
+mod sc_delta_rounds;
 mod sc_ends;
 mod sc_engine_rounds;
 mod sc_fillet_rounds;
