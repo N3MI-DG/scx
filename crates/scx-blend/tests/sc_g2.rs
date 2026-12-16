@@ -218,3 +218,79 @@ fn a_chain_runs_on_into_a_curvature_rounds_end_curve() {
         chain.edges
     );
 }
+
+/// SolidCraft `sketch_project_tests.rs::a_free_form_edge_projects_as_one_spline_with_its_own_knots`
+/// (G13 test 49, row PF4655): a 40 x 20 x 10 box's four upright edges rounded G2 5, its bottom
+/// face's edges projected into a sketch on that face (`scx_bodyq::projected_edge`): four lines
+/// and four splines, each round's bottom edge (scx's exact rational Bézier of degree 7, which
+/// no sketch piece holds) reaching the sketch as a polynomial cubic within the body's zone. The
+/// profile they bound, extruded the box's height, is the rounded box to 1e-6 of its volume, as
+/// on the pin (7785.398163398); the chords SolidCraft drew the rational curve with lost
+/// 1.05 mm3.
+#[test]
+fn a_g2_rounded_boxs_bottom_edges_project_as_cubics_bounding_its_volume() {
+    use scx_planar::{Seg2, Segment, SketchImage};
+    let body = block([0.0, 0.0, 0.0], [40.0, 20.0, 10.0]);
+    let picks = [
+        p3(0.0, 0.0, 5.0),
+        p3(40.0, 0.0, 5.0),
+        p3(40.0, 20.0, 5.0),
+        p3(0.0, 20.0, 5.0),
+    ];
+    let out = g2(&body, &picks, 5.0).unwrap();
+    let rounded = vol(&out);
+    let target = plane_xy();
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut splines = 0;
+    for e in out.edges() {
+        let ends = [e.start().point(), e.end().point()];
+        if ends.iter().any(|q| q.z.abs() > 1e-9) {
+            continue;
+        }
+        let images = crate::sc::b3::with_cx(|cx| {
+            scx_bodyq::projected_edge(&out, e.id(), &target, 500, 1e6, cx)
+        })
+        .unwrap()
+        .unwrap();
+        for image in images {
+            match image {
+                SketchImage::Line(a, b) | SketchImage::Segment(Seg2::Line { a, b }) => {
+                    segments.push(Segment::line(a, b));
+                }
+                SketchImage::Spline {
+                    curve,
+                    uniform: None,
+                } => {
+                    splines += 1;
+                    assert_eq!(curve.degree(), 3, "{curve:?}");
+                    assert!(curve.as_polynomial().is_some(), "rational: {curve:?}");
+                    assert_eq!(curve.knots().len(), curve.points().len() + 4);
+                    segments.extend(scx_planar::nurbs_segments(&curve).unwrap());
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(splines, 4);
+    // the pieces end to end, each turned to run on from the last
+    let mut chain = vec![segments.swap_remove(0)];
+    while !segments.is_empty() {
+        let end = chain.last().unwrap().end();
+        let i = segments
+            .iter()
+            .position(|s| (s.start() - end).length() < 1e-9 || (s.end() - end).length() < 1e-9)
+            .unwrap();
+        let s = segments.swap_remove(i);
+        chain.push(if (s.start() - end).length() < 1e-9 {
+            s
+        } else {
+            s.reversed()
+        });
+    }
+    let prism = extrude_on(&target, chain, vec![], 0.0, 10.0);
+    let v = vol(&prism);
+    assert!(
+        (v - rounded).abs() < rounded * 1e-6,
+        "prism {v} vs rounded {rounded}"
+    );
+}
