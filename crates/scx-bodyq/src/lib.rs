@@ -170,6 +170,11 @@ mod thin;
 mod tight;
 mod trimmed_face;
 mod tube;
+mod twin;
+
+// The shared test helpers (`tests/common`, also read by this crate's unit tests) name the crate.
+#[cfg(test)]
+extern crate self as scx_bodyq;
 mod walls;
 
 pub use betti::{Betti, betti};
@@ -284,6 +289,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
+pub use twin::{Kept, Twin, TwinError, nurbs_twin};
 pub use walls::{Draft, MOST_DRAFT, walls_draft};
 
 #[cfg(test)]

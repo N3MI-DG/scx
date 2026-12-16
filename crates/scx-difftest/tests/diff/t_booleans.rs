@@ -1725,3 +1725,65 @@ fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
         assert!(ends[0] <= 1e-5, "x {x}: {ends:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The form-twin pass (row PF4726, `form_twin`)
+
+const TWIN_COUNT: &str = include_str!("form_twin_booleans_count.txt");
+const TWIN_COUNT_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/diff/form_twin_booleans_count.txt"
+);
+
+/// Every Boolean call of the rig's corpus and the pin's Boolean tests (`pt/`) rerun on the
+/// NURBS twins of its operands, however each operand was made (module `form_twin`).
+#[test]
+fn form_twin_booleans() {
+    let mut cs: Vec<(String, Call)> = Vec::new();
+    for (tag, set) in [("", calls()), ("pt/", pt_calls())] {
+        cs.extend(set.into_iter().map(|c| (format!("{tag}{}", c.key), c)));
+    }
+    let next = AtomicUsize::new(0);
+    let rows: Mutex<BTreeMap<String, crate::form_twin::Line>> = Mutex::new(BTreeMap::new());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    while let Some((key, c)) = cs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if c.bad.is_some() || HANGS.iter().any(|(k, _)| *k == c.key) {
+                            continue;
+                        }
+                        let Ok(srcs) = &c.operands else {
+                            continue;
+                        };
+                        let doc = Document::default();
+                        let Ok(bodies) = crate::form_twin::guarded(|| {
+                            srcs.iter()
+                                .map(|s| scx_build(s, &doc).map_err(|l| l.why()))
+                                .collect::<Result<Vec<_>, _>>()
+                        }) else {
+                            continue;
+                        };
+                        let run = |b: &[Brep]| {
+                            let settings = crate::proofs::settings(BUDGET);
+                            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                            rig(&c.op, &kind_params(c.kind), b, &mut cx)
+                                .map(|r| r.body)
+                                .map_err(|l| l.why())
+                        };
+                        let base = crate::form_twin::guarded(|| run(&bodies));
+                        if let Some(l) = crate::form_twin::judge(base, &bodies, run) {
+                            rows.lock().unwrap().insert(key.clone(), l);
+                        }
+                    }
+                })
+                .unwrap();
+        }
+    });
+    let rows = rows.into_inner().unwrap();
+    let report = crate::form_twin::gate("booleans", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    eprintln!("{report}");
+}
