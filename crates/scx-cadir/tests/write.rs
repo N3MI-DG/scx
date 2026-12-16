@@ -4,7 +4,7 @@
 //! cylinder's pi r^2 h, a sphere's 4/3 pi r^3, a cone frustum's closed form); a body with a
 //! cavity is two shells; a screw's procedural walls are written as nets whose certified bound is
 //! recorded and is within the document's resolution; every model written reads with no face
-//! refused.
+//! refused, and comes back unchanged through its JSON form (PF4968).
 
 #![allow(
     clippy::pedantic,
@@ -98,9 +98,20 @@ fn counts(b: &Brep) -> (usize, usize, usize) {
     (b.vertices().count(), b.edges().count(), b.faces().len())
 }
 
-/// Writes `b`, reads it, writes that, reads again: the counts and volume agree each time.
+/// `m` through its JSON form (PF4968) comes back the same model, and writes the same text again
+/// (so every number keeps its bits, `-0.0` included).
+fn json_round_trip(m: &Model) {
+    let text = scx_cadir_model::json::write(m).unwrap();
+    let back = scx_cadir_model::json::read(&text).unwrap();
+    assert_eq!(&back, m);
+    assert_eq!(scx_cadir_model::json::write(&back).unwrap(), text);
+}
+
+/// Writes `b`, reads it, writes that, reads again: the counts and volume agree each time. The
+/// model written also goes through its JSON form unchanged.
 fn round_trip(b: &Brep, want_volume: f64, rel: f64) -> Written {
     let w1 = written(b);
+    json_round_trip(&model(&w1));
     let r1 = read_model(&model(&w1));
     let l1 = loaded(&r1);
     assert_eq!(l1.len(), 1);

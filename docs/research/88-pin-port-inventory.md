@@ -133701,6 +133701,36 @@ The pin's `shell_with` runs its room test (`shell_wall_room_of_proved`) before a
 - slow-downs: these refusals cost 10x (prism) and 33x (ell) main's, the one room search (up to 2048 samples' closest-point climbs), refusal path only (`// perf:` at `shell::no_room`); 20x under the pin. Shells that build: unchanged (the search never runs). retries: none. sampled: no new site (the room search is the PF4474 sampled search; a NotShown claims nothing and only names a refusal). pin-shape: none. solidcore bugs: none. forgone: none.
 - Tests: `shell_gist_1207::pf1699_closed_prism_past_its_room_refuses` (NoRoom, needs = wall + zone/2, deepest within 1e-2 under the inradius closed form), `offset_shell::an_ell_shells_round_its_inside_corner` (-6: NoRoom, needs = wall + 5 zones, deepest within 1e-2 under the medial-axis closed form). Pin tests: the pin's room cases are the PF4474 ports; nothing new to port.
 
+## PF4968 as built (12-16, area-sc-asks-1): the neutral model's own JSON form
+
+SolidCraft (round 26 ask) kept its own `kernel::cadir::json` writer to put a body in its export
+snapshot as scx's neutral model. `scx_cadir_model::json` now gives that form in the model crate,
+with the standard library only (the crate keeps no dependencies): `write(&Model) -> Result<String,
+WriteError>` and `read(&str) -> Result<Model, ReadError>`, re-exported as `scx_cadir::json`.
+
+- **Form** (format `scx-cadir-model/1`, the fork writer's name and shape, so its snapshots keep their
+  values): every field of every type named as the type names it, enums `{"<variant>": data}` in lower
+  case, data-less variants as their name (`"free"`, `"millimetre"`), `None` as `null`, points and
+  placements as arrays, degrees as integers. Numbers are the shortest decimal that reads back to the
+  same `f64`, laid out as `serde_json` (ryu) lays them out (`1.0`, `0.00001`, `1e-6`, `-0.0`), so a
+  model comes back bit for bit and writes the same text again.
+- **Differences from the fork's `serde_json` writer**, none in the value: keys in the type's field
+  order (serde_json's map sorts them); a key given twice is refused (serde_json keeps the last);
+  nesting is limited to `MAX_DEPTH` 32 (the form writes 8; serde_json's limit is 128). A non-finite
+  number is `WriteError::NotFinite { at }`, as the fork refused it.
+- **Reader**: any key order and white space, unknown keys ignored, missing optional fields `None`;
+  typed `ReadError { at: "faces[3].loops", cause: ReadCause }` for syntax, depth, duplicate key,
+  another format, a missing or mistyped field, an unknown variant, a wrong array length, a number
+  past f64's range. It checks shape only; scx-cadir's reader judges the model.
+- **Tests**: scx-cadir-model `tests/json.rs` (a model holding every variant of every enum, awkward
+  numbers and strings, round trip and stable text; the exact text of a small model; 16 numbers
+  against serde_json's layout with their bits; NaN and infinity refused naming the field; hostile
+  text refused naming where and why, 100 000 nested brackets without exhausting the stack); and
+  scx-cadir `tests/write.rs` `round_trip` now also takes every model the writer gives (block,
+  cylinder, sphere, cone, cavity, screw nets, ...) through the JSON form unchanged.
+- pin functions: none (no pin route: the pin's adapter writes CADIR through cadmpeg's serde). retries:
+  none. slow-downs: none (not on any op path). sampled: none. solidcore bugs: none. pin-shape: none.
+  forgone: none.
 ## PF2971 as built (12-16, area-chain-wedge-1 + area-chain-wedge-2): a chamfer's chain wedge per split run
 
 Built beyond the pin for our own case (12-16 rule). Case: the LEAN sym c1 chamfer (88 "PF2953 (a) as found"): a cylinder r 5 under a ridge roof of slopes 0.6, its side a NURBS face with its seam at `s`, the whole rim chamfered 1. Truth: the seam-free body, the pin's own at `s` = 0, 501.910445313506 (docs/12 `chamfer-wedge-at-link-middle`).
