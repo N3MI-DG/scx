@@ -170,23 +170,28 @@ fn on_base(offset: f64) -> Brep {
     )
 }
 
-/// SolidCraft `blend_smlib.rs::a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it`
-/// (#16404): the boss's base circle touches the base's rim at (0, -25, 15), where the top face
-/// between them narrows to a point; a round of the base circle is refused at any radius naming
-/// that point. The pin's second half is [`a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall`].
+/// SolidCraft `blend_smlib.rs::a_round_beside_a_face_that_narrows_to_a_point_builds_trimmed_by_the_rim`
+/// (#16404; refused at any radius until the pin's #33487, tangency-labs/solidcore#3466, row
+/// PF4852): the boss's base circle touches the base's rim at (0, -25, 15), where the top face
+/// between them narrows to a point. The round keeps its radius and the base's cylindrical
+/// wall, continued up past the rim, trims it, so it dies out at the touch, as with the boss
+/// 1 mm clear of the rim ([`a_round_beside_a_boss_1_mm_clear_of_the_rim_is_cut_by_the_disc_wall`]):
+/// Full clean, the slice-integrated volume of the round clipped to the disc (to SolidCraft's
+/// 1e-3), the air just past the rim over the round outside.
 #[test]
-fn a_round_beside_a_face_that_narrows_to_a_point_is_refused_naming_it() {
-    let touching = on_base(7.5);
-    let joint = p3(17.5, -7.5, 15.0);
-    for radius in [2.0, 0.5] {
-        let e = fillet(&touching, &[joint], radius).unwrap_err();
-        let InsertError::FaceClosesToPoint { vertex } = e else {
-            panic!("r{radius}: {e:?}")
-        };
-        let at = touching.vertex(vertex).unwrap().point();
+fn a_round_beside_a_face_that_narrows_to_a_point_builds_trimmed_by_the_rim() {
+    for (offset, radius) in [(7.5, 2.0), (7.5, 0.5)] {
+        let part = on_base(offset);
+        let at = format!("offset {offset} r{radius}");
+        let built = fillet(&part, &[p3(17.5, -offset, 15.0)], radius)
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        full_clean(&built, &at);
+        let added = vol(&built) - vol(&part);
+        let want = clipped_round_added(25.0, 17.5, offset, radius);
+        assert!((added - want).abs() < 1e-3, "{at}: added {added} vs {want}");
         assert!(
-            (at - p3(0.0, -25.0, 15.0)).length() < 1e-6,
-            "r{radius}: {at:?}"
+            outside(&built, p3(0.0, -25.05, 15.0 + 0.5 * radius)),
+            "{at}"
         );
     }
 }

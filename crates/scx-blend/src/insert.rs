@@ -8628,6 +8628,10 @@ fn passes(
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
     // body, so each pass's corners are of one convexity; the edges kept their ids
     let (concave, convex) = split_by_bend(plan, asks);
+    let convex_edges: Vec<EdgeId> = convex
+        .iter()
+        .flat_map(|a| a.edges.iter().copied())
+        .collect();
     let mut passes = Vec::with_capacity(2);
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     // the 3x2 corners split across the passes (row PF2005): the asked vertex's point and
@@ -8709,6 +8713,25 @@ fn passes(
             for &(vp, edges) in &split_3x2 {
                 if let Some(w) = on_first_round(&at, &p, vp, edges) {
                     p.end_on_round(w.0, w.1);
+                }
+            }
+        }
+        // a tangent cliff in the concave pass whose rim is itself asked, by the convex pass:
+        // the pin blends both in one call, where its `tangent_cliff_join` takes only a rim
+        // not blended (#33487), so the vertex is a convex and a concave blend of four edges
+        // and refused (`MIXED_CORNER_OF_FOUR_EDGES`, #10876), chamfers too (row PF4852).
+        // Decided before the pass is drawn
+        if passes.is_empty() {
+            for c in p.corners() {
+                if let Some(t) = crate::cliff::tangent_cliff(&at, &p, c)
+                    && let Some(&rim) = t.rim.iter().find(|e| convex_edges.contains(e))
+                    && let [concave_edge, ..] = c.blended()
+                {
+                    return Err(InsertError::MixedOfFourEdges {
+                        vertex: c.vertex(),
+                        edges: [rim, *concave_edge],
+                        rolled: None,
+                    });
                 }
             }
         }
@@ -9207,7 +9230,7 @@ fn once(
         && let [(_, CornerRoute::Built(_))] = routes
         && let Some(cliff) = crate::cliff::tangent_cliff(body, plan, c)
         && let Some(made) =
-            crate::crease::tangent_ring(body, plan, asks, c.vertex(), cliff, budget, cx)?
+            crate::crease::tangent_ring(body, plan, asks, c.vertex(), cliff.cliffs[0], budget, cx)?
     {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
@@ -14806,6 +14829,40 @@ impl Insert<'_> {
                     interval.max()
                 }
             });
+            // a closed rim at a tangent cliff (the pin's `CliffJoin` rim of one closed edge
+            // twice, #33487): the rail crosses it once from each of its ends
+            if closed && both && from.is_none() && ends[0] == v && self.tangent_cliff_at(v) {
+                let mut two = Vec::with_capacity(2);
+                for end in [interval.min(), interval.max()] {
+                    if let Some((t, gap)) = crossing(
+                        &curve,
+                        &interval,
+                        r,
+                        &support,
+                        self.reach,
+                        Some(end),
+                        budget,
+                        self.stop,
+                    )?
+                    .filter(|(t, _)| over.min() < *t && *t < over.max())
+                        && !two.iter().any(|&(u, _)| u == t)
+                    {
+                        two.push((t, gap));
+                    }
+                }
+                if let [_, _] = two[..] {
+                    let places = r
+                        .curve()
+                        .proved_places(over, &curve, interval, self.reach, self.stop)?;
+                    for (t, gap) in two {
+                        let proved = places
+                            .as_deref()
+                            .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
+                        found.cuts.push(Cut { t, gap, proved });
+                    }
+                    continue;
+                }
+            }
             let t = crossing(
                 &curve, &interval, r, &support, self.reach, from, budget, self.stop,
             )?
@@ -17513,6 +17570,9 @@ impl Insert<'_> {
             return Err(trim);
         };
         let k = match geom.ends {
+            [a, b] if a == v && b == v && self.tangent_cliff_at(v) => {
+                return self.reend_closed(x, &geom, key, &on, reach, trim, budget);
+            }
             [a, b] if a == v && b == v => return Err(trim),
             [a, _] if a == v => 0,
             [_, b] if b == v => 1,
@@ -17610,6 +17670,82 @@ impl Insert<'_> {
             *interval = new;
         }
         for f in on {
+            self.draft.edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == x
+                        && let UseGeom::Pcurve { interval, .. } = &mut u.geom
+                    {
+                        *interval = new;
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether the plan's corner at `v` is a tangent cliff ([`crate::cliff::tangent`]): the
+    /// only corner whose closed rim [`Self::reend_closed`] re-ends at two crossings.
+    fn tangent_cliff_at(&self, v: VertexId) -> bool {
+        self.plan
+            .corner(v)
+            .is_some_and(|c| crate::cliff::tangent(self.body, self.plan, c))
+    }
+
+    /// Re-ends closed edge `x`, both of whose ends are the corner's vertex, at the two new
+    /// vertices made at `key` on its faces whose feet lie on it: a closed rim at a tangent
+    /// cliff (the pin's `CliffJoin` with one closed rim edge, #33487) crossed by the rail on
+    /// its support once each side of the touch. The edge keeps the run between the two
+    /// crossings away from the vertex, its start at the crossing nearer its start; the run
+    /// past them goes with the cliff's face, continued over the round's end. Refused unless
+    /// exactly two such vertices are found within `reach` of it.
+    #[allow(clippy::too_many_arguments)]
+    fn reend_closed(
+        &mut self,
+        x: EdgeId,
+        geom: &EdgeGeom,
+        key: VertexId,
+        on: &[FaceId],
+        reach: f64,
+        trim: InsertError,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
+            return Err(trim);
+        };
+        let mid = 0.5 * (interval.min() + interval.max());
+        let mut found: Vec<(f64, VertexId)> = Vec::with_capacity(2);
+        for n in self.verts.iter().filter(|n| n.at == key) {
+            if !n.faces.iter().any(|f| on.contains(f)) || found.iter().any(|f| f.1 == n.id) {
+                continue;
+            }
+            let inv = match curve.invert_within(n.point, None, budget, self.stop) {
+                Ok(inv) => inv,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => continue,
+            };
+            let foot = inv.foot();
+            let at = curve.domain().period().map_or_else(
+                || closed_wrap(curve, interval, foot.at, reach),
+                |period| foot.at + period * ((mid - foot.at) / period).round(),
+            );
+            if foot.distance <= reach && interval.contains_value(at, 0.0) {
+                found.push((at, n.id));
+            }
+        }
+        let [a, b] = found[..] else {
+            return Err(trim);
+        };
+        let (lo, hi) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+        let new = Extent1d::new(lo.0, hi.0)
+            .filter(|n| n.length() > 0.0)
+            .ok_or_else(|| trim.clone())?;
+        let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
+        g.ends = [lo.1, hi.1];
+        if let EdgeShape::Curve { interval, .. } = &mut g.shape {
+            *interval = new;
+        }
+        for &f in on {
             self.draft.edit_face(f, |rec| {
                 for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     if u.edge == x
