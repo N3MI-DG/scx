@@ -133195,3 +133195,44 @@ Follows PF4819. A closed inward shell of a law round whose law drops to the wall
 - Tests: `closed_shell_no_cavity.rs`: `a_closed_shell_of_a_cone_whose_rim_law_dips_under_the_wall_is_sharp_there` (both laws: truth volume, two shells, no findings, wall and cavity points at the law's least (sharp) and most (rounded)), `a_closed_shell_of_a_cone_whose_rim_law_stays_under_the_wall_has_a_sharp_cavity` (closed form, three cavity faces, stations). Unit tests in `law_wall`: one stretch zero at its cuts, a stretch through a closed edge's start (two on an open edge), none under / whole above, a cubic's root and de Casteljau cuts.
 - retries: none. sampled: none new. slow-downs: none for bodies without a law round under the wall; the root search is a few dozen polynomial evaluations per law piece. pin-shape: none. solidcore bugs: `law-round-shell-wall-folds`, `law-round-low-at-vertex-refused`. forgone: none.
 - Open: an open law edge stays refused (`law_stations_kept` needs a closed moved edge); a law that only touches the wall at a point inside the run gives two stretches meeting at one vertex, which scx-blend refuses unless their rails are proved apart.
+
+## PF4907 as built (12-16)
+
+- **Cause.** `scx_make::face` on a sphere box cost 8-11x the pin's `face_on` (sphere r10, the box between meridians
+  0 and 0.03 rad and latitudes -pi/2+0.1 and 0: 2484k instructions against 260k). The maker's own work is small;
+  92% was the draft's finish check (`Draft::finish` -> `check::geometry::use_check` -> `pole_pass`), which proves
+  each use clear of each pole with `Surface::box_over` over the pcurve's enclosure. The enclosure of an exact
+  pcurve straddles the arc breaks at its ends by a rounding (`u` in `[-3.5e-16, 0.25 + 6.7e-16]` for a quarter
+  ring, `[0.25 - 6e-17, 0.25 + 6e-17]` for a meridian at `u = 0.25`), and `box_over` cuts every arc it meets in
+  `PER_ARC` (4) parts, so a hairline sliver costs four interval evaluations in each direction: 333k instructions for
+  one use's box, against 38k for the box of the same side without the slivers. The pin's `face_on`
+  (`create_face_from_surface` -> `make_face_with_curves`) runs no such proof when it makes the face.
+- **Built.** `Surface::box_over_whole_arcs`: `box_over` with each arc of an analytic kind whole (one part per arc, a
+  cone's height whole), certified as before, coarser. `pole_pass` asks it first for each piece on an analytic kind
+  and falls through to the existing boxes (fine, centred, halving) only where it does not clear; the whole use's
+  coarse box is computed once and shared by a sphere's two poles (`OnceCell` from `use_check`). NURBS and procedural
+  surfaces are unchanged (their coarse box would be the same box). No result changes: a piece the coarse box clears
+  is proved clear; one it does not goes the old way.
+- **Pin route.** Nothing to port: the pin makes the face without the pole proof. Skipping the proof (or a sampled
+  Sample arm for it) was not taken: the finish check has no proofs mode and is the body's own invariant.
+- **Cost** (instructions:u per call, op only, release build, one P-core, one host; pin `face_on` one call per
+  process, op run less load run):
+
+  | case (sphere r10) | main | branch | pin |
+  | --- | --- | --- | --- |
+  | long box (lat -84.3..0 deg, 1.7 deg wide) | 2479k | 310k | 260k |
+  | box with a short ring (merged, PF4835) | 2079k | 272k | 236k |
+  | quarter box `[0, 0.25] x [0.25, 0.75]` | 2856k | 308k | 263k |
+  | box from the pole | 1525k | 290k | 230k |
+  | full-turn cap, ring 0.01 off the axis | 11081k | 5674k | 367k |
+  | cylinder box (no poles) | 134k | 133k | not run |
+
+  The full-turn cap's ring stands 5e-6 below the pole's zone in height, so its pieces halve to eighths of the turn
+  before a box clears; the coarse box adds one evaluation per arc to each piece it does not clear (8.5% of that
+  case's profile) and still halves the case. Left at 15x the pin: Q row asked.
+- **Tests.** `scx-surface` `enclose::tests::whole_arc_boxes_hold_the_surface` (every analytic kind, boxes across
+  breaks and straddling a break by a rounding, both boxes hold the samples). The pole rules' tests
+  (`geometry::tests`, PF2707/PF4239) cover pass and clear as before. No pin tests (no pin change).
+- retries: none (the coarse box is a cheaper bound asked first, the same refinement by stated bounds `pole_pass`
+  already runs). slow-downs: a use the coarse box does not clear pays one evaluation per arc per piece on top of the
+  fine box (cap case above, still 2x faster than main). sampled: none. pin-shape: none.
