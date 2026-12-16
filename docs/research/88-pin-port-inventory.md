@@ -130866,3 +130866,30 @@ The coordinator's 12-16 G25 ruling: a warning needs a real removal; a touch the 
 - Countersink [77] at `eps = 0`: the countersink's rim circle lies in a plane that supports the r1000 side, so it touches the side at points only. `edge_dips` (PF3435, faceface.rs) read the rounding of the rim's feet on the side as a dip, `Dip::Under` 4.8e-12 over 2.2e-5 of the rim against the operands' own 3.2e-12, and pushed a lens at each touch. New `supported_dip`: for a circle edge against a cylinder or sphere whose solid lies wholly on one side, an interval-arithmetic bound on how far the circle can reach into the solid (the cylinder's lean slack included); below the operands' own accuracy the touch is a point and no lens is pushed. On the dump: 6 `FeatureRemoved` and 2 removed before, 0 and 0 after. Test: scx-boolean `countersink_tangent_side` (ring sector with the side at SolidCraft's read-back radius `999.9999999999999`; truth: the frustum less the sliver past the side, by quadrature).
 - Countersink [78] and [77] at `eps > 0`: still warn where the wall over the rim is read as below the resolution (flip dumps at 4e-7: 3 to 4 places, 2 removed). That is the ruling; the pin is silent there: docs/12 `countersink-on-tangent-plane-sub-res-wall-silent`, row PF4765 (X). The SolidCraft tests need the warning accepted for `eps != 0` (swap-time item).
 - Cost: `supported_dip` runs only at a plane-circle edge against a cylinder or sphere before the lens is built, a handful of interval operations; where it holds it skips the lens and its merge.
+
+## PF4746 as built (12-16, area-sc911-planar-2)
+
+SolidCraft sc-911 G26 [45] `an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`: a zone piece's cubic (SolidCraft's
+refit of an ellipse arc) lies 3.9e-6 to 1.47e-5 outside the elliptical cut-out's cubic. The pin's `planar_regions_boolean`
+answers the cut empty; scx answered undecided (the two chord chains ran side by side past the zone and came within it,
+nearly tangent, at the piece's ends). Pin probe: empty at every call tolerance 1e-7..1e-4; with the piece moved 5e-6
+farther out (gap at most 1.97e-5) still empty, 6e-6 out (2.07e-5) a piece is kept. So the pin takes edges within its
+kernel's `xsect_tol_3d` (`Tolerances::default`, 2 x zone, independent of the call's tolerance) as one edge (coordinator
+ruling 12-16, replacing the read-scale reading).
+
+Ported in scx-planar `boolean::chord_cuts` (the PF4070 chord coincidence reading, Owed ChordArrangement): a chord end of
+the other operand's chorded curve lying past the zone but within `Resolution::xsect` of this curve is a cut, and the
+chords meet at that end itself; the other operand does the same, so both chains run through the same points and group as
+one curve. An end within the zone of an even end is left to it (point distance, the same test on both sides). Vertices of
+lines and arcs stay at the zone. Crossings and vertex clustering stay at res. `profiles::on_chords` keeps a traced line on
+the previous run's piece where that run continues onto it, so a stretch lying on both operands' chords is restored as one
+curve (it alternated, leaving runs of the two curves that did not meet: Intersect undecided).
+
+- Test: scx-planar `one_curve_overlap` (the dump's cubic pair, `b` cut down to its one cubic; gaps derived in the test;
+  shift 0 and 5e-6: `a - b` empty, `a` and `b` share `a` within the sliver's area).
+- Not covered: past 2e-5 (shift 6e-6 and on) scx stays undecided where the pin keeps a piece (its 6e-6/8e-6 answers are
+  not the sliver: area 1.3e-4 in 2 segments; 1e-5 it errs; 2e-5 and 5e-5 a sliver 3.46e-6/7.35e-6). Row PF4769 (P):
+  build the sliver where the pin does. The pin's wrong answers are docs/12 `planar-boolean-refit-past-zone-wrong-region`,
+  row PF4770 (X).
+- [42] (PF4747): adapter-only (coordinator ruling A 12-16). scx opens the mouth (PF2786) where the pin keeps the pinch.
+  Test scx-boolean `mouth_at_walls_end`. SolidCraft item in swap-time-solidcraft.md "sc-911 G26 [42]".
