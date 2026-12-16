@@ -105,6 +105,7 @@ mod clearance;
 mod cross;
 mod curves;
 mod error;
+pub mod faulty;
 mod findings;
 mod fold;
 mod gaps;

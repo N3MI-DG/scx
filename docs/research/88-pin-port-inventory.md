@@ -132545,6 +132545,24 @@ the tests checked only `Scope::Import`.
 retries: none. slow-downs: none (one comparison per crossing). sampled: none. solidcore bugs: parameter-line-knot-meeting-sliver
 (Suspected, by reading; not reached by the pin's thicken). pin-shape: none. forgone: none.
 
+## PF4877 as built (12-16, area-bad-fixture-1): a body made faulty on purpose, for tests
+
+SolidCraft's kept-check tests need a body that the check fails. Their STEP fixture (a block
+edge lifted 2 um off its face) no longer works for that, because scx import takes up the gap by
+raising the part's accuracy and the imported body checks clean. `scx_check::faulty::edge_off_face`
+takes a finished body and returns a copy with its first straight edge moved along its first
+face's normal by `EDGE_OFF_FACE_ZONES` (10) zones of the body's resolution. The edge's own
+accuracy is left as it was. Its vertices and uses get the gap plus 1% as their accuracy, so the
+copy still finishes and the face gap is its only fault. The result carries the edge, the face and
+the gap. The check reports exactly one `Finding::EdgeOffFace` for that edge and face under
+Import, Stitched, Feature and Full. The block it started from is clean
+(tests/faulty.rs, three seeds). Refusals: `FaultyRefusal::NoStraightEdge` or
+`Unfinished(FinishCause)`. Nothing in the kernel calls it. It is the testkit recipe of
+tests/gaps.rs (`off_face`) moved into a library, as the shared-helpers rule asks; the gaps tests
+keep their own recipe because it sets each accuracy separately.
+
+- pin functions: none (no pin route, test fixture only). retries: none. slow-downs: none (not
+  on any op path). sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 
 ## PF4843 as built (12-16, area-rib-lean-1): a rib leaning by the resolution beside a pin unions as the pin does
 
