@@ -437,6 +437,45 @@ pub fn point_within_face_outline(
     Ok(on.then_some(foot.point))
 }
 
+/// The foot of `p` on face `face`'s surface, when `p` lies on the face within `tolerance`:
+/// the foot within `tolerance` of `p` and inside the face's loops, or on one of its edges
+/// (within that edge's coincidence, a face holds its own edges), else `None`. The pin's
+/// `point_on_face` (`query::face::p1`), which classifies the dropped point against the face's
+/// own trim loops and takes a point on the face, an edge or a vertex. A foot that the loops'
+/// enclosures prove a rounding error outside its boundary (a straight boundary charted a few
+/// `1e-16` off the seam its foot lands on) is on the face by its edge, as the pin's edge class
+/// takes it, where [`FaceUv::side`] alone would call it outside. [`point_within_face_outline`]
+/// reads the outer loop alone.
+///
+/// One unit of work for the foot, one per edge read.
+///
+/// # Errors
+///
+/// As [`face_uv`]; refused for a `tolerance` that is not finite and positive.
+pub fn point_on_face(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BodyqError> {
+    let tol = finite(tolerance.mm())?;
+    if tol <= 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let foot = face_uv(body, face, p, budget, stop)?;
+    if foot.gap.mm() > tol {
+        return Ok(None);
+    }
+    if foot.side == Some(UvSide::Inside) {
+        return Ok(Some(foot.point));
+    }
+    let f = face_of(body, face)?;
+    let on = on_loop_edges(body, &f.record().loops, foot.point, budget, stop)?;
+    Ok(on.then_some(foot.point))
+}
+
 fn on_face(
     body: &Brep,
     face: FaceId,
