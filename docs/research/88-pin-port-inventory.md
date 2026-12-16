@@ -132309,3 +132309,49 @@ circle); not built (Prove perf after the swap, tier L).
 - retries: none (route chosen from the net before any build). sampled: none. solidcore bugs:
   none (the pin's folded patch builds correctly through SMLib on these cases). pin-shape:
   none. forgone: none.
+## PF4840 as built (12-16, area-planar-common-1)
+
+SolidCraft sc-911 G26 [45] (`an_elliptical_cut_out_crosses_a_fold_across_slanted_edges`), the call
+`sheet_surface_cuts::flat_gone`'s square walls: `a - b` at tol 1.887e-5 of two copies of one trapezoid, each with its own
+drawing of the elliptical hole (448 cubics + 352 lines against 448 + 432; the lines chords whose middles lie 0.97e-5 to
+1.95e-5 inside the ellipse, no vertex shared). Pin 45f4a1dfd5 `planar_regions_boolean`: empty. scx main: Undecided (a
+line's piece between the other drawing's vertices lay past the zone from the other's chain, which no point test
+decides): PF4746/PF4769's past-zone reading took only chord ends of chorded curves.
+
+The pin's route (confirmed in its source; the sc-regress-1 recipe held): `boolean_2d`'s `edge_edge_intersect` runs
+`test_and_split_two_edges` on every edge pair at `xsect_tol_3d` (lines included), and `common_edges` takes two edges
+between the same vertices within it all along as one. Ported in scx-planar's chorded boolean (no layering: scx had no
+route for line pairs, it refused):
+
+- `ChordEnds::of`: a line's two vertices are marked with the line as their curve, so `chord_cuts` reads them onto the
+  other operand's chorded curve past the zone, up to `Resolution::xsect`, where the two are one curve.
+- `chorded_region`: a line is cut by `chord_cuts` (`n` 1) and, where any past-zone cut lies along it, drawn as lines
+  through the other's chord ends and vertices; the pieces are kept as drawn (no exact run put back: each lies within
+  xsect of the line, as the pin's glued vertices move its edges). Elsewhere the line stays one segment.
+- `one_curve` (the whole-edge rule) reads `samples`: the chord ends and the point halfway between each two, a line's ends
+  and middle. A line's ends lie on the curve it is a chord of; only its middle can be past the reach. Without the
+  middles a chord 2.2e-5 deep passed and 44 of 64 true slivers were silently lost; with them scx refuses there, as main.
+
+Sweep (generated trapezoids with the hole drawn as N cubic + chord cells, sags 8e-6..2.2e-5, Cut/Common/Union, 105
+cases; coord/notes/sweeps/planar-common-1.md): 54 refused on main now build as the pin; 36 built unchanged; 13 still
+refused where the pin builds (all chords deeper than xsect, 2.2e-5: the slivers; row asked); 2 both refuse.
+
+| case | main | branch | pin | main ins/op | branch | pin |
+|---|---|---|---|---|---|---|
+| [45] dump (fail-0) | Undecided | empty | empty | 4.23e9 | 4.51e9 | 3.50e10 |
+| generated 64 x 72 cells, sag 1.4e-5 | Undecided | empty | empty | 6.70e8 | 7.04e8 | 1.45e9 |
+| PF4746 test operands (shift 0) | empty | empty | empty | 1.01e7 | 1.29e7 | 1.68e7 |
+| PF4769 test operands (shift 6e-6) | 2.315226e-6 | 2.315226e-6 | 2.327237e-6 | 1.28e7 | 1.38e7 | 3.13e7 |
+
+Costs: op only, instructions:u, release, one core; scx Sample (the chorded boolean has no Prove arm: Owed
+ChordArrangement); small cases (N+1 minus 1 ops)/N over 50 ops, the others one op minus load, best of 3; the pin one call
+minus load. Slow-down on built cases +7% to +28% (the chord middles and the lines' `one_curve` reads), all under the pin.
+
+`a AND b` on the generated holes: scx's hole follows whichever drawing is farther out over each stretch (the ellipse's
+cubic over the other's chord, coord/pictures/PF4840/common_64x72_sag1.4e-5.png); the pin keeps `a`'s hole whole. Both
+lie within xsect of each other; scx's is the true intersection there.
+
+- Test: scx-planar `one_curve_overlap::two_drawings_of_a_hole_with_chord_lines_are_one_curve` (64 against 72 cells,
+  sag 1.4e-5: `a - b` and `b - a` empty, `a AND b` one piece within the slivers of `a`).
+- sampled: `one_curve` stays under Owed::ChordArrangement (the same proof owed: certified coincidence of two curves
+  within xsect), prove arm pending as before. retries: none. pin-shape: none. forgone: none.
