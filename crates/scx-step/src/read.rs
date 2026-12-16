@@ -309,7 +309,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             (r.entity, len)
         })
         .collect();
-    let products = products::tree(&products, &lengths)?;
+    let (products, left_out) = products::tree(&products, &lengths)?;
+    warnings.extend(left_out);
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
     }

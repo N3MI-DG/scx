@@ -134123,3 +134123,14 @@ under Prove and Sample. Its validity line still reported "4 face(s) don't mesh".
   - the coarse plan whole under Defer and Sample;
   - the proved plan whole, ignored until PF5048.
 - Pin functions ported: none. Sampled sites: none new. Solidcore bugs: none.
+
+## PF5012 slice 1 as built (12-16, area-step-lenient-1): a product structure the walk cannot follow leaves out what it cannot reach
+
+The pin's kernel walk (SolidCraft `kernel-solidcore` `step_in::node` and `rep_bodies`) never refuses a file for its product structure: it cuts the walk where it meets a cycle or nesting too deep, stops at 100000 instances and 10000 bodies, and leaves out a mapped item whose placement it cannot form, each said once. scx refused the whole read on each. Now:
+
+- `scx_p21::product::read` reads a structure with cycles; the definition and mapped-chain nesting check (`Graph::check_nesting`) is gone. A `MAPPED_ITEM` whose map, mapped representation, origin or target cannot be read is kept as `ItemKind::Unread` with its fault; a map whose origin cannot be read is not kept.
+- `ProductStructure::instances` returns `Expanded { nodes, left_out }`: a definition met again on its own path (`EntityCause::Cycle`), one past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), and instances past `MAX_VISITS` (`Limit::TooManyInstances`, the rest of the walk stops) are left out and named.
+- `scx_step::products::tree` turns those into `ImportWarning::AssemblyLeftOut`; mapped items whose placement composes to a non-finite one, or that could not be read, are `MappedItemLeftOut { item, why: MappedFault }` and place nothing (before: `World::Unplaced(Degenerate)` for the non-finite one, PF3203); placements past `MAX_PLACED` (10000, the pin's `MAX_BODIES`) stop the walk with `BodiesLeftOut`. Each warning is said once. `ImportWarning` now has `Display` in the pin's words.
+- Tests: SolidCraft `assembly_cycles_are_bounded`, `exponential_assemblies_are_bounded`, `failed_mappings_keep_the_source_product` ported to `sc_b18_step.rs`; scx-p21 `product.rs` re-expected (cycles read and cut, nesting cut, unreadable maps kept as `Unread`), new `assembly_cycles_are_cut_where_they_are_met`; `a_later_placement_can_reach_the_cube_when_the_first_overflows` expects the left-out warning instead of an unplaced placement.
+- Adapter (swap-time doc "sc-911 G1"): word unknown warnings with `Display`, not `Debug`.
+- sampled: none. retries: none. pin-shape: none.
