@@ -599,6 +599,66 @@ fn a_tilted_split_on_a_shaft_stays_through_deleting_its_flat() {
     healed("tilted plane, flat at 8", &split, &flat, 4000.0 * PI);
 }
 
+/// `deleting_one_piece_of_a_split_face_leaves_the_neighbours_split_lines_where_they_are`
+/// (engine `delete_face_tests.rs`, SolidCraft #32212; kernel `delete_face.rs`
+/// `a_split_piece_is_rejoined_and_a_refused_join_still_heals`): a 40 x 40 x 10 block with
+/// its +X and +Y sides (then all four) split at z = 5, the upper +X piece deleted. The lower
+/// +X piece, run on over its plane, covers the gap exactly, so nothing else moves: one face
+/// fewer, the block's 16000, the +X side one face of 400, every other split side still two
+/// pieces of 200 (the split line where it was, not dragged to the top corner: 300 and 100),
+/// the block's whole area 4800.
+#[test]
+fn deleting_one_piece_of_a_split_side_leaves_the_other_split_lines_where_they_are() {
+    let block = block([-20.0, -20.0, 0.0], [20.0, 20.0, 10.0]);
+    let level = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let px = ([1.0, 0.0, 0.0], 20.0);
+    let others = [
+        ([0.0, 1.0, 0.0], 20.0),
+        ([1.0, 0.0, 0.0], -20.0),
+        ([0.0, 1.0, 0.0], -20.0),
+    ];
+    for n in [1, 3] {
+        let what = format!("+X and {n} more sides split");
+        let sides: Vec<FaceId> = core::iter::once(px)
+            .chain(others.iter().take(n).copied())
+            .flat_map(|(dir, d)| on_plane(&block, dir, d))
+            .collect();
+        assert_eq!(sides.len(), n + 1, "{what}");
+        let split = with_cx(|cx| split_faces(&block, &sides, &[Tool::Surface(&level)], cx))
+            .unwrap()
+            .body;
+        assert_eq!(split.faces().count(), 7 + n, "{what}");
+        let upper = picked(&split, [20.0, 0.0, 7.5]);
+        let back = healed(&what, &split, &[upper], 16000.0);
+        assert_eq!(back.faces().count(), 6 + n, "{what}");
+        let areas = |(dir, d): ([f64; 3], f64)| {
+            let mut a: Vec<f64> = on_plane(&back, dir, d)
+                .into_iter()
+                .map(|f| common::one_area(&back, f))
+                .collect();
+            a.sort_by(f64::total_cmp);
+            a
+        };
+        let px_areas = areas(px);
+        assert!(
+            px_areas.len() == 1 && (px_areas[0] - 400.0).abs() < 1e-6,
+            "{what}: +X {px_areas:?}"
+        );
+        for &side in others.iter().take(n) {
+            let a = areas(side);
+            assert!(
+                a.len() == 2 && a.iter().all(|x| (x - 200.0).abs() < 1e-6),
+                "{what}: side {side:?} {a:?}"
+            );
+        }
+        close(&what, total_area(&back), 4800.0);
+    }
+}
+
 /// `x (100 - x^2)^(1/2)`'s and the circle segment's antiderivative over the shaft's section:
 /// the area of the disc of radius 10 beyond `x = d`, integrated, as SolidCraft's test writes
 /// it.

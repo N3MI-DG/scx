@@ -133187,6 +133187,41 @@ retries: none. slow-downs: none. sampled: none. solidcore bugs: none new. pin-sh
 retries: none. slow-downs: the two newly built cases (above; no pin build to compare). sampled: none. solidcore bugs:
 offset-parted-ball-face-refused. pin-shape: none. forgone: none.
 
+## PF4914 as built (12-06, area-split-rejoin-1): deleted split plane pieces join the piece that stays
+
+- **Case:** SolidCraft #32212, engine test `deleting_one_piece_of_a_split_face_leaves_the_neighbours_split_lines_where_they_are`
+  (kernel test `a_split_piece_is_rejoined_and_a_refused_join_still_heals`): a 40 x 40 x 10 block, its +X and +Y sides
+  (then all four) split at z = 5, the upper +X piece deleted. Truth: one face fewer, 16000, the +X side one face of
+  400, each other split piece 200, area 4800.
+- **Main:** the two-sides case already builds right (16000, +X 400, +Y 200 and 200: scx's closures never dragged the
+  split line as the pin's corner solve did); the four-sides case is `Unsupported(Delete(Junction { vertex }))` (each
+  corner of the gap holds a split line's end, a junction the closures do not take).
+- **Pin** (probe on its `delete_faces`, release): 1, 2, 4 sides split give faces/edges 6/12, 7/15, 9/19, 16000 each:
+  the seam goes and the halves of an edge it ended on are joined, as scx's heal does (same counts on the tip).
+- **Port:** the pin's `rejoin_split_pieces` (kernel `delete_face.rs`, tried first in `heal_selection_joining`) as
+  `scx_local::delete::rejoin::rejoin_split_pieces`, called in `closed_facing` before any closure (after the wire check,
+  before the round-junction widening), for the plain heal only (Extend everywhere, no reach, `Facing::Out`): the pin's
+  route sits only in its plain Delete Face. Union-find over the edges of two fins with at least one deleted fin, both
+  planes and one plane; every deleted face's group must hold a staying face, else `None` and the closures run as
+  before. Each deleted piece takes its group's least staying face's surface, the draft heals across those edges
+  alone (every other edge protected) and finishes; a join that leaves a deleted piece standing is `None` (the pin's
+  face-count test). An up-front route, not a retry: no Owed.
+- **Route evaluation:** one route. scx had no rejoin; its closures (collapse/fuse) are what main ran and are what the
+  pin's own fallback runs, so nothing is layered: the rejoin decides up front from the geometry (every deleted face a
+  coplanar piece of a staying face), as the pin does.
+- **Pin-shape / departures:** "one plane" is exact on the stored numbers (`one_plane`, the fuse closure's plane test)
+  rather than the pin's `size * 1e-5` tolerance, so the join moves no point; coplanar-within-tolerance faces the pin
+  would join go to the closures as on main (nothing worse than main). Like SMLib's `merge_faces` in the pin, the
+  draft's heal also joins the two halves of an edge the seam ended on (the probe's edge counts match).
+- **Cost** (instructions:u, op only = op run minus load run, best of 3, one core; scx release probe on one server, the
+  pin's release probe on another host, since only that host holds the pin's SolidCraft kernel crate): 1 side scx main
+  0.745M, tip 0.349M, pin 20.2M; 2 sides main 0.826M, tip 0.330M, pin 24.8M; 4 sides main refused at 0.024M, tip
+  built at 0.271M, pin 32.0M. No slow-down: the join replaces the closures where it applies.
+- **Tests:** `sc_b21_delete::deleting_one_piece_of_a_split_side_leaves_the_other_split_lines_where_they_are` (engine
+  test, 2 and 4 sides; covers the kernel test's join arm). The kernel test's refused-join arm is not portable (scx has
+  no join to inject a refusal into; the closures are what runs on `None`). test-gaps.md line for the `None` paths.
+
+retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
 ## PF4865 as built (12-16, area-qeff-band-1): oblique skins in the q 0.9915-0.999 band are decided by the truth
 
 cs-review-2's skin hairpins (U-turns of radius `rho` 4 and 1.5) and rings (180, 270, 330 and 350 degrees of radius 10), all as cubic quarter-arc spans, with a disc of radius `r = q rho cos theta` leaning `theta` 50, 70 or 85 degrees, `q` 0.99 to 0.999, either about the binormal (`Z`) or out of the path's plane (`Y`): 216 cases.
