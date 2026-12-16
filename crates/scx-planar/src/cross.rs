@@ -44,10 +44,11 @@
 //! A rational Bézier curve ([`Curve2::Bezier`], degree at most
 //! [`MAX_BEZIER_DEGREE`]) is always the parameter curve: against a line or a conic arc
 //! that is not flat the same method runs, `F` then of degree at most
-//! `2 MAX_BEZIER_DEGREE`. Two curves of which neither has an implicit form here wait on
-//! step 5's planar widening: two flat conic arcs ([`Pending::FlatPair`]), and two Béziers
-//! or a Bézier and a flat conic arc ([`Pending::BezierPair`]); so does a Bézier past
-//! [`MAX_BEZIER_DEGREE`] ([`Pending::Bezier`]).
+//! `2 MAX_BEZIER_DEGREE`. Two Béziers, or a Bézier and a flat conic arc, of which neither
+//! has an implicit form, are isolated on both parameters at once (module `pair`, PF4894:
+//! box separation and the Krawczyk operator; see there). Two flat conic arcs wait on step
+//! 5's planar widening ([`Pending::FlatPair`]), as do two Béziers exactly on one line
+//! ([`Pending::BezierPair`]) and a Bézier past [`MAX_BEZIER_DEGREE`] ([`Pending::Bezier`]).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -70,6 +71,8 @@ use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv, dot_sign, exact_product, exact_sum, orient};
 use scx_profile::MAX_BEZIER_DEGREE;
+
+mod pair;
 
 /// A bounded plane curve, parametrised by `t` in `[0, 1]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,7 +181,9 @@ pub enum Pending {
     /// implicit form the method needs.
     FlatPair,
     /// Two Bézier curves, or a Bézier curve and a conic arc whose control points are
-    /// exactly collinear: neither has the implicit form the method needs.
+    /// exactly collinear, whose control points all lie exactly on one line: their shared
+    /// stretch is not read from their restrictions (two parametrisations of one segment
+    /// differ).
     BezierPair,
 }
 
@@ -276,7 +281,7 @@ impl fmt::Display for CrossError {
                 f.write_str("crossings of two flat conic arcs wait on the planar widening")
             }
             Self::Pending(Pending::BezierPair) => f.write_str(
-                "crossings of a Bezier curve with a Bezier curve or a flat conic arc wait on the planar widening",
+                "crossings of two Bezier curves on one line wait on the planar widening",
             ),
             Self::Undecided { curve, range } => write!(
                 f,
@@ -348,7 +353,8 @@ pub fn crossings(
         return Err(CrossError::Pending(Pending::FlatPair));
     }
     if ka >= 2 && kb >= 2 {
-        return Err(CrossError::Pending(Pending::BezierPair));
+        // neither has an implicit form: both parameters at once (PF4894)
+        return pair::pair(&ra, &rb, res, budget, stop);
     }
     let a_implicit = ka < kb
         || (ka == kb
