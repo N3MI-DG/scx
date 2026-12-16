@@ -995,3 +995,60 @@ fn a_law_swept_profile_turns_its_vertex_paths_at_a_line_arc_joint() {
         }
     }
 }
+
+/// A plain profile off the path, in the plane the path runs in all the way (PF5046, the pin
+/// adapter's `in_path_plane_check`, #29057; SolidCraft's
+/// `a_profile_off_the_path_in_the_paths_own_plane_is_refused`): carried along the path it
+/// stays in that plane and sweeps no volume, refused `LawFault::InPathPlane`. The 8 x 8
+/// square at `x` 50 to 58 of the `xz` plane, round the whole circle of radius 30 about `y`
+/// (two half turns) and up a line along `z` from the origin. A profile the path starts in
+/// keeps `LawFault::Crossing`, as the pin's `turning_check` answers it first: the square
+/// moved onto the circle's start, and the square centred on the line's start.
+#[test]
+fn a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane() {
+    let xz = Frame::new(p(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let square_at = |x0: f64, z0: f64| {
+        let q = |x: f64, z: f64| Point2::new(x0 + x, z0 + z);
+        let c = [q(0.0, -4.0), q(8.0, -4.0), q(8.0, 4.0), q(0.0, 4.0)];
+        region(
+            (0..4)
+                .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                .collect(),
+            Vec::new(),
+        )
+    };
+    let half = |from: f64| Piece::Arc {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Y,
+        start: p(from, 0.0, 0.0),
+        angle: PI,
+    };
+    let circle = path(&[half(30.0), half(-30.0)]);
+    let fault = |profile: &Region, along: &Path| match sweep(
+        profile,
+        &xz,
+        along,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    ) {
+        Err(MakeError::Refused(Refusal::Law(f))) => f,
+        other => panic!("{other:?}"),
+    };
+    let off = square_at(50.0, 0.0);
+    assert_eq!(fault(&off, &circle), LawFault::InPathPlane);
+    assert_eq!(fault(&off, &up(40.0)), LawFault::InPathPlane);
+    assert!(
+        matches!(
+            fault(&square_at(26.0, 0.0), &circle),
+            LawFault::Crossing { .. }
+        ),
+        "the circle starts in the square"
+    );
+    assert!(
+        matches!(
+            fault(&square_at(-4.0, 0.0), &up(40.0)),
+            LawFault::Crossing { .. }
+        ),
+        "the line starts in the square"
+    );
+}
