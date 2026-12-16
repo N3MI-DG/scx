@@ -10022,7 +10022,11 @@ fn a_ball_less_a_wedge_through_its_spheres_poles_keeps_its_part() {
         ("flat", x, neg(z), PI, None),
         ("inner upright edge", z, x, 3.0 * quarter, None),
     ] {
-        for (c, split) in [([0.0; 3], true), ([10.0, 3.0, 17.0], true), ([10.0, 3.0, 17.0], false)] {
+        for (c, split) in [
+            ([0.0; 3], true),
+            ([10.0, 3.0, 17.0], true),
+            ([10.0, 3.0, 17.0], false),
+        ] {
             let at = |d: V| -> V { std::array::from_fn(|i| c[i] + r * d[i]) };
             let up = cross3(e, first);
             let turned = |t: f64| -> V {

@@ -159,9 +159,13 @@ fn a_collar_cut_all_but_parallel_to_its_cone_step_is_rounded_along_the_tangent_c
         sound(&format!("cut {side}"), &b);
         let before = vol(&b);
         let pick = edge_at(&b, [side * 9.0, y, 2.0]);
-        let edges = if tangent_chain { chain(&b, &[pick]) } else { vec![pick] };
-        let rounded =
-            round(&b, &edges, 0.5).unwrap_or_else(|e| panic!("side {side} chain {tangent_chain}: {e:?}"));
+        let edges = if tangent_chain {
+            chain(&b, &[pick])
+        } else {
+            vec![pick]
+        };
+        let rounded = round(&b, &edges, 0.5)
+            .unwrap_or_else(|e| panic!("side {side} chain {tangent_chain}: {e:?}"));
         sound(&format!("round {side} {tangent_chain}"), &rounded);
         before - vol(&rounded)
     };

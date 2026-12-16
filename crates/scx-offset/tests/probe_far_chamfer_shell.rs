@@ -30,11 +30,7 @@ use crate::sc_b11::{edge_at, face_at, frame, mm, rel, shelled, sound, vol, with_
 /// A cylinder of radius `r` and height `h` up from `base`, its seam `0.6131` from the frame's x.
 fn cylinder_with_seam(base: [f64; 3], r: f64, h: f64) -> Brep {
     let a = 0.6131;
-    let f = frame(
-        base,
-        [0.0, 0.0, 1.0],
-        [fmath::cos(a), fmath::sin(a), 0.0],
-    );
+    let f = frame(base, [0.0, 0.0, 1.0], [fmath::cos(a), fmath::sin(a), 0.0]);
     with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
 }
 
@@ -59,11 +55,18 @@ fn a_large_chamfered_cylinder_off_origin_shells_without_a_near_seam_refusal() {
             }),
             section: scx_surface::blend::Section::Chord,
         };
-        let b = with_cx(|cx| blend(&b, &[ask], cx).unwrap_or_else(|e| panic!("{e:?}")).done.body);
-        let s = shelled(&b, &[base], 2_000.0)
-            .unwrap_or_else(|e| panic!("base {base:?}: {e:?}"));
+        let b = with_cx(|cx| {
+            blend(&b, &[ask], cx)
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .done
+                .body
+        });
+        let s = shelled(&b, &[base], 2_000.0).unwrap_or_else(|e| panic!("base {base:?}: {e:?}"));
         sound(&format!("base {base:?}"), &s);
         let got = vol(&s);
-        assert!(rel(got, expected) < 1e-9, "base {base:?}: {got} vs {expected}");
+        assert!(
+            rel(got, expected) < 1e-9,
+            "base {base:?}: {got} vs {expected}"
+        );
     }
 }

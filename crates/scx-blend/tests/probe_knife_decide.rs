@@ -39,9 +39,14 @@ fn knife(tip: f64) -> Brep {
         Segment::line(q(tip, 0.0), q(0.0, 0.0)),
     ];
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    made::extrude(&region, &Frame::WORLD, Span::new(Length::from_mm(0.0), Length::from_mm(H)), &doc)
-        .unwrap()
-        .body
+    made::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(H)),
+        &doc,
+    )
+    .unwrap()
+    .body
 }
 
 /// Pin `a_knife_edge_is_decided_not_tangent_in_few_points` (#28516): at 0.5 degrees every edge
@@ -53,8 +58,14 @@ fn a_knife_edge_is_decided_not_tangent_in_few_points() {
     let (mut not_tangent, mut most) = (0, 0);
     for e in body.edges() {
         let mut budget = Budget::new(1000);
-        let got = tangent_all_along(&body, e.id(), 0.5_f64.to_radians(), &mut budget, &Stop::new())
-            .unwrap_or_else(|err| panic!("{:?}: {err:?}", e.id()));
+        let got = tangent_all_along(
+            &body,
+            e.id(),
+            0.5_f64.to_radians(),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap_or_else(|err| panic!("{:?}: {err:?}", e.id()));
         assert!(
             !matches!(got, Tangency::Undecided { .. }),
             "{:?} left undecided after {} units: {got:?}",

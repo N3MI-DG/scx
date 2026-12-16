@@ -1937,7 +1937,12 @@ fn round_trip_balls_joined_on_an_edge_of_a_block() {
     let block = box_solid([0.0; 3], [20.0, 20.0, 20.0]);
     let on_edge = |b: &Brep, d: f64| {
         let e = edge_at(b, [10.0, 0.0, 20.0]);
-        blended(b, vec![e], Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
+        blended(
+            b,
+            vec![e],
+            Size::Chamfer(Chamfer::Equal(mm(d))),
+            Section::Chord,
+        )
     };
     let (chamfered, narrow) = (on_edge(&block, 3.0), on_edge(&block, 2.0));
     let ball = 4.0 / 3.0 * PI * 8.0;

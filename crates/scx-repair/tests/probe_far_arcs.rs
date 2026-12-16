@@ -123,7 +123,8 @@ fn the_heal_squeezes_far_origin_arc_edges_on_a_cylinder_and_a_plane() {
         before.list
     );
     assert!(!items(&b).is_empty(), "no heal item for the short arcs");
-    let done = with_cx(|cx| heal(&b, OnItemFailure::Collect, cx)).unwrap_or_else(|e| panic!("{e:?}"));
+    let done =
+        with_cx(|cx| heal(&b, OnItemFailure::Collect, cx)).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(done.report.is_clean(), "{:?}", done.report);
     let h = &done.body;
     let after = check(h);
@@ -134,10 +135,20 @@ fn the_heal_squeezes_far_origin_arc_edges_on_a_cylinder_and_a_plane() {
     let mm = |r: Option<&Recorded>| r.map(|r| r.acc.length().mm());
     for v in h.vertices() {
         let was = mm(b.vertex(v.id()).unwrap().accuracy());
-        assert!(mm(v.accuracy()) <= was, "vertex {}: {:?} > {was:?}", v.id(), v.accuracy());
+        assert!(
+            mm(v.accuracy()) <= was,
+            "vertex {}: {:?} > {was:?}",
+            v.id(),
+            v.accuracy()
+        );
     }
     for e in h.edges() {
         let was = mm(b.edge(e.id()).unwrap().accuracy());
-        assert!(mm(e.accuracy()) <= was, "edge {}: {:?} > {was:?}", e.id(), e.accuracy());
+        assert!(
+            mm(e.accuracy()) <= was,
+            "edge {}: {:?} > {was:?}",
+            e.id(),
+            e.accuracy()
+        );
     }
 }

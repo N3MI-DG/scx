@@ -57,8 +57,12 @@ fn ridge_face_top(g: [f64; 6], corners: &[(f64, f64)]) -> (f64, f64) {
         })
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let made = face(&surface, &Bound::Region(region), &mut PlainCx::new().cx(&doc))
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let made = face(
+        &surface,
+        &Bound::Region(region),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
     let boxed = tight_box(
         &made.body,
         Entity::Face(made.faces),
@@ -101,7 +105,10 @@ fn tight_box_finds_a_peak_on_a_ridge_between_two_monotone_cells() {
     ];
     for (g, corners) in [(RIDGE, &notched_top), (mirrored, &notched_bottom)] {
         let (top, zone) = ridge_face_top(g, corners);
-        assert!(top >= peak - 1e-9, "{g:?}: box top {top} below the face's peak {peak}");
+        assert!(
+            top >= peak - 1e-9,
+            "{g:?}: box top {top} below the face's peak {peak}"
+        );
         assert!(
             top <= peak + 3.0 * zone,
             "{g:?}: box top {top} above the face's peak {peak} by more than {zone:e}"
@@ -128,7 +135,10 @@ fn a_ridge_that_rises_on_outside_the_face_adds_nothing() {
     ];
     let (top, zone) = ridge_face_top(RIDGE, &corners);
     let side = 1.021_374_565_142_660_7;
-    assert!(top >= side - 1e-9, "box top {top} below the notch's side {side}");
+    assert!(
+        top >= side - 1e-9,
+        "box top {top} below the notch's side {side}"
+    );
     assert!(
         top <= side + 3.0 * zone,
         "box top {top} above the notch's side {side} by more than {zone:e}"

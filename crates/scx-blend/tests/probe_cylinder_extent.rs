@@ -47,5 +47,8 @@ fn a_wall_with_an_elliptical_rim_reaches_its_peak() {
     let z = |h: scx_num::units::Length| (e.cylinder.axis_point + e.cylinder.axis * h.mm()).z;
     let (a, b) = (z(e.range[0]), z(e.range[1]));
     let (lo, hi) = (a.min(b), a.max(b));
-    assert!(lo.abs() < 1e-9 && (hi - 220.0).abs() < 1e-9, "{lo} {hi}: {e:?}");
+    assert!(
+        lo.abs() < 1e-9 && (hi - 220.0).abs() < 1e-9,
+        "{lo} {hi}: {e:?}"
+    );
 }

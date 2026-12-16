@@ -52,11 +52,17 @@ fn a_round_on_a_cylinders_top_rim_is_proved_clear_and_the_bottom_rims_is_not() {
     let faces = rounds(&top);
     assert_eq!(faces.len(), 1, "one round on the top rim");
     let [lo, hi] = interval(&top, faces[0]);
-    assert!(lo >= -1e-9 && hi <= limit, "top round: [{lo}, {hi}] past {limit}");
+    assert!(
+        lo >= -1e-9 && hi <= limit,
+        "top round: [{lo}, {hi}] past {limit}"
+    );
 
     let bottom = round(&disc, &[edge_at(&disc, [10.0, 0.0, 0.0])], 2.0).unwrap();
     let faces = rounds(&bottom);
     assert_eq!(faces.len(), 1, "one round on the bottom rim");
     let [lo, hi] = interval(&bottom, faces[0]);
-    assert!(hi > limit && lo >= FRAC_PI_2 - 1e-9 - 0.02, "bottom round: [{lo}, {hi}]");
+    assert!(
+        hi > limit && lo >= FRAC_PI_2 - 1e-9 - 0.02,
+        "bottom round: [{lo}, {hi}]"
+    );
 }

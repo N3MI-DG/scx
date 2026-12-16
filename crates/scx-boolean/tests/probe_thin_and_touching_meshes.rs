@@ -112,7 +112,11 @@ fn a_ball_cut_where_its_seam_touches_a_face_is_planned_whole() {
     let b = cut(&bx, &ball);
     assert_eq!(b.faces().count(), 7, "the box's six faces and the ball's");
     let s = size(&b);
-    whole(&b, MeshTolerance::chord(s * 0.01), "a hundredth of the size");
+    whole(
+        &b,
+        MeshTolerance::chord(s * 0.01),
+        "a hundredth of the size",
+    );
     whole(&b, MeshTolerance::display_of(s), "display tolerance");
 }
 
@@ -169,7 +173,9 @@ fn crescent() -> Brep {
 /// The mesh of `b` at `chord` is closed (every directed edge is matched by its reverse once
 /// the points are welded) and faces outward (a positive enclosed volume close to the body's).
 fn closed_outward(b: &Brep, chord: f64) {
-    let spec = MeshTolerance::chord(chord).spec(size(b), b.resolution()).unwrap();
+    let spec = MeshTolerance::chord(chord)
+        .spec(size(b), b.resolution())
+        .unwrap();
     let mesh = tessellate(b, &spec, &mut Budget::unlimited(), &Stop::new())
         .unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
     let key = |p: Point3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
@@ -200,7 +206,10 @@ fn closed_outward(b: &Brep, chord: f64) {
         signed += a.dot(c.cross(d)) / 6.0;
     }
     let open = sides.values().filter(|&&(f, r)| f != 1 || r != 1).count();
-    assert_eq!(open, 0, "chord {chord}: {open} welded edges not matched once each way");
+    assert_eq!(
+        open, 0,
+        "chord {chord}: {open} welded edges not matched once each way"
+    );
     let v = volume(
         b,
         RelAccuracy::new(1e-9).unwrap(),
@@ -222,7 +231,11 @@ fn closed_outward(b: &Brep, chord: f64) {
 #[test]
 fn a_thin_planar_crescent_meshes_closed_without_refusal() {
     let b = crescent();
-    assert_eq!(b.faces().count(), 15, "expected the thin crescent cut's 15 faces");
+    assert_eq!(
+        b.faces().count(),
+        15,
+        "expected the thin crescent cut's 15 faces"
+    );
     for chord in [0.0061, 0.012] {
         whole(&b, MeshTolerance::chord(chord), &format!("chord {chord}"));
         closed_outward(&b, chord);
