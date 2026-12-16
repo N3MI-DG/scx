@@ -35,7 +35,10 @@
 //!    point is on the edge as [`crate::leaves`] judges it, and the first along each way from
 //!    the middle ends the rail there, with its [`Leave`] made at once. A tangent contact or
 //!    an overlap is the general trace's, but for a rail riding a smooth seam of its face
-//!    ([`rides_smooth_seam`]), which crosses nothing there. A crossing read at a limit that joins nothing is
+//!    ([`rides_smooth_seam`]), which crosses nothing there, and a circle rail touching a
+//!    coplanar circle edge of its face while keeping to one side of it within the tolerance
+//!    ([`grazes`], row PF4860: a round's rail just reaching a hole's rim) where the face
+//!    across falls away from the ball ([`falls_away`]), which leaves nowhere there. A crossing read at a limit that joins nothing is
 //!    sought again past it ([`inside_limit`]): a face across at a small angle has it farther
 //!    in. With no crossing the rail joins the next edge or runs out at the march's limit.
 //! 5. **Rails.** Each rail's pcurve on its support is [`pcurve_of`]'s closed form.
@@ -762,7 +765,9 @@ pub(crate) fn run(
             own = cs;
             own.iter().collect()
         };
-        let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, ridden, budget, stop)?
+        let Some(hits) = crossings(
+            ask, face, rail, &reach, &cands, bound, &ridden, budget, stop,
+        )?
         else {
             return Ok(None);
         };
@@ -1014,8 +1019,9 @@ struct Shape {
     bound: f64,
     round: Option<ExactRound>,
     pole: Option<Pole>,
-    /// The closed edge a rail whose foot is not inside its face runs on ([`onto_rim`]).
-    rim: Option<EdgeId>,
+    /// The edges a rail whose foot is not inside its face runs on ([`onto_rim`]): one closed
+    /// edge, or open arcs that end to end are the rail's whole reach.
+    rim: Vec<EdgeId>,
 }
 
 /// The rolling ball's rails (steps 1 to 3): about a line or a circle's axis, or, a ball
@@ -1060,19 +1066,20 @@ fn ball(
         if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
             return Ok(None);
         }
+        let Some(rail) = rigid(spine, foot.1, ask.tm) else {
+            return Ok(None);
+        };
         if side(j, foot.0)? != UvSide::Inside {
             let Some(&face) = ask.faces.get(j) else {
                 return Ok(None);
             };
             if !on_join_edge(ask.rims, ask.edge, ask.from, face, foot.1, budget, stop)?
                 && !on_smooth_seam(ask, face, foot.1, r, budget, stop)?
+                && !on_grazed_rim(ask, face, &rail, foot.1, budget)?
             {
                 return Ok(None);
             }
         }
-        let Some(rail) = rigid(spine, foot.1, ask.tm) else {
-            return Ok(None);
-        };
         for t in [lo, ask.tm, hi] {
             let p = rail.point(t);
             let Some(c) = centre.at(spine.point(t)) else {
@@ -1092,7 +1099,7 @@ fn ball(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
-        rim: None,
+        rim: Vec::new(),
     }))
 }
 
@@ -1156,6 +1163,68 @@ fn on_smooth_seam(
         return Ok(false);
     };
     smooth_seam(ask, seam, r, budget, stop)
+}
+
+/// Row PF4860: whether the face across `edge`, a circle edge of the rolled edge's face that
+/// its rail grazes, leaves the face on the side away from the ball, so the ball touching the
+/// face there meets nothing of it: proved bends of opposite sense, the rolled edge's and
+/// `edge`'s. A concave round's ball stands outside the material, and a convex rim's face
+/// turns into it (a hole's wall below a plate's top); a convex round's ball stands inside,
+/// and a concave rim's face turns out of it. A rim turning toward the ball (a boss's wall
+/// standing up from the top a concave round rolls on) is no graze: the ball runs into that
+/// face, and the run is not closed form there. Any bend not proved is read as not falling
+/// away.
+fn falls_away(ask: &Ask<'_, '_>, edge: EdgeId) -> bool {
+    use scx_bodyq::Convexity::{Concave, Convex};
+    let bend = |e| scx_bodyq::convex_mid(ask.body, e, GRAZE_SMOOTH).ok();
+    matches!(
+        (bend(ask.edge), bend(edge)),
+        (Some(Concave), Some(Convex)) | (Some(Convex), Some(Concave))
+    )
+}
+
+/// The smooth angle the bends [`falls_away`] reads are proved past: any sharp edge's.
+const GRAZE_SMOOTH: f64 = 1e-6;
+
+/// Row PF4860: whether the first foot `p` on `face`, read on the face's boundary, is where
+/// the circle `rail` through it touches a circle edge of the face that it grazes ([`grazes`]):
+/// `p` within the tolerance (and the edge's accuracy) of that edge's circle, and the rail on
+/// one side of it within the same. The rail then keeps to the face there (the grazing rule,
+/// as step 4 reads the touch), and the foot is on the face as the edge's own points are. A
+/// round whose rail just reaches a hole's rim, with the middle of its edge square to the
+/// touch, has its first foot there.
+fn on_grazed_rim(
+    ask: &Ask<'_, '_>,
+    face: FaceId,
+    rail: &Curve,
+    p: Point3,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    let rim = ask.rims.rim(face);
+    for c in rim.cands.iter().flatten().filter(|c| c.edge != ask.edge) {
+        let Curve::Circle(e) = c.curve else {
+            continue;
+        };
+        budget.charge(1)?;
+        let within = up(ask.tol + c.accuracy);
+        if up(circle_distance(e, p)) <= within
+            && grazes(rail, c.curve, within)
+            && falls_away(ask, c.edge)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How far `p` is from the circle `e`, in closed form (to rounding): the hypotenuse of its
+/// height over `e`'s plane and its distance from `e`'s axis less the radius.
+fn circle_distance(e: &Circle, p: Point3) -> f64 {
+    let d = p - e.frame().origin();
+    let n = e.frame().z().as_vec();
+    let along = d.dot(n);
+    let radial = (d - n * along).length();
+    fmath::hypot(along, radial - e.radius().mm())
 }
 
 /// Whether `edge`, a boundary edge of a support's face, is a smooth seam other than the run's
@@ -1298,13 +1367,13 @@ fn dome(
         rails3.push(Rail3::Curve(rail));
     }
     let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
-    let mut ridden = None;
+    let mut ridden = Vec::new();
     if let Some(j) = rim {
-        let Some((on, edge)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
+        let Some((on, edges)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
             return Ok(None);
         };
         bound = on;
-        ridden = Some(edge);
+        ridden = edges;
     }
     Ok(Some(Shape {
         rails: rails3,
@@ -1396,13 +1465,13 @@ fn apex(
         rails3.push(Rail3::Curve(rail));
     }
     let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
-    let mut ridden = None;
+    let mut ridden = Vec::new();
     if let Some(j) = rim {
-        let Some((on, edge)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
+        let Some((on, edges)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
             return Ok(None);
         };
         bound = on;
-        ridden = Some(edge);
+        ridden = edges;
     }
     Ok(Some(Shape {
         rails: rails3,
@@ -1645,7 +1714,7 @@ fn chord(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
-        rim: None,
+        rim: Vec::new(),
     }))
 }
 
@@ -1909,7 +1978,7 @@ fn every_lap(rail: &Curve, reach: &Extent1d, hits: Vec<CurveSurfaceHit>) -> Vec<
 }
 
 /// The rail's crossings of its face's boundary edges over `reach` (step 4), passing over
-/// `ridden`, the whole closed edge the rail runs on ([`onto_rim`]); `None` where a contact
+/// `ridden`, the edges the rail runs on whole ([`onto_rim`]); `None` where a contact
 /// is tangent, another overlap or not decided.
 #[allow(clippy::too_many_arguments)]
 fn crossings(
@@ -1919,12 +1988,17 @@ fn crossings(
     reach: &Extent1d,
     cands: &[&Candidate<'_>],
     bound: f64,
-    ridden: Option<EdgeId>,
+    ridden: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Crossing>>, TraceError> {
     let res = ask.body.resolution();
     let mut out = Vec::new();
+    let ridden_across: Vec<FaceId> = cands
+        .iter()
+        .filter(|c| ridden.contains(&c.edge))
+        .map(|c| c.onto)
+        .collect();
     for (k, c) in cands.iter().enumerate() {
         let Some(across) = ask.body.face(c.onto) else {
             return Ok(None);
@@ -1954,10 +2028,23 @@ fn crossings(
                 // PF4293, [`on_smooth_seam`]): it crosses nothing there
                 continue;
             }
-            if matches!(h, CurveSurfaceHit::Overlap { .. }) && ridden == Some(c.edge) {
-                // the rail runs on a whole closed edge of its face ([`rides_rim`], PF1937): it
-                // crosses nothing there, and the face between it and that edge is a ring of
-                // no width (row `BL57`)
+            if matches!(h, CurveSurfaceHit::Overlap { .. }) && ridden_across.contains(&c.onto) {
+                // the rail runs on a whole closed edge of its face ([`onto_rim`], PF1937), or
+                // on arcs that are its whole reach (PF4803): it crosses nothing there, and the
+                // face between it and those edges is a ring of no width (row `BL57`). Its
+                // overlap with the face across those edges is theirs, read with any other
+                // edge of the face onto that one
+                continue;
+            }
+            if let CurveSurfaceHit::Point {
+                contact: Contact::Tangent,
+                ..
+            } = h
+                && grazes(rail, c.curve, up(ask.tol + bound + c.accuracy))
+                && falls_away(ask, c.edge)
+            {
+                // the rail touches its face's boundary circle and stays on one side of it
+                // within the tolerance (row PF4860, the grazing rule): it leaves nowhere there
                 continue;
             }
             let CurveSurfaceHit::Point {
@@ -2230,6 +2317,11 @@ fn seam_at_end(ask: &Ask<'_, '_>, face: FaceId, rail: &Curve, c: &Candidate<'_>)
 /// cylinder's radius and height: the rail on the side is the base's rim). The face between
 /// the rail and that edge is then a ring of no width, which the insert takes out (row
 /// `BL57`).
+///
+/// A circle rail may instead run on open arcs of its face that end to end are its whole reach
+/// ([`on_arcs`], PF4803, the pin's #26082 rod end rounded by the rod's radius: the rail on the
+/// rod's side is the rod's foot, split into the arcs the rod's faces leave). The rail is then
+/// left where it is, the arcs on it within the bound.
 fn onto_rim(
     ask: &Ask<'_, '_>,
     j: usize,
@@ -2237,7 +2329,7 @@ fn onto_rim(
     bound: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, EdgeId)>, TraceError> {
+) -> Result<Option<(f64, Vec<EdgeId>)>, TraceError> {
     let (Some(Rail3::Curve(rail)), Some(&face)) = (rails.get(j), ask.faces.get(j)) else {
         return Ok(None);
     };
@@ -2256,7 +2348,11 @@ fn onto_rim(
         }
     }
     let Some(c) = on else {
-        return Ok(None);
+        let Curve::Circle(circle) = rail else {
+            return Ok(None);
+        };
+        budget.charge(1)?;
+        return Ok(on_arcs(circle, &reach, cands, ask.edge, bound).map(|edges| (bound, edges)));
     };
     let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
         return Ok(None);
@@ -2271,7 +2367,77 @@ fn onto_rim(
     if let Some(r) = rails.get_mut(j) {
         *r = Rail3::Curve(moved);
     }
-    Ok(Some((up(bound + 2.0 * (p - q).length()), c.edge)))
+    Ok(Some((up(bound + 2.0 * (p - q).length()), vec![c.edge])))
+}
+
+/// The open arcs of a face (`cands`, not `own`) that lie on the circle `rail` and end to end
+/// cover its `reach` once, in order along it, where there are such: each arc on the rail's
+/// circle by [`circle_gap`]'s closed form, its ends on the rail's parameter, and each arc's
+/// start the last one's end (the first's the reach's start, the last's its end) within the
+/// bound over the radius. `None` where the arcs on the circle leave a gap or overlap.
+fn on_arcs(
+    rail: &Circle,
+    reach: &Extent1d,
+    cands: &[Candidate<'_>],
+    own: EdgeId,
+    bound: f64,
+) -> Option<Vec<EdgeId>> {
+    let r = rail.radius().mm();
+    let frame = rail.frame();
+    let (o, x, z) = (frame.origin(), frame.x().as_vec(), frame.z().as_vec());
+    let y = z.cross(x);
+    let scale = 1.0 + r + o.to_vec().length();
+    // the rail's parameter of a point on its circle, turned into the reach
+    let tau = core::f64::consts::TAU;
+    let at = |p: Point3| {
+        let d = p - o;
+        let mut t = fmath::atan2(d.dot(y), d.dot(x));
+        while t < reach.min() - 0.5 * tau {
+            t += tau;
+        }
+        while t > reach.max() + 0.5 * tau {
+            t -= tau;
+        }
+        t
+    };
+    let mut arcs = Vec::new();
+    for c in cands.iter().filter(|c| c.edge != own) {
+        let [(a, pa), (b, pb)] = c.ends;
+        let Curve::Circle(e) = c.curve else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        let within = up(bound + c.accuracy);
+        if !(up(circle_gap(e, rail) + ROUNDING * scale) <= within) {
+            continue;
+        }
+        let eps = within / r;
+        let (ta, tb) = (at(pa), at(pb));
+        let inside = |t: f64| reach.min() - eps <= t && t <= reach.max() + eps;
+        if !(inside(ta) && inside(tb)) {
+            continue;
+        }
+        // the arc's own run from its start to its end, along the rail or against it
+        let mid = c.curve.point(0.5 * (c.interval[0] + c.interval[1]));
+        let tm = at(mid);
+        let (lo, hi) = (ta.min(tb), ta.max(tb));
+        if !(lo - eps <= tm && tm <= hi + eps) {
+            continue;
+        }
+        arcs.push((lo, hi, c.edge, eps));
+    }
+    arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut end = reach.min();
+    for &(lo, hi, _, eps) in &arcs {
+        if !((lo - end).abs() <= eps) {
+            return None;
+        }
+        end = hi;
+    }
+    let last = arcs.last()?;
+    ((end - reach.max()).abs() <= last.3).then(|| arcs.iter().map(|a| a.2).collect())
 }
 
 /// Whether `rail` over `reach` lies on the candidate's edge, a closed edge (one vertex at
@@ -2345,6 +2511,37 @@ fn circle_gap(a: &Circle, b: &Circle) -> f64 {
     let near = (ra * c - square).max(0.0);
     let off_axis = (ra + square - rb).abs().max((rb - near).abs());
     fmath::hypot(off_plane, off_axis)
+}
+
+/// Whether the circle `rail` keeps to one side of the circle `edge` (a face's boundary) within
+/// `within`, in their common plane (row PF4860): the grazing rule (ruling 12-09, row
+/// `PF2434`; the trace's `held_on_face`), an exit counts only where a foot is past the
+/// tolerance, read in closed form for a rail tangent to a coplanar circle (a round's rail
+/// touching a hole's rim on the face it rolls on). The rail's points lie between `|d - r_a|` and `d + r_a` from the
+/// edge circle's centre (`d` the centres' distance), so it dips at most `r_b - |d - r_a|`
+/// into the edge's disc from outside, and at most `d + r_a - r_b` out of it from inside; the
+/// rail is on one side where either is within `within`. The whole circle is read, so a rail
+/// that grazes an arc of it grazes the arc too. The circles are coplanar where each one's
+/// plane holds the other's centre and their normals agree, within `within` over the larger
+/// radius. To rounding, as [`circle_gap`]; anything else (another curve, a tilted circle) is
+/// not read here and goes to the general trace as before.
+fn grazes(rail: &Curve, edge: &Curve, within: f64) -> bool {
+    let (Curve::Circle(a), Curve::Circle(b)) = (rail, edge) else {
+        return false;
+    };
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let off = a.frame().origin() - b.frame().origin();
+    let scale = 1.0 + ra.max(rb) + a.frame().origin().to_vec().length();
+    let slop = ROUNDING * scale;
+    let tilt = na.cross(nb).length() * ra.max(rb);
+    if !(up(off.dot(nb).abs() + tilt + slop) <= within && up(off.dot(na).abs() + slop) <= within) {
+        return false;
+    }
+    let d = off.length();
+    let outside = rb - (d - ra).abs();
+    let inside = d + ra - rb;
+    up(outside.min(inside) + slop) <= within
 }
 
 /// How much of a turn `over` falls short of: a circle over it reaches every point of the
@@ -2514,15 +2711,6 @@ mod tests {
         assert!(!on(Some(far.id()), 0.0), "the edge's other end");
     }
 
-    /// The distance of `p` from circle `b`, exactly: the hypotenuse of its height over
-    /// `b`'s plane and its distance from `b`'s axis less the radius.
-    fn off_circle(p: Point3, b: &Circle) -> f64 {
-        let n = b.frame().z().as_vec();
-        let w = p - b.frame().origin();
-        let h = w.dot(n);
-        fmath::hypot(h, (w - n * h).length() - b.radius().mm())
-    }
-
     fn circle(o: Point3, z: Vec3, r: f64) -> Circle {
         let frame = Frame::new(
             o,
@@ -2552,10 +2740,50 @@ mod tests {
         for (x, y) in [(&c, &a), (&a, &c)] {
             let bound = circle_gap(x, y);
             let worst = (0..720)
-                .map(|k| off_circle(x.point(f64::from(k) * core::f64::consts::TAU / 720.0), y))
+                .map(|k| circle_distance(y, x.point(f64::from(k) * core::f64::consts::TAU / 720.0)))
                 .fold(0.0_f64, f64::max);
             assert!(worst <= bound, "{worst} past {bound}");
             assert!(bound <= 4.0 * worst, "{bound} far past {worst}");
         }
+    }
+
+    /// PF4860: a rail circle tangent to a coplanar circle edge from outside (a round's rail
+    /// reaching a hole's rim) or from inside (around an island) grazes it, at the touch and
+    /// within the allowance past it; one pushed past by twice the allowance, one crossing it,
+    /// one lifted off its plane or tilted out of it does not.
+    #[test]
+    fn a_rail_touching_a_coplanar_circle_grazes_it() {
+        let w = 1e-5;
+        let rail = |x: f64, z: f64, tilt: f64| {
+            Curve::Circle(circle(
+                Point3::new(40.0, 25.0, z),
+                Vec3::new(tilt, 0.0, 1.0),
+                x,
+            ))
+        };
+        let hole = Curve::Circle(circle(Point3::new(12.0, 25.0, 8.0), Vec3::Z, 4.0));
+        let island = Curve::Circle(circle(Point3::new(34.0, 25.0, 8.0), Vec3::Z, 30.0));
+        // the rail of radius 24 about (40, 25) touches the hole's rim at (16, 25)
+        assert!(grazes(&rail(24.0, 8.0, 0.0), &hole, w));
+        assert!(grazes(&rail(24.0 + 0.9 * w, 8.0, 0.0), &hole, w));
+        assert!(grazes(&rail(23.0, 8.0, 0.0), &hole, w), "clear of it");
+        assert!(!grazes(&rail(24.0 + 2.0 * w, 8.0, 0.0), &hole, w));
+        assert!(!grazes(&rail(25.0, 8.0, 0.0), &hole, w), "crossing it");
+        assert!(
+            !grazes(&rail(24.0, 8.0 + 2.0 * w, 0.0), &hole, w),
+            "off its plane"
+        );
+        assert!(!grazes(&rail(24.0, 8.0, 1e-3), &hole, w), "tilted");
+        // inside a circle of radius 30 about (34, 25), touching it from inside at (64, 25)
+        assert!(grazes(&rail(24.0, 8.0, 0.0), &island, w));
+        assert!(!grazes(&rail(24.0 + 2.0 * w, 8.0, 0.0), &island, w));
+        let line = Curve::Line(Line::new(Point3::new(16.0, 0.0, 8.0), Vec3::Y).unwrap());
+        assert!(!grazes(&rail(24.0, 8.0, 0.0), &line, w), "a circle only");
+        assert!(
+            circle_distance(
+                &circle(Point3::new(12.0, 25.0, 8.0), Vec3::Z, 4.0),
+                Point3::new(16.0, 25.0, 8.0)
+            ) < 1e-12
+        );
     }
 }

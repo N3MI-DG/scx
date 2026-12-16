@@ -19,13 +19,18 @@
 //!
 //! Sizes with no chamfer on that section (an angle's line that misses the other face,
 //! distances whose feet leave the wedge, an offset of 0 or a negative one past its face's
-//! centre of curvature, offsets whose setbacks on the straight section fold at the wedge) are not refused here: [`Section::NoChamfer`] says so, and the caller measures
-//! the size on the straight section instead, as the pin does.
+//! centre of curvature, offsets whose setbacks on the straight section fold at the wedge) are
+//! not refused here: [`Section::NoChamfer`] says so, and [`measured`] reads the size on the
+//! straight section instead, as the pin does (row `PF3040`), unless a face that bends away is in
+//! the way of the line asked ([`blocked_by`]) and the straight section's chamfer lands on that
+//! face all the same: then it is refused as larger than that face (row `PF4822`, the pin's
+//! `face_reaches` and `larger_than_face`, #31445).
 //!
 //! The pin's chord size (`ChamferSize::Chord`, reached only from its SMLib records) has no
 //! scx size and is not ported.
 
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -40,9 +45,6 @@ use crate::size::{Chamfer, Size, SizeError};
 /// A support's curvature in the section below which the face counts as straight there (the
 /// pin's `chamfer_section::STRAIGHT`).
 pub(crate) const STRAIGHT: f64 = 1e-12;
-
-/// Why a distance and angle has no chamfer: its line misses the other face.
-pub(crate) const MISSES: &str = "the chamfer's line does not meet the other face";
 
 /// A chamfer's size in the section, the first along support 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,6 +132,23 @@ impl Support {
             fmath::atan2(k * x, 1.0 - k * y) / k
         };
         (s.is_finite() && s > 0.0).then_some(s)
+    }
+
+    /// The unit direction of the chamfer's line from the foot at arc length `s`, at `angle`
+    /// (radians) from the face's tangent back towards the edge.
+    fn leaving(&self, s: f64, angle: f64) -> Vec2 {
+        let (sa, ca) = fmath::sin_cos(angle);
+        self.inward(s) * sa - self.tangent(s) * ca
+    }
+
+    /// Whether the line from `p`, on the other face, to the foot the straight distance `d` from
+    /// the edge runs through this face, which bends away from that one: the foot lies past the
+    /// last point of the face seen from `p`, or the face's circle is not `d` across.
+    fn cuts(&self, p: Vec2, d: f64) -> bool {
+        self.arc_at(d).is_none_or(|s| {
+            // `inward` is towards the other face, out of this one
+            (p - self.point(s)).dot(self.inward(s)) < 0.0
+        })
     }
 }
 
@@ -240,11 +259,8 @@ pub(crate) fn offsets(wedge: f64, kappa: [f64; 2], asked: Asked) -> Section {
             let Some(fa) = a.arc_at(distance) else {
                 return Section::NoChamfer(LONGER_THAN_ACROSS);
             };
-            let from = a.point(fa);
-            let (sa, ca) = fmath::sin_cos(angle);
-            let dir = a.inward(fa) * sa - a.tangent(fa) * ca;
-            let Some(fb) = ray_meets(&b, from, dir) else {
-                return Section::NoChamfer(MISSES);
+            let Some(fb) = ray_meets(&b, a.point(fa), a.leaving(fa, angle)) else {
+                return Section::NoChamfer("the chamfer's line does not meet the other face");
             };
             (fa, fb)
         }
@@ -253,6 +269,93 @@ pub(crate) fn offsets(wedge: f64, kappa: [f64; 2], asked: Asked) -> Section {
         return Section::NoChamfer("a setback is not positive");
     }
     offsets_at(&a, &b, fa, fb, fmath::sin_cos(wedge))
+}
+
+/// The support (0 or 1, the size's first along 0) that is in the way of a chamfer of `asked`
+/// (the pin's `chamfer_section::blocked_by`, #31445): a face that bends away from the other
+/// one, where the chamfer's line would run through it before its foot there (a ring on a
+/// plate, chamfered wider than the line that touches its tube). `None` where no face is in the
+/// way: there the sizes with no chamfer on the exact section are read on the straight section.
+fn blocked_by(wedge: f64, kappa: [f64; 2], asked: Asked) -> Option<usize> {
+    let [a, b] = &supports(wedge, kappa);
+    let bends_away = |f: &Support| f.kappa < -STRAIGHT;
+    // the foot of the setback `d`; none on a face that bends away is farther than across it
+    let foot = |f: &Support, d: f64| {
+        let across = || bends_away(f).then(|| core::f64::consts::PI / f.kappa.abs());
+        Some(f.point(f.arc_at(d).or_else(across)?))
+    };
+    match asked {
+        Asked::Distances([da, db]) => {
+            let cuts = |f: &Support, d: f64, other: Option<Vec2>| {
+                bends_away(f) && other.is_some_and(|p| f.cuts(p, d))
+            };
+            if cuts(a, da, foot(b, db)) {
+                Some(0)
+            } else {
+                cuts(b, db, foot(a, da)).then_some(1)
+            }
+        }
+        Asked::DistanceAngle { distance, angle } => {
+            let meets = |fa| ray_meets(b, a.point(fa), a.leaving(fa, angle)).is_some();
+            if a.arc_at(distance).is_some_and(meets) {
+                None
+            } else if bends_away(b) {
+                Some(1)
+            } else {
+                bends_away(a).then_some(0)
+            }
+        }
+    }
+}
+
+/// The arc length along the support `on` (0 or 1, the size's first along 0) to the foot of a
+/// chamfer of the offsets `r` (the size's first first), the pin's
+/// `chamfer_section::foot_of_offsets` (#31445): its point `p` stands off each face's curve by
+/// its offset, `kappa |p|^2 - 2 p . m = kappa r^2 - 2 r` (a straight face's `p . m = r`), so
+/// both `p . m` are linear in `|p|^2`. `None` where no point stands off both, or its foot
+/// falls behind the edge.
+fn foot_of_offsets(wedge: f64, kappa: [f64; 2], r: [f64; 2], on: usize) -> Option<f64> {
+    let [a, b] = &supports(wedge, kappa);
+    let across = a.m.cross(b.m);
+    // the point whose `p . m` are `x` and `y`
+    let at = |x: f64, y: f64| {
+        Vec2::new(
+            (x * b.m.y - y * a.m.y) / across,
+            (y * a.m.x - x * b.m.x) / across,
+        )
+    };
+    let held = |f: &Support, r: f64| r - 0.5 * f.kappa * r * r;
+    let fixed = at(held(a, r[0]), held(b, r[1]));
+    let slope = at(0.5 * a.kappa, 0.5 * b.kappa);
+    // |fixed + slope u|^2 = u, the root that is |fixed|^2 on straight faces
+    let half = 0.5 - fixed.dot(slope);
+    let root = (half * half - fixed.dot(fixed) * slope.dot(slope)).sqrt();
+    let u = fixed.dot(fixed) / (half + root);
+    let p = fixed + slope * u;
+    if !u.is_finite() {
+        return None;
+    }
+    if on == 0 { a } else { b }.arc_of(p)
+}
+
+/// Where the line of a chamfer asked `asked` lands on the face that is in the way of it
+/// ([`blocked_by`]): that support (0 or 1, the size's first along 0) and the point in the
+/// section's frame (`x` along its tangent at the edge, `y` towards the other face) the arc
+/// length to the foot of the straight section's offsets `straight` (the size's first first)
+/// round its curve. `None` where nothing is in the way, or no point stands off both faces at
+/// those offsets: the size is read on the straight section. The pin's landing test in
+/// `prepare_sized_offsets` (#31445), before its `face_reaches` asks whether the face holds
+/// that point.
+fn landing(wedge: f64, kappa: [f64; 2], asked: Asked, straight: [f64; 2]) -> Option<(usize, Vec2)> {
+    let on = blocked_by(wedge, kappa, asked)?;
+    let along = foot_of_offsets(wedge, kappa, straight, on)?;
+    let k = *kappa.get(on)?;
+    let f = Support {
+        t: Vec2::new(1.0, 0.0),
+        m: Vec2::new(0.0, 1.0),
+        kappa: k,
+    };
+    Some((on, f.point(along)))
 }
 
 // ---------------------------------------------------------------- a chain's links
@@ -277,30 +380,208 @@ fn unit(v: Vec3) -> Option<Vec3> {
     (l > 0.0 && l.is_finite()).then(|| v / l)
 }
 
-/// A link's chamfer on its faces' curves: `Ok(None)` where it is read on the straight section
-/// (no chamfer size, a section the faces do not hold exactly, faces that do not bend, a link
-/// measured at another wedge than its own), with whether its faces bend at all.
+/// A link's chamfer on its faces' curves ([`measured`]): [`Measure::Straight`] where it is
+/// read on the straight section before its section is looked at (no chamfer size, a side
+/// that rolls over, a chain whose wedges differ or vary).
 fn link(
     body: &Brep,
     e: EdgeId,
     m: &Measured,
     size: &Size,
     rims: &Rims<'_>,
-) -> Result<(Option<Curved>, bool), TraceError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Measure, TraceError> {
+    let straight = Measure::Straight { bent: false };
     let (Ok(r), Some(wedge)) = (&m.reading, m.wedge) else {
-        return Ok((None, false));
+        return Ok(straight);
     };
     // a side that rolls over is supported by another face than the reading's
     if m.conflicting || m.varies || r.faces.iter().any(|f| rims.onto(e, *f).is_some()) {
-        return Ok((None, false));
+        return Ok(straight);
     }
-    measured(body, e, r, wedge, size, |f| rims.analytic(f).map(|a| &**a))
+    measured(
+        body,
+        e,
+        r,
+        wedge,
+        size,
+        |f| rims.analytic(f).map(|a| &**a),
+        budget,
+        stop,
+    )
+}
+
+/// How a link's chamfer is measured ([`measured`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Measure {
+    /// On the straight section, its section not taken exact; `bent`: its faces bend there (a
+    /// section the faces do not hold exactly, or a link measured at another wedge than its
+    /// own: row `BL30`'s distance and angle).
+    Straight { bent: bool },
+    /// Its faces bend and its section is exact: `curved`, its chamfer on the faces' curves;
+    /// `None` where the exact section has no chamfer of the sizes asked and no face is in the
+    /// way ([`blocked_by`]), or the straight section's chamfer lands past the end of the face
+    /// in the way (row `PF4822`): it is read on the straight section (the pin's fallback in
+    /// `prepare_sized_offsets`, row `PF3040`, docs/12 `chamfer-section-straight-fallback`),
+    /// and `exact` says what it is built at ([`Exact::note`]).
+    Exact {
+        exact: Exact,
+        curved: Option<Curved>,
+    },
+}
+
+impl Measure {
+    /// Its chamfer on the faces' curves, where it has one.
+    pub(crate) const fn curved(&self) -> Option<Curved> {
+        match self {
+            Self::Exact { curved, .. } => *curved,
+            Self::Straight { .. } => None,
+        }
+    }
+}
+
+/// A link's sizes on its exact section ([`Measure::Exact`]): what is asked, and what the
+/// section is, in the first size's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Exact {
+    edge: EdgeId,
+    /// The face the first size is along.
+    along: FaceId,
+    wedge: f64,
+    /// The faces' bends, the first size's face first.
+    kappa: [f64; 2],
+    asked: Asked,
+}
+
+impl Exact {
+    /// The sizes a chamfer read on the straight section is built at, measured as the ones
+    /// asked are on the faces' curves, the first along support 1 (in [`Asked`]'s form); `None`
+    /// where the straight section holds no chamfer either. The straight section's offsets
+    /// `r_1`, `r_2` ([`offsets`] on straight supports) are held off the faces' own circles:
+    /// their point is where the two offset circles meet nearest the straight section's point,
+    /// and its feet are its nearest points on the circles (as the chamfer is built, row
+    /// `PF1289`'s offsets).
+    fn built(&self) -> Option<Asked> {
+        let Section::Fits {
+            offsets: r,
+            feet: [flat, _],
+            ..
+        } = offsets(self.wedge, [0.0, 0.0], self.asked)
+        else {
+            return None;
+        };
+        let [a, b] = supports(self.wedge, self.kappa);
+        // the straight section's point stands `r_1` off support 1's tangent at its foot
+        let near = flat + a.m * r[0];
+        let p = offsets_meet([(&a, r[0]), (&b, r[1])], near)?;
+        let sa = a.arc_of(p)?;
+        let (fa, fb) = (a.point(sa), b.point(b.arc_of(p)?));
+        Some(match self.asked {
+            Asked::Distances(_) => Asked::Distances([fa.length(), fb.length()]),
+            Asked::DistanceAngle { .. } => {
+                let along = fb - fa;
+                // the angle `leaving` turns from the tangent back towards the edge
+                let angle = fmath::atan2(along.dot(a.inward(sa)), -along.dot(a.tangent(sa)));
+                Asked::DistanceAngle {
+                    distance: fa.length(),
+                    angle,
+                }
+            }
+        })
+    }
+
+    /// The warning on a link read on the straight section: its pick is chamfered at other
+    /// sizes than asked (row `PF4823`), measured as they are asked on the faces' curves;
+    /// `None` where those sizes differ from the asked ones by no more than `tol` (an angle by
+    /// its turn at the asked distance), or the straight section holds no chamfer either.
+    pub(crate) fn note(&self, tol: f64) -> Option<scx_brep::op::Warning> {
+        use scx_brep::op::{ChamferSize, Mm, NotHonoured, Rad, Warning, WarningKind};
+        let built = self.built()?;
+        let size = |x: Asked| match x {
+            Asked::Distances([first, second]) => ChamferSize::Distances {
+                first: Mm::new(first),
+                second: Mm::new(second),
+            },
+            Asked::DistanceAngle { distance, angle } => ChamferSize::DistanceAngle {
+                distance: Mm::new(distance),
+                angle: Rad::new(angle),
+            },
+        };
+        let apart = match (self.asked, built) {
+            (Asked::Distances([a0, a1]), Asked::Distances([b0, b1])) => {
+                (a0 - b0).abs().max((a1 - b1).abs())
+            }
+            (
+                Asked::DistanceAngle {
+                    distance: d,
+                    angle: a,
+                },
+                Asked::DistanceAngle {
+                    distance: e,
+                    angle: b,
+                },
+            ) => (d - e).abs().max((a - b).abs() * d),
+            _ => f64::INFINITY,
+        };
+        (apart > tol).then(|| Warning {
+            entity: scx_brep::Entity::Edge(self.edge),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::ChamferOnStraightSection {
+                    along: self.along,
+                    asked: size(self.asked),
+                    built: size(built),
+                },
+            },
+        })
+    }
+}
+
+/// The point `r_1` off support 1 and `r_2` off support 2 nearest `near`, each offset towards
+/// its face's centre of curvature (or along `m` on a straight face). A point `r` off a support
+/// of bend `k` satisfies `P.m - r - k (|P|^2 - r^2) / 2 = 0` (its circle about `m / k`, radius
+/// `1/k - r`, multiplied out by `k / 2`, so it stays well conditioned as `k` goes to 0, where
+/// it is the line `P.m = r`). Two such equations less each other's `|P|^2` term leave a line
+/// through both points; the root nearest `near` on it is the one taken.
+fn offsets_meet(at: [(&Support, f64); 2], near: Vec2) -> Option<Vec2> {
+    // each as `alpha |P|^2 + beta . P + gamma = 0`
+    let [c0, c1] = at.map(|(f, r)| (-0.5 * f.kappa, f.m, 0.5 * f.kappa * r * r - r));
+    let ((a0, b0, g0), (a1, b1, g1)) = (c0, c1);
+    // the line `n . P = c` through both points: `a1 * eq0 - a0 * eq1`, or both lines
+    let finite = |p: Vec2| (p.x.is_finite() && p.y.is_finite()).then_some(p);
+    let (n, c, conic) = if a0.abs().max(a1.abs()) < 0.5 * STRAIGHT {
+        // two straight faces: `b0 . P = -g0`, `b1 . P = -g1`
+        let det = b0.cross(b1);
+        return finite(Vec2::new(-g0 * b1.y + g1 * b0.y, -b0.x * g1 + b1.x * g0) / det);
+    } else if a0.abs() >= a1.abs() {
+        (b1 * a0 - b0 * a1, g0 * a1 - g1 * a0, c0)
+    } else {
+        (b1 * a0 - b0 * a1, g0 * a1 - g1 * a0, c1)
+    };
+    let len = n.length();
+    if !(len > 0.0 && len.is_finite()) {
+        return None;
+    }
+    let (n, c) = (n / len, c / len);
+    // the line's point nearest `near`, and its direction
+    let p0 = near + n * (c - n.dot(near));
+    let d = Vec2::new(-n.y, n.x);
+    let (alpha, beta, gamma) = conic;
+    // alpha t^2 + bq t + cq = 0 along `p0 + t d`
+    let bq = 2.0 * alpha * p0.dot(d) + beta.dot(d);
+    let cq = alpha * p0.dot(p0) + beta.dot(p0) + gamma;
+    let disc = bq * bq - 4.0 * alpha * cq;
+    if disc.is_nan() || disc < 0.0 {
+        return None;
+    }
+    // the root nearer 0, without cancellation as `alpha` goes to 0
+    let q = -0.5 * (bq + bq.signum() * disc.sqrt());
+    finite(p0 + d * (cq / q))
 }
 
 /// The chamfer `size` of edge `e` read at `r`, measured at its chain's wedge `wedge`, on its
-/// faces' curves where its section is exact (module docs), each face's surface or the
-/// analytic one `stand_in` names for it; with whether its faces bend at all. `Ok(None)` where
-/// it is read on the straight section.
+/// faces' curves where its section is exact (module docs, [`Measure`]), each face's surface or
+/// the analytic one `stand_in` names for it.
 ///
 /// # Errors
 ///
@@ -312,14 +593,17 @@ pub(crate) fn measured<'s>(
     wedge: f64,
     size: &Size,
     stand_in: impl Fn(FaceId) -> Option<&'s Surface>,
-) -> Result<(Option<Curved>, bool), TraceError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Measure, TraceError> {
     let refuse = |cause| TraceError::Size { edge: e, cause };
+    let straight = Measure::Straight { bent: false };
     let Size::Chamfer(chamfer) = *size else {
-        return Ok((None, false));
+        return Ok(straight);
     };
     // a chamfer held by its offsets is not measured from the edge
     if matches!(chamfer, Chamfer::Offsets { .. }) {
-        return Ok((None, false));
+        return Ok(straight);
     }
     let Reading {
         p,
@@ -331,7 +615,7 @@ pub(crate) fn measured<'s>(
     let [b0, b1] = into;
     let towards = [unit(b1 - b0 * b0.dot(b1)), unit(b0 - b1 * b1.dot(b0))];
     let [Some(m0), Some(m1)] = towards else {
-        return Ok((None, false));
+        return Ok(straight);
     };
     let mut bends = [0.0; 2];
     let mut surfaces = Vec::with_capacity(2);
@@ -356,8 +640,10 @@ pub(crate) fn measured<'s>(
         _ => false,
     };
     if !(bent && exact && (own - wedge).abs() <= OWN_WEDGE) {
-        return Ok((None, bent));
+        return Ok(Measure::Straight { bent });
     }
+    // from here the section is exact: a size it has no chamfer for is read on the straight
+    // section (below), never refused as not held
     let positive = |l: scx_num::units::Length| {
         let x = l.mm();
         if x.is_finite() && x > 0.0 {
@@ -404,13 +690,21 @@ pub(crate) fn measured<'s>(
                 along_index(along)?,
             )
         }
-        Chamfer::Offsets { .. } => return Ok((None, bent)),
+        Chamfer::Offsets { .. } => return Ok(straight),
     };
     let other = 1 - first;
     let at = |xs: [f64; 2], i: usize| xs.get(i).copied().unwrap_or(0.0);
     // the section's frame: `x` into the first size's face, `y` towards the other
     let (x, y) = if first == 0 { (b0, m0) } else { (b1, m1) };
     let kappa = [at(bends, first), at(bends, other)];
+    let [f0, f1] = faces;
+    let exact = Exact {
+        edge: e,
+        along: if first == 0 { f0 } else { f1 },
+        wedge,
+        kappa,
+        asked,
+    };
     match offsets(wedge, kappa, asked) {
         Section::Fits {
             offsets: along_first,
@@ -418,35 +712,72 @@ pub(crate) fn measured<'s>(
             feet,
         } => {
             let to3 = |f: Vec2| p + x * f.x + y * f.y;
-            let swap = |v: [f64; 2]| if first == 0 { v } else { [v[1], v[0]] };
+            let swap = |v: [f64; 2]| swap_first(v, first);
             let [fa, fb] = feet;
             let feet = if first == 0 {
                 [to3(fa), to3(fb)]
             } else {
                 [to3(fb), to3(fa)]
             };
-            Ok((
-                Some(Curved {
+            Ok(Measure::Exact {
+                exact,
+                curved: Some(Curved {
                     offsets: swap(along_first),
                     setbacks: swap(setbacks),
                     feet,
                     along_first,
                 }),
-                bent,
-            ))
+            })
         }
-        // no chamfer of the sizes asked on the section: refused (ruled 12-08, PF2094; the
-        // pin measures it on the straight section, docs/12
-        // `chamfer-section-straight-fallback`)
-        Section::NoChamfer(MISSES) => {
-            let angle = match chamfer {
-                Chamfer::DistanceAngle { angle, .. } => angle,
-                _ => f64::NAN,
+        // No chamfer of the sizes asked on the exact section (the angle's line misses the
+        // other face, the distances fold on the faces' curves, the offsets' setbacks on the
+        // straight section fold at this wedge): the size is read on the straight section, as
+        // the pin's `prepare_sized_offsets` reads it (row PF3040; its chamfer's sizes are not
+        // the ones asked, docs/12 `chamfer-section-straight-fallback`, carried). Where a face
+        // that bends away is in the way of the line asked ([`blocked_by`], #31445) and the
+        // straight section's foot lands on that face all the same (the pin's `face_reaches`),
+        // it is refused as larger than that face (the pin's `larger_than_face`, row PF4822);
+        // past the face's end the straight section is built, and named where its sizes are not
+        // the ones asked ([`Exact::note`], row PF4823).
+        Section::NoChamfer(_) => {
+            let straight_read = Measure::Exact {
+                exact,
+                curved: None,
             };
-            Err(refuse(SizeError::AngleMissesFace { edge: e, angle }))
+            let straight = size
+                .at_wedge(e, faces, wedge, Profile::Chord)
+                .ok()
+                .map(|a| swap_first(a.offsets, first));
+            let Some((on, f)) = straight.and_then(|r| landing(wedge, kappa, asked, r)) else {
+                return Ok(straight_read);
+            };
+            // the face the size's support `on` is, and its frame in the section
+            let i = if on == 0 { first } else { other };
+            let (Some(&face), Some(&into), Some(&towards)) =
+                (faces.get(i), into.get(i), [m0, m1].get(i))
+            else {
+                return Ok(straight_read);
+            };
+            let point = p + into * f.x + towards * f.y;
+            if scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| {
+                match cause {
+                    scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
+                    scx_bodyq::BodyqError::Exhausted { limit } => {
+                        TraceError::Exhausted(scx_num::budget::Exhausted { limit })
+                    }
+                    _ => TraceError::NoFoot { edge: e, face },
+                }
+            })? {
+                return Err(refuse(SizeError::ChamferThroughFace { edge: e, face }));
+            }
+            Ok(straight_read)
         }
-        Section::NoChamfer(why) => Err(refuse(SizeError::NoSectionChamfer { edge: e, why })),
     }
+}
+
+/// `v`, given in a reading's face order, with the face `first` names first (and back).
+fn swap_first(v: [f64; 2], first: usize) -> [f64; 2] {
+    if first == 0 { v } else { [v[1], v[0]] }
 }
 
 /// Each link of a chain with its chamfer measured on its faces' curves where it takes one
@@ -458,10 +789,16 @@ pub(crate) fn measured<'s>(
 ///
 /// # Errors
 ///
-/// [`SizeError::AngleMissesFace`] and [`SizeError::NoSectionChamfer`] where a link's sizes
-/// have no chamfer on its exact section; [`SizeError::AngleNotHeld`] for a distance and angle
-/// beside a face that bends in a section that is not exact or not taken by the chain (the
-/// straight section would end its line on the tangent plane, row `BL30`).
+/// [`SizeError::ChamferThroughFace`] where a link's sizes have no chamfer on its exact
+/// section, a face that bends away is in the way of it ([`blocked_by`]) and the straight
+/// section's chamfer lands on that face ([`measured`]); [`SizeError::AngleNotHeld`] for a
+/// distance and angle beside a face that bends in a section that is not exact (the straight
+/// section would end its line on the tangent plane, row `BL30`). A link on an exact section that the chain does not take keeps
+/// its straight section, as the pin's do (row `PF3040`).
+///
+/// Returns the warnings on the links whose faces bend on an exact section but are read on the
+/// straight section, built at other sizes than asked ([`Exact::note`], row `PF4823`), in link
+/// order.
 pub(crate) fn on_chain(
     body: &Brep,
     edges: &[EdgeId],
@@ -470,33 +807,41 @@ pub(crate) fn on_chain(
     rims: &Rims<'_>,
     measured: &mut [Measured],
     tol: f64,
-) -> Result<(), TraceError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<scx_brep::op::Warning>, TraceError> {
+    let mut notes = Vec::new();
     if !matches!(section, Profile::Chord | Profile::Conic(_)) {
-        return Ok(());
+        return Ok(notes);
     }
     let mut links = Vec::with_capacity(measured.len());
     for ((m, e), size) in measured.iter().zip(edges).zip(sizes) {
-        links.push((link(body, *e, m, size, rims)?, size, *e));
+        links.push((link(body, *e, m, size, rims, budget, stop)?, size, *e));
     }
     let whole = chain_takes_curved(
         links
             .iter()
-            .map(|((c, _), _, _)| c.as_ref().map(|c| c.along_first)),
+            .map(|(c, _, _)| c.curved().map(|c| c.along_first)),
         0.5 * tol,
     );
-    for (m, ((c, bent), size, e)) in measured.iter_mut().zip(links) {
-        if matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
-            && bent
-            && !(whole && c.is_some())
-        {
+    for (m, (taken, size, e)) in measured.iter_mut().zip(links) {
+        let inexact = matches!(taken, Measure::Straight { bent: true });
+        if matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. })) && inexact {
             return Err(TraceError::Size {
                 edge: e,
                 cause: SizeError::AngleNotHeld { edge: e },
             });
         }
-        m.curved = if whole { c } else { None };
+        m.curved = if whole { taken.curved() } else { None };
+        // perf: one pair of offset circles met per link on an exact section read straight
+        // (row PF4823), a few dozen flops
+        if let (None, Measure::Exact { exact, .. }) = (m.curved, taken)
+            && let Some(note) = exact.note(tol)
+        {
+            notes.push(note);
+        }
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// Whether a tangent chain whose edges' offsets on curves are `members` (`None` for an edge
@@ -604,6 +949,87 @@ mod tests {
         assert!(close(pa.x, pb.x) && close(pa.y, pb.y));
     }
 
+    /// The point two offsets meet at stands those offsets off each face's own circle, the
+    /// root nearest the straight section's point; at a bend of 1e-10 it is the two lines'
+    /// point to 1e-12, where the circle's centre 1e10 away would leave about 1e-6 of it.
+    #[test]
+    fn offsets_meet_off_each_face_s_circle() {
+        let w = 2.3;
+        for kappa in [[1.0 / 3.0, 0.0], [0.0, -0.25], [0.5, 0.2], [1e-10, 0.0]] {
+            let [a, b] = supports(w, kappa);
+            let r = [0.4, 0.3];
+            let [fa, fb] = supports(w, [0.0, 0.0]);
+            let flat = offsets_meet([(&fa, r[0]), (&fb, r[1])], Vec2::new(0.0, 0.0)).unwrap();
+            let p = offsets_meet([(&a, r[0]), (&b, r[1])], flat).unwrap();
+            for (f, r) in [(&a, r[0]), (&b, r[1])] {
+                // the foot on the face's circle, and the point `r` in from it
+                let foot = f.point(f.arc_of(p).unwrap());
+                let back = foot + f.inward(f.arc_of(p).unwrap()) * r;
+                assert!((back - p).length() <= 1e-12, "{kappa:?}: {back:?} {p:?}");
+            }
+            if kappa[0] < 1e-6 && kappa[1].abs() < STRAIGHT {
+                assert!((p - flat).length() <= 1e-9, "{p:?} {flat:?}");
+            }
+        }
+    }
+
+    /// A chamfer read on the straight section is built at the sizes the faces' curves give
+    /// its offsets: on straight faces the asked ones; on the sphere-ended pin's rim (the
+    /// sphere bending 1/3 towards the cylinder, wedge `acos(-2/3)`), 0.3 at 5 degrees along
+    /// the sphere is built at the chord to the sphere's foot of the point that stands off both
+    /// (row `PF4823`; SolidCraft's case in `tests/sc_curved_chamfers.rs`).
+    #[test]
+    fn a_straight_section_s_chamfer_is_built_at_its_curves_sizes() {
+        let asked = Asked::DistanceAngle {
+            distance: 0.3,
+            angle: 5_f64.to_radians(),
+        };
+        let at = |kappa, wedge| Exact {
+            edge: EdgeId::from_raw(0),
+            along: FaceId::from_raw(0),
+            wedge,
+            kappa,
+            asked,
+        };
+        let Some(Asked::DistanceAngle { distance, angle }) = at([0.0, 0.0], 2.3).built() else {
+            panic!("no chamfer on straight faces");
+        };
+        assert!(close(distance, 0.3) && close(angle, 5_f64.to_radians()));
+        let w = fmath::acos(-2.0 / 3.0);
+        let Some(Asked::DistanceAngle { distance, .. }) = at([1.0 / 3.0, 0.0], w).built() else {
+            panic!("no chamfer on the pin's rim");
+        };
+        // the sphere about (0, 3) in the section, the point 3 - r_s from its centre
+        let (s, c) = fmath::sin_cos(w);
+        let (d, a) = (0.3, 5_f64.to_radians());
+        let on_cylinder = d * fmath::sin(a) / fmath::sin(w + a);
+        let (r_s, r_c) = ((on_cylinder - d * c) / s, (d - on_cylinder * c) / s);
+        let [_, b] = supports(w, [1.0 / 3.0, 0.0]);
+        let p_line = b.m * r_c;
+        // along the cylinder's offset line, the point 3 - r_s from the sphere's centre
+        let centre = Vec2::new(0.0, 3.0);
+        let dir = b.t;
+        let w0 = p_line - centre;
+        let half = dir.dot(w0);
+        let rr = (3.0 - r_s) * (3.0 - r_s);
+        let roots = [
+            -half - (half * half - w0.dot(w0) + rr).sqrt(),
+            -half + (half * half - w0.dot(w0) + rr).sqrt(),
+        ];
+        let flat = Vec2::new(0.0, r_s);
+        let p = roots
+            .map(|t| p_line + dir * t)
+            .into_iter()
+            .min_by(|x, y| (*x - flat).length().total_cmp(&(*y - flat).length()))
+            .unwrap();
+        let foot = centre + (p - centre) * (3.0 / (3.0 - r_s));
+        assert!(
+            (distance - foot.length()).abs() <= 1e-12,
+            "{distance} {}",
+            foot.length()
+        );
+    }
+
     /// The pin's `a_slight_bend_keeps_its_rise`: 10 along a bend of 1e-10 rises
     /// `k s^2 / 2 = 5e-9` (less 2e-28), where `1 - cos(k s)` would cancel to nothing.
     #[test]
@@ -681,6 +1107,112 @@ mod tests {
             }
         )));
         assert!(no(offsets(4.0, [0.0, 0.0], Asked::Distances([1.0, 1.0]))));
+    }
+
+    /// The pin's `a_face_that_bends_away_is_in_the_way_of_a_chamfer_past_its_tangent`
+    /// (#31445): a ring of tube radius 3 standing square on a plate (its section bends away
+    /// from the plate's normal line by 1/3) is in the way of a chamfer wider than 3, where the
+    /// line from the plate's foot, 6 from the tube's centre, touches the tube 60 degrees round,
+    /// its foot: short of the tube's top (3 sqrt(2) from the edge), past it and past the tube's
+    /// far side (6), whichever face the first size is along. Nothing is in the way of a
+    /// narrower one, or where no face bends away. From 5 out the tube is seen at up to
+    /// `asin(3 / 8)` = 22.02 degrees.
+    #[test]
+    fn a_face_that_bends_away_is_in_the_way_of_a_chamfer_past_its_tangent() {
+        let wedge = 0.5 * PI;
+        let ring = -1.0 / 3.0;
+        let on_plate = |asked| blocked_by(wedge, [0.0, ring], asked);
+        let on_ring = |asked| blocked_by(wedge, [ring, 0.0], asked);
+        for d in [1.0, 2.0, 2.99] {
+            assert_eq!(on_plate(Asked::Distances([d, d])), None, "{d}");
+            assert_eq!(on_ring(Asked::Distances([d, d])), None, "{d}");
+        }
+        for d in [3.01, 4.2, 4.5, 5.0, 7.0] {
+            assert_eq!(on_plate(Asked::Distances([d, d])), Some(1), "{d}");
+            assert_eq!(on_ring(Asked::Distances([d, d])), Some(0), "{d}");
+        }
+        assert_eq!(on_plate(Asked::Distances([5.0, 2.0])), None);
+        let angle = |degrees: f64| Asked::DistanceAngle {
+            distance: 5.0,
+            angle: degrees.to_radians(),
+        };
+        assert_eq!(on_plate(angle(22.0)), None);
+        assert_eq!(on_plate(angle(22.1)), Some(1));
+        for kappa in [[0.0, -ring], [0.0, 0.0]] {
+            assert_eq!(blocked_by(wedge, kappa, Asked::Distances([7.0, 7.0])), None);
+        }
+    }
+
+    /// The pin's `offsets_give_back_their_feet` (#31445): the feet of the offsets an exact
+    /// section gives are the asked setbacks, and the offsets 5 and 5 beside the ring above
+    /// stand at height 5, 8 from the tube's centre, so their foot on the tube is `asin(5 / 8)`
+    /// round from the edge and the one on the plate `sqrt(39) - 3 = 3.245` out.
+    #[test]
+    fn offsets_give_back_their_feet() {
+        for (wedge, kappa, size) in [
+            (1.2, [-0.05, 0.1], [2.0, 3.0]),
+            (2.0, [0.0, -0.2], [1.5, 1.0]),
+            (1.5, [0.0, 0.0], [2.0, 2.5]),
+        ] {
+            let r = fits(wedge, kappa, Asked::Distances(size));
+            for on in [0, 1] {
+                let s = foot_of_offsets(wedge, kappa, r, on).unwrap();
+                let asked = supports(wedge, kappa)[on].arc_at(size[on]).unwrap();
+                assert!(
+                    (s - asked).abs() < 1e-9,
+                    "{wedge} {on}: {s} against {asked}"
+                );
+            }
+        }
+        let foot = |on| foot_of_offsets(0.5 * PI, [0.0, -1.0 / 3.0], [5.0; 2], on);
+        assert!(close(foot(0).unwrap(), 39.0_f64.sqrt() - 3.0));
+        assert!(close(foot(1).unwrap(), 3.0 * fmath::asin(0.625)));
+    }
+
+    /// Row `PF4822`: a chamfer 5 by 5 beside the ring above is in the way of the tube, and the
+    /// straight section's chamfer (offsets 5 and 5 at the right angle) lands on it 1.875 up and
+    /// 0.658 in from the edge (the point at height 5, 8 from the tube's centre, has its foot
+    /// `asin(5 / 8)` round the tube of radius 3); a chamfer 2 by 2 is in nobody's way.
+    #[test]
+    fn a_blocked_chamfer_lands_where_the_straight_section_s_foot_is() {
+        let wedge = 0.5 * PI;
+        let kappa = [0.0, -1.0 / 3.0];
+        let (on, f) = landing(wedge, kappa, Asked::Distances([5.0, 5.0]), [5.0, 5.0]).unwrap();
+        assert_eq!(on, 1);
+        let turn = fmath::asin(0.625);
+        // along the tube's tangent at the edge (up), and towards the plate (out)
+        assert!(
+            close(f.x, 3.0 * fmath::sin(turn)) && close(f.x, 1.875),
+            "{f:?}"
+        );
+        assert!(close(f.y, -3.0 * (1.0 - fmath::cos(turn))), "{f:?}");
+        assert_eq!(
+            landing(wedge, kappa, Asked::Distances([2.0, 2.0]), [2.0, 2.0]),
+            None
+        );
+    }
+
+    /// Row `PF3040`: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of
+    /// radius 3 at a wedge of `acos(-2/3)`, the sphere bending towards the cylinder by 1/3),
+    /// its rim chamfered along the sphere at a shallow angle: 0.3 at 5 degrees and 1 at 15
+    /// fold (a setback on the straight section behind the edge) and 1 at 5 misses the
+    /// cylinder, and no face bends away, so none is blocked: each is read on the straight
+    /// section.
+    #[test]
+    fn a_shallow_angle_on_the_sphere_has_no_section_chamfer_and_nothing_in_its_way() {
+        let wedge = fmath::acos(-2.0 / 3.0);
+        let kappa = [1.0 / 3.0, 0.0];
+        for (d, degrees) in [(0.3, 5.0_f64), (1.0, 5.0), (1.0, 15.0)] {
+            let asked = Asked::DistanceAngle {
+                distance: d,
+                angle: degrees.to_radians(),
+            };
+            assert!(
+                matches!(offsets(wedge, kappa, asked), Section::NoChamfer(_)),
+                "{d} at {degrees}"
+            );
+            assert_eq!(blocked_by(wedge, kappa, asked), None, "{d} at {degrees}");
+        }
     }
 
     /// A distance and angle on a straight face beside a circle (BL30's case) ends on the

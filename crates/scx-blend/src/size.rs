@@ -379,6 +379,37 @@ impl EdgeLaw {
             .then_some(first)
     }
 
+    /// The same law with its first value at the vertex `from` instead, unplaced: a law read
+    /// off a body's round and asked again on the edge an edit made in its place (an offset's
+    /// moved rim, row `PF4819`).
+    #[must_use]
+    pub fn starting_at(mut self, from: VertexId) -> Self {
+        self.from = from;
+        self.place.clear();
+        self
+    }
+
+    /// The same law run the other way along its edge, unplaced: its last value first, each
+    /// piece's Bernstein values in reverse and its breaks mirrored (`b -> 1 - b`), so its value
+    /// at share `s` is this law's at `1 - s`. The start vertex is kept; give the other end
+    /// with [`EdgeLaw::starting_at`].
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        self.values.reverse();
+        let n = self.count;
+        for row in &mut self.values {
+            if let Some(used) = row.get_mut(..n) {
+                used.reverse();
+            }
+        }
+        self.breaks.reverse();
+        for b in &mut self.breaks {
+            *b = 1.0 - *b;
+        }
+        self.place.clear();
+        self
+    }
+
     /// The vertex the first value is at.
     #[must_use]
     pub const fn from(&self) -> VertexId {
@@ -1030,24 +1061,18 @@ pub enum SizeError {
         /// The edge that does not run on.
         edge: EdgeId,
     },
-    /// A chamfer's sizes measured on its faces' own curves, on a section that is exactly
-    /// lines or circles (row `PF2094`, `crate::chamfer_section`), have no chamfer: the
-    /// distances' feet leave the wedge, or a distance is longer than its face's circle is
-    /// across. The pin measures such a size on the straight section instead, a chamfer of
-    /// other sizes than asked (docs/12 `chamfer-section-straight-fallback`).
-    NoSectionChamfer {
+    /// A chamfer's line would run through a face beside its edge (row `PF4822`, #31445): on a
+    /// section that is exactly lines or circles (row `PF2094`, `crate::chamfer_section`),
+    /// `face` bends away from the other face into the line's path before the line's foot on
+    /// it. Either the sizes have offsets on the faces' curves whose line crosses `face` (the
+    /// pin refuses these in its fillet solver), or they have none there and the chamfer of
+    /// the straight section (docs/12 `chamfer-section-straight-fallback`) would land on that
+    /// face all the same (the pin's `larger_than_face`, `NoRoom(RailLeavesFace)` at the face).
+    ChamferThroughFace {
         /// The edge.
         edge: EdgeId,
-        /// Why.
-        why: &'static str,
-    },
-    /// A distance-and-angle chamfer's line never meets the other face's curved section
-    /// inside the wedge.
-    AngleMissesFace {
-        /// The edge.
-        edge: EdgeId,
-        /// The angle asked, radians.
-        angle: f64,
+        /// The face in the way.
+        face: FaceId,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that
     /// keeps the section the same along the edge: the true chamfer is not one pair of
@@ -1111,8 +1136,7 @@ impl SizeError {
             Self::LawValues { .. } => "size_law_values",
             Self::LawBreaks { .. } => "size_law_breaks",
             Self::LawChain { .. } => "size_law_chain",
-            Self::NoSectionChamfer { .. } => "size_no_section_chamfer",
-            Self::AngleMissesFace { .. } => "size_angle_misses_face",
+            Self::ChamferThroughFace { .. } => "size_chamfer_through_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
             Self::ConicNotStraight { .. } => "size_conic_not_straight",
             Self::ConicNoRoom { .. } => "size_conic_no_room",
@@ -1216,13 +1240,10 @@ impl fmt::Display for SizeError {
                 "a size law's chain of edges does not run on through the edge as one \
                  open tangent chain from its start"
             ),
-            Self::NoSectionChamfer { why, .. } => write!(
+            Self::ChamferThroughFace { .. } => write!(
                 f,
-                "no chamfer of the sizes asked at the edge, measured on its faces' curves: {why}"
-            ),
-            Self::AngleMissesFace { angle, .. } => write!(
-                f,
-                "the chamfer's line at angle {angle} at the edge never meets the other face"
+                "the chamfer's line would run through a face beside its edge: the chamfer is \
+                 larger than that face"
             ),
             Self::AngleNotHeld { .. } => write!(
                 f,
@@ -1263,5 +1284,35 @@ mod tests {
     fn a_size_carries_no_law_storage() {
         assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
         assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
+    }
+
+    /// A law run the other way is its own mirror (row `PF4819`): pieces and values reversed,
+    /// breaks at `1 - b`, the same corners; twice, the law itself; `starting_at` moves only
+    /// the start vertex.
+    #[test]
+    fn a_reversed_law_is_the_mirror_of_the_law() {
+        use scx_brep::VertexId;
+        use scx_num::units::Length;
+        use scx_surface::blend::{LawRound, Measure};
+        let mm = Length::from_mm;
+        let (v0, v1) = (VertexId::from_raw(0), VertexId::from_raw(1));
+        let law = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            1,
+            &[0.0, 0.0, 0.25, 1.0, 1.0],
+            &[mm(0.1), mm(0.3), mm(0.2)],
+            v0,
+        )
+        .unwrap();
+        let back = law.clone().reversed();
+        assert_eq!(back.breaks(), &[0.0, 0.75, 1.0]);
+        assert_eq!(back.values(0), &[0.2, 0.3]);
+        assert_eq!(back.values(1), &[0.3, 0.1]);
+        assert_eq!(back.corner(1), law.corner(1));
+        assert_eq!(back.from(), v0);
+        assert_eq!(back.clone().reversed(), law);
+        let moved = back.starting_at(v1);
+        assert_eq!((moved.from(), moved.values(1)), (v1, &[0.3, 0.1][..]));
     }
 }

@@ -207,7 +207,6 @@ fn a_sketched_outline_splits_a_pocket_into_a_tube_s_bore() {
 }
 
 #[test]
-#[ignore = "PF3028: offsetting the bore around a split-in pocket refuses TopologyChanges"]
 fn offset_face_keeps_split_pocket_regardless_of_spline_outline_direction() {
     pocket(true);
 }
@@ -249,7 +248,7 @@ fn pocket(offset: bool) {
         if back {
             pieces.reverse();
         }
-        let strips = sweep(&pieces, dir, &reach).unwrap();
+        let strips = sweep(&pieces, dir, &reach, tube.resolution()).unwrap();
         let split = with_cx(|cx| {
             let sheets: Vec<Made<FaceId>> = strips
                 .iter()

@@ -37,6 +37,7 @@ mod merge;
 mod orient;
 mod own;
 mod points;
+mod preview;
 mod rebase;
 mod report;
 mod single;
@@ -52,6 +53,7 @@ pub use error::{
 pub use merge::{
     Covered, MergeLeft, MergeReport, Merged, NotOneLine, NotOneSurface, join_lines, merge_faces,
 };
+pub use preview::{RebasePreview, rebase_preview};
 pub use rebase::{PastResolution, RebaseReport, Rebased, rebase};
 pub use report::{Identified, Joined, Left, NoItems, Split, StitchReport, Stitched, Want};
 pub use single::{Sewn, gather, open_edges, sew, sew_within};

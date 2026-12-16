@@ -9,6 +9,7 @@ corpus (`kernel_cases/fillets`, Apache-2.0). `tests/boundary.rs` and `tests/mend
 | `corner_cut_by_both_faces.txt` | chamfer-slot-back-wall-across-a-rounded-groove-0-4 |
 | `full_round_rails_share_a_run.txt` | `a_full_round_whose_rails_meet_along_part_of_one_of_them`, p1_rev0_r0.5 (solidcore's own test, not the corpus) |
 | `rail_touches_a_straight_edge.txt` | 23835-cylinder-boss-round-touches-floor-round, as built before rails were split where they touch |
+| `rail_touches_two_holes.txt` | `a_round_whose_rail_touches_the_holes_is_sound_and_drawn` (`scx-blend`'s `touching_loops`), r 12 (scx's own test, not the corpus) |
 | `rails_run_along_each_other.txt` | 1080-fillet-notched-block-top-outline-r7 |
 | `rails_touch_at_a_seam.txt` | 23835-two-boss-rounds-touch-at-a-seam |
 | `round_folds_across_its_edge.txt` | `the_upright_round_runs_on_until_it_leaves_the_material`, r0.55 (solidcore's own test, not the corpus) |

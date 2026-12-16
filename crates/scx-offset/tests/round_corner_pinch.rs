@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{acos, cos, sin};
 use scx_offset::{Join, OffsetError, offset_sheet};
 use scx_planar::{Segment, Sense};
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, Generator, Revolution, Surface};
 
 use crate::sc_b11::{block, cut, extrude_xy, mm, p2, rel, sound, union, vol, with_cx};
 
@@ -167,15 +167,30 @@ fn assert_cornered(case: &str, b: &Brep, (v, a): (f64, f64), rho: f64, d: f64, t
             // The pin's torus of major radius `rho` and minor `d` is a spindle torus (`rho <
             // d`): scx holds its apple as a revolution of its tube's arc (PF4749).
             Surface::Procedural(p) => match p.definition() {
-                Definition::Revolution(r) => r.spindle().is_some_and(|t| {
-                    (t.major().mm() - rho).abs() < 1e-9 && (t.minor().mm() - d).abs() < 1e-9
-                }),
+                Definition::Revolution(r) => {
+                    tube(r).is_some_and(|(m, n)| (m - rho).abs() < 1e-9 && (n - d).abs() < 1e-9)
+                }
                 _ => false,
             },
             _ => false,
         })
         .count();
     assert_eq!(n, tori, "{case}: torus faces");
+}
+
+/// The major and minor radii of a revolved circle that meets its axis: a spindle torus's
+/// ([`Revolution::spindle`]), or a horn torus's (`d == rho`, which `spindle` leaves out: its
+/// tube's centre is its radius from the axis).
+fn tube(r: &Revolution) -> Option<(f64, f64)> {
+    if let Some(t) = r.spindle() {
+        return Some((t.major().mm(), t.minor().mm()));
+    }
+    let Generator::Conic { origin, a, .. } = r.generator() else {
+        return None;
+    };
+    let z = r.axis().as_vec();
+    let w = origin - r.origin();
+    Some(((w - z * w.dot(z)).length(), a.length()))
 }
 
 /// A block 40 x 30 x 10 with a pocket 20 x 14, corners of radius 2, 6 deep, grown by 3.
@@ -201,6 +216,33 @@ fn a_pockets_round_corners_grown_past_their_radius() {
     assert_cornered("pocket", &o, want, rho, d, 4);
 }
 
+/// The pocket grown by exactly its corners' radius, 2 (row PF4824): the apex `sqrt(d^2 -
+/// rho^2)` is on the rim's plane, where the moved sides meet on the corner's axis, so the
+/// cylinders' common edge goes whole and each corner's torus is a horn's, one face closed at
+/// its pole there. The pin builds it (19631.773304330200, 4 horn faces); the closed form is the
+/// pocket's at `d = rho`.
+#[test]
+fn a_pockets_round_corners_grown_by_their_radius() {
+    let x = cut(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &rounded_rect(10.0, 30.0, 8.0, 22.0, 2.0, 4.0, 7.0),
+    );
+    let (w, h, rho, d, depth) = (20.0, 14.0, 2.0, 2.0, 6.0);
+    let (v0, a0) = grown_box(40.0, 30.0, 10.0, d);
+    let (ov, oa) = opening_above(w, h, rho, d);
+    let (iw, ih) = (w - 2.0 * d, h - 2.0 * d);
+    let want = (
+        v0 - iw * ih * (depth - d) - ov,
+        a0 - (w * h - (4.0 - PI) * rho * rho) + iw * ih + 2.0 * (iw + ih) * (depth - d) + oa,
+    );
+    assert!(
+        rel(want.0, 19_631.773_304_330_19) < 1e-12 && rel(want.1, 5_124.717_255_354_12) < 1e-12,
+        "{want:?}"
+    );
+    let o = grown(&x, d).unwrap_or_else(|e| panic!("pocket d = rho: {e:?}"));
+    assert_cornered("pocket d = rho", &o, want, rho, d, 4);
+}
+
 /// A plate 40 x 30 x 4 with the pocket's opening through it, grown by 3.
 #[test]
 fn a_windows_round_corners_grown_past_their_radius() {
@@ -222,6 +264,31 @@ fn a_windows_round_corners_grown_past_their_radius() {
     );
     let o = grown(&x, d).unwrap_or_else(|e| panic!("window: {e:?}"));
     assert_cornered("window", &o, want, rho, d, 8);
+}
+
+/// The window plate grown by exactly its corners' radius, 2 (row PF4832): each corner is a horn
+/// patch on both rims, as the pocket's (PF4824). The pin refuses it (Status 1001,
+/// `bug:window-round-corners-grown-by-radius-refused`); scx builds the closed form.
+#[test]
+fn a_windows_round_corners_grown_by_their_radius() {
+    let x = cut(
+        &block([0.0; 3], [40.0, 30.0, 4.0]),
+        &rounded_rect(10.0, 30.0, 8.0, 22.0, 2.0, -1.0, 6.0),
+    );
+    let (w, h, rho, d, t) = (20.0, 14.0, 2.0, 2.0, 4.0);
+    let (v0, a0) = grown_box(40.0, 30.0, t, d);
+    let (ov, oa) = opening_above(w, h, rho, d);
+    let (iw, ih) = (w - 2.0 * d, h - 2.0 * d);
+    let want = (
+        v0 - iw * ih * t - 2.0 * ov,
+        a0 - 2.0 * (w * h - (4.0 - PI) * rho * rho) + 2.0 * (iw + ih) * t + 2.0 * oa,
+    );
+    assert!(
+        rel(want.0, 10_309.328_414_187_195) < 1e-12 && rel(want.1, 3_950.461_155_415_913_7) < 1e-12,
+        "{want:?}"
+    );
+    let o = grown(&x, d).unwrap_or_else(|e| panic!("window d = rho: {e:?}"));
+    assert_cornered("window d = rho", &o, want, rho, d, 8);
 }
 
 /// The L profile with its inside corner rounded to 4 about `(9, 9)`, turned by `turn` about Z.

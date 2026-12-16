@@ -1626,3 +1626,59 @@ fn a_notch_in_a_round_between_a_ball_and_a_plane_is_refused_as_mixed_loops() {
         assert_eq!(faces, round, "{h}");
     }
 }
+
+/// The pin's #33561 (`delete_fillet_chain_refuses_a_slot_end_between_parallel_walls_as_supports_that_never_meet`):
+/// the round end of a slot, a 20 x 10 x 5 bar with a half cylinder of radius 5 on its end, is
+/// a round of half a turn between two parallel walls. They never meet, so there is no sharp
+/// edge to put back: refused (the pin: `TangentSurfacesDoNotMeet`), never built.
+#[test]
+fn a_slot_end_between_parallel_walls_is_refused() {
+    let p = Point2::new;
+    let slot = vec![
+        Segment::line(p(0.0, -5.0), p(20.0, -5.0)),
+        Segment::arc(p(20.0, 0.0), p(20.0, -5.0), p(20.0, 5.0), Sense::Forward),
+        Segment::line(p(20.0, 5.0), p(0.0, 5.0)),
+        Segment::line(p(0.0, 5.0), p(0.0, -5.0)),
+    ];
+    let m = extrude(slot, vec![], 5.0);
+    let round = cylinder_faces(&m.body);
+    assert_eq!(round.len(), 1, "{round:?}");
+    let err = delete(&m.body, &round).unwrap_err();
+    assert!(matches!(err, LocalError::Refused(_)), "{err:?}");
+}
+
+/// The pin's #33561 (`delete_fillet_chain_takes_a_tapered_slot_end_to_the_corner_solve`): a
+/// tapered slot's round end, the walls `y = +-(5 - x tan(taper))` leaning in by 1, 2 and 3
+/// degrees, the round's centre at x = 20 and its radius `(5 - 20 tan(taper)) cos(taper)`,
+/// tangent to both. The walls meet at x = 5 / tan(taper), so the round's deletion is not the
+/// parallel walls' refusal: it builds the bar run on to that sharp edge (a triangle 10 wide
+/// and 5 / tan(taper) long, 5 high), or refuses (the pin stops in its corner solve for all
+/// three), never a defect.
+#[test]
+fn a_tapered_slot_end_closes_at_its_walls_meeting_or_is_refused() {
+    let p = Point2::new;
+    for taper in [1.0_f64, 2.0, 3.0] {
+        let (w, cx) = (5.0, 20.0);
+        let a = taper.to_radians();
+        let t = scx_num::fmath::tan(a);
+        let r = (w - t * cx) * scx_num::fmath::cos(a);
+        let (nx, ny) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+        let (up, down) = (p(cx + r * nx, r * ny), p(cx + r * nx, -r * ny));
+        let slot = vec![
+            Segment::line(p(0.0, -w), down),
+            Segment::arc(p(cx, 0.0), down, up, Sense::Forward),
+            Segment::line(up, p(0.0, w)),
+            Segment::line(p(0.0, w), p(0.0, -w)),
+        ];
+        let m = extrude(slot, vec![], 5.0);
+        let round = cylinder_faces(&m.body);
+        assert_eq!(round.len(), 1, "taper {taper}: {round:?}");
+        match delete(&m.body, &round) {
+            Ok(done) => {
+                assert_eq!(class(&done.body), Class::Solid, "taper {taper}");
+                close(vol(&done.body), 0.5 * 2.0 * w * (w / t) * 5.0);
+            }
+            Err(e) => assert!(matches!(e, LocalError::Refused(_)), "taper {taper}: {e:?}"),
+        }
+    }
+}

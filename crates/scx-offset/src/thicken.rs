@@ -74,7 +74,8 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cone, Cylinder, Plane, Surface, WholeBox};
 
 use crate::error::{
-    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy,
+    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    Part, SheetWhy,
 };
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
@@ -1025,30 +1026,59 @@ impl Read {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), OffsetError> {
-        for &f in group {
-            let face = body.face(f).ok_or_else(defect)?;
-            if !matches!(face.surface(), Surface::Nurbs(_)) {
-                continue;
-            }
-            let Some(over) = face
-                .uv_box()
-                .and_then(|b| clamped(b, &face.surface().domain()))
-            else {
-                continue;
-            };
-            for h in [lo, hi] {
-                if h == 0.0 {
-                    continue;
+        // The fold check of face `f` moved to `h`: `None` for a face no fold check reads.
+        let mut check =
+            |f: FaceId, h: f64| -> Result<Option<Result<(), OffsetSurfaceError>>, OffsetError> {
+                let face = body.face(f).ok_or_else(defect)?;
+                if !matches!(face.surface(), Surface::Nurbs(_)) {
+                    return Ok(None);
                 }
-                fold_on(
+                let Some(over) = face
+                    .uv_box()
+                    .and_then(|b| clamped(b, &face.surface().domain()))
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(fold_on(
                     face.surface(),
                     Length::from_mm(h),
                     over,
                     &WholeBox,
                     budget,
                     stop,
-                )
-                .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
+                )))
+            };
+        for (i, &f) in group.iter().enumerate() {
+            for h in [lo, hi] {
+                if h == 0.0 {
+                    continue;
+                }
+                let Some(Err(cause)) = check(f, h)? else {
+                    continue;
+                };
+                // A fold names the least largest wall over this face and the group's faces
+                // after it at the same height (the pin's `least_fold_of_faces`, #33649): the
+                // faces before it passed. Any other refusal is returned as it is.
+                // perf: on the fold refusal path only, the later faces' fold checks run.
+                let wall = |c: &OffsetSurfaceError| match c {
+                    OffsetSurfaceError::Collapses {
+                        part: Part::Fold { .. },
+                        at,
+                        ..
+                    } => Some(at.abs()),
+                    _ => None,
+                };
+                let (mut face, mut cause) = (f, cause);
+                if let Some(mut least) = wall(&cause) {
+                    for &g in group.get(i + 1..).unwrap_or_default() {
+                        if let Some(Err(c)) = check(g, h)?
+                            && let Some(w) = wall(&c).filter(|&w| crate::faces::below(w, least))
+                        {
+                            (least, face, cause) = (w, g, c);
+                        }
+                    }
+                }
+                return Err(OffsetError::Faces(OffsetFacesError::Face { face, cause }));
             }
         }
         Ok(())

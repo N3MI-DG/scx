@@ -94,9 +94,11 @@ fn check(dir: Vec3, d: f64) {
     }
 }
 
+/// 1.778e-5 (PF2898, under twice the resolution): every op failed `build` (12-11); the pin
+/// builds all three valid at the closed-form lens.
 #[test]
 fn balls_a_little_apart_square_to_their_axes_are_built() {
-    for d in [3.162e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1] {
+    for d in [1.778e-5, 3.162e-5, 1e-4, 1e-3, 4e-3, 1e-2, 0.1] {
         check(Vec3::new(1.0, 0.0, 0.0), d);
     }
 }
@@ -530,5 +532,82 @@ fn pole_join_creases_stay_apart() {
                 assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
             }
         }
+    }
+}
+
+/// The uses of `b` whose bound is recorded `Deferred { PcurveEdgeGap }`, the pin's sampled
+/// trim gap.
+fn seen_gaps(b: &Brep) -> usize {
+    use scx_num::cert::{Basis, Owed};
+    b.edges()
+        .flat_map(|e| e.uses().collect::<Vec<_>>())
+        .filter(|u| {
+            u.bound().is_some_and(|r| {
+                r.basis
+                    == Basis::Deferred {
+                        owed: Owed::PcurveEdgeGap,
+                    }
+            })
+        })
+        .count()
+}
+
+/// Row PF4837: the balls 1.778e-5 apart (PF2898) under `Proofs::Sample`. The merged faces'
+/// crossing circle stands off its chart pcurves by rounding beside the poles, where the
+/// certified search of that gap was four fifths of the union (1.71G against the pin's 0.44G).
+/// As the pin raises every trim it sets with "Certify geometry" off
+/// (`sampled_trim_raise_distance`), the gap is read at the pin's samples and recorded
+/// `Deferred { PcurveEdgeGap }`; under Prove none is. Both modes build the same counts at the
+/// closed-form lens, and the Full check, which proves each deferred gap in place, is clean on
+/// both.
+#[test]
+fn balls_a_little_apart_under_sample_read_the_circles_gaps_at_samples() {
+    use scx_num::cert::Proofs;
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    let d = 1.778e-5;
+    let (a, b) = (ball(c, doc), ball(c + Vec3::new(d, 0.0, 0.0), doc));
+    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+        let mut counts = Vec::new();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let tag = format!("{op:?} {proofs:?}");
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done =
+                boolean(&a, &b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+            let body = &done.body;
+            let seen = seen_gaps(body);
+            if proofs == Proofs::Sample && op != BooleanOp::Subtract {
+                assert!(seen > 0, "{tag}: no gap read at samples");
+            } else if proofs == Proofs::Prove {
+                assert_eq!(seen, 0, "{tag}");
+            }
+            let plain = Settings::new();
+            let mut cx = Cx::new(&doc, &plain, &mut scratch, &stop, &NoTrace);
+            let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "{tag}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let v = scx_mass::volume(
+                body,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            within_its_error(&tag, &v, op, d);
+            counts.push([
+                body.faces().len(),
+                body.edges().len(),
+                body.vertices().len(),
+            ]);
+        }
+        assert_eq!(counts[0], counts[1], "{op:?}: Prove and Sample counts");
     }
 }

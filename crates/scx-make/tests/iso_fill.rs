@@ -32,7 +32,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    IsoLayout, IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, MatchedStationsFn,
+    ArcForm, IsoLayout, IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, MatchedStationsFn,
     PatchError, PatchRefusal, PatchSide, PatchUnsupported, iso_fill,
 };
 use scx_num::budget::{Budget, Stop};
@@ -113,6 +113,7 @@ fn crowned(
         corner_turn: 1f64.to_radians(),
         points,
         crown,
+        arcs: ArcForm::Exact,
     };
     iso_fill(
         sides,
@@ -261,6 +262,7 @@ fn hostile_specs_are_refused() {
         corner_turn: 1f64.to_radians(),
         points: &[],
         crown: 0.0,
+        arcs: ArcForm::Exact,
     };
     let e = iso_fill(&sides, &mut st, &zero, &mut PlainCx::new().cx(&doc)).unwrap_err();
     assert_eq!(e, PatchError::Refused(PatchRefusal::MatchSpec));

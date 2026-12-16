@@ -307,6 +307,11 @@ struct Round {
     /// face the plan names off, and the other judged by the pin's own judge
     /// ([`turned_off`]). Unread for other rounds.
     off: [bool; 2],
+    /// The warning on a chamfer beside a wall that bends, its faces bending on an exact
+    /// section but read on the straight section at other sizes than asked
+    /// ([`crate::chamfer_section::Exact::note`], row `PF4830`): noted on the operation only
+    /// where the crease trim builds ([`take`]).
+    note: Option<scx_brep::op::Warning>,
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -1832,6 +1837,13 @@ fn take(
     {
         return Err(refuse(RollWhy::Blocked { face }));
     }
+    // the chamfers beside bending walls read on the straight section (row PF4830), once the
+    // trim is built; an edge the chain's trace already named is not named again (PF4823)
+    for w in rounds.iter().filter_map(|r| r.note) {
+        if !plan.straight().any(|s| s.entity == w.entity) {
+            cx.scratch.note_warning(w);
+        }
+    }
     Ok((at, changes, made, Vec::new()))
 }
 
@@ -2416,6 +2428,8 @@ fn section(
     // start); a curved one, or a cross-section law of any degree (row `PF1746`), the net.
     // Any other law stays refused.
     let mut law = None;
+    // a chamfer read on the straight section beside a wall that bends (below)
+    let mut note = None;
     let constant;
     let size = match &ask.size {
         Size::Law(l) => {
@@ -2491,14 +2505,34 @@ fn section(
         // there are refused as the trace refuses them
         match (law, walls.iter().any(Option::is_some)) {
             (None, true) => {
-                match crate::chamfer_section::measured(body, edge, &reading, wedge, size, |_| None)
-                {
-                    Ok((Some(c), _)) => crate::size::AtWedge {
-                        size: scx_surface::blend::Size::Offsets(c.offsets.map(Length::from_mm)),
-                        offsets: c.offsets,
-                        setbacks: c.setbacks,
-                    },
-                    Ok((None, _)) => at,
+                match crate::chamfer_section::measured(
+                    body,
+                    edge,
+                    &reading,
+                    wedge,
+                    size,
+                    |_| None,
+                    budget,
+                    cx.stop,
+                ) {
+                    Ok(m) => {
+                        if let Some(c) = m.curved() {
+                            crate::size::AtWedge {
+                                size: scx_surface::blend::Size::Offsets(
+                                    c.offsets.map(Length::from_mm),
+                                ),
+                                offsets: c.offsets,
+                                setbacks: c.setbacks,
+                            }
+                        } else {
+                            // read on the straight section: named where its sizes are not the
+                            // ones asked (row PF4830, as the trace names its links, PF4823)
+                            if let crate::chamfer_section::Measure::Exact { exact, .. } = m {
+                                note = exact.note(tol);
+                            }
+                            at
+                        }
+                    }
                     Err(_) => return Ok(Err(RollWhy::Section)),
                 }
             }
@@ -2705,6 +2739,7 @@ fn section(
         walls,
         taper,
         off: [false; 2],
+        note,
     }))
 }
 
@@ -7034,6 +7069,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            note: None,
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }

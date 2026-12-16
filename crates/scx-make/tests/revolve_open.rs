@@ -113,7 +113,7 @@ fn a_line_along_the_axis_turns_open_to_a_cylinder_wall() {
         let m = sheet(&c, &frame, Turn::Full);
         assert_eq!(counts(&m.body), (1, 3, 2));
         assert!(matches!(
-            surface(&m.body, m.faces.walls[0][0]),
+            surface(&m.body, m.faces.walls[0][0].clone()),
             Surface::Cylinder(_)
         ));
         let want = TAU * 10.0 * 20.0;
@@ -132,7 +132,7 @@ fn a_slanted_line_turns_open_to_a_frustum_wall() {
         let m = sheet(&c, &frame, Turn::Full);
         assert_eq!(counts(&m.body), (1, 3, 2));
         assert!(matches!(
-            surface(&m.body, m.faces.walls[0][0]),
+            surface(&m.body, m.faces.walls[0][0].clone()),
             Surface::Cone(_)
         ));
         let want = PI * 15.0 * (25.0_f64 + 400.0).sqrt();
@@ -159,7 +159,7 @@ fn a_quarter_arc_to_the_axis_turns_half_a_turn_to_a_quarter_sphere() {
         // equator's two ends
         assert_eq!(counts(&m.body), (1, 4, 3));
         assert!(matches!(
-            surface(&m.body, m.faces.walls[0][0]),
+            surface(&m.body, m.faces.walls[0][0].clone()),
             Surface::Sphere(_)
         ));
         let want = PI * 100.0;
@@ -184,7 +184,7 @@ fn a_stepped_profile_turns_open_to_a_face_per_line() {
         assert_eq!(m.body.faces().len(), 4);
         let kinds: Vec<bool> = m.faces.walls[0]
             .iter()
-            .map(|&w| matches!(surface(&m.body, w), Surface::Plane(_)))
+            .map(|w| matches!(surface(&m.body, w.clone()), Surface::Plane(_)))
             .collect();
         assert_eq!(kinds, [true, false, true, false]);
         let want = 1800.0 * PI;

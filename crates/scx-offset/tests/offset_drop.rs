@@ -112,7 +112,7 @@ fn bottom(b: &Brep) -> FaceId {
     b.faces()
         .find(|f| {
             matches!(f.surface(), Surface::Plane(p)
-                if p.frame().origin().z.abs() < 1e-9)
+                if p.frame().origin().z.abs() < 1e-9 && p.frame().z().z < -0.5)
         })
         .unwrap()
         .id()

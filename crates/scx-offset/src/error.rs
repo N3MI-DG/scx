@@ -409,6 +409,12 @@ pub enum ShellWhy {
         /// The vertex where the feature's foot crosses the tangent edge.
         vertex: VertexId,
     },
+    /// An inward shell with no face open whose Boolean of the body and its offset came out
+    /// with no cavity: no region more than the body had, so the offset's walls were lost
+    /// (the pin's `shell_with` refusal, #29729, issue #29727; row `PF4751`). Never the solid
+    /// returned unchanged. A cavity gone under the resolution is not this: it is decided up
+    /// front and warned ([`crate::shell`]).
+    NoCavity,
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).

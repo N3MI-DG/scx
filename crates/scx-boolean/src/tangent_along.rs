@@ -49,6 +49,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::hull::Hulls;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
+use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
 
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,13 @@ impl Contact {
 }
 
 /// What the check of a contact along a rim found.
+///
+/// The check only ever proves: no outcome refutes the contact (PF2753). A control row
+/// straddling the plane, a strip `rho` of the end span or wider, or a `delta` past the bar
+/// are each an upper bound or a hull failing, not a common point off the rim: a net whose
+/// control polygon crosses the plane can stay clear of it (row 3 of `net(4, z = [0, 0, 1,
+/// -0.1, 6])` below `z = 0`, the surface `6x²(1-x)² - 0.4x³(1-x) + 6x⁴ > 0` off its rim).
+/// So a stated fact this does not prove is unsupported, never false.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Tangent {
     /// The pair meets only along the net's rim, within `delta` of it.
@@ -77,17 +85,12 @@ pub(crate) enum Tangent {
         /// The bound in space on a common point's distance from the rim.
         delta: f64,
     },
-    /// The net does not stand on the plane as the contact (a row off the plane on both
-    /// sides, or no rim with its rows in it), or the strip is wider than the bar.
-    Not,
-    /// No proof here for these surfaces: a support that is not a plane, a net whose end span
-    /// across is not a Bézier piece, or of degree across below the contact's rows.
+    /// No proof here: a support that is not a plane, a net whose end span across is not a
+    /// Bézier piece or of degree across below the contact's rows, rows off the plane not all
+    /// strictly on one side, a strip as wide as the end span, a partial across not enclosed
+    /// over the strip (a rational form not proved positive there, PF2736), or a `delta`
+    /// past the bar.
     NoProof,
-    /// The net stands on the plane as the contact along this rim, but its partial across
-    /// could not be enclosed over the strip (a rational form not proved positive there):
-    /// neither proved nor refuted. [`meets_along`] reports it as [`Tangent::NoProof`], never
-    /// as [`Tangent::Not`] (PF2736: a stated fact not refuted is no false fact).
-    Unread,
 }
 
 /// Whether `plane` and `net` (the net face's box `uv`), tangent along a rim of the net, meet
@@ -113,24 +116,16 @@ pub(crate) fn meets_along(
     let (o, z) = (frame.origin(), *frame.z());
     // A common point lies on the plane: `h = 0`.
     let on_plane = |_: f64| Some(0.0);
-    // A rim that stands as the contact but could not be read outranks the others' refusals:
-    // the fact may hold there, so it is unsupported, not false (PF2736).
-    let (mut any_shape, mut unread) = (false, false);
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
-            match side((o, z), net, uv, axis, high, reach, contact, &on_plane) {
-                Tangent::Proved { delta } => return Tangent::Proved { delta },
-                Tangent::Not => any_shape = true,
-                Tangent::Unread => unread = true,
-                Tangent::NoProof => {}
+            if let Tangent::Proved { delta } =
+                side((o, z), net, uv, axis, high, reach, contact, &on_plane)
+            {
+                return Tangent::Proved { delta };
             }
         }
     }
-    if any_shape && !unread {
-        Tangent::Not
-    } else {
-        Tangent::NoProof
-    }
+    Tangent::NoProof
 }
 
 /// The proof for the rim where the parameter `axis` crosses (the index across) is at its
@@ -211,18 +206,18 @@ fn side(
             } else if d.hi < 0.0 {
                 (-1.0, -d.hi)
             } else {
-                return Tangent::Not;
+                return Tangent::NoProof;
             };
             // One sign over every span along the rim, not each span its own.
             if sign != 0.0 && s != sign {
-                return Tangent::Not;
+                return Tangent::NoProof;
             }
             sign = s;
             m = m.min(mag);
         }
     }
     if !(sign != 0.0 && m > 0.0 && m.is_finite() && e.is_finite() && wlo > 0.0) {
-        return Tangent::Not;
+        return Tangent::NoProof;
     }
     // The weights' share, a lower bound: the rational basis off the rim rows is at least
     // `ratio` times the polynomial one.
@@ -230,7 +225,7 @@ fn side(
     // Tangent: `x^2 <= e / (m ratio)`; crossing: `x <= e / (m ratio)`.
     // A common point has `s h <= past` (zero on the plane): `m W <= e + past`.
     let Some(past) = beyond(sign).filter(|p| p.is_finite() && *p >= 0.0) else {
-        return Tangent::Not;
+        return Tangent::NoProof;
     };
     let bound = (Ivl::from(e) + Ivl::from(past)) / (Ivl::from(m) * Ivl::from(ratio));
     let rho = match contact {
@@ -238,7 +233,7 @@ fn side(
         Contact::Crossing => bound.hi,
     };
     if !(rho.is_finite() && rho < 1.0) {
-        return Tangent::Not;
+        return Tangent::NoProof;
     }
     let d = net.domain();
     let (lo, hi) = end;
@@ -278,7 +273,7 @@ fn side(
         Ivl::new(alo.max(dlo), ahi.min(dhi))
     };
     if along.lo.is_nan() || along.hi.is_nan() || along.lo > along.hi {
-        return Tangent::Not;
+        return Tangent::NoProof;
     }
     let b = match axis {
         ParamAxis::U => [strip, along],
@@ -287,33 +282,25 @@ fn side(
     // Values only: `delta` is the strip's width times the most |S_across| at any point of
     // the strip, a mean-value form across (inside the domain, as `strip` is), none along.
     let Ok(jet) = net.partials_over_copies::<1>(b, About::Middle) else {
-        return Tangent::Unread;
+        return Tangent::NoProof;
     };
     let partial = match axis {
         ParamAxis::U => jet.get(1, 0),
         ParamAxis::V => jet.get(0, 1),
     };
     let Some(s) = partial else {
-        return Tangent::Unread;
+        return Tangent::NoProof;
     };
     let speed = Vec3::new(s[0], s[1], s[2]).norm().hi;
     let delta = (Ivl::from(width) * Ivl::from(speed)).hi;
     if !delta.is_finite() {
-        return Tangent::Unread;
+        return Tangent::NoProof;
     }
     if delta <= 0.25 * reach {
         Tangent::Proved { delta }
     } else {
-        Tangent::Not
+        Tangent::NoProof
     }
-}
-
-/// Whether `uv` lies inside the net's domain `d`.
-fn in_domain(d: Extent2d, uv: &Extent2d) -> bool {
-    d.min().x <= uv.min().x
-        && uv.max().x <= d.max().x
-        && d.min().y <= uv.min().y
-        && uv.max().y <= d.max().y
 }
 
 /// The bound `delta` in space on a common point's distance from a rim of `net` (a NURBS
@@ -372,14 +359,10 @@ pub(crate) fn stands_clear(
             // bands on one section).
             let beyond = |s: f64| {
                 let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
-                let by_boxes = past(b.as_deref()?, o, z, s)?;
+                let by_boxes = past_boxes(b.as_deref()?, o, z, s)?;
                 let h = hulls.get_or_init(|| match other {
-                    // Only over the net's own domain: a box past it reads the
-                    // continuation (wrapped copy or extension) that no patch holds, so the
-                    // boxes alone bound it (as scx-bodyq's hull_reach).
-                    Surface::Nurbs(m) if in_domain(m.domain(), &other_uv) => {
-                        m.hulls_over(&other_uv)
-                    }
+                    // Only over the net's own domain (`hulls_in_domain`).
+                    Surface::Nurbs(m) => hulls_in_domain(m, &other_uv),
                     _ => None,
                 });
                 Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
@@ -397,90 +380,6 @@ pub(crate) fn stands_clear(
         }
     }
     None
-}
-
-/// The plane of the net's rim row where `axis` (the index across) is at its least (`high`
-/// false) or greatest: through its first point, normal the row's Newell normal (the
-/// polygon closed back to its first point). `None` for a row with no area (a pole, a
-/// straight row).
-fn rim_plane(net: &NurbsSurface<3>, axis: ParamAxis, high: bool) -> Option<(Point3, Vec3)> {
-    let nu = net.knot_vector(ParamAxis::U).point_count();
-    let nv = net.knot_vector(ParamAxis::V).point_count();
-    let points = net.points().points();
-    let row: Vec<Vec3> = match axis {
-        ParamAxis::U => {
-            let i = if high { nu.checked_sub(1)? } else { 0 };
-            (0..nv)
-                .map(|j| points.get(i * nv + j).copied())
-                .collect::<Option<Vec<_>>>()?
-        }
-        ParamAxis::V => {
-            let j = if high { nv.checked_sub(1)? } else { 0 };
-            (0..nu)
-                .map(|i| points.get(i * nv + j).copied())
-                .collect::<Option<Vec<_>>>()?
-        }
-    }
-    .into_iter()
-    .map(|[x, y, z]| Vec3::new(x, y, z))
-    .collect();
-    let first = *row.first()?;
-    let normal = row
-        .iter()
-        .zip(row.iter().cycle().skip(1))
-        .fold(Vec3::ZERO, |n, (a, b)| n + (*a - first).cross(*b - first));
-    // A row whose polygon has no area has no plane of its own; a nearly flat one's rounding
-    // is held by `side`, which divides by the normal's enclosed length.
-    let len = normal.length();
-    (len > 0.0 && len.is_finite()).then(|| (Point3::new(first.x, first.y, first.z), normal))
-}
-
-/// The most `s h` over the corners of `boxes` (a box's points are within its corners'
-/// range of the linear `h`), at least zero: how far past the plane through `o` with normal
-/// `z` (any length) on the side `s` the other face reaches. `None` when not finite.
-fn past(boxes: &[Extent3d], o: Point3, z: Vec3, s: f64) -> Option<f64> {
-    let len = (Ivl::from(z.x) * Ivl::from(z.x)
-        + Ivl::from(z.y) * Ivl::from(z.y)
-        + Ivl::from(z.z) * Ivl::from(z.z))
-    .sqrt();
-    let mut most = 0.0_f64;
-    for b in boxes {
-        for q in b.corners() {
-            let h = ((Ivl::from(q.x) - Ivl::from(o.x)) * Ivl::from(z.x)
-                + (Ivl::from(q.y) - Ivl::from(o.y)) * Ivl::from(z.y)
-                + (Ivl::from(q.z) - Ivl::from(o.z)) * Ivl::from(z.z))
-                / len;
-            let v = if s > 0.0 { h.hi } else { -h.lo };
-            if !v.is_finite() {
-                return None;
-            }
-            most = most.max(v);
-        }
-    }
-    Some(most)
-}
-
-/// [`past`] read from the convex hulls of a NURBS face's Bézier patches over its box: the
-/// most `s h` over their control points (a patch with positive weights lies in their hull,
-/// so `h`, linear, is at most its greatest over them), at least zero. `None` when not finite.
-fn past_hulls(hulls: &Hulls, o: Point3, z: Vec3, s: f64) -> Option<f64> {
-    let len = (Ivl::from(z.x) * Ivl::from(z.x)
-        + Ivl::from(z.y) * Ivl::from(z.y)
-        + Ivl::from(z.z) * Ivl::from(z.z))
-    .sqrt();
-    let zo = Ivl::from(o.x) * Ivl::from(z.x)
-        + Ivl::from(o.y) * Ivl::from(z.y)
-        + Ivl::from(o.z) * Ivl::from(z.z);
-    let mut most = 0.0_f64;
-    for hull in (0..).map_while(|k| hulls.get(k)) {
-        let h = (hull.range_along(z) - zo) / len;
-        let v = if s > 0.0 { h.hi } else { -h.lo };
-        if !v.is_finite() {
-            return None;
-        }
-        most = most.max(v);
-    }
-    Some(most)
 }
 
 /// The end span across at the rim (its parameter range), when it is a Bézier piece: its
@@ -645,11 +544,15 @@ mod tests {
         assert!(delta > 0.0 && delta <= 0.25 * REACH, "delta {delta}");
         // A ruled face (degree 1 across) moved off by ten times the bar either way.
         for h in [10.0 * 0.25 * REACH, -10.0 * 0.25 * REACH, 0.5] {
-            assert_eq!(cross(&net(1, up, None), h), Tangent::Not, "plane at {h}");
+            assert_eq!(
+                cross(&net(1, up, None), h),
+                Tangent::NoProof,
+                "plane at {h}"
+            );
         }
         // The next row on the plane too: a tangent contact, not a crossing one; a row below.
         let flat = |j: usize| [0.0, 0.0, 3.0, 6.0][j];
-        assert_eq!(cross(&net(3, flat, None), 0.0), Tangent::Not);
+        assert_eq!(cross(&net(3, flat, None), 0.0), Tangent::NoProof);
         assert!(nil(meets_along(
             &plane(0.0),
             &net(3, flat, None),
@@ -658,7 +561,7 @@ mod tests {
             Contact::Tangent
         )));
         let both = |j: usize| [0.0, 1.0, -1.0, 6.0][j];
-        assert_eq!(cross(&net(3, both, None), 0.0), Tangent::Not);
+        assert_eq!(cross(&net(3, both, None), 0.0), Tangent::NoProof);
         // A crossing proof is no tangent one: a ruled face is not tangent along its rim.
         assert_eq!(
             meets_along(
@@ -673,23 +576,23 @@ mod tests {
     }
 
     /// The plane moved off the tangent rows by ten times the bar's strip, through the net, or
-    /// a row off it on both sides: not a tangent contact. Surfaces this has no proof for are
-    /// told apart.
+    /// a row off it on both sides: no proof of a tangent contact (none refutes it: PF2753),
+    /// as for surfaces this has no proof for.
     #[test]
-    fn a_plane_off_the_rim_or_through_the_net_is_not_a_tangent_contact() {
+    fn a_plane_off_the_rim_or_through_the_net_is_no_proof() {
         let up = |j: usize| [0.0, 0.0, 1.0, 3.0, 6.0][j];
         let n = net(4, up, None);
         for h in [10.0 * 0.25 * REACH, -10.0 * 0.25 * REACH, 0.5, 2.0] {
             assert_eq!(
                 tangent_along(&plane(h), &n, &whole(), REACH),
-                Tangent::Not,
+                Tangent::NoProof,
                 "plane at {h}"
             );
         }
         let both = |j: usize| [0.0, 0.0, 1.0, -1.0, 6.0][j];
         assert_eq!(
             tangent_along(&plane(0.0), &net(4, both, None), &whole(), REACH),
-            Tangent::Not
+            Tangent::NoProof
         );
         // Not a plane, not a net, or a net of degree 1 across.
         assert_eq!(tangent_along(&n, &n, &whole(), REACH), Tangent::NoProof);
@@ -861,7 +764,7 @@ mod tests {
         };
         let (o, z) = rim_plane(n, ParamAxis::V, false).unwrap();
         let boxes = down.piece_boxes(whole()).unwrap();
-        let by_boxes = past(&boxes, o, z, 1.0).unwrap();
+        let by_boxes = past_boxes(&boxes, o, z, 1.0).unwrap();
         assert!(by_boxes > 0.1, "{by_boxes}");
         let Surface::Nurbs(m) = &down else {
             panic!("a net")
@@ -982,9 +885,9 @@ mod tests {
 
     /// PF2736: a face box straddling the cut of a net periodic along the rim, or a period
     /// or more wide, is read copy for copy: the ring without a lean is proved on both, and
-    /// a lean anywhere in the wrapped part is seen (the strip past the bar: not the contact).
+    /// a lean anywhere in the wrapped part is seen (the strip past the bar: no proof).
     /// Before, both boxes were refused (the enclosure of a box across the cut) and the other
-    /// rims' refutations made the stated fact a false one.
+    /// rims' refutations made the stated fact a false one; since PF2753 no rim refutes.
     #[test]
     fn a_face_box_across_a_periodic_nets_cut_or_a_period_wide_is_decided() {
         let above = plane_at([0.0, 0.0, 1e-6], [0.0, 0.0, 1.0]);
@@ -1009,15 +912,55 @@ mod tests {
             assert!(stands_clear(&ring(upright), uv, &above, big, reach).is_some());
         }
         // The lean at u = 0.75, on the copy before the cut: seen in the straddling box.
-        assert_eq!(crossing(&straddling, 3), Tangent::Not);
-        assert_eq!(crossing(&sa_review_past_cut(), 1), Tangent::Not);
+        assert_eq!(crossing(&straddling, 3), Tangent::NoProof);
+        assert_eq!(crossing(&sa_review_past_cut(), 1), Tangent::NoProof);
         // Every lean is inside a box a period or more wide, the cut's column too.
         for lean in 0..4 {
-            assert_eq!(crossing(&period_wide, lean), Tangent::Not, "lean {lean}");
-            assert_eq!(crossing(&twice, lean), Tangent::Not, "lean {lean}");
+            assert_eq!(
+                crossing(&period_wide, lean),
+                Tangent::NoProof,
+                "lean {lean}"
+            );
+            assert_eq!(crossing(&twice, lean), Tangent::NoProof, "lean {lean}");
         }
         // A lean whose column's support (u in [0.25, 0.75]) misses the box leaves it proved.
         assert!(matches!(crossing(&straddling, 2), Tangent::Proved { .. }));
+    }
+
+    /// PF2753 (oc-review-1's probe): a net tangent to `z = 0` along `v = 0` whose control
+    /// row 3 dips below the plane while the surface stays above it
+    /// (`h = 6x²(1-x)² - 0.4x³(1-x) + 6x⁴ > 0` for `0 < x <= 1`) meets the plane only along
+    /// its rim, so the stated fact is true: the check, whose hull cannot show it, is no
+    /// proof, never a refutation (before, `Not`, and the Boolean refused it `FalseFact`).
+    /// The surface's own points across, sampled, stay above the plane.
+    #[test]
+    fn a_true_tangency_whose_control_row_dips_below_the_plane_is_no_proof() {
+        let z = |j: usize| [0.0, 0.0, 1.0, -0.1, 6.0][j];
+        let n = net(4, z, None);
+        let Surface::Nurbs(s) = &n else {
+            panic!("a net")
+        };
+        let a = [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above];
+        for k in 1..=64_u8 {
+            let v = f64::from(k) / 64.0;
+            let h = s.point([0.5, v], a).unwrap()[2];
+            assert!(h > 0.0, "the surface reaches the plane at v = {v}: {h}");
+        }
+        for contact in [Contact::Tangent, Contact::Crossing] {
+            assert_eq!(
+                meets_along(&plane(0.0), &n, &whole(), REACH, contact),
+                Tangent::NoProof,
+                "{contact:?}"
+            );
+        }
+        // The same net with row 3 on the plane's side is proved: only the hull differs.
+        let above = |j: usize| [0.0, 0.0, 1.0, 0.1, 6.0][j];
+        assert!(nil(tangent_along(
+            &plane(0.0),
+            &net(4, above, None),
+            &whole(),
+            REACH
+        )));
     }
 
     /// sa-review-1's box past the cut: u in [0.5, 1.3].
@@ -1027,8 +970,7 @@ mod tests {
 
     /// PF2736: a rim that stands as the contact but whose partial across is not enclosed
     /// over the strip (a rational form over the whole face not proved positive) is no
-    /// proof, even where every other rim is refuted: the stated fact is unsupported, not
-    /// false. Degree 9 along `u` with weights 1000 at the ends and 0.001 between (the
+    /// proof, as every other rim's: the stated fact is unsupported, not false. Degree 9 along `u` with weights 1000 at the ends and 0.001 between (the
     /// enclosure tests' `weights_not_proved_positive`), degree 2 across, rows at z = 0, 1, 2.
     #[test]
     fn a_rim_whose_partial_is_not_enclosed_is_no_proof_not_a_false_fact() {

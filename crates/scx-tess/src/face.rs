@@ -645,10 +645,12 @@ fn plan_all(
                     }
                     // The display fold's decision site (PF4501): a face that kept a triangle
                     // facing away, held by its sag under the site's Sample arm.
-                    if let Work::Curved(rules) = work
-                        && points.folded
-                        && rules.folds
-                    {
+                    let keeps_folds = match work {
+                        Work::Curved(rules) => rules.folds,
+                        Work::Grid(grid, _) => grid.folds().is_some(),
+                        Work::Plane(..) => false,
+                    };
+                    if points.folded && keeps_folds {
                         round.folds_held.push(face_index(face.id()));
                     }
                     // The side middle's bound site (PF4310 (b)): a sampled grid's sides read at
@@ -1079,6 +1081,7 @@ fn halves(wire: &Mesh, splits: &mut Vec<Split>, stations: &mut Vec<Split>) -> Ve
 /// Puts the points of `cuts` ([`Cut::order`]) into `wire`'s polylines, keeping its layout (the
 /// vertices, then each edge's samples in order). A segment's parts keep the edge's chord bound:
 /// every curve's bound grows with the step. A vertex put in adds its distance from the curve.
+/// A cut at its segment's end makes that end, a sample, its vertex, wherever the sample is.
 ///
 /// Two straight edges with one segment between the same points (one runs back along the other)
 /// keep one: the first one's point is the other's too.
@@ -1096,10 +1099,34 @@ fn cut_edges(
     // The new index of each sample, and of each straight segment's cut by its ends and place.
     let mut moved: Vec<Option<u32>> = vec![None; wire.positions.len()];
     let mut shared: BTreeMap<([u32; 2], u64), u32> = BTreeMap::new();
+    // A sample a cut at its segment's end names (a touch at a node) is that node, of lower
+    // index, so a chain of names ends.
+    let mut named: BTreeMap<u32, u32> = BTreeMap::new();
+    for cut in cuts.iter().filter(|c| c.at >= 1.0) {
+        let end = wire
+            .edges
+            .get(cut.line)
+            .and_then(|l| l.points.get(cut.segment + 1));
+        if let (Some((v, _)), Some(&q)) = (cut.vertex, end)
+            && v < q
+        {
+            named.entry(q).or_insert(v);
+        }
+    }
+    let node = |mut v: u32| {
+        while let Some(&w) = named.get(&v) {
+            v = w;
+        }
+        v
+    };
     // A node of one polyline put into another ([`crate::boundary`]'s pinch) keeps one index
     // for both.
     for cut in cuts {
-        let Some((v, _)) = cut.vertex.filter(|v| v.0 as usize >= vertices) else {
+        let Some(v) = cut
+            .vertex
+            .map(|v| node(v.0))
+            .filter(|&v| v as usize >= vertices)
+        else {
             continue;
         };
         // A cut off every polyline is never made.
@@ -1112,6 +1139,17 @@ fn cut_edges(
             let p = *wire.positions.get(v as usize).ok_or_else(lost)?;
             *slot = Some(index(positions.len(), edge_id(edge))?);
             positions.push(p);
+        }
+    }
+    for (&q, &v) in &named {
+        let v = node(v);
+        let to = if (v as usize) < vertices {
+            Some(v)
+        } else {
+            moved.get(v as usize).copied().flatten()
+        };
+        if let Some(slot) = moved.get_mut(q as usize) {
+            *slot = to;
         }
     }
     let mut cuts = cuts.iter().peekable();
@@ -1144,6 +1182,11 @@ fn cut_edges(
                 return Err(lost());
             };
             while let Some(cut) = cuts.next_if(|c| (c.line, c.segment) == (at, k)) {
+                // At the segment's end: the end is the node named, put in below.
+                if cut.at >= 1.0 {
+                    off = off.max(cut.vertex.map_or(0.0, |v| v.1));
+                    continue;
+                }
                 let t = (1.0 - cut.at) * t + cut.at * u;
                 let i = if let Some((vertex, d)) = cut.vertex {
                     off = off.max(d);
@@ -2103,6 +2146,7 @@ fn grid_face(
         grid.zone,
         None,
         cap.as_ref(),
+        grid.folds().is_some(),
         budget,
         stop,
     )?;
@@ -2275,6 +2319,7 @@ fn shaped_plane_face(
         zone,
         None,
         None,
+        false,
         budget,
         stop,
     )

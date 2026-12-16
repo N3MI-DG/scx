@@ -184,10 +184,22 @@ impl<'d> Assembly<'d> {
         radius: f64,
     ) -> Result<(EdgeId, VertexId), MakeError> {
         let v = self.vertex(frame.origin() + *frame.x() * radius)?;
+        Ok((self.circle_on(frame, radius, v)?, v))
+    }
+
+    /// The closed edge round the circle of `radius` about `frame`'s z axis, counter-clockwise
+    /// about it over one turn from `v`, a vertex made at `frame`'s x axis: [`Self::circle`]
+    /// for a vertex made before (so that another edge through it can be made first).
+    pub(crate) fn circle_on(
+        &mut self,
+        frame: Frame,
+        radius: f64,
+        v: VertexId,
+    ) -> Result<EdgeId, MakeError> {
         let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
         let turn = Extent1d::new(0.0, core::f64::consts::TAU)
             .ok_or(MakeError::Defect(Defect::Interval))?;
-        Ok((self.edge(Curve::Circle(circle), turn, [v, v])?, v))
+        self.edge(Curve::Circle(circle), turn, [v, v])
     }
 
     /// The straight edge between `a` and `b`, made the first time, with the sense of a use

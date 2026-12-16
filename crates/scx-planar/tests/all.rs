@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod arc_conversion;
+mod arc_joins;
 mod arc_on_hole;
 mod bezier_crossings;
 mod boolean_chorded;
@@ -35,6 +36,7 @@ mod loop_offset;
 mod loose_back;
 mod loose_checked;
 mod loose_contract;
+mod many_chords;
 mod near_conics;
 mod nurbs_segments;
 mod offset;

@@ -1239,6 +1239,45 @@ pub enum NotHonoured {
         /// The radius the corner's round is built at.
         built: Mm,
     },
+    /// The pick (a chamfered edge whose faces bend in the section, the section exactly a
+    /// circle or a line) is chamfered at `built`, not at `asked`: the faces' curves hold no
+    /// chamfer of the asked sizes (its line misses a face, or its feet fold), or the edge's
+    /// chain takes its links' sizes on the straight section, so they are read on the straight
+    /// section (the faces' tangents at the edge), as the pin reads them (row `PF3040`, docs/12
+    /// `chamfer-section-straight-fallback`). Both sizes are measured as an ask on curves is:
+    /// each distance the straight line from the edge to its foot on the face, the angle
+    /// against `along`'s tangent at its foot, in the plane square to the edge at its middle
+    /// (row `PF4823`).
+    ChamferOnStraightSection {
+        /// The face the first distance (and the angle) is measured on.
+        along: FaceId,
+        /// The sizes asked.
+        asked: ChamferSize,
+        /// The sizes the chamfer is built at, measured the same way.
+        built: ChamferSize,
+    },
+}
+
+/// A chamfer's sizes a warning reports ([`NotHonoured::ChamferOnStraightSection`]), the first
+/// along the warning's `along` face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum ChamferSize {
+    /// The straight distances from the edge to the feet, along `along` and along the other face.
+    Distances {
+        /// The distance along `along`.
+        first: Mm,
+        /// The distance along the other face.
+        second: Mm,
+    },
+    /// The straight distance from the edge to the foot along `along`, and the chamfer's angle
+    /// to `along`'s tangent there.
+    DistanceAngle {
+        /// The distance along `along`.
+        distance: Mm,
+        /// The angle.
+        angle: Rad,
+    },
 }
 
 /// A length a warning reports, in millimetres ([`NotHonoured::CornerAtLarger`]). Compared,
@@ -1282,6 +1321,51 @@ impl Ord for Mm {
 }
 
 impl core::hash::Hash for Mm {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+/// An angle a warning reports, in radians ([`ChamferSize::DistanceAngle`]). Compared, ordered
+/// and hashed by its bits as [`Mm`] is.
+#[derive(Debug, Clone, Copy)]
+pub struct Rad(f64);
+
+impl Rad {
+    /// The angle `rad` radians.
+    #[must_use]
+    pub const fn new(rad: f64) -> Self {
+        Self(rad)
+    }
+
+    /// The angle in radians.
+    #[must_use]
+    pub const fn rad(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for Rad {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for Rad {}
+
+impl PartialOrd for Rad {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rad {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl core::hash::Hash for Rad {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.0.to_bits().hash(state);
     }

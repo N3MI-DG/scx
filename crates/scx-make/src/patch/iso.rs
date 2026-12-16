@@ -116,8 +116,8 @@ use super::coons::pair;
 use super::matched::{Station as SideStation, StationsFn};
 use super::n_sided::{edge_use, iso_edge};
 use super::{
-    H, MAX_FILL_POINTS, MatchedAcross, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Side,
-    defect, from_net, held, looped, side_bound, target, unit,
+    ArcForm, H, MAX_FILL_POINTS, MatchedAcross, PatchError, PatchRefusal, PatchSide,
+    PatchUnsupported, Side, defect, from_net, held, looped, side_bound, target, unit,
 };
 use crate::Made;
 use crate::error::{Defect, MakeError};
@@ -183,6 +183,10 @@ pub struct IsoSpec<'a> {
     /// normals by `crown` times the loop's size (the pin's `IsoSpec::crown`; 0 none). The
     /// caller keeps it in the pin's range, [`MIN_CROWN`] ..= [`MAX_CROWN`].
     pub crown: f64,
+    /// The form a circle side is read in: [`ArcForm::Held`] where each side is a whole arc
+    /// edge of a body (the pin's kernel fill reads the edge's held form), else
+    /// [`ArcForm::Exact`] (the pin's geometry-level fill, given `forms::curve`).
+    pub arcs: ArcForm,
 }
 
 /// How an isoparametric fill lays its patches (module docs).
@@ -312,7 +316,7 @@ fn iso_within(
     let stop = cx.stop;
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone)?;
+    let work = looped(sides, zone, spec.arcs)?;
     let n = work.len();
     // The layout, from the loop alone (the pin's `loop_sides`): a corner where side k starts
     // is a turn of more than the corner turn.
@@ -1426,24 +1430,15 @@ fn back(c: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
 
 impl Patch {
     /// The Coons start on the sides `rows` (bottom, right, top, left, the last two run in
-    /// u and v), each raised to `degree` at least and refined by `extra` (along u, along v).
+    /// u and v), each raised to `degree` at least and refined by the breaks of `extra` (along
+    /// u, along v) it does not have ([`prepared`]; the pin's `Space::refined` adds only knots
+    /// not already there, so a side's own full knot at a span's middle stays as it is).
     fn start(
         rows: &[NurbsCurve<4>; 4],
         extra: &[Vec<f64>; 2],
         degree: usize,
     ) -> Result<Patch, PatchError> {
-        let prep = |c: &NurbsCurve<4>, extra: &[f64]| -> Result<NurbsCurve<4>, PatchError> {
-            let mut c = if c.degree() < degree {
-                c.elevate(degree - c.degree())
-                    .map_err(PatchError::Compatible)?
-            } else {
-                c.clone()
-            };
-            for &x in extra {
-                c = c.insert_knot(x, 1).map_err(PatchError::Compatible)?;
-            }
-            Ok(c)
-        };
+        let prep = |c: &NurbsCurve<4>, extra: &[f64]| prepared(c, extra, degree);
         let [b, r, t, l] = rows;
         let (b, t) = (prep(b, &extra[0])?, prep(t, &extra[0])?);
         let (l, r) = (prep(l, &extra[1])?, prep(r, &extra[1])?);

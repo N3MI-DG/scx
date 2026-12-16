@@ -4,7 +4,8 @@
 //! leaves a piece of its side that short, its middle on the panel's edge: it is placed by
 //! its end, clear inside. A hole whose outline comes from arcs of three ellipses, each a
 //! rounding off the next, joins them one to the next all the way round but for one place:
-//! it is a segment per ellipse, not one arc closing on itself. Every expected area is a
+//! it is a segment per drawn arc, as the pin keeps a vertex between two segments' curves,
+//! not one arc closing on itself. Every expected area is a
 //! closed form. solidcore leaves the panel whole instead of notched:
 //! bug:region-overlap-past-resolution-read-as-touch.
 #![allow(
@@ -121,7 +122,7 @@ fn arc(cx: f64, from: Point2, to: Point2) -> Segment {
 }
 
 #[test]
-fn a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse() {
+fn a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_drawn_arc() {
     // A sheet cut along x = -1 and x = 1 into three pieces, with an elliptical hole across
     // the cuts: the right piece's arcs on the ellipse about the origin, the left piece's on
     // one moved 0.6 resolutions along x, the strip's top arc on the first and its bottom arc
@@ -185,10 +186,11 @@ fn a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse() {
     let r = &out[0].region;
     assert_eq!(r.outer().segments().len(), 4, "{:?}", r.outer().segments());
     assert_eq!(r.holes().len(), 1);
-    // A segment per ellipse: the bottom arc's, the left piece's two arcs as one, and the
-    // top arc with the right piece's two.
+    // A segment per drawn arc (the pin's `vertex::is_topological_vertex` keeps the vertex
+    // between two segments' curves): the bottom arc's, the left piece's two, the top arc's
+    // and the right piece's two.
     let hole = r.holes()[0].segments();
-    assert_eq!(hole.len(), 3, "{hole:?}");
+    assert_eq!(hole.len(), 6, "{hole:?}");
     let mut centres: Vec<f64> = hole
         .iter()
         .map(|s| match *s {
@@ -197,7 +199,7 @@ fn a_hole_drawn_on_three_nearby_ellipses_is_a_segment_per_ellipse() {
         })
         .collect();
     centres.sort_by(f64::total_cmp);
-    assert_eq!(centres, [e0, e1, eb]);
+    assert_eq!(centres, [e0, e0, e0, e1, e1, eb]);
     // The sheet less the ellipse; the moved arcs change it by under 1e-5.
     let want = 120.0 * 60.0 - PI * A * A * RATIO;
     assert!((r.area() - want).abs() < 1e-5, "{} vs {want}", r.area());

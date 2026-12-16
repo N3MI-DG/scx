@@ -92,6 +92,7 @@ fn kind(b: &Brep, w: &Wall) -> &'static str {
     match *w {
         Wall::OnAxis => "axis",
         Wall::Buried => "buried",
+        Wall::Pieces(_) => panic!("a revolve names no pieces: {w:?}"),
         Wall::Face(f) | Wall::Split { before: f, .. } => match b.face(f).unwrap().surface() {
             Surface::Plane(_) => "plane",
             Surface::Cylinder(_) => "cylinder",

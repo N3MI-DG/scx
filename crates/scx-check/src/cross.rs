@@ -1665,8 +1665,9 @@ fn pair<'n, 'b: 'n>(
         proved_one = Some(one);
     }
     // A plane meeting a NURBS face only next to sides of its domain, from the nets (`side`
-    // module doc): every common point is within the allowance of that face's boundary, so
-    // no crossing.
+    // module doc), or a NURBS face standing on its own rim row's plane with the other face
+    // beyond it (`side` module doc, "Beyond a rim's plane", row PF3699): every common point is
+    // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
     let fits = |k: usize, strip, room| {
@@ -1675,7 +1676,27 @@ fn pair<'n, 'b: 'n>(
         };
         side::boundary_within(face, strip, acc, zone, room, budget)
     };
-    if side::meets_near_sides_only(a.surface(), b.surface(), allowed, fits) {
+    // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
+    // "A procedural face's net"; row PF4833).
+    let read_as_net = |f: Face<'b>, other: Face<'b>| {
+        if matches!(
+            (other.surface(), f.surface()),
+            (Surface::Plane(_), Surface::Procedural(_))
+        ) {
+            kept_net(asked, f)
+        } else {
+            (Cow::Borrowed(f.surface()), 0.0)
+        }
+    };
+    let [(side_a, side_pad_a), (side_b, side_pad_b)] = [read_as_net(a, b), read_as_net(b, a)];
+    if side::meets_near_sides_only(
+        &side_a,
+        &side_b,
+        [ea, eb],
+        [side_pad_a, side_pad_b],
+        allowed,
+        fits,
+    ) {
         return Ok(());
     }
     // A plane and a NURBS face meeting along shared edges, decided whole from the net's

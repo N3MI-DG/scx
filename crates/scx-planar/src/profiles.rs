@@ -193,6 +193,7 @@ pub fn find_profiles(
             geo: edge.geo.reversed(),
             faces: edge.faces.clone(),
             srcs: Vec::new(),
+            curves: Vec::new(),
         });
     }
     let near = SAMPLED_NEAR * tol;
@@ -450,6 +451,15 @@ struct Run {
     b: f64,
 }
 
+/// A run's end carried to the vertex `to` where the run `other` (its piece `seg`) ends, at
+/// parameter `at`.
+#[derive(Debug, Clone, Copy)]
+struct Lead {
+    to: Point2,
+    seg: Segment,
+    at: f64,
+}
+
 impl Run {
     /// Whether `next` carries on along the same piece from where this one ends.
     fn continues(&self, next: &Self) -> bool {
@@ -488,19 +498,22 @@ fn exact_loop(
         .filter_map(|&f| origins.get(f).copied())
         .filter(|o| matches!(o, Origin::Chord { .. }))
         .collect();
-    exact_loop_on(segs, &chords, zone, breaks)
+    exact_loop_on(segs, &chords, zone, breaks, None)
 }
 
 /// [`exact_loop`] against `chords` (all `Origin::Chord`) that the loop may lie on, however
 /// they were gathered: a region Boolean gives every chord of both operands.
 ///
 /// With the segments, for each, the traced segments it was made from ([`Restored::from`]).
-/// No run is carried on through a vertex of `breaks`.
+/// No run is carried on through a vertex of `breaks`. With `glue` (a region Boolean's
+/// [`Resolution::xsect`]), a vertex of one piece within it of another's run is glued to it
+/// ([`glue_vertices`]).
 pub(crate) fn exact_loop_on(
     segs: &[Segment],
     chords: &[Origin],
     zone: f64,
     breaks: &[Point2],
+    glue: Option<f64>,
 ) -> Restored {
     let as_traced = || Restored {
         segs: segs.to_vec(),
@@ -566,13 +579,17 @@ pub(crate) fn exact_loop_on(
             }
         }
     }
+    let leads = match glue {
+        Some(reach) => glue_vertices(&mut items, zone, reach),
+        None => Vec::new(),
+    };
     let mut out = Vec::with_capacity(items.len());
     let mut from = Vec::with_capacity(items.len());
-    for (it, &(first, count)) in items.iter().zip(&spans) {
+    for (k, (it, &(first, count))) in items.iter().zip(&spans).enumerate() {
         let before = out.len();
         match *it {
             Item::Plain(s) => out.push(s),
-            Item::Run(r) => halves(part(&r.seg, r.a, r.b), HALVINGS, &mut out),
+            Item::Run(r) => led(&r, leads.get(k).unwrap_or(&[None, None]), zone, &mut out),
         }
         let made = out.len() - before;
         from.extend((0..made).map(|_| Made {
@@ -584,6 +601,190 @@ pub(crate) fn exact_loop_on(
     Restored {
         segs: out,
         from: Some(from),
+    }
+}
+
+/// The vertices of `items` where a run of one piece meets another piece's run within `reach`
+/// of it (the pin's 2D Boolean tolerance: [`Resolution::xsect`]), glued: the pin splits an
+/// edge where a vertex of the other lies within its tolerance of it and does not intersect
+/// edges that share a vertex (`test_and_split_two_edges`), so the two curves meet at the
+/// vertex, the edge read back at the tolerance. Here (SolidCraft sc-911 G26 [45], PF4769: a
+/// cut-out's cubic a hair outside a refit's, their sliver 1e-5 to 2e-5 wide):
+///
+/// - a run ending at its piece's end (a vertex) where the next starts on the zone cut the
+///   vertex made in it, short of the vertex: the next is carried to the vertex over a short
+///   part ([`Lead`], [`led`]), and the other way round;
+/// - a line between two runs, from where one crossed it to the vertex the other ends at, the
+///   vertex within `reach` (and more than `zone`) of the first's curve and the line's middle
+///   too: the first run ends at the vertex's foot instead and the line runs from there to the
+///   vertex. The line from the crossing lies along the curve and pinches against the other
+///   run (the vertex 1.2e-5 off the curve, the line 4e-5 long); from the foot it is the
+///   gap's own width, square to the curve.
+///
+/// Only cubic runs are glued. Returns, for each item, where its start and its end are carried.
+fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>; 2]> {
+    let m = items.len();
+    let mut leads: Vec<[Option<Lead>; 2]> = vec![[None, None]; m];
+    let cubic = |r: &Run| matches!(r.seg, Segment::Cubic { .. });
+    for i in 0..m {
+        let j = (i + 1) % m;
+        let (Some(&Item::Run(r)), Some(&Item::Run(t))) = (items.get(i), items.get(j)) else {
+            continue;
+        };
+        let (v, w) = (at(&r.seg, r.b), at(&t.seg, t.a));
+        if r.piece == t.piece || v == w || dist(v, w) > reach {
+            continue;
+        }
+        if at_end(r.b) && !at_end(t.a) && cubic(&t) {
+            if let Some([start, _]) = leads.get_mut(j) {
+                *start = Some(Lead {
+                    to: v,
+                    seg: r.seg,
+                    at: r.b,
+                });
+            }
+        } else if at_end(t.a)
+            && !at_end(r.b)
+            && cubic(&r)
+            && let Some([_, end]) = leads.get_mut(i)
+        {
+            *end = Some(Lead {
+                to: w,
+                seg: t.seg,
+                at: t.a,
+            });
+        }
+    }
+    if m < 3 {
+        return leads;
+    }
+    for i in 0..m {
+        let (l, n) = ((i + 1) % m, (i + 2) % m);
+        let (
+            Some(&Item::Run(r)),
+            Some(&Item::Plain(Segment::Line { start, end })),
+            Some(&Item::Run(t)),
+        ) = (items.get(i), items.get(l), items.get(n))
+        else {
+            continue;
+        };
+        if r.piece == t.piece {
+            continue;
+        }
+        let mid = Point2::new(0.5 * (start.x + end.x), 0.5 * (start.y + end.y));
+        // Where on `run`, past `from` towards `to`, the vertex `v` has its foot, the vertex
+        // and the line's middle within `reach` of the run's curve.
+        let onto = |run: &Run, v: Point2, from: f64, to: f64| -> Option<f64> {
+            if !cubic(run) {
+                return None;
+            }
+            let s = nearest(&run.seg, v, to);
+            let off = |p: Point2, s: f64| dist(at(&run.seg, s), p);
+            let d = off(v, s);
+            let ahead = (s - from) * (to - from) > 0.0;
+            (s > 0.0
+                && s < 1.0
+                && ahead
+                && d > zone
+                && d <= reach
+                && off(mid, nearest(&run.seg, mid, to)) <= reach)
+                .then_some(s)
+        };
+        let glued = if at_end(t.a)
+            && let Some(s) = onto(&r, end, r.a, r.b)
+        {
+            let r = Run { b: s, ..r };
+            Some((i, Item::Run(r), Segment::line(at(&r.seg, s), end)))
+        } else if at_end(r.b)
+            && let Some(s) = onto(&t, start, t.b, t.a)
+        {
+            let t = Run { a: s, ..t };
+            Some((n, Item::Run(t), Segment::line(start, at(&t.seg, s))))
+        } else {
+            None
+        };
+        if let Some((k, run, line)) = glued {
+            if let Some(slot) = items.get_mut(k) {
+                *slot = run;
+            }
+            if let Some(slot) = items.get_mut(l) {
+                *slot = Item::Plain(line);
+            }
+        }
+    }
+    leads
+}
+
+/// How far apart, in zones, a run and the curve it is carried to are where the part carried
+/// ends: clear of the zone, so the rest of the run is proved apart from that curve.
+const LEAD_CLEAR: f64 = 1.1;
+
+/// `r` as its exact curve into `out` ([`halves`]), a short first or last part of it carried
+/// to the vertex its end is glued to ([`Lead`]): the gap closed over that part alone, not
+/// along the whole run, as [`Region::new`]'s closing does (the end moved with its handle,
+/// which shifts a long curve's whole length and the area along it). The part runs from the
+/// end to where the run first lies `LEAD_CLEAR` zones from the other curve, its length
+/// doubled from four gaps until it does, at most half the run; the rest of the run, not a
+/// neighbour of the other curve, is then proved apart from it. Where no such part is found
+/// the run is left whole, for the region to close as before. The part turns by about the
+/// gap over its length and moves about half the gap times its length of area.
+fn led(r: &Run, leads: &[Option<Lead>; 2], zone: f64, out: &mut Vec<Segment>) {
+    // The parameter from `s` toward `toward` where the run is clear of the lead's curve.
+    let clear = |s: f64, toward: f64, lead: &Lead| -> Option<f64> {
+        let speed = r.seg.derivative_at(s).length();
+        let gap = dist(lead.to, at(&r.seg, s));
+        if speed.is_nan() || speed <= 0.0 || gap == 0.0 {
+            return None;
+        }
+        let half = 0.5 * (toward - s).abs();
+        let mut len = 4.0 * gap;
+        let mut near = lead.at;
+        loop {
+            let ds = len / speed;
+            if ds > half {
+                return None;
+            }
+            let k = s + (toward - s).signum() * ds;
+            let p = at(&r.seg, k);
+            near = nearest(&lead.seg, p, near);
+            if dist(at(&lead.seg, near), p) >= LEAD_CLEAR * zone {
+                return Some(k);
+            }
+            len *= 2.0;
+        }
+    };
+    let (mut a, mut b) = (r.a, r.b);
+    let mut head = None;
+    let mut tail = None;
+    if let Some(lead) = leads[0]
+        && let Some(k) = clear(r.a, r.b, &lead)
+    {
+        head = Some(moved(part(&r.seg, r.a, k), Some(lead.to), None));
+        a = k;
+    }
+    if let Some(lead) = leads[1]
+        && let Some(k) = clear(r.b, a, &lead)
+    {
+        tail = Some(moved(part(&r.seg, k, r.b), None, Some(lead.to)));
+        b = k;
+    }
+    out.extend(head);
+    halves(part(&r.seg, a, b), HALVINGS, out);
+    out.extend(tail);
+}
+
+/// The cubic `seg` with its start, and its end, moved where given, its handles kept: the
+/// curve moves by the end's shift times `(1 - t)^3` (or `t^3`), a quarter of it on average.
+/// Anything else as it is.
+fn moved(seg: Segment, start: Option<Point2>, end: Option<Point2>) -> Segment {
+    match seg {
+        Segment::Cubic {
+            start: p0,
+            c1,
+            c2,
+            end: p3,
+        } => Segment::cubic(start.unwrap_or(p0), c1, c2, end.unwrap_or(p3)),
+        other => other,
     }
 }
 
@@ -1060,6 +1261,7 @@ fn edges_of(groups: &[Vec<Sub>]) -> Vec<Kept> {
                 geo: rep.geo,
                 faces: Pair { a, b: Vec::new() },
                 srcs: Vec::new(),
+                curves: Vec::new(),
             })
         })
         .collect()

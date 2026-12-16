@@ -147,6 +147,7 @@ mod project;
 mod read;
 mod recognize;
 mod revolution;
+pub mod rim_plane;
 pub mod ruled_strip;
 mod same;
 mod sheet_reach;
@@ -168,7 +169,9 @@ mod trim_image;
 mod trough;
 mod volume_map;
 
-pub use about_axis::{AxisSpread, points_round_axis, spread_about_axis, turns_about};
+pub use about_axis::{
+    AxisSpread, Turn, points_round_axis, spread_about_axis, turn_of, turns_about,
+};
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
     ApproximateError, Approximation, Bound, CellBound, Ended, MAX_CONTROL_POINTS, MAX_PIECES,
@@ -232,7 +235,7 @@ pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, flat_projection,
     is_projection, near_form, pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through,
     phased_helix, phased_row, row_on_wall, row_path, ruling_past_apex, spline_off_plane,
-    standing_of, twin_pcurve,
+    standing_of, standing_rounding, twin_pcurve,
 };
 pub use plane::Plane;
 pub use procedural::{

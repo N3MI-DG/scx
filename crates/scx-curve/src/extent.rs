@@ -163,7 +163,7 @@ fn stationary(f: &scx_num::frame::Frame2, a: f64, b: f64, lo: f64, hi: f64) -> [
 
 /// The angles in `[lo, hi]` where `p cos t + q sin t` is stationary: `atan2(q, p) + k pi`
 /// (none when both are 0; the two of one turn for a range of a turn or more).
-fn angles(p: f64, q: f64, lo: f64, hi: f64) -> Vec<f64> {
+pub(crate) fn angles(p: f64, q: f64, lo: f64, hi: f64) -> Vec<f64> {
     let pi = core::f64::consts::PI;
     if p == 0.0 && q == 0.0 {
         return Vec::new();

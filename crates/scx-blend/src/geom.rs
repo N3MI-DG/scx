@@ -398,6 +398,12 @@ pub struct Spoke(pub(crate) crate::runout::SpokeAt);
 pub struct Crest {
     pub(crate) support: FaceId,
     pub(crate) edge: EdgeId,
+    /// `edge` and the pieces that continue it across seams' vertices to `far`, which `point`
+    /// was sought on (row PF4831, the pin's `side_edge_pieces`): `edge` alone where it
+    /// continues across none, or the end faces no other.
+    pub(crate) pieces: Vec<EdgeId>,
+    /// The vertex the last of `pieces` ends at: where a crest end facing this one is.
+    pub(crate) far: VertexId,
     pub(crate) point: Point3,
     pub(crate) plane: Surface,
     pub(crate) sides: [ShellId; 2],
@@ -2399,6 +2405,13 @@ fn ready(
             else {
                 continue;
             };
+            // an end whose side edge runs on across seams' vertices to the chain's other
+            // end: its crest may lie on the pieces beyond (row PF4831)
+            let facing = crestable
+                && run
+                    .faces()
+                    .get(k)
+                    .is_some_and(|&sk| faces_chain_end(body, plan, e, v, sk, f));
             let crossed = crate::runout::crossing(
                 body,
                 run,
@@ -2407,6 +2420,7 @@ fn ready(
                 v,
                 [t_v, *reached, inner],
                 reach,
+                facing,
                 budget,
                 stop,
             );
@@ -2490,20 +2504,23 @@ fn ready(
                 };
                 // a cap that fails is refused as the pin refuses a failed end, naming the
                 // radius that fits where one does
-                let cap = match crest_at(on, &curve, over, sk, end, v, f, k, fills, budget) {
-                    Err(refused @ GeomError::RunOut { .. }) => {
-                        let at = (e, k, f, v);
-                        Err(
-                            // a crest's rail turned back short of its side edge: the pin's
-                            // edges failing, its vertices found
-                            match end_fit(body, run, at, (t_v, end), |_| Ok(true), budget, stop) {
-                                Ok(found) => found.unwrap_or(refused),
-                                Err(m) => fit_missed(m, refused),
-                            },
-                        )
-                    }
-                    built => built,
-                };
+                let facing = faces_chain_end(body, plan, e, v, sk, f);
+                let cap =
+                    match crest_at(on, &curve, over, sk, end, v, f, k, (fills, facing), budget) {
+                        Err(refused @ GeomError::RunOut { .. }) => {
+                            let at = (e, k, f, v);
+                            Err(
+                                // a crest's rail turned back short of its side edge: the pin's
+                                // edges failing, its vertices found
+                                match end_fit(body, run, at, (t_v, end), |_| Ok(true), budget, stop)
+                                {
+                                    Ok(found) => found.unwrap_or(refused),
+                                    Err(m) => fit_missed(m, refused),
+                                },
+                            )
+                        }
+                        built => built,
+                    };
                 *slot = Some(cap?);
             }
         }
@@ -4855,7 +4872,8 @@ impl Ctx<'_> {
     /// past the section where it `fills`), its sides as a smooth vertex's cap's. Refused as
     /// [`GeomError::Grazes`] where `Q` lies within the rib reach of `T` or of `D` (the cap
     /// has no thickness), naming the radius whose rail reaches the edge; as
-    /// [`GeomError::RunOut`] where the section is no arc, or `e_k` or `f` does not cross it.
+    /// [`GeomError::RunOut`] where the section is neither an arc nor a chord (row PF4802), or
+    /// `e_k` or `f` does not cross it.
     #[allow(clippy::too_many_arguments)]
     fn round_crest(
         &self,
@@ -4873,6 +4891,8 @@ impl Ctx<'_> {
         let CrestAt {
             support: sk,
             edge: ek,
+            pieces,
+            far,
             c,
             r,
             tp,
@@ -4924,6 +4944,8 @@ impl Ctx<'_> {
             crest: Box::new(Crest {
                 support: sk,
                 edge: ek,
+                pieces,
+                far,
                 point: q,
                 plane,
                 sides,
@@ -8019,6 +8041,7 @@ fn stopped_past(
             v,
             [t_v, 0.5 * (a + b), inner],
             reach,
+            false,
             budget,
             stop,
         );
@@ -8522,6 +8545,55 @@ pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     Some((Surface::Nurbs(Arc::new(net.clone())), d))
 }
 
+/// Row PF4831 (the pin's #32020 `facing_end`, set in `calc_rail_int_edgeuse_with_solvers`
+/// once its walk across seams' vertices finds no crossing): whether the side edge at end
+/// vertex `v` between support `sk` and end face `f`, continued across seams' vertices
+/// ([`crate::runout::side_pieces`]), runs to the other end of blended edge `e`'s open chain.
+/// Only a walk that crosses at least one seam's vertex counts: a side edge that is one edge
+/// between the two ends is paired at insert ([`crate::insert`]'s `facing_crests`).
+fn faces_chain_end(
+    body: &Brep,
+    plan: &Plan,
+    e: EdgeId,
+    v: VertexId,
+    sk: FaceId,
+    f: FaceId,
+) -> bool {
+    let Some(ek) = body.vertex(v).and_then(|x| {
+        x.edges()
+            .find(|x| x.fins().any(|g| g.face == sk) && x.fins().any(|g| g.face == f))
+    }) else {
+        return false;
+    };
+    let Some((pieces, far)) = crate::runout::side_pieces(body, ek.id(), v) else {
+        return false;
+    };
+    pieces.len() > 1
+        && far != v
+        && chain_ends(body, plan, e).is_some_and(|ends| ends.contains(&far))
+}
+
+/// The two end vertices of the open chain blended edge `e` is a link of; `None` for a closed
+/// chain or an edge no chain holds.
+fn chain_ends(body: &Brep, plan: &Plan, e: EdgeId) -> Option<[VertexId; 2]> {
+    let chain = plan
+        .chains()
+        .iter()
+        .map(crate::plan::Planned::chain)
+        .find(|c| c.links().iter().any(|l| l.edge() == e))?;
+    if chain.is_closed() {
+        return None;
+    }
+    let end_of = |l: &crate::chain::Link, last: bool| {
+        let [a, b] = body.edge(l.edge())?.ends();
+        Some(if l.is_forward() == last { b } else { a })
+    };
+    Some([
+        end_of(chain.links().first()?, false)?,
+        end_of(chain.links().last()?, true)?,
+    ])
+}
+
 /// What a crest's cap is measured against ([`crest_at`]).
 #[derive(Clone, Copy)]
 struct CrestOn<'a> {
@@ -8545,7 +8617,7 @@ fn crest_at(
     vertex: VertexId,
     f: FaceId,
     k: usize,
-    fills: bool,
+    (fills, facing): (bool, bool),
     budget: &mut Budget,
 ) -> Result<CrestAt, GeomError> {
     budget.charge(1)?;
@@ -8563,7 +8635,9 @@ fn crest_at(
         SurfaceError::Stopped => GeomError::Stopped,
         _ => refused,
     };
-    if run.blend().section() != Section::Circle {
+    // the pin's cap takes any section (its `fillet_surface` crossed by `E ∩ P`): an arc's or
+    // a chord's here, each crossed in closed form near `Q` below (row PF4802)
+    if !matches!(run.blend().section(), Section::Circle | Section::Chord) {
         return Err(refused);
     }
     // the rib reach at the crest's station: the run's bound there, not over the whole run
@@ -8576,12 +8650,17 @@ fn crest_at(
         .edges()
         .find(|x| x.fins().any(|g| g.face == sk) && x.fins().any(|g| g.face == f))
         .ok_or(refused)?;
-    let scx_brep::EdgeShape::Curve {
-        curve: ek_curve,
-        interval,
-    } = ek.shape()
-    else {
-        return Err(refused);
+    // the side edge's pieces across seams' vertices and the vertex the last ends at: the pin
+    // takes `Q` over all of them where the End faces another (#32020's `side_edge_pieces`,
+    // row PF4831); a chamfer's crest whose side edge runs on across a seam's vertex to no
+    // facing end refuses here, as every chord section did before (row PF4802)
+    let (pieces, far_vertex) = match crate::runout::side_pieces(body, ek.id(), vertex) {
+        Some(walk) if facing || walk.0.len() == 1 => walk,
+        Some(_) if run.blend().section() == Section::Chord => return Err(refused),
+        _ => {
+            let [a, b] = ek.ends();
+            (vec![ek.id()], if a == vertex { b } else { a })
+        }
     };
     // the section at the rail's end, from it to the other rail's foot there
     let o = over;
@@ -8617,8 +8696,18 @@ fn crest_at(
             })
             .min_by(|a, b| (*a - to).length().total_cmp(&(*b - to).length()))
     };
-    let hits = scx_surface::intersect_curve(ek_curve, interval, &plane, &square, res, budget, stop)
-        .map_err(hit_err)?;
+    let mut hits = Vec::new();
+    for x in &pieces {
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+            body.edge(*x).map(scx_brep::Edge::shape)
+        else {
+            return Err(refused);
+        };
+        hits.extend(
+            scx_surface::intersect_curve(curve, interval, &plane, &square, res, budget, stop)
+                .map_err(hit_err)?,
+        );
+    }
     let q = nearest(hits, tp).ok_or(refused)?;
     let width = (q - tp).length();
     let grazes = GeomError::Grazes {
@@ -8636,7 +8725,11 @@ fn crest_at(
     let fb = face.uv_box().ok_or(refused)?;
     // a crossing within the reach of `Q` refuses the cap, so the section's stretch there is
     // searched first; where `Q` is farther than that from the section there is none
-    if let Some(near) = circle_within(c, r, [tp - c, n.cross(tp - c)], q, reach)
+    let near = match arc {
+        Curve::Line(_) => chord_within([tp, far], q, reach),
+        _ => circle_within(c, r, [tp - c, n.cross(tp - c)], q, reach),
+    };
+    if let Some(near) = near
         .and_then(|w| w.intersect(arc_over))
         .filter(|w| w.length() > 0.0)
     {
@@ -8663,6 +8756,8 @@ fn crest_at(
     Ok(CrestAt {
         support: sk,
         edge: ek.id(),
+        pieces,
+        far: far_vertex,
         c,
         r,
         tp,
@@ -8687,6 +8782,26 @@ fn circle_within(c: Point3, r: f64, [x, y]: [Vec3; 2], q: Point3, reach: f64) ->
     let half = 2.0 * fmath::atan2(sin2.sqrt(), (1.0 - sin2).sqrt());
     let at = fmath::atan2(v.dot(y), v.dot(x));
     Extent1d::new(at - half, at + half)
+}
+
+/// The parameters, `0` at `a` to `1` at `b`, at which the chord from `a` to `b` is within
+/// `reach` of `q` ([`circle_within`]'s for a chamfer's section, row PF4802): `None` where it
+/// is nowhere.
+fn chord_within([a, b]: [Point3; 2], q: Point3, reach: f64) -> Option<Extent1d> {
+    let d = b - a;
+    let dd = d.dot(d);
+    if !(dd > 0.0) {
+        return None;
+    }
+    // |a + s d - q|^2 = reach^2: s = s0 -+ sqrt(h / dd), s0 the foot of q
+    let s0 = (q - a).dot(d) / dd;
+    let off = a + d * s0 - q;
+    let h = reach * reach - off.dot(off);
+    if !(h > 0.0) {
+        return None;
+    }
+    let half = (h / dd).sqrt();
+    Extent1d::new(s0 - half, s0 + half)
 }
 
 /// The section of `blend` along edge `e` from `f0` to `f1` around centre `c`, radius `r`, in
@@ -8722,6 +8837,10 @@ fn arc_between(
 struct CrestAt {
     support: FaceId,
     edge: EdgeId,
+    /// `edge` and the pieces continuing it across seams' vertices that `Q` was sought on
+    /// (row PF4831), and the vertex the last ends at.
+    pieces: Vec<EdgeId>,
+    far: VertexId,
     c: Point3,
     r: f64,
     tp: Point3,

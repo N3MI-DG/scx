@@ -84,7 +84,7 @@ use scx_brep::{
     FaceRecord, FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom,
     VertexId, VertexRecord, between_samples, between_sections, undecided, within_reach,
 };
-use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -1450,15 +1450,7 @@ impl fmt::Display for InsertError {
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend was stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
-            Self::BreaksThrough(b) => match b.fit() {
-                Some(fit) => write!(
-                    f,
-                    "{} breaks through the wall behind it; the largest radius that fits is {} mm",
-                    b.by(),
-                    fit.mm()
-                ),
-                None => write!(f, "{} breaks through the wall behind it", b.by()),
-            },
+            Self::BreaksThrough(b) => write!(f, "{} breaks through the wall behind it", b.by()),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the size asked along the edge is too large; it builds up to {fits} mm \
@@ -6728,8 +6720,14 @@ fn blend_after(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
+    // the warnings a refused blend noted go with it: its result is not kept, and a caller that
+    // builds another route names only what that one built (row PF4830)
+    let noted = cx.scratch.owed_mark();
     let done = blend_metered(body, asks, opts, earlier, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
+    if done.is_err() {
+        drop(cx.scratch.take_warnings(noted));
+    }
     done
 }
 
@@ -6773,6 +6771,11 @@ fn blend_metered(
     // a run's trace that fell back to the edge's own march (row PF1616, `Run::retried`)
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
+    }
+    // a chamfer read on the straight section where its faces' curves hold none of the sizes
+    // asked is built at other sizes, named on its edge (row PF4823)
+    for w in plan.straight() {
+        cx.scratch.note_warning(w);
     }
     // a convex blend that would take all of the part between its rails somewhere along its
     // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
@@ -10728,8 +10731,12 @@ struct CrestEnd {
     face: FaceId,
     cut: OnFace,
     section: (EdgeId, Extent1d),
-    q: VertexId,
+    /// `Q`, where the support's edge re-ends; `None` at an end that meets the end facing it.
+    q: Option<VertexId>,
     crest: crate::Crest,
+    /// The crest end at the support edge's far end that this one meets (row PF4802, the
+    /// pin's #32020 `BlendEnd::Met`): no cap, the two share their section.
+    met: Option<VertexId>,
 }
 
 /// A lens past a chain's end as made (row `PF997`, [`FaceEnd::Lens`]): the join, the end
@@ -11203,6 +11210,48 @@ fn turned_uses(uses: &mut [EdgeUse]) {
 /// from the join's own section there (`None`) and a solved corner's ribs (small slots).
 const SEAM_RIB: Option<usize> = Some(usize::MAX);
 
+/// The crest ends (row `NG4`) that face each other along their supports' one edge `e_k`
+/// (row PF4802, the pin's #32020 `facing_end`): where the rails of a blend's two ends both
+/// run out short of the same edge, which they each come nearest, the pin runs each on to
+/// the middle of the gap between them and builds no cap there, the two blends meeting on
+/// one section. The pin's rule (`calc_rail_int_edgeuse_with_solvers`, `fillet_geom/p2.rs`):
+/// the side edge's far vertex is another End of the same open chain, so `e_k` runs from one
+/// end's vertex to the other's, and both are ends of one chain. Where seams' vertices split
+/// the side edge, it is walked across them (row PF4831, the pin's recursion there and
+/// `side_edge_pieces`): the two ends' walks take the same pieces ([`crate::Crest`]'s
+/// `pieces`), from one end's vertex to the other's. Each such end's vertex, `e_k`, and the
+/// other end's vertex.
+fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
+    let ends: Vec<(usize, VertexId, &crate::Crest)> = all
+        .iter()
+        .enumerate()
+        .flat_map(|(c, got)| {
+            got.iter()
+                .flat_map(BlendFace::ends)
+                .map(move |end| (c, end))
+        })
+        .filter_map(|(c, end)| match end {
+            FaceEnd::Crest { vertex, crest, .. } => Some((c, *vertex, crest.as_ref())),
+            _ => None,
+        })
+        .collect();
+    ends.iter()
+        .filter_map(|&(c, v, x)| {
+            ends.iter()
+                .any(|&(d, w, y)| {
+                    d == c && w == x.far && y.far == v && w != v && met_key(y) == met_key(x)
+                })
+                .then_some((v, x.edge, x.far))
+        })
+        .collect()
+}
+
+/// The side edge two facing crest ends share, named the same from both ends
+/// ([`facing_crests`]): the least of its pieces.
+fn met_key(c: &crate::Crest) -> Option<EdgeId> {
+    c.pieces.iter().min().copied()
+}
+
 /// The old vertices a face's new vertices are made at: its edge's ends, except that a
 /// roll-on's seam end (row `BL47b`) is made at the join it rolls on to.
 fn seam_keys(f: &BlendFace, ends: [VertexId; 2]) -> [VertexId; 2] {
@@ -11311,6 +11360,9 @@ impl Insert<'_> {
         // rails of two blends meeting at a point on one support (row LP1-NG7): each is
         // split there, at one vertex, and the support's loops through it become one
         let knots = self.touch_knots(all, budget)?;
+        // the crest ends facing each other along their supports' one edge (row PF4802, the
+        // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
+        let facing = facing_crests(all);
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
@@ -11329,7 +11381,7 @@ impl Insert<'_> {
                 let ends = if f.against { [ends[1], ends[0]] } else { ends };
                 olds.push(seam_keys(f, ends));
             }
-            rails.push(self.rails(got, &olds, chain, &knots, budget)?);
+            rails.push(self.rails(got, &olds, (chain, &facing), &knots, budget)?);
         }
         corners.sort_unstable();
         corners.dedup();
@@ -11348,6 +11400,8 @@ impl Insert<'_> {
         // each side face whose bevel gap went (option A) and its cut
         let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
+        // each met edge's shared section, made at the first of its two ends
+        let mut met_sections: Vec<(EdgeId, EdgeId)> = Vec::new();
         // the lenses past chains' ends (row PF997)
         let mut lenses: Vec<LensEnd> = Vec::new();
         // the supports a mitred corner's chamfers cut beside a sharp edge (row PF1297)
@@ -11601,19 +11655,65 @@ impl Insert<'_> {
                             let id = self.cut_rib(*vertex, cut, &[*face])?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.grow(*face, cut)?;
-                            let sec = self.rib(*vertex, section.curve(), section.over())?;
-                            self.sampled(sec, section);
-                            let q = self.vertex_within(
-                                *vertex,
-                                crest.point,
-                                Some(crest.support),
-                                Reach::Wide(crest.reach.min(self.reach)),
-                            )?;
-                            if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
-                                && !n.faces.contains(face)
-                            {
-                                n.faces.push(*face);
-                            }
+                            let met = facing
+                                .iter()
+                                .find(|(v, e, _)| v == vertex && *e == crest.edge)
+                                .map(|&(_, _, w)| w);
+                            // an end that meets the one facing it shares its section: the
+                            // second takes the first's, which must end at its own `T` and
+                            // `D` (the pin's `blends_meet`), else the two are not one
+                            let made = met_sections
+                                .iter()
+                                .find(|(e, _)| met.is_some() && Some(*e) == met_key(crest))
+                                .map(|&(_, sec)| sec);
+                            let sec = if let Some(sec) = made {
+                                // the pin compares both points within the End's corner
+                                // tolerance (`approx_tol_3d`, [`crate::turn::corner_tol`])
+                                let tol = crate::turn::corner_tol(self.body, [f.edge(); 2]);
+                                let at = |me: &Self, v: VertexId| {
+                                    me.draft.vertex(v).map(scx_brep::Vertex::point)
+                                };
+                                let made_at = self
+                                    .draft
+                                    .edge(sec)
+                                    .map(scx_brep::Edge::ends)
+                                    .and_then(|[a, b]| Some([at(self, a)?, at(self, b)?]));
+                                let own = [section.over().min(), section.over().max()]
+                                    .map(|t| section.curve().point(t));
+                                let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+                                match made_at {
+                                    Some([a, b])
+                                        if (near(a, own[0]) && near(b, own[1]))
+                                            || (near(a, own[1]) && near(b, own[0])) =>
+                                    {
+                                        sec
+                                    }
+                                    _ => return Err(InsertError::Rib { vertex: *vertex }),
+                                }
+                            } else {
+                                let sec = self.rib(*vertex, section.curve(), section.over())?;
+                                self.sampled(sec, section);
+                                if let (Some(_), Some(key)) = (met, met_key(crest)) {
+                                    met_sections.push((key, sec));
+                                }
+                                sec
+                            };
+                            let q = if met.is_some() {
+                                None
+                            } else {
+                                let q = self.vertex_within(
+                                    *vertex,
+                                    crest.point,
+                                    Some(crest.support),
+                                    Reach::Wide(crest.reach.min(self.reach)),
+                                )?;
+                                if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
+                                    && !n.faces.contains(face)
+                                {
+                                    n.faces.push(*face);
+                                }
+                                Some(q)
+                            };
                             crests.push(CrestEnd {
                                 vertex: *vertex,
                                 face: *face,
@@ -11621,6 +11721,7 @@ impl Insert<'_> {
                                 section: (sec, section.over()),
                                 q,
                                 crest: crest.as_ref().clone(),
+                                met,
                             });
                             let chain = if *cut_first {
                                 vec![id, sec]
@@ -11740,6 +11841,10 @@ impl Insert<'_> {
             for x in others.unwrap_or_default() {
                 if self.rolls.removes(x)
                     || spokes.iter().any(|s| s.2.0.edge == x)
+                    // a met crest end's support edge goes whole ([`Insert::meet_crests`])
+                    || crests
+                        .iter()
+                        .any(|c: &CrestEnd| c.vertex == v && c.met.is_some() && c.crest.edge == x)
                     || turned.iter().any(|t| t.0 == v && t.1.side == x)
                 {
                     continue;
@@ -11869,8 +11974,11 @@ impl Insert<'_> {
         }
         for c in &crests {
             spend(budget, self.stop)?;
-            self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
+            if c.met.is_none() {
+                self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
+            }
         }
+        self.meet_crests(&crests, &mut spoke_faces, budget)?;
         for (v, tb, cut) in &turned {
             spend(budget, self.stop)?;
             let caps = self.cap_turned_back(*v, tb, cut)?;
@@ -12441,7 +12549,7 @@ impl Insert<'_> {
         &mut self,
         got: &[BlendFace],
         olds: &[[VertexId; 2]],
-        chain: usize,
+        (chain, facing): (usize, &[(VertexId, EdgeId, VertexId)]),
         knots: &[Knot],
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
@@ -12492,7 +12600,7 @@ impl Insert<'_> {
                 let mut unproved = [false; 2];
                 let at_ends = if closed { &ends[..1] } else { &ends[..] };
                 for (v, unproved) in at_ends.iter().zip(&mut unproved) {
-                    let found = self.crossings(*v, r, closed, budget)?;
+                    let found = self.crossings(*v, r, closed, facing, budget)?;
                     cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v)));
                     *unproved = found.unproved;
                 }
@@ -12713,7 +12821,9 @@ impl Insert<'_> {
                 } else if news.len() > 1 {
                     self.splits
                         .push((r.face(), slot.iter().map(|p| p.0).collect()));
-                } else if closed {
+                } else if closed || matches!(r.curve(), Curve::Circle(_)) {
+                    // a circle rail may leave a ring of no width: whole, or (PF4803) in arcs
+                    // on the arcs of the face it rides ([`Insert::rings`])
                     self.rings.push(r.face());
                 }
                 // row PF2489: a piece back on its link's own face, whose run lay on a smooth
@@ -14620,11 +14730,12 @@ impl Insert<'_> {
         v: VertexId,
         r: &FaceRail,
         closed: bool,
+        facing: &[(VertexId, EdgeId, VertexId)],
         budget: &mut Budget,
     ) -> Result<Crossings, InsertError> {
         let mut found = Crossings::default();
         if !closed {
-            found.cuts = self.seam_crossings(v, r, budget)?;
+            found.cuts = self.seam_crossings(v, r, facing, budget)?;
         }
         let Some(corner) = self.plan.corner(v) else {
             return Ok(found);
@@ -15962,6 +16073,93 @@ impl Insert<'_> {
         Ok((cap_piece, cap_ends, (id, wall_curve.clone(), piece)))
     }
 
+    /// Row PF4802 (the pin's #32020 `BlendEnd::Met`): two crest ends facing each other along
+    /// their supports' one edge `e_k` meet on their shared section, with no cap. `e_k` lies
+    /// wholly in the band the blend takes, so it leaves the support's and the end face's
+    /// loops and goes; the support's loop closes at the rails' shared end `T`, and the end
+    /// face's gap from one cut's rail end to the other's takes both cuts, which meet at `D`.
+    fn meet_crests(
+        &mut self,
+        crests: &[CrestEnd],
+        faces: &mut Vec<FaceId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let mut done: Vec<Option<EdgeId>> = Vec::new();
+        for c in crests {
+            let Some(w) = c.met else {
+                continue;
+            };
+            let key = met_key(&c.crest);
+            if done.contains(&key) {
+                continue;
+            }
+            done.push(key);
+            let other = crests
+                .iter()
+                .find(|o| o.vertex == w && o.met == Some(c.vertex) && met_key(&o.crest) == key)
+                .ok_or(InsertError::Rib { vertex: c.vertex })?;
+            if other.face != c.face {
+                return Err(InsertError::Rib { vertex: c.vertex });
+            }
+            let mut on: Vec<FaceId> = Vec::new();
+            for &ek in &c.crest.pieces {
+                on.extend(
+                    self.draft
+                        .edge(ek)
+                        .map_or_default(|x| x.fins().map(|f| f.face).collect::<Vec<_>>()),
+                );
+            }
+            on.sort_unstable();
+            on.dedup();
+            for &ek in &c.crest.pieces {
+                for &face in &on {
+                    self.draft
+                        .edit_face(face, |rec| {
+                            for l in &mut rec.loops {
+                                l.uses.retain(|u| u.edge != ek);
+                            }
+                        })
+                        .ok_or(InsertError::Loop { face })?;
+                }
+                self.draft.remove_edge(ek);
+            }
+            // the seams whose vertices split the side edge (row PF4831): each re-ends where
+            // the rails cross it, its face's loop carried across the rail there
+            // ([`Self::carry_seam`]), and the seams' vertices go
+            let steps = crate::chain::side_chain(self.body, c.crest.edge, c.vertex)
+                .map_err(|_| InsertError::Rib { vertex: c.vertex })?;
+            for st in &steps {
+                if let Some(seam) = st.seam {
+                    let trim = InsertError::Trim {
+                        edge: seam,
+                        vertex: st.at,
+                    };
+                    let k = self
+                        .draft
+                        .edge(seam)
+                        .and_then(|e| e.ends().iter().position(|&x| x == st.at))
+                        .ok_or_else(|| trim.clone())?;
+                    // the cut where a rail crosses the seam is a new vertex of that rail's end
+                    // ([`Self::seam_crossings`]); a shared end `T` on it is both ends'
+                    let key =
+                        self.met_seam_key(seam, [c.vertex.min(w), c.vertex.max(w)], budget)?;
+                    self.reend(seam, st.at, key, budget)?;
+                    let q = self
+                        .draft
+                        .edge(seam)
+                        .and_then(|e| e.ends().get(k).copied())
+                        .ok_or(trim)?;
+                    self.carry_seam(seam, q)?;
+                }
+                self.pass_on(st.at, c.vertex);
+                self.draft.remove_vertex(st.at);
+            }
+            self.close_gap_with(c.face, &[c.cut.clone(), other.cut.clone()])?;
+            faces.extend(on);
+        }
+        Ok(())
+    }
+
     /// Builds a crest end's cap (row `NG4`, [`FaceEnd::Crest`]): the line from the run-out
     /// rail's end `T` to `Q` closes the support's gap, the end face's crossing of the plane
     /// from `Q` to `D` (the cut's and the section's shared end, [`crate::Crest`]'s `side`)
@@ -15975,6 +16173,7 @@ impl Insert<'_> {
         edges: &mut Vec<EdgeId>,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Rib { vertex: c.vertex };
+        let q = c.q.ok_or_else(|| bad.clone())?;
         let ends = |me: &Self, id: EdgeId| me.draft.edge(id).map(scx_brep::Edge::ends);
         let (sec, sec_over) = c.section;
         let [s0, s1] = ends(self, sec).ok_or_else(|| bad.clone())?;
@@ -16006,7 +16205,7 @@ impl Insert<'_> {
         // T to Q, the plane's line along the support
         let (a, b) = (
             point(self, t).ok_or_else(|| bad.clone())?,
-            point(self, c.q).ok_or_else(|| bad.clone())?,
+            point(self, q).ok_or_else(|| bad.clone())?,
         );
         let line = Curve::Line(Line::through(a, b).map_err(|_| bad.clone())?);
         let tq = self.draft.add_edge(EdgeGeom::new(
@@ -16014,7 +16213,7 @@ impl Insert<'_> {
                 curve: line.clone(),
                 interval: unit,
             },
-            [t, c.q],
+            [t, q],
         ))?;
         self.draft.derive(tq, Origin::Vertex(c.vertex))?;
         let host = c.crest.support;
@@ -16030,7 +16229,7 @@ impl Insert<'_> {
         self.close_gap(host, tq, on_host, unit)?;
         let on_cap = pcurve_of(&line, &plane, unit, self.res)
             .map_err(|_| InsertError::Loop { face: host })?;
-        pieces.push((tq, [t, c.q], on_cap, unit));
+        pieces.push((tq, [t, q], on_cap, unit));
         edges.push(tq);
         faces.push(host);
         // Q to D, the end face's crossing of the plane
@@ -17447,10 +17646,41 @@ impl Insert<'_> {
     /// # Errors
     ///
     /// [`InsertError::Trim`] where the rail does not cross such a seam; those of the feet.
+    /// Of two met crest ends (row PF4831), the one whose rail made a new vertex on `seam`
+    /// (within the reach of it): the rail that crosses it, or either at a shared end `T` on
+    /// it. The first where neither did ([`Self::reend`] refuses by name).
+    ///
+    /// # Errors
+    ///
+    /// [`piece_distance`]'s.
+    fn met_seam_key(
+        &self,
+        seam: EdgeId,
+        ends: [VertexId; 2],
+        budget: &mut Budget,
+    ) -> Result<VertexId, InsertError> {
+        let Some(EdgeShape::Curve { curve, interval }) =
+            self.draft.edge(seam).map(|e| e.geometry().shape.clone())
+        else {
+            return Ok(ends[0]);
+        };
+        for key in ends {
+            for n in self.verts.iter().filter(|n| n.at == key) {
+                if piece_distance(&curve, &interval, n.point, budget, self.stop)?
+                    .is_some_and(|d| d <= self.reach)
+                {
+                    return Ok(key);
+                }
+            }
+        }
+        Ok(ends[0])
+    }
+
     fn seam_crossings(
         &self,
         v: VertexId,
         r: &FaceRail,
+        facing: &[(VertexId, EdgeId, VertexId)],
         budget: &mut Budget,
     ) -> Result<Vec<Cut>, InsertError> {
         let mut cuts = Vec::new();
@@ -17475,7 +17705,16 @@ impl Insert<'_> {
             {
                 continue;
             }
-            for s in self.seam_steps_to(x, v, q, budget)? {
+            // a crest end meeting the one facing it across seams' vertices (row PF4831): each
+            // seam the side edge's walk passes is crossed by one of the two ends' rails, on its
+            // way to the shared end `T`, or at `T` itself; each rail cuts the seams it crosses
+            let met = facing.iter().any(|&(a, e, _)| a == v && e == x);
+            let steps = if met {
+                crate::chain::side_chain(self.body, x, v).unwrap_or_default()
+            } else {
+                self.seam_steps_to(x, v, q, budget)?
+            };
+            for s in steps {
                 // a bare vertex has no seam for the rail to cross
                 let Some(seam) = s.seam.and_then(|e| self.draft.edge(e)) else {
                     continue;
@@ -17494,11 +17733,17 @@ impl Insert<'_> {
                     .surface
                     .clone();
                 budget.charge(1)?;
-                let (t, gap) = crossing(
+                let found = crossing(
                     &curve, &interval, r, &support, self.reach, None, budget, self.stop,
                 )?
-                .filter(|(t, _)| over.min() < *t && *t < over.max())
-                .ok_or_else(|| InsertError::Trim {
+                .filter(|(t, _)| over.min() < *t && *t < over.max());
+                // a met rail that does not cross the seam short of its end `T`: the other end's
+                // rail does, or the seam passes through `T` ([`Self::meet_crests`] re-ends it
+                // there)
+                if met && found.is_none_or(|(t, _)| r.curve().point(t).distance(q) <= self.reach) {
+                    continue;
+                }
+                let (t, gap) = found.ok_or_else(|| InsertError::Trim {
                     edge: seam.id(),
                     vertex: s.at,
                 })?;
@@ -18359,8 +18604,8 @@ impl Insert<'_> {
                 let centre = o + z * z.dot(pl.frame().origin() - o);
                 let frame = scx_num::frame::Frame::new(centre, z, cy.frame().x().into())
                     .ok_or_else(|| bad.clone())?;
-                let circle = scx_curve::Circle::new(frame, cy.radius(), Sense::Forward)
-                    .map_err(|_| bad.clone())?;
+                let circle =
+                    Circle::new(frame, cy.radius(), Sense::Forward).map_err(|_| bad.clone())?;
                 let rr = cy.radius().mm();
                 let angle = |q: Point3| {
                     let d = q - centre;
@@ -19889,6 +20134,7 @@ impl Insert<'_> {
                 continue;
             }
             let Some(pair) = self.ring_pair(face) else {
+                self.arc_ring(face, corners, touched, new_edges, budget)?;
                 continue;
             };
             if !self
@@ -19937,6 +20183,166 @@ impl Insert<'_> {
             self.gone.push(face);
             let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
+            new_edges.push(keep);
+        }
+        Ok(())
+    }
+
+    /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
+    /// face is a ring of no width in arcs. Every edge of the face is an arc of one circle,
+    /// and the new ones (`new_edges`) and the old ones each go once round it. Such a ring
+    /// is removed:
+    /// - each new edge's ends merge with the old vertices within the reach (as [`Insert::rings`]
+    ///   ranks them);
+    /// - a new edge is cut at each old vertex left inside it;
+    /// - each new piece merges with the old arc on its ends ([`Insert::merge_edge`]), the old
+    ///   edge kept.
+    ///
+    /// Nothing changes where the face is not such a ring; [`InsertError::Ring`] where an
+    /// old vertex is on no new edge or a new piece has no old arc.
+    fn arc_ring(
+        &mut self,
+        face: FaceId,
+        corners: &[VertexId],
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(());
+        };
+        let mut edges: Vec<EdgeId> = rec
+            .loops
+            .iter()
+            .flat_map(|l| l.uses.iter().map(|u| u.edge))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let circle = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|x| &x.geometry().shape) {
+            Some(EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            }) => Some((*c, *interval)),
+            _ => None,
+        };
+        let Some(arcs) = edges
+            .iter()
+            .map(|&e| circle(self.draft, e))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(());
+        };
+        let Some((first, _)) = arcs.first() else {
+            return Ok(());
+        };
+        budget.charge(edges.len() as u64)?;
+        let reach = self.reach;
+        if arcs.iter().any(|(c, _)| !(same_circle(first, c) <= reach)) {
+            return Ok(());
+        }
+        let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
+            edges.iter().partition(|e| new_edges.contains(e));
+        let turn = |arcs: &[(Circle, Extent1d)]| arcs.iter().map(|(_, i)| i.length()).sum::<f64>();
+        let pick = |set: &[EdgeId]| {
+            set.iter()
+                .filter_map(|&e| circle(self.draft, e))
+                .collect::<Vec<_>>()
+        };
+        let whole = |set: &[EdgeId]| {
+            let a = pick(set);
+            !set.is_empty()
+                && a.len() == set.len()
+                && (turn(&a) - TAU).abs() * first.radius().mm() <= reach
+        };
+        if !(whole(&new) && whole(&old)) {
+            return Ok(());
+        }
+        let ring = InsertError::Ring { face };
+        let point = |draft: &Draft, v: VertexId| draft.vertex(v).map(scx_brep::Vertex::point);
+        let ends_of = |draft: &Draft, set: &[EdgeId]| {
+            let mut vs: Vec<VertexId> = set
+                .iter()
+                .filter_map(|&e| draft.edge(e))
+                .flat_map(scx_brep::Edge::ends)
+                .collect();
+            vs.sort_unstable();
+            vs.dedup();
+            vs
+        };
+        // each new end onto the old vertex within the reach
+        let rank = |me: &Self, v: VertexId| {
+            if corners.contains(&v) {
+                2
+            } else {
+                u8::from(me.verts.iter().any(|n| n.id == v))
+            }
+        };
+        for v in ends_of(self.draft, &new) {
+            let olds = ends_of(self.draft, &old);
+            if olds.contains(&v) {
+                continue;
+            }
+            let pv = point(self.draft, v).ok_or_else(|| ring.clone())?;
+            let Some(&w) = olds
+                .iter()
+                .find(|&&w| point(self.draft, w).is_some_and(|pw| (pw - pv).length() <= reach))
+            else {
+                continue;
+            };
+            let (keep, gone) = if (rank(self, w), w) < (rank(self, v), v) {
+                (v, w)
+            } else {
+                (w, v)
+            };
+            self.merge_vertex(gone, keep)?;
+        }
+        // each old vertex left inside a new edge cuts it there
+        let mut new = new;
+        for w in ends_of(self.draft, &old) {
+            budget.charge(1)?;
+            if ends_of(self.draft, &new).contains(&w) {
+                continue;
+            }
+            let pw = point(self.draft, w).ok_or_else(|| ring.clone())?;
+            let mut cut = None;
+            for &e in &new {
+                let (c, i) = circle(self.draft, e).ok_or_else(|| ring.clone())?;
+                let curve = Curve::Circle(c);
+                if let Some(Inversion::Inside(foot)) = invert_on(&curve, &i, pw, budget, self.stop)?
+                    && (curve.point(foot.at) - pw).length() <= reach
+                    && foot.at > i.min()
+                    && foot.at < i.max()
+                {
+                    cut = Some((e, foot.at));
+                    break;
+                }
+            }
+            let (e, t) = cut.ok_or_else(|| ring.clone())?;
+            let (mid, piece) = self.draft.split_edge(e, t).map_err(|_| ring.clone())?;
+            new.push(piece);
+            new_edges.push(piece);
+            self.merge_vertex(mid, w)?;
+        }
+        // the ring goes; each new piece merges into the old arc on its ends
+        let mut pairs = Vec::new();
+        for &e in &new {
+            let mut found = None;
+            for &o in &old {
+                if self.coincident([o, e], budget)? == Some(true) {
+                    found = Some(o);
+                    break;
+                }
+            }
+            pairs.push((e, found.ok_or_else(|| ring.clone())?));
+        }
+        self.draft
+            .remove_face(face)
+            .ok_or(InsertError::Loop { face })?;
+        self.gone.push(face);
+        for (gone, keep) in pairs {
+            let beside = self.merge_edge(face, gone, keep, budget)?;
+            touched.extend(beside);
+            new_edges.retain(|&e| e != gone);
             new_edges.push(keep);
         }
         Ok(())
@@ -22434,4 +22840,14 @@ mod fit_named {
         assert_eq!(named_fit(&grazes, FitIn::ChordWidth, 0.5), None);
         assert_eq!(named_fit(&grazes, FitIn::Distance, 0.5), None);
     }
+}
+
+/// How far circle `b` lies from circle `a` at most: their centres apart, plus the radii
+/// apart, plus `b`'s radius times the sine of the angle between their planes.
+fn same_circle(a: &Circle, b: &Circle) -> f64 {
+    let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let sin = na.cross(nb).length();
+    (a.frame().origin() - b.frame().origin()).length()
+        + (a.radius().mm() - b.radius().mm()).abs()
+        + b.radius().mm() * sin
 }

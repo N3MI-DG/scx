@@ -31,8 +31,9 @@
 //! leaves the outset to the join as before (the pin's `or_none`): a fallback the pin makes
 //! too, so a result the join then builds records [`Owed::PinRetry`] (in `offset_sheet`).
 //!
-//! Holes grown past their radius (the pin's `torus_grown_past_its_hole`, #33289, which runs
-//! first at the same entry) are row PF4659, not built here.
+//! Round holes grown past their radius (the pin's `tube_pinch` proper, #33289, row PF4659) are
+//! [`holes`]: [`with_pinched_rims`] runs both as the pin's `offset_with_pinched_rims` does, the
+//! holes first.
 
 use std::sync::Arc;
 
@@ -53,6 +54,8 @@ use scx_surface::{SpindlePart, Surface, TorusPart};
 
 use crate::error::OffsetError;
 use crate::join::Offset;
+
+mod holes;
 
 /// A rim of a pinched corner: where its wall meets a plane square to its axis.
 #[derive(Debug, Clone, Copy)]
@@ -332,26 +335,39 @@ pub(crate) fn pinched_corners(body: &Brep, d: f64) -> Vec<Corner> {
     out
 }
 
-/// The plain outset of a solid, for [`with_pinched_corners`] to run on the sharpened body.
+/// The plain outset of a solid, for [`with_pinched_rims`] to run on the filled and sharpened
+/// body.
 pub(crate) type Outset<'o> =
     dyn FnMut(&Brep, &mut Cx<'_>) -> Result<Done<Offset>, OffsetError> + 'o;
 
-/// What [`with_pinched_corners`] made of a body.
+/// What [`with_pinched_rims`] made of a body.
 pub(crate) enum Pinched {
-    /// No round corner of the body pinches: the outset is the join's.
+    /// No round hole or corner of the body pinches: the outset is the join's.
     No,
-    /// The corners built.
+    /// The holes and corners built.
     Built(Box<Done<Offset>>),
-    /// Corners pinch but a step of the build did not come off: the outset is the join's, as
-    /// the pin falls back (its `or_none`).
+    /// Holes or corners pinch but a step of the build did not come off: the outset is the
+    /// join's, as the pin falls back (its `or_none`).
     FellBack,
 }
 
-/// The rounded outset of solid `body` by `distance` where it has round corners whose rim tubes
-/// pinch at their axes (module notes): `Err` [`OffsetError::TubeFolds`] where one is blocked,
-/// [`Pinched::No`] where there is none, [`Pinched::FellBack`] where the build does not come
-/// off, else the outset. `outset` is the plain outset of a solid.
-pub(crate) fn with_pinched_corners(
+/// The refusal of a hole or corner whose rims pinch but that this event does not build: its
+/// first rim's tube folds, regular up to `rho - tol` (the pin's `TubeFolds` with `largest`).
+fn folds(edge: EdgeId, rho: f64, tol: f64) -> OffsetError {
+    let largest = rho - tol;
+    OffsetError::TubeFolds {
+        edge,
+        largest: (largest > 0.0).then(|| Length::from_mm(largest)),
+    }
+}
+
+/// The rounded outset of solid `body` by `distance` where it has round holes ([`holes`]) or
+/// round corners whose rim tubes pinch at their axes (the pin's `offset_with_pinched_rims`):
+/// `Err` [`OffsetError::TubeFolds`] where one is blocked (a hole first), [`Pinched::No`] where
+/// there is none, [`Pinched::FellBack`] where the build does not come off, else the outset.
+/// The holes are filled and the corners made sharp in one deletion, `outset` (the plain
+/// outset of a solid) moves that body, and the dimples and corners are then cut into it.
+pub(crate) fn with_pinched_rims(
     body: &Brep,
     distance: Length,
     outset: &mut Outset<'_>,
@@ -361,24 +377,35 @@ pub(crate) fn with_pinched_corners(
     if !(d.is_finite() && d > 0.0) {
         return Ok(Pinched::No);
     }
-    // perf: every rounded outset of a solid reads each face once for a hole wall on a
-    // cylinder (`scx_bodyq::cylinder_face`), and each corner found reads every face's box.
-    let corners = pinched_corners(body, d);
-    if corners.is_empty() {
-        return Ok(Pinched::No);
-    }
     let tol = body.resolution().xsect().mm();
+    // perf: every rounded outset of a solid reads each face once for a hole wall on a
+    // cylinder (`scx_bodyq::cylinder_face`, for holes and for corners), and each hole or
+    // corner found reads every face's box.
+    let holes = holes::pinched_holes(body, d);
+    if let Some(h) = holes.iter().find(|h| !h.clear) {
+        let Some(rim) = h.rims.first() else {
+            return Ok(Pinched::FellBack);
+        };
+        return Err(folds(rim.edge, h.rho, tol));
+    }
+    let corners = pinched_corners(body, d);
     if let Some(c) = corners.iter().find(|c| c.blocked) {
-        let largest = c.rho - tol;
         let Some(rim) = c.rims.first() else {
             return Ok(Pinched::FellBack);
         };
-        return Err(OffsetError::TubeFolds {
-            edge: rim.edge,
-            largest: (largest > 0.0).then(|| Length::from_mm(largest)),
-        });
+        return Err(folds(rim.edge, c.rho, tol));
     }
-    let walls: Vec<FaceId> = corners.iter().map(|c| c.wall).collect();
+    if holes.is_empty() && corners.is_empty() {
+        return Ok(Pinched::No);
+    }
+    // the holes' walls and floors and the corners' walls, deleted together: a hole's rim
+    // loops drop from their planes (the pin's `filled`), a corner's neighbours close to their
+    // line (its `sharpened`)
+    let walls: Vec<FaceId> = holes
+        .iter()
+        .flat_map(|h| h.walls.iter().copied().chain(h.floor))
+        .chain(corners.iter().map(|c| c.wall))
+        .collect();
     let sharp = match scx_local::delete_faces(body, &walls, cx) {
         Ok(done) => done,
         Err(scx_local::LocalError::Stopped) => return Err(OffsetError::Stopped),
@@ -389,16 +416,20 @@ pub(crate) fn with_pinched_corners(
         Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
         Err(_) => return Ok(Pinched::FellBack),
     };
-    let Some((made, changes)) = cornered(&moved.body, &corners, d, *cx.doc, cx.stop) else {
-        return Ok(Pinched::FellBack);
-    };
-    let report = Report::empty(0);
-    Ok(Pinched::Built(Box::new(
-        sharp
-            .kind()
-            .then(moved)
-            .then(Done::new(made, changes, report)),
-    )))
+    let mut done = sharp.kind().then(moved);
+    if !holes.is_empty() {
+        let Some((made, changes)) = holes::dimpled(&done.body, &holes, d, *cx.doc, cx.stop) else {
+            return Ok(Pinched::FellBack);
+        };
+        done = done.then(Done::new(made, changes, Report::empty(0)));
+    }
+    if !corners.is_empty() {
+        let Some((made, changes)) = cornered(&done.body, &corners, d, *cx.doc, cx.stop) else {
+            return Ok(Pinched::FellBack);
+        };
+        done = done.then(Done::new(made, changes, Report::empty(0)));
+    }
+    Ok(Pinched::Built(Box::new(done)))
 }
 
 /// `sense` read against the face's outward normal: as it is where the face's front is its
@@ -486,6 +517,14 @@ fn cut_towards(
     let (nv, ne) = draft.split_edge(edge, t).ok()?;
     // `edge` now runs from its start to `nv`, `ne` from `nv` to its old end
     Some((nv, if start == v { edge } else { ne }))
+}
+
+/// The vertex of `edge` away from its end `v` where it lies within `10 tol` of `at`; `None`
+/// where it does not.
+fn far_end_at(draft: &Draft, edge: EdgeId, v: VertexId, at: Point3, tol: f64) -> Option<VertexId> {
+    let [x, y] = draft.edge(edge)?.ends();
+    let far = if x == v { y } else { x };
+    (draft.vertex(far)?.point().distance(at) <= 10.0 * tol).then_some(far)
 }
 
 /// A circular arc edge from `from` to `to` about `centre`, of radius `r`, in the plane square
@@ -598,7 +637,13 @@ fn cornered(
             // cut the lines at the arc's ends and the common edge at the apex
             let (e0, p0) = cut_towards(&mut draft, l0, ends[0], vk)?;
             let (e1, p1) = cut_towards(&mut draft, l1, ends[1], vk)?;
-            let (va, q) = cut_towards(&mut draft, bis, apex, vk)?;
+            // at `d == rho` the apex is the common edge's far end (`h* = 0`, where the moved
+            // sides meet on the axis): nothing of it is left past the apex and the whole edge
+            // goes, as the pin's `piece_from` leaves none and its swap drops the edge (PF4824)
+            let (va, q) = match far_end_at(&draft, bis, vk, apex, tol) {
+                Some(v) => (v, bis),
+                None => cut_towards(&mut draft, bis, apex, vk)?,
+            };
             // the new edges: the top's arc from the first end to the second, the meridians
             // from each end down to the apex
             let turn = fmath::acos(u0.dot(u1).clamp(-1.0, 1.0));

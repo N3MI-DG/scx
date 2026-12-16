@@ -349,14 +349,6 @@ pub enum DeleteUnsupported {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
     },
-    /// A band's blend side whose own extension to the cap owes a proof (row PF2431): the
-    /// extension was read at samples, and the band is not closed on an uncertified side.
-    BlendSideOwed {
-        /// The blend face.
-        face: FaceId,
-        /// The proofs its extension owes.
-        owed: Vec<scx_num::cert::Owed>,
-    },
     /// A band's blend side whose own extension to the cap is refused or not supported
     /// (row PF2431): the band is not closed on a side it cannot grow.
     BlendSideUnextended {
@@ -629,6 +621,10 @@ fn closed_facing(
     };
     let calls = work.calls;
     let (made, changes, raised, turned) = made?;
+    // what the plan's continuations owe (a band's blend side, [`continue_blend`])
+    for o in std::mem::take(&mut work.owed) {
+        cx.scratch.owe(o, None);
+    }
     Ok((
         Done::new(
             made,
@@ -6299,7 +6295,7 @@ fn band_try(
         let Some(pc) = through else {
             return Ok(None);
         };
-        let Some((curve, ivl)) = arc(work, &pc.curve, pa, pb, run_mid(body, r)?)? else {
+        let Some((curve, ivl)) = side_arc(work, r, &pc.curve, pa, pb)? else {
             return Ok(None);
         };
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
@@ -6324,6 +6320,56 @@ fn band_try(
         places,
         spokes: extended,
     }))
+}
+
+/// A band side's new edge on its section `c` with the cap, from `from` to `to`: of the two arcs
+/// between them, the one the side's face grows over. A side on a turned surface (a cylinder or
+/// cone, as a floor round is) grows along its rulings only, so its new edge keeps within the
+/// turn the face covers: where exactly one arc's middle lies within the face's own turn (its
+/// uv extent across the turn), that arc (PF2808: a floor round's end on the wall it runs into,
+/// a quarter of the ellipse, where the arc whose middle is nearest the run's gap edge is the
+/// other three quarters). Any other side, or a turn neither or both arcs keep to, takes the
+/// arc whose middle is nearest the middle of the run's gap edge ([`arc`]), as before.
+fn side_arc(
+    work: &mut Work<'_, '_>,
+    r: &Run,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    let body = work.body;
+    let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
+    let surface = face.surface().clone();
+    let turn = match &surface {
+        Surface::Cylinder(_) | Surface::Cone(_) => {
+            let d = surface.domain();
+            match (d.u.period(), d.v.period(), face.uv_extent()) {
+                (Some(per), None, Some(ext)) => Some((per, ext.x_interval(), false)),
+                (None, Some(per), Some(ext)) => Some((per, ext.y_interval(), true)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((per, span, along_v)) = turn
+        && span.length() < per
+    {
+        let mut kept = Vec::with_capacity(2);
+        for cand in [c.clone(), c.reversed()] {
+            let Some(ivl) = span_of(work, &cand, from, to)? else {
+                continue;
+            };
+            let (uv, _) = work.foot(&surface, cand.point(ivl.mid()))?;
+            let at = if along_v { uv.y } else { uv.x };
+            if span.contains_periodic_value(at, per, 0.0).contained {
+                kept.push((cand, ivl));
+            }
+        }
+        if let [one] = &kept[..] {
+            return Ok(Some(one.clone()));
+        }
+    }
+    arc(work, c, from, to, run_mid(body, r)?)
 }
 
 /// Whether two edges on one line run one way along it, `last` ending more than `tol` before
@@ -8645,17 +8691,28 @@ fn is_blend(s: &Surface) -> bool {
     matches!(s, Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Blend(_)))
 }
 
-/// A blend side of a band continued past its face's box by its own extension (its spine and
-/// sections, [`scx_surface::extend_sides_over`], as the extended closure grows a procedural
-/// face) by the body's size each way, into [`Work::wide`], so the band's meets read the side
-/// where it grows to the cap (PF2431: a rim ring over a hole whose walls meet in rounds).
+/// A blend side of a band continued past its face's box by its own extension along its spine
+/// ([`scx_surface::extend_sides_over_by`], as the extended closure grows a procedural face)
+/// by the body's size each way, into [`Work::wide`], so the band's meets read the side where
+/// it grows to the cap (PF2431: a rim ring over a hole whose walls meet in rounds).
+///
+/// Only the spine's two sides (`u`) grow (row PF2414). Across its section the face already
+/// runs from rail to rail, foot to foot: its two junctions' spokes are those rails, so the
+/// band meets it on the cap between them, inside the section. Continuing the section past a
+/// foot by the body's size was refused (a circle of radius 1 continued tangent past the
+/// feet: `extension_not_exact`, the holed block's round 11) though nothing reads it there.
+///
+/// What the extension owes (the pin's sampled closure test, `Owed::SurfaceClosure`, as on
+/// every side the extended closure grows; the pin's own retry, `Owed::PinRetry`) goes into
+/// [`Work::owed`] and is noted on the operation, sampled, never refused (Prove|Sample rule,
+/// 12-12).
 ///
 /// # Errors
 ///
-/// [`LocalCause::NoUvBox`] for a face with no box; [`DeleteUnsupported::BlendSideOwed`] where
-/// the extension owes a proof; [`DeleteUnsupported::BlendSideUnextended`] where it is refused
-/// or not supported (a side that cannot grow is not taken for "not this closure"); the
-/// extension's stop, exhaustion and defects as they are.
+/// [`LocalCause::NoUvBox`] for a face with no box;
+/// [`DeleteUnsupported::BlendSideUnextended`] where the extension is refused or not supported
+/// (a side that cannot grow is not taken for "not this closure"); the extension's stop,
+/// exhaustion and defects as they are.
 fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
     if work.wide.contains_key(&f) {
         return Ok(());
@@ -8669,11 +8726,12 @@ fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
         .bounding_box()
         .ok_or(LocalError::Defect(LocalDefect::NoBox))?;
     let reach = b.min().distance(b.max());
-    let grown = match scx_surface::extend_sides_over(
+    // along the spine only (`u`, the box's first two sides; docs above)
+    let grown = match scx_surface::extend_sides_over_by(
         face.surface(),
         uv,
         scx_surface::ContinueAs::Tangent,
-        reach,
+        [Some(reach), Some(reach), None, None],
         work.budget,
         work.stop,
     ) {
@@ -8687,13 +8745,7 @@ fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
         }
         Err(e) => return Err(e.into()),
     };
-    if !grown.owed.is_empty() {
-        return Err(DeleteUnsupported::BlendSideOwed {
-            face: f,
-            owed: grown.owed,
-        }
-        .into());
-    }
+    work.owed.extend(grown.owed);
     work.wide.insert(f, grown.surface);
     Ok(())
 }

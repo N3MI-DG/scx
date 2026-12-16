@@ -15,9 +15,12 @@
 //! square, as a round leaves the plate's top tangentially. The pin's tolerance on them is 1e-3
 //! mm3.
 //!
+//! A ball pocket's rim chamfered 3, where the chamfer's foot on the ball passes behind the
+//! bore, builds as the pin's #32020 meeting ends (row `PF4802`): each end's foot rail runs out
+//! short of the ball's edge on the bore, and the two ends meet on one section where that edge
+//! comes nearest them, with no cap.
+//!
 //! The cases scx still refuses where the pin builds them are left out, under their rows.
-//! `PF4802`: a ball pocket's rim chamfered 3, where the chamfer's foot on the ball passes behind
-//! the bore and closes there (`Geom RunOut`: the foot rail never crosses the bore's edge).
 //! `PF4803`: a rod's end rounded by the rod's radius (`Trace StandsStill`).
 
 #![allow(
@@ -31,11 +34,12 @@ use std::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -59,6 +63,14 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))
 }
 
+/// [`with_cx`] under `proofs`.
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
 /// A frame at `o`, its z up and its x (a primitive's seam) `seam` radians from +X.
 fn frame(o: [f64; 3], seam: f64) -> Frame {
     let (s, c) = fmath::sin_cos(seam);
@@ -74,7 +86,7 @@ fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-11).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -136,9 +148,16 @@ enum Blend {
     Round(f64),
 }
 
-/// `blend` on `edges` of `b`: the volume of the result, which with `checked` checks without
-/// a finding (a full check costs several blends, so one body a group is checked).
-fn blended(b: &Brep, edges: Vec<EdgeId>, blend: Blend, checked: bool) -> Result<f64, String> {
+/// `blend` on `edges` of `b` under `proofs`: the volume of the result, which with `checked`
+/// checks without a finding under `Proofs::Prove` (a full check costs several blends, so one
+/// body a group is checked).
+fn blended(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    blend: Blend,
+    proofs: Proofs,
+    checked: bool,
+) -> Result<f64, String> {
     let (size, section) = match blend {
         Blend::Chamfer(d) => (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
         Blend::Round(d) => (Size::Radius(mm(d)), Section::Circle),
@@ -148,10 +167,12 @@ fn blended(b: &Brep, edges: Vec<EdgeId>, blend: Blend, checked: bool) -> Result<
         size,
         section,
     };
-    let out = with_cx(|cx| blend_with(b, &[ask], &BlendOptions::default(), cx))
-        .map_err(|e| format!("{e:?}"))?
-        .done
-        .body;
+    let out = under(proofs, |cx| {
+        blend_with(b, &[ask], &BlendOptions::default(), cx)
+    })
+    .map_err(|e| format!("{e:?}"))?
+    .done
+    .body;
     if checked {
         let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
         if let Some(f) = report.list.first() {
@@ -268,7 +289,9 @@ fn pocket_cases(at: &[[f64; 2]], blends: &[Blend]) -> Vec<(String, Result<f64, S
                 cut,
                 |_| bore,
             );
-            let v = blended(&part, edges.clone(), blend, i == 0 && j == 0).map(|a| before - a);
+            let checked = i == 0 && j == 0;
+            let v =
+                blended(&part, edges.clone(), blend, Proofs::Prove, checked).map(|a| before - a);
             got.push((format!("bore at {x}, {y}, {blend:?}"), v, want));
         }
     }
@@ -278,7 +301,7 @@ fn pocket_cases(at: &[[f64; 2]], blends: &[Blend]) -> Vec<(String, Result<f64, S
 /// The pin's `a_ball_pockets_rim_cut_just_past_its_split_point_blends` (solidcraft#32241): a
 /// ball pocket's rim cut by a bore just past the ball's seam, the piece left there shorter
 /// than the blend reaches. The chamfer 3 that closes behind the bore at four of the five
-/// places is left out (`PF4802`, below).
+/// places is its own test (`PF4802`, below).
 #[test]
 fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
     let mut got = pocket_cases(
@@ -296,15 +319,71 @@ fn a_ball_pockets_rim_cut_just_past_its_split_point_blends() {
     all_near(got);
 }
 
-/// The rest of the pin's test: a chamfer 3 whose foot on the ball passes behind the bore and
-/// closes there. The pin builds it; scx refuses (`Geom RunOut`).
+/// The rest of the pin's test (row `PF4802`): a chamfer 3 whose foot on the ball passes
+/// behind the bore (its foot circle, radius `5 cos(2 asin(0.3))` = 4.1, inside the bore's
+/// nearest point, 4.21 from the axis), the chain's two ends meeting there on one section
+/// (the pin's #32020); the first body is checked.
 #[test]
-#[ignore = "PF4802: the chamfer's foot passes behind the bore (RunOut)"]
 fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
     all_near(pocket_cases(
         &[[10.0, 7.0], [10.0, -7.0], [-7.0, 10.0], [-10.0, 7.0]],
         &[Blend::Chamfer(3.0)],
     ));
+}
+
+/// The pin's #32020 kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and
+/// `-beside-seam` (row `PF4831`): a half-ball pocket R 5 on a plate's top, its centre 4 inside
+/// the plate's side, so the pocket is open there, and its rim chamfered 3.8. The chamfer's foot
+/// on the ball (radius `5 cos(2 asin(0.38))` = 3.556 < 4) passes inside the ball's edge on the
+/// side, and the chain's two ends meet on one section where that edge comes nearest. The ball's
+/// seam splits that edge at its low point (the side square to the seam) or 0.007 beside it (the
+/// side turned 0.1 degrees either way, so the seam crosses one end's rail or the other's): the
+/// ends walk the edge across the seam's vertex (the pin's `side_edge_pieces`), the edge's
+/// pieces and the vertex go, and the seam re-ends on the chamfer's foot. The volume is the
+/// case's closed form (the chamfer's cone less the ball, each depth's disc cut by the side),
+/// 10386.4278707; the body turned the first way is checked.
+#[test]
+fn a_ball_pockets_chamfer_ends_meet_across_the_balls_seam_at_an_open_side() {
+    let want = 10386.4278707;
+    for (turn, checked) in [
+        (0.0, false),
+        (0.1_f64.to_radians(), true),
+        (-0.1_f64.to_radians(), false),
+    ] {
+        // the plate [-26, 4] x [-15, 15] x [-12, 0], turned about the ball's axis
+        let (s, c) = fmath::sin_cos(turn);
+        let corner = [-26.0 * c + 15.0 * s, -26.0 * s - 15.0 * c, -12.0];
+        let plate =
+            with_cx(|cx| scx_make::block(&frame(corner, turn), [30.0, 30.0, 12.0].map(mm), cx))
+                .unwrap()
+                .body;
+        let ball = with_cx(|cx| scx_make::sphere(&frame([0.0; 3], 0.0), mm(5.0), cx))
+            .unwrap()
+            .body;
+        let part = op(&plate, &ball, BooleanOp::Subtract);
+        let rim: Vec<EdgeId> = part
+            .edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                (0..=8).all(|i| {
+                    let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+                    (fmath::hypot(p.x, p.y) - 5.0).abs() < 1e-6 && p.z.abs() < 1e-6
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert!(!rim.is_empty());
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = blended(&part, rim.clone(), Blend::Chamfer(3.8), proofs, checked)
+                .unwrap_or_else(|e| panic!("turn {turn} {proofs:?}: {e}"));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "turn {turn} {proofs:?}: {got} against {want}"
+            );
+        }
+    }
 }
 
 /// The pin's `a_rim_cut_by_a_smaller_cylinder_blends_past_its_seam` (solidcraft#32239): the
@@ -343,7 +422,8 @@ fn a_rim_cut_by_a_smaller_cylinder_blends_past_its_seam() {
                 };
                 let (deep, cut) = on_upright(large, blend);
                 let want = along_cut_rim(apart, deep, |_| large, cut, |_| small);
-                let v = blended(&part, edges.clone(), blend, i == 0 && j == 0)
+                let checked = i == 0 && j == 0;
+                let v = blended(&part, edges.clone(), blend, Proofs::Prove, checked)
                     .map(|a| if chamfer { before - a } else { a - before });
                 got.push((format!("{small} at {x}, {y}, {blend:?}"), v, want));
             }
@@ -403,6 +483,14 @@ impl Form {
 
 /// `blends` on the rim of `form` at the origin where `beside` stands at each of `centres`:
 /// each case, its volume taken off or added, and its closed form.
+///
+/// The blends run under `Proofs::Sample`, the mode the app runs and the pin's route: the cuts
+/// of a chamfer by the ball's face are traced, and the trace's sampled arm takes its spans as
+/// the pin does (`Owed::MarchCert`). Under `Proofs::Prove` two of the bore cases (a pocket r 3
+/// at -6, -1, r 6 at -5, -2) prove that trace at about 60 times the sampled arm's cost, which
+/// is the Prove arm's own row (`PF4815`, from `PF4813`); the seam rules these tests port are
+/// decided before the trace, the same in every mode. The checked body is still checked under
+/// `Proofs::Prove`.
 fn beside_cases(
     form: Form,
     beside: Form,
@@ -428,7 +516,8 @@ fn beside_cases(
                 cut,
                 |z| beside.radius_at(z),
             );
-            let v = blended(&part, edges.clone(), blend, i == 0 && j == 0).map(|a| {
+            let checked = i == 0 && j == 0;
+            let v = blended(&part, edges.clone(), blend, Proofs::Sample, checked).map(|a| {
                 if form.cut_in() {
                     before - a
                 } else {
@@ -544,10 +633,16 @@ fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 
 /// The pin's `a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces` (#26082, the
 /// guard #32757 keeps): a square tongue rounded to a rod as thick as it is long, its end
-/// rounded by the rod's radius: half a ball, a quarter from each of the rod's four faces. The
-/// pin builds it; scx refuses the end (`Trace StandsStill`).
+/// rounded by the rod's radius: half a ball. Row PF4803: the ball's rail on the rod lies on
+/// the rod's far arcs, which the blend rides, and the ring of no width between is removed.
+/// The pin splits the half ball in four, a quarter from each rod face. scx first takes out the
+/// rod's four seams (one cylinder: `own_splits`, the pin's `without_splits_at_picks`) and keeps
+/// one as the tube's own seam. The end's four quarter arcs lie on one circle written as two
+/// records an ulp apart (corner minus radius, corner plus radius): row PF4836 keeps all four
+/// apart (`own_splits::circles_held`), so the ball comes in the pin's four quarters whatever
+/// the primitives' order. Before it the equal pairs alone were joined, and the count followed
+/// the order (nine on main before PF4812, eight after it, row PF4827).
 #[test]
-#[ignore = "PF4803: a rod's end rounded by its radius refuses (StandsStill)"]
 fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     let r = 0.85;
     let part = op(
@@ -582,6 +677,75 @@ fn a_rod_tongues_end_rounds_to_a_quarter_ball_from_each_of_its_faces() {
     assert!(report.list.is_empty(), "{:?}", report.list.first());
     let (v, want) = (vol(&b), 4.6 * 6.4 * 3.0 + 2.0 / 3.0 * PI * r * r * r);
     assert!((v - want).abs() < 1e-6, "{v} for {want}");
-    // the flat end is gone, the four rod faces are the ball's quarters
+    // the flat end and the rod's faces are gone: the box's six and the ball's four quarters
     assert_eq!((rod.faces().len(), b.faces().len()), (11, 10));
+}
+
+/// Row PF4836: the same rod built from its primitives in other orders (the union's operands
+/// swapped, the blocks made from their far corners, the asked edges in reverse) ends in the
+/// same four quarters: the joins do not rest on which arc came with which circle record.
+#[test]
+fn a_rod_tongues_quarter_ball_does_not_follow_the_primitives_order() {
+    let r = 0.85;
+    let far = |lo: [f64; 3], hi: [f64; 3]| {
+        let f = Frame::new(
+            Point3::new(hi[0], hi[1], lo[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::block(&f, [0, 1, 2].map(|i| mm(hi[i] - lo[i])), cx))
+            .unwrap()
+            .body
+    };
+    let (tab, tongue) = ([16.5, 5.55, 0.0], [21.1, 11.95, 3.0]);
+    let (lo, hi) = ([17.95, 4.7, 0.9], [19.65, 5.55, 2.6]);
+    let corners = [[19.65, 2.6], [17.95, 2.6], [17.95, 0.9], [19.65, 0.9]];
+    for (swap, turn, reverse) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let (a, b) = if turn {
+            (far(tab, tongue), far(lo, hi))
+        } else {
+            (bx(tab, tongue), bx(lo, hi))
+        };
+        let part = if swap {
+            op(&b, &a, BooleanOp::Union)
+        } else {
+            op(&a, &b, BooleanOp::Union)
+        };
+        let mut sides = edges_where(&part, |p| {
+            p.y > 4.7 - 1e-9
+                && p.y < 5.55 + 1e-9
+                && corners
+                    .iter()
+                    .any(|&[x, z]| (p.x - x).abs() < 1e-9 && (p.z - z).abs() < 1e-9)
+        });
+        let round = |b: &Brep, mut edges: Vec<EdgeId>| {
+            if reverse {
+                edges.reverse();
+            }
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            with_cx(|cx| blend_with(b, &[ask], &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .done
+                .body
+        };
+        sides.sort_unstable();
+        let rod = round(&part, sides);
+        let end = edges_where(&rod, |p| (p.y - 4.7).abs() < 1e-9);
+        let b = round(&rod, end);
+        let case = format!("swap {swap}, turn {turn}, reverse {reverse}");
+        let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "{case}: {:?}", report.list.first());
+        let (v, want) = (vol(&b), 4.6 * 6.4 * 3.0 + 2.0 / 3.0 * PI * r * r * r);
+        assert!((v - want).abs() < 1e-6, "{case}: {v} for {want}");
+        assert_eq!((rod.faces().len(), b.faces().len()), (11, 10), "{case}");
+    }
 }

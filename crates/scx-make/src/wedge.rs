@@ -8,8 +8,9 @@
 //! top on `y = size y` is `top_x x top_z`, each measured from the frame's origin along its
 //! axes. A span past `[0, size]` flares that side outward. The faces are the block's six
 //! rings with coincident corners merged, so a collapsed span drops the top face instead of
-//! carrying an edge of no length; the body is then built by [`polyhedron`], which proves each
-//! ring flat and the whole closed and outward.
+//! carrying an edge of no length; the body is then built by
+//! [`polyhedron`](crate::polyhedron), which proves each ring flat and the whole closed and
+//! outward. Its faces, edges and vertices are made in the pin's order (PF4812).
 //!
 //! **Refused**: a size not finite and above the resolution ([`Refusal::Size`]); spans that
 //! are not finite and ordered, both collapsed (an apex, which is a pyramid), or wider than
@@ -25,7 +26,7 @@ use scx_num::vector3d::Point3;
 
 use crate::Made;
 use crate::error::{self, Dimension, MakeError, Refusal};
-use crate::polyhedron::polyhedron;
+use crate::polyhedron::polyhedron_edged;
 use scx_brep::FaceId;
 
 /// The faces of a [`wedge`] by role.
@@ -41,19 +42,43 @@ pub struct WedgeFaces {
     pub sides: [FaceId; 4],
 }
 
-/// The six rings by corner index, counter-clockwise seen from outside: base, top, then the
-/// sides on `z = 0`, `z = size z`, `x = 0`, `x = size x` (the pin's `face_corners`, each run
-/// the other way: the pin's stitch orients the faces after, [`polyhedron`] takes them
-/// outward as given). Corners
+/// The six rings by corner index, counter-clockwise seen from outside, in the pin's face
+/// order (PF4812, measured by a pin probe on `make_wedge` and SolidCraft's wedge): the sides
+/// on `x = size x` and `x = 0`, the side on `z = 0`, the base, the top, the side on
+/// `z = size z` (the pin's `face_corners`, each run the other way: the pin's stitch orients
+/// the faces after, [`polyhedron`](crate::polyhedron) takes them outward as given). Corners
 /// 0..4 are the base `(0,0)`, `(dx,0)`, `(dx,dz)`, `(0,dz)` in (x, z); 4..8 the top's
 /// `(x0,z0)`, `(x1,z0)`, `(x1,z1)`, `(x0,z1)`.
 const RINGS: [[usize; 4]; 6] = [
+    [5, 6, 2, 1],
+    [3, 7, 4, 0],
+    [4, 5, 1, 0],
     [1, 2, 3, 0],
     [7, 6, 5, 4],
-    [4, 5, 1, 0],
     [6, 7, 3, 2],
-    [3, 7, 4, 0],
-    [5, 6, 2, 1],
+];
+
+/// The role of each of [`RINGS`] in [`WedgeFaces`]: 0 the base, 1 the top, 2..6 the sides on
+/// `z = 0`, `z = size z`, `x = 0` and `x = size x`.
+const ROLE: [usize; 6] = [5, 4, 2, 0, 1, 3];
+
+/// The corners in the order the pin numbers its vertices.
+const CORNER_ORDER: [usize; 8] = [2, 1, 5, 6, 0, 4, 3, 7];
+
+/// The edges in the pin's order and direction, corner to corner.
+const EDGES: [[usize; 2]; 12] = [
+    [2, 1],
+    [5, 1],
+    [6, 5],
+    [2, 6],
+    [0, 4],
+    [3, 0],
+    [7, 3],
+    [4, 7],
+    [1, 0],
+    [5, 4],
+    [3, 2],
+    [6, 7],
 ];
 
 /// The wedge at `frame`: the block `[0, size x] x [0, size y] x [0, size z]` with its face on
@@ -116,10 +141,14 @@ pub fn wedge(
         [x1, dy, z1],
         [x0, dy, z1],
     ];
+    // Placed in the pin's vertex order.
     let mut corners: Vec<Point3> = Vec::with_capacity(8);
     let mut seen: Vec<[f64; 3]> = Vec::with_capacity(8);
     let mut index = [0usize; 8];
-    for (slot, c) in index.iter_mut().zip(local) {
+    for k in CORNER_ORDER {
+        let (Some(&c), Some(slot)) = (local.get(k), index.get_mut(k)) else {
+            return Err(MakeError::Defect(error::Defect::Interval));
+        };
         *slot = if let Some(i) = seen.iter().position(|s| *s == c) {
             i
         } else {
@@ -129,17 +158,20 @@ pub fn wedge(
             seen.len() - 1
         };
     }
+    let at = |i: usize| {
+        index
+            .get(i)
+            .copied()
+            .ok_or(MakeError::Defect(error::Defect::Interval))
+    };
     // Each ring with merged corners dropped where they repeat; a ring of fewer than three
     // (the top across a collapsed span) is no face.
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(6);
     let mut role: Vec<usize> = Vec::with_capacity(6);
-    for (r, ring) in RINGS.iter().enumerate() {
+    for (&r, ring) in ROLE.iter().zip(&RINGS) {
         let mut out: Vec<usize> = Vec::with_capacity(4);
         for &i in ring {
-            let c = index
-                .get(i)
-                .copied()
-                .ok_or(MakeError::Defect(error::Defect::Interval))?;
+            let c = at(i)?;
             if out.last() != Some(&c) {
                 out.push(c);
             }
@@ -152,7 +184,19 @@ pub fn wedge(
             role.push(r);
         }
     }
-    let made = polyhedron(&corners, &rings, cx)?;
+    // The pin's edges in its order, each once: an edge across a collapsed span is gone.
+    let mut edges: Vec<[usize; 2]> = Vec::with_capacity(EDGES.len());
+    for [a, b] in EDGES {
+        let (a, b) = (at(a)?, at(b)?);
+        if a != b
+            && !edges
+                .iter()
+                .any(|&[p, q]| (p, q) == (a, b) || (p, q) == (b, a))
+        {
+            edges.push([a, b]);
+        }
+    }
+    let made = polyhedron_edged(&corners, &rings, &edges, cx)?;
     let face = |r: usize| {
         role.iter()
             .position(|&x| x == r)
