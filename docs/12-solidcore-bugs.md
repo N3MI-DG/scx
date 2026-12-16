@@ -4138,6 +4138,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: pole and apex faces are drawn as `PlanSurface::Revolved` with the angle measured from the face's middle: 5.83e-4 off (PF4705, dc47854d51).
 - Row: none (no scx work; Brett 12-16, pin bugs with no scx work are recorded here only). PF4851 closed.
 - Evidence: research 88, "PF4705 as built (12-16, area-sc948-pole-1)".
+
+### `offset-parted-ball-face-refused`
+
+**Moving a pin's side out until it meets a ring across a narrow face of a ball, so that the ball's face parts into two, is refused by the pin; the moved part exists and is the part made again at the new radius.**
+
+- Input: the pin's #33543 test `a_pin_that_parts_a_ball_face_is_built_right_or_refused`: a pin r 3.94 along +x, 44 long, joined with a ball r 6.63 about (22.71, 2.26, -4.59) and a ring of radii 5.32 and 2.54 about (21.97, 0.37, -6.14); the pin's side offset by 0.15 or 0.2 (Offset Face).
+- Truth: the same three joined with the pin at r 3.94 + d (the side's offset is the cylinder at the new radius): 3495.4382181391 at 0.15, 3545.5504062355 at 0.2. The ball's face between the pin and the ring comes apart into two faces.
+- solidcore (pin 22d4cd3e4c, release probe): refuses, `OffsetRefused { why: LoopsCross { crossing: Unmerged } }`, at 0.15, 0.2, 0.38 and 0.42 (before #33543 it built a body 0.06 mm3 too large there). 0.1 builds.
+- scx: builds 0.15 and 0.2 to the truth within 2e-15, `Solid`, the ball's face in two (`crates/scx-offset/tests/curved_corners.rs`, `a_pin_that_parts_a_ball_face_close_to_its_rim_builds_the_part_made_at_its_new_radius`). 0.38 and 0.42, where a lens runs along more than two stretches, are refused (`TopologyChanges`) as by the pin.
+- Row: none (scx builds it since PF4888).
+- Evidence: research 88, "PF4888 as built (12-16, area-parted-defect-1)".
 - Seen: pin 22d4cd3e4c.
 
 ### `face-on-short-side-merge-bad-gap`

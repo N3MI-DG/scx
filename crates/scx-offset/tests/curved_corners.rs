@@ -263,19 +263,26 @@ fn parted_part(r: f64) -> Brep {
 /// The pin's `a_pin_that_parts_a_ball_face_is_built_right_or_refused`: moved out by 0.15 or
 /// more, the pin's side meets the ring across a narrow face of the ball, whose loop crosses
 /// itself twice. Built right or refused, never a defect; 0.1 builds. The pin refuses from
-/// 0.15 (`LoopsCross`); so does scx at 0.38 and 0.42 (`TopologyChanges`).
+/// 0.15 (`LoopsCross`); scx builds 0.15 and 0.2 (below) and refuses 0.38 and 0.42, where a
+/// lens runs along more than two stretches (`TopologyChanges`).
 #[test]
 fn a_pin_that_parts_a_ball_face_is_built_right_or_refused() {
     parts_a_ball_face(&[0.1, 0.38, 0.42]);
 }
 
-/// The same at 0.15 and 0.2, where scx rebuilds the ball's face round the lens its loop
-/// crosses itself about and the rebuilt face's pcurves wind round the sphere: a defect
-/// (`LocalDefect::Pcurves`, `Winds`), not the pin's refusal.
+/// The same at 0.15 and 0.2, where the ball's face parts into two between the crossings: it
+/// is built, the part made again at its new radius (PF4888). The ball's face holds its south
+/// pole, and its seam runs from the loop to that pole; the rebuilt face once dropped the seam,
+/// left the pole on a face of its own and wound round the sphere (`Pcurves(Winds)`, a defect).
+/// The pin refuses these (`LoopsCross`), beyond the pin (docs/12).
 #[test]
-#[ignore = "PF4853 cause 3: the ball face rebuilt by crossing::itself winds (a defect)"]
-fn a_pin_that_parts_a_ball_face_close_to_its_rim_is_built_right_or_refused() {
-    parts_a_ball_face(&[0.15, 0.2]);
+fn a_pin_that_parts_a_ball_face_close_to_its_rim_builds_the_part_made_at_its_new_radius() {
+    for d in [0.15, 0.2] {
+        let body = parted_part(3.94);
+        let out = moved(&body, &side_faces(&body), d).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        built(&format!("d {d}"), &out, &parted_part(3.94 + d), 1e-9);
+        assert_eq!(out.faces().count(), 6, "d {d}: the ball's face in two");
+    }
 }
 
 /// [`parted_part`] moved out by each of `ds`: built right, or (past 0.1) refused.
