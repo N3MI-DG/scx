@@ -70,23 +70,9 @@ pub(crate) fn add(
         let Some(view) = draft.face(f) else {
             continue;
         };
-        let Surface::Nurbs(net) = view.surface() else {
+        let Some(found) = read(view.surface(), acc, budget, stop)? else {
             continue;
         };
-        let Some(kinds) = structure(net) else {
-            continue;
-        };
-        let (surface, over) = (view.surface().clone(), net.domain());
-        let found = match recognize_kinds(&surface, &over, acc, kinds, budget, stop) {
-            Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r.surface,
-            Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
-            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
-            Ok(_) | Err(_) => continue,
-        };
-        if !kind_kept(kinds, &found) {
-            continue;
-        }
-        let found = at_net_seam(found, net);
         let loops: Vec<Vec<(EdgeId, Sense)>> = view
             .record()
             .loops
@@ -111,6 +97,49 @@ pub(crate) fn add(
         });
     }
     Ok(())
+}
+
+/// The analytic surface a Boolean writes `surface` as ([`add`]): for a NURBS surface whose net
+/// has a plane's, cone's (or cylinder's) or sphere's structure and is that surface over its
+/// whole domain within `res`'s zone, the surface (a cone or cylinder with its seam at the net's
+/// first corner); `None` for any other. A caller that compares a Boolean's result faces with a
+/// NURBS surface it handed in reads that surface as the Boolean wrote it.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+pub fn analytic_reading(
+    surface: &Surface,
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, BooleanError> {
+    let Some(acc) = Accuracy::new(res.zone()) else {
+        return Ok(None);
+    };
+    read(surface, acc, budget, stop)
+}
+
+/// [`analytic_reading`] within `acc`.
+fn read(
+    surface: &Surface,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, BooleanError> {
+    let Surface::Nurbs(net) = surface else {
+        return Ok(None);
+    };
+    let Some(kinds) = structure(net) else {
+        return Ok(None);
+    };
+    let found = match recognize_kinds(surface, &net.domain(), acc, kinds, budget, stop) {
+        Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r.surface,
+        Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+        Ok(_) | Err(_) => return Ok(None),
+    };
+    Ok(kind_kept(kinds, &found).then(|| at_net_seam(found, net)))
 }
 
 /// The kinds `net`'s structure may be, as the pin's recognisers read it before any geometry:

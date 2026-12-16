@@ -96,6 +96,7 @@ mod weld;
 mod wires;
 mod witness;
 
+pub use analytics::analytic_reading;
 pub use boolean::{
     BooleanOp, NoItems, boolean, boolean_proved, boolean_with, combine, combine_with, manifold,
 };
