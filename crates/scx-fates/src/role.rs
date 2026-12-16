@@ -20,7 +20,8 @@ pub enum End {
 }
 
 /// Which face of a wall that one profile segment made. Most segments make one face; a revolved
-/// segment that touches the axis inside itself is cut there into two.
+/// segment that touches the axis inside itself is cut there into two, and a sweep's bend cut
+/// can keep more than two (a segment cut twice on one side of the axis).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Part {
     /// The segment's only face.
@@ -29,6 +30,9 @@ pub enum Part {
     Before,
     /// The face of the part from the cut to the segment's end.
     After,
+    /// Face `k` of a segment cut into more than two, counted from `0` in the order the maker
+    /// names them ([`SegmentFaces::Pieces`]).
+    Piece(u32),
 }
 
 /// The part a face plays. Names are by role, never by position in a body.
@@ -52,7 +56,7 @@ pub enum Role {
 }
 
 /// The faces a revolved profile segment made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SegmentFaces {
     /// None: the segment lies on the axis.
     OnAxis,
@@ -65,6 +69,10 @@ pub enum SegmentFaces {
         /// The part from the touch to the segment's end.
         after: FaceId,
     },
+    /// More than two: a sweep's bend cut that keeps every piece of the segment, in the order
+    /// the maker names them (`revolve::Wall::Pieces`). Each piece is [`Part::Piece`] by its
+    /// place in the list.
+    Pieces(Vec<FaceId>),
 }
 
 /// Why a role could not be added.
@@ -200,14 +208,19 @@ impl Roles {
     fn piece_walls(&mut self, piece: usize, walls: &[Vec<SegmentFaces>]) -> Result<(), RoleError> {
         for (lp, segs) in walls.iter().enumerate() {
             for (segment, s) in segs.iter().enumerate() {
-                match *s {
+                match s {
                     SegmentFaces::OnAxis => {}
                     SegmentFaces::Whole(f) => {
-                        self.insert(f, wall(piece, lp, segment, Part::Whole)?)?;
+                        self.insert(*f, wall(piece, lp, segment, Part::Whole)?)?;
                     }
                     SegmentFaces::Split { before, after } => {
-                        self.insert(before, wall(piece, lp, segment, Part::Before)?)?;
-                        self.insert(after, wall(piece, lp, segment, Part::After)?)?;
+                        self.insert(*before, wall(piece, lp, segment, Part::Before)?)?;
+                        self.insert(*after, wall(piece, lp, segment, Part::After)?)?;
+                    }
+                    SegmentFaces::Pieces(faces) => {
+                        for (k, &f) in faces.iter().enumerate() {
+                            self.insert(f, wall(piece, lp, segment, Part::Piece(num(k)?))?)?;
+                        }
                     }
                 }
             }
