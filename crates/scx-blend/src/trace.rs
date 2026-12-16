@@ -6939,7 +6939,7 @@ const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 /// that edge's accuracy, 2e-8 on the winged plate's (row PF901). What is marked here is only
 /// tried: the closing piece is certified to the tolerance itself ([`Tracer::close`]). A
 /// reading that fails there (no foot) is not taken as tangent: the march decides as before.
-fn tangent_end(
+pub(crate) fn tangent_end(
     body: &Brep,
     e: EdgeId,
     t: f64,

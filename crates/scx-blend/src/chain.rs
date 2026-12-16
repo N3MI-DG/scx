@@ -1253,7 +1253,9 @@ pub(crate) struct Measured {
 /// seam's vertex parts are one rim, and the chamfer's truth is that rim's, so the run is read
 /// at its own middle ([`run_middle`]), not at each link's, which the seam places (docs/12
 /// `chamfer-wedge-at-link-middle`; the pin reads each link at its middle). A run of one link
-/// is read at the link's middle, as before.
+/// is read at the link's middle, as before, and so is each link of a run that ends where its
+/// faces meet tangentially ([`run_vanishes`]): there the links keep their own wedges, as the
+/// pin reads them.
 pub(crate) fn measure_chain(
     body: &Brep,
     chain: &Chain,
@@ -1289,8 +1291,11 @@ pub(crate) fn measure_chain(
             (reading, wedge)
         })
         .collect();
+    // the sine within which a run's end reads as tangent: the zone over the ball's size, as
+    // the trace's vanishing ends read it (the tolerance over the size)
+    let within = body.resolution().zone().mm() / size;
     for run in split_runs(body, chain) {
-        if run.len() < 2 {
+        if run.len() < 2 || run_vanishes(body, links, &run, within, budget, stop) {
             continue;
         }
         let wedge = run_middle(body, links, &run).and_then(|(e, t)| {
@@ -1381,6 +1386,33 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         }
     }
     runs
+}
+
+/// Whether split run `run` (link indices of `links`, in chain order) ends where its faces meet
+/// tangentially ([`crate::trace::tangent_end`]), at its first link's start or its last link's
+/// end (row `PF2971`). Such a run keeps its links' own wedges, as the pin reads them: its
+/// chamfer vanishes at that end, and the pin's tangent bore seam (#20026, the two chamfered
+/// edges of `14283-chamfer-tangent-bore-edges`, split at the run's middle by the cut's seam)
+/// is built and derived from the links' middles; read at the run's middle, its sharpest
+/// point, the offsets do not run out at the tangent end and the march stalls there. A reading
+/// that does not settle (budget, stop) is taken as not tangent: the run is read as any other.
+fn run_vanishes(
+    body: &Brep,
+    links: &[Link],
+    run: &[usize],
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let end = |k: Option<&usize>, last: bool| -> Option<(EdgeId, f64)> {
+        let link = links.get(*k?)?;
+        let (_, [a, b]) = curve_of(body, link.edge()).ok()?;
+        Some((link.edge(), if link.is_forward() == last { b } else { a }))
+    };
+    [end(run.first(), false), end(run.last(), true)]
+        .into_iter()
+        .flatten()
+        .any(|(e, t)| crate::trace::tangent_end(body, e, t, within, budget, stop) == Ok(true))
 }
 
 /// The middle of split run `run` (link indices of `links`, in chain order): the edge it lies

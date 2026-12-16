@@ -521,6 +521,17 @@ fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
         let slack = 1e-9 * want + 2e-12 * before * (1.0 + (d / d0) * (d / d0));
         assert!((v - want).abs() <= slack, "{d}: {v} against {want}");
     }
+    // row PF2971: the z pipe's seam (+x) splits the half ellipse at its middle (10, 0, 10), and
+    // the run's ends are tangent ends, so its links keep their own wedges, read at their
+    // middles, 120 degrees, as the pin reads them: rho = d tan 60, and the half ellipse adds
+    // (2 / 3) r rho² = 20 d² (the pin's 5 / 20 / 80). The seam-free reading, the run's middle
+    // at 90 degrees, would add (20 / 3) d² (docs/12 `chamfer-wedge-at-link-middle`)
+    for &(d, v) in &added {
+        let rho = d * fmath::tan(60_f64.to_radians());
+        let want = 2.0 / 3.0 * r * rho * rho;
+        let slack = 1e-9 * want + 4e-12 * before;
+        assert!((v - want).abs() <= slack, "{d}: {v} against {want}");
+    }
 }
 
 /// The volume and area of a ball of radius 5 about the origin with a bore of radius 2 along z,
