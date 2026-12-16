@@ -132420,3 +132420,39 @@ Built beyond the pin for our own case (12-16 rule). It follows PF4751 (`closed_s
 
 - Tests: `closed_shell_no_cavity.rs` `a_closed_shell_of_a_cone_with_a_variable_rim_round_is_never_the_solid_unchanged` now expects the hollow. It checks the truth volume, two shells, no findings, only crease pairs undecided (twice the input's), the wall at both stations, and the input left unchanged. Also the `scx-blend` unit test `size::tests::a_reversed_law_is_the_mirror_of_the_law`.
 - retries: none. sampled: none new (the crease edges keep the input round's `Sampled { owed: ScxRetry }`). slow-downs: none for bodies without a law round; one scan of the faces per law round offset. pin-shape: none. solidcore bugs: `law-round-closed-shell-invalid`. forgone: offsetting the law pieces in place (`Blend::offset` with a law less the wall). That fails at the crease, because `join::kinds` takes no procedural face that is not a round moved in place, and the crease's section is unresolved. A law round that collapses (a value not above `s0 d`) is still refused rather than left sharp.
+
+
+## PF4845 as built (12-16, area-thicken-knot-1): one cut where a parameter line meets two knots at once
+
+`scx-offset` thickens the hill trimmed on the diagonal `u = 1 - t, v = 1/4 + t/2` (`tests/thicken_off_iso.rs`) by
+taking the rim's image on each layer's net exactly: `scx_nurbs_surface::parameter_line::extract` of the net along the
+line (PF718). The net divides its box `[0, 1] x [0, 0.7500000000000003]`, so its `v` knots sit a few ulps off their even
+values (0.37500000000000017). The line crosses `u = 0.75` at t = 0.25 and that `v` knot at 0.25000000000000033; `extract`
+(a port of the pin's `solidcore_nurbs::parameter_line::extract`, same code) cut at both, leaving a piece 3.3e-16 long
+whose degree-6 Bézier controls are noise. The rim image (edge 6) and the ruled wall on it (face 4, its knots merged from
+the image) carried it, and the Full check found `CurveShape` InnerPoles and `SurfaceFlaw` Crease at 0.25, out and in;
+the tests checked only `Scope::Import`.
+
+- **Fix at the source:** `extract` takes a crossing of the other direction within the two crossings' rounding of the
+  last cut as that cut (`CROSSING_ULPS` = 8 ulps of the larger of the knot and the line's start, through the division;
+  a net's knots carry a few). The cut's uv is the two knots, so each piece is still one polynomial patch; the curve
+  departs from the straight line by the knot's own rounding (here 1.7e-16 in `v`). Crossings of one direction that
+  round together are refused as before.
+- **The pin:** same `extract` code (cuts at every distinct parameter), recorded as `bug:parameter-line-knot-meeting-sliver`
+  (Suspected, by reading). The pin's thicken does not reach it on this sheet: it fits the rim's image (80 dyadic knots).
+  Pin 45f4a1dfd5 on the same sheet (written as STEP from scx): check All valid, volumes 26.1890721050 (out) and
+  25.0585260437 (in); scx 26.1890699067 and 25.0585238346 (2.2e-6 apart: the net's aim and the pin's fit; both within
+  the tests' Steiner bound 6e-5).
+- **Result:** diagonal out and in are Full-clean, with no undecided item either (the face-1/face-4 `SsiRefused` the
+  row's handoff listed also went: it was the sliver). Spline and plane sheets unchanged (one or two `SsiRefused` each,
+  owed under Sample by PF4322). Check work on the diagonal: 765291 -> 596930 (out), 787365 -> 507612 (in).
+- **Tests:** `thicken_off_iso`'s three tests now check `Scope::Full` (Solid, no finding, only `SsiRefused` undecided)
+  and that no edge curve or face net has a span under 64 ulps; unit test
+  `parameter_line::a_line_through_a_knot_meeting_is_cut_once_there` (a knot of each direction meeting on the line, the
+  `v` knot 3 ulps off: one cut, the curve on the surface to 1e-13).
+- **Cost** (instructions:u, one pinned core, best of 3; scx from the test profile with debug assertions on): scx both
+  thickens of the diagonal together 0.813G (875.36M probe minus 62.34M sheet-only); pin 13.735G (out) + 14.333G (in),
+  load-only run subtracted. The change adds one comparison per knot crossing.
+
+retries: none. slow-downs: none (one comparison per crossing). sampled: none. solidcore bugs: parameter-line-knot-meeting-sliver
+(Suspected, by reading; not reached by the pin's thicken). pin-shape: none. forgone: none.
