@@ -278,9 +278,9 @@ pub fn sweep(
             }
             (None, _) => match &p.curve {
                 Curve::Parabola(_) | Curve::Hyperbola(_) => {
-                    nurbs_piece(&open_conic_form(p, i)?, d, reach, i, &mut out)?;
+                    nurbs_piece(&open_conic_form(p, i)?, d, reach, res, i, &mut out)?;
                 }
-                Curve::Nurbs(_) => nurbs_piece(p, d, reach, i, &mut out)?,
+                Curve::Nurbs(_) => nurbs_piece(p, d, reach, res, i, &mut out)?,
                 _ => extruded(p, d, reach, i, &mut out)?,
             },
         }
@@ -527,6 +527,7 @@ fn nurbs_piece(
     p: &Piece,
     dir: Vec3,
     reach: &Extent3d,
+    res: Resolution,
     i: usize,
     out: &mut Vec<Swept>,
 ) -> Result<(), SweepError> {
@@ -545,7 +546,7 @@ fn nurbs_piece(
         }
     };
     match flat_across(&form, dir, i)? {
-        Some(w) => fold_strips(&form, w, dir, i, out),
+        Some(w) => fold_strips(&form, w, dir, res, i, out),
         None => extruded(p, dir, reach, i, out),
     }
 }
@@ -614,7 +615,9 @@ fn flat_across(net: &NurbsCurve<3>, dir: Vec3, i: usize) -> Result<Option<Vec3>,
 /// too; each part sweeps its chord's strip, front and all. A piece whose run across is within
 /// a billionth of its size (plus a unit) of none, the no-area band [`flat_strips`] uses, is
 /// left out of the parts and joins the next that runs its way; one between pieces running
-/// opposite ways ends the part before it.
+/// opposite ways ends the part before it. An end part that runs across no more than the zone
+/// of `res` and no more than its neighbour past the same fold is left out, as in
+/// [`flat_strips`] (PF2810): its band lies inside the neighbour's.
 ///
 /// # Errors
 ///
@@ -626,6 +629,7 @@ fn fold_strips(
     net: &NurbsCurve<3>,
     w: Vec3,
     dir: Vec3,
+    res: Resolution,
     i: usize,
     out: &mut Vec<Swept>,
 ) -> Result<(), SweepError> {
@@ -683,14 +687,8 @@ fn fold_strips(
             Err(SweepRefusal::NotFinite(i).into())
         }
     };
-    // The open part: its start, its end and which way it runs across.
-    let mut part: Option<(f64, f64, bool)> = None;
-    let mut any = false;
-    let mut close = |from: f64, to: f64, out: &mut Vec<Swept>| -> Result<(), SweepError> {
-        out.push(line_strip(point(from)?, point(to)?, dir).ok_or(SweepRefusal::AlongSweep(i))?);
-        any = true;
-        Ok(())
-    };
+    // The parts, each with its start, its end and which way it runs across.
+    let mut parts: Vec<(f64, f64, bool)> = Vec::new();
     for ends in cuts.windows(2) {
         let [from, to] = *ends else { continue };
         if to <= from {
@@ -702,23 +700,35 @@ fn fold_strips(
             continue;
         }
         let up = across > 0.0;
-        part = match part {
-            Some((start, _, way)) if way == up => Some((start, to, way)),
-            Some((start, end, _)) => {
-                close(start, end, out)?;
-                Some((from, to, up))
-            }
-            None => Some((from, to, up)),
-        };
+        match parts.last_mut() {
+            Some((_, end, way)) if *way == up => *end = to,
+            _ => parts.push((from, to, up)),
+        }
     }
-    if let Some((start, end, _)) = part {
-        close(start, end, out)?;
+    // Each part's run across: `g` is monotone on it.
+    let mut runs: Vec<(Point3, Point3, f64)> = Vec::with_capacity(parts.len());
+    for (from, to, _) in &parts {
+        let (s, e) = (point(*from)?, point(*to)?);
+        runs.push((s, e, (e - s).dot(w).abs()));
     }
-    if any {
-        Ok(())
-    } else {
-        Err(SweepRefusal::AlongSweep(i).into())
+    // A thin end part inside its neighbour's band is left out (PF2810, as `flat_strips`).
+    let zone = res.zone().mm();
+    let thin_inside = |r: Option<&(Point3, Point3, f64)>, n: Option<&(Point3, Point3, f64)>| {
+        r.zip(n).is_some_and(|(r, n)| r.2 <= zone && r.2 <= n.2)
+    };
+    if thin_inside(runs.first(), runs.get(1)) {
+        runs.remove(0);
     }
+    if thin_inside(runs.last(), runs.iter().rev().nth(1)) {
+        runs.pop();
+    }
+    if runs.is_empty() {
+        return Err(SweepRefusal::AlongSweep(i).into());
+    }
+    for (s, e, _) in runs {
+        out.push(line_strip(s, e, dir).ok_or(SweepRefusal::AlongSweep(i))?);
+    }
+    Ok(())
 }
 
 /// A turn and the rounding the pin allows past it.

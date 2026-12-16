@@ -1025,9 +1025,21 @@ fn the_nurbs_plane_route_is_the_flat_bound() {
             [(-5.0, 10.0), (70.0, 25.0), (-30.0, 30.0), (45.0, 35.0)].map(|(x, z)| p(x, e * z, z));
         spline(3, &pts)
     };
-    let s = sweep(std::slice::from_ref(&tilted(1e-17)), UnitVec3::Z, &reach, RES).unwrap();
+    let s = sweep(
+        std::slice::from_ref(&tilted(1e-17)),
+        UnitVec3::Z,
+        &reach,
+        RES,
+    )
+    .unwrap();
     assert_eq!(planes(&s).len(), s.len(), "{s:?}");
-    let s = sweep(std::slice::from_ref(&tilted(1e-12)), UnitVec3::Z, &reach, RES).unwrap();
+    let s = sweep(
+        std::slice::from_ref(&tilted(1e-12)),
+        UnitVec3::Z,
+        &reach,
+        RES,
+    )
+    .unwrap();
     assert!(
         s.iter()
             .any(|w| matches!(w.surface, Surface::Procedural(_))),
@@ -1050,4 +1062,37 @@ fn a_nurbs_along_the_sweep_is_refused() {
         sweep(&chain, UnitVec3::Z, &reach, RES),
         Err(SweepError::Refused(SweepRefusal::AlongSweep(1)))
     );
+}
+
+/// PF2810 for a NURBS: the rational form of an arc of radius 10 run 1e-3 radians past a fold
+/// sweeps as the arc does. Its last part runs `10 (1 - cos 1e-3)`, under the zone, inside the
+/// band of the part before the fold: it is left out, two strips as the arc's.
+#[test]
+fn a_flat_spline_a_hair_past_a_fold_drops_the_thin_end() {
+    let a = arc(
+        Point3::ORIGIN,
+        Vec3::Z,
+        Vec3::X,
+        10.0,
+        Sense::Forward,
+        -PI / 2.0,
+        PI + 1e-3,
+    );
+    let form = a.curve.nurbs_over(a.span).unwrap();
+    let n = Piece {
+        span: form.domain(),
+        curve: Curve::Nurbs(Arc::new(form)),
+    };
+    let reach = boxed(p(-11.0, -11.0, -1.0), p(11.0, 11.0, 1.0));
+    let by_arc = sweep(std::slice::from_ref(&a), UnitVec3::Y, &reach, RES).unwrap();
+    let by_form = sweep(std::slice::from_ref(&n), UnitVec3::Y, &reach, RES).unwrap();
+    assert_eq!(by_arc.len(), 2, "{by_arc:?}");
+    assert_eq!(by_form.len(), 2, "{by_form:?}");
+    for (x, y) in by_arc.iter().zip(&by_form) {
+        let ((o1, n1, _), (o2, n2, _)) = (strip_axes(x), strip_axes(y));
+        assert!(
+            o1.distance(o2) < 1e-9 && (n1 - n2).length() < 1e-12,
+            "{x:?} {y:?}"
+        );
+    }
 }
