@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::{Span, extrude_drawn, extrude_joined};
+use scx_make::{Span, extrude_drawn, extrude_drawn_arcs_joined, extrude_joined};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -164,6 +164,56 @@ fn an_outward_lobe_extrudes_to_a_cylinder_touching_the_prism_along_one_line() {
     let (_, faces, v) = extruded_drawn(&back, 7.0);
     assert_eq!(faces, 9);
     assert!(rel(v, 7.0 * (100.0 + PI * 18.0)) < 1e-9, "{v}");
+}
+
+/// [`square_with_lobe`] with its bottom side bulging down as two arcs of the circle about
+/// (5, 5) through (0, 0) and (10, 0), split at its lowest point.
+fn bulged_square_with_lobe() -> Vec<Segment> {
+    let (c, low) = (p(5.0, 5.0), p(5.0, 5.0 - 50f64.sqrt()));
+    let mut segs = square_with_lobe();
+    segs.splice(
+        0..1,
+        [
+            Segment::arc(c, p(0.0, 0.0), low, Sense::Forward),
+            Segment::arc(c, low, p(10.0, 0.0), Sense::Forward),
+        ],
+    );
+    segs
+}
+
+#[test]
+fn a_lobed_profile_extruded_with_its_arcs_joined_sweeps_one_wall_per_circle_run() {
+    // SolidCraft's straight extrusion joins the circle runs of its whole profile, lobes
+    // included (`smlib_extrude`'s `join_circle_runs`, #18538): the bulge's two arcs are one
+    // cylinder wall. As given (`extrude_drawn`, the pin's `sweep::extrude`), two.
+    let res = Document::default().resolution();
+    let drawn = Region::drawn(bulged_square_with_lobe(), Vec::new(), res).unwrap();
+    assert_eq!(drawn.lobes().len(), 1);
+    let doc = Document::default();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(7.0));
+    let made =
+        extrude_drawn_arcs_joined(&drawn, &plain(), span, &mut PlainCx::new().cx(&doc)).unwrap();
+    let ws = &made.faces.region.walls[0];
+    let bulge: Vec<_> = (0..ws.len())
+        .filter(|&i| {
+            drawn
+                .given(scx_planar::SegmentRef {
+                    in_loop: scx_planar::LoopId::Outer,
+                    segment: i,
+                })
+                .is_some_and(|g| g.segment <= 1)
+        })
+        .collect();
+    assert_eq!(bulge.len(), 2);
+    assert_eq!(ws[bulge[0]], ws[bulge[1]]);
+    let (_, faces, v) = measured(made.body);
+    // the bulge's wall, three sides and the disc's wall, and two caps for each component
+    assert_eq!(faces, 9);
+    let want = 7.0 * (100.0 + 25.0 * (PI / 2.0 - 1.0) + PI * 18.0);
+    assert!(rel(v, want) < 1e-9, "{v} vs {want}");
+    let (_, faces, v) = extruded_drawn(&drawn, 7.0);
+    assert_eq!(faces, 10);
+    assert!(rel(v, want) < 1e-9, "{v} vs {want}");
 }
 
 #[test]
