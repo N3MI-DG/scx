@@ -4464,9 +4464,9 @@ struct Turn {
 }
 
 /// The turn at `vertex` with `fd` the deeper round, run on to the side face of `fs`, whose
-/// side rail stops on it from its end `k`. `None` where that face is no plane or quadric, a
-/// plane's cut has no closed form ([`side_cut`]) and the round is no torus (a torus's cut by
-/// a plane, and any cut by a quadric, is marched, [`Cut::Marched`]), the rail misses the
+/// side rail stops on it from its end `k`. `None` where a plane's cut has no closed form
+/// ([`side_cut`]) and the round is no torus (a torus's cut by a plane, and any cut by a
+/// curved side face, is marched, [`Cut::Marched`]), the rail misses the
 /// round, or it would end past one of the round's own rails by more than `reach`
 /// ([`between_rails`]).
 #[allow(clippy::too_many_arguments)]
@@ -4490,17 +4490,16 @@ fn runs_on(
     let Some(round) = fd.exact.as_ref() else {
         return Ok(None);
     };
-    // a plane side face cuts a cylinder in closed form, a torus where it holds the axis; a
-    // curved one (a quadric whose rail the shallower round's side rail is) has none, and is
-    // marched as the pin marches every side face (`calc_fillet_int_side_face`)
+    // a plane side face cuts a cylinder in closed form, a torus where it holds the axis; any
+    // curved one (a quadric, a torus wall, row PF4741, or a spline) has none, and is marched
+    // as the pin marches every side face (`calc_fillet_int_side_face`)
     let cut = match side {
         Surface::Plane(plane) => match (side_cut(round, plane, vertex, res.zone().mm()), round) {
             (Some(c), _) => Cut::Closed(c),
             (None, ExactRound::Torus(_)) => Cut::Marched,
             (None, _) => return Ok(None),
         },
-        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => Cut::Marched,
-        _ => return Ok(None),
+        _ => Cut::Marched,
     };
     let Some((ts, once)) = rail_stops(s1, k, fd, round, &cut, res, budget, stop)? else {
         return Ok(None);
@@ -4550,7 +4549,7 @@ fn runs_on(
 /// # Errors
 ///
 /// [`CornerError::Apart`] where neither round is the deeper by more than `reach`, the
-/// shallower one's side face is no plane or cuts the deeper one, no torus, in no closed form
+/// shallower one's side face is a plane that cuts the deeper one, no torus, in no closed form
 /// ([`side_cut`]), the torus's march finds no cut, a rail misses the other round or the side
 /// face, the shallower rail would end past a rail of the deeper round ([`between_rails`]), or
 /// the shared rails do not cross; [`CornerError::Trace`] where neither the march nor the
