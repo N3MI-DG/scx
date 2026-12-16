@@ -83,9 +83,7 @@ struct Near {
 /// faces `fa` of `a` and `fb` of `b` (seeds on other faces are not read).
 pub(super) fn nearest(
     licence: &Licence<'_>,
-    (a, fa): (&Brep, &[FaceId]),
-    (b, fb): (&Brep, &[FaceId]),
-    seeds: &Seeds<'_>,
+    (a, fa, b, fb, seeds): (&Brep, &[FaceId], &Brep, &[FaceId], &Seeds<'_>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<BoundaryGap>, ContactError> {

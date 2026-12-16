@@ -384,9 +384,7 @@ pub fn faces_nearest(
         budget,
         (a, faces_a, b, faces_b, seeds),
         |budget, (a, fa, b, fb, _)| faces_contact(a, fa, b, fb, aim, budget, stop),
-        |budget, licence, (a, fa, b, fb, seeds)| {
-            sampled::nearest(licence, (a, fa), (b, fb), seeds, budget, stop)
-        },
+        |budget, licence, asked| sampled::nearest(licence, asked, budget, stop),
     )
 }
 
