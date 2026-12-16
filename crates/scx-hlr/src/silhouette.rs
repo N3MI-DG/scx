@@ -235,6 +235,20 @@ pub(crate) fn of_body(
     stop: &Stop,
     trace: &dyn Trace,
 ) -> Result<Silhouettes, HlrError> {
+    of_body_omitting(faces, view, &|_| false, budget, stop, trace)
+}
+
+/// [`of_body`] for a drawing that leaves the edges `omitted` names out: a freeform face's
+/// silhouette along such an edge is its own curve, not the edge (the pin: an omitted edge
+/// does not cover a coincident line, solidcore hlr `Prepared::omit_edges`).
+pub(crate) fn of_body_omitting(
+    faces: &mut Faces<'_>,
+    view: &View,
+    omitted: &dyn Fn(EdgeId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+    trace: &dyn Trace,
+) -> Result<Silhouettes, HlrError> {
     trace.event(Event::Phase("hlr.silhouettes"));
     let body = faces.body();
     let total = body.faces().len() as u64;
@@ -252,6 +266,7 @@ pub(crate) fn of_body(
                 Err(Why::Freeform) => Run {
                     face,
                     res: body.resolution(),
+                    omitted,
                     budget,
                     stop,
                 }
@@ -260,6 +275,7 @@ pub(crate) fn of_body(
                 Ok(state) => Run {
                     face,
                     res: body.resolution(),
+                    omitted,
                     budget,
                     stop,
                 }
@@ -384,6 +400,8 @@ fn spline_locate(c: &NurbsCurve<3>, p: Point3) -> (f64, f64) {
 pub(crate) struct Run<'a, 'b> {
     pub(crate) face: Face<'a>,
     pub(crate) res: Resolution,
+    /// The edges the drawing leaves out ([`of_body_omitting`]).
+    pub(crate) omitted: &'b dyn Fn(EdgeId) -> bool,
     pub(crate) budget: &'b mut Budget,
     pub(crate) stop: &'b Stop,
 }

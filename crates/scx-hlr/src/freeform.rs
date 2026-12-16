@@ -94,7 +94,7 @@ use std::sync::Arc;
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Poly3};
 use scx_brep::{EdgeId, UvSide};
-use scx_curve::Curve2;
+use scx_curve::{Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -1090,17 +1090,31 @@ impl Run<'_, '_> {
         // A run along the rim is the face's own edge, drawn anyway, only where the rim is
         // proved to be that edge (module docs, rim runs).
         let floor = tol.recognition().length().mm() / 64.0;
-        if !traced
-            .rims
-            .iter()
-            .all(|r| rim_is_drawn_edge(face, &over, r, floor))
-        {
-            return Ok(Err(Why::Refused(Refusal::AlongEdge)));
+        let mut along_omitted = Vec::new();
+        for r in &traced.rims {
+            match rim_is_drawn_edge(face, &over, r, floor, self.omitted) {
+                Some(mut omitted) => along_omitted.append(&mut omitted),
+                None => return Ok(Err(Why::Refused(Refusal::AlongEdge))),
+            }
         }
         let traced = traced.curves;
         let bounds = boundary(face);
         let d = view.d().as_vec();
-        let mut out = Vec::with_capacity(traced.len());
+        let mut out = Vec::with_capacity(traced.len() + along_omitted.len());
+        // A run along an edge the drawing leaves out is the face's own silhouette there, drawn
+        // along the edge's line (the pin: an omitted edge covers no coincident line,
+        // solidcore hlr `Prepared::omit_edges`), within a quarter of the accuracy of it (module
+        // docs, rim runs).
+        let deviation = Length::from_mm(tol.recognition().length().mm() / 4.0);
+        for (line, on) in along_omitted {
+            out.push(Silhouette {
+                face: id,
+                accuracy: Exactness::Traced { deviation },
+                curve: SilhouetteCurve::Line(line),
+                on_face: OnFace::Proved(vec![on]),
+                meets: Vec::new(),
+            });
+        }
         for t in traced {
             let (on_face, meets) = self.trim_uv(t.uv(), t.range(), t.closed(), &bounds, d)?;
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
@@ -1651,8 +1665,21 @@ fn add_meet(meets: &mut Vec<EdgeMeet>, edge: EdgeId, at: Option<f64>, span: Exte
 /// of the trace) of the edge, within a quarter of the accuracy: the silhouette there is
 /// drawn as the edge, so
 /// it adds no curve. Otherwise (the face's region leaves its box's rim there, or the edge
-/// is not drawn: a seam, or between two faces of one surface) it is refused as before.
-fn rim_is_drawn_edge(face: scx_brep::Face<'_>, over: &Extent2d, r: &ZeroRim, floor: f64) -> bool {
+/// is not drawn: a seam, or between two faces of one surface) it is refused as before:
+/// `None`.
+///
+/// A covering edge the drawing leaves out (`omitted`) draws nothing, so the silhouette
+/// along it is the face's own: each such straight edge is returned with the part of its
+/// line the span covers (a line pcurve maps the span's ends onto the edge's interval; a
+/// curved pcurve must lie wholly in the span, else `None`). A curved omitted edge is
+/// refused as an undrawn one.
+fn rim_is_drawn_edge(
+    face: scx_brep::Face<'_>,
+    over: &Extent2d,
+    r: &ZeroRim,
+    floor: f64,
+    omitted: &dyn Fn(EdgeId) -> bool,
+) -> Option<Vec<(Line, Extent1d)>> {
     use scx_num::interval::Ivl;
     let fixed = r.side.fixed_on(over);
     let u = r.side.is_u();
@@ -1667,6 +1694,7 @@ fn rim_is_drawn_edge(face: scx_brep::Face<'_>, over: &Extent2d, r: &ZeroRim, flo
         *count.entry(w.edge().id()).or_insert(0) += 1;
     }
     let mut covered: Vec<(f64, f64)> = Vec::new();
+    let mut omitted_runs: Vec<(Line, Extent1d)> = Vec::new();
     for w in face.uses() {
         let edge = w.edge();
         if count.get(&edge.id()) != Some(&1) {
@@ -1701,6 +1729,13 @@ fn rim_is_drawn_edge(face: scx_brep::Face<'_>, over: &Extent2d, r: &ZeroRim, flo
                 along(curve.point(interval.min())),
                 along(curve.point(interval.max())),
             );
+            if omitted(edge.id()) {
+                match omitted_run(edge, curve, *interval, (a, b), r.along) {
+                    OmittedRun::On(line, on) => omitted_runs.push((line, on)),
+                    OmittedRun::Off => {}
+                    OmittedRun::Unread => return None,
+                }
+            }
             covered.push((a.min(b), a.max(b)));
         }
     }
@@ -1708,11 +1743,58 @@ fn rim_is_drawn_edge(face: scx_brep::Face<'_>, over: &Extent2d, r: &ZeroRim, flo
     let mut reach = r.along.min();
     for (a, b) in covered {
         if a > reach && !small(a - reach, speed_along) {
-            return false;
+            return None;
         }
         reach = reach.max(b);
     }
-    reach >= r.along.max() || small(r.along.max() - reach, speed_along)
+    (reach >= r.along.max() || small(r.along.max() - reach, speed_along)).then_some(omitted_runs)
+}
+
+/// What a rim span holds of an omitted edge ([`omitted_run`]).
+enum OmittedRun {
+    /// The part of the edge's line the span covers, over the edge's parameter.
+    On(Line, Extent1d),
+    /// The span misses the edge.
+    Off,
+    /// It cannot be told: a curved edge, or a curved pcurve the span does not hold whole.
+    Unread,
+}
+
+/// The part of the omitted straight edge `edge` a rim span `span` (along the rim) covers,
+/// its pcurve running from `ends.0` to `ends.1` along the rim over `interval`.
+fn omitted_run(
+    edge: scx_brep::Edge<'_>,
+    pcurve: &Curve2,
+    interval: Extent1d,
+    ends: (f64, f64),
+    span: Extent1d,
+) -> OmittedRun {
+    let scx_brep::EdgeShape::Curve {
+        curve: scx_curve::Curve::Line(line),
+        interval: whole,
+    } = edge.shape()
+    else {
+        return OmittedRun::Unread;
+    };
+    let (a, b) = ends;
+    let (t0, t1) = if matches!(pcurve, Curve2::Line(_)) && a != b {
+        // along the rim linearly in the pcurve's parameter, which is the edge's
+        let at = |x: f64| interval.min() + (x - a) / (b - a) * (interval.max() - interval.min());
+        let (p, q) = (
+            at(span.min().clamp(a.min(b), a.max(b))),
+            at(span.max().clamp(a.min(b), a.max(b))),
+        );
+        (p.min(q), p.max(q))
+    } else if span.min() <= a.min(b) && span.max() >= a.max(b) {
+        (interval.min(), interval.max())
+    } else {
+        return OmittedRun::Unread;
+    };
+    let (t0, t1) = (t0.max(whole.min()), t1.min(whole.max()));
+    match Extent1d::new(t0, t1) {
+        Some(on) if t1 > t0 => OmittedRun::On(*line, on),
+        _ => OmittedRun::Off,
+    }
 }
 
 /// The face's boundary in uv: each pcurve of an edge it uses once, as segments when a line
