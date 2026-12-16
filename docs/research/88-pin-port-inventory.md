@@ -130914,15 +130914,15 @@ curve (it alternated, leaving runs of the two curves that did not meet: Intersec
 | fillets | 2054 | 960 | 937 | 122 | 28 | 4 | 3 | 22 |
 | booleans | 1700 | 1335 | 318 | 26 | 15 | 5 | 1 | 355 (354 more faces) |
 
-Clusters, one row each:
+Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and the pin likely has the same gaps):
 - blend refusals on NURBS supports: BL45f trace_at_seam 217 (PF4775), BL16 unrolled 108 (PF4776), BL7n 65 (PF4777), trace certification 137 (PF4778), assembly (`blend_*`) about 240 (PF4779), `geom_*` 60 (PF4780);
 - rig asks/sizing that read kinds 105 (PF4781);
 - check: SsiRefused left on twin results 108 (PF4782), other Full findings about 40 (PF4783);
 - Boolean: imprint_loops 171 (PF4784), thin_wall/thinner_than_resolution 52 (PF4785), nurbs/classify_seeds/ssi_pair/no_exact_pcurve/non_manifold 80 (PF4786);
 - the Boolean merge does not join a net with the analytic it equals: 354 results gain faces (PF4713's class), 14 of them also differ in area (PF4787);
-- volume/area differs 29 (PF4788, P). Checked against truth: in pt-e3278b7c7aa5cf53#0 (the pin test `a_ball_with_its_poles_on_a_cylinders_seam_or_on_a_faces_edge_is_cut`: a ball at (50, 0, 20) cut from a cylinder r50 h40), the base's 313717.06 is the closed form (the cylinder less the ball's part inside it), and the twin's 314159.27 = pi 2500 40 is the whole cylinder (faces 4->3). The twin's cut is silently lost;
+- volume/area differs 29 (PF4788). Checked against truth: in pt-e3278b7c7aa5cf53#0 (the pin test `a_ball_with_its_poles_on_a_cylinders_seam_or_on_a_faces_edge_is_cut`: a ball at (50, 0, 20) cut from a cylinder r50 h40), the base's 313717.06 is the closed form (the cylinder less the ball's part inside it), and the twin's 314159.27 = pi 2500 40 is the whole cylinder (faces 4->3). The twin's cut is silently lost. So the analytic path is right there and the twin is the wrong one (PF4792 was split out for the analytic path);
 - twin maker `unmade` 9 (PF4789, fixed here, below);
-- cost: 4 stopped, 15 Boolean twins out of budget (PF4790, Q).
+- cost: 4 stopped, 15 Boolean twins out of budget (PF4790).
 
 **PF4789 (twin maker).** The 9 `unmade` calls came from the twin maker's own cut of a periodic direction to one period from the box start. A face whose loops run past the turn (a cone's full turn ending a rounding past the domain; a pipe's face with loops either side of the seam) had those loops cut off the image, and finishing the twin then failed ("leaves the surface's domain", or an edge ending 2.8 to 12.7 mm off its vertex). A periodic direction is now left uncut: the kind's `to_nurbs` takes a box within its turn's slack (PF3011), and a box it refuses as more than one turn (`OutsideDomain` along a periodic axis) keeps its face, listed as `Kept::PastTurn`. Unit test `twin::tests::a_box_past_one_turn_is_kept_not_cut`.
 
