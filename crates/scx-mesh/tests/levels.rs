@@ -483,3 +483,40 @@ fn a_cubes_corners_keep_their_faces_axis_normals() {
     assert_eq!(lit.triangles.len(), 12);
     assert_eq!(lit.normals, want);
 }
+
+/// PF4708 (SolidCraft [210] `a_level_of_a_smooth_mesh_is_lit_smoothly`): the levels of a
+/// smooth sphere (radius 50, 40 by 80 quads: 6400 triangles as SolidCraft counts them, its
+/// degenerate pole ones left out before the weld) at SolidCraft's targets (a quarter, a
+/// sixteenth and a sixty-fourth of 6400) and precision (a thousandth of its box's diagonal)
+/// each state their deviation and are lit smoothly: every corner's normal within about 25
+/// degrees of the sphere's (`along > 0.9`). The pin's levels of the same mesh: 1600, 400 and
+/// 100 triangles, least `along` 0.9989, 0.9972 and 0.9769.
+#[test]
+fn every_level_of_a_smooth_sphere_is_lit_smoothly() {
+    let m = mesh(&sphere(50.0, 40));
+    let targets = [1600, 400, 100];
+    let size = (3.0f64).sqrt() * 100.0;
+    let made = levels(
+        &m,
+        &targets,
+        Report::Deviation {
+            within: Length::from_mm(size * 1e-3),
+        },
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!made.is_empty());
+    for level in &made {
+        let error = level.deviation.expect("a deviation").mm();
+        let lit = level.smoothed();
+        for (p, n) in lit.positions.iter().zip(&lit.normals) {
+            let along = n.dot(p.to_vec()) / p.to_vec().length();
+            assert!(
+                along > 0.9,
+                "{} triangles, error {error}: a corner at {p:?} is lit by {n:?}",
+                level.mesh.triangles().len()
+            );
+        }
+    }
+}

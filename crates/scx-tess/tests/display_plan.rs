@@ -784,3 +784,28 @@ fn closest(p: Point3, [a, b, c]: [Point3; 3]) -> Point3 {
     let den = va + vb + vc;
     a + ab * (vb / den) + ac * (vc / den)
 }
+
+/// PF4707 (SolidCraft [211] `a_moved_sphere_shows_in_wireframe`): a display mesh draws no
+/// collapsed edge. A sphere's poles are collapsed edges in its topology; the plan's only
+/// polyline is the seam's, pole to pole, as the pin's (r 8: one polyline, the seam). The
+/// certified mesh keeps each pole as its vertex twice.
+#[test]
+fn a_spheres_display_mesh_draws_its_seam_alone() {
+    let body = sphere(&at(), mm(8.0), &Document::default()).unwrap().body;
+    let collapsed = body
+        .edges()
+        .filter(|e| !matches!(e.shape(), scx_brep::EdgeShape::Curve { .. }))
+        .count();
+    assert_eq!(collapsed, 2);
+    let p = display(&body, 0.016);
+    let m = p.mesh();
+    assert_eq!(m.edges.len(), 1, "{:?}", m.edges);
+    let seam = &m.edges[0];
+    assert!(seam.points.len() > 2);
+    assert_ne!(seam.points.first(), seam.points.last());
+    let drawn = p.edges().iter().filter(|e| e.len() > 1).count();
+    assert_eq!(drawn, 1);
+    let whole =
+        scx_tess::tessellate(&body, &spec(0.016), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(whole.edges.len(), 3);
+}

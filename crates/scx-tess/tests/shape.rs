@@ -59,9 +59,17 @@ fn shaped(chord: f64, angle: f64) -> TessSpec {
     spec(chord).with_min_angle(angle).unwrap()
 }
 
+/// `mesh` as the display family draws it: a collapsed edge (its vertex twice) has no
+/// polyline there (PF4707), so a certified mesh compares with a plan without them.
+fn drawn(mut mesh: Mesh) -> Mesh {
+    mesh.edges
+        .retain(|line| !line.points.windows(2).all(|w| w[0] == w[1]));
+    mesh
+}
+
 fn planned(body: &Brep, s: &TessSpec) -> (Mesh, PlanStats) {
     let (mesh, stats) = plan(body, s, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let whole = tessellate(body, s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let whole = drawn(tessellate(body, s, &mut Budget::unlimited(), &Stop::new()).unwrap());
     assert_eq!(
         mesh, whole,
         "a plan with nothing left out is tessellate's mesh"
