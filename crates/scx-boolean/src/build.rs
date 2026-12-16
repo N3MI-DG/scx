@@ -4378,6 +4378,19 @@ fn shells(
             set.join(f.face, g.face);
         }
     }
+    // An operand face crossing an edge it meets on two fins keeps its pieces one shell across
+    // the edge's pieces, as in the pin (PF4675, [`crate::imprint::own_contacts`]).
+    for &e in &m.own_contacts {
+        let Some(view) = m.draft.edge(e) else {
+            continue;
+        };
+        let mut faces = view.fins().map(|fin| fin.face).filter(|f| live.contains(f));
+        if let Some(first) = faces.next() {
+            for f in faces {
+                set.join(first, f);
+            }
+        }
+    }
     let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &f in &live {
         comps.entry(set.root(f)).or_default().push(f);

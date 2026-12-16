@@ -130999,3 +130999,35 @@ Clusters, one row each (Brett 12-16: all tier L; NURBS parity is for later, and 
 PF4713's own case (scx-blend's roll_end_off_face) and PF4570's (an offset) are not in these corpora, so the pass cannot show them.
 
 - retries: none. slow-downs: none in the kernel; CI adds the opt-in `form-twin` job (10 runners, at most about 9 min wall) and `difftest` is unchanged. sampled: none. solidcore bugs: none. pin-shape: none. forgone: none.
+
+
+## PF4675 as built (12-16, area-sc911-trough-1)
+
+SolidCraft sc-911 G12 [66] `a_box_filling_a_trough_that_touches_the_bottom_cuts_and_intersects`: the cradle (a block less a
+trough of radius 100 touching the floor along `x = 109`, its two sides joined by an end plate) intersected with the box
+`[20, 198] x [20, 70] x [0, 25]` came back as two lumps touching along the line (an edge of four fins, D5); the adapter
+splits a cut or intersect into one body per lump past the target's count, so two bodies. The pin gives one region in one
+shell (pin probe through kernel-solidcore: `cradle & box` and `box & cradle` 1 region; `cradle - box` 2 regions, the
+sides before `y` 20 one; the block less the trough, and that intersected with the box, 2 regions with an Edge contact).
+
+Cause: the union that made the cradle merged the floor into one face across the line
+through the plate's floor (pin and scx alike: the line's four fins are the floor twice and the
+two trough walls). The pin's shell traversal (`split_disconnected_shells` after `delete_face`,
+`tt::shell_traversal`) keeps the pieces of that face in one shell when the intersect cuts it
+into two halves touching only on the line. scx's build `shells` joined faces only across edges
+of two fins, so it made two regions.
+
+Ported: `imprint::own_contacts` lists the draft pieces of each operand edge of four fins or
+more that one face meets on two fins, every face on it bounding one solid region of the operand (a
+block face under a pin that lies on it crosses such a line too, but parts the block from the pin). `build::shells` also joins the kept faces on such a
+piece. Distinct faces touching along an edge of four fins stay two regions, as the pin writes
+them. That covers a contact the operation makes (D5), and pillars once bridged and then cut
+(pin: 2 regions for every pillar cut probed). Results match the pin in every probe call
+(lumps: cradle & box 1, box & cradle 1, cradle - box 2, halves &
+box 2, box - cylinder 2). Volumes are unchanged (109172.061505598, the closed form
+`178 x 50 x 25 - 50 S`).
+
+- Test: scx-boolean `trough_touch` (the cradle in both orders and the cut, Full-clean, closed-form volumes; the made
+  line keeps two regions).
+- Cost: one pass over each operand's edges (fin count), the faces compared only at edges of four fins or more; one
+  union-find join per face on a listed piece.
