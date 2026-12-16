@@ -14,6 +14,7 @@ mod boss_over_edge;
 mod boxes_a_hair_apart;
 mod cavity_pieces;
 mod close_balls;
+mod cone_apex_hole;
 mod cone_beside_hole;
 mod cone_copies;
 mod cone_line_contact;

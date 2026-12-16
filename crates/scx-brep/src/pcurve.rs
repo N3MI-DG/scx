@@ -3510,7 +3510,7 @@ fn onto_own_copy(domain: &UvDomain, ends: &[Point2]) -> [f64; 2] {
 }
 
 /// The pole segment from `start` to `end` in the use's direction, over `[0, 1]`.
-pub(crate) fn pole_segment(
+pub fn pole_segment(
     start: Point2,
     end: Point2,
     sense: Sense,
