@@ -912,3 +912,83 @@ fn a_circle_generator_offsets_to_the_concentric_arc() {
         }
     }
 }
+
+/// Ported from the pin (`a_net_with_one_row_turned_differently_is_no_revolution`, #27334
+/// review; the pin's `Nurbs::revolution`, `one_turn` and `circle_to_rounding`): a net is one
+/// turn of its profile only if every row is turned the same way. A cubic profile from the
+/// axis out and back, `(rho, z)` = (0, 0), (10, 10), (10, 20), (0, 30), turned round the
+/// quarter-arc circle: read as the revolution. One profile row run at another speed round the
+/// same circle (its weights times `1.3^k`, the same points), or started 0.1 rad further round,
+/// still passes row by row as a circle about the axis, but blends with its neighbours at other
+/// angles, so the net is no revolution between its rows.
+///
+/// The pin's three cases off by about 1e-10 (a weight 1e-10 heavier, a control 1e-11 of the
+/// net's size aside, every row round a ring 1e-10 out of round), which the pin refuses to the
+/// rounding, are not asserted: scx reads a net within [`RECOGNISED`] of its size and records
+/// that gap ([`NetRevolution::gap`]).
+#[test]
+fn a_net_with_one_row_turned_differently_is_no_revolution() {
+    let ring: Vec<(f64, f64, f64)> = (0..9)
+        .map(|k| {
+            let (stretch, w) = if k % 2 == 1 {
+                (core::f64::consts::SQRT_2, H)
+            } else {
+                (1.0, 1.0)
+            };
+            let a = core::f64::consts::FRAC_PI_4 * f64::from(k);
+            (
+                stretch * scx_num::fmath::cos(a),
+                stretch * scx_num::fmath::sin(a),
+                w,
+            )
+        })
+        .collect();
+    let profile = [[0.0, 0.0], [10.0, 10.0], [10.0, 20.0], [0.0, 30.0]];
+    // the net, `u` round the ring, `v` along the profile; `change(m, k, [x, y, z, w])` alters
+    // the homogeneous control of profile row `m`, ring point `k`
+    let net = |change: &dyn Fn(usize, usize, [f64; 4]) -> [f64; 4]| -> NurbsSurface<3> {
+        let (mut pts, mut ws) = (Vec::new(), Vec::new());
+        for (k, &(cx, cy, w)) in ring.iter().enumerate() {
+            for (m, &[rho, z]) in profile.iter().enumerate() {
+                let [x, y, zz, ww] = change(m, k, [cx * rho * w, cy * rho * w, z * w, w]);
+                pts.push([x / ww, y / ww, zz / ww]);
+                ws.push(ww);
+            }
+        }
+        NurbsSurface::new(
+            KnotVector::new(
+                2,
+                vec![
+                    0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+                ],
+            )
+            .unwrap(),
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 4, pts).unwrap(),
+            Some(Net::new(9, 4, ws).unwrap()),
+        )
+        .unwrap()
+    };
+    let r = net_revolution(&net(&|_, _, q| q)).expect("the exact net is a revolution");
+    assert!(r.axis.cross(Vec3::new(0.0, 0.0, 1.0)).length() <= 1e-12);
+    // row 1 run at another speed round the same circle
+    let faster = net(&|m, k, q| {
+        let c = if m == 1 {
+            (0..k).fold(1.0, |c, _| c * 1.3)
+        } else {
+            1.0
+        };
+        q.map(|x| x * c)
+    });
+    assert!(net_revolution(&faster).is_none());
+    // row 2 started a little further round
+    let (c, s) = (scx_num::fmath::cos(0.1), scx_num::fmath::sin(0.1));
+    let turned = net(&|m, _, [x, y, z, w]| {
+        if m == 2 {
+            [x * c - y * s, x * s + y * c, z, w]
+        } else {
+            [x, y, z, w]
+        }
+    });
+    assert!(net_revolution(&turned).is_none());
+}
