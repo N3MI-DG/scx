@@ -43,6 +43,11 @@ pub const MAX_CUTS: usize = 257;
 pub const MAX_PRODUCTS: usize = 2_000_000;
 /// The most splits [`basis_bezier`] may make (the pin's `1 << 12`).
 const MAX_BASIS_STEPS: usize = 1 << 12;
+/// The rounding, in ulps of the larger of a knot and the line's start, of a knot crossing's
+/// parameter `(knot - a) / d`: the knot's own (a net's knots are its box divided, a few ulps
+/// off the even values), the start's, and the division's. Crossings of the two directions
+/// closer than their rounding are one crossing (PF4845).
+const CROSSING_ULPS: f64 = 8.0;
 /// How far apart, relative to the pieces' size, two pieces' ends may be before the line is
 /// said to cross a discontinuity (the pin's `1e-9`).
 const JOIN_RELATIVE: f64 = 1e-9;
@@ -423,7 +428,10 @@ pub fn extract(
                         "a knot crossing rounds to a parameter-line endpoint",
                     ));
                 }
-                crossings.push((t, d, knot));
+                // The crossing's rounding: the knot's and the start's, carried through the
+                // division ([`CROSSING_ULPS`]).
+                let slack = CROSSING_ULPS * f64::EPSILON * (knot.abs() + ad.abs()) / dd.abs();
+                crossings.push((t, d, knot, slack));
             }
         }
     }
@@ -433,11 +441,21 @@ pub fn extract(
     crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut cuts = vec![(0.0, a)];
     let mut axes = [false; 2];
-    for (t, d, knot) in crossings {
+    // The rounding of the last cut's parameter; none at the line's start.
+    let mut held = 0.0_f64;
+    for (t, d, knot, slack) in crossings {
         let last = cuts.last().map_or(0.0, |c| c.0);
-        if last != t {
+        // A knot of the other direction crossed within the two crossings' rounding of the last
+        // cut is crossed there: the line passes through the knot lines' meeting, and its
+        // parameters differ only by the rounding of the knots and of the division. Cut apart,
+        // they leave a piece a few ulps long whose Bézier controls are noise (PF4845).
+        let meets = axes.iter().any(|&x| x)
+            && !axes.get(d).copied().unwrap_or(true)
+            && (t - last).abs() <= held + slack;
+        if last != t && !meets {
             cuts.push((t, [a[0] + du * t, a[1] + dv * t]));
             axes = [false; 2];
+            held = slack;
         }
         let Some((_, uv)) = cuts.last_mut() else {
             return Err(invalid("missing parameter-line knot"));
@@ -702,6 +720,39 @@ mod tests {
         assert!(line.knots().contains(&0.5));
         for k in 0..=16 {
             let t = f64::from(k) / 16.0;
+            let uv = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+            let on = s.point(uv, [Approach::Above; 2]).unwrap();
+            let got = line.point(t, Approach::Above).unwrap();
+            assert!(dist(on, got) < 1e-13, "{t}: {on:?} {got:?}");
+        }
+    }
+
+    /// A line through the meeting of a knot of each direction, the `v` knot a few ulps off
+    /// its even value as an offset's net divides its box (PF4845): one cut there, not two a
+    /// few ulps apart with a sliver piece between.
+    #[test]
+    fn a_line_through_a_knot_meeting_is_cut_once_there() {
+        let v_knot = 0.375_f64 + 3.0 * f64::EPSILON * 0.375;
+        assert!(v_knot > 0.375);
+        let ku = KnotVector::new(2, vec![0., 0., 0., 0.75, 1., 1., 1.]).unwrap();
+        let kv = KnotVector::new(2, vec![0., 0., 0., v_knot, 1., 1., 1.]).unwrap();
+        let points: Vec<[f64; 3]> = (0..4)
+            .flat_map(|i| {
+                (0..4).map(move |j| {
+                    let (x, y) = (f64::from(i), f64::from(j));
+                    [x, y, 0.1 * x * y + 0.05 * x * x - 0.02 * y * y]
+                })
+            })
+            .collect();
+        let s = NurbsSurface::new(ku, kv, Net::new(4, 4, points).unwrap(), None).unwrap();
+        // u = 1 - t meets 0.75 at t = 1/4; v = 1/4 + t/2 meets the knot within its rounding.
+        let (a, b) = ([1.0, 0.25], [0.0, 0.75]);
+        let line = extract(&s, a, b, &mut Budget::unlimited()).unwrap();
+        let mut distinct = line.knots().to_vec();
+        distinct.dedup();
+        assert_eq!(distinct, [0.0, 0.25, 1.0]);
+        for k in 0..=32 {
+            let t = f64::from(k) / 32.0;
             let uv = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
             let on = s.point(uv, [Approach::Above; 2]).unwrap();
             let got = line.point(t, Approach::Above).unwrap();

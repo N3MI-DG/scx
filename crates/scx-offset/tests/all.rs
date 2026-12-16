@@ -14,6 +14,7 @@ mod closed_shell_no_cavity;
 mod crevice_parting;
 mod crossing_lenses;
 mod crossing_loops;
+mod curved_corners;
 mod draft_edge_flip;
 mod draft_gusset;
 mod draft_notch;
