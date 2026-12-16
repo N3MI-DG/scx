@@ -130863,4 +130863,8 @@ curve (it alternated, leaving runs of the two curves that did not meet: Intersec
 - Test: scx-planar `one_curve_overlap` (the dump's cubic pair, `b` cut down to its one cubic; gaps derived in the test;
   shift 0 and 5e-6: `a - b` empty, `a` and `b` share `a` within the sliver's area).
 - Not covered: past 2e-5 (shift 6e-6 and on) scx stays undecided where the pin keeps a piece (its 6e-6/8e-6 answers are
-  not the sliver: area 1.3e-4 in 2 segments; 1e-5 it errs; 2e-5 and 5e-5 a sliver 3.46e-6/7.35e-6); row asked.
+  not the sliver: area 1.3e-4 in 2 segments; 1e-5 it errs; 2e-5 and 5e-5 a sliver 3.46e-6/7.35e-6). Row PF4769 (P):
+  build the sliver where the pin does. The pin's wrong answers are docs/12 `planar-boolean-refit-past-zone-wrong-region`,
+  row PF4770 (X).
+- [42] (PF4747): adapter-only (coordinator ruling A 12-16). scx opens the mouth (PF2786) where the pin keeps the pinch.
+  Test scx-boolean `mouth_at_walls_end`. SolidCraft item in swap-time-solidcraft.md "sc-911 G26 [42]".
