@@ -315,6 +315,7 @@ fn sheet_extruded(
         joins,
         [lo, hi],
         &at,
+        false,
         profile.closed(),
         Lines::Part,
         arcs,
@@ -348,6 +349,7 @@ pub(crate) fn extrude_walls(
             &[],
             [lo, hi],
             &at,
+            turned,
             true,
             Lines::Part,
             Arcs::AsGiven,
@@ -589,6 +591,7 @@ fn component_into(
             &joined,
             [lo, hi],
             &at,
+            turned,
             true,
             Lines::Merge,
             arcs,
@@ -977,6 +980,7 @@ fn ring(
     joins: &[bool],
     [lo, hi]: [f64; 2],
     at: &dyn Fn(usize) -> SegmentRef,
+    turned: bool,
     closed: bool,
     lines: Lines,
     arcs: Arcs,
@@ -1084,13 +1088,13 @@ fn ring(
             return Err(MakeError::Defect(Defect::Interval));
         };
         if let Some(s) = one_segment(run)? {
-            bottom.push(rim(asm, place, &s, lo, [b, bn], at(i))?);
-            top.push(rim(asm, place, &s, hi, [t, tn], at(i))?);
+            bottom.push(rim(asm, place, &s, lo, [b, bn], at(i), turned)?);
+            top.push(rim(asm, place, &s, hi, [t, tn], at(i), turned)?);
             curves.push(None);
         } else if run.len() == 1 {
             let s = segment(i)?;
-            bottom.push(rim(asm, place, s, lo, [b, bn], at(i))?);
-            top.push(rim(asm, place, s, hi, [t, tn], at(i))?);
+            bottom.push(rim(asm, place, s, lo, [b, bn], at(i), turned)?);
+            top.push(rim(asm, place, s, hi, [t, tn], at(i), turned)?);
             curves.push(None);
         } else {
             let [bot, tip] = joined_run(*asm.doc(), place, segments, run, [lo, hi], at)?;
@@ -1301,7 +1305,10 @@ fn arc_geom(centre: Point2, start: Point2, end: Point2, sense: Sense) -> ArcGeom
 }
 
 /// The rim edge of `s` at height `z` between `ends` (its start's vertex and its end's), as
-/// the use that runs along the segment.
+/// the use that runs along the segment. A straight rim's curve runs as its segment was given
+/// (against `s` where the region `turned` its loop), as the pin's sweep takes each given curve
+/// as its edge's curve (`create_repeated_linear_sweep`); the curve's direction is what a
+/// projection of the edge reads.
 pub(crate) fn rim(
     asm: &mut Assembly<'_>,
     place: &Place,
@@ -1309,9 +1316,13 @@ pub(crate) fn rim(
     z: f64,
     [from, to]: [VertexId; 2],
     at: SegmentRef,
+    turned: bool,
 ) -> Result<(EdgeId, Sense), MakeError> {
     match *s {
-        Segment::Line { .. } => asm.line(from, to),
+        Segment::Line { .. } if turned => asm
+            .line_along(to, from)
+            .map(|(e, sense)| (e, sense.reversed())),
+        Segment::Line { .. } => asm.line_along(from, to),
         Segment::Arc {
             centre,
             start,

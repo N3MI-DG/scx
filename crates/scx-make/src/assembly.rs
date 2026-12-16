@@ -34,8 +34,9 @@ pub(crate) struct Assembly<'d> {
     solid: Option<ShellId>,
     /// The solid region faces are being added to. A sheet has none.
     region: Option<RegionId>,
-    /// The straight edges made so far, by their ends in id order.
-    lines: BTreeMap<(VertexId, VertexId), EdgeId>,
+    /// The straight edges made so far, by their ends in id order, each with the vertex its
+    /// curve starts at.
+    lines: BTreeMap<(VertexId, VertexId), (EdgeId, VertexId)>,
 }
 
 impl<'d> Assembly<'d> {
@@ -193,18 +194,45 @@ impl<'d> Assembly<'d> {
     /// that runs from `a` to `b`. Its curve runs from the lower id to the higher over
     /// `[0, 1]`.
     pub(crate) fn line(&mut self, a: VertexId, b: VertexId) -> Result<(EdgeId, Sense), MakeError> {
-        let (lo, hi, sense) = if a < b {
-            (a, b, Sense::Forward)
+        let first = if a < b { a } else { b };
+        self.line_from(a, b, first)
+    }
+
+    /// [`Self::line`] whose curve, made the first time, runs from `a` to `b` over `[0, 1]`:
+    /// a profile curve's edge, which runs as the curve was given (the pin's sweeps take the
+    /// given curves as their edges' curves).
+    pub(crate) fn line_along(
+        &mut self,
+        a: VertexId,
+        b: VertexId,
+    ) -> Result<(EdgeId, Sense), MakeError> {
+        self.line_from(a, b, a)
+    }
+
+    /// The straight edge between `a` and `b`, made the first time with its curve from `start`
+    /// (one of them), with the sense of a use that runs from `a` to `b`.
+    fn line_from(
+        &mut self,
+        a: VertexId,
+        b: VertexId,
+        start: VertexId,
+    ) -> Result<(EdgeId, Sense), MakeError> {
+        let key = if a < b { (a, b) } else { (b, a) };
+        let (e, from) = if let Some(&made) = self.lines.get(&key) {
+            made
         } else {
-            (b, a, Sense::Reversed)
+            let end = if start == a { b } else { a };
+            let (p, q) = (self.point(start)?, self.point(end)?);
+            let line = Line::new(p, q - p)?;
+            let e = self.edge(Curve::Line(line), unit()?, [start, end])?;
+            self.lines.insert(key, (e, start));
+            (e, start)
         };
-        if let Some(&e) = self.lines.get(&(lo, hi)) {
-            return Ok((e, sense));
-        }
-        let (p, q) = (self.point(lo)?, self.point(hi)?);
-        let line = Line::new(p, q - p)?;
-        let e = self.edge(Curve::Line(line), unit()?, [lo, hi])?;
-        self.lines.insert((lo, hi), e);
+        let sense = if from == a {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
         Ok((e, sense))
     }
 
