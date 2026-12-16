@@ -293,6 +293,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`self-crossing-outline-extruded`](#self-crossing-outline-extruded): an outline whose cubic crosses its closing line twice is extruded as drawn, its lobe counted negative, where scx refuses it as crossing itself.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
+- [`countersink-on-tangent-plane-sub-res-wall-silent`](#countersink-on-tangent-plane-sub-res-wall-silent): a countersunk hole sketched a hair inside a large cylinder's side leaves a wall thinner than the resolution over its rim with no warning.
 
 ## Wrong solids
 
@@ -3962,4 +3963,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin a10f65bfd5): `measure::rim_edges` keeps only edges with `on_set == 1`; this edge has `on_set == 2`, so it is not on the rim and the outline call returns an empty cut list with no refusal.
 - scx: takes the pin's `on_set == 1` rule for ordinary edges (row PF4628, so a sheet's free edge is on the rim and is refused as OneSided), but keeps an edge used more than once by the set that an outside face also meets on the rim, and refuses it as NonManifold (`scx-bodyq` `rim_edges`).
 - Evidence: research 88, "PF4628 sc-911 G35 part b, slice 1 as built (12-16, area-sc911-g35b-1)".
+- Seen: pin a10f65bfd5.
+
+### `countersink-on-tangent-plane-sub-res-wall-silent`
+
+**A countersunk hole sketched on a plane a hair inside a large cylinder's side leaves a wall thinner than the resolution over the countersink's rim, and the pin says nothing about it.**
+
+- Input: SolidCraft's `countersunk_hole_on_plane_tangent_to_cylinder_succeeds_across_tolerance_band` and its `_with_flip_` twin: a ring sector of outer radius 1000, a countersunk hole (bore 6.6, countersink 12.4 at 90 degrees) sketched on the plane tangent to the outer side, the side standing `eps` past that plane (`eps` 1e-9 to 1e-6).
+- Truth (closed form): the countersink's rim lies in the plane, so over the rim the cylinder's cap past the plane stands at most `eps - y^2 / 2000` thick, `y` the distance from the tangent line: a wall thinner than the resolution (1e-5) for every `eps` in the band, between the countersink's void and the outside. At `eps = 0` the rim only touches the side, at two points per hole: nothing is left between them.
+- solidcore (pin a10f65bfd5, SolidCraft v0.64): builds every case with no warning; the test asserts that.
+- scx: at `eps = 0` builds the hole with no warning (PF4072: the rim's point touches are proved exact, no lens is recorded). For `eps > 0`, where the wall over the rim is read as thinner than the resolution (the flip twin's dumps at `eps = 4e-7`), it merges the wall into the faces beside it and warns `FeatureRemoved` ("a face narrower than the model's resolution was merged ..."), as Brett's 12-12 sub-resolution rule asks; the pin removes nothing there and says nothing. The SolidCraft tests should accept that warning for `eps != 0` (swap-time item, sc-911 G25). The wall's own exact build, past the pin, is row PF4765 (X).
+- Evidence: research 88, "PF4072 as built (area-sc911-g25-2)".
 - Seen: pin a10f65bfd5.
