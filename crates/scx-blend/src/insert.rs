@@ -8628,6 +8628,10 @@ fn passes(
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
     // body, so each pass's corners are of one convexity; the edges kept their ids
     let (concave, convex) = split_by_bend(plan, asks);
+    let convex_edges: Vec<EdgeId> = convex
+        .iter()
+        .flat_map(|a| a.edges.iter().copied())
+        .collect();
     let mut passes = Vec::with_capacity(2);
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     // the 3x2 corners split across the passes (row PF2005): the asked vertex's point and
@@ -8709,6 +8713,25 @@ fn passes(
             for &(vp, edges) in &split_3x2 {
                 if let Some(w) = on_first_round(&at, &p, vp, edges) {
                     p.end_on_round(w.0, w.1);
+                }
+            }
+        }
+        // a tangent cliff in the concave pass whose rim is itself asked, by the convex pass:
+        // the pin blends both in one call, where its `tangent_cliff_join` takes only a rim
+        // not blended (#33487), so the vertex is a convex and a concave blend of four edges
+        // and refused (`MIXED_CORNER_OF_FOUR_EDGES`, #10876), chamfers too (row PF4852).
+        // Decided before the pass is drawn
+        if passes.is_empty() {
+            for c in p.corners() {
+                if let Some(t) = crate::cliff::tangent_cliff(&at, &p, c)
+                    && let Some(&rim) = t.rim.iter().find(|e| convex_edges.contains(e))
+                    && let [concave_edge, ..] = c.blended()
+                {
+                    return Err(InsertError::MixedOfFourEdges {
+                        vertex: c.vertex(),
+                        edges: [rim, *concave_edge],
+                        rolled: None,
+                    });
                 }
             }
         }
