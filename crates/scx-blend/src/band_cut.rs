@@ -303,11 +303,13 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
 /// Whether a foot of `c` lies past a pole of its face's surface: past an end of the `v`
 /// domain where that end's iso line collapses to a point ([`Surface::pole_lines`]: a sphere's
 /// poles, a cone's apex, a revolution's generator ends on its axis). Past a pole the
-/// parameters do not run on into an extension of the face: they run back over the surface
-/// from the far side of its axis, so the foot names a point the domain already names, reached
-/// as another root of the ball's equations (on the knife-tip loop, the ball on the sphere's
-/// far side, its centre `R + r` from the sphere's centre where the round's balls stand at
-/// `R - r`). Ends that do not collapse (a NURBS patch's edge) are not read: past them the
+/// parameters do not run on into an extension of the face. On a sphere or a revolution they
+/// run back over the surface from the far side of its axis, so the foot names a point the
+/// domain already names, reached as another root of the ball's equations (on the knife-tip
+/// loop, the ball on the sphere's far side, its centre `R + r` from the sphere's centre where
+/// the round's balls stand at `R - r`). On a cone they run past the apex onto the other
+/// nappe, a separate sheet the face never reaches. Either way the ball is not one of the
+/// face's. Ends that do not collapse (a NURBS patch's edge) are not read: past them the
 /// surface's continuation is a fair extension of the face, as T-4812's reach test reads it.
 fn foot_past_a_pole(body: &Brep, c: &Ball) -> bool {
     c.faces.iter().zip(c.uv).any(|(&f, uv)| {

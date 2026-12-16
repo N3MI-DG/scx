@@ -2,29 +2,161 @@
 //! The forms a display plan draws its faces on (research 94 §5-§6, the pin's `EvalSurface`
 //! and `eval_surface`): a face's surface as the GPU evaluates it, in the face's own `uv`.
 //!
-//! [`form_of`]: the form of a face's surface over the box of its nodes. The forms themselves
-//! (`PlanSurface`, `Form`, `NoForm` and the display limits) are scx-tess-model's, re-exported
-//! here; see that module for the one rule they follow.
+//! [`form_of`]: the form of a face's surface over the box of its nodes, and how the face's
+//! `uv` map onto the form's parameters ([`FormUv`]). The forms themselves (`PlanSurface`,
+//! `Form`, `NoForm` and the display limits) are scx-tess-model's, re-exported here; see that
+//! module for the one rule they follow.
 
 use std::sync::Arc;
 
+use scx_curve::arcs::Arcs;
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 pub use scx_tess_model::form::*;
 
+/// How a face's `uv` map onto its form's parameters (the pin's `Params`): the same, or, on a
+/// [`PlanSurface::Revolved`], `u` read as its angle in radians from the profile's and `v`
+/// mapped linearly onto the profile's `[-1, 1]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FormUv {
+    /// The form is in the surface's own `uv`.
+    Same,
+    /// The form's `u` is `arcs.angle(u) - from`; its `v` is `(v - mid) / half`.
+    Angle {
+        /// The arcs of the surface's `u`.
+        arcs: Arcs,
+        /// The angle (radians) of the profile: the face's middle `u`.
+        from: f64,
+        /// The middle of the face's `v`.
+        mid: f64,
+        /// Half the length of the face's `v`.
+        half: f64,
+    },
+}
+
+impl FormUv {
+    /// The form's parameters at the face's `uv`.
+    #[must_use]
+    pub fn apply(self, uv: Point2) -> Point2 {
+        match self {
+            Self::Same => uv,
+            Self::Angle {
+                arcs,
+                from,
+                mid,
+                half,
+            } => Point2::new(arcs.angle(uv.x) - from, (uv.y - mid) / half),
+        }
+    }
+}
+
 /// The form of a face on `surface` whose nodes' `uv` lie in `over` (the exact box of them,
 /// unpadded, so a collapsed side's `uv` is the net's end knot), for a plan whose spec's
-/// chord is `chord` (mm).
+/// chord is `chord` (mm), and how the face's `uv` map onto it.
+///
+/// A face of a revolution whose profile meets the axis at an end of the face's `v` (a
+/// sphere's pole, a cone's apex) is a [`PlanSurface::Revolved`] (the pin's `eval_surface`,
+/// PF4705), placed by the identity, so a motion moves its placement and the normal near the
+/// pole is made in the surface's own frame. Its profile is `S(m, v)` at the face's middle
+/// `u = m`, its angle measured from there and its `v` mapped onto `[-1, 1]`: the shader's
+/// first step from a pole is `1e-4 (1 + max(|u|, |v|))`, so its pole normal stays as near as
+/// the net's (the pin measures from `u = 0` over the profile's own parameter, 2.1e-3 off at a
+/// pole near a whole turn). Every other face is drawn on its net, whose normal is exact at
+/// every node; the shader would take a profile end's normal a step inside.
 ///
 /// # Errors
 ///
 /// [`NoForm`], as its variants say.
-pub fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<Form, NoForm> {
+pub fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<(Form, FormUv), NoForm> {
+    if let Some(turn) = scx_surface::turn_of(surface)
+        && !past_a_period(surface, over, ParamAxis::V)
+        && let Some(revolved) = revolved_form(surface, over, &turn)?
+    {
+        return Ok(revolved);
+    }
+    net_form_of(surface, over, chord).map(|f| (f, FormUv::Same))
+}
+
+/// [`form_of`]'s revolution, `None` when the face's profile meets the axis at neither end.
+fn revolved_form(
+    surface: &Surface,
+    over: &Extent2d,
+    turn: &scx_surface::Turn,
+) -> Result<Option<(Form, FormUv)>, NoForm> {
+    let (u, v) = (over.x_interval(), over.y_interval());
+    let (from, mid, half) = (
+        0.5 * (u.min() + u.max()),
+        0.5 * (v.min() + v.max()),
+        0.5 * v.length(),
+    );
+    if half <= 0.0 {
+        return Ok(None);
+    }
+    let quarter = Extent2d::from_bounds(from, v.min(), from + turn.arcs.span(), v.max())
+        .ok_or(NoForm::NoNet)?;
+    let net = surface.to_nurbs(&quarter).map_err(|_| NoForm::NoNet)?;
+    let along = net.iso(ParamAxis::U, from).map_err(|_| NoForm::NoNet)?;
+    let on_axis = |p: &[f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - turn.origin;
+        let off = d - turn.axis.as_vec() * d.dot(turn.axis.as_vec());
+        off.length() <= 1e-9 * (1.0 + d.length())
+    };
+    let ends = along.points();
+    if !(ends.first().is_some_and(on_axis) || ends.last().is_some_and(on_axis)) {
+        return Ok(None);
+    }
+    let degree = along.degree();
+    if degree > MAX_PLAN_DEGREE {
+        return Err(NoForm::Degree { degree });
+    }
+    // The profile on [-1, 1]: its knots moved, its points kept.
+    let knots = along.knots().iter().map(|k| (k - mid) / half).collect();
+    let profile = KnotVector::new(degree, knots)
+        .and_then(|kv| NurbsCurve::new(kv, ends.to_vec(), along.weights().map(<[f64]>::to_vec)))
+        .map_err(|_| NoForm::NoNet)?;
+    Ok(Some((
+        Form {
+            surface: PlanSurface::Revolved {
+                profile: Arc::new(profile),
+                origin: turn.origin,
+                axis: turn.axis,
+                angle: ParamAxis::U,
+                closed: false,
+                placement: Affine::IDENTITY,
+            },
+            gap: 0.0,
+            owed: None,
+        },
+        FormUv::Angle {
+            arcs: turn.arcs,
+            from: turn.arcs.angle(from),
+            mid,
+            half,
+        },
+    )))
+}
+
+/// Whether the nodes' box `over` runs more than a period along `axis` of `surface`.
+fn past_a_period(surface: &Surface, over: &Extent2d, axis: ParamAxis) -> bool {
+    let d = surface.domain();
+    let (dom, e) = match axis {
+        ParamAxis::U => (d.u, over.x_interval()),
+        ParamAxis::V => (d.v, over.y_interval()),
+    };
+    matches!(dom, ParamDomain::Periodic { period, .. } if e.length() > period)
+}
+
+/// The form of a face on `surface` drawn on a net (or a plane), in the surface's own `uv`.
+fn net_form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<Form, NoForm> {
     let exact = |net: NurbsSurface<3>| Form::nurbs(Arc::new(net), 0.0, None);
     match surface {
         Surface::Plane(p) => {
@@ -123,7 +255,7 @@ mod tests {
     /// point within `tol` and the normals within a millionth of a radian, up to one sign
     /// for the whole face (the plan's `flip`).
     fn agrees(surface: &Surface, over: &Extent2d, tol: f64) {
-        let form = form_of(surface, over, 0.01).unwrap();
+        let (form, map) = form_of(surface, over, 0.01).unwrap();
         assert_eq!(form.gap, 0.0);
         assert_eq!(form.owed, None);
         let (lo, hi) = (over.min(), over.max());
@@ -135,9 +267,9 @@ mod tests {
                     lo.y + (hi.y - lo.y) * f64::from(j) / 8.0,
                 );
                 let want = surface.point(uv);
-                let Some((at, n)) = form.surface.point_normal(uv) else {
+                let Some((at, n)) = form.surface.point_normal(map.apply(uv)) else {
                     // A pole: no normal from the partials, as the shader finds.
-                    let (p, ..) = form.surface.derivs(uv).unwrap();
+                    let (p, ..) = form.surface.derivs(map.apply(uv)).unwrap();
                     assert!((p - want).length() < tol, "{uv:?}");
                     continue;
                 };
@@ -154,7 +286,7 @@ mod tests {
     fn plane_point_and_normal() {
         let f = Frame::from_axes(Point3::new(1.0, 2.0, 3.0), Vec3::Z, Vec3::X).unwrap();
         let s = Surface::Plane(Plane::new(f));
-        let form = form_of(&s, &uv_box(-5.0, -5.0, 5.0, 5.0), 0.01).unwrap();
+        let (form, _) = form_of(&s, &uv_box(-5.0, -5.0, 5.0, 5.0), 0.01).unwrap();
         let (p, n) = form.surface.point_normal(Point2::new(2.0, 3.0)).unwrap();
         assert_eq!(p, s.point(Point2::new(2.0, 3.0)));
         assert!(
@@ -167,10 +299,12 @@ mod tests {
         );
     }
 
-    /// The pin's `primitives_evaluate_like_the_record`, in scx's one rule: every analytic
-    /// kind's form over a box is the surface in the same `uv` (quarter arcs, not radians).
+    /// The pin's `primitives_evaluate_like_the_record`: every analytic kind's form over a box
+    /// is the surface (PF4705). A face reaching a sphere's pole or a cone's apex is a
+    /// revolution read at its angle from the face's middle, its `v` on `[-1, 1]`; a cylinder,
+    /// a torus, a sphere's band and a cone's frustum keep their exact nets.
     #[test]
-    fn analytic_kinds_draw_as_their_exact_nets_in_their_own_uv() {
+    fn faces_reaching_the_axis_draw_as_revolutions_and_the_rest_as_nets() {
         let f = Frame::from_axes(
             Point3::new(0.5, -1.0, 2.0),
             Vec3::new(0.0, 0.6, 0.8),
@@ -185,16 +319,48 @@ mod tests {
         agrees(&rev, &uv_box(0.0, 0.0, turn, 1.0), 1e-12);
         let cone = Surface::Cone(Cone::new(f, mm(2.0), 0.4, Sense::Forward).unwrap());
         agrees(&cone, &uv_box(0.05, -1.0, 0.7, 3.0), 1e-12);
+        let apex = -2.0 / scx_num::fmath::tan(0.4);
+        agrees(&cone, &uv_box(0.0, apex, 1.0, 3.0), 1e-12);
         let sphere = Surface::Sphere(Sphere::new(f, mm(5.0), Sense::Forward).unwrap());
         // Up to both poles: the partials vanish there, the point does not.
         agrees(&sphere, &uv_box(0.2, 0.0, 0.9, 1.0), 1e-12);
+        agrees(&sphere, &uv_box(0.0, 0.0, 1.0, 1.0), 1e-12);
         let torus = Surface::Torus(Torus::new(f, mm(6.0), mm(1.5), Sense::Forward).unwrap());
         agrees(&torus, &uv_box(0.0, 0.1, 1.0, 0.6), 1e-12);
+        let revolved = |s: &Surface, over: Extent2d| {
+            let (form, map) = form_of(s, &over, 0.01).unwrap();
+            let r = matches!(form.surface, PlanSurface::Revolved { placement, .. } if placement == Affine::IDENTITY);
+            assert_eq!(r, matches!(map, FormUv::Angle { .. }), "{form:?}");
+            r
+        };
+        assert!(revolved(&sphere, uv_box(0.0, 0.0, 1.0, 1.0)));
+        assert!(revolved(&sphere, uv_box(0.1, 0.6, 0.3, 1.0)));
+        assert!(revolved(&cone, uv_box(0.1, apex, 0.3, 0.4)));
+        assert!(!revolved(&sphere, uv_box(0.1, 0.2, 0.3, 0.4)));
+        assert!(!revolved(&cone, uv_box(0.1, 0.2, 0.3, 0.4)));
+        for s in [&cyl, &rev, &torus] {
+            assert!(!revolved(s, uv_box(0.1, 0.2, 0.3, 0.4)));
+        }
+        // A whole sphere's angles run over [-pi, pi], its v over [-1, 1].
+        let (_, map) = form_of(&sphere, &uv_box(0.0, 0.0, 1.0, 1.0), 0.01).unwrap();
+        for (uv, want) in [
+            ((0.0, 0.0), (-1.0, -1.0)),
+            ((1.0, 1.0), (1.0, 1.0)),
+            ((0.5, 0.5), (0.0, 0.0)),
+        ] {
+            let got = map.apply(Point2::new(uv.0, uv.1));
+            let pi = core::f64::consts::PI;
+            assert!(
+                (got.x - want.0 * pi).abs() < 1e-12 && (got.y - want.1).abs() < 1e-12,
+                "{got:?}"
+            );
+        }
     }
 
     /// PF2881: a face whose nodes run past a whole turn of a closed direction (a record's
     /// cylinder face from `-0.3` to `1.6` turns, a torus face past a turn both ways) is drawn
-    /// on the net of one period, closed there, and every node is the surface's point.
+    /// with every node the surface's point: on the net of one turn round the axis,
+    /// past a turn of a torus's tube on the net of one period, closed there.
     #[test]
     fn a_face_past_a_turn_draws_on_a_closed_period() {
         let f = Frame::from_axes(
@@ -207,7 +373,7 @@ mod tests {
         let turn = 2.0 * core::f64::consts::PI * 3.0;
         let over = uv_box(-0.3 * turn, -2.0, 1.6 * turn, 4.0);
         agrees(&cyl, &over, 1e-11);
-        let form = form_of(&cyl, &over, 0.01).unwrap();
+        let (form, _) = form_of(&cyl, &over, 0.01).unwrap();
         assert!(
             matches!(
                 form.surface,
@@ -230,7 +396,8 @@ mod tests {
         let (pu, pv) = (period(d.u), period(d.v));
         let over = uv_box(-0.25 * pu, -0.5 * pv, 1.25 * pu, 0.75 * pv);
         agrees(&torus, &over, 1e-11);
-        let form = form_of(&torus, &over, 0.01).unwrap();
+        let (form, map) = form_of(&torus, &over, 0.01).unwrap();
+        assert_eq!(map, FormUv::Same);
         assert!(matches!(
             form.surface,
             PlanSurface::Nurbs {
@@ -245,8 +412,8 @@ mod tests {
     #[test]
     fn bilinear_nurbs_patch_and_derivatives() {
         let net = NurbsSurface::new(
-            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap(),
             Net::new(
                 2,
                 2,
@@ -263,7 +430,7 @@ mod tests {
         .unwrap();
         let net = Arc::new(net);
         let s = Surface::Nurbs(Arc::clone(&net));
-        let form = form_of(&s, &uv_box(0.0, 0.0, 1.0, 2.0), 0.01).unwrap();
+        let (form, _) = form_of(&s, &uv_box(0.0, 0.0, 1.0, 2.0), 0.01).unwrap();
         let PlanSurface::Nurbs { net: drawn, closed } = &form.surface else {
             panic!("{form:?}");
         };
@@ -299,8 +466,8 @@ mod tests {
             .flat_map(|i| [[i as f64, 0.0, 0.0], [i as f64, 1.0, 0.0]])
             .collect();
         let net = NurbsSurface::new(
-            scx_nurbs::KnotVector::new(p, knots).unwrap(),
-            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(p, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
             Net::new(p + 1, 2, pts).unwrap(),
             None,
         )
@@ -317,10 +484,10 @@ mod tests {
     fn a_transformed_form_evaluates_to_the_moved_points() {
         let f = Frame::WORLD;
         let s = Surface::Sphere(Sphere::new(f, mm(2.0), Sense::Forward).unwrap());
-        let form = form_of(&s, &uv_box(0.0, 0.1, 1.0, 0.9), 0.01).unwrap();
+        let (form, map) = form_of(&s, &uv_box(0.0, 0.1, 1.0, 0.9), 0.01).unwrap();
         let motion = Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::new(3.0, 4.0, 5.0));
         let moved = form.surface.transformed(&motion).unwrap();
-        for uv in [Point2::new(0.3, 0.4), Point2::new(0.8, 0.2)] {
+        for uv in [Point2::new(0.3, 0.4), Point2::new(0.8, 0.2)].map(|uv| map.apply(uv)) {
             let (p, _) = form.surface.point_normal(uv).unwrap();
             let (q, _) = moved.point_normal(uv).unwrap();
             assert!((motion.apply(p) - q).length() < 1e-12, "{uv:?}");
@@ -397,7 +564,8 @@ mod tests {
     }
 
     /// The accessors give a packer exactly the shader's layout: the shader's evaluation on
-    /// them is the form's own, on a rational periodic-free net (a sphere's) and a NURBS one.
+    /// them is the form's own, on rational nets (a sphere's and a torus's, drawn on their
+    /// nets as a face past a turn of its tube is).
     #[test]
     fn the_packers_arrays_evaluate_as_the_form_does() {
         let f = Frame::from_axes(
@@ -412,7 +580,7 @@ mod tests {
             (sphere, uv_box(0.1, 0.1, 0.9, 0.8)),
             (torus, uv_box(0.0, 0.2, 0.7, 1.0)),
         ] {
-            let form = form_of(&s, &over, 0.01).unwrap();
+            let form = net_form_of(&s, &over, 0.01).unwrap();
             let [nu, nv] = form.surface.count().unwrap();
             let [ku, kv] = form.surface.knots().unwrap();
             let [pu, pv] = form.surface.degree().unwrap();
