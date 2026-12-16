@@ -324,8 +324,15 @@ pub(crate) fn moved_edges(
         // Two closed-form faces meet by their closed form, unless their new surfaces are one
         // surface (coplanar walls of a swept or extruded body moved alike, row `PF1431`):
         // they touch all over and have no section, so their edge is carried as the pin's
-        // tangent sectors are (`EdgeuseOffset`, `relates_mated_offsets`).
-        if fa == fb || (analytic(sa) && analytic(sb) && !one_surface(body, fa, fb, sa, sb)) {
+        // tangent sectors are (`EdgeuseOffset`, `relates_mated_offsets`). A torus beside
+        // another closed form at a tangent edge (a round's corner on its straight run: a
+        // circle's arcs offset to their torus, row `PF4546`) touches it along the moved edge,
+        // the tubes' shared meridian, a section with no transverse branch: carried the same
+        // way where the two faces' moves agree (row `PF4570`), decided below from the faces'
+        // normals along the edge; any other pair is met.
+        let closed_pair = analytic(sa) && analytic(sb) && !one_surface(body, fa, fb, sa, sb);
+        let torus = matches!(sa, Surface::Torus(_)) || matches!(sb, Surface::Torus(_));
+        if fa == fb || (closed_pair && !torus) {
             continue;
         }
         let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
@@ -355,6 +362,9 @@ pub(crate) fn moved_edges(
             }),
             _ => false,
         };
+        if closed_pair && !alike {
+            continue;
+        }
         let on = |c: &Curve, s: &Surface, budget: &mut Budget| {
             ts.iter().all(|&t| {
                 s.invert(c.point(t), None, None, budget, stop)
