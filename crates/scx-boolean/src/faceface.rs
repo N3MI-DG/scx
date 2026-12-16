@@ -2109,9 +2109,13 @@ pub(crate) fn runs_along(
         [Some(m), Some(n)] => core::ptr::eq(m, n),
         _ => apart <= reach,
     };
-    // perf: for a circle against a closed degree 2 rational edge, the edge's arc proof
-    // (`as_arc_within`) is paid here and again below where this does not prove it.
-    if closed && round_closed(curve, edge, interval, reach) {
+    // A NURBS edge's arc proof is read through `arcs`: made once per edge and reach, and read
+    // again by the closed form below where this does not prove the piece.
+    if closed
+        && round_closed(curve, edge, interval, reach, || {
+            arcs.arc_of(side, e, edge, *interval, reach)
+        })
+    {
         return Ok(RunProof::Proved);
     }
     // the proof by the pair's kinds: closed forms for lines and for circles; otherwise the
@@ -2279,7 +2283,11 @@ pub(crate) fn runs_along(
 /// one rim, each paying the whole proof again. The proof reads only the edge, its interval
 /// and the reach, so every ask gets the answer the first one did, whichever asks first.
 #[derive(Default)]
-pub(crate) struct EdgeArcs(Mutex<BTreeMap<ArcKey, Option<(scx_curve::Circle, f64)>>>);
+pub(crate) struct EdgeArcs(Mutex<BTreeMap<ArcKey, Option<ProvedArc>>>);
+
+/// An edge's circle, the angle range of it the edge runs over and the distance proved
+/// ([`Curve::as_arc_within`]).
+type ProvedArc = (scx_curve::Circle, Extent1d, f64);
 
 /// An [`EdgeArcs`] entry's key: the side, the edge and the reach's bits.
 type ArcKey = (Side, EdgeId, u64);
@@ -2295,6 +2303,19 @@ impl EdgeArcs {
         interval: Extent1d,
         reach: f64,
     ) -> Option<(scx_curve::Circle, f64)> {
+        self.arc_of(side, e, edge, interval, reach)
+            .map(|(b, _, h)| (b, h))
+    }
+
+    /// [`EdgeArcs::of`] with the angle range of the circle the edge runs over.
+    pub(crate) fn arc_of(
+        &self,
+        side: Side,
+        e: EdgeId,
+        edge: &Curve,
+        interval: Extent1d,
+        reach: f64,
+    ) -> Option<ProvedArc> {
         let key = (side, e, reach.to_bits());
         if let Some(known) = self
             .0
@@ -2304,7 +2325,7 @@ impl EdgeArcs {
         {
             return *known;
         }
-        let arc = edge.as_arc_within(interval, reach).map(|(b, _, h)| (b, h));
+        let arc = edge.as_arc_within(interval, reach);
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2456,17 +2477,28 @@ fn circles_run_along(
 /// piece within `D` of its own foot and each foot within `D` of its point; a closed edge holds
 /// every arc of `b` (through `h`; where the proved range falls short of a whole turn, the arc
 /// of `b` it misses is within its length of the edge's vertex), so the piece runs along it
-/// within `D + h`, the feet of its ends read only to their rounding's place. `false` for any
-/// other kinds.
-fn round_closed(curve: &Curve, edge: &Curve, interval: &Extent1d, reach: f64) -> bool {
+/// within `D + h`, the feet of its ends read only to their rounding's place. A circle edge
+/// whose interval falls short of a whole turn (its two ends one vertex within the vertex's
+/// accuracy) misses an arc of `b` the same way, added to `h`. `false` for any other kinds.
+/// `nurbs_arc` gives a NURBS edge's arc proof ([`EdgeArcs::arc_of`]).
+fn round_closed(
+    curve: &Curve,
+    edge: &Curve,
+    interval: &Extent1d,
+    reach: f64,
+    nurbs_arc: impl FnOnce() -> Option<ProvedArc>,
+) -> bool {
     let Curve::Circle(a) = curve else {
         return false;
     };
     let proved;
     let (b, h) = match edge {
-        Curve::Circle(b) => (b, 0.0),
+        Curve::Circle(b) => {
+            let short = (TAU - interval.length()).max(0.0) * b.radius().mm();
+            (b, scx_num::interval::round_up(short))
+        }
         Curve::Nurbs(_) => {
-            let Some((b, range, h)) = edge.as_arc_within(*interval, reach) else {
+            let Some((b, range, h)) = nurbs_arc() else {
                 return false;
             };
             let short = (TAU - range.length()).max(0.0) * b.radius().mm();
@@ -12082,10 +12114,24 @@ mod run_along_tests {
             &piece,
             &edge,
             &full,
-            1.000_000_003_552_717_3e-5
+            1.000_000_003_552_717_3e-5,
+            || None
         ));
-        assert!(!round_closed(&piece, &edge, &full, 1e-5));
-        assert!(!round_closed(&rim(7.9999), &edge, &full, 1e-5));
+        assert!(!round_closed(&piece, &edge, &full, 1e-5, || None));
+        assert!(!round_closed(&rim(7.9999), &edge, &full, 1e-5, || None));
+    }
+
+    /// A closed circle edge whose interval falls `2e-6` short of a whole turn (its ends one
+    /// vertex, `1.6e-5` apart on the rim of `8`) does not hold the arc it misses within the
+    /// reach: the same circle runs round it only at a reach that holds the miss.
+    #[test]
+    fn a_closed_rim_short_of_a_turn_holds_its_missing_arc_only_within_its_length() {
+        let edge = rim(8.0);
+        let short = Extent1d::new(0.0, TAU - 2e-6).unwrap();
+        let full = Extent1d::new(0.0, TAU).unwrap();
+        assert!(round_closed(&edge, &edge, &full, 1e-5, || None));
+        assert!(!round_closed(&edge, &edge, &short, 1e-5, || None));
+        assert!(round_closed(&edge, &edge, &short, 2e-5, || None));
     }
 
     fn edge() -> Line {
