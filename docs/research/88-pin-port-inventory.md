@@ -133469,6 +133469,52 @@ retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none
 - Pin: the pin's planar profile check (`prism::profile::crossing::meets`) skips every pair that is not lines and arcs (docs/12 `profile-crossing-skips-cubics`); its general route is `global_curve_intersect`, which scx ports as `scx_curve::Curve::meetings` (Sample: the pin's seeded search). Results agree with the pin's `global_curve_intersect` on all seven cases below (same meets, the wave/half stretch [0, 0.5] x [0, 1], the halves' one point at the joint).
 - Cost (instructions:u per call, release, op only; pin: one call per process minus a load-only run): cup/cap scx 1.59M, meetings Prove 8.0M, meetings Sample 0.90M, pin 0.55M; wave/mirror 13.96M, 11.7M, 3.0M, pin 3.6M; wave/half 11.9M, 77.8M, 2.9M, pin 1.7M; halves 9.5M, 3.0M, 1.0M, pin 0.66M; cup/steep 26.5M, 16.3M, 5.9M, pin 2.1M; s1/s2 8.5M, 29.2M, 3.55M, pin 5.2M; cap/flat 1.42M, 6.2M, 0.75M, pin 0.40M. The certified route is 1.6-14x the pin (worst at exact tangent ends, where leaves pile up at the corner); a Sample arm (the pin's route, `meetings_under(Sample)`) needs a mode on `crossings`, a follow-up.
 - Tests: tests/cubic_pairs.rs (7 closed-form cases, each run both ways and checked symmetric); tests/bezier_crossings.rs's pending test now asserts the crossings.
+
+## PF4928 as built (12-16, area-ball-shell-1): a ball on the side of a block shells as on the pin
+
+- **Case:** the pin's #31454 tests (`solidcore-ops` offset tests): a ball r 5 on a side of the 60 x 40 x 30 block, joined
+  or cut, its centre on the side (y = -20 or x = 30) or 0.01 to 4 inside it, shelled 0.2, 1 or 2 inward, closed or open at
+  the top: 28 shells. scx main built only the two with the centre 4 inside; with the centre on the side it refused
+  `Replace(Collapsed)` (the sphere's poles are vertices of the rim, the rim's offset passes beside them), and with it
+  0.01 to 0.5 inside it ended in the draft's `Finish(LoopOrientation)` defect (the rim's offset passes over a pole of the
+  face). Also PF4921 (the same pin retry, filed by pin-retry-inv-4).
+- **Pin route:** `shell_with_rim_clearance` (p2), its last try `Clearance::SpherePoles` on a fresh copy:
+  `poles_clear_of_rims` places each sphere face again about the axis along its rims' area vector, where both new poles
+  lie clear of every rim, the other wrapping faces turned as with `Clearance::Features` (`turn_faces`, the placed spheres
+  skipped); the shell is kept where its full check passes.
+- **Port:** `scx_local::poles_off_rims` (`seams/poles.rs`): the rim read of `clear_sphere_poles`' cap
+  (`Cap::rims`: every edge but the seam and the poles' collapsed edges, on one loop, on one circle; the loose pole and
+  seam-end vertices of a rim that is an inner loop go too) and its exact placement (`Cap::place`), now shared by the
+  replacement's cap and the shell; an axis within the parallel angle of the sphere's own is left (`AlreadyClear`).
+  `scx_offset::seams::poles_placed` adds the Features turns of the other wrapping faces (`clear_skipping`), and
+  `shell::hollowed_once_or_twice` tries it last, from the input, after any refusal but a stop or an exhausted budget
+  (the pin retries any refusal; scx's first try here is a `LoopOrientation` defect, the pin's an unmanifold body or a
+  failed pointer check). Not ported: the full check of that shell (ops do not self-check, Brett 12-08: the pin's check
+  is for a ball on a corner, whose rim of three arcs on three planes `poles_off_rims` does not place, so its first
+  refusal stands, as the pin's does) and the Features shell kept as a fallback where it ran a sphere's seam to a pole
+  (`pole_on_rim`: no case reaches it here). `runs_round_same_side` is not needed: scx's first try ends in the same
+  defect with or without `lone_closed_start`.
+- **Result:** all 28 build their closed forms (rel at most 1.6e-14), `Solid` on the full check, also read back from the
+  record; the corner ball is refused `Replace(Collapsed)` as on main (the pin: "a gap in its offset's loops").
+- **Tests:** `tests/ball_side_shell.rs`: `a_ball_on_the_side_of_a_block_shells_to_its_closed_form`,
+  `a_shell_moves_a_balls_rim_past_its_poles`, `a_ball_on_the_corner_of_a_block_is_refused` (the pin's three, ported) and
+  `a_balls_sphere_is_placed_about_its_rims_axis` (the pin's `shell_seams` SpherePoles unit test: axis along the side's
+  normal, same volume, placed once; the pin's ball on x = 30 is two faces, scx's one). The pin's
+  `a_half_ball_dimple_on_a_side_turns_its_seam_onto_the_face` (Features on a dimple) is already covered by
+  `seams::clear_features`. torus-clear-1's ignored `torus_seam_arms.rs` ball test is the same set: un-ignore or drop it
+  when both are in.
+- **Cost** (instructions:u, op only = op run minus build run, best of 3, one pinned core, release probes on server
+  hardware; the pin's `shell_with(.., Contract::Closed)`): newly built, scx (first try refused + the retry) vs pin:
+  union on y 0.0269G vs 16.08G, on x 0.0267G vs 56.38G, inside 0.1 0.0225G vs 43.26G, inside 0.5 0.0240G vs 40.65G; cut on
+  y 0.0218G vs 47.05G, on x 0.0238G vs 49.26G, inside 0.1 0.0300G vs 39.45G, inside 0.5 0.0296G vs 24.68G (wall 1,
+  closed). Refused corner ball: main 5.145M, tip 5.139M (`poles_off_rims` leaves its rim at once). Built on main and tip
+  (centre 4 inside, union / cut): 10.550M / 10.543M and 70.979M / 70.971M.
+
+retries: shell.rs `hollowed_once_or_twice` SpherePoles try, Owed::PinRetry (RD102), also after the first try's
+LoopOrientation defect. slow-downs: a shell refused otherwise whose sphere's rims run round another axis pays one more
+placement and shell before it refuses (no such case measured; the corner ball is not placed). sampled: none (the
+placement is exact: the same point set, every pcurve written by the exact writer). solidcore bugs: none. pin-shape:
+none. forgone: none.
 ## PF4889 slice 1 as built (12-16, area-corner-perf-2): a shared edge over a closed branch's start is bounded by its samples
 
 - **Step D (no code).** The offset does not re-trace the shared edge. `replace` sections only the edges of

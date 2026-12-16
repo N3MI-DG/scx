@@ -8,9 +8,9 @@
 //! of its loops before the replacement (`scx_local::seams::clear`), and a traced section that
 //! closes on a point is read across its closure. Each result is checked against the part made
 //! again (the pin's volume bound) and the checker's `Solid`. The same pin test's rings that
-//! cross in a plate (PF4927), and the pin's ball on the side of a block shelled, its rim moved
-//! past the ball's poles (`runs_round_same_side`, `Clearance::SpherePoles`; PF4928), are
-//! here ignored on their rows.
+//! cross in a plate (PF4927) are here ignored on their row. The pin's ball on the side of a
+//! block shelled, its rim moved past the ball's poles (`runs_round_same_side`,
+//! `Clearance::SpherePoles`), is in `ball_side_shell.rs` (PF4928).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_offset::{Join, offset_faces, shell};
+use scx_offset::{Join, offset_faces};
 use scx_surface::Surface;
 
 fn mm(x: f64) -> Length {
@@ -253,76 +253,5 @@ fn two_rings_that_cross_in_a_plate_offset_to_the_part_made_with_the_new_tube() {
             .body;
         let g = |m: f64| if (m - 8.0).abs() < 1e-9 { m + d } else { m };
         holds(&what, &out, vol(&crossed(g(first), g(second))));
-    }
-}
-
-fn ball(o: [f64; 3], r: f64) -> Brep {
-    with_cx(|cx| scx_make::sphere(&at(o), mm(r), cx).unwrap().body)
-}
-
-/// The pin's ball r 5 on the side of the block 60 by 40 by 30, its centre `s` outside the side
-/// y = -20 (or x = 30 for `on_x`), joined or cut, shelled inward `w` with the top open or
-/// closed: the volume is the block's and the cap's, less the room and the cap's offset.
-fn ball_on_the_side(union: bool, on_x: bool, s: f64, w: f64, open: bool) {
-    let what = format!("union {union}, on x {on_x}, s {s}, w {w}, open {open}");
-    let r: f64 = 5.0;
-    let cap = |r: f64, h: f64| PI * h * h * (3.0 * r - h) / 3.0;
-    let centre = if on_x {
-        [30.0 + s, 0.0, 15.0]
-    } else {
-        [5.0, -20.0 - s, 15.0]
-    };
-    let how = if union {
-        BooleanOp::Union
-    } else {
-        BooleanOp::Subtract
-    };
-    let b = op(
-        &block([-30.0, -20.0, 0.0], [60.0, 40.0, 30.0]),
-        &ball(centre, r),
-        how,
-    );
-    let opened = if open {
-        faces(&b, "top", |s, x| {
-            matches!(s, Surface::Plane(_)) && (x[2] - 30.0).abs() < 1e-6
-        })
-    } else {
-        Vec::new()
-    };
-    let floors = if open { 1.0 } else { 2.0 };
-    let room = (60.0 - 2.0 * w) * (40.0 - 2.0 * w) * (30.0 - floors * w);
-    let want = if union {
-        72000.0 + cap(r, r + s) - room - cap(r - w, r + s)
-    } else {
-        72000.0 - cap(r, r - s) - room + cap(r + w, r - s)
-    };
-    let out = with_cx(|cx| shell(&b, &opened, mm(-w), Join::Extend, cx))
-        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-        .body;
-    holds(&what, &out, want);
-}
-
-/// The pin's `a_ball_on_the_side_of_a_block_shells_to_its_closed_form` (#31454) and
-/// `a_shell_moves_a_balls_rim_past_its_poles`: the pin builds each, the ball placed about its
-/// rim's axis (`Clearance::SpherePoles`) where its rim runs through a pole, and the moved rim
-/// not kept whole where it runs round the other side (`runs_round_same_side`). scx refuses
-/// (`Collapsed`) or leaves a loop the wrong way round (a defect).
-#[test]
-#[ignore = "PF4928: a ball on a block's side does not shell (Clearance::SpherePoles unported)"]
-fn a_ball_on_the_side_of_a_block_shells_to_its_closed_form() {
-    for union in [true, false] {
-        for (on_x, s, w, open) in [
-            (false, 0.0, 1.0, false),
-            (true, 0.0, 1.0, false),
-            (false, 0.0, 1.0, true),
-            (false, -4.0, 1.0, false),
-            (false, -0.1, 1.0, false),
-            (false, -0.5, 1.0, false),
-            (false, -0.5, 2.0, true),
-            (false, -0.01, 1.0, true),
-            (false, -0.01, 2.0, false),
-        ] {
-            ball_on_the_side(union, on_x, s, w, open);
-        }
     }
 }
