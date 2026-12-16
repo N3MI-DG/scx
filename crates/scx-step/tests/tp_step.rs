@@ -234,6 +234,9 @@ struct BoxStyle {
     /// `off` mm along -x from the edge's line, its two inner poles a further `bow` mm along -x,
     /// evenly from `from` to `to` along the edge (0 at its start vertex, 1 at its end).
     spline_edge: Option<(f64, f64, [f64; 2])>,
+    /// Every LINE starts this distance behind its edge, with unit direction (a producer that
+    /// holds a line from far off along it, as FreeCAD does; #30403).
+    far_line: Option<f64>,
 }
 
 /// The box from `lo` to `hi`: its faces (outward normals), with the extra inner bounds of
@@ -320,6 +323,16 @@ fn box_faces(
                         let at = [vs[key.0].1[0] + off, vs[key.0].1[1], vs[key.0].1[2]];
                         let twin = (w.vertex(at), at);
                         w.line_edge(twin, vs[key.1], !flip)
+                    } else if let Some(far) = style.far_line {
+                        let (va, pa) = vs[key.0];
+                        let (vb, pb) = vs[key.1];
+                        let d = sub3(pb, pa);
+                        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                        let origin: V = std::array::from_fn(|i| pa[i] - far * d[i] / length);
+                        let (o, dir) = (w.pt(origin), w.dir(d));
+                        let v = w.add(format!("VECTOR('',#{dir},1.)"));
+                        let l = w.add(format!("LINE('',#{o},#{v})"));
+                        w.add(format!("EDGE_CURVE('',#{va},#{vb},#{l},.T.)"))
                     } else {
                         w.line_edge(vs[key.0], vs[key.1], !flip)
                     };
@@ -9966,4 +9979,182 @@ fn a_turned_cube_with_its_top_lifted_records_the_gap_its_writer_reads() {
             assert!((r.after - lift).abs() <= 1e-9 * lift, "{lift}: {r:?}");
         }
     }
+}
+
+// ---- PF4956 (unclear-probe-2, slice 2): pin cases of #30403, #32465 and #32466 -------------
+
+/// Pin `step_lines_held_from_1_km_are_read_from_their_first_vertex` (#30403, the first of
+/// solidcraft#30402's tests that is not about the pin's own `Assembly::anchoring_lines`): the
+/// 10 x 20 x 30 box whose every edge lies on a LINE held from a point 1 km back along it (as
+/// OCCT, so FreeCAD, holds a short edge) is the box: 6 faces, 12 edges, 8 vertices, volume
+/// 6000 and nothing found. The pin's other tests of the PR drive its private `anchored_line`
+/// and `Assembly` re-holding; scx's assembler reads the foot of each vertex on the line and
+/// holds no parameter, so they have no counterpart.
+#[test]
+fn a_box_on_lines_held_from_1_km_is_the_box() {
+    let far = built(&cube(BoxStyle {
+        far_line: Some(1e6),
+        ..BoxStyle::default()
+    }));
+    let near_box = built(&cube(BoxStyle::default()));
+    assert_eq!(counts(&far), counts(&near_box));
+    assert_eq!(counts(&far), [2, 2, 6, 12, 8]);
+    near(vol(&far), 6000.0);
+}
+
+/// Pin `a_ball_less_a_wedge_through_its_spheres_poles_keeps_its_part` (#32465, solidcraft
+/// #31934): a ball whose centre is on an edge of a block, less the block's part of it: what is
+/// left once a wedge of angle `w` about one of the ball's diameters is taken out, (1 - w / 2 pi)
+/// of the ball, closed by the wedge's two half disks. On the block's bottom and top edges one
+/// pole of the sphere is a vertex of the face's bound and the other lies inside the face, at
+/// the end of the sphere's seam, which the loop runs along out and back. The pin turned the
+/// face's axis to another with the seam still in its loop and refused it, or read it as the
+/// block's part of the sphere, a dent. Volume `share 4/3 pi r^3` and area `share 4 pi r^2 + pi
+/// r^2`, to 1e-7.
+#[test]
+fn a_ball_less_a_wedge_through_its_spheres_poles_keeps_its_part() {
+    let (r, quarter) = (2.0, 0.5 * PI);
+    let (x, y, z): (V, V, V) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    // The diameter, the wedge's first side, its angle, and the pole inside the face.
+    for (name, e, first, angle, inside) in [
+        ("bottom edge", x, y, quarter, Some(neg(z))),
+        ("top edge", x, neg(z), quarter, Some(z)),
+        ("flat", x, neg(z), PI, None),
+        ("inner upright edge", z, x, 3.0 * quarter, None),
+    ] {
+        for (c, split) in [
+            ([0.0; 3], true),
+            ([10.0, 3.0, 17.0], true),
+            ([10.0, 3.0, 17.0], false),
+        ] {
+            let at = |d: V| -> V { std::array::from_fn(|i| c[i] + r * d[i]) };
+            let up = cross3(e, first);
+            let turned = |t: f64| -> V {
+                std::array::from_fn(|i| fmath::cos(t) * first[i] + fmath::sin(t) * up[i])
+            };
+            let second = turned(angle);
+            let mut w = W::default();
+            let (from, to) = (w.vertex(at(neg(e))), w.vertex(at(e)));
+            let diameter = w.line_edge((from, at(neg(e))), (to, at(e)), true);
+            // The half circle from -e through `d` to e, in two edges where `d` is a pole and
+            // `split`.
+            let arc = |w: &mut W, d: V| -> Vec<u64> {
+                let k = w.circle(c, cross3(neg(e), d), neg(e), r);
+                if split && d[2].abs() > 0.999 {
+                    let v = w.vertex(at(d));
+                    vec![
+                        w.add(format!("EDGE_CURVE('',#{from},#{v},#{k},.T.)")),
+                        w.add(format!("EDGE_CURVE('',#{v},#{to},#{k},.T.)")),
+                    ]
+                } else {
+                    vec![w.add(format!("EDGE_CURVE('',#{from},#{to},#{k},.T.)"))]
+                }
+            };
+            let (a, b) = (arc(&mut w, first), arc(&mut w, second));
+            let run = |w: &mut W, edges: &[u64], forward: bool| -> Vec<u64> {
+                if forward {
+                    edges.iter().map(|e| w.oe(*e, true)).collect()
+                } else {
+                    edges.iter().rev().map(|e| w.oe(*e, false)).collect()
+                }
+            };
+            let mut uses = run(&mut w, &a, true);
+            if let Some(pole) = inside {
+                let k = w.circle(c, cross3(e, pole), e, r);
+                let v = w.vertex(at(pole));
+                let seam = w.add(format!("EDGE_CURVE('',#{to},#{v},#{k},.T.)"));
+                uses.extend([w.oe(seam, true), w.oe(seam, false)]);
+            }
+            uses.extend(run(&mut w, &b, false));
+            let bx = w.bound(&uses, true, true);
+            let frame = w.axis(c, z, x);
+            let sphere = w.add(format!("SPHERICAL_SURFACE('',#{frame},{})", real(r)));
+            let ball = w.face(&[bx], sphere, true);
+            let mut uses = run(&mut w, &a, false);
+            uses.push(w.oe(diameter, true));
+            let bx = w.bound(&uses, true, true);
+            let plane = w.plane(c, up, e);
+            let side_a = w.face(&[bx], plane, true);
+            let mut uses = run(&mut w, &b, true);
+            uses.push(w.oe(diameter, false));
+            let bx = w.bound(&uses, true, true);
+            let plane = w.plane(c, cross3(second, e), e);
+            let side_b = w.face(&[bx], plane, true);
+            let shell = closed_shell(&mut w, &[ball, side_a, side_b]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('{name}',#{shell})"));
+            let s = try_built(&w.file(&[solid]))
+                .unwrap_or_else(|e| panic!("{name} at {c:?}: {e} ({})", e.name()));
+            let share = 1.0 - angle / (2.0 * PI);
+            let (volume, surface) = (
+                share * 4.0 / 3.0 * PI * r * r * r,
+                share * 4.0 * PI * r * r + PI * r * r,
+            );
+            let got = (vol(&s), sheet_area(&s));
+            assert!(
+                (got.0 - volume).abs() < 1e-7 * volume && (got.1 - surface).abs() < 1e-7 * surface,
+                "{name} at {c:?}: {got:?}, ({volume}, {surface}) expected"
+            );
+        }
+    }
+}
+
+/// Pin `a_ball_bounded_by_its_seam_and_a_point_it_touches_at` (#32466, solidcraft#31933;
+/// also the end-to-end form of the pin's `a_sphere_face_with_its_seam_and_one_more_bound_keeps
+/// _its_axis`, whose `Assembly` call is private): a ball that touches another body at one
+/// point, as SolidCraft writes it: its one face is bounded by its seam, from pole to pole and
+/// back, and by a vertex loop at the touch point. The point takes nothing from the face,
+/// wherever it lies: the whole ball, 4/3 pi r^3 (area 4 pi r^2). The pin took the seam's circle
+/// for a round rim and refused the ball unless the point was on a pole.
+#[test]
+#[ignore = "PF4987: the reader waits on a VERTEX_LOOP bound off the poles (step_waits_vertex_loop); the pin reads the whole ball"]
+fn a_ball_bounded_by_its_seam_and_a_point_it_touches_at() {
+    let r = 5.0;
+    let mut misses = Vec::new();
+    let sixth = 0.5 * 3.0_f64.sqrt();
+    for d in [
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [-sixth, 0.0, 0.5],
+        [0.48, 0.6, 0.64],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ] {
+        let mut w = W::default();
+        let (n, south) = (w.vertex([0.0, 0.0, r]), w.vertex([0.0, 0.0, -r]));
+        // The meridian through +x: angle 0 at the north pole, pi at the south.
+        let k = w.circle([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], r);
+        let e = w.add(format!("EDGE_CURVE('',#{n},#{south},#{k},.T.)"));
+        let uses = [w.oe(e, true), w.oe(e, false)];
+        let seam = w.bound(&uses, true, true);
+        let v = if d[2] == 1.0 {
+            n
+        } else if d[2] == -1.0 {
+            south
+        } else {
+            w.vertex(d.map(|x| r * x))
+        };
+        let l = w.add(format!("VERTEX_LOOP('',#{v})"));
+        let point = w.add(format!("FACE_BOUND('',#{l},.T.)"));
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},{})", real(r)));
+        let face = w.face(&[seam, point], sphere, true);
+        let shell = closed_shell(&mut w, &[face]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
+        let s = match try_built(&w.file(&[solid])) {
+            Ok(s) => s,
+            Err(e) => {
+                misses.push(format!("touching at {d:?}: {e} ({})", e.name()));
+                continue;
+            }
+        };
+        let (volume, surface) = (4.0 / 3.0 * PI * r * r * r, 4.0 * PI * r * r);
+        let got = (vol(&s), sheet_area(&s));
+        if !((got.0 - volume).abs() < 1e-7 * volume && (got.1 - surface).abs() < 1e-7 * surface) {
+            misses.push(format!(
+                "touching at {d:?}: {got:?}, ({volume}, {surface}) expected"
+            ));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
 }

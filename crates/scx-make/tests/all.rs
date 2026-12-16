@@ -98,6 +98,7 @@ mod pinched_prism_truth;
 mod pipe_seam;
 mod planar_free_form_edges;
 mod prism;
+mod probe_ridge_peak;
 mod profile_curves;
 mod profile_pinches;
 mod radial;

@@ -91,6 +91,7 @@ mod point_dip;
 mod point_touch;
 mod pole_ball_union;
 mod pole_on_rims;
+mod probe_thin_and_touching_meshes;
 mod radial_tie;
 mod rail_twice;
 mod reach_cap;

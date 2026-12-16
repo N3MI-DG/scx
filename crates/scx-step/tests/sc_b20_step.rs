@@ -1921,6 +1921,49 @@ fn round_trip_spheres_with_faces_cut_or_joined_into_them() {
     round_trip(&joined, "ring and ball");
 }
 
+/// SolidCraft `kernel-solidcore/src/step_in/tests.rs::round_trip_balls_joined_on_an_edge_of_a_block`
+/// (#31934, row PF4956): a ball (r 2) joined to a 20 mm block with its centre on one of the
+/// block's edges keeps the part of it that stands out through a STEP round trip: three quarters
+/// of the ball, or five eighths on the lower edge of a 45 degree chamfer (3 deep on the block,
+/// 2 on the narrow chamfer). One or both poles of its sphere lie on the block's faces there, so
+/// the ball's face is bounded through a pole, and the pin read it back as the other part of the
+/// sphere, a dent, the volume short by the whole ball. Each is written and read back as one
+/// clean solid of the same volume and area, and the made body holds the closed form.
+///
+/// The pin's three hollowed cases (the chamfered block shelled closed by 0.5, 1 and 1.5 first,
+/// volumes 1148.385, 2153.989 and 3056.545) are not here: this crate has no shell (scx-offset).
+#[test]
+fn round_trip_balls_joined_on_an_edge_of_a_block() {
+    let block = box_solid([0.0; 3], [20.0, 20.0, 20.0]);
+    let on_edge = |b: &Brep, d: f64| {
+        let e = edge_at(b, [10.0, 0.0, 20.0]);
+        blended(
+            b,
+            vec![e],
+            Size::Chamfer(Chamfer::Equal(mm(d))),
+            Section::Chord,
+        )
+    };
+    let (chamfered, narrow) = (on_edge(&block, 3.0), on_edge(&block, 2.0));
+    let ball = 4.0 / 3.0 * PI * 8.0;
+    for (body, centre, volume) in [
+        (&block, [10.0, 0.0, 0.0], 8000.0 + 0.75 * ball),
+        (&block, [10.0, 0.0, 20.0], 8000.0 + 0.75 * ball),
+        (&block, [0.0, 0.0, 10.0], 8000.0 + 0.75 * ball),
+        (&block, [20.0, 20.0, 10.0], 8000.0 + 0.75 * ball),
+        (&chamfered, [10.0, 0.0, 17.0], 7910.0 + 0.625 * ball),
+        (&narrow, [10.0, 0.0, 18.0], 7960.0 + 0.625 * ball),
+    ] {
+        let joined = op(body, &sphere(centre, 2.0), BooleanOp::Union);
+        assert!(
+            rel(vol(&joined), volume) < 1e-6,
+            "at {centre:?}: made {} vs {volume}",
+            vol(&joined)
+        );
+        round_trip(&joined, &format!("ball on an edge at {centre:?}"));
+    }
+}
+
 /// The 60 x 20 slot (two half discs of radius 10 about x = 10 and 50 joined by lines),
 /// extruded 4.
 fn slot_plate() -> Brep {
