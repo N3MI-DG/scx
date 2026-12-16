@@ -1609,7 +1609,10 @@ fn an_edge_on_rim_hidden_in_part_keeps_its_gap() {
         let hidden: Vec<_> = runs.iter().filter(|r| !r.0).collect();
         assert_eq!((visible.len(), hidden.len()), (1, 1), "{what}");
         let near = |x: f64, want: f64| (x - want).abs() < 1e-6;
-        assert!(near(visible[0].1, 0.0) && near(visible[0].2, 10.0), "{what}");
+        assert!(
+            near(visible[0].1, 0.0) && near(visible[0].2, 10.0),
+            "{what}"
+        );
         assert!(near(hidden[0].1, -10.0) && near(hidden[0].2, 0.0), "{what}");
     }
 }
