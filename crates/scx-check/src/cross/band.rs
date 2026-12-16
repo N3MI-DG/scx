@@ -1067,6 +1067,9 @@ pub(super) fn banded(
         }
     }
     let mut out = Banded::default();
+    // Each edge's image link, kept for its narrowed search (below), whose sides read the same
+    // images at the same accuracies (row PF4979).
+    let mut links = KeptLinks::default();
     for (e, l) in laid {
         // Every laid edge's trims are measured, banded or not: each side's accuracy bounds its
         // pcurve's image's distance from the edge over its whole span whatever the band's
@@ -1074,7 +1077,9 @@ pub(super) fn banded(
         // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
         out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
-        if let Some(b) = band_of(body, faces, surfaces, bounds, l, allowed, kept, budget) {
+        if let Some(b) = band_of(
+            body, faces, surfaces, bounds, l, allowed, kept, &mut links, budget,
+        ) {
             out.bands.push((e, b));
             continue;
         }
@@ -1106,6 +1111,7 @@ pub(super) fn banded(
                 Laid { defined, ..l },
                 allowed,
                 kept,
+                &mut links,
                 budget,
             )
         {
@@ -1458,6 +1464,7 @@ fn band_of(
     laid: Laid<'_>,
     allowed: f64,
     kept: &mut KeptBoxes,
+    links: &mut KeptLinks,
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
     let Laid {
@@ -1503,7 +1510,15 @@ fn band_of(
         if tubed && !floored && !tube_link && !refused_unbanded {
             return None;
         }
-        Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
+        Some(Images::kept(
+            &a,
+            &b,
+            (edge.id(), (t0, t1)),
+            closed,
+            allowed,
+            links,
+            budget,
+        )?)
     } else if floored || (!tubed && (defined || hair_under(least, allowed))) || tube_link {
         // Floored tubes are linked through the images wherever that is the closer link, also
         // where the refit accuracies ("Measured edges") leave the least bound just under the
@@ -1523,8 +1538,16 @@ fn band_of(
         // prove at 16 pieces.
         // perf: an image link measured on every side band whose accuracies take half the
         // allowance or more (`images_apart`, which stops once a piece passes its cap).
-        Images::of(&a, &b, (t0, t1), closed, allowed, budget)
-            .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
+        Images::kept(
+            &a,
+            &b,
+            (edge.id(), (t0, t1)),
+            closed,
+            allowed,
+            links,
+            budget,
+        )
+        .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
     } else {
         None
     };
@@ -1807,7 +1830,15 @@ fn band_of(
     if via.is_some() {
         return None;
     }
-    let linked = Images::of(&sides[0], &sides[1], (t0, t1), closed, allowed, budget)?;
+    let linked = Images::kept(
+        &sides[0],
+        &sides[1],
+        (edge.id(), (t0, t1)),
+        closed,
+        allowed,
+        links,
+        budget,
+    )?;
     search(&sides, None, Some(&linked), budget)
 }
 
@@ -2275,7 +2306,37 @@ impl<'a> Images<'a> {
             seam,
         })
     }
+
+    /// [`Images::of`], kept in `links` by the edge and both sides' accuracies and pads: an
+    /// edge's narrowed search (module doc, "Narrow bands on a closed edge") lays its sides
+    /// along the same pcurves on the same surfaces over the same span, so where their
+    /// accuracies and pads are the same so is the link, worked out once (row PF4979: a ring
+    /// of three's cylinder and sphere linked twice over 42564 pieces each, about 0.3 s each).
+    fn kept(
+        a: &Side<'a>,
+        b: &Side<'a>,
+        (edge, span): (EdgeId, (f64, f64)),
+        closed: bool,
+        allowed: f64,
+        links: &mut KeptLinks,
+        budget: &mut Budget,
+    ) -> Option<Self> {
+        let key = (edge, [a.acc, b.acc, a.pad, b.pad].map(f64::to_bits));
+        let link = *links.entry(key).or_insert_with(|| {
+            Self::of(a, b, span, closed, allowed, budget).map(|i| (i.gap, i.seam))
+        });
+        link.map(|(gap, seam)| Self {
+            surface: b.surface(),
+            pcurve: b.pcurve(),
+            gap,
+            seam,
+        })
+    }
 }
+
+/// Each edge's image link ([`Images::kept`]) by the edge and its sides' accuracies and pads
+/// (their bits): the link's gap and seam, `None` where it was not proved.
+type KeptLinks = BTreeMap<(EdgeId, [u64; 4]), Option<(f64, f64)>>;
 
 /// A side's tube boxes for the asks, and at each end of the edge how far its dropped run
 /// reaches, in mm, and how many pieces of the cut it holds (empty, 0 and 0 for a side band).
@@ -3381,6 +3442,39 @@ mod tests {
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
     }
 
+    /// Row PF4979: a link kept for an edge's narrowed search is the link worked out, bit for
+    /// bit, and is not worked out again; sides at other accuracies are linked afresh.
+    #[test]
+    fn an_edges_image_link_is_worked_out_once_for_its_narrowed_search() {
+        let (allowed, acc) = (1e-5, 4.13e-6);
+        let span = (0.0, 2.0 * core::f64::consts::PI);
+        let (surfaces, pcurve, _) = rim(0.0);
+        let [a, b] = rim_sides(&surfaces, &pcurve, acc);
+        let mut budget = Budget::unlimited();
+        let of =
+            Images::of(&a, &b, span, true, allowed, &mut budget).unwrap_or_else(|| unreachable!());
+        let (e, mut links) = (EdgeId::from_raw(2), KeptLinks::default());
+        let mut first = Budget::unlimited();
+        let kept = Images::kept(&a, &b, (e, span), true, allowed, &mut links, &mut first)
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(
+            [kept.gap, kept.seam].map(f64::to_bits),
+            [of.gap, of.seam].map(f64::to_bits)
+        );
+        assert!(first.used() > 0);
+        let mut again = Budget::unlimited();
+        let kept = Images::kept(&a, &b, (e, span), true, allowed, &mut links, &mut again)
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(again.used(), 0);
+        assert_eq!(kept.gap.to_bits(), of.gap.to_bits());
+        // Sides at another accuracy are other sides: linked again.
+        let [c, d] = rim_sides(&surfaces, &pcurve, 2.0 * acc);
+        let mut other = Budget::unlimited();
+        let _ = Images::kept(&c, &d, (e, span), true, allowed, &mut links, &mut other);
+        assert!(other.used() > 0);
+        assert_eq!(links.len(), 2);
+    }
+
     /// A sheet of two coplanar unit squares, `a` below `y = 1` and `b` above, sharing the edge
     /// along `y = 1` (a smooth joint), uv `(x, y)`.
     fn coplanar_sheet() -> Brep {
@@ -3600,6 +3694,7 @@ mod tests {
                 laid,
                 allowed,
                 &mut KeptBoxes::default(),
+                &mut KeptLinks::default(),
                 &mut budget,
             );
             assert_eq!(got.is_some(), banded, "{apart:e}");
