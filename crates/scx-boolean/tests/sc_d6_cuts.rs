@@ -126,29 +126,41 @@ fn rod(seam: f64) -> Brep {
 /// The contact of the torus's top circle and the cylinder's top line.
 const STAR: Point3 = Point3::new(5.0, 10.0, 12.5);
 
+/// The pin's test with the seam where SolidCraft's primitive cylinders put it: the cut is
+/// two pieces pinched at the contact, the common part Full clean, the two the whole
+/// cylinder. The common part's branches near the contact are placed and read by the
+/// tacnode's closed form (row PF5124), so its edge there keeps to the zone.
 #[test]
-#[ignore = "PF5124: the common part's Full check is undecided (FacesCross AtAllowance beside the tacnode vertex, which records no node run)"]
 fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two() {
+    both_parts(0.6131);
+}
+
+/// [`a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two`] with the seam at the x axis.
+#[test]
+#[ignore = "PF5124: the common part's Full check is undecided (FacesCross AtAllowance on cylinder face 3 and torus face 9, the bound the contact's reach)"]
+fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two_seam_on_the_x_axis() {
+    both_parts(0.0);
+}
+
+fn both_parts(seam: f64) {
     let ring = ring();
-    for seam in [0.6131_f64, 0.0] {
-        let what = format!("seam {seam}");
-        let rod = rod(seam);
-        let cut = op(&rod, &ring, BooleanOp::Subtract, &what);
-        // The two pieces meet at the contact alone: one vertex of both, a pinch.
-        assert_eq!(
-            solid_shells(&cut, Some(STAR), &what),
-            2,
-            "{what}: two pieces"
-        );
-        let common = op(&rod, &ring, BooleanOp::Intersect, &what);
-        solid_shells(&common, None, &what);
-        let whole = PI * R * R * LENGTH;
-        let (left, taken) = (vol(&cut), vol(&common));
-        assert!(
-            left > 0.0 && taken > 0.0 && (left + taken - whole).abs() <= 1e-6 * whole,
-            "{what}: {left} + {taken} vs {whole}"
-        );
-    }
+    let what = format!("seam {seam}");
+    let rod = rod(seam);
+    let cut = op(&rod, &ring, BooleanOp::Subtract, &what);
+    // The two pieces meet at the contact alone: one vertex of both, a pinch.
+    assert_eq!(
+        solid_shells(&cut, Some(STAR), &what),
+        2,
+        "{what}: two pieces"
+    );
+    let common = op(&rod, &ring, BooleanOp::Intersect, &what);
+    solid_shells(&common, None, &what);
+    let whole = PI * R * R * LENGTH;
+    let (left, taken) = (vol(&cut), vol(&common));
+    assert!(
+        left > 0.0 && taken > 0.0 && (left + taken - whole).abs() <= 1e-6 * whole,
+        "{what}: {left} + {taken} vs {whole}"
+    );
 }
 
 /// The cut of the pin's test alone (row PF5124): Full clean save the one pinch at the

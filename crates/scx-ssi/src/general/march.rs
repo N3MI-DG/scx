@@ -2940,6 +2940,16 @@ impl March<'_, '_> {
                 })
                 .unwrap_or(d),
         };
+        // At a torus/cylinder tacnode's contact (row PF5124) every half-branch arrives along
+        // the cylinder's axis, the pin's closed-form tangent there
+        // (`step_on_torus_cylinder_tacnode` at `x = 0`). The surfaces' relative second form is
+        // semi-definite there, and the null direction read from it lay 3.9e-3 rad off the
+        // axis, so a span into the contact left its branch in proportion to its length.
+        let d = match self.tacnode.filter(|c| c.star() == t.point) {
+            Some(c) if c.axis().dot(d) >= 0.0 => c.axis(),
+            Some(c) => -c.axis(),
+            None => d,
+        };
         let [ja, jb] = at.j;
         let v = Vert {
             p,

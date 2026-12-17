@@ -1394,8 +1394,13 @@ fn settled(
         }
         true
     };
+    // A valley within a tacnode's reach is the contact's, as a plan's critical point is
+    // (below; row PF5124): the branches there lie within the coincidence of each other and of
+    // the cylinder's generator through the contact, and the march joins them at it.
+    let tacnode = Tacnode::of(a, b, tol);
     let valleys: Vec<&Critical> = valleys
         .iter()
+        .filter(|c| !tacnode.is_some_and(|t| t.owns(touch, c.point)))
         .filter(|c| !add_node(c, &mut sampled_nodes))
         .collect();
     let flat = valleys
@@ -1431,7 +1436,6 @@ fn settled(
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
     let mut ends: Vec<TouchEnd> = touch.to_vec();
-    let tacnode = Tacnode::of(a, b, tol);
     let (plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
