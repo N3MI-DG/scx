@@ -744,6 +744,9 @@ pub(super) struct Holds<'a> {
     pub(super) within: f64,
     /// Which way the first normal points.
     pub(super) way: Way,
+    /// Every piece its own wall, the sections' runs not joined
+    /// ([`loft_piecewise`](super::loft_piecewise)'s correspondence).
+    pub(super) piecewise: bool,
 }
 
 /// A loft's sections matched.
@@ -812,7 +815,8 @@ pub(super) fn matched(
     // pin's `Traced::without_points`; [`sources`] names it under the wall before it.
     let kept: Vec<Section> = sections.iter().map(Section::without_points).collect();
     let sections = kept.as_slice();
-    let (loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
+    let (mut loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
+    loops.piecewise = to.piecewise;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
     // One or two rails turn the smooth sections and circles of the loft.
     let guides: Vec<Vec<Point2>> = if (1..=2).contains(&to.rails.len()) {
@@ -898,6 +902,8 @@ struct Loops {
     res: f64,
     /// What the match owes ([`Matched::owed`]).
     owed: Vec<Owed>,
+    /// Every piece its own wall ([`Holds::piecewise`]).
+    piecewise: bool,
 }
 
 impl Loops {
@@ -1021,6 +1027,7 @@ impl Loops {
             spots: Vec::new(),
             res,
             owed: Vec::new(),
+            piecewise: false,
         };
         Ok((loops, turned))
     }
@@ -1118,6 +1125,7 @@ impl Loops {
             mut placed,
             marks,
             owed,
+            piecewise,
             ..
         } = self;
         let n = placed.first().map_or(0, |p| p.pieces.len());
@@ -1136,7 +1144,17 @@ impl Loops {
         // A run ends where any section has a vertex to keep; every section starts at one. A
         // section that does not say which of its segments are one curve has each drawn on its
         // own (a vertex to keep at every segment), so its loft is the one with its joins all
-        // `false`: one drawing, one loft (PF5353).
+        // `false`: one drawing, one loft (PF5353). A piece-by-piece loft has no runs: every
+        // piece is a wall's curve at its own parameter.
+        if piecewise {
+            return Ok(Matched {
+                placed,
+                joins: None,
+                connectors,
+                crossings: Vec::new(),
+                owed,
+            });
+        }
         let kept = |j: usize| marks.iter().any(|m| m.get(j).is_some_and(|m| m.kept()));
         let mut on: Vec<bool> = (0..n).map(|j| !kept(j)).collect();
         let first = on.iter().position(|j| !j).unwrap_or(0);

@@ -301,6 +301,14 @@ pub enum LoftRefusal {
         /// The section.
         section: usize,
     },
+    /// A section given to a piece-by-piece loft ([`loft_piecewise`](super::loft_piecewise))
+    /// says which of its segments are one curve ([`Section::with_joins`](super::Section)):
+    /// that loft skins every segment on its own and cannot join runs; the ordinary
+    /// [`loft`](super::loft) does.
+    JoinsOnPiecewise {
+        /// The section.
+        section: usize,
+    },
     /// A point given on a loft's section is not on it: a segment that is not there, a fraction
     /// outside 0 to 1 or not a number, or (at an end) not on the loft's end within the model
     /// tolerance.
@@ -726,6 +734,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::LeaveDegree { .. }) => "loft_end_degree",
             Self::Refused(LoftRefusal::LeaveNotPlain) => "loft_end_leave_not_plain",
             Self::Refused(LoftRefusal::Corner { .. }) => "loft_corner",
+            Self::Refused(LoftRefusal::JoinsOnPiecewise { .. }) => "loft_joins_on_piecewise",
             Self::Refused(LoftRefusal::PointOffSection { .. }) => "loft_point_off_section",
             Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
@@ -963,6 +972,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::Corner { section }) => write!(
                 f,
                 "the loft cannot turn a corner at section {section}: a corner needs four sections to each side of it, free ends and a plain loft"
+            ),
+            Self::Refused(LoftRefusal::JoinsOnPiecewise { section }) => write!(
+                f,
+                "section {section} joins segments into one curve: a piece-by-piece loft skins each segment on its own"
             ),
             Self::Refused(LoftRefusal::PointOffSection { section }) => {
                 write!(f, "the point given is not on section {section}")
