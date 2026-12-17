@@ -10,7 +10,11 @@
 //! - solidcore's `elliptic_skin_fitted_joints_do_not_add_walls`: five sections, each one closed
 //!   cubic fitted through 12 points of an ellipse (the pin's `interpolate_points`, closed, chord
 //!   length: scx's [`interpolate_closed`] of order 1). The fitted spans' joints are no drawn
-//!   vertices, so the finer rule for vertices between lines adds no wall at them.
+//!   vertices, so the finer rule for vertices between lines adds no wall at them. The pin makes
+//!   two walls: its ordinary continuity rule splits its skin at one interior knot of its own
+//!   fit that is no better than G1 (`create_faces_from_surface_within`). scx's sections are one
+//!   drawn curve each ([`Section::with_joins`]), smooth all round, so the wall is one closed
+//!   face with a seam: no wall at any of the 12 fitted joints, which is what #29747 keeps.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -120,7 +124,7 @@ fn elliptic_skin_fitted_joints_do_not_add_walls() {
     .unwrap();
     assert_eq!(
         m.faces.walls.len(),
-        2,
-        "the pin's two walls, none at the fitted joints"
+        1,
+        "one closed wall, none at the fitted joints"
     );
 }
