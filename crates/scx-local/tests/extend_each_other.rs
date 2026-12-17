@@ -606,31 +606,130 @@ fn one_strip_alone_extends_past_the_corner() {
     }
 }
 
-/// A side running on free past the corner is refused where it can't: both strips' end edges
-/// at V grown at once cross there (extend them at each other); a strip lying in the base's
-/// plane (0 degrees) meets it tangent, so the base would grow with it; the other strip in the
-/// base's plane takes the side's run along its edge. The pin refuses each.
+/// The face of the boundary edge of `b` through `p`.
+fn face_of_edge(b: &Brep, p: [f64; 3]) -> FaceId {
+    pick(b, p).1
+}
+
+/// The pin's `a_strips_end_edge_at_the_base_corner_extends_alone`, face by face: the strip is
+/// 100 + 25 (its side past the corner on the base's edge line x = 20, z = 0 is its own), the
+/// base and the other strip are as they were, the sheet's height still 0..2.5. Every
+/// continuation alike (a plane continues as itself).
+#[test]
+fn the_strip_grown_alone_owns_its_side_past_the_corner() {
+    let s = with_strips(30.0, 5.0, 15.0, 8.0);
+    let e = edge_through(&s, end_on_x(30.0, 5.0));
+    let (a, b) = (rad(30.0), rad(15.0));
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = with_cx(|cx| extend_sheet(&s, &[e], Length::from_mm(5.0), how, cx))
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        // The side past the corner is the strip's: its far edge and that side on one face.
+        let strip = face_of_edge(&out, [20.0 + 5.0 * fmath::cos(a), 22.5, 2.5]);
+        assert_eq!(face_of_edge(&out, [20.0, 22.5, 0.0]), strip);
+        let area = |f: FaceId| common::one_area(&out, f);
+        assert!(rel(area(strip), 125.0) < 1e-12, "{}", area(strip));
+        let floor = face_of_edge(&out, [10.0, 0.0, 0.0]);
+        assert!(rel(area(floor), 400.0) < 1e-12);
+        let other = face_of_edge(&out, [0.0, 20.0 + 4.0 * fmath::cos(b), 4.0 * fmath::sin(b)]);
+        assert!(rel(area(other), 160.0) < 1e-12);
+        let bb = out.bounding_box().unwrap();
+        assert!(
+            bb.z_min().abs() < 1e-9 && (bb.z_max() - 2.5).abs() < 1e-9,
+            "{bb:?}"
+        );
+    }
+}
+
+/// The 30 degree strip between two 15 degree ones (off y = 20 and y = 0), both its end edges
+/// pushed 5 at once (the pin's `a_strip_between_two_others_extends_past_both_corners`): its
+/// side runs on free past both corners, 5 x 5 more at each end, 820 + 50; two edges more.
+#[test]
+fn a_strip_between_two_others_extends_past_both_corners() {
+    let s = sewn(&[
+        &plate(),
+        &strip_x(20.0, 0.0, 20.0, 30.0, 5.0),
+        &strip_y(20.0, 1.0, 15.0, 8.0),
+        &strip_y(0.0, -1.0, 15.0, 8.0),
+    ]);
+    assert!(rel(total_area(&s), 820.0) < 1e-12, "{}", total_area(&s));
+    let c = 2.5 * fmath::cos(rad(30.0));
+    let ends = [end_on_x(30.0, 5.0), [20.0 + c, 0.0, 1.25]];
+    let edges: Vec<EdgeId> = ends.iter().map(|p| edge_through(&s, *p)).collect();
+    let out =
+        with_cx(|cx| extend_sheet(&s, &edges, Length::from_mm(5.0), Continuation::Natural, cx))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .body;
+    assert_eq!(class(&out), Class::Sheet);
+    assert!(rel(total_area(&out), 870.0) < 1e-12, "{}", total_area(&out));
+    assert_eq!(out.faces().count(), 4);
+    assert_eq!(out.edges().count(), s.edges().count() + 2);
+}
+
+/// The pin's `a_strips_end_edge_past_a_corner_refused`: past a re-entrant corner of the base
+/// (the L's inner corner) the side would run on across the base; a 0 degree strip meets the
+/// base tangent, so the base would grow with it; the second strip flat (0 degrees) takes the
+/// side's run along its end edge; a face in the base's plane beyond the corner (0..30 x 20..40,
+/// sewn to the base's edge y = 20 in place of the second strip) has the corner on its edge, so
+/// the side would run on across it; both strips' end edges at once cross at the corner (extend
+/// them at each other); and the 15 degree strip grown first (alone, 5 x 8 more, its side
+/// running on along y = 20), the 30 degree one after it crosses the grown strip.
 #[test]
 fn a_side_run_free_past_the_corner_refused() {
     let grow = |b: &Brep, at: &[[f64; 3]]| {
         let edges: Vec<EdgeId> = at.iter().map(|p| edge_through(b, *p)).collect();
         with_cx(|cx| extend_sheet(b, &edges, Length::from_mm(5.0), Continuation::Natural, cx))
-            .map(|_| ())
-            .unwrap_err()
     };
-    let s = with_strips(30.0, 5.0, 15.0, 8.0);
+    let why = |b: &Brep, at: &[[f64; 3]]| grow(b, at).map(|_| ()).unwrap_err();
+    let (l, inner) = l_with_strips();
     assert!(matches!(
-        grow(&s, &[end_on_x(30.0, 5.0), end_on_y(15.0, 8.0)]),
-        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::CrossesAtCorner(_)))
+        why(&l, &[inner[0]]),
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::ReEntrant(_)))
     ));
     let flat_a = with_strips(0.0, 5.0, 15.0, 8.0);
     assert!(matches!(
-        grow(&flat_a, &[end_on_x(0.0, 5.0)]),
+        why(&flat_a, &[[22.5, 20.0, 0.0]]),
         LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::TangentPastCorner(_)))
     ));
     let flat_b = with_strips(30.0, 5.0, 0.0, 8.0);
     assert!(matches!(
-        grow(&flat_b, &[end_on_x(30.0, 5.0)]),
+        why(&flat_b, &[end_on_x(30.0, 5.0)]),
         LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Along(_)))
+    ));
+    let beyond = poly_in(
+        &plain(),
+        &[
+            [0.0, 20.0],
+            [20.0, 20.0],
+            [30.0, 20.0],
+            [30.0, 40.0],
+            [0.0, 40.0],
+        ],
+    );
+    let far = sewn(&[&plate(), &strip_x(20.0, 0.0, 20.0, 30.0, 5.0), &beyond]);
+    assert!(matches!(
+        why(&far, &[end_on_x(30.0, 5.0)]),
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::ReEntrant(_)))
+    ));
+    let s = with_strips(30.0, 5.0, 15.0, 8.0);
+    assert!(matches!(
+        why(&s, &[end_on_x(30.0, 5.0), end_on_y(15.0, 8.0)]),
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::CrossesAtCorner(_)))
+    ));
+    let first = grow(&s, &[end_on_y(15.0, 8.0)])
+        .unwrap_or_else(|e| panic!("{e}"))
+        .body;
+    assert!(
+        rel(total_area(&first), 700.0) < 1e-12,
+        "{}",
+        total_area(&first)
+    );
+    assert!(matches!(
+        why(&first, &[end_on_x(30.0, 5.0)]),
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::CrossesFace(_)))
     ));
 }
