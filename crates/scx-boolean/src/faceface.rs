@@ -3171,16 +3171,18 @@ fn on_edge_of(ops: Operands<'_>, p: &Point, q: &Point, line: bool) -> bool {
 /// - it lies within the section tolerance of `p` ([`Resolution::xsect`](scx_num::units::Resolution::xsect),
 ///   the proto vertex's ball);
 /// - or `q` is a crossing of an edge `e` bounding one of the curve's faces with the other
-///   face (the curve's end classifies onto `e`: `q` within the band that puts a point of the
-///   face on the edge, the pin's `xsect_tol_3d_from_zones` of the zone and the edge's width:
-///   its record, or `p`'s gap where wider, at most `LOCAL_TOLERANCE_RATIO` zones), and `p`
+///   face (the curve's end classifies onto `e`: `q` within the edge's section tolerance, twice
+///   its record or the zone, of a point inside it; a foot at an end of `e` is that end's
+///   vertex, whose ball is the first case), and `p`
 ///   lies in that crossing's region (`crossing_region`, `DeclaredContact::of_crossing`): along
 ///   `e`'s tangent within the reach the tolerance over the sine of the crossing's angle gives
 ///   ([`Curve::crossing_reach`]; the capture distance where none is proved or it is longer),
 ///   across it within the tolerance and `e`'s stray from its tangent there
 ///   ([`Curve::stray_from_line`]; the capture ball where that is not enclosed);
 /// - or `p` is itself a crossing of the same edge with the same face (`p` on `e` and in the
-///   other face), and the piece of `e` between the two lies inside the band of that face
+///   other face), and the piece of `e` between the two lies inside the band that puts a point
+///   of that face on the edge (the pin's `xsect_tol_3d_from_zones` of the zone and the edge's
+///   width: its record, or `p`'s gap where wider, at most `LOCAL_TOLERANCE_RATIO` zones)
 ///   ([`crate::points::piece_near`], the pin's `edge_piece_in_face_band`), `e` crossing the
 ///   face at both ends (sine at least the pin's `COINCIDENT_TANGENT_SINE`).
 ///
@@ -3246,22 +3248,23 @@ fn holds_crossing(
                 else {
                     continue;
                 };
-                let width = recorded(ed.accuracy())
-                    .map_or(zone, |a| a.length().mm().max(zone))
-                    .max(p.gap.min(LOCAL_TOLERANCE_RATIO * zone));
-                let band = 2.0 * (zone + width);
+                let own = recorded(ed.accuracy()).map_or(zone, |a| a.length().mm().max(zone));
+                // `q` on the edge: within the edge's section tolerance of a point inside it
+                let on = 2.0 * own;
                 if ed
                     .bounding_box()
-                    .is_some_and(|bx| !bx.contains_point(q, band))
+                    .is_some_and(|bx| !bx.contains_point(q, on))
                 {
                     continue;
                 }
                 budget.charge(1)?;
                 let s = foot_within(ec, interval, q, budget, stop)
                     .map_err(|x| curve_failed(x, ed.id(), side))?;
-                if ec.point(s).distance(q) > band {
+                // (a foot at an end is that end's vertex: its ball, read above)
+                if !(interval.min() < s && s < interval.max()) || ec.point(s).distance(q) > on {
                     continue;
                 }
+                let band = 2.0 * (zone + own.max(p.gap.min(LOCAL_TOLERANCE_RATIO * zone)));
                 // `p` in the crossing's region
                 let fail = |x| curve_failed(x, ed.id(), side);
                 if let Some(along) = ec.tangent_dir(s, Approach::Above).map(|a| a.as_vec()) {
