@@ -910,6 +910,36 @@ fn area_cells_enclose_the_weight_series() {
     assert_eq!(area.integrals, taken + 1);
 }
 
+/// The pin's `cells_hold_the_series_over_their_cells`
+/// (solidcore/crates/solidcore-kernel/src/blend/fillet_section/tay.rs, row PF5057 batch D3):
+/// the series over `[-0.3, -0.2]` from cells of order 2 over `[-1, 0.5]` (8 cells) holds
+/// the point series at -0.25, and the series over `[0.6, 0.7]`, off the grid and taken on
+/// its own, holds the value at 0.65. Here an interval narrower than a cell is integrated
+/// on its own, so the pin's count of cells kept has no counterpart: one integral is taken.
+#[test]
+fn cells_hold_the_series_over_their_cells() {
+    const S: usize = cells::SERIES;
+    let mut area = AreaCells::new(2, -1.0, 0.5, 8);
+    let r = area.over(Ivl::new(-0.3, -0.2)).unwrap();
+    let (at, _) = integral(2, Tay::<f64, S>::of_terms(-0.25, 1.0), 1e-18).unwrap();
+    for m in 0..S {
+        assert!(
+            r.c[m].lo <= at.c[m] && at.c[m] <= r.c[m].hi,
+            "{m}: {:?} {}",
+            r.c[m],
+            at.c[m]
+        );
+    }
+    assert!(area.integrals >= 1, "{}", area.integrals);
+    let off = area.over(Ivl::new(0.6, 0.7)).unwrap();
+    let (point, _) = integral(2, 0.65_f64, 1e-18).unwrap();
+    assert!(
+        off.c[0].lo <= point && point <= off.c[0].hi,
+        "{:?} {point}",
+        off.c[0]
+    );
+}
+
 /// A double-double `hi + lo`, for the rule's check: its sums and products err by about
 /// `1e-32` of their size, far under the values tested.
 #[derive(Clone, Copy)]

@@ -600,6 +600,40 @@ fn a_pocket_floor_round_past_a_boss_s_seam_builds_like_its_mirror_image() {
     }
 }
 
+/// solidcore's
+/// `a_pocket_floor_round_whose_corner_runs_past_a_boss_s_seam_builds_like_its_mirror_image`
+/// (solidcore/crates/solidcore-ops/tests/blend.rs, #30374, row PF5057 batch D3):
+/// [`pocket_with_boss`]'s floor rounded r 0.4, 0.5 and 0.55, below the 0.70 mm piece the
+/// boss's seam at 35.13 degrees cuts off its floor edge in the pin. The ball touching the
+/// floor, the boss and the side wall touches the boss short of the seam, and the corner's
+/// round runs on past it. Each radius rounds the body as its mirror image does: the same
+/// added volume within four times the body's tolerance (1e-5) over the pocket's area
+/// (`POCKET_WITH_BOSS_AREA`, 10 687). On x = 15 the seam lies in the wall. In scx the floor
+/// loop is four edges on both sides (the pin's five on x = -15 are the seam's split).
+#[test]
+fn a_pocket_floor_round_whose_corner_runs_past_a_boss_s_seam_builds_like_its_mirror_image() {
+    let bound = 4.0 * 1e-5 * 10_687.0;
+    for r in [0.4, 0.5, 0.55] {
+        let mut added = Vec::new();
+        for wall in [-15.0, 15.0] {
+            let case = format!("r {r}, the boss on x = {wall}, its seam at 35.13 degrees");
+            let (b, picks) = pocket_with_boss(wall, 35.13);
+            assert_eq!(picks.len(), 4, "{case}: the floor loop's edges");
+            let before = vol(&b);
+            let made = round(&b, picks, r)
+                .unwrap_or_else(|e| panic!("{case}: the floor does not round: {e:?}"));
+            sound(&case, &made);
+            added.push(vol(&made) - before);
+        }
+        assert!(
+            (added[0] - added[1]).abs() <= bound,
+            "r {r}: the seam side added {}, the mirror image {}",
+            added[0],
+            added[1]
+        );
+    }
+}
+
 // ------------------------------------------------------------------- #25373
 
 /// The order-2 section of radius `r` between two square planes at thumbweight `w`, at `t`:
