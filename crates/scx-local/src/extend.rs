@@ -322,6 +322,13 @@ pub enum ExtendUnsupported {
     /// neighbour at a corner: they meet the seam at very different angles (the pin's corner
     /// solve, `SHALLOW`). The face.
     CornerShallow(FaceId),
+    /// The face falls short of its neighbour at a corner, but its corner does not move on along
+    /// the seam as its edge moves out (the pin's corner solve, secant rule). The face.
+    CornerStill(FaceId),
+    /// The face falls short of its neighbour at a corner, and the secant rule did not meet the
+    /// corner within half the tolerance in 24 steps (the pin's corner solve, `NotConverged`).
+    /// The face.
+    CornerUnmet(FaceId),
 }
 
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
@@ -827,9 +834,9 @@ impl Grow<'_, '_> {
     /// than its neighbour's. The corner is the farther of the two, so that every face moves out
     /// at least `d`: the face that falls short moves its edge on, still parallel to the old one,
     /// through that point. On a plane with a straight edge that distance is exact (the pin's
-    /// `through_distance`: the point's distance from the edge's line across the face); the
-    /// pin's secant rule for any other face is not ported, and such a corner keeps
-    /// [`ExtendRefusal::WallsDisagree`]. A face moved for a corner at each end is moved for each
+    /// `through_distance`: the point's distance from the edge's line across the face); on any
+    /// other face it is found by the pin's secant rule on how far along the seam the face's
+    /// wall carries it ([`Grow::secant`]). A face moved for a corner at each end is moved for each
     /// in turn, the rounds repeated until every corner is one point, as many rounds as picks
     /// (distances only grow). A corner whose walls already meet (both edges whole sides of
     /// their planes' boxes, square to the seam) is left as it is.
@@ -838,7 +845,8 @@ impl Grow<'_, '_> {
     /// move on with another picked edge (it grows once, by one distance, past all of them);
     /// [`ExtendUnsupported::CornerShallow`] for one that would move more than [`STRETCH`]
     /// times `d`; [`ExtendRefusal::WallsDisagree`] where the face would have to move back (its
-    /// wall carries the seam elsewhere: the faces part) or the corners do not settle.
+    /// wall carries the seam elsewhere: the faces part) or the corners do not settle; and the
+    /// secant rule's own ([`Grow::secant`]).
     fn meet_corners(
         &mut self,
         picked: &BTreeSet<EdgeId>,
@@ -903,11 +911,8 @@ impl Grow<'_, '_> {
                 };
                 let m = moved.get(&short).ok_or_else(|| absent(short.into()))?;
                 let face = m.face;
-                if !matches!(self.work.surface_of(face)?, Surface::Plane(_))
-                    || !matches!(m.curve, Curve::Line(_))
-                {
-                    continue;
-                }
+                let exact = matches!(self.work.surface_of(face)?, Surface::Plane(_))
+                    && matches!(m.curve, Curve::Line(_));
                 let other = picked
                     .iter()
                     .any(|&e| e != short && moved.get(&e).is_some_and(|n| n.face == face));
@@ -915,16 +920,31 @@ impl Grow<'_, '_> {
                     return Err(ExtendUnsupported::CornerSecondPick(face).into());
                 }
                 let now = self.through.get(&short).copied().unwrap_or(self.d);
-                let Outward { p, o, .. } = self.outward(short, face)?;
-                let through = (target - p).dot(o);
-                if through.is_nan() || through <= now {
+                let from = if short == a { pa } else { pb };
+                let (through, m) = if exact {
+                    let Outward { p, o, .. } = self.outward(short, face)?;
+                    let through = (target - p).dot(o);
+                    if through.is_nan() || through <= now {
+                        return Err(ExtendRefusal::WallsDisagree(v).into());
+                    }
+                    if through > STRETCH * self.d {
+                        return Err(ExtendUnsupported::CornerShallow(face).into());
+                    }
+                    self.through.insert(short, through);
+                    (through, self.wall(short, face)?)
+                } else {
+                    let corner = Corner {
+                        v,
+                        old,
+                        carried: (&k, out),
+                    };
+                    self.secant(short, face, &corner, (now, from), target)?
+                };
+                // a face that must move no farther to meet the farther point carries the
+                // seam elsewhere: the faces part
+                if through <= now {
                     return Err(ExtendRefusal::WallsDisagree(v).into());
                 }
-                if through > STRETCH * self.d {
-                    return Err(ExtendUnsupported::CornerShallow(face).into());
-                }
-                self.through.insert(short, through);
-                let m = self.wall(short, face)?;
                 moved.insert(short, m);
                 changed = true;
             }
@@ -937,6 +957,73 @@ impl Grow<'_, '_> {
             Some(&(v, ..)) => Err(ExtendRefusal::WallsDisagree(v).into()),
             None => Ok(()),
         }
+    }
+
+    /// The pin's secant arm of the corner solve (`trim_extend::corner::reach` for any face
+    /// other than a plane with a straight edge): picked edge `e` of `face`, moved `from.0`
+    /// with its corner at `from.1` on corner `c`'s seam, moved on until its wall carries the
+    /// seam to `target` (farther along it), within half the tolerance: the distance and the
+    /// moved edge there. The first step takes the corner's distance along the seam in
+    /// proportion to the edge's (exact where it is linear, as on a cylinder's level top moved
+    /// up its rulings); then the secant rule on how far along the seam the corner lies, at most
+    /// [`CORNER_STEPS`] steps.
+    ///
+    /// Refused as the pin refuses: [`ExtendUnsupported::CornerShallow`] for a distance past
+    /// [`STRETCH`] times `d` (or not finite and positive); [`ExtendUnsupported::CornerStill`]
+    /// where the corner does not move on along the seam as the edge moves out;
+    /// [`ExtendRefusal::WallsDisagree`] where the moved wall reaches as far along the seam as
+    /// the target but elsewhere, or not at all (the faces carry the seam on differently);
+    /// [`ExtendUnsupported::CornerUnmet`] for no meeting within the steps (the pin's
+    /// `NotConverged`).
+    fn secant(
+        &mut self,
+        e: EdgeId,
+        face: FaceId,
+        c: &Corner<'_>,
+        from: (f64, Point3),
+        target: Point3,
+    ) -> Result<(f64, Moved), LocalError> {
+        let tol = self.work.tol;
+        let meet = 0.5 * tol;
+        let want = target.distance(c.old);
+        let (mut d0, w0) = from;
+        let r0 = w0.distance(c.old);
+        // a corner moves along the seam at least as far as the edge moves (the distance over
+        // the sine of the angle they meet at): one that moved less than half of that, or of
+        // the tolerance, has not moved
+        if r0.is_nan() || r0 <= 0.5 * d0.min(tol) {
+            return Err(ExtendUnsupported::CornerStill(face).into());
+        }
+        let mut g0 = r0 - want;
+        let mut d1 = d0 * want / r0;
+        for _ in 0..CORNER_STEPS {
+            self.work.stop.check().map_err(|_| LocalError::Stopped)?;
+            if !(d1.is_finite() && d1 > 0.0 && d1 <= STRETCH * self.d) {
+                return Err(ExtendUnsupported::CornerShallow(face).into());
+            }
+            self.through.insert(e, d1);
+            let m = self.wall(e, face)?;
+            let keep = self.filter(&m)?;
+            let (k, out) = c.carried;
+            let Some(w1) = self.reach(k, c.old, out, &m.wall, keep.as_ref(), None)? else {
+                return Err(ExtendRefusal::WallsDisagree(c.v).into());
+            };
+            if w1.distance(target) <= meet {
+                return Ok((d1, m));
+            }
+            let g1 = w1.distance(c.old) - want;
+            // as far along the seam but elsewhere: the faces carry it on differently
+            if g1.abs() <= meet {
+                return Err(ExtendRefusal::WallsDisagree(c.v).into());
+            }
+            let slope = (g1 - g0) / (d1 - d0);
+            if !(slope.is_finite() && slope > 0.0) {
+                return Err(ExtendUnsupported::CornerStill(face).into());
+            }
+            (d0, g0) = (d1, g1);
+            d1 -= g1 / slope;
+        }
+        Err(ExtendUnsupported::CornerUnmet(face).into())
     }
 
     /// Calls LO1 on the face's surface over the work box: the identity on the kinds built.
@@ -1902,6 +1989,18 @@ const NEAR: f64 = 10.0;
 /// The pin's `trim_extend::corner::STRETCH`: a face that falls short of a corner moves its edge
 /// on at most four times the distance to meet it.
 const STRETCH: f64 = 4.0;
+
+/// Secant steps that find the distance a face moves to meet a corner (the pin's
+/// `trim_extend::corner::STEPS`).
+const CORNER_STEPS: u32 = 24;
+
+/// A corner of the corner solve: its vertex, where it was, and the seam's curve with its
+/// direction out of the vertex (followed to where each face's moved wall crosses it).
+struct Corner<'k> {
+    v: VertexId,
+    old: Point3,
+    carried: (&'k Curve, Vec3),
+}
 
 /// Whether the sheet is one face on a NURBS surface and plane faces beside it: grown by the
 /// surface's extension ([`Grow::nurbs`]).

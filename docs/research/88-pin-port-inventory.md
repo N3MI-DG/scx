@@ -136267,3 +136267,20 @@ whichever surface; analytic faces are unchanged.
   clean (the pairs owed, PF4322); turned+far and the torus keep RadialOrder Exhausted.
 - sampled: none. retries: none. slow-downs: none measured; one more point (the guess) per
   `between` on a many-knot edge where it does not settle.
+## PF5278 as built (2026-12-17, area-gordon-tol-1)
+- Case: SolidCraft `a_canopy_split_by_a_closed_3d_spline_computes_each_polar_box_once`, a 5 x 4 network of 3D
+  sketch splines (SolidCraft passes each as its centripetal Catmull-Rom samples, 24 a span). scx refused it
+  `PatchRefusal::PastTolerance` (bound 1.52e-5 at 64 points a span); the pin builds it (fit 1e-4 and 1e-5).
+- Cause: `gordon::refit` doubled equal spans per family up to 64 a span; a v-curve's refit needed finer spans
+  only near its fit points. Port: the pin's `network::fit_direction` mesh refinement for the curves' refit
+  (`Mesh` of `across.rs`, split where a refit misses its placement at `SAMPLES`, `Mesh::grade`, at most
+  `MAX_SPANS` spans a direction). The certificate stays the acceptance; a family it does not prove is split
+  whole. Lean, kink and G2-floor rules of `fit_direction` are not ported for curves (no held refit needs them
+  on these cases). The one-curve-across path keeps equal spans, now up to `MAX_SPANS` a direction.
+- Result: canopy built, every curve proved, area 2 042 237.620006 (pin, split faces summed: 2 042 237.620).
+  gordon_truth's deck with rails at very different speeds, refused before, now builds proved (pin builds it).
+- tests: scx-surfacing sc_canopy_network (new); scx-make gordon_truth deck test changed refused -> built.
+- Cost (canopy op, instructions:u, one P-core): pin 0.307G at SolidCraft's fit 1e-4, 0.568G at 1e-5; scx
+  6.285G (dev profile, opt 2, debug assertions on); main refused (not measured). Most is the certificate
+  (SD150). sampled: none. retries: none (refinement by a stated sampled error, then by the certificate).
+  slow-downs: networks that refused at 64 a span now refine up to 512 spans a direction before refusing.

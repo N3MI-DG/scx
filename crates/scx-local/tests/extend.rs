@@ -1869,3 +1869,89 @@ fn a_wall_grows_along_part_of_the_floor_s_edge() {
     assert!(err.to_string().contains("past the end"), "{err}");
     assert_eq!(refusal(err), ExtendRefusal::PastEnd(floor_edge));
 }
+
+/// The pin's `cylinder_corner` (`trim_extend::corner` tests): the half cylinder of radius 10
+/// about the z axis over y >= 0 (from (10, 0) round to (-10, 0)), up to its level top
+/// at z = 15, and a flat wall on y = 0 from x = 10 to 30 whose top runs from (10, 0, 15) down to
+/// (30, 0, `far`), sharing the cylinder's ruling at (10, 0) up to 15: one sheet of two faces.
+fn cylinder_corner(far: f64) -> Brep {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let r = 10.0;
+    let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
+    let rect = polygon(&[[0.0, 0.0], [PI * r, 0.0], [PI * r, 15.0], [0.0, 15.0]]);
+    let region = Region::new(rect, vec![], doc().resolution()).unwrap();
+    let half = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    // the plane y = 0, its (u, v) the world's (x, z)
+    let fw = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wall = polygon_in(&fw, &[[10.0, 0.0], [30.0, 0.0], [30.0, far], [10.0, 15.0]]);
+    let out =
+        with_cx(|cx| scx_stitch::stitch(&[&half, &wall], scx_stitch::Want::Sheets, cx).unwrap())
+            .done
+            .body;
+    assert_eq!(out.faces().count(), 2);
+    out
+}
+
+/// PF5255, the pin's `a_trimmed_cylinder_moves_on_to_meet_a_slanted_wall` (the corner solve's
+/// secant arm, `trim_extend::corner::reach`, on a curved face that falls short): the half
+/// cylinder's level top beside a flat wall whose top falls 0.5 a unit away from the corner (to
+/// (30, 0, 5)). Alone the wall, moved 5 across its plane, carries the ruling up 5√1.25 = 2.5√5
+/// and the cylinder (its top level, moved straight up its rulings) 5: the wall sets the corner
+/// and the cylinder moves on 2.5√5 (its corner rises exactly as far as it moves, so the secant's
+/// first step is exact). The cylinder becomes 10π (15 + 2.5√5) (half of 2π r h), the wall grows
+/// from 200 by 20 · 2.5√5, the corner at (10, 0, 15 + 2.5√5) and the cylinder's far ruling's
+/// top at (-10, 0, 15 + 2.5√5). Two faces, the same edges and vertices, in every continuation
+/// (an analytic surface's is itself); Full clean.
+#[test]
+fn a_level_cylinder_top_moves_on_to_meet_a_sloping_wall() {
+    let rise = 2.5 * 5f64.sqrt();
+    let b = cylinder_corner(5.0);
+    let was = counts(&b);
+    let want0 = 150.0 * PI + 200.0;
+    assert!(
+        (total_area(&b) - want0).abs() < 1e-9 * want0,
+        "{}",
+        total_area(&b)
+    );
+    let tops = [
+        edge_through(&b, [0.0, 10.0, 15.0]),
+        edge_through(&b, [20.0, 0.0, 10.0]),
+    ];
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = run(&b, &tops, 5.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        assert_eq!(counts(&out), was, "{how:?}");
+        let want = 10.0 * PI * (15.0 + rise) + 200.0 + 20.0 * rise;
+        assert!(
+            (total_area(&out) - want).abs() < 1e-9 * want,
+            "{how:?}: {} vs {want}",
+            total_area(&out)
+        );
+        for p in [
+            [10.0, 0.0, 15.0 + rise],
+            [-10.0, 0.0, 15.0 + rise],
+            [30.0, 0.0, 5.0 + rise],
+        ] {
+            assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
+        }
+        let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+        assert!(
+            found.is_clean() && found.class == Class::Sheet,
+            "{how:?}: {:?}",
+            found.list
+        );
+    }
+}

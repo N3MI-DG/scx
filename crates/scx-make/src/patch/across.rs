@@ -621,7 +621,7 @@ struct Span {
 
 /// The fit's mesh: its base intervals, each cut into equal parts at the levels of its spans
 /// (the pin's `network::Mesh`, #24605).
-struct Mesh<'b> {
+pub(super) struct Mesh<'b> {
     base: &'b [f64],
     m0: u64,
     spans: Vec<Span>,
@@ -629,7 +629,7 @@ struct Mesh<'b> {
 
 impl<'b> Mesh<'b> {
     /// Each interval of `base` cut into `m0` equal parts.
-    fn new(base: &'b [f64], m0: usize) -> Result<Self, PatchError> {
+    pub(super) fn new(base: &'b [f64], m0: usize) -> Result<Self, PatchError> {
         let m0 = u64::try_from(m0).map_err(|_| defect("a span count"))?;
         let mut spans = Vec::new();
         for interval in 0..base.len().saturating_sub(1) {
@@ -644,7 +644,7 @@ impl<'b> Mesh<'b> {
 
     /// How many parts of its interval a span at `level` is: `m0 2^level`, below `2^53` so it
     /// and every index are exact as floats.
-    fn parts(&self, level: u32) -> Result<u64, PatchError> {
+    pub(super) fn parts(&self, level: u32) -> Result<u64, PatchError> {
         1u64.checked_shl(level)
             .and_then(|p| p.checked_mul(self.m0))
             .filter(|p| *p < 1u64 << 53)
@@ -675,7 +675,7 @@ impl<'b> Mesh<'b> {
     }
 
     /// The breaks: each span's start and the last span's end.
-    fn breaks(&self) -> Result<Vec<f64>, PatchError> {
+    pub(super) fn breaks(&self) -> Result<Vec<f64>, PatchError> {
         let mut out = Vec::with_capacity(self.spans.len() + 1);
         for s in &self.spans {
             out.push(self.at(s.interval, s.level, s.index)?);
@@ -686,6 +686,21 @@ impl<'b> Mesh<'b> {
         Ok(out)
     }
 
+    /// How many spans the mesh has.
+    pub(super) fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    /// Each span's width ([`Self::width`]), in order.
+    pub(super) fn widths(&self) -> Result<Vec<f64>, PatchError> {
+        self.spans.iter().map(|s| self.width(*s)).collect()
+    }
+
+    /// The most parts any base interval is cut into at its finest span: `m0 2^level`.
+    pub(super) fn finest(&self) -> Result<u64, PatchError> {
+        self.parts(self.spans.iter().map(|s| s.level).max().unwrap_or(0))
+    }
+
     /// A span's width, from its interval and level (so spans of one interval compare exactly).
     fn width(&self, s: Span) -> Result<f64, PatchError> {
         let (a, b) = self.interval(s.interval)?;
@@ -693,7 +708,7 @@ impl<'b> Mesh<'b> {
     }
 
     /// The mesh with each span flagged in `cut` split into its two halves.
-    fn split(&mut self, cut: &[bool]) -> Result<(), PatchError> {
+    pub(super) fn split(&mut self, cut: &[bool]) -> Result<(), PatchError> {
         let past = || defect("a span past the mesh's levels");
         let mut out = Vec::with_capacity(self.spans.len() * 2);
         for (s, c) in self.spans.iter().zip(cut) {
@@ -720,7 +735,7 @@ impl<'b> Mesh<'b> {
     /// not grow into coarser neighbours (the interpolant's Lebesgue constant is 3.2 at ratio
     /// 2, 153 at ratio 4, the pin's #24604 design). Spans of the start mesh are not split for
     /// each other, nor spans across a `corners` joint where a target breaks.
-    fn grade(&mut self, corners: &[f64]) -> Result<(), PatchError> {
+    pub(super) fn grade(&mut self, corners: &[f64]) -> Result<(), PatchError> {
         for _ in 0..GRADE_PASSES {
             let widths: Vec<f64> = self
                 .spans

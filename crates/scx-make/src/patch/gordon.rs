@@ -34,8 +34,11 @@
 //! Butland) from the common parameters to its own crossing parameters, sampled at `8` points
 //! a span, the crossings at the common parameters exactly (each the middle of the two curves'
 //! crossing points), and interpolated at its own degree as a polynomial curve; the points
-//! double up to `64` a span until every given curve is proved within the zone, each family's
-//! apart: only the family with a curve not yet within the zone is refined again. Between the
+//! double until every given curve is proved within the zone, each family's apart: only the
+//! family with a curve not yet within the zone is refined again, while it has at most the
+//! pin's `MAX_SPANS` (512) points (the pin's `fit_direction` limit of spans a direction: #24604,
+//! PF5278: a canopy network of 3D sketch splines, which the pin fits at 1e-5 in 70 by 168
+//! spans and scx at 128 points a span). Between the
 //! crossings each sample is moved by the shift that takes the curve onto them (the pin's
 //! `Placement::shift`: each crossing point less the curve's own point there, linear in the
 //! common parameter), so a curve within the zone of its crossings but not through them runs
@@ -98,7 +101,8 @@ use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
 use super::across::{
-    AcrossFace, Fields, Place, creased_corner, held_edges, network_holds, strength_out_of_range,
+    AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
+    network_holds, strength_out_of_range,
 };
 use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
 use super::monotone::Monotone;
@@ -121,8 +125,6 @@ pub const MAX_CURVES: usize = 64;
 pub(super) const CROSS_DEGREE: usize = 3;
 /// The refit's first points a span.
 const REFIT_FIRST: usize = 8;
-/// The refit's most points a span.
-const REFIT_MOST: usize = 64;
 /// The most pieces one crossing search keeps before it calls the curves touching.
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
@@ -359,7 +361,7 @@ fn lone(
             let rows: Vec<NurbsCurve<4>> = strands.iter().map(|c| c.work.clone()).collect();
             (rows, None)
         } else {
-            if per_span > REFIT_MOST {
+            if !refit_room(per_span, at.len()) {
                 return Err(PatchError::Refused(PatchRefusal::PastTolerance {
                     bound: reached,
                 }));
@@ -376,16 +378,8 @@ fn lone(
                 } else {
                     vec![start, end]
                 };
-                let at_cross = |i: usize| points.get(i).copied();
-                rows.push(refitted(
-                    c,
-                    map,
-                    [None, None],
-                    &sites,
-                    per_span,
-                    at_cross,
-                    ParamAxis::U,
-                )?);
+                let placed = Placed::new(c, map, &at, |i: usize| points.get(i).copied())?;
+                rows.push(refitted(&placed, [None, None], &sites, ParamAxis::U)?);
             }
             (rows, Some(sites))
         };
@@ -2613,50 +2607,61 @@ fn refit(
             .collect::<Result<Vec<_>, _>>()
     };
     let (u_maps, v_maps) = (maps(&net.us, &net.u_at, 0)?, maps(&net.vs, &net.v_at, 1)?);
+    let (u_crossed, v_crossed) = (crossed_at(&net.u_at), crossed_at(&net.v_at));
+    let bases = [nodes(&net.u_at), nodes(&net.v_at)];
+    let mut u_placed = Vec::with_capacity(net.us.len());
+    for (k, (c, map)) in net.us.iter().zip(&u_maps).enumerate() {
+        let at_cross = |j: usize| {
+            let l = u_crossed.get(j).copied().flatten()?;
+            net.cross.get(k).and_then(|r| r.get(l)).copied()
+        };
+        u_placed.push(Placed::new(c, map, &bases[0], at_cross)?);
+    }
+    let mut v_placed = Vec::with_capacity(net.vs.len());
+    for (l, (d, map)) in net.vs.iter().zip(&v_maps).enumerate() {
+        let at_cross = |j: usize| {
+            let k = v_crossed.get(j).copied().flatten()?;
+            net.cross.get(k).and_then(|r| r.get(l)).copied()
+        };
+        v_placed.push(Placed::new(d, map, &bases[1], at_cross)?);
+    }
     let mut reached = SpanBound::Unbounded;
-    // The samples a span of each family, doubled for the family whose curve is not yet within
-    // the zone (the other's curves stay as they are: the pin's fit refines each direction's
-    // mesh on its own).
-    let mut per = [REFIT_FIRST; 2];
-    while per.iter().all(|&p| p <= REFIT_MOST) {
-        reached = SpanBound::Bounded(Length::from_mm(0.0));
-        let [u_per, v_per] = per;
-        let u_sites = samples(&nodes(&net.u_at), u_per);
-        let v_sites = samples(&nodes(&net.v_at), v_per);
-        let (u_crossed, v_crossed) = (crossed_at(&net.u_at), crossed_at(&net.v_at));
+    // Each family's mesh (the pin's `fit_direction`, #24604): `REFIT_FIRST` equal spans an
+    // interval between crossings, each span where a curve's refit misses its placement at the
+    // quarter points or the midpoint split in half and the mesh graded, so only where a curve
+    // needs it is it refitted finer; a family whose curve the certificate does not prove within
+    // the zone is split whole (the other's curves stay as they are: the pin's fit refines each
+    // direction's mesh on its own). More than `MAX_SPANS` spans a direction refuse.
+    let [u_base, v_base] = &bases;
+    let mut meshes = [
+        Mesh::new(u_base, REFIT_FIRST)?,
+        Mesh::new(v_base, REFIT_FIRST)?,
+    ];
+    loop {
+        let [u_sites, v_sites] = [meshes[0].breaks()?, meshes[1].breaks()?];
+        let mut cut = [vec![false; meshes[0].len()], vec![false; meshes[1].len()]];
+        let [u_cut, v_cut] = &mut cut;
         let mut us = Vec::with_capacity(net.us.len());
-        for (k, (c, map)) in net.us.iter().zip(&u_maps).enumerate() {
-            let at_cross = |j: usize| {
-                let l = u_crossed.get(j).copied().flatten()?;
-                net.cross.get(k).and_then(|r| r.get(l)).copied()
-            };
-            let ends = held(0);
-            us.push(refitted(
-                c,
-                map,
-                ends,
-                &u_sites,
-                u_per,
-                at_cross,
-                ParamAxis::U,
-            )?);
+        for p in &u_placed {
+            let c = refitted(p, held(0), &u_sites, ParamAxis::U)?;
+            p.misses(&c, &u_sites, zone, u_cut)?;
+            us.push(c);
         }
         let mut vs = Vec::with_capacity(net.vs.len());
-        for (l, (d, map)) in net.vs.iter().zip(&v_maps).enumerate() {
-            let at_cross = |j: usize| {
-                let k = v_crossed.get(j).copied().flatten()?;
-                net.cross.get(k).and_then(|r| r.get(l)).copied()
-            };
-            let ends = held(1);
-            vs.push(refitted(
-                d,
-                map,
-                ends,
-                &v_sites,
-                v_per,
-                at_cross,
-                ParamAxis::V,
-            )?);
+        for p in &v_placed {
+            let c = refitted(p, held(1), &v_sites, ParamAxis::V)?;
+            p.misses(&c, &v_sites, zone, v_cut)?;
+            vs.push(c);
+        }
+        let mut split = false;
+        for (mesh, cut) in meshes.iter_mut().zip(&cut) {
+            if cut.contains(&true) {
+                refine(mesh, cut, reached)?;
+                split = true;
+            }
+        }
+        if split {
+            continue;
         }
         let mut grid = Vec::with_capacity(net.us.len() * net.vs.len());
         for row in &net.cross {
@@ -2665,13 +2670,14 @@ fn refit(
         let (surface, tols) = blend(&us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop)?;
         let mut bounds = Vec::with_capacity(us.len() + vs.len());
         let mut failed = None;
+        let mut round = SpanBound::Bounded(Length::from_mm(0.0));
         // perf: SD150. At a strength the placements bend, and the certificate halves each piece
         // between nodes until the linear correspondence is within the zone (about 64% of the
         // PF1822 coons op, 12.9x the pin, which checks by samples).
         for ((c, map), &v) in net.us.iter().zip(&u_maps).zip(&net.v_at) {
             let nodes = mapped(map, &u_sites, &surface, ParamAxis::U, c);
             let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
-            reached = worse(reached, b);
+            round = worse(round, b);
             bounds.push(b);
             if !within(&[b], zone) {
                 failed = Some(0);
@@ -2682,7 +2688,7 @@ fn refit(
             for ((d, map), &u) in net.vs.iter().zip(&v_maps).zip(&net.u_at) {
                 let nodes = mapped(map, &v_sites, &surface, ParamAxis::V, d);
                 let b = bound(&surface, d, &nodes, |x| [u, x], accuracy, budget, stop)?;
-                reached = worse(reached, b);
+                round = worse(round, b);
                 bounds.push(b);
                 if !within(&[b], zone) {
                     failed = Some(1);
@@ -2690,23 +2696,51 @@ fn refit(
                 }
             }
         }
+        reached = round;
         let Some(family) = failed else {
+            let points = meshes[0].finest()?.max(meshes[1].finest()?);
             return Ok((
                 surface,
                 bounds,
                 GordonFit::Refitted {
-                    points: u_per.max(v_per),
+                    points: usize::try_from(points).map_err(|_| defect("a span count"))?,
                 },
                 tols,
             ));
         };
-        if let Some(p) = per.get_mut(family) {
-            *p *= 2;
-        }
+        let mesh = meshes.get_mut(family).ok_or(defect("a family's mesh"))?;
+        let all = vec![true; mesh.len()];
+        refine(mesh, &all, reached)?;
     }
-    Err(PatchError::Refused(PatchRefusal::PastTolerance {
-        bound: reached,
-    }))
+}
+
+/// `mesh` with the spans flagged in `cut` split and graded (the pin's `fit_direction` round):
+/// [`PatchRefusal::PastTolerance`] at `reached` where a flagged span's half is below
+/// `2 BREAK_GAP` (no finer break resolves anything) or the mesh passes [`MAX_SPANS`] spans.
+fn refine(mesh: &mut Mesh<'_>, cut: &[bool], reached: SpanBound) -> Result<(), PatchError> {
+    let past = PatchError::Refused(PatchRefusal::PastTolerance { bound: reached });
+    let widths = mesh.widths()?;
+    if widths
+        .iter()
+        .zip(cut)
+        .any(|(w, c)| *c && w / 2.0 < 2.0 * BREAK_GAP)
+    {
+        return Err(past);
+    }
+    mesh.split(cut)?;
+    mesh.grade(&[])?;
+    if mesh.len() > MAX_SPANS {
+        return Err(past);
+    }
+    Ok(())
+}
+
+/// Whether a refit of `per_span` points a span across `nodes` nodes stays within the pin's
+/// [`MAX_SPANS`] a direction (the pin's `fit_direction`: more spans refuse).
+fn refit_room(per_span: usize, nodes: usize) -> bool {
+    per_span
+        .checked_mul(nodes.saturating_sub(1).max(1))
+        .is_some_and(|n| n <= MAX_SPANS)
 }
 
 /// `per_span` even steps across each span of `at`, every `at` itself (exactly), the last
@@ -2770,84 +2804,151 @@ fn mapped(
 /// A refitted strand's ends: the curve it ends on held (`Some(true)` to G2) or not.
 type Ends = [Option<bool>; 2];
 
-/// The strand refitted (module docs): its points at its monotone map of each site, the
-/// crossing points `at_cross(i)` at the common parameters, interpolated at its own degree;
-/// homogeneous with unit weights. At an end on a held curve its derivatives there are held
-/// exactly, `R' phi'` (and `R'' phi'^2 + R' phi''` for G2), `R` the strand on its unit
-/// parameter and `phi` its placement at that curve's strength, at a degree that holds them:
-/// the held field is checked against them and carries them (a fit through points only
-/// comes near them).
-fn refitted(
-    strand: &Strand,
-    map: &Monotone,
-    ends: Ends,
-    sites: &[f64],
-    per_span: usize,
-    at_cross: impl Fn(usize) -> Option<Point3>,
-    axis: ParamAxis,
-) -> Result<NurbsCurve<4>, PatchError> {
-    // The shift that takes the strand onto each crossing point (the pin's `Placement::shift`):
-    // the crossing less the strand's own point there, linear in the common parameter between
-    // crossings, so the strand moves onto its crossings smoothly (a strand within the zone of
-    // its crossings but not through them is moved, not kinked at each crossing).
-    // A node with no crossing (an end of a strand across one curve) keeps the shift of the
-    // nearest crossing (the pin's `lerp_between`: constant past the first and last crossings).
-    let at: Vec<f64> = sites.iter().step_by(per_span).copied().collect();
-    let mut known: Vec<Option<Vec3>> = Vec::with_capacity(at.len());
-    for (j, &x) in at.iter().enumerate() {
-        known.push(match at_cross(j) {
-            Some(q) => Some(q - strand.point(map.at(x))?),
-            None => None,
-        });
+/// A strand placed on the common parameter (module docs, "Refitted otherwise"): its monotone
+/// map, and the shift that takes it onto each crossing point (the pin's `Placement::shift`):
+/// the crossing less the strand's own point there, linear in the common parameter between
+/// crossings, so the strand moves onto its crossings smoothly (a strand within the zone of
+/// its crossings but not through them is moved, not kinked at each crossing). A node with no
+/// crossing (an end of a strand across one curve) keeps the shift of the nearest crossing
+/// (the pin's `lerp_between`: constant past the first and last crossings).
+struct Placed<'s> {
+    strand: &'s Strand,
+    map: &'s Monotone,
+    /// The nodes: the common parameters of the crossings and the ends.
+    at: Vec<f64>,
+    /// The crossing point at each node one crosses.
+    cross: Vec<Option<Point3>>,
+    /// The shift at each node.
+    shift: Vec<Vec3>,
+}
+
+impl<'s> Placed<'s> {
+    fn new(
+        strand: &'s Strand,
+        map: &'s Monotone,
+        at: &[f64],
+        at_cross: impl Fn(usize) -> Option<Point3>,
+    ) -> Result<Self, PatchError> {
+        let cross: Vec<Option<Point3>> = (0..at.len()).map(&at_cross).collect();
+        let mut known: Vec<Option<Vec3>> = Vec::with_capacity(at.len());
+        for (q, &x) in cross.iter().zip(at) {
+            known.push(match q {
+                Some(q) => Some(*q - strand.point(map.at(x))?),
+                None => None,
+            });
+        }
+        let first = known
+            .iter()
+            .flatten()
+            .next()
+            .copied()
+            .ok_or(defect("a crossing point"))?;
+        let mut shift: Vec<Vec3> = Vec::with_capacity(at.len());
+        for k in known {
+            let s = k.unwrap_or_else(|| shift.last().copied().unwrap_or(first));
+            shift.push(s);
+        }
+        Ok(Self {
+            strand,
+            map,
+            at: at.to_vec(),
+            cross,
+            shift,
+        })
     }
-    let first = known
-        .iter()
-        .flatten()
-        .next()
-        .copied()
-        .ok_or(defect("a crossing point"))?;
-    let mut shift: Vec<Vec3> = Vec::with_capacity(at.len());
-    for k in known {
-        let s = k.unwrap_or_else(|| shift.last().copied().unwrap_or(first));
-        shift.push(s);
-    }
-    let span = |i: usize| (i / per_span).min(at.len().saturating_sub(2));
-    let mut points = Vec::with_capacity(sites.len());
-    for (i, &x) in sites.iter().enumerate() {
-        let p = if i % per_span == 0 {
-            if let Some(q) = at_cross(i / per_span) {
-                q
-            } else {
-                let s = shift.get(i / per_span).ok_or(defect("a node's shift"))?;
-                strand.point(map.at(x))? + *s
+
+    /// The placed strand at the common parameter `x`: the crossing point at a node one
+    /// crosses, else the strand at its map of `x` moved by the shift there.
+    fn point(&self, x: f64) -> Result<Point3, PatchError> {
+        if let Some(j) = self.at.iter().position(|&a| a == x) {
+            if let Some(Some(q)) = self.cross.get(j) {
+                return Ok(*q);
             }
-        } else {
-            let k = span(i);
-            let (Some(&x0), Some(&x1), Some(&s0), Some(&s1)) =
-                (at.get(k), at.get(k + 1), shift.get(k), shift.get(k + 1))
-            else {
-                return Err(defect("a span of crossings"));
-            };
-            let f = (x - x0) / (x1 - x0);
-            strand.point(map.at(x))? + s0 * (1.0 - f) + s1 * f
+            let s = self.shift.get(j).ok_or(defect("a node's shift"))?;
+            return Ok(self.strand.point(self.map.at(x))? + *s);
+        }
+        let k = self
+            .at
+            .partition_point(|&a| a <= x)
+            .saturating_sub(1)
+            .min(self.at.len().saturating_sub(2));
+        let (Some(&x0), Some(&x1), Some(&s0), Some(&s1)) = (
+            self.at.get(k),
+            self.at.get(k + 1),
+            self.shift.get(k),
+            self.shift.get(k + 1),
+        ) else {
+            return Err(defect("a span of crossings"));
         };
-        points.push(p.to_array());
+        let f = (x - x0) / (x1 - x0);
+        Ok(self.strand.point(self.map.at(x))? + s0 * (1.0 - f) + s1 * f)
     }
-    // The shift's slope on the end span at end `e`: it adds to the strand's first derivative
-    // there (the pin's `Placement::ders_on`).
-    let slope = |e: usize| -> Vec3 {
+
+    /// The shift's slope on the end span at end `e`: it adds to the strand's first derivative
+    /// there (the pin's `Placement::ders_on`).
+    fn slope(&self, e: usize) -> Vec3 {
         let k = if e == 0 {
             0
         } else {
-            at.len().saturating_sub(2)
+            self.at.len().saturating_sub(2)
         };
-        match (at.get(k), at.get(k + 1), shift.get(k), shift.get(k + 1)) {
+        match (
+            self.at.get(k),
+            self.at.get(k + 1),
+            self.shift.get(k),
+            self.shift.get(k + 1),
+        ) {
             (Some(&x0), Some(&x1), Some(&s0), Some(&s1)) if x1 > x0 => {
                 (s1 - s0) * (1.0 / (x1 - x0))
             }
             _ => Vec3::new(0.0, 0.0, 0.0),
         }
-    };
+    }
+
+    /// Flags in `cut` each span between `sites` where `curve` (the strand's refit) is further
+    /// than `zone` from the placed strand at one of the span's quarter points or its midpoint
+    /// (the pin's `fit_direction` check at `SAMPLES`: a sampled check, not a bound; the
+    /// certificate bounds the surface after).
+    fn misses(
+        &self,
+        curve: &NurbsCurve<4>,
+        sites: &[f64],
+        zone: f64,
+        cut: &mut [bool],
+    ) -> Result<(), PatchError> {
+        for (w, c) in sites.windows(2).zip(cut.iter_mut()) {
+            let [a, b] = w else {
+                return Err(defect("a span of sites"));
+            };
+            for f in SAMPLES {
+                let x = a + (b - a) * f;
+                if project(at4(curve, x)?).distance(self.point(x)?) > zone {
+                    *c = true;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The strand refitted (module docs): its placed points (`placed`) at each site, the crossing
+/// points at the common parameters, interpolated at its own degree; homogeneous with unit
+/// weights. At an end on a held curve its derivatives there are held exactly, `R' phi'` (and
+/// `R'' phi'^2 + R' phi''` for G2), `R` the strand on its unit parameter and `phi` its
+/// placement at that curve's strength, at a degree that holds them: the held field is checked
+/// against them and carries them (a fit through points only comes near them).
+fn refitted(
+    placed: &Placed<'_>,
+    ends: Ends,
+    sites: &[f64],
+    axis: ParamAxis,
+) -> Result<NurbsCurve<4>, PatchError> {
+    let (strand, map) = (placed.strand, placed.map);
+    let mut points = Vec::with_capacity(sites.len());
+    for &x in sites {
+        points.push(placed.point(x)?.to_array());
+    }
     let mut held = [End::Point, End::Point];
     let mut order = 0;
     for (e, slot) in held.iter_mut().enumerate() {
@@ -2857,7 +2958,7 @@ fn refitted(
         let x = *(if e == 0 { sites.first() } else { sites.last() }).ok_or(defect("a site"))?;
         let [s, p1, p2] = map.jet(x);
         let [r1, r2] = strand.derivatives(s, e)?;
-        let moved = slope(e).to_array();
+        let moved = placed.slope(e).to_array();
         let d1 = core::array::from_fn(|i| {
             r1.get(i).copied().unwrap_or(0.0) * p1 + moved.get(i).copied().unwrap_or(0.0)
         });
@@ -2880,11 +2981,11 @@ fn refitted(
     }
     // a placement at a strength is cubic on each interval (its end intervals at another
     // speed): a line placed so is a cubic, which a lower degree only comes near
-    let placed = if map.scaled() { 3 } else { 1 };
+    let placed_degree = if map.scaled() { 3 } else { 1 };
     let degree = strand
         .rail
         .degree()
-        .max(placed)
+        .max(placed_degree)
         .clamp(1, sites.len() - 1)
         .max(order + 1);
     let [start, end] = &held;
