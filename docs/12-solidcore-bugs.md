@@ -249,6 +249,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tangent-strip-removal-refused`](#tangent-strip-removal-refused): removing a flat strip beside a large round is refused, though the round runs on to close it.
 - [`groove-own-patch-past-seam-refused`](#groove-own-patch-past-seam-refused): a groove about a drum's rim taken off, its wall rim closed by its own patch and the top run on, is refused once the band passes the torus's outer equator before it meets the top.
 - [`hemisphere-thickened-by-its-radius`](#hemisphere-thickened-by-its-radius): a half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.
+- [`saved-trimmed-patch-thicken-refused`](#saved-trimmed-patch-thicken-refused): a large trimmed patch as SolidCraft 0.64.0 saved it (one rim edge split, edge tolerance 0.014) is refused by Thicken as not closed, though it thickens to the closed form.
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`check-passes-a-slit`](#check-passes-a-slit): a block read from STEP whose top face runs out along a line edge and straight back (a slit) is read and passes solidcore's checks; scx reads it as written and its check names the slit.
@@ -4512,4 +4513,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 27.922683888 (8.6e-7 from the truth), no Full check finding.
 - Row: PF5319 (its own case, built at its tier).
 - Evidence: scx-offset `tests/slab_under_pole.rs` (`a_mark_beside_a_domes_tip_has_its_slab`); a pin probe of the same inputs; picture coord PF5319 mark-at-x4.
+
+### `saved-trimmed-patch-thicken-refused`
+
+**solidcore refuses to thicken a trimmed sheet as SolidCraft 0.64.0 saved it ("not a closed solid"); scx thickens the same sheet to the closed form.**
+
+- Input: SolidCraft's fixture `large-patch-trimmed-0.64.0.sc` (#32867): the 20000 square patch on z = 0, trimmed by a cylinder of radius r = 10000.00002 about (10000, 10000) keeping the middle (a disc with four flats 1.26 long), saved with the sheet's tolerance 0.014 and one rim edge split (9 edges; made again today it has 8). Thicken by 2000.
+- Truth: the disc with its four flats times 2000, `2000 (pi r^2 - 4 (r^2 acos(h / r) - h sqrt(r^2 - h^2)))`, h = 10000: 628318533231.172. The split rim edge and the stored tolerance change no point of the sheet.
+- solidcore (pin 5f720d856c): refuses the thicken of the sheet as saved; SolidCraft's test `a_large_patch_saved_by_0_64_0_is_made_again_and_thickens` asserts the refusal ("as saved it still does not thicken") and passes at the pin. The rebuilt sheet thickens.
+- scx (SolidCraft on scx, gate 1027): the sheet as saved thickens to one valid solid, 10 faces, 26 edges, volume 628318533231.098 (1.2e-13 from the truth, no validity finding); the rebuilt sheet gives 10 faces, 24 edges, 628318533231.098.
+- Row: none (scx right; SolidCraft's test expectation changes, PF5298).
+- Evidence: SolidCraft-on-scx probe of the fixture (PF5298 hand-back); the closed form above.
 - Seen: pin 5f720d856c.
