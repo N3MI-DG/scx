@@ -135470,3 +135470,52 @@ adapter); D58 was asked on that premise, so the pairs now differ from the pin on
 - sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
   routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
   polyhedron and a Boolean union (not measured against the pin, which refuses).
+
+
+## PF5177 design (12-17, area-setback-corner-1): setback corner where 3+ selected rounds meet across sharp edges; ruling needed
+
+Case: three_square, the saddle vertex P=(25,25,20) with all three concave edges (V, Y, X) rounded at r and the three convex
+edges between them (Ax, Cy, Bz) left sharp. The pin refuses it (CornerUnsupported: its classify_setback takes only corners
+where every edge is blended). scx main refuses it in `setback::hole` (the turn hole took one sharp edge only).
+
+Rule (one rule for every vertex kind, in `setback::hole`): walk the rounds round the vertex. Between two rounds either they
+share a face (a parabola spring, as today) or exactly one sharp edge lies between them (a crease spring, BL14f). The walk must
+close and cross each sharp edge once; else SharpEdge. A turn (1 sharp edge) is the case k=1 of this walk, so it keeps its order.
+
+Setback distance: the existing default, max(1.5r, least + r/4) on each round, and the same rule for the point C* on each
+sharp edge (least = 0 here, so 1.5r everywhere). Reason: 1.5r keeps the fill rim outside the region where the rounds'
+rails cross (each rail meets its sharp edge at K, a distance r from P), with r/2 margin for the spring; least + r/4 keeps it past
+any face-face contact. It is the value BL14f and PF1297 already use, so no new constant.
+
+Patch kind: one n_sided_tangent patch (bicubically blended Coons sub-faces round a centre). Sides are the rounds' sections and
+the springs. G1 across patch boundaries: each section side has the round as its tangent neighbour; each spring side has its
+face (a Plane neighbour). Inside the patch the Coons sub-faces are G1 by construction where each side is smooth at its middle.
+
+The open choice is the crease spring, and it cannot be both G1 and free of singular points:
+- (a) cusp: each crease spring is two quadratic sides, P..K..C* on one face and C*..K'..Q on the other, so the patch is
+  3 sections + 6 halves = 9 sides, each half with its own face as Plane neighbour. Sampled G1 0.000 deg on all 27 fill edges.
+  The sharp edge fades out at C*: the patch is tangent to both faces there, which a regular surface cannot be, so each C* is a
+  degenerate (flat) corner. Full check: 3 `SurfaceFlaw FlatCorner` (Sampled, owed SurfaceHealth), the same rule as the pin's
+  AssertValid. 24 faces / 60 edges / 38 vertices.
+- (b) crease: BL14f as today, one B-spline side P, inner, C*, inner, Q with inner halfway to K and the mitre plane as neighbour.
+  The sharp edge carries on as a crease into the patch: 87 deg at C*, fading to 1.6 deg at the centre; the fill is 3.0-8.3 deg off
+  its faces along the springs. Full clean. 21 faces / 51 edges / 32 vertices.
+- (c) refuse, as today.
+
+Volumes (V0 = 50000; the rounds' straight part is (1 - pi/4) r^2 (70 - 4.5 r); the corner term scales as r^3 because every point
+of the construction is P + r * (fixed vector)), checked at r = 1, 2, 3 to 9 digits:
+- (a) 50014.798043471 / 50058.295833521 / 50129.148859604, corner 0.741623174 r^3
+- (b) 50014.899353124 / 50059.106310745 / 50131.884220235, corner 0.842932827 r^3
+- exact rolling ball (PF5190, later option): 50060.0765 at r=2, corner -0.0015 r^3.
+
+Envelope: both designs dip inside the extended round's column near P, by 0.173 r (a) and 0.137 r (b). The deepest point
+is near the centre, where the three columns overlap. I have not shown that "never inside the rounds' envelope" holds, so
+the tests do not claim it.
+
+Also open: "3+ selected rounds meet -> Setback by default" read literally also covers box corners (three convex rounds), where the
+pin and scx build the sphere today. That would be a large parity change; I read it as corners the pin refuses.
+
+Prototype: branch area-setback-corner-1 carries (a) in `setback.rs` (walk + cusp), `fill.rs` (`spring_sides`, patch-side map)
+and `insert.rs` (spring rim halves), with probe tests in `tests/setback_saddle.rs`. Not CI-run: it moves BL14f turn
+tests (turn_setback.rs asserts 4 fill faces and the halfway inner points) and Full is not clean, pending the ruling.
+Picture: coord/pictures/PF5177/setback-options.png.
