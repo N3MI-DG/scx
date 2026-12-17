@@ -134904,13 +134904,18 @@ default) on main 9d28653df8. Three causes, one slice each; all five now build un
   per-process override `proofs::under`: built, not failing SolidCraft's check, volume within 1e-8 of
   the pin's), scx-surface `a_fit_under_sample_proves_a_span_whose_twice_seen_gap_passes_the_aim` (B),
   scx-brep `a_body_level_decision_leaves_an_imported_record_stated` (C).
+  scx-boolean seam_hair `a_notch_beside_a_torus_seam_is_cut_under_sample` (A in plain values: the pin's
+  #19261 torus less a notch at d = 1e-6..5e-5 on both sides of the seam, closed form 12.7896771169,
+  three faces, under Sample). C's volume is asserted within 1e-8 of the pin's 6.569300844484124, as A
+  and B: the operands and the section are the same curves in both kernels, so only the volume's own
+  quadrature error separates them (the pin's test allows 1e-4); CI PASS e451eb500e held it.
 - Costs (op only, instructions:u, release, one pinned core; scx = case minus no case, which includes
   building the operands from their records; pin = op minus load only):
 
   | case | pin | scx main Sample | scx Sample | scx main Prove | scx Prove |
   |---|---:|---:|---:|---:|---:|
   | pt-5edef9bf (A) | 0.798G | 0.260G (refused) | 0.308G | 0.424G | 0.424G |
-  | pt-cf76b5d7 (C) | 2.901G | 0.134G (check fails) | see hand-back | 0.144G | see hand-back |
+  | pt-cf76b5d7 (C) | 2.901G | 0.134G (check fails) | 0.134G (built, clean) | 0.144G | 0.144G |
 
 - sampled: no new site. A adds a geometry test before the MarchCert Sample arm's re-trace (`Found::traced`);
   C changes where DecisionSite marks are recorded, not what is decided.
