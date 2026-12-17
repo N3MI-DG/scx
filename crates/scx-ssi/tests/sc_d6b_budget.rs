@@ -35,7 +35,7 @@ fn a_march_out_of_budget_says_so_and_the_same_call_with_room_answers() {
     );
     let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
     let res = Resolution::new(Length::from_mm(tol)).unwrap();
-    let mut run = |budget: &mut Budget| {
+    let run = |budget: &mut Budget| {
         intersect(
             &t.surface,
             &t.extent,
