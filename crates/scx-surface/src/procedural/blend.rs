@@ -334,6 +334,23 @@ impl BlendSurface {
         self.bound
     }
 
+    /// The closed form this face's net keeps as its definition, placed as the net is: a held
+    /// chamfer's on two lines ([`crate::blend::Blend::kept`], row `PF5146`, the pin's
+    /// `Surface::set_exact_round` from `fillet_exact::keep_circle_chord`). `None` for every
+    /// other blend. The face is built, met and cut as its net; the closed form is what it
+    /// keeps, read from the blend it was built from (no second surface to carry through an
+    /// edit: a placement, flip or extension carries the blend). Whether the net lies on it
+    /// within the approximation tolerance is the reader's proof, as the pin's
+    /// `recertify` is.
+    #[must_use]
+    pub fn kept(&self) -> Option<crate::Surface> {
+        let kept = self.base.blend().kept()?.surface();
+        if self.place == Affine::IDENTITY {
+            return Some(kept);
+        }
+        kept.transformed(&self.place).ok().map(|(s, _)| s)
+    }
+
     pub(crate) fn eval<T: Trig>(&self, u: T, v: T) -> Point3<T> {
         let [x, y, z] = self.net.point_over([u, v], [Approach::Above; 2]);
         Point3::new(x, y, z)
