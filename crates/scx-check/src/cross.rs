@@ -530,7 +530,7 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, FaceUv, face_uv};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
-use scx_curve::circle_gap::{arc_gap, circle_on_arc};
+use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -5015,6 +5015,19 @@ impl Pair<'_> {
                         match h {
                             Some((pts, err)) => line_apart(line, pts, *err),
                             None => 0.0,
+                        }
+                    }
+                    // A circle's piece against a circular edge: the closed form's least
+                    // distance from the edge's whole circle where it is the farther bound
+                    // (row PF2921: a shank's section 1e-5 inside its hole's rim, whose
+                    // pieces' boxes reach across the rim all along it).
+                    Curve::Circle(cb) => {
+                        let boxed = boxes_lower(bx, &b.bx);
+                        match (it.curve, Extent1d::new(s0, s1)) {
+                            (Curve::Circle(ca), Some(over)) if boxed <= need => {
+                                boxed.max(arc_apart(ca, over, cb))
+                            }
+                            _ => boxed,
                         }
                     }
                     _ => boxes_lower(bx, &b.bx),
