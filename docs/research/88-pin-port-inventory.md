@@ -136036,3 +136036,48 @@ pin's is not layered beside it; that port stays unmapped (ledger).
 - slow-downs: a Gⁿ net's tangent and crossing facts are proved once more before the Boolean
   (`proved_alone`: one hull pass over the net's rows and one partial enclosure per fact); the
   pairs they cover are no longer traced. Not measured with pin-cost (the pin refuses the case).
+## PF5145 slice 1 (12-17, area-chamfer-blend-1): a held chamfer is held from the edge on every bending chain; the joint step is bridged by one section at the crossing (WIP)
+
+Design (ruling D50 option b, Brett 12-17). Every held chamfer (equal setbacks held at every
+station: a conflicting or varying chain, pin #30528) on a chain where some link's face bends
+in the plane square to its edge at the link's middle is held from the edge (`Size::Chords`:
+each foot d in a straight line from the spine's point) on every link of the chain. A link
+between planes holds the same feet under either law, so keeping `Size::Setbacks` on a chain
+with no bend is a performance special case only (its closed forms), not a second behaviour.
+No d/r threshold (`HELD_FROM_EDGE_REACH` removed).
+
+The step at a G1, not G2, joint (plane into a round) crossed obliquely by the chain's edge is
+k d^2/2 between the two links' feet in the joint's station plane (roll_on lean 1.5, d 1:
+3.7e-3 mm). It cannot be bridged by a size law on either link: in the station plane through
+the joint vertex the plane's trace and the round's are tangent there and meet nowhere else,
+so two feet each d along its own link's support (extended past the joint) coincide only at
+d = 0, whatever d(t) is chosen. The true chamfer has no step: its rail crosses the seam
+between the plane and the round at a station off the vertex (about d cot of the crossing
+angle away), and between that station and the vertex the foot lies on the neighbour's face.
+That is the pin's own route for a rolled rail at a smooth joint (Join, `join::rolled_sides`,
+rows PF1006/PF1017): the link that rolls runs to its rail's crossing, and the link across
+holds the section through the crossing, one section both reach. What was missing for a
+held-from-edge chamfer is that the section the link across holds past its edge's end was
+read on its own curve run on, which is not the edge there, so the chord feet (measured from
+the spine's point) stood off by the step. Now:
+
+- `trace.rs` (PF1017 joins): for a `Chords` link across a smooth joint the section is read
+  on the spine run on along the crossing link's edge (`spine_past`, any curve, not only
+  NURBS), the edge the chamfer is held from; the link is traced on that joined spine
+  (`spined`). Both links then hold the crossing's section exactly: G0 there, and G1 since the
+  spine is G1 at the joint and the supports are G1 across the seam. The blend across the joint
+  is the stretch from the crossing to the vertex, length about d / tan(angle between the seam
+  and the edge); a square crossing (the toilet) has none.
+- `chain.rs` (`Measured::chain_bends`, `chain_conflicting`): the choice is read once per chain
+  from the links' middle readings, so every link of a bending held chain is held from the
+  edge (a plane link too: the negative-lean roll_on case, where the round's rail crosses onto
+  the top plane and the plane link holds the section).
+- Kept from area-chamfer-true-1: no ball judged for a `Chords` link (trace.rs
+  `ball_regular`, roll_on first-station TooTight).
+
+Status (local runs of the CI-named tests): roll_on leaning (all six leans) and
+cut_bar slanted now build; still failing: hell_rim_chamfer f20 x2 + f21 and hell_chamfer (Rail
+NoBox at the first station's rail knot over a span of 4e-13 on edge 125/27, not traced yet),
+creased_island mitre under Sample (Mitre Untraced), and expected value changes not yet derived:
+closed_tangent_rim chamfers (r 1 x0 1.66: removed 0.141594 vs pin 0.149039) and creased_island
+(1.0756840 vs pin 1.0803143, -0.43%). Handoff: coord notes area-chamfer-blend-1-handoff.

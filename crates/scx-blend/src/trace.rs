@@ -1758,7 +1758,12 @@ fn trace_links(
             // along the crossing link, the pin's one spine of the smooth sequence
             // (`create_smooth_edge_sequence`) that holds its one Join section
             // (`join::rolled_sides`)
-            let own_held = if turned {
+            // row PF5145: a chamfer held from the edge measures its feet from the spine's point,
+            // so past its edge's end its own curve run on is not the edge there: the section that
+            // holds the crossing is read on the spine run on along the crossing link, the edge
+            // the chamfer is held from (one section both links reach: the joint's step bridged)
+            let chords = matches!(to.blend().size(), scx_surface::blend::Size::Chords(_));
+            let own_held = if turned || chords {
                 None
             } else {
                 Some(closed::still::held(body, to, te, c)?)
@@ -1774,6 +1779,7 @@ fn trace_links(
                     te,
                     from.edge(),
                     to.blend().size().length().mm(),
+                    chords && !turned,
                 )?
             } else {
                 None
@@ -3862,7 +3868,9 @@ impl<'a> Own<'a> {
 /// read through the pin's C1 rescale, its speed at the joint the link's ([`Spine::joined`],
 /// within the two edges' accuracies). The link's own parameters are kept, so its edge's
 /// interval reads the spine as before; past the end the spine is the next edge's curve.
-/// `None` where `own` is not a NURBS curve (a line or circle runs on as itself), or the two
+/// `None` where `own` is not a NURBS curve (a line or circle runs on as itself) and
+/// `any_curve` is not set (row `PF5145`: a chamfer held from the edge, whose feet are measured
+/// from the spine's point, runs on along the next edge whatever its own curve), or the two
 /// do not join at the vertex within those accuracies, or turn there by #16627's first-order
 /// angle for a blend of `size` (mm) or more (no smooth sequence there: the link keeps its
 /// own spine, decided before anything is traced on it).
@@ -3874,8 +3882,9 @@ fn spine_past(
     end: usize,
     next: EdgeId,
     size: f64,
+    any_curve: bool,
 ) -> Result<Option<Spine>, TraceError> {
-    if !matches!(own.own(), Curve::Nurbs(_)) {
+    if !any_curve && !matches!(own.own(), Curve::Nurbs(_)) {
         return Ok(None);
     }
     let joint = if end == 0 { ta } else { tb };
@@ -4086,7 +4095,8 @@ fn run<R: Reach>(
         if let (true, Some(_), Some(n)) = (past, j, n) {
             let from = joined.take().unwrap_or_else(|| Spine::from(curve.clone()));
             let size = asked.scale().mm();
-            joined = Some(spine_past(body, e, &from, [ta, tb], end, n, size)?.unwrap_or(from));
+            joined =
+                Some(spine_past(body, e, &from, [ta, tb], end, n, size, true)?.unwrap_or(from));
         }
     }
     // the blend's spine; `curve` stays the link's own, which the closed forms and the centre
@@ -4426,17 +4436,23 @@ fn run<R: Reach>(
     // too (`stationwise = varying_chain && equal_chamfer && !planes(&index)`): its neighbours'
     // held rails meet it at the joints only where it is held as well (a creased island's line
     // wall beside its arcs: one closed form's offsets set it back 0.2978 against 0.3)
+    // row PF5145: a held chain with a bending face is held from the edge on every link, its
+    // links between planes too, so its links meet in one law at a smooth joint
+    let held_chain = m.chain_bends && (m.chain_conflicting || m.varies);
     if cusp.is_none()
         && curved.is_none()
         && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
-        && (seed_blend.exact().is_none() || m.varies)
-        && (m.conflicting || m.varies)
+        && (seed_blend.exact().is_none() || m.varies || held_chain)
+        && (m.conflicting || m.varies || held_chain)
         && first == second
     {
-        // where a face bends in the section the setbacks are held from the edge, not from where
-        // the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an up-front choice
-        // by the faces' bend at the link's middle)
-        size = if crate::chamfer_section::held_from_edge(body, e, &reading)? {
+        // where a face of the chain bends in the section the setbacks are held from the edge,
+        // not from where the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an
+        // up-front choice by the faces' bend at the links' middles), on every link of the
+        // chain: a link between planes holds the same feet either way, and one law along the
+        // chain lets the links meet in one section where a rail crosses a smooth seam at a
+        // joint. perf: a chain with no bend keeps the setbacks' closed forms (same chamfer)
+        size = if m.chain_bends {
             DefSize::Chords(held)
         } else {
             DefSize::Setbacks(held)
