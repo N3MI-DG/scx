@@ -442,7 +442,9 @@ fn invert_places_the_foot_against_the_domain() {
     assert!((f.at.x - (2.0 * period + u0)).abs() < 1e-12);
     assert!((f.distance - near.distance).abs() < 1e-14);
     assert_eq!(f.point, cyl.point(f.at));
-    // A domain short of the foot's u, or its v: outside, the foot still the nearest.
+    // A domain short of the foot's u, or its v: outside, the foot still the nearest, its u
+    // on the period nearer the domain (row PF5165): `u0` is 0.05 of a period below the
+    // first domain's start and `u0 + period` 0.35 above its end.
     for d in [
         Extent2d::from_bounds(0.3 * period, -5.0, 0.9 * period, 5.0).unwrap(),
         Extent2d::from_bounds(0.0, 2.0, period, 5.0).unwrap(),
@@ -451,7 +453,19 @@ fn invert_places_the_foot_against_the_domain() {
             panic!("{d:?}")
         };
         assert!((f.distance - near.distance).abs() < 1e-14);
-        assert!(f.at.x >= d.min().x && f.at.x < d.min().x + period);
+        assert!((f.at.x - u0).abs() < 1e-12, "{d:?}: {f:?}");
+    }
+    // A domain starting a rounding past the foot's u (a contact on the corner of a face's
+    // extent): the foot stays there, not a whole period on past the domain's end.
+    for (lo, hi) in [
+        (u0 + 1e-11, u0 + 0.4 * period),
+        (u0 - 0.5 * period, u0 - 1e-11),
+    ] {
+        let d = Extent2d::from_bounds(lo, -5.0, hi, 5.0).unwrap();
+        let Inversion::Outside(f) = cyl.invert(p, Some(&d)) else {
+            panic!("{d:?}")
+        };
+        assert!((f.at.x - u0).abs() < 1e-12, "{d:?}: {f:?}");
     }
     // A domain of a whole period holds every u.
     let d = Extent2d::from_bounds(0.5 * period, -5.0, 1.5 * period, 5.0).unwrap();
