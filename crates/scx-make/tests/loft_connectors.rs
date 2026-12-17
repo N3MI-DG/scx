@@ -682,7 +682,10 @@ fn a_connector_on_a_smooth_runs_vertex_is_an_edge() {
         }
         assert_eq!(made(&given, &two).faces.walls.len(), 2);
     }
-    // Beside a square the corners' edges stay, and the connector adds one.
+    // Beside a square the corners' edges stay, and the connector adds one. The connector's cut
+    // of the square's side is no joint of two curves: the square drawn each side apart builds
+    // the loft it builds with its joins unsaid.
+    let unsaid = [given[0].clone(), plain(20.0, square(10.0))];
     let square = plain(20.0, square(10.0)).with_joins(vec![false; 4]);
     let given = [given[0].clone(), square];
     let connectors = [vec![on(2, 0.0), on(2, 0.5)]];
@@ -691,7 +694,9 @@ fn a_connector_on_a_smooth_runs_vertex_is_an_edge() {
         (4, 5)
     );
     let m = made(&given, &connectors);
-    same(volume_of(&m.body), 10_392.970_083_981_112, 1e-11);
+    let apart = volume_of(&m.body);
+    same(apart, volume_of(&made(&unsaid, &connectors).body), 1e-11);
+    same(apart, 10_393.134_898_076_296, 1e-11);
 }
 
 /// Three sections, the connector inside a side of each.
