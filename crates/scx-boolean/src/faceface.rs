@@ -6380,7 +6380,10 @@ fn pairs<'o>(
             };
             let contact = match fact {
                 crate::Fact::CrossesAlong { .. } => crate::tangent_along::Contact::Crossing,
-                _ => crate::tangent_along::Contact::Tangent,
+                crate::Fact::TangentAlong { order, .. } => {
+                    crate::tangent_along::Contact::Tangent { order }
+                }
+                _ => crate::tangent_along::Contact::TANGENT,
             };
             match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
                 crate::tangent_along::Tangent::Proved { .. } => continue,

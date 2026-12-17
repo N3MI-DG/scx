@@ -135972,3 +135972,67 @@ held: the existing planar follow in `splice`, else `Neighbour`). Refusals by kin
 - Refusal: an offset that folds over itself is `ExtendRefusal::Folds` (the pin's "folds over itself").
 - Left: a curved neighbour (kept, its carried piece added), joints within the edge (piece join), NURBS faces (`grown`, `sides_crossed`), the proved moved-edge gap (Prove arm).
 - sampled: the offset and geodesics owe GeodesicOffset (44, pending); meetings under Sample owe as `Meetings::owed` says. retries: none.
+
+## PF5204 as built (12-17, area-rim-nurbs-1)
+
+User case `sharp_corner_in_fillet`, G2 R2: the block 30 x 40 x 10 with a triangular hole, its
+top back edge rounded r6 (G1), the hole's apex edge then rounded G2 (curvature continuous,
+equal-area fullness) past R1's tangent line y 34. The crease trim's union of the fill region
+with the body was refused "NURBS geometry is not intersected yet (imprint)" (`imprint.rs`
+`on_rim` relabelling a `Trace` defect). Cause: `crease::tangent_facts` stated tangent facts
+only for a circle section (PF1753), so the G2 net's contact with each wall was traced; a Gⁿ
+section between two planes strays from them by `h^(n+2)` (scx-surface's
+`smooth_section_meets_its_supports_with_contact_of_order_n_plus_1`), a contact of order 3 for
+G2, and its trace landed 3e-5 to 4.5e-5 beside the rail: a section and the rail between the
+same two vertices, a lens of zero width the walk could not order. r 0.2 and 1.5 happened to
+trace within the zone. Carried with it (row PF5189's G2 R2): the side branch
+`acute-overflow-g2-side`'s commit (a one-size net added and capped as a circular round's
+region; without it, main refuses r >= 0.3 earlier with "not a circular round of a radius").
+
+**The proof.** `tangent_along::side` now takes a contact of any order `k - 1` (rows `0..k` in
+the plane, `e` their largest distance from it, every other row of the end span and past it
+`>= m` on one side, `p >= k`): the share of the off rows is `W >= ratio P(X >= k) >= ratio
+x^k` (`X ~ Bin(p, x)`; every one of `k` trials a success), so a common point has `x^k <= (e +
+past) / (m ratio)`, `x <= rho` (`root_above`: the root raised back in `Ivl`). Circles keep
+`k = 2`, crossings `k = 1`. Then either bound proves the fact:
+- the strip: `rho` times the span times the certified partial across `<= reach / 4` (as before);
+- the band (new, against the plane itself, `past = 0`): over the strip `|h| <= e (1 - W) + H W
+  <= e + H C(p, k) rho^k / ratio` (`H` the farthest row's distance, `P(X >= k) <= C(p, k) x^k`
+  by the union bound, the rational share at most `1 / ratio` times the polynomial one), every
+  term an `Ivl` from the rows (`band_height`); `<= reach / 4` proves it. Every common point then
+  lies in a band of the net within the coincidence of the plane: a sub-resolution tangent band,
+  the kind a circle net's contact already has (a circle net is within the reach of its plane
+  over about 3e-3 mm). A high-order contact needs it: rounding `e ~ 2e-15` on the on-plane rows
+  lets the surfaces truly cross `(e / m)^(1/k)` of the span from the rail (about 3e-4 at k 4),
+  which no bound narrows, while the band there is under 1e-11.
+The band applies to every order, circles included; it only adds proofs.
+
+**Stating.** `Fact::TangentAlong` carries its order. `crease::tangent_facts` states a Gⁿ net's
+facts with order n (n + 1 when both supports are planes), each only where
+`Fact::proved_alone` (stage 4's proof on the same net read, at the least reach the Boolean can
+read: proved there, proved in the Boolean) holds, so an unproved Gⁿ contact is traced as
+before and never refused (D22: a stated unproved fact stays Unsupported(TangentFact)). Circles
+are stated as before, unchecked.
+
+**Route not taken.** The pin does not build the case (it refuses G2 R2 past r 0.20395,
+docs/12 `apex-round-past-round-tangent-refused-too-large`). Its nearest logic is
+`topology_intersector::edge_along_face::merge_runs_beside_edges` (a B-spline edge lying along an
+analytic face takes the near grazing curves as on it, raising its tolerance to their certified
+gap). scx already has its own route for this contact (stated tangent facts, AR-24/SD7), so the
+pin's is not layered beside it; that port stays unmapped (ledger).
+
+- results (scx; closed form `10 A - integral (10 - top(y)) 2 (35 - y) tan h dy` over y 34..35,
+  `A = r^2 (cot h - (pi - 2h) / 2)`): r 0.5 +9.0637125305, r 1.5 +81.5956971919, Full clean;
+  r 0.2 +1.4478895316 = the pin's.
+- tests: scx-blend `acute_apex_overflow::the_apex_g2_round_fills_under_the_top_and_the_earlier_round`
+  (the user case, plain values); scx-boolean `tangent_along` unit tests
+  `a_net_tangent_to_the_second_order_meets_the_plane_only_along_its_rim`,
+  `a_g2_net_between_planes_is_proved_by_its_band_not_its_strip` (plain-value net, degree 7,
+  four rows on the plane: proved by the band, not the strip), `root_above_bounds_the_root`.
+- left: before the band proof, tri G2 r 0.7 and 1 and pocket G2 r 1.5 refused "NURBS geometry
+  is not intersected yet (after a foot)" at e37 (another site; not re-checked on the tip; the
+  pin refuses them too, TooLarge).
+- sampled: none. retries: none.
+- slow-downs: a Gⁿ net's tangent and crossing facts are proved once more before the Boolean
+  (`proved_alone`: one hull pass over the net's rows and one partial enclosure per fact); the
+  pairs they cover are no longer traced. Not measured with pin-cost (the pin refuses the case).

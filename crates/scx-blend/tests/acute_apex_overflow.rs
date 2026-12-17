@@ -25,7 +25,8 @@
 )]
 
 use crate::sc::b3::{
-    blend, chamfer_ask, edges_at, extrude_on, full_clean, p3, plane_xy, polygon, round_ask, vol,
+    blend, chamfer_ask, edges_at, extrude_on, full_clean, g2_ask, p3, plane_xy, polygon, round_ask,
+    vol,
 };
 use scx_bodyq::PointClass;
 use scx_brep::{Brep, RegionId};
@@ -145,4 +146,55 @@ fn the_pocket_corner_chamfer_fills_under_the_top_and_the_earlier_round() {
     let edge = p3(10.0, 35.0, top(35.0) / 2.0);
     let v = under_top(|y| y - 33.5, 33.5, 35.0);
     assert_chamfer(&b, edge, 1.5, v, Some((10.05, 33.6)));
+}
+
+/// The triangle's apex rounded G2 (curvature continuous, equal-area fullness) r 0.5 and 1.5
+/// over R1 (row PF5204; the user case `sharp_corner_in_fillet`'s G2 R2): the round's net is
+/// tangent to the two walls along its rails to the second order. The Boolean adding the fill
+/// was refused at r 0.5 ("NURBS geometry is not intersected yet (imprint)"): no tangent fact
+/// was stated for a G2 net, so each wall's contact with it was traced, and the trace of that
+/// flat contact (to the third order, the walls being planes) landed 3e-5 to 4.5e-5 beside the
+/// rail, a lens of zero width the imprint's walk could not order. The contact is now stated
+/// where proved (by its band, `scx-boolean`'s `tangent_along`), and not traced.
+///
+/// Added volume, closed form: the fill's plan area is the circular round's (equal-area
+/// fullness), `A = r^2 (cot h - (pi - 2h) / 2)`, under the top z 10, less the part under R1:
+/// past R1's tangent line y 34 the fill is the whole wedge between the walls (its round stays
+/// nearer the feet: the circular round's middle is `r / sin h - r` from the apex, 2.05 at r
+/// 0.5, and y 34 is 1 from it), so that part is `integral (10 - top(y)) 2 (35 - y) tan h` over
+/// y 34..35 (r 1.5 matches it to 1e-12). The pin refuses past r 0.20395 (docs/12
+/// `apex-round-past-round-tangent-refused-too-large`); at r 0.2, under it, the fill's round
+/// still reaches past y 34 (not the whole wedge there), and scx adds the pin's +1.4478895316.
+#[test]
+fn the_apex_g2_round_fills_under_the_top_and_the_earlier_round() {
+    let b = part(&TRIANGLE);
+    let h = fmath::atan(0.2);
+    let edge = p3(15.0, 35.0, top(35.0) / 2.0);
+    let small = blend(&b, &[g2_ask(edges_at(&b, &[edge]), 0.2)]).unwrap();
+    full_clean(&small, "g2 r 0.2");
+    let added = vol(&small) - vol(&b);
+    assert!(
+        (added - 1.447_889_531_6).abs() <= 1e-9,
+        "r 0.2: added {added} vs the pin's +1.4478895316"
+    );
+    let under_r1 = simpson(
+        |y| (10.0 - top(y)) * 2.0 * (35.0 - y) * fmath::tan(h),
+        R1_Y,
+        35.0,
+        20_000,
+    );
+    let before = vol(&b);
+    for r in [0.5, 1.5] {
+        let area = r * r * (1.0 / fmath::tan(h) - (core::f64::consts::PI - 2.0 * h) / 2.0);
+        let expect = 10.0 * area - under_r1;
+        let out =
+            blend(&b, &[g2_ask(edges_at(&b, &[edge]), r)]).unwrap_or_else(|e| panic!("r {r}: {e}"));
+        full_clean(&out, &format!("g2 r {r}"));
+        let added = vol(&out) - before;
+        assert!(
+            (added - expect).abs() <= 1e-6,
+            "r {r}: added {added} vs {expect} ({:+e})",
+            added - expect
+        );
+    }
 }

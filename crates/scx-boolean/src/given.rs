@@ -24,7 +24,7 @@
 //!   `EdgeOnFace` (stage 2 checks it so), and `own`, a face of its own operand that it bounds,
 //!   is tangent to that surface along it. Stage 4 proves, for that face pair, that the
 //!   two surfaces meet only along the net's rim (`tangent_along`: a plane and a NURBS net
-//!   one span across, the net's rim row and the next on the plane, every other control point
+//!   one span across, the net's rim row and the `order` next on the plane, every other control point
 //!   strictly on one side), and skips the pair: what its trace would find lies along the
 //!   rim's edges, which stage 2 answers. A pair it does not prove is
 //!   [`BooleanUnsupported::TangentFact`](crate::BooleanUnsupported::TangentFact), never
@@ -105,6 +105,10 @@ pub enum Fact {
         own: FaceId,
         /// The other operand's face.
         face: FaceId,
+        /// The order of the contact, 1 or more: 1 for a circular section's net, 2 (3) for
+        /// a G2 (G3) section's, whose rim row and the `order` next lie on the plane (row
+        /// PF5204).
+        order: u8,
     },
     /// The edge of `operand` lies on the surface of `face`, a face of the other operand, and
     /// `own`, a face of `operand` the edge bounds, crosses that surface along it: the two
@@ -140,9 +144,11 @@ impl fmt::Display for Fact {
                 edge,
                 own,
                 face,
+                order,
             } => write!(
                 f,
-                "{operand}'s {edge} on the other operand's {face}, its {own} tangent to it there"
+                "{operand}'s {edge} on the other operand's {face}, its {own} tangent to it there \
+                 to order {order}"
             ),
             Self::CrossesAlong {
                 operand,
@@ -154,6 +160,51 @@ impl fmt::Display for Fact {
                 "{operand}'s {edge} on the other operand's {face}, its {own} crossing it there"
             ),
         }
+    }
+}
+
+impl Fact {
+    /// Whether this [`Fact::TangentAlong`] or [`Fact::CrossesAlong`] is proved before the
+    /// Boolean runs, `own` on the operand holding the edge, `other` on the other one: the
+    /// proof stage 4 makes of it (`tangent_along`), on the same net read of `own` over its
+    /// uv box, at the least reach the Boolean can read for the pair (the resolution's, with
+    /// no accuracy). Proved here, it is proved there, whose reach is at least that. Lets a
+    /// caller state a contact only where it holds, so that a contact whose proof fails is
+    /// traced as with no fact instead of refused (row PF5204). False for any other fact, or
+    /// faces that are not a plane and a NURBS net.
+    #[must_use]
+    pub fn proved_alone(&self, own: &Brep, other: &Brep) -> bool {
+        let (own_face, face, contact) = match *self {
+            Self::TangentAlong {
+                own: o,
+                face,
+                order,
+                ..
+            } => (o, face, crate::tangent_along::Contact::Tangent { order }),
+            Self::CrossesAlong { own: o, face, .. } => {
+                (o, face, crate::tangent_along::Contact::Crossing)
+            }
+            Self::FaceOnFace { .. } | Self::EdgeOnFace { .. } => return false,
+        };
+        let (Some(net), Some(plane)) = (own.face(own_face), other.face(face)) else {
+            return false;
+        };
+        let Some(uv) = net.uv_box() else {
+            return false;
+        };
+        let res = own.resolution();
+        let (read, _) = read_as(net.surface(), &uv, res.zone().mm());
+        let reach = scx_num::tol::coincidence_reach_3d(
+            res,
+            scx_num::units::Accuracy::ZERO,
+            scx_num::units::Accuracy::ZERO,
+            0.0,
+        )
+        .mm();
+        matches!(
+            crate::tangent_along::meets_along(plane.surface(), &read, &uv, reach, contact),
+            crate::tangent_along::Tangent::Proved { .. }
+        )
     }
 }
 
