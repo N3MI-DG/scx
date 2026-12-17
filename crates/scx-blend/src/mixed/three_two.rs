@@ -1467,6 +1467,11 @@ fn pin_rib_on(
 /// image (the pin's lifted uv line; `PF3866`'s pocket corners, row `PF5127`). A polynomial
 /// section (every weight equal, a chamfer's) is carried either way: there the carried
 /// points are the line's exact image too.
+///
+/// The pin's round holds an arc of 91 degrees or more as two arcs (`conic_data`'s count for
+/// a quadratic, the knot `0.5` double), so its rib runs half its parameter over each half
+/// arc; here such a rib is the same split: the carried section at its middle (the halves at
+/// equal angles), the line's image on each half of the patch (row `PF5207`).
 pub(super) fn rib_on_patch(
     srf: &algebra::Srf,
     [u0, u1]: [f64; 2],
@@ -1482,7 +1487,104 @@ pub(super) fn rib_on_patch(
     // domain here)
     let polynomial = pts.iter().all(|q| Some(q[3]) == pts.first().map(|f| f[3]));
     let crosses = (u1 - u0).abs() > 0.01 * run;
-    if srf.du == 1 && h1 > h0 && (polynomial || crosses) {
+    let carried = srf.du == 1 && h1 > h0 && (polynomial || crosses);
+    let Some(rho) = two_arcs(srf) else {
+        return rib_piece(srf, [u0, u1], carried, edge);
+    };
+    let join = |a: Crv, b: Crv| Crv {
+        brk: vec![0.0, 0.5, 1.0],
+        seg: a.seg.into_iter().chain(b.seg).collect(),
+    };
+    if carried {
+        let whole = rib_piece(srf, [u0, u1], true, edge)?;
+        let [a, b] = whole
+            .seg
+            .first()
+            .and_then(|q| halve(q, rho))
+            .ok_or_else(bad)?;
+        return Ok(join(
+            Crv {
+                brk: vec![0.0, 1.0],
+                seg: vec![a],
+            },
+            Crv {
+                brk: vec![0.0, 1.0],
+                seg: vec![b],
+            },
+        ));
+    }
+    let n = srf.dv + 1;
+    let (mut lo, mut hi) = (Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()));
+    for row in pts.chunks(n) {
+        let [a, b] = halve(row, rho).ok_or_else(bad)?;
+        lo.extend(a);
+        hi.extend(b);
+    }
+    let half = |p: Vec<algebra::V4>| algebra::Srf {
+        du: srf.du,
+        dv: srf.dv,
+        ub: srf.ub.clone(),
+        vb: vec![0.0, 1.0],
+        p: vec![p],
+    };
+    let um = 0.5 * (u0 + u1);
+    Ok(join(
+        rib_piece(&half(lo), [u0, um], false, edge)?,
+        rib_piece(&half(hi), [um, u1], false, edge)?,
+    ))
+}
+
+/// The weight factor `rho` that brings each half of `srf`'s `v` arcs to its standard form
+/// ([`halve`]) where the arcs sweep 91 degrees or more (the pin's two arcs, [`rib_on_patch`]),
+/// else `None`: a single rational Bezier patch quadratic in `v`, its middle weight against
+/// its end weight `cos(sweep / 2)`.
+fn two_arcs(srf: &algebra::Srf) -> Option<f64> {
+    let pts = srf.p.first()?;
+    let (w0, w1) = (pts.first()?[3], pts.get(1)?[3]);
+    let cos = w1 / w0;
+    let limit = scx_num::fmath::cos(45.5 * core::f64::consts::PI / 180.0);
+    (srf.dv == 2 && srf.p.len() == 1 && cos.is_finite() && cos > 0.0 && cos <= limit)
+        .then(|| (2.0 / (1.0 + cos)).sqrt())
+}
+
+/// The quadratic rational Bezier `q` (homogeneous, its end weights equal) split at its
+/// middle, each half's middle weight scaled by `rho` and its end by `rho^2` so its end
+/// weights are equal again (the same curve; the pin's arc halves).
+fn halve(q: &[algebra::V4], rho: f64) -> Option<[Vec<algebra::V4>; 2]> {
+    let [a, b, c] = [q.first()?, q.get(1)?, q.get(2)?];
+    let mix = |x: &algebra::V4, y: &algebra::V4| -> algebra::V4 {
+        let [x0, x1, x2, x3] = *x;
+        let [y0, y1, y2, y3] = *y;
+        [
+            0.5 * (x0 + y0),
+            0.5 * (x1 + y1),
+            0.5 * (x2 + y2),
+            0.5 * (x3 + y3),
+        ]
+    };
+    let (ab, bc) = (mix(a, b), mix(b, c));
+    let m = mix(&ab, &bc);
+    let sc = |x: &algebra::V4, f: f64| -> algebra::V4 { x.map(|v| v * f) };
+    let r2 = rho * rho;
+    Some([
+        vec![*a, sc(&ab, rho), sc(&m, r2)],
+        vec![sc(&m, r2), sc(&bc, rho), *c],
+    ])
+}
+
+/// [`rib_on_patch`] on one rational Bezier patch: the carried section where `carried`, else
+/// the line's image.
+fn rib_piece(
+    srf: &algebra::Srf,
+    [u0, u1]: [f64; 2],
+    carried: bool,
+    edge: EdgeId,
+) -> Result<Crv, CornerError> {
+    let bad = || refuse(ThreeTwoStep::Section { edge });
+    let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
+        return Err(bad());
+    };
+    if carried {
         let n = srf.dv + 1;
         let mut seg = Vec::with_capacity(n);
         for j in 0..n {
