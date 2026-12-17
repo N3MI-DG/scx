@@ -870,6 +870,8 @@ impl fmt::Display for ExtendUnsupported {
             Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
             Self::TangentPastCorner(_) => "a side running on past a corner meets the face beside it tangent: that face would grow with it, past an edge between two faces",
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
+            Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",
+            Self::CornerShallow(_) => "the extended faces can't meet at their corner: a face would have to move its edge more than four times the distance to meet its neighbour at the corner (they meet the side they share at very different angles)",
         })
     }
 }
