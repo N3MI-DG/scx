@@ -129,7 +129,7 @@ use scx_brep::{
 };
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, BoundSite, Owed};
+use scx_num::cert::{Basis, BoundSite, Licence, Owed, Unproved};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -1114,6 +1114,63 @@ pub fn faces_cross_since(
             unchecked: Vec::new(),
         })
     })
+}
+
+/// [`faces_cross`] on the pairs of `body` that `keep` takes (boxes meeting, the lower id
+/// first), with each band's trims read at the pin's trim samples: the sampled arm of the
+/// decision site `GateLiftSampled` (row `PF4905`, an offset's gate under `Proofs::Sample`).
+/// Where a band along a shared edge measures how far a face's trim lies from the edge (its
+/// records under the use's allowance), a costly use (a NURBS curve, or a NURBS or procedural
+/// surface) takes the pin's `sampled_trim_gap` reading, doubled, where within the allowance,
+/// in place of the certified search; any other use is searched as [`faces_cross`] searches it.
+/// So a crossing found or missed is what those samples allow. Which pairs are asked is decided
+/// by `keep` before any is. Reads only; the work is charged to a fresh budget of `cx`'s
+/// settings as [`faces_cross`] charges it.
+///
+/// # Errors
+///
+/// As [`faces_cross`].
+pub fn faces_cross_lifted(
+    body: &Brep,
+    keep: impl Fn(FaceId, FaceId) -> bool,
+    lic: &Licence<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Unproved<Findings>, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let lifts = gaps::Lifts::sampled(lic);
+    let found = charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
+            .into_iter()
+            .filter(|&(a, b)| keep(a, b))
+            .collect();
+        let crossed =
+            cross::run_pairs_lifted(body, &pairs, false, March::PROVED, lifts, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
+    })?;
+    Ok(lic.unproved(found))
+}
+
+/// Whether [`faces_cross_lifted`] reads any use of `body` by samples: a curve edge that is a
+/// NURBS curve, or used by a NURBS or procedural face. Decided from the geometry alone, before
+/// anything is asked: a caller's fork takes its sampled arm only where it can differ.
+#[must_use]
+pub fn lifts_by_samples(body: &Brep) -> bool {
+    gaps::lifts_by_samples(body)
 }
 
 /// [`faces_cross`] on the pairs of `body` that are not in `decided`: for a caller that has

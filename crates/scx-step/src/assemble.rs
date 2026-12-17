@@ -539,7 +539,7 @@ impl<'a> Assembler<'a> {
     /// edges' curves (within the allowance), which the box of its edges holds: the size taken
     /// is at most the body's own.
     #[must_use]
-    pub(crate) fn within_body(mut self, outer: Extent3d) -> Self {
+    pub fn within_body(mut self, outer: Extent3d) -> Self {
         self.body = Some(outer);
         self
     }

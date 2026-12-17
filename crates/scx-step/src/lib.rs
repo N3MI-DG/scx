@@ -74,14 +74,16 @@ pub mod units;
 pub mod validation;
 pub mod write;
 
-pub use build::{build, build_as_surfaces, build_body, build_closing_gaps, import};
+pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
 pub use error::StepError;
 pub use import::{
     Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
     Waits,
 };
-pub use products::{Instance, Part, PlacedBody, ProductTree, Unplaced, Use, World};
+pub use products::{Instance, MAX_PLACED, Part, PlacedBody, ProductTree, Unplaced, Use, World};
 pub use read::{Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
-pub use report::{AssumedUnits, GapKind, ImportReport, ImportWarning, Raise, SkipReason, Skipped};
+pub use report::{
+    AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,
+};
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use units::{MissingUnits, Resolved, Uncertainty};

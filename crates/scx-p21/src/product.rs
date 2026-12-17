@@ -29,7 +29,10 @@
 // references. A refusal met through an occurrence, a mapped item, a representation map, a
 // relationship, a transformation operator or a styled item is wrapped in
 // `P21Error::Within` naming it (the pin prefixed the message: "occurrence #90: …");
-// `read_frame` (new) is `frame`'s body, which wraps it.
+// `read_frame` (new) is `frame`'s body, which wraps it. Lenient as the pin's kernel walk
+// (row PF5012): `Graph` and its nesting checks are gone (a cycle or a too deep assembly is cut
+// where `instances` expands it, which gives `Expanded` with what it left out), and a mapped
+// item that cannot be read is `ItemKind::Unread` (new: `mapped_representation`).
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -50,9 +53,11 @@
 //! their topology is read elsewhere.
 //!
 //! Input is hostile: every reference the structure follows must exist and be of the expected
-//! kind, an assembly or a chain of mapped items may nest at most [`MAX_ASSEMBLY_DEPTH`] deep
-//! and may not cycle, and expanding the assembly tree ([`ProductStructure::instances`]) stops
-//! with an error past [`MAX_VISITS`] instances. Reading is linear in the file: a sub-assembly
+//! kind, except that a mapped item whose map, origin or target cannot be read is kept as
+//! [`ItemKind::Unread`] with its fault. An assembly that cycles or nests past
+//! [`MAX_ASSEMBLY_DEPTH`] is cut where it is expanded ([`ProductStructure::instances`]), which
+//! also stops past [`MAX_VISITS`] instances; what is cut is listed with its fault, the rest
+//! is kept (as the pin's walk, which leaves out and goes on). Reading is linear in the file: a sub-assembly
 //! shared at every level is read once, and only its expansion grows with its uses. Nothing is
 //! pre-allocated from a count in the file, and every refusal is a typed [`P21Error`] naming
 //! the instance at fault, never a panic.
@@ -172,6 +177,10 @@ pub enum ItemKind {
         /// Its `mapping_target`, in this representation's units: where the map's origin goes.
         target: Frame,
     },
+    /// `MAPPED_ITEM` whose map, mapped representation, origin or target cannot be read, with
+    /// the fault (within the item). It is left out and the rest of the structure read: the
+    /// pin's walk says "mapped item #n: …" and goes on (kernel `step_in/mod.rs`, `rep_bodies`).
+    Unread(Box<P21Error>),
     /// Anything else (a placement, a curve set, …): its entity type.
     Other(String),
 }
@@ -844,75 +853,17 @@ fn index_of(
     map.get(&id).copied().ok_or_else(|| not_a(ex, id, what))
 }
 
-/// A graph whose nodes are entities: `children[n]` the nodes below node `n`, `entities[n]` its
-/// entity id.
-struct Graph<'a> {
-    children: &'a [Vec<usize>],
-    entities: &'a [u64],
-}
-
-impl Graph<'_> {
-    fn refuse(&self, n: usize, cause: EntityCause) -> P21Error {
-        P21Error::entity(self.entity(n), cause)
+/// The map (`REPRESENTATION_MAP`) mapped item `#item` uses and the representation it maps,
+/// both checked to be what they are named.
+fn mapped_representation(ex: &Exchange, item: u64, ie: &Instance) -> Result<(u64, u64)> {
+    let map = reference(item, ie.params(), 1)?;
+    let me = entity(ex, map)?;
+    if me.name() != "REPRESENTATION_MAP" {
+        return Err(not_a(ex, map, "REPRESENTATION_MAP"));
     }
-
-    /// The instance of node `n` (0 when there is none).
-    fn entity(&self, n: usize) -> u64 {
-        self.entities.get(n).copied().unwrap_or(0)
-    }
-
-    /// The height of node `n` (the longest path below it), checking that no path from a root
-    /// is longer than [`MAX_ASSEMBLY_DEPTH`] and that the graph has no cycle. Recursion is
-    /// bounded: `depth` grows by one per level and is refused past the bound. Each node's
-    /// height is computed once, so the walk is linear in the graph.
-    fn height(
-        &self,
-        n: usize,
-        depth: usize,
-        memo: &mut [Option<usize>],
-        on_path: &mut [bool],
-    ) -> Result<usize> {
-        let too_deep = || Limit::TooDeep {
-            id: self.entity(n),
-            limit: MAX_ASSEMBLY_DEPTH,
-        };
-        if depth > MAX_ASSEMBLY_DEPTH {
-            return Err(too_deep().into());
-        }
-        if on_path.get(n).copied().unwrap_or(false) {
-            return Err(self.refuse(n, EntityCause::Cycle));
-        }
-        if let Some(Some(h)) = memo.get(n).copied() {
-            if depth + h > MAX_ASSEMBLY_DEPTH {
-                return Err(too_deep().into());
-            }
-            return Ok(h);
-        }
-        if let Some(f) = on_path.get_mut(n) {
-            *f = true;
-        }
-        let mut h = 0;
-        for &c in self.children.get(n).map_or(&[][..], Vec::as_slice) {
-            h = h.max(self.height(c, depth + 1, memo, on_path)? + 1);
-        }
-        if let Some(f) = on_path.get_mut(n) {
-            *f = false;
-        }
-        if let Some(m) = memo.get_mut(n) {
-            *m = Some(h);
-        }
-        Ok(h)
-    }
-
-    /// Checks the graph for cycles and depth from every node.
-    fn check_nesting(&self) -> Result<()> {
-        let mut memo = vec![None; self.children.len()];
-        let mut on_path = vec![false; self.children.len()];
-        for n in 0..self.children.len() {
-            self.height(n, 0, &mut memo, &mut on_path)?;
-        }
-        Ok(())
-    }
+    let rep = reference(map, me.params(), 1)?;
+    representation_of(rep, entity(ex, rep)?)?;
+    Ok((map, rep))
 }
 
 /// Every instance of `ex` in id order (of an id two DATA sections define, the first, as
@@ -987,10 +938,11 @@ fn transformation(
 ///
 /// [`P21Error`] naming the instance at fault: a reference the structure follows that is
 /// missing or of the wrong kind ([`EntityCause::Missing`], [`EntityCause::WrongType`]), a
-/// parameter of the wrong kind ([`EntityCause::BadParam`]), an assembly or chain of mapped
-/// items that cycles ([`EntityCause::Cycle`]) or nests past [`MAX_ASSEMBLY_DEPTH`]
-/// ([`Limit::TooDeep`]), a placement the geometry reader refuses, or a placement or
-/// transformation operator in a context without a single length unit ([`EntityCause::Units`]).
+/// parameter of the wrong kind ([`EntityCause::BadParam`]), a placement the geometry reader
+/// refuses, or a placement or transformation operator in a context without a single length
+/// unit ([`EntityCause::Units`]). A mapped item's fault is kept on the item
+/// ([`ItemKind::Unread`]); an assembly's cycle or depth is met by
+/// [`ProductStructure::instances`].
 pub fn read(ex: &Exchange) -> Result<ProductStructure> {
     read_assuming(ex, None)
 }
@@ -1096,19 +1048,16 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         let rp = representation_of(r, entity(ex, r)?)?;
         for item in refs(r, rp, 1)? {
             let ie = entity(ex, item)?;
-            if ie.name() == "MAPPED_ITEM" {
-                let map = reference(item, ie.params(), 1)?;
-                let me = entity(ex, map)?;
-                if me.name() != "REPRESENTATION_MAP" {
-                    return Err(not_a(ex, map, "REPRESENTATION_MAP"));
-                }
+            // A mapped item whose map cannot be read is left out below ([`ItemKind::Unread`]).
+            if ie.name() == "MAPPED_ITEM"
+                && let Ok((map, rep)) = mapped_representation(ex, item, ie)
+            {
                 maps.insert(map);
-                pending.push(reference(map, me.params(), 1)?);
+                pending.push(rep);
             }
         }
     }
     let rep_index: BTreeMap<u64, usize> = reps.iter().enumerate().map(|(i, &r)| (r, i)).collect();
-    let map_index: BTreeMap<u64, usize> = maps.iter().enumerate().map(|(i, &m)| (m, i)).collect();
     let mut contexts: BTreeMap<u64, Context> = BTreeMap::new();
     let mut context_of = |ctx: Option<u64>| -> Context {
         ctx.map_or_else(Context::default, |c| {
@@ -1118,7 +1067,33 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 .clone()
         })
     };
-    // Representations, then maps (whose origins are in their representation's units).
+    // Maps (whose origins are in their representation's units), then representations. A map
+    // whose origin cannot be read is not kept: its mapped items are left out with its fault.
+    let mut map_index: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut unread_maps: BTreeMap<u64, P21Error> = BTreeMap::new();
+    for &m in &maps {
+        let p = entity(ex, m)?.params();
+        let rep = reference(m, p, 1)?;
+        let representation = index_of(ex, &rep_index, rep, "a representation")?;
+        let ctx = context_of(
+            representation_of(rep, entity(ex, rep)?)?
+                .get(2)
+                .and_then(Param::as_ref_id),
+        );
+        match frame(ex, reference(m, p, 0)?, frame_units(&ctx, assume)) {
+            Ok(origin) => {
+                map_index.insert(m, out.maps.len());
+                out.maps.push(RepresentationMap {
+                    entity: m,
+                    origin,
+                    representation,
+                });
+            }
+            Err(e) => {
+                unread_maps.insert(m, e.within(m));
+            }
+        }
+    }
     for &r in &reps {
         let e = entity(ex, r)?;
         let rp = representation_of(r, e)?;
@@ -1130,13 +1105,21 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             let kind = if let Some(b) = body_kind(ie.name()) {
                 ItemKind::Body(b)
             } else if ie.name() == "MAPPED_ITEM" {
-                let ip = ie.params();
-                let map = reference(item, ip, 1)?;
-                ItemKind::Mapped {
-                    map: index_of(ex, &map_index, map, "REPRESENTATION_MAP")?,
-                    target: frame(ex, reference(item, ip, 2)?, frame_units(&ctx, assume))
-                        .map_err(|e| e.within(item))?,
-                }
+                let mapped = || -> Result<ItemKind> {
+                    let (map, _) = mapped_representation(ex, item, ie)?;
+                    if let Some(e) = unread_maps.get(&map) {
+                        return Err(e.clone());
+                    }
+                    Ok(ItemKind::Mapped {
+                        map: index_of(ex, &map_index, map, "REPRESENTATION_MAP")?,
+                        target: frame(
+                            ex,
+                            reference(item, ie.params(), 2)?,
+                            frame_units(&ctx, assume),
+                        )?,
+                    })
+                };
+                mapped().unwrap_or_else(|e| ItemKind::Unread(Box::new(e.within(item))))
             } else {
                 ItemKind::Other(ie.name().to_string())
             };
@@ -1153,20 +1136,6 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             items,
             context,
             units: ctx,
-        });
-    }
-    for &m in &maps {
-        let p = entity(ex, m)?.params();
-        let rep = reference(m, p, 1)?;
-        let representation = index_of(ex, &rep_index, rep, "a representation")?;
-        let units = out.representations.get(representation).map_or_else(
-            || frame_units(&Context::default(), assume),
-            |r| frame_units(&r.units, assume),
-        );
-        out.maps.push(RepresentationMap {
-            entity: m,
-            origin: frame(ex, reference(m, p, 0)?, units).map_err(|e| e.within(m))?,
-            representation,
         });
     }
     for &(def, rep) in &shapes {
@@ -1240,39 +1209,16 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             o.placements.push(link);
         }
     }
-    // Nesting: the assembly, and chains of mapped items.
-    let mut below = vec![Vec::new(); out.definitions.len()];
+    // Which definitions are used: an assembly that cycles or nests too deep is bounded where
+    // it is expanded ([`ProductStructure::instances`]), and a chain of mapped items where its
+    // bodies are walked, each leaving out what it cannot reach, as the pin's walk does
+    // (kernel `step_in/mod.rs`, `node` and `rep_bodies`): never the whole structure.
     let mut used = vec![false; out.definitions.len()];
     for o in &out.occurrences {
-        if let Some(b) = below.get_mut(o.parent) {
-            b.push(o.child);
-        }
         if let Some(u) = used.get_mut(o.child) {
             *u = true;
         }
     }
-    let definition_entities: Vec<u64> = out.definitions.iter().map(|d| d.entity).collect();
-    Graph {
-        children: &below,
-        entities: &definition_entities,
-    }
-    .check_nesting()?;
-    let mut mapped = vec![Vec::new(); out.representations.len()];
-    for (r, rep) in out.representations.iter().enumerate() {
-        for item in &rep.items {
-            if let ItemKind::Mapped { map, .. } = item.kind
-                && let (Some(m), Some(b)) = (out.maps.get(map), mapped.get_mut(r))
-            {
-                b.push(m.representation);
-            }
-        }
-    }
-    let rep_entities: Vec<u64> = out.representations.iter().map(|r| r.entity).collect();
-    Graph {
-        children: &mapped,
-        entities: &rep_entities,
-    }
-    .check_nesting()?;
     out.roots = used
         .iter()
         .enumerate()
@@ -1292,28 +1238,30 @@ impl ProductStructure {
     /// The assembly tree expanded: every root, then depth first each occurrence of the
     /// definition just placed, in occurrence order. A definition used `n` times is `n` nodes.
     ///
-    /// # Errors
-    ///
-    /// [`Limit::TooManyInstances`] on the root whose expansion passes [`MAX_VISITS`]
-    /// nodes, and [`Limit::TooDeep`] on a definition nested past
-    /// [`MAX_ASSEMBLY_DEPTH`] (which [`read`] has checked; a structure built by hand may not
-    /// be).
-    pub fn instances(&self) -> Result<Vec<Node>> {
+    /// What cannot be expanded is left out, never the whole tree (the pin's walk, kernel
+    /// `step_in/mod.rs` `node`): a use of a definition already on its own path (a cycle) or
+    /// nested past [`MAX_ASSEMBLY_DEPTH`] is not expanded, and once [`MAX_VISITS`] nodes are
+    /// made no more are. Each is in [`Expanded::left_out`]: [`EntityCause::Cycle`] or
+    /// [`Limit::TooDeep`] on the definition, [`Limit::TooManyInstances`] once on the root.
+    #[must_use]
+    pub fn instances(&self) -> Expanded {
         let mut below: Vec<Vec<usize>> = vec![Vec::new(); self.definitions.len()];
         for (i, o) in self.occurrences.iter().enumerate() {
             if let Some(b) = below.get_mut(o.parent) {
                 b.push(i);
             }
         }
-        let mut out = Vec::new();
+        let mut out = Expanded::default();
         for &root in &self.roots {
             let at = Expansion {
                 below: &below,
                 root: self.entity_of(root),
             };
-            self.expand(&at, root, None, None, 0, &mut out)?;
+            if !self.expand(&at, root, None, None, &mut Vec::new(), &mut out) {
+                break;
+            }
         }
-        Ok(out)
+        out
     }
 
     /// The entity id of definition `d` (0, no instance, for an index past the definitions).
@@ -1321,44 +1269,70 @@ impl ProductStructure {
         self.definitions.get(d).map_or(0, |d| d.entity)
     }
 
-    /// Adds the node of `definition` and, below it, its occurrences' nodes. Recursion is
-    /// bounded by `depth` (refused past [`MAX_ASSEMBLY_DEPTH`]).
+    /// Adds the node of `definition` and, below it, its occurrences' nodes; `path` holds the
+    /// definitions above it. Recursion is bounded by the path's length. `false` once
+    /// [`MAX_VISITS`] nodes are made (nothing more is expanded).
     fn expand(
         &self,
         at: &Expansion<'_>,
         definition: usize,
         occurrence: Option<usize>,
         parent: Option<usize>,
-        depth: usize,
-        out: &mut Vec<Node>,
-    ) -> Result<()> {
-        if depth > MAX_ASSEMBLY_DEPTH {
-            return Err(Limit::TooDeep {
-                id: self.entity_of(definition),
-                limit: MAX_ASSEMBLY_DEPTH,
-            }
-            .into());
+        path: &mut Vec<usize>,
+        out: &mut Expanded,
+    ) -> bool {
+        let id = self.entity_of(definition);
+        if path.contains(&definition) {
+            out.left_out.push(P21Error::entity(id, EntityCause::Cycle));
+            return true;
         }
-        if out.len() >= MAX_VISITS {
-            return Err(Limit::TooManyInstances {
-                id: at.root,
-                limit: MAX_VISITS,
-            }
-            .into());
+        if path.len() > MAX_ASSEMBLY_DEPTH {
+            out.left_out.push(
+                Limit::TooDeep {
+                    id,
+                    limit: MAX_ASSEMBLY_DEPTH,
+                }
+                .into(),
+            );
+            return true;
         }
-        let me = out.len();
-        out.push(Node {
+        if out.nodes.len() >= MAX_VISITS {
+            out.left_out.push(
+                Limit::TooManyInstances {
+                    id: at.root,
+                    limit: MAX_VISITS,
+                }
+                .into(),
+            );
+            return false;
+        }
+        let me = out.nodes.len();
+        out.nodes.push(Node {
             definition,
             occurrence,
             parent,
         });
+        path.push(definition);
         for &o in at.below.get(definition).map_or(&[][..], Vec::as_slice) {
-            if let Some(occ) = self.occurrences.get(o) {
-                self.expand(at, occ.child, Some(o), Some(me), depth + 1, out)?;
+            if let Some(occ) = self.occurrences.get(o)
+                && !self.expand(at, occ.child, Some(o), Some(me), path, out)
+            {
+                path.pop();
+                return false;
             }
         }
-        Ok(())
+        path.pop();
+        true
     }
+}
+
+/// The assembly tree expanded ([`ProductStructure::instances`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Expanded {
+    /// The nodes, roots first, each followed depth first by what it places.
+    pub nodes: Vec<Node>,
+    /// What was not expanded, each naming the instance at fault, in the order met.
+    pub left_out: Vec<P21Error>,
 }
 
 /// What one root's expansion carries down: each definition's occurrences (indices into

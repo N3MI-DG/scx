@@ -557,7 +557,7 @@ use scx_surface::{
 
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, VanishingTouch, Why};
-use crate::gaps::{Found, NEAR};
+use crate::gaps::{Found, Lifts, NEAR};
 use crate::{Fold, fold};
 
 use self::conic_at::ConicAt;
@@ -655,6 +655,23 @@ pub(crate) fn run_pairs_marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
+    run_pairs_lifted(body, pairs, touch, march, Lifts::SEARCHED, budget, stop)
+}
+
+/// [`run_pairs_marched`] with each band's trims read as `lifts` says
+/// ([`gaps::trim_bound_by`](crate::gaps::trim_bound_by)): the same answer under
+/// [`Lifts::SEARCHED`]; under [`Lifts::sampled`] a costly use's lift is what the pin's trim
+/// samples read, so the bands, and the findings, are what those samples allow (row `PF4905`,
+/// for a caller's sampled arm).
+pub(crate) fn run_pairs_lifted(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    touch: bool,
+    march: March,
+    lifts: Lifts,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
     // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
@@ -711,6 +728,7 @@ pub(crate) fn run_pairs_marched(
             &asked,
             &mut cells,
             &mut boxes,
+            lifts,
             &mut edges,
             &mut ends,
             &mut sub,
@@ -1525,6 +1543,7 @@ fn pair<'n, 'b: 'n>(
     asked: &'n AskedNets<'b>,
     cells: &mut general::KeptCells<'n>,
     boxes: &mut band::KeptBoxes,
+    lifts: Lifts,
     edges: &mut BTreeMap<FaceId, KeptFace<'b>>,
     narrows: &mut NarrowEnds,
     budget: &mut Budget,
@@ -1968,6 +1987,7 @@ fn pair<'n, 'b: 'n>(
                 allowed,
                 refused.then_some(ia_box),
                 boxes,
+                lifts,
                 budget,
             )
         };

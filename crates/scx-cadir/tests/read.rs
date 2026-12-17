@@ -30,7 +30,7 @@ use scx_cadir::{
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::vector3d::Point3;
-use scx_step::SolidOrSheet;
+use scx_step::{BuildError, SolidOrSheet};
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -900,6 +900,41 @@ fn closing_gaps_sews_a_sheet_and_leaves_a_closed_body_as_written() {
     assert!(l.body.edges().all(|e| !km.key_of(e.id()).is_empty()));
 }
 
+/// SolidCraft cadmpeg `a_part_whose_solid_came_in_open_is_said_not_checked` (row PF5012, the
+/// pin's `without_named_faces`): a cube whose top plane lies 0.5 mm above its edges. As
+/// written, the finishing step refuses the region (the top's edges past what a body 1.7 mm
+/// across carries); closing gaps, the top is left out, named, and the other five faces come in
+/// as an open sheet.
+#[test]
+fn a_region_refused_on_one_face_comes_in_as_a_sheet_of_the_others() {
+    let mut m = cube(LengthUnit::Millimetre);
+    let SurfaceCarrier::Plane { frame } = &mut m.surfaces[1].carrier else {
+        panic!("the top's plane");
+    };
+    frame.origin[2] += 0.5;
+    let r = read_model(&m, Gaps::AsWritten);
+    let (out, refused) = only(&r);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(
+        matches!(out, Err(Cause::Build(BuildError::GapPastBody { .. }))),
+        "{out:?}"
+    );
+    let r = read_model(&m, Gaps::Closing);
+    let (out, refused) = only(&r);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].face, "f1");
+    assert!(
+        matches!(
+            refused[0].cause,
+            Cause::Build(BuildError::GapPastBody { .. })
+        ),
+        "{refused:?}"
+    );
+    let l = out.as_ref().unwrap();
+    assert_eq!(l.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&l.body), (8, 12, 5));
+}
+
 /// A 10 x 20 x 30 box whose edge from (0,0,0) to (0,20,0) is written as the degree-1 NURBS
 /// curve over `[0, 20]` through those two points with `weights` (SolidCraft's USD fuzz case,
 /// PF1781): the straight segment whatever the weights, read as its line.
@@ -1002,7 +1037,7 @@ fn a_rational_edge_with_a_weight_zero_by_its_domain_is_refused_early() {
         assert!(
             matches!(
                 f.cause,
-                Cause::Build(scx_step::BuildError::Geometry {
+                Cause::Build(BuildError::Geometry {
                     cause: scx_step::GeomCause::Curve(scx_curve::CurveError::Nurbs(
                         scx_nurbs::NurbsError::WeightZeroNearDomain { at: 20.0, .. }
                     )),

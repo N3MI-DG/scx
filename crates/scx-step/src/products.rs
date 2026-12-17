@@ -15,6 +15,13 @@
 //! with no direction), the instance's [`World`] is [`World::Unplaced`] with the cause, the
 //! bodies below it are still listed (with the same cause), and the file is still read. A root
 //! part is the world frame by definition.
+//!
+//! What cannot be walked is left out and said, never the whole tree (row PF5012, the pin's
+//! kernel walk `node` and `rep_bodies`, `step_in/mod.rs`): an assembly use that cycles or nests
+//! too deep, instances past [`MAX_VISITS`], a chain of mapped items past
+//! [`MAX_ASSEMBLY_DEPTH`], a mapped item that cannot be read or whose placement is not finite,
+//! and bodies placed past [`MAX_PLACED`]. Each is an [`ImportWarning`]; the bodies the file
+//! lists are still read, placed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +37,12 @@ use scx_p21::product::{
 use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
+use crate::report::{ImportWarning, MappedFault};
+
+/// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
+/// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
+/// rest are left out ([`ImportWarning::BodiesLeftOut`]).
+pub const MAX_PLACED: usize = 10_000;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,8 +209,20 @@ pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 /// body is read in the units of the first representation (in id order) that lists it, so an
 /// instance placed through another representation with a different length unit is scaled by
 /// the ratio.
-pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTree> {
-    let nodes = ps.instances()?;
+pub(crate) fn tree(
+    ps: &ProductStructure,
+    lengths: &Lengths,
+) -> Result<(ProductTree, Vec<ImportWarning>)> {
+    let expanded = ps.instances();
+    let nodes = expanded.nodes;
+    let mut reach = Reach {
+        warnings: expanded
+            .left_out
+            .into_iter()
+            .map(|e| ImportWarning::AssemblyLeftOut(Box::new(e)))
+            .collect(),
+        ..Reach::default()
+    };
     let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
     // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
     // component; it does not say two representations are one shape, even without a
@@ -285,7 +310,15 @@ pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTr
         reps.dedup();
         let from = placed.len();
         for rep in reps {
-            walk.rep(rep, &world, &mut Vec::new(), 0, instance, &mut placed)?;
+            walk.rep(
+                rep,
+                &world,
+                &mut Vec::new(),
+                0,
+                instance,
+                &mut placed,
+                &mut reach,
+            );
         }
         // One shape written in several representations lists its body in each: one placement.
         let mut seen = BTreeSet::new();
@@ -307,11 +340,33 @@ pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTr
             world,
         });
     }
-    Ok(ProductTree {
-        parts,
-        instances,
-        placed,
-    })
+    Ok((
+        ProductTree {
+            parts,
+            instances,
+            placed,
+        },
+        reach.warnings,
+    ))
+}
+
+/// What the walk of bodies has spent and said ([`Walk::rep`]).
+#[derive(Default)]
+struct Reach {
+    /// Representations walked, across the whole tree (the pin's `visits`).
+    visits: usize,
+    /// Whether [`MAX_VISITS`] or [`MAX_PLACED`] has been met: nothing more is walked.
+    full: bool,
+    /// What was left out, in the order met, each said once.
+    warnings: Vec<ImportWarning>,
+}
+
+impl Reach {
+    fn say(&mut self, w: ImportWarning) {
+        if !self.warnings.contains(&w) {
+            self.warnings.push(w);
+        }
+    }
 }
 
 /// A reference the structure holds that points at nothing (a structure built by hand; `read`
@@ -551,7 +606,11 @@ impl Walk<'_> {
     }
 
     /// Lists the bodies of representation `rep`, placed by `world`, and those of the
-    /// representations its mapped items place.
+    /// representations its mapped items place. What cannot be walked is left out and said in
+    /// `reach` (the pin's `rep_bodies`): a chain of mapped items past [`MAX_ASSEMBLY_DEPTH`],
+    /// walks past [`MAX_VISITS`], bodies past [`MAX_PLACED`], a mapped item that cannot be read
+    /// or whose placement is not finite.
+    #[allow(clippy::too_many_arguments)]
     fn rep(
         &self,
         rep: usize,
@@ -560,61 +619,89 @@ impl Walk<'_> {
         depth: usize,
         instance: usize,
         out: &mut Vec<PlacedBody>,
-    ) -> Result<()> {
-        let r = self.ps.representations.get(rep).ok_or_else(|| missing(0))?;
-        if depth > MAX_ASSEMBLY_DEPTH {
-            return Err(P21Error::from(Limit::TooDeep {
-                id: r.entity,
-                limit: MAX_ASSEMBLY_DEPTH,
-            })
-            .into());
+        reach: &mut Reach,
+    ) {
+        let Some(r) = self.ps.representations.get(rep) else {
+            return;
+        };
+        if reach.full {
+            return;
         }
-        for item in &r.items {
-            if out.len() >= MAX_VISITS {
-                return Err(P21Error::from(Limit::TooManyInstances {
+        if depth > MAX_ASSEMBLY_DEPTH {
+            reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
+                Limit::TooDeep {
+                    id: r.entity,
+                    limit: MAX_ASSEMBLY_DEPTH,
+                },
+            ))));
+            return;
+        }
+        reach.visits += 1;
+        if reach.visits > MAX_VISITS {
+            reach.full = true;
+            reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
+                Limit::TooManyInstances {
                     id: r.entity,
                     limit: MAX_VISITS,
-                })
-                .into());
-            }
+                },
+            ))));
+            return;
+        }
+        for item in &r.items {
             match &item.kind {
-                ItemKind::Body(kind) => out.push(PlacedBody {
-                    body: item.entity,
-                    kind: *kind,
-                    representation: r.entity,
-                    instance,
-                    mapped_by: via.clone(),
-                    world: self.sized(item.entity, r.entity, world),
-                }),
+                ItemKind::Body(kind) => {
+                    if out.len() >= MAX_PLACED {
+                        reach.full = true;
+                        reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
+                        return;
+                    }
+                    out.push(PlacedBody {
+                        body: item.entity,
+                        kind: *kind,
+                        representation: r.entity,
+                        instance,
+                        mapped_by: via.clone(),
+                        world: self.sized(item.entity, r.entity, world),
+                    });
+                }
                 ItemKind::Mapped { map, target } => {
                     let Some(m) = self.ps.maps.get(*map) else {
-                        return Err(P21Error::entity(item.entity, EntityCause::Missing).into());
+                        continue;
                     };
                     let placed = match world {
                         World::Placed(w) => {
+                            // The pin's `mapped_placement`: a mapping with no frame, or one whose
+                            // placement composed with those above it is not finite, places
+                            // nothing; the item is left out, the walk goes on.
                             let local = frame(target)
                                 .zip(frame(&m.origin))
-                                .and_then(|(target, origin)| Some(target * origin.inverse()?));
-                            local.map_or(
-                                World::Unplaced(Unplaced::Degenerate {
-                                    entity: item.entity,
-                                }),
-                                |local| composed(w, &local, item.entity),
-                            )
+                                .and_then(|(target, origin)| Some(target * origin.inverse()?))
+                                .filter(|local| (*w * *local).is_finite());
+                            let Some(local) = local else {
+                                reach.say(ImportWarning::MappedItemLeftOut {
+                                    item: item.entity,
+                                    why: MappedFault::NotFinite,
+                                });
+                                continue;
+                            };
+                            composed(w, &local, item.entity)
                         }
                         unplaced @ World::Unplaced(_) => *unplaced,
                     };
                     via.push(item.entity);
                     for next in self.closure(m.representation) {
-                        self.rep(next, &placed, via, depth + 1, instance, out)?;
+                        self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
                     via.pop();
                 }
+                ItemKind::Unread(why) => reach.say(ImportWarning::MappedItemLeftOut {
+                    item: item.entity,
+                    why: MappedFault::Unread(why.clone()),
+                }),
                 // Other items (placements, curve sets, ...) hold no body.
                 _ => {}
             }
         }
-        Ok(())
     }
 
     /// `world` for a body listed by `rep`, scaled when the body was read in a representation

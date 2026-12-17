@@ -67,7 +67,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Claim, Owed, Recorded};
+use scx_num::cert::{Basis, Claim, Licence, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -185,6 +185,49 @@ pub(crate) fn trim_bound<'r>(
     records: impl IntoIterator<Item = Option<&'r Recorded>>,
     zone: f64,
 ) -> Option<f64> {
+    trim_bound_by(u, records, zone, Lifts::SEARCHED)
+}
+
+/// How a crossing search reads a use's lift where [`trim_bound`] measures it: by the certified
+/// search ([`Lifts::SEARCHED`], every mode's but one fork's), or, on a [`costly`] use, by the
+/// pin's trim samples first ([`Lifts::sampled`]: the sampled arm of the decision site
+/// `GateLiftSampled`, row `PF4905`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Lifts(bool);
+
+impl Lifts {
+    /// Every lift by the certified search ([`lift`]).
+    pub(crate) const SEARCHED: Self = Self(false);
+
+    /// A costly use's lift read at the pin's trim samples (`sampled_trim_gap`), doubled, where
+    /// within its allowance; the certified search decides the rest. Made only with the licence
+    /// of the fork whose sampled arm reads it.
+    #[must_use]
+    pub(crate) const fn sampled(_lic: &Licence<'_>) -> Self {
+        Self(true)
+    }
+
+    /// Whether lifts are read by the pin's samples.
+    #[must_use]
+    pub(crate) const fn samples(self) -> bool {
+        self.0
+    }
+}
+
+/// [`trim_bound`] with the lift read as `lifts` says. Under [`Lifts::sampled`] a [`costly`]
+/// use's lift is the pin's trim samples' largest distance, doubled ([`sampled_use`]'s reading,
+/// the pin's `sampled_trim_gap`), where that is within the allowance; a use not seen, or seen
+/// past it, is searched as under [`Lifts::SEARCHED`]. The samples pick the route before any
+/// search runs; nothing runs twice.
+// perf: the pin's trim samples (point evaluations, no foot search) in place of the certified
+// search under the sampled arm only (row PF4905: seam pin alone -0.2, the gate's two lifts
+// 0.75 s of the op's 1.15 s).
+pub(crate) fn trim_bound_by<'r>(
+    u: Use<'_>,
+    records: impl IntoIterator<Item = Option<&'r Recorded>>,
+    zone: f64,
+    lifts: Lifts,
+) -> Option<f64> {
     let given = records
         .into_iter()
         .fold(0.0f64, |g, r| g.max(r.map_or(0.0, |r| r.acc.length().mm())));
@@ -192,9 +235,38 @@ pub(crate) fn trim_bound<'r>(
     let b = if given >= allowed {
         given
     } else {
-        given.max(lift(u, zone).map_or(allowed, |g| g.min(allowed)))
+        let measured = match lifts.samples().then(|| seen_lift(u, allowed)).flatten() {
+            Some(seen) => Some(seen),
+            None => lift(u, zone),
+        };
+        given.max(measured.map_or(allowed, |g| g.min(allowed)))
     };
     Some(b).filter(|b| b.is_finite())
+}
+
+/// A [`costly`] use's lift as the pin's trim samples read it, doubled, where within `allowed`
+/// ([`sampled_use`]'s reading); `None` for any other use, one not seen, or one seen past it.
+fn seen_lift(u: Use<'_>, allowed: f64) -> Option<f64> {
+    let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
+        (u.edge().shape(), u.geom())
+    else {
+        return None;
+    };
+    let surface = u.face().surface();
+    if !costly(curve, surface) {
+        return None;
+    }
+    let seen = scx_surface::pcurve_trim_seen_gap(surface, pc, curve, interval)?.mm() * 2.0;
+    (seen.is_finite() && seen <= allowed).then_some(seen)
+}
+
+/// Whether `body` has a use [`Lifts::sampled`] reads by samples: a curve edge [`costly`]
+/// against a face that uses it. Decided from the geometry before anything is asked.
+pub(crate) fn lifts_by_samples(body: &Brep) -> bool {
+    body.edges().any(|e| match e.shape() {
+        EdgeShape::Curve { curve, .. } => e.uses().any(|u| costly(curve, u.face().surface())),
+        EdgeShape::Collapsed => false,
+    })
 }
 
 /// How much work [`lift`] may spend on one use: a bound on the work, not a tolerance.

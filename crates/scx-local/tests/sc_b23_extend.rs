@@ -584,9 +584,10 @@ fn upright(points: &[[f64; 2]]) -> Brep {
 /// (SolidCraft's `stop_extension`; here [`extend_sheet`] then [`stop_at_bodies`] with
 /// [`Reach::Extension`]). The square grown in x under a stair of two risers, x = 15 for y < 5
 /// and x = 18 for y > 5, stops on each: 5 15 + 5 18 = 165, from x = 0 to 18. A wall at x = 1000
-/// (past 50 times the sheet's size) is reached too: 10 x 1000. A wall over half the edge
-/// leaves part of the extension that never meets it ([`Stop::Clear`]); a wall through the
-/// square itself is refused.
+/// (past 50 times the sheet's size) is reached too: 10 x 1000. A wall beside the extension
+/// (y 20 to 30, SolidCraft's case at 22d4cd3e4c) is met nowhere ([`Stop::Clear`]); a wall
+/// through the square itself is refused. (A wall over half the edge, which the pin stops on
+/// since #31077: [`extends_up_to_a_wall_over_half_the_edge`].)
 #[test]
 fn extends_up_to_every_face_of_a_whole_body() {
     let s = square();
@@ -622,10 +623,42 @@ fn extends_up_to_every_face_of_a_whole_body() {
         "{}",
         total_area(&out)
     );
-    let half = upright(&[[15.0, -1.0], [15.0, 5.0]]);
-    assert!(matches!(to(&half), Ok(Stop::Clear { .. })));
+    let aside = upright(&[[15.0, 20.0], [15.0, 30.0]]);
+    assert!(matches!(to(&aside), Ok(Stop::Clear { .. })));
     let through = upright(&[[5.0, -1.0], [5.0, 11.0]]);
     assert!(to(&through).is_err());
+}
+
+/// SolidCraft's `extends_up_to_every_face_of_a_whole_body` at 22d4cd3e4c (#31077): the square
+/// grown in x up to a wall over half its edge (x = 15, y -1 to 5). The wall's plane x = 15,
+/// extended, stops the other half too: 10 x 15 = 150, from x = 0 to 15. scx stops the half the
+/// wall covers and leaves the rest clear ([`Stop::Clear`]).
+#[test]
+#[ignore = "PF4942: up to a body smaller than the extension, stop on its faces' surfaces extended (pin #31350)"]
+fn extends_up_to_a_wall_over_half_the_edge() {
+    let s = square();
+    let long = natural(&s, &[[10.0, 5.0, 0.0]], 1100.0);
+    let start = [edge_through(&long, [0.0, 5.0, 0.0])];
+    let half = upright(&[[15.0, -1.0], [15.0, 5.0]]);
+    let r = with_cx(|cx| {
+        stop_at_bodies(
+            &long,
+            Start {
+                edges: &start,
+                along: Vec3::new(1.0, 0.0, 0.0),
+            },
+            Reach::Extension { original: &s },
+            &[&half],
+            cx,
+        )
+    });
+    let out = match r {
+        Ok(Stop::Stopped(done)) => done.body,
+        other => panic!("not stopped: {other:?}"),
+    };
+    assert!(rel(total_area(&out), 150.0) < 1e-12, "{}", total_area(&out));
+    let bb = vbox(&out);
+    assert!(bb[0].abs() < 1e-9 && (bb[3] - 15.0).abs() < 1e-9, "{bb:?}");
 }
 
 /// SolidCraft's `hostile_requests_are_refused` (`surface_extend.rs`), the kernel's part: a
