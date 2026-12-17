@@ -70,6 +70,7 @@ mod offset_step_walls;
 mod offset_swept_bar;
 mod offset_thicken;
 mod offset_thin;
+mod offset_tight_box;
 mod offset_topology;
 mod offset_tube_flare;
 mod offset_wall_closes;
