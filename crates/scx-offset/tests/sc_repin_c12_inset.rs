@@ -23,6 +23,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath::{acos, asin, cos};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -108,6 +109,10 @@ fn removed(cx: f64, cy: f64, r: f64) -> f64 {
     PI * r * r - seg(hx) - seg(hy) + corner
 }
 
+fn owes_scx_retry(b: &Brep) -> bool {
+    b.noted().iter().any(|n| n.owed() == Some(Owed::ScxRetry))
+}
+
 #[test]
 fn a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner() {
     for (cx, cy) in [(6.5, 6.5), (6.5, 15.0)] {
@@ -150,6 +155,9 @@ fn a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner() {
         let done = with_cx(|c| offset_faces(&b, &asks, Join::Round, c))
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .body;
+        // PF5346: the split runs only on the join's refusal, scx's own fallback, so its result
+        // owes ScxRetry; the join's own result at (6.5, 15) owes nothing of it.
+        assert_eq!(owes_scx_retry(&done), cx == cy, "{what}: ScxRetry");
         let got = vol(&done);
         assert!(
             (got - want).abs() <= 1e-9 * want,
@@ -159,5 +167,32 @@ fn a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner() {
         let found = with_cx(|c| scx_check::check(&done, c, Scope::Full)).unwrap();
         assert!(found.is_clean(), "{what}: {found:?}");
         assert_eq!(found.class, Class::Solid, "{what}");
+    }
+}
+
+/// PF5346: walls asked at two distances are no solid inset, so the feature split does not
+/// stand in for the join: whatever the join gives, nothing of it owes the split's `ScxRetry`.
+#[test]
+fn a_rounded_inset_at_unequal_walls_takes_no_split() {
+    let blk = with_cx(|cx| scx_make::block(&Frame::WORLD, [40.0, 30.0, 20.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let hole = with_cx(|c| {
+        scx_make::cylinder(
+            &Frame::new(Point3::new(6.5, 6.5, 10.0), Vec3::Z, Vec3::X).unwrap(),
+            mm(5.0),
+            mm(20.0),
+            c,
+        )
+    })
+    .unwrap()
+    .body;
+    let b: Brep = with_cx(|c| boolean(&blk, &hole, BooleanOp::Subtract, c))
+        .unwrap()
+        .body;
+    let mut asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-2.0))).collect();
+    asks[0].1 = mm(-2.5);
+    if let Ok(done) = with_cx(|c| offset_faces(&b, &asks, Join::Round, c)) {
+        assert!(!owes_scx_retry(&done.body));
     }
 }

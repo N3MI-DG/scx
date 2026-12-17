@@ -61,8 +61,8 @@ use scx_bodyq::{ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, FaceId};
-use scx_local::LocalError;
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 
@@ -291,11 +291,11 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
 
 /// The inward shell of `body` by the wall `thickness` (negative), built as the body less
 /// its feature split's cavity ([`cavity`]). `None` where the body has no feature, or a step
-/// refuses (the caller's refusal stands). A stop or an exhausted budget is returned.
+/// refuses (the caller's refusal stands). A stop, an exhausted budget or a defect is returned.
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step.
+/// [`OffsetError::Stopped`], an exhausted budget and a defect from any step.
 pub(crate) fn shell_by_features(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -325,7 +325,7 @@ pub(crate) fn shell_by_features(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step.
+/// [`OffsetError::Stopped`], an exhausted budget and a defect from any step.
 pub(crate) fn inset_by_features(
     body: &Brep,
     thickness: Length,
@@ -335,19 +335,23 @@ pub(crate) fn inset_by_features(
     cavity(body, &BTreeSet::new(), thickness, join, cx)
 }
 
-/// A step's refusal as the split's decline (`None`), a stop or an exhausted budget returned.
+/// A step's refusal (a geometric refusal or an unsupported case) as the split's decline
+/// (`None`); a stop, an exhausted budget and a defect, wrapped at any depth (a Boolean's or a
+/// local edit's inside the offset's), returned, a stop as [`OffsetError::Stopped`] (row
+/// `PF5346`).
 fn kept<T>(e: OffsetError) -> Result<Option<T>, OffsetError> {
-    match e {
-        OffsetError::Stopped | OffsetError::Exhausted => Err(e),
-        _ => Ok(None),
+    match e.kind() {
+        ErrorKind::Refused | ErrorKind::Unsupported => Ok(None),
+        ErrorKind::Cancelled => Err(OffsetError::Stopped),
+        ErrorKind::Exhausted | ErrorKind::Defect => Err(e),
     }
 }
 
 /// The cavity of `body`'s inward shell by the wall `thickness` (negative), open through
 /// `opened`: `A`'s inward offset (open through `opened`) less `B`'s outward offset (module
 /// docs), as one result on `body` (the pockets' deletion, `A`'s offset and the subtractions,
-/// every step's report kept). `None` where the body has no feature, or a step refuses. A stop
-/// or an exhausted budget is returned.
+/// every step's report kept). `None` where the body has no feature, or a step refuses. A stop,
+/// an exhausted budget or a defect is returned.
 fn cavity(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -359,7 +363,13 @@ fn cavity(
         return Ok(None);
     }
     // A feature with an open face is no feature of the shell: its faces are the wall's.
-    let Some(found) = pockets(body, cx) else {
+    let found = pockets(body, cx);
+    // The pockets' convexity reads give up on a stop as on an undecided edge; a stop set
+    // while they ran is the split's (row `PF5346`), not a decline.
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    let Some(found) = found else {
         return Ok(None);
     };
     let pieces: Vec<Feature> = found
@@ -369,8 +379,7 @@ fn cavity(
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| match scx_local::delete_faces(body, faces, cx)
     {
         Ok(d) => Ok(Some(d)),
-        Err(LocalError::Stopped) => Err(OffsetError::Stopped),
-        Err(_) => Ok(None),
+        Err(e) => kept(OffsetError::Local(e)),
     };
     // Each pocket's deletion alone, kept for its material; a piece whose deletion refuses is
     // not a pocket. A through feature whose deletion refuses would stay in `A`, whose offset
@@ -440,4 +449,107 @@ fn cavity(
         };
     }
     Ok(Some(made))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanError, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_local::LocalError;
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::*;
+    use crate::error::{OffsetDefect, OffsetUnsupported};
+
+    fn mm(v: f64) -> Length {
+        Length::from_mm(v)
+    }
+
+    /// The block 40 x 30 x 20 less a blind hole r 5 about (6.5, 6.5) from z = 10 up (the pin's
+    /// #33798 case, `tests/sc_repin_c12_inset.rs`).
+    fn holed(cx: &mut Cx<'_>) -> Brep {
+        let blk = scx_make::block(&Frame::WORLD, [40.0, 30.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let at = Frame::new(Point3::new(6.5, 6.5, 10.0), Vec3::Z, Vec3::X).unwrap();
+        let hole = scx_make::cylinder(&at, mm(5.0), mm(20.0), cx).unwrap().body;
+        boolean(&blk, &hole, BooleanOp::Subtract, cx).unwrap().body
+    }
+
+    /// Row PF5346: a step's geometric refusal or unsupported case declines the split; a stop,
+    /// an exhausted budget and a defect are returned however deep they are wrapped (a
+    /// Boolean's cancellation inside a local edit is a stop, not a decline).
+    #[test]
+    fn a_refusal_declines_the_split_and_a_stop_running_out_or_defect_is_returned() {
+        let declined = |e: OffsetError| matches!(kept::<()>(e), Ok(None));
+        assert!(declined(OffsetError::NoSolid));
+        assert!(declined(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges { faces: Vec::new() }
+        )));
+        let kind = |e: OffsetError| kept::<()>(e).err().map(|e| e.kind());
+        for stop in [
+            OffsetError::Stopped,
+            OffsetError::Boolean(BooleanError::Cancelled),
+            OffsetError::Local(LocalError::Stopped),
+            OffsetError::Local(LocalError::Boolean(BooleanError::Cancelled)),
+        ] {
+            assert!(
+                matches!(kept::<()>(stop.clone()), Err(OffsetError::Stopped)),
+                "{stop:?}"
+            );
+        }
+        for (e, want) in [
+            (OffsetError::Exhausted, ErrorKind::Exhausted),
+            (
+                OffsetError::Boolean(BooleanError::Exhausted { limit: 1 }),
+                ErrorKind::Exhausted,
+            ),
+            (
+                OffsetError::Local(LocalError::Boolean(BooleanError::Exhausted { limit: 1 })),
+                ErrorKind::Exhausted,
+            ),
+            (
+                OffsetError::Defect(OffsetDefect::Geometry),
+                ErrorKind::Defect,
+            ),
+        ] {
+            assert_eq!(kind(e.clone()), Some(want), "{e:?}");
+        }
+    }
+
+    /// Row PF5346: a body with no feature declines the split (the caller's refusal stands).
+    #[test]
+    fn a_body_with_no_feature_declines_the_split() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let blk = scx_make::block(&Frame::WORLD, [40.0, 30.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        assert!(matches!(
+            inset_by_features(&blk, mm(-2.0), Join::Round, cx),
+            Ok(None)
+        ));
+    }
+
+    /// Row PF5346: a stop set while the split runs ends it as a stop, not a decline that
+    /// would leave the join's refusal standing.
+    #[test]
+    fn a_stop_inside_the_split_is_returned() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let body = holed(&mut plain.cx(&doc));
+        let stop = Stop::new();
+        stop.set();
+        let cx = &mut plain.cx_stopping(&doc, &stop);
+        assert!(matches!(
+            inset_by_features(&body, mm(-2.0), Join::Round, cx),
+            Err(OffsetError::Stopped)
+        ));
+    }
 }
