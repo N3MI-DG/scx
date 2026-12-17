@@ -136971,3 +136971,32 @@ SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the 
   now takes the runs route (`section_runs`, `smooth_joints`), and where a joint is tangent in every section its runs
   rise in degree. splits: the open-section lofts (`mixed.rs`, `sheet.rs`) still switch on whether any section has
   joins; not changed here.
+
+## PF5353 piecewise loft as built (12-17, D63 (b))
+
+Two loft constructions, each with one behaviour:
+- `scx_make::loft::loft`: the ordinary loft. A closed section without joins is one with them all `false`
+  (previous section), so omitted, explicit-`false` and mixed joins give one body, rails or not
+  (`loft_runs::a_connector_inside_skew_sides_with_no_joins_given_is_the_loft_with_none_joined`,
+  `a_rail_pairs_skew_squares_alike_with_or_without_joins`; skew squares 248252.448877, the pin's app).
+- `scx_make::loft::loft_piecewise(sections, cx)`: the pin's `kernel-solidcore/src/smlib_sweeps.rs`
+  `loft` (2823-2826, against `loft_joined` 2828-2843): sections matched as for `loft`, then every
+  matched piece skinned at its own parameter (no runs, no `smooth_joints`). Takes no `Loft` (no
+  connectors, shaped ends, corners); a section with joins is refused `LoftRefusal::JoinsOnPiecewise`.
+  Never reached from `loft`, not even on a refusal. Plumbing: `Holds::piecewise` -> `Loops::matched`
+  returns `joins: None` (the pre-PF5353 no-joins path, unchanged).
+
+Fixtures moved to the construction they exercise: scx-offset `offset_tube_flare::flare` (#21215; the
+tangent-crossing test's extension [4.24338, 6.75662] is this piecewise body's face [5, 6] grown, as
+on main) and `shell_slot_loft::slot_to_circle` (refusal, mode and wedge tests) on `loft_piecewise`;
+scx-rig `loft` (the pin's skin primitive, curve i with curve i) on `loft_piecewise`. Kept on both:
+#19478 (`sc_b16_loft`, piecewise = the rule's 1312579.2213408777, ordinary 1312919.940017308) and
+#24630 (`loft`, piecewise 8/18/12, ordinary 6/12/8). New: `shell_slot_loft::
+the_ordinary_loft_with_no_joins_shells_to_the_joined_cavity_volumes` (4182.252655, 2226.593454,
+1148.229002) and `loft_piecewise.rs` (the weld's drifting fill, pin probe of the D63 review:
+blended 7247.431746 / 8312.914319 piecewise against 7248.947852 / 8315.735365 ordinary; flat and
+convex one body either way).
+
+Pin functions: `smlib_sweeps::loft` -> `scx_make::loft::loft_piecewise` (whole: the plain skin was
+already scx's no-joins path before PF5353; now named). The tube/flare ordinary-loft shell refusal is
+PF5396.

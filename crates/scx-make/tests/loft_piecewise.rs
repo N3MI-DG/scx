@@ -5,7 +5,13 @@
 //! `loft_regions`, the pin's piecewise skin) with blended toes, where the two constructions
 //! differ.
 
-#![allow(missing_docs, clippy::pedantic, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
@@ -77,7 +83,8 @@ fn fill_section(z: f64, face: Contour) -> Section {
 fn weld_fill(face: Contour, piecewise: bool) -> (f64, usize) {
     let sections = [fill_section(0.0, face), fill_section(120.0, face)];
     let d = Document::default();
-    let cx = &mut PlainCx::new().cx(&d);
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
     let m = if piecewise {
         loft_piecewise(&sections, cx)
     } else {
