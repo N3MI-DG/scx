@@ -2773,7 +2773,7 @@ Evidence: a run of the pin's `blend` on that sheet (every upstream fix) and rese
 - Input: #21215's offset tube and flare, shelled 2 (`crates/scx-offset/tests/offset_tube_flare.rs`), the corner of faces 4, 5 and 15. Edge 16's section rises to face 15's plane (z = 98) tangent to it; edge 17's section crosses that plane square to it.
 - Truth: edge 17's section meets the plane in closed form at the corner, held on all three faces to rounding. The tangential hit nearest the old vertex stood 3.2e-5 from it, past the tolerance.
 - The pin's rule, ported as written, took the tangential hit. Not checked on a pin run: the pin solves its candidates from a fitted section of the two costliest surfaces, so its own candidate set at this corner may differ.
-- scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) when a crossing is held too, and keeps the pin's nearest rule otherwise (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`).
+- scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) by one rule at every curved corner (`replace::split` `placed`, PF5163): a crossing before a tangential hit, then the nearest the old vertex, so where every held hit is tangential the nearest stands, each held on all three surfaces within the tolerance (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`, `a_crossing_places_a_curved_corner_before_a_nearer_tangential_hit`).
 
 Evidence: research 88, "ssi10 port slice 1 as built"; ruling 12-06 (ssi10 PF1170 c). Current pin.
 
@@ -3690,7 +3690,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: the rod run into a thread's first part, the rod moved by `|d|` = 1e-7..3e-6 along y (scx's `rod_into_thread` band). The rod's end rim and the thread's start rim lie within `|d|` of each other over their whole length, touching at one point (distance 1.2e-12) and `|d|` apart at the far end.
 - Truth: the whole rim lies within the coincidence (1e-5) of the other wall, both ends included: it is one place, and the section of the walls there is the rim (Brett 12-10 (a): within the coincidence is the same place).
 - solidcore (ba1011fe0d): `find_boundary_start_points_under` (`p3.rs`) skips the range, `size_ratio > 100 || < 0.01`: the distances are read at its wider approximation tolerance, where a range of uneven ends may run off the patch.
-- scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
+- scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`). The ratio is read nowhere, whether the search proves the range or answers it from stations: every stretch kept has a pcurve on each patch whose computed gap is within the coincidence at every parameter (one rule, PF5163).
 - Evidence: research 88, "PF3006 (wedge-open-3) as built".
 - Seen: current pin.
 
