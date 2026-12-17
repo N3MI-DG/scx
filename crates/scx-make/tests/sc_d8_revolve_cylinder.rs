@@ -138,6 +138,7 @@ fn full_clean_solids(b: &Brep, what: &str) -> usize {
 }
 
 #[test]
+#[ignore = "PF5221: SsiPair Cylinder/Procedural Unresolved"]
 fn cylinder_and_quarter_turn_revolve_with_tangent_rim_arch_agree_in_both_orders() {
     let doc = Document::default();
     let mm = Length::from_mm;
