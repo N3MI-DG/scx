@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId, VertexId};
 
-use crate::delete::{DeleteRefusal, Deleted, delete_faces};
+use crate::delete::{DeleteRefusal, Deleted};
 use crate::error::{LocalError, LocalRefusal};
 use crate::replace::absent;
 
@@ -84,7 +84,7 @@ fn remove_extended(
     if got != loops {
         return Err(DeleteRefusal::LoopCount { want: loops, got }.into());
     }
-    delete_faces(body, faces, cx)
+    crate::delete::delete_once(body, faces, cx)
 }
 
 /// The faces of `group` reached from `seed` across edges both of whose sides are in `group`.

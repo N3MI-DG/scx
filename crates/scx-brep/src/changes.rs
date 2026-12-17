@@ -707,6 +707,11 @@ impl Log {
         }
     }
 
+    /// The records, as they were, of the faces the draft started with that it wrote.
+    pub(crate) fn written_faces(&self) -> Vec<(FaceId, Arc<FaceRecord>)> {
+        self.faces.list.clone()
+    }
+
     /// Before the first write to a face the draft started with: keeps the record.
     pub(crate) fn face_written(&mut self, id: FaceId, face: &Arc<FaceRecord>) {
         if id.index() < self.start.faces {

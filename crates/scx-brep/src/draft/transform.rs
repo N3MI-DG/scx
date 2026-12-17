@@ -109,7 +109,7 @@ use scx_surface::{
 use super::Draft;
 use crate::document::Document;
 use crate::id::{EdgeId, Entity, FaceId};
-use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
+use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom};
 
 /// Why [`Draft::transform`] refused. The draft is unchanged.
 #[derive(Debug, Clone, PartialEq)]
@@ -920,7 +920,31 @@ impl Draft {
                 } else {
                     f.sides
                 };
-                Ok((id, FaceRecord::new(surface, sides, loops)))
+                // Where the face was made, on the image surface: its box mapped by the
+                // `UvMap` (an affine map of uv, so the box of its corners' images).
+                let made = f.made_box().filter(|_| !refit).and_then(|b| {
+                    let [[p, q], [r, s]] = uv.matrix();
+                    let [cu, cv] = uv.offset();
+                    let corners = [
+                        (b.x_min(), b.y_min()),
+                        (b.x_max(), b.y_min()),
+                        (b.x_min(), b.y_max()),
+                        (b.x_max(), b.y_max()),
+                    ]
+                    .map(|(x, y)| (p * x + q * y + cu, r * x + s * y + cv));
+                    let lo = corners.iter().fold((f64::INFINITY, f64::INFINITY), |m, c| {
+                        (m.0.min(c.0), m.1.min(c.1))
+                    });
+                    let hi = corners
+                        .iter()
+                        .fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |m, c| {
+                            (m.0.max(c.0), m.1.max(c.1))
+                        });
+                    Extent2d::from_bounds(lo.0, lo.1, hi.0, hi.1)
+                });
+                let mut record = FaceRecord::new(surface, sides, loops);
+                record.made_over = made.map(|b| Arc::new(MadeOver::new(record.surface.clone(), b)));
+                Ok((id, record))
             })
             .collect::<Result<Vec<_>>>()?;
 

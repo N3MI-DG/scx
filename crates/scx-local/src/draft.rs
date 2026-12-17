@@ -1393,6 +1393,7 @@ fn break_through(
         open: BTreeSet::new(),
         inverts: false,
         cut: BTreeSet::new(),
+        distances: crate::delete::Distances::Automatic,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {

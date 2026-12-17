@@ -190,9 +190,12 @@ impl Draft {
         match check::run_touched(&self.t, &self.pending, res, &self.touched, check) {
             Ok(dirty) => {
                 let seed = self.touched.seed(dirty);
+                let written = self.log.written_faces();
                 let changes = self.log.changes(&self.t);
+                let mut t = self.t;
+                crate::made::carry(&mut t, &written, &changes);
                 let held = sides.hold();
-                Ok((Brep::from_tables_seeded(self.t, res, seed, held), changes))
+                Ok((Brep::from_tables_seeded(t, res, seed, held), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
@@ -232,8 +235,11 @@ impl Draft {
         let check = matches!(sides, Sides::Checked);
         match check::run(&self.t, &self.pending, res, check) {
             Ok(()) => {
+                let written = self.log.written_faces();
                 let changes = self.log.changes(&self.t);
-                Ok((Brep::from_tables(self.t, res, sides.hold()), changes))
+                let mut t = self.t;
+                crate::made::carry(&mut t, &written, &changes);
+                Ok((Brep::from_tables(t, res, sides.hold()), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
