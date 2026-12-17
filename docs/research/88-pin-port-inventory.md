@@ -136068,15 +136068,19 @@ the spine's point) stood off by the step. Now:
   spine is G1 at the joint and the supports are G1 across the seam. The blend across the joint
   is the stretch from the crossing to the vertex, length about d / tan(angle between the seam
   and the edge); a square crossing (the toilet) has none.
-- `chain.rs` (`Measured::chain_bends`, `chain_conflicting`): the choice is read once per chain
-  from the links' middle readings, so every link of a bending held chain is held from the
-  edge (a plane link too: the negative-lean roll_on case, where the round's rail crosses onto
-  the top plane and the plane link holds the section).
+- `chain.rs` (`Measured::chain_bend`, `ChainBend`): read once per chain from the links'
+  middle readings. In a held chain with a bend every link is held (a plane link too), and a
+  link is held from the edge (`Chords`) where its own faces bend or where it is run on past its
+  end along the next link's edge (the negative-lean roll_on case: the round's rail crosses
+  onto the top plane and the plane link holds the section past the join). A link whose faces
+  are straight in the section on its own edge keeps `Setbacks` (same feet; perf: its closed
+  forms, the toilet's one cone face).
 - Kept from area-chamfer-true-1: no ball judged for a `Chords` link (trace.rs
   `ball_regular`, roll_on first-station TooTight).
 
-Status (local runs of the CI-named tests): roll_on leaning (all six leans) and
-cut_bar slanted now build; still failing: hell_rim_chamfer f20 x2 + f21 and hell_chamfer (Rail
+Status (CI census 908de22b + local reruns): roll_on leaning (all six leans) and
+cut_bar slanted now build; still failing: roll_on smooth crossing (plan reads a smooth leave
+on link 0, [1,0,0]), hell_rim_chamfer f20 x2 + f21 and hell_chamfer (Rail
 NoBox at the first station's rail knot over a span of 4e-13 on edge 125/27, not traced yet),
 creased_island mitre under Sample (Mitre Untraced), and expected value changes not yet derived:
 closed_tangent_rim chamfers (r 1 x0 1.66: removed 0.141594 vs pin 0.149039) and creased_island

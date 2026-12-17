@@ -1762,7 +1762,9 @@ fn trace_links(
             // so past its edge's end its own curve run on is not the edge there: the section that
             // holds the crossing is read on the spine run on along the crossing link, the edge
             // the chamfer is held from (one section both links reach: the joint's step bridged)
-            let chords = matches!(to.blend().size(), scx_surface::blend::Size::Chords(_));
+            let chords = [to, from]
+                .iter()
+                .any(|r| matches!(r.blend().size(), scx_surface::blend::Size::Chords(_)));
             let own_held = if turned || chords {
                 None
             } else {
@@ -4453,13 +4455,16 @@ fn run<R: Reach>(
         // where a face of the chain bends in the section the setbacks are held from the edge,
         // not from where the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an
         // up-front choice by the faces' bend at the links' middles), on every link of the
-        // chain: a link between planes holds the same feet either way, and one law along the
-        // chain lets the links meet in one section where a rail crosses a smooth seam at a
-        // joint. perf: a chain with no bend keeps the setbacks' closed forms (same chamfer)
-        size = if m.chain_bend == crate::chain::ChainBend::Straight {
-            DefSize::Setbacks(held)
-        } else {
+        // chain. perf: a link whose faces are straight in the section on its own edge holds
+        // the same feet by its setbacks, and keeps their closed forms (the toilet's cone); a
+        // link run on past its end along the next link's edge (PF1017) is held from that edge
+        let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
+            && (spined.iter().any(|s| *s)
+                || crate::chamfer_section::held_from_edge(body, e, &reading)?);
+        size = if from_edge {
             DefSize::Chords(held)
+        } else {
+            DefSize::Setbacks(held)
         };
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
