@@ -298,6 +298,8 @@ mod sc_chamfer_sides;
 mod sc_continuity;
 mod sc_corner_rounds;
 mod sc_curved_chamfers;
+mod sc_d10_pocket;
+mod sc_d10_rim;
 mod sc_d2_blend;
 mod sc_d3_ball_rims;
 mod sc_d3_rounds;
