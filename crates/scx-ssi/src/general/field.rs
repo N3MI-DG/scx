@@ -24,7 +24,7 @@
 //! Each net piece (a Bézier cell of the other side that a surviving pair names) is cut into
 //! dyadic squares of its unit square. A square is dropped by its box (more than the
 //! coincidence from every box of the field side it was paired with, or its feet on the field
-//! side proved past a side of its extent by more than that: PF2419) or by the sign proof,
+//! side proved past a side of its extent by more than that: PF2419, PF5059 for an angle) or by the sign proof,
 //! taken whole when coincident (only a whole piece is), taken as a **critical cell** (below)
 //! when its Hessian is proved definite or indefinite, kept as a
 //! **graph cell** when `g_t` (or `g_s`) is strictly
@@ -802,8 +802,9 @@ impl FieldRules<'_> {
     /// A square whose feet on the field side all lie past a side of its extent by more than
     /// the tolerance ([`past_side`]) is dropped too (PF2419): the form's zero set runs on past
     /// the face, and a net side that meets or runs tangent to it only there (a NURBS strip
-    /// along a cylinder beyond the cylinder's box) holds no point within the tolerance of the
-    /// face, as the partners' boxes, which hold more than the face, cannot show.
+    /// along a cylinder beyond the cylinder's box, or a torus beyond its neighbour's angle,
+    /// PF5059) holds no point within the tolerance of the face, as the partners' boxes, which
+    /// hold more than the face, cannot show.
     fn drops(&self, bbox: &Extent3d, g: &Bounded, wk: &Bounded) -> bool {
         self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
             || signed_past(g, wk, self.b.drop)
@@ -1995,7 +1996,9 @@ impl Out<'_> {
     /// within its rounding of the net side's certified box there ([`Surface::box_over`]),
     /// and the feet's parameter of every point that near the box ([`Surface::foot_over`]) is
     /// beyond that side, so each point's foot inverts outside the extent and is clamped onto
-    /// that side. Only a NURBS net side over a plane or a cylinder field side (PF2311);
+    /// that side. A NURBS net side over a plane or a cylinder field side (PF2311), and any
+    /// net side over a sector under half a turn of a cylinder, cone or torus ([`past_side`],
+    /// PF5059: the foot of a point outside the sector is at its own angle, so outside it too);
     /// `None` elsewhere, and where no side is proved.
     ///
     /// The rounding is the pin's `evaluation_rounding` ([`point_rounding`]) at the box's
@@ -2131,38 +2134,58 @@ impl Out<'_> {
 }
 
 /// The side of `fe`, as a [`rim_sides`] bit, that the foot on `fs` of every point of the
-/// NURBS net side `ns` in its certified box `b` ([`Surface::box_over`]) lies past by more than
+/// net side `ns` in its certified box `b` ([`Surface::box_over`]) lies past by more than
 /// `margin` ([`Out::apart_over`] at `margin` 0). Every evaluated point lies within its
-/// rounding of `b`: the pin's `evaluation_rounding` ([`point_rounding`]) at the box's largest
-/// coordinate, the pin's size for it. A point is a curve of the `v` degree evaluated over
-/// points each a curve of the `u` degree, so at degree `p_u + p_v + 2`, whose `gamma(16 (p_u +
-/// p_v + 4))` holds the two curves' factors `(1 + gamma(16 (p_u + 2))) (1 + gamma(16 (p_v +
-/// 2)))`. Only over a plane's `u` and `v` and a cylinder's height ([`Surface::foot_over`]);
-/// `None` elsewhere, and where no side is proved.
+/// rounding of `b`. For a NURBS net side that is the pin's `evaluation_rounding`
+/// ([`point_rounding`]) at the box's largest coordinate, the pin's size for it: a point is a
+/// curve of the `v` degree evaluated over points each a curve of the `u` degree, so at degree
+/// `p_u + p_v + 2`, whose `gamma(16 (p_u + p_v + 4))` holds the two curves' factors `(1 +
+/// gamma(16 (p_u + 2))) (1 + gamma(16 (p_v + 2)))`. For an analytic one (PF5059) it is
+/// `gamma(16)` of that size, as [`past_end`] reads it. Over a plane's `u` and `v` and a
+/// cylinder's height ([`Surface::foot_over`]) for a NURBS net side, and for any net side over
+/// the angle about the axis of a cylinder, a cone or a torus whose face sweeps less than half
+/// a turn ([`Surface::past_sector`]); `None` elsewhere, and where no side is proved.
 ///
 /// Those foot parameters are a point's offset along a unit vector of the frame, so no point
 /// of `fs` over `fe` is nearer a point than its foot parameter's distance past the side
 /// (PF2419): past by more than the tolerance, every point of `b` is farther than the
-/// tolerance from the face.
+/// tolerance from the face. The angle is not such an offset, but a sector under half a turn
+/// lies on one side of the plane through the axis at each end of it, and a point at angle
+/// `d` outside the sector and `rho` from the axis is `rho sin d` from that plane, so as far
+/// from the face at least (PF5059). The pin has no such search (its validator runs no
+/// face-face crossing check), so this is scx design on an scx-only path.
 fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f64) -> Option<u8> {
-    let Surface::Nurbs(n) = ns else {
-        return None;
-    };
     let size = [b.min(), b.max()]
         .iter()
         .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
         .fold(0.0, f64::max);
-    let degree = n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2;
-    let [u, v] = fs.foot_over(b, point_rounding(degree, size));
+    let Surface::Nurbs(n) = ns else {
+        // An analytic kind's point: a few products and sums of the frame and its cosine and
+        // sine, well within `gamma(16)` of the size ([`past_end`] reads it so). Its squares
+        // are read past the sector's angle only (PF5059): read past a plane's or a cylinder's
+        // affine foot parameters too, the trace of a round on a kinked wall
+        // (`kinked_wall_past_arc`) ends short and its edge kinks.
+        return match ns {
+            Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_) => fs.past_sector(b, gamma(16) * size, fe, margin),
+            _ => None,
+        };
+    };
+    let widen = point_rounding(n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2, size);
+    let [u, v] = fs.foot_over(b, widen);
     let beyond = |f: Option<Ivl>, lo: f64, hi: f64, bits: [u8; 2]| match f {
         Some(f) if (Ivl::from(lo) - Ivl::from(f.hi)).lo > margin => Some(bits[0]),
         Some(f) if (Ivl::from(f.lo) - Ivl::from(hi)).lo > margin => Some(bits[1]),
         _ => None,
     };
-    match beyond(u, fe.x_min(), fe.x_max(), [1, 2]) {
-        Some(side) => Some(side),
-        None => beyond(v, fe.y_min(), fe.y_max(), [4, 8]),
-    }
+    beyond(u, fe.x_min(), fe.x_max(), [1, 2])
+        .or_else(|| beyond(v, fe.y_min(), fe.y_max(), [4, 8]))
+        // An angle about the axis is no affine foot parameter: the side's half-plane bounds
+        // it (PF5059, [`Surface::past_sector`]).
+        .or_else(|| fs.past_sector(b, widen, fe, margin))
 }
 
 /// Whether `p` lies past the apex of the cone `fs`, on its other nappe's side, by more than

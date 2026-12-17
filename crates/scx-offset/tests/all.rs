@@ -124,6 +124,8 @@ mod sc_b21_offset;
 mod sc_b24_draft;
 mod sc_b25_mass;
 mod sc_blend_record_shell;
+mod sc_d2_offset;
+mod sc_d4_shell;
 mod sc_delta_far_cup;
 mod sc_hollowed_rim;
 mod sc_two_sweeps_shell;
