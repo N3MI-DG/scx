@@ -137,7 +137,6 @@ fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two() {
 
 /// [`a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two`] with the seam at the x axis.
 #[test]
-#[ignore = "PF5124: the common part's Full check is undecided (FacesCross AtAllowance on cylinder face 3 and torus face 9, the bound the contact's reach)"]
 fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two_seam_on_the_x_axis() {
     both_parts(0.0);
 }

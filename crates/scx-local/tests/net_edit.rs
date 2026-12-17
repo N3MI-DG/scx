@@ -914,3 +914,42 @@ fn a_cones_side_takes_moved_rim_points_and_keeps_its_apex() {
     let pin = 287.979_326_579_064_5;
     assert!((got - pin).abs() < 1e-9 * pin, "{got} vs the pin's {pin}");
 }
+
+/// Ported from the pin (PF5057 D7, `a_one_span_bilinear_rebuild_runs_through_the_corners` and the
+/// bilinear half of `a_rebuild_past_the_tolerance_is_refused_with_its_bound`): the bent wave is
+/// no bilinear patch, so a bilinear refit on one span is refused at a tight tolerance with its
+/// bound above it; at a loose one it is a 2 x 2 net through the wave's four corners (a clamped
+/// surface passes through them) with a positive bound.
+#[test]
+fn a_one_span_bilinear_rebuild_runs_through_the_corners() {
+    let b = sheet(wave());
+    let face = nurbs_faces(&b)[0];
+    let err = with_cx(|cx| rebuild_face(&b, face, (1, 1), (1, 1), 1e-6, cx).unwrap_err());
+    match err {
+        LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, .. })) => {
+            assert!(bound > 1e-6, "{bound}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let r = with_cx(|cx| rebuild_face(&b, face, (1, 1), (1, 1), 100.0, cx).unwrap());
+    assert!(r.bound > 0.0 && r.bound <= 100.0, "{}", r.bound);
+    let (was, fit) = (nurbs_of(&b, face), nurbs_of(&r.done.body, face));
+    assert_eq!((fit.points().nrows(), fit.points().ncols()), (2, 2));
+    let last = (was.points().nrows() - 1, was.points().ncols() - 1);
+    for (a, c) in [
+        ((0, 0), (0, 0)),
+        ((last.0, 0), (1, 0)),
+        ((0, last.1), (0, 1)),
+        ((last.0, last.1), (1, 1)),
+    ] {
+        let (p, q) = (
+            was.points().get(a.0, a.1).unwrap(),
+            fit.points().get(c.0, c.1).unwrap(),
+        );
+        assert!(
+            p.iter().zip(q).all(|(x, y)| (x - y).abs() <= 1e-9),
+            "corner {a:?}: {p:?} {q:?}"
+        );
+    }
+    clean(&r.done.body);
+}
