@@ -28,8 +28,8 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::{Surface, SurfaceError};
 use scx_surface::blend::{Size, Support};
+use scx_surface::{Surface, SurfaceError};
 
 use super::{ABOVE, Run, TraceEnd};
 use crate::TraceError;
