@@ -58,21 +58,45 @@ fn walls(rt: f64, h: f64, cx: f64, rc: f64) -> (Brep, [Point3; 2], [Point3; 2]) 
     (b, [p1, m(p1)], [p2, m(p2)])
 }
 
-/// What one case gives: the body before, and the round's body with its Full findings, or the
-/// refusal's name.
-struct Got {
-    before: Brep,
-    before_found: Findings,
-    out: Result<(Brep, Findings), &'static str>,
+/// One case's input: the body and the two asks' picks (see [`walls`]).
+struct Input {
+    body: Brep,
+    one: [Point3; 2],
+    two: [Point3; 2],
 }
 
-/// Rounds both arcs (whole, both halves) at `r1` (torus arc) and `r2` (cylinder arc) under
-/// `proofs` with the default turn choice.
-fn round(rt: f64, h: f64, cx: f64, rc: f64, [r1, r2]: [f64; 2], proofs: Proofs) -> Got {
-    let (b, one, two) = walls(rt, h, cx, rc);
+impl Input {
+    fn new(rt: f64, h: f64, cx: f64, rc: f64) -> Input {
+        let (body, one, two) = walls(rt, h, cx, rc);
+        Input { body, one, two }
+    }
+}
+
+/// The input body's Full findings and volume under `proofs`. Cases that differ only in `r2`
+/// share one input, so a caller reads this once per input, not once per case.
+fn before(input: &Input, proofs: Proofs) -> (Findings, f64) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut c = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&input.body, &mut c, Scope::Full).unwrap();
+    (found, vol(&input.body))
+}
+
+/// Rounds both arcs (whole, both halves) of `input` at `r1` (torus arc) and `r2` (cylinder
+/// arc) under `proofs` with the default turn choice: the round's body with its Full findings,
+/// or the refusal's name.
+fn round(
+    input: &Input,
+    [r1, r2]: [f64; 2],
+    proofs: Proofs,
+) -> Result<(Brep, Findings), &'static str> {
     let asks = [
-        round_ask(edges_at(&b, &one), r1),
-        round_ask(edges_at(&b, &two), r2),
+        round_ask(edges_at(&input.body, &input.one), r1),
+        round_ask(edges_at(&input.body, &input.two), r2),
     ];
     let opts = BlendOptions {
         turn: TurnChoice::Auto,
@@ -85,19 +109,13 @@ fn round(rt: f64, h: f64, cx: f64, rc: f64, [r1, r2]: [f64; 2], proofs: Proofs) 
         Stop::new(),
     );
     let mut c = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let before_found = scx_check::check(&b, &mut c, Scope::Full).unwrap();
-    let out = match scx_blend::blend_with(&b, &asks, &opts, &mut c) {
+    match scx_blend::blend_with(&input.body, &asks, &opts, &mut c) {
         Ok(o) => {
             let o = o.done.body;
             let found = scx_check::check(&o, &mut c, Scope::Full).unwrap();
             Ok((o, found))
         }
         Err(e) => Err(e.name()),
-    };
-    Got {
-        before: b,
-        before_found,
-        out,
     }
 }
 
@@ -145,7 +163,12 @@ fn pinched(rt: f64, cx: f64, rc: f64) -> bool {
 
 /// The findings a built body may carry: none, or exactly the input's pinch, the same vertex
 /// point as before.
-fn findings_as_input(g: &Got, o: &Brep, found: &Findings, case: &str) {
+fn findings_as_input(
+    (input, input_found): (&Brep, &Findings),
+    o: &Brep,
+    found: &Findings,
+    case: &str,
+) {
     let pinch = |b: &Brep, f: &Findings| -> Vec<Point3> {
         f.list
             .iter()
@@ -155,7 +178,7 @@ fn findings_as_input(g: &Got, o: &Brep, found: &Findings, case: &str) {
             })
             .collect()
     };
-    let (was, now) = (pinch(&g.before, &g.before_found), pinch(o, found));
+    let (was, now) = (pinch(input, input_found), pinch(o, found));
     assert_eq!(was.len(), now.len(), "{case}: {:?}", found.list);
     for (p, q) in was.iter().zip(&now) {
         assert!((*p - *q).length() < 1e-9, "{case}: {p:?} {q:?}");
@@ -177,19 +200,26 @@ const PF4758: &[(f64, f64, f64, f64, f64)] = &[
 /// undecided only what the input left (the pinch's radial orders) or, under Prove, PF4758's
 /// pairs.
 fn builds_as_the_pin(proofs: Proofs) {
+    // consecutive cases share their input body (they differ in r2): its Full check and volume
+    // are read once per input
+    let mut last: Option<([f64; 4], Input, Findings, f64)> = None;
     for &(rt, h, cx, rc, r2, pin) in PIN {
         let case = format!("{rt} {h} {cx} {rc} r 2/{r2} {proofs:?}");
-        let g = round(rt, h, cx, rc, [2.0, r2], proofs);
-        let (o, found) = g
-            .out
-            .as_ref()
-            .unwrap_or_else(|e| panic!("{case}: refused {e}"));
-        let removed = vol(&g.before) - vol(o);
+        let key = [rt, h, cx, rc];
+        if last.as_ref().map(|l| l.0) != Some(key) {
+            let input = Input::new(rt, h, cx, rc);
+            let (found, v) = before(&input, proofs);
+            last = Some((key, input, found, v));
+        }
+        let (_, input, before_found, before_vol) = last.as_ref().unwrap();
+        let (o, found) =
+            &round(input, [2.0, r2], proofs).unwrap_or_else(|e| panic!("{case}: refused {e}"));
+        let removed = before_vol - vol(o);
         assert!(
             (removed - pin).abs() <= 1e-8 * pin,
             "{case}: removed {removed:.9}, the pin {pin:.9}"
         );
-        findings_as_input(&g, o, found, &case);
+        findings_as_input((&input.body, before_found), o, found, &case);
         assert_eq!(pinched(rt, cx, rc), !found.list.is_empty(), "{case}");
         let owed = matches!(proofs, Proofs::Prove) && PF4758.contains(&(rt, h, cx, rc, r2));
         let pairs = found
@@ -200,7 +230,7 @@ fn builds_as_the_pin(proofs: Proofs) {
         assert!(owed || pairs == 0, "{case}: {:?}", found.undecided);
         assert_eq!(
             found.undecided.len() - pairs,
-            g.before_found.undecided.len(),
+            before_found.undecided.len(),
             "{case}: {:?}",
             found.undecided
         );
@@ -223,9 +253,12 @@ fn curved_wall_turns_build_as_the_pin_under_sample() {
 #[test]
 fn curved_wall_turns_the_pin_refuses_are_refused() {
     for h in [3.0, 6.0] {
+        let input = Input::new(8.0, h, 12.0, 26.0);
         for r2 in [2.0, 1.5] {
-            let g = round(8.0, h, 12.0, 26.0, [2.0, r2], Proofs::Prove);
-            assert!(g.out.is_err(), "8 {h} 12 26 r 2/{r2} built");
+            assert!(
+                round(&input, [2.0, r2], Proofs::Prove).is_err(),
+                "8 {h} 12 26 r 2/{r2} built"
+            );
         }
     }
 }
