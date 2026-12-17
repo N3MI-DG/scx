@@ -68,7 +68,7 @@ use crate::corner::{
 use crate::geom::{FaceEnd, Rib};
 use crate::law_ball::{Leg, leg};
 use crate::mixed::algebra::{self, Crv};
-use crate::mixed::concave_nxn::{FillBlend, NetEnd, net_patch, pin_fill};
+use crate::mixed::concave_nxn::{FieldFit, FillBlend, NetEnd, net_patch, pin_fill};
 use crate::mixed::round::{patch_of, to_curve};
 use crate::mixed::tangent_sides::{On, tangent_to_sides};
 use crate::plan::{Bend, Corner, CornerKind, Plan};
@@ -637,7 +637,7 @@ pub(crate) fn solve(
     let srf = pin_fill(
         [&side_k.crv, &conic, &side_b.crv, &side_a.crv],
         on.clone(),
-        FIELD_PIECES,
+        FieldFit::Even(FIELD_PIECES),
         FillBlend::Euclidean,
     )
     .map_err(|_| CornerError::Patch)?;

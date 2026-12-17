@@ -112,7 +112,7 @@ use scx_surface::{
 };
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FIELD_PIECES, FillBlend, pin_fill};
+use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, pin_fill};
 use super::round::{patch_of, round_patch, to_curve, u_of, u_on};
 use super::tangent_sides::tangent_to_sides;
 use super::{
@@ -605,7 +605,7 @@ pub(crate) fn corner(
     let srf = pin_fill(
         [&ne, &np, &nc, &nl],
         on.clone(),
-        FIELD_PIECES,
+        FieldFit::PinKnots,
         FillBlend::Euclidean,
     )
     .map_err(fill)?;
@@ -710,7 +710,7 @@ pub(crate) fn corner(
 
 /// [`ThreeTwoStep::Folded`] where the patch's normal does not keep one sense against a
 /// real side's support along that side, read at the field pieces' ends and middles inside
-/// the side (the pin's [`FIELD_PIECES`]); a point without a normal (near the point side)
+/// the side ([`FIELD_PIECES`] even pieces); a point without a normal (near the point side)
 /// is skipped. Sampled, as the patch's tangency is ([`Owed::MixedCorner`]): a fold between
 /// the points goes unseen here, and the body's side check after the pass still holds.
 fn folded(face: &Surface, on: &super::tangent_sides::On) -> Result<(), CornerError> {
@@ -2228,7 +2228,7 @@ pub(crate) fn after(
     let srf = pin_fill(
         [&ne, &np, &nc, &nl],
         on.clone(),
-        FIELD_PIECES,
+        FieldFit::PinKnots,
         FillBlend::Euclidean,
     )
     .map_err(fill)?;

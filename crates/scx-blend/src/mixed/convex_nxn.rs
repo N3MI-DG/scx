@@ -46,7 +46,7 @@ use scx_surface::blend::ExactRound;
 use scx_surface::{Surface, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FIELD_PIECES, FillBlend, crossing, pin_fill};
+use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, crossing, pin_fill};
 use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
@@ -295,7 +295,7 @@ pub(crate) fn corner(
     let srf = pin_fill(
         [&side_o, &side_d, &side_a, &side_b],
         on.clone(),
-        FIELD_PIECES,
+        FieldFit::Even(FIELD_PIECES),
         FillBlend::Homogeneous,
     )
     .map_err(patch)?;

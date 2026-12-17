@@ -113,6 +113,7 @@ use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -125,6 +126,7 @@ use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
 use super::three_two::on_line;
 use super::{MixedError, Solved, inside, run_faces, surface, trim_to};
+use crate::chain::TANGENCY_TOL;
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::open_end::Interpolant;
 use crate::{BlendAsk, BlendFace, FaceEnd, FaceRail, Plan, Rib};
@@ -790,7 +792,7 @@ fn coons_face(
         let srf = pin_fill(
             [&side_k.0, conic, &side_b.0, &side_a.0],
             on.clone(),
-            FIELD_PIECES,
+            FieldFit::Even(FIELD_PIECES),
             FillBlend::Homogeneous,
         )
         .map_err(patch)?;
@@ -1116,10 +1118,241 @@ fn kinked_fill(
     algebra::coons_ribbons([side_k, &s1.c, &s2.c, &s3.c], [&bump, &r1, &r2, &r3]).map_err(patch)
 }
 
-/// Pieces of the cubic Hermite fit of a pin tangent field (`approximate_tangent_field`, which
-/// is adaptive). On `box_diff_cyl` r1.0 the volume moves `1e-6` relative from 4 to 16 pieces
-/// while the cost is five times, so four.
+/// Pieces of the cubic Hermite fit of a tangent field in the Mixed corners' homogeneous fill
+/// ([`FieldFit::Even`] with [`FillBlend::Homogeneous`], scx's own fill of exact rational
+/// sides). On `box_diff_cyl` r1.0 the volume moves `1e-6` relative from 4 to 16 pieces while
+/// the cost is five times, so four.
 pub(crate) const FIELD_PIECES: usize = 4;
+
+/// How [`pin_fill`] fits each side's tangent field by cubic Hermite pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldFit {
+    /// The pin's fit of the pin's fill (row `PF5207`): over the side's knots, halved where a
+    /// piece leaves the field by more than the corner's tangency tolerance ([`fit_field`]),
+    /// each field's ends then matched to its neighbours' derivatives
+    /// ([`match_cross_derivative`]). For non-rational sides, as the pin's.
+    PinKnots,
+    /// This many even pieces: the fills of exact rational sides, whose knots are the conics'
+    /// and not the pin's approximations'.
+    Even(usize),
+}
+
+/// The pin's `SM_ZONE_TOL_3D`: `corner_blend_4`'s tolerance, times the sides' box, with which
+/// `sm_CreateCoonsSrf` checks the fields' ends ([`match_cross_derivative`]).
+const ZONE_TOL_3D: f64 = 1.0e-5;
+
+/// The pin's cap on the halvings of one field fit (`MAX_APPROXIMATION_SUBDIVISIONS`).
+const MAX_FIELD_SPLITS: usize = 8192;
+
+/// The pin's floor on a fitted span, a share of the field's interval (`min_step` of
+/// `field_span_accuracy`): a shorter span passes as it is.
+const MIN_STEP: f64 = 1500.0;
+
+/// The cubic Bezier piece of the Hermite data `(p0, d0)` and `(p1, d1)` over a span of
+/// length `span` (the pin's `add_to_curve`).
+fn hermite_piece((p0, d0): (Vec3, Vec3), (p1, d1): (Vec3, Vec3), span: f64) -> Vec<algebra::V4> {
+    let (m0, m1) = (d0 * span, d1 * span);
+    vec![
+        algebra::dir(p0),
+        algebra::dir(p0 + m0 * (1.0 / 3.0)),
+        algebra::dir(p1 - m1 * (1.0 / 3.0)),
+        algebra::dir(p1),
+    ]
+}
+
+/// The breaks of a side's field: the union of its own and its opposite side's (the pin's
+/// `unique_knots` of the boundary after `make_curves_compatible` joined the pair).
+fn knots(side: &Crv, opposite: &Crv) -> Result<Vec<f64>, MixedStep> {
+    let (mut a, mut b) = (side.clone(), opposite.clone());
+    algebra::common(&mut a, &mut b)?;
+    Ok(a.brk)
+}
+
+/// The distance from `p` to the nearest point of the cubic `piece` near its parameter
+/// `s` (the pin's `local_point_solve` minimising on the Hermite span, from `s` within
+/// `[0, 1]`); `None` where the solve does not settle, which the pin reads as a miss.
+fn nearest_on(piece: &[algebra::V4], p: Vec3, s: f64) -> Option<f64> {
+    let at = |s: f64, k: usize| -> Option<Vec3> {
+        let mut b = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![piece.to_vec()],
+        };
+        for _ in 0..k {
+            b = algebra::deriv(&b).ok()?;
+        }
+        let q = algebra::eval(&b, s).ok()?;
+        Some(Vec3::new(q[0], q[1], q[2]))
+    };
+    let mut s = s;
+    for _ in 0..32 {
+        let (h, h1, h2) = (at(s, 0)?, at(s, 1)?, at(s, 2)?);
+        let g = h - p;
+        let (f1, f2) = (g.dot(h1), h1.dot(h1) + g.dot(h2));
+        if f2.is_nan() || f2 <= 0.0 {
+            return None;
+        }
+        let next = (s - f1 / f2).clamp(0.0, 1.0);
+        let step = (next - s).abs();
+        s = next;
+        if step <= 1e-12 {
+            return Some((at(s, 0)? - p).length());
+        }
+    }
+    None
+}
+
+/// The pin's `field_span_accuracy` (`match_parameterization` off): whether the Hermite
+/// `piece` over `[t0, t0 + span]` keeps within `tol` of the field at a quarter, a half and
+/// three quarters of the span, each read against the piece's nearest point. A span shorter
+/// than the floors (`EFF_ZERO` scaled, or `len / MIN_STEP` of the field's interval `len`)
+/// passes as it is.
+fn span_passes(
+    field: &TangentField,
+    piece: &[algebra::V4],
+    (t0, span): (f64, f64),
+    len: f64,
+    tol: f64,
+) -> Result<bool, MixedStep> {
+    let t1 = t0 + span;
+    if span < EFF_ZERO * (1.0 + t1.abs()) || span < len / MIN_STEP {
+        return Ok(true);
+    }
+    for i in 1..=3 {
+        let s = f64::from(i) / 4.0;
+        let (v, _) = field
+            .jet(t0 + s * span)
+            .map_err(|_| MixedStep::SideLeavesTangentPlane)?;
+        match nearest_on(piece, v, s) {
+            Some(d) if d <= tol => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// The pin's fit of a tangent field (`approximate_tangent_field`, as `tangent_field_curve`
+/// calls it in `corner_blend_4`): over each span between two of `breaks` (the side's knots),
+/// the cubic Hermite piece of the field's value and derivative at the span's ends
+/// ([`TangentField::fit_jet`] at a break, the nonzero-tangent walk), halved at its middle
+/// until each piece keeps within `tol` of the field ([`span_passes`]), the pieces joined
+/// left to right. `tol` is the pin's: the corner's tangency tolerance in radians, read as a
+/// distance between field vectors. Adaptive subdivision by a stated bound, not a retry.
+///
+/// Not ported: `flush_crv`'s analytic arc for a polygon of pieces on one circle, which makes
+/// the field rational, which `sm_CreateCoonsSrf` refuses.
+///
+/// # Errors
+///
+/// [`MixedStep::SideLeavesTangentPlane`] where the field has no normal at a point read;
+/// [`MixedStep::Table`] for fewer than two breaks, past the pin's cap on the halvings or
+/// where a span has no floating-point middle (the pin's `SubdivisionCap` and
+/// `IntervalNotSplittable`).
+fn fit_field(field: &TangentField, breaks: &[f64], tol: f64) -> Result<Crv, MixedStep> {
+    let &[first, .., last] = breaks else {
+        return Err(MixedStep::Table);
+    };
+    let len = last - first;
+    let no_normal = |_| MixedStep::SideLeavesTangentPlane;
+    let mut f = Crv {
+        brk: vec![first],
+        seg: Vec::new(),
+    };
+    let mut splits = 0;
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        let mut from = (a, field.fit_jet(a, b).map_err(no_normal)?);
+        let mut stack = vec![(b, field.fit_jet(b, a).map_err(no_normal)?)];
+        while let Some(&(t, jet)) = stack.last() {
+            let span = t - from.0;
+            let piece = hermite_piece(from.1, jet, span);
+            if span_passes(field, &piece, (from.0, span), len, tol)? || span.abs() < EFF_ZERO {
+                f.brk.push(t);
+                f.seg.push(piece);
+                from = (t, jet);
+                stack.pop();
+                continue;
+            }
+            if splits >= MAX_FIELD_SPLITS {
+                return Err(MixedStep::Table);
+            }
+            splits += 1;
+            let mid = 0.5 * (from.0 + t);
+            if mid.is_nan() || mid <= from.0 || mid >= t {
+                return Err(MixedStep::Table);
+            }
+            stack.push((mid, field.jet(mid).map_err(no_normal)?));
+        }
+    }
+    Ok(f)
+}
+
+/// The pin's `match_cross_derivative`: where the field `f`'s value at either end misses
+/// its neighbour's derivative `cd` there by more than `mtol`, `f` scaled by the linear
+/// function of the two magnitude ratios `|cd| / |f|`, read at each control point's
+/// Greville abscissa (`N_LinearMultiplyCrv`; ratios within `PTOL` of each other scale by
+/// their mean). Returns whether it still misses (the pin's `CornerMismatch` warning).
+///
+/// # Errors
+///
+/// [`MixedStep::Table`] where a missing end of the field is zero (no ratio).
+fn match_cross_derivative(f: &mut Crv, cd: [Vec3; 2], mtol: f64) -> Result<bool, MixedStep> {
+    const PTOL: f64 = 1.0e-12;
+    let end = |f: &Crv, t: f64| -> Result<Vec3, MixedStep> {
+        let q = algebra::eval(f, t)?;
+        Ok(Vec3::new(q[0], q[1], q[2]))
+    };
+    let [cd0, cd1] = cd;
+    let misses = |f: &Crv| -> Result<bool, MixedStep> {
+        Ok((end(f, 0.0)? - cd0).length() > mtol || (end(f, 1.0)? - cd1).length() > mtol)
+    };
+    if !misses(f)? {
+        return Ok(false);
+    }
+    let (v0, v1) = (end(f, 0.0)?.length(), end(f, 1.0)?.length());
+    let (s0, s1) = (cd0.length() / v0, cd1.length() / v1);
+    if !(s0.is_finite() && s1.is_finite()) {
+        return Err(MixedStep::Table);
+    }
+    let (Some(&t0), Some(&t1)) = (f.brk.first(), f.brk.last()) else {
+        return Err(MixedStep::Table);
+    };
+    let brk = f.brk.clone();
+    for (k, seg) in f.seg.iter_mut().enumerate() {
+        let (Some(&a), Some(&b)) = (brk.get(k), brk.get(k + 1)) else {
+            return Err(MixedStep::Table);
+        };
+        let deg = seg.len().saturating_sub(1).max(1) as f64;
+        for (i, q) in seg.iter_mut().enumerate() {
+            let s = if (s0 - s1).abs() < PTOL {
+                0.5 * (s0 + s1)
+            } else {
+                let t = a + (b - a) * (i as f64 / deg);
+                s0 + (t - t0) / (t1 - t0) * (s1 - s0)
+            };
+            *q = [q[0] * s, q[1] * s, q[2] * s, q[3]];
+        }
+    }
+    misses(f)
+}
+
+/// The largest dimension of the box of the sides' control points (the pin's boundaries'
+/// bounding box in `corner_blend_4`).
+fn box_size(sides: &[&Crv; 4]) -> Result<f64, MixedStep> {
+    let mut lo = Vec3::splat(f64::INFINITY);
+    let mut hi = Vec3::splat(f64::NEG_INFINITY);
+    for q in sides.iter().flat_map(|c| c.seg.iter().flatten()) {
+        let p = algebra::project(*q);
+        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    let d = hi - lo;
+    let size = d.x.max(d.y).max(d.z);
+    if size.is_finite() {
+        Ok(size)
+    } else {
+        Err(MixedStep::Table)
+    }
+}
 
 /// How [`pin_fill`] blends its sides and fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1143,10 +1376,15 @@ pub(crate) enum FillBlend {
 /// Coons patch of the four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`), each one's cross
 /// tangent the pin's tangent field ([`TangentField`], `SmTangentField`: the two adjacent
 /// sides' end derivatives blended and projected into the side's support's tangent plane),
-/// fitted by its value and exact derivative as `pieces` cubic Hermite pieces (the
-/// derivative at a stored end read just inside it, [`TangentField::fit_jet`]), the
-/// corners' twists the mean of the two fields' (`sm_CreateCoonsSrf`; Euclidean, each field's
-/// ends' derivatives moved to that mean so the patch meets every field). The pin blends the
+/// fitted by its value and exact derivative as cubic Hermite pieces (the derivative at a
+/// stored end read just inside it, [`TangentField::fit_jet`]): as
+/// the pin's ([`FieldFit::PinKnots`]), over the side's knots, halved to the pin's tolerance
+/// ([`fit_field`]), its ends rescaled to the neighbours' derivatives where they miss
+/// ([`match_cross_derivative`]);
+/// [`FieldFit::Even`] over even pieces. The corners' twists the
+/// mean of the two fields' (`sm_CreateCoonsSrf`; Euclidean, each field's ends' derivatives
+/// moved to that mean so the patch meets every field: the pin's patch, whose cross
+/// derivative misses each field by the Hermite term of half the twists' difference). The pin blends the
 /// non-rational sides `corner_blend_4` makes of the given ones in Euclidean space;
 /// [`FillBlend::Euclidean`] blends the exact rational sides so ([`algebra::coons_euclid`],
 /// row `PF2327`), [`FillBlend::Homogeneous`] the homogeneous ones, which leaves the cross
@@ -1164,7 +1402,7 @@ pub(crate) enum FillBlend {
 pub(crate) fn pin_fill(
     sides: [&Crv; 4],
     on: [Option<(Arc<Surface>, Curve2)>; 4],
-    pieces: usize,
+    fit: FieldFit,
     blend: FillBlend,
 ) -> Result<Srf, MixedStep> {
     let [c0, c1, d0, d1] = sides;
@@ -1172,8 +1410,12 @@ pub(crate) fn pin_fill(
     // the u sides' from c0's to c1's, at the side's own end parameter
     let ends = [(d0, d1, 0.0), (d0, d1, 1.0), (c0, c1, 0.0), (c0, c1, 1.0)];
     let unit_over = Extent1d::new(0.0, 1.0).ok_or(MixedStep::Table)?;
+    // each side's opposite, whose knots the pin's compatible pair shares with it
+    let opposite = [c1, c0, d1, d0];
     let mut fields = Vec::with_capacity(4);
-    for ((side, support), (from, to, at)) in sides.into_iter().zip(on).zip(ends) {
+    for (((side, opposite), support), (from, to, at)) in
+        sides.into_iter().zip(opposite).zip(on).zip(ends)
+    {
         let (t0, t1) = (tangent(from, at)?, tangent(to, at)?);
         let f = if let Some((support, uv)) = support {
             let field =
@@ -1183,22 +1425,22 @@ pub(crate) fn pin_fill(
                     .fit_jet(t, toward)
                     .map_err(|_| MixedStep::SideLeavesTangentPlane)
             };
-            let mut f = Crv::default();
-            for i in 0..=pieces {
-                f.brk.push(i as f64 / pieces as f64);
+            match fit {
+                // the pin's fit over the boundary's knots (`tangent_field_curve`)
+                FieldFit::PinKnots => fit_field(&field, &knots(side, opposite)?, TANGENCY_TOL)?,
+                FieldFit::Even(pieces) => {
+                    let mut f = Crv::default();
+                    for i in 0..=pieces {
+                        f.brk.push(i as f64 / pieces as f64);
+                    }
+                    for w in f.brk.clone().windows(2) {
+                        let &[a, b] = w else { continue };
+                        let ((pa, da), (pb, db)) = (jet(a, b)?, jet(b, a)?);
+                        f.seg.push(hermite_piece((pa, da), (pb, db), b - a));
+                    }
+                    f
+                }
             }
-            for w in f.brk.clone().windows(2) {
-                let &[a, b] = w else { continue };
-                let ((pa, da), (pb, db)) = (jet(a, b)?, jet(b, a)?);
-                let (ma, mb) = (da * (b - a), db * (b - a));
-                f.seg.push(vec![
-                    algebra::dir(pa),
-                    algebra::dir(pa + ma * (1.0 / 3.0)),
-                    algebra::dir(pb - mb * (1.0 / 3.0)),
-                    algebra::dir(pb),
-                ]);
-            }
-            f
         } else {
             let p = algebra::project(algebra::eval(side, 0.0)?);
             let reach = 1e-9 * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
@@ -1224,6 +1466,17 @@ pub(crate) fn pin_fill(
     }
     if blend == FillBlend::Homogeneous {
         return homogeneous(sides, &fields);
+    }
+    // each field's ends checked against its neighbours' derivatives there and rescaled
+    // where either misses by more than the pin's tolerance (`sm_CreateCoonsSrf`'s
+    // `mTol`, the corner's `SM_ZONE_TOL_3D` times its sides' largest box dimension); the
+    // pin's warning where a field still misses has no reader, as the pin's caller reads
+    // none
+    if fit == FieldFit::PinKnots {
+        let mtol = ZONE_TOL_3D * box_size(&sides)?;
+        for (f, (from, to, at)) in fields.iter_mut().zip(ends) {
+            match_cross_derivative(f, [tangent(from, at)?, tangent(to, at)?], mtol)?;
+        }
     }
     // the corners as (side, end) pairs, as `coons_euclid` meets them: (v = 0, u = 0) and so on
     let corners = [
@@ -2521,6 +2774,102 @@ fn in_params(p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Vec<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field along the quarter of the unit cylinder about `z` from `u = 0` to `u = pi / 2`
+    /// (over `[0, 1]`), from `(0, 1, 1)` to `(-1, 0, 1)`, each tangent to the cylinder at its
+    /// end: the blend leaves the tangent plane between them, so the projected field bends.
+    fn quarter_field() -> TangentField {
+        let frame = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let cyl =
+            scx_surface::Cylinder::new(frame, Length::from_mm(1.0), scx_num::frame::Sense::Forward)
+                .unwrap();
+        let uv = Curve2::Line(
+            scx_curve::Line2::new(
+                Point2::new(0.0, 0.0),
+                Vec2::new(core::f64::consts::FRAC_PI_2, 0.0),
+            )
+            .unwrap(),
+        );
+        TangentField::new(
+            uv,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Surface::Cylinder(cyl),
+            Vec3::new(0.0, 1.0, 1.0),
+            Vec3::new(-1.0, 0.0, 1.0),
+        )
+        .unwrap()
+    }
+
+    fn v3(q: algebra::V4) -> Vec3 {
+        Vec3::new(q[0], q[1], q[2])
+    }
+
+    /// The pin's field fit (`approximate_tangent_field`, row PF5207) keeps the side's knots:
+    /// at the pin's tolerance (the corner's 10 degrees, read as a distance between vectors of
+    /// length 1 to 1.4) each knot span's one Hermite piece passes, so the breaks are the knots
+    /// themselves (the pin's field has no more pieces than its boundary). At `1e-4` the spans
+    /// are halved, every knot kept, and the fit then follows the field to its order: a cubic
+    /// Hermite piece of a field this smooth over spans of `0.3 / 4` misses by `h^4 / 384`
+    /// times its fourth derivative (about `(pi / 2)^4` times its size, under 10), `2e-6`;
+    /// read against the same parameter (not the nearest point, as the test reads it) it stays
+    /// within `1e-3`.
+    #[test]
+    fn the_pin_s_field_fit_keeps_the_side_s_knots_and_halves_to_its_tolerance() {
+        let field = quarter_field();
+        let f = fit_field(&field, &[0.0, 0.3, 1.0], TANGENCY_TOL).unwrap();
+        assert_eq!(f.brk, vec![0.0, 0.3, 1.0]);
+        let f = fit_field(&field, &[0.0, 0.3, 1.0], 1e-4).unwrap();
+        assert!(f.brk.len() > 3, "{:?}", f.brk);
+        assert!(f.brk.contains(&0.3), "{:?}", f.brk);
+        let mut worst: f64 = 0.0;
+        for k in 0..=400 {
+            let t = f64::from(k) / 400.0;
+            let (want, _) = field.jet(t).unwrap();
+            let got = v3(algebra::eval(&f, t).unwrap());
+            worst = worst.max((got - want).length());
+        }
+        assert!(worst <= 1e-3, "{worst:e}");
+    }
+
+    /// The pin's `match_cross_derivative`: a field whose ends miss its neighbours' derivatives
+    /// is scaled by the linear function of the two ratios, so its ends become theirs (both
+    /// along the field's own ends here); a field that meets them is left as it is.
+    #[test]
+    fn a_field_missing_its_neighbours_derivatives_is_rescaled_to_them() {
+        let field = quarter_field();
+        let f = fit_field(&field, &[0.0, 1.0], TANGENCY_TOL).unwrap();
+        let (a, b) = (
+            v3(algebra::eval(&f, 0.0).unwrap()),
+            v3(algebra::eval(&f, 1.0).unwrap()),
+        );
+        let mut same = f.clone();
+        assert!(!match_cross_derivative(&mut same, [a, b], 1e-9).unwrap());
+        assert_eq!(same, f);
+        let mut scaled = f.clone();
+        assert!(!match_cross_derivative(&mut scaled, [a * 2.0, b * 3.0], 1e-9).unwrap());
+        let (a2, b2) = (
+            v3(algebra::eval(&scaled, 0.0).unwrap()),
+            v3(algebra::eval(&scaled, 1.0).unwrap()),
+        );
+        assert!((a2 - a * 2.0).length() <= 1e-12 && (b2 - b * 3.0).length() <= 1e-12);
+        // every control point by the ratio `2 + t` at its Greville abscissa `t`, a third of
+        // the way along its piece per point
+        for (k, (p, q)) in f.seg.iter().zip(&scaled.seg).enumerate() {
+            let (a, b) = (f.brk[k], f.brk[k + 1]);
+            for (i, w) in [0.0, 1.0, 2.0, 3.0].into_iter().enumerate() {
+                let t = a + (b - a) * w / 3.0;
+                assert!(
+                    (v3(q[i]) - v3(p[i]) * (2.0 + t)).length() <= 1e-12,
+                    "{k} {i}"
+                );
+            }
+        }
+    }
 
     /// A net round over a bilinear net whose rails are the lines from `o0` and `o1` along a
     /// skew direction, each by the spine parameter `t` in `[-5, 5]` (`u = t`, `v` 0 and 1).
