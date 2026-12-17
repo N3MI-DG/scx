@@ -32,7 +32,7 @@ const NODE_DEPTH: u32 = 6;
 /// depth to it (`2^(D + 1) - 1` units) and each split solves one vertex (`2^D - 1`), and
 /// each pass costs one unit (`D + 2` passes). The share a caller gives the proof of a run
 /// it will otherwise write another way (`march::through`, PF5322); a span still unproved at
-/// that depth splits on only while the units left last.
+/// that depth splits on while the units the caller adds last.
 pub(super) const fn refine_work(spans: u64) -> u64 {
     let leaves = 1_u64 << NODE_DEPTH;
     spans

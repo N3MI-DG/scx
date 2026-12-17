@@ -1,11 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! PF5322: the work `march::through` may spend is set from what its rules do with the
-//! points, not from how densely another trace sampled them. Thinning solves each kept point
-//! and its span's two thirds (three units a point, every point may be kept); the proof
-//! refines each kept span to the certifier's `NODE_DEPTH` (`certify::refine_work`). At two
-//! units a traced point the share ran out where every point was kept (here) and where a run
-//! of dense points kept few vertices whose spans all split six times beside a graze (the
-//! viviani R10000 g=1e-4 check: 51,381 points, 1,302 kept, out one unit short).
+//! PF5322: the work `march::through` may spend follows what its rules do with the points.
+//! Thinning solves each kept point and its span's two thirds (three units a point, every
+//! point may be kept), and what it leaves goes to the proof, which may also refine each kept
+//! span to the certifier's `NODE_DEPTH` (`certify::refine_work`), however densely another
+//! trace sampled the curve. At two units a traced point the share ran out where every point
+//! was kept (here) and where a run of dense points kept few vertices whose spans all split
+//! six times beside a graze (the viviani R10000 g=1e-4 check: 51,381 points, 1,302 kept,
+//! out one unit short).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 

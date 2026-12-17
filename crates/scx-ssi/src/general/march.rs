@@ -296,12 +296,11 @@ const FIT: f64 = 0.125;
 /// bound on a point (its sag at a seam cut) is within the bar, eight of them.
 const THROUGH_MOVE: f64 = 8.0;
 
-/// The work [`through`] may spend thinning the traced points: this many units a point (a
-/// kept point's solve onto both surfaces and its span's two solves at the thirds, each one
-/// unit; every point may be kept), plus [`THROUGH_BASE`].
+/// The work [`through`] may spend a traced point: a kept point's solve onto both surfaces
+/// and its span's two solves at the thirds, each one unit (every point may be kept); what
+/// thinning leaves of it goes to the proof. Plus [`THROUGH_BASE`] a run.
 const THROUGH_WORK: u64 = 3;
-/// The units [`through`] adds to each stage's share, for the cuts a span's thirds and its
-/// knot lines make beyond the stage's own count.
+/// See [`THROUGH_WORK`].
 const THROUGH_BASE: u64 = 64;
 
 /// A seed within this many coincidences of a step's span is on it.
@@ -1058,48 +1057,51 @@ pub(super) fn through(
     if n < 2 || (closed && n < 4) {
         return Ok(None);
     }
-    // Each stage may cost at most the work its own rule allows (a branch that will not
-    // prove, as along a crease, gives up there): thinning a few units a traced point, the
-    // proof the certifier's refinement of each kept span to `NODE_DEPTH`, where a span keeps
-    // the looser bound it has (PF5322: a 313 mm run of 51,381 traced points kept 1,302
-    // vertices whose spans, loose beside a graze, all split six times, about 190 units a
-    // span; the share of two units a traced point ran out one unit short at the sixth
-    // pass). The proof's share is set from the kept vertices, so it does not depend on how
-    // densely the other trace sampled the curve.
+    // The run may cost at most the work its rules allow (a branch that will not prove, as
+    // along a crease, gives up there): a few units a traced point for thinning, what it
+    // leaves going to the proof, and the certifier's refinement of each kept span to
+    // `NODE_DEPTH`, where a span keeps the looser bound it has (PF5322: a 313 mm run of 51,381
+    // traced points kept 1,302 vertices whose spans, loose beside a graze, all split six
+    // times, about 190 units a span; two units a traced point ran out one unit short at the
+    // sixth pass). The refinement's units are set from the kept vertices, so they do not
+    // depend on how densely the other trace sampled the curve; the points' units still go to
+    // a run of few spans proved deeper (a single span refined to depth eight).
     let thin = THROUGH_WORK * n as u64 + THROUGH_BASE;
-    let Some(verts) = on_share(budget, thin, |own| {
+    let (verts, spent) = on_share(budget, thin, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
         m.rule = rule;
         thinned(&mut m, pts, closed)
-    })?
-    else {
+    })?;
+    let Some(verts) = verts else {
         return Ok(None);
     };
     let spans = verts.len().saturating_sub(1) as u64;
-    let prove = certify::refine_work(spans).saturating_add(THROUGH_BASE);
-    on_share(budget, prove, |own| {
+    let prove = certify::refine_work(spans).saturating_add(thin.saturating_sub(spent));
+    let (b, _) = on_share(budget, prove, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
         m.rule = rule;
         proved_through(&mut m, verts, pts, closed)
-    })
+    })?;
+    Ok(b)
 }
 
-/// `work` on its own budget of `share` units, charged to the caller's `budget` either way.
-/// Where the caller's remainder is the smaller, running out is the caller's: the answer must
-/// not depend on how much budget was left, so it is the caller's exhaustion, not a fallback;
-/// running out of the share itself is `None`.
+/// `work` on its own budget of `share` units, charged to the caller's `budget` either way,
+/// and the units it spent. Where the caller's remainder is the smaller, running out is the
+/// caller's: the answer must not depend on how much budget was left, so it is the caller's
+/// exhaustion, not a fallback; running out of the share itself is `None`.
 fn on_share<T>(
     budget: &mut Budget,
     share: u64,
     work: impl FnOnce(&mut Budget) -> Result<Option<T>, SsiError>,
-) -> Result<Option<T>, SsiError> {
+) -> Result<(Option<T>, u64), SsiError> {
     let cap = share.min(budget.remaining());
     let mut own = Budget::new(cap);
     let got = work(&mut own);
-    budget.charge(own.used().min(cap))?;
+    let spent = own.used().min(cap);
+    budget.charge(spent)?;
     match got {
-        Err(SsiError::Budget(_)) if cap == share => Ok(None),
-        other => other,
+        Err(SsiError::Budget(_)) if cap == share => Ok((None, spent)),
+        other => other.map(|g| (g, spent)),
     }
 }
 
