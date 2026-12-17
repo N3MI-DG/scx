@@ -136036,3 +136036,46 @@ pin's is not layered beside it; that port stays unmapped (ledger).
 - slow-downs: a Gⁿ net's tangent and crossing facts are proved once more before the Boolean
   (`proved_alone`: one hull pass over the net's rows and one partial enclosure per fact); the
   pairs they cover are no longer traced. Not measured with pin-cost (the pin refuses the case).
+## PF4576 as built, slice 2 (12-17, face-rebuild-2)
+
+`scx_local::edit_faces` gains the pin's followed-edge proof and continuity guard
+(`surface_cvs::edit::{follows, unproved, edge_orders, seam_orders, measured}`).
+
+- Followed edges on any neighbour: `splice` takes the pin's `proved` flag (`edit_faces` true,
+  `move_face_cvs` false, as the pin). A moved edge on a face no edit gave that is not a plane
+  has its pcurve fitted again on that face, every other use given as it is
+  (`Draft::write_pcurves_fitting_given`), and must be proved on the surface within the body's
+  zone: the fit's certified gap (`FittedUse::bound`, proved; under Defer/Sample the stated gap
+  the fitter records as Deferred), the pin's `trim_deviation_bound` at the body's tolerance.
+  Else `NetRefusal::HeldEdge { edge, neighbour }`, as is a write the fitter refuses (the
+  pin's `pcurves_within` failing in `follows`). The edge's own accuracy plays no part (pin
+  review on #32569). Planar neighbours keep the splice's in-plane hull test, a proof already.
+- `EditLimits::keep: Option<scx_bodyq::ContinuityTolerances>`: every edge of a picked face
+  between two uses (a closed face's own seam is one here) proved G1 or G2 before
+  (`scx_bodyq::continuity`, capped at G2) and proved less after is
+  `NetRefusal::ContinuityLost { edge, before, after, angle_before_deg, angle_after_deg }`;
+  a continuity that cannot be read is `NetUnsupported::Continuity`. `EdgeEdited` reports
+  `angle_after_deg` for every two-use edge with or without `keep` (nine stations,
+  `seam_stations`, the upper end of the largest G1 drop).
+- Route: the pin samples 33 stations and takes the order met at all of them; scx proves the
+  order (the ledger maps `continuity_report` to `scx_bodyq::continuity`). Proved is the more
+  correct reading (no kink between stations passes) and is the one route; no Sample arm.
+- Solid verdict: the volume-sign part is the finished body's own orientation test
+  (`Draft::finish`, `OrientationCause::Inward`), which the splice now words as
+  `NetRefusal::InsideOut { volume }` (was a `LocalDefect::Finish`): the inside-out crescent
+  is refused, as the pin. The rest (manifold, Level0 validity) is not run in the operation
+  (04 row 106); `scx_check::contract` at the kernel's edge proves the quadratic rebuild.
+- Order of refusals: the pin screens followed edges before the bounds; here the proof runs
+  in the splice, after `PastTolerance`. A case past both is named by its bound.
+- Tests (`scx-local/tests/face_rebuild.rs`): ported `a_loose_edge_tolerance_does_not_let_an_
+  edge_leave_its_neighbour`, `a_rebuild_that_breaks_a_tangent_seam_is_refused_under_keep`,
+  `a_rebuild_that_turns_a_solid_inside_out_is_refused` (`InsideOut`; the quadratic case against the contract),
+  `walls_rebuilt_together_share_their_held_corners_or_name_the_edge`;
+  `sewn_panels_rebuilt_together_share_their_seam` now under `keep` as the pin's;
+  `a_panel_rebuilt_alone_holds_its_seam_or_names_it`'s quadratic case changed from
+  `Neighbour { face }` to `HeldEdge { edge, neighbour }` (the pin's answer).
+- sampled: none new (the fitter's Deferred gap under Defer/Sample is its existing record).
+  retries: none. slow-downs: every `edit_faces` now reads nine stations across each two-use
+  edge of its faces for the reported angle, and under `keep` proves continuity before and
+  after (the pin reads 33 stations each way); a followed edge on a non-planar neighbour is
+  fitted where it was refused before. Not measured: no pin-cost case reaches `edit_faces`.
