@@ -1840,6 +1840,19 @@ fn knot(
             OFF_LINES
         }
     };
+    // A chamfer held from the edge (`Size::Chords`, row PF5145) holds its distances at the
+    // station's feet, and the system's series holds them there too: its `t`-derivative
+    // leaves out how they move with the feet, 2.4e-3 of the knot's derivative on the hell
+    // rim's F20 chamfer. Under Sample such a knot is differenced as before PF5247, but
+    // where a foot stands on a knot line at a spine knot (row PF4559); the series that
+    // carries the held distances' change is row PF5247's follow-up.
+    let held = matches!(blend.size(), Size::Chords(_));
+    if held
+        && !proved
+        && !(at_spine && (on_a_line(lines(Approach::Above)) || on_a_line(lines(Approach::Below))))
+    {
+        return sampled_knot(blend, layout, t, &near, x, memo, how);
+    }
     let mut side = |a| series_side(blend, layout, t, x, origin, a, lines(a), proved, memo);
     if let Some((q, after)) = side(Approach::Above) {
         if !at_spine {
@@ -1919,6 +1932,11 @@ fn series_side(
             exact: proved.then_some(e),
         },
     ))
+}
+
+/// Whether some foot of `lines` stands on a knot line.
+fn on_a_line(lines: Lines) -> bool {
+    lines.iter().flatten().any(Option::is_some)
 }
 
 /// The feet of the station `x` at `t` on a knot line of their support, with the side each is
