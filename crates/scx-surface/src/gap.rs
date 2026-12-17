@@ -4817,8 +4817,8 @@ pub fn seam_angle(
 }
 
 pub use sampled::{
-    CurveGapSamples, EDGE_FACE_SAMPLES, edge_face_sample_params, knot_span_sample_params,
-    sampled_curve_curve_gap, sampled_curve_surface_gap,
+    CurveGapSamples, EDGE_FACE_SAMPLES, TOL_GAP_GAIN, edge_face_sample_params,
+    knot_span_sample_params, sampled_curve_curve_gap, sampled_curve_surface_gap,
 };
 
 mod chart;
