@@ -138,6 +138,7 @@ mod outline;
 mod overflow;
 mod own_splits;
 mod past_ends;
+mod past_opening;
 mod pinched_wall;
 mod plan;
 mod planar_bands;
