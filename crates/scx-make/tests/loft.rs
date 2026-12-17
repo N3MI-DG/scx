@@ -1049,9 +1049,15 @@ fn a_plane_through_a_lofts_nurbs_wall_cuts_its_circle() {
 /// up), a flat slot (arc centres at y = -50 and 50, width 70) and a small upright ellipse (10
 /// across, 30 up), each ellipse as four conic quarters. The pin's net turned back on itself
 /// along the sections and SMLib refused it (`Bad NonMonotonic CPts`); here, as in the pin, the
-/// net is refined across the sections and the walls are cut where the skin creases: a valid
-/// closed solid of the pin's 8 faces, 18 edges and 12 vertices, its volume between the frusta
-/// of the sections' areas' bounds.
+/// net is refined across the sections. The sections' segments are each drawn on their own (no
+/// joins given, so all `false`, PF5353): the slot's arcs and lines meet tangent and the
+/// ellipses' quarters too, so the joints are made tangent across the sections and the skin does
+/// not crease there: a valid closed solid of 6 faces, 12 edges and 8 vertices, as the pin's app
+/// builds it (`loft_with_rails_joined`, joins all `false`, 8bab5bcad1), its volume between the
+/// frusta of the sections' areas' bounds (2,122,842.24; the pin's app's 2,114,158.19 differs by
+/// 0.4%, a gap of the runs' route of its own). The pin's piece-by-piece loft (no joins) creases
+/// there and cuts the walls over the slot's half circles at their middles: 8 faces, 18 edges,
+/// 12 vertices, 2,119,419.21.
 #[test]
 fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
     let v = Point2::new;
@@ -1107,18 +1113,16 @@ fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
         .iter()
         .fold((f64::MAX, 0.0_f64), |(l, h), &a| (l.min(a), h.max(a)));
     assert!(got > 300.0 * lo && got < 300.0 * hi, "volume {got}");
-    // the pin's counts: the walls over the slot's half circles are cut at their middles, where
-    // the skin creases (the slot's conic joint against the ellipses' smooth quarters)
     assert_eq!(
         [
             m.body.faces().len(),
             m.body.edges().len(),
             m.body.vertices().len()
         ],
-        [8, 18, 12]
+        [6, 12, 8]
     );
-    assert_eq!(m.faces.walls.len(), 6);
-    assert!(m.faces.sources.iter().all(|s| s.len() == 6));
+    assert_eq!(m.faces.walls.len(), 4);
+    assert!(m.faces.sources.iter().all(|s| s.len() == 4));
 }
 
 // ops `tests/sweep.rs::a_loft_square_end_of_order_two_or_three_keeps_the_straight_loft`

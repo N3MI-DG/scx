@@ -1008,15 +1008,37 @@ fn a_sheet_through_one_spline_a_section_follows_two_rails_on_its_runs() {
 /// kept on their own parameter, the walls meet at up to 13 degrees. The corners stay creased.
 #[test]
 fn walls_either_side_of_a_connector_inside_skew_sides_meet_tangent() {
+    skew_squares_with_a_connector(Some(&[false; 4]));
+}
+
+/// [`walls_either_side_of_a_connector_inside_skew_sides_meet_tangent`] with no joins given: a
+/// section that does not say which segments are one curve has each drawn on its own, so the loft
+/// is the one with its joins all `false`, the walls either side of the connector tangent, not
+/// creased (12.0 degrees, PF5353), and the volume the same to the last bit.
+#[test]
+fn a_connector_inside_skew_sides_with_no_joins_given_is_the_loft_with_none_joined() {
+    let unsaid = volume_of(&skew_squares_with_a_connector(None).body);
+    let apart = volume_of(&skew_squares_with_a_connector(Some(&[false; 4])).body);
+    assert_eq!(unsaid.to_bits(), apart.to_bits(), "{unsaid} {apart}");
+}
+
+/// Two squares drawn 40 apart, the top one (half side 30) turned 0.5 rad so the sides are skew,
+/// with a connector at 0.3 / 0.6 of side 0, each section's segments joined as `joins` says
+/// (none given: `None`). Checks the walls either side of the connector meet tangent and the
+/// corners stay creased.
+fn skew_squares_with_a_connector(joins: Option<&[bool]>) -> Made<LoftFaces> {
     let turned = |h: f64, by: f64| {
         let (c, s) = (fmath::cos(by), fmath::sin(by));
         let turn = |[x, y]: Q| [c * x - s * y, s * x + c * y];
         polygon(&[[h, -h], [h, h], [-h, h], [-h, -h]].map(turn))
     };
-    let apart = |z: f64, segments: Vec<Segment>| plain(z, segments).with_joins(vec![false; 4]);
+    let section = |z: f64, segments: Vec<Segment>| match joins {
+        Some(j) => plain(z, segments).with_joins(j.to_vec()),
+        None => plain(z, segments),
+    };
     let given = [
-        apart(0.0, turned(50.0, 0.0)),
-        apart(40.0, turned(30.0, 0.5)),
+        section(0.0, turned(50.0, 0.0)),
+        section(40.0, turned(30.0, 0.5)),
     ];
     let on = |segment, fraction| SectionPoint { segment, fraction };
     let how = Loft::new().with_connectors(vec![vec![on(0, 0.3), on(0, 0.6)]]);
@@ -1031,4 +1053,5 @@ fn walls_either_side_of_a_connector_inside_skew_sides_meet_tangent() {
     // The joint's matching is exact reparametrisation: what is left is rounding.
     assert_eq!(worst.iter().filter(|&&a| a < 1e-9).count(), 1, "{worst:?}");
     assert_eq!(worst.iter().filter(|&&a| a > 45.0).count(), 4, "{worst:?}");
+    m
 }

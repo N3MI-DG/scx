@@ -598,9 +598,13 @@ fn loft_pairs_the_vertices_of_matching_non_convex_sections() {
 /// arcs two conic spans each (the quarter-turn bound), split at their middles where the
 /// x-sides' middles pair with them, the 74.2 degree arcs one span. The volume is that rule's
 /// `h (A_S / 3 + A_C / 3 + M / 6)`, `M` by Gauss-Legendre here (SolidCraft's independent
-/// figure 1 312 579.2213408777). Each corner's side edge runs straight to the circle's point
-/// in its direction. (SolidCraft's eight faces: scx keeps each x-side's two spans one wall,
-/// the same surface, so six.)
+/// figure 1 312 579.2213408777): the pin's piece-by-piece loft (no joins). Here a section
+/// without joins is one with them all `false` (PF5353), as the app gives them: at the x-sides'
+/// middles both sections are smooth, so the joint there is made tangent across them (each span's
+/// parameter changed, the curves not) and the walls do not crease; the volume is the pin's app's
+/// (`loft_with_rails_joined`, joins all `false`, 8bab5bcad1: 1 312 919.940017308, six faces),
+/// above the rule's. Each corner's side edge runs straight to the circle's point in its
+/// direction.
 #[test]
 fn loft_rectangle_to_circle_pairs_each_span_on_its_own_parameter() {
     let (hx, hy) = (56.12, 74.17);
@@ -640,7 +644,9 @@ fn loft_rectangle_to_circle_pairs_each_span_on_its_own_parameter() {
         1e-12,
         "the rule against SolidCraft's figure",
     );
-    near(volume(&body), want, 1e-9, "the rule's volume");
+    let got = volume(&body);
+    near(got, 1_312_919.940_017_308, 1e-9, "the pin's app's volume");
+    assert!(got > want, "{got} above the rule's {want}");
     let d = hx.hypot(hy);
     let (cx, cy) = (r * hx / d, r * hy / d);
     for (x, y, px, py) in [

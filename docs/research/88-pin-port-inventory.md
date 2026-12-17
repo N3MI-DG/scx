@@ -136939,3 +136939,35 @@ SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the 
 - **The point series is read at the root of its own system** (`station::point_root_on`, Newton settled at its residual on the patches the series reads). A station from `feet_from` is a root of the system read through the supports' own evaluation; past a support's domain (a foot 4e-4 past the last knot of a closed loft's sections, at the seam of a round on a bent tube's end circle) the patch's continued piece differs, the two roots stood 3.6e-7 apart in `u`, and the series read at the first was off by 2e-4 of its size (spans halved to the floor, `Rib` refused: `sc_loft_rounds`, difftest 1213-round-end-circle-of-bent-tube#3). The proved series, read at Krawczyk's root, matched the differences there.
 - **A chamfer held from the edge** (`Size::Chords`, PF5145) keeps the differenced sampled knot (main's, with PF4559's series where a foot is on a knot line at a spine knot): the system's series holds the held distances at the feet, so its `t`-derivative leaves out how they move, 2.4e-3 of the knot's derivative on `hell_rim_chamfer` F20 (differences converge to 1e-9 over steps 1e-4..1e-7; the proved series reads the same wrong value, so Prove's net knots there carry it too). A choice from the system's form made up front; the series that carries the held distances' change is a follow-up row (asked for).
 - Before/after cost and probe figures above are from the first commit (before the root polish and the chamfer gate); neither touches the dual-ellipse rounds' path except the polish, a Newton step or two per knot.
+
+## PF5353 as built (2026-12-17, area-loft-joins-1): one loft for one drawing, joins given or not
+- Case: two squares drawn 40 apart (half sides 50 and 30), the top one turned 0.5 rad, a connector at 0.3 / 0.6 of side
+  0. With joins all `false` the walls either side of the connector met tangent (248252.448877); with no joins given
+  they creased up to 11.99 degrees (248663.385053). One drawing, two lofts, decided only by whether the caller said
+  which segments are one curve.
+- Pin (8bab5bcad1, probed through its app, `kernel-solidcore`): joins all `false` with the connector 248252.44887699146
+  (scx's to the last digit); no joins with a connector is refused (`build.rs` `refuse_shape_unjoined`: "a loft's
+  connectors and end angles need its sections' runs of one curve"). Without connectors the pin has two routes too:
+  `loft` (no joins, every piece a curve of its own, `smlib_sweeps::loft_section_curves(.., false)`, no
+  `smooth_joints`) and `loft_joined` (joins given, `loft_runs` with tangent joints). The app's loft feature always gives
+  joins (`doc/src/eval.rs`), so users get the second.
+- scx: `loft::section::matched` reads a section without joins as one with them all `false` (its doc already said
+  "taken as segments each drawn on its own"): the runs and `smooth_joints` always apply and one or two rails turn the
+  pairing whether joins are given or not. The `runs` flag and its parameter on `Loops::matched` / `connected` are gone.
+- Moved (scx after = the pin's app with joins all `false`, probed): skew squares 248663.385 -> 248252.449; square and
+  circle with a mid-side connector 443560.999 -> 443623.202; three squares with a connector 399503.641 -> 399996.475;
+  square to a reversed circle with two connectors 235877.916 -> 235913.828; rounded square to a standing circle
+  91139.313 -> 91118.660; rectangle to circle (SolidCraft #19478) 1312579.221 (the piece-by-piece rule) ->
+  1312919.940, six faces; circle / ellipses / slot (the pin's solidcore test #24630) 8/18/12 -> 6/12/8 (the pin's app's
+  counts; volume 2122842.24 vs the pin's app's 2114158.19, a gap of the runs route of its own, not this row's).
+- tests: new `loft_runs::a_connector_inside_skew_sides_with_no_joins_given_is_the_loft_with_none_joined` (no joins
+  and joins all `false` give the same volume to the bit; the guard's tangency and corner creases on both). Changed
+  with the pin's app values: `loft_connectors::{a_connector_from_the_middle_of_a_side_cuts_it,
+  a_circle_at_a_right_angle_splits_at_the_carried_directions, two_connectors_on_a_circle_drawn_the_other_way,
+  a_connector_runs_through_three_sections, a_rail_turns_a_circles_breaks_without_cutting}`,
+  `loft::a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid`,
+  `sc_b16_loft::loft_rectangle_to_circle_pairs_each_span_on_its_own_parameter`.
+- sampled: none. retries: none. slow-downs: not measured (no main build of the cases): every loft given without joins
+  now takes the runs route (`section_runs`, `smooth_joints`), and where a joint is tangent in every section its runs
+  rise in degree. splits: the open-section lofts (`mixed.rs`, `sheet.rs`) still switch on whether any section has
+  joins; not changed here.

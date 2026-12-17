@@ -45,8 +45,8 @@
 //!   that a smooth section starts by its neighbour, not where it was drawn from. A wall's run
 //!   ends where any section keeps a vertex.
 //! - **Connectors and rails.** A connector's points are vertices that pair with each other
-//!   ([`connect`](super::connect)). One or two rails turn the smooth runs and circles of a loft in
-//!   runs, and cut nothing.
+//!   ([`connect`](super::connect)). One or two rails turn the smooth runs and circles of a loft,
+//!   and cut nothing.
 //! - **Kinds.** Lines, arcs and circles, and ellipse arcs and cubics as free-form pieces
 //!   ([`free`](super::free), task PF19-a3): a cut lands on one at its share of the length, the
 //!   parameter there found from the summed length. A whole ellipse (equal ends) or a cubic of
@@ -117,10 +117,10 @@ impl Section {
     /// segment `i` goes on the curve of segment `i - 1` (a closed section's first on the last's),
     /// as the spans of one fitted spline do. A missing entry is `false`.
     ///
-    /// When any section of a loft has these, the segments of one curve make one wall as smooth as
-    /// the curve is, up to where another section has a corner, and the walls meet tangentially
-    /// where the sections do ([`section_runs`](super::section_runs)). A section without them is
-    /// taken as segments each drawn on its own.
+    /// The segments of one curve make one wall as smooth as the curve is, up to where another
+    /// section has a corner, and the walls meet tangentially where the sections do
+    /// ([`section_runs`](super::section_runs)). A section without them is taken as segments each
+    /// drawn on its own, as with them all `false`: the loft is the same (PF5353).
     #[must_use]
     pub fn with_joins(self, joins: Vec<bool>) -> Self {
         Self {
@@ -814,10 +814,8 @@ pub(super) fn matched(
     let sections = kept.as_slice();
     let (loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
-    let runs = sections.iter().any(|s| s.joins.is_some());
-    // One or two rails turn the smooth sections and circles of a loft in runs (the pin's app asks
-    // it of no other).
-    let guides: Vec<Vec<Point2>> = if runs && (1..=2).contains(&to.rails.len()) {
+    // One or two rails turn the smooth sections and circles of the loft.
+    let guides: Vec<Vec<Point2>> = if (1..=2).contains(&to.rails.len()) {
         let on = loops.placed.iter().enumerate();
         on.map(|(k, p)| {
             let hits = crossings.iter().filter_map(|r| r.get(k));
@@ -830,22 +828,22 @@ pub(super) fn matched(
     let mut retried = Vec::new();
     let made = if to.connectors.is_empty() {
         if guides.is_empty() {
-            loops.matched(&[], runs, budget, stop)
+            loops.matched(&[], budget, stop)
         } else {
             // Rails only turn the sections: where they cannot, the loft is as without them.
-            match loops.clone().matched(&guides, runs, budget, stop) {
+            match loops.clone().matched(&guides, budget, stop) {
                 Err(LoftError::Refused(_)) => {
                     // Owed::PinRetry (RD67, removal PF1669): the pin's own retry ("Rails only
                     // turn the pairing"): the match refused with the rails is run again without
                     // them.
                     retried.push(Owed::PinRetry);
-                    loops.matched(&[], runs, budget, stop)
+                    loops.matched(&[], budget, stop)
                 }
                 made => made,
             }
         }
     } else {
-        loops.connected(to.connectors, &turned, &guides, runs, budget, stop)
+        loops.connected(to.connectors, &turned, &guides, budget, stop)
     }?;
     let Matched {
         placed,
@@ -1034,7 +1032,6 @@ impl Loops {
         connectors: &[Vec<SectionPoint>],
         turned: &[bool],
         guides: &[Vec<Point2>],
-        runs: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Matched, LoftError> {
@@ -1058,7 +1055,7 @@ impl Loops {
             places.push((Label::Rail(rail), on.collect()));
         }
         one_order(&places, &total)?;
-        match self.clone().matched(guides, runs, budget, stop) {
+        match self.clone().matched(guides, budget, stop) {
             Ok(plain) => {
                 if let Some(connectors) = plain.through(&spots, &same) {
                     return Ok(Matched {
@@ -1104,7 +1101,7 @@ impl Loops {
             *m = live.iter().map(|l| Mark::Pinned(l.1)).collect();
         }
         self.spots = spots;
-        self.matched(guides, runs, budget, stop)
+        self.matched(guides, budget, stop)
     }
 
     /// The sections matched, smooth ones and circles turned by the `guides`: the points of the
@@ -1112,7 +1109,6 @@ impl Loops {
     fn matched(
         mut self,
         guides: &[Vec<Point2>],
-        runs: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Matched, LoftError> {
@@ -1137,24 +1133,24 @@ impl Loops {
                 }
             }
         }
-        let mut joins = None;
-        if runs {
-            // A run ends where any section has a vertex to keep; every section starts at one.
-            let kept = |j: usize| marks.iter().any(|m| m.get(j).is_some_and(|m| m.kept()));
-            let mut on: Vec<bool> = (0..n).map(|j| !kept(j)).collect();
-            let first = on.iter().position(|j| !j).unwrap_or(0);
-            on.rotate_left(first);
-            if let Some(j) = on.first_mut() {
-                *j = false;
-            }
-            for p in &mut placed {
-                p.pieces.rotate_left(first);
-            }
-            if !connectors.is_empty() {
-                connectors.rotate_left(first);
-            }
-            joins = Some(on);
+        // A run ends where any section has a vertex to keep; every section starts at one. A
+        // section that does not say which of its segments are one curve has each drawn on its
+        // own (a vertex to keep at every segment), so its loft is the one with its joins all
+        // `false`: one drawing, one loft (PF5353).
+        let kept = |j: usize| marks.iter().any(|m| m.get(j).is_some_and(|m| m.kept()));
+        let mut on: Vec<bool> = (0..n).map(|j| !kept(j)).collect();
+        let first = on.iter().position(|j| !j).unwrap_or(0);
+        on.rotate_left(first);
+        if let Some(j) = on.first_mut() {
+            *j = false;
         }
+        for p in &mut placed {
+            p.pieces.rotate_left(first);
+        }
+        if !connectors.is_empty() {
+            connectors.rotate_left(first);
+        }
+        let joins = Some(on);
         Ok(Matched {
             placed,
             joins,
