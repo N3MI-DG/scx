@@ -37,6 +37,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 type Q = [f64; 2];
 
@@ -987,4 +988,25 @@ fn a_loft_on_spirals_has_the_walls_its_connectors_make_and_is_the_blade() {
     assert_eq!(m.faces.walls.len(), 6);
     assert_eq!(shown(&given, &connectors).len(), 6);
     sound(&m);
+}
+
+/// A connector inside a side of two squares drawn each side apart (joins all false) cuts the
+/// side into two lines, not a joint of two curves: the walls stay flat and the loft takes the
+/// flat route, as with no joins, its volume the ruled solid's.
+#[test]
+fn a_connector_inside_a_side_drawn_apart_keeps_the_walls_flat() {
+    let apart = |z: f64, segments: Vec<Segment>| {
+        let joins = vec![false; segments.len()];
+        plain(z, segments).with_joins(joins)
+    };
+    let given = [apart(0.0, square(50.0)), apart(40.0, square(30.0))];
+    let connectors = [vec![on(0, 0.3), on(0, 0.6)]];
+    let m = made(&given, &connectors);
+    assert!(
+        m.body
+            .faces()
+            .all(|f| matches!(f.surface(), Surface::Plane(_)))
+    );
+    let at = places(&given, &shown(&given, &connectors));
+    same(volume_of(&m.body), ruled(&at, 40.0), 1e-12);
 }
