@@ -59,8 +59,11 @@
 //! certificate, its residual on each surface and its distance to the intersection, at an
 //! eighth of the bar ([`super::march::through`]); where a NURBS side is only continuous
 //! across a knot line the curve turns there at a triple knot. A run ending at a crossing
-//! node or a pole (a seam node is solved on its seam line, as a rim end), a point that will not solve, a span that will not prove, or bounds over the bar
-//! leave the run to the cubic branch below, as before.
+//! node or a pole (a seam node is solved on its seam line, as a rim end), a point that will not solve, a span that will not prove, or residuals over the bar
+//! leave the run to the cubic branch below, as before. The distance to the intersection is
+//! held to the larger of the bar and the run's rounding floor (row PF5303,
+//! [`super::march::rounding_floor`]): at a small crossing angle the enclosures' rounding over
+//! the angle floors every proof of it, which no split shrinks.
 //!
 //! # Cubic branches
 //!
@@ -3609,8 +3612,20 @@ fn on_seams(
 /// march's step and proved span by span by its certificate at an eighth of the bar
 /// ([`super::march::through`]). [`Proof::Cubic`] where a run ends at a crossing node or a
 /// pole (of `nodes`): that route is chosen up front, and [`branch`] writes it.
-/// [`Proof::Refused`] where the march cannot solve or prove it, or where its bounds pass the
-/// bar: [`branch`] writes it then too, scx's own fallback (PF1216, [`Owed::ScxRetry`]).
+/// [`Proof::Refused`] where the march cannot solve or prove it, where its residuals pass the
+/// bar, or where its distance to the intersection passes the larger of the bar and the run's
+/// rounding floor: [`branch`] writes it then too, scx's own fallback (PF1216,
+/// [`Owed::ScxRetry`]).
+///
+/// The floor (row PF5303, ruled 12-17 (a), [`super::march::rounding_floor`]) is read from the
+/// traced points alone: the least distance the march's Krawczyk test can prove at each, the
+/// surfaces' enclosures' rounding at the point's size over the angle they cross at, and its
+/// greatest over the run. Where the surfaces cross at a small angle no split of a span gets
+/// under it, so a proof within it is kept with its bound, which the caller judges as any
+/// loose one (the viviani sphere/cylinder pair at R 1e4 grazing 2e-5 apart, crossing at
+/// 6.3e-5 rad: the march's 4.3e-6 against the cubic's 6.7e-5, at 22328 knots against
+/// 163630). Where they cross steeply the floor is far under the bar and the bar decides
+/// alone (a saddle's gap of 3e-7 read as its hyperbola: there the cubic stays the closer).
 fn proved(
     out: &Out<'_>,
     vs: &[Placed],
@@ -3656,9 +3671,21 @@ fn proved(
         return Ok(Proof::Refused);
     };
     let within = |o: &OnSurface| matches!(o, OnSurface::Within(l) if l.mm() <= out.bar);
-    let near = matches!(b.certificate.curve, CurveBound::ToIntersection(l) if l.mm() <= out.bar);
-    if !(near && b.certificate.on_surface.iter().all(within)) {
+    let CurveBound::ToIntersection(d) = b.certificate.curve else {
         return Ok(Proof::Refused);
+    };
+    if !b.certificate.on_surface.iter().all(within) {
+        return Ok(Proof::Refused);
+    }
+    // The distance's bar is the larger of the tolerance's and the run's rounding floor
+    // (row PF5303), a function of the traced points alone.
+    // perf: the floor is read only for a proof past the tolerance's bar, whose answer it
+    // decides; a run within that bar is kept whatever the floor.
+    if d.mm() > out.bar {
+        let floor = super::march::rounding_floor(surfaces, extents, &pts);
+        if d.mm() > floor {
+            return Ok(Proof::Refused);
+        }
     }
     b.ends = match ends {
         [a, e] if closed && matches!((a, e), (End::Rim(_), End::Rim(_))) => Ends::Closed,

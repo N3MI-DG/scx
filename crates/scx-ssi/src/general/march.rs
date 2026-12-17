@@ -182,6 +182,8 @@ use crate::error::SsiError;
 
 mod certify;
 
+pub(super) use certify::rounding_floor;
+
 /// How the march takes a branch's spans: the decision site
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
 /// SP-S3, research 99 §9.1a option (c)). [`Rule::CERTIFIED`] (the Prove arm): every span proved

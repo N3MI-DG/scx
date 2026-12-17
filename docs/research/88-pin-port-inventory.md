@@ -136675,3 +136675,25 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   scx-blend: the centre-curve spine run's rail at a tip (trace.rs `centre_spine` /
   `open_centre_spine`, area-ellipse-bound-1's option 3).
 - Picture: coord pictures PF5247/turned-lobe-tip-rail-radius.png.
+## PF5319 as built (2026-12-17, area-dome-mark-1): an emboss slab beside a pointed dome's tip
+- Cause: `scx_offset::slab_under` offsets the cropped piece of a revolved dome face, then thickens the
+  sheet. A procedural revolution was offset over its whole generator whatever the face: the inward
+  offset (-0.2) of the apex crosses the axis and is cut there (`Meridian::cut_at_axis`), and the
+  thicken's outward offset (1.2) of that cut end, an apex again, leaves the axis, refused as
+  `Revolved(Apex)` (a ball's cap), though the piece never reaches the tip.
+- Fix: `scx_offset::surface::defined` offsets a procedural revolution with each pole of its generator
+  that the face's box stops short of cut off at the box (`generator_span`: a NURBS generator trimmed on
+  the same parameter, a line or conic given the span as its range); ends off the axis stay whole, so
+  joins still reach past the face toward them. A face reaching its pole is offset as before.
+- Pin route: the pin offsets a revolution over its whole generator (`SurfOfRevolution::
+  create_offset_surface`: an apex whose offset leaves the axis ends off it, no cap), so its offset
+  surface has a hole round the tip that no face reaching the tip could use; scx keeps its refusal for
+  such faces and cuts the pole only for faces that stop short of it. pin-shape: none.
+- Result: the mark at x = 8 builds 29.138172268 (truth 29.138174205; pin 29.138140859), at x = 4
+  27.922683888 (truth 27.922684747; the pin refuses, docs/12
+  `emboss-slab-beside-a-dome-tip-thicken-refused`). Slab ~1.0 s on a test-profile build (pin
+  `emboss_slab_under` 1.6-1.8 s, release, another host). The Full check finds no defect; it leaves the
+  moved faces' edges with the side walls undecided (SsiRefused Unresolved, size ~9e-6), as it does on
+  main for a band's slab whose piece spans the whole meridian (no cut).
+- tests: scx-offset `slab_under_pole::a_mark_beside_a_domes_tip_has_its_slab`. sampled: none.
+  retries: none. slow-downs: none measured (main refused both cases). forgone: none. splits: none added.

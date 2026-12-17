@@ -4501,3 +4501,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right).
 - Evidence: scx-blend `tests/dual_ellipse_mitre.rs` (`the_turned_lobe_round_closed_form_holds`, `turned_lobe_round_at_9_99_records_its_rails`); picture coord PF5260 turned-lobe-volume.
 - Seen: pin 5f720d856c.
+
+### `emboss-slab-beside-a-dome-tip-thicken-refused`
+
+**solidcore refuses the slab under an emboss mark beside a pointed revolved dome's tip when the mark comes within a few mm of the tip, though the slab exists and the mark's box stays clear of the tip. scx builds it at the volume integral.**
+
+- Input: the dome of scx-offset `tests/slab_under_pole.rs`: a cubic from (20, 0) through (20, 20) and (10, 25) to the tip (0, 30), revolved about z. A 2 x 2 mark at (4, 0) on the plane z = 40, the emboss's slab from -0.2 to 1.0 (`emboss_slab_under`; the box widened by the reach 1.2 spans x 1.8 to 6.2, clear of the tip).
+- Truth: the slab is the piece under the box moved along its normals from -0.2 to 1.0; its volume is the integral over the piece of `(hi - lo) + (k1 + k2)(hi^2 - lo^2)/2 + k1 k2 (hi^3 - lo^3)/3`, 27.922684747 by Gauss-Legendre over the box (40 and 80 points agree to 1e-13).
+- solidcore (pin 5f720d856c, `emboss_slab_under` on the same inputs): refused in its thicken, "relating the operands' entities failed" (an edge of the offset sheet related to two). The same mark at x = 8 and x = 6 builds (29.138140859, truth 29.138174205; 28.210277115, truth 28.210298755). The whole emboss then falls back to the whole face's offset, which refuses as a fold.
+- scx: 27.922683888 (8.6e-7 from the truth), no Full check finding.
+- Row: PF5319 (its own case, built at its tier).
+- Evidence: scx-offset `tests/slab_under_pole.rs` (`a_mark_beside_a_domes_tip_has_its_slab`); a pin probe of the same inputs; picture coord PF5319 mark-at-x4.
+- Seen: pin 5f720d856c.

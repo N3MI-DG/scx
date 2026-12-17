@@ -267,6 +267,7 @@ mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
 mod rim_split_points;
 mod ring_end;
+mod ring_join_seam;
 mod roll_end_off_face;
 mod roll_on;
 mod roll_over_certified;

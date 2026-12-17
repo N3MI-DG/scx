@@ -3,12 +3,15 @@
 //! `emboss_slab_under`, #21347) on a pointed dome: a cubic from (20, 0) through (20, 20) and
 //! (10, 25) to the tip (0, 30), revolved about the axis. A mark whose box covers the tip has
 //! no slab: the piece reaches the pole, where the pin never offsets, and the emboss refuses.
+//! A mark beside the tip has its slab (PF5319): only the piece's span of the meridian is
+//! offset, short of the apex.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
 use scx_bodyq::closest_to_point;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::Turn;
+use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -93,4 +96,43 @@ fn a_mark_over_a_domes_tip_has_no_slab() {
         let got = slab_under(&body, face, at, &top(), &marks, -0.2, 1.0, cx).expect("an answer");
         assert_eq!(got.err(), Some(NoCroppedSlab::Pole));
     });
+}
+
+/// PF5319: a 2 x 2 mark beside the tip, at x = 8 and at x = 4, its box (widened by the slab's
+/// reach 1.2) clear of it. The face's piece under the box stops short of the apex, so only its
+/// span of the meridian is offset: the inward offset's crossing of the axis and the outward
+/// offset's ball cap at the tip are never built. The slab is the piece moved along its normals
+/// from -0.2 to 1.0, its volume the integral over the piece of `(hi - lo) + (k1 + k2) (hi^2 -
+/// lo^2) / 2 + k1 k2 (hi^3 - lo^3) / 3` (k1, k2 the principal curvatures), by Gauss-Legendre
+/// over the box (40 and 80 points agree to 1e-13): 29.138174205116 at x = 8, 27.922684746928
+/// at x = 4. The pin (5f720d856c, `emboss_slab_under`) builds the first, 29.138140859, and
+/// refuses the second in its thicken. The tolerance: each offset is fitted within a
+/// ten-millionth of the body's size (about 6.4e-6), and each of the slab's two moved faces is
+/// under 50 mm^2. The Full check proves no defect; it leaves the moved faces' edges with the
+/// side walls undecided, as it does for a slab whose piece spans the whole meridian (no cut).
+#[test]
+fn a_mark_beside_a_domes_tip_has_its_slab() {
+    for (x, want) in [(8.0, 29.138_174_205_116), (4.0, 27.922_684_746_928)] {
+        run(|cx| {
+            let (body, face) = dome(cx);
+            let at = pick(&body, face, Point3::new(x, 0.0, 30.0));
+            let marks = [mark(x, 0.0, 2.0, 2.0, cx)];
+            let slab = slab_under(&body, face, at, &top(), &marks, -0.2, 1.0, cx)
+                .expect("an answer")
+                .expect("a slab");
+            let v = volume(
+                &slab,
+                RelAccuracy::new(1e-12).expect("an accuracy"),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .expect("its volume")
+            .value;
+            let aim = (40.0_f64 * 40.0 + 40.0 * 40.0 + 30.0 * 30.0).sqrt() * 1e-7;
+            assert!((v - want).abs() < 2.0 * 50.0 * aim, "x {x}: volume {v}");
+            let check = scx_check::check(&slab, cx, scx_check::Scope::Full).expect("a check");
+            assert!(check.list.is_empty(), "x {x}: {check:?}");
+        });
+    }
 }
