@@ -2820,11 +2820,11 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
 
 /// The samples of a side edge the search for its nearest approach to a rail starts from (the
 /// pin's `NEAREST_APPROACH_SAMPLES`, `blend_corner::end`).
-const NEAREST_APPROACH_SAMPLES: usize = 64;
+pub(crate) const NEAREST_APPROACH_SAMPLES: usize = 64;
 
 /// The golden-section steps that refine a nearest approach between two samples (the pin's
 /// `END_FACE_SOLVE_STEPS`).
-const NEAREST_APPROACH_STEPS: usize = 60;
+pub(crate) const NEAREST_APPROACH_STEPS: usize = 60;
 
 /// The cap of a run-out end at `v` on its one end face whose rail misses its side edge with
 /// the edge nearest the rail at the vertex itself (row PF4311): [`smooth_cap`], the smooth
