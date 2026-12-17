@@ -2097,8 +2097,10 @@ fn a_level_wall_moves_on_to_meet_a_slanted_cylinder() {
 /// PF5302, PF5242 (b): SolidCraft's `extend_both_trimmed_tops_of_a_three_face_corner` (#31079)
 /// from plain values: a floor in z = 0, a flat wall A on x = 0 and a spline wall B (a cubic
 /// from (0, 0) to (20, 0) bowing to y < 0, raised 10 straight up: a NURBS surface), meeting
-/// at the origin, everything cut by the plane through (0, 0, 8) with normal (0.2, 0.3, 1):
-/// the floor loses the corner past the line from (20, 40/3) to (10, 20), 400 - 100/3; A is
+/// at the origin, the floor's edge along B its foot, the cubic, everything cut by the plane through (0, 0, 8) with normal (0.2, 0.3, 1):
+/// the floor loses the corner past the line from (20, 40/3) to (10, 20), 400 - 100/3 and the
+/// 141/4 between the cubic and its chord (its Bézier points (0, 0) (7, -4) (14, -3) (20, 0));
+/// A is
 /// the trapezoid under the top from (0, 0, 8) to (0, 20, 2), 100; B's top is a curve inside
 /// its surface (B is trimmed within it). Both tops moved 5: A's top, falling 0.3 a unit,
 /// carries the seam (the z axis) up to 8 + 5√1.09; B's, all but level where it leaves the
@@ -2114,16 +2116,21 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     let rise = 5.0 * 1.09f64.sqrt();
-    let floor = plate(
+    let xy = [[0.0, 0.0], [7.0, -4.0], [14.0, -3.0], [20.0, 0.0]];
+    let q = |[x, y]: [f64; 2]| Point2::new(x, y);
+    let mut outline = vec![Segment::cubic(q(xy[0]), q(xy[1]), q(xy[2]), q(xy[3]))];
+    outline.extend(
         polygon(&[
-            [0.0, 0.0],
             [20.0, 0.0],
             [20.0, 40.0 / 3.0],
             [10.0, 20.0],
             [0.0, 20.0],
-        ]),
-        vec![],
+            [0.0, 0.0],
+        ])
+        .into_iter()
+        .take(4),
     );
+    let floor = plate(outline, vec![]);
     let fa = Frame::new(
         Point3::ORIGIN,
         Vec3::new(1.0, 0.0, 0.0),
@@ -2133,7 +2140,6 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
     let wall_a = polygon_in(&fa, &[[0.0, 0.0], [20.0, 0.0], [20.0, 2.0], [0.0, 8.0]]);
     let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-    let xy = [[0.0, 0.0], [7.0, -4.0], [14.0, -3.0], [20.0, 0.0]];
     let pts: Vec<[f64; 3]> = xy
         .iter()
         .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 10.0]])
@@ -2146,6 +2152,7 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
         .unwrap()
         .body;
     let cut = plane_through([0.0, 0.0, 8.0], [0.2, 0.3, 1.0]);
+    // B at u = 1/2, z = 1
     let wall_b = cut_by(&whole, &cut, [10.375, -2.625, 1.0]);
     let b = with_cx(|cx| {
         scx_stitch::stitch(&[&floor, &wall_a, &wall_b], scx_stitch::Want::Sheets, cx).unwrap()
@@ -2153,7 +2160,9 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
     .done
     .body;
     assert_eq!(b.faces().count(), 3);
-    let floor_area = 400.0 - 100.0 / 3.0;
+    let given = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(given.is_clean(), "{:?}", given.list);
+    let floor_area = 400.0 - 100.0 / 3.0 + 141.0 / 4.0;
     let a_top = edge_through(&b, [0.0, 10.0, 5.0]);
     let b_top = edge_between(&b, [0.0, 0.0, 8.0], [20.0, 0.0, 4.0]);
     let err = run(&b, &[a_top], 5.0, Continuation::Natural).unwrap_err();
