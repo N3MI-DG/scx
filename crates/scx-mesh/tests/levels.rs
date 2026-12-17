@@ -4,7 +4,9 @@
 // `indexed_facets_weld_in_corner_order`), with the level's error a certified bound; at
 // ba1011fe0d (#27399), `a_fan_of_gently_turning_triangles_has_one_normal_at_its_centre`,
 // `a_small_triangle_with_an_area_is_kept_when_smoothed`, `a_crease_stays_sharp_when_smoothed`
-// and `a_flat_top_with_rounding_noise_is_lit_exactly_along_its_axis`.
+// and `a_flat_top_with_rounding_noise_is_lit_exactly_along_its_axis`; from SolidCraft main
+// 22d4cd3e4c, `cad-geom` `simplify/tests.rs` (#32627),
+// `a_level_that_leaves_out_part_of_a_thin_plate_reports_the_part_left_out`.
 //! Display levels (row PT42a): a sphere comes down to each target, closed, with its volume
 //! and shape within the certified deviation each level states, which never falls as levels
 //! coarsen; a flat sheet keeps its outline at no deviation; a level not a fifth smaller
@@ -211,6 +213,128 @@ fn a_flat_sheet_keeps_its_outline_at_no_deviation() {
         (area - 72.0).abs() < 1e-9,
         "the sheet is still whole: {area}"
     );
+}
+
+/// A box with each face an `n` x `n` grid of quads, two triangles each, counter-clockwise
+/// seen from outside (the pin's `boxed` at `n` 1). Points come from an integer lattice, so
+/// faces meeting at an edge share its points exactly.
+fn boxed(size: Vec3, n: i32) -> Vec<[Point3; 3]> {
+    let corner = |c: i32| [c & 1, (c >> 1) & 1, (c >> 2) & 1].map(|b| b * n);
+    let at = |l: [i32; 3]| {
+        let n = f64::from(n);
+        p(
+            size.x * f64::from(l[0]) / n,
+            size.y * f64::from(l[1]) / n,
+            size.z * f64::from(l[2]) / n,
+        )
+    };
+    let faces = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let mut soup = Vec::new();
+    for [a, b, _, d] in faces {
+        let (a, b, d) = (corner(a), corner(b), corner(d));
+        // Along a-b by i and along a-d by j, one lattice step at a time.
+        let step = |k: usize, e: [i32; 3]| (e[k] - a[k]) / n;
+        let grid = |i: i32, j: i32| at([0, 1, 2].map(|k| a[k] + step(k, b) * i + step(k, d) * j));
+        for i in 0..n {
+            for j in 0..n {
+                let (q0, q1, q2, q3) = (
+                    grid(i, j),
+                    grid(i + 1, j),
+                    grid(i + 1, j + 1),
+                    grid(i, j + 1),
+                );
+                soup.push([q0, q1, q2]);
+                soup.push([q0, q2, q3]);
+            }
+        }
+    }
+    soup
+}
+
+/// The distance from `q` to the triangle `abc`: the nearest point by its Voronoi region
+/// (Ericson, Real-Time Collision Detection, 5.1.5).
+fn to_triangle(q: Point3, [a, b, c]: [Point3; 3]) -> f64 {
+    let (ab, ac, aq) = (b - a, c - a, q - a);
+    let (d1, d2) = (ab.dot(aq), ac.dot(aq));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return aq.length();
+    }
+    let bq = q - b;
+    let (d3, d4) = (ab.dot(bq), ac.dot(bq));
+    if d3 >= 0.0 && d4 <= d3 {
+        return bq.length();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return (q - (a + ab * (d1 / (d1 - d3)))).length();
+    }
+    let cq = q - c;
+    let (d5, d6) = (ab.dot(cq), ac.dot(cq));
+    if d6 >= 0.0 && d5 <= d6 {
+        return cq.length();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return (q - (a + ac * (d2 / (d2 - d6)))).length();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (q - (b + (c - b) * w)).length();
+    }
+    let denom = 1.0 / (va + vb + vc);
+    (q - (a + ab * (vb * denom) + ac * (vc * denom))).length()
+}
+
+/// SolidCraft's `simplify::tests::a_level_that_leaves_out_part_of_a_thin_plate_reports_the_part_left_out`
+/// (#32627, the pin at 22d4cd3e4c): a level of a thin plate 1200 x 3 x 2400 that keeps only part
+/// of its large faces stays within the plate, so measured only from the level its error would
+/// be the thickness. Every vertex and triangle centre of the plate lies within the level's
+/// deviation of it: scx's deviation is the two-sided Hausdorff bound, so it counts what the
+/// level leaves out, as the pin's fix now does.
+#[test]
+fn a_level_that_leaves_out_part_of_a_thin_plate_reports_the_part_left_out() {
+    let soup = boxed(Vec3::new(1200.0, 3.0, 2400.0), 6);
+    let m = mesh(&soup);
+    let made = run(&m, &[soup.len() / 4]);
+    assert!(!made.is_empty(), "the plate simplifies towards a quarter");
+    for l in &made {
+        let dev = l.deviation.expect("proven").mm();
+        let pos = l.mesh.positions();
+        let tris: Vec<[Point3; 3]> = l
+            .mesh
+            .triangles()
+            .iter()
+            .map(|t| t.map(|v| pos[v.index()]))
+            .collect();
+        let to_level = |q: Point3| {
+            tris.iter()
+                .map(|&t| to_triangle(q, t))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let centres = soup
+            .iter()
+            .map(|&[a, b, c]| a + ((b - a) + (c - a)) * (1.0 / 3.0));
+        let worst = soup
+            .iter()
+            .flatten()
+            .copied()
+            .chain(centres)
+            .map(to_level)
+            .fold(0.0, f64::max);
+        assert!(
+            worst <= dev + 1e-9,
+            "{} triangles leave the plate up to {worst} mm away, but report {dev}",
+            tris.len()
+        );
+    }
 }
 
 #[test]

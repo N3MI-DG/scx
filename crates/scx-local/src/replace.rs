@@ -1269,6 +1269,7 @@ fn replace_core(
         open: known.open.clone(),
         inverts: known.inverts,
         cut: BTreeSet::new(),
+        distances: crate::delete::Distances::Automatic,
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -2163,6 +2164,9 @@ pub(crate) struct Work<'a, 'b> {
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
+    /// The extension distances a deletion's extended closure tries
+    /// ([`crate::delete::Distances`]).
+    pub(crate) distances: crate::delete::Distances,
     /// The certified fit accuracies of the new surfaces that are fitted nets ([`Known`]).
     pub(crate) fits: BTreeMap<FaceId, Accuracy>,
     /// The definitions some new surfaces' nets follow ([`Known`]), asked first for a
@@ -5955,6 +5959,7 @@ mod reach_extent_tests {
             open: BTreeSet::new(),
             inverts: false,
             cut: BTreeSet::new(),
+            distances: crate::delete::Distances::Automatic,
         };
         let corners = work.work_box(&BTreeSet::new()).unwrap();
         let grown = work.face_extent(f, &s, &corners).unwrap();

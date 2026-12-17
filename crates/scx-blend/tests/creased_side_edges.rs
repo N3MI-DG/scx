@@ -711,17 +711,18 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
         // Full undecided where main is clean
         (0.3, 2, 1e-3, 0.34, true, 5.0, true, true, true),
         (0.3, 2, 1e-3, 0.49, false, 5.0, false, true, true),
-        // refused (SsiPair) where main is clean
+        // refused (SsiPair) where main is clean; drawn back, r.3 n3 is left Full undecided
+        // on one pair of neighbouring tori the check decides by their order (row PF5059)
         (0.3, 3, 1e-4, 0.3, true, 5.0, false, true, false),
-        (0.3, 5, 1e-3, 0.3, false, 5.0, false, true, false),
-        (0.3, 2, 3e-2, 0.34, false, 5.0, true, true, false),
+        (0.3, 5, 1e-3, 0.3, false, 5.0, false, true, true),
+        (0.3, 2, 3e-2, 0.34, false, 5.0, true, true, true),
         // built with Full undecided where main refuses (refused `SsiPair` before the general
         // intersector searched undecided pairs; now built at the closed form with the check's
         // crossing of one wall pair `Unresolved`)
         (0.3, 2, 9e-2, 0.49, false, 50.0, false, false, true),
         // refused (SsiPair) or Full undecided where main is clean, under a split by the count
         (1.0, 2, 3e-5, 0.3, false, 5.0, false, true, true),
-        (1.0, 2, 1e-4, 0.3, true, 5.0, false, true, false),
+        (1.0, 2, 1e-4, 0.3, true, 5.0, false, true, true),
     ];
     for (r, n, s, k, alt, big, convex, built, both) in cases {
         let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
@@ -741,8 +742,10 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
             });
         }
         // drawn the other way the chain runs from the last wall back to the line, and each
-        // Join across a side edge is the other link's section (row PF4846); the cases not
-        // marked `both` are left Full undecided or refused that way (row PF4846's follow-up)
+        // Join across a side edge is the other link's section (row PF4846); that link's wall
+        // rail meets the side edge at the vertex, a tie its march reads either way, and ends
+        // on the Join all the same (row PF4916: it left the wall, and the rounds of r.3 n5,
+        // r.3 n2 s.03 and r1 n2 were left Full undecided or refused)
         for back in [false, true].into_iter().filter(|&b| !b || both) {
             let (part, edges) = plate_drawn(&segs, 2.0 * r + 1.0, back);
             let what =

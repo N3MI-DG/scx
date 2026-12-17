@@ -86,7 +86,7 @@ use scx_surface::{BlendSurface, Definition, Surface};
 use scx_num::cert::Owed;
 use scx_nurbs_surface::NurbsSurface;
 
-use crate::delete::{Deleted, delete_faces};
+use crate::delete::Deleted;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::absent;
@@ -411,7 +411,7 @@ pub fn remove(
         .flat_map(|c| c.faces.iter().copied())
         .collect();
     let faces: Vec<FaceId> = faces.into_iter().collect();
-    delete_faces(body, &faces, cx)
+    crate::delete::delete_once(body, &faces, cx)
 }
 
 /// One face read on its own.

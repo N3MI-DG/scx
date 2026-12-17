@@ -1,0 +1,62 @@
+// Written for solidcorex. Apache-2.0.
+//! Where each face was made on its surface ([`MadeOver`], row PF4971), kept at a draft's
+//! finish.
+//!
+//! The pin's analytic surfaces carry a domain: the box of the face they were created for (a
+//! block's side), which stays as the face is cut down (its edges rounded), and its extension
+//! grows from it (`SmFeatureExecutive::ExtSurfaceRebuild`, `extended_sides` over every side).
+//! scx's analytic surfaces have none, so the face keeps it: a face the draft started with and
+//! wrote, still on the same analytic surface, keeps the box it already kept, or else takes
+//! its region before the write ([`FaceRecord::uv_extent`] of the record as it was); each
+//! piece of its split on that surface likewise (the pin's pieces share the surface). A face
+//! the draft made keeps none until a later draft writes it.
+
+use std::sync::Arc;
+
+use scx_surface::Surface;
+
+use crate::changes::Changes;
+use crate::id::FaceId;
+use crate::record::{FaceRecord, MadeOver};
+use crate::tables::Tables;
+
+/// Keeps each written face's [`MadeOver`] in `t` (module docs): `written` holds the records
+/// as they were of the faces the draft started with and wrote, `changes` the draft's splits.
+pub(crate) fn carry(t: &mut Tables, written: &[(FaceId, Arc<FaceRecord>)], changes: &Changes) {
+    for (id, old) in written {
+        if !analytic(&old.surface) {
+            continue;
+        }
+        // The box, found once for the face and its pieces.
+        let mut uv = None;
+        let pieces = changes.faces.split_of(*id).map(|s| s.pieces.as_slice());
+        for &f in core::iter::once(id).chain(pieces.into_iter().flatten()) {
+            let Some(rec) = t.faces.get_mut(f) else {
+                continue;
+            };
+            if rec.surface != old.surface || rec.made_box().is_some() {
+                continue;
+            }
+            if uv.is_none() {
+                uv = old.made_box().or_else(|| old.uv_extent());
+            }
+            let Some(uv) = uv else {
+                break;
+            };
+            let surface = rec.surface.clone();
+            Arc::make_mut(rec).made_over = Some(Arc::new(MadeOver::new(surface, uv)));
+        }
+    }
+}
+
+/// A plane, cylinder, cone, sphere or torus: the kinds whose extension grows from a box.
+const fn analytic(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    )
+}

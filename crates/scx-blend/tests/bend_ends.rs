@@ -202,6 +202,18 @@ fn on_surfaces(b: &Brep) -> usize {
 fn judge(
     name: &str,
     body: &Brep,
+    at: (Point3, Section, f64),
+    expected: (usize, usize, usize),
+    off: f64,
+    marched: usize,
+) {
+    judge_with(name, (body, mass(body)), at, expected, off, marched);
+}
+
+/// [`judge`] of a body whose volume `v` the caller has read once for many blends of it.
+fn judge_with(
+    name: &str,
+    (body, v): (&Brep, f64),
     (at, section, d): (Point3, Section, f64),
     expected: (usize, usize, usize),
     off: f64,
@@ -209,13 +221,25 @@ fn judge(
 ) {
     let out = blend(body, at, section, d).unwrap().done.body;
     let name = format!("{name} {section:?} {d}");
-    judge_out(&name, body, &out, expected, off, marched);
+    judge_out_with(&name, v, &out, expected, off, marched);
 }
 
 /// [`judge`] of a body already blended.
 fn judge_out(
     name: &str,
     body: &Brep,
+    out: &Brep,
+    expected: (usize, usize, usize),
+    off: f64,
+    marched: usize,
+) {
+    judge_out_with(name, mass(body), out, expected, off, marched);
+}
+
+/// [`judge_out`] with the body's volume `v` read by the caller.
+fn judge_out_with(
+    name: &str,
+    v: f64,
     out: &Brep,
     expected: (usize, usize, usize),
     off: f64,
@@ -242,7 +266,7 @@ fn judge_out(
     assert!(owed.is_empty(), "{name}: {owed:?}");
     assert_eq!(on_surfaces(out), marched, "{name}");
     assert_eq!(counts(out), expected, "{name}");
-    let (v, got) = (mass(body), mass(out));
+    let got = mass(out);
     assert!(
         (v - got - off).abs() < 1e-10 * v,
         "{name}: {got}, {v} - {off}"
@@ -560,10 +584,11 @@ fn an_end_arc_alone_is_capped_where_it_runs_on_into_the_rims() {
         for m in places() {
             let body = rel::moved(&part, &m).unwrap();
             let name = format!("{name} {}", m.name);
+            let v = mass(&body);
             for k in KINDS {
                 for d in [0.1, 1.0, 3.0, 9.0] {
                     let off = swept(k, d, (R, true), PI);
-                    judge(&name, &body, (m.point(at), k, d), expected, off, 0);
+                    judge_with(&name, (&body, v), (m.point(at), k, d), expected, off, 0);
                 }
             }
         }

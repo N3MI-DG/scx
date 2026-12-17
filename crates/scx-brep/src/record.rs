@@ -26,6 +26,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -99,8 +100,9 @@ impl FaceSide {
     pub const BOTH: [Self; 2] = [Self::Front, Self::Back];
 }
 
-/// A face: its surface, the shell on each side, and its loops.
-#[derive(Debug, Clone, PartialEq)]
+/// A face: its surface, the shell on each side, and its loops. Two records are equal on
+/// those: where the face was made ([`MadeOver`]) is its history, as its cells are caches.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct FaceRecord {
     /// The surface, by value; its sense fixes the natural normal.
@@ -109,7 +111,16 @@ pub struct FaceRecord {
     pub sides: [ShellId; 2],
     /// The loops: the outer loop first, when the face has one.
     pub loops: Vec<LoopRecord>,
+    /// Where the face was made on its surface, kept as it is cut down ([`MadeOver`]); `None`
+    /// for a face never written since it was made. Read through [`FaceRecord::made_box`].
+    pub made_over: Option<Arc<MadeOver>>,
     pub(crate) cells: FaceCells,
+}
+
+impl PartialEq for FaceRecord {
+    fn eq(&self, other: &Self) -> bool {
+        self.surface == other.surface && self.sides == other.sides && self.loops == other.loops
+    }
 }
 
 impl FaceRecord {
@@ -120,8 +131,19 @@ impl FaceRecord {
             surface,
             sides,
             loops,
+            made_over: None,
             cells: FaceCells::default(),
         }
+    }
+
+    /// The uv box the face was made over on its surface ([`MadeOver`]), where it is still
+    /// on that surface; `None` otherwise, or where none is kept.
+    #[must_use]
+    pub fn made_box(&self) -> Option<Extent2d> {
+        self.made_over
+            .as_deref()
+            .filter(|m| m.surface == self.surface)
+            .map(|m| m.uv)
     }
 
     /// The shell on `side`.
@@ -131,6 +153,33 @@ impl FaceRecord {
             FaceSide::Front => self.sides[0],
             FaceSide::Back => self.sides[1],
         }
+    }
+}
+
+/// The uv box a face was made over on an analytic surface, the surface with it: the pin's
+/// surface domain, the face its surface was created for (a block's side before its edges are
+/// rounded), which its extension grows from (`SmFeatureExecutive::ExtSurfaceRebuild`'s
+/// `extended_sides` over every side). A draft's finish keeps it on a face written while it
+/// stays on the same surface, and on each piece of its split ([`Draft::finish`]): the face's
+/// region before that first write, or the box it already kept. A transform maps it. It is
+/// the face's history, not its shape: no check, compare, cell or record file reads it; only a
+/// deletion's extended closure grows its rings from it (row PF4971).
+///
+/// [`Draft::finish`]: crate::Draft::finish
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct MadeOver {
+    /// The surface the box is on; the box is the face's only while the face is on it.
+    pub surface: Surface,
+    /// The box, in the surface's uv.
+    pub uv: Extent2d,
+}
+
+impl MadeOver {
+    /// The box `uv` on `surface`.
+    #[must_use]
+    pub const fn new(surface: Surface, uv: Extent2d) -> Self {
+        Self { surface, uv }
     }
 }
 

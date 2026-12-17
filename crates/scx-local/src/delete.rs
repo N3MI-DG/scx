@@ -434,6 +434,24 @@ pub fn delete_faces(
     delete_faces_within(body, faces, &BTreeMap::new(), cx)
 }
 
+/// [`delete_faces`] at the extended closure's automatic distance alone
+/// ([`Distances::Automatic`]): for the operations built on a deletion (a round junction's or a
+/// blend's removal, a pass, a draft's rim), whose pin routes do not retry shorter distances.
+pub(crate) fn delete_once(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    delete_by(
+        body,
+        faces,
+        &BTreeMap::new(),
+        true,
+        (Rebuild::Extend, &[]),
+        cx,
+    )
+}
+
 /// [`delete_faces`] with each face of `reach` grown at most that far (`PT39`, the pin's
 /// support extension distance): a ring's supports along their meridians from their rims
 /// ([`crate::reach`]'s module docs). A face not in `reach` grows without bound, and one the
@@ -450,7 +468,16 @@ pub fn delete_faces_within(
     reach: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_by(body, faces, reach, true, (Rebuild::Extend, &[]), cx)
+    delete_facing(
+        body,
+        faces,
+        reach,
+        true,
+        (Rebuild::Extend, &[]),
+        (Facing::Out, Distances::Shorter),
+        cx,
+    )
+    .map(|(done, _)| done)
 }
 
 /// [`delete_faces_within`] with the gap closed as `rebuild` says: each gap cycle holding an
@@ -465,7 +492,28 @@ pub(crate) fn delete_by(
     rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_facing(body, faces, reach, strict, rebuild, Facing::Out, cx).map(|(done, _)| done)
+    delete_facing(
+        body,
+        faces,
+        reach,
+        strict,
+        rebuild,
+        (Facing::Out, Distances::Automatic),
+        cx,
+    )
+    .map(|(done, _)| done)
+}
+
+/// The extension distances the extended closure tries ([`extended`]): the pin's Delete Face
+/// tries shorter ones where its own leaves the patch open (`heal_extending_curved`, with
+/// `remove_extending_neighbours_retrying`); its defeature (`remove_extending_neighbours`,
+/// the feature executive) takes its own alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Distances {
+    /// The automatic distance alone.
+    Automatic,
+    /// The automatic distance, then the shorter ones.
+    Shorter,
 }
 
 /// Which way the body a closure leaves may face.
@@ -488,7 +536,7 @@ pub(crate) fn delete_facing(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
-    facing: Facing,
+    facing: (Facing, Distances),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
     // the notes of the operations run inside the closures (the trims' sections and splits,
@@ -506,7 +554,7 @@ fn closed_facing(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     (rebuild, loops): (Rebuild, &[(EdgeId, Rebuild)]),
-    facing: Facing,
+    (facing, distances): (Facing, Distances),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
     for (&f, l) in reach {
@@ -563,7 +611,15 @@ fn closed_facing(
     // halves, meeting at its tips) pinch the gap there: each piece is taken off on its own, in
     // turn, as the pin's fillet removal takes its groups (`joined_groups`, `delete_group`).
     if let Some(groups) = pinched_groups(body, &gone)? {
-        return delete_groups(body, &groups, reach, strict, (rebuild, loops), facing, cx);
+        return delete_groups(
+            body,
+            &groups,
+            reach,
+            strict,
+            (rebuild, loops),
+            (facing, distances),
+            cx,
+        );
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget: Budget = cx.budget();
@@ -592,6 +648,7 @@ fn closed_facing(
         open: BTreeSet::new(),
         inverts: false,
         cut: BTreeSet::new(),
+        distances,
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
@@ -691,7 +748,7 @@ fn delete_groups(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
-    facing: Facing,
+    facing: (Facing, Distances),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
     let mut at = body.clone();
@@ -1306,12 +1363,17 @@ fn plan(
         let reached: Vec<Extent3d> = if split { zones.clone() } else { vec![hull] };
         if !near.is_empty() {
             let (carriers, every) = carriers(body, cycles, &faces, gone)?;
+            let on_gap: BTreeSet<VertexId> = cycles
+                .iter()
+                .flatten()
+                .flat_map(|b| [b.from, b.to])
+                .collect();
             let mut rest = near.as_slice();
             while let Some((at, r)) = patch_meets(
                 work,
                 rest,
                 &meets,
-                (&carriers, every),
+                (&carriers, every, &on_gap),
                 &gaps,
                 &zones,
                 added.fine.then_some(reached.as_slice()),
@@ -1650,7 +1712,7 @@ fn carriers(
 
 /// The first face of `near` the heal's extended surfaces meet inside the patch's reach, if any,
 /// with its place in `near`. Certificates only, from the face's own vertices and box: vertices strictly
-/// on both sides of a carrier, or one on it and inside the hull, mean the face meets the
+/// on both sides of a carrier, or one on it and inside the hull (not on the gap's loop), mean the face meets the
 /// patch; a face whose box lies strictly on the material side of a carrier, with every
 /// vertex there, is swallowed. A face with no certificate is left to the box test. Where the
 /// reach is a ring's pieces (`pieces`, [`ring_pieces`]), a face whose surface keeps out of
@@ -1662,7 +1724,7 @@ fn patch_meets(
     work: &Work<'_, '_>,
     near: &[FaceId],
     meets: &[FaceId],
-    (carriers, every): (&[Carrier], bool),
+    (carriers, every, on_gap): (&[Carrier], bool, &BTreeSet<VertexId>),
     gaps: &[Extent3d],
     zones: &[Extent3d],
     pieces: Option<&[Extent3d]>,
@@ -1681,10 +1743,14 @@ fn patch_meets(
         for c in carriers {
             let d: Vec<f64> = pts.iter().filter_map(|p| c.dist(*p)).collect();
             // A vertex the face shares with the carrier's own face, away from the gap, is
-            // where the two already meet ([`Carrier::kept`]), no certificate of the patch.
+            // where the two already meet ([`Carrier::kept`]), no certificate of the patch;
+            // nor is one on the gap's own loop, where the patch ends at the face (PF4971: the
+            // front of a block at the foot of its rounded upright, where the later round's
+            // corner patch closes to a point on the bottom round; the pin has no such test).
             let on_in_hull = ids.iter().zip(&pts).zip(&d).any(|((v, p), d)| {
                 d.abs() <= tol
                     && !c.kept.contains(v)
+                    && !on_gap.contains(v)
                     && gaps.iter().any(|g| held.contains(g, *p, 0.0))
             });
             let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);

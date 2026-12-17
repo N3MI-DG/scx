@@ -67,6 +67,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO_PARAM;
 use scx_num::tol::scaled_zero;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::bezier::product_matrix;
 use scx_nurbs::{KnotVector, MAX_DEGREE, NurbsCurve, NurbsError};
 
@@ -237,6 +238,19 @@ impl SideRows {
     /// [`LEAST_STEP_TRIES`] growths (two do).
     pub fn least_step(&self) -> Result<f64> {
         self.local.least_step()
+    }
+
+    /// Whether every row is straight (the pin's `Local::is_straight`, #30942): degree 1, and
+    /// its points on one line, each leg pointing the way of the whole row. A row of one leg
+    /// always is, even one shrunk to a point; a row that an extension already continued as
+    /// Ruled is too, its new leg on the old one's line up to rounding, which the tolerance (the
+    /// pin's 64 roundings of the row's largest coordinate) takes. A row that bends, or turns
+    /// back on its line, is not. A Tangent extension of straight rows is their Ruled one: the
+    /// mirror and the line are the same lines, and Ruled's form of them is not held back by
+    /// weights that grow along them.
+    #[must_use]
+    pub fn is_straight(&self) -> bool {
+        self.local.is_straight()
     }
 
     /// Whether Ruled has a form past the rows' reach ([`Self::ruled_product`]): the rows'
@@ -736,6 +750,39 @@ impl Local {
                 .iter()
                 .flatten()
                 .all(|x| x[3] > 0.0 && x[3].is_finite())
+    }
+
+    /// [`SideRows::is_straight`] (the pin's `Local::is_straight`, #30942).
+    fn is_straight(&self) -> bool {
+        let at = |x: &H| {
+            let w = if self.rational { x[3] } else { 1.0 };
+            Vec3::new(x[0] / w, x[1] / w, x[2] / w)
+        };
+        self.p == 1
+            && self.rows.iter().all(|row| {
+                if row.len() == 2 {
+                    return true;
+                }
+                let points: Vec<Vec3> = row.iter().map(at).collect();
+                let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                    return false;
+                };
+                let whole = last - first;
+                let size = points.iter().fold(0.0_f64, |m, x| {
+                    m.max(x.x.abs()).max(x.y.abs()).max(x.z.abs())
+                });
+                // the pin's tolerance: 64 roundings of the row's largest coordinate
+                let tol = 64.0 * f64::EPSILON * size;
+                whole.length() > tol
+                    && points
+                        .iter()
+                        .zip(points.iter().skip(1))
+                        .all(|(&from, &to)| {
+                            let run = to - from;
+                            run.dot(whole) > 0.0
+                                && run.cross(whole).length() <= tol * whole.length()
+                        })
+            })
     }
 
     /// [`SideRows::has_product_form`].
