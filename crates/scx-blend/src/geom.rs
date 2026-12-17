@@ -108,8 +108,8 @@ use scx_surface::blend::{
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Surface,
-    SurfaceError, SurfaceKind, pcurve_edge_gap, pcurve_of, pcurve_of_projection, pcurve_through,
-    spline_pcurve,
+    SurfaceError, SurfaceKind, knot_span_sample_params, pcurve_edge_gap, pcurve_of,
+    pcurve_of_projection, pcurve_through, spline_pcurve,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -3705,9 +3705,15 @@ impl Ctx<'_> {
         };
         let reach = traced + self.tol;
         let first = traced.max(self.tol);
-        // on a sampled net the rail's bound is owed, not proved (research 80 `SE1j`): its
-        // gap is read at stations, as the pin reads it, and no interval proof is paid
-        if sampled && let Some(gap) = sampled_gap(s.surface(), rail, curve, over, reach) {
+        // on a sampled net the rail's bound is owed, not proved (research 80 `SE1j`): under
+        // Sample its gap is read at stations, as the pin reads it, and no interval proof is
+        // paid; under Prove the gap is enclosed below, certified, whatever the net's basis
+        // (row PF5231: the stations read 4.6e-6 on a rail whose gap is 7.1e-4, past its
+        // recorded bound). The fork's two arms, one site.
+        if sampled
+            && !matches!(self.proofs, Proofs::Prove)
+            && let Some(gap) = sampled_gap(s.surface(), rail, curve, over, reach)
+        {
             return Ok((rail.clone(), false, Some(gap.max(first))));
         }
         // perf: a rail traced past the tolerance is asked against the tolerance first, so a
@@ -3722,6 +3728,14 @@ impl Ctx<'_> {
         };
         let got = match within(s.surface(), rail, curve, over, asks, budget, self.stop) {
             Ok((pc, gap)) => Ok((pc.clone(), gap)),
+            // the Prove arm on a sampled net: the traced rail is the pin's uv curve, and its
+            // gap past the reach is enclosed and recorded, certified (row PF5231: 7.12e-4
+            // against a reach of 7.05e-4 at a wall tip under a centre spine), the search
+            // carried on past the reach, not another route
+            Err(Off::Gap(_)) if sampled => {
+                enclosed(s.surface(), rail, curve, over, reach, budget, self.stop)
+                    .map(|gap| (rail.clone(), gap))
+            }
             Err(Off::Gap(_)) => {
                 let ask = Projected {
                     res: self.res,
@@ -7764,6 +7778,36 @@ fn projected(
     Ok((pc, gap))
 }
 
+/// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface` over `over`
+/// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`: the gap of a rail
+/// whose net is sampled, past the reach its trace gave it (row PF5231), recorded as it is.
+// perf: one certified gap search to a width of NEAR * reach, only where the rail's gap was
+// proved past its reach (row PF5231)
+fn enclosed(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Off> {
+    let aim = Aim::Width(scx_surface::NEAR * reach);
+    match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
+        Ok(b) if b.upper().is_finite() => Ok(b.upper()),
+        Ok(b) => Err(Off::Gap(Some(b.lower()))),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(Off::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(Off::Stopped),
+        Err(_) => Err(Off::Gap(None)),
+    }
+}
+
 /// [`projected`] for a corner's rib: the pcurve of `curve`'s projection onto `surface` and
 /// its certified gap, within `reach`.
 ///
@@ -7802,8 +7846,13 @@ pub(crate) fn dropped(
 const GAP_STATIONS: u32 = 64;
 
 /// The largest same-parameter distance between `pc` on `surface` and `curve`, read at
-/// [`GAP_STATIONS`] stations over `over` (the pin's sampled check, research 80 `SE1j`);
-/// `None` past `reach` or where a station cannot be read, so the caller proves or refuses.
+/// [`GAP_STATIONS`] even stations over `over` and at the ends and centre of every knot span of
+/// either curve there (the pin's sampled check, research 80 `SE1j`, read at the stations of
+/// its edge-face gap, [`knot_span_sample_params`]: row PF5231, where two traced Hermites
+/// bulge apart between nodes 3e-7 apart, their gap zero at the nodes); `None` past `reach` or
+/// where a station cannot be read, so the caller proves or refuses.
+// perf: one point pair per knot span half of the rail and its pcurve (row PF5231), besides
+// the even stations
 pub(crate) fn sampled_gap(
     surface: &Surface,
     pc: &Curve2,
@@ -7811,9 +7860,28 @@ pub(crate) fn sampled_gap(
     over: Extent1d,
     reach: f64,
 ) -> Option<f64> {
+    let knots: Vec<&[f64]> = [
+        match pc {
+            Curve2::Nurbs(n) => Some(n.knots()),
+            _ => None,
+        },
+        match curve {
+            Curve::Nurbs(n) => Some(n.knots()),
+            _ => None,
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let spans = if knots.is_empty() {
+        Vec::new()
+    } else {
+        knot_span_sample_params(&knots, &over)
+    };
+    let even = (0..=GAP_STATIONS)
+        .map(|i| over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS));
     let mut most = 0.0_f64;
-    for i in 0..=GAP_STATIONS {
-        let t = over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS);
+    for t in even.chain(spans) {
         let d = (surface.point(pc.point(t)) - curve.point(t)).length();
         if !d.is_finite() || d > reach {
             return None;
