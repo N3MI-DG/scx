@@ -108,7 +108,7 @@ use scx_surface::blend::{
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Surface,
-    SurfaceError, SurfaceKind, knot_span_sample_params, pcurve_edge_gap, pcurve_of,
+    SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap, pcurve_of,
     pcurve_of_projection, pcurve_through, spline_pcurve,
 };
 
@@ -3714,12 +3714,16 @@ impl Ctx<'_> {
         // Sample its gap is read at stations, as the pin reads it, and no interval proof is
         // paid; under Prove the gap is enclosed below, certified, whatever the net's basis
         // (row PF5231: the stations read 4.6e-6 on a rail whose gap is 7.1e-4, past its
-        // recorded bound). The fork's two arms, one site.
+        // recorded bound). The fork's two arms, one site. The Sample arm records the read
+        // with the pin's gain on a sampled gap ([`TOL_GAP_GAIN`], row PF5260): the largest
+        // station is at most the gap, so the read alone is a bound only where a station sits
+        // on the peak (dual-ellipse rails at a wall tip read 2.6348e-4 against a certified
+        // 2.6470e-4, and 4.0391e-4 at the enclosure's own lower end, undecided).
         if sampled
             && !matches!(self.proofs, Proofs::Prove)
             && let Some(gap) = sampled_gap(s.surface(), rail, curve, over, reach)
         {
-            return Ok((rail.clone(), false, Some(gap.max(first))));
+            return Ok((rail.clone(), false, Some((TOL_GAP_GAIN * gap).max(first))));
         }
         // perf: a rail traced past the tolerance is asked against the tolerance first, so a
         // rail that lies on its support within it records the tolerance, not the net's

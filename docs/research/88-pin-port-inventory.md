@@ -136507,3 +136507,35 @@ closure shared with the wall route's `meet_corners`).
   `extend_both_trimmed_tops_of_a_three_face_corner` from plain values: A 100 + 20 · 5√1.09, floor
   400 - 100/3 + 141/4 (its edge along the wall's cubic foot), the input Full clean, corner (0, 0, 8 + 5√1.09) past the spline wall's surface top, one pick refused as
   `PickAcross`).
+
+
+## PF5260 as built (2026-12-17, area-lobe-fit-1)
+
+SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-blend
+`tests/dual_ellipse_mitre.rs`), bottom loop rounded r 9.99 under Sample.
+
+- Truth: the mitred closed form (`want_turned`): 106434.479001. scx Sample 106434.479548; the pin
+  106435.217 is 0.74 over (docs/12 `mitre-at-a-turned-reflex-corner`; over at every radius tried,
+  0.043 at r 5). scx right, no volume change.
+- Cause of the Full finding: `Insert::rail_stands`' Sample arm read the tip rail's stand-off from
+  e1's wall at the pin's knot-span samples, 1.97e-5, and recorded it; the certified stand-off is
+  2.6153e-5 (a bulge narrower than a span), so the check found `EdgeOffFace` (lower 2.55e-5 past
+  1.97e-5). The pin's healing gain (1.1) on that read is still short (2.17e-5), so the sampled
+  arm is removed: the stand-off of a rail bounded past the zone is certified in every mode (one
+  behaviour; it was Prove's arm). Next, the wall rail's pcurve gap read at stations on a sampled net
+  (`on_support`'s Sample arm) recorded the largest station, 4.0391e-4, at the check's enclosure's
+  own lower end: `PcurveOffEdge` undecided `AtAllowance`. The Sample arm now records the read times
+  the pin's `tol_gap_gain` 1.1 (`scx_surface::TOL_GAP_GAIN`, shared with scx-import-sc's heal,
+  which had its own copy); the crossed ellipses' e24/e31 (2.6348e-4 read, 2.6470e-4 certified) are
+  covered too.
+- After (Sample, r 9.99): turned lobe Full lists only TrimShape/CurveShape on the bottom face's
+  rail at e1's tip (PF5247) and one SsiRefused Procedural pair (PF5248); crossed ellipses joined and
+  quarters Sample likewise (no rail findings; the test no longer tolerates them).
+- Prove r 9.99 on the turned lobe still refuses `BL16` (a rail leaves its face early): untouched.
+- Cost (instructions:u, test binary, blend only, Sample, one host): turned lobe r 9.99 11.36G ->
+  20.80G (+9.44G, +83%), all in the certified stand-off search of one rail (interval enclosure of
+  the NURBS wall); on_support's gain costs nothing. Pin op 72G (release, another host). Prove unchanged.
+- sampled: `Insert::rail_stands` (insert.rs) now certified only (the Sample arm owing
+  `EdgeFaceGap` removed); `on_support` (geom.rs) prove+sample, the Sample arm's value with the pin's
+  gain. retries: none. slow-downs: the +9.44G above, on rails whose use is bounded past the zone,
+  in Sample. pin-shape: none. forgone: none. splits: none added.

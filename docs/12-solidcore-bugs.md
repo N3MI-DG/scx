@@ -4476,3 +4476,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF5302.
 - Evidence: scx-surface `src/geodesic_offset.rs` (`fitted`); scx-local `tests/extend.rs` (`both_trimmed_tops_of_a_three_face_corner_meet`).
 - Seen: pin 5f720d856c (source, `fitted` and `gap_at_quarters`).
+
+### `mitre-at-a-turned-reflex-corner`
+
+**solidcore rounds a turned elliptic lobe's bottom loop (mitres at two reflex corners) 0.04 to 0.74 mm³ over the closed form, growing with the radius. scx builds it at the closed form.**
+
+- Input: SolidCraft user design dual_ellipses M2, turned lobe (rows PF5199, PF5260): ellipse e1 (semi-axes 20 along x, 40 along y) extruded 0..40; e2 (40 x 20, its 20 mm axis toward (0.465, 19.995), turned 1.33 deg), only its -x lobe outside e1, extruded 0..20 and joined. The bottom loop (three edges) rounded r, mitred at the two reflex corners near (-17.80, 18.22) and (-17.97, -17.56).
+- Truth: each wall's round is the ball rolled along that wall alone, the two meeting where they cross, so the section at height z = r (1 - cos phi) is e1's inner parallel region at d = r (1 - sin phi) together with the part of e2's outside it on the lobe's side; integrated (Gauss-Legendre, crossings by Newton; the same to 1e-6 at 60 to 240 nodes, and the body's volume at r = 0): r 5 109689.220919, 8 107972.835499, 9 107238.525416, 9.6 106760.273462, 9.9 106510.699556, 9.99 106434.479001.
+- solidcore (pin 5f720d856c, kernel-solidcore `fillet_removing` Mitre on the same body, its base volume equal to the closed form): 109689.264, 107973.129, 107239.003, 106760.899, 106511.410, 106435.217: over by 0.043, 0.293, 0.478, 0.625, 0.711, 0.738. On the crossed ellipses (the same walls untwisted, every reflex corner symmetric) it builds at the closed form to 1e-3; the cause is not traced (likely its mitre at a corner whose two walls are not mirror images).
+- scx: Sample r 9.99 106434.479548 (5.5e-4 from the truth, inside the zone's reach over the boundary); r 10 refuses naming 9.99 (PF5199). Prove r 9.99 refuses (`BL16`).
+- Row: none (scx right).
+- Evidence: scx-blend `tests/dual_ellipse_mitre.rs` (`the_turned_lobe_round_closed_form_holds`, `turned_lobe_round_at_9_99_records_its_rails`); picture coord PF5260 turned-lobe-volume.
+- Seen: pin 5f720d856c.

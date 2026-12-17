@@ -73,7 +73,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{
-    Aim, Bracket, GapError, Short, Surface, SurfaceError, curve_surface_gap_then, pcurve_edge_gap,
+    Aim, Bracket, GapError, Short, Surface, SurfaceError, TOL_GAP_GAIN, curve_surface_gap_then,
+    pcurve_edge_gap,
 };
 
 use crate::open::{Trust, measured};
@@ -1060,11 +1061,6 @@ fn raise_off_surface(
         }
     }
 }
-
-/// The pin healer's gain on a measured gap (`TOL_GAP_GAIN` in its `geom/tol.rs`): an edge's
-/// tolerance from its edge/face gap `g` is `1.1 g - tau_0` (`calc_gap_zone_tol`, its validity
-/// doc 5.2: Edge test 13 solved for the edge's tolerance with a 10% margin).
-const TOL_GAP_GAIN: f64 = 1.1;
 
 /// The accuracy a heal restates the kept edge `e` to (PF2240): where its curve's certified
 /// distance from `surface` ([`curve_surface_gap`](scx_surface::curve_surface_gap), the gap
