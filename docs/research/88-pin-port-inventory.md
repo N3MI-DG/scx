@@ -137055,3 +137055,41 @@ PF5396.
   own degree for `create_coons_srf` on non-rational sides first.
 - sampled: none new. retries: none. slow-downs: carried from PF5127 (op 3.7x main, see above).
   pin-shape: none.
+
+## PF5207 as built (12-17, corner-patch-9): the pin's field fit for the 3x2 corner's fill
+
+- Ported logic-level into `mixed::concave_nxn` (the 3x2 corner's `pin_fill`, `FieldFit::PinKnots`):
+  - `approximate_tangent_field` + `field_span_accuracy` -> `fit_field` + `span_passes`: one cubic
+    Hermite piece per knot span of the side, halved at its middle until the field at a quarter, a half
+    and three quarters of the span lies within the tolerance of the piece's nearest point
+    (`match_parameterization` off); the pin's floors (`EFF_ZERO`, interval / 1500) and its cap of 8192
+    halvings. The field's derivative is exact (`TangentField::jet`), where the pin differences at 1e-8.
+    `flush_crv`'s analytic arc is not ported (it would make the field rational, which
+    `sm_CreateCoonsSrf` refuses).
+  - `tangent_field_curve` -> `pin_fill` + `knots`: the breaks are the union of the side's and its
+    opposite side's breaks (the pin's `unique_knots` after `make_curves_compatible` joins the pair); the
+    tolerance is the corner's tangency tolerance in radians (`chain::TANGENCY_TOL`, the pin's 10-degree
+    default), read as a distance between field vectors, as the pin reads it.
+  - `match_cross_derivative` -> `match_cross_derivative`: a field end that misses its neighbour's
+    derivative by more than `SM_ZONE_TOL_3D` x the sides' box is rescaled by the linear function of the
+    magnitude ratios at the control points' Greville abscissae. On scx's construction the fields' ends are
+    the neighbours' derivatives, so it does not fire on the cases; it is kept as the pin's step.
+  - The degree stays the pin's bicubic (the degree-0 weight of a one-weight side, carried from
+    corner-patch-8-bicubic).
+- The Homogeneous Mixed fills (concave and convex NxN, `FIELD_PIECES` = 4) and the circle-among-Gn
+  corner (`law_coons`, 8 pieces) keep even pieces: their sides are exact rational curves, not the pin's
+  approximations, so the pin's knots do not exist there (`FieldFit::Even`).
+- rig_1207 (call 3 on `b12`), F10 against the R2 cylinder F7 within 1 mm of the old refusal point,
+  2000 x 2000 samples of F10's domain, signed distance to the cylinder (negative inside):
+  main 1eaff5c795 -8.25e-5 at uv (0.0405, 0.9145); corner-patch-8-bicubic -8.70e-6 at (0.0305, 0.957);
+  this slice -6.9e-7 at (0, 0.72), on the side itself, within the side fit's 2.5e-6. The patch no longer
+  enters the cylinder past its side's approximation.
+- `corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` passes at every radius with its
+  existing slack (not widened). `pocket_floor_corners_are_refined_one_knot_at_a_time` 11.9 s release
+  (corner-patch-7's bicubic try: 10.4 s; corner-patch-7 without it: 120.7 s).
+- Tests: `the_pin_s_field_fit_keeps_the_side_s_knots_and_halves_to_its_tolerance`,
+  `a_field_missing_its_neighbours_derivatives_is_rescaled_to_them` (unit, concave_nxn).
+- sampled: none new (the patch stays `Owed::MixedCorner`). retries: none (the halving is the pin's
+  adaptive subdivision by a stated bound). slow-downs: the op was not measured with pin-cost; the pocket
+  test is 11.9 s against main's 0.7 s (carried from PF5127, the Full check over the corner nets).
+  pin-shape: none.
