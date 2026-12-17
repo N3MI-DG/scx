@@ -17,6 +17,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -276,8 +277,17 @@ fn planned_at(body: &Brep, ask: &BlendAsk, tolerance: Length) -> Plan {
 }
 
 fn inserted(body: &Brep, ask: &BlendAsk) -> Result<Brep, InsertError> {
+    inserted_under(body, ask, Proofs::Prove)
+}
+
+/// [`inserted`] under `proofs`.
+fn inserted_under(body: &Brep, ask: &BlendAsk, proofs: Proofs) -> Result<Brep, InsertError> {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let out = blend(body, core::slice::from_ref(ask), &mut cx)?.done.body;
     let class = scx_check::check(&out, &mut cx, scx_check::Scope::Import)
@@ -578,7 +588,7 @@ fn a_smooth_crossing_onto_the_next_links_face_meets_at_its_section() {
 /// count). The branch itself, a turn proved to step past its cut taking an unsettled run
 /// (row `PF528`), is not reached by this family.
 #[test]
-#[ignore = "PF5145: lean -5 refuses at insert, Rib at vertex 13"]
+#[ignore = "PF5145: lean -5 under Prove: the round's certified leave reads no seam crossing in its bracket (its foot past it on the top plane), so Rib at vertex 13 at insert; Sample builds it"]
 fn a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled() {
     for lean in [1.5, 3.0, 5.0, -1.5, -3.0, -5.0] {
         let body = leaning(lean);
@@ -608,21 +618,25 @@ fn a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled() {
 ///
 /// The built body has its vertex there, within the approximation tolerance its rails are
 /// traced to, is a Full-clean solid, and keeps the 10 faces, every run settled, at every lean
-/// that builds (lean -5 is open: [`a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled`]).
+/// under Sample (SolidCraft's default) and at every lean but -5 under Prove (open:
+/// [`a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled`]).
 #[test]
 fn a_leaning_walls_rails_meet_on_the_seam_where_one_crosses() {
     let (d, r) = (1.0, 3.0);
-    for lean in [1.5, 3.0, 5.0, -1.5, -3.0] {
+    let sampled = [1.5, 3.0, 5.0, -1.5, -3.0, -5.0].map(|l| (l, Proofs::Sample));
+    let proved = [1.5, 3.0, 5.0, -1.5, -3.0].map(|l| (l, Proofs::Prove));
+    for (lean, proofs) in proved.into_iter().chain(sampled) {
         let body = leaning(lean);
         let ask = front(&body, &[0, 1, 2]);
         assert!(unsettled(&planned(&body, &ask)).is_empty(), "{lean}");
-        let out = inserted(&body, &ask).unwrap_or_else(|e| panic!("{lean}: {e:?}"));
+        let out = inserted_under(&body, &ask, proofs)
+            .unwrap_or_else(|e| panic!("{lean} {proofs:?}: {e:?}"));
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
-        assert!(found.is_clean(), "{lean}: {found:?}");
-        assert_eq!(out.faces().count(), 10, "{lean}");
+        assert!(found.is_clean(), "{lean} {proofs:?}: {found:?}");
+        assert_eq!(out.faces().count(), 10, "{lean} {proofs:?}");
         let s = lean / 10.0;
         let meet = match LEANING_OUT_MEET
             .iter()
@@ -637,7 +651,7 @@ fn a_leaning_walls_rails_meet_on_the_seam_where_one_crosses() {
             .fold(f64::INFINITY, f64::min);
         assert!(
             near <= tol,
-            "{lean}: nearest vertex {near} from {meet:?}, over {tol}"
+            "{lean} {proofs:?}: nearest vertex {near} from {meet:?}, over {tol}"
         );
     }
 }
