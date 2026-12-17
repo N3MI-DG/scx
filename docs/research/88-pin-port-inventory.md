@@ -135152,23 +135152,27 @@ Full check stayed undecided, FacesCross AtAllowance on (3, 9) with the bound the
   asserted inside `[start, start + period)`), plus domains a rounding past the foot on either side.
 - sampled: none. retries: none.
 
-## PF5179 as built (12-17, area-extend-upto-3): the imprint keeps a slit
+## PF5179 as built (12-17, area-extend-upto-3): faces_met_first reads a slit
 
 - Cause: scx's stage-5 trace dropped every cut with an end no other half-edge reaches, so a sheet
   that ends inside the extension (a wall over half the edge) placed nothing and `faces_met_first`
   met no face. The pin's imprint (SMLib `BooleanOperation::Imprint`, read by `boolean::imprint_edges`,
   solidcore#3563) places that section as an edge inside the face.
-- Built: stage 5 takes `Dangling` (`Dropped` for booleans, `split_faces`, `imprint_curves`; `Slits`
-  for the public `imprint`): on the target's faces a dangling cut is kept and the walk turns back at
-  its free end (`next`/`fan_next` take the twin only when it is the only half-edge there), so the loop
-  runs out along the slit and back; a cut inside the face alone is a loop of its own (`is_slit`). The
-  pin's two flags over one imprint are `stop::Changed`: `FaceCut` (face count moved: `imprint`) for
-  `stop_at_bodies` and `stop_extension`, `Edges` (anything placed: `imprint_edges`) for
-  `faces_met_first`. A slit alone therefore stops nothing, as on the pin.
-- Pin functions: `boolean::imprint_edges` (replaced, now with slits), `stop::imprinted_by` (flags).
-- Tests: scx-boolean `imprint::a_wall_ending_inside_a_face_imprints_a_slit` (closed form: one face,
-  area 100, slit length 4, counts, Full clean; attached and floating); scx-local
-  `sc_b23_extend::extends_up_to_a_wall_over_half_the_edge` un-ignored; the pin's
+- Built: stage 5 takes `Dangling`. `imprint_op::imprint_with_slits` (crate-internal, `Slits`) keeps a
+  dangling cut on the target's faces: the walk turns back at its free end (`next`/`fan_next` take the
+  twin only when it is the only half-edge there), so the loop runs out along the slit and back; a cut
+  wholly inside a face is a loop of its own (`is_slit`). Only `stop::faces_met_first` uses it (it reads
+  the sections and returns faces, no body). The public `imprint`, booleans, `split_faces`,
+  `imprint_curves` and `stop_extension`/`stop_at_bodies` keep `Dropped`, unchanged.
+- Why not the public imprint (decision, 12-17): a face holding a slit is no valid body (`PF3668`,
+  `Finding::Slit` under Full); the pin's imprint returns such bodies. Keeping it public would hand
+  invalid bodies to `project_trim` and users. The pin's `imprint` flag (face cuts only) is what
+  `stop_extension` reads, so dropping the slit there matches the pin's answers.
+- Pin functions: `boolean::imprint_edges` (now with its slits, internal), `stop::imprinted_by`.
+- Tests: scx-boolean unit `tests::imprint::a_wall_ending_inside_a_face_imprints_a_slit` (closed form:
+  one face, area 100, slit length 4, counts, loop uses; Full finds the slit only; attached and
+  floating); scx-boolean `imprint::a_wall_ending_inside_a_face_leaves_no_slit` (public imprint, Full
+  clean); scx-local `sc_b23_extend::extends_up_to_a_wall_over_half_the_edge` un-ignored; the pin's
   `a_sheet_ending_inside_the_extension_is_met_first` ported.
-- sampled: none new (faces_met_first's ExtensionSide unchanged). retries: none. slow-downs: a target
-  face a sheet ends inside is now traced (one walk) where it was left whole; not measured.
+- sampled: none new. retries: none. slow-downs: none added (the same trace; dangling cuts are no
+  longer pruned on the internal path only); not measured.

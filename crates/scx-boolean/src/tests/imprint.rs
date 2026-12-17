@@ -474,3 +474,105 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
     assert_eq!(owing(false), 0);
     assert_eq!(owing(true), 1);
 }
+
+/// The face of the block `[lo, hi]` square to x (`axis` 0) or z (2) at `at`, alone.
+fn sheet_of(lo: [f64; 3], hi: [f64; 3], axis: usize, at: f64) -> Brep {
+    let doc = Document::default();
+    let b = cuboid(lo, hi, doc);
+    let keep = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+                [o.x, o.y, o.z][axis] == at && [n.x, n.y, n.z][axis].abs() == 1.0
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let gone: Vec<_> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| f != keep)
+        .collect();
+    b.without_faces(&gone, &doc).unwrap()
+}
+
+/// PF5179 (the pin's imprint, solidcore#3563's `imprint_edges`): a wall that ends inside the
+/// square 0..10 x 0..10 at z = 0 leaves a slit there, not a cut. The wall x = 5, y -1..4
+/// crosses the square's edge y = 0 and ends inside at (5, 4): one face still (area 100), its
+/// loop out along the slit and back (the edge y = 0 split at x = 5, the slit of length 4 used
+/// both ways: 7 uses), 6 vertices, 6 edges. The wall x = 5, y 2..6 lies wholly inside: the slit
+/// (5, 2)..(5, 6) is a loop of 2 uses of its own, 6 vertices, 5 edges. The full check finds the
+/// slit and nothing else (`PF3668`: no valid body holds one; this imprint is only read).
+#[test]
+fn a_wall_ending_inside_a_face_imprints_a_slit() {
+    let square = sheet_of([0.0, 0.0, -1.0], [10.0, 10.0, 0.0], 2, 0.0);
+    let doc = Document::default();
+    let settings = scx_brep::op::Settings::new();
+    let stop = Stop::new();
+    for (wall, counts, mut loops) in [
+        (
+            sheet_of([5.0, -1.0, -1.0], [6.0, 4.0, 1.0], 0, 5.0),
+            (6, 6),
+            vec![7],
+        ),
+        (
+            sheet_of([5.0, 2.0, -1.0], [6.0, 6.0, 1.0], 0, 5.0),
+            (6, 5),
+            vec![2, 4],
+        ),
+    ] {
+        let mut scratch = Scratch::new();
+        let mut cx =
+            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let done = crate::imprint_op::imprint_with_slits(&square, &wall, &mut cx).unwrap();
+        let b = &done.body;
+        assert!(!done.changes.is_empty());
+        assert_eq!(
+            (b.vertices().len(), b.edges().len(), b.faces().len()),
+            (counts.0, counts.1, 1)
+        );
+        let face = b.faces().next().unwrap();
+        let mut uses: Vec<usize> = face.loops().map(|l| l.uses().count()).collect();
+        uses.sort_unstable();
+        loops.sort_unstable();
+        assert_eq!(uses, loops);
+        let area = scx_mass::face_area(
+            face,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!((area - 100.0).abs() < 1e-7, "{area}");
+        let twice: Vec<_> = b
+            .edges()
+            .filter(|e| {
+                let f: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                f.len() == 2 && f[0] == f[1]
+            })
+            .collect();
+        assert_eq!(twice.len(), 1);
+        let (p, q) = (twice[0].start().point(), twice[0].end().point());
+        assert!(((q - p).length() - 4.0).abs() < 1e-12, "{p:?} {q:?}");
+        assert!(
+            [p, q]
+                .iter()
+                .all(|v| (v.x - 5.0).abs() < 1e-12 && v.z.abs() < 1e-12)
+        );
+        let r = scx_check::check(
+            b,
+            &mut scx_brep::op::PlainCx::new().cx(&doc),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        assert!(r.undecided.is_empty(), "{r:?}");
+        assert!(
+            matches!(r.list.as_slice(), [scx_check::Finding::Slit { edge, .. }] if *edge == twice[0].id()),
+            "{r:?}"
+        );
+    }
+}

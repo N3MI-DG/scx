@@ -23,9 +23,10 @@ use crate::imprint::{Dangling, Imprint as Stage5, imprint as stage5};
 pub enum Imprint {
     /// Only where the tool's surfaces cross the target's: each transversal section is a new
     /// edge, and the target's edges are cut where the tool's vertices and faces meet them.
-    /// A section that ends inside a target face (a sheet tool that stops there) is kept as a
-    /// slit: the face's loop runs out along it and back, and the face is not split (the
-    /// pin's imprint, PF5179).
+    /// A section that ends inside a target face (a sheet tool that stops there) cuts nothing
+    /// and is not placed: a face holding it would be a slit, which no valid body holds
+    /// (`PF3668`); [`imprint_with_slits`] keeps it for a caller that only reads where the
+    /// tool meets the target.
     /// A tool edge that runs along a target face, and the outline of a tool face lying on
     /// one, cut nothing.
     Edges,
@@ -54,6 +55,37 @@ pub fn imprint(
     what: Imprint,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    imprinted(target, tool, what, Dangling::Dropped, cx)
+}
+
+/// [`imprint`] with [`Imprint::Edges`], a section that ends inside a target face kept as a
+/// slit (PF5179): the face's loop runs out along it and back, and the face is not split; a
+/// section wholly inside a face is a loop of its own. The pin's imprint places such an edge
+/// (SMLib's imprint, read by the pin's `boolean::imprint_edges`, solidcore#3563), so a sheet
+/// that ends inside an extension is seen where it meets it ([`crate::stop::faces_met_first`]).
+/// The result is no valid body where it holds a slit (`scx_check`'s `Finding::Slit`,
+/// `PF3668`): it is for reading where the tool meets the target, never returned by an
+/// operation as its result.
+///
+/// # Errors
+///
+/// As [`imprint`].
+pub(crate) fn imprint_with_slits(
+    target: &Brep,
+    tool: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    imprinted(target, tool, Imprint::Edges, Dangling::Slits, cx)
+}
+
+/// [`imprint`], the dangling cuts of the target's faces as `dangling` says.
+fn imprinted(
+    target: &Brep,
+    tool: &Brep,
+    what: Imprint,
+    dangling: Dangling,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
     let res = cx.doc.resolution();
     for (side, body) in Side::BOTH.into_iter().zip([target, tool]) {
         if body.resolution() != res {
@@ -78,7 +110,7 @@ pub fn imprint(
         &ff,
         *cx.doc,
         cx.settings.proofs,
-        Dangling::Slits,
+        dangling,
         &mut budget,
         cx.stop,
     )?;

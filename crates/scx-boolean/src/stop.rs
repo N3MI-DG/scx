@@ -40,6 +40,7 @@ use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
+use crate::imprint::Dangling;
 use crate::{BooleanError, Imprint, NoItems, imprint};
 
 /// Where the walls start and which way they run.
@@ -230,8 +231,7 @@ fn halted(phase: Phase) -> impl Fn(Stopped) -> Error {
 /// Cuts `walls` (a sheet) where its generators, running `start.along` from `start.edges`,
 /// first meet one of `bodies`, and keeps what lies before. The inputs are unchanged.
 ///
-/// Returns [`Stop::Clear`] when nothing stops the walls (see [`Reach`]; no body cuts a face
-/// of them, a slit alone cutting none: the pin's `imprint` flag), else the kept
+/// Returns [`Stop::Clear`] when nothing stops the walls (see [`Reach`]), else the kept
 /// sheet. The result is a sheet, so it is a [`Done`], not a feature's proved solid:
 /// the contract proves solids only (proposed ruling, research 86 FE2 as built).
 ///
@@ -298,11 +298,9 @@ fn stopped_at(
         }
     }
 
-    // One imprint per body, chained; `changes` stays against `walls`. The walls meet a body
-    // only where one cuts a face (the pin's `imprint` flag): a slit alone stops nothing.
+    // One imprint per body, chained; `changes` stays against `walls`.
     let mut cur = walls.clone();
     let mut changes: Option<Changes> = None;
-    let mut met = false;
     for (k, body) in bodies.iter().enumerate() {
         cx.stop.check().map_err(halted(Phase::Imprint))?;
         let done = imprint(&cur, body, Imprint::Edges, cx)
@@ -310,7 +308,6 @@ fn stopped_at(
         budget
             .charge(done.report.work)
             .map_err(spent(Phase::Imprint))?;
-        met |= Changed::FaceCut.of(&cur, &done);
         if done.changes.is_empty() {
             continue;
         }
@@ -327,7 +324,7 @@ fn stopped_at(
         });
         cur = done.body;
     }
-    let Some(changes) = changes.filter(|_| met) else {
+    let Some(changes) = changes else {
         return Ok(Stop::Clear {
             work: budget.used(),
         });
@@ -547,8 +544,7 @@ pub const ON_PAST: f64 = 1e-6;
 /// pieces kept are those joined to the faces `seeds` (`long`'s faces that are `original`'s)
 /// without crossing an edge the body cut. The inputs are unchanged.
 ///
-/// Returns [`Stop::Clear`] when the body cuts no face (a slit alone, a section ending inside a
-/// face, cuts none: the pin's `imprint` flag), or a kept piece holds one of the
+/// Returns [`Stop::Clear`] when the body cuts nothing, or a kept piece holds one of the
 /// `far` edges (`long`'s far end, or a piece of one): part of the extension never meets the
 /// body.
 ///
@@ -761,7 +757,8 @@ struct Imprinted {
 
 /// `long` imprinted by `body` (sections only), and its pieces joined to the faces `seeds` (or
 /// pieces of them) across `long`'s own edges, never across a section: the pin's imprint and
-/// `regions_at` of `stop_extension`. `None` where the imprint cuts no face ([`Changed::FaceCut`]).
+/// `regions_at` of `stop_extension` and `faces_met_first`. `None` where the imprint changes
+/// nothing.
 fn imprinted_kept(
     long: &Brep,
     body: &Brep,
@@ -769,7 +766,7 @@ fn imprinted_kept(
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
-    let Some((cur, changes)) = imprinted(long, body, Changed::FaceCut, budget, cx)? else {
+    let Some((cur, changes)) = imprinted(long, body, Dangling::Dropped, budget, cx)? else {
         return Ok(None);
     };
     let seeded: BTreeSet<FaceId> = seeds.iter().copied().collect();
@@ -788,43 +785,27 @@ fn imprinted_kept(
     Ok(Some(Imprinted { cur, changes, kept }))
 }
 
-/// What counts as an imprint changing the body it is placed on: the pin's two flags over one
-/// imprint (`boolean::imprint` and `boolean::imprint_edges`, solidcore#3563).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Changed {
-    /// A face cut: the body's face count moved (the pin's `imprint`). A slit, a section that
-    /// ends inside a face (PF5179), cuts none, nor does an edge split where the tool touches.
-    FaceCut,
-    /// Anything placed: a face cut, an edge placed inside a face (a slit), an edge split (the
-    /// pin's `imprint_edges`).
-    Edges,
-}
-
-impl Changed {
-    /// Whether the imprint `done` of `before` changed it.
-    fn of(self, before: &Brep, done: &Done<NoItems>) -> bool {
-        match self {
-            Self::FaceCut => done.body.faces().len() != before.faces().len(),
-            Self::Edges => !done.changes.is_empty(),
-        }
-    }
-}
-
-/// `long` imprinted by `body` (sections only, a slit kept), with the imprint's changes; `None`
-/// where it changes nothing by `changed`.
+/// `long` imprinted by `body` (sections only), with the imprint's changes; `None` where it
+/// changes nothing. With [`Dangling::Slits`] a section that ends inside a face of `long` is
+/// kept as a slit (the pin's `imprint_edges`, for [`faces_met_first`], which reads the
+/// sections and returns no body); with [`Dangling::Dropped`] it is not placed (the pin's
+/// `imprint`, whose flag counts face cuts only, for [`stop_extension`]).
 fn imprinted(
     long: &Brep,
     body: &Brep,
-    changed: Changed,
+    dangling: Dangling,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, Error> {
-    let done = imprint(long, body, Imprint::Edges, cx)
-        .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
+    let done = match dangling {
+        Dangling::Slits => crate::imprint_op::imprint_with_slits(long, body, cx),
+        Dangling::Dropped => imprint(long, body, Imprint::Edges, cx),
+    }
+    .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     budget
         .charge(done.report.work)
         .map_err(spent(Phase::Imprint))?;
-    if !changed.of(long, &done) {
+    if done.changes.is_empty() {
         return Ok(None);
     }
     Ok(Some((done.body, done.changes)))
@@ -928,7 +909,7 @@ pub fn faces_met_first(
         faces: Vec::new(),
         owed: None,
     };
-    let Some((cur, changes)) = imprinted(long, body, Changed::Edges, &mut budget, cx)? else {
+    let Some((cur, changes)) = imprinted(long, body, Dangling::Slits, &mut budget, cx)? else {
         return Ok(none);
     };
     let accept = |a: Option<&scx_num::cert::Recorded>| {

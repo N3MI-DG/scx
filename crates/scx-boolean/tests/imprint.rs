@@ -281,51 +281,24 @@ fn slits(body: &Brep) -> Vec<[Point3; 2]> {
         .collect()
 }
 
-/// PF5179 (the pin's imprint, solidcore#3563's `imprint_edges`): a wall that ends inside the
-/// square 0..10 x 0..10 at z = 0 leaves a slit, not a cut. The wall x = 5, y -1..4 crosses the
-/// square's edge y = 0 and ends inside at (5, 4): one face still (area 100), its loop out along
-/// the slit and back (the edge y = 0 split at x = 5, the slit of length 4 used both ways), so 6
-/// vertices, 6 edges. The wall x = 5, y 2..6 lies wholly inside: the slit (5, 2)..(5, 6) is a
-/// loop of its own in the one face, 6 vertices, 5 edges. Both pass the full check; the changes
-/// name the slit as a section.
+/// The public imprint places no section that ends inside a face (PF5179): a face holding it
+/// would be a slit, which no valid body holds (`PF3668`). The wall x = 5, y -1..4 crosses the
+/// square 0..10 x 0..10 at z = 0 from its edge y = 0 and ends inside at (5, 4): the square
+/// stays one face of area 100, no edge used twice, Full clean. (The crate's own imprint for
+/// `faces_met_first` keeps it: `imprint_with_slits`.)
 #[test]
-fn a_wall_ending_inside_a_face_imprints_a_slit() {
+fn a_wall_ending_inside_a_face_leaves_no_slit() {
     let square = sheet([0.0, 0.0, -1.0], [10.0, 10.0, 0.0], 2, 0.0);
     let doc = Document::default();
-    let full = |b: &Brep| {
-        let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    for wall in [
+        sheet([5.0, -1.0, -1.0], [6.0, 4.0, 1.0], 0, 5.0),
+        sheet([5.0, 2.0, -1.0], [6.0, 6.0, 1.0], 0, 5.0),
+    ] {
+        let done = run(&square, &wall, Imprint::Edges).unwrap();
+        assert_eq!(done.body.faces().len(), 1);
+        assert_areas(&done.body, &[100.0]);
+        assert!(slits(&done.body).is_empty());
+        let r = scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
         assert!(r.is_clean(), "{r:?}");
-    };
-    let length = |s: &[Point3; 2]| (s[1] - s[0]).length();
-    // Into the face from its edge y = 0.
-    let wall = sheet([5.0, -1.0, -1.0], [6.0, 4.0, 1.0], 0, 5.0);
-    let done = run(&square, &wall, Imprint::Edges).unwrap();
-    assert!(!done.changes.is_empty());
-    assert_eq!(counts(&done.body), (6, 6, 1));
-    assert_areas(&done.body, &[100.0]);
-    let face = done.body.faces().next().unwrap();
-    assert_eq!(face.loops().count(), 1);
-    assert_eq!(face.loops().next().unwrap().uses().count(), 7);
-    let s = slits(&done.body);
-    assert_eq!(s.len(), 1, "{s:?}");
-    assert!((length(&s[0]) - 4.0).abs() < 1e-12, "{s:?}");
-    assert!(
-        s[0].iter()
-            .all(|p| (p.x - 5.0).abs() < 1e-12 && p.z.abs() < 1e-12)
-    );
-    full(&done.body);
-    // Wholly inside: a loop of its own.
-    let wall = sheet([5.0, 2.0, -1.0], [6.0, 6.0, 1.0], 0, 5.0);
-    let done = run(&square, &wall, Imprint::Edges).unwrap();
-    assert!(!done.changes.is_empty());
-    assert_eq!(counts(&done.body), (6, 5, 1));
-    assert_areas(&done.body, &[100.0]);
-    let face = done.body.faces().next().unwrap();
-    let mut uses: Vec<usize> = face.loops().map(|l| l.uses().count()).collect();
-    uses.sort_unstable();
-    assert_eq!(uses, [2, 4]);
-    let s = slits(&done.body);
-    assert_eq!(s.len(), 1, "{s:?}");
-    assert!((length(&s[0]) - 4.0).abs() < 1e-12, "{s:?}");
-    full(&done.body);
+    }
 }
