@@ -135082,3 +135082,24 @@ The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sam
   from x = -10 to 10 on one side, ends joined within the fit tolerance; 4 pieces, was 20).
 - sampled: no new site (Owed::ProjectFit unchanged). retries: none. slow-downs: none (no added
   reads; fewer runs).
+## PF5165 as built (12-17, area-tacnode-5)
+
+Seam 0 of the PF5124 torus/cylinder tacnode (`sc_d6_cuts::..._seam_on_the_x_axis`): the common part's
+Full check stayed undecided, FacesCross AtAllowance on (3, 9) with the bound the contact's reach (9.1e-3).
+
+- Cause: not the tracer. The march of the cylinder with the torus face whose u extent starts at
+  0.5 + 1.7e-11 (turns) took the contact `P*` (u exactly 0.5) as its touch end by `Tacnode::end`'s
+  inversion, which wrapped every foot from the domain's start (`scx_surface::invert::invert`), so the
+  foot a rounding below the start landed a whole period on, u = 1.5. The spans from `P*` then
+  interpolated u from 1.5 to 0.504 across the torus: their samples read the torus 20 mm off (`on` 20.0),
+  failed the bar, and down to the split's depth kept only the gap span's bound by the node (e + far),
+  9.1e-3.
+- Built: `invert` puts a foot outside the domain on the period nearer the domain (one rule for every
+  periodic kind; a foot inside is unchanged). No pin function ported: the pin's tracer route was
+  ported in PF5124; the pin has no such wrap (its feet are clamped to the domain).
+- Tests: scx-boolean `sc_d6_cuts::a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two_seam_on_the_x_axis`
+  un-ignored (cut two pieces pinched at `P*`, common Full clean, volumes sum to the cylinder);
+  scx-surface `invert::invert_places_the_foot_against_the_domain` restated: the outside foot 0.05 of a
+  period below a domain's start (0.35 above its end) is now at its own u, not a period on (was
+  asserted inside `[start, start + period)`), plus domains a rounding past the foot on either side.
+- sampled: none. retries: none.
