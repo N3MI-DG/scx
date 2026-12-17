@@ -583,7 +583,7 @@ pub(crate) fn exact_loop_on(
     let leads = match glue {
         Some(reach) => {
             let mut leads = glue_vertices(&mut items, zone, reach);
-            moved_ends(&items, reach, &mut leads);
+            moved_ends(&items, (zone, reach), &mut leads);
             leads
         }
         None => Vec::new(),
@@ -721,12 +721,15 @@ fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>
 }
 
 /// Each run of `items` ending at its curve's end where the plain segment next to it starts
-/// (or ends) off that end, within `reach`: carried there ([`Lead`]), where no other lead
-/// carries that end. A chorded curve's vertex read onto a line of the other operand moves to
-/// its foot there (PF4970, `boolean::read_lines`), as the pin's glued vertex moves; the
-/// curve, put back exact, ends at its own vertex, and is carried over a short part to the
-/// moved one.
-fn moved_ends(items: &[Item], reach: f64, leads: &mut [[Option<Lead>; 2]]) {
+/// (or ends) off that end, past the `zone` and within `reach`: carried there ([`Lead`]), where
+/// no other lead carries that end. A chorded curve's vertex read onto a line of the other
+/// operand moves to its foot there (PF4970, `boolean::read_lines`), as the pin's glued vertex
+/// moves; the curve, put back exact, ends at its own vertex, and is carried over a short part
+/// to the moved one. A vertex is only moved past the zone: an end within the zone of the
+/// plain segment's is that vertex, as two operands' drawings of one corner a rounding apart
+/// are (PF5277, SolidCraft's torn bend ends against their flanges, 4e-10 apart), and is not
+/// carried, which would leave a piece of the curve about a zone long at the corner.
+fn moved_ends(items: &[Item], (zone, reach): (f64, f64), leads: &mut [[Option<Lead>; 2]]) {
     let m = items.len();
     if m < 2 {
         return;
@@ -736,7 +739,7 @@ fn moved_ends(items: &[Item], reach: f64, leads: &mut [[Option<Lead>; 2]]) {
         match (items.get(i), items.get(j)) {
             (Some(&Item::Run(r)), Some(&Item::Plain(p))) if at_end(r.b) => {
                 let (v, to) = (at(&r.seg, r.b), p.start());
-                if v != to
+                if dist(v, to) > zone
                     && dist(v, to) <= reach
                     && let Some([_, end @ None]) = leads.get_mut(i)
                 {
@@ -749,7 +752,7 @@ fn moved_ends(items: &[Item], reach: f64, leads: &mut [[Option<Lead>; 2]]) {
             }
             (Some(&Item::Plain(p)), Some(&Item::Run(t))) if at_end(t.a) => {
                 let (v, to) = (at(&t.seg, t.a), p.end());
-                if v != to
+                if dist(v, to) > zone
                     && dist(v, to) <= reach
                     && let Some([start @ None, _]) = leads.get_mut(j)
                 {
