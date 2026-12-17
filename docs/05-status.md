@@ -318,7 +318,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of each geodesic's end (an enclosure of the integration) and of the cubic between the stations.
 - Pin method: `solidcore::curve::geodesic_offset::geodesic_offset` (`solidcore-kernel/src/curve/geodesic_offset.rs:119`)
-- Sites: 1: `scx-surface/src/geodesic_offset.rs (geodesic_offset)`
+- Sites: 1: `scx-surface/src/geodesic_offset.rs (fitted)`
 - Cases: none
 
 ### `CreaseTrim`

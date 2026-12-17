@@ -135834,3 +135834,26 @@ the WR-614 strip cube, stay one place). All three operations now give the closed
   operand's material past the strip; until it is, the read stays at the pairs `strips` sets
   apart.
 - sampled: none. retries: none. slow-downs: one keep reading per witnessed pair per build.
+
+## PF5254 slice 1a as built (12-17, extend-curve-1): geodesics from a point
+
+- The pin's `curve::geodesic_offset::geodesic_end` and `geodesic_from` ported into
+  `scx_surface::geodesic_offset` (with `fitted`, `Shoot::new`, `stops_at_sides`, `leaving`,
+  `sides_out`, `held`, `integrate_over`, `stopped`, `side_on_way`): one geodesic from a point
+  along a direction, integrated as the offset's are and stopped where it meets a side of the box
+  that is not a periodic seam (the box's sides count as breaks for it, as the pin adds them to its
+  knots), its length settled, interpolated and measured at the span middles. These are what the
+  pin's `trim_extend::curved::extend_trim_on_surface` carries a neighbour and a moved edge's ends
+  along (`corner`), and where it reads the moved edge's ends (`trimmed`). `geodesic_offset` now
+  shares `fitted` and checks the stop once per step.
+- Tests (scx-surface tests/geodesic_offset.rs): the pin's helix-and-box, ruling-end,
+  shorter-than-settling, sliver and side-before-break tests; the slanted half cylinder's end
+  (SolidCraft's `extend_a_trimmed_edge_of_a_half_cylinder`, closed form unrolled: `s = √5`,
+  `z = 15 + 2√5`); bad inputs and a set stop.
+- sampled: `geodesic_from` is `Basis::Sampled` owing `GeodesicOffset` (code 44, pending: the
+  same proof as the offset's, an enclosure of the integration and the cubic). retries: none (the
+  `EXIT_HALVINGS` rerun is the pin's, chosen by the length run, not on a refusal). slow-downs:
+  one Stop check per Runge-Kutta step of every geodesic (an atomic load), not measured.
+- Left for slice 1b: `extend_trim_on_surface`'s `trimmed`, `corner`, `offset_by_pieces` and
+  `geodesic_offset_between` on scx's one-face sheet, which needs a curve-curve crossing for two
+  curves on one surface (the pin's `intersect_curves` in `first_crossing`): scx has none yet.
