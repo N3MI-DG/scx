@@ -27,6 +27,7 @@
 //! |---|---|
 //! | `line_crossings` (roots of `\|a + d s\|^2 = R^2` per span, cancellation-free; tangent, grazing, end and count refusals) | [`crossings`], the same |
 //! | the net's iso curve at `w0` | [`Screw::path`](scx_surface::Screw::path) of `P(v0)`: the net's row through it, the same control data |
+//! | a circle or other conic profile (or any curved span) goes the general way | [`quadratic_crossings`]: a conic's exact arcs, or a degree-2 NURBS profile, cut in closed form per Bezier span (a quadratic in Bernstein form), the same grazing, end and count refusals, beyond the pin (row PF5320) |
 //! | `on_cylinder` (each Bezier span an exact arc of radius `R`, to `ARC_SLACK`) | [`on_cylinder`], the same |
 //! | `clip`: 256 samples to check the height runs one way, bisection for the face's heights | [`clip`]: the control points' heights strictly monotone (with positive weights the curve's height then is, by variation diminishing), certified; bisection the same |
 //! | `seam_cuts`: the helix cut at the cylinder face's seam | not needed: the seam edge meets the wall at a point, and the boolean cuts each curve at its points |
@@ -97,7 +98,11 @@ pub(super) fn screw_cylinder(
     (tol, wall_first, on): (f64, bool, On),
 ) -> Option<Intersection> {
     helices(wall, we, (c, cyl), ce, (tol, wall_first, on), |g, at| {
-        let spans = straight_spans(g, at.range)?;
+        // The span kind chooses the closed form up front: a conic's (or a degree-2 NURBS
+        // profile's) rational quadratic spans by [`quadratic_crossings`] (row PF5320).
+        let Some(spans) = straight_spans(g, at.range) else {
+            return quadratic_crossings(at, tol);
+        };
         let roots = crossings(&spans, at.o, at.k, at.radius, at.window, tol)?;
         // No crossing, and the profile clear of the radius by more than the tolerance over
         // the window: the wall stands that far from the cylinder everywhere (PF1572).
@@ -119,6 +124,9 @@ pub(super) struct Asked {
     pub(super) range: Extent1d,
     pub(super) window: [f64; 2],
     pub(super) clear: f64,
+    /// A conic generator's exact rational quadratic arcs in its own parameter, or a NURBS
+    /// generator of degree 2 ([`quadratic_crossings`]); `None` for any other.
+    pub(super) quadratic: Option<NurbsCurve<3>>,
 }
 
 /// Which surface a [`helices`] answer is on: the wall's definition (a procedural face), or its
@@ -181,6 +189,13 @@ pub(super) fn helices(
         On::Net => 0.0,
     };
     let surfaces = 2.0 * ARC_SLACK * radius + misaligned + rounding + bound;
+    let generator = sweep.generator();
+    // perf: a conic's arcs are built once a pair (a few control points).
+    let quadratic = match &generator {
+        Generator::Conic { .. } => sweep.generator_nurbs(),
+        Generator::Nurbs(n) if n.degree() == 2 => Some(NurbsCurve::clone(n)),
+        _ => None,
+    };
     let asked = Asked {
         o,
         k,
@@ -188,8 +203,9 @@ pub(super) fn helices(
         range,
         window: [lo, hi],
         clear: tol + surfaces,
+        quadratic,
     };
-    let roots = roots(&sweep.generator(), &asked)?;
+    let roots = roots(&generator, &asked)?;
     if roots.is_empty() {
         return Some(Intersection::Empty);
     }
@@ -353,6 +369,155 @@ pub(super) fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>
         // A conic, or a kind added later: the general way.
         _ => None,
     }
+}
+
+/// The profile parameters in the window where a rational quadratic profile
+/// ([`Asked::quadratic`]: a conic's exact arcs, a circle the coil's section) crosses the
+/// cylinder of [`Asked::radius`], in closed form (row PF5320; the pin's `cylinder_section`
+/// takes straight spans only, and a circle goes its general way, beyond the pin). The
+/// profile lies in one half-plane of the axis (every control point within [`ARC_SLACK`] of
+/// the radius `e`'s half-plane, every weight positive), so its distance from the axis is
+/// `e . (P - o)`, and on a Bezier span with homogeneous controls `(w_i P_i, w_i)` the
+/// crossings are the roots in `[0, 1]` of the quadratic
+/// `sum (e . w_i P_i - w_i (e . o + radius)) B_i(s)`.
+///
+/// A root at a break between spans is one crossing where the distance runs the same way on
+/// both sides; opposite (a touch at a crease) goes the general way. A root a rounding past
+/// the window's end, by at most `tol` in space, is that end's helix. No root only where every
+/// span reaching into the window keeps its control points farther than [`Asked::clear`] from
+/// the radius, on one side (the hull); `None` (the general way) for a profile off a
+/// half-plane, a grazing crossing ([`MIN_SINE`]), a near-root the hull does not part, or more
+/// than [`MAX_ROOTS`] crossings.
+pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
+    let n = at.quadratic.as_ref()?;
+    let [lo, hi] = at.window;
+    if !(lo < hi) || n.degree() != 2 {
+        return None;
+    }
+    if n.weights().is_some_and(|w| w.iter().any(|&x| !(x > 0.0))) {
+        return None;
+    }
+    let radial = |v: Vec3| v - at.k * v.dot(at.k);
+    let rel = |p: &[f64; 3]| radial(Point3::from_array(*p) - at.o);
+    let far = n
+        .points()
+        .iter()
+        .map(rel)
+        .max_by(|p, q| p.length().total_cmp(&q.length()))?;
+    let e = far.normalized()?.as_vec();
+    let across = at.k.cross(e);
+    let slack = ARC_SLACK * at.radius;
+    if !n
+        .points()
+        .iter()
+        .map(rel)
+        .all(|r| r.dot(across).abs() <= slack && r.dot(e) >= -slack)
+    {
+        return None;
+    }
+    let spans = scx_nurbs::bezier::bezier_spans(n)?;
+    let breaks: Vec<f64> = n.knot_vector().breakpoints().map(|(t, _)| t).collect();
+    if breaks.len() != spans.len() + 1 {
+        return None;
+    }
+    let eo = e.dot(at.o - Point3::ORIGIN);
+    let dot = |p: &[f64; 3]| e.x * p[0] + e.y * p[1] + e.z * p[2];
+    let point = |v: f64| n.point(v, Approach::Above).ok().map(Point3::from_array);
+    let (p_lo, p_hi) = (point(lo)?, point(hi)?);
+    // Each root: its parameter, point and the sign of the distance's slope there.
+    let mut roots: Vec<(Root, f64)> = Vec::new();
+    let mut clear = true;
+    for (span, w) in spans.iter().zip(breaks.windows(2)) {
+        let (&[(q0, w0), (q1, w1), (q2, w2)], &[k0, k1]) = (span.as_slice(), w) else {
+            return None;
+        };
+        if k1 <= lo || k0 >= hi {
+            continue;
+        }
+        // The distance less the radius, times the weight, at each control point.
+        let c = [(q0, w0), (q1, w1), (q2, w2)].map(|(q, w)| dot(&q) - w * (eo + at.radius));
+        let rho = [(q0, w0), (q1, w1), (q2, w2)].map(|(q, w)| dot(&q) / w - eo - at.radius);
+        let near = rho.iter().all(|&d| d > at.clear) || rho.iter().all(|&d| d < -at.clear);
+        clear &= near;
+        let (qa, qb, qc) = (c[0] - 2.0 * c[1] + c[2], 2.0 * (c[1] - c[0]), c[0]);
+        let mut found: Vec<f64> = Vec::new();
+        if qa == 0.0 {
+            if qb != 0.0 {
+                found.push(-qc / qb);
+            }
+        } else {
+            let disc = qb * qb - 4.0 * qa * qc;
+            if !disc.is_finite() {
+                return None;
+            }
+            if disc >= 0.0 {
+                // The two roots without cancellation.
+                let q = -0.5 * (qb + qb.signum() * disc.sqrt());
+                found.push(q / qa);
+                if q != 0.0 {
+                    found.push(qc / q);
+                }
+            }
+        }
+        for s in found {
+            // A root a rounding past the span is at its end.
+            let edge = 1e-12;
+            if !(s >= -edge && s <= 1.0 + edge) {
+                continue;
+            }
+            let s = s.clamp(0.0, 1.0);
+            // The slope of the distance along the profile, and its sine against the
+            // profile's own direction: `P' = (A' W - A W') / W^2`.
+            let b = [(1.0 - s) * (1.0 - s), 2.0 * s * (1.0 - s), s * s];
+            let db = [-2.0 * (1.0 - s), 2.0 - 4.0 * s, 2.0 * s];
+            let (mut hv, mut hd, mut wv, mut wd) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+            for (((q, w), bi), di) in [(q0, w0), (q1, w1), (q2, w2)].iter().zip(b).zip(db) {
+                let q = Vec3::new(q[0], q[1], q[2]);
+                (hv, hd, wv, wd) = (hv + q * bi, hd + q * di, wv + w * bi, wd + w * di);
+            }
+            let tangent = (hd * wv - hv * wd) / (wv * wv);
+            let slope = e.dot(tangent);
+            let sine = slope / tangent.length();
+            if !(sine.abs() > MIN_SINE) {
+                return None;
+            }
+            let mut v = k0 + (k1 - k0) * s;
+            let mut p = point(v)?;
+            // At the window's ends: within `tol` in space it is that end's helix.
+            if v < lo || v > hi {
+                let (end, pe) = if v < lo { (lo, p_lo) } else { (hi, p_hi) };
+                if (p - pe).length() > tol {
+                    continue;
+                }
+                (v, p) = (end, pe);
+            }
+            // The same crossing seen from the span on the break's other side.
+            if let Some((_, other)) = roots
+                .iter()
+                .find(|(r, _)| r.at == p || (r.v - v).abs() <= edge * (1.0 + v.abs()))
+            {
+                if other.signum() != slope.signum() {
+                    return None;
+                }
+                continue;
+            }
+            let side = if v >= hi {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            roots.push((Root { v, at: p, side }, slope));
+        }
+    }
+    if roots.is_empty() && !clear {
+        return None;
+    }
+    if roots.len() > MAX_ROOTS {
+        return None;
+    }
+    let mut roots: Vec<Root> = roots.into_iter().map(|(r, _)| r).collect();
+    roots.sort_by(|x, y| x.v.total_cmp(&y.v));
+    Some(roots)
 }
 
 /// A crossing of the radius by the profile, at the parameter `v` and the point `at`.
