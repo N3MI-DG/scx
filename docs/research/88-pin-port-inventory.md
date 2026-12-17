@@ -136867,3 +136867,30 @@ The PR made `tangent::smooth_joints` leave a joint alone where a connector cut o
   first draft); the pin's two volume checks of the cut are not ported (ops do not check their own results); cylinder
   walls only as analytic cylinders (the pin's `holes::cylinder_of` also reads NURBS); the prism's faces carry the
   Boolean's operand lineage, not the old walls' (as the pin's). forgone: none built. splits: none added.
+
+## PF4329 as built (2026-12-17, area-strip-band-1): band sectors beside a coaxial sphere (pin #32485)
+- What: the pin's #32485 sphere arm of `eliminated_strip::closed_section` (`MeridianCurve`, `meridian_curve`,
+  `rail_meridian_point`, `closed_curved_section` with `line_circle_branch`, `circle_circle_meet`, `line_line_meet`,
+  `wedge_contains`) and `local_operation::band_axis`'s plane+sphere and sphere+sphere arms, ported into
+  `scx_offset::strip` (`strip/curved.rs`). The sectors of a band (PF4092's `rails` -> `closed_section`) are now decided
+  beside a sphere too: a ball pocket breaking through a side, its rim chamfered 0.5, shelled 1 open at the bottom, was
+  refused on main (`TopologyChanges`) and builds as the pin does (14 faces, Full clean, volume = the Boolean of the
+  plate's inset less the ball grown by 1 = the pin's 4600.649515328 and 4584.115806264 at x = 16 and 17).
+- Whole bands (the pin's `band`, `eliminate_closed_bands`, #29963/#30700 and #32485's
+  `issue_32442_shell_chamfered_ball_pocket_across_positions`): scx main already builds every pin case (the 22-position
+  grid, the 3 other radii, the 2 closed shells, the 0.9 control; volume to the pin test's 1e-5, faces, Full clean),
+  by its own shell join, before and after this slice; no second route added (ledger `band`: replaced).
+- Route evaluation: the sector site had no scx route beside a sphere (main refused), so the pin's logic is the only one.
+- Cost (instructions:u, one P-core, op only = run minus the run without the shell): (16, 0) t = 1: pin 10.22G
+  (release probe), scx 23.7M (dev test build, debug assertions on); main refused.
+- Not ported: `certified_meridian_plane` (and `band_axis`'s surface-of-revolution arm that only serves it): scx's chamfer
+  of a coaxial rim and revolve of a line give analytic cones, read by `meridian_plane`; a B-spline or procedural band
+  (an imported cone) is left for a follow-up row.
+- tests: pin `closed_curved_section_eliminates_ball_pocket_rim_chamfer_past_collapse`,
+  `closed_curved_section_handles_convex_ball_cap_and_rejects_invalid_cases`,
+  `closed_curved_section_handles_two_coaxial_spheres` ported (strip::curved::tests);
+  `issue_32442_shell_chamfered_ball_pocket_across_positions` ported (tests/ball_pocket_band.rs, two tests: the grid and
+  the 0.9 control); new `a_shell_past_a_rim_chamfer_sector_beside_a_ball_drops_it` (the sector case, Boolean volume and
+  the pin's recorded volume).
+- sampled: none. retries: none. slow-downs: `closed_section` reads two more surfaces' kinds for the axis (no geometry
+  beyond the sphere's centre); not measured separately. pin-shape: none. forgone: none. splits: none.

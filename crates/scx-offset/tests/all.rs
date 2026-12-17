@@ -5,6 +5,7 @@
 mod arc_between;
 mod at_zone_edges;
 mod ball_pin;
+mod ball_pocket_band;
 mod ball_side_shell;
 mod band_rims;
 mod cavity_past_zone;
