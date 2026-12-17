@@ -4620,8 +4620,9 @@ fn run<R: Reach>(
         }
     }
     // the ball judged along the edge before any run (row `PF1292`, the pin's
-    // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`)
-    if R::JUDGES {
+    // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`); a chamfer held from
+    // the edge has no ball (its offset point is the spine's, row PF5145), so none is judged
+    if R::JUDGES && !matches!(tracer.blend.size(), DefSize::Chords(_)) {
         match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
             None => {}
             Some(ball_regular::Irregular::NotEnclosed {

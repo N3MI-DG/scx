@@ -625,7 +625,13 @@ fn march_piece(
     if !same {
         return Ok(None);
     }
+    // a chamfer held from the edge has no ball: its offset point is the spine's point and its
+    // offsets the feet's distances from it (row PF5145), so no face can be too tight for it
+    let held_from_edge = matches!(tracer.blend.size(), Size::Chords(_));
     for (k, face) in faces.iter().enumerate() {
+        if held_from_edge {
+            break;
+        }
         let surface = tracer.face(k)?.surface();
         let uv = *pick(&first.uv(), k);
         let offset = *pick(&first.offsets(), k);
