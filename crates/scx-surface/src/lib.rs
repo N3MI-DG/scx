@@ -150,6 +150,7 @@ mod revolution;
 pub mod rim_plane;
 pub mod ruled_strip;
 mod same;
+mod sector;
 mod sheet_reach;
 pub mod skinned;
 mod sphere;

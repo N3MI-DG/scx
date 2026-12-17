@@ -117,6 +117,60 @@ pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     fmath::hypot(far, off * (1.0 + 8.0 * U)) * (1.0 + 4.0 * U)
 }
 
+/// A lower bound on how far every point of `a` over `t` is from the circle `b` (row PF2921):
+/// [`arc_gap`]'s closed forms read from below. With `h` a point's height off `b`'s plane and
+/// `rho` its distance from `b`'s axis, its distance from `b` is `hypot(h, rho - rb)`, so at
+/// least the least `|h|` over the piece and the least `|rho - rb|`, `rho^2 - rb^2` read as in
+/// [`arc_gap`] with the same running rounding bound. Zero where either range reaches zero
+/// (the piece may meet `b`), never more than the true least distance.
+///
+/// Two coplanar circles meet in at most two points and part monotonically between them, so
+/// a piece of one standing inside or outside the other by a small gap (a shank's section
+/// beside its hole's rim, `1e-5` across) is bounded from below over its whole length here,
+/// where the piece's box would reach across the rim.
+#[must_use]
+pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
+    const U: f64 = f64::EPSILON / 2.0;
+    let (ca, cb) = (a.frame().origin(), b.frame().origin());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let d = ca - cb;
+    let piece = Curve::Circle(*a);
+    let (Some((h0, h1)), Some((w0, w1))) = (
+        distance_range(&piece, t, cb, b.frame().z().as_vec()),
+        distance_range(&piece, t, ca, d),
+    ) else {
+        return 0.0;
+    };
+    let n = d.length();
+    let herr = 12.0 * U * n + 24.0 * U * ra;
+    let far = h0.abs().max(h1.abs()) + herr;
+    // The least `|h|`: zero where the range (widened by its rounding) holds zero.
+    let near = if h0 > 0.0 || h1 < 0.0 {
+        (h0.abs().min(h1.abs()) - herr).max(0.0)
+    } else {
+        0.0
+    };
+    let base = d.dot(d) + (ra - rb) * (ra + rb);
+    let w = w0.abs().max(w1.abs());
+    let err = 6.0 * U * n * n
+        + 3.0 * U * ((ra - rb) * (ra + rb)).abs()
+        + 40.0 * U * ra * n
+        + 4.0 * U * (base.abs() + 2.0 * w + far * far);
+    // `rho^2 - rb^2 = base + 2 w - h^2` over the piece.
+    let lo = base + 2.0 * w0.min(w1) - far * far - err;
+    let hi = base + 2.0 * w0.max(w1) - near * near + err;
+    let off = if hi < 0.0 {
+        // Inside: `rb - rho = -e / (rho + rb)`, `rho <= rb`.
+        -hi / (2.0 * rb)
+    } else if lo > 0.0 {
+        // Outside: `rho - rb = e / (rho + rb)`, `rho` at most `sqrt(rb^2 + hi)`.
+        lo / ((rb * rb + hi).sqrt() + rb)
+    } else {
+        0.0
+    };
+    (near.max(off) * (1.0 - 8.0 * U)).max(0.0)
+}
+
 /// Whether `a` over `ta` and `b` over `tb` are one circle within `reach`: each piece within
 /// `reach` of the other's circle by [`arc_gap`], so a short arc that only touches another
 /// circle is not taken for it. Either sense: the bound is on the point sets. The kernel's one
@@ -216,7 +270,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{one_circle, same_circle};
+    use super::{arc_apart, one_circle, same_circle};
     use crate::Circle;
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
@@ -290,5 +344,100 @@ mod tests {
                 assert!(!same_circle(&rim, &rod, d * 0.95), "{d} {dir:?}");
             }
         }
+    }
+
+    /// The distance of `p` from the circle `b`: `hypot(h, rho - rb)`, `h` its height off
+    /// `b`'s plane and `rho` its distance from `b`'s axis.
+    fn off_circle(p: Point3, b: &Circle) -> f64 {
+        let v = p - b.frame().origin();
+        let h = v.dot(b.frame().z().as_vec());
+        let rho = (v - b.frame().z().as_vec() * h).length();
+        fmath::hypot(h, rho - b.radius().mm())
+    }
+
+    /// The least of [`off_circle`] over 4001 points of `a` on `t`: at or above the true least.
+    fn sampled(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
+        (0..=4000)
+            .map(|k| {
+                let s = t.min() + (t.max() - t.min()) * f64::from(k) / 4000.0;
+                off_circle(a.point(s), b)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// PF2921: [`arc_apart`] never exceeds the least distance of a piece of one circle from
+    /// another, over coplanar circles inside, outside and crossing each other (moved by 1e-5
+    /// to 0.5), parallel planes 1e-6 to 0.1 apart and tilted planes, pieces 1e-4 to 2 rad long
+    /// all round (to the rounding of the sampled distance itself, a few units of the radius);
+    /// and where the piece crosses the other circle it is 0.
+    #[test]
+    fn arc_apart_is_a_lower_bound_on_the_distance() {
+        let (o, r) = (Point3::new(0.3, -0.2, -3.0), 1.5);
+        let hole = circle(o, r, Vec3::Z);
+        let mut others = Vec::new();
+        for d in [1e-5, 1.9e-5, 1e-3, 0.5] {
+            for dir in [Vec3::X, Vec3::new(-0.6, 0.8, 0.0)] {
+                for dr in [-2.0 * d, -0.5 * d, 0.0, 0.5 * d, 2.0 * d] {
+                    others.push(circle(o + dir * d, r + dr, Vec3::Z));
+                }
+            }
+        }
+        for h in [1e-6, 1e-3, 0.1] {
+            others.push(circle(o + Vec3::Z * h, r, Vec3::Z));
+            others.push(circle(o + Vec3::new(1e-4, 0.0, -h), r - 1e-4, Vec3::Z));
+        }
+        for tilt in [1e-6, 1e-3, 0.3] {
+            others.push(circle(o, r, Vec3::new(tilt, 0.0, 1.0)));
+            others.push(circle(
+                o + Vec3::Y * 2e-5,
+                0.9 * r,
+                Vec3::new(0.0, tilt, 1.0),
+            ));
+        }
+        for g in &others {
+            for len in [1e-4, 0.02, 0.5, 2.0] {
+                let mut lo = 0.0;
+                while lo < 2.0 * PI {
+                    let t = arc(lo, lo + len);
+                    let truth = sampled(g, t, &hole);
+                    let bound = arc_apart(g, t, &hole);
+                    // The sampled distance is itself rounded, by a few units of `r`.
+                    assert!(
+                        bound >= 0.0 && bound <= truth + 4.0 * f64::EPSILON * r,
+                        "{g:?} {t:?}: {bound} > {truth}"
+                    );
+                    lo += 0.37;
+                }
+            }
+        }
+        // A piece through both of two crossing circles' meeting points reads 0.
+        let moved = circle(o + Vec3::X * 1.9e-5, r, Vec3::Z);
+        assert!(arc_apart(&moved, arc(0.0, 2.0 * PI), &hole) <= 0.0);
+    }
+
+    /// PF2921's crevice: a shank's section 1.9e-5 off its hole's rim (radius 1.5, one plane).
+    /// On every piece 0.02 rad long the bound is within 1e-3 (or 1e-9 where it meets the rim) of the least distance (the
+    /// pieces' boxes reach across the rim, so they bound nothing), so a piece standing more
+    /// than the allowance (1.0136e-5) off the rim is decided by it.
+    #[test]
+    fn arc_apart_reads_a_crevice_s_width_closely() {
+        let (o, r, d) = (Point3::new(0.0, 0.0, -3.0), 1.5, 1.9e-5);
+        let hole = circle(o, r, Vec3::Z);
+        let shank = circle(o + Vec3::new(0.0, -d, 0.0), r, Vec3::Z);
+        let mut decided = 0;
+        let mut lo = 0.0;
+        while lo + 0.02 < 2.0 * PI {
+            let t = arc(lo, lo + 0.02);
+            let (truth, bound) = (sampled(&shank, t, &hole), arc_apart(&shank, t, &hole));
+            assert!(
+                bound <= truth + 4.0 * f64::EPSILON * r && bound >= truth * (1.0 - 1e-3) - 1e-9,
+                "{t:?}: {bound} {truth}"
+            );
+            decided += usize::from(bound > 1.0136e-5);
+            lo += 0.02;
+        }
+        // The gap, about `d |sin|` from the line of centres, passes the allowance over all
+        // but about 4 asin(0.53) of the turn (about 200 of the 314 pieces).
+        assert!(decided > 150, "{decided}");
     }
 }

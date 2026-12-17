@@ -711,9 +711,10 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
         // Full undecided where main is clean
         (0.3, 2, 1e-3, 0.34, true, 5.0, true, true, true),
         (0.3, 2, 1e-3, 0.49, false, 5.0, false, true, true),
-        // refused (SsiPair) where main is clean; drawn back, r.3 n3 is left Full undecided
-        // on one pair of neighbouring tori the check decides by their order (row PF5059)
-        (0.3, 3, 1e-4, 0.3, true, 5.0, false, true, false),
+        // refused (SsiPair) where main is clean; built the same both ways since PF5059 (drawn
+        // back, the Full check's crossing of two neighbouring tori was left `Unresolved` at a
+        // corner past the field torus's angle)
+        (0.3, 3, 1e-4, 0.3, true, 5.0, false, true, true),
         (0.3, 5, 1e-3, 0.3, false, 5.0, false, true, true),
         (0.3, 2, 3e-2, 0.34, false, 5.0, true, true, true),
         // built with Full undecided where main refuses (refused `SsiPair` before the general
