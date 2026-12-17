@@ -50,6 +50,7 @@ mod hair_slope_wedge;
 mod hair_through;
 mod half_balls;
 mod half_tori;
+mod half_torus_coarse_meshes;
 mod horn;
 mod imprint;
 mod imprint_curves;
