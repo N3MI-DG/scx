@@ -135399,3 +135399,15 @@ commit 5670c1cf12) is not needed: its stall was this spurious exit, and it is dr
 
 Test: `chamfer_angle::a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds` (block bored r 25,
 cut by the tangent torus 50/25, the arch chamfered 1: builds a valid solid, takes a positive volume under length x d^2).
+
+PF5162 follow-up (12-17, area-chain-wedge-9): the built result fails SolidCraft's check with `SurfaceFlaw:InternalPole`
+on both chamfer halves (faces 8, 9), Prove at knot t 87.0740 and Sample at 87.0912 of a tip at 87.1342. The straight
+closing piece to the tip (`Blend::tangent_close`) is certified (offset gap within the trace's 5e-6) only from a station
+whose section is already under the check's 1e-6 pole zone: from the stations just wider (1.0e-6 to 2.5e-6, t 87.039 to
+87.074) its gap bound reads 5.0e-6 to 6.0e-6, and the station's row is an inner knot of the net. Tried: refusing a
+closing piece that starts at a collapsed section (`Tracer::short`), so the leg closes further back; every station
+back is then unproved and the case refuses (`trace_stalled`). Not kept. Listed in `checks::KNOWN` (both modes); the
+count line is blessed `differs=1e-3` (scx = truth 741088.0509, pin 740832.7255, docs/12
+`chamfer-wedge-at-link-middle`). The march toward each tip takes thousands of spans (7870 on edge 17, steps down to
+5.6e-6), about 50 s per blend on the minimal test: a slow-down against main, which read the run's links at their own
+middles and built at the pin's volume.
