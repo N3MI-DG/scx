@@ -322,3 +322,50 @@ fn a_transform_keeps_the_mark() {
         assert_eq!(t.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
     }
 }
+
+/// Row PF5119: a decision settled at body level goes on an edge owing nothing whose record is
+/// not an importer's statement, before the first such edge whose record is: joined over a
+/// `Stated` record the mark would erase it, and the check's `LooseEdge` test would read an
+/// imported edge's own record (its curve ending off its vertex within it) as a raise of the
+/// construction's (pin_tests #17595, an imported edge off its face, intersected under Sample).
+/// Where every edge owing nothing is stated, the decision still goes on the first of them.
+#[test]
+fn a_body_level_decision_leaves_an_imported_record_stated() {
+    use std::sync::Arc;
+
+    use scx_num::cert::Recorded;
+    use scx_num::units::{Accuracy, Length};
+    let stated = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(4e-4)).unwrap(),
+        basis: Basis::Stated,
+    });
+    let finish = |all: bool| {
+        let mut d = generate(Kind::Cylinder, 3, 3).unwrap().draft;
+        let ids: Vec<_> = d.edges().map(|e| e.id()).collect();
+        let n = if all { ids.len() } else { 1 };
+        for &e in ids.iter().take(n) {
+            d.edge_mut(e).unwrap().accuracy = Some(Arc::clone(&stated));
+        }
+        (d.finish(&Document::default()).unwrap().0, ids)
+    };
+    let decide = |cx: &mut Cx<'_>| {
+        let d = cx
+            .fork_decision(
+                SITE,
+                (),
+                |_, ()| Ok::<_, ()>(()),
+                |_, l, ()| Ok(l.unproved(())),
+            )
+            .unwrap();
+        cx.settle(d, None);
+    };
+    let (b, ids) = finish(false);
+    let out = run(&b, Proofs::Sample, decide);
+    let first = out.edge(ids[0]).unwrap().accuracy().unwrap();
+    assert_eq!(first.basis, Basis::Stated, "the imported record stays stated");
+    assert_eq!(decided(&out).len(), 1);
+    assert_ne!(decided(&out)[0].0, Entity::Edge(ids[0]));
+    let (b, ids) = finish(true);
+    let out = run(&b, Proofs::Sample, decide);
+    assert_eq!(decided(&out), vec![(Entity::Edge(ids[0]), Owed::MarchCert)]);
+}

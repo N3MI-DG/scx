@@ -540,8 +540,10 @@ impl Brep {
     /// edge none of whose records owes a proof (its own nor its uses' bounds), else on an end
     /// of one of those edges that owes none; where every one is taken it is not recorded and
     /// `false` is returned, so the caller warns of it rather than drop it. Otherwise `false`
-    /// only for a body with no edge. A Sampled or Decided note is also kept at body level
-    /// ([`Brep::noted`]) wherever it is placed.
+    /// only for a body with no edge. A decision takes an edge whose record is not `Stated`
+    /// before one whose record is (row PF5119): joined over an importer's statement it would
+    /// erase it. A Sampled or Decided note is also kept at body level ([`Brep::noted`])
+    /// wherever it is placed.
     pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> bool {
         // the body keeps every Sampled and Decided note whatever becomes of its entity (PF3476)
         self.t.note(note);
@@ -608,8 +610,23 @@ impl Brep {
         {
             return true;
         }
+        // an edge whose record is an importer's statement last: a decision joined over it
+        // would erase the statement, and the check would read the import's own record as a
+        // raise of the construction's (`LooseEdge`, row PF5119)
+        let made = |e: EdgeId| {
+            owes_none(e)
+                && self
+                    .t
+                    .edges
+                    .get(e)
+                    .is_some_and(|g| !g.accuracy.as_ref().is_some_and(|r| matches!(r.basis, Basis::Stated)))
+        };
         let edge = match note {
-            Basis::Decided { .. } => edges.iter().copied().find(|&e| owes_none(e)),
+            Basis::Decided { .. } => edges
+                .iter()
+                .copied()
+                .find(|&e| made(e))
+                .or_else(|| edges.iter().copied().find(|&e| owes_none(e))),
             Basis::Measured
             | Basis::Certified(_)
             | Basis::Unproven(_)
