@@ -134845,3 +134845,26 @@ the faces' loops, vertices through the edges' ends). A pin probe of SolidCraft's
   quarter twin main 8.15M, branch 8.28M (+1.6%), pin not measured (no matching net built in
   the pin probe). CI census: no existing test changed its result; only this row's new tests
   (one fixed: the octant's `u` is in turns).
+
+## PF5124 tacnode slice 1 as built (12-17)
+
+Pin route: `p3.rs::SurfaceIntersector::step_on_torus_cylinder_tacnode` (#30927). A ring torus and a
+cylinder square to its axis, the cylinder's extreme generator on the torus's flat top or bottom
+circle, radii apart: two branches meet tangentially at `P*` and the relative form there is
+semi-definite, so scx's survey refused the square (SSI Unresolved) where the pin traces the four
+half-branches into `P*`. Ported in `scx-ssi/src/general/tacnode.rs`: the pin's test and rounding,
+`P*` and its frame, the pin's zone and its closed-form branch point. Used as: the contact is a
+touch end of the march (field-path refusal squares and survey criticals in the zone are the
+contact's); a middle vertex between two vertices in the zone is the closed form's point at half
+the axial distance (then the corrector on the plane square to the branch through it); spans with
+both ends in the zone take the pin's span test (named site, `Owed::TacnodeSpan` 241, Prove arm
+pending: every answer with the end owes it). A tacnode end on a rim of either face is not
+required to be reached.
+
+Moved: scx-ssi `sc_d6_traces::torus_cylinder_tacnode_branches_meet_at_exact_contact` (both
+cases) un-ignored. scx-boolean `sc_d6_cuts::a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two`:
+the Subtract now builds (main refused); the result's Full check is still undecided at the tacnode
+vertex (SsiRefused on two face pairs whose extents hold `P*` only on a rim, RadialOrder at four
+edge ends) and reports VertexNotManifold (the two pieces touch at `P*`, the 12-15 pinch rule), so
+the test stays ignored. scx-step `sc_d6_curve_warnings`: a separate cause (the imported part's
+own Full check is undecided), not touched. Pin: both pin tests pass at 0c0da31e54.
