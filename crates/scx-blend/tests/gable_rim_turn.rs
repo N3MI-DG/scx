@@ -413,7 +413,11 @@ fn a_split_post_rim_turns_at_both_ridge_ends() {
 /// user's elliptic post (the pin, every rim edge picked: 29152.75417 and 29849.61489 at 0.535
 /// degrees, 29041.30836 at 1.5 degrees r 6.1) and the round post split alike (the seamed post's
 /// volumes). Seven faces: bottom, the side's two, two roof planes, two rounds; Sample, as the
-/// seamed post's.
+/// seamed post's. At 3 degrees (row `PF5256`; the pin 28866.06331 for the ellipse r 6.1,
+/// 43218.42086 and 44010.43980 for the round post r 6.1 and r 3) the rib is traced between
+/// the rails' crossing on the split and the ridge's, as the pin's two-point trace takes it:
+/// the intersector's end on the first round's shared row stood off the crossing along the
+/// split, and the rib ended at no rail's end.
 #[test]
 fn a_split_post_rim_round_is_mitred_across_the_split() {
     let doc = Document::default();
@@ -426,6 +430,9 @@ fn a_split_post_rim_round_is_mitred_across_the_split() {
         (ellipse, 1.5, 6.1),
         (Side::Split(R, R), 0.535, 6.1),
         (Side::Split(R, R), 1.5, 3.0),
+        (ellipse, 3.0, 6.1),
+        (Side::Split(R, R), 3.0, 6.1),
+        (Side::Split(R, R), 3.0, 3.0),
     ] {
         let body = post_of(a, side);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());

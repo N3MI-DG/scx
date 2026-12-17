@@ -136507,6 +136507,36 @@ closure shared with the wall route's `meet_corners`).
   `extend_both_trimmed_tops_of_a_three_face_corner` from plain values: A 100 + 20 · 5√1.09, floor
   400 - 100/3 + 141/4 (its edge along the wall's cubic foot), the input Full clean, corner (0, 0, 8 + 5√1.09) past the spline wall's surface top, one pick refused as
   `PickAcross`).
+## PF5256 as built (2026-12-17, area-rib-gable-1)
+
+- Cause: at 3 degrees the split post (ellipse r 6.1, the round post split in two arcs at r 6.1
+  and r 3) refused `InsertError::Rib` at `(-24, 0, 25)`. The turn's net mitre is not
+  `leaning`, so under Sample it took the intersector. Its branch was uncertified and was
+  re-traced. It was cut where it crosses the first round's shared row, and the nets meet
+  nearly tangent there, past that round's piece of the split support. The rib's end stood
+  2.7e-4 mm (ellipse) and 2.6e-3 mm (round) along the split from the rails' crossing. The
+  second rail was trimmed to that point, and the rib's end was 3.3e-5 mm from it, beyond the
+  insert's reach of 2.5e-5. At `(+24, 0, 25)` the intersector refused, and the march
+  fallback (RD48, `Owed::ScxRetry`) took the two-point trace.
+- Fix (`turn::net_mitre`): under the pin's route (Sample), a pair whose shared rails lie on
+  two faces (the two pieces of a split support, a turn seam of row PF5210) takes the pin's
+  two-point trace first, as a leaning pair does. This is decided up front from the geometry.
+  The trace runs from the ridge's crossing to the pin's X of the rails (`rail_x`, the ball
+  both rounds hold). That X lies on the split. Prove and Defer are unchanged.
+- Pin route: `FilletCorner::adjust_topology_nx2_with` (fillet_corner/p3.rs): rails that hit
+  the side edge closer than `approx_tol_3d` give one `RailXEdgeuse` vertex. The pin's
+  `srf_srf_intersection` traces the rib between the fillet vertices first
+  (`two_pnts_intersection`, fillet_geom/p1.rs).
+- Tests: `gable_rim_turn::a_split_post_rim_round_is_mitred_across_the_split` gains the
+  ellipse at 3 degrees r 6.1 and the round post at 3 degrees r 6.1 and r 3, checked against
+  the truth (pin 28866.06331, 43218.42086, 44010.43980; scx 28866.05896, 43218.42069,
+  44010.43972; truth 28866.05893, 43218.42086, 44010.43980).
+- Measured (whole probe process, release, instructions:u, best of 3), before -> after:
+  ellipse 0.535 r 6.1: 28.4G -> 9.0G; round 0.535 r 6.1: 44.8G -> 5.7G. The 3-degree cases
+  refused at 63.1G / 17.5G / 16.1G and now build at 9.3G / 5.7G / 4.6G.
+- sampled: the existing site `MitreTwoPointTrace` (prove+sample) now covers these turns.
+  retries: none added; split-support turns no longer reach the RD48 ScxRetry fallback.
+  slow-downs: none measured.
 
 ## PF5189 G2 R1 as built (12-17, area-apex-round-1): a concave round's end under an earlier G2 round's band
 
