@@ -291,6 +291,7 @@ mod sc_d2_blend;
 mod sc_d3_ball_rims;
 mod sc_d3_rounds;
 mod sc_d3_twisted_loft;
+mod sc_d4_blend;
 mod sc_d5_blend;
 mod sc_defects;
 mod sc_delta_rounds;
