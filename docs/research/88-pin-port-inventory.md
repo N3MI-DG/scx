@@ -135676,3 +135676,83 @@ A line edge along a NURBS face's straight side, at the side's pole, left `Undeci
 - sampled: none. retries: none. slow-downs: one foot interval check per stretch end (two cross
   products), and one curve point per point hit beside a stretch; on a surface with a pole, one or a
   few second-order enclosures of a box out to the pole's side where its feet are unproved (`// perf:`).
+## PF5216 slice 1 as built (12-17, area-tori-touch-1)
+
+- Case: SolidCraft #32155, two ring tori linked and touching along two circles (scx-boolean
+  `sc_d8_cases` `issue_32155_*`). On main the Boolean's face pair went to the general method, whose
+  critical solve cannot isolate a contact along a curve: `Survey::examined` split the pair along the contact
+  circles to about 7e-6 and refused each part (hours over the test's poses; 10 s to a refusal at scale 1).
+- Pin route: no torus-torus closed form; the SMLib general intersector traces the contact curves with its
+  tangent curve pass (`surface_intersector::tangent_curves::find_tangent_curves`, ported to scx as
+  `general::tangent::trace`, reached on scx's sampled arm only after the survey). The pin's #32155 fix
+  (`Surface::same_analytic_surface` keeping the two tori distinct, `combine_images_of_one_vertex`) is in the
+  pin's topology intersector, which scx does not share.
+- Built (coordinator's row text: closed form where it applies): `scx_ssi::analytic::linked::touching`, before
+  the general method for every torus-torus pair (both Prove and Sample). Each centre on the other's centre
+  circle, axes square to each other and to the line of centres, tube radii adding up to the major radius,
+  all within the tolerance: the two contact circles, tangent, cut at their crossing. Derivation in the
+  module docs: the two centre circles are `R` apart at least (`|q_A - q_B|^2 = R^2 (1 + 2 (1 - cos a)(1 +
+  cos b))`), so `d_A + d_B >= R = r_A + r_B` and the tubes meet only on the two circles.
+- Result: every pose of the pin's #32155 grid answers in about 2 ms. With A's seam meridian off the contact
+  circle the Boolean answers nothing (24 runs, new test `..._with_seams_off_the_contact_intersect_empty`).
+  With A's seam meridian on `C_1` (the test's own frames) the Boolean refuses `Defect(Loops)` (pcurve
+  `Winds`): stage 2 reads A's seam as lying on B's face whole, the section `C_1` is that piece, and the
+  inner equator `C_2` crosses the seam at the branch point where no vertex splits the lying seam, so it
+  winds round A's face. The original test stays ignored under PF5216 for that imprint part.
+- sampled: none. retries: none. slow-downs: a few dot products per torus-torus pair before the general
+  method (not measured; the pin has no such step).
+
+## PF5214 as built (12-17)
+
+- What: one behaviour for ruling D60 (every equal concave chamfer pair at a saddle vertex of
+  three concave and three convex line edges mitres, `+ d^3/6`). The mitre gate in
+  `saddle_mitre::piece` refused the piece where another face's box met the piece's box (expanded
+  by the tolerance), which left pairs flush where the size is the opening's rim (the foot on
+  the rim's corner, the far wall touching the piece there), at the triangular opening (the
+  slanted wall `x + y = 25` beside the piece, `x + y <= 24.2`) and on the post foot turned about
+  z (the turned walls in the piece's axis-aligned box). A face whose box meets the piece's box
+  now passes where its plane leaves every corner of the piece on one side (to within the
+  tolerance): it at most touches the piece. The piece lies in its corners' hull, so the test is
+  exact on the clear side; a curved face in the box, or a plane cutting the hull, still keeps
+  the corner flush (none among the cases).
+- Pin: builds every such pair flush (docs/12 `chamfers-meeting-at-a-saddle-vertex-not-mitred`,
+  widened). No pin function ported (beyond-pin by ruling D60).
+- Tests: scx-blend `separate_ends` (new `chamfers_of_the_rims_length_mitre`; the rim-length,
+  two-post, triangle and turned expectations raised by `d^3/6` per corner, 'Test change: D60
+  mitre'), scx-difftest `t_blend_replay` post_foot truths at 5, `fillets_pin_tests_count.txt`
+  (13 post_foot calls now `differs=`).
+- sampled: none. retries: none. slow-downs: one plane test per face already in the box (a dot
+  product per piece corner); not measured.
+## PF5210 as built (2026-12-17, area-cliff-join-1 slice 1)
+
+- Case (a user design's Fillet5, reduced): a post under a gable roof sloping `a` each way from a ridge;
+  the rim's two edges meet where the ridge ends, turning `2a` (inside the rounds' 10 degree tangency
+  tolerance). Where the post's own seam (or any edge smooth along its length) also ends there, scx's
+  `plan::side_at` read the vertex's two other edges as "two or more side edges", linked the rounds and
+  classified a cliff join (`JoinKind::Cliff`), which `corner` refuses there (`BL12`). The pin's
+  `blend_corner::classify` -> `side_edges_tangent` passes every other edge tangent along its length
+  (`is_tangent_edge`) and turns the rounds at the one sharp edge (`BlendCornerEvent::Turn`, mitred).
+- Ported (logic): `side_at` passes the other edges smooth along their length (`character` Smooth); one
+  sharp edge among them is the side edge, read as before. Two or more sharp ones stay a cliff join;
+  a lone other edge is unchanged. The Turn's seam is already taken out of its side edges (PF4882).
+- Truth (tests `gable_rim_turn`): the half `y <= 0` is the opening of the post under one roof plane by
+  the ball `r` (convex body, mirror symmetry puts the mitre on `y = 0`): a one-dimensional maximum per
+  column, integrated in the rim's normal coordinates; Pappus at `a = 0` to 7e-11, the pin to 4e-9.
+  scx (Sample) at r 6.1 / 3 and 0.3-3 degrees builds 6 faces, Full clean, within the fitted rounds'
+  approximation tolerance of the truth (3.6e-9 relative).
+- InsertError::CornerSolve carries the vertex's point and names it in its message (peer ask c).
+- Left (slice 2): a post whose side is two faces split where the rim meets the ridge (the elliptic post
+  as two arcs): the smooth split edge stays among the Turn's side edges (`CornerSolve Faces`) and the
+  ellipse's trace rolls on across it (`RollOn`, BL47b); Prove's net mitre stalls on the near-tangent
+  nets (SSI `Stalled`), as before the change (the corner was refused).
+- sampled: none new (the mitre is the existing `MitreTwoPointTrace` Sample arm). retries: none.
+  slow-downs: `side_at` reads each other edge's character once more where two or more stand (one
+  reading per edge, not measured).
+## PF5201 as built (12-17, area-full-round-2)
+
+- Case: user case `two_pillars`. Rounds of a pillar's two inner upright edges at half its width (`r = t/2`), both running out on the floor (a concave edge between them). The pin builds them as it builds them just below `t/2`: each end is capped on the floor as a lone run-out, the inner face is taken whole and the concave edge is cut at the shared foot (U 12 faces 46283.185307, A 9 faces 23141.592654; Circle and Curvature alike).
+- scx before: `crease::met_ends` (row PF3369) takes two run-out ends on one plane whose sections are not proved apart by more than the zone as meeting, and routes them to the crease trim. That trim takes only regions proved apart, so it refused `Interacts`, then `TooLarge`, and `fit_named_if_built` found that the size it named does not build: "no size shown to build is named" (SolidCraft's '0 mm'). Refused from about `t/2 - 1e-5` to `t/2 + 1e-5`.
+- Fix: `crease::full_round_halves`. When the two sections share a rail point and overlap by no more than the zone and both slacks, they are the halves of one full round, which do not meet. Those ends take the insert's route, the same route as below `t/2`. Ends past the full round overlap by more, so they still meet and are refused, naming about `t/2 - 4e-12`, which builds (the pin refuses `BandsOverlap` from 10.0001 and builds 10.00001).
+- Pin functions: none ported. This is a routing decision local to scx. The pin has no meeting-ends test, and its end capping is the insert's.
+- Tests: scx-blend `full_round_on_floor` has three tests: U and A at 10 for both sections; continuity at 9.999 and `10 ± 1e-6`; and past the full round, a named size that builds. The free block's full round was already covered by `full_round_past`.
+- sampled: none. retries: none. slow-downs: one extra rail-point comparison per pair of run-out ends not proved apart. Not measured: the comparison costs nothing next to the blend.
