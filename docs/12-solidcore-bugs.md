@@ -2798,7 +2798,8 @@ Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, 
 - The pin builds the shell 9388.361595217479 (cavity 13826.240241385). The same section with the hole one side away (axis at (6.5, 15), cut by x = 2 only) agrees with the closed form to 1e-15 (9565.499294768377), and the extended join at the corner too (9409.361567747135 against 9409.361567747137): only the rounded tube cut by both sides is short.
 - scx (row `PF1524`) rounds every piece of the floor circle the extended join splits and builds 9391.829824066464 (`scx-offset shell_open_features::a_block_with_a_hole_in_its_corner_shells_closed_rounded_to_its_closed_form`).
 
-Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Current pin.
+Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Pins before 8bab5bcad1.
+- Fixed at the pin 8bab5bcad1 (#33798, solidcraft#33641; probed 12-17, row PF5321): the 3.47 was a lump the merge closed past the corner, kept as a second solid; the pin now keeps only the cavity regions and builds one solid of 13822.772012536085 at (6.5, 6.5) (body less it 9391.829824066) and 13649.102541834172 at (6.5, 15). scx's `offset_faces` builds the same by the feature split (`scx-offset sc_repin_c12_inset`).
 
 ### `sheet-arc-corner-sewn-over`
 
