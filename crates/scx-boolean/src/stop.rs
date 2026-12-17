@@ -40,6 +40,7 @@ use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
+use crate::imprint::Dangling;
 use crate::{BooleanError, Imprint, NoItems, imprint};
 
 /// Where the walls start and which way they run.
@@ -765,7 +766,7 @@ fn imprinted_kept(
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
-    let Some((cur, changes)) = imprinted(long, body, budget, cx)? else {
+    let Some((cur, changes)) = imprinted(long, body, Dangling::Dropped, budget, cx)? else {
         return Ok(None);
     };
     let seeded: BTreeSet<FaceId> = seeds.iter().copied().collect();
@@ -785,15 +786,22 @@ fn imprinted_kept(
 }
 
 /// `long` imprinted by `body` (sections only), with the imprint's changes; `None` where it
-/// changes nothing.
+/// changes nothing. With [`Dangling::Slits`] a section that ends inside a face of `long` is
+/// kept as a slit (the pin's `imprint_edges`, for [`faces_met_first`], which reads the
+/// sections and returns no body); with [`Dangling::Dropped`] it is not placed (the pin's
+/// `imprint`, whose flag counts face cuts only, for [`stop_extension`]).
 fn imprinted(
     long: &Brep,
     body: &Brep,
+    dangling: Dangling,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, Error> {
-    let done = imprint(long, body, Imprint::Edges, cx)
-        .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
+    let done = match dangling {
+        Dangling::Slits => crate::imprint_op::imprint_with_slits(long, body, cx),
+        Dangling::Dropped => imprint(long, body, Imprint::Edges, cx),
+    }
+    .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     budget
         .charge(done.report.work)
         .map_err(spent(Phase::Imprint))?;
@@ -901,7 +909,7 @@ pub fn faces_met_first(
         faces: Vec::new(),
         owed: None,
     };
-    let Some((cur, changes)) = imprinted(long, body, &mut budget, cx)? else {
+    let Some((cur, changes)) = imprinted(long, body, Dangling::Slits, &mut budget, cx)? else {
         return Ok(none);
     };
     let accept = |a: Option<&scx_num::cert::Recorded>| {

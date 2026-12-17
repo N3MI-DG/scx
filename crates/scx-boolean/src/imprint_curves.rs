@@ -33,7 +33,7 @@ use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, Section};
 use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
-use crate::imprint::imprint as stage5;
+use crate::imprint::{Dangling, imprint as stage5};
 use crate::imprint_op::finish_target;
 use crate::planar::{Reads, dist, face_region_reading, local};
 use crate::points::Point;
@@ -406,6 +406,7 @@ pub(crate) fn imprint_kept(
         &ff,
         *cx.doc,
         cx.settings.proofs,
+        Dangling::Dropped,
         &mut budget,
         cx.stop,
     )?;

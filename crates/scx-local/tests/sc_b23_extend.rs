@@ -684,7 +684,6 @@ fn cuboid(at: [f64; 3], size: [f64; 3]) -> Brep {
 /// wall's ([`faces_met_first`]), and that face's plane x = 15, extended, stops the whole edge:
 /// 10 x 15 = 150, from x = 0 to 15 (SolidCraft cuts by it; here [`mate_sheet_edge`] up to it).
 #[test]
-#[ignore = "PF4942: scx's imprint drops a section that ends inside the face (the wall's slit), so no face is met first; the pin's imprint_edges keeps it"]
 fn extends_up_to_a_wall_over_half_the_edge() {
     let s = square();
     let long = natural(&s, &[[10.0, 5.0, 0.0]], 1100.0);
@@ -765,6 +764,45 @@ fn the_faces_an_extension_meets_first() {
     assert_eq!(met.owed, None);
     let none = with_cx(|cx| faces_met_first(&long, &s, &[], &stop, cx)).unwrap_err();
     assert_eq!(none.cause, StopCause::NoStart);
+}
+
+/// The pin's `a_sheet_ending_inside_the_extension_is_met_first` (solidcore-ops `stop.rs`,
+/// #31077): a sheet that ends inside the extension cuts it only along a slit (the imprint places
+/// an edge but cuts no face, PF5179): the wall x = 30, y 5..11, z -5..5 in front of the sheet
+/// 0..20 x 0..20 extended to x = 100 is still met first, on its one face, along x = 30. The
+/// side of the slit facing the sheet counts; the other, facing away, does not keep it out. The
+/// stop on the wall as it is leaves the extension whole ([`Stop::Clear`]: a slit cuts no face).
+#[test]
+fn a_sheet_ending_inside_the_extension_is_met_first() {
+    let s = rect_in(&plain(), 0.0, 0.0, 20.0, 20.0);
+    let long = natural(&s, &[[20.0, 10.0, 0.0]], 80.0);
+    let wall = upright(&[[30.0, 5.0], [30.0, 11.0]]);
+    let met = met_first(&long, &s, [10.0, 10.0, 0.0], &wall);
+    assert_eq!(
+        met.faces.iter().map(|m| m.face).collect::<Vec<_>>(),
+        vec![face_at(&wall, [30.0, 8.0, 0.0])]
+    );
+    assert_eq!(met.owed, Some(Owed::ExtensionSide));
+    for p in &met.faces[0].points {
+        assert!(
+            (p.x - 30.0).abs() < 1e-9 && p.y > 5.0 && p.y < 11.0 && p.z.abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+    let start = [edge_through(&long, [0.0, 10.0, 0.0])];
+    let r = with_cx(|cx| {
+        stop_at_bodies(
+            &long,
+            Start {
+                edges: &start,
+                along: Vec3::new(1.0, 0.0, 0.0),
+            },
+            Reach::Extension { original: &s },
+            &[&wall],
+            cx,
+        )
+    });
+    assert!(matches!(r, Ok(Stop::Clear { .. })), "{r:?}");
 }
 
 /// SolidCraft's `hostile_requests_are_refused` (`surface_extend.rs`), the kernel's part: a

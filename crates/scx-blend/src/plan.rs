@@ -3156,8 +3156,9 @@ fn plan_body(
                     };
                     // row PF1002: a run whose open ends are the chain's, each rail rolling on
                     // over a smooth seam before it, settles there with those crossings
+                    let seamed = (0..2).any(|end| run.seam_cross(end).is_some());
                     let to_ends = match (&rolled, &unsettled) {
-                        (None, Some(TraceError::NoCrossing { .. })) if !neighbours => {
+                        (None, Some(TraceError::NoCrossing { .. })) if !neighbours && !seamed => {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             let b = &bend_of;
                             let r = &rims;
@@ -3166,9 +3167,12 @@ fn plan_body(
                         }
                         // row PF2076: a run that ends at a seam ball, its rail's crossing of
                         // the seam proved with the ball: the roll-on to the End past it, as
-                        // a crossing the march left open there
-                        (None, None)
-                            if !neighbours && (0..2).any(|end| run.seam_cross(end).is_some()) =>
+                        // a crossing the march left open there; row PF5143: so too where a
+                        // rail's crossing at the other end is left unread (the `issue_851` ball
+                        // of 1.95 in an r 2 round, its round rail reaching the front's seam
+                        // on the End's plane there), which the End's read takes with it
+                        (None, None | Some(TraceError::NoCrossing { .. }))
+                            if !neighbours && seamed =>
                         {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             let b = &bend_of;
@@ -3221,7 +3225,34 @@ fn plan_body(
                         };
                         let capped = match ev.get(end) {
                             Some(&v) if run.stall(end).is_some() => {
-                                stall_capped(body, run, &ls, end, v)
+                                // row PF5143: a run from a seam ball whose other end's
+                                // crossing the march left unread (the End's read took it,
+                                // [`onto_ends`]) reads that end's crossings for the cap. Only a
+                                // sampled run's: a certified march that stalled proved nothing
+                                // past its stall, and the net over its still tail (knife r 1.99,
+                                // 65536 floor spans whose wall rail moves under 1e-6 each) fails
+                                // the curve check, so it stays refused as stalled
+                                let read_here = if run.sampled().is_some()
+                                    && seamed
+                                    && !stall_capped(body, run, &ls, end, v)
+                                {
+                                    let skip = [end != 0, end != 1];
+                                    match crate::leave::leaves_in(
+                                        body, run, true, skip, budget, stop,
+                                    ) {
+                                        Ok(more) => more,
+                                        Err(TraceError::Exhausted(e)) => {
+                                            return Err(PlanError::Exhausted(e));
+                                        }
+                                        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+                                        Err(_) => Vec::new(),
+                                    }
+                                } else {
+                                    Vec::new()
+                                };
+                                let with: Vec<Leave> =
+                                    ls.iter().chain(&read_here).copied().collect();
+                                stall_capped(body, run, &with, end, v)
                                     && !stall_named_too_large(body, asks, ask, run, budget, stop)?
                             }
                             _ => false,

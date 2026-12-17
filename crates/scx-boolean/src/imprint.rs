@@ -401,17 +401,40 @@ struct Piece {
     ends: [VertexId; 2],
 }
 
-/// Stage 5 over `ops`, from stages 1 to 4.
+/// What stage 5 does with a cut of a face of `a` that dangles: one end (or both) inside the
+/// face, reached by no other edge there, so that it bounds nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dangling {
+    /// Dropped: the face is traced without it (a boolean, whose result faces a dangling
+    /// section bounds no part of).
+    Dropped,
+    /// Kept as a slit (PF5179): the face's loop runs out along it and back, each edge used
+    /// both ways, and the face is not split by it. The pin's imprint places every edge the
+    /// tool meets the body along, a section that ends inside a face too (SMLib's
+    /// `BooleanOperation::Imprint` under the pin's `boolean::imprint_edges`, solidcore#3563),
+    /// so a sheet that ends inside an extension is seen where it meets it
+    /// (`stop::faces_met_first`).
+    Slits,
+}
+
+/// Stage 5 over `ops`, from stages 1 to 4; the dangling cuts of `a`'s faces as `dangling`
+/// says (`b`'s are always dropped: no result keeps `b`'s faces as traced here with a slit).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the stages' outputs and the caller's context"
+)]
 pub(crate) fn imprint(
     ops: Operands<'_>,
     found: &Interference,
     ff: &FaceFace,
     doc: Document,
     proofs: Proofs,
+    dangling: Dangling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Imprint, BooleanError> {
     let mut b = Build::new(ops, doc, proofs);
+    b.dangling = dangling;
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
     b.at.reserve(found.points.len());
@@ -747,6 +770,8 @@ struct Build<'a> {
     given: BTreeMap<(Side, FaceId), Vec<Given>>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481).
     proofs: Proofs,
+    /// What [`Build::trace`] does with a cut of `a`'s face that dangles ([`Dangling`]).
+    dangling: Dangling,
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them.
     opened: BTreeSet<[FaceId; 2]>,
@@ -780,6 +805,7 @@ impl<'a> Build<'a> {
             pieces: BTreeMap::new(),
             given: BTreeMap::new(),
             proofs,
+            dangling: Dangling::Dropped,
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
             decided: Vec::new(),
@@ -2713,34 +2739,40 @@ impl Build<'_> {
         stop: &Stop,
     ) -> Result<Vec<(Vec<LoopRecord>, bool)>, BooleanError> {
         let trace_err = || BooleanError::Defect(BooleanDefect::Trace { operand, face: f });
-        // Cuts that dangle (an end no other half-edge reaches) bound nothing: dropped.
+        // Cuts that dangle (an end no other half-edge reaches) bound nothing: dropped, or on
+        // `a`'s faces kept as slits where asked ([`Dangling::Slits`]): the walk turns back at
+        // a dangling end (its twin, the only half-edge leaving there: [`next`]), so the
+        // cycle runs out along the slit and back.
         let mut live: Vec<EdgeId> = cuts
             .iter()
             .copied()
             .filter(|c| !boundary.iter().any(|(e, _)| e == c))
             .collect();
-        loop {
-            let mut degree: BTreeMap<VertexId, usize> = BTreeMap::new();
-            for &(e, s) in boundary {
-                let g = self.geometry(e).ok_or_else(trace_err)?;
-                *degree.entry(g.start(s)).or_default() += 1;
-                *degree.entry(g.end(s)).or_default() += 1;
-            }
-            for &c in &live {
-                let g = self.geometry(c).ok_or_else(trace_err)?;
-                *degree.entry(g.ends[0]).or_default() += 1;
-                *degree.entry(g.ends[1]).or_default() += 1;
-            }
-            let before = live.len();
-            live.retain(|&c| {
-                self.geometry(c).is_some_and(|g| {
-                    g.ends
-                        .iter()
-                        .all(|v| degree.get(v).copied().unwrap_or(0) > 1)
-                })
-            });
-            if live.len() == before {
-                break;
+        let slits = self.dangling == Dangling::Slits && operand == Side::A.operand();
+        if !slits {
+            loop {
+                let mut degree: BTreeMap<VertexId, usize> = BTreeMap::new();
+                for &(e, s) in boundary {
+                    let g = self.geometry(e).ok_or_else(trace_err)?;
+                    *degree.entry(g.start(s)).or_default() += 1;
+                    *degree.entry(g.end(s)).or_default() += 1;
+                }
+                for &c in &live {
+                    let g = self.geometry(c).ok_or_else(trace_err)?;
+                    *degree.entry(g.ends[0]).or_default() += 1;
+                    *degree.entry(g.ends[1]).or_default() += 1;
+                }
+                let before = live.len();
+                live.retain(|&c| {
+                    self.geometry(c).is_some_and(|g| {
+                        g.ends
+                            .iter()
+                            .all(|v| degree.get(v).copied().unwrap_or(0) > 1)
+                    })
+                });
+                if live.len() == before {
+                    break;
+                }
             }
         }
         let mut halves = Vec::with_capacity(boundary.len() + 2 * live.len());
