@@ -10,9 +10,10 @@
 //! bound covering the wall's closed-form volume, never built thin or returned empty unnamed.
 //! The cone's wall is gone the same way (PF3318: the guard bounds the film between two cones
 //! as between two cylinders), coaxial or not, to its apex or a frustum; a cone wall whose
-//! thickness square to its generators is just above the resolution is built. That thickness,
-//! not the wall across, is the surfaces' distance (PF3843): a wall past the resolution across
-//! but under it square to the generators is gone; one past it square to them is built.
+//! thickness square to its generators is just above the resolution is built. Two coaxial
+//! cones are one surface by their radii gap, the pin's test (PF5236, overturning PF3843's
+//! distance square to the walls): a wall past the resolution across is built, though it
+//! stands under it square to the generators; one under it across is gone.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods)]
 
@@ -251,12 +252,15 @@ fn cone_walls_just_above_the_resolution_square_to_their_generators_are_built() {
 }
 
 #[test]
-fn cone_walls_past_the_resolution_across_but_not_square_to_their_generators_are_gone() {
+fn cone_walls_past_the_resolution_across_are_built_and_under_it_gone() {
     let doc = doc();
-    // PF3843: the wall `w` across stands `w cos a` square to the generators, the surfaces'
-    // distance; under the resolution there it is gone (named, one record), though its base
-    // corner stands `w` outside the inner cone. To the apex (`cos a` 0.894, the bar 1.118e-5)
-    // and a frustum (`cos a` 0.958, 1.044e-5). Main refused each `ThinWall`.
+    // PF5236: two coaxial cones are one surface where their radii gap is within the
+    // resolution at both ends along the axis (the pin's `coaxial_cones_agree`). The wall `w`
+    // across stands `w cos a` square to the generators; past the resolution across it is two
+    // surfaces and built to its closed form (the pin's volumes, to 1e-12), though under it
+    // square to them (to the apex `cos a` 0.894, a frustum 0.958). Under it across (9.9e-6) it
+    // is one surface: gone, named, one record (the pin's result empty). 12-13 PF3843 read the
+    // square distance and removed the first five.
     for (w, top) in [
         (1.01e-5, 0.0),
         (1.05e-5, 0.0),
@@ -264,6 +268,22 @@ fn cone_walls_past_the_resolution_across_but_not_square_to_their_generators_are_
         (1.02e-5, 2.0),
         (1.04e-5, 2.0),
     ] {
+        let what = format!("w {w:e} top {top}");
+        let inner_top = if top == 0.0 { 0.0 } else { top - w };
+        let outer = cone_on(&world(), [5.0, top], doc);
+        let inner = cone_on(&world(), [5.0 - w, inner_top], doc);
+        let got = run(&outer, &inner, BooleanOp::Subtract, doc)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let (v, _) = measure(&got);
+        close(
+            v,
+            frustum(5.0, top) - frustum(5.0 - w, inner_top),
+            1e-9,
+            &format!("{what} volume"),
+        );
+    }
+    for top in [0.0, 2.0] {
+        let w = 9.9e-6;
         let what = format!("w {w:e} top {top}");
         let inner_top = if top == 0.0 { 0.0 } else { top - w };
         let outer = cone_on(&world(), [5.0, top], doc);
@@ -280,8 +300,9 @@ fn apex_cone_walls_just_past_the_resolution_square_to_their_generators_are_built
     let doc = doc();
     // PF3843: 1.13e-5 and 1.15e-5 across stand 1.011e-5 and 1.029e-5 square to the
     // generators at the base, thinning to the apex both cones share: every inside point of
-    // the inner wall is within the coincidence of the outer cone, and its exact height off
-    // it places the wall (main refused `ThinWall`). Built to the closed form.
+    // the inner wall near the apex is within the coincidence of the outer cone, and its exact
+    // height off it places the wall (main refused `ThinWall`). Built to the closed form, as
+    // the pin builds it.
     for w in [1.13e-5, 1.15e-5] {
         let got = run(
             &cone_r(5.0, doc),
@@ -310,8 +331,8 @@ fn made(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Brep {
 }
 
 /// The shell `O - I`, `O` the cone to `top`, `I` coaxial `ww` inside it, and the cone `J` a
-/// further `dl` out from `I` (one surface with `I` to the resolution square to the
-/// generators, past it across), with the radius `r` cone's top radius.
+/// further `dl` out from `I` (under the resolution from `I` square to the generators, past it
+/// across), with `I`'s volume and the film's between `I` and `J`.
 fn shell_and_band(top: f64, ww: f64, dl: f64, doc: Document) -> (Brep, Brep, f64, f64) {
     let it = |r: f64| if top == 0.0 { 0.0 } else { top - (5.0 - r) };
     let (ri, rj) = (5.0 - ww, 5.0 - ww + dl);
@@ -331,15 +352,14 @@ fn shell_and_band(top: f64, ww: f64, dl: f64, doc: Document) -> (Brep, Brep, f64
 }
 
 #[test]
-fn a_shell_against_a_cone_one_with_its_inner_wall_square_to_the_generators() {
+fn a_shell_against_a_cone_a_radii_gap_past_the_resolution_out_from_its_inner_wall() {
     let doc = doc();
-    // PF3843 review FIX1: shell `S = O - I` and `J` a cone `dl` (1.02e-5..1.11e-5 across, under
-    // the resolution square to the generators) out from `I`. `S`'s inner wall and `J` are one
-    // surface, but the base plane meets them in two circles `dl` apart, past the zone: the
-    // ring between is a coincident cap the selection placed apart from the walls (an open
-    // edge, `Defect(Build)`). `S ∩ J` is the film between: gone, named and recorded. `J - S`
-    // is `I`, to the closed form. `S - J` refuses by name (`ShorterThanResolution`: the
-    // walls' seams meet `dl` apart, PF3884), not a defect.
+    // PF5236 (was PF3843 review FIX1): shell `S = O - I` and `J` a cone `dl` (1.02e-5..1.11e-5
+    // across, under the resolution square to the generators) out from `I`. `S`'s inner wall
+    // and `J` are two surfaces by their radii gap (the pin's `coaxial_cones_agree`), so every
+    // result is the truth, as the pin builds it (volumes to 1e-9 of the closed forms):
+    // `J ⊂ O` and `I ⊂ J`, so `S ∩ J = J - I` (the film between the cones, a solid `dl` across),
+    // `S - J = O - J` and `J - S = I`.
     for (top, ww, dl) in [
         (0.0, 5e-5, 1.02e-5),
         (0.0, 5e-5, 1.05e-5),
@@ -350,64 +370,87 @@ fn a_shell_against_a_cone_one_with_its_inner_wall_square_to_the_generators() {
     ] {
         let what = format!("top {top} ww {ww:e} dl {dl:e}");
         let (shell, band, inner, film) = shell_and_band(top, ww, dl, doc);
-        let got = run_done(&shell, &band, BooleanOp::Intersect, doc)
-            .unwrap_or_else(|e| panic!("{what} S∩J: {e:?}"));
-        crate::x::gone(&got, film, &format!("{what} S∩J"));
-        match run(&shell, &band, BooleanOp::Subtract, doc) {
-            Err(BooleanError::Refused(r)) => assert!(
-                format!("{r:?}").contains("ShorterThanResolution"),
-                "{what} S-J: {r:?}"
-            ),
-            other => panic!("{what} S-J: {other:?}"),
-        }
-        if top == 0.0 {
-            let (v, _) = measure(&made(&band, &shell, BooleanOp::Subtract, doc));
-            close(v, inner, 1e-9, &format!("{what} J-S"));
+        let rj = 5.0 - ww + dl;
+        let band_v = frustum(rj, if top == 0.0 { 0.0 } else { top - (5.0 - rj) });
+        let outer = frustum(5.0, top);
+        for (name, a, b, op, want) in [
+            ("S∩J", &shell, &band, BooleanOp::Intersect, film),
+            ("S-J", &shell, &band, BooleanOp::Subtract, outer - band_v),
+            ("J-S", &band, &shell, BooleanOp::Subtract, inner),
+        ] {
+            let got = made(a, b, op, doc);
+            close(measure(&got).0, want, 1e-9, &format!("{what} {name}"));
         }
     }
 }
 
 #[test]
-fn a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops() {
+fn a_cone_and_one_a_hair_taller_unite_to_the_taller_and_meet_in_the_lower_either_way_round() {
     let doc = doc();
-    // PF3843 review FIX3: `O` and a cone on its base to an apex `dl` higher are one surface
-    // to the resolution (the walls part by `dl` sin a at the apex, square to them), so the
-    // union keeps `O`'s copy and drops the other's tip: past the zone, it is named and
-    // recorded. Taller first, its copy is kept: built to the closed form, nothing recorded.
-    // Under the zone (5e-6) the tip is within the resolution: nothing recorded.
+    // PF5236 (was PF3843 review FIX3; the 12-17 ruling): `O` and a cone on its base to an apex
+    // `dl` higher are one surface to the resolution where their radii gap, `dl / 2` at the
+    // taller apex (`tan a = 1/2`), is within it (the pin's `coaxial_cones_agree`), and their
+    // apexes part past the zone. The selection keeps one copy; the one that bounds the exact
+    // result stands, whichever operand comes first: the union is the taller cone and the
+    // intersection `O`, each to its closed form, nothing recorded. (The pin keeps the first
+    // operand's copy: low first, the union is `O`, its tip dropped unnamed; docs/12
+    // `cone-union-taller-apex-status`. Before, scx kept the first operand's copy too and
+    // recorded the dropped tip.) Under the zone (5e-6) the apexes are one vertex: nothing
+    // recorded either way.
     let low = cone_tall([5.0, 0.0], H, doc);
-    for dl in [1.5e-5, 2.1e-5] {
-        let what = format!("dl {dl:e}");
+    for dl in [1.5e-5, 1.9e-5] {
         let high = cone_tall([5.0, 0.0], H + dl, doc);
         let tall = PI * (H + dl) * 25.0 / 3.0;
-        let got = run_done(&low, &high, BooleanOp::Union, doc)
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        crate::x::removal_recorded(&got, tall - frustum(5.0, 0.0), &what);
-        let got = made(&high, &low, BooleanOp::Union, doc);
-        assert!(
-            got.removed().is_empty(),
-            "{what} taller first: {:?}",
-            got.removed()
-        );
-        close(measure(&got).0, tall, 1e-9, &format!("{what} taller first"));
+        for (name, a, b) in [("low first", &low, &high), ("taller first", &high, &low)] {
+            for (op, want) in [
+                (BooleanOp::Union, tall),
+                (BooleanOp::Intersect, frustum(5.0, 0.0)),
+            ] {
+                let what = format!("dl {dl:e} {name} {op:?}");
+                let got = made(a, b, op, doc);
+                assert!(got.removed().is_empty(), "{what}: {:?}", got.removed());
+                close(measure(&got).0, want, 1e-9, &what);
+            }
+        }
     }
     let high = cone_tall([5.0, 0.0], H + 5e-6, doc);
-    let got = run_done(&low, &high, BooleanOp::Union, doc).unwrap();
-    assert!(
-        got.body.removed().is_empty(),
-        "5e-6: {:?}",
-        got.body.removed()
-    );
+    for (name, a, b) in [("low first", &low, &high), ("taller first", &high, &low)] {
+        let got = run_done(a, b, BooleanOp::Union, doc).unwrap();
+        assert!(
+            got.body.removed().is_empty(),
+            "5e-6 {name}: {:?}",
+            got.body.removed()
+        );
+    }
+}
+
+#[test]
+fn a_cone_unioned_with_one_a_radii_gap_past_the_resolution_taller_is_the_taller() {
+    let doc = doc();
+    // PF5236: `O` and a cone on its base to an apex 2.1e-5 higher part by a radii gap of
+    // 1.05e-5 at the taller apex, past the resolution: two surfaces, the taller holding the
+    // other. Their union is the taller cone either way round, to its closed form, nothing
+    // recorded. The pin refuses both orders (`Status(1001)`, docs/12
+    // `cone-union-taller-apex-status`).
+    let dl = 2.1e-5;
+    let low = cone_tall([5.0, 0.0], H, doc);
+    let high = cone_tall([5.0, 0.0], H + dl, doc);
+    let tall = PI * (H + dl) * 25.0 / 3.0;
+    for (name, a, b) in [("low first", &low, &high), ("taller first", &high, &low)] {
+        let got = made(a, b, BooleanOp::Union, doc);
+        assert!(got.removed().is_empty(), "{name}: {:?}", got.removed());
+        close(measure(&got).0, tall, 1e-9, name);
+    }
 }
 
 #[test]
 fn an_opened_film_does_not_hide_another_lump_of_the_result() {
     let doc = doc();
     // PF3843 review FIX2: the empty result's witness passes over only the opened film's own
-    // vertices. A cone with a far block less the cone hollowing it to a 1.05e-5 wall (gone):
+    // vertices. A cone with a far block less the cone hollowing it to a 9e-6 wall (gone):
     // the block remains. Two such cones less one film-thin and one 3e-5 inner: the 3e-5 shell
     // remains. The block less a corner cube: the rest of the block.
-    let w = 1.05e-5;
+    let w = 9e-6;
     let at = |x: f64, y: f64, z: f64| {
         Frame::new(
             Point3::new(x, y, z),
