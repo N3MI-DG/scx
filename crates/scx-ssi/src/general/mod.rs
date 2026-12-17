@@ -1016,6 +1016,7 @@ fn traced_here(
             [ae, be],
             &survey,
             swap,
+            &[],
             (within, gaps),
             rule,
             budget,
@@ -1078,6 +1079,13 @@ fn traced_here(
                     _ => return Err(e),
                 }
             };
+            // The Sample arm of the tacnode's march (row PF5166): the pin's route, its march
+            // from its start points (`Survey::leaf_seeds`; no critical-point survey) with the
+            // contact a touch end the half-branches stop at, as the pin's march stops at it
+            // (`step_on_torus_cylinder_tacnode`, `TacnodeStep::StopAtContact`). Prove keeps the
+            // survey's plans, each pair's critical points proved.
+            let by_leaves =
+                rule.samples() && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
             // Operands the field path took swapped into the march's order (`swap`) are marched
             // so and turned back.
             let marched = if key(b, be) < key(a, ae) {
@@ -1087,6 +1095,19 @@ fn traced_here(
                 Survey::new_kept(b, be, a, ae, [acc_b, acc_a], res, keep, budget, stop).and_then(
                     |s| {
                         let gaps = gaps.map(|[ga, gb]| [gb, ga]);
+                        if by_leaves {
+                            return leaves_marched(
+                                [b, a],
+                                [be, ae],
+                                &s,
+                                true,
+                                &back,
+                                (within, gaps),
+                                rule,
+                                budget,
+                                stop,
+                            );
+                        }
                         marched(
                             b,
                             be,
@@ -1102,6 +1123,18 @@ fn traced_here(
                             stop,
                         )
                     },
+                )
+            } else if by_leaves {
+                leaves_marched(
+                    [a, b],
+                    [ae, be],
+                    &survey,
+                    swap,
+                    &ends,
+                    (within, gaps),
+                    rule,
+                    budget,
+                    stop,
                 )
             } else {
                 marched(
@@ -1171,6 +1204,7 @@ fn leaves_marched(
     [ae, be]: [&Extent2d; 2],
     survey: &Survey,
     swap: bool,
+    touch: &[TouchEnd],
     (within, gaps): (Length, Option<[f64; 2]>),
     rule: Rule,
     budget: &mut Budget,
@@ -1194,7 +1228,7 @@ fn leaves_marched(
         &seeds,
         &[],
         &[],
-        &[],
+        touch,
         tol,
         found.floor(),
         Some(within),
