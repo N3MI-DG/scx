@@ -19586,28 +19586,60 @@ impl Insert<'_> {
     }
 
     /// The pcurve of `curve` over `over` on procedural round `surface` (a Gⁿ round, row
-    /// `PT12`), fitted on its net, whose points the round's are exactly, within the
-    /// approximation tolerance; `None` where the surface has no net or the fit is refused.
+    /// `PT12`), fitted on its net, whose points the round's are exactly, within `within`
+    /// (mm), with the fit's certified bound; `None` where the surface has no net or the fit
+    /// is refused.
     fn on_net_within(
         &self,
         curve: &Curve,
         surface: &Surface,
         over: Extent1d,
+        within: f64,
         budget: &mut Budget,
-    ) -> Result<Option<Curve2>, InsertError> {
-        let Surface::Procedural(p) = surface else {
+    ) -> Result<Option<(Curve2, f64)>, InsertError> {
+        let Some(net) = surface_net(surface) else {
             return Ok(None);
         };
-        let Some(net) = p.exact_net() else {
-            return Ok(None);
-        };
-        let net = Surface::Nurbs(Arc::new(net.clone()));
-        let aim = PcurveAim::within(self.res.approx().mm());
+        let aim = PcurveAim::within(within);
         match spline_pcurve(curve, &net, over, aim, self.res, budget, self.stop) {
-            Ok(fit) => Ok(Some(PcurveFit::Fitted(fit).curve())),
+            Ok(fit) => {
+                let bound = fit.bound;
+                Ok(Some((PcurveFit::Fitted(fit).curve(), bound)))
+            }
             Err(PcurveFitError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
             Err(PcurveFitError::Stopped) => Err(InsertError::Stopped),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// How far `curve` over `over` stands at most from procedural round `surface`'s net (row
+    /// PF5241): the upper end of their certified gap ([`scx_surface::curve_surface_gap`]) to [`scx_surface::NEAR`] of
+    /// the approximation tolerance; 0 where the surface has no net (no pcurve is fitted
+    /// there, [`Insert::on_net_within`]). A search that ends short keeps the bracket it
+    /// reached.
+    fn off_net(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        surface: &Surface,
+        budget: &mut Budget,
+    ) -> Result<f64, InsertError> {
+        let Some(net) = surface_net(surface) else {
+            return Ok(0.0);
+        };
+        let aim = Aim::Width(scx_surface::NEAR * self.res.approx().mm());
+        match scx_surface::curve_surface_gap(curve, &over, &net, aim, budget, self.stop) {
+            Ok(g) => Ok(g.upper()),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(InsertError::Stopped),
+            Err(GapError::Undecided { reached, .. }) => Ok(reached.upper()),
+            Err(_) => Ok(0.0),
         }
     }
 
@@ -19818,9 +19850,17 @@ impl Insert<'_> {
                 let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                     Ok(pc) => pc,
                     // a Gⁿ round's (row PT12): fitted on its net within the tolerance
-                    Err(PcurveError::NoClosedForm { .. }) => self
-                        .on_net_within(&curve, &surface, interval, budget)?
-                        .ok_or_else(|| bad.clone())?,
+                    Err(PcurveError::NoClosedForm { .. }) => {
+                        self.on_net_within(
+                            &curve,
+                            &surface,
+                            interval,
+                            self.res.approx().mm(),
+                            budget,
+                        )?
+                        .ok_or_else(|| bad.clone())?
+                        .0
+                    }
                     Err(_) => return Err(bad),
                 };
                 across.push((h, face, pc.clone()));
@@ -21361,6 +21401,7 @@ impl Insert<'_> {
             return Err(bad);
         };
         let same = Vec3::from(dg).dot(Vec3::from(dk)) >= 0.0;
+        let approx = self.res.approx().mm();
         for &face in &faces {
             let lost = InsertError::Loop { face };
             let surface = self
@@ -21373,11 +21414,26 @@ impl Insert<'_> {
             // a B-spline rail on a procedural round: fitted on the round's net (row PF959);
             // no closed form is an answer from the surface kind, any other refusal stands
             // (as in `add_fill`; PF1218)
+            // row PF5241 (user case `two_pillars`): a Gⁿ round's sheet ends at its own rail.
+            // Where two rounds' rails a strip narrower than the reach apart are made one (a
+            // full round just short of half the face, the strip consumed), the kept rail
+            // stands off the other round's sheet by up to the strip's width, past the
+            // approximation, its foot there that round's own rail. The pcurve is fitted on
+            // the net within the approximation past how far the kept edge stands off it
+            // ([`Insert::off_net`]), and the use records the fit's certified bound where it is
+            // past the approximation. A circle's cylinder runs on past its rail: the closed
+            // form.
+            let mut stands = None;
             let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                 Ok(pc) => pc,
-                Err(PcurveError::NoClosedForm { .. }) => self
-                    .on_net_within(&curve, &surface, interval, budget)?
-                    .ok_or_else(|| lost.clone())?,
+                Err(PcurveError::NoClosedForm { .. }) => {
+                    let off = self.off_net(&curve, interval, &surface, budget)?;
+                    let (pc, bound) = self
+                        .on_net_within(&curve, &surface, interval, approx + off, budget)?
+                        .ok_or_else(|| lost.clone())?;
+                    stands = (bound > approx).then_some(bound);
+                    pc
+                }
                 Err(_) => return Err(lost),
             };
             let domain = surface.domain();
@@ -21424,6 +21480,9 @@ impl Insert<'_> {
                 .ok_or_else(|| lost.clone())?;
             if !ok {
                 return Err(lost);
+            }
+            if let Some(bound) = stands {
+                self.stands_off(face, keep, bound)?;
             }
         }
         self.draft.merge_edge(gone, keep).ok_or(bad)?;
@@ -21507,6 +21566,16 @@ pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Unc
         return Ok(None);
     }
     certified(b).map(Some)
+}
+
+/// Procedural round `surface`'s exact net as a NURBS surface (a Gⁿ round's, row `PT12`), whose
+/// points the round's are exactly; `None` for any other surface.
+fn surface_net(surface: &Surface) -> Option<Surface> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    p.exact_net()
+        .map(|net| Surface::Nurbs(Arc::new(net.clone())))
 }
 
 /// The record of a use proved to be within `b` of its edge.
