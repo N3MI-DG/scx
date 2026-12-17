@@ -368,7 +368,8 @@ mod tests {
     /// PF2921: [`arc_apart`] never exceeds the least distance of a piece of one circle from
     /// another, over coplanar circles inside, outside and crossing each other (moved by 1e-5
     /// to 0.5), parallel planes 1e-6 to 0.1 apart and tilted planes, pieces 1e-4 to 2 rad long
-    /// all round; and where the piece crosses the other circle it is 0.
+    /// all round (to the rounding of the sampled distance itself, a few units of the radius);
+    /// and where the piece crosses the other circle it is 0.
     #[test]
     fn arc_apart_is_a_lower_bound_on_the_distance() {
         let (o, r) = (Point3::new(0.3, -0.2, -3.0), 1.5);
@@ -400,8 +401,9 @@ mod tests {
                     let t = arc(lo, lo + len);
                     let truth = sampled(g, t, &hole);
                     let bound = arc_apart(g, t, &hole);
+                    // The sampled distance is itself rounded, by a few units of `r`.
                     assert!(
-                        bound >= 0.0 && bound <= truth,
+                        bound >= 0.0 && bound <= truth + 4.0 * f64::EPSILON * r,
                         "{g:?} {t:?}: {bound} > {truth}"
                     );
                     lo += 0.37;
@@ -428,7 +430,7 @@ mod tests {
             let t = arc(lo, lo + 0.02);
             let (truth, bound) = (sampled(&shank, t, &hole), arc_apart(&shank, t, &hole));
             assert!(
-                bound <= truth && bound >= truth * (1.0 - 1e-3) - 1e-9,
+                bound <= truth + 4.0 * f64::EPSILON * r && bound >= truth * (1.0 - 1e-3) - 1e-9,
                 "{t:?}: {bound} {truth}"
             );
             decided += usize::from(bound > 1.0136e-5);
