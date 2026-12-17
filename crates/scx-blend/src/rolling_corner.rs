@@ -313,5 +313,9 @@ impl RollingCorner {
     }
 }
 
+pub(crate) mod build;
+
+pub use build::RollingBallWhy;
+
 #[cfg(test)]
 mod tests;

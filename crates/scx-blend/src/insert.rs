@@ -19752,7 +19752,19 @@ impl Insert<'_> {
             let mut on: Vec<FaceId> = hole.springs.iter().flat_map(|s| s.faces).collect();
             on.sort_unstable();
             on.dedup();
+            // only the sheet's vertices on the hole (its sides' ends): a vertex inside the
+            // sheet on such an edge's line (a rolling-ball corner's sharp edge running on into
+            // the fill to the sphere's touch, row PF5190) is not where the edge ends
+            let rim: Vec<EdgeId> = sc.fill.rims.iter().flatten().copied().collect();
+            let on_rim = |x: VertexId| {
+                sheet
+                    .edges()
+                    .any(|e| rim.contains(&e.id()) && e.geometry().ends.contains(&x))
+            };
             for (x, (_, id)) in sheet.vertices().zip(&vmap) {
+                if !on_rim(x.id()) {
+                    continue;
+                }
                 if !self.verts.iter().any(|n| n.id == *id) {
                     self.verts.push(NewVertex {
                         at: v,

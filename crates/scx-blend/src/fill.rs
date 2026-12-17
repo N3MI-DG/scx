@@ -268,6 +268,14 @@ pub enum FillError {
         /// The corner's vertex.
         vertex: scx_brep::VertexId,
     },
+    /// The rolling ball's corner was asked ([`crate::CornerChoice::RollingBall`], row
+    /// `PF5190`) and is not built here ([`RollingBallWhy`]).
+    RollingBall {
+        /// The corner's vertex.
+        vertex: scx_brep::VertexId,
+        /// Why.
+        why: crate::rolling_corner::RollingBallWhy,
+    },
 }
 
 /// Which fill certificate refused asked setbacks as too short
@@ -297,6 +305,7 @@ impl FillError {
             | Self::SetbackTooShort { .. }
             | Self::SetbackUncertifiedWithinRails { .. }
             | Self::LawNotG1 { .. } => ErrorKind::Refused,
+            Self::RollingBall { why, .. } => why.kind(),
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } | Self::TangentOnly { .. } => {
                 ErrorKind::Unsupported
             }
@@ -321,6 +330,7 @@ impl FillError {
                 "setback_fill_setback_uncertified_within_rails"
             }
             Self::LawNotG1 { .. } => "setback_fill_law_not_g1",
+            Self::RollingBall { why, .. } => why.name(),
         }
     }
 }
@@ -377,6 +387,7 @@ impl core::fmt::Display for FillError {
                 f,
                 "setback fill: the law rounds' corner fill is not proved tangent along every side"
             ),
+            Self::RollingBall { why, .. } => write!(f, "rolling-ball corner: {why}"),
         }
     }
 }
@@ -732,6 +743,12 @@ pub(crate) fn corner_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
+    // the rolling ball's corner where the caller asks it (row PF5190): its own faces, or refused
+    if opts.corner == crate::CornerChoice::RollingBall {
+        return crate::rolling_corner::build::rolling_fill(
+            body, plan, asks, corner, opts, budget, stop,
+        );
+    }
     // law rounds whose rails end apart on two or three faces (row `PF1244`): the pin's
     // n-sided patch on the asked laws
     if let Some(fill) = crate::law_hole::law_fill(body, plan, asks, corner, budget, stop)? {

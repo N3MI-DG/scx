@@ -458,6 +458,25 @@ pub struct BlendOptions {
     /// (the default) or names the kernel's estimate unbuilt, for a caller that searches the
     /// sizes itself (row `PF4351`, [`crate::fit_search`]).
     pub named_fit: NamedFit,
+    /// How three or more selected rounds close where they meet at a vertex (row `PF5190`,
+    /// Brett D62 12-17): the setback corner (the default) or the rolling ball's.
+    pub corner: CornerChoice,
+}
+
+/// How selected rounds close at a vertex where three or more meet (row `PF5190`, Brett 12-17:
+/// a user parameter of the blend, beyond the pin, which refuses the rolling ball's corner).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CornerChoice {
+    /// Each round stops at its setback and a smooth patch fills the hole between them (row
+    /// `PF5177`; [`crate::fill`]).
+    #[default]
+    Setback,
+    /// The corner a ball of the rounds' radius leaves where it rolls everywhere it fits
+    /// ([`crate::rolling_corner`]): built where three concave rounds of one radius meet at
+    /// a square saddle vertex with the three convex edges between them left sharp; any other
+    /// corner asked it is refused ([`crate::FillError::RollingBall`]).
+    RollingBall,
 }
 
 /// What size a blend of one size refused as too large names (row `PF4351`).
