@@ -923,7 +923,15 @@ fn closure(
             0.0
         };
         let budget = a.end_budget + b.start_budget;
-        if gap.is_nan() || (gap > allowed && !joint_off_pole(surface, a.end, b.start, budget)) {
+        // Beside a pole the ends' turn parameter is read to within its rounding only
+        // ([`crate::pcurve::turn_rounded`]), as the writer reads the joint.
+        let rounded = || {
+            let s = crate::pcurve::turn_rounded(surface, a.end, b.start);
+            (a.end.x - s.x).abs().max((a.end.y - s.y).abs()) <= allowed
+        };
+        if gap.is_nan()
+            || (gap > allowed && !joint_off_pole(surface, a.end, b.start, budget) && !rounded())
+        {
             return Err(GeometryCause::LoopOpenInUv {
                 face: id,
                 lp,
@@ -2231,5 +2239,29 @@ mod tests {
         let same_way = LoopRecord::new(vec![use_of(0, f, l.clone()), use_of(0, f, l)]);
         assert!(!self_reverse(&same_way));
         assert!(!self_reverse(&LoopRecord::new(Vec::new())));
+    }
+
+    /// A ball of radius `1e4` less a cylinder passing `2e-5` from its poles (PF5274): the
+    /// seam's end and the traced curve's end at the vertex `2e-5` from the pole differ by
+    /// `3.7e-9` of a turn, which the larger speed (`pi 1e4` per unit of `v`) takes for
+    /// `1.04e-4` against a budget of `6e-5`. The places round there to `2.1e-7` of a turn
+    /// (`gamma(8)` of the ball's size over the `2e-5` radius about its axis), so the ends
+    /// meet; a quarter turn is a turn and is kept for the pole's edge.
+    #[test]
+    fn a_joint_a_hair_off_a_balls_pole_reads_its_turn_to_the_rounding() {
+        let r = 1e4;
+        let ball =
+            Surface::Sphere(Sphere::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+        let v = 1.0 - 2e-5 / r / core::f64::consts::PI;
+        let end = Point2::new(0.0, v);
+        let start = Point2::new(3.7e-9, v);
+        assert!(!joint_off_pole(&ball, end, start, 6e-5));
+        assert_eq!(crate::pcurve::turn_rounded(&ball, end, start), end);
+        let turned = Point2::new(0.25, v);
+        assert_eq!(crate::pcurve::turn_rounded(&ball, end, turned), turned);
+        // on the pole itself no angle is read from the place: nothing is rounded away
+        let on = Point2::new(0.0, 1.0);
+        let off = Point2::new(3.7e-9, 1.0);
+        assert_eq!(crate::pcurve::turn_rounded(&ball, on, off), off);
     }
 }

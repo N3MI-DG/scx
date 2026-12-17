@@ -1002,3 +1002,268 @@ fn a_slanted_trimmed_top_extended_past_its_fold_is_refused() {
     assert_eq!(counts(&grown).0, 1);
     full_clean(&grown);
 }
+
+/// The half cylinder of radius 10 about z, 12 high, cut by z = 18 - y, the part below kept:
+/// the cut's ellipse dips below the top circle where y > 6, so the top is the circle z = 12
+/// from x = 10 to x = 8, the ellipse between x = 8 and x = -8, and the circle again to
+/// x = -10.
+fn capped_slanted_half_cylinder() -> Brep {
+    let arc = Segment::arc(p2(0.0, 0.0), p2(10.0, 0.0), p2(-10.0, 0.0), Sense::Forward);
+    let half = walls(vec![arc], 0.0, 12.0);
+    let cut = plane([0.0, 0.0, 18.0], [0.0, 1.0, 1.0]);
+    with_cx(|cx| {
+        scx_boolean::trim_by(
+            &half,
+            scx_boolean::Tool::Surface(&cut),
+            &[Point3::new(0.0, 10.0, 1.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// Row PF5269 (the pin's `trim_extend::curved::trimmed`, a curved neighbour): the capped
+/// slanted cut's ellipse extended 1 up its cylinder. Its neighbours are the top circle's two
+/// arcs, which are kept, each carried on round the axis (its geodesic, the same circle) to the
+/// moved ellipse by an added arc. Unrolled (s = 10 theta, the cylinder is developable, so areas
+/// are the plane's) the top is min(12, g(s)), g = 18 - 10 sin(s / 10), and the grown top is
+/// min(12, the parallel curve of g 1 above): (t - g'(t) / w, g(t) + 1 / w), w = sqrt(1 +
+/// g'^2), which meets z = 12 at t0 (bisection; pz falls on [s1, 5 pi]). Area: 12 on each side
+/// out to the corner, plus the integral of pz ps' over [t0, 10 pi - t0], ps' = 1 - g'' / w^3
+/// (Simpson's rule on 4096 spans). Before: 180 pi - 12 s1 - 160, s1 = 10 asin(3/5). The ellipse meets each arc at
+/// atan(4/5) = 38.7 degrees, its corner 1.64 along the arc carried on, within the reach 2. One face of
+/// eight edges (the bottom, two rulings, the two kept arcs, the two added arcs, the new top),
+/// every continuation, Full clean.
+#[test]
+fn a_slanted_top_between_arcs_grows_with_the_arcs_carried_on() {
+    let cut = capped_slanted_half_cylinder();
+    let s1 = 10.0 * fmath::asin(0.6);
+    assert!(rel(total_area(&cut), 180.0 * PI - 12.0 * s1 - 160.0) < 1e-9);
+    assert_eq!(counts(&cut), (1, 6));
+    let d = 1.0;
+    let g = |t: f64| 18.0 - 10.0 * fmath::sin(t / 10.0);
+    let gp = |t: f64| -fmath::cos(t / 10.0);
+    let gpp = |t: f64| 0.1 * fmath::sin(t / 10.0);
+    let w = |t: f64| (1.0 + gp(t) * gp(t)).sqrt();
+    let ps = |t: f64| t - d * gp(t) / w(t);
+    let pz = |t: f64| g(t) + d / w(t);
+    let (mut lo, mut hi) = (s1, 5.0 * PI);
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if pz(m) > 12.0 {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    let t0 = 0.5 * (lo + hi);
+    let t1 = 10.0 * PI - t0;
+    let n = 4096;
+    let h = (t1 - t0) / f64::from(n);
+    let f = |t: f64| pz(t) * (1.0 - d * gpp(t) / (w(t) * w(t) * w(t)));
+    let mut sum = f(t0) + f(t1);
+    for i in 1..n {
+        let k = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += k * f(t0 + h * f64::from(i));
+    }
+    let want = 12.0 * ps(t0) + sum * h / 3.0 + 12.0 * (10.0 * PI - ps(t1));
+    assert!((want - 346.916_939_9).abs() < 1e-6, "{want}");
+    let e = edge_through(&cut, [0.0, 10.0, 8.0]);
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let grown = with_cx(|cx| extend_sheet(&cut, &[e], mm(d), how, cx))
+            .unwrap_or_else(|err| panic!("{how:?}: {err}"))
+            .body;
+        let a = total_area(&grown);
+        assert!(rel(a, want) < 1e-6, "{how:?}: {a} vs {want}");
+        assert_eq!(counts(&grown), (1, 8), "{how:?}");
+        assert!((vbox(&grown)[5] - 12.0).abs() < 1e-6, "{how:?}");
+        full_clean(&grown);
+    }
+}
+
+/// The slanted cut's top given again as a rational quadratic NURBS curve of two quarters, from
+/// (10, 0, 15) over (0, 10, 10) to (-10, 0, 15), the second quarter on the plane
+/// z = 15.01 - 0.501 y + `kink` x (through the same ends; `kink` 0 the slanted plane itself,
+/// any other a turn of about `kink` radians at the joint, a double knot).
+fn slanted_with_nurbs_top(kink: f64) -> Brep {
+    use scx_brep::EdgeShape;
+    use scx_nurbs::NurbsCurve;
+    let cut = slanted_half_cylinder();
+    let e = edge_through(&cut, [0.0, 10.0, 10.0]);
+    let second = |x: f64, y: f64| {
+        if kink == 0.0 {
+            15.0 - 0.5 * y
+        } else {
+            15.01 - 0.501 * y + kink * x
+        }
+    };
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let mut pts = vec![
+        [10.0, 0.0, 15.0],
+        [10.0, 10.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [-10.0, 10.0, second(-10.0, 10.0)],
+        [-10.0, 0.0, 15.0],
+    ];
+    let mut weights = vec![1.0, r, 1.0, r, 1.0];
+    let edge = cut.edge(e).unwrap();
+    let first = cut.vertex(edge.ends()[0]).unwrap().point();
+    if first.distance(Point3::new(-10.0, 0.0, 15.0)) < 1e-6 {
+        pts.reverse();
+        weights.reverse();
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let curve = NurbsCurve::new(knots, pts, Some(weights)).unwrap();
+    let face = edge.fins().next().unwrap().face;
+    let doc = doc();
+    let mut draft = cut.edit();
+    draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: scx_curve::Curve::Nurbs(curve.into()),
+        interval: scx_num::extent1d::Extent1d::new(0.0, 2.0).unwrap(),
+    };
+    let (mut budget, stop) = (
+        scx_num::budget::Budget::unlimited(),
+        scx_num::budget::Stop::new(),
+    );
+    draft
+        .write_pcurves_fitting(face, &doc, scx_num::cert::Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// Row PF5269 (the pin's `offset_by_pieces`): the slanted top as two rational quarters with a
+/// double knot between them (a joint where the curve is only once differentiable in its
+/// parameter, smooth in space) is offset quarter by quarter and the offsets joined: extended
+/// 5 it grows as the ellipse does (538.6268884, `a_slanted_trimmed_top_...`), one face of six
+/// edges, Full clean.
+#[test]
+fn a_slanted_top_of_two_rational_quarters_grows_as_the_ellipse_does() {
+    let cut = slanted_with_nurbs_top(0.0);
+    assert!(rel(total_area(&cut), 150.0 * PI - 100.0) < 1e-6);
+    let e = edge_through(&cut, [0.0, 10.0, 10.0]);
+    let grown = run(&cut, &[e], 5.0).unwrap().body;
+    let a = total_area(&grown);
+    assert!(rel(a, 538.626_888_4) < 1e-6, "{a}");
+    assert_eq!(counts(&grown), (1, 6));
+    full_clean(&grown);
+}
+
+/// Row PF5269 (the pin's `an_edge_with_a_corner_within_it_is_refused`): the second quarter
+/// tilted a thousandth (`slanted_with_nurbs_top(0.001)`): the top turns about a thousandth of a
+/// radian at its joint, and its quarters' offsets 5 across end about 2 5 sin(1/2000) = 0.005
+/// apart there, far past the tolerance: refused as a corner within the edge, not joined over
+/// the gap.
+#[test]
+fn a_slanted_top_with_a_corner_within_it_is_refused() {
+    let cut = slanted_with_nurbs_top(0.001);
+    let e = edge_through(&cut, [0.0, 10.0, 10.0]);
+    match run(&cut, &[e], 5.0) {
+        Err(LocalError::Unsupported(scx_local::LocalCause::Extend(
+            scx_local::ExtendUnsupported::Kinked(x),
+        ))) => assert_eq!(x, e),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Ported from the pin (`a_shallow_neighbour_is_refused`): the half cylinder 30 high cut by
+/// z = 25 - 2 y (slope 2 unrolled at the sides: each ruling meets the moved top's end tangent
+/// at atan(1/2) = 26.6 degrees, its corner d sqrt 5 = 2.24 d up, past the reach 2 d): the
+/// top extended 2 is refused, its neighbour never meeting the moved edge.
+#[test]
+fn a_shallow_neighbour_of_a_slanted_top_is_refused() {
+    let arc = Segment::arc(p2(0.0, 0.0), p2(10.0, 0.0), p2(-10.0, 0.0), Sense::Forward);
+    let half = walls(vec![arc], 0.0, 30.0);
+    let cut = plane([0.0, 0.0, 25.0], [0.0, 2.0, 1.0]);
+    let steep = with_cx(|cx| {
+        scx_boolean::trim_by(
+            &half,
+            scx_boolean::Tool::Surface(&cut),
+            &[Point3::new(0.0, 10.0, 1.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let e = edge_through(&steep, [0.0, 10.0, 5.0]);
+    assert!(matches!(
+        refusal(run(&steep, &[e], 2.0).unwrap_err()),
+        ExtendRefusal::NeverMeets(_)
+    ));
+}
+
+/// Row PF5269 (the pin's `trimmed`, a curved neighbour met past the moved edge's end): a
+/// quarter of the radius-10 cylinder 12 high cut by z = 6 + y, the part above kept: one face
+/// between the ruling at x = 10 (z 6 to 12), the top circle out to y = 6 and the ellipse back
+/// down. Unrolled (s = 10 theta) the ellipse is g(s) = 6 + 10 sin(s / 10), meeting the top at
+/// s1 = 10 asin(3/5) at an acute angle (slope 4/5). Extended 1 down across it, the moved
+/// ellipse is g's parallel curve 1 below: (t + g' / w, g - 1 / w), w = sqrt(1 + g'^2). At the
+/// ruling end (slope 1) the moved end is carried back along its tangent to the ruling, which
+/// is lengthened to z = 6 - sqrt 2 (A). At the top end the circle is kept and carried on
+/// round the axis (an arc) to where the moved end carried on along its tangent meets it (B),
+/// that carried end added too (two edges one after the other). Area by Green's theorem:
+/// the straight pieces' shoelace terms, the parallel curve's half integral of
+/// ps pz' - pz ps' (Simpson's rule on 4096 spans) and the top back from B (6 sB). One face of
+/// six edges, every continuation, Full clean.
+#[test]
+fn a_slanted_bottom_meeting_an_arc_at_an_acute_corner_adds_both_carried_ends() {
+    let arc = Segment::arc(p2(0.0, 0.0), p2(10.0, 0.0), p2(0.0, 10.0), Sense::Forward);
+    let quarter = walls(vec![arc], 0.0, 12.0);
+    let cut = plane([0.0, 0.0, 6.0], [0.0, -1.0, 1.0]);
+    let wedge = with_cx(|cx| {
+        scx_boolean::trim_by(
+            &quarter,
+            scx_boolean::Tool::Surface(&cut),
+            &[Point3::new(10.0, 0.0, 11.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let s1 = 10.0 * fmath::asin(0.6);
+    assert!(rel(total_area(&wedge), 6.0 * s1 - 20.0) < 1e-9);
+    assert_eq!(counts(&wedge), (1, 3));
+    let d = 1.0;
+    let g = |t: f64| 6.0 + 10.0 * fmath::sin(t / 10.0);
+    let gp = |t: f64| fmath::cos(t / 10.0);
+    let gpp = |t: f64| -0.1 * fmath::sin(t / 10.0);
+    let w = |t: f64| (1.0 + gp(t) * gp(t)).sqrt();
+    let ps = |t: f64| t + d * gp(t) / w(t);
+    let pz = |t: f64| g(t) - d / w(t);
+    let k = |t: f64| 1.0 + d * gpp(t) / (w(t) * w(t) * w(t));
+    let seg = |p: (f64, f64), q: (f64, f64)| 0.5 * (p.0 * q.1 - q.0 * p.1);
+    let m0 = (ps(0.0), pz(0.0));
+    let a = (0.0, m0.1 - m0.0 * gp(0.0));
+    assert!((a.1 - (6.0 - 2f64.sqrt())).abs() < 1e-12, "{a:?}");
+    let m1 = (ps(s1), pz(s1));
+    let b = (m1.0 + (12.0 - m1.1) / gp(s1), 12.0);
+    let n = 4096;
+    let h = s1 / f64::from(n);
+    let f = |t: f64| (ps(t) * gp(t) - pz(t)) * k(t);
+    let mut sum = f(0.0) + f(s1);
+    for i in 1..n {
+        let c = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += c * f(h * f64::from(i));
+    }
+    let want = seg(a, m0) + 0.5 * sum * h / 3.0 + seg(m1, b) + 6.0 * b.0;
+    assert!((want - 28.482_607_45).abs() < 1e-6, "{want}");
+    let e = edge_through(&wedge, [91f64.sqrt(), 3.0, 9.0]);
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let grown = with_cx(|cx| extend_sheet(&wedge, &[e], mm(d), how, cx))
+            .unwrap_or_else(|err| panic!("{how:?}: {err}"))
+            .body;
+        let got = total_area(&grown);
+        assert!(rel(got, want) < 1e-6, "{how:?}: {got} vs {want}");
+        assert_eq!(counts(&grown), (1, 6), "{how:?}");
+        assert!((vbox(&grown)[2] - a.1).abs() < 1e-6, "{how:?}");
+        full_clean(&grown);
+    }
+}

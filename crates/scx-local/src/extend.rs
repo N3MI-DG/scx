@@ -291,6 +291,12 @@ pub enum ExtendUnsupported {
     /// The neighbour is a NURBS curve and the face is not a plane: carried on, it would
     /// leave the surface.
     Neighbour(EdgeId),
+    /// The picked edge turns at a corner within it (a knot where it is only continuous): its
+    /// pieces' offsets across a curved face do not meet within the tolerance there.
+    Kinked(EdgeId),
+    /// The picked edge's offset across a curved face is proved farther than the tolerance
+    /// from the surface between the points it was measured at.
+    OffSurface(EdgeId),
     /// The vertex has more than one seam, a closed neighbour, or an arrangement of edges
     /// this build does not follow.
     Vertex(VertexId),
@@ -524,10 +530,19 @@ struct Added {
     /// Where the added edge's use goes in the face: `(loop, position, sense)`.
     face: FaceId,
     slot: (usize, usize, Sense),
-    /// The added edge's curve over its interval, run from `to` back to `at` (a curved trim's
-    /// moved edge carried on along its geodesic to the corner, [`curved`]); `None`: the line
-    /// from `at` to `to`.
-    curve: Option<(Curve, Extent1d)>,
+    /// The added edges in order from `at` out to `to`, one after the other (a curved trim's
+    /// curved neighbour carried on along its geodesic to the corner, then the moved edge
+    /// carried on along its own to that corner, [`curved`]); none: the line from `at` to `to`.
+    legs: Vec<Leg>,
+}
+
+/// One edge of an [`Added`] run: its far end (from the run's start), its curve over its
+/// interval, and whether the curve runs from that end back toward the start.
+struct Leg {
+    end: Point3,
+    curve: Curve,
+    over: Extent1d,
+    back: bool,
 }
 
 /// The geometry the draft is given.
@@ -1305,7 +1320,7 @@ impl Grow<'_, '_> {
                     edge: e,
                     face,
                     slot,
-                    curve: None,
+                    legs: Vec::new(),
                 }))
             }
             // A side run on along an edge of the face beside it (the pin's `Along`): the vertex
@@ -1463,7 +1478,7 @@ impl Grow<'_, '_> {
             edge: e,
             face,
             slot,
-            curve: None,
+            legs: Vec::new(),
         }))
     }
 
@@ -3172,38 +3187,51 @@ fn build(
             .vertex(a.at)
             .ok_or_else(|| absent(a.at.into()))?
             .point();
-        let w = draft.add_vertex(VertexRecord::new(a.to))?;
-        let (curve, interval, ends, back) = if let Some((c, over)) = &a.curve {
-            (c.clone(), *over, [w, a.at], true)
-        } else {
+        let legs: Vec<(Point3, Curve, Extent1d, bool)> = if a.legs.is_empty() {
             let line: Curve = Line::through(from, a.to)?.into();
             let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
-            (line, unit, [a.at, w], false)
+            vec![(a.to, line, unit, false)]
+        } else {
+            a.legs
+                .iter()
+                .map(|l| (l.end, l.curve.clone(), l.over, l.back))
+                .collect()
         };
-        let g = draft.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))?;
+        let (li, at, sense) = a.slot;
+        let mut prev = a.at;
+        for (i, (end, curve, interval, back)) in legs.into_iter().enumerate() {
+            let w = draft.add_vertex(VertexRecord::new(end))?;
+            let ends = if back { [w, prev] } else { [prev, w] };
+            let g = draft.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))?;
+            // a curve run from its far end back is used against its own sense; the loop runs
+            // the legs outward after the neighbour (each next one after the last), inward
+            // before it (each next one before the last)
+            let use_sense = if back { sense.reversed() } else { sense };
+            let pos = if sense == Sense::Forward { at + i } else { at };
+            let placed = draft.edit_face(a.face, |rec| {
+                rec.loops.get_mut(li).is_some_and(|lp| {
+                    let fits = pos <= lp.uses.len();
+                    if fits {
+                        lp.uses.insert(
+                            pos,
+                            EdgeUse::new(g, use_sense, UseGeom::Point(Point2::ORIGIN)),
+                        );
+                    }
+                    fits
+                })
+            });
+            if placed != Some(true) {
+                return Err(absent(a.face.into()));
+            }
+            prev = w;
+        }
         let geom = draft
             .edge_mut(a.edge)
             .ok_or_else(|| absent(a.edge.into()))?;
         for end in &mut geom.ends {
             if *end == a.at {
-                *end = w;
+                *end = prev;
             }
-        }
-        let (li, at, sense) = a.slot;
-        // a curve run from the wall back to `at` is used against its own sense
-        let sense = if back { sense.reversed() } else { sense };
-        let placed = draft.edit_face(a.face, |rec| {
-            rec.loops.get_mut(li).is_some_and(|lp| {
-                let fits = at <= lp.uses.len();
-                if fits {
-                    lp.uses
-                        .insert(at, EdgeUse::new(g, sense, UseGeom::Point(Point2::ORIGIN)));
-                }
-                fits
-            })
-        });
-        if placed != Some(true) {
-            return Err(absent(a.face.into()));
         }
     }
     let mut raised = Vec::new();

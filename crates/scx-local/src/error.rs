@@ -439,6 +439,29 @@ impl fmt::Display for LocalError {
                     "rebuild refused: {samples} samples, past the {max} taken"
                 )
             }
+            Self::Refused(LocalRefusal::Net(NetRefusal::HeldEdge { edge, neighbour })) => write!(
+                f,
+                "rebuild refused: edge {edge} can neither be held nor stay on {neighbour}, \
+                 which was not given"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::ContinuityLost {
+                edge,
+                before,
+                after,
+                angle_before_deg,
+                angle_after_deg,
+            })) => write!(
+                f,
+                "rebuild refused: edge {edge} was {} and is {} after \
+                 (normals up to {angle_before_deg} then {angle_after_deg} degrees apart)",
+                order_name(Some(*before)),
+                order_name(*after)
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::InsideOut { volume })) => write!(
+                f,
+                "edit refused: the body would be inside out (its shell encloses {volume} cubic mm \
+                 on the wrong side)"
+            ),
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,
@@ -877,6 +900,8 @@ impl fmt::Display for ExtendUnsupported {
             Self::Surface(_) => "a procedural face, or a NURBS face with holes, beside faces other than planes or with several picks, has no distance across it built",
             Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
             Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
+            Self::Kinked(_) => "the picked edge turns at a corner within it: its offsets either side do not meet",
+            Self::OffSurface(_) => "a moved edge is proved farther than the body's tolerance from the surface",
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
             Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
@@ -922,5 +947,17 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Seam { .. } => f.write_str("a seam or lone vertex on a new surface has no iso-line rule"),
             Self::Orientation { .. } => f.write_str("the new surface stands square to the old one, or neither has a normal, at the face's vertices and its edges' middles"),
         }
+    }
+}
+
+/// An order of contact as a word: `G0` to `G4`, or `none` where not even G0 is proved.
+const fn order_name(order: Option<scx_bodyq::Order>) -> &'static str {
+    match order {
+        None => "none",
+        Some(scx_bodyq::Order::G0) => "G0",
+        Some(scx_bodyq::Order::G1) => "G1",
+        Some(scx_bodyq::Order::G2) => "G2",
+        Some(scx_bodyq::Order::G3) => "G3",
+        Some(scx_bodyq::Order::G4) => "G4",
     }
 }
