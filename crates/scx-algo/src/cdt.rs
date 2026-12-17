@@ -450,10 +450,11 @@ impl Triangulation {
     /// kept and its outer faces left out, `solidcore_tess::mesher::cdt::triangulate_impl`). A
     /// triangle of the region whose circumradius is more than `1 / (2 sin angle)` of its
     /// shortest side, and whose area is at least `rule.least_area`, gets a point at its
-    /// circumcentre, unless the circumcentre lies outside the region, on a segment or a point,
-    /// or inside the diametral circle of a segment the point's insertion would reach (its
-    /// cavity's): such a triangle is left as it is. Triangles are taken first in index order,
-    /// then as each point makes them, until none is left or `rule.most` points are added.
+    /// circumcentre, unless the circumcentre lies across a segment from the triangle, outside
+    /// the region, on a segment or a point, or inside the diametral circle of a segment the
+    /// point's insertion would reach (its cavity's): such a triangle is left as it is.
+    /// Triangles are taken first in index order, then as each point makes them, until none is
+    /// left or `rule.most` points are added.
     /// Returns the points added (indexed on from the points held before, [`Triangulation::points`]).
     ///
     /// One unit of `budget` per triangle looked at, on top of each insertion's.
@@ -500,7 +501,7 @@ impl Triangulation {
             if d2(centre, pa).partial_cmp(&(limit * shortest)) != Some(Ordering::Greater) {
                 continue;
             }
-            if !self.t.takes(centre, &inner)? {
+            if !self.t.takes(t, centre, &inner)? {
                 continue;
             }
             let q = self.t.n;
@@ -774,7 +775,11 @@ impl Cdt {
 
     /// The triangle holding the place `q`, as [`Cdt::locate`] finds a point's.
     fn locate_at(&self, q: Point2) -> Result<Found, CdtError> {
-        let mut t = self.last;
+        self.locate_from(self.last, q)
+    }
+
+    /// [`Cdt::locate_at`]'s walk started at triangle `t`.
+    fn locate_from(&self, mut t: u32, q: Point2) -> Result<Found, CdtError> {
         for _ in 0..=4 * self.tris.len() + 8 {
             let tri = self.tri(t)?;
             let mut on = None;
@@ -1216,11 +1221,12 @@ impl Cdt {
         Ok(out)
     }
 
-    /// Whether a point at `q` may go in ([`Triangulation::refine_kept`]): strictly inside a
-    /// triangle of the region (`inner`) or on a side of it that is no segment, at no point,
-    /// and inside the diametral circle of no segment its insertion's cavity reaches (the
-    /// triangles whose circumcircle holds it, walked across sides that are no segment).
-    fn takes(&self, q: Point2, inner: &[bool]) -> Result<bool, CdtError> {
+    /// Whether the circumcentre `q` of triangle `from` may go in ([`Triangulation::refine_kept`]):
+    /// seen from `from` ([`Cdt::sees`]), strictly inside a triangle of the region (`inner`) or on
+    /// a side of it that is no segment, at no point, and inside the diametral circle of no
+    /// segment its insertion's cavity reaches (the triangles whose circumcircle holds it,
+    /// walked across sides that are no segment).
+    fn takes(&self, from: u32, q: Point2, inner: &[bool]) -> Result<bool, CdtError> {
         let is_inner = |t: u32| inner.get(t as usize).copied().unwrap_or(false);
         // Past the enclosing triangle (a sliver's circumcentre far out) is outside the region,
         // and the walk would leave the triangulation.
@@ -1233,8 +1239,12 @@ impl Cdt {
         {
             return Ok(false);
         }
+        let Some(seen) = self.sees(from, q)? else {
+            return Ok(false);
+        };
         let mut todo: Vec<(u32, usize)> = Vec::new();
-        match self.locate_at(q)? {
+        // perf: the walk starts where `sees` ended, whose closure holds `q`.
+        match self.locate_from(seen, q)? {
             Found::Inside(t) => {
                 if !is_inner(t) {
                     return Ok(false);
@@ -1283,6 +1293,65 @@ impl Cdt {
             }
         }
         Ok(true)
+    }
+
+    /// The triangle whose closure holds `q`, if `q` is seen from triangle `t`: in it, or
+    /// reached from the corner whose angle holds it strictly by a straight path through no
+    /// segment and no point; none if it is not seen. A centre across a segment from its
+    /// triangle is not the centre of an empty circle: its insertion's cavity stops at the
+    /// segment, so the triangle outlives its own centre (Shewchuk 2002, "Delaunay refinement
+    /// algorithms for triangular mesh generation": a centre hidden by a segment means the
+    /// segment is encroached, which Ruppert's refinement splits and a fill that keeps its
+    /// segments whole leaves).
+    fn sees(&self, t: u32, q: Point2) -> Result<Option<u32>, CdtError> {
+        let tri = self.tri(t)?;
+        let mut start = None;
+        for k in 0..3 {
+            let [a, b, c] = turn(tri.v, k);
+            let (pa, pb, pc) = (self.pt(a)?, self.pt(b)?, self.pt(c)?);
+            if orient2d(pa, pb, q) == Ordering::Greater && orient2d(pc, pa, q) == Ordering::Greater
+            {
+                if orient2d(pb, pc, q) != Ordering::Less {
+                    return Ok(Some(t));
+                }
+                start = Some((pa, k));
+                break;
+            }
+        }
+        let Some((origin, mut k)) = start else {
+            return Ok(None);
+        };
+        // Across the side opposite corner `k` of `t`, on the path from `origin` to `q`.
+        let mut t = t;
+        for _ in 0..=self.tris.len() {
+            let Tri {
+                n: [u, ..],
+                c: [m, ..],
+                ..
+            } = self.tri(t)?.turned(k);
+            if m > 0 {
+                return Ok(None);
+            }
+            if u == NONE {
+                return Err(CdtError::Lost);
+            }
+            // u is (w, l, r), counter-clockwise.
+            let (ut, j) = self.facing(t, u)?;
+            let [w, l, r] = ut.v;
+            let (pw, pl, pr) = (self.pt(w)?, self.pt(l)?, self.pt(r)?);
+            if orient2d(pr, pw, q) != Ordering::Less && orient2d(pw, pl, q) != Ordering::Less {
+                return Ok(Some(u));
+            }
+            match orient2d(origin, q, pw) {
+                Ordering::Equal => return Ok(None),
+                // Next the side (r, w), opposite l.
+                Ordering::Greater => k = (j + 1) % 3,
+                // Next the side (w, l), opposite r.
+                Ordering::Less => k = (j + 2) % 3,
+            }
+            t = u;
+        }
+        Err(CdtError::Lost)
     }
 
     /// Each triangle's side of the constraints: 1 the odd side, 0 the even.
@@ -1994,5 +2063,169 @@ mod tests {
         let mut b = Budget::unlimited();
         live.insert(&[p(0.1, 0.2), p(-0.3, 0.1)], &mut b).unwrap();
         assert!(b.used() >= 2 && b.used() < 60, "{}", b.used());
+    }
+
+    /// `Cdt::sees` against the straight path itself: a circumcentre outside its triangle is
+    /// seen exactly when the open path from the corner whose angle holds it crosses no segment
+    /// and passes no point, on random plates with holes, some a hair from the edge.
+    #[test]
+    fn a_centre_is_seen_exactly_when_its_path_crosses_no_segment_and_no_point() {
+        let mut rng = Rng::new(0x89);
+        let (mut checked, mut hidden) = (0usize, 0usize);
+        for _ in 0..40 {
+            let mut outer = Vec::new();
+            let (w, h) = (40.0, 30.0);
+            for (a, b) in [
+                (p(0.0, 0.0), p(w, 0.0)),
+                (p(w, 0.0), p(w, h)),
+                (p(w, h), p(0.0, h)),
+                (p(0.0, h), p(0.0, 0.0)),
+            ] {
+                let n = 1 + (rng.next_f64() * 6.0) as usize;
+                for i in 0..n {
+                    let s = i as f64 / n as f64;
+                    outer.push(p(a.x + s * (b.x - a.x), a.y + s * (b.y - a.y)));
+                }
+            }
+            let mut rs = vec![outer];
+            // Holes in a 4 by 3 grid of 10-wide cells, each a clockwise box, some a hair
+            // from its cell's top (and so from the plate's top in the top row).
+            for i in 0..4 {
+                for j in 0..3 {
+                    if rng.next_f64() < 0.4 {
+                        continue;
+                    }
+                    let (x0, y0) = (10.0 * f64::from(i), 10.0 * f64::from(j));
+                    let gap = if rng.next_f64() < 0.5 {
+                        0.01 + 0.05 * rng.next_f64()
+                    } else {
+                        2.0
+                    };
+                    let (a, b) = (
+                        x0 + 1.0 + 3.0 * rng.next_f64(),
+                        x0 + 6.0 + 3.0 * rng.next_f64(),
+                    );
+                    let (c, d) = (y0 + 1.0 + 3.0 * rng.next_f64(), y0 + 10.0 - gap);
+                    rs.push(vec![p(a, c), p(a, d), p(b, d), p(b, c)]);
+                }
+            }
+            let (pts, segs) = rings(&rs);
+            let tr =
+                Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+            let cdt = &tr.t;
+            let crosses = |a: Point2, q: Point2| {
+                let held = pts.iter().any(|&v| {
+                    v != a
+                        && v != q
+                        && orient2d(a, q, v) == Ordering::Equal
+                        && (v.x - a.x) * (q.x - v.x) + (v.y - a.y) * (q.y - v.y) > 0.0
+                });
+                held || segs.iter().any(|&[i, j]| {
+                    let (s0, s1) = (pts[i as usize], pts[j as usize]);
+                    let (o0, o1) = (orient2d(a, q, s0), orient2d(a, q, s1));
+                    let (o2, o3) = (orient2d(s0, s1, a), orient2d(s0, s1, q));
+                    o0 != Ordering::Equal
+                        && o1 != Ordering::Equal
+                        && o0 != o1
+                        && o2 != Ordering::Equal
+                        && o3 != Ordering::Equal
+                        && o2 != o3
+                })
+            };
+            let [s0, s1, s2] = [cdt.n, cdt.n + 1, cdt.n + 2].map(|v| cdt.pt(v).unwrap());
+            for t in 0..cdt.tris.len() as u32 {
+                let tri = cdt.tri(t).unwrap();
+                if tri.v.iter().any(|&v| v >= cdt.n) {
+                    continue;
+                }
+                let [pa, pb, pc] = tri.v.map(|v| cdt.pt(v).unwrap());
+                let Some(q) = circumcentre(pa, pb, pc) else {
+                    continue;
+                };
+                if [(s0, s1), (s1, s2), (s2, s0)]
+                    .iter()
+                    .any(|&(a, b)| orient2d(a, b, q) != Ordering::Greater)
+                {
+                    continue;
+                }
+                let sides = [(pa, pb), (pb, pc), (pc, pa)].map(|(a, b)| orient2d(a, b, q));
+                let truth = if sides.iter().all(|&o| o != Ordering::Less) {
+                    true
+                } else {
+                    let corner = [(pa, 0), (pb, 1), (pc, 2)].into_iter().find(|&(_, k)| {
+                        sides[k] == Ordering::Greater && sides[(k + 2) % 3] == Ordering::Greater
+                    });
+                    match corner {
+                        Some((a, _)) => !crosses(a, q),
+                        None => false,
+                    }
+                };
+                let seen = cdt.sees(t, q).unwrap();
+                assert_eq!(seen.is_some(), truth, "triangle {t} centre {q:?}");
+                if let Some(u) = seen {
+                    let [ua, ub, uc] = cdt.tri(u).unwrap().v.map(|v| cdt.pt(v).unwrap());
+                    assert!(
+                        [(ua, ub), (ub, uc), (uc, ua)]
+                            .iter()
+                            .all(|&(a, b)| orient2d(a, b, q) != Ordering::Less),
+                        "triangle {u} does not hold {q:?}"
+                    );
+                }
+                checked += 1;
+                hidden += usize::from(!truth);
+            }
+        }
+        assert!(checked > 1000 && hidden > 20, "{checked} {hidden}");
+    }
+
+    /// A strip between a hole and the outer boundary is two triangles on one circle whose
+    /// centre lies across the hole: neither adds it (both once did, a rounding apart, as the
+    /// pin's fill still does: `bug:flat-fill-hidden-centre-near-duplicate`).
+    #[test]
+    fn a_centre_across_a_segment_from_its_triangle_is_not_added() {
+        let (top, hole_top) = (65.8, 65.746_712_756);
+        let line = |a: Point2, b: Point2, n: usize| -> Vec<Point2> {
+            (0..n)
+                .map(|i| {
+                    let s = i as f64 / n as f64;
+                    p(a.x + s * (b.x - a.x), a.y + s * (b.y - a.y))
+                })
+                .collect()
+        };
+        let corners = [p(0.5, 0.5), p(32.2, 0.5), p(32.2, top), p(0.5, top)];
+        let mut outer = line(corners[0], corners[1], 8);
+        outer.extend(line(corners[1], corners[2], 16));
+        outer.extend([
+            corners[2],
+            p(18.457_142_857_142_863, top),
+            p(14.242_857_142_857_147, top),
+        ]);
+        outer.extend(line(corners[3], corners[0], 16));
+        let hole = vec![
+            p(13.75, hole_top),
+            p(18.950_000_000_000_003, hole_top),
+            p(19.85, 64.8467),
+            p(19.85, 59.547),
+            p(18.95, 58.647),
+            p(13.75, 58.647),
+            p(12.85, 59.547),
+            p(12.85, 64.8467),
+        ];
+        let (pts, segs) = rings(&[outer, hole]);
+        let mut t = Triangulation::new(&pts, &segs, Lenient::No, &mut Budget::unlimited()).unwrap();
+        let side = 2e-5;
+        let rule = Refine {
+            angle: 15f64.to_radians(),
+            least_area: side * side,
+            most: pts.len(),
+        };
+        t.refine_kept(&rule, &mut Budget::unlimited()).unwrap();
+        let held = t.points();
+        for (i, a) in held.iter().enumerate() {
+            for b in held.get(i + 1..).unwrap() {
+                assert!(a.distance(*b) >= side, "{a:?} and {b:?}");
+            }
+        }
+        t.triangles().unwrap();
     }
 }

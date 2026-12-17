@@ -158,6 +158,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 - [`loft-display-mesh-misses-chord-and-angle`](#loft-display-mesh-misses-chord-and-angle): a fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.
 - [`ball-strip-meshed-onto-box-corner`](#ball-strip-meshed-onto-box-corner): a ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment is a side of four triangles.
+- [`flat-fill-hidden-centre-near-duplicate`](#flat-fill-hidden-centre-near-duplicate): the flat fill of a planar face adds a skinny triangle's circumcentre across a segment from the triangle, and two such triangles on one circle each add it, two points 3e-13 apart.
 
 **Curves and surfaces**
 
@@ -1675,6 +1676,18 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: the ball's face splits that chord at its middle on the ball, so the segment is on the two walls' triangles alone (row PF3640, `scx-boolean sphere_box_meshes`). Before, scx refused the display plan, `Crack` on the edge.
 - Evidence: a pin probe counting each side's triangles in the evaluated mesh; scx-tess `cracks`' census of the same mesh; research 88, "PF3640 (crack-tess-1) as built".
 - Seen: pin `ba1011fe0d`.
+
+### `flat-fill-hidden-centre-near-duplicate`
+
+**The flat fill of a planar face adds a skinny triangle's circumcentre across a segment from the triangle, and two such triangles on one circle each add it, two points 3e-13 apart.**
+
+- Input: scx-algo `cdt::tests::a_centre_across_a_segment_from_its_triangle_is_not_added` (outside PR #89): a 31.7 by 65.3 outline with an eight-sided hole whose top lies 0.053 under the outline's top, filled with the boundary kept whole at 15 deg, least side 5e-5.
+- Truth: the strip between the hole's top and the outline's top is two triangles whose four corners lie on one circle, so their circumcentres are one point; it lies across the hole's top from both, so inserting it removes neither (the cavity stops at the segment, Shewchuk 2002). A fill that adds it once leaves both triangles; adding it twice puts two points a rounding apart.
+- solidcore (spade 2.15.1 `refine` with the pin's flat-fill parameters as `mesher::cdt::triangulate_impl` sets them: `keep_constraint_edges`, `exclude_outer_faces`, the same angle, least area and most points): 16 points added, the closest two 3.06e-13 apart; spade locates the centre from the triangle's corner without stopping at segments.
+- scx: before PR #89 the same, 2.98e-13 apart, and the face refused as `TessDefect::Duplicate`; now a centre its triangle cannot see is not added: 15 points added, closest two 0.496 apart.
+- Row: none (scx right).
+- Evidence: a probe of spade with the pin's parameters on the test's input; the scx test above.
+- Seen: spade 2.15.1 as the current pin uses it.
 
 ## Curves and surfaces
 
