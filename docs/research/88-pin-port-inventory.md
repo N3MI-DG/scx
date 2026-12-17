@@ -136697,3 +136697,24 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   main for a band's slab whose piece spans the whole meridian (no cut).
 - tests: scx-offset `slab_under_pole::a_mark_beside_a_domes_tip_has_its_slab`. sampled: none.
   retries: none. slow-downs: none measured (main refused both cases). forgone: none. splits: none added.
+
+## PF5326 as built (2026-12-17, area-valleys-1): a ball corner of four or more rounds between spheres
+- Case: four square spherical caps (the ball R 30 about (x, y, -20), x, y in {0, 20}, cut to the
+  20 x 20 x 20 box above z = 0 about (x, y)) unioned; the valley edges rounded r 1. Main refused at the
+  crossing vertex (Fill SpringLeaves): `Faces::of` took three edges only, so a vertex of four went to
+  the setback fill.
+- Port (the pin's `classify_ball` for n > 3 spheres, #33593): `quadric_ball::Faces::of` takes as many
+  faces as edges, each beside two, all distinct; past three, all spheres wider than the ball (four or
+  more planes stay BL29b's). The first three offsets' root is proved by Krawczyk's test (`proved`, now
+  returning the proved box) and every further sphere's offset must hold the whole box within the
+  approximation tolerance (`holds_root`, the pin's `sphere_offset_contains_root`); else the corner is
+  not this module's (a setback, as the pin). `classify` routes four or more such edges to it before
+  BL29b; `solve` ends every round on its arc of the one sphere.
+- Pin route: `spherical_offsets_meet`, `sphere_offset_contains_root` ported; `ball_root_half` and
+  `ball_root_box` replaced by the Krawczyk test's own root box (pin-shape: none; the pin proves on a
+  fixed box of 1e-12 of the faces' size, scx on the box its test contracts to).
+- Result: built; added volume within 1e-4 of the pin's 1.0460956863 (base 14173.0404858732, pin
+  19 faces, two corner-ball triangles; scx's corner is one four-sided sphere face, as BL29b's).
+- tests: scx-blend `sc_repin_c12_valleys::a_round_builds_at_the_crossing_of_spherical_valleys`
+  un-ignored. sampled: none (the meet is proved in intervals). retries: none. slow-downs: not
+  measured (main refused the case). forgone: none. splits: none added.
