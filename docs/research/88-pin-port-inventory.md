@@ -136654,6 +136654,27 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   `EdgeFaceGap` removed); `on_support` (geom.rs) prove+sample, the Sample arm's value with the pin's
   gain. retries: none. slow-downs: the +9.44G above, on rails whose use is bounded past the zone,
   in Sample. pin-shape: none. forgone: none. splits: none added.
+
+## PF5247 diagnosed (2026-12-17, area-tip-knee-1): the tip rail's kink is the fit's, not the check's
+- Case: dual_ellipses M2 turned lobe (and the crossed ellipses) rounded at r 9.99, Full check
+  under Sample: `TrimShape Sharp` (face f2, value 3.7097e-4 < tol 5.3476e-4) and `CurveShape
+  Radius` on e11, the round's rail on the floor at e1's tip `(0, -30.01)`.
+- Truth: the rail is e1's inner parallel curve at 9.99, radius `rho - r >= 10 - 9.99 = 0.01`,
+  least at the tip. e11 lies within 2.2e-7 of it in position, but its curvature does not
+  follow it: at the tip e11 reads 3.78e-4 (26x tighter) and either side too flat (0.46 against
+  the true 0.12 at x 0.005); a cubic whose spans (about 0.04 mm there, on the centre-curve
+  spine's parameter) are wider than the knee (about 0.003 mm). The sag rule cannot pass it
+  (`|1/r - k| = 2547` against `8 a k^2 = 0.016` at a = 2.2e-7), and e11 records no accuracy.
+- Pin (same input, pin probe): its floor rails read least radius 1.04e-2 and 9.99e-3 at the two
+  tips and its check (level All) passes the body.
+- The same tip on one ellipse (the edge's own spine) is Full clean in both modes, volume to the
+  closed form (new test `one_ellipse_round_at_9_99_follows_its_tip_radius`).
+- So the check is right and the planned check-side knee (the supports' offsets' crossing as the
+  rail's true curvature) would only hide a kinked fit; not built (its draft:
+  `meet_offsets_curvature` / `Surface::offset_normal_curvature`, kept off main). The fix is in
+  scx-blend: the centre-curve spine run's rail at a tip (trace.rs `centre_spine` /
+  `open_centre_spine`, area-ellipse-bound-1's option 3).
+- Picture: coord pictures PF5247/turned-lobe-tip-rail-radius.png.
 ## PF5319 as built (2026-12-17, area-dome-mark-1): an emboss slab beside a pointed dome's tip
 - Cause: `scx_offset::slab_under` offsets the cropped piece of a revolved dome face, then thickens the
   sheet. A procedural revolution was offset over its whole generator whatever the face: the inward
