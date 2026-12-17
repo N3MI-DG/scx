@@ -134889,3 +134889,66 @@ The cut of the torus touching the cylinder's top line now checks Full-clean save
 retries: none. slow-downs: radial `at_vertex` evaluates one curve-derivative enclosure per piece
 that fails every other test (before halving), not measured (no corpus case reaches it but this one).
 sampled: none new. pin-shape: none. forgone: none. solidcore bugs: none.
+## PF5137 as built (2026-12-17)
+
+D51 a: designs older SolidCraft releases saved open as saved from their model caches. The cache
+bodies are solidcore's `SCBREP05` files, which `scx-import-sc` already reads and opens (research
+86 §7; SolidCraft's `decode_native_body` uses it). No new converter crate: a second reader
+(record to `scx-cadir-model` to `scx_cadir::read`) would duplicate `scx-import-sc::{read, open}`.
+All 131 cached bodies of SolidCraft's 40 such designs read and open (`Trust::Heal`, Sample and
+Prove, none stitched) and measure as the pin's reader (`native::decode`, `to_kernel`) to 1e-9
+relative in volume and area. `tests/old_designs.rs` keeps eight of them, covering every curve
+and surface kind among the 131. The open itself was refused on the SolidCraft side: its model
+cache key took only caches its own kernel wrote, so a solidcore cache was never shown; the
+SolidCraft branch reads it as a stale cache on scx (shown, then rebuilt and compared). No pin
+function ported; no ledger rows change.
+## PF5119 as built (12-17, area-sample-regress-1..3): pin_tests calls Sample refused while Defer built
+
+Five booleans pin_tests calls built under Defer and Prove but not under `Proofs::Sample` (SolidCraft's
+default) on main 9d28653df8. Three causes, one slice each; all five now build under Sample.
+
+- **B (slice 1, SRG1; pt-2eec13b2, pt-b41d25ac, the #17595 imported corner joined).** `fit_pcurve`'s
+  sampled arm took every span seen within the aim and stated twice what it saw; where 2s passed the
+  aim the edge was raised and the Boolean refused it (D10). A span is now taken on its samples only
+  where 2s is within the aim; else it is proved, as under Prove. Not ported: the pin's
+  `sampled_trim_raise_distance` (raise the trim tolerance to 2s). Trade-off row PF5129 (L).
+- **A (slice 2; pt-5edef9bf, pt-e7612953, the #19261 notch past a torus seam, d = 1e-6, both
+  sides).** A short wall branch lies within 8.7e-6 of the torus's u-seam meridian (zone 1e-5). Under
+  Prove `judge` reads it along the seam edge, as the pin does. Under Sample the PF4809 Hermite
+  re-trace (12 controls to 4) moved it up to 3.2e-6 off the cylinder, a judge sample stood 1.05e-5
+  off the seam, and the piece was kept as its own edge; classify then refused (classify_seeds).
+  Chosen up front from the geometry: a branch whose pcurve lies within the zone of a closed side of
+  its surface's domain along its whole length (`scx_ssi::general::runs_along_seam`, 9 samples) keeps
+  the march's spans. Not ported: the pin's reading of such a run at its intersection tolerance with
+  the seam edge's tolerance grown to 3.6e-5 (D10 bars growth). Trade-off row PF5134 (L).
+- **C (slice 3; pt-cf76b5d7, #17595 slab intersected with an imported corner whose edge lies 3.3e-3
+  off its face).** The geometry under Sample is the same as under Prove (every edge, vertex and
+  accuracy alike); only two records differ. The decisions taken at the pin's samples (edge
+  coincidence, PF4447; classification ray fire, PF3304) were marked on the first free edges, which
+  were imported ones: the mark joined over their `Stated` records and erased them, and the check's
+  LooseEdge test (constructed edges only) then read the import's own record, its curve ending 3.1e-3
+  off its vertex within the vertex's 2.8e-3, as a raise of the construction's. A decision now goes on
+  a free edge whose record is not `Stated` first, in the imprint (`record_decided`) and for body-level
+  notes (`Brep::owe`); only where every free edge is stated does it go on one, as before. No pin
+  route to port: the pin keeps no record basis and has no LooseEdge test; its own #17595 fix (an
+  interval end the boundary left unclassified is classified by the face's trims,
+  `classify_face_interval_on`) is matched by scx's sub-span route in both modes.
+- Tests: t_booleans `pin_tests_refused_under_sample_build` (the five calls under Sample through a
+  per-process override `proofs::under`: built, not failing SolidCraft's check, volume within 1e-8 of
+  the pin's), scx-surface `a_fit_under_sample_proves_a_span_whose_twice_seen_gap_passes_the_aim` (B),
+  scx-brep `a_body_level_decision_leaves_an_imported_record_stated` (C).
+  scx-boolean seam_hair `a_notch_beside_a_torus_seam_is_cut_under_sample` (A in plain values: the pin's
+  #19261 torus less a notch at d = 1e-6..5e-5 on both sides of the seam, closed form 12.7896771169,
+  three faces, under Sample). C's volume is asserted within 1e-8 of the pin's 6.569300844484124, as A
+  and B: the operands and the section are the same curves in both kernels, so only the volume's own
+  quadrature error separates them (the pin's test allows 1e-4); CI PASS e451eb500e held it.
+- Costs (op only, instructions:u, release, one pinned core; scx = case minus no case, which includes
+  building the operands from their records; pin = op minus load only):
+
+  | case | pin | scx main Sample | scx Sample | scx main Prove | scx Prove |
+  |---|---:|---:|---:|---:|---:|
+  | pt-5edef9bf (A) | 0.798G | 0.260G (refused) | 0.308G | 0.424G | 0.424G |
+  | pt-cf76b5d7 (C) | 2.901G | 0.134G (check fails) | 0.134G (built, clean) | 0.144G | 0.144G |
+
+- sampled: no new site. A adds a geometry test before the MarchCert Sample arm's re-trace (`Found::traced`);
+  C changes where DecisionSite marks are recorded, not what is decided.

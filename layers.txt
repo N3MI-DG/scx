@@ -82,11 +82,13 @@ scx-drawing
 # scx-forms-model from scx-forms (PF2556).
 [base]
 scx-num
+scx-profile
 scx-nurbs
 scx-nurbs-surface
 scx-algo
 scx-curve
 scx-surface
+scx-planar
 scx-p21
 scx-interchange
 scx-cadir-model
