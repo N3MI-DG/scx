@@ -131,7 +131,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 7] = [
+const DIFFERS: [(&str, &str); 11] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -151,6 +151,13 @@ const DIFFERS: [(&str, &str); 7] = [
         "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
         "bug:closing-round-to-tolerance",
     ),
+    (
+        "14283-chamfer-tangent-bore-edges#3",
+        "bug:chamfer-wedge-at-link-middle",
+    ),
+    ("pt-6a66dd49329cd077#0", "bug:chamfer-wedge-at-link-middle"),
+    ("pt-86bf41bb3c2578d7#0", "bug:chamfer-wedge-at-link-middle"),
+    ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -279,9 +286,22 @@ const DIFFERS: [(&str, &str); 7] = [
 /// `r = 2`: 11378.530964915, as the pin builds it (the case's model 1.1445 more,
 /// `(4/3)(4 - pi)` to its rounding).
 ///
+/// `14283-chamfer-tangent-bore-edges#3` and the crossing pipes `pt-6a66dd49329cd077`,
+/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF5162`, one reading per split run): a
+/// chamfer's sizes are fixed offsets at the wedge read at its run's middle, whatever seam splits
+/// the run (docs/12 `chamfer-wedge-at-link-middle`). The bore's two edges are one run of
+/// `x = -z^2 / 200` on the bore, tangent end to tangent end, read at (-25, 0, 50 sqrt 2), wedge
+/// `acos(1/3)`, so the offset is `tan(acos(1/3) / 2) = 1 / sqrt 2`: the chamfer takes
+/// 17.465697046 (flux of the closed tube bore strip, ruled chamfer, cut strip, Gauss-Legendre)
+/// from the case's 741105.5166023. The case's 740832.7227191 reads the pieces' middles (offset
+/// 2.8687, the same quadrature gives its 272.79387). The pipes (r 10, 40 long, crossing) are
+/// `8000 pi - 16000 / 3`; read at the half ellipse's middle (wedge 90 degrees, offset `d`) the
+/// chamfer adds `(2/3) r d^2 = (20/3) d^2` at 0.5, 1 and 2, the pin's own answer with the pipes'
+/// seams turned off the run (the pin reads the pieces: `20 d^2`).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 24] = [
+const TRUTHS: [(&str, usize, f64, f64); 28] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -366,6 +386,15 @@ const TRUTHS: [(&str, usize, f64, f64); 24] = [
     ("pt-390d2b9d8eb655cf", 0, 561.216717781, ACCURACY),
     ("pt-bd0da9f55677d1b6", 0, 571.876557235, ACCURACY),
     ("pt-f38950df50bcefe4", 0, 540.0, ACCURACY),
+    (
+        "14283-chamfer-tangent-bore-edges",
+        3,
+        741088.050905254,
+        ACCURACY,
+    ),
+    ("pt-6a66dd49329cd077", 0, 19801.074562052, ACCURACY),
+    ("pt-86bf41bb3c2578d7", 0, 19806.074562052, ACCURACY),
+    ("pt-f83c36b60ad650e8", 0, 19826.074562052, ACCURACY),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,

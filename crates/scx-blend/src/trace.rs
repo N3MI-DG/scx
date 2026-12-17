@@ -10680,7 +10680,14 @@ impl<'a> Tracer<'a> {
     /// block's rim where the boss cylinder's arcs join, its foot at `y = -4.4e-16`). Within the
     /// tolerance it is on the face, as the edge's own points are; an exit counts only where a
     /// foot is past the tolerance. A rail that truly crosses the edge is proved off a span
-    /// later, bracketed from this foot.
+    /// later, bracketed from this foot. The blended edge itself is one of those edges (row
+    /// PF5169): toward an end where the faces turn tangent, a chamfer's width closes to
+    /// second order and its rails run within the tolerance of the edge, so a foot reads off
+    /// the face across the edge by rounding alone (14283's tangent bore: edge 17's rail on
+    /// the torus 1.9e-9 from the edge, read as leaving 0.21 short of the tip). The pin
+    /// classifies such a rail point ON the boundary and keeps it (`split_fillet_geom_in`
+    /// over the rail's curve classification); a foot proved off across the blended edge past
+    /// the tolerance is still an exit.
     fn held_on_face(
         &self,
         j: usize,
@@ -10708,7 +10715,7 @@ impl<'a> Tracer<'a> {
             return Ok(false);
         };
         if cands.is_none() {
-            *cands = Some(crate::leave::candidates(self.body, self.edge, face).unwrap_or_default());
+            *cands = Some(crate::leave::candidates_of(self.body, None, face).unwrap_or_default());
         }
         for c in cands.iter().flatten() {
             if self.near_edge(c, foot, budget, stop)? {

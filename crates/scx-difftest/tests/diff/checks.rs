@@ -87,6 +87,19 @@ const KNOWN: &[Known] = &[
         row: "PF2287",
         under: Some(Proofs::Prove),
     },
+    // Row PF5162 (14283's tangent bore, the chamfer's two halves, faces 8 and 9): toward each
+    // tip, where the bore and the torus turn tangent, the chamfer's width closes to second
+    // order. The straight closing piece to the tip is certified (offset gap within the trace's
+    // 5e-6) only from a station some 0.04 short of it, where the section is already under the
+    // check's 1e-6 pole zone; from every station wider than that its gap bound reads 5.0e-6 to
+    // 6e-6. That station's row is an inner knot of the net, so the check reads an inner pole
+    // (Prove at t 87.0740, Sample at 87.0912, of a tip at 87.1342). Both modes.
+    Known {
+        case: "fillets:14283-chamfer-tangent-bore-edges#3",
+        kinds: "SurfaceFlaw:InternalPole",
+        row: "PF5162",
+        under: None,
+    },
     // Under Defer only (found by PF5058): the blend-track stem-foot round's result has one
     // use, edge 73 on face 3, whose pcurve strays 1.15e-5 to 1.40e-5 from its edge against an
     // allowance of 1e-5; Prove's result is clean (built sampled, TraceAtSeam, as recorded).
