@@ -374,7 +374,10 @@ fn turning(body: &Brep, chain: &[(EdgeId, bool)], frame: &Frame) -> Option<f64> 
     for &(g, reversed) in chain {
         for i in 0..SAMPLES {
             let t = f64::from(i) / f64::from(SAMPLES);
-            ring.push(seen(frame, edge_point(body, g, if reversed { 1.0 - t } else { t })?));
+            ring.push(seen(
+                frame,
+                edge_point(body, g, if reversed { 1.0 - t } else { t })?,
+            ));
         }
     }
     let area: f64 = ring
@@ -412,9 +415,12 @@ fn round_the_box(corners: &[Point2; 4], p: Point2) -> f64 {
     ];
     sides
         .iter()
-        .fold((f64::INFINITY, 0.0), |best, &(d, t)| {
-            if d < best.0 { (d, t) } else { best }
-        })
+        .fold(
+            (f64::INFINITY, 0.0),
+            |best, &(d, t)| {
+                if d < best.0 { (d, t) } else { best }
+            },
+        )
         .1
 }
 
@@ -643,7 +649,11 @@ fn plan(
                 .copied()
                 .filter(|&q| faces_of(body, q).contains(&f))
                 .collect();
-            for Chain { edges: chain, closed } in found {
+            for Chain {
+                edges: chain,
+                closed,
+            } in found
+            {
                 // within the blend's reach of a picked edge of this face
                 let mut near = f64::INFINITY;
                 for &(g, _) in &chain {
@@ -662,7 +672,8 @@ fn plan(
                 // an open run: a wall whose foot runs off the face where the part falls away
                 // either side of it (the face's next edges convex), not one that ends on it
                 if !closed {
-                    let (Some(&(first, _)), Some(&(last, _))) = (chain.first(), chain.last()) else {
+                    let (Some(&(first, _)), Some(&(last, _))) = (chain.first(), chain.last())
+                    else {
                         continue;
                     };
                     let mut falls = true;
