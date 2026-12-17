@@ -135470,3 +135470,25 @@ adapter); D58 was asked on that premise, so the pairs now differ from the pin on
 - sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
   routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
   polyhedron and a Boolean union (not measured against the pin, which refuses).
+## PF5200 as built (12-17)
+
+- User case `dual_ellipses` (minimal test M5): a round ending on two end faces that are pieces of
+  one wall meeting smoothly along an upright through the corner (a wall cut at a sketch's
+  crossings). The end faces' shared edge, continued, runs through a rail's end on that rail's own
+  face's surface, so it touches the round there; the crossing search (`Crossed::nearest`) does
+  not settle that tangent touch and refused the end (`geom_crossing`).
+- Pin route: `finish_nx1_end`'s multi-neighbour end (both side edges cliffs): the end lies on
+  the one end face whose surface holds the other side edge (`face_holds_edge`), the other face
+  left whole. scx already reads that shape as row `BL14j` (`Crossed::through`: an end edge whose
+  curve passes through its rail's end meets the round there, that rail's face left whole, the
+  one cut on the other face's surface continued, row `BL62`). `Ctx::round_cuts` now decides
+  that up front for each end edge (one rail end passed through: that crossing, no search), where
+  it ran the search first and replaced its answer by the same `through` crossing after. One rule
+  for every end; the only change of answer is that a search that refused no longer runs.
+- Truth: the body extruded is `40 |A| + 20 (|B| - |A ∩ B|)`; each round's band is integrated
+  over the wall's parameter and depth, cut where the normal crosses the other ellipse
+  (`end_seam.rs`); it meets the pin's own volumes of the same body to 1e-6 at r 2.
+- Test: `end_seam` (rim and concave lobe-top edge, r 1, 2, 5, Full clean, volume within the
+  recorded accuracy; the derivation against the pin's figures).
+- sampled: none. retries: none. slow-downs: none (the search is skipped where the edge runs
+  through a rail end).
