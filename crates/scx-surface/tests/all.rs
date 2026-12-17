@@ -73,6 +73,7 @@ mod sweep_along;
 mod swept_quadric;
 mod tangent_field;
 mod tangent_side;
+mod touch_at_side;
 mod tp_src_e_nurbs;
 mod tp_src_e_volume;
 mod trace_refit;
