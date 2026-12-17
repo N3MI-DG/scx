@@ -88,9 +88,12 @@ const AREA_REFINE: [(usize, bool); 8] = [
     (64, true),
 ];
 /// The rounds of halving past the last cut ([`Tree::adapt_sign`]), and the most curved
-/// parts they may make: a part beside a pole of the surface (a curve passing `1e-5` from
-/// a sphere's pole) has a `v'` enclosure of its length over that distance, which only
-/// parts of about that length tame, and those are few.
+/// parts they may add to it: a part beside a pole of the surface (a curve passing `1e-5`
+/// from a sphere's pole) has a `v'` enclosure of its length over that distance, which only
+/// parts of about that length tame, and those are few. Counted as added, not with the last
+/// cut's own: a loop of many pieces (a ball less a cylinder passing `2e-5` from both its
+/// poles, 67 curved pieces cut 64 times each, PF5274) is halved where it is wide, not
+/// refused before its first round.
 const ADAPT_ROUNDS: u32 = 24;
 const ADAPT_PARTS: usize = 4096;
 /// Pieces per leaf of the box tree.
@@ -646,7 +649,7 @@ impl Tree {
 
     /// The sign of the last cut's area with its widest curved parts halved in rounds:
     /// each round halves every curved part at least half as wide as the widest, until the
-    /// sign shows, [`ADAPT_ROUNDS`] pass or the parts would pass [`ADAPT_PARTS`]. Where the
+    /// sign shows, [`ADAPT_ROUNDS`] pass or the parts added would pass [`ADAPT_PARTS`]. Where the
     /// uniform cuts leave a few parts wide (beside a pole), this reaches them alone.
     fn adapt_sign(&self, rec: &FaceRecord) -> Option<Ordering> {
         let c = Ivl::from(self.hull?.mid().x);
@@ -666,13 +669,14 @@ impl Tree {
             }
         }
         let signed = |rev: bool, a: Ivl| if rev { neg(a) } else { a };
+        // The parts the rounds add, against [`ADAPT_PARTS`].
+        let mut added = 0_usize;
         for _ in 0..ADAPT_ROUNDS {
             let total = curved
                 .iter()
                 .fold(fixed, |t, &(_, _, _, rev, a)| t + signed(rev, a));
-            if !total.is_finite() {
-                return None;
-            }
+            // A part not enclosed (beside a pole) is the widest and is halved below, as the
+            // boxes' parts are ([`SPLITS`]); the sign shows only once it is enclosed.
             if total.lo > 0.0 {
                 return Some(Ordering::Greater);
             }
@@ -682,7 +686,8 @@ impl Tree {
             let widest = curved.iter().map(|p| p.4.hi - p.4.lo).fold(0.0, f64::max);
             let wide = |a: Ivl| a.hi - a.lo >= 0.5 * widest;
             let more = curved.iter().filter(|p| wide(p.4)).count();
-            if more == 0 || curved.len() + more > ADAPT_PARTS {
+            added += more;
+            if more == 0 || added > ADAPT_PARTS {
                 return None;
             }
             let mut next = Vec::with_capacity(curved.len() + more);

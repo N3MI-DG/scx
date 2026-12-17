@@ -517,7 +517,7 @@ fn sphere_minus_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
 /// sphere's polar axis: one solid of the closed-form volume, the poles `g` (above the
 /// zone) from the cylinder, at four sizes and poses.
 #[test]
-#[ignore = "PF5215: the Full check runs for hours in curve_curve_gap"]
+#[ignore = "R10000 (g 2e-5, 1e-4, turned+far): the Full check leaves the sphere-cylinder FacesCross undecided at the allowance (PF5274 hand-back)"]
 fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
     let seam = 0.6131_f64;
     let cases = [
@@ -557,6 +557,54 @@ fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
         }
     }
     no_fails(&wrong);
+}
+
+/// The ball less the cylinder of `issue_31831_viviani_cylinder_breakout_near_sphere_pole`
+/// at `R` and `g` in pose `place`.
+fn viviani(r_sph: f64, g: f64, place: usize) -> Result<Brep, String> {
+    let seam = 0.6131_f64;
+    let pl = places()[place];
+    let r_cyl = r_sph * 0.5;
+    let ball = sphere(&pl.frame(O, Z, X), mm(r_sph), &doc()).unwrap().body;
+    let rod = cylinder(
+        &pl.frame(
+            [r_cyl + g, 0.0, -1.5 * r_sph],
+            Z,
+            [seam.cos(), seam.sin(), 0.0],
+        ),
+        mm(r_cyl),
+        mm(3.0 * r_sph),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    run(&ball, &rod, BooleanOp::Subtract)
+}
+
+/// PF5274: the ball's face, a loop from each pole down a `2e-5` stub of its seam, round
+/// both lobes of the cut and back, turned and moved `2.3e5` from the origin. Its traced
+/// pcurves' parts beside the vertex `2e-5` from the pole are not enclosed at the last
+/// uniform cut, so the sign of its area shows only once the adaptive halving takes them
+/// (it gave up on a part not enclosed, and counted the 4288 parts of the cut against its
+/// own 4096): one solid, Full clean, of the closed-form volume (the pin: one solid, check
+/// clean, 2983.2866580).
+#[test]
+fn viviani_r10_turned_far_ball_face_decides_its_loop() {
+    let res = viviani(10.0, 2e-5, 3).unwrap();
+    judge(&res, 1, sphere_minus_cylinder(10.0, 5.0, 2e-5), 1e-6).unwrap();
+}
+
+/// PF5274: at `R = 1e4` the traced curve's end at the seam vertex `2e-5` from a pole stands
+/// `3.7e-9` of a turn from the seam's end, which the larger speed took for a jump along the
+/// pole's line (`PoleNeedsEdge`, a `Defect(Loops)`); it is the rounding of the turn read
+/// `2e-5` from the axis. The subtract builds one body of the closed-form volume (the pin:
+/// 3 faces, check clean); its Full check is owed to the `FacesCross` row (the D8 test's
+/// ignore).
+#[test]
+fn viviani_r10000_seam_vertex_beside_the_pole_joins() {
+    let res = viviani(10_000.0, 2e-5, 0).unwrap();
+    let (v, want) = (volume(&res), sphere_minus_cylinder(10_000.0, 5_000.0, 2e-5));
+    assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
 }
 
 // ---------------------------------------------------------------------------------------
