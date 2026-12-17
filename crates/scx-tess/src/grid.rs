@@ -89,7 +89,8 @@ use scx_surface::{Procedural, Surface};
 
 use crate::chart::{Chart, Warp};
 use crate::curved::{
-    CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
+    CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, clear_of, enclosing_squared, inside, leans,
+    middle,
 };
 use crate::error::{TessError, TessRefusal};
 use crate::sampled::Quality;
@@ -3401,10 +3402,13 @@ impl Grid {
                     } else {
                         0.75
                     };
+                    let near_row = index.over(y - cv, y + cv);
                     let mut k = 0.0;
                     while k < nu {
                         let x = u0 + (k + shift) * du;
-                        if s.cross.iter().all(|xs| inside(xs, x, cu)) {
+                        if s.cross.iter().all(|xs| inside(xs, x, cu))
+                            && clear_of(&s.uv, near_row, Point2::new(x, y), (cu, cv))
+                        {
                             let uv = Point2::new(x, y);
                             s.push(uv, surface.point(uv), None, false);
                         }
@@ -3473,8 +3477,11 @@ impl Grid {
                 }
                 crossings_of(s, index.at(yy), yy, c);
             }
+            let near_row = index.over(y - cv, y + cv);
             for (&x, &du) in us.iter().skip(1).zip(&gu) {
-                if s.cross.iter().all(|xs| inside(xs, x, CLEAR * du)) {
+                if s.cross.iter().all(|xs| inside(xs, x, CLEAR * du))
+                    && clear_of(&s.uv, near_row, Point2::new(x, y), (CLEAR * du, cv))
+                {
                     let uv = Point2::new(x, y);
                     s.push(uv, surface.point(uv), None, false);
                 }
@@ -3861,6 +3868,17 @@ impl Rows {
             (k as usize).min(bands - 1)
         } else {
             0
+        }
+    }
+
+    /// The segments of the bands from `y0`'s to `y1`'s (a segment held in several once for
+    /// each): every segment whose `y` extent meets `[y0, y1]` among them ([`clear_of`]).
+    fn over(&self, y0: f64, y1: f64) -> &[[u32; 2]] {
+        let bands = self.starts.len().saturating_sub(1).max(1);
+        let (k0, k1) = (self.band(y0, bands), self.band(y1, bands));
+        match (self.starts.get(k0), self.starts.get(k1 + 1)) {
+            (Some(&a), Some(&b)) if a <= b => self.held.get(a..b).unwrap_or_default(),
+            _ => &[],
         }
     }
 
