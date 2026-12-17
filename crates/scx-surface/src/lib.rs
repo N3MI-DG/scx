@@ -204,13 +204,13 @@ pub use fit_pcurve::{
 pub use gap::{
     Aim, Bracket, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR, Short,
     curve_curve_gap, curve_surface_gap, curve_surface_gap_then, edge_face_sample_params,
-    pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_seen_gap,
-    pcurve_trim_seen_gap, point_curve_gap, point_patch_reach, sampled_curve_curve_gap,
-    sampled_curve_surface_gap, seam_angle, vertex_curve_gap,
+    knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
+    pcurve_gap_under, pcurve_seen_gap, pcurve_trim_seen_gap, point_curve_gap, point_patch_reach,
+    sampled_curve_curve_gap, sampled_curve_surface_gap, seam_angle, vertex_curve_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
-    geodesic_end, geodesic_from, geodesic_offset,
+    geodesic_end, geodesic_from, geodesic_offset, geodesic_offset_between,
 };
 pub use health::{
     Flaw, Health, SECTION_TOL, crease, creased_at, flat_corners, internal_pole_of, net_turns_back,

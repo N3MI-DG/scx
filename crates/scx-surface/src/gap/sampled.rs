@@ -49,9 +49,33 @@ pub fn edge_face_sample_params(curve: &Curve, over: &Extent1d) -> Vec<f64> {
             })
             .collect();
     };
+    knot_span_sample_params(&[n.knots()], over)
+}
+
+/// The pin's knot-span samples over `over` (the NURBS form of `sample_normalized_values`, as
+/// [`edge_face_sample_params`] takes them) of curves whose knot vectors are `knots`, read
+/// together: the ends and centre of every span between consecutive distinct knots of any of
+/// them inside `over`, an even number of at least two a span, together at least
+/// `EDGE_FACE_SAMPLES - 1` steps. Two curves compared at the same parameter (a pcurve and its
+/// edge's curve) are each smooth only within their own spans, so a gap between them is seen
+/// at the spans of both (row PF5231). An interval of no length is sampled once, at its start.
+#[must_use]
+pub fn knot_span_sample_params(knots: &[&[f64]], over: &Extent1d) -> Vec<f64> {
+    let (lo, hi) = (over.min(), over.max());
+    if hi <= lo {
+        return vec![lo];
+    }
+    let mut inner: Vec<f64> = knots
+        .iter()
+        .flat_map(|k| k.iter().copied())
+        .filter(|&k| k > lo && k < hi)
+        .collect();
+    if knots.len() > 1 {
+        inner.sort_by(f64::total_cmp);
+    }
     let mut breaks = vec![lo];
-    for &k in n.knots() {
-        if k > lo && k < hi && breaks.last().is_none_or(|&last| k > last) {
+    for k in inner {
+        if breaks.last().is_none_or(|&last| k > last) {
             breaks.push(k);
         }
     }
@@ -164,6 +188,26 @@ mod tests {
             edge_face_sample_params(&line, &Extent1d::new(1.0, 1.0).unwrap()),
             vec![1.0]
         );
+    }
+
+    /// Two knot vectors read together (a pcurve's and its curve's, row PF5231): the spans
+    /// between their merged distinct knots inside the interval, each read at its centre and
+    /// end, as one knot vector of those breaks is.
+    #[test]
+    fn two_knot_vectors_are_read_at_their_merged_spans() {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let a = [0.0, 0.0, 0.25, 0.5, 1.0, 1.0];
+        let b = [-1.0, 0.25, 0.375, 2.0];
+        let t = knot_span_sample_params(&[&a, &b], &over);
+        let merged = knot_span_sample_params(&[&[0.25, 0.375, 0.5]], &over);
+        assert_eq!(t, merged);
+        // 4 spans, 6 samples each (19 steps over 4), from 0: 25 parameters
+        assert_eq!(t.len(), 25);
+        assert_eq!((t[0], t[24]), (0.0, 1.0));
+        assert!(t.windows(2).all(|w| w[0] < w[1]));
+        for k in [0.25, 0.375, 0.5] {
+            assert!(t.iter().any(|&x| (x - k).abs() < 1e-15), "{k}: {t:?}");
+        }
     }
 
     /// [`sampled_curve_curve_gap`] of `a` over `ao` from `b` over `bo`, through the fork that

@@ -24,7 +24,7 @@ use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::Scope;
+use scx_check::{Finding, Scope, Undecided};
 use scx_make::{Span, extrude_joined};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -235,12 +235,12 @@ fn reach(b: &Brep) -> f64 {
 fn rounds_to_its_closed_form(r: f64, clean: bool) {
     for joined in [true, false] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            rounds_in(r, joined, proofs, clean);
+            let _ = rounds_in(r, joined, proofs, clean);
         }
     }
 }
 
-fn rounds_in(r: f64, joined: bool, proofs: Proofs, clean: bool) {
+fn rounds_in(r: f64, joined: bool, proofs: Proofs, clean: bool) -> Brep {
     let body = crossed_as(joined);
     let edges = bottom_edges(&body);
     // the four arcs, split at each ellipse's seam at a tip (joined) or at all four tips
@@ -275,6 +275,7 @@ fn rounds_in(r: f64, joined: bool, proofs: Proofs, clean: bool) {
         (got - want).abs() <= reach,
         "r {r}, {proofs:?}, joined {joined}: {got}, not {want} within {reach}"
     );
+    b
 }
 
 /// The closed form against the base body's volume, and the pin's figures (printed to 1e-3).
@@ -312,13 +313,48 @@ fn crossed_ellipses_round_at_9_9() {
     rounds_to_its_closed_form(9.9, true);
 }
 
-/// A hundredth under the tightest wall radius the mitres build too, to the closed form. Not
-/// yet Full-clean: the wall rails of the runs that pass a tip inside them (not at a seam)
-/// stand off the wall about 1.6% past the bound recorded for them, a cause apart from the
-/// mitre (the rails, not the corners; a row of its own).
+/// A hundredth under the tightest wall radius the mitres build too, to the closed form (row
+/// PF5231). The wall rails of the runs that pass a tip inside them (not at a seam) run on a
+/// centre-curve spine whose wall contact moves a thousand times as fast as it at the tip:
+/// their pcurves bulge up to 7.1e-4 from the rows between nodes 3e-7 apart, and the rows
+/// stand up to 1.5e-5 off the wall. Under Prove each rail records what it is, certified (its
+/// pcurve's gap enclosed, its edge's stand-off past the zone as its accuracy): no
+/// `PcurveOffEdge` or `EdgeOffFace`. Under Sample the pin's knot-span samples read the
+/// stand-off of the two tip rails at a third of it (a bulge narrower than a span) and two
+/// other rails' pcurve gaps half a percent short, so those findings stay there (the Sample
+/// arm's gap, a row of its own). Not yet Full-clean in either mode: the bottom face's rails
+/// at a tip, of radius 0.01 there, read `TrimShape` and `CurveShape` (row PF5247), and pairs
+/// of faces are left undecided `SsiRefused` (row PF5248); those stay as they were.
 #[test]
 fn crossed_ellipses_round_at_9_99() {
-    rounds_to_its_closed_form(9.99, false);
+    for joined in [true, false] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let b = rounds_in(9.99, joined, proofs, false);
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            let at = format!("{proofs:?}, joined {joined}: {report:?}");
+            let sampled = proofs == Proofs::Sample;
+            for f in &report.list {
+                let rail = matches!(
+                    f,
+                    Finding::PcurveOffEdge { .. } | Finding::EdgeOffFace { .. }
+                );
+                assert!(
+                    matches!(f, Finding::TrimShape { .. } | Finding::CurveShape { .. })
+                        || (sampled && rail),
+                    "{at}"
+                );
+            }
+            for u in &report.undecided {
+                assert!(
+                    matches!(
+                        u,
+                        Undecided::SsiRefused { .. } | Undecided::CurveShape { .. }
+                    ),
+                    "{at}"
+                );
+            }
+        }
+    }
 }
 
 /// Over the walls' tightest radius 10, at the four tips, the round is refused naming the
