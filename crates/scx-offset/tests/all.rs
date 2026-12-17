@@ -129,6 +129,7 @@ mod sc_d4_shell;
 mod sc_delta_far_cup;
 mod sc_hollowed_rim;
 mod sc_repin_c10_patch_thicken;
+mod sc_repin_c11_liner;
 mod sc_two_sweeps_shell;
 mod screw_flank;
 mod shell_barrel_open_rim;
