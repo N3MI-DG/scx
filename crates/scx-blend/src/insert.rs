@@ -19598,13 +19598,16 @@ impl Insert<'_> {
             // crease's two sides, row PF5177, two edges each): the half from its first end on
             // its first face, the half that starts at the other end on the other
             let starts_at_first = match (spring, rim.first()) {
-                (Some(sp), Some(&h)) => match self.draft.edge(h).map(|x| x.geometry().shape.clone()) {
-                    Some(EdgeShape::Curve { curve, interval }) => {
-                        let near = |t: f64| (curve.point(t) - sp.ends[0]).length() <= self.reach;
-                        near(interval.min()) || near(interval.max())
+                (Some(sp), Some(&h)) => {
+                    match self.draft.edge(h).map(|x| x.geometry().shape.clone()) {
+                        Some(EdgeShape::Curve { curve, interval }) => {
+                            let near =
+                                |t: f64| (curve.point(t) - sp.ends[0]).length() <= self.reach;
+                            near(interval.min()) || near(interval.max())
+                        }
+                        _ => return Err(bad_rib),
                     }
-                    _ => return Err(bad_rib),
-                },
+                }
                 _ => true,
             };
             for (at, &h) in rim.iter().enumerate() {

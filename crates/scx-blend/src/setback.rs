@@ -981,7 +981,10 @@ fn turn_hole(
             .find(|f| *f != from)
             .ok_or(bad_loop)?;
         chain.push((*s, [from, to]));
-        if sets.iter().any(|t| t.edge != s.edge && t.faces.contains(&to)) {
+        if sets
+            .iter()
+            .any(|t| t.edge != s.edge && t.faces.contains(&to))
+        {
             crossed.push(None);
             from = to;
         } else {
