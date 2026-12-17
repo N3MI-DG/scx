@@ -137008,3 +137008,21 @@ PF5396.
 - `rib_on_patch` now takes the round's run along the patch's `u`, read from the round's rail extent (`pin_rib`, `convex_nxn`) or its face's corners (`pin_rib_on`). A rational section is carried along the axis when `|u1 - u0| > 0.01 run`; main's carried quadratic is exactly the pin's plane section on a cylinder (an affine image of the arc in that plane). Otherwise the section takes slice 1's exact image. Polynomial sections are carried as before.
 - Tori keep the exact image. The pin cuts a torus by the plane when the rib is not an iso-curve, and no case is known. The run is read from scx's face or rail extent; the pin reads its fillet surface's natural domain, which can be longer than that.
 - Tests: `pin_move_pm1_8c::the_stair_3x2_corner_is_the_pin_s_three_sided_patch` covers the plane arm (65 stations against the pin's ellipse). `pocket_floor_corner_nets::pocket_floor_corner_ribs_are_the_line_on_the_wall_round` (slice 1) covers the image arm.
+## PF5127 slice 3 (corner-patch-4) as built (12-17): the 3x2 corner takes the pin's fill
+
+- The corner patch's folds near its point side (PF3866 pocket corners, faces 35/36/39/40) came from how
+  `pin_fill` built the 3x2 patch: scx blended the exact rational sides homogeneously; the pin
+  (`create_corner_blend_in` -> `create_non_rational_curve_with_context` -> `corner_blend_4`) makes every
+  rational side a non-rational cubic (`approximate_rational_curve`, `approx_nurbs_with_non_rat_crv`,
+  inherited parameter, end tangents kept, within half the tolerance), then blends in Euclidean space.
+- `three_two::non_rational` does the same for both 3x2 fills (`corner`, `after`): a rational side is
+  its certified cubic `fit_within` (0.5 tol, same parameter, end tangents held); a non-rational side
+  (line, point side, polynomial piece) is kept. The pin's arc-length step only moves knots of
+  multiplicity >= degree, which the fit has none of. The fill is `FillBlend::Euclidean`.
+- The fields read the exact sides' pcurves (the fit is within 0.5 tol at each parameter; the pin
+  re-drops the fit). Edges (ribs, contact) stay the exact curves, as the pin's body edges run along the
+  given curves; the patch's boundary lies within 0.5 tol of them.
+- Supersedes PF2385/PF2327's exact-homogeneous sides for the 3x2 fill only (route-tradeoffs 12-17
+  PF5127 line); concave/convex NxN and law_coons are unchanged.
+- sampled: no new site (the fit is certified; the corner's Owed::MixedCorner record is unchanged).
+  retries: none. pin-shape: none.
