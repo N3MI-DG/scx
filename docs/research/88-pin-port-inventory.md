@@ -136086,3 +136086,29 @@ pin's is not layered beside it; that port stays unmapped (ledger).
   edge of its faces for the reported angle, and under `keep` proves continuity before and
   after (the pin reads 33 stations each way); a followed edge on a non-planar neighbour is
   fitted where it was refused before. Not measured: no pin-cost case reaches `edit_faces`.
+
+## PF5269 slice 4 as built (12-17, area-extend-curve-4)
+
+Part (b), the spline wall. A one-face NURBS sheet trimmed within its surface (holes, not its
+surface's whole box, or the picked edge along no one side of it: the pin's ops `one_face` over
+`trimmed_within`, decided up front by `curved::trimmed_within`) grows its trim within the
+surface on the curved route (`Grow::curved_trim`), as the pin's `extend_trim_on_surface`: the
+trim is grown first on the surface continued as itself `GROWTH` (3) times the distance past
+every side (`Grow::grown` over `scx_surface::extend_sides_over_by`, the pin's `grown` over
+`extended_sides`), the sides of the face's own box its new curves cross found at 33 points per
+curve (`Grow::sides_crossed`, the pin's `sides_crossed`, distances measured square to the side),
+and those sides continued as asked: Natural keeps the probe's trim, Tangent and Curvature grow
+it again on the continuation continued on as itself; a trim still crossing the continuation's
+box is `ExtendRefusal::TooFar`. The pin's `trimmed` is split out as `Grow::trimmed` and run on
+whichever surface; analytic faces are unchanged.
+- Not ported: the pin's shorter-distance retry in `grown` (an extension refused naming a
+  shorter distance continued that far): the refusal stands. `analytic_source`: scx's
+  continuations keep their kind, a NURBS stays one (the pin's bump test is moot).
+- Sampled: the sides crossed (33 points, the pin's method) and the trim (geodesic offsets),
+  owing `Owed::GeodesicOffset` (pending a Prove arm).
+- Tests: `a_spline_half_cylinder_cut_flat_grows_past_its_surfaces_top` (230 pi every
+  continuation, 150 pi within the box, surface kept), `a_moved_edge_off_a_spline_between_the_points_read_is_refused_when_proved`
+  (112 flat; bumped OffSurface under Prove, built under Sample), `a_knot_at_an_edges_end_makes_no_piece`
+  (half of 538.6268884), unit `a_side_of_a_skewed_patch_is_crossed_square_to_it`; changed:
+  `a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side` (20 tolerances in now grows its trim,
+  six edges, the arc 0.75, was NotSide).
