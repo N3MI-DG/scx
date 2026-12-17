@@ -136805,6 +136805,17 @@ unchanged. Test: scx-offset `offset_split_sides` (volumes, face counts, Full che
   only after a refusal); the refused case now builds at 0.626G. pin-shape: none. forgone: the pin's merge with
   `inset_cavities` (PF1491 holds it). splits: none added.
 
+## PR90 as reviewed (12-17, area-pr90-land-1): outside PR #90 by @jyviko, a connector's cut of one drawn segment
+
+The PR made `tangent::smooth_joints` leave a joint alone where a connector cut one drawn segment (`RunSection::cuts`, `Run::cut`), so that two squares drawn each side apart with a connector inside a side build flat walls, and the egg-to-square loft with its square drawn apart builds as with its joins left out. Landed: the PR's test `loft_connectors::a_connector_inside_a_side_drawn_apart_keeps_the_walls_flat` (its commit by @jyviko). Not landed: the change to the joints.
+
+- On current main the PR's test already passes: the flat route (`flat::flat`, CO33) reads the walls from the sections' corners, whatever the runs' parameters are. The egg-to-square loft already builds one volume drawn apart and with its joins left out (10392.970083981112 both).
+- The change removes the tangency across a connector's cut. The walls either side of the connector edge are two faces; each section is smooth there, so they meet tangent only if every section's speed ratio at the cut is brought to one (the matching). Without it: the egg-to-square loft creases by up to 0.059 degrees along the connector edge (volume 10393.134898, +1.6e-5); two squares drawn apart with the top one turned 0.5 rad (skew sides), connector at 0.3 / 0.6 of a side, crease by up to 12.0 degrees (volume 248663.385 against 248252.449). Main: rounding only (below 2e-13 degrees) in both.
+- Pin (8bab5bcad1): `loft_runs` with tangent joints on matches the same joint (the run before the cut rises to degree 2), as main does, on both the aligned and the turned squares.
+- New guard test (ours): `loft_runs::walls_either_side_of_a_connector_inside_skew_sides_meet_tangent`.
+- CodeRabbit's finding (the joint at a cut becomes `Free`, leaving the seam unconstrained) is the same defect seen from the code.
+- Seen, not changed: with no joins given at all, the turned squares crease 12.0 degrees at the connector (volume 248663.385); with joins given they are tangent. Two behaviours for one drawing, depending on whether the app says which segments are one curve.
+- Cost: tests only, no code change. retries: none. slow-downs: none. sampled: none. pin-shape: none. splits: none added. solidcore bugs: none.
 ## PF4578 as built (2026-12-17, area-draft-shell-1): a shelled block's sides drafted past its inner walls
 - Case: the pin's #32349 test `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down`, ported as
   `scx-offset draft_shelled_walls`: a 60 x 40 x 25 block (scales 0.01, 1, 1000; at the origin and at
