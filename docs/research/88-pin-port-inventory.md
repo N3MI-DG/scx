@@ -136697,3 +136697,23 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   main for a band's slab whose piece spans the whole meridian (no cut).
 - tests: scx-offset `slab_under_pole::a_mark_beside_a_domes_tip_has_its_slab`. sampled: none.
   retries: none. slow-downs: none measured (main refused both cases). forgone: none. splits: none added.
+
+## PF5309 as built (12-17, area-zone-apart-1)
+
+- Question: the pin joins two features 0.5 to 2 zones apart (the step of `zone_apart`: tops joined, [12, 27, 18]; the
+  shelf of `pf48_49`: crevice filled); scx keeps them apart past one zone. Port the pin's reach?
+- Pin route: `boolean::topology_intersector::p2::coincident_line_edges` pairs line edges whose ends lie within
+  `xsect_tol_3d_from_zones(zone1 + zone2)`, the sum of the two edges' zones. The pin's own coincidence
+  (`geom::tol::coincidence_tol_3d`) is the larger of the zones, as scx's `scx_num::units::coincident`.
+- Decided by the correct-result rules: not ported. The operands are exact; a step past the resolution is a feature
+  (nothing at or above the resolution is removed), and the pin's joined body leaves out the riser (area `2 s`) and
+  carries an edge `s` off the low top. scx already builds the truth (volume `4016 + 4 s`, area `1624 + 8 s`,
+  [13, 30, 20]). docs/12 `shelf-gap-merged-past-tolerance` extended with the step.
+- The sized zone (`operand_tolerances::sized_tolerances`, #3528): not needed on main. It undoes the sum's merging for
+  parts under 0.5 across; scx never sums, and its operands carry the document's resolution (ledger: replaced by
+  `Document::with_resolution`). `small_parts` and the `thin_lens` cube pass on main; fin-sort-4's variant D needed it
+  only on top of the dropped vv/ve sum (ec9f5be08e).
+- tests: scx-boolean `zone_apart::a_step_past_the_zone_keeps_its_riser` (1.5, 1.99, 2.0 zones, upright and turned,
+  both orders and the bosses alone: closed-form volume and area, the riser's `2 s` resolved to a tenth).
+  sampled: none. retries: none. slow-downs: none (tests and docs only). pin-shape: none. forgone: none.
+  splits: none added.

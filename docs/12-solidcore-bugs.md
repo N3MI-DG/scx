@@ -57,7 +57,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
 - [`hair-apart-balls-whole-ball`](#hair-apart-balls-whole-ball): two balls whose centres are a hair past the resolution apart come back as one whole ball, or refused, or invalid.
 - [`step-operator-axis1-without-axis2`](#step-operator-axis1-without-axis2): a STEP transformation operator with `axis1` along +Y and no `axis2` is indeterminate in the standard; scx takes the pin's `axis3` x `axis1` so the item is placed.
-- [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
+- [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap, or drops a step's riser, up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
@@ -744,14 +744,19 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ### `shelf-gap-merged-past-tolerance`
 
-**A union closes a gap up to 2e-5, twice the coincidence tolerance.**
+**A union closes a gap, or drops a step's riser, up to 2e-5, twice the coincidence tolerance.**
 
 - Input: a shelf shifted by `d` from a pocket wall, `d` from 1.01e-5 to 2e-5.
 - Truth: volume `3968 − 36d`, with the gap left open.
-- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5. At exactly 2e-5 it refuses (status 1001) with the operands swapped, and in both orders when turned in space.
+- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5. At exactly 2e-5 it refuses (status 1001) with the operands swapped, and in both orders when turned in space. Pin 5f720d856c: 3968 (16 faces) at 1.5e-5 and 1.99e-5, `3968 − 36d` (15 faces) at 2.01e-5.
 - scx: keeps the gap: 15 faces, 36 edges, 24 vertices.
-- Evidence: research 88, "PF48/PF49 as built".
-- Seen: current pin.
+- Second input (PF5309): a slab 20 x 20 x 10 with two bosses on it side by side, 2 x 2 x 2 and 2 x 2 x (2 + `s`), united in either order; and the two bosses alone.
+- Truth: a step of `s` with its riser: volume `4016 + 4s`, area `1624 + 8s` (the bosses alone `16 + 4s`, `40 + 8s`). At or past the resolution (1e-5) nothing is removed, so the riser stays.
+- solidcore (pin 5f720d856c): for `s` from 0.5 to 2.0 zones it joins the tops: 12 faces, 27 edges, 18 vertices, valid by its own check, volume `4016 + 4s` but area `1624 + 6s`: the riser (area `2s`) is left out and the tops share one edge lying `s` off the low top. From 2.01 zones it builds the step (13, 30, 20). The bosses alone: 7 faces to 2.0 zones, 8 from 2.01. Cause: `coincident_line_edges` (boolean/topology_intersector/p2.rs) pairs line edges whose ends lie within `xsect_tol_3d_from_zones(zone1 + zone2)`, the sum of the two edges' zone tolerances, so two exact edges up to two zones apart become one; the same reach closes the shelf's gap.
+- scx: the step past one zone with its riser, 13 faces, 30 edges, 20 vertices, volume and area at the closed forms (the bosses alone 8 faces); coincidence is read once at the document's resolution (`scx_num::units::coincident`, the larger of the resolution and the two accuracies), not their sum.
+- Evidence: research 88, "PF48/PF49 as built"; scx-boolean `tests/zone_apart.rs` (`a_step_past_the_zone_keeps_its_riser`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`), `tests/pf48_49.rs`; a pin probe of the same inputs; picture coord PF5309 `step_1_5_zones.png`.
+- Row: none (scx right); PF5309 decided it.
+- Seen: pin 5f720d856c.
 
 ### `round-just-past-a-split-leaves-gaps`
 

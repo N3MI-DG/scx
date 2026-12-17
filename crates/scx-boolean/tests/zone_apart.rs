@@ -373,3 +373,70 @@ fn a_drill_a_zone_past_a_cut_balls_seam_vertex_cuts_it() {
     }
     assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
 }
+
+/// The area of `body`, to 1e-12 of itself.
+fn area(body: &Brep) -> f64 {
+    scx_mass::area(
+        body,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// PF5309: a step past the resolution is a feature, so it keeps its riser. The pin reads two
+/// faces as one within the sum of its operands' tolerances (1e-5 each by default), so up to two
+/// zones it joins the tops and leaves out the riser, as it fills the shelf's crevice
+/// (`pf48_49`; docs/12 `shelf-gap-merged-past-tolerance`); scx reads the document's
+/// resolution once, and nothing at or above it is removed.
+///
+/// Closed forms, the step `s`: the slab 20 x 20 x 10 with the bosses 2 x 2 x 2 and
+/// 2 x 2 x (2 + s) side by side on it has the volume `4016 + 4 s` and the area `1624 + 8 s`:
+/// the high boss's three free walls `6 s` higher than the low one's and the riser `2 s`
+/// (joined, as the pin builds it: `1624 + 6 s`). The two bosses alone: `16 + 4 s`, area
+/// `40 + 8 s`. Areas to 1e-10 of the total, under a tenth of the riser.
+#[test]
+fn a_step_past_the_zone_keeps_its_riser() {
+    let mut fails = Vec::new();
+    for (k, turn) in Turn::all().iter().enumerate() {
+        let slab = turn.block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+        let low = turn.block([-1.0, 0.0, 10.0], [2.0, 2.0, 2.0]);
+        for z in [1.5, 1.99, 2.0] {
+            let s = z * ZONE;
+            let high = turn.block([-1.0, -2.0, 10.0], [2.0, 2.0, 2.0 + s]);
+            let mut cases = vec![(
+                "bosses alone".to_owned(),
+                run(&low, &high, BooleanOp::Union),
+                16.0 + 4.0 * s,
+                40.0 + 8.0 * s,
+                [8, 18, 12],
+            )];
+            for (order, first, then) in [("high first", &high, &low), ("low first", &low, &high)] {
+                cases.push((
+                    format!("on the slab, {order}"),
+                    union(&slab, first, false).and_then(|b| union(&b, then, false)),
+                    4016.0 + 4.0 * s,
+                    1624.0 + 8.0 * s,
+                    [13, 30, 20],
+                ));
+            }
+            for (what, made, volume, want, counts) in cases {
+                let case = format!("turn {k}, step {z} zones, {what}");
+                if let Some(f) = fault(&made, volume, 0.0) {
+                    fails.push(format!("{case}: {f}"));
+                    continue;
+                }
+                let Ok(b) = made else { continue };
+                let got = [b.faces().count(), b.edges().count(), b.vertices().count()];
+                let a = area(&b);
+                if got != counts || (a - want).abs() > 1e-10 * want {
+                    fails.push(format!("{case}: {got:?}, area {a} against {want}"));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
+}
