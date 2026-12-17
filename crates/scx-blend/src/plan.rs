@@ -1539,9 +1539,9 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 
 /// Row PF4311: whether the stall of `run`'s march toward its end `end` at the vertex `v`
 /// ([`crate::trace::Run::stall`]) lies past the End's cap there, every rail that left its
-/// face toward that end having left it on the End's cap: on or before the plane square to the
-/// edge at `v` and not before the held cap's plane ([`within_cap`], to the approximation
-/// tolerance; on the square plane where the cap is square) across an edge at `v`,
+/// face toward that end having left it on the End's cap or past it: not before the held
+/// cap's plane, or the plane square to the edge at `v` where the cap is square
+/// ([`within_cap`], to the approximation tolerance) across an edge at `v`,
 /// onto a face that holds `v`, read in `ls`. The End's cap through the vertex and those
 /// leaves cuts the round there, so the march past it is not part of the round and its stall
 /// settles nothing: the pin's End caps the round there and drops its trace past the cap
@@ -1797,15 +1797,18 @@ fn past_end_plane(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 /// to the edge there, back along the run; `None` without the vertex or the edge's tangent.
 /// Row PF4311: whether a leave `ahead` before the plane square to the edge at the vertex
 /// (positive before it, toward the round) and `held` along the held cap's outward normal
-/// (`None` where the cap is the square plane) lies on the End's cap or between its two
-/// planes: on or before the square plane, and not before the held one, each to `tol`. A
-/// leave further back along the round than the cap reaches is the rail's own, not the cap's.
+/// (`None` where the cap is the square plane) lies on the End's cap or past it: under a
+/// square cap not before its plane, under a held cap between its two planes (on or before
+/// the square plane, not before the held one), each to `tol`. A leave further back along the round than the cap reaches is
+/// the rail's own, not the cap's. Row PF5308: a leave past the cap is cut off by it too (the
+/// cap ends the round before the rail leaves its face), so it settles the stall as one on
+/// the plane does: E132's chamfer rail on ruling D59's F20 leaves F54 0.132 mm past the
+/// square cap at V88.
 fn within_cap(ahead: f64, held: Option<f64>, tol: f64) -> bool {
-    ahead >= -tol
-        && match held {
-            Some(h) => h >= -tol,
-            None => ahead <= tol,
-        }
+    match held {
+        Some(h) => ahead >= -tol && h >= -tol,
+        None => ahead <= tol,
+    }
 }
 
 fn ahead_of_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<f64> {
@@ -6913,17 +6916,19 @@ mod tests {
         }
     }
 
-    /// Row PF4311: a capped stall is settled only by a leave on the End's cap. F21's leave
-    /// of 130 at V92 lies 0.0245 mm before the square plane, on the held cap's plane through
-    /// the vertex: it settles. One 0.5 mm before the square plane and 0.47 mm before the
-    /// held one is the rail's own leave back along the round: it does not; nor does one past
-    /// the square plane, or one before a square cap.
+    /// Rows PF4311 and PF5308: a capped stall is settled by a leave on the End's cap or past
+    /// it. F21's leave of 130 at V92 (on the pin's F20) lies 0.0245 mm before the square
+    /// plane, on the held cap's plane through the vertex: it settles; so does E132's at V88
+    /// on ruling D59's F20, 0.132 mm past a square cap. One 0.5 mm before the square plane and
+    /// 0.47 mm before the held one is the rail's own leave back along the round: it does
+    /// not; nor does one past the square plane under a held cap, or one before a square cap.
     #[test]
     fn a_leave_before_the_cap_does_not_settle_the_stall() {
         let tol = 1e-6;
         assert!(within_cap(0.0245, Some(0.0), tol));
         assert!(within_cap(0.0, None, tol));
         assert!(within_cap(0.01, Some(0.002), tol));
+        assert!(within_cap(-0.132, None, tol));
         assert!(!within_cap(0.5, Some(-0.47), tol));
         assert!(!within_cap(-0.01, Some(0.01), tol));
         assert!(!within_cap(0.0245, None, tol));

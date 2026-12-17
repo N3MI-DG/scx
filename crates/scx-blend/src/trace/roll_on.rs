@@ -418,9 +418,17 @@ fn march_piece(
             run.lims.get(at.end).copied()
         }
         // the run's rail on the kept face ran on past the vertex: the piece runs to the
-        // End's plane, square to the edge at its end, where the cap cuts both
+        // End's plane through the vertex, where the cap cuts both: the edge's end, or past
+        // it as far as the run's kept rail crosses that plane where the round's sections
+        // lean from it (row PF5308, [`kept_to_end_plane`])
         Toward::End if matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
-            edge_t.get(at.end).copied()
+            let edge_end = edge_t.get(at.end).copied();
+            match (kept_end, edge_end) {
+                (Some(TraceEnd::RunsOut { t: reach }), Some(t_v)) => Some(
+                    kept_to_end_plane(body, run, keep, at.vertex, [t_v, reach], tol).unwrap_or(t_v),
+                ),
+                _ => edge_end,
+            }
         }
         // a free end (row PF953): the run's rail on the kept face left it; the piece runs on
         // to the run's own limit there, until both rails leave their faces as the run's did,
@@ -1175,6 +1183,51 @@ pub(crate) fn joins_at_crossing_on(run: &Run, nx: &Run, at: Crossing, tol: f64) 
     let there = [foot(n0, ta), foot(n1, tb)];
     let near = |i: usize, j: usize| matches!((here.get(i), there.get(j)), (Some(p), Some(q)) if (*p - *q).length() <= tol);
     (near(0, 0) && near(1, 1)) || (near(0, 1) && near(1, 0))
+}
+
+/// Row PF5308: where `run`'s rail on its kept face `keep`, run on past the vertex `v` to
+/// `reach`, crosses the End's plane there: the plane through `v` the End's cap lies on (the
+/// held plane, [`crate::corner::held_out`], else square to the edge), read on the rail's
+/// points from the edge's end `t_v` to `reach` by bisection on its side of the plane. The
+/// round's sections lean from that plane, so a rail meets it off the edge's end: F21's round
+/// of 134 on ruling D59's F20 at V89, whose hole-side rail meets the square cap 0.097 past
+/// the edge's end (the cap's spoke, [`crate::corner::missed_side_cap`]). `t_v` where the
+/// rail is on the plane at the edge's end to `tol` (the pin's #851 plate's rolled rail at
+/// its top End lies 1.9e-7 off it) or past it already; `None` where the plane or the
+/// rail is not read, or the rail does not reach the plane by `reach` (the piece then runs to
+/// the edge's end, as before).
+fn kept_to_end_plane(
+    body: &Brep,
+    run: &Run,
+    keep: usize,
+    v: VertexId,
+    [t_v, reach]: [f64; 2],
+    tol: f64,
+) -> Option<f64> {
+    let point = body.vertex(v)?.point();
+    let out = match crate::corner::held_out(body, run, v)? {
+        Some(n) => n,
+        None => -crate::runout::leaving(body, run.edge(), v)?,
+    };
+    let s = run.blend().supports().get(keep)?;
+    let side = |t: f64| (s.shared().point(s.rail().point(t)) - point).dot(out);
+    if side(t_v) >= -tol {
+        return Some(t_v);
+    }
+    if !(side(reach) >= 0.0) {
+        return None;
+    }
+    // the pin's END_FACE_SOLVE_STEPS halvings, as the cap's own spokes are read
+    let (mut short, mut past) = (t_v, reach);
+    for _ in 0..60 {
+        let mid = 0.5 * (short + past);
+        if side(mid) >= 0.0 {
+            past = mid;
+        } else {
+            short = mid;
+        }
+    }
+    Some(past)
 }
 
 /// Slot `j` of a pair: the first for 0, else the second.
