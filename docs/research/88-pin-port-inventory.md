@@ -136284,3 +136284,18 @@ whichever surface; analytic faces are unchanged.
   6.285G (dev profile, opt 2, debug assertions on); main refused (not measured). Most is the certificate
   (SD150). sampled: none. retries: none (refinement by a stated sampled error, then by the certificate).
   slow-downs: networks that refused at 64 a span now refine up to 512 spans a direction before refusing.
+
+## PF5293 as built (2026-12-17)
+
+- Case: dual_ellipses M5 as SolidCraft extrudes it (each drawn curve's conic pieces joined into one wall:
+  A's wall one closed wall seamed at the crossing `(-c, c)`, seven faces). The lobe's top rim ends at
+  `(-c, c, 20)` on A's wall across that wall's own seam; scx refused it (`blend_via_setback`, the end
+  crowded: three other edges, no two end faces read). The pin builds r 1/2/5 at the derivation.
+- Pin route: the pin's corner ring is of edge-uses (`make_nx1_corner_topology`, `finish_nx1_end`), so a
+  seam of the end face counts as the edge between that face's two sectors and the end is its two-face
+  case. Port: `corner::faces_round` walks across an end face's own seam (both fins on it), taking it before
+  the face's other edge, so `two_end_faces` gives `(seam, [A, A])`; `geom` ends a round whose rails both
+  leave onto one face that way with the two cuts (`Chain::two`), as PF5200's two pieces of one wall.
+- Result: r 1/2/5 build, Full clean, at the derivation within the recorded reach (+3.8e-5, +7.3e-5,
+  +1.27e-4; pin = derivation to 1e-6). test: end_seam `a_round_on_the_lobe_rim_ends_across_its_closed_walls_seam`.
+- sampled: none. retries: none. slow-downs: none (one more edge read per end vertex).

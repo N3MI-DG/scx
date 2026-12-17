@@ -826,10 +826,20 @@ pub fn classify(
                 faces.try_into().ok()
             };
             // two end faces (row BL14h): the round is cut by each, the geometry step's
+            // One face across its own seam (row PF5293) is taken as two end faces only
+            // where the round meets that face across the vertex. At a cusp, where a side
+            // edge leaves along the round's edge, the turn stays refused
+            // (`bug:turned-over-chamfers-at-a-seam-built-together`: the pin builds a wrong
+            // corner there).
             let two = match blended {
                 [e] => supports(e)
                     .and_then(|s| two_end_faces(body, corner.others(), s))
-                    .is_some(),
+                    .is_some_and(|(x, [f, g])| {
+                        f != g
+                            || !corner.others().iter().any(|&o| {
+                                o != x && crate::chain::touch(body, *e, o, v).unwrap_or(true)
+                            })
+                    }),
                 _ => false,
             };
             // a crowded end whose sides are lines through the feet: the free cap (row BL14i),
@@ -4441,8 +4451,11 @@ fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 /// and every one of `others` taken once, and the edges between them in turn (the pin's end
 /// faces between the corner's two side edges, `make_nx1_corner_topology`). One face for a
 /// corner of two other edges, two for three (row `BL14h`), more where a plane cuts the
-/// corner between them (row `PF976`). `None` for any other corner: a face met twice, an edge
-/// left over, or an end face that is a support.
+/// corner between them (row `PF976`). A seam of an end face itself (both fins on it) through
+/// the vertex stands between that face's two sectors there, so the face is met once each side
+/// of it (row `PF5293`: a closed wall's seam through the end; the pin's corner ring of
+/// edge-uses). `None` for any other corner: a face met twice elsewhere, an edge left over, or
+/// an end face that is a support.
 pub(crate) fn faces_round(
     body: &Brep,
     others: &[EdgeId],
@@ -4450,8 +4463,7 @@ pub(crate) fn faces_round(
 ) -> Option<(Vec<FaceId>, Vec<EdgeId>)> {
     let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
         let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-        let pair: [FaceId; 2] = fs.try_into().ok()?;
-        (pair[0] != pair[1]).then_some(pair)
+        fs.try_into().ok()
     };
     let pairs = others
         .iter()
@@ -4463,24 +4475,34 @@ pub(crate) fn faces_round(
     let mut between = Vec::with_capacity(pairs.len());
     let mut face = s0;
     loop {
-        // the one edge not yet taken on `face`
+        // the one edge not yet taken on `face`; a seam of `face` itself (both fins on it, row
+        // PF5293: a closed wall's seam through the vertex) stands between the face's two
+        // sectors at the vertex, as the pin's ring of edge-uses counts it, so it is taken
+        // before the face's other edge
         let mut found = None;
+        let mut seam = None;
         for (i, (_, p)) in pairs.iter().enumerate() {
             if !used.get(i).copied().unwrap_or(true) && p.contains(&face) {
-                if found.is_some() {
+                if p[0] == p[1] {
+                    if seam.is_some() {
+                        return None;
+                    }
+                    seam = Some(i);
+                } else if found.is_some() {
                     return None;
+                } else {
+                    found = Some(i);
                 }
-                found = Some(i);
             }
         }
-        let i = found?;
+        let i = seam.or(found)?;
         *used.get_mut(i)? = true;
         let &(edge, [a, b]) = pairs.get(i)?;
         let next = if a == face { b } else { a };
         if next == s1 {
             break;
         }
-        if next == s0 || path.contains(&next) {
+        if next == s0 || (next != face && path.contains(&next)) {
             return None;
         }
         if !path.is_empty() {
