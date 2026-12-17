@@ -724,6 +724,28 @@ fn plan(
                 let Some(box_corners) = box_around(&pieces, GROW * size) else {
                     continue;
                 };
+                // the box below holds walls only: a picked edge running through it above the
+                // face (a rim over a slot whose floor is this face) would be given back
+                // unblended with it
+                let [lo, _, hi, _] = box_corners;
+                let mut above_face = false;
+                for &q in picked {
+                    for i in 0..=SAMPLES {
+                        let Some(p) = edge_point(body, q, f64::from(i) / f64::from(SAMPLES)) else {
+                            continue;
+                        };
+                        let s = seen(&frame, p);
+                        if (p - origin).dot(up) > tolerance
+                            && (lo.x..=hi.x).contains(&s.x)
+                            && (lo.y..=hi.y).contains(&s.y)
+                        {
+                            above_face = true;
+                        }
+                    }
+                }
+                if above_face {
+                    continue;
+                }
                 // the wall's side: right of the run as the face's loops run it (the face on
                 // their left seen from its outward side): within a closed run turning
                 // clockwise (a boss), outside one turning counter-clockwise (a pocket's sides

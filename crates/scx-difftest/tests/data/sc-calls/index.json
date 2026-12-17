@@ -595,7 +595,7 @@
   {
    "case": "blends/blend_with-f3f96169efa6",
    "op": "blend_with",
-   "expect": "refused"
+   "expect": "ok"
   },
   {
    "case": "blends/blend_with-64b40e9d4479",
@@ -605,7 +605,7 @@
   {
    "case": "blends/blend_with-dcda54d4dbed",
    "op": "blend_with",
-   "expect": "refused"
+   "expect": "ok"
   },
   {
    "case": "blends/blend_with-1d945916b3ef",
