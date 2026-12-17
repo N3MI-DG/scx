@@ -2167,6 +2167,12 @@ impl Floor {
     pub(super) fn sliver_at(&self) -> Option<(Extent2d, Point2)> {
         let [a, _] = &self.ends;
         self.sliver().then_some(())?;
+        Some((self.band_hull()?, a.point()))
+    }
+
+    /// The part of its square within the band of its vertices, which holds every exact zero
+    /// of the square (module docs), where the band is known.
+    pub(super) fn band_hull(&self) -> Option<Extent2d> {
         let [bu, bv] = self.band;
         // No band known.
         if bu.is_infinite() && bv.is_infinite() {
@@ -2174,19 +2180,15 @@ impl Floor {
         }
         let square = self.square?;
         // The floor's vertices widened by the band, met with the square.
-        let hull = self
-            .verts
-            .iter()
-            .try_fold(None::<Extent2d>, |h, &(v, _)| {
-                let e = Extent2d::from_bounds(
-                    (Ivl::from(v.x) - Ivl::from(bu)).lo.max(square.x_min()),
-                    (Ivl::from(v.y) - Ivl::from(bv)).lo.max(square.y_min()),
-                    (Ivl::from(v.x) + Ivl::from(bu)).hi.min(square.x_max()),
-                    (Ivl::from(v.y) + Ivl::from(bv)).hi.min(square.y_max()),
-                )?;
-                Some(Some(h.map_or(e, |h| h.union(e))))
-            })??;
-        Some((hull, a.point()))
+        self.verts.iter().try_fold(None::<Extent2d>, |h, &(v, _)| {
+            let e = Extent2d::from_bounds(
+                (Ivl::from(v.x) - Ivl::from(bu)).lo.max(square.x_min()),
+                (Ivl::from(v.y) - Ivl::from(bv)).lo.max(square.y_min()),
+                (Ivl::from(v.x) + Ivl::from(bu)).hi.min(square.x_max()),
+                (Ivl::from(v.y) + Ivl::from(bv)).hi.min(square.y_max()),
+            )?;
+            Some(Some(h.map_or(e, |h| h.union(e))))
+        })?
     }
 }
 
@@ -2210,12 +2212,17 @@ impl Floor {
             && (a.along - b.along).abs() <= a.slack.min(b.slack)
     }
 
-    /// Where every exact zero of its square lies, where known: a sliver's band
-    /// ([`Self::sliver_at`]), else the square. The floor also answers its shoulders' zeros
+    /// Where every exact zero of its square lies, where known: the band about its vertices
+    /// ([`Self::band_hull`]), a sliver's or not, else the square. A floor's band is known
+    /// only where it crosses every column of its square, and the band's derivation (module
+    /// docs) does not ask for a sliver: row PF5311, rig 1207's corner fill, whose floor runs
+    /// along its pole row 5e-4 deep in a square 1.6e-2 deep, past the side of its round's
+    /// strip, while the rest of that square reaches over the strip's face. Proved off by the
+    /// square, the floor was kept and refused unjoined. The floor also answers its shoulders' zeros
     /// ([`Valleys::shoulders`]), which lie outside this zone and are proved off separately
     /// (PF2850, `FieldRules::shoulder_apart`).
     pub(super) fn zone(&self) -> Option<Extent2d> {
-        self.sliver_at().map(|(zone, _)| zone).or(self.square)
+        self.band_hull().or(self.square)
     }
 
     /// Its vertices, in the net side's uv.

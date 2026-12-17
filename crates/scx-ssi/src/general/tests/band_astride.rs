@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector3d::Point3;
@@ -67,12 +68,12 @@ fn cylinder() -> Cylinder {
 
 /// The point at `angle` about the axis, `rho` from it, at height `x`.
 fn at(angle: f64, rho: f64, x: f64) -> [f64; 3] {
-    [x, rho * angle.cos(), rho * angle.sin()]
+    [x, rho * fmath::cos(angle), rho * fmath::sin(angle)]
 }
 
 fn net() -> Surface {
     let half = 0.3_f64;
-    let w = half.cos();
+    let w = fmath::cos(half);
     // The arc's three control angles and radius factors (the middle one at `1 / cos`).
     let cols = [
         (0.0, 1.0, 1.0 + 0.3),
