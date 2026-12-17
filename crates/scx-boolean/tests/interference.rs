@@ -662,8 +662,10 @@ fn a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders() {
 /// they were while the bars were the edges' reaches summed (up to twice the resolution).
 /// The union, in both orders, holds its contract and the full check, its volume the
 /// plate's and the screw's less the shank in the plate within the bands' and the crevice's
-/// bounds of the crescent's closed form. At 1.9e-5 the full check cannot yet decide the
-/// near-tangent walls at the crevice's ends ([`crevice_ends_undecided`], PF2921). The
+/// bounds of the crescent's closed form; nothing is undecided at any `d` (PF2921: the
+/// shank's section circle within the allowance band inside the hole's rim is decided per
+/// piece by its closed-form distance from the rim's circle, where at 1.9e-5 it ran out of
+/// pieces). The
 /// screw less the plate leaves a dent no deeper than `d` in the shank where the plate cut
 /// it; the shank's wall runs on from it rather than folding back over it, so it is a face
 /// and stays, clean under the full check. The pin's union fills the crevice at 1.1e-5 (11
@@ -696,11 +698,7 @@ fn a_screw_off_its_hole_within_its_bands_keeps_its_crevice_above_the_resolution(
             let body = &done.body;
             let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
             assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-            if union && d > 1.8e-5 {
-                crevice_ends_undecided(&found.undecided, &what);
-            } else {
-                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
-            }
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
             scx_check::contract(body, &mut cx, scx_check::Contacts::Refused).unwrap();
             let got = volume(body);
             let bound = band_bound(d) + if union { crevice_bound(d) } else { 0.0 };
@@ -712,45 +710,42 @@ fn a_screw_off_its_hole_within_its_bands_keeps_its_crevice_above_the_resolution(
     }
 }
 
-/// The full check's reading of a seated screw's union whose crevice is kept (PF2788):
-/// nothing found, and nothing undecided but the hole's and the shank's walls, near-tangent
-/// at the crevice's ends, whose crossing search is spent (`Undecided::FacesCross`,
-/// `Why::Exhausted`; a closed form for parallel-axis cylinders is PF2921). Main decides the
-/// same walls from 2.2e-5 up.
-fn crevice_ends_undecided(undecided: &[scx_check::Undecided], what: &str) {
-    assert!(!undecided.is_empty(), "{what}");
-    assert!(
-        undecided.iter().all(|u| matches!(
-            u,
-            scx_check::Undecided::FacesCross {
-                why: scx_check::Why::Exhausted,
-                ..
-            }
-        )),
-        "{what}: {undecided:?}"
-    );
+/// The face-pair kinds of undecided item the crossing test leaves: under `Proofs::Sample`
+/// each face of them is owed (`Owed::CrossPairs`, row PF4322).
+fn pair_open(u: &scx_check::Undecided) -> Option<[FaceId; 2]> {
+    match *u {
+        scx_check::Undecided::FacesCross { a, b, .. }
+        | scx_check::Undecided::ShellsTouch { a, b, .. }
+        | scx_check::Undecided::SsiRefused { a, b, .. }
+        | scx_check::Undecided::FacesTangent { a, b, .. } => Some([a, b]),
+        _ => None,
+    }
 }
 
-/// Row PF4322 (Brett 12-15) on PF2921's crevice: the seated screw's union at 1.9e-5, whose
-/// full check cannot settle the hole's and the shank's near-tangent walls at the crevice's
-/// ends ([`crevice_ends_undecided`]). Under Prove and Defer those pairs stay undecided. Under
-/// Sample each face of them is owed (`Owed::CrossPairs` in `Findings::unchecked`) and nothing
-/// is undecided: the body reads clean but not proved, never checked. The per-feature check
-/// (`check_feature`, the plate as the base) owes them under Sample too.
+/// Row PF4322 (Brett 12-15) on PF2921's crevice: the seated screw's union at 1.9e-5, its full
+/// check run on budgets of 1/40 to 39/40 of what it spends, so the crossing test runs out on
+/// some face pairs (the crevice's walls are decided with the whole budget since PF2921).
+/// Under Prove and Defer those pairs stay undecided, alike. Under Sample each face of them is
+/// owed (`Owed::CrossPairs` in `Findings::unchecked`) and no face pair is undecided: the body
+/// reads not proved, never checked. The per-feature check (`check_feature`, the plate as the
+/// base) leaves no face pair undecided under Sample either.
 #[test]
 fn a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only() {
     let (plate, [_, screw]) = seated(1.9e-5);
     let body = built(&plate, &screw, BooleanOp::Union);
     let doc = Document::default();
-    let checked = |proofs: Proofs, base: Option<&Brep>| {
+    let checked = |proofs: Proofs, base: Option<&Brep>, work: Option<u64>| {
         let settings = Settings::new().with_proofs(proofs);
+        let settings = match work {
+            Some(w) => settings.with_budget(w),
+            None => settings,
+        };
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         match base {
             None => scx_check::check(&body, &mut cx, scx_check::Scope::Full),
             Some(base) => scx_check::check_feature(&body, base, &[], &mut cx),
         }
-        .unwrap()
     };
     let owed = |f: &scx_check::Findings| -> BTreeSet<FaceId> {
         f.unchecked
@@ -761,33 +756,44 @@ fn a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only() {
             })
             .collect()
     };
-    let prove = checked(Proofs::Prove, None);
-    assert!(prove.list.is_empty(), "{:?}", prove.list);
-    crevice_ends_undecided(&prove.undecided, "prove");
-    let open: BTreeSet<FaceId> = prove
-        .undecided
-        .iter()
-        .flat_map(|u| match *u {
-            scx_check::Undecided::FacesCross { a, b, .. } => [a, b],
-            _ => unreachable!("{u:?}"),
-        })
-        .collect();
-    assert!(owed(&prove).is_empty(), "{:?}", prove.unchecked);
-
-    let defer = checked(Proofs::Defer, None);
-    assert_eq!(defer.undecided, prove.undecided);
-    assert!(owed(&defer).is_empty(), "{:?}", defer.unchecked);
-
-    let sample = checked(Proofs::Sample, None);
-    assert!(sample.list.is_empty(), "{:?}", sample.list);
-    assert!(sample.undecided.is_empty(), "{:?}", sample.undecided);
-    assert_eq!(owed(&sample), open);
-    assert!(sample.is_clean() && !sample.is_proved());
-
-    let feature = checked(Proofs::Sample, Some(&plate));
-    assert!(feature.list.is_empty(), "{:?}", feature.list);
-    assert!(feature.undecided.is_empty(), "{:?}", feature.undecided);
-    assert!(owed(&feature).is_superset(&open), "{:?}", feature.unchecked);
+    let whole = checked(Proofs::Prove, None, None).unwrap();
+    assert!(whole.list.is_empty(), "{:?}", whole.list);
+    assert!(whole.undecided.is_empty(), "{:?}", whole.undecided);
+    let mut seen = false;
+    for limit in (1..40).map(|k| whole.spent.work * k / 40) {
+        let Ok(prove) = checked(Proofs::Prove, None, Some(limit)) else {
+            continue;
+        };
+        let open: BTreeSet<FaceId> = prove
+            .undecided
+            .iter()
+            .filter_map(pair_open)
+            .flatten()
+            .collect();
+        assert!(owed(&prove).is_empty(), "{limit}: {:?}", prove.unchecked);
+        let defer = checked(Proofs::Defer, None, Some(limit)).unwrap();
+        assert_eq!(defer.undecided, prove.undecided, "{limit}");
+        assert!(owed(&defer).is_empty(), "{limit}: {:?}", defer.unchecked);
+        let sample = checked(Proofs::Sample, None, Some(limit)).unwrap();
+        assert!(
+            !sample.undecided.iter().any(|u| pair_open(u).is_some()),
+            "{limit}: {:?}",
+            sample.undecided
+        );
+        assert_eq!(owed(&sample), open, "{limit}");
+        if !open.is_empty() {
+            seen = true;
+            assert!(!sample.is_proved(), "{limit}");
+            if let Ok(feature) = checked(Proofs::Sample, Some(&plate), Some(limit)) {
+                assert!(
+                    !feature.undecided.iter().any(|u| pair_open(u).is_some()),
+                    "{limit}: {:?}",
+                    feature.undecided
+                );
+            }
+        }
+    }
+    assert!(seen);
 }
 
 /// The plate with a screw whose shank is drilled under its crevice (ls-review-1): a blind
@@ -796,8 +802,8 @@ fn a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only() {
 /// more than the resolution, so the void between them is a part of the result, and stays
 /// (clause (e), PF2788), the drill opening into it; before PF2788 the lens over it was
 /// collapsed and the union refused as thinner than the resolution. The union, in both
-/// orders, is built with no collapse, holds its contract and the full check (at 1.9e-5 the
-/// crevice's ends undecided, [`crevice_ends_undecided`]).
+/// orders, is built with no collapse, holds its contract and the full check, nothing
+/// undecided (PF2921).
 #[test]
 fn a_screw_drilled_under_its_crevice_keeps_it_open_to_the_drill() {
     let doc = Document::default();
@@ -822,11 +828,7 @@ fn a_screw_drilled_under_its_crevice_keeps_it_open_to_the_drill() {
             assert_eq!(collapses(&done.report.warnings), [0, 0], "{what}");
             let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
             assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-            if d > 1.8e-5 {
-                crevice_ends_undecided(&found.undecided, &what);
-            } else {
-                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
-            }
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
             scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
         }
     }
@@ -906,9 +908,9 @@ fn collapses(warnings: &[scx_brep::op::Warning]) -> [usize; 2] {
 /// of it: the union is the made seam's whatever the seam, in both orders. The crevice is
 /// kept (at or above the resolution between its ends, PF2788), so nothing is collapsed on
 /// any seam; before PF2788 its lens and strip collapsed (one each), the seam turned off
-/// them first. The full check finds nothing; the crevice's ends are undecided at 1.9e-5 on
-/// every seam and at 1.5e-5 with the seam at 1 rad ([`crevice_ends_undecided`]), as on the
-/// made seam at 1.9e-5. The volume is the made seam's within the crevice's bound.
+/// them first. The full check finds nothing and leaves nothing undecided on any seam (PF2921;
+/// before, the crevice's ends ran out of pieces at 1.9e-5 and at 1.5e-5 with the seam at 1
+/// rad). The volume is the made seam's within the crevice's bound.
 #[test]
 fn a_screw_whose_seam_runs_up_its_crevice_is_built_as_on_its_made_seam() {
     use core::f64::consts::FRAC_PI_2;
@@ -932,11 +934,7 @@ fn a_screw_whose_seam_runs_up_its_crevice_is_built_as_on_its_made_seam() {
                 );
                 let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
                 assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-                if d > 1.8e-5 || seam == 1.0 {
-                    crevice_ends_undecided(&found.undecided, &what);
-                } else {
-                    assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
-                }
+                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
                 scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
                 let got = volume(&done.body);
                 assert!(
