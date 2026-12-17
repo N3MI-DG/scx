@@ -247,7 +247,9 @@ fn whole_inset(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Length> {
     let &(_, wall) = asks.first()?;
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     (wall.mm() < 0.0
-        && asks.iter().all(|&(_, d)| d.mm().to_bits() == wall.mm().to_bits())
+        && asks
+            .iter()
+            .all(|&(_, d)| d.mm().to_bits() == wall.mm().to_bits())
         && asked.len() == asks.len()
         && body.faces().all(|f| asked.contains(&f.id()))
         && asked.iter().all(|&f| body.face(f).is_some()))
