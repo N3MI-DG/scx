@@ -5105,7 +5105,7 @@ fn run<R: Reach>(
                 reading.faces,
                 at.offsets,
                 tracer.scale,
-                tracer.sampled(),
+                tracer.bounds_cylinder_pair(),
                 budget,
                 stop,
             ) {
@@ -8344,6 +8344,16 @@ impl<'a> Tracer<'a> {
     /// its face is recorded as owing [`Run::sampled`].
     fn sampled(&self) -> bool {
         self.sampled.is_some()
+    }
+
+    /// Whether a seam ball may bound two cylinders' meeting ([`seam_ball::ends`], row
+    /// PF5143): only on the trace the caller samples (row PF5355), the decision site
+    /// `SampledTrace`'s sampled arm under `Proofs::Sample` (`Owed::SampledTrace`), whose
+    /// sampled march from that ball the pin's is. A run sampled for its own reason (a seam
+    /// unrolled, a round's net, the contraction), which Prove takes too, keeps the edge's
+    /// plane there, as a certified one does.
+    fn bounds_cylinder_pair(&self) -> bool {
+        self.sampled == Some(Owed::SampledTrace)
     }
 
     /// Whether the march solves its knots by Newton alone ([`Blend::rail_knot_sampled_from`],
@@ -11934,6 +11944,32 @@ mod tests {
             exit_past_end: None,
             proofs: Proofs::Prove,
         }
+    }
+
+    /// Row PF5355: a seam ball bounds two cylinders' meeting (row PF5143) only on the trace the
+    /// caller samples (`Owed::SampledTrace`). A Prove run sampled for its own reason (its rail
+    /// across a face's seam, on a round's net, held by the contraction) keeps the edge's plane
+    /// as a certified one does (its march from a seam ball would stall on the round's still
+    /// tail, PF5143's `InnerPoles`).
+    #[test]
+    fn only_a_trace_the_caller_samples_bounds_a_cylinder_pair() {
+        let (blend, _) = cornered(true);
+        let (body, face) = floor(&[[0.0, 0.0], [10.0, 0.0], [10.0, 2.0], [0.0, 2.0]]);
+        let internal = [
+            Owed::TraceAtSeam,
+            Owed::TraceOnRound,
+            Owed::TraceContraction,
+        ];
+        let mut t = bare(&body, face, blend);
+        assert_eq!(t.proofs, Proofs::Prove);
+        assert!(!t.bounds_cylinder_pair(), "certified");
+        for owed in internal {
+            t.sampled = Some(owed);
+            assert!(!t.bounds_cylinder_pair(), "{owed:?}");
+        }
+        // the mark only the decision site's sampled arm under `Proofs::Sample` makes
+        t.sampled = Some(Owed::SampledTrace);
+        assert!(t.bounds_cylinder_pair());
     }
 
     /// A ball of 0.1 in the corner of the floor and a wall, its foot on the floor the first

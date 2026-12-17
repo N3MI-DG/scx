@@ -3202,8 +3202,16 @@ fn plan_body(
                     // row PF1002: a run whose open ends are the chain's, each rail rolling on
                     // over a smooth seam before it, settles there with those crossings
                     let seamed = (0..2).any(|end| run.seam_cross(end).is_some());
+                    // row PF5355: PF5143's reads below (a seamed run's unread crossing, a
+                    // stall's far-end crossings) are the trace the caller samples only (the
+                    // decision site SampledTrace's mark, under `Proofs::Sample`); a run sampled
+                    // for its own reason (a seam unrolled), which Prove takes too, or certified
+                    // settles as before PF5143
+                    let samples = run.sampled() == Some(scx_num::cert::Owed::SampledTrace);
                     let to_ends = match (&rolled, &unsettled) {
-                        (None, Some(TraceError::NoCrossing { .. })) if !neighbours && !seamed => {
+                        (None, Some(TraceError::NoCrossing { .. }))
+                            if !neighbours && (!seamed || !samples) =>
+                        {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             let b = &bend_of;
                             let r = &rims;
@@ -3217,7 +3225,7 @@ fn plan_body(
                         // of 1.95 in an r 2 round, its round rail reaching the front's seam
                         // on the End's plane there), which the End's read takes with it
                         (None, None | Some(TraceError::NoCrossing { .. }))
-                            if !neighbours && seamed =>
+                            if !neighbours && seamed && (unsettled.is_none() || samples) =>
                         {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             let b = &bend_of;
@@ -3273,11 +3281,13 @@ fn plan_body(
                                 // row PF5143: a run from a seam ball whose other end's
                                 // crossing the march left unread (the End's read took it,
                                 // [`onto_ends`]) reads that end's crossings for the cap. Only a
-                                // sampled run's: a certified march that stalled proved nothing
-                                // past its stall, and the net over its still tail (knife r 1.99,
-                                // 65536 floor spans whose wall rail moves under 1e-6 each) fails
-                                // the curve check, so it stays refused as stalled
-                                let read_here = if run.sampled().is_some()
+                                // run the caller samples (row PF5355): a certified march
+                                // that stalled proved nothing past its stall, and the net over
+                                // its still tail (knife r 1.99, 65536 floor spans whose wall
+                                // rail moves under 1e-6 each) fails the curve check, so it stays
+                                // refused as stalled, as does a Prove run sampled for its own
+                                // reason (a seam unrolled)
+                                let read_here = if samples
                                     && seamed
                                     && !stall_capped(body, run, &ls, end, v)
                                 {

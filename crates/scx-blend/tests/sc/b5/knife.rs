@@ -547,6 +547,34 @@ fn round_wall_edge(rounded: &Brep) -> scx_brep::EdgeId {
     e
 }
 
+/// Row PF5355: the knife of
+/// [`a_ball_nearly_as_wide_as_the_round_it_rolls_on_builds_and_at_the_round_is_refused`]
+/// under `Proofs::Prove`. PF5143's seam-ball route (the cylinder pair bounded, the seamed
+/// run's unread crossing and its stall's far-end crossings read) is the caller's Sample only,
+/// so Prove keeps the edge's plane and refuses as before PF5143: at 1.95 the overflow onto the
+/// round's curved edge, at 1.99 a station the certified march does not prove. solidcore builds
+/// both (open: a certified march that does not floor over the round's still tail); this test
+/// changes when Prove builds them.
+#[test]
+fn under_prove_the_knife_keeps_the_edge_plane() {
+    let rounded = fillet(&part(), &[tf()], 2.0).unwrap();
+    let e = round_wall_edge(&rounded);
+    match super::blend(&rounded, &[super::round_ask(vec![e], 1.95)]) {
+        Err(InsertError::Unrolled {
+            why: scx_blend::RollWhy::NotLine { .. },
+            ..
+        }) => {}
+        got => panic!("1.95: {:?}", got.map(|b| faces(&b))),
+    }
+    match super::blend(&rounded, &[super::round_ask(vec![e], 1.99)]) {
+        Err(InsertError::Plan(scx_blend::PlanError::Trace {
+            cause: scx_blend::TraceError::Station { .. },
+            ..
+        })) => {}
+        got => panic!("1.99: {:?}", got.map(|b| faces(&b))),
+    }
+}
+
 /// `issue_851_tests.rs::a_ball_as_wide_as_the_round_it_rolls_on_is_refused_saying_why` (row
 /// PF5143). The front's top edge rounded r 2, then the edge between that round and the arc
 /// wall rounded at nearly the round's radius: the ball's centre stays within `2 - r` of the
