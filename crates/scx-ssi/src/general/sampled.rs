@@ -14,6 +14,7 @@ use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Owed, Unproved};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
@@ -1604,6 +1605,63 @@ pub fn ends_at_touch(ends: &Ends, nodes: &[Node], surfaces: [&Surface; 2]) -> bo
             .get(k)
             .is_some_and(|n| touches(n.uv, surfaces) == Some(true)),
         End::Rim(_) => false,
+    })
+}
+
+/// Whether a branch whose pcurves are `pcurves` runs along a seam of one of its `surfaces`:
+/// every one of nine samples of a pcurve lies within `within` (mm) of the surface's seam
+/// in a direction where the domain's two sides (a periodic direction's base and a period on)
+/// are one curve (each within `within` of the other at five stations). Read on the traced pcurves, before any re-trace (row PF5119).
+///
+/// The march's sampled arm re-traces a transversal branch as the pin's Hermite spans
+/// (PF4809), moving the curve by up to the approximation tolerance, half the zone; a branch
+/// lying within the zone of a seam along its whole length (a notch's wall `8.9e-6` beside a
+/// torus's seam meridian, #25023 / pin #19261 at `d = 1e-6`) can then stand past the zone
+/// and no longer read along the seam's edge, where Prove reads it so and the seam's stretch
+/// stands for it. The pin reads that run at its intersection tolerance and grows the seam
+/// edge's tolerance to it (`3.6e-5` in that case), which scx does not (D10).
+///
+/// perf: at most 2 x 2 x (5 + 9) surface points per branch, only under the sampled arm.
+#[must_use]
+pub fn runs_along_seam(pcurves: &[Curve2; 2], surfaces: [&Surface; 2], within: f64) -> bool {
+    let near = |a: Point3, b: Point3| (a - b).length() <= within;
+    // A direction's two sides: a bounded one's ends, a periodic one's base and a period on.
+    let span = |d: &ParamDomain| match *d {
+        ParamDomain::Bounded(e) => Some(e),
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+        _ => None,
+    };
+    pcurves.iter().zip(surfaces).any(|(p, s)| {
+        let ParamDomain::Bounded(t) = p.domain() else {
+            return false;
+        };
+        let dom = s.domain();
+        [(&dom.u, &dom.v), (&dom.v, &dom.u)]
+            .into_iter()
+            .enumerate()
+            .any(|(axis, (across, other))| {
+                let (Some(a), Some(o)) = (span(across), span(other)) else {
+                    return false;
+                };
+                let at = |x: f64, w: f64| {
+                    s.point(if axis == 0 {
+                        Point2::new(x, w)
+                    } else {
+                        Point2::new(w, x)
+                    })
+                };
+                let closes = (0..=4).all(|i| {
+                    let w = o.min() + (o.max() - o.min()) * f64::from(i) / 4.0;
+                    near(at(a.min(), w), at(a.max(), w))
+                });
+                closes
+                    && (0..=8).all(|i| {
+                        let q = p.point(t.min() + (t.max() - t.min()) * f64::from(i) / 8.0);
+                        let w = if axis == 0 { q.y } else { q.x };
+                        let on = s.point(q);
+                        near(on, at(a.min(), w)) || near(on, at(a.max(), w))
+                    })
+            })
     })
 }
 

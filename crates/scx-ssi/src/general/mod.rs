@@ -77,7 +77,8 @@ pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{
-    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, sampled_deviation, within_domains,
+    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, runs_along_seam, sampled_deviation,
+    within_domains,
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
