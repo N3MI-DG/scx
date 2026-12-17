@@ -135082,3 +135082,22 @@ The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sam
   from x = -10 to 10 on one side, ends joined within the fit tolerance; 4 pieces, was 20).
 - sampled: no new site (Owed::ProjectFit unchanged). retries: none. slow-downs: none (no added
   reads; fewer runs).
+
+## PF5156 slice 1 as built (12-17)
+
+Surface Extend up to a whole body smaller than the extension (SolidCraft #31077, the pin's
+#31350): the kernel part. `scx_boolean::stop::faces_met_first(long, original, seeds, body, cx)
+-> MetFirsts` ports the pin's ops `stop::faces_met_first` and `facing_back`: the body imprinted
+on the extension (sections only, as `stop_extension`), the pieces joined to the seeds kept
+(`imprinted_kept`, now shared with `stop_extension`), and of the sections bounding a kept piece
+those it lies before at one of the pin's seven `SIDE_SAMPLES` (direction into the piece leads
+back toward the original's nearest point by more than `ON_PAST`); each such section names the
+body face nearest its middle, with seven points along it. A section through the original
+between two pieces refuses `CutsOriginal` (the pin's `cut_feet`). Sampled: `MetFirsts::owed` is
+`Owed::ExtensionSide` (same bound owed as `stop_extension`'s side; arms: pending). Not ported:
+the pin's `MAX_MET_FACES` cap (scx charges the budget per sample). The cut by the met faces'
+surfaces, extended (the pin's kernel-solidcore `past_the_body`, `stopping_faces`, `ends_on`)
+and the grown target (`grown_target`) are SolidCraft adapter code over existing kernel calls
+(trim by a face's surface, extend by a distance); their adapter port is in
+coord/swap-time-solidcraft.md. Tests: `the_faces_an_extension_meets_first` (the pin's test),
+`extends_up_to_a_wall_over_half_the_edge` (un-ignored, PF4942: met face x = 15, mated: 150).
