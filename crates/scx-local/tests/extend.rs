@@ -17,7 +17,7 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use common::{
-    class, doc, edge_through, mm, parabola_arc, parabola_sheet_to, plain, procedural_box,
+    class, doc, edge_through, mm, one_area, parabola_arc, parabola_sheet_to, plain, procedural_box,
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::op::Done;
@@ -1947,6 +1947,246 @@ fn a_level_cylinder_top_moves_on_to_meet_a_sloping_wall() {
         ] {
             assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
         }
+        let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+        assert!(
+            found.is_clean() && found.class == Class::Sheet,
+            "{how:?}: {:?}",
+            found.list
+        );
+    }
+}
+
+/// The plane through `at` with normal `n`.
+fn plane_through(at: [f64; 3], n: [f64; 3]) -> Surface {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let n = Vec3::new(n[0], n[1], n[2]);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let x = if n.z.abs() > 0.5 {
+        x
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let x = x - n * (x.dot(n) / n.dot(n));
+    Surface::Plane(scx_surface::Plane::new(
+        Frame::new(Point3::new(at[0], at[1], at[2]), n, x).unwrap(),
+    ))
+}
+
+/// `b` cut by `tool`, the part holding `keep` kept.
+fn cut_by(b: &Brep, tool: &Surface, keep: [f64; 3]) -> Brep {
+    with_cx(|cx| {
+        scx_boolean::trim_by(
+            b,
+            scx_boolean::Tool::Surface(tool),
+            &[Point3::new(keep[0], keep[1], keep[2])],
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// The edge of `b` between the vertices at `p` and `q`.
+fn edge_between(b: &Brep, p: [f64; 3], q: [f64; 3]) -> EdgeId {
+    let at = |v: scx_brep::VertexId, w: [f64; 3]| {
+        let x = b.vertex(v).unwrap().point();
+        (x.x - w[0]).abs() < 1e-6 && (x.y - w[1]).abs() < 1e-6 && (x.z - w[2]).abs() < 1e-6
+    };
+    b.edges()
+        .find(|e| {
+            let [a, c] = e.ends();
+            (at(a, p) && at(c, q)) || (at(a, q) && at(c, p))
+        })
+        .unwrap_or_else(|| panic!("no edge from {p:?} to {q:?}"))
+        .id()
+}
+
+/// The pin's `cylinder_corner(slanted_top(), 15)` (`trim_extend::corner` tests): the half
+/// cylinder of radius 10 about the z axis over y >= 0, 20 high, cut by the plane
+/// z = 15 - y / 2 (its top the half ellipse from (10, 0, 15) over (0, 10, 10) to (-10, 0, 15)),
+/// and the flat wall on y = 0 from x = 10 to 30 with its level top at 15, sharing the
+/// cylinder's ruling at (10, 0) up to 15: one sheet of two faces.
+fn slanted_cylinder_corner() -> Brep {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let r = 10.0;
+    let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
+    let rect = polygon(&[[0.0, 0.0], [PI * r, 0.0], [PI * r, 20.0], [0.0, 20.0]]);
+    let region = Region::new(rect, vec![], doc().resolution()).unwrap();
+    let half = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let half = cut_by(
+        &half,
+        &plane_through([0.0, 0.0, 15.0], [0.0, 0.5, 1.0]),
+        [0.0, 10.0, 1.0],
+    );
+    let fw = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wall = polygon_in(&fw, &[[10.0, 0.0], [30.0, 0.0], [30.0, 15.0], [10.0, 15.0]]);
+    let out =
+        with_cx(|cx| scx_stitch::stitch(&[&half, &wall], scx_stitch::Want::Sheets, cx).unwrap())
+            .done
+            .body;
+    assert_eq!(out.faces().count(), 2);
+    out
+}
+
+/// PF5302, the pin's `a_level_wall_moves_on_to_meet_a_slanted_cylinder` (the corner solve on a
+/// sheet grown face by face: SolidCraft's `continued` over `one_face`): the half cylinder cut
+/// by z = 15 - y / 2 beside a level wall (top at 15), both tops picked. The cylinder's top, an
+/// ellipse, grows its trim on the cylinder (the pin's `extend_trim_on_surface`); alone, moved
+/// 5, it carries the ruling at (10, 0) up to 15 + 2.5√5 (unrolled, the top leaves the ruling
+/// falling 1/2, so the ruling rises 5√1.25), higher than the wall's 20: the cylinder sets the
+/// corner and moves 5, and the wall moves exactly 2.5√5 (a straight edge of a plane, the
+/// pin's `through_distance`), to 20 (15 + 2.5√5) = 300 + 50√5. The cylinder grown 5 is
+/// `a_slanted_trimmed_top_of_a_half_cylinder_grows_up_its_cylinder`'s 150π - 100 + 5 L -
+/// 25 atan(1/2) + 12.5 (L the old top's length, Simpson's rule on 4096 spans), its two carried
+/// ends added. Two faces, the corner at (10, 0, 15 + 2.5√5), every continuation (an analytic
+/// surface's is itself), Full clean.
+#[test]
+fn a_level_wall_moves_on_to_meet_a_slanted_cylinder() {
+    let rise = 2.5 * 5f64.sqrt();
+    let b = slanted_cylinder_corner();
+    let was = counts(&b);
+    let want0 = 150.0 * PI - 100.0 + 300.0;
+    assert!(rel(total_area(&b), want0) < 1e-9, "{}", total_area(&b));
+    let n = 4096;
+    let f = |t: f64| (1.0 + fmath::cos(t) * fmath::cos(t) / 4.0).sqrt();
+    let h = PI / f64::from(n);
+    let mut sum = f(0.0) + f(PI);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * f(h * f64::from(i));
+    }
+    let l = 10.0 * sum * h / 3.0;
+    let cylinder = 150.0 * PI - 100.0 + 5.0 * l - 25.0 * fmath::atan(0.5) + 12.5;
+    let want = cylinder + 300.0 + 50.0 * 5f64.sqrt();
+    let tops = [
+        edge_through(&b, [0.0, 10.0, 10.0]),
+        edge_through(&b, [20.0, 0.0, 15.0]),
+    ];
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = run(&b, &tops, 5.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        assert_eq!(counts(&out), (was.0, was.1 + 2, was.2 + 2), "{how:?}");
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-6, "{how:?}: {got} vs {want}");
+        for p in [[10.0, 0.0, 15.0 + rise], [30.0, 0.0, 15.0 + rise]] {
+            assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
+        }
+        let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+        assert!(
+            found.is_clean() && found.class == Class::Sheet,
+            "{how:?}: {:?}",
+            found.list
+        );
+    }
+}
+
+/// PF5302, PF5242 (b): SolidCraft's `extend_both_trimmed_tops_of_a_three_face_corner` (#31079)
+/// from plain values: a floor in z = 0, a flat wall A on x = 0 and a spline wall B (a cubic
+/// from (0, 0) to (20, 0) bowing to y < 0, raised 10 straight up: a NURBS surface), meeting
+/// at the origin, the floor's edge along B its foot, the cubic, everything cut by the plane through (0, 0, 8) with normal (0.2, 0.3, 1):
+/// the floor loses the corner past the line from (20, 40/3) to (10, 20), 400 - 100/3 and the
+/// 141/4 between the cubic and its chord (its Bézier points (0, 0) (7, -4) (14, -3) (20, 0));
+/// A is
+/// the trapezoid under the top from (0, 0, 8) to (0, 20, 2), 100; B's top is a curve inside
+/// its surface (B is trimmed within it). Both tops moved 5: A's top, falling 0.3 a unit,
+/// carries the seam (the z axis) up to 8 + 5√1.09; B's, all but level where it leaves the
+/// corner, lower: A sets the corner and is what it is alone, 100 + 20 · 5√1.09, its far end
+/// at (0, 20, 2 + 5√1.09); B moves on (the secant rule on its grown trim) to meet it at
+/// (0, 0, 8 + 5√1.09), past its surface's top (10), which is continued along its rulings;
+/// the floor stays. Three faces, Full clean, every continuation. One top picked is refused:
+/// the other's edge across the crease is not picked.
+#[test]
+fn both_trimmed_tops_of_a_three_face_corner_meet() {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let rise = 5.0 * 1.09f64.sqrt();
+    let xy = [[0.0, 0.0], [7.0, -4.0], [14.0, -3.0], [20.0, 0.0]];
+    let q = |[x, y]: [f64; 2]| Point2::new(x, y);
+    let mut outline = vec![Segment::cubic(q(xy[0]), q(xy[1]), q(xy[2]), q(xy[3]))];
+    outline.extend(
+        polygon(&[
+            [20.0, 0.0],
+            [20.0, 40.0 / 3.0],
+            [10.0, 20.0],
+            [0.0, 20.0],
+            [0.0, 0.0],
+        ])
+        .into_iter()
+        .take(4),
+    );
+    let floor = plate(outline, vec![]);
+    let fa = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let wall_a = polygon_in(&fa, &[[0.0, 0.0], [20.0, 0.0], [20.0, 2.0], [0.0, 8.0]]);
+    let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts: Vec<[f64; 3]> = xy
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 10.0]])
+        .collect();
+    let s = Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let whole = face(&s, &Bound::Box(bx), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let cut = plane_through([0.0, 0.0, 8.0], [0.2, 0.3, 1.0]);
+    // B at u = 1/2, z = 1
+    let wall_b = cut_by(&whole, &cut, [10.375, -2.625, 1.0]);
+    let b = with_cx(|cx| {
+        scx_stitch::stitch(&[&floor, &wall_a, &wall_b], scx_stitch::Want::Sheets, cx).unwrap()
+    })
+    .done
+    .body;
+    assert_eq!(b.faces().count(), 3);
+    let given = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(given.is_clean(), "{:?}", given.list);
+    let floor_area = 400.0 - 100.0 / 3.0 + 141.0 / 4.0;
+    let a_top = edge_through(&b, [0.0, 10.0, 5.0]);
+    let b_top = edge_between(&b, [0.0, 0.0, 8.0], [20.0, 0.0, 4.0]);
+    let err = run(&b, &[a_top], 5.0, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::PickAcross(b_top));
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = run(&b, &[a_top, b_top], 5.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        assert_eq!(out.faces().count(), 3, "{how:?}");
+        let areas: Vec<f64> = out.faces().map(|f| one_area(&out, f.id())).collect();
+        for want in [100.0 + 20.0 * rise, floor_area] {
+            assert!(
+                areas.iter().any(|&a| rel(a, want) < 1e-9),
+                "{how:?}: no face of {want} in {areas:?}"
+            );
+        }
+        for p in [[0.0, 0.0, 8.0 + rise], [0.0, 20.0, 2.0 + rise]] {
+            assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
+        }
+        assert!((vbox(&out)[5] - (8.0 + rise)).abs() < 1e-6, "{how:?}");
         let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
         assert!(
             found.is_clean() && found.class == Class::Sheet,

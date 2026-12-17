@@ -101,10 +101,9 @@ const SIDES: [Boundary; 4] = [
 ];
 
 /// Whether `sheet`'s picked edge takes this route (module docs), chosen up front from the
-/// geometry: one face, one edge picked; on a cylinder, cone, sphere or torus its curve neither
-/// a line nor a circle (those [`Grow::wall`] moves in closed form, or refuses); on a NURBS
-/// surface the face trimmed within it ([`trimmed_within`]). `band`: how near a pcurve must
-/// run to a side of the box to run along it.
+/// geometry: one face, one edge picked, the face growing its trim within its surface for it
+/// ([`trims_within`]). `band`: how near a pcurve must run to a side of the box to run along
+/// it.
 pub(super) fn takes_curved_trim(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
@@ -118,6 +117,14 @@ pub(super) fn takes_curved_trim(
     let (Some(&e), None) = (it.next(), it.next()) else {
         return false;
     };
+    trims_within(f, e, band)
+}
+
+/// Whether face `f` grows its trim within its surface past its edge `e`: on a cylinder, cone,
+/// sphere or torus an edge whose curve is neither a line nor a circle (those [`Grow::wall`]
+/// moves in closed form, or refuses); on a NURBS surface a face trimmed within it
+/// ([`trimmed_within`]).
+pub(super) fn trims_within(f: scx_brep::Face<'_>, e: EdgeId, band: f64) -> bool {
     if matches!(f.surface(), Surface::Nurbs(_)) {
         return trimmed_within(f, e, band);
     }
@@ -125,21 +132,34 @@ pub(super) fn takes_curved_trim(
         f.surface(),
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
     );
-    let free_kind = sheet.edge(e).is_some_and(|x| {
-        matches!(
-            &x.geometry().shape,
-            EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_) | Curve::Circle(_))
-        )
+    let free_kind = f.uses().any(|u| {
+        u.record().edge == e
+            && matches!(
+                &u.edge().geometry().shape,
+                EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_) | Curve::Circle(_))
+            )
     });
     curved && free_kind
 }
 
 /// Whether NURBS face `f` is trimmed within its surface for its edge `e` (the pin's ops
 /// `one_face`, which grows its trim where `surface_grown` refuses it as `trimmed_within`): a
-/// face with holes, one that is not its surface's whole box (a use that runs along no side of
-/// it, or a side no use runs along, a pole's apart), or an edge that runs along no one side.
-/// Any other face grows by its surface's extension ([`Grow::nurbs`]).
-fn trimmed_within(f: scx_brep::Face<'_>, e: EdgeId, band: f64) -> bool {
+/// face [`off_box`], or an edge that runs along no one side. Any other face grows by its
+/// surface's extension ([`Grow::nurbs`]).
+pub(super) fn trimmed_within(f: scx_brep::Face<'_>, e: EdgeId, band: f64) -> bool {
+    let Surface::Nurbs(n) = f.surface() else {
+        return false;
+    };
+    match super::use_sides(f, n, n.domain(), band) {
+        Some(on) if !off_box(f, band) => on.iter().filter(|&&(h, _)| h == e).count() != 1,
+        _ => true,
+    }
+}
+
+/// Whether NURBS face `f` is trimmed within its surface whatever edge is picked: a face with
+/// holes, or one that is not its surface's whole box (a use that runs along no side of it, or
+/// a side no use runs along, a pole's apart). No edge of it grows by its surface's extension.
+pub(super) fn off_box(f: scx_brep::Face<'_>, band: f64) -> bool {
     let Surface::Nurbs(n) = f.surface() else {
         return false;
     };
@@ -150,10 +170,7 @@ fn trimmed_within(f: scx_brep::Face<'_>, e: EdgeId, band: f64) -> bool {
     let Some(on) = super::use_sides(f, n, dom, band) else {
         return true;
     };
-    if !super::whole_box(f.surface(), dom, &on, band) {
-        return true;
-    }
-    on.iter().filter(|&&(h, _)| h == e).count() != 1
+    !super::whole_box(f.surface(), dom, &on, band)
 }
 
 /// The sides of box `whole` that point `p`, its foot on `s` at `uv`, lies past (the pin's
@@ -261,7 +278,7 @@ fn span(c: &Curve) -> Option<Extent1d> {
 }
 
 /// Whether `c` over `over` is straight within `tol` (the pin's `trim_extend::is_straight`).
-fn straight(c: &Curve, over: Extent1d, tol: f64) -> bool {
+pub(super) fn straight(c: &Curve, over: Extent1d, tol: f64) -> bool {
     matches!(c, Curve::Line(_)) || c.line_within(over, tol).is_some()
 }
 
