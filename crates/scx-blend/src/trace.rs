@@ -572,6 +572,30 @@ impl Run {
         (off.abs() > self.tol).then_some(t)
     }
 
+    /// Row PF4916: where the run's end `end` at the Join `vertex` across a sharp side edge has
+    /// one rail that left its face across the side edge within the tolerance of the plane
+    /// `frame` through the vertex ([`Run::side_crossing`] reads no crossing short of it), the
+    /// other running on to the vertex: that rail crosses the side edge where the plane does,
+    /// at the section's end (the pin's `SM_FV_RAIL_X_EDGEUSE` at the vertex), so it ends on
+    /// the Join as the other does. A march that reached the side edge at the vertex reads
+    /// the tie by its rounding either way: drawn one way it reads the rail on the face to
+    /// the end, drawn the other way just off it, and the first link at the Join is the
+    /// other link.
+    fn join_tie(&mut self, end: usize, frame: Frame, vertex: VertexId) {
+        if self.side_crossing(end, frame).is_some() {
+            return;
+        }
+        let kinds = self.ends.map(|e| e.get(end).copied());
+        let j = match kinds {
+            [Some(TraceEnd::Join { .. }), Some(TraceEnd::Boundary { .. })] => 1,
+            [Some(TraceEnd::Boundary { .. }), Some(TraceEnd::Join { .. })] => 0,
+            _ => return,
+        };
+        if let Some(e) = self.ends.get_mut(j).and_then(|e| e.get_mut(end)) {
+            *e = TraceEnd::Join { vertex };
+        }
+    }
+
     /// The plane of the run's section at the spine parameter `t`: through both rails' points
     /// there, square to the edge's direction `frame.z()` but for the chord between them.
     fn section_at(&self, t: f64, frame: Frame) -> Option<Frame> {
@@ -1901,6 +1925,10 @@ fn trace_links(
         // rail left its face across the side edge short of the plane, and the section is the
         // first link's at that crossing: the first link's other rail ends there too, and the
         // second link's rails end where they cross that section's plane
+        // row PF4916: a rail that crossed the side edge at the plane itself ends on the Join
+        if let Some(a) = runs.get_mut(first) {
+            a.join_tie(fe, frame, v);
+        }
         let frame = match runs.get(first).and_then(|a| a.side_crossing(fe, frame)) {
             Some(t) => {
                 let at = runs

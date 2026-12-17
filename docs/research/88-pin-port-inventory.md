@@ -134380,6 +134380,28 @@ and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sa
   pin-shape: none. solidcore bugs: none. forgone: none.
 - Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).
 
+## PF4916 as built (12-17)
+
+Row PF4916 (tier S, blocks PF4826): scx-blend's creased side-edge chains drawn the other way.
+At a Join across a sharp side edge the shared section is the first link's (the pin's
+`make_join_topology`, `SM_FV_RAIL_X_EDGEUSE` / `SM_FV_MATE`). On creased_side_edges' chains the
+links' wall rails meet the vertical side edge exactly at the vertex, in the section's plane. The
+march reads that tie by its rounding. Drawn forward, the first link's wall rail runs on to the
+vertex (a Join end). Drawn back, the other link is first, and its march stepping toward its
+start read the rail as just off the wall (a Boundary end bracketed [1.25e-6, 0]). The ends
+stood less than the tolerance off the plane, so `Run::side_crossing` (PF4403) did not move the
+section, and the Boundary end was left. The rail then left onto the next wall: r1 n2 s1e-4 alt
+built 12 faces instead of 13, one torus spanning both short walls, and was Full undecided.
+r.3 n5 was Full undecided as well, and r.3 n2 s.03 was refused `Crease`/`SsiPair` (torus/plane).
+
+- trace.rs `Run::join_tie`: where `side_crossing` finds no crossing short of the plane, the
+  first link's Boundary rail end at the Join (the other rail a Join end) is read as ending on
+  the Join. That is the pin's rail-crossing vertex at the vertex itself.
+- tests/creased_side_edges.rs: the chain group now runs r.3 n5, r.3 n2 s.03 and r1 n2 s1e-4 alt
+  both ways (`both` true). r.3 n3 s1e-4 alt drawn back now has the same tori both ways (the
+  same frames, only the face ids swap) but is still Full undecided on one neighbouring tori pair
+  that the check decides by operand order. That is row PF5059 (tori-order-1, check side), so the
+  case stays one-way here.
 ## 88 PF4972 as built (12-17, area-chamfer-cone-1): a chamfer ending on an earlier chamfer beside a cone wall
 
 The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer_beside_a_cone`): a flat wall's top-edge chamfer, d = 0.1, 0.25, 0.5 and 1, ends on the concave chamfer between that wall and a hollow cone. scx refused every d with `Finish(Geometry(OutsideDomain))` on the concave chamfer's face; it now builds each at the pin's length (prism volume over d^2 / 2) to 1e-3.
