@@ -134868,3 +134868,17 @@ vertex (SsiRefused on two face pairs whose extents hold `P*` only on a rim, Radi
 edge ends) and reports VertexNotManifold (the two pieces touch at `P*`, the 12-15 pinch rule), so
 the test stays ignored. scx-step `sc_d6_curve_warnings`: a separate cause (the imported part's
 own Full check is undecided), not touched. Pin: both pin tests pass at 0c0da31e54.
+
+## PF5137 as built (2026-12-17)
+
+D51 a: designs older SolidCraft releases saved open as saved from their model caches. The cache
+bodies are solidcore's `SCBREP05` files, which `scx-import-sc` already reads and opens (research
+86 §7; SolidCraft's `decode_native_body` uses it). No new converter crate: a second reader
+(record to `scx-cadir-model` to `scx_cadir::read`) would duplicate `scx-import-sc::{read, open}`.
+All 131 cached bodies of SolidCraft's 40 such designs read and open (`Trust::Heal`, Sample and
+Prove, none stitched) and measure as the pin's reader (`native::decode`, `to_kernel`) to 1e-9
+relative in volume and area. `tests/old_designs.rs` keeps eight of them, covering every curve
+and surface kind among the 131. The open itself was refused on the SolidCraft side: its model
+cache key took only caches its own kernel wrote, so a solidcore cache was never shown; the
+SolidCraft branch reads it as a stale cache on scx (shown, then rebuilt and compared). No pin
+function ported; no ledger rows change.
