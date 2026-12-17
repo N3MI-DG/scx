@@ -182,6 +182,21 @@ impl<const D: usize> NurbsCurve<D> {
             if spans.blocked(t.knot, kept) {
                 continue;
             }
+            // A step made before a removal elsewhere holds the curve without that removal:
+            // made again on the curve so far. Its points and bound are the same (a removal
+            // that moved its window made it again), so only the curve is rebuilt.
+            let step = if step.made == spans.removed {
+                step
+            } else {
+                let Ok(curve) = spans.current.remove_one(t.knot) else {
+                    continue;
+                };
+                Step {
+                    curve,
+                    made: spans.removed,
+                    ..step
+                }
+            };
             let range = step.range;
             if !spans.accept(step) {
                 continue;
@@ -360,6 +375,9 @@ struct Step<const D: usize> {
     curve: NurbsCurve<D>,
     range: [f64; 2],
     bound: f64,
+    /// How many removals the curve it was made on had kept ([`Spans::removed`]): a step made
+    /// before the last removal holds a curve without it.
+    made: usize,
 }
 
 /// What is known of removing a copy of a knot: nothing yet, refused for good, or a step.
@@ -449,6 +467,7 @@ impl<const D: usize> Spans<D> {
             curve,
             range: [lo, hi],
             bound,
+            made: self.removed,
         })
     }
 

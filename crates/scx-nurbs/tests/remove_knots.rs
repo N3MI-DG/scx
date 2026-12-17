@@ -111,6 +111,25 @@ fn remove_knots_undoes_refinement() {
     assert!(q.bound <= 1e-9);
 }
 
+/// Removals far apart each stay removed (row PF5127): a step tried before a removal elsewhere
+/// is made again on the curve so far, not taken with the curve it was made on, which put back
+/// the removals made since while still counting them.
+#[test]
+fn remove_knots_keeps_every_removal_far_apart() {
+    let c = cubic();
+    let at: Vec<f64> = (1..20).map(|i| f64::from(i) / 20.0).collect();
+    let r = refined(&c, &at);
+    let q = r.remove_knots(1e-9, [0, 0]).unwrap();
+    assert_eq!(q.removed, at.len());
+    assert_eq!(
+        q.curve.knots().len(),
+        c.knots().len(),
+        "{:?}",
+        q.curve.knots()
+    );
+    assert!(close(&q.curve, &c, 1e-9), "{:?}", q.curve);
+}
+
 #[test]
 fn remove_knots_keeps_needed_knot() {
     let c = cubic();
