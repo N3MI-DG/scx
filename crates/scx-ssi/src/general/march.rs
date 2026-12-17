@@ -296,9 +296,12 @@ const FIT: f64 = 0.125;
 /// bound on a point (its sag at a seam cut) is within the bar, eight of them.
 const THROUGH_MOVE: f64 = 8.0;
 
-/// The work [`through`] may spend: this many units a traced point, plus [`THROUGH_BASE`].
-const THROUGH_WORK: u64 = 2;
-/// See [`THROUGH_WORK`].
+/// The work [`through`] may spend thinning the traced points: this many units a point (a
+/// kept point's solve onto both surfaces and its span's two solves at the thirds, each one
+/// unit; every point may be kept), plus [`THROUGH_BASE`].
+const THROUGH_WORK: u64 = 3;
+/// The units [`through`] adds to each stage's share, for the cuts a span's thirds and its
+/// knot lines make beyond the stage's own count.
 const THROUGH_BASE: u64 = 64;
 
 /// A seed within this many coincidences of a step's span is on it.
@@ -1055,23 +1058,44 @@ pub(super) fn through(
     if n < 2 || (closed && n < 4) {
         return Ok(None);
     }
-    // The proof may cost at most a few units a point (a branch that will not prove, as along
-    // a crease, gives up there): the work is charged to the caller's budget either way. Where
-    // the caller's remainder is the smaller, running out is the caller's: the answer must not
-    // depend on how much budget was left, so it is the caller's exhaustion, not a fallback.
-    let share = THROUGH_WORK * n as u64 + THROUGH_BASE;
+    // Each stage may cost at most the work its own rule allows (a branch that will not
+    // prove, as along a crease, gives up there): thinning a few units a traced point, the
+    // proof the certifier's refinement of each kept span to `NODE_DEPTH`, where a span keeps
+    // the looser bound it has (PF5322: a 313 mm run of 51,381 traced points kept 1,302
+    // vertices whose spans, loose beside a graze, all split six times, about 190 units a
+    // span; the share of two units a traced point ran out one unit short at the sixth
+    // pass). The proof's share is set from the kept vertices, so it does not depend on how
+    // densely the other trace sampled the curve.
+    let thin = THROUGH_WORK * n as u64 + THROUGH_BASE;
+    let Some(verts) = on_share(budget, thin, |own| {
+        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
+        m.rule = rule;
+        thinned(&mut m, pts, closed)
+    })?
+    else {
+        return Ok(None);
+    };
+    let spans = verts.len().saturating_sub(1) as u64;
+    let prove = certify::refine_work(spans).saturating_add(THROUGH_BASE);
+    on_share(budget, prove, |own| {
+        let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop);
+        m.rule = rule;
+        proved_through(&mut m, verts, pts, closed)
+    })
+}
+
+/// `work` on its own budget of `share` units, charged to the caller's `budget` either way.
+/// Where the caller's remainder is the smaller, running out is the caller's: the answer must
+/// not depend on how much budget was left, so it is the caller's exhaustion, not a fallback;
+/// running out of the share itself is `None`.
+fn on_share<T>(
+    budget: &mut Budget,
+    share: u64,
+    work: impl FnOnce(&mut Budget) -> Result<Option<T>, SsiError>,
+) -> Result<Option<T>, SsiError> {
     let cap = share.min(budget.remaining());
     let mut own = Budget::new(cap);
-    let got = through_in(
-        surfaces,
-        extents,
-        pts,
-        closed,
-        (tol, res),
-        rule,
-        &mut own,
-        stop,
-    );
+    let got = work(&mut own);
     budget.charge(own.used().min(cap))?;
     match got {
         Err(SsiError::Budget(_)) if cap == share => Ok(None),
@@ -1079,21 +1103,15 @@ pub(super) fn through(
     }
 }
 
-/// [`through`] on its own budget.
-#[allow(clippy::too_many_arguments)]
-fn through_in(
-    surfaces: [&Surface; 2],
-    extents: [&Extent2d; 2],
+/// [`through`]'s vertices: the traced points `pts` thinned to the march's step, each kept
+/// one solved onto both surfaces, and the spans cut at their thirds (module docs, "Through
+/// traced points"). `None` where a point will not solve.
+fn thinned(
+    m: &mut March<'_, '_>,
     pts: &[([Point2; 2], Point3)],
     closed: bool,
-    (tol, res): (f64, f64),
-    rule: Rule,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Branch>, SsiError> {
+) -> Result<Option<Vec<Vert>>, SsiError> {
     let n = pts.len();
-    let mut m = March::new(surfaces, extents, &[], tol, res, None, budget, stop);
-    m.rule = rule;
     let Some((first, mut fr)) = m.through_vert(pts, 0, closed)? else {
         return Ok(None);
     };
@@ -1139,6 +1157,17 @@ fn through_in(
         fr = f;
         i = j;
     }
+    Ok(Some(verts))
+}
+
+/// [`through`]'s branch on the vertices `verts` [`thinned`] kept from `pts`: proved as the
+/// march proves its own. `None` where a span will not prove.
+fn proved_through(
+    m: &mut March<'_, '_>,
+    verts: Vec<Vert>,
+    pts: &[([Point2; 2], Point3)],
+    closed: bool,
+) -> Result<Option<Branch>, SsiError> {
     let cut = if closed {
         Cut::Start
     } else {

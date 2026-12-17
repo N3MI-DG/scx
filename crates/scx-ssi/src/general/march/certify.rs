@@ -27,6 +27,19 @@ pub(super) const DISTANCE: f64 = 4.0;
 /// its distance to a node (module docs), or one looser than the caller's aim.
 const NODE_DEPTH: u32 = 6;
 
+/// The work [`March::certify`] spends on `spans` spans that each split to [`NODE_DEPTH`],
+/// where a span keeps the looser bound it has: a span's subspans are tested once at every
+/// depth to it (`2^(D + 1) - 1` units) and each split solves one vertex (`2^D - 1`), and
+/// each pass costs one unit (`D + 2` passes). The share a caller gives the proof of a run
+/// it will otherwise write another way (`march::through`, PF5322); a span still unproved at
+/// that depth splits on only while the units left last.
+pub(super) const fn refine_work(spans: u64) -> u64 {
+    let leaves = 1_u64 << NODE_DEPTH;
+    spans
+        .saturating_mul(3 * leaves - 2)
+        .saturating_add(NODE_DEPTH as u64 + 2)
+}
+
 /// No span is split more often than this (the resolution stops it first on any sane
 /// curve).
 const MAX_DEPTH: u32 = 60;
