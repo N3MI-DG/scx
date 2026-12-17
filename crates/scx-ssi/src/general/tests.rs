@@ -845,6 +845,7 @@ fn a_proved_crossing_marched_to_no_branch_keeps_the_refusal() {
 
 mod algebraic;
 mod apart;
+mod band_astride;
 mod corner_graze;
 mod curve_kind;
 mod extrusion_corner;

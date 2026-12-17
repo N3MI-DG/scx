@@ -2797,13 +2797,16 @@ impl Grid {
         // angle (a blend's corner patch, its pole of second order where the two faces it
         // closes between meet) its triangles near the point are strips far thinner than
         // their bend between their corners however fine they are cut, so stand across the
-        // surface: thinner than the floor there, and so held. Not one with a corner on a
-        // pole: that corner is the pole line's one point, so a fold there is two of the
-        // face's triangles on one place (a side used twice), not a strip standing across.
+        // surface: thinner than the floor there, and so held. So is one with a corner on the
+        // pole (PF5168): where the face closes at a cone point (the pin's 3x2 fill, its sides
+        // 8 degrees apart at the point and its limit normal turning a right angle along the
+        // pole line) the strips beside the point have a corner on it, and refused there they
+        // took a centroid each round, ever nearer the side, and never passed. A fold that is
+        // two triangles on one place is still caught by the floor where it bends more.
         // A sampled grid holds the same folds by the bend it measures (PF4069): refused there,
         // the strips at a corner patch's point took a centroid each round and never passed.
         let folded = up <= 0.0;
-        if folded && (self.fold_floor <= 0.0 || t.pole.iter().any(|&p| p)) {
+        if folded && self.fold_floor <= 0.0 {
             return Err("fold");
         }
         let held = |sag| Held {

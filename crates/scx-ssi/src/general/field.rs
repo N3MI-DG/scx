@@ -607,6 +607,24 @@ impl Rules for FieldRules<'_> {
             {
                 return Ok(Screen::Take(o));
             }
+            // A square within the coincidence whose feet reach past two sides of the field
+            // side's extent, though not all of them past either ([`sides_reached`], row
+            // PF5311), lies astride a corner of the face: it is split while above the floor,
+            // its parts past a side are dropped as a whole square past it is (PF2419), and
+            // only the parts over the face are read as within the coincidence. A net running
+            // tangent to the field side's surface along a joint just past the face's corner
+            // (rig 1207's corner fill, within 7e-7 of its round's cylinder along their smooth
+            // joint, against the round's strip beside its tube) is otherwise refused for
+            // points that are not the face's. A square astride one side only is read whole,
+            // as before: split, a coincidence sliver running to the face's rim (17118's
+            // wedge w1) is cut into crossings the trace reads as two curves where it is one.
+            // perf: such squares are split down toward the floor where they stay astride a
+            // corner, where they were refused at once.
+            if !self.at_floor(0.0, Some(&bbox))
+                && sides_reached(self.ns, self.fs, self.fe, &bbox, self.tol) >= 2
+            {
+                return Ok(Screen::Split(Some(bbox)));
+            }
             return Ok(Screen::Band(Some(bbox)));
         }
         Ok(Screen::Keep(Some(bbox)))
@@ -2189,6 +2207,41 @@ fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f6
         // An angle about the axis is no affine foot parameter: the side's half-plane bounds
         // it (PF5059, [`Surface::past_sector`]).
         .or_else(|| fs.past_sector(b, widen, fe, margin))
+}
+
+/// How many sides of the field side `fs`'s extent `fe` some point of the box `b` of the net
+/// side `ns` may lie past by more than `margin`, as [`past_side`] reads the sides (its foot
+/// parameters' four and its sector's two half-planes, each with the same widening): the box
+/// reaches past those sides, so its parts may be dropped where the whole is not (row
+/// PF5311). A choice of where to split, never a proof; 0 where [`past_side`] reads no side.
+fn sides_reached(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f64) -> u32 {
+    let size = [b.min(), b.max()]
+        .iter()
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .fold(0.0, f64::max);
+    let Surface::Nurbs(n) = ns else {
+        return match ns {
+            Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_) => fs
+                .reaches_past_sector(b, gamma(16) * size, fe, margin)
+                .count_ones(),
+            _ => 0,
+        };
+    };
+    let widen = point_rounding(n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2, size);
+    let [u, v] = fs.foot_over(b, widen);
+    let reaches = |f: Option<Ivl>, lo: f64, hi: f64| {
+        f.map_or(0, |f| {
+            u32::from((Ivl::from(lo) - Ivl::from(f.lo)).hi > margin)
+                + u32::from((Ivl::from(f.hi) - Ivl::from(hi)).hi > margin)
+        })
+    };
+    reaches(u, fe.x_min(), fe.x_max())
+        + reaches(v, fe.y_min(), fe.y_max())
+        + fs.reaches_past_sector(b, widen, fe, margin).count_ones()
 }
 
 /// Whether `p` lies past the apex of the cone `fs`, on its other nappe's side, by more than
@@ -5000,6 +5053,75 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
     }
 }
 
+/// The crossing chains a valley floor answers (row PF5311, ruled 12-17): a chain with an end
+/// left open (`Open::Loose`, a square dropped by its box) at a vertex inside a floor's zone
+/// ([`valley::Floor::zone`], where every exact zero of the floor's square lies), no end at a
+/// node, and every vertex within the resolution `floor` of one tangent chain in space, the
+/// two chains' sags taken off. Such a chain is the floor's own zero set traced again from the
+/// square beside it: rig 1207's corner fill, whose floor runs along edge 21 into its net's
+/// pole, where the pole row's squares hold the floor's last 2.4e-4 again as a crossing,
+/// 6.2e-6 from the floor's chord, starting at the floor's zone's side. Kept, it was refused
+/// for its open end; split off the floor at a node it would be a second edge along the
+/// first, nearer than the resolution. A chain any of whose vertices is further is not
+/// answered so, and its open end is refused as before.
+fn floor_answered(
+    ns: &Surface,
+    chains: &[Chain],
+    tangent: &[Chain],
+    zones: &[Extent2d],
+    floor: f64,
+) -> Vec<bool> {
+    let lines: Vec<(Vec<Point3>, f64)> = tangent
+        .iter()
+        .map(|t| (t.verts.iter().map(|v| ns.point(v.0)).collect(), t.sag))
+        .collect();
+    chains
+        .iter()
+        .map(|c| {
+            let Some(ends) = c.ends else { return false };
+            let tips = [c.verts.first(), c.verts.last()];
+            let open_in_zone = ends.iter().zip(tips).any(|(e, tip)| {
+                *e == Open::Loose
+                    && tip.is_some_and(|t| zones.iter().any(|z| z.contains_point(t.0, 0.0)))
+            });
+            if !open_in_zone || ends.iter().any(|e| matches!(e, Open::Node(_))) {
+                return false;
+            }
+            lines.iter().any(|(line, sag)| {
+                let reach = floor - sag - c.sag;
+                reach > 0.0
+                    && c.verts
+                        .iter()
+                        .all(|v| to_polyline(ns.point(v.0), line) <= reach)
+            })
+        })
+        .collect()
+}
+
+/// The distance from `p` to the polyline through `line`'s points; infinite for none.
+fn to_polyline(p: Point3, line: &[Point3]) -> f64 {
+    let seg = |a: Point3, b: Point3| {
+        let ab = b - a;
+        let len2 = ab.dot(ab);
+        let s = if len2 > 0.0 {
+            ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p - (a + ab * s)).length()
+    };
+    match line {
+        [only] => (p - *only).length(),
+        _ => line
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(seg(*a, *b)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
 /// Whether a node group's box `e` lies in a square of `abouts` at whose node some chain ends
 /// ([`split_at_joins`], row PF2528).
 fn joined_at(e: &Extent2d, chains: &[Chain], abouts: &[Extent2d], base: usize) -> bool {
@@ -5437,7 +5559,12 @@ pub(super) fn traced(
     let mut tangent = if floors.is_empty() {
         Some(Vec::new())
     } else {
-        valley::chains(ne, &floors, |e| node_join(e, &abouts, &chains, base))
+        valley::chains(
+            ne,
+            &floors,
+            |e| node_join(e, &abouts, &chains, base),
+            |e| out.apart_over(*e).is_some(),
+        )
     };
     // Floors refused: a fork on a knot line (row PF2444) is tried on them, else the refusal
     // stands.
@@ -5446,9 +5573,12 @@ pub(super) fn traced(
         && let Some(knot) = knot_fork(ns, &form, ne, &mut floors, &mut chains, base + abouts.len())
     {
         knot_id = Some(knot.id);
-        tangent = valley::chains(ne, &floors, |e| {
-            node_join(e, &abouts, &chains, base).or_else(|| knot.at(e))
-        });
+        tangent = valley::chains(
+            ne,
+            &floors,
+            |e| node_join(e, &abouts, &chains, base).or_else(|| knot.at(e)),
+            |e| out.apart_over(*e).is_some(),
+        );
     }
     let tangent = tangent.ok_or_else(|| {
         let at = floors
@@ -5487,7 +5617,8 @@ pub(super) fn traced(
     // Each branch's vertex box in the net side's uv, for the open lens below.
     let mut hulls: Vec<Option<Extent2d>> = Vec::new();
     // The chains of a seam loop proved a touch are answered by that touch.
-    let mut joined = vec![false; chains.len()];
+    let zones: Vec<Extent2d> = floors.iter().filter_map(valley::Floor::zone).collect();
+    let mut joined = floor_answered(ns, &chains, &tangent, &zones, out.floor);
     // Each sliver touch (row PF2606), at its point solved on both sides; a chain in its box is
     // that touch's zero set, and one that leaves the box is refused.
     for (p, bx) in &slivers {

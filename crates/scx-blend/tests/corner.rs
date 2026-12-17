@@ -565,9 +565,18 @@ fn a_three_two_mixed_corner_is_the_pin_s_three_sided_patch() {
         // The pin's patch (PF1104), refined and its side rows projected as the pin's WR-547
         // (PF1119), bulges past that plane by the same share of r · section at every radius
         // (the corner scales with r). The pin's own reads 8.016e-3 to 8.021e-3 (r 0.5 to 2):
-        // its patch interpolates non-rational approximations of the sides
+        // its patch interpolates non-rational approximations of the sides, as this one does
+        // (row PF5127). Two patches whose sides keep within half the approximation tolerance
+        // (5e-6 mm) of the same exact sides lie within that tolerance of each other where the
+        // sides lead them, so the corners' volumes differ by at most the patch's area (under
+        // pi r^2 / 2, a quarter round's three-sided corner) times it
         let plane = before + section(r) * (h - 5.0);
-        close(vol(b), plane + 1.346_804_159_93e-2 * section(r) * r);
+        let share = (vol(b) - plane) / (section(r) * r);
+        let slack = core::f64::consts::FRAC_PI_2 * r * r * 5e-6 / (section(r) * r);
+        assert!(
+            (8.016e-3 - slack..=8.021e-3 + slack).contains(&share),
+            "r {r}: the corner's share {share:e}, the pin's 8.016e-3 to 8.021e-3 +- {slack:e}"
+        );
         // the fillet's rail on the wall x = 5 meets the unblended edge (fv0), the rails
         // cross on the wall y = 5 (fv1), the round's top rail meets the edge's line past
         // the vertex (fv2); the round's far end stays
@@ -588,13 +597,12 @@ fn a_three_two_mixed_corner_is_the_pin_s_three_sided_patch() {
             .collect();
         assert_eq!(patches.len(), 1, "r {r}");
         // the patch's sides are tangent to the round, the fillet and the walls, so the true
-        // seam angle is 0. The homogeneous fill, refined as the pin refines (one knot at a
-        // time, PF3868), reaches 0.2948 degrees at every radius, inside the seam check's 0.5;
-        // refined by Bezier splits it read 0.1118 from a larger net; the pin's Euclidean
-        // blend of the sides 0.4277 (row PF2385, the reason the Mixed corner keeps the
-        // homogeneous fill)
+        // seam angle is 0; the pin's patch keeps within the seam check's 0.5 degrees
+        // (WR-547), refining until it does. The pin's fill of its sides' approximations
+        // (row PF5127) reads 0.3197 degrees at r 0.5; the homogeneous fill of the exact sides
+        // read 0.2948, the Euclidean blend of the exact sides 0.4277 (row PF2385)
         let seam = worst_seam_degrees(b);
-        assert!(seam < 0.295, "r {r}: seam {seam} degrees");
+        assert!(seam < 0.5, "r {r}: seam {seam} degrees");
         // one face per asked edge, named by the asked plan's chain and ask
         assert_eq!(got.made.len(), 2);
         assert!(got.made.iter().all(|m| m.ask() == 0));
