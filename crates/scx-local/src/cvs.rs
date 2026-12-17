@@ -70,8 +70,8 @@ use core::fmt;
 
 use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, UseGeom,
-    VertexId,
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, Given,
+    PcurveWriteError, UseGeom, VertexId,
 };
 use scx_curve::{AngleAxis, Curve, Curve2, Line, Line2};
 use scx_make::{EditableError, EditableUnsupported, editable_sheet};
@@ -197,6 +197,29 @@ pub enum NetRefusal {
         /// The most taken.
         max: usize,
     },
+    /// An edge to a face [`edit_faces`] was not given that the refit can neither hold
+    /// exactly nor keep on that face's surface within the body's zone (its pcurve there made
+    /// again and its gap from the edge bounded; the pin's `EditRefusal::HeldEdge`).
+    HeldEdge {
+        /// The edge.
+        edge: EdgeId,
+        /// The face not given.
+        neighbour: FaceId,
+    },
+    /// An edge (or a closed face's own seam) proved less continuous after an
+    /// [`edit_faces`] under [`EditLimits::keep`] than before.
+    ContinuityLost {
+        /// The edge.
+        edge: EdgeId,
+        /// The order proved before (at most G2).
+        before: scx_bodyq::Order,
+        /// The order proved after; `None`: not even G0.
+        after: Option<scx_bodyq::Order>,
+        /// The largest normal angle measured before, degrees.
+        angle_before_deg: f64,
+        /// The largest normal angle measured after, degrees.
+        angle_after_deg: f64,
+    },
 }
 
 /// A control-net edit this method does not make yet.
@@ -292,6 +315,14 @@ pub enum NetUnsupported {
         /// An edge on that side.
         edge: EdgeId,
     },
+    /// The continuity across `edge` could not be read ([`scx_bodyq::continuity`]) for
+    /// [`edit_faces`]' guard ([`EditLimits::keep`]) or its report.
+    Continuity {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: scx_bodyq::BodyqError,
+    },
 }
 
 impl fmt::Display for NetUnsupported {
@@ -343,6 +374,9 @@ impl fmt::Display for NetUnsupported {
                 f,
                 "{face}: a side of several edges (edge {edge}) that the refit does not hold"
             ),
+            Self::Continuity { edge, cause } => {
+                write!(f, "edge {edge}: its continuity could not be read: {cause}")
+            }
         }
     }
 }
@@ -994,7 +1028,15 @@ pub fn rebuild_face(
         degree: [degrees.0, degrees.1],
         spans: [spans.0, spans.1],
     };
-    let edited = edit_faces(body, &[asked], &EditLimits { tolerance: tol }, cx)?;
+    let edited = edit_faces(
+        body,
+        &[asked],
+        &EditLimits {
+            tolerance: tol,
+            keep: None,
+        },
+        cx,
+    )?;
     let bound = edited
         .report
         .faces
@@ -1118,7 +1160,7 @@ fn follow_and_splice(
             form: Form::Own,
         });
     }
-    splice(body, &edits, steps, cx)
+    splice(body, &edits, steps, false, cx)
 }
 
 /// The curve of the moved edge `edge` that `face`'s use runs along `side` of `moved`, with
@@ -1300,14 +1342,104 @@ fn plane_distance(origin: Point3, normal: [f64; 3], p: [f64; 3]) -> f64 {
         .sum()
 }
 
+/// Face `n` of `draft`, no edit's, with the pcurves of its moved `edges` fitted again on
+/// its surface and every other use given as it is; each of `edges` proved on the surface
+/// within `tol` (the fit's certified gap; under [`Proofs::Defer`](scx_num::cert::Proofs) and
+/// `Sample` the gap the fit states, recorded so), else [`NetRefusal::HeldEdge`] naming it and
+/// `n`. The pin's `follows` screen (its sampled `pcurves_within`) and `unproved` proof
+/// (`trim_deviation_bound` at the body's tolerance) in one step: the fit is both. A write
+/// the fitter refuses (the curve off the surface, a fit it cannot make) is the pin's
+/// `pcurve::Error::Failed`, which `follows` reads as an edge that does not follow. Returns
+/// the work done: one step per fit.
+fn prove_followed(
+    draft: &mut scx_brep::Draft,
+    n: FaceId,
+    edges: &[EdgeId],
+    tol: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<u64, LocalError> {
+    let Some(&first) = edges.first() else {
+        return Ok(0);
+    };
+    let held = |edge: EdgeId| -> LocalError { NetRefusal::HeldEdge { edge, neighbour: n }.into() };
+    let view = draft.face(n).ok_or(LocalRefusal::NoFace(n))?;
+    let given: Vec<Given> = view
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .filter(|u| !edges.contains(&u.edge))
+        .filter_map(|u| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => Some(Given {
+                edge: u.edge,
+                sense: u.sense,
+                pcurve: curve.clone(),
+                interval: *interval,
+                bound: u.bound.clone(),
+            }),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let fits = match draft.write_pcurves_fitting_given(
+        n,
+        &given,
+        cx.doc,
+        cx.settings.proofs,
+        budget,
+        cx.stop,
+    ) {
+        Ok(fits) => fits,
+        Err(PcurveWriteError::Absent(a)) => return Err(LocalDefect::Absent(a).into()),
+        Err(e) => {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            let named = pcurve_edge(&e).filter(|x| edges.contains(x));
+            return Err(held(named.unwrap_or(first)));
+        }
+    };
+    let mut work = 0_u64;
+    for &edge in edges {
+        // An edge with no fit has its exact pcurve on the surface: it lies on it.
+        let Some(f) = fits.iter().find(|f| f.edge == edge) else {
+            continue;
+        };
+        work += f.fits as u64;
+        if !(f.bound <= tol && (f.proved || f.deferred)) {
+            return Err(held(edge));
+        }
+    }
+    Ok(work)
+}
+
+/// The edge a pcurve write names, where it names one.
+const fn pcurve_edge(e: &PcurveWriteError) -> Option<EdgeId> {
+    match *e {
+        PcurveWriteError::Pending { edge }
+        | PcurveWriteError::NeedsFit { edge }
+        | PcurveWriteError::OffSurface { edge, .. }
+        | PcurveWriteError::CrossesPole { edge, .. }
+        | PcurveWriteError::Pcurve { edge, .. }
+        | PcurveWriteError::Fit { edge, .. } => Some(edge),
+        _ => None,
+    }
+}
+
 /// The pin's `splice`, on a draft: each edit's face on its moved surface, each edge on a
 /// side whose row moved the moved surface's iso curve there, each moved corner's vertex at
 /// its net point, each line between planar faces a moved vertex ends run on to it, and each
 /// planar face such an edge bounds given its pcurves again.
+///
+/// A face no edit gave that a moved edge bounds must be planar, unless `proved` (the pin's
+/// `proved`: [`edit_faces`]' followed edges): there its moved edges' pcurves are fitted
+/// again, its other uses given as they are ([`scx_brep::Draft::write_pcurves_fitting_given`]),
+/// and each moved edge must be proved on its surface within the body's zone (the fit's
+/// certified gap, the pin's `unproved` by `trim_deviation_bound`), or the splice is refused
+/// naming the edge and the face ([`NetRefusal::HeldEdge`]).
 fn splice(
     body: &Brep,
     edits: &[Edit],
     mut steps: u64,
+    proved: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NetMoved>, LocalError> {
     let tol = zone(body);
@@ -1540,8 +1672,10 @@ fn splice(
             interval,
         };
     }
-    // the faces besides the edited ones a moved edge bounds: planar, holding the edge
+    // the faces besides the edited ones a moved edge bounds: planar, holding the edge; or,
+    // where the caller proves them, any other, each moved edge proved on it below
     let mut refit: Vec<FaceId> = Vec::new();
+    let mut fitted: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
     for (&edge, curve) in moved_edges.iter().chain(&followed) {
         let Some(e) = body.edge(edge) else {
             continue;
@@ -1552,7 +1686,14 @@ fn splice(
                 continue;
             }
             let Surface::Plane(plane) = u.face().surface() else {
-                return Err(NetUnsupported::Neighbour { face: n }.into());
+                if !proved {
+                    return Err(NetUnsupported::Neighbour { face: n }.into());
+                }
+                let on = fitted.entry(n).or_default();
+                if !on.contains(&edge) {
+                    on.push(edge);
+                }
+                continue;
             };
             let frame = plane.frame();
             let normal = frame.z().as_vec().to_array();
@@ -1576,6 +1717,13 @@ fn splice(
         draft
             .write_pcurves(n, cx.doc)
             .map_err(LocalDefect::Pcurves)?;
+    }
+    if !fitted.is_empty() {
+        let tol = zone(body);
+        let mut budget = cx.budget();
+        for (&n, edges) in &fitted {
+            steps += prove_followed(&mut draft, n, edges, tol, &mut budget, cx)?;
+        }
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mark = cx.scratch.owed_mark();

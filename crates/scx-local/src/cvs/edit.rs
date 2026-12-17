@@ -20,8 +20,11 @@
 //!   space along that side, [`held_row`]): the row is the old one, raised and refined exactly
 //!   on the knots it comes with, and the edge does not move at all;
 //! - **followed** (a neighbour not picked, the edge not held): the moved edge is taken by its
-//!   neighbour as a net edit's is ([`super::splice`]: a planar neighbour while the edge stays
-//!   in its plane), refused naming the edge or the neighbour otherwise.
+//!   neighbour: a planar one while the edge stays in its plane (as a net edit's is), any
+//!   other where the edge is proved on its surface within the body's zone (its pcurve there
+//!   fitted again and the fit's gap from the edge certified, [`super::splice`]); refused
+//!   naming the edge and the neighbour otherwise ([`NetRefusal::HeldEdge`]): an edit never
+//!   changes a face it was not given but for its pcurves.
 //!
 //! The rows are set held first. Then the faces an inner edge links take one knot vector along
 //! it: the first held row's own where one has one, untouched; another held row must already be
@@ -35,6 +38,14 @@
 //!
 //! Every face is certified after its rows are set ([`NurbsSurface::distance`]) and spliced
 //! into the body by the net edits' splice: the faces, edges and vertices keep their ids.
+//! With [`EditLimits::keep`], an edge between two face uses (a closed face's own seam among
+//! them) proved G1 or G2 before ([`scx_bodyq::continuity`], up to G2) that is proved less
+//! after is refused ([`NetRefusal::ContinuityLost`]).
+//!
+//! The pin also refuses a closed solid that is no longer one (its `stays_solid`, by
+//! `check_solid_allowing_kinks`). Here an operation does not run the result contract (04 row
+//! 106): `scx_check::contract` at the kernel's edge refuses it there (a crescent's outer
+//! wall rebuilt as its chord, test `a_rebuild_that_turns_a_solid_inside_out_is_refused`).
 //!
 //! Departures from the pin, on purpose: a face on a rational surface is refitted too (the
 //! pin refuses it for want of a bound; [`NurbsSurface::distance`] bounds a polynomial refit of
@@ -46,8 +57,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::{BodyqError, ContinuityTolerances, Order, continuity, seam_stations};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_num::error::ErrorKind;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::net_edit::NetEditError;
 use scx_nurbs_surface::rebuild::{
@@ -82,6 +95,10 @@ pub struct FaceRebuild {
 pub struct EditLimits {
     /// How far each face may move: its certified bound at most this, model units.
     pub tolerance: f64,
+    /// The continuity to keep, judged by these tolerances: every edge of a picked face
+    /// between two face uses (a closed face's own seam among them) keeps the order proved
+    /// before ([`scx_bodyq::continuity`]), up to G2. `None`: only G0, which every edit keeps.
+    pub keep: Option<ContinuityTolerances>,
 }
 
 /// A face's net: its degrees and control points along u and v.
@@ -140,6 +157,11 @@ pub struct EdgeEdited {
     /// The most the faces' boundary along it moved: the largest bound of its picked faces; 0
     /// for a held edge.
     pub moved_at_most: f64,
+    /// The largest angle between its two faces' normals after the edit, degrees: the upper
+    /// end of the largest G1 drop among the stations [`scx_bodyq::seam_stations`] reads
+    /// (the nine [`scx_bodyq::Continuity::measured`] takes), with or without
+    /// [`EditLimits::keep`]; `None` for an edge of one face.
+    pub angle_after_deg: Option<f64>,
 }
 
 /// What [`edit_faces`] did: each face's nets and bound, in the order asked, and each edge of
@@ -210,7 +232,10 @@ fn refused() -> LocalError {
 /// face's net as [`super::face_net`] reads it (all before any fit); each edge's kind
 /// ([`NetUnsupported::SideSplit`], [`NetRefusal::SpansDiffer`]) and the rows shared at held
 /// corners ([`NetUnsupported::CornerHeld`]); each bound ([`NetRefusal::PastTolerance`]); the
-/// causes [`super::move_face_cvs`] gives for neighbours; [`LocalError::Stopped`].
+/// causes [`super::move_face_cvs`] gives for neighbours, and a followed edge not proved on
+/// its neighbour ([`NetRefusal::HeldEdge`]); the continuity kept under [`EditLimits::keep`]
+/// ([`NetRefusal::ContinuityLost`]; [`NetUnsupported::Continuity`] where it cannot be read);
+/// [`LocalError::Stopped`].
 pub fn edit_faces(
     body: &Brep,
     edits: &[FaceRebuild],
@@ -420,7 +445,40 @@ pub fn edit_faces(
             form: p.form,
         });
     }
-    let done = splice(body, &list, steps, cx)?;
+    // the continuity before, under `keep`, of every edge between two face uses
+    let two_faced: Vec<EdgeId> = kinds
+        .keys()
+        .copied()
+        .filter(|&e| body.edge(e).is_some_and(|x| x.uses().count() == 2))
+        .collect();
+    let before = match &limits.keep {
+        Some(t) => Some(edge_orders(body, &two_faced, t, cx)?),
+        None => None,
+    };
+    let done = splice(body, &list, steps, true, cx)?;
+    // the continuity after: the guard's orders under `keep`, the angles reported either way
+    let after = match &limits.keep {
+        Some(t) => edge_orders(&done.body, &two_faced, t, cx)?,
+        None => edge_angles(&done.body, &two_faced, cx)?,
+    };
+    if let Some(before) = before {
+        for (&edge, &(order, angle_before_deg)) in &before {
+            let Some(order) = order else {
+                continue;
+            };
+            let &(now, angle_after_deg) = after.get(&edge).ok_or(LocalRefusal::NoEdge(edge))?;
+            if now < Some(order) {
+                return Err(NetRefusal::ContinuityLost {
+                    edge,
+                    before: order,
+                    after: now,
+                    angle_before_deg,
+                    angle_after_deg,
+                }
+                .into());
+            }
+        }
+    }
     // the report
     let mut report = EditReport::default();
     for asked in edits {
@@ -446,6 +504,7 @@ pub fn edit_faces(
             edge,
             kind,
             moved_at_most,
+            angle_after_deg: after.get(&edge).map(|a| a.1),
         });
     }
     Ok(Edited { done, report })
@@ -455,6 +514,18 @@ pub fn edit_faces(
 fn check(edits: &[FaceRebuild], limits: EditLimits) -> Result<(), LocalError> {
     if edits.is_empty() || !(limits.tolerance.is_finite() && limits.tolerance >= 0.0) {
         return Err(refused());
+    }
+    if let Some(t) = limits.keep {
+        let all = [
+            t.gap.mm(),
+            t.angle,
+            t.curvature,
+            t.curvature_rate,
+            t.curvature_accel,
+        ];
+        if !all.iter().all(|x| x.is_finite() && *x >= 0.0) {
+            return Err(refused());
+        }
     }
     let mut seen = BTreeSet::new();
     let mut total: usize = 0;
@@ -850,4 +921,69 @@ fn agree_corners(
         }
     }
     Ok(())
+}
+
+/// The highest order the continuity guard keeps: G2 (the pin's `GUARD_ORDER`).
+const GUARD_ORDER: Order = Order::G2;
+
+/// The stations the reported angles are read at: [`scx_bodyq::continuity`]'s own nine, so an
+/// angle reads the same with or without [`EditLimits::keep`].
+const ANGLE_STATIONS: usize = 9;
+
+/// A continuity read's refusal for `edge`: a cancel is the edit's.
+fn continuity_refused(edge: EdgeId, cause: BodyqError) -> LocalError {
+    if cause.kind() == ErrorKind::Cancelled {
+        LocalError::Stopped
+    } else {
+        NetUnsupported::Continuity { edge, cause }.into()
+    }
+}
+
+/// The order proved across each of `edges` of `body` under `tol` (at most G2;
+/// [`scx_bodyq::continuity`]) and the largest normal angle measured there, degrees: the
+/// pin's `edge_orders` and `seam_orders` (a closed face's own seam is an edge of two uses
+/// here, read as any other), its stations' sampled order replaced by the proved one
+/// (`pin-shape`: none; the ledger's `continuity_report` is `continuity`).
+fn edge_orders(
+    body: &Brep,
+    edges: &[EdgeId],
+    tol: &ContinuityTolerances,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<EdgeId, (Option<Order>, f64)>, LocalError> {
+    let mut out = BTreeMap::new();
+    let mut budget = cx.budget();
+    for &e in edges {
+        let c = continuity(body, e, tol, &mut budget, cx.stop)
+            .map_err(|cause| continuity_refused(e, cause))?;
+        let angle = degrees(c.measured[1].bracket.hi);
+        out.insert(e, (c.proved.map(|o| o.min(GUARD_ORDER)), angle));
+    }
+    Ok(out)
+}
+
+/// The largest normal angle measured across each of `edges` of `body`, degrees, at the
+/// stations [`scx_bodyq::continuity`] measures ([`ANGLE_STATIONS`]), with no order: the
+/// pin's report under no `keep` (its `ANGLE_ONLY` tolerances judge nothing).
+fn edge_angles(
+    body: &Brep,
+    edges: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<EdgeId, (Option<Order>, f64)>, LocalError> {
+    let mut out = BTreeMap::new();
+    let mut budget = cx.budget();
+    for &e in edges {
+        let stations = seam_stations(body, e, ANGLE_STATIONS, &mut budget, cx.stop)
+            .map_err(|cause| continuity_refused(e, cause))?;
+        let angle = stations
+            .iter()
+            .map(|s| s.drops[1].hi)
+            .fold(0.0_f64, f64::max);
+        out.insert(e, (None, degrees(angle)));
+    }
+    Ok(out)
+}
+
+/// `rad` in degrees.
+fn degrees(rad: f64) -> f64 {
+    rad.to_degrees()
 }

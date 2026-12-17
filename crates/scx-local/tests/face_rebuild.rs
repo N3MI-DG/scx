@@ -5,16 +5,26 @@
 //! input's own numbers, and each refusal by name.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::sync::Arc;
+
+use scx_bodyq::{ContinuityTolerances, Order};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Contacts, ContractError, Scope, contract};
 use scx_local::{
     EdgeKind, EditLimits, EditReport, FaceRebuild, LocalCause, LocalError, LocalRefusal,
     NetRefusal, NetUnsupported, edit_faces, tied_points,
 };
+use scx_make::Span;
+use scx_num::cert::{Basis, Recorded};
+use scx_num::frame::Frame;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::rebuild::{knots_onto, row_of, uniform_on};
 use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
+use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
 use scx_surface::Surface;
 
@@ -129,7 +139,10 @@ fn sewn_panels() -> (Brep, [FaceId; 2], EdgeId) {
 #[test]
 fn sewn_panels_rebuilt_together_share_their_seam() {
     let (body, [fa, fb], seam) = sewn_panels();
-    let limits = EditLimits { tolerance: 1e-9 };
+    let limits = EditLimits {
+        tolerance: 1e-9,
+        keep: Some(keep()),
+    };
     let done =
         with_cx(|cx| edit_faces(&body, &[own(&body, fa), own(&body, fb)], &limits, cx)).unwrap();
     let kinds = kinds(&done.report);
@@ -158,12 +171,16 @@ fn sewn_panels_rebuilt_together_share_their_seam() {
 /// The pin's `a_panel_rebuilt_alone_holds_its_seam_or_names_it`: one sewn panel rebuilt alone
 /// to a target that refines its seam's cubic (two spans) holds the seam exactly: the edge's
 /// curve and the neighbour's surface are the input's own. A quadratic along the seam cannot
-/// hold the cubic and the panel beside is no plane, so it is refused naming that panel; both
-/// panels asked with other span counts along the seam are refused naming the seam and both.
+/// hold the cubic, and the seam it moves leaves the panel beside, so it is refused naming the
+/// seam and that panel; both panels asked with other span counts along the seam are refused
+/// naming the seam and both.
 #[test]
 fn a_panel_rebuilt_alone_holds_its_seam_or_names_it() {
     let (body, [fa, fb], seam) = sewn_panels();
-    let limits = EditLimits { tolerance: 1.0 };
+    let limits = EditLimits {
+        tolerance: 1.0,
+        keep: None,
+    };
     let refining = FaceRebuild {
         face: fa,
         degree: [2, 3],
@@ -188,7 +205,8 @@ fn a_panel_rebuilt_alone_holds_its_seam_or_names_it() {
     assert!(
         matches!(
             refused,
-            LocalError::Unsupported(LocalCause::Net(NetUnsupported::Neighbour { face })) if face == fb
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::HeldEdge { edge, neighbour }))
+                if edge == seam && neighbour == fb
         ),
         "{refused:?}"
     );
@@ -299,7 +317,10 @@ fn held_knots_refused(from: f64, ulps: usize) {
         let (first, second) = two_knot_vectors(from, ulps);
         let (body, fs) = knot_strip(&[&first, &first, &second, &second]);
         let (a, b) = (fs[1], fs[2]);
-        let limits = EditLimits { tolerance: 1e-3 };
+        let limits = EditLimits {
+            tolerance: 1e-3,
+            keep: None,
+        };
         let refused = with_cx(|cx| edit_faces(&body, &[own(&body, a), own(&body, b)], &limits, cx))
             .unwrap_err();
         let mut want = [a, b];
@@ -326,7 +347,10 @@ fn a_held_boundary_is_kept_bit_for_bit_and_gives_its_knots() {
     let (first, second) = two_knot_vectors(0.0, 1);
     let (body, fs) = knot_strip(&[&first, &first, &second]);
     let (a, b) = (fs[1], fs[2]);
-    let limits = EditLimits { tolerance: 1e-6 };
+    let limits = EditLimits {
+        tolerance: 1e-6,
+        keep: None,
+    };
     let done =
         with_cx(|cx| edit_faces(&body, &[own(&body, a), own(&body, b)], &limits, cx)).unwrap();
     let held: Vec<_> = done
@@ -390,7 +414,10 @@ fn knots_carried_an_ulp_off_are_the_knots_counted_and_kept() {
             degree: [3, 3],
             spans: [5, 5],
         };
-        let limits = EditLimits { tolerance: 1e-6 };
+        let limits = EditLimits {
+            tolerance: 1e-6,
+            keep: None,
+        };
         let done = with_cx(|cx| edit_faces(&body, &[rebuild(fs[0]), rebuild(fs[1])], &limits, cx))
             .unwrap();
         for k in 0..2 {
@@ -413,7 +440,10 @@ fn knots_carried_an_ulp_off_are_the_knots_counted_and_kept() {
 #[test]
 fn a_multi_face_rebuild_s_arguments_are_refused_before_it_runs() {
     let (body, [fa, _], _) = sewn_panels();
-    let limits = EditLimits { tolerance: 1.0 };
+    let limits = EditLimits {
+        tolerance: 1.0,
+        keep: None,
+    };
     let refused =
         |edits: &[FaceRebuild]| with_cx(|cx| edit_faces(&body, edits, &limits, cx)).unwrap_err();
     for edits in [&[][..], &[own(&body, fa), own(&body, fa)][..]] {
@@ -497,7 +527,10 @@ fn corner_agreed(panels: &[([f64; 3], [f64; 3], [f64; 3])], order: &[usize]) {
     let distinct = before.iter().filter(|c| c[0] != [0.0; 3]).count();
     assert_eq!(distinct, 2, "the corners differ to begin with: {before:?}");
     let all: Vec<FaceRebuild> = fs.iter().map(|&f| own(&body, f)).collect();
-    let limits = EditLimits { tolerance: 1e-6 };
+    let limits = EditLimits {
+        tolerance: 1e-6,
+        keep: None,
+    };
     let done = with_cx(|cx| edit_faces(&body, &all, &limits, cx)).unwrap();
     let inner: Vec<EdgeId> = kinds(&done.report)
         .iter()
@@ -568,4 +601,302 @@ fn four_faces_rebuilt_round_one_corner_agree_on_it() {
     for order in orders(4) {
         corner_agreed(&panels, &order);
     }
+}
+
+/// The pin's `keep()`: G0 to 1e-3 mm, G1 to a degree, G2 to 1e-2 per mm.
+fn keep() -> ContinuityTolerances {
+    ContinuityTolerances {
+        gap: Length::from_mm(1e-3),
+        angle: 0.017_453_292_519_943_295,
+        curvature: 1e-2,
+        curvature_rate: 1e-1,
+        curvature_accel: 1.0,
+    }
+}
+
+/// The pin's `a_loose_edge_tolerance_does_not_let_an_edge_leave_its_neighbour`: an edge
+/// follows a neighbour no edit gave only where it is proved on that neighbour's surface
+/// within the body's zone, not within the edge's own accuracy. The sewn panels' seam given a
+/// stated accuracy of 1 mm, one panel rebuilt quadratic along it (which cannot hold the cubic
+/// seam, so the seam moves off the other panel by far more than the zone) is still refused
+/// naming the seam and the panel it would leave.
+#[test]
+fn a_loose_edge_tolerance_does_not_let_an_edge_leave_its_neighbour() {
+    let (body, [fa, fb], seam) = sewn_panels();
+    let mut d = body.edit();
+    d.edge_mut(seam).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1.0)).unwrap(),
+        basis: Basis::Stated,
+    }));
+    let body = d.finish(&Document::default()).unwrap().0;
+    let limits = EditLimits {
+        tolerance: 1.0,
+        keep: None,
+    };
+    let quadratic = FaceRebuild {
+        face: fa,
+        degree: [2, 2],
+        spans: [2, 2],
+    };
+    let refused = with_cx(|cx| edit_faces(&body, &[quadratic], &limits, cx)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::HeldEdge { edge, neighbour }))
+                if edge == seam && neighbour == fb
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A quadratic panel (rows by u, `y` 0 to 1, the seam's cubic last) and a straight one
+/// sewn along the seam, the straight one going on along the quadratic's own cross tangent
+/// there (its far row `2 s - q`, `s` the seam row and `q` the middle one), so the two meet
+/// tangent, G1 (the pin's `tangent_panels`, its loft's sections taken as the rows); with the
+/// quadratic face and the seam edge.
+fn tangent_panels() -> (Brep, FaceId, EdgeId) {
+    let middle = cubic(0.5, [0.2, 0.6, 0.6, 0.2]);
+    let a = panel([cubic(0.0, [0.0; 4]), middle.clone(), seam_cubic()]);
+    let on: Vec<[f64; 3]> = seam_cubic()
+        .iter()
+        .zip(&middle)
+        .map(|(s, q)| [2.0 * s[0] - q[0], 2.0 * s[1] - q[1], 2.0 * s[2] - q[2]])
+        .collect();
+    let pts: Vec<[f64; 3]> = seam_cubic().into_iter().chain(on).collect();
+    let b =
+        sheet(NurbsSurface::new(bezier(1), bezier(3), Net::new(2, 4, pts).unwrap(), None).unwrap());
+    let body = joined(&[&a, &b]);
+    let quadratic = faces(&body)
+        .into_iter()
+        .find(|&f| nurbs_of(&body, f).degree(ParamAxis::U) == 2)
+        .unwrap();
+    let [seam] = shared(&body)[..] else {
+        panic!("one shared edge")
+    };
+    (body, quadratic, seam)
+}
+
+/// The pin's `a_rebuild_that_breaks_a_tangent_seam_is_refused_under_keep`: the quadratic
+/// panel rebuilt straight across keeps its seam (held: the cubic is in the new space along
+/// it) but no longer meets its neighbour tangent: the panel's cross tangent at the seam
+/// turns from `s - q` (at `x = 0` `(0, 0.5, -0.2)`) to the chord's `(0, 1, 0)`, about 22
+/// degrees. Refused under `keep`, naming the seam, G1 before and less after; made when only
+/// G0 is asked, the seam held. The straight refit is at most the middle row's lift off the
+/// chord (0.175 at `x = 1`) from the panel; 2.5 takes its bound.
+#[test]
+fn a_rebuild_that_breaks_a_tangent_seam_is_refused_under_keep() {
+    let (body, quadratic, seam) = tangent_panels();
+    let asked = FaceRebuild {
+        face: quadratic,
+        degree: [1, 3],
+        spans: [1, 1],
+    };
+    let kept = EditLimits {
+        tolerance: 2.5,
+        keep: Some(keep()),
+    };
+    let refused = with_cx(|cx| edit_faces(&body, &[asked], &kept, cx)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::ContinuityLost {
+                edge, before, after, angle_after_deg, ..
+            })) if edge == seam && before >= Order::G1 && after < Some(before) && angle_after_deg > 1.0
+        ),
+        "{refused:?}"
+    );
+    let g0 = EditLimits {
+        tolerance: 2.5,
+        keep: None,
+    };
+    let done = with_cx(|cx| edit_faces(&body, &[asked], &g0, cx)).unwrap();
+    let held = done.report.edges.iter().find(|e| e.edge == seam).unwrap();
+    assert_eq!((held.kind, held.moved_at_most), (EdgeKind::Held, 0.0));
+    // the angle the report gives: about 22 degrees at x = 0
+    let angle = held.angle_after_deg.unwrap();
+    assert!(angle > 20.0 && angle < 60.0, "{angle}");
+    clean(&done.done.body);
+}
+
+/// A body checked clean, a solid.
+fn clean_solid(b: &Brep) {
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap());
+    assert!(found.is_clean(), "{:?}", found.list);
+    assert_eq!(found.class, Class::Solid);
+}
+
+/// The closed profile of `cubics` (each four control points, each ending where the next
+/// starts) extruded 2 up from the `xy` plane and capped.
+fn extruded(cubics: &[[[f64; 2]; 4]]) -> Brep {
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    let doc = Document::default();
+    let segs = cubics
+        .iter()
+        .map(|c| Segment::Cubic {
+            start: p(c[0]),
+            c1: p(c[1]),
+            c2: p(c[2]),
+            end: p(c[3]),
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    with_cx(|cx| {
+        scx_make::extrude(
+            &region,
+            &at,
+            Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// A cubic arch from `(from, 0)` to `(to, 0)`, its inner control points at height `rise`,
+/// a quarter of the way in from each end (the pin's `wave` and `arch`).
+fn arch(from: f64, to: f64, rise: f64) -> [[f64; 2]; 4] {
+    [
+        [from, 0.0],
+        [from + (to - from) / 4.0, rise],
+        [to - (to - from) / 4.0, rise],
+        [to, 0.0],
+    ]
+}
+
+/// The body's NURBS faces (its spline walls), in id order.
+fn walls(b: &Brep) -> Vec<FaceId> {
+    faces(b)
+        .into_iter()
+        .filter(|&f| matches!(b.face(f).unwrap().surface(), Surface::Nurbs(_)))
+        .collect()
+}
+
+/// `f`'s own degrees and spans with the cubic direction's degree `along` and its spans
+/// `spans_along`, the other direction one span.
+fn along_cubic(b: &Brep, f: FaceId, along: usize, spans_along: usize) -> FaceRebuild {
+    let s = nurbs_of(b, f);
+    let k = usize::from(s.degree(ParamAxis::U) != 3);
+    let mut degree = [s.degree(ParamAxis::U), s.degree(ParamAxis::V)];
+    degree[k] = along;
+    let mut spans = [1, 1];
+    spans[k] = spans_along;
+    FaceRebuild {
+        face: f,
+        degree,
+        spans,
+    }
+}
+
+/// The pin's `walls_rebuilt_together_share_their_held_corners_or_name_the_edge`: two cubic
+/// waves from `(0, 0)` to `(4, 0)`, one arching to `y = 1.5`, one to `y = -1.5`, extruded 2
+/// up and capped. The two walls rebuilt together into their own spaces hold every cap edge
+/// exactly (four held) and share each vertical edge (two inner), whose rows are one curve's
+/// (tied); the body stays a clean solid. With one wall's corner at `(4, 0, 0)` moved a
+/// nanometre along x (within the zone), the two walls' held rows put that vertical edge's
+/// end at two points, and the edit is refused naming the edge and the walls.
+#[test]
+fn walls_rebuilt_together_share_their_held_corners_or_name_the_edge() {
+    let body = extruded(&[arch(0.0, 4.0, 3.0), arch(4.0, 0.0, -3.0)]);
+    let ws = walls(&body);
+    assert_eq!(ws.len(), 2);
+    let limits = EditLimits {
+        tolerance: 1e-9,
+        keep: None,
+    };
+    let both = |b: &Brep| -> Vec<FaceRebuild> { ws.iter().map(|&f| own(b, f)).collect() };
+    let done = with_cx(|cx| edit_faces(&body, &both(&body), &limits, cx)).unwrap();
+    let k = kinds(&done.report);
+    let inner: Vec<EdgeId> = k
+        .iter()
+        .filter(|(_, kind)| *kind == EdgeKind::Inner)
+        .map(|&(e, _)| e)
+        .collect();
+    assert_eq!(inner.len(), 2, "{k:?}");
+    assert_eq!(
+        k.iter().filter(|(_, kind)| *kind == EdgeKind::Held).count(),
+        4,
+        "{k:?}"
+    );
+    let after = &done.done.body;
+    let tied = tied_points(after).unwrap();
+    for e in &inner {
+        assert!(
+            tied.iter().any(|t| t.edge == *e && t.ties.is_ok()),
+            "{e}: {tied:?}"
+        );
+    }
+    clean_solid(after);
+    // one wall's corner at (4, 0, 0) a nanometre along x
+    let s = nurbs_of(&body, ws[1]);
+    let mut pts = s.points().clone();
+    let corner = (0..pts.nrows())
+        .find_map(|i| {
+            let row = pts.row(i)?;
+            let j = row
+                .iter()
+                .position(|p| (p[0] - 4.0).abs() + p[1].abs() + p[2].abs() < 1e-12)?;
+            Some((i, j))
+        })
+        .expect("a corner at (4, 0, 0)");
+    pts.row_mut(corner.0).unwrap()[corner.1][0] += 1e-9;
+    let nudged = s.with_points(pts).unwrap();
+    let mut d = body.edit();
+    d.face_mut(ws[1]).unwrap().surface = Surface::Nurbs(Arc::new(nudged));
+    let moved = d.finish(&Document::default()).unwrap().0;
+    let refused = with_cx(|cx| edit_faces(&moved, &both(&moved), &limits, cx)).unwrap_err();
+    match refused {
+        LocalError::Unsupported(LocalCause::Net(NetUnsupported::CornerHeld { edge, faces })) => {
+            assert!(inner.contains(&edge), "{edge}");
+            let mut got = faces;
+            got.sort_unstable();
+            assert_eq!(got, [ws[0], ws[1]]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A crescent: a cubic arch over `(0, 0)` to `(4, 0)` rising 1.5 (control points at 2) and
+/// a lower one back rising 0.75 (at 1), extruded 2 up and capped; with its outer wall (the
+/// one reaching highest).
+fn crescent() -> (Brep, FaceId) {
+    let body = extruded(&[arch(0.0, 4.0, 2.0), arch(4.0, 0.0, 1.0)]);
+    let highest = |f: FaceId| {
+        nurbs_of(&body, f)
+            .points()
+            .points()
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let outer = walls(&body)
+        .into_iter()
+        .max_by(|&a, &b| highest(a).total_cmp(&highest(b)))
+        .unwrap();
+    (body, outer)
+}
+
+/// The pin's `a_rebuild_that_turns_a_solid_inside_out_is_refused`: the crescent's outer
+/// wall rebuilt straight across (one linear span along the arch) is its chord `y = 0`,
+/// within 3 of the arch (which rises 1.5), but the chord runs below the inner wall, which
+/// rises 0.75 above it: every edge still closes (the caps follow the chord in their
+/// planes), and the body turns inside out. The pin's edit refuses it by its own solid test;
+/// here an operation does not run the result contract (04 row 106): the edit is made and
+/// the contract the kernel's edge runs refuses it, the body no longer outward. Rebuilt as a
+/// quadratic on four spans it stays a solid, and the contract proves it.
+#[test]
+fn a_rebuild_that_turns_a_solid_inside_out_is_refused() {
+    let (body, outer) = crescent();
+    with_cx(|cx| contract(&body, cx, Contacts::Refused)).unwrap();
+    let limits = EditLimits {
+        tolerance: 3.0,
+        keep: None,
+    };
+    let flat = along_cubic(&body, outer, 1, 1);
+    let made = with_cx(|cx| edit_faces(&body, &[flat], &limits, cx)).unwrap();
+    let refused = with_cx(|cx| contract(&made.done.body, cx, Contacts::Refused)).unwrap_err();
+    assert!(matches!(refused, ContractError::Broken(_)), "{refused:?}");
+    let quadratic = along_cubic(&body, outer, 2, 4);
+    let made = with_cx(|cx| edit_faces(&body, &[quadratic], &limits, cx)).unwrap();
+    with_cx(|cx| contract(&made.done.body, cx, Contacts::Refused)).unwrap();
 }
