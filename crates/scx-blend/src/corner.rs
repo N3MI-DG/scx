@@ -832,12 +832,12 @@ pub fn classify(
                     .is_some(),
                 _ => false,
             };
-            // a crowded end whose sides are lines through the feet: the free cap (row BL14i)
+            // a crowded end whose sides are lines through the feet: the free cap (row BL14i),
+            // whatever the section (row PF5182): the pin's free cap is bounded by the end's
+            // rib, a chamfer's chord as a round's arc, so a chamfer ends flush there as a
+            // round does
             let free = || match blended {
-                [e] => {
-                    ball_round(plan, asks, *e)
-                        && matches!(crate::free_cap::free_cap(body, plan, v, *e), Ok(Some(_)))
-                }
+                [e] => matches!(crate::free_cap::free_cap(body, plan, v, *e), Ok(Some(_))),
                 _ => false,
             };
             // faces between two end faces, the end on one's plane, built or refused by that
