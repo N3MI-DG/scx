@@ -607,6 +607,21 @@ impl Rules for FieldRules<'_> {
             {
                 return Ok(Screen::Take(o));
             }
+            // A square within the coincidence whose feet reach past a side of the field
+            // side's extent, though not all of them ([`reaches_past_side`], row PF5311), is
+            // split while above the floor: its parts past that side are dropped as a whole
+            // square past it is (PF2419), and only the parts over the face are read as
+            // within the coincidence. A net running tangent to the field side's surface
+            // along a joint just past the face's box (rig 1207's corner fill, within 7e-7 of
+            // its round's cylinder along their smooth joint, against the round's strip beside
+            // its tube) is otherwise refused for points that are not the face's.
+            // perf: such squares are split down toward the floor where they stay astride a
+            // side, where they were refused at once.
+            if !self.at_floor(0.0, Some(&bbox))
+                && reaches_past_side(self.ns, self.fs, self.fe, &bbox, self.tol)
+            {
+                return Ok(Screen::Split(Some(bbox)));
+            }
             return Ok(Screen::Band(Some(bbox)));
         }
         Ok(Screen::Keep(Some(bbox)))
@@ -2189,6 +2204,39 @@ fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f6
         // An angle about the axis is no affine foot parameter: the side's half-plane bounds
         // it (PF5059, [`Surface::past_sector`]).
         .or_else(|| fs.past_sector(b, widen, fe, margin))
+}
+
+/// Whether some point of the box `b` of the net side `ns` may lie past a side of the field
+/// side `fs`'s extent `fe` by more than `margin`, as [`past_side`] reads the sides (its foot
+/// parameters and its sector's half-planes, each with the same widening): the box reaches
+/// past a side, so its parts may be dropped where the whole is not (row PF5311). A choice of
+/// where to split, never a proof; `false` where [`past_side`] reads no side.
+fn reaches_past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f64) -> bool {
+    let size = [b.min(), b.max()]
+        .iter()
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .fold(0.0, f64::max);
+    let Surface::Nurbs(n) = ns else {
+        return match ns {
+            Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_) => fs.reaches_past_sector(b, gamma(16) * size, fe, margin),
+            _ => false,
+        };
+    };
+    let widen = point_rounding(n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2, size);
+    let [u, v] = fs.foot_over(b, widen);
+    let reaches = |f: Option<Ivl>, lo: f64, hi: f64| {
+        f.is_some_and(|f| {
+            (Ivl::from(lo) - Ivl::from(f.lo)).hi > margin
+                || (Ivl::from(f.hi) - Ivl::from(hi)).hi > margin
+        })
+    };
+    reaches(u, fe.x_min(), fe.x_max())
+        || reaches(v, fe.y_min(), fe.y_max())
+        || fs.reaches_past_sector(b, widen, fe, margin)
 }
 
 /// Whether `p` lies past the apex of the cone `fs`, on its other nappe's side, by more than

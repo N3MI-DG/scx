@@ -47,6 +47,39 @@ impl Surface {
         over: &Extent2d,
         margin: f64,
     ) -> Option<u8> {
+        let (sides, bar) = self.sector_sides(b, widen, over, margin)?;
+        sides
+            .into_iter()
+            .find(|&(d, _)| d.hi < -bar)
+            .map(|(_, bit)| bit)
+    }
+
+    /// Whether some point within `widen` of `b` may lie past a side of `over`'s sector by
+    /// more than `margin` (row `PF5311`): the box reaches past a side's half-plane, where
+    /// [`Self::past_sector`] would read a part of it past that side, though not all of it.
+    /// For a kind and extent [`Self::past_sector`] reads (`false` elsewhere); a choice of
+    /// where to split, never a proof.
+    #[must_use]
+    pub fn reaches_past_sector(
+        &self,
+        b: &Extent3d,
+        widen: f64,
+        over: &Extent2d,
+        margin: f64,
+    ) -> bool {
+        self.sector_sides(b, widen, over, margin)
+            .is_some_and(|(sides, bar)| sides.iter().any(|(d, _)| d.lo < -bar))
+    }
+
+    /// Each side's half-plane offset of `b` (widened by `widen`) with its bit, and the bar
+    /// past which a point is farther than `margin` from the face ([`Self::past_sector`]).
+    fn sector_sides(
+        &self,
+        b: &Extent3d,
+        widen: f64,
+        over: &Extent2d,
+        margin: f64,
+    ) -> Option<([(Ivl, u8); 2], f64)> {
         let (axes, arcs) = self.sector_axes(over)?;
         let period = self.domain().u.period()?;
         let (u0, u1) = (over.x_min(), over.x_max());
@@ -77,10 +110,10 @@ impl Surface {
         .sum::<f64>();
         let slack = gamma(16) * 2.0 * reach + gamma(4) * margin;
         let bar = (Ivl::from(margin) + Ivl::from(slack)).hi;
-        [(n0, 1), (n1, 2)]
-            .into_iter()
-            .find(|&(n, _)| dot_over(b, widen, o, n).hi < -bar)
-            .map(|(_, bit)| bit)
+        Some((
+            [(n0, 1), (n1, 2)].map(|(n, bit)| (dot_over(b, widen, o, n), bit)),
+            bar,
+        ))
     }
 
     /// The axes and the angle's arcs of a kind [`Self::past_sector`] reads over `over`, where
