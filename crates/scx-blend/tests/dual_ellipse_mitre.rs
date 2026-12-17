@@ -32,6 +32,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -693,16 +694,59 @@ fn the_turned_lobe_round_closed_form_holds() {
     }
 }
 
+/// The least radius of curvature of `b`'s NURBS edges on the floor (`z = 0`) over their
+/// knot spans that start within `near` of `tip` in the plane, read at 16 points across each
+/// such span; `None` where no floor edge comes that close.
+fn floor_radius_near(b: &Brep, tip: Point2, near: f64) -> Option<f64> {
+    let mut least: Option<f64> = None;
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let scx_curve::Curve::Nurbs(c) = curve else {
+            continue;
+        };
+        let at = |s: f64| c.derivs::<3>(s, scx_nurbs::Approach::Above).unwrap();
+        let mut knots: Vec<f64> = c
+            .knots()
+            .iter()
+            .copied()
+            .filter(|k| (interval.min()..=interval.max()).contains(k))
+            .collect();
+        knots.dedup();
+        for w in knots.windows(2) {
+            let [p, ..] = at(w[0]);
+            if p[2].abs() > 1e-9 || fmath::hypot(p[0] - tip.x, p[1] - tip.y) > near {
+                continue;
+            }
+            for j in 0..=16_u32 {
+                let [_, d1, d2] = at(w[0] + (w[1] - w[0]) * f64::from(j) / 16.0);
+                let v = |d: [f64; 3]| Vec3::new(d[0], d[1], d[2]);
+                let (d1, d2) = (v(d1), v(d2));
+                let r = fmath::powi(d1.length(), 3) / d1.cross(d2).length();
+                least = Some(least.map_or(r, |l| l.min(r)));
+            }
+        }
+    }
+    least
+}
+
 /// A hundredth under the walls' tightest radius the turned lobe's bottom loop rounds under
-/// Sample to its closed form (row PF5260, SolidCraft's `dual_ellipses` M2 at r 9.99): the
-/// rail at `e1`'s tip, on a centre spine, stands 2.6e-5 off the wall, which its edge now
-/// records certified (the pin's knot-span samples read 1.97e-5 and the check found
-/// `EdgeOffFace`), and the wall rail's pcurve gap read at the stations carries the pin's
-/// gain (it read the enclosure's lower end and was left `PcurveOffEdge` undecided). Left
-/// as in the crossed ellipses: the bottom face's rail at the tip (row PF5247) and one face
-/// pair undecided (row PF5248). Prove refuses it (`BL16`, a rail leaving its face early).
+/// Sample to its closed form (rows PF5260, PF5247; SolidCraft's `dual_ellipses` M2 at r
+/// 9.99). The round's rail on the floor at `e1`'s tip `(0, -30.01)` (its link mitred at both
+/// ends, run on the centre curve) is `e1`'s inner parallel curve at 9.99, of radius `rho -
+/// 9.99 >= 10 - 9.99 = 0.01`, least at the tip; it reads within a factor 2 of that (6.2e-3 at
+/// its least, at a knot's end; the pin's reads 1.04e-2) and the Full check finds nothing. Before row PF5247 the sampled net's
+/// span ends took their derivative over a step that spanned the rail's turn there, and the
+/// row bent between its knots to a radius of 3.8e-4, which the check found (`TrimShape`,
+/// `CurveShape`). The rail at the wall's other tip `(0, 30.01)`, on the edge's own spine,
+/// reads the same way. The rail at the tip stands 2.6e-5 off the wall, which its edge
+/// records certified (row PF5260; the check found `EdgeOffFace`), and the wall rail's pcurve
+/// gap read at the stations carries the pin's gain (it was left `PcurveOffEdge` undecided).
+/// Left: one face pair undecided (row PF5248). Prove refuses it (`BL16`, a rail leaving its
+/// face early).
 #[test]
-fn turned_lobe_round_at_9_99_records_its_rails() {
+fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
     let body = turned_lobe();
     let ask = BlendAsk {
         edges: bottom_edges(&body),
@@ -719,7 +763,19 @@ fn turned_lobe_round_at_9_99_records_its_rails() {
         "{got}, not {want} within {reach}"
     );
     let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-    only_tip_shapes_left(&report, &format!("{report:?}"));
+    assert!(report.list.is_empty(), "{report:?}");
+    for u in &report.undecided {
+        assert!(matches!(u, Undecided::SsiRefused { .. }), "{report:?}");
+    }
+    let (r, truth) = (9.99, SEMI_Y - 9.99);
+    let least_true = SEMI_X * SEMI_X / SEMI_Y - r;
+    for y in [-truth, truth] {
+        let least = floor_radius_near(&b, Point2::new(0.0, y), 0.05).unwrap();
+        assert!(
+            least >= 0.5 * least_true && least.is_finite(),
+            "tip (0, {y}): least radius {least}, true {least_true}"
+        );
+    }
 }
 
 /// One ellipse (A: semi-axes 20 along x and 40 along y, tightest wall radius 10 at its two
