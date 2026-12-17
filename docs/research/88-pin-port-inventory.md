@@ -136894,3 +136894,11 @@ The PR made `tangent::smooth_joints` leave a joint alone where a connector cut o
   the pin's recorded volume).
 - sampled: none. retries: none. slow-downs: `closed_section` reads two more surfaces' kinds for the axis (no geometry
   beyond the sphere's centre); not measured separately. pin-shape: none. forgone: none. splits: none.
+## KS-40 coincident Form walls (area-coincident-wall-1, 12-17): covered
+
+SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the cut branch of `replace_matched_face` when `replacement_contacts` finds skin faces on base walls) is app-adapter code, not solidcore: it rebuilds each contact skin face on its wall's plane, differences the wall sheet by it in 2D (SMLib `boolean2d`), drops the contact faces and sews. It exists to keep SMLib's 3D intersector off walls that coincide over whole regions. scx needs no new entry point: the skin and the opening's face sew into the cutter (`scx-stitch`, which the SolidCraft adapter already reaches), and `scx_boolean::boolean(base, cutter, Subtract)` decides the coincident regions itself, plane-plane and spline-in-plane alike. `scx_forms::surface_replace::replacement_contacts` (whole, Forms slice 5) still qualifies the input. The wiring (cutter, subtract, history over `[base, skin]`) is the adapter's: coord/swap-time-solidcraft.md "KS-40".
+
+- `surface_replace/coincident.rs::cut` -> replaced by `scx_stitch` + `scx_boolean::boolean` (Subtract), composed by the adapter.
+- `coincident.rs::contact_on_wall` -> not needed: scx's boolean reads a spline face lying in a wall's plane against the plane without a representation change.
+- `coincident.rs::difference`, `sewn` -> not needed (SMLib 2D boolean and batched sewing: the single 3D boolean replaces both).
+- Tests (scx-local `tests/sc_b11_matched_face.rs`, in program `all`): `a_frustum_standing_on_the_floor_cuts_a_hole_in_it` (the pin's display_plan frustum: 10/3, the floor holed, two loops), `a_form_cutter_with_spline_walls_in_the_wall_planes_conserves_volume` (the pin's forms_prototype matched cut, kernel half: four bilinear spline walls in the box's wall planes and a bicubic floor sagging 1/2; cut 7/2, cut + cutter = 8 exactly, six faces). The existing half-height box case (4, six faces) covers the regularization_protection cut. None removed.

@@ -218,12 +218,11 @@ fn a_rim_round_into_an_elliptic_boss_touching_the_rim_takes_the_round_outside_it
 }
 
 /// [`a_rim_round_into_an_elliptic_boss_touching_the_rim_takes_the_round_outside_its_wall`]'s
-/// body under the full check, as the pin's test asks.
+/// body under the full check, as the pin's test asks. The round's face passes the touch twice
+/// (between the wall's two halves), and the wall's quarter is tangent to it there: the corner's
+/// ball is proved on the pass the two share an edge on, the other pass's sector clear of the
+/// quarter's (row `PF5356`, `scx-check` `corner` module doc, "A face passing twice").
 #[test]
-#[ignore = "row to come (PF5330 split): built, volume to 3e-12 of the integral, but the full \
-          check leaves the round's face and the wall's quarter undecided (FacesCross, \
-          AtAllowance) at the touch, where the two are tangent: a traced piece 1e-6 from \
-          their shared vertex claims 1.1e-4"]
 fn a_rim_round_into_an_elliptic_boss_touching_the_rim_dies_out_at_the_touch() {
     sound("elliptic", &elliptic_round());
 }

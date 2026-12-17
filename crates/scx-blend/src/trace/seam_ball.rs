@@ -578,12 +578,13 @@ pub(super) type SeamBallEnd = (Point3, Vec3, SeamCross);
 /// or the edge's point there), with the rail's crossing of the seam there ([`SeamCross`]);
 /// `None` at every other end, which keeps the edge's plane.
 ///
-/// Two cylinders' meeting is bounded (row PF5143) only for a `sampled` trace: the certified
-/// march from such a seam ball runs on over the round's still tail (the ball barely moving
-/// along the wall), and its net there, bisected to the floor, has spans whose wall rail moves
-/// under the curve check's pole zone (`InnerPoles` on `issue_851`'s knife at 1.99 and on
-/// `still_ball`'s hollow front at 1.99). A certified trace keeps the edge's plane there, as
-/// before PF5143.
+/// Two cylinders' meeting is bounded (row PF5143) only for a `sampled` trace that the caller
+/// samples (`Proofs::Sample`, row PF5355): the certified march from such a seam ball runs on
+/// over the round's still tail (the ball barely moving along the wall), and its net there,
+/// bisected to the floor, has spans whose wall rail moves under the curve check's pole zone
+/// (`InnerPoles` on `issue_851`'s knife at 1.99 and on `still_ball`'s hollow front at 1.99). A
+/// certified trace, and a Prove run sampled for its own reason (a seam unrolled), keeps the
+/// edge's plane there, as before PF5143.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ends(
     body: &Brep,

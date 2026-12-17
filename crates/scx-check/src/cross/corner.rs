@@ -307,6 +307,23 @@
 //! counter-clockwise about `n` where `S_u x S_v` points along `n` and clockwise otherwise,
 //! the two cones included.
 //!
+//! **A face passing twice** (row `PF5356`: a rim round dying out where an elliptic boss's wall
+//! touches the rim). A face may touch itself at `V`: the round's torus, cut off on both sides
+//! of the touch by the wall's two halves carried on through the disc, comes to `V` from both
+//! sides. Its loop passes `V` twice, plainly ([`passes`]): in along one half's joint and out
+//! along one arc of the rim circle, and in along the other arc and out along the other
+//! half's joint. The face within the ball lies in the two passes' sectors,
+//! each read as above (each pass has the face on its left, and each of its four edges leaves
+//! the ball once). The ball is proved on one pass of each face (the first two sharing an
+//! edge, else each face's first) as for a face passing once, its gap piece read on that pass
+//! ([`jump_of`]), and only where every other pass's sector shares no bin with the other
+//! face's whole sector (all its passes): no point of both faces past the inner disc then lies
+//! in another pass's sector, so the points the proof must hold are the main passes' alone.
+//! Where another pass's sector meets the other face's, the corner is open as before. Without
+//! it the torus against the wall's quarter left no ball, and a traced piece of their joint
+//! `2e-8` from `V`, claiming `1.1e-4` where the two are tangent, held the pair at the
+//! allowance.
+//!
 //! **A pass-through vertex** (row `PF2890`). A joint's curve may be split at vertices that
 //! are no corner of it: a closed spring edge cut where the round's seam meets it and again
 //! where the wall's does, each face passing each cut from one piece of the curve onto the
@@ -528,6 +545,13 @@ impl Dirs {
             }
         }
         out
+    }
+
+    /// Sets every bin `other` holds.
+    fn join(&mut self, other: &Self) {
+        for (x, y) in self.0.iter_mut().zip(&other.0) {
+            *x |= *y;
+        }
     }
 
     fn meets(&self, a: &Self, b: &Self) -> bool {
@@ -2174,7 +2198,16 @@ const FAR_SHARE: f64 = 0.9;
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
 /// (module doc).
 fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
-    let (w, u) = pass_uses(f, vertex)?;
+    passage_of(pass_uses(f, vertex)?, vertex, v, r)
+}
+
+/// The passage of one pass `(w, u)` (its out use and in use, [`passes`]) through `vertex`.
+fn passage_of(
+    (w, u): (scx_brep::Use<'_>, scx_brep::Use<'_>),
+    vertex: VertexId,
+    v: Point3,
+    r: f64,
+) -> Option<Passage> {
     let mut edges = [(Vec::new(), 0.0), (Vec::new(), 0.0)];
     let mut ends = [v; 2];
     let ids = [w.edge().id(), u.edge().id()];
@@ -2302,8 +2335,21 @@ fn through<'a>(e: Edge<'a>, vertex: VertexId) -> Option<Edge<'a>> {
 /// passing it twice, in along a use and out along the seam, then back in along the seam's
 /// other use and out along another, the in use of the one pass and the out use of the other:
 /// the seam is no boundary of the face's points, which lie either side of it as one sector.
-/// `None` where the face passes the vertex otherwise.
-fn pass_uses<'a>(f: Face<'a>, vertex: VertexId) -> Option<(scx_brep::Use<'a>, scx_brep::Use<'a>)> {
+/// `None` where the face passes the vertex otherwise ([`passes`]: twice, plainly).
+fn pass_uses(f: Face<'_>, vertex: VertexId) -> Option<(scx_brep::Use<'_>, scx_brep::Use<'_>)> {
+    match passes(f, vertex)?.as_slice() {
+        [p] => Some(*p),
+        _ => None,
+    }
+}
+
+/// Every pass of face `f` through `vertex`, each its out use and in use: [`pass_uses`]'s one
+/// pass, or where the face touches itself at the vertex, its two plain passes, neither use a
+/// seam (module doc, "A face passing twice", row `PF5356`). `None` where it passes otherwise.
+fn passes<'a>(
+    f: Face<'a>,
+    vertex: VertexId,
+) -> Option<Vec<(scx_brep::Use<'a>, scx_brep::Use<'a>)>> {
     let mut passes = Vec::new();
     for l in f.loops() {
         for u in l.uses().filter(|u| !collapsed(u.edge().shape())) {
@@ -2317,8 +2363,10 @@ fn pass_uses<'a>(f: Face<'a>, vertex: VertexId) -> Option<(scx_brep::Use<'a>, sc
         }
     }
     let is_seam = |x: scx_brep::Use<'a>| super::seam(x.edge(), f);
+    if !passes.is_empty() && passes.iter().all(|&(w, u)| !is_seam(w) && !is_seam(u)) {
+        return Some(passes);
+    }
     match passes.as_slice() {
-        [(w, u)] if !is_seam(*w) && !is_seam(*u) => Some((*w, *u)),
         [(w1, u1), (w2, u2)] => {
             // Pass 1 leaves along the seam and pass 2 comes back along it, or the other way.
             let crossing =
@@ -2331,7 +2379,9 @@ fn pass_uses<'a>(f: Face<'a>, vertex: VertexId) -> Option<(scx_brep::Use<'a>, sc
                         && !is_seam(w2))
                     .then_some((w2, u1))
                 };
-            crossing((*w1, *u1), (*w2, *u2)).or_else(|| crossing((*w2, *u2), (*w1, *u1)))
+            crossing((*w1, *u1), (*w2, *u2))
+                .or_else(|| crossing((*w2, *u2), (*w1, *u1)))
+                .map(|p| vec![p])
         }
         _ => None,
     }
@@ -2818,7 +2868,7 @@ struct Unenclosed;
 /// parameters: `Ok(None)` where the loop closes there in uv (or the pass crosses a collapsed
 /// edge, a pole's own side), [`Unenclosed`] where the piece's partials are not enclosed.
 fn jump(f: Face<'_>, s: &Surface, vertex: VertexId, v: Point3) -> Result<Option<Jump>, Unenclosed> {
-    let Some((u, w)) = f
+    let Some((u, _)) = f
         .loops()
         .flat_map(scx_brep::Loop::uses)
         .filter(|u| !collapsed(u.edge().shape()))
@@ -2827,6 +2877,18 @@ fn jump(f: Face<'_>, s: &Surface, vertex: VertexId, v: Point3) -> Result<Option<
     else {
         return Ok(None);
     };
+    jump_of(s, u, vertex, v)
+}
+
+/// [`jump`] of the pass whose in use is `u`: the gap piece between `u`'s end and the start
+/// of the use after it.
+fn jump_of(
+    s: &Surface,
+    u: scx_brep::Use<'_>,
+    vertex: VertexId,
+    v: Point3,
+) -> Result<Option<Jump>, Unenclosed> {
+    let w = u.next();
     if collapsed(w.edge().shape()) {
         return Ok(None);
     }
@@ -3020,12 +3082,41 @@ pub(super) fn local(
     let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;
     };
-    // Each face's gap piece at the vertex, on the face's own parameters (module doc, "Each
-    // edge from its own end").
-    let (Ok(ja), Ok(jb)) = (jump(a, sa, vertex, at.v), jump(b, sb, vertex, at.v)) else {
+    // Each face's passes through the vertex: one, or two where the face touches itself there
+    // (module doc, "A face passing twice").
+    let (Some(ways_a), Some(ways_b)) = (passes(a, vertex), passes(b, vertex)) else {
         return Local::Open;
     };
-    let jumps = [ja, jb];
+    // The pass of each face the ball is proved on: the first two sharing an edge, else each
+    // face's first. Another pass is read only to show its sector clear of the other face's.
+    let ids = |(w, u): &(scx_brep::Use<'_>, scx_brep::Use<'_>)| [w.edge().id(), u.edge().id()];
+    let mains = (0..ways_a.len())
+        .flat_map(|i| (0..ways_b.len()).map(move |j| (i, j)))
+        .find(|&(i, j)| match (ways_a.get(i), ways_b.get(j)) {
+            (Some(x), Some(y)) => ids(x).iter().any(|e| ids(y).contains(e)),
+            _ => false,
+        });
+    let (ia, ib): (usize, usize) = mains.unwrap_or_default();
+    // Each pass's gap piece at the vertex, on the face's own parameters (module doc, "Each
+    // edge from its own end"); a face passing once reads its loop's first, as before.
+    let jumps_of = |f: Face<'_>,
+                    s: &Surface,
+                    ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)]|
+     -> Result<Vec<Option<Jump>>, Unenclosed> {
+        if let [_] = ways {
+            return Ok(vec![jump(f, s, vertex, at.v)?]);
+        }
+        ways.iter()
+            .map(|&(_, u)| jump_of(s, u, vertex, at.v))
+            .collect()
+    };
+    let (Ok(jas), Ok(jbs)) = (jumps_of(a, sa, &ways_a), jumps_of(b, sb, &ways_b)) else {
+        return Local::Open;
+    };
+    let jumps = [
+        jas.get(ia).copied().flatten(),
+        jbs.get(ib).copied().flatten(),
+    ];
     let [sa, sb] = at.surfaces([sa, sb]);
     let At {
         v,
@@ -3096,7 +3187,25 @@ pub(super) fn local(
     if r.is_nan() || r <= room {
         return Local::Open;
     }
-    let (Some(pa), Some(pb)) = (passage(a, vertex, v, r), passage(b, vertex, v, r)) else {
+    let main = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)], i: usize| {
+        ways.get(i).and_then(|&p| passage_of(p, vertex, v, r))
+    };
+    let (Some(pa), Some(pb)) = (main(&ways_a, ia), main(&ways_b, ib)) else {
+        return Local::Open;
+    };
+    // Each face's other passes, each with its gap piece (module doc, "A face passing twice").
+    let others = |ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)],
+                  js: &[Option<Jump>],
+                  i: usize|
+     -> Option<Vec<(Passage, Option<Jump>)>> {
+        ways.iter()
+            .zip(js)
+            .enumerate()
+            .filter(|&(k, _)| k != i)
+            .map(|(_, (&p, &j))| Some((passage_of(p, vertex, v, r)?, j)))
+            .collect()
+    };
+    let (Some(xa), Some(xb)) = (others(&ways_a, &jas, ia), others(&ways_b, &jbs, ib)) else {
         return Local::Open;
     };
     let (ie1, ie2) = (iv(e1), iv(e2));
@@ -3275,11 +3384,34 @@ pub(super) fn local(
     };
     // Each face's arcs from the vertex for points at least `inner` from it (each edge from
     // its own end, module doc), and its sector between them.
+    // A face passing twice (module doc, "A face passing twice"): only where each other pass's
+    // sector shares no bin with the other face's whole sector, the main passes' arcs.
+    // perf: two more arcs and sectors a face passing twice, at its vertices only.
     let arcs = |inner: f64| -> Option<[[(f64, f64); 2]; 2]> {
-        Some([
+        let main_arcs = [
             passage_arcs(&pa, jumps[0].as_ref(), v, inner, [ie1, ie2])?,
             passage_arcs(&pb, jumps[1].as_ref(), v, inner, [ie1, ie2])?,
-        ])
+        ];
+        if xa.is_empty() && xb.is_empty() {
+            return Some(main_arcs);
+        }
+        let mut whole = [sector(main_arcs[0], ccw[0])?, sector(main_arcs[1], ccw[1])?];
+        let mut extra = [Vec::new(), Vec::new()];
+        for (k, xs) in [&xa, &xb].into_iter().enumerate() {
+            for (p, j) in xs {
+                let arcs = passage_arcs(p, j.as_ref(), v, inner, [ie1, ie2])?;
+                let sec = sector(arcs, *ccw.get(k)?)?;
+                whole.get_mut(k)?.join(&sec);
+                extra.get_mut(k)?.push(sec);
+            }
+        }
+        for (k, xs) in extra.iter().enumerate() {
+            let other = whole.get(1 - k)?;
+            if xs.iter().any(|x| x.meets(other, other)) {
+                return None;
+            }
+        }
+        Some(main_arcs)
     };
     let sectors = |arcs: &[[(f64, f64); 2]; 2]| -> Option<[Dirs; 2]> {
         Some([sector(arcs[0], ccw[0])?, sector(arcs[1], ccw[1])?])
