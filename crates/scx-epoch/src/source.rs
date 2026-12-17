@@ -82,7 +82,8 @@ pub const FILES: &[&str] = &[
 ];
 
 /// What the build script watches: each of [`FILES`], and each kernel crate's manifest, its
-/// `src/` and its build script.
+/// `src/` and its build script where it has one. Every path exists: cargo reruns a build
+/// script on every build while a watched path is missing.
 #[must_use]
 pub fn watched(root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = FILES.iter().map(|f| root.join(f)).collect();
@@ -90,7 +91,12 @@ pub fn watched(root: &Path) -> Vec<PathBuf> {
         let dir = root.join("crates").join(c);
         out.push(dir.join("Cargo.toml"));
         out.push(dir.join("src"));
-        out.push(dir.join("build.rs"));
+        // Only a build script that is there: cargo reruns a build script on every build
+        // while a path it watches is missing, and most kernel crates have none.
+        let build = dir.join("build.rs");
+        if build.is_file() {
+            out.push(build);
+        }
     }
     out
 }
