@@ -135470,6 +135470,146 @@ adapter); D58 was asked on that premise, so the pairs now differ from the pin on
 - sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
   routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
   polyhedron and a Boolean union (not measured against the pin, which refuses).
+
+## PF5203 as built (12-17, area-g2-cut-1): a round's rail ending on a G2 round's tangent seam run on as itself
+
+- Case (user case `two_pillars`): a block with a pillar, the pillar's inner vertical edges rounded
+  G2 (equal-area) of setback r, then the bridge's front top edge rounded r3. The round's front rail
+  (y 0, z 20 - r3) meets the G2 round only at the round's tangent seam with the front face, below
+  the seam's lower vertex (z 20). On main (fc2b9d2ff2) scx refused most of the mirror (M) and the
+  two-pillar bridge (U) and A at r 9.99 with `RunOut` ("the rail along the edge that runs out does
+  not cross its support's edge on the end face", BL35); the row's earlier "procedural surface"
+  message no longer appears on this main.
+- Cause: the seam is the G2 net's iso line, a straight rational cubic NURBS whose domain runs on
+  past the edge's interval (z -7..60 for an edge z 20..40). `runout::crossing` found the rail's
+  crossing of the seam's curve, but a NURBS foot at (or past) the vertex end was read as the
+  clamped end of a bounded curve and sent to `beyond` -> `past_vertex`, which looks for the rail's
+  crossing of the end surface continued; the rail only touches that surface (the seam is a tangent
+  seam), so no crossing was found. Whether the scan's foot landed inside the interval decided the
+  direction dependence.
+- Change (`runout.rs`, `seam_run_on`): at a tangent seam (`tangent_seam`, the existing test, RD18's
+  owing) whose NURBS curve runs on past the vertex end in its own domain, the rail's crossing is
+  read on that run-on, as a line seam's is read on its line: within the reach it is the crossing
+  (on the edge's extension past the vertex, not past the face). The rib from that tangent end is the
+  existing `from_tangent_end` route. Decided from the geometry, before `beyond`: no retry.
+- Pin route: `fillet_corner/topology.rs` (nx1 end at a tangent side edge): "the rail's end is the
+  tangent end, where the rail crosses the seam T ... found by the solver's rail/edge crossing
+  (`RailEdgeuseIntersect`, which follows T on as itself past the vertex)". Mapping:
+  `fillet_corner/topology.rs` nx1 tangent side edge rail end -> `scx_blend::runout::crossing_owing`
+  + `seam_run_on` (whole for NURBS seams continued in their own domain; PF1602's `seam_continued`
+  covers lines, circles and NURBS arcs).
+- Results (scx, debug build; pin 0c0da31e54): A, M and U build at every r 5, 8, 9, 9.99 and r3 0.5,
+  1, 2, 3; V(M) = V(A) to 1e-9, V(U) = 2 V(A) to 1e-8; the pin's volume wherever it builds (21 of
+  the 40 A/M cells at r3 0.5-5; U at r3 0.5 and 1, and r 8 r3 2). r 9 r3 2: A = M = 23282.182309 (pin: M only),
+  U 46564.364617 (pin refuses). r3 3: r 5 23741.487791, r 8 23402.350662, r 9 23254.926258, r 9.99
+  23092.049874 (pin refuses all; docs/12 `round-ending-on-g2-round-refused-one-way`).
+- Still refused: r3 5 at r 8-9.99 both ways and at r 5 in A ("the overflow is not built: a rail does
+  not end on the end face at the vertex", BL16); M at r 5 r3 5 builds (23666.186112). That r = r3
+  case puts the top rail on the round's foot at the pillar face, and the split by direction is
+  main's, not this slice's. The pin refuses every r3 5 case.
+- Check: Full finds no failure on every case; on M (r 5, 9) and U (r 5, 9, 9.99 r3 0.5) one pair
+  stays undecided, `LoopsCross` on the top face where the G2 round's foot meets the face's straight
+  back edge with curvature contact (work exhausted). The rounded block has it before the r3 round
+  (A's is at the front seam, which the r3 round removes), so it is the G2 rounds' check gap, not
+  this cut's.
+- PF5189 recheck (G2 R1 r6 body): the apex round r 0.5 and chamfer d 1.5 now refuse "the overflow
+  is not built: the chain is concave" (crease `lip`), no longer `e46`; G1 R1 builds both (9977.296515,
+  9972.556940). Not this cut: the concave overflow's end solid over a G2 R1 is not the slab cap
+  (PF5188 takes a cylinder R1).
+- Test: `two_pillars` (A and M at r 9 r3 2; U at r 9 r3 2; ten sizes both ways). Plain values,
+  closed-form bracket, mirror and doubling identities, the pin's volume where it builds.
+- sampled: none new (the tangent end's rib is `from_tangent_end`'s, already owing RibTangentEnd).
+  retries: none (the run-on is read before `beyond`, from the geometry). slow-downs: one more curve
+  inversion over the seam's run-on at a NURBS tangent seam's run-out end; not measured.
+## PF5198 as built (2026-12-17)
+
+A round of the bottom face of two crossed extruded ellipses (A 20 x 40 high 40, B 40 x 20 high 20, joined) met at its four reflex corners in a section mitre (two circle-section rounds of one radius on the bottom plane, the pin's `section_mitre_curve`, #23151). From 9.9 up (the walls' tightest radius is 10, at the tips) the mitre was refused "not proved": the rib's stations agreed to 4e-10, but its pcurve on B's round jumped. The round's net had been continued past its ends and rails (`beyond`, `widen`) before the route was chosen, and near a wall's tightest radius the continued end piece runs wild, so the continued net's control box was millions of mm across, the certified foot only good to a relative gap of that size (about 5e-6 mm), and a point near the rails' crossing found a foot on the runaway piece instead of on the round. The same continuation failed outright at 9.99 on quarter walls ("the face of the edge is not a net"). The pin holds its section mitre's trims in each round's own domain (`held_in_domain`) and continues nothing; `turn::net_mitre` now chooses the route (`section_pair`) first and reads a section pair on the two rounds' own nets, continuing the nets only for the intersector routes (leaning and other pairs, unchanged).
+
+Volumes (the union of the two ellipses' inner parallel regions at `d(z) = r - sqrt(r^2 - (r - z)^2)`, integrated; the pin to its printed 1e-3): r 9 117098.6617, 9.6 116559.2868, 9.7 116466.2795, 9.9 116277.6125, 9.99 116191.5612. scx builds all, both modes, joined or quarter walls, within 1.1e-3 (Sample) and 6e-4 (Prove). Over 10 every case now names the size that builds (9.99, row PF5199): the fit is built to be named and the mitres built at it.
+
+- tests: scx-blend `dual_ellipse_mitre` (minimal test M2 from plain values; 6 tests): closed form against the base volume and the pin's figures; r 9, 9.6, 9.9 Full clean at the closed form; r 9.99 at the closed form (not yet Full clean, below); r 10 refused naming a fit in (9.98, 10) and an edge through a tip.
+- Open: at 9.99 the wall rails of runs that pass a tip inside them (not at a seam) stand off their wall up to 1.6% past the bound recorded for them (Prove 7.12e-4 against 7.00e-4; Sample's station-read bound likewise), and their edges past the zone: a rail cause apart from the mitre; a single ellipse's closed run is clean at 9.99.
+- retries: none. slow-downs: not measured; the section pair no longer continues two nets (less work). sampled: none. pin-shape: none. forgone: none. splits: none. solidcore bugs: none.
+
+
+## PF5177 design (12-17, area-setback-corner-1): setback corner where 3+ selected rounds meet across sharp edges; ruling needed
+
+Case: three_square, the saddle vertex P=(25,25,20) with all three concave edges (V, Y, X) rounded at r and the three convex
+edges between them (Ax, Cy, Bz) left sharp. The pin refuses it (CornerUnsupported: its classify_setback takes only corners
+where every edge is blended). scx main refuses it in `setback::hole` (the turn hole took one sharp edge only).
+
+Rule (one rule for every vertex kind, in `setback::hole`): walk the rounds round the vertex. Between two rounds either they
+share a face (a parabola spring, as today) or exactly one sharp edge lies between them (a crease spring, BL14f). The walk must
+close and cross each sharp edge once; else SharpEdge. A turn (1 sharp edge) is the case k=1 of this walk, so it keeps its order.
+
+Setback distance: the existing default, max(1.5r, least + r/4) on each round, and the same rule for the point C* on each
+sharp edge (least = 0 here, so 1.5r everywhere). Reason: 1.5r keeps the fill rim outside the region where the rounds'
+rails cross (each rail meets its sharp edge at K, a distance r from P), with r/2 margin for the spring; least + r/4 keeps it past
+any face-face contact. It is the value BL14f and PF1297 already use, so no new constant.
+
+Patch kind: one n_sided_tangent patch (bicubically blended Coons sub-faces round a centre). Sides are the rounds' sections and
+the springs. G1 across patch boundaries: each section side has the round as its tangent neighbour; each spring side has its
+face (a Plane neighbour). Inside the patch the Coons sub-faces are G1 by construction where each side is smooth at its middle.
+
+The open choice is the crease spring, and it cannot be both G1 and free of singular points:
+- (a) cusp: each crease spring is two quadratic sides, P..K..C* on one face and C*..K'..Q on the other, so the patch is
+  3 sections + 6 halves = 9 sides, each half with its own face as Plane neighbour. Sampled G1 0.000 deg on all 27 fill edges.
+  The sharp edge fades out at C*: the patch is tangent to both faces there, which a regular surface cannot be, so each C* is a
+  degenerate (flat) corner. Full check: 3 `SurfaceFlaw FlatCorner` (Sampled, owed SurfaceHealth), the same rule as the pin's
+  AssertValid. 24 faces / 60 edges / 38 vertices.
+- (b) crease: BL14f as today, one B-spline side P, inner, C*, inner, Q with inner halfway to K and the mitre plane as neighbour.
+  The sharp edge carries on as a crease into the patch: 87 deg at C*, fading to 1.6 deg at the centre; the fill is 3.0-8.3 deg off
+  its faces along the springs. Full clean. 21 faces / 51 edges / 32 vertices.
+- (c) refuse, as today.
+
+Volumes (V0 = 50000; the rounds' straight part is (1 - pi/4) r^2 (70 - 4.5 r); the corner term scales as r^3 because every point
+of the construction is P + r * (fixed vector)), checked at r = 1, 2, 3 to 9 digits:
+- (a) 50014.798043471 / 50058.295833521 / 50129.148859604, corner 0.741623174 r^3
+- (b) 50014.899353124 / 50059.106310745 / 50131.884220235, corner 0.842932827 r^3
+- exact rolling ball (PF5190, later option): 50060.0765 at r=2, corner -0.0015 r^3.
+
+Envelope: both designs dip inside the extended round's column near P, by 0.173 r (a) and 0.137 r (b). The deepest point
+is near the centre, where the three columns overlap. I have not shown that "never inside the rounds' envelope" holds, so
+the tests do not claim it.
+
+Also open: "3+ selected rounds meet -> Setback by default" read literally also covers box corners (three convex rounds), where the
+pin and scx build the sphere today. That would be a large parity change; I read it as corners the pin refuses.
+
+Prototype: branch area-setback-corner-1 carries (a) in `setback.rs` (walk + cusp), `fill.rs` (`spring_sides`, patch-side map)
+and `insert.rs` (spring rim halves), with probe tests in `tests/setback_saddle.rs`. Not CI-run: it moves BL14f turn
+tests (turn_setback.rs asserts 4 fill faces and the halfway inner points) and Full is not clean, pending the ruling.
+Picture: coord/pictures/PF5177/setback-options.png.
+
+## PF5177 as built (12-17, area-setback-corner-2): the smooth setback corner across sharp edges (D61, option (a))
+
+Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (area-setback-corner-1's walk and cusp springs).
+
+- Rule (one for every vertex kind, `setback::turn_hole`): walk the rounds round the vertex; between two rounds they share a
+  face (a parabola spring) or one sharp edge lies between them, crossed once. Each round stops at max(1.5 r, least + r/4);
+  each sharp edge ends at its point C* at the same default (an asked setback above its least is honoured). The spring across a
+  sharp edge is two quadratic halves P..K..C* and C*..K'..Q, each on its own face, its inner point K where its rail's line
+  meets the edge, so both are tangent to the edge at C* (a cusp): the fill takes each half as a side of its own, tangent to its
+  own face, and the sharp edge fades out to a point. This replaces BL14f's crease (inner points halfway to K, a G0 fill)
+  at a turn and at the crowded corner (PF1297) too: one behaviour for the operation.
+- Check (`scx-check` `health::fades_out`): at C* the fill is tangent to both of the edge's faces, so its surface has no normal
+  there (`SurfaceFlaw FlatCorner`, the pin's AssertValid test 1). The finding is dropped only where the flat corner is a vertex
+  of the face with exactly three edges (the face's two and a sharp edge not on it), the face's two edges on the sharp edge's
+  two faces, one each, and all three leaving the vertex along one line (the face's two the same way, the sharp edge the
+  other), by the flat-corner test's own half degree (`partials_flat`). Any other flat corner keeps its finding
+  (`surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`).
+- three_square, V + Y + X at r = 1, 2, 3: 24 faces / 60 edges / 38 vertices; V = 50000 + (1 - pi/4) r^2 (70 - 4.5 r) +
+  0.741623174 r^3 = 50014.798043 / 50058.295834 / 50129.148860 (to 1e-6); Full clean; G1 sampled across every fill edge;
+  the three flat corners exactly at the C*s. The pin refuses (docs/12 `setback-corner-sharp-edges-refused`).
+- Turn (BL14f, `turn_setback.rs`): fill 4 -> 5 faces (13 in all), inner points now K ((10,10,8), (10,10,9)), the halves
+  meeting at C* along the edge in a cusp. PF1297's octahedron and skew-apex corners: 17 -> 18 and 14 -> 15 faces; the
+  octahedron's volume stays within 1e-3 of the pin's own fill.
+- Corpus: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9` and `...-three-convex-...#9` (the same
+  vertex: one octant and its three face neighbours full) move from `setback` to `built truth`, 256101.216201 / 255898.783799,
+  against truths re-derived in `t_fillets.rs` TRUTHS for D61 (the cases' own truths ran the rounds square to the vertex,
+  a crease at each sharp edge's end: 256103.008882 / 255896.991118). The pin refuses both.
+- Box corners (three convex rounds, every edge blended) are unchanged: the corner ball (`corner::three_equal_rounds_at_a_block_corner_meet_on_a_sphere_octant`).
+- Envelope: the fill dips 0.173 r inside the extended round's column near the vertex (measured by the design probe); not
+  claimed by the tests.
 ## PF5200 as built (12-17)
 
 - User case `dual_ellipses` (minimal test M5): a round ending on two end faces that are pieces of
@@ -135518,3 +135658,11 @@ adapter); D58 was asked on that premise, so the pairs now differ from the pin on
 - sampled: none new (the mitre is the existing `MitreTwoPointTrace` Sample arm). retries: none.
   slow-downs: `side_at` reads each other edge's character once more where two or more stand (one
   reading per edge, not measured).
+## PF5201 as built (12-17, area-full-round-2)
+
+- Case: user case `two_pillars`. Rounds of a pillar's two inner upright edges at half its width (`r = t/2`), both running out on the floor (a concave edge between them). The pin builds them as it builds them just below `t/2`: each end is capped on the floor as a lone run-out, the inner face is taken whole and the concave edge is cut at the shared foot (U 12 faces 46283.185307, A 9 faces 23141.592654; Circle and Curvature alike).
+- scx before: `crease::met_ends` (row PF3369) takes two run-out ends on one plane whose sections are not proved apart by more than the zone as meeting, and routes them to the crease trim. That trim takes only regions proved apart, so it refused `Interacts`, then `TooLarge`, and `fit_named_if_built` found that the size it named does not build: "no size shown to build is named" (SolidCraft's '0 mm'). Refused from about `t/2 - 1e-5` to `t/2 + 1e-5`.
+- Fix: `crease::full_round_halves`. When the two sections share a rail point and overlap by no more than the zone and both slacks, they are the halves of one full round, which do not meet. Those ends take the insert's route, the same route as below `t/2`. Ends past the full round overlap by more, so they still meet and are refused, naming about `t/2 - 4e-12`, which builds (the pin refuses `BandsOverlap` from 10.0001 and builds 10.00001).
+- Pin functions: none ported. This is a routing decision local to scx. The pin has no meeting-ends test, and its end capping is the insert's.
+- Tests: scx-blend `full_round_on_floor` has three tests: U and A at 10 for both sections; continuity at 9.999 and `10 ± 1e-6`; and past the full round, a named size that builds. The free block's full round was already covered by `full_round_past`.
+- sampled: none. retries: none. slow-downs: one extra rail-point comparison per pair of run-out ends not proved apart. Not measured: the comparison costs nothing next to the blend.

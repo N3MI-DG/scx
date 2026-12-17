@@ -1034,37 +1034,32 @@ pub(crate) fn net_mitre(
     // gap from it that its vertex records
     let one_vertex = !(gap <= reach);
     let x = if one_vertex { xa } else { xa + (xb - xa) * 0.5 };
-    let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let (sb, db) = if fb.exact.is_some() {
-        let db = face_box(fb).and_then(|d| beyond(&d, 0.375));
-        (fb.surface.clone(), db.ok_or(CornerError::Shape)?)
-    } else {
-        let (sb, db) = net_of(fb)?;
-        let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
-        (
-            widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
-            db,
-        )
-    };
-    let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let nets = Nets {
-        s: [&sa, &sb],
-        d: [da, db],
-        rails: [[a0, a1], [b0, b1]],
-        row_a,
-        x,
-        proofs,
-        body,
-        radius: one_radius([fa, fb]),
-        v,
-        edges: [fa.edge, fb.edge],
-    };
     // the decision site TwoPointDirect (rows PF4598, PF4656), chosen up front: under Sample
     // the pin's upright gate on the section mitre (`section_pair`) and its two-point trace
     // before any intersector; under Prove and Defer the section mitre wherever it applies,
     // proved or refused, then the certified intersector
     let pin = pin_route(proofs);
+    let pair = section_pair(
+        body,
+        [fa, fb],
+        [a0, b0],
+        [a1, b1],
+        // the pin's upright gate where its side point is the first rail's crossing (row
+        // PF4528), and on the pin's route (rows PF4598, PF4656)
+        one_vertex || pin,
+        x,
+        budget,
+        stop,
+    )?;
+    let leaning = matches!(pair, Pair::Leaning);
+    // the pin's order: two circle-section rounds on one plane take the section mitre,
+    // proved or refused (#23151), read on the two rounds over their own nets, as the pin
+    // holds its trims in each round's natural domain (`section_mitre_curve`,
+    // `held_in_domain`): no net is continued for it (row PF5198: a round whose radius nears
+    // its wall's tightest radius has an end piece whose continuation runs wild, millions of
+    // mm out, so the continued net's certified foot was only to a relative gap of that
+    // size, the rib's pcurve jumped and the mitre was refused). The others, the
+    // intersector over the nets continued past their rails and ends, as before.
     let Retried {
         value:
             Mitre {
@@ -1076,27 +1071,54 @@ pub(crate) fn net_mitre(
                 stands,
             },
         retried,
-    } = match section_pair(
-        body,
-        [fa, fb],
-        [a0, b0],
-        [a1, b1],
-        // the pin's upright gate where its side point is the first rail's crossing (row
-        // PF4528), and on the pin's route (rows PF4598, PF4656)
-        one_vertex || pin,
-        x,
-        budget,
-        stop,
-    )? {
-        // the pin's order: two circle-section rounds on one plane take the section mitre,
-        // proved or refused (#23151); a leaning pair on the pin's route, the pin's two-point
-        // trace first; the others, the intersector
-        Pair::Taken(sections, from) => Retried::clean(
+    } = if let Pair::Taken(sections, from) = pair {
+        let (sb, db) = net_of(fb)?;
+        let nets = Nets {
+            s: [&sa, &sb],
+            d: [da, db],
+            rails: [[a0, a1], [b0, b1]],
+            row_a: row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?,
+            x,
+            proofs,
+            body,
+            radius: one_radius([fa, fb]),
+            v,
+            edges: [fa.edge, fb.edge],
+        };
+        Retried::clean(
             section_mitre(&nets, &sections, from, reach, res, budget, stop)?
                 .map_err(|reason| CornerError::SectionMitre { reason })?,
-        ),
-        Pair::Leaning => traced_or_marched(&nets, pin, reach, res, budget, stop)?,
-        Pair::Not => traced_or_marched(&nets, false, reach, res, budget, stop)?,
+        )
+    } else {
+        let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
+        let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
+        let (sb, db) = if fb.exact.is_some() {
+            let db = face_box(fb).and_then(|d| beyond(&d, 0.375));
+            (fb.surface.clone(), db.ok_or(CornerError::Shape)?)
+        } else {
+            let (sb, db) = net_of(fb)?;
+            let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
+            (
+                widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
+                db,
+            )
+        };
+        let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
+        let nets = Nets {
+            s: [&sa, &sb],
+            d: [da, db],
+            rails: [[a0, a1], [b0, b1]],
+            row_a,
+            x,
+            proofs,
+            body,
+            radius: one_radius([fa, fb]),
+            v,
+            edges: [fa.edge, fb.edge],
+        };
+        // a leaning pair on the pin's route, the pin's two-point trace first; the others,
+        // the intersector
+        traced_or_marched(&nets, pin && leaning, reach, res, budget, stop)?
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;

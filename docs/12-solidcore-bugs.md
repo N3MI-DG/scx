@@ -276,6 +276,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
+- [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
 
 **Suspected**
 
@@ -2581,6 +2582,19 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
   - Only where the two bands' other faces face apart (parallel): where they meet at an angle, one corner round tangent to both is what is meant. The 1e-4 flat across a block's corner, both its edges at 1, keeps main's `Interacts` refusal; building that corner round is row `PF3962`.
   - Unequal rounds where the smaller has no room beside the larger (the coordinator's 12-14 reading of rule B; research 88, "rule B fix round as built"): the smaller ball, resting on its own other face, must reach the larger round's cylinder from inside, which between parallel faces `H` apart means `2r < H`. Where it can, the larger goes first and the smaller rounds what it leaves (row `PF3281`, the pin's one-after-the-other body). Where it cannot, no one-after-the-other body exists and the pair builds `A ∩ B`. On the wall, 1.5 with 1.2 gives 576.565479046 and 1.5 with 1.5001 gives 571.874853866 (scx-blend `tests/x`, `crossing_corners_unequal`). Main refused both `BandsCross`. The volume jumps at `2r = H` (r = 1 on the wall: 557.39 just below, 579.20 at and past it), a known limit of rule B.
 
+### `setback-corner-sharp-edges-refused`
+
+**solidcore refuses three rounds meeting at a vertex with a sharp edge between each two (a saddle: three concave rounds, three convex edges left sharp); scx builds a G1 setback corner in which each sharp edge fades out to a point.**
+
+- Input: SolidCraft's three_square (boxes [0,25]x[0,25]x[0,20], [25,50]x[0,25]x[0,40] and [25,50]x[25,50]x[0,20] united, 50000), the three concave edges at the saddle vertex (25, 25, 20) rounded at r = 1, 2 or 3, the convex edges between them not selected.
+- Truth: the corner has no closed form; a user rounding three edges at a vertex expects a smooth corner with no crease (Brett D61, 12-17, option (a)). The rounds' straight part is (1 - pi/4) r^2 (70 - 4.5 r) off the 50000, and the corner term scales as r^3 (every point of the construction is the vertex plus r times a fixed vector), which the three radii confirm.
+- solidcore (pin 0c0da31e54): refuses `CornerUnsupported`; its setback corner (`classify_setback`) takes only vertices whose every edge is blended.
+- scx: builds 24 faces, V 50014.798043 / 50058.295834 / 50129.148860 (corner 0.741623 r^3), Full clean. Each round stops at its setback max(1.5 r, least + r/4) = 1.5 r; each sharp edge ends at its point C*, 1.5 r from the vertex, and the spring across it is two quadratic halves tangent to the edge at C*, so the fill is G1 to every face (sampled) and has a flat corner at each C*, which the check accepts there only (a sharp edge fading out into the face).
+- Row: PF5177 (scx builds it; the exact rolling-ball closing is the option in PF5190).
+- Also: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2` and `...-three-convex-...` (the same vertex), pin refused, scx 256101.216201 / 255898.783799.
+- Evidence: scx-blend `setback_saddle::three_concave_rounds_meet_in_a_smooth_setback_corner`; scx-check `surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`; research 88, "PF5177 as built (12-17)"; coord picture PF5177/setback-options.
+- Seen: pin 0c0da31e54.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -4387,4 +4401,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds each, Full clean, at those volumes and counts (before this, the pairs as the pin).
 - Row: PF5183 (pairs), PF5184 (all three).
 - Evidence: research 88, "PF5183 / PF5184 as built (12-17)"; scx-blend `tests/saddle_flush_end.rs` (`chamfer_pairs_mitre`, `chamfer_three_mitre_at_one_point`).
+
+### `round-ending-on-g2-round-refused-one-way`
+
+**solidcore builds an r3 round ending against a G2 round in one direction and refuses its mirror image, and refuses both at the larger sizes scx builds.**
+
+- Input: a 40 × 20 × 20 block with a 20 × 20 × 20 pillar on one end; the pillar's inner vertical edges rounded G2 (curvature, equal-area) of setback r; then the bridge's front top edge (y 0, z 20) rounded r3. A: pillar on the edge's low-x end; M: on its high-x end (A mirrored). U (user case `two_pillars`): an 80 bridge with a pillar on each end.
+- Truth: M is A's mirror image, so V(M) = V(A); U is A and M joined at their open ends, so V(U) = 2 V(A). Each lies in the closed-form bracket [V0 - a (20 + r), V0 - 20 a], a = (1 - pi/4) r3² (V0 the rounded block).
+- solidcore (pin 0c0da31e54): r 9, r3 2: M builds 23282.182309, A refuses `NoRoom`, U refuses `NoRoom`; r3 3 at r 5, 8, 9, 9.99: A refuses `NotSolidBecause(Invalid)`, M and U `NoRoom`; r 9.99 r3 2: refuses all three.
+- scx: builds A, M and U alike at every r 5 to 9.99 and r3 0.5 to 3, V(A) = V(M) to 1e-9 and V(U) = 2 V(A), the pin's volume wherever the pin builds (r 9 r3 2: 23282.182309 both ways, U 46564.364618; r 9 r3 3: 23254.926258).
+- Row: PF5203 (the scx work that builds it).
+- Evidence: scx-blend `tests/two_pillars.rs`; research 88, "PF5203 as built (12-17)".
 - Seen: pin 0c0da31e54.

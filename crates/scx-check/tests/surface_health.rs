@@ -145,6 +145,53 @@ fn a_surface_that_doubles_back_past_its_face_is_flagged() {
     }
 }
 
+/// The face's bilinear image over [a, b] x [c, d] run on, degree 1, to a - (b - a) and
+/// c - (d - c), its corner there put on the line through its two neighbours so `Su` and `Sv`
+/// are parallel: a flat corner (base test 1) off the face, the face itself unchanged.
+fn flat_off(s: &NurbsSurface<3>) -> NurbsSurface<3> {
+    assert!(s.weights().is_none() && s.degree(ParamAxis::U) == 1);
+    let (a, b) = s.knot_vector(ParamAxis::U).ends();
+    let (c, d) = s.knot_vector(ParamAxis::V).ends();
+    // the bilinear map, run on past its domain
+    let q = s.points().points();
+    let at = |u: f64, v: f64| {
+        let (x, y) = ((u - a) / (b - a), (v - c) / (d - c));
+        let w = [(1.0 - x) * (1.0 - y), (1.0 - x) * y, x * (1.0 - y), x * y];
+        [0, 1, 2].map(|k| (0..4).map(|i| w[i] * q[i][k]).sum::<f64>())
+    };
+    let (u, v) = ([2.0 * a - b, a, b], [2.0 * c - d, c, d]);
+    let mut points: Vec<[f64; 3]> = u
+        .iter()
+        .flat_map(|&x| v.iter().map(move |&y| (x, y)))
+        .map(|(x, y)| at(x, y))
+        .collect();
+    // rows run along u: (u0, v1) is point 1, (u1, v0) point 3
+    let (p01, p10) = (points[1], points[3]);
+    points[0] = [0, 1, 2].map(|k| 2.0 * p10[k] - p01[k]);
+    let knots = |lo: f64, m: f64, hi: f64| KnotVector::new(1, vec![lo, lo, m, hi, hi]).unwrap();
+    let n = Net::new(3, 3, points).unwrap();
+    NurbsSurface::new(knots(u[0], a, b), knots(v[0], c, d), n, None).unwrap()
+}
+
+/// The check accepts a flat corner only where a sharp edge fades out into its face (row
+/// `PF5177`, `scx-blend` `setback_saddle.rs`); one off the face, at no vertex, is still flagged.
+#[test]
+fn a_flat_corner_off_a_fading_sharp_edge_is_still_flagged() {
+    let (b, face) = block(flat_off);
+    for scope in [Scope::Import, Scope::Full] {
+        let got = flaws(&found(&b, scope));
+        assert!(
+            got.iter().any(|(f, flaw, _)| *f == face
+                && *flaw
+                    == Flaw::FlatCorner {
+                        u_max: false,
+                        v_max: false
+                    }),
+            "{got:?}"
+        );
+    }
+}
+
 /// `b` checked under `scope` and `proofs` with `budget` units, in `scratch`.
 fn checked_in(
     b: &Brep,

@@ -177,8 +177,8 @@
 3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569#3 built truth pin=built -
 3295-fillet-one-concave-edge-of-a-tripod-corner-r2#9 built truth pin=built -
 3295-fillet-one-convex-edge-of-a-tripod-corner-r2#9 built truth pin=built -
-3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9 setback - pin=refused Crowded
-3295-fillet-three-convex-edges-of-a-tripod-corner-r2#9 setback - pin=refused Crowded
+3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9 built truth pin=refused -
+3295-fillet-three-convex-edges-of-a-tripod-corner-r2#9 built truth pin=refused -
 3295-fillet-two-convex-edges-of-a-tripod-corner-r2#9 built truth pin=refused -
 3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#3 built - pin=built -
