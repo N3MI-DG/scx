@@ -26,7 +26,13 @@ use super::{V3, clamped_at, cross, dot, sub};
 /// between `s(a)` and `s(b)`, and the line's point at each is within `tol` of `R` at a
 /// parameter in `clip`. The stretch is bounded inside the interval enclosures of `s(a)` and
 /// `s(b)` (`R` at the ends evaluated over intervals, [`NurbsSurface::point_over`]), so it is
-/// certified to its ends, no point rounded.
+/// certified to its ends, no point rounded. Where `ce`'s end on the same side lies in an end's
+/// enclosure `[s0, s1]`, the stretch reaches its outer bound if the line over it is within `tol` of the
+/// end point `R(e)` itself: with `f`
+/// the foot of `R(e)`, `|L(t) - R(e)|^2 = |L(f) - R(e)|^2 + (t - f)^2 |d|^2`, at most the
+/// squared distance of `R(e)` from the line plus `(s1 - s0)^2 |d|^2` (PF5192: else a sliver
+/// of rounding between the inner bound and the curve's end, along the side, is left to the
+/// search, which cannot decide a line lying on the patch).
 pub(super) fn along_straight_side(
     c: &Curve,
     ce: &Extent1d,
@@ -123,14 +129,47 @@ pub(super) fn along_straight_side(
             }
         };
         let stretch = |a: f64, b: f64| -> Option<Extent1d> {
-            let (sa, sb) = (foot(rim(a, Approach::Above)), foot(rim(b, Approach::Below)));
+            let (ra, rb) = (rim(a, Approach::Above), rim(b, Approach::Below));
+            let (sa, sb) = (foot(ra), foot(rb));
             if !(sa.is_finite() && sb.is_finite()) {
                 return None;
             }
+            // an end's enclosure is held where the line over it is within `tol` of `R(e)`
+            let held = |r: V3, s: Ivl| {
+                let w = Ivl::from(s.hi - s.lo);
+                let x = cross(sub(r, o), d);
+                let q = dot(x, x) / dd + w * w * dd;
+                q.is_finite() && q.hi <= tol2
+            };
+            // only where `ce`'s own end on that side lies in it: else the search past it reads
+            // the side's end as before
+            let holds = |r: V3, s: Ivl, end: f64| (s.lo..=s.hi).contains(&end) && held(r, s);
             let (lo, hi) = if sa.hi < sb.lo {
-                (sa.hi, sb.lo)
+                (
+                    if holds(ra, sa, ce.min()) {
+                        sa.lo
+                    } else {
+                        sa.hi
+                    },
+                    if holds(rb, sb, ce.max()) {
+                        sb.hi
+                    } else {
+                        sb.lo
+                    },
+                )
             } else if sb.hi < sa.lo {
-                (sb.hi, sa.lo)
+                (
+                    if holds(rb, sb, ce.min()) {
+                        sb.lo
+                    } else {
+                        sb.hi
+                    },
+                    if holds(ra, sa, ce.max()) {
+                        sa.hi
+                    } else {
+                        sa.lo
+                    },
+                )
             } else {
                 return None;
             };

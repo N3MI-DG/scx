@@ -1430,6 +1430,152 @@ fn a_line_beside_a_straight_side_of_degree_two_is_no_overlap() {
     assert!(!overlaps(&line([-1.0, -1e-3, 0.0], [1.0, 1e-3, 0.0])));
 }
 
+/// A quarter cone of degree 3 along `u` and a rational quadratic arc across, placed by the
+/// rotation `r` (rows) and offset `o`: its side `u = 0` is a pole at `(0, 0, 0.2)`, its side
+/// `v = 1` the straight segment from there to `(0.03, 0, 0.2)` along `x`, and its side
+/// `u = 1` the quarter circle of radius 0.2 about `(0.03, 0, 0)` (PF5192: the steep pipe of a
+/// round's pinned ride, closing to a pole on the crease line it runs along).
+fn cone_patch(r: [[f64; 3]; 3], o: [f64; 3]) -> NurbsSurface<3> {
+    let place = |p: [f64; 3]| -> [f64; 3] {
+        core::array::from_fn(|i| o[i] + r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+    };
+    let (len, rad) = (0.03, 0.2);
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    let mut w = Vec::new();
+    for i in 0..4 {
+        let x = len * i as f64 / 3.0;
+        let rr = rad * i as f64 / 3.0;
+        for (p, wt) in [
+            ([x, rr, rad - rr], 1.0),
+            ([x, rr, rad], core::f64::consts::FRAC_1_SQRT_2),
+            ([x, 0.0, rad], 1.0),
+        ] {
+            points.push(place(p));
+            w.push(wt);
+        }
+    }
+    NurbsSurface::new(
+        u,
+        v,
+        Net::new(4, 3, points).unwrap(),
+        Some(Net::new(4, 3, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// The rotation by `angle` about the unit `axis`, as rows.
+fn turned(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+    let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let [x, y, z] = axis.map(|a| a / n);
+    let (s, c) = fmath::sin_cos(angle);
+    let k = 1.0 - c;
+    [
+        [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+        [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+        [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+    ]
+}
+
+/// PF5192: a line along the straight side of a patch from its pole overlaps the side, in the
+/// world frame and turned. Over exactly the side (`t` in `[1, 1.03]`) it is one overlap over
+/// all of it: the line's end in the rounding of the side's end is no sliver left to the search
+/// (which left it `Undecided` at the pole). From before the pole it is one overlap from the
+/// pole on: the pole's touch, a rounding short of the overlap, is not a second hit (a
+/// `Crossing` there in a turned frame).
+#[test]
+fn a_line_along_the_straight_side_of_a_patch_from_its_pole_overlaps_it() {
+    let frames = [
+        (
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0; 3],
+        ),
+        (turned([0.3, -0.7, 0.5], 0.9), [1.3, -0.4, 2.1]),
+        (turned([1.0, 2.0, 3.0], 0.37), [0.0; 3]),
+    ];
+    for (r, o) in frames {
+        let s = Surface::from(cone_patch(r, o));
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        // the line `x` from `-1` along the side, its point at `t = 1` the pole
+        let at =
+            |x: f64| -> [f64; 3] { core::array::from_fn(|i| o[i] + r[i][0] * x + r[i][2] * 0.2) };
+        let (p0, p1) = (at(-1.0), at(0.0));
+        let c = line(p0, core::array::from_fn(|i| p1[i] - p0[i]));
+        for (lo, hi) in [(1.0, 1.03), (0.5, 1.03), (0.0, 3.0)] {
+            let ce = Extent1d::new(lo, hi).unwrap();
+            let got = hits(&c, &ce, &s, &se).unwrap();
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("{got:?} over {lo}..{hi} in {r:?}");
+            };
+            assert!((t.min() - lo.max(1.0)).abs() <= 2.0 * TOL, "{t:?}");
+            assert!((t.max() - 1.03).abs() <= 2.0 * TOL, "{t:?}");
+        }
+    }
+}
+
+/// A fan of quarter circles of radius `rho` through the origin, each tangent there to the
+/// `x` axis, turned about it by `0..beta` (rational quadratic both ways): its `v = 1` side is
+/// a pole at the origin, and every section leaves the pole along `x` (a round's pipe pinned
+/// to a pole on the crease line it rides, PF5151).
+fn pole_fan(rho: f64, beta: f64, r: [[f64; 3]; 3], o: [f64; 3]) -> NurbsSurface<3> {
+    let place = |p: [f64; 3]| -> [f64; 3] {
+        core::array::from_fn(|i| o[i] + r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+    };
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let section = [([rho, rho], 1.0), ([rho, 0.0], half), ([0.0, 0.0], 1.0)];
+    let (sb, cb) = fmath::sin_cos(beta);
+    let (sh, ch) = fmath::sin_cos(beta / 2.0);
+    let mut points = Vec::new();
+    let mut w = Vec::new();
+    for (c, s, wu) in [(1.0, 0.0, 1.0), (1.0, sh / ch, ch), (cb, sb, 1.0)] {
+        for ([x, y], wv) in section {
+            points.push(place([x, y * c, y * s]));
+            w.push(wu * wv);
+        }
+    }
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(
+        k.clone(),
+        k,
+        Net::new(3, 3, points).unwrap(),
+        Some(Net::new(3, 3, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// PF5192: the `x` axis touches the pole fan at its pole, once, in the world frame and
+/// turned, over a range through the pole and from it. The feet of the line's points just past
+/// the pole sit where the sheet's `u` partial vanishes, so no foot is provable there and the
+/// search was `Undecided` at the pole (the PF5151 pinned pipe against its crease line).
+#[test]
+fn a_line_along_the_tangent_at_a_pole_of_every_section_touches_it_once() {
+    let frames = [
+        (
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0; 3],
+        ),
+        (turned([0.3, -0.7, 0.5], 0.9), [1.3, -0.4, 2.1]),
+    ];
+    for (r, o) in frames {
+        for (rho, beta) in [(0.02, 0.5), (0.018, 0.01)] {
+            let s = Surface::from(pole_fan(rho, beta, r, o));
+            let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            // the line `x` from `-1`, the pole at `t = 1`
+            let p0: [f64; 3] = core::array::from_fn(|i| o[i] - r[i][0]);
+            let c = line(p0, [r[0][0], r[1][0], r[2][0]]);
+            for (lo, hi) in [(0.0, 2.0), (0.5, 1.0 + rho), (1.0, 1.5)] {
+                let ce = Extent1d::new(lo, hi).unwrap();
+                let got = points(&hits(&c, &ce, &s, &se).unwrap());
+                let [(t, _, Contact::Tangent)] = got.as_slice() else {
+                    panic!("{got:?} over {lo}..{hi}, rho {rho}, in {r:?}");
+                };
+                assert!((t - 1.0).abs() <= TOL, "{t}");
+            }
+        }
+    }
+}
+
 /// A band over six rational arcs (weights `1`, `0.99`) climbing a helix's pitch, with a
 /// height along `z`: the side face of a cut thread (PF1936, the 024 taper thread's front
 /// view). Its points are `C(u) + v h z`, so where a line along `-y` crosses it is

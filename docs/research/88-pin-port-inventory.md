@@ -135632,6 +135632,50 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
   recorded accuracy; the derivation against the pin's figures).
 - sampled: none. retries: none. slow-downs: none (the search is skipped where the edge runs
   through a rail end).
+
+## PF5192 as built (12-17, part 1 of 2)
+
+A line edge along a NURBS face's straight side, at the side's pole, left `Undecided`
+(`scx_surface::nurbs_hits`). Three causes, all fixed here.
+
+- A curve that ends at the side's corner: `rim::along_straight_side` bounded each stretch inside the
+  interval enclosures of the side ends' feet, so the few roundings between that bound and the curve's
+  end were searched as a piece of their own, a line lying on the patch, which the search cannot
+  decide (`Undecided` at the pole, `t` = 1 + 2e-15). Built: where an end of `ce` lies in an end's foot
+  enclosure, the stretch reaches the outer bound if the line over the whole enclosure is within `tol`
+  of that end point `R(e)` (`|L(t) - R(e)|^2 <= perp^2 + width^2 |d|^2`, certified). Elsewhere the
+  inner bound stays, and the search past the side's end reads it as before.
+- A curve from before the pole: the search's touch at the pole ends a rounding short of the stretch, so
+  `intersect_in` kept it as a second hit (a `Crossing` at `t` = 1 in a turned frame, beside the
+  overlap from 1 + 3e-14). Built: a point hit within `tol` of a stretch's end is that stretch's touch
+  (the same reading `dedup` gives two points).
+- PF5151's pinned pipe (the blocker): its sections all leave the pole along the crease line, so the
+  line touches the sheet at the pole to second order, and the feet of its points just past the pole
+  sit where the sheet's other partial vanishes: no floor box there proves a foot, and `at_pole` takes
+  no box short of the pole's side (`Undecided`, frame-dependent). Built: `Search::tangent_at_pole`.
+  Over the box out to the side, `S - P = h S_v(u, v0) + h^2 Q` with `Q` in half the enclosure of
+  `S_vv` (Taylor's integral remainder), so a meeting has `q H^2 - e H <= d + tol` square to the line
+  (`q` the least `|Q_perp|`, `e` the most `|S_v,perp|`, `d` the line's gap to `P`) and its `t` within
+  `(H |a.S_v| + H^2 |a.Q| + |a.(C(r) - P)| + tol) / |C'|` of the nearest parameter `r`: a touch,
+  kept as a turning stretch at the pole (one `Tangent`). `H` is read again over the box within `H` of
+  the side while it narrows. A box is taken only where the touch is of second order (`e H <= d + tol`):
+  a line crossing the pole is not one, and its floor boxes stay `Undecided` as before (taking them
+  hung scx-make `sweep::a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone` in CI: a spindle
+  torus's axis line, `H` 7 against a range of 0.03, 20 000 stretches). At the floor the stretch is the
+  box's part of it, above the floor all of it; a box past `H` or missing the stretch holds nothing.
+  Certified, not sampled.
+- No pin function ported (the pin's pipe never meets this: it cuts on the end plane).
+- Tests: scx-surface `nurbs_hits::a_line_along_the_straight_side_of_a_patch_from_its_pole_overlaps_it`
+  (a degree-3 quarter cone, pole on the line, world and two turned frames; the line over exactly the
+  side, and from before the pole: one overlap each). On main the side-only case is `Undecided` in all
+  three frames and the other two give a `Crossing` beside the overlap in both turned frames.
+  `nurbs_hits::a_line_along_the_tangent_at_a_pole_of_every_section_touches_it_once` (a rational
+  quadratic fan of quarter circles tangent to the line at their common pole, two sizes, world and
+  turned frames, three ranges through and from the pole: one `Tangent` at the pole each). Before
+  `tangent_at_pole` the PF5151 pipe's net against its crease line was `Undecided` at the pole.
+- sampled: none. retries: none. slow-downs: one foot interval check per stretch end (two cross
+  products), and one curve point per point hit beside a stretch; on a surface with a pole, one or a
+  few second-order enclosures of a box out to the pole's side where its feet are unproved (`// perf:`).
 ## PF5216 slice 1 as built (12-17, area-tori-touch-1)
 
 - Case: SolidCraft #32155, two ring tori linked and touching along two circles (scx-boolean

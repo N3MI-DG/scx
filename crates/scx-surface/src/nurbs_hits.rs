@@ -579,11 +579,20 @@ fn intersect_in(
             from = t.max();
         }
     }
-    // A hit of a piece that reaches a stretch is the same touch as the stretch.
-    let within = |t: f64| along.iter().any(|a| a.min() <= t && t <= a.max());
+    // A hit of a piece that reaches a stretch is the same touch as the stretch, as is a point
+    // within `tol` of its end (PF5192: the end of a piece a rounding short of the stretch, the
+    // same place, as `dedup` reads two points).
+    let within = |t: f64, p: Point3| {
+        along.iter().any(|a| {
+            (a.min() <= t && t <= a.max())
+                || [a.min(), a.max()]
+                    .into_iter()
+                    .any(|e| c.point(e).distance(p) <= tol)
+        })
+    };
     let mut runs = along.clone();
     hits.retain(|h| match h {
-        CurveSurfaceHit::Point { t, .. } => !within(*t),
+        CurveSurfaceHit::Point { t, point, .. } => !within(*t, *point),
         CurveSurfaceHit::Overlap { t } => {
             if let Some(r) = runs
                 .iter_mut()
@@ -2333,6 +2342,12 @@ impl<'a> Search<'a> {
                 if let Some(Found::Empty) = found {
                     continue;
                 }
+                if found.is_none()
+                    && !self.poles.is_empty()
+                    && self.tangent_at_pole(job, &x, at_floor)
+                {
+                    continue;
+                }
                 if let Some(Found::Feet(y, k)) = found {
                     // The feet of `T` lie in `k`: none in `U x V` where `k` misses it, so the
                     // box holds nothing, but the feet in `k` are another box's to analyse
@@ -2549,6 +2564,156 @@ impl<'a> Search<'a> {
             turning: false,
             near: 0.0,
             at: s,
+            uv,
+            feet: Feet::Inside,
+            crease: false,
+            foot: None,
+        });
+        true
+    }
+
+    /// A line touching the sheet at a pole `P` along the meridians' common tangent there, the
+    /// sheet curving away from it (PF5192: a round's pipe closing to a pole on the crease line
+    /// it rides, each of its sections leaving the pole along the line). The feet of the line's
+    /// points just past `P` sit where the sheet's other partial vanishes, so a floor box near
+    /// the pole proves none, and [`Self::at_pole`] does not take a box short of the pole's
+    /// side. Read on the box's sheet out to the side `v0` (or `u0`), with `h = v - v0`:
+    /// `S - P = h S_v(u, v0) + h^2 Q`, `Q` in half the enclosure of `S_vv` there (Taylor's
+    /// integral remainder; `S(u, v0) = P`, the side collapsed). With `a` the line's unit
+    /// direction, `r` its nearest parameter to `P` and `d = |C(r) - P|`, a meeting has, square
+    /// to `a`, `|h^2 Q_perp + h S_v,perp| <= d + tol`, so where `q = min |Q_perp| > 0` (the
+    /// sheet curving away from the line) and `e = max |S_v,perp|`, `|h| <= H` with
+    /// `q H^2 - e H = d + tol`; along `a`,
+    /// `|t - r| |C'| <= H |a . S_v| + H^2 |a . Q| + |a . (C(r) - P)| + tol`. The meeting is so
+    /// held about `r`, the sheet on one side of the line: a touch, kept as a turning stretch
+    /// at the pole (read as one `Tangent`). Only where no foot is proved in the box; a box
+    /// missing that stretch, or further than `H` from the side, holds nothing. `H` is read
+    /// again over the box within `H` of the side while it narrows (each `H` holds every
+    /// meeting). A box is taken only where the touch is of second order, `e H <= d + tol`
+    /// (a line crossing the pole is not one: such a floor box stays undecided, as before);
+    /// above the floor its stretch is the whole `|t - r|` bound about `r`, else the box
+    /// splits.
+    // perf: one second-order enclosure of the box out to the pole's side, on a surface with
+    // a pole, at boxes whose feet are unproved (it saves the splits down to the floor about
+    // the touch: a turned frame took 40 s on the floor boxes alone).
+    fn tangent_at_pole(&mut self, job: &Job, x: &[Ivl; 3], floor: bool) -> bool {
+        let Curve::Line(line) = self.c else {
+            return false;
+        };
+        let [u, v, t] = *x;
+        let [cu, cv] = job.clip;
+        let Some(&(axis, side, pole)) = self.poles.iter().find(|(axis, side, _)| {
+            let c = match axis {
+                ParamAxis::U => cu,
+                ParamAxis::V => cv,
+            };
+            c.lo <= *side && *side <= c.hi
+        }) else {
+            return false;
+        };
+        let dir = line.direction();
+        let speed = (dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).sqrt();
+        if !(speed > 0.0 && speed.is_finite()) {
+            return false;
+        }
+        let a: V3 = [dir.x, dir.y, dir.z].map(|c| Ivl::from(c) / Ivl::from(speed));
+        let o = [pole.x, pole.y, pole.z];
+        // the line's nearest parameter to `P`
+        let origin = line.point(0.0);
+        let r = ((pole - origin).dot(dir)) / (speed * speed);
+        let (from, _) = self.curve(Ivl::from(r), o);
+        let gap = dot(from, from).sqrt().hi;
+        if gap.is_nan() || gap > self.tol {
+            return false;
+        }
+        let slack = Ivl::from(gap) + Ivl::from(self.tol);
+        let perp = |w: V3| {
+            let k = dot(w, a);
+            [w[0] - k * a[0], w[1] - k * a[1], w[2] - k * a[2]]
+        };
+        let along = |w: V3| dot(w, a).mag();
+        let (off, other) = match axis {
+            ParamAxis::U => (u, v),
+            ParamAxis::V => (v, u),
+        };
+        // `(H, reach, e H)` over the box's `off` within `H0` of the side (out to it)
+        let bound = |me: &Self, h0: f64| -> Option<(f64, f64, f64)> {
+            let lo = off.lo.min(side).max(side - h0);
+            let hi = off.hi.max(side).min(side + h0);
+            let span = Ivl::new(lo, hi);
+            let (wide, at_side) = match axis {
+                ParamAxis::U => ([span, other], [Ivl::from(side), other]),
+                ParamAxis::V => ([other, span], [other, Ivl::from(side)]),
+            };
+            let j2 = me.surface::<2>(job, wide, o)?;
+            let j1 = me.surface::<1>(job, at_side, o)?;
+            let (second, first) = match axis {
+                ParamAxis::U => (j2.get(2, 0)?, j1.get(1, 0)?),
+                ParamAxis::V => (j2.get(0, 2)?, j1.get(0, 1)?),
+            };
+            let half = second.map(|c| c * Ivl::from(0.5));
+            let (qp, ep) = (perp(half), perp(first));
+            let q = qp.iter().map(|c| c.mig() * c.mig()).sum::<f64>().sqrt()
+                * (1.0 - 4.0 * f64::EPSILON);
+            let e = dot(ep, ep).sqrt().hi;
+            if !(q > 0.0 && e.is_finite()) {
+                return None;
+            }
+            let (qi, ei) = (Ivl::from(q), Ivl::from(e));
+            let h =
+                ((ei + (ei * ei + Ivl::from(4.0) * qi * slack).sqrt()) / (Ivl::from(2.0) * qi)).hi;
+            let hi_ = Ivl::from(h);
+            let reach = ((hi_ * Ivl::from(along(first))
+                + hi_ * hi_ * Ivl::from(along(half))
+                + Ivl::from(along(from))
+                + Ivl::from(self.tol))
+                / Ivl::from(speed))
+            .hi;
+            (h.is_finite() && reach.is_finite()).then_some((h, reach, (ei * hi_).hi))
+        };
+        // Each `H` holds every meeting in the box, so the box within `H` of the side holds
+        // them too: the bound is read again there, a few times, while it narrows.
+        let Some(mut held) = bound(self, f64::INFINITY) else {
+            return false;
+        };
+        for _ in 0..4 {
+            match bound(self, held.0) {
+                Some(next) if next.0 < held.0 => held = next,
+                _ => break,
+            }
+        }
+        let (h, reach, first) = held;
+        // the box's distance from the side: a box past `H` holds no meeting
+        let near = (off.lo - side).max(side - off.hi).max(0.0);
+        let (lo, hi) = ((r - reach).max(t.lo), (r + reach).min(t.hi));
+        if lo > hi || near > h {
+            return true;
+        }
+        // The box is taken only where the touch is of second order (the first-order term
+        // within the slack: a line crossing the pole, or a sheet leaving it across the line,
+        // is not one); its stretch is the box's part of it at the floor, else all of it.
+        if first > slack.hi {
+            return false;
+        }
+        let (lo, hi) = if floor {
+            (lo, hi)
+        } else {
+            (r - reach, r + reach)
+        };
+        let range = self.range;
+        if hi < range.lo || lo > range.hi {
+            return true;
+        }
+        let uv = match axis {
+            ParamAxis::U => Point2::new(side, v.mid()),
+            ParamAxis::V => Point2::new(u.mid(), side),
+        };
+        self.stretches.push(Stretch {
+            lo: lo.max(range.lo),
+            hi: hi.min(range.hi),
+            turning: true,
+            near: gap,
+            at: r.clamp(range.lo, range.hi),
             uv,
             feet: Feet::Inside,
             crease: false,
