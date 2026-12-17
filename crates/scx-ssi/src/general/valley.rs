@@ -1953,10 +1953,15 @@ pub(super) fn chains(
                 // Row PF5311 (rig 1207's corner fill along its pole row): a floor running
                 // off the face past its side, where the net beyond its line is proved apart
                 // from the face, ends there as a rim end does: open, and clipped at the side.
-                let enclosure = a.enclosure()?;
-                match node(&enclosure) {
-                    Some(n) => *at_node.get_mut(i)? = Some(n),
-                    None if past(&enclosure) => *loose.get_mut(i)? = true,
+                // Where no reach is known, the floor still leaves its square through the end's
+                // edge: the past test reads that whole edge.
+                match a.enclosure() {
+                    Some(enclosure) => match node(&enclosure) {
+                        Some(n) => *at_node.get_mut(i)? = Some(n),
+                        None if past(&enclosure) => *loose.get_mut(i)? = true,
+                        None => return None,
+                    },
+                    None if past(&a.edge()?) => *loose.get_mut(i)? = true,
                     None => return None,
                 }
             }
@@ -2173,6 +2178,17 @@ pub(super) fn fork(ne: &Extent2d, floors: &[Floor], loose: &[Point2]) -> Option<
 }
 
 impl FloorEnd {
+    /// The end's square's edge on its line, in the net side's uv: the floor leaves its square
+    /// there ([`chains`], row PF5311).
+    fn edge(&self) -> Option<Extent2d> {
+        let [lo, hi] = self.span;
+        if self.axis == 0 {
+            Extent2d::from_bounds(self.fixed, lo, self.fixed, hi)
+        } else {
+            Extent2d::from_bounds(lo, self.fixed, hi, self.fixed)
+        }
+    }
+
     /// The certified enclosure of where the exact floor meets the end's line: the line's
     /// stretch within [`FloorEnd::reach`] of the end, in the net side's uv; `None` where
     /// no reach is known.
