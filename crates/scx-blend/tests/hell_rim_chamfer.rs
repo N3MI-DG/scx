@@ -175,21 +175,28 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
     blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|r| r.done.body)
 }
 
-/// Row PF5308: F21 on ruling D59's F20 under `Proofs::Sample` builds and removes the
-/// rolling ball's truth ([`TRUTH_F21_REMOVED`]): 6.5e-6 short of it, a mean offset of
-/// 5e-8 mm over the new faces' 140 mm^2, far inside the 1e-5 mm the faces are fitted to.
-/// Each End's cap through its vertex cuts the rails where they cross its plane: the round of
-/// 134's hole-side rail 0.097 past the edge's end at V89 (its sections lean from the square
-/// plane), so the piece rolled onto F52 there runs on to that plane
-/// (`roll_on::kept_to_end_plane`); E132's chamfer rail leaves F54 0.132 past the cap at
-/// V88, which the cap cuts first (`plan::within_cap`). Full is not yet clean (row PF5308's
-/// next slice): [`f21_rounds_the_chamfers_inner_rim_on_the_new_f20`].
+/// Rows PF5308 and PF5347: F21 on ruling D59's F20 under `Proofs::Sample` is refused where
+/// its rails cross the chamfer's knot lines. Each End's cap through its vertex cuts the rails
+/// where they first cross its plane (the round of 134's hole-side rail 0.097 past the edge's
+/// end at V89, `roll_on::kept_to_end_plane`; E132's chamfer rail leaves F54 0.132 past the
+/// cap at V88, which the cap cuts first, `plan::within_cap`), and the body that then built
+/// removed the rolling ball's truth ([`TRUTH_F21_REMOVED`]) to 6.5e-6. But D59's chamfer
+/// turns across its knot lines, and at 14 of the 192 joins there a rail stepped 5.1e-6 to
+/// 2.35e-5 at one station against the 5e-6 traced to (the envelope within 1.3e-10): each
+/// edge carried those steps as corners and cusps, and Full read 15 findings and 2 undecided
+/// on that body, every one inside the faces' trims: 12 at such a join's station (folds of
+/// the rounds of 130 and 132 at t 18.384 and 1.232, sharp trims, radii and inner poles on
+/// edges 147 to 153), the sharp trims of edges 156 and 157 and the speed of 156 near the
+/// joins at t 13.959 and 15.679. The join now refuses a step past the tolerance, the pin's
+/// Defect at a valley (`trace::joins_within`), until the valley station that splits the
+/// edge there is built (row PF5338).
 #[test]
-fn f21_under_sample_removes_the_rolling_ball_truth() {
+fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
-    let body = f21_under(&b, Proofs::Sample).unwrap_or_else(|e| panic!("{e} {e:?}"));
-    let removed = vol(&b) - vol(&body);
-    assert!((removed - TRUTH_F21_REMOVED).abs() <= 1e-5, "{removed}");
+    match f21_under(&b, Proofs::Sample) {
+        Ok(_) => panic!("F21 built"),
+        Err(e) => assert!(format!("{e:?}").contains("KnotLine"), "{e} {e:?}"),
+    }
 }
 
 /// Rows PF4311 and PF5308: F21 on ruling D59's F20 under `Proofs::Sample`. The rounds of 130
@@ -203,7 +210,7 @@ fn f21_under_sample_removes_the_rolling_ball_truth() {
 /// read under Sample, finds nothing wrong and leaves nothing undecided. The rails past the
 /// edges' ends are marked sampled. Under `Proofs::Prove` the op still refuses (row PF4461).
 #[test]
-#[ignore = "PF5308: Full finds folds in the rounds of 130 and 132 (F64, F65) and sharp trims and curve shapes at the rails' ends and the roll-on joints (edges 147-157), two radial orders undecided"]
+#[ignore = "PF5347/PF5338: under Sample the rails step past the tolerance at the chamfer's knot lines and the join refuses; the valley station that splits the edge there is not built"]
 fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     let b = f20(&before_f20());
     assert!(f21_under(&b, Proofs::Prove).is_err());
