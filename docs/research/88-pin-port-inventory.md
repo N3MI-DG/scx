@@ -134960,3 +134960,28 @@ default) on main 9d28653df8. Three causes, one slice each; all five now build un
 
 - sampled: no new site. A adds a geometry test before the MarchCert Sample arm's re-trace (`Found::traced`);
   C changes where DecisionSite marks are recorded, not what is decided.
+
+## PF5138 as built (12-17)
+
+The imported D6 curve-warnings part (scx-step `sc_d6_curve_warnings`) is undecided under Full in two places:
+- SsiRefused on faces 1/4 (a NURBS face against an R60 cylinder, Unresolved). The pin's check asks no face pair, so under Sample this is already owed (CrossPairs, PF4322).
+- LoopsCross of the B-spline edge 5 against itself (Precision), next to its slow and zero-speed points. The pin's loop test (`assert_tests::loop_crosses_itself`, face test 38) pairs two different edges and never an edge with itself, so the pin asks nothing here.
+
+Built: the decision site `OwnEdgeCross` (Owed 66, pin method none), forked after `loops::run`.
+- Prove arm: the edge stays undecided.
+- Sample arm: `sampled::owed_own_edges` lists the edge in `Findings::unchecked`.
+- A proved crossing stays a finding in every mode.
+
+Twin: `the_part_s_own_edge_search_is_owed_under_sample_only`.
+
+`an_imported_part_failing_only_curve_warnings_is_cut_on_every_side` stays ignored:
+- under Prove, both undecided items stay (an own design, tier L);
+- under Sample, 3 of the 6 slab cuts refuse Unsupported(Pcurve, operand 0, face 4). Prove and the pin build all 6. This is a separate P row.
+
+Other report lines:
+- sampled: OwnEdgeCross at scx-check findings.rs (loops fork), prove+sample.
+- retries: none.
+- slow-downs: none added (the search runs as under Prove; only its open answer is filed). instructions:u not measured.
+- solidcore bugs: none.
+- pin-shape: none.
+- forgone: none.
