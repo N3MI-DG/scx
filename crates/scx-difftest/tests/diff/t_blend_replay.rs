@@ -1586,12 +1586,17 @@ fn post_feet(cs: &mut Vec<Case>) {
                         if reverse {
                             es.reverse();
                         }
-                        let (ask, section) = if kind == "chamfer" {
-                            (chamfer(&es, 5.0), 12.5)
+                        // Test change: D60 mitre (PF5214): the chamfer pair of the rim's
+                        // length mitres over the opening's corner, adding the two tetrahedra
+                        // of `P`, a cap's feet and `M`, `5^3 / 6` (scx-blend separate_ends,
+                        // `Kind::mitre`); the pin builds it flush (docs/12
+                        // `chamfers-meeting-at-a-saddle-vertex-not-mitred`)
+                        let (ask, section, mitre) = if kind == "chamfer" {
+                            (chamfer(&es, 5.0), 12.5, 125.0 / 6.0)
                         } else {
-                            (round(&es, 2.0), spandrel(2.0))
+                            (round(&es, 2.0), spandrel(2.0), 0.0)
                         };
-                        let want = 50.0 * 50.0 * 4.0 + 3000.0 - 100.0 + 20.0 * section;
+                        let want = 50.0 * 50.0 * 4.0 + 3000.0 - 100.0 + 20.0 * section + mitre;
                         Ok(blend(
                             &b,
                             &[ask],
@@ -1621,16 +1626,17 @@ fn post_feet(cs: &mut Vec<Case>) {
             go(|| {
                 let b = post_foot(true);
                 let es = edges_at(&b, &feet)?;
-                let (ask, section) = if kind == "chamfer" {
-                    (chamfer(&es, 5.0), 12.5)
+                // Test change: D60 mitre (PF5214), as at the through cut's corner
+                let (ask, section, mitre) = if kind == "chamfer" {
+                    (chamfer(&es, 5.0), 12.5, 125.0 / 6.0)
                 } else {
-                    (round(&es, 5.0), 25.0 * (1.0 - PI / 4.0))
+                    (round(&es, 5.0), 25.0 * (1.0 - PI / 4.0), 0.0)
                 };
                 Ok(blend(
                     &b,
                     &[ask],
                     &BlendOptions::default(),
-                    &Want::Volume(12_900.0 + 20.0 * section, 1e-9),
+                    &Want::Volume(12_900.0 + 20.0 * section + mitre, 1e-9),
                 ))
             })
         });

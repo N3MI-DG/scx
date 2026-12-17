@@ -1,5 +1,5 @@
 pt-002fe2a6810988e2#0 built - pin=built -
-pt-0056cfff6f7efc83#0 built - pin=built -
+pt-0056cfff6f7efc83#0 built - pin=built - differs=1e-3
 pt-00898e766f7c904d#0 built - pin=built -
 pt-00927897da02a1ad#0 built - pin=built -
 pt-009540615f8725b1#0 built sampled pin=built owed=RibTangentEnd
@@ -184,7 +184,7 @@ pt-1e60253702416393#0 unsupported - pin=unsupported trace_round_fades (the round
 pt-1e6282b02d27db45#0 built - pin=built -
 pt-1e8cd021800f6444#0 built - pin=built -
 pt-1eb2438bd17c225e#0 built - pin=built -
-pt-1f070b4fd92de762#0 built - pin=built -
+pt-1f070b4fd92de762#0 built - pin=built - differs=1e-2
 pt-1f3b22f3aa428906#0 built - pin=built -
 pt-1f741604ffe442b6#0 built - pin=built -
 pt-1fa0060b70188b90#0 refused - pin=refused blend_too_large
@@ -241,7 +241,7 @@ pt-28be259880478e43#0 built sampled pin=built owed=ScxRetry
 pt-28d7fea383ad275a#0 built - pin=built -
 pt-28e81c534be411a3#0 built - pin=built -
 pt-290cff69bf7d7222#0 built sampled pin=built owed=SideFaceTurn
-pt-2937e2112221a5f7#0 built - pin=built -
+pt-2937e2112221a5f7#0 built - pin=built - differs=1e-3
 pt-2940cfe1a638c452#0 built - pin=built -
 pt-29488cef43e92c5b#0 refused - pin=refused blend_too_large
 pt-29569a99dd232214#0 built sampled pin=built owed=RibTrace
@@ -262,7 +262,7 @@ pt-2ac0c537f25ae094#0 built sampled pin=built owed=PinRetry
 pt-2af34bba22f79e4c#0 built sampled pin=built owed=ScxRetry
 pt-2b2a1574fc833b71#0 built - pin=built -
 pt-2b540f49d49be709#0 built - pin=built -
-pt-2b5fbe06e6f8da78#0 built - pin=built -
+pt-2b5fbe06e6f8da78#0 built - pin=built - differs=1e-3
 pt-2b72cca215cbd1ef#0 built - pin=built -
 pt-2b7ce7c31cf7462c#0 built - pin=refused -
 pt-2ba5b69ddfeb725f#0 built - pin=built -
@@ -304,7 +304,7 @@ pt-30712f1420cfd0f5#0 refused - pin=refused trace_offset_collapses (the ball is 
 pt-30766d488d4148e4#0 refused - pin=refused geom_past_side_edge fits 1.4900000
 pt-307b0bb0ff1d2656#0 built - pin=built -
 pt-30ba3ad7ff4c98d7#0 built - pin=built -
-pt-30cfa249b56129e0#0 built - pin=built -
+pt-30cfa249b56129e0#0 built - pin=built - differs=1e-2
 pt-30d5920bc039d939#0 built - pin=built -
 pt-3101f418dbf52297#0 built - pin=built -
 pt-3152b64c7f2546ee#0 built - pin=built -
@@ -365,7 +365,7 @@ pt-3b1cace50ff3cac2#0 built - pin=built -
 pt-3b55f1bc13b899e2#0 built - pin=built -
 pt-3b8a208cd6c2fad9#0 built - pin=built -
 pt-3bcb4c3cc3509107#0 unsupported - pin=refused BL16: blend_unrolled Blocked
-pt-3bcdafb31ec710fa#0 built - pin=built -
+pt-3bcdafb31ec710fa#0 built - pin=built - differs=1e-2
 pt-3c8b6fa7f36328e9#0 built - pin=built -
 pt-3ca66576a5d37606#0 built sampled pin=built owed=PinRetry
 pt-3cb09821bbcb09c2#0 built - pin=built -
@@ -601,7 +601,7 @@ pt-5bf8224e3eebe182#0 built - pin=built -
 pt-5c23c79e0e38e0be#0 built - pin=built - differs=1e-6
 pt-5c2e9b456c19da4a#0 built sampled pin=built owed=RibTrace
 pt-5c445c630aa558ef#0 built - pin=built -
-pt-5c4e6634c0067ac6#0 built - pin=built -
+pt-5c4e6634c0067ac6#0 built - pin=built - differs=1e-3
 pt-5c5e843545bae167#0 built - pin=built -
 pt-5c7dea35bcda192d#0 refused - pin=refused blend_too_large
 pt-5c902cfcea5cee64#0 built sampled pin=built owed=SideFaceTurn
@@ -645,7 +645,7 @@ pt-61d0ea7276ba3ae2#0 built - pin=built -
 pt-61d4239c39f5249f#0 built - pin=built -
 pt-620256307a265789#0 built - pin=built -
 pt-6227cfdfb5e62631#0 built - pin=built -
-pt-6248965c2ff5a7c4#0 built - pin=built -
+pt-6248965c2ff5a7c4#0 built - pin=built - differs=1e-3
 pt-626207d036cc74a0#0 built - pin=built -
 pt-629037fc819560e5#0 built - pin=built -
 pt-629f6e9d2876bc65#0 refused - pin=refused blend_dropping_sizes_not_one_per_edge
@@ -698,7 +698,7 @@ pt-692df4322b08bba3#0 built - pin=built -
 pt-69710111276200ca#0 built - pin=built -
 pt-69768b68ace662ae#0 built - pin=built -
 pt-69980e4bf8b47b18#0 built - pin=built -
-pt-69b99134eb233220#0 built - pin=built -
+pt-69b99134eb233220#0 built - pin=built - differs=1e-2
 pt-69ec5159ceb151fb#0 built - pin=built -
 pt-6a317619342491f3#0 built - pin=refused -
 pt-6a66dd49329cd077#0 built - pin=built -
@@ -1082,7 +1082,7 @@ pt-a2188aec469f024a#0 built - pin=built -
 pt-a227749b8829d358#0 built - pin=refused -
 pt-a2380e0ff74c2d15#0 built sampled pin=built owed=RibTrace
 pt-a23cd84fff75a4fc#0 built - pin=refused -
-pt-a25fc4fa034683b2#0 built - pin=built -
+pt-a25fc4fa034683b2#0 built - pin=built - differs=1e-2
 pt-a2645867db5b46de#0 built - pin=built -
 pt-a2840e2f67989450#0 built - pin=built -
 pt-a2903570c4aab112#0 built - pin=built -
@@ -1196,7 +1196,7 @@ pt-b25d1a0c0b835fb2#0 built - pin=built -
 pt-b25e9f00ed075d05#0 refused - pin=refused blend_too_small
 pt-b28eb4de672aa730#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-b2963f0bea2fb932#0 built sampled pin=built owed=TraceAtSeam
-pt-b2a5b4d0b87ca970#0 built - pin=built -
+pt-b2a5b4d0b87ca970#0 built - pin=built - differs=1e-2
 pt-b2c0640081badc6c#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
 pt-b2e9d1f0221197ec#0 built - pin=built -
 pt-b2fbd972c4325b4a#0 built - pin=built -
@@ -1345,7 +1345,7 @@ pt-c7fb9fb61a10df33#0 refused - pin=refused trace_ball_folds (the rolling ball o
 pt-c84890146a16fc28#0 built - pin=built -
 pt-c8573b9d899b85a8#0 built - pin=built -
 pt-c85faa39f168d07f#0 built - pin=built -
-pt-c8cc2c6dcd552538#0 built - pin=built -
+pt-c8cc2c6dcd552538#0 built - pin=built - differs=1e-3
 pt-c8db41ba7a233935#0 built - pin=built -
 pt-c8ed1b8440df61ef#0 built - pin=built -
 pt-c8f98506ad72dd3d#0 built - pin=built -
@@ -1413,7 +1413,7 @@ pt-d0e0c87458044017#0 built - pin=built -
 pt-d0e1b7ce2716bd81#0 built - pin=built -
 pt-d11edbbf1ddcf7c1#0 built sampled pin=built owed=RibTrace
 pt-d1386a2eda5c16e4#0 refused - pin=refused blend_too_large
-pt-d13c7b5f65269629#0 built - pin=built -
+pt-d13c7b5f65269629#0 built - pin=built - differs=1e-2
 pt-d1570f5d7e446a55#0 built - pin=built -
 pt-d1e303158a2be415#0 built sampled pin=built owed=TraceContraction
 pt-d1e5473496dce899#0 built - pin=built -

@@ -135632,3 +135632,25 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
   recorded accuracy; the derivation against the pin's figures).
 - sampled: none. retries: none. slow-downs: none (the search is skipped where the edge runs
   through a rail end).
+
+## PF5214 as built (12-17)
+
+- What: one behaviour for ruling D60 (every equal concave chamfer pair at a saddle vertex of
+  three concave and three convex line edges mitres, `+ d^3/6`). The mitre gate in
+  `saddle_mitre::piece` refused the piece where another face's box met the piece's box (expanded
+  by the tolerance), which left pairs flush where the size is the opening's rim (the foot on
+  the rim's corner, the far wall touching the piece there), at the triangular opening (the
+  slanted wall `x + y = 25` beside the piece, `x + y <= 24.2`) and on the post foot turned about
+  z (the turned walls in the piece's axis-aligned box). A face whose box meets the piece's box
+  now passes where its plane leaves every corner of the piece on one side (to within the
+  tolerance): it at most touches the piece. The piece lies in its corners' hull, so the test is
+  exact on the clear side; a curved face in the box, or a plane cutting the hull, still keeps
+  the corner flush (none among the cases).
+- Pin: builds every such pair flush (docs/12 `chamfers-meeting-at-a-saddle-vertex-not-mitred`,
+  widened). No pin function ported (beyond-pin by ruling D60).
+- Tests: scx-blend `separate_ends` (new `chamfers_of_the_rims_length_mitre`; the rim-length,
+  two-post, triangle and turned expectations raised by `d^3/6` per corner, 'Test change: D60
+  mitre'), scx-difftest `t_blend_replay` post_foot truths at 5, `fillets_pin_tests_count.txt`
+  (13 post_foot calls now `differs=`).
+- sampled: none. retries: none. slow-downs: one plane test per face already in the box (a dot
+  product per piece corner); not measured.
