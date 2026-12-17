@@ -91,6 +91,18 @@ pub(crate) enum EndSolid {
         major: f64,
         minor: f64,
     },
+    /// The convex hull of the solid cylinder about the axis through `foot` along the unit
+    /// `axis` and the plane face tangent to it that it runs on into along the unit `toward`
+    /// (square to the axis, row PF5188: a round's cylinder ending on the flat top it was rolled
+    /// off): the slab within `radius` of the plane through the axis along `toward`, on
+    /// `toward`'s side of the axis, and the solid cylinder's half on the other side. In the
+    /// plane square to the axis it is a half disc and the strip running on from it.
+    Slab {
+        foot: Point3,
+        axis: Vec3,
+        radius: f64,
+        toward: Vec3,
+    },
 }
 
 impl EndSolid {
@@ -137,6 +149,15 @@ impl EndSolid {
         {
             return torus_chord(o - centre, d, axis, major, minor);
         }
+        if let Self::Slab {
+            foot,
+            axis,
+            radius,
+            toward,
+        } = *self
+        {
+            return slab_chord(o - foot, d, axis, radius, toward);
+        }
         let (a, b, c) = match *self {
             Self::Cylinder { foot, axis, radius } => {
                 let (e, pd) = (perp(o - foot, axis), perp(d, axis));
@@ -156,7 +177,7 @@ impl EndSolid {
                     pe.dot(pe) - k2 * ez * ez,
                 )
             }
-            Self::Torus { .. } => return None,
+            Self::Torus { .. } | Self::Slab { .. } => return None,
         };
         let disc = b * b - 4.0 * a * c;
         if !(disc > 0.0 && a != 0.0) {
@@ -201,7 +222,8 @@ impl EndSolid {
     /// hull (convex, `at` on its outer half) its tangent plane at `at` with outward normal `n`
     /// bounds it: inside, `q.n + t d.n <= 0`, so `t >= -w / |d.n|`. `None` where a line may run
     /// inside for ever (along a cylinder's axis, or within a cone's opening), or along a
-    /// torus's tangent plane.
+    /// torus's tangent plane. A slab ([`EndSolid::Slab`]) is convex with `at` on its
+    /// cylinder's half: its tangent plane there bounds it as the torus's hull's does.
     pub(crate) fn reach(&self, at: Point3, w: f64, d: Vec3) -> Option<f64> {
         let reach = match *self {
             Self::Sphere { radius, .. } => 2.0 * radius + w,
@@ -227,6 +249,14 @@ impl EndSolid {
                 let e = at - centre;
                 let core = centre + unit(e - axis * e.dot(axis))? * major;
                 let into = -d.dot(unit(at - core)?);
+                if into <= 0.0 {
+                    return None;
+                }
+                w / into
+            }
+            Self::Slab { foot, axis, .. } => {
+                let e = at - foot;
+                let into = -d.dot(unit(e - axis * e.dot(axis))?);
                 if into <= 0.0 {
                     return None;
                 }
@@ -302,6 +332,37 @@ impl EndSolid {
                     return Ok(None);
                 };
                 scx_make::torus(&frame, Length::from_mm(major), Length::from_mm(minor), cx)?.body
+            }
+            // the half disc and its strip run `PAST` beyond the box along `toward`, turned to
+            // the frame's x and y (y = axis x toward), extruded `PAST` beyond the box along the
+            // axis each way
+            Self::Slab {
+                foot,
+                axis,
+                radius,
+                toward,
+            } => {
+                let (lo, hi) = span(foot, axis);
+                let (_, far) = span(foot, toward);
+                let Some(frame) = Frame::new(foot, axis, toward) else {
+                    return Ok(None);
+                };
+                let (r, l) = (radius, far.max(0.0) + PAST);
+                let pt = Point2::new;
+                let segs = vec![
+                    Segment::line(pt(0.0, -r), pt(l, -r)),
+                    Segment::line(pt(l, -r), pt(l, r)),
+                    Segment::line(pt(l, r), pt(0.0, r)),
+                    Segment::arc(pt(0.0, 0.0), pt(0.0, r), pt(0.0, -r), Sense::Forward),
+                ];
+                let region = Region::new(segs, Vec::new(), cx.doc.resolution())?;
+                scx_make::extrude(
+                    &region,
+                    &frame,
+                    scx_make::Span::new(Length::from_mm(lo - PAST), Length::from_mm(hi + PAST)),
+                    cx,
+                )?
+                .body
             }
         };
         Ok(Some(made))
@@ -450,6 +511,69 @@ fn torus_chord(e: Vec3, d: Vec3, axis: Vec3, major: f64, minor: f64) -> Option<[
     let t = 0.5 * (lo + hi);
     let z = ez + t * dz;
     (z.abs() < minor && rho(t) < major + (minor * minor - z * z).sqrt()).then_some([lo, hi])
+}
+
+/// The interval of `t` where `e + t d` (from the slab's foot) lies in the slab of
+/// [`EndSolid::Slab`]: in the plane square to `axis`, `a` along `toward` and `b` along
+/// `axis x toward`, the strip `|b| <= radius`, `a >= 0` and the disc `a^2 + b^2 <= radius^2`.
+/// Its boundary is the strip's two lines where `a >= 0` and the circle where `a <= 0`; a line
+/// meets that convex boundary at the least and the greatest of those crossings, or runs on in
+/// the strip for ever along `toward`. `None` where the line misses the slab or only touches
+/// it.
+fn slab_chord(e: Vec3, d: Vec3, axis: Vec3, radius: f64, toward: Vec3) -> Option<[f64; 2]> {
+    let n = axis.cross(toward);
+    let (a0, da, b0, db) = (e.dot(toward), d.dot(toward), e.dot(n), d.dot(n));
+    let mut ts: Vec<f64> = Vec::new();
+    if db != 0.0 {
+        for b in [radius, -radius] {
+            let t = (b - b0) / db;
+            if a0 + t * da >= 0.0 {
+                ts.push(t);
+            }
+        }
+    } else if b0.abs() < radius && da != 0.0 {
+        // along the strip: inside for ever on `toward`'s side
+        ts.push(if da > 0.0 {
+            f64::INFINITY
+        } else {
+            f64::NEG_INFINITY
+        });
+    }
+    // the circle a^2 + b^2 = radius^2: A t^2 + B t + C = 0
+    let (qa, qb, qc) = (
+        da * da + db * db,
+        2.0 * (a0 * da + b0 * db),
+        a0 * a0 + b0 * b0 - radius * radius,
+    );
+    let disc = qb * qb - 4.0 * qa * qc;
+    if qa > 0.0 && disc > 0.0 {
+        let q = -0.5 * (qb + qb.signum() * disc.sqrt());
+        for t in [q / qa, qc / q] {
+            if t.is_finite() && a0 + t * da <= 0.0 {
+                ts.push(t);
+            }
+        }
+    }
+    let lo = ts.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if lo >= hi || lo.is_nan() || hi.is_nan() {
+        return None;
+    }
+    // the middle inside: not a touch (a line running on for ever is inside past its entry)
+    let t = if lo.is_finite() && hi.is_finite() {
+        0.5 * (lo + hi)
+    } else if lo.is_finite() {
+        lo + 1.0
+    } else {
+        hi - 1.0
+    };
+    let (a, b) = (a0 + t * da, b0 + t * db);
+    let inside = if a >= 0.0 {
+        b.abs() < radius
+    } else {
+        a * a + b * b < radius * radius
+    };
+    inside.then_some([lo, hi])
 }
 
 /// A region's end on a curved end face's surface continued ([`crate::crease`]'s
@@ -643,6 +767,38 @@ impl EndWall {
             capped: true,
             ..self
         })
+    }
+
+    /// This end, kept inside a cylinder's solid, kept instead inside the slab of that cylinder
+    /// and the plane face tangent to it that it runs on into along the unit `toward` (row
+    /// PF5188, [`EndSolid::Slab`]): where the region's rails end on that face past the
+    /// tangent line (checked by the caller), the face and the cylinder close over the region
+    /// as the slab's strip and half disc do. The end plane is placed again past the slab's
+    /// reach. `None` for a solid other than a cylinder, an end not kept inside, or an end
+    /// vertex off the slab's cylinder half.
+    pub(crate) fn slab(self, toward: Vec3) -> Option<(Self, f64)> {
+        let EndSolid::Cylinder { foot, axis, radius } = self.solid else {
+            return None;
+        };
+        if !self.inside || (self.at - foot).dot(toward) > 0.0 {
+            return None;
+        }
+        let solid = EndSolid::Slab {
+            foot,
+            axis,
+            radius,
+            toward,
+        };
+        let w = self.hull.iter().fold(0.0_f64, |m, q| m.max(q.length()));
+        let plane = -(solid.reach(self.at, w, self.d)? + w);
+        Some((
+            Self {
+                solid,
+                plane,
+                ..self
+            },
+            plane,
+        ))
     }
 
     /// Whether the end is kept in the torus's whole hull ([`EndWall::capped`]).

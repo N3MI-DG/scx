@@ -135291,3 +135291,20 @@ undecided at the edge's middle), and named no fit at 2 (its fit build at the nam
   `two_cylinders_on_parallel_axes_bound_nothing`.
 - sampled: none (the box and the plane judgement are rounded intervals; the seam ball is PF2076's Krawczyk
   root).
+
+## PF5188 as built (12-17, area-overflow-trim-1): a concave round's end kept under the flat top past an earlier round's tangent line
+
+SolidCraft user design sharp_corner_in_fillet. Block 30 x 40 x 10 with its top back edge rounded r6 (R1, G1). A hole's vertical concave edge at y 35 ends on R1's cylinder. Rounding it (R2) fills the corner from y 35 back past R1's tangent line y 34. `crease::fill_cap` kept the region inside R1's cylinder solid continued (`EndSolid::Cylinder`, the pin's `continued_surface` reading), so for y < 34 the fill's top was that cylinder below the flat top: pocket r3 +19.2453 (truth 19.2608083, the pin 19.2608082919), at (10.1, 33.2) a top of z 9.946.
+
+**Built.** `crease::slab_cap`: where the end face `g` is a cylinder bounded along a line of it by a plane face `p` tangent to it, and a rail crosses `p`'s plane past the tangent line and ends there on a straight edge of its face shared with `p`, the region is kept in the slab of the cylinder and that plane (`EndSolid::Slab`: the half disc and the strip running on from it along `p`, extruded along the axis; its chord `slab_chord`, its reach from the support plane at the end vertex as the torus hull's; `EndWall::slab` places the end plane again). The fill's top is then the flat top before the tangent line and the cylinder past it. Where no rail crosses, the plain cylinder end as before; where one crosses but does not end on `p`, the plain cylinder end as before (no worse than main). This is scx's own crease-trim route (PF4687's torus hull, here for a cylinder), not a port: the pin's pocket result comes through its blend-corner end (`blend_corner/end.rs`, which refuses the triangle as `EndOverflowsSideEdge`); its route was not traced in this slice.
+
+Tests: scx-blend `apex_round_under_two_faces` (3 tests, minimal bodies from plain values): the triangle's apex round r 0.3, 0.5, 1 (beyond the pin, which refuses r > 0.20395); the pocket corner round r3 (+19.260808292, the pin's to 1e-9); the pocket corner chamfer d 1.5 (+11.215121856, the pin's). Each Full clean, a solid, the added volume the closed form (Simpson over smooth pieces) to 1e-6, and the point 1e-3 under the flat top inside, 1e-3 over it outside.
+- retries: none.
+- slow-downs: not measured (op-only counts not taken). Added work: a walk over the end face's edges for a tangent plane face, only on concave crease fills ending on a cylinder; the region's solid is an extruded slab in place of a cylinder (one extrude for one cylinder make).
+- sampled: none.
+- pin-shape: none.
+- forgone: none.
+- splits: none.
+- solidcore bugs: `apex-round-past-round-tangent-refused-too-large`.
+- Open: the chamfer d 1.5 at the triangle's apex is refused `Concave` (a lip: the crease region runs on to a plane end at z 10 over R1's cylinder); the pin refuses it as too large (fit 1.01975). Beyond the pin.
+
