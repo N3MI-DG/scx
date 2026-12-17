@@ -14,6 +14,18 @@
 //!   over 10^4 (the pin's `bounded_radius_tol`, row PF4510: a radius is a length); on the trim
 //!   itself against its own box so read where the surface has no metric at either point.
 //!
+//! **Whole spans of the use, not the whole trim** (row PF5004). The pin reads each use's own
+//! trim. Here an edge may run over an interval of a curve shared by several edges (a loft's
+//! section rim, one edge per side), and its pcurve then holds the whole rim's image: on a face
+//! square to some of the rim's sides those sides map to a point, a span of zero speed outside
+//! the edge (a pleat lofted flush with a slab's face, its top rim's cross sides on the face).
+//! As the curve check reads the curve ([`crate::curves`]), the trim is read on the smallest
+//! run of its own spans holding the use's interval: no knot added, so a rounding off a knot
+//! leaves no sliver span. The piece only says where to read: the tolerances and the metric
+//! stay the recorded trim's (its box, parameter length and middle), so a use read whole
+//! answers as before and a shorter piece's smaller box does not move a reading across them
+//! (a fillet's round-end trim, read at its edge's end over tiny spans, corpus case 24512#5).
+//!
 //! A reading below its tolerance is passed over only where [`certify_image`] proves the
 //! trim's image on the surface clears it over the whole trim: its speed against the mapped
 //! box's tolerance (the pin's #23062), its radius over the trim less its zero-speed end
@@ -47,8 +59,8 @@
 //! [`run`] keeps each use's reading in the caller's [`Scratch`] (the pin's incremental check,
 //! solidcore `geom/check_memo.rs`, whose face digest holds each use's trim and its face's
 //! surface), keyed by the surface's bits (the health memo's, [`crate::health`]), written and
-//! folded once a face and shared by its uses' keys, and the trim's record bits, compared in
-//! full. The kept reading holds its faults,
+//! folded once a face and shared by its uses' keys, and the trim's record bits with the ends
+//! of the piece read, compared in full. The kept reading holds its faults,
 //! its least true knee and each question asked with its answer; it is read only where each
 //! question asked again of this use answers as it did, else the trim is read afresh, so a
 //! use whose edge or neighbours changed is read as cold. A hit charges the recorded work,
@@ -57,6 +69,7 @@
 //! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]).
 
 use core::convert::Infallible;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_brep::op::{Memo, Scratch, Weigh, bits_key};
@@ -75,6 +88,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_record::{Record, Writer};
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
+use crate::curves::spans_over;
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
 use crate::knee::{self, Knee};
@@ -357,27 +371,30 @@ fn limit_normal(
 /// `knee(t, side)` says whether a radius reading below the tolerance at `t` is the definition's
 /// own knee ([`crate::knee`], PF2147), asked only of such a reading, which it then passes over.
 fn faults(
+    scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     surface: &Surface,
     mut tangent: impl FnMut(usize) -> bool,
     mut knee: impl FnMut(f64, Approach) -> bool,
     budget: &mut Budget,
 ) -> Result<Vec<Fault>, CheckError> {
-    let dom = trim.domain();
-    let (lo, hi) = (dom.min(), dom.max());
-    let len = hi - lo;
+    let (lo, hi) = (trim.domain().min(), trim.domain().max());
+    // The tolerances and the metric are the recorded trim's, `scale` (module docs, whole
+    // spans): the piece only says where to read.
+    let dom = scale.domain();
+    let len = dom.max() - dom.min();
     // An unsized trim (the pin fails test 11) is a degenerate edge's concern.
-    let Some(size) = box_diagonal(trim.points().iter().copied()).filter(|&d| d > 0.0) else {
+    let Some(size) = box_diagonal(scale.points().iter().copied()).filter(|&d| d > 0.0) else {
         return Ok(Vec::new());
     };
     if !(len > 0.0 && len.is_finite()) {
         return Ok(Vec::new());
     }
     let tol = scale_tol(size, len);
-    let l = metric(trim, surface, 0.5 * (lo + hi));
+    let l = metric(scale, surface, 0.5 * (dom.min() + dom.max()));
     // The mapped box's diagonal; `None` for a mapped trim that cannot be sized.
     let mapped_size = l
-        .and_then(|l| box_diagonal(trim.points().iter().map(|&p| map(l, p))))
+        .and_then(|l| box_diagonal(scale.points().iter().map(|&p| map(l, p))))
         .filter(|&d| d > 0.0);
     let mapped_tol = mapped_size.map(|d| scale_tol(d, len));
     // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most one
@@ -493,12 +510,16 @@ pub(crate) fn run_on(
                         (Arc::from(b), word)
                     })
                 });
+                let scale = trim;
+                let trim = &*piece(scale, *interval);
                 let key = surface
                     .as_ref()
-                    .and_then(|(bits, word)| kept_key(bits, *word, trim));
+                    .and_then(|(bits, word)| kept_key(bits, *word, scale, trim.domain()));
                 let read = match key {
-                    Some((word, key)) => kept_read(u, trim, *interval, word, key, scratch, budget)?,
-                    None => read(u, trim, *interval, budget)?,
+                    Some((word, key)) => {
+                        kept_read(u, scale, trim, *interval, word, key, scratch, budget)?
+                    }
+                    None => read(u, scale, trim, *interval, budget)?,
                 };
                 out.extend(found(u, read, knees));
             }
@@ -519,8 +540,22 @@ pub(crate) fn on_use(
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
 ) -> Result<Vec<Finding>, CheckError> {
-    let read = read(u, trim, interval, budget)?;
+    let read = read(u, trim, &piece(trim, interval), interval, budget)?;
     Ok(found(u, read, knees))
+}
+
+/// The part of `trim` read for a use over `interval` (module docs, whole spans): the smallest
+/// run of its own spans holding the interval ([`crate::curves::spans_over`]), `trim` itself
+/// where that is all of it. A trim whose domain does not hold the interval (the gaps report it)
+/// is read whole.
+fn piece(trim: &NurbsCurve<2>, interval: Extent1d) -> Cow<'_, NurbsCurve<2>> {
+    let (lo, hi) = spans_over(trim, interval);
+    match Extent1d::new(lo, hi) {
+        Some(over) if over != trim.domain() => {
+            trim.trimmed(over).map_or(Cow::Borrowed(trim), Cow::Owned)
+        }
+        _ => Cow::Borrowed(trim),
+    }
 }
 
 /// One use's reading (module docs, the memo): the faults, the least true knee passed over
@@ -557,9 +592,11 @@ impl Read {
     }
 }
 
-/// `trim`'s reading as the pcurve of `u` over `interval`, asking `u` its questions.
+/// `trim`'s reading as the pcurve of `u` over `interval`, asking `u` its questions: `trim` is
+/// the [`piece`] of the recorded trim `scale` read for the use.
 fn read(
     u: Use<'_>,
+    scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     interval: Extent1d,
     budget: &mut Budget,
@@ -591,7 +628,7 @@ fn read(
         }
         true
     };
-    let faults = faults(trim, surface, tangent_asked, knee, budget)?;
+    let faults = faults(scale, trim, surface, tangent_asked, knee, budget)?;
     Ok(Read {
         faults,
         least_knee,
@@ -603,6 +640,7 @@ fn read(
 /// [`read`] through `scratch` under `key`, found by its word (module docs, the memo).
 fn kept_read(
     u: Use<'_>,
+    scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     interval: Extent1d,
     word: u64,
@@ -615,7 +653,7 @@ fn kept_read(
             let work = hit.work();
             let Ok(kept) = hit.charge(|_| Ok::<(), Infallible>(()));
             if !kept.holds(u, trim, interval) {
-                return read(u, trim, interval, budget);
+                return read(u, scale, trim, interval, budget);
             }
             // the readings' one charge, as the recompute makes it
             budget
@@ -625,7 +663,7 @@ fn kept_read(
         }
         Memo::Miss(miss) => {
             let before = budget.used();
-            let read = read(u, trim, interval, budget)?;
+            let read = read(u, scale, trim, interval, budget)?;
             let work = budget.used() - before;
             miss.keep(scratch, read.clone(), work);
             Ok(read)
@@ -634,7 +672,8 @@ fn kept_read(
 }
 
 /// The key of a use's reading: its face's surface's bits ([`crate::health`]'s, shared by the
-/// face's uses), then the trim's record, compared in full.
+/// face's uses), then the recorded trim's record and the ends of the piece read, compared in
+/// full.
 #[derive(PartialEq)]
 struct Key {
     surface: Arc<[u8]>,
@@ -648,11 +687,19 @@ impl Weigh for Key {
 }
 
 /// The key word and the key of a use's reading on a surface with bits `surface` and key word
-/// `word`; `None` where the trim has no record.
-fn kept_key(surface: &Arc<[u8]>, word: u64, trim: &NurbsCurve<2>) -> Option<(u64, Key)> {
+/// `word`, reading the piece over `read` of the recorded trim `scale`; `None` where the trim
+/// has no record.
+fn kept_key(
+    surface: &Arc<[u8]>,
+    word: u64,
+    scale: &NurbsCurve<2>,
+    read: Extent1d,
+) -> Option<(u64, Key)> {
     let mut w = Writer::new();
-    trim.put(&mut w).ok()?;
-    let trim = w.finish();
+    scale.put(&mut w).ok()?;
+    let mut trim = w.finish();
+    trim.extend(read.min().to_bits().to_le_bytes());
+    trim.extend(read.max().to_bits().to_le_bytes());
     let mut words = word.to_le_bytes().to_vec();
     words.extend(bits_key(&trim).to_le_bytes());
     let key = Key {
