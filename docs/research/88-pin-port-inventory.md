@@ -135386,3 +135386,87 @@ User case two_pillars (free block 20 x 20 x 20, uprights at `(20, 0)` and `(20, 
 - The pin refuses both sections past 10 (`TooLarge`, `BandsOverlap`, 9.999999999998284 at 10.01; probe on 0c0da31e54), docs/12 `equal-crossing-rounds-built-a-and-b` (extended).
 - Tests: scx-blend `tests/full_round_past.rs` (both sections at 10: 7 faces, 7141.592654; circles at 10.01 and 10.5 at the closed form; G2 at 10.5 between the single rounds' closed forms and below the circles'; G2 at 10.01 under Sample within the lens's sliver of the circles').
 - retries: none. sampled: none added. slow-downs: G2 pairs past the full round now build where main refused at once: whole probe (op + Full check + mass at 1e-12, instructions:u, dev-opt) 10.5 Prove 169.9G, Sample 47.7G; 10.01 Sample 286.0G; main's refusal not measured.
+
+### PF5169 / PF5162 as built (12-06, area-chain-wedge-8): a rail within the tolerance of its own edge is on its face
+
+The tangent bore case `14283-chamfer-tangent-bore-edges#3`, read at its run's middle (PF5162), refused under both
+modes: under Prove the march along edge 17 stalled at t 87.0897, under Sample the run landed `BL16 blend_overflow`
+(`Overflow::Unsettled`, `NoCrossing { edge 17, face 7 }`). One cause behind both: rail 1 of edge 17, on the torus, was
+read leaving its face at t 86.9257, 0.21 short of the tangent tip. Its foot there was 1.9e-9 from edge 17 itself (the
+tolerance is 5e-6) and 0.21 from every other boundary edge of the face: toward a tangent end the chamfer's width
+closes to second order, its rails run within the tolerance of the blended edge, and the point-in-face test read the
+foot across that edge by rounding alone. The grazing rule (`Tracer::held_on_face`, rows MR1j, SD238, PF2434) held such
+a foot only near the face's other edges, so the rail was taken off the face; with one rail out the certified march
+went on alone and stalled, and the leave found no crossing to settle (there is none).
+
+Fix: `held_by` reads every boundary edge of the face, the blended edge included. The pin classifies the rail's
+curve against the face with its tolerance (`split_fillet_geom_in` over the curve classification) and keeps a point
+ON the boundary, so this is the pin's behaviour; a foot proved off across the blended edge past the tolerance is still
+an exit. With both rails on, the certified march closes at the tip in both modes: Prove 741088.050904941, Sample
+741088.050899288, truth 741088.050905254 (t_fillets TRUTHS).
+
+PF5169's sampled march toward the vanishing end (the VanishingEndMarch fork, Owed 18, chain-wedge-7's unfinished
+commit 5670c1cf12) is not needed: its stall was this spurious exit, and it is dropped from the branch (Owed 18 unused).
+
+Test: `chamfer_angle::a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds` (block bored r 25,
+cut by the tangent torus 50/25, the arch chamfered 1: builds a valid solid, takes a positive volume under length x d^2).
+
+PF5162 follow-up (12-17, area-chain-wedge-9): the built result fails SolidCraft's check with `SurfaceFlaw:InternalPole`
+on both chamfer halves (faces 8, 9), Prove at knot t 87.0740 and Sample at 87.0912 of a tip at 87.1342. The straight
+closing piece to the tip (`Blend::tangent_close`) is certified (offset gap within the trace's 5e-6) only from a station
+whose section is already under the check's 1e-6 pole zone: from the stations just wider (1.0e-6 to 2.5e-6, t 87.039 to
+87.074) its gap bound reads 5.0e-6 to 6.0e-6, and the station's row is an inner knot of the net. Tried: refusing a
+closing piece that starts at a collapsed section (`Tracer::short`), so the leg closes further back; every station
+back is then unproved and the case refuses (`trace_stalled`). Not kept. Listed in `checks::KNOWN` (both modes); the
+count line is blessed `differs=1e-3` (scx = truth 741088.0509, pin 740832.7255, docs/12
+`chamfer-wedge-at-link-middle`). The march toward each tip takes thousands of spans (7870 on edge 17, steps down to
+5.6e-6), about 50 s per blend on the minimal test: a slow-down against main, which read the run's links at their own
+middles and built at the pin's volume.
+## PF5183 / PF5184 as built (12-17)
+
+Two or all three concave chamfers at the 6-edge saddle vertex of three boxes (the union of
+`[0,25]x[0,25]x[0,20]`, `[25,50]x[0,25]x[0,40]`, `[25,50]x[25,50]x[0,20]`, `P = (25, 25, 20)`; concave
+V `x = y = 25`, Y `x = 25, z = 20`, X `y = 25, z = 20`). Ruling D58 (12-17): mitre, one rule for pairs
+and all three. Beyond the pin (docs/12 `chamfers-meeting-at-a-saddle-vertex-not-mitred`): the bare pin
+(0c0da31e54, a pin probe) refuses all three (`CornerUnsupported`) but builds every pair
+unmitred, the sum of the singles, as scx did before (the rows' "pin refuses" for pairs was SolidCraft's
+adapter); D58 was asked on that premise, so the pairs now differ from the pin on purpose.
+
+- Before: a pair ended apart on two flush free caps (`TurnKind::Apart`, row BL38b's route): 14 faces, the
+  sum of the singles, the corner at `P` left open with the caps pinching to `P` (the pin's answer). All three: `Corner`
+  refused (`chord_corner`: an Apex of three chamfers at a vertex with three sharp edges, row BL22b).
+- Rule (D58, the reviewer's 1217c reading): in `a = 25 - x, b = y - 25, c = z - 20` the empty corner is
+  `a, b, c >= 0`; each chamfer's face runs on past its flush cap over the part of the corner where its own
+  edge's distance back to `P` is the least of the three, up to the point `M` where the three concave
+  edges' chamfer planes meet (`(25 - d/2, 25 + d/2, 20 + d/2)`). Each chamfer adds the tetrahedron of
+  `P`, its cap's two feet and `M`, `d^3/12`. All three fill the corner up to the three planes: 15 faces,
+  `V = 50000 + 35 d^2 + d^3/4`. A pair leaves the third edge's tetrahedron out; its two faces against the
+  others' (through `P`, `M` and that edge's foot on each chamfer's cap: the planes `a = c` and `a = b` for
+  V+Y) close the corner; the third edge stays sharp up to `P`: 16 faces, the singles plus `d^3/6`.
+- Built (`scx-blend` `saddle_mitre`): the blend ends every such chamfer apart on its own flush free cap
+  (`free_cap::apart_caps`: the pair's `two_caps`, and for three the same conditions pairwise), then joins
+  the corner's piece, a polyhedron of those triangles (`scx_make::polyhedron`), by one Boolean union. The
+  piece's corners are `P`, the caps' three feet and `M`, `M` solved from the three chamfer planes (an
+  unchamfered edge's through its two feet on the chamfered caps, along its edge). Decided from the geometry
+  before the build (`saddle_mitre::mitred`): a vertex of six line edges between planes, two or three
+  concave chords or chamfers ending apart there whose caps share their feet pairwise, a third concave edge
+  for a pair, `M` beyond every cap, no other face in the piece's box. `corner::chord_corner` routes three
+  such to `Turn(Apart)` (their ends capped, `geom` reading a concave Meet's caps there), and `insert::once`
+  joins the pieces before the room check. Rounds and G2 rounds at the vertex are untouched (the piece
+  takes chords and chamfers only; D56/D57 keep theirs).
+- Outcomes (scx, Full clean, volumes equal to the closed form to 1e-9 relative): pairs V+Y and V+X
+  50022.6667 / 50091.3333 / 50207 at d = 1/2/3, Y+X 50025.1667 / 50101.3333 / 50229.5, counts
+  `[16, 37, 23]`; all three 50035.25 / 50142 / 50321.75, `[15, 36, 23]`, `P` gone, `M` a vertex.
+- Option rejected (adversarial review, coord/pictures/PF5183/pair-VY-d2.png): the pair's planes run on to
+  the whole line they meet in and closed on the plane `x = 25` (`d^3/3`, a square face). For: the planes
+  literally extended to their meeting, the closing face on a plane the body already has. Against: D58's
+  number (`d^3/6`) and the peer's rule ("each chamfer face carries over the empty octant where its axis
+  coordinate is smallest") give the other solid; the square fills the unchamfered edge's own region, so
+  that edge would no longer meet `P` sharp; and pair = three less the third edge's tetrahedron keeps one
+  rule for two and three.
+- Tests: scx-blend `saddle_flush_end` `chamfer_pairs_mitre` (9 builds), `chamfer_three_mitre_at_one_point`
+  (3 builds): closed-form volume, counts, Full check, `M` a vertex, the third edge kept to `P` (pairs), `P`
+  gone (three).
+- sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
+  routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
+  polyhedron and a Boolean union (not measured against the pin, which refuses).
