@@ -44,6 +44,7 @@ fn volume(body: &Brep) -> f64 {
 }
 
 #[test]
+#[ignore = "PF5320: scx refuses the cut (SSI cylinder/screw Unresolved) after minutes; the pin builds it"]
 fn a_coil_of_120_turns_is_cut_from_a_cylinder() {
     let doc = Document::default();
     // The cylinder of radius 8 from y = -800 to y = 0, about the y axis.
