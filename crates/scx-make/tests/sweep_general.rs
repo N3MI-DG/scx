@@ -516,3 +516,154 @@ fn a_flat_end_mill_profile() {
     close(volume(&profiled), 147_468.743_881_421_45);
     checked(&profiled);
 }
+
+/// A ball of radius `r` about `c`.
+fn ball(c: [f64; 3], r: f64) -> Brep {
+    let f = Frame::new(p(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap();
+    sphere(&f, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The pin's `a_ball_carried_round_a_quarter_arc` (swept/ball-swung-groove without its block):
+/// a ball of radius 3 turned a quarter turn about an axis 12 from its centre is a quarter of a
+/// torus's tube closed by two half balls: `pi r^2 R theta + 4 pi r^3 / 3`. (The pin carries the
+/// ball along a curve; the arc is the turn about its centre here, as for the end mill.)
+#[test]
+fn a_ball_turned_a_quarter_round_an_axis_is_a_quarter_tube_with_two_half_balls() {
+    let (r, big, theta) = (3.0, 12.0, PI / 2.0);
+    let s = sweep(
+        &ball([12.0, 0.0, 0.0], r),
+        Motion::Turn {
+            origin: p(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            angle: theta,
+        },
+    )
+    .unwrap();
+    close(
+        volume(&s.body),
+        PI * r * r * big * theta + 4.0 * PI * r * r * r / 3.0,
+    );
+    checked(&s.body);
+}
+
+/// The pin's `a_ball_along_a_hairpin`: a ball of radius 2 up 10, round a half circle of radius
+/// 2.5 and down 10: its legs 5 apart (more than the diameter) and its turn wider than the ball,
+/// so the canal is embedded, the tube `pi r^2 L` with a ball's worth at its ends,
+/// `pi r^2 L + 4 pi r^3 / 3`, `L = 20 + 2.5 pi`.
+#[test]
+fn a_ball_along_a_hairpin_is_the_tube_and_a_ball() {
+    let (r, bend) = (2.0, 2.5);
+    let path = [
+        Motion::Translate(v(0.0, 10.0, 0.0)),
+        Motion::Turn {
+            origin: p(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            angle: PI,
+        },
+        Motion::Translate(v(0.0, -10.0, 0.0)),
+    ];
+    let s = pieces(&ball([bend, -10.0, 0.0], r), &path).unwrap();
+    let l = 20.0 + bend * PI;
+    close(volume(&s.body), PI * r * r * l + 4.0 * PI * r * r * r / 3.0);
+    checked(&s.body);
+}
+
+/// The pin's `corner_path`: a straight 10, a quarter arc of radius 8 and a straight 10 in z = 0,
+/// tangent at both joints (the arc is the turn about its centre).
+fn corner_path() -> [Motion; 3] {
+    [
+        Motion::Translate(v(10.0, 0.0, 0.0)),
+        Motion::Turn {
+            origin: p(10.0, 8.0, 0.0),
+            axis: Vec3::Z,
+            angle: PI / 2.0,
+        },
+        Motion::Translate(v(0.0, 10.0, 0.0)),
+    ]
+}
+
+/// The pin's `a_ball_nose_groove_round_a_corner`: a ball of radius 2 centred in a plate's top
+/// face along the corner path; half the canal is below the face, so the plate loses
+/// `(pi r^2 L + 4 pi r^3 / 3) / 2`, `L = 20 + 8 pi / 2`.
+#[test]
+fn a_ball_nose_groove_round_a_corner_takes_half_the_canal_from_the_plate() {
+    let r = 2.0;
+    let plate = boxed([-15.0, 30.0], [-15.0, 30.0], [-5.0, 0.0]);
+    let s = pieces(&ball([0.0; 3], r), &corner_path()).unwrap();
+    let l = 20.0 + 8.0 * PI / 2.0;
+    let groove = cut(&plate, &s.body);
+    close(
+        volume(&groove),
+        45.0 * 45.0 * 5.0 - 0.5 * (PI * r * r * l + 4.0 * PI * r * r * r / 3.0),
+    );
+    checked(&groove);
+}
+
+/// The pin's `a_bull_nose_mill_round_a_corner` (the [`bull_nose`] mill, tip 1.5 below the plate's
+/// top) round the corner path. Every slice square to its axis is a disc of radius `rho(z)`
+/// whose canal has area `2 rho L + pi rho^2`, so the plate loses `2 L A + V`: `A` the area of
+/// the half section of the mill below the top, `V` the mill's own volume there (Pappus for the
+/// corner the round takes off).
+#[test]
+fn a_bull_nose_mill_round_a_corner_takes_its_offset_band_from_the_plate() {
+    let (big, round, tip) = (2.0, 0.5, 1.5);
+    let s = pieces(&bull_nose(), &corner_path()).unwrap();
+    let length = 20.0 + 8.0 * PI / 2.0;
+    let groove = cut(&boxed([-15.0, 30.0], [-15.0, 30.0], [-5.0, 0.0]), &s.body);
+    // the corner the round takes off: a round^2 square less a quarter disc
+    let corner = round * round * (1.0 - PI / 4.0);
+    let square_x = big - round / 2.0;
+    let disc_x = big - round + 4.0 * round / (3.0 * PI);
+    let corner_x = (round * round * square_x - PI * round * round / 4.0 * disc_x) / corner;
+    let half_section = big * tip - corner;
+    let below = PI * big * big * tip - TAU * corner_x * corner;
+    close(
+        volume(&groove),
+        45.0 * 45.0 * 5.0 - (2.0 * length * half_section + below),
+    );
+    checked(&groove);
+}
+
+/// The pin's `a_ball_end_mill_slid_almost_level` (cnc/ball-end-surface-raster, pass 1): a
+/// ball-end mill (radius 3, shank 27, top flat) slid almost level, so its top rim's wall runs
+/// almost along the slide at its ends. A valid solid still, its volume a convex solid's slid,
+/// `V + |d| A`, `A` its shadow along the slide's direction `u`: `pi r^2 / 2` for the half
+/// ball, `2 h r |u_xy|` for the shank and `pi r^2 |u_z| / 2` for the top.
+#[test]
+fn a_ball_end_mill_slid_almost_level_is_its_volume_plus_its_shadow_slid() {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let (r, h) = (3.0, 27.0);
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::arc(q(0.0, r), q(0.0, 0.0), q(r, r), Sense::Forward),
+        Segment::line(q(r, r), q(r, r + h)),
+        Segment::line(q(r, r + h), q(0.0, r + h)),
+        Segment::line(q(0.0, r + h), q(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let f = Frame::new(p(0.0, 0.0, 0.0), v(0.0, -1.0, 0.0), Vec3::X).unwrap();
+    let mill = scx_make::revolve(
+        &region,
+        &f,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let by = [-5.0, 0.0, -0.030_625_790_762_291_77];
+    let s = sweep(&mill, Motion::Translate(v(by[0], by[1], by[2]))).unwrap();
+    checked(&s.body);
+    let d = (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt();
+    let (u_xy, u_z) = ((by[0] * by[0] + by[1] * by[1]).sqrt() / d, by[2].abs() / d);
+    let shadow = PI * r * r / 2.0 + 2.0 * h * r * u_xy + PI * r * r * u_z / 2.0;
+    let expected = 2.0 * PI * r * r * r / 3.0 + PI * r * r * h + d * shadow;
+    assert!(
+        (volume(&s.body) - expected).abs() <= 1e-6 * expected,
+        "volume {}, closed form {expected}",
+        volume(&s.body)
+    );
+}

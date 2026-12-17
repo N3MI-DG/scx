@@ -953,3 +953,130 @@ fn a_one_span_bilinear_rebuild_runs_through_the_corners() {
     }
     clean(&r.done.body);
 }
+
+/// The pin's `a_lone_panel_rebuilt_into_its_own_space_is_itself`: a panel refitted into its own
+/// degrees and spans comes back itself: its bound is rounding, its net the same shape, its
+/// edges and vertices where they were, and the result is clean.
+#[test]
+fn a_lone_panel_rebuilt_into_its_own_space_is_itself() {
+    let b = sheet(wave());
+    let face = nurbs_faces(&b)[0];
+    let r = with_cx(|cx| rebuild_face(&b, face, (3, 3), (2, 2), 1e-9, cx).unwrap());
+    assert!(r.bound < 1e-12, "{}", r.bound);
+    let (was, now) = (nurbs_of(&b, face), nurbs_of(&r.done.body, face));
+    assert_eq!(
+        (now.points().nrows(), now.points().ncols()),
+        (was.points().nrows(), was.points().ncols())
+    );
+    assert!(sampled_gap(&now, &was) <= 1e-12);
+    assert_eq!(r.done.body.faces().count(), b.faces().count());
+    assert_eq!(r.done.body.edges().count(), b.edges().count());
+    assert_eq!(r.done.body.vertices().count(), b.vertices().count());
+    clean(&r.done.body);
+}
+
+/// The pin's `a_cancelled_rebuild_is_a_cancel` (solidcraft#32569's review): a rebuild under a
+/// set stop flag stops with `Stopped`, not a refusal of the face, and the same rebuild with
+/// the flag clear is made.
+#[test]
+fn a_cancelled_rebuild_is_a_cancel() {
+    let b = sheet(wave());
+    let face = nurbs_faces(&b)[0];
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    stop.set();
+    let stopped = {
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        rebuild_face(&b, face, (3, 3), (2, 2), 1e-9, &mut cx)
+    };
+    assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+    assert!(with_cx(|cx| rebuild_face(&b, face, (3, 3), (2, 2), 1e-9, cx)).is_ok());
+}
+
+/// The pin's `a_dense_sheet_rebuilds_within_its_tolerance`: a dense wave sheet (a section of
+/// 289 control points along u, a straight span across: the wave `3 T8(x / 50 - 1)` over x in
+/// [0, 100], each point at its Greville abscissa, so x runs evenly with the parameter)
+/// rebuilt to fewer cubic spans along its section and one straight span across. The certified
+/// bound falls as the spans grow, a rebuild is kept when its bound is within the tolerance
+/// and refused with that bound when it is not, and a kept one is the net the spans make:
+/// `spans + 3` by 2.
+#[test]
+fn a_dense_sheet_rebuilds_within_its_tolerance() {
+    let n = 289_usize;
+    let wave_at = |x: f64| {
+        let s = x / 50.0 - 1.0;
+        let (mut a, mut b) = (1.0, s);
+        for _ in 1..8 {
+            (a, b) = (b, 2.0 * s * b - a);
+        }
+        3.0 * b
+    };
+    let spans = n - 3;
+    let knot = |i: usize| (i.saturating_sub(3).min(spans)) as f64 / spans as f64;
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let g = (knot(i + 1) + knot(i + 2) + knot(i + 3)) / 3.0;
+        let x = 100.0 * g;
+        for y in [0.0, 20.0] {
+            pts.push([x, y, wave_at(x)]);
+        }
+    }
+    let b = sheet(patch(3, 1, n, pts));
+    let face = nurbs_faces(&b)[0];
+    assert_eq!(nurbs_of(&b, face).points().nrows(), n, "a dense net");
+    let rebuilt =
+        |along: usize, tol: f64| with_cx(|cx| rebuild_face(&b, face, (3, 1), (along, 1), tol, cx));
+    let fine = rebuilt(147, 100.0).unwrap();
+    let coarse = rebuilt(20, 100.0).unwrap();
+    assert!(fine.bound < coarse.bound, "{} {}", fine.bound, coarse.bound);
+    let net = nurbs_of(&fine.done.body, face);
+    assert_eq!((net.points().nrows(), net.points().ncols()), (150, 2));
+    clean(&fine.done.body);
+    // the bound is the contract: asked for less, the rebuild is refused with it; asked for it, kept
+    for (r, along) in [(&fine, 147), (&coarse, 20)] {
+        let less = r.bound * 0.5;
+        match rebuilt(along, less).unwrap_err() {
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol })) => {
+                assert_eq!((bound, tol), (r.bound, less));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(rebuilt(along, r.bound).is_ok());
+    }
+}
+
+/// The pin's `a_box_corner_pushed_through_its_bottom_is_refused`: the top of a 2 x 3 x 1 box
+/// with a corner control point moved down to z = -3, through the bottom, would no longer bound
+/// a solid: the move is refused, not built. Moved down to z = 0.5, within the box, it is kept,
+/// the body is a clean solid, and its volume is the box's less the corner's drop (0.5) times a
+/// quarter of the top's area (6 / 4): 6 - 0.75.
+#[test]
+fn a_box_corner_pushed_through_its_bottom_is_refused() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let m = scx_make::block(
+        &frame,
+        [2.0, 3.0, 1.0].map(scx_num::units::Length::from_mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let (b, top) = (m.body, m.faces.top);
+    let net = with_cx(|cx| face_net(&b, top, cx)).unwrap();
+    let pts = net.surface.points();
+    let corner = (0..pts.nrows())
+        .flat_map(|i| (0..pts.ncols()).map(move |j| (i, j)))
+        .find(|&(i, j)| {
+            let p = pts.get(i, j).unwrap();
+            p[0].abs() < 1e-9 && p[1].abs() < 1e-9 && (p[2] - 1.0).abs() < 1e-9
+        })
+        .expect("the corner (0, 0, 1)");
+    let through = with_cx(|cx| move_face_cvs(&b, top, &[(corner, [0.0, 0.0, -3.0])], cx));
+    assert!(
+        through.is_err(),
+        "a corner pushed through the bottom was kept"
+    );
+    let kept = with_cx(|cx| move_face_cvs(&b, top, &[(corner, [0.0, 0.0, 0.5])], cx)).unwrap();
+    let found = with_cx(|cx| scx_check::check(&kept.body, cx, Scope::Full).unwrap());
+    assert!(found.is_clean(), "{:?}", found.list);
+    assert_eq!(found.class, Class::Solid);
+    assert!((volume_of(&kept.body) - 5.25).abs() < 1e-9);
+}
