@@ -18246,3 +18246,15 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 17,663 to 17,722.
 
 **Rows.** PF4852-PF4859 (repin-c9).
+
+## repin-c10 as built (12-17)
+
+**What.** The comparison pin moves from 22d4cd3e4c to 0c0da31e54, SolidCraft's main on 12-17, whose `solidcore/` tree (c9ec446196) is the public mirror tangency-labs/solidcore at 2f473f8875. 19 first-parent merges lie between them, 7 touching `solidcore/`: #33810 (a point before a voxel grid maps to its first voxel) is scx's answer already (docs/12 `point-before-voxel-grid-goes-to-last-cell` now fixed in the pin); #32534 (an arc's edge-prefilter box shared with its piece's hull) and #33571 (the setback scale search stops its parallel look-ahead attempts) are speed or threading only, which scx does not need; #33889 (Fast mode raises an edited trim's tolerance from its samples) is PF5086 (Q); #27652 (three or four guide rails with mixed line and arc sections) is PF5087 (P); #32904 (a rail across a notch past one end) and #29747 (a section vertex with a turn under half a degree stays a wall split) are checked against scx with their tests in repin-c10's later slice (PF5088 if #29747 differs).
+
+**What moved in scx.** The pin edits are repin-c9's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). `sync-pin-cases --pin` changes no case. The re-record with `--all` at 0c0da31e54 moves one answer, `t_hash::ht_voxels`: the pin now puts a point before the grid in the first voxel, as scx does; its defect stays for the infinite cell ends at the end of the `f64` range. Every other row is as it was; only the files' pin lines change.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker (with repin-c7's column reading): 19 bodies changed (9 ported rows turn partial: #29747's skin and continuity rows, #27652's loft rails rows, #32904's `rails_fit_their_faces_with_crossings_with_ops`), 14 new rows (4 `blend_setback` attempt-stop rows not needed, the rest unmapped under PF5087 / #29747).
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 17,722 to 17,730.
+
+**Rows.** PF5086-PF5088 (repin-c10).
