@@ -2591,6 +2591,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (pin 0c0da31e54): refuses `CornerUnsupported`; its setback corner (`classify_setback`) takes only vertices whose every edge is blended.
 - scx: builds 24 faces, V 50014.798043 / 50058.295834 / 50129.148860 (corner 0.741623 r^3), Full clean. Each round stops at its setback max(1.5 r, least + r/4) = 1.5 r; each sharp edge ends at its point C*, 1.5 r from the vertex, and the spring across it is two quadratic halves tangent to the edge at C*, so the fill is G1 to every face (sampled) and has a flat corner at each C*, which the check accepts there only (a sharp edge fading out into the face).
 - Row: PF5177 (scx builds it; the exact rolling-ball closing is the option in PF5190).
+- Also: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2` and `...-three-convex-...` (the same vertex), pin refused, scx 256101.216201 / 255898.783799.
 - Evidence: scx-blend `setback_saddle::three_concave_rounds_meet_in_a_smooth_setback_corner`; scx-check `surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`; research 88, "PF5177 as built (12-17)"; coord picture PF5177/setback-options.
 - Seen: pin 0c0da31e54.
 

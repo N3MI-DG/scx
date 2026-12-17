@@ -135543,6 +135543,10 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
 - Turn (BL14f, `turn_setback.rs`): fill 4 -> 5 faces (13 in all), inner points now K ((10,10,8), (10,10,9)), the halves
   meeting at C* along the edge in a cusp. PF1297's octahedron and skew-apex corners: 17 -> 18 and 14 -> 15 faces; the
   octahedron's volume stays within 1e-3 of the pin's own fill.
+- Corpus: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9` and `...-three-convex-...#9` (the same
+  vertex: one octant and its three face neighbours full) move from `setback` to `built truth`, 256101.216201 / 255898.783799,
+  against truths re-derived in `t_fillets.rs` TRUTHS for D61 (the cases' own truths ran the rounds square to the vertex,
+  a crease at each sharp edge's end: 256103.008882 / 255896.991118). The pin refuses both.
 - Box corners (three convex rounds, every edge blended) are unchanged: the corner ball (`corner::three_equal_rounds_at_a_block_corner_meet_on_a_sphere_octant`).
 - Envelope: the fill dips 0.173 r inside the extended round's column near the vertex (measured by the design probe); not
   claimed by the tests.
