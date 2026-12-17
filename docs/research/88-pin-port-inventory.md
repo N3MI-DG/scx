@@ -135176,3 +135176,77 @@ Full check stayed undecided, FacesCross AtAllowance on (3, 9) with the bound the
   `a_sheet_ending_inside_the_extension_is_met_first` ported.
 - sampled: none new. retries: none. slow-downs: none added (the same trace; dangling cuts are no
   longer pruned on the internal path only); not measured.
+## PF5182 as built (12-17)
+
+Chamfer singles at the 6-edge saddle vertex (union of `[0,25]x[0,25]x[0,20]`, `[25,50]x[0,25]x[0,40]`,
+`[25,50]x[25,50]x[0,20]`, vertex `(25, 25, 20)`, three concave edges between three convex ones) were refused
+`blend_via_setback` (`End(OnEndFace)`, `Crowded`); the pin builds each one with a flat end flush in the plane
+through the vertex square to the edge.
+
+- Cause: `corner::classify` took a crowded `OnEndFace` end to the free cap (row `BL14i`) only for a ball
+  round (`ball_round`: circular section, radius size). The pin's free cap is section-agnostic
+  (`original_trim.rs`: "an End whose sides do not lie on the same extended face builds a free cap bounded by
+  its end rib and side edges"; `blend_corner/end.rs` `create_end_cap_patch`), and scx's `free_cap` and its
+  proof (`free_cap.rs`: the cap region inside the triangle of vertex and feet, every face shown clear of it)
+  hold for any rib inside that triangle, a chamfer's chord included.
+- Built: the guard is gone; one end rule for every section. A chamfer, round or curvature-continuous round
+  ending there takes the free cap where `free_cap` proves it, else stays `Crowded`.
+- Outcomes (all equal the closed form `50000 + L d^2/2` for a chamfer, `50000 + L r^2 (1 - pi/4)` for the
+  rounds, and the pin's volume and counts `[13, 31, 20]`; Full clean): chamfer, round and G2 equal-area round
+  on V (L = 20), Y and X (L = 25) at sizes 1, 2, 3. The row's text said 12 faces; the pin and Euler give 13.
+- Pairs and all three (PF5183/PF5184, decision D58) untouched: the change is in the single-end route only.
+- Tests: scx-blend `saddle_flush_end` (base, chamfer singles, round and G2 singles: 27 builds).
+- sampled: none. retries: none. slow-downs: a crowded chamfer or smooth-section end that still refuses now
+  pays `free_cap`'s proof (one box query and one closed-form test per face found) before the refusal, as a
+  round's did; not measured on a still-refused case.
+## PF5143 as built (12-17)
+
+SolidCraft `issue_851_tests.rs::a_ball_as_wide_as_the_round_it_rolls_on_is_refused_saying_why`: the knife
+part's front top edge rounded r 2, then the edge between that round and the arc wall rounded at r. The pin
+builds 1.9 to 1.99 (2 blend faces on the wall with the round, then the top face; plane caps at both Ends) and
+refuses 2 naming 1.96. scx built 1.9 and refused 1.95 (`Unrolled` NotLine), 1.98 to 1.999 (station
+undecided at the edge's middle), and named no fit at 2 (its fit build at the named size was refused, so
+`fit_named_if_built` dropped it).
+
+- Cause: the ball's centre lies within `2 - r` of the round's axis; the edge's normal planes near its top end
+  hold no ball on the round and the wall (the plane at the top end passes 0.18 from the centre tube), and
+  near the middle they cut the tube in an ill-conditioned pair. The pin traces the offsets' meeting inside
+  the faces and rolls the round's rail over onto the top face at its seam. scx has that route for a nearly
+  still ball (row PF2076's seam ball, `trace::seam_ball`), but only proved an end plane empty against a
+  bounded offset (a sphere).
+- Change 1 (`seam_ball::Offset::pair_bounds`, `cylinder_pair_box`): two cylinders on axes not parallel
+  bound their meeting (`|s - s*| <= (r1 + r2) / sin` along each axis, the two boxes intersected), so
+  `plane_misses` judges a round's tube against a wall. Parallel axes still bound nothing.
+- Change 2 (`plan.rs`): a run from a seam ball whose other end's crossing the march left unread
+  (`NoCrossing`: the round's rail reaching the front's seam on the End's plane) takes PF2076's End read
+  (seam end open, seam leave not counted as read) instead of the plain PF1002 read, which refused the seam's
+  roll-on as `ContinuesTangentially`; and a stall past that End (1.99: the march's run-on past the End)
+  reads that end's crossings for `stall_capped` (PF4311's cap), which the End read had taken. Only a
+  sampled run's stall is read so.
+- Sampled only (ball-fit-3, after CI): the cylinder-pair box is used only for a sampled trace
+  (`seam_ball::ends`' `sampled`). Under `Proofs::Prove` the certified march from that seam ball runs on
+  over the round's still tail: at 1.99 it stalls at t 12.64, and capped there its net (65536 floor spans
+  over 0.76..13.3, the wall rail moving under 1e-6 per span) fails the curve check (`InnerPoles` on the
+  wall rail); `still_ball`'s hollow front picked middle + far edge at 1.99 fails the same way, and its
+  hollow front at 2 - 1e-3 turned into a `Rib` refusal. The certified route keeps the edge's plane as
+  before PF5143 (Prove refuses 1.95 to 1.999 as on main). Prove parity at 1.95 to 1.99 needs a net that
+  drops still stations or a march that stops at the still tail (row asked).
+- Results under `Proofs::Sample` (SolidCraft's; removed volume, each within 1e-6 of the pin, Full clean
+  checked under Sample): 1.95 1.892798531, 1.98 1.943144288, 1.99 1.960019512. (With the box under Prove,
+  before the gate: 1.95 1.892797608, 1.98 1.943143357, the pin's to 9 digits, 1.99 not clean.) 1.999: pin refuses
+  (docs/12 `ball-near-round-radius-refused-continuing-into-the-upright`), scx (Sample) builds clean 1.975246649 (on
+  the trend). 2: both refuse; scx (Sample) names 1.99 (its fit build proves it), the pin 1.96 (its past-an-end bound;
+  it builds 1.99 itself). 1.9 and below unchanged.
+- Side finding: scx's round/wall edge lies within 6.9e-8 of the round and 2.5e-8 of the wall (true curve;
+  recorded accuracy 4.8e-7). SolidCraft's pick point lies 1.43e-5 inside the round and 6.9e-7 off the wall:
+  the pick, not the edge, is off the curve.
+- Pin route audit: no entry for PF5143. Pin functions: `refuse_collapsed_offsets` / `note_past_end_fit`
+  (fillet_executive p3.rs) already ported as `closed.rs` + `past_end::fit` (unchanged);
+  `ball_as_wide_as_a_face_along_the_edge` (fillet_exact.rs) already covered by `still::open_where_touching`.
+  The pin's offset-meeting trace (`c3_trace_start`) is scx's seam-ball route, extended here to cylinder pairs.
+- Tests: scx-blend `sc::b5::knife::a_ball_nearly_as_wide_as_the_round_it_rolls_on_builds_and_at_the_round_is_refused`
+  (the minimal case: knife part, one round, plain values); `trace::seam_ball` unit tests
+  `the_top_end_plane_of_the_knife_s_near_round_ball_is_proved_to_hold_no_centre`,
+  `two_cylinders_on_parallel_axes_bound_nothing`.
+- sampled: none (the box and the plane judgement are rounded intervals; the seam ball is PF2076's Krawczyk
+  root).
