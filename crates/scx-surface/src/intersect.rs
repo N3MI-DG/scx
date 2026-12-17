@@ -267,6 +267,14 @@ fn off_cone_by_radii(
                 }
                 let f = ga / (ga - gb);
                 let t = ce.min() + f * (ce.max() - ce.min());
+                // A crossing inside the line (not at an end, where a ruling meets the cone's
+                // apex) is left to the general reading, which places and classifies it.
+                if (l.point(ce.min()).distance(l.point(t)))
+                    .min(l.point(ce.max()).distance(l.point(t)))
+                    > tol
+                {
+                    return None;
+                }
                 let point = l.point(t);
                 if hits.iter().any(|h| match h {
                     CurveSurfaceHit::Point { point: p, .. } => p.distance(point) <= tol,
