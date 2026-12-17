@@ -423,6 +423,7 @@ mod two_pillars;
 mod u_rim_roll_on;
 mod unequal_join_chain;
 mod unequal_turn;
+mod valley_lune;
 mod vertex_chamfer;
 mod wall_carried_down;
 mod wall_rail_on_rim;
