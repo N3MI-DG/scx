@@ -1654,6 +1654,54 @@ mod tests {
         }
     }
 
+    /// The pin's #33900 test (`compose_splits_at_every_crossing_in_order`): a line in
+    /// `(u, v)` crossing a `v` break before a `u` break is cut at both, in order. The surface
+    /// is a tent in z over `v` (0 at `v` = 0 and 1, 1 at the break `v` = 0.3), flat in `u`, so
+    /// each patch's z is linear in `v` and differs from its neighbour's: a piece read in the
+    /// wrong patch is off the surface. The crossings come from Bernstein roots, so `v` = 0.3
+    /// is found within rounding (5.6e-17 in the pin); 1e-12 holds that, and a skipped or
+    /// misplaced crossing is off by at least 0.2.
+    #[test]
+    fn compose_cuts_a_side_at_a_v_break_before_a_u_break() {
+        let ub = vec![0.0, 0.5, 1.0];
+        let vb = vec![0.0, 0.3, 1.0];
+        let z = |v: f64| if v <= 0.3 { v / 0.3 } else { (1.0 - v) / 0.7 };
+        let mut p = Vec::new();
+        for i in 0..2 {
+            for j in 0..2 {
+                let mut pts = Vec::new();
+                for a in 0..2 {
+                    for b in 0..2 {
+                        let (u, v) = (ub[i + a], vb[j + b]);
+                        pts.push(point(Point3::new(u, v, z(v)), 1.0));
+                    }
+                }
+                p.push(pts);
+            }
+        }
+        let srf = Srf {
+            du: 1,
+            dv: 1,
+            ub,
+            vb,
+            p,
+        };
+        let c = compose(&srf, &line([0.0, 0.0, 0.0], [1.0, 1.0, 0.0])).unwrap();
+        let want = [0.0, 0.3, 0.5, 1.0];
+        assert_eq!(c.brk.len(), want.len(), "breaks {:?}", c.brk);
+        for (got, want) in c.brk.iter().zip(want) {
+            assert!((got - want).abs() < 1e-12, "breaks {:?}", c.brk);
+        }
+        for t in [0.1, 0.25, 0.35, 0.45, 0.6, 0.9] {
+            let q = project(eval(&c, t).unwrap());
+            assert!(
+                q.distance(Point3::new(t, t, z(t))) < 1e-12,
+                "t {t}: {q:?} vs z {}",
+                z(t)
+            );
+        }
+    }
+
     #[test]
     fn roots_finds_the_crossing() {
         let mut r = Vec::new();

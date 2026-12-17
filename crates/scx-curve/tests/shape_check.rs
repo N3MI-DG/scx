@@ -581,3 +581,47 @@ fn a_handle_stopped_just_short_of_its_end_fails_test_14_in_bounded_work() {
         assert_eq!(run_on(near(1e-3), ends), ShapeVerdict::Passes, "{ends:?}");
     }
 }
+
+/// The pin's #33998 test (`coincident_end_control_points_fail_at_the_end_as_at_the_start`):
+/// the WR-668 fault curve `(0,0) (0,0) (0,0) (1,0) (1,1)`, quartic on one span, has its
+/// coincident control points at its start and fails test 3 there; reversed, they are at its
+/// end and it fails test 4 (the pin passed it with no failed test until #33998: docs/12
+/// `curve-check-end-pair-reads-start-pair`). A zero-speed end at the end of an edge whose faces
+/// are tangent there still passes, as at the start: a cubic whose first two points coincide,
+/// with its end knot span squeezed to `a`, reversed.
+#[test]
+fn a_reversed_wr_668_curve_fails_test_4_at_its_end() {
+    let kn = [0., 0., 0., 0., 0., 1., 1., 1., 1., 1.];
+    let mut pts = [
+        [0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+    ];
+    let v = run(curve(4, &kn, &pts));
+    assert_eq!(fails(v), Some(ShapeTest::StartPoles), "{v:?}");
+    pts.reverse();
+    let v = run(curve(4, &kn, &pts));
+    assert_eq!(fails(v), Some(ShapeTest::EndPoles), "{v:?}");
+
+    let a = 5e-5;
+    let p = [[0., 0., 0.], [0., 0., 0.], [1. / 3., 0., 0.], [1., 1., 0.]];
+    let lerp = |x: [f64; 3], y: [f64; 3]| {
+        [
+            (1.0 - a) * x[0] + a * y[0],
+            (1.0 - a) * x[1] + a * y[1],
+            0.0,
+        ]
+    };
+    let mut z = [
+        p[0],
+        lerp(p[0], p[1]),
+        lerp(p[1], p[2]),
+        lerp(p[2], p[3]),
+        p[3],
+    ];
+    z.reverse();
+    let reversed = curve(3, &[0., 0., 0., 0., 1. - a, 1., 1., 1., 1.], &z);
+    assert_eq!(run_ends(reversed, [true, true]), ShapeVerdict::Passes);
+}
