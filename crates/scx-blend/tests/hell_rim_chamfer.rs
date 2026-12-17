@@ -191,7 +191,7 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// kind) the marks name. Under `Proofs::Prove` the op still refuses, first at E134's knot
 /// line (`rail_joint`, row PF4461).
 #[test]
-#[ignore = "PF5212: on ruling D59's F20 the round's rail over E134 is empty at t 13.959 (Rail Order); the counts and removal here are on the pin's F20"]
+#[ignore = "PF5308: on ruling D59's F20 the round of E132 stalls past V88 (t 25.445), its chamfer rail leaving F54 0.132 past the square cap there, which stall_capped does not take; the counts and removal here are on the pin's F20"]
 fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     let b = f20(&before_f20());
     assert!(f21_under(&b, Proofs::Prove).is_err());
@@ -227,7 +227,7 @@ fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
 /// Row PF4461's target: F21 on the new F20 under `Proofs::Prove`, the pin's counts and the
 /// Sample body's removal. Prove refuses at E134's knot line (`rail_joint`).
 #[test]
-#[ignore = "row PF4461: Prove refuses F21 on the new F20 at E134's knot line; on ruling D59's F20 (PF5212) the rail over E134 is empty at t 13.954 (Rail Order)"]
+#[ignore = "row PF4461: on ruling D59's F20 Prove's certified march of E132 stalls at t 24.652 (its span bound holds at 4.2e-6 as the step shrinks)"]
 fn f21_under_prove_builds_the_sample_body() {
     let b = f20(&before_f20());
     let body = f21_under(&b, Proofs::Prove).unwrap_or_else(|e| panic!("{e} {e:?}"));

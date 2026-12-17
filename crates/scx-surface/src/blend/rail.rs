@@ -829,6 +829,12 @@ impl Blend {
     /// meets the kink. Nothing is proved: the joint's box is the station alone, and the
     /// sampled net owes nothing across it (research 80 `SE1j`).
     ///
+    /// Where the near piece's own foot is past the line at that station (a ridge to the ball,
+    /// row PF5308), the near piece's foot met the line first: the joint is where it does, the
+    /// near piece's station there and the far piece's at the same `t`, which the caller joins
+    /// only within its tolerance, as at a valley (where the far piece's foot is past the line
+    /// at `from` already and the joint is at `from`).
+    ///
     /// `Ok(None)` where the line does not turn there, or the far piece's foot at `t1` is not
     /// past it (the step does not cross).
     ///
@@ -885,18 +891,54 @@ impl Blend {
             return Ok(None);
         }
         let (s0, g0) = solve(t0)?;
-        let (tc, st, near_knot) = if g0 < 0.0 {
-            let (tc, st) =
-                secant(&solve, [t0, t1], [g0, g1], 1.0e-12 * (1.0 + k.abs())).ok_or_else(refuse)?;
-            (tc, st, near.rail_knot_sampled(&st, Approach::Above)?)
+        let reach = 1.0e-12 * (1.0 + k.abs());
+        let (tc, near_knot, far_knot) = if g0 < 0.0 {
+            let (tc, st) = secant(&solve, [t0, t1], [g0, g1], reach).ok_or_else(refuse)?;
+            // the near piece's own foot at the far piece's crossing: past the line there, the
+            // near foot met it first, at a ridge to the ball (row PF5308)
+            let on_near = |t: f64| -> Result<(Station, f64), RailError> {
+                let st = near
+                    .station_from(t, from.ahead(t - t0))
+                    .map_err(|_| refuse())?;
+                let g = side * (at4(station_x(&st), i) - k);
+                Ok((st, g))
+            };
+            let (_, gn) = on_near(tc)?;
+            if gn > 0.0 {
+                // A ridge: the near piece's foot reaches the line before the far piece's does,
+                // and between the two crossings the true ball pivots on the line, touching
+                // neither piece's inside. The contact passes to the far piece where the near
+                // foot meets the line, the mirror of a valley's join at `from` (below): the
+                // near piece's station there and the far piece's at the same `t`, its foot
+                // just short of the line on the piece's continuation. The caller keeps the
+                // join only where the two balls and feet agree to its tolerance, as in a
+                // valley (scx-blend `Tracer::joint_sampled`); the near span then reads the
+                // near piece alone, short of the line
+                let (_, gn0) = on_near(t0)?;
+                if !(gn0 < 0.0) {
+                    return Err(refuse());
+                }
+                let (tn, sn) = secant(&on_near, [t0, tc], [gn0, gn], reach).ok_or_else(refuse)?;
+                let (sf, _) = solve(tn)?;
+                (
+                    tn,
+                    near.rail_knot_sampled(&sn, Approach::Above)?,
+                    far.rail_knot_sampled(&sf, Approach::Above)?,
+                )
+            } else {
+                (
+                    tc,
+                    near.rail_knot_sampled(&st, Approach::Above)?,
+                    far.rail_knot_sampled(&st, Approach::Above)?,
+                )
+            }
         } else {
             // the far piece's foot is past the line at `from` already (a valley to the
             // ball): the contact passes to the far piece at `from` itself, where the pin's
             // bracket misses; the caller keeps the join only where the two stations' balls
             // and feet agree to its tolerance (scx-blend `Tracer::joint_sampled`)
-            (t0, s0, *from)
+            (t0, *from, far.rail_knot_sampled(&s0, Approach::Above)?)
         };
-        let far_knot = far.rail_knot_sampled(&st, Approach::Above)?;
         // the crossed unknown grows along `t` where the march runs up into the piece above
         let dir = (t1 - t0).signum();
         let sign = if below_near == (dir > 0.0) { 1.0 } else { -1.0 };

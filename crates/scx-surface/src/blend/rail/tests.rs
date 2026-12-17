@@ -524,3 +524,64 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
         assert_eq!(span.deviation(), deviation);
     }
 }
+
+/// Row PF5308: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = -s |x|`
+/// (a degree-1 B-spline in `u = x`, its knot line `u = 0` a ridge to the ball). On the piece
+/// `x < 0` the foot stands `s / sqrt(1 + s^2)` ahead of the centre's section, on `x > 0` as far
+/// behind it, so the near piece's foot meets the line at `t_n = -s / sqrt(1 + s^2)` and the
+/// far piece's only at `-t_n`; between them the true ball pivots on the line. The sampled
+/// trace's joint is at `t_n`: the near piece's station there, its foot on the line, and the far
+/// piece's at the same `t`, its foot `2 s / sqrt(1 + s^2)` short of the line and its centre
+/// `2 s^2 / sqrt(1 + s^2)` below the near one's (each centre `1` from its own piece's plane).
+#[test]
+fn a_ridge_joint_is_where_the_near_foot_meets_the_line() {
+    let s = 1e-3;
+    let points = [(-2.0, -2.0 * s), (0.0, 0.0), (2.0, -2.0 * s)]
+        .into_iter()
+        .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
+        .collect();
+    let ku = KnotVector::new(1, vec![-2.0, -2.0, 0.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let wall = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let spine = Curve::Line(
+        scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let b = blend(
+        [
+            Surface::Nurbs(Arc::new(wall)),
+            plane(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+        ],
+        spine,
+        1.0,
+    );
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot: 0.0,
+    };
+    let t0 = -0.01;
+    let from = knot(
+        &b,
+        t0,
+        [Point2::new(t0, 0.4), Point2::new(t0, -1.0)],
+        Approach::Above,
+    );
+    let j = b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap();
+    let root = (1.0 + s * s).sqrt();
+    let t_n = -s / root;
+    assert!((j.t - t_n).abs() <= 1e-12, "{} vs {t_n}", j.t);
+    let (near, far) = (j.near_knot.near(), j.far_knot.near());
+    assert_eq!((near.t, far.t), (j.t, j.t));
+    assert!(near.feet[0].x.abs() <= 1e-12, "{:?}", near.feet);
+    assert!(
+        (far.feet[0].x + 2.0 * s / root).abs() <= 1e-12,
+        "{:?}",
+        far.feet
+    );
+    let gap = near.centre.distance(far.centre);
+    assert!((gap - 2.0 * s * s / root).abs() <= 1e-12, "{gap}");
+}
