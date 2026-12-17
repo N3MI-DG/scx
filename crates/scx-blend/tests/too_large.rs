@@ -408,17 +408,21 @@ fn rounds_ending_apart_past_an_openings_rim_name_its_length_and_build_at_it() {
     assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
 }
 
-/// The pin's `a_round_running_into_a_boss_names_where_it_meets_the_boss` (#24997, PF1375): a
-/// 40 x 20 x 10 block with a boss R2, 3 tall, about (8, 2.7) on its top, whose foot comes
-/// within 0.7 of the front face at (8, 0.7, 10). The front top edge rounded 1: its rail on the
-/// top runs 1 in from the edge, so it leaves the top across the boss's foot, an edge concave
-/// there, into the boss's material (the pin's `RoundIntoMaterial`). Refused naming the
-/// largest radius whose rails stay on their faces: the ball touching the front face and the
-/// top at the foot's nearest point, radius 0.7, open, so less the fit margin; at that point of
-/// the top. At the size named the round builds, removing `(1 - pi/4) r^2` along the 40-long
-/// edge, and the boss stands whole on the top.
+/// The pin's `a_round_running_into_a_boss_is_cut_off_by_its_wall` (#24997, PF1375; since the
+/// pin's #3466, row `PF5313`): a 40 x 20 x 10 block with a boss R2, 3 tall, about (8, 2.7) on
+/// its top, whose foot comes within 0.7 of the front face at (8, 0.7, 10). The front top edge
+/// rounded 1: its rail on the top runs 1 in from the edge, so it would leave the top across
+/// the boss's foot into the boss's material. This was refused naming the largest radius that
+/// fits (0.7, open); the round now keeps its radius and the boss's wall, carried on down into
+/// the block, cuts it off: the boss stays whole.
+///
+/// The volume: the round takes off `(1 - pi/4) r^2` along the 40-long edge, less what lies in
+/// the boss's column, where at the distance `y` from the front face (`y < r`) it takes the
+/// height `r - sqrt(r^2 - (r - y)^2)` over the boss's chord there, `2 sqrt(4 - (y - 2.7)^2)`.
+/// With `y = 2.7 - 2 cos(phi)` (no endpoint singularity at the circle's nearest point) that is
+/// an integral over `phi` in `[0, acos(1.7 / 2)]`, Simpson on 2000 intervals.
 #[test]
-fn a_round_running_into_a_boss_names_where_it_meets_the_boss() {
+fn a_round_running_into_a_boss_is_cut_off_by_its_wall() {
     use std::f64::consts::PI;
     let doc = Document::default();
     let block = block([40.0, 20.0, 10.0]);
@@ -433,18 +437,28 @@ fn a_round_running_into_a_boss_names_where_it_meets_the_boss() {
     let e = edge_at(&b, [20.0, 0.0, 10.0]);
     let before = 8_000.0 + PI * 4.0 * 3.0;
     assert!((vol(&b) - before).abs() <= 1e-9 * before);
-    let err = run(&b, &[round(&[e], 1.0)], &BlendOptions::default()).unwrap_err();
-    let (edge, fits) = too_large(&err);
-    assert_eq!(edge, e);
-    assert!(fits > 0.68 && fits < 0.7, "{fits}");
-    let at = site(&err).at.unwrap();
-    // the boss foot's point nearest the front face, within the search's resolution
-    assert!(
-        (at.x - 8.0).abs() < 1e-3 && (at.y - 0.7).abs() < 1e-6 && (at.z - 10.0).abs() < 1e-9,
-        "{at:?}"
-    );
-    let built = run(&b, &[round(&[e], fits)], &BlendOptions::default()).unwrap();
-    let want = before - 40.0 * (1.0 - PI / 4.0) * fits * fits;
+    let r = 1.0_f64;
+    let built = run(&b, &[round(&[e], r)], &BlendOptions::default()).unwrap();
+    full_clean(&built);
+    let top = fmath::acos(1.7_f64 / 2.0);
+    let n = 2000_u32;
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let phi = top * f64::from(i) / f64::from(n);
+        let y = 2.7 - 2.0 * fmath::cos(phi);
+        let height = r - (r * r - (r - y) * (r - y)).max(0.0).sqrt();
+        let f = height * 4.0 * fmath::sin(phi) * 2.0 * fmath::sin(phi);
+        let w = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        sum += w * f;
+    }
+    let kept = sum * top / f64::from(n) / 3.0;
+    let want = before - 40.0 * (1.0 - PI / 4.0) * r * r + kept;
     let got = vol(&built);
     assert!((got - want).abs() <= 1e-7 * want, "{got} {want}");
 }

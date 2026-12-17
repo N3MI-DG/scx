@@ -265,7 +265,7 @@ fn one_radius(asks: &[BlendAsk], opts: &BlendOptions) -> Option<f64> {
 }
 
 /// The faces of edge `e`.
-fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
     let mut out: Vec<FaceId> = Vec::new();
     if let Some(edge) = body.edge(e) {
         for f in edge.fins() {
@@ -718,7 +718,7 @@ fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec
 }
 
 /// `a` with `b` by `how`: `None` where the Boolean refuses.
-fn op(a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>) -> Step<Done<NoItems>> {
+pub(crate) fn op(a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>) -> Step<Done<NoItems>> {
     match boolean(a, b, how, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
@@ -728,7 +728,7 @@ fn op(a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>) -> Step<Done<NoItems>
 
 /// The prism of `outer` (holes `holes`) in `frame`'s plane from `span[0]` to `span[1]`
 /// along its z axis.
-fn prism(
+pub(crate) fn prism(
     frame: &Frame,
     outer: Vec<Segment>,
     holes: Vec<Vec<Segment>>,
@@ -879,7 +879,12 @@ fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Change
 /// The edges of `body` through `p`: on each of the edge's faces and within `tol` of the
 /// edge itself (the pin's `edges_through`): of two spans of one curve between the same two
 /// faces, only the span holding `p`.
-fn edges_through(body: &Brep, p: Point3, tol: f64, cx: &mut Cx<'_>) -> Step<Vec<EdgeId>> {
+pub(crate) fn edges_through(
+    body: &Brep,
+    p: Point3,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Step<Vec<EdgeId>> {
     let mut budget = cx.budget();
     let mut out = Vec::new();
     let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
@@ -919,7 +924,7 @@ fn edges_through(body: &Brep, p: Point3, tol: f64, cx: &mut Cx<'_>) -> Step<Vec<
 }
 
 /// The middle point of edge `e`.
-fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
+pub(crate) fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
     let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
         return None;
     };
@@ -927,7 +932,7 @@ fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
 }
 
 /// `c` then `next`.
-fn then(c: Option<Changes>, next: Changes, body: &Brep) -> Changes {
+pub(crate) fn then(c: Option<Changes>, next: Changes, body: &Brep) -> Changes {
     match c {
         None => next,
         Some(c) => c.then(next, body, |o| o),

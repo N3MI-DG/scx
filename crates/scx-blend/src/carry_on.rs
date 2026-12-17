@@ -296,7 +296,7 @@ fn wedge(
 
 /// Whether `e` is concave (the pin's `is_concave_edge`): `Some(true)` concave, `Some(false)`
 /// convex or smooth, `None` where its bend is not read.
-fn concave_edge(
+pub(crate) fn concave_edge(
     body: &Brep,
     e: EdgeId,
     size: f64,

@@ -152,6 +152,7 @@ mod rims;
 mod rolled_end;
 mod rollover;
 mod room;
+mod round_into_wall;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
