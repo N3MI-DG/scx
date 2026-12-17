@@ -53,8 +53,9 @@ fn frame(at: [f64; 3]) -> Frame {
 
 /// The block [-20, 20] x [-20, 20] x [0, 20] and its top face.
 fn block() -> (Brep, FaceId) {
-    let m = with_cx(|cx| scx_make::block(&frame([-20.0, -20.0, 0.0]), [40.0, 40.0, 20.0].map(mm), cx))
-        .unwrap();
+    let m =
+        with_cx(|cx| scx_make::block(&frame([-20.0, -20.0, 0.0]), [40.0, 40.0, 20.0].map(mm), cx))
+            .unwrap();
     (m.body, m.faces.top)
 }
 
@@ -73,13 +74,23 @@ fn cuboid(at: [f64; 3], size: [f64; 3]) -> Brep {
 /// `b` shelled by a wall `wall` inward, `open` open: the volume, the check and a second run's
 /// bytes held, the result returned.
 fn shelled(b: &Brep, open: &[FaceId], wall: f64, want: f64, what: &str) -> Brep {
-    let run = || with_cx(|cx| shell(b, open, mm(-wall), Join::Extend, cx)).unwrap().body;
+    let run = || {
+        with_cx(|cx| shell(b, open, mm(-wall), Join::Extend, cx))
+            .unwrap()
+            .body
+    };
     let s = run();
     let got = vol(&s);
     assert!((got - want).abs() <= 1e-9 * want, "{what}: {got} vs {want}");
-    let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import)).unwrap().class;
+    let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import))
+        .unwrap()
+        .class;
     assert_eq!(class, Class::Solid, "{what}");
-    assert_eq!(scx_record::encode(&s).unwrap(), scx_record::encode(&run()).unwrap(), "{what}");
+    assert_eq!(
+        scx_record::encode(&s).unwrap(),
+        scx_record::encode(&run()).unwrap(),
+        "{what}"
+    );
     s
 }
 
@@ -104,7 +115,13 @@ fn a_block_with_a_box_cavity_shells_shell_by_shell() {
         (1.0, &[top][..], 7852.0, 23),
         (3.0, &[top][..], 20688.0, 17),
     ] {
-        let s = shelled(&b, open, wall, want, &format!("wall {wall} open {}", open.len()));
+        let s = shelled(
+            &b,
+            open,
+            wall,
+            want,
+            &format!("wall {wall} open {}", open.len()),
+        );
         assert_eq!(s.faces().len(), faces, "wall {wall} open {}", open.len());
     }
 }
