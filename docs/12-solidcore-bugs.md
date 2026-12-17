@@ -4568,3 +4568,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right).
 - Evidence: pin probe (split-check-1, PF5163 hand-back); the closed form above.
 - Seen: pin 8bab5bcad1.
+
+### `rim-blend-touching-a-walls-foot-refused`
+
+**solidcore refuses every chamfer and round of a hole's rim on a floor where a wall standing on the floor touches the rim (the floor narrows to a point there); scx builds them by the into-wall rule, the blend cut off by the wall carried on down.**
+
+- Input: SolidCraft's `box_tangent_circle` (row `PF5378`): a hole r5, 5 deep, whose rim on the floor z = 0 touches a wall's straight foot: a step (plate (0,0,-10)-(40,30,0), wall (0,20,0)-(40,30,10), hole at (20,15)), a pocket's side (block (0,0,-10)-(40,40,10) less (5,5,0)-(35,35,10), hole at (20,30)) or a boss's side (plate (0,0,-10)-(40,40,0), boss (10,20,0)-(30,30,10), hole at (20,15)); the rim chamfered or rounded 1, 2 or 4. The user's design: the pocket at 100 x 100 (walls 5, 15 high), hole r10 at (50,85), chamfer 4.
+- Truth: the blend on the part without the wall, cut off by the wall's plane carried on down: removed `int_a^(a+s) h(rho) rho (pi + 2 asin(a / rho)) drho`, `h` the section's depth (chamfer `a + s - rho`, round `s - sqrt(s^2 - (a + s - rho)^2)`); the wall's face grows a lens down to the blend's depth at the touch, one new face (step 11, pocket and boss 14 faces). Matched to 1e-9 by building that construction by hand on both kernels.
+- solidcore (pin 8bab5bcad1): refuses every size and kind, "narrows to a point" at the touch (`FaceClosesToPoint`); its `blend_into_walls` takes closed wall loops only, each read as the wall standing within it (the step's foot is an open chain; a pocket's sides stand outside theirs), and gives nothing for the boss either.
+- scx: builds every case Full clean at the truth within 1e-9 relative (`round_into_wall::plan` reads open runs and a pocket's sides by the face's loops' sense).
+- Row: `PF5378` (beyond the pin, the row's own cases).
+- Evidence: scx-blend `tests/rim_blend_tangent_wall.rs`; the peer's pin probe (SolidCraft peer, 12-17).
