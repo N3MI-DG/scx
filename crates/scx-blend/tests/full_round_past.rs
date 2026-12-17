@@ -17,6 +17,9 @@
 //!   closed form: `V0 - 2 l A < V < V0 - l A` (the lens is more than nothing and less than one
 //!   section), and the result is symmetric (each single round removes `l A` exactly).
 //!
+//! Unequal pairs past it (row `PF5226`) take the same rule: `A ∩ B` where the smaller ball has
+//! no room beside the larger, one after the other where it has.
+//!
 //! The pin refuses both sections past 10 (`TooLarge`, `BandsOverlap`, naming 10;
 //! docs/12 `equal-crossing-rounds-built-a-and-b`).
 
@@ -195,4 +198,98 @@ fn the_g2_pair_just_past_the_full_round_builds_under_sample() {
     let v = sound_volume(&got);
     let circles = L * L * L - L * crate::x::crossing_corners(r, L);
     assert!((v - circles).abs() < L * 0.02 * 1e-5, "{v} vs {circles}");
+}
+
+/// The block with the front upright rounded `front` and the back one `back`, two asks.
+fn pair(front: f64, back: f64, section: Section) -> Result<Blended, InsertError> {
+    pair_on(&block(), front, back, section)
+}
+
+/// [`pair`] on `b`; a radius of 0 leaves that upright as it is.
+fn pair_on(b: &Brep, front: f64, back: f64, section: Section) -> Result<Blended, InsertError> {
+    let asks: Vec<BlendAsk> = [(FRONT, front), (BACK, back)]
+        .into_iter()
+        .filter(|&(_, r)| r > 0.0)
+        .map(|(q, r)| BlendAsk {
+            edges: vec![edge_at(b, q)],
+            size: Size::Radius(Length::from_mm(r)),
+            section,
+        })
+        .collect();
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
+}
+
+/// Row `PF5226`: unequal rounds whose bands cross past the full round, the front 10.5 and the
+/// back 10.3, in either order. The smaller ball has no room beside the larger's (`2r > 20`), so
+/// rule B builds `A ∩ B`: for the circle at the closed form
+/// ([`crate::x::crossing_corners_unequal`], 7071.501809), and now for the G2 round too, which
+/// was refused `BandsCross` (the pair read the larger's cylinder, so circles only). The G2 lens
+/// has no closed form: the smaller round alone removes its equal area exactly, the pair less
+/// than both and more than the larger alone, and the mirror (`y -> 20 - y`) gives the same
+/// body. The pin refuses both sections (`NoRoom`).
+#[test]
+fn unequal_g2_rounds_past_the_full_round_build_a_and_b() {
+    let (big, small, v0) = (10.5, 10.3, L * L * L);
+    let circles = v0 - L * crate::x::crossing_corners_unequal(big, small, L);
+    let got = pair(big, small, Section::Circle).unwrap();
+    assert_eq!(got.done.body.faces().count(), 7);
+    let v = sound_volume(&got);
+    assert!((v - circles).abs() < 1e-9 * circles, "{v} vs {circles}");
+    assert!((circles - 7_071.501_809).abs() < 1e-6, "{circles}");
+    let alone = sound_volume(&pair(0.0, small, G2).unwrap());
+    assert!((alone - (v0 - L * section(small))).abs() < 1e-7, "{alone}");
+    let (lo, hi) = (
+        v0 - L * (section(big) + section(small)),
+        v0 - L * section(big),
+    );
+    let mut built = Vec::new();
+    for (front, back) in [(big, small), (small, big)] {
+        let got = pair(front, back, G2).unwrap_or_else(|e| panic!("{front} {back}: {e:?}"));
+        assert_eq!(got.done.body.faces().count(), 7, "{front} {back}");
+        let v = sound_volume(&got);
+        assert!(lo < v && v < hi, "{front} {back}: {lo} < {v} < {hi}");
+        // as for the equal pair, the G2 lens is thinner than the circles'
+        assert!(v < circles, "{front} {back}: {v} vs {circles}");
+        built.push(v);
+    }
+    assert!((built[0] - built[1]).abs() < 1e-6, "{built:?}");
+}
+
+/// Row `PF5226`: unequal rounds whose bands cross where the smaller ball has room beside the
+/// larger's (`2r < 20`), the front 11 and the back 9.5: one after the other (row `PF3281`, rule
+/// B), for the circle as before (the pin's own one after the other in two operations,
+/// 7075.436900; the pin refuses the pair in one ask, `NoRoom`) and now for the G2 round, which
+/// was refused `BandsCross`. The G2 round's second pass rolls onto the first's G2 face (the pin
+/// refuses that pass, `TooLarge` `RailLeavesFace`), so there is no closed form: the pair is the
+/// larger round alone (its equal area exact) and then the smaller on what it leaves, the same
+/// body asked in two operations, in either order (the mirror).
+#[test]
+fn unequal_g2_rounds_past_the_full_round_go_one_after_the_other() {
+    let (big, small, v0) = (11.0, 9.5, L * L * L);
+    let v = sound_volume(&pair(big, small, Section::Circle).unwrap());
+    assert!(
+        (v - 7_075.436_900).abs() < 1e-6,
+        "{v}: the pin's one after the other"
+    );
+    let first = pair(big, 0.0, G2).unwrap();
+    let after_first = sound_volume(&first);
+    assert!(
+        (after_first - (v0 - L * section(big))).abs() < 1e-7,
+        "{after_first}"
+    );
+    let by_hand = sound_volume(&pair_on(&first.done.body, 0.0, small, G2).unwrap());
+    assert!(by_hand < after_first, "{by_hand} vs {after_first}");
+    for (front, back) in [(big, small), (small, big)] {
+        let got = pair(front, back, G2).unwrap_or_else(|e| panic!("{front} {back}: {e:?}"));
+        assert_eq!(got.done.body.faces().count(), 7, "{front} {back}");
+        let v = sound_volume(&got);
+        assert!(
+            (v - by_hand).abs() < 1e-6,
+            "{front} {back}: {v} vs {by_hand}"
+        );
+    }
 }
