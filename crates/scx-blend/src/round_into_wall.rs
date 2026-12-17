@@ -17,7 +17,7 @@
 //! [`plan`] finds where that applies and measures it. For each flat face beside a picked edge,
 //! the concave edges of that face that are not picked and whose other face (the wall) is ruled
 //! square to the face (a plane square to it or a cylinder about an axis square to it, read
-//! exactly) and which close up into loops are the feet of walls the blend can run into; a loop
+//! exactly, or a NURBS surface of extrusion along its normal) and which close up into loops are the feet of walls the blend can run into; a loop
 //! within the blend's reach of a picked edge is planned as a [`WallColumn`]: the loop's pieces
 //! in the face's plane, and how far the column reaches either side of the face.
 //! [`blend_into_walls`] then:
@@ -45,22 +45,26 @@
 //! joins; here the loop is a planar region in a frame on the face extruded over a span, and the
 //! made faces are followed through the composed [`Changes`].
 //!
-//! Not ported yet: the pin's third wall kind, a surface of extrusion along the face's normal
-//! (its `SurfOfExtrusion`, or a B-spline net that is one, `net_is_extrusion`, its foot a NURBS
-//! piece): such a loop is not planned, and the refusal stands.
+//! The pin's third wall kind, a surface of extrusion along the face's normal: scx holds no
+//! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
+//! cut into the segments of its spans.
 
 use scx_bodyq::closest_to_point;
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::Segment;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_planar::{Segment, nurbs_segments};
+use scx_surface::Surface;
 
 use crate::carry_on::{asked, concave_edge, own, stopped, stops};
-use crate::fill_past_rim::{Ruling, frame_square_to, seen};
+use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_of, op, prism, then};
 use crate::{BlendAsk, BlendOptions};
@@ -81,12 +85,13 @@ pub const ABOVE: f64 = 3.0;
 /// nothing).
 const SAMPLES: u32 = 16;
 
-/// How a wall stands on the face: its foot a line, or an arc of the cylinder whose axis runs
-/// through `origin`.
+/// How a wall stands on the face: its foot a line, an arc of the cylinder whose axis runs
+/// through `origin`, or a curve of a surface of extrusion.
 #[derive(Debug, Clone, Copy)]
 enum Wall {
     Plane,
     Cylinder { origin: Point3 },
+    Extrusion,
 }
 
 /// A wall loop the blend runs into, as the columns [`blend_into_walls`] builds from it (the
@@ -113,10 +118,67 @@ pub(crate) struct WallColumn {
 /// holding `up` or a cylinder about an axis along `up`, read exactly (the pin's `wall_of` on
 /// `exact_ruling`). `None` otherwise.
 fn wall_of(body: &Brep, w: FaceId, up: Vec3) -> Option<Wall> {
-    match Ruling::of(body.face(w)?.surface())? {
-        r @ Ruling::Plane { .. } => r.holds(up).then_some(Wall::Plane),
-        r @ Ruling::Axis { origin, .. } => r.holds(up).then_some(Wall::Cylinder { origin }),
+    let surface = body.face(w)?.surface();
+    match Ruling::of(surface) {
+        Some(r @ Ruling::Plane { .. }) => r.holds(up).then_some(Wall::Plane),
+        Some(r @ Ruling::Axis { origin, .. }) => r.holds(up).then_some(Wall::Cylinder { origin }),
+        None => match surface {
+            Surface::Nurbs(n) if net_is_extrusion(n, up) => Some(Wall::Extrusion),
+            _ => None,
+        },
     }
+}
+
+/// Whether the NURBS surface `s` is an extrusion along the unit `up`, read from its net (the
+/// pin's `net_is_extrusion`): in one direction it is of degree 1 with two rows of points, each
+/// point of the second row the matching point of the first moved by one vector along `up` (to
+/// the rounding of the points, relative to the net's size), with the same weight. Every
+/// ruling of the surface is then that vector's line, exactly as the net holds it.
+fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3) -> bool {
+    let net = s.points();
+    let weight = |i: usize, j: usize| {
+        s.weights()
+            .and_then(|w| w.get(i, j).copied())
+            .unwrap_or(1.0)
+    };
+    let size = net
+        .rows()
+        .flatten()
+        .map(|p| Vec3::new(p[0], p[1], p[2]).length())
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    // the pin's tolerance: 16 roundings of the net's size
+    let tol = 1e-12 * size * 16.0;
+    // the pairs of points across the degree-1 direction
+    let pairs: Vec<((usize, usize), (usize, usize))> =
+        if s.degree(ParamAxis::U) == 1 && net.nrows() == 2 {
+            (0..net.ncols()).map(|j| ((0, j), (1, j))).collect()
+        } else if s.degree(ParamAxis::V) == 1 && net.ncols() == 2 {
+            (0..net.nrows()).map(|i| ((i, 0), (i, 1))).collect()
+        } else {
+            return false;
+        };
+    let mut shift: Option<Vec3> = None;
+    for ((i0, j0), (i1, j1)) in pairs {
+        let (Some(a), Some(b)) = (net.get(i0, j0), net.get(i1, j1)) else {
+            return false;
+        };
+        let (wa, wb) = (weight(i0, j0), weight(i1, j1));
+        if (wa - wb).abs() > tol.max(1e-14 * wa.abs()) {
+            return false;
+        }
+        let d = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        match shift {
+            None => shift = Some(d),
+            Some(first) if (d - first).length() > tol => return false,
+            Some(_) => {}
+        }
+    }
+    let Some(d) = shift else {
+        return false;
+    };
+    let len = d.length();
+    len > tol && (d * (1.0 / len)).cross(up).length() <= SQUARE.max(tol / len)
 }
 
 /// The point of edge `e` at the fraction `s` of its interval.
@@ -135,29 +197,29 @@ fn ends(body: &Brep, e: EdgeId) -> Option<[VertexId; 2]> {
 /// The piece of the loop along edge `e` (run from its end to its start where `reversed`) on a
 /// wall of kind `wall`, seen in `frame` (the pin's `piece`): a line, or the arc about the
 /// cylinder's axis through the edge's middle (the whole circle for a closed edge).
-fn piece(body: &Brep, e: EdgeId, reversed: bool, wall: Wall, frame: &Frame) -> Option<Segment> {
+fn piece(
+    body: &Brep,
+    e: EdgeId,
+    reversed: bool,
+    wall: Wall,
+    frame: &Frame,
+) -> Option<Vec<Segment>> {
     let (s, t) = if reversed { (1.0, 0.0) } else { (0.0, 1.0) };
     let a = seen(frame, edge_point(body, e, s)?);
     let z = seen(frame, edge_point(body, e, t)?);
     match wall {
-        Wall::Plane => Some(Segment::line(a, z)),
+        Wall::Plane => Some(vec![Segment::line(a, z)]),
+        Wall::Extrusion => nurbs_of(body, e, reversed, frame),
         Wall::Cylinder { origin } => {
             // the axis is along the frame's z (the wall holds it): its points seen are one,
             // the centre
             let centre = seen(frame, origin);
             let [v0, v1] = ends(body, e)?;
             if v0 == v1 {
+                // a loop of its own: the region takes its sense as it is
                 let radius = a.distance(centre);
-                return Segment::circle_seamed_at(
-                    centre,
-                    radius,
-                    a,
-                    if reversed {
-                        Sense::Reversed
-                    } else {
-                        Sense::Forward
-                    },
-                );
+                return Segment::circle_seamed_at(centre, radius, a, Sense::Forward)
+                    .map(|c| vec![c]);
             }
             let mid = seen(frame, edge_point(body, e, 0.5)?);
             // counter-clockwise where the middle lies on the way from a to z that way
@@ -169,9 +231,44 @@ fn piece(body: &Brep, e: EdgeId, reversed: bool, wall: Wall, frame: &Frame) -> O
             } else {
                 Sense::Reversed
             };
-            Some(Segment::arc(centre, a, z, sense))
+            Some(vec![Segment::arc(centre, a, z, sense)])
         }
     }
+}
+
+/// The NURBS curve of edge `e` over its interval, seen in `frame` (the foot of a surface of
+/// extrusion lies in the face's plane, so its control points seen with their weights are the
+/// curve seen), run backwards where `reversed`, as the segments of its spans
+/// ([`scx_planar::nurbs_segments`]; the pin's `nurbs_of`). `None` for an edge that is not a
+/// NURBS curve, or a curve no segments hold.
+fn nurbs_of(body: &Brep, e: EdgeId, reversed: bool, frame: &Frame) -> Option<Vec<Segment>> {
+    let EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        interval,
+    } = body.edge(e)?.shape()
+    else {
+        return None;
+    };
+    let domain = c.domain();
+    let whole = interval.min() <= domain.min() && interval.max() >= domain.max();
+    let trimmed = if whole {
+        (**c).clone()
+    } else {
+        c.trimmed(*interval).ok()?
+    };
+    let points: Vec<[f64; 2]> = trimmed
+        .points()
+        .iter()
+        .map(|p| {
+            let q = seen(frame, Point3::new(p[0], p[1], p[2]));
+            [q.x, q.y]
+        })
+        .collect();
+    let degree = trimmed.knots().len().checked_sub(points.len() + 1)?;
+    let knots = KnotVector::new(degree, trimmed.knots().to_vec()).ok()?;
+    let flat = NurbsCurve::<2>::new(knots, points, trimmed.weights().map(<[f64]>::to_vec)).ok()?;
+    let flat = if reversed { flat.reversed() } else { flat };
+    nurbs_segments(&flat).ok()
 }
 
 /// A loop of wall feet: each edge, with whether the loop runs it from its end to its start.
@@ -250,6 +347,31 @@ fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
             }
             Segment::Arc { centre, start, .. } => take(centre, start.distance(centre)),
             Segment::Circle { centre, radius, .. } => take(centre, radius),
+            // within its control points' box
+            Segment::Cubic { start, c1, c2, end } => {
+                for p in [start, c1, c2, end] {
+                    take(p, 0.0);
+                }
+            }
+            Segment::Conic {
+                start, apex, end, ..
+            } => {
+                for p in [start, apex, end] {
+                    take(p, 0.0);
+                }
+            }
+            Segment::Bezier(ref b) => {
+                for &p in b.controls() {
+                    take(p, 0.0);
+                }
+            }
+            // within its larger axis's circle
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                ..
+            } => take(centre, major.length() * ratio.max(1.0)),
             _ => return None,
         }
     }
@@ -398,6 +520,7 @@ fn plan(
                 if pieces.len() != chain.len() {
                     continue;
                 }
+                let pieces: Vec<Segment> = pieces.into_iter().flatten().collect();
                 let Some(box_corners) = box_around(&pieces, size) else {
                     continue;
                 };
