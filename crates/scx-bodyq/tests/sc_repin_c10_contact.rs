@@ -32,7 +32,7 @@ fn mm(x: f64) -> Length {
 
 /// The frame at `o` turned by `angle` about the z axis through the world origin.
 fn turned(o: [f64; 3], angle: f64) -> Frame {
-    let (s, c) = (angle.sin(), angle.cos());
+    let (s, c) = (scx_num::fmath::sin(angle), scx_num::fmath::cos(angle));
     Frame::new(
         Point3::new(c * o[0] - s * o[1], s * o[0] + c * o[1], o[2]),
         Vec3::new(0.0, 0.0, 1.0),
@@ -43,15 +43,25 @@ fn turned(o: [f64; 3], angle: f64) -> Frame {
 
 /// The box from `min` to `max`, turned by `angle` about the z axis through the origin.
 fn boxed(min: [f64; 3], max: [f64; 3], angle: f64) -> Brep {
-    let size = [mm(max[0] - min[0]), mm(max[1] - min[1]), mm(max[2] - min[2])];
+    let size = [
+        mm(max[0] - min[0]),
+        mm(max[1] - min[1]),
+        mm(max[2] - min[2]),
+    ];
     block(&turned(min, angle), size, &doc()).unwrap().body
 }
 
 /// The verdict at `tol`: `Some(true)` meets, `Some(false)` apart, `None` undecided.
 fn meets(a: &Brep, b: &Brep, tol: f64) -> Option<bool> {
-    contact(a, b, Aim::Against(tol), &mut Budget::new(1_000_000), &Stop::new())
-        .unwrap()
-        .meets(tol)
+    contact(
+        a,
+        b,
+        Aim::Against(tol),
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap()
+    .meets(tol)
 }
 
 /// SolidCraft's `body_contact_distinguishes_a_clear_bore_from_touching_and_overlap`: a
@@ -59,8 +69,7 @@ fn meets(a: &Brep, b: &Brep, tol: f64) -> Option<bool> {
 /// clearance), a block on the plate's top, one lifted 0.02 off it, one sunk through a
 /// corner, one far off. The reach is SolidCraft's for the plate, 0.0145: both gaps are past it.
 #[test]
-fn a_clear_bore_a_lifted_block_and_a_far_one_do_not_meet_the_plate_a_touching_or_sunk_one_does()
-{
+fn a_clear_bore_a_lifted_block_and_a_far_one_do_not_meet_the_plate_a_touching_or_sunk_one_does() {
     let p = Point2::new;
     let rect = vec![
         Segment::line(p(0.0, 0.0), p(60.0, 0.0)),
@@ -107,8 +116,16 @@ fn blocks_corner_to_corner_meet_by_the_diagonal_distance_between_their_edges() {
         for (d, want) in [(0.003, true), (0.0045, false)] {
             let o = 10.0 + d;
             let b = boxed([o, o, 0.0], [o + 10.0, o + 10.0, 20.0], angle);
-            assert_eq!(meets(&a, &b, reach), Some(want), "offset {d} at {angle} rad");
-            assert_eq!(meets(&b, &a, reach), Some(want), "swapped, {d} at {angle} rad");
+            assert_eq!(
+                meets(&a, &b, reach),
+                Some(want),
+                "offset {d} at {angle} rad"
+            );
+            assert_eq!(
+                meets(&b, &a, reach),
+                Some(want),
+                "swapped, {d} at {angle} rad"
+            );
         }
     }
 }
@@ -124,8 +141,14 @@ fn a_block_held_inside_another_meets_it_by_its_interior() {
         let outer = boxed([0.0; 3], [10.0; 3], angle);
         let inner = boxed([2.0; 3], [8.0; 3], angle);
         for (a, b) in [(&outer, &inner), (&inner, &outer)] {
-            let c = contact(a, b, Aim::Against(1e-3), &mut Budget::new(1_000_000), &Stop::new())
-                .unwrap();
+            let c = contact(
+                a,
+                b,
+                Aim::Against(1e-3),
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
             assert_eq!(c.interiors, Interiors::Overlap, "{c:?} at {angle}");
             assert_eq!(c.meets(1e-3), Some(true), "{c:?} at {angle}");
         }
@@ -140,7 +163,13 @@ fn a_stopped_contact_search_says_it_stopped() {
     let b = boxed([8.0, 0.0, 0.0], [18.0, 10.0, 10.0], 0.0);
     let stop = Stop::new();
     stop.set();
-    match contact(&a, &b, Aim::Against(1e-3), &mut Budget::new(1_000_000), &stop) {
+    match contact(
+        &a,
+        &b,
+        Aim::Against(1e-3),
+        &mut Budget::new(1_000_000),
+        &stop,
+    ) {
         Err(ContactError::Short {
             why: Short::Stopped,
             ..
