@@ -2589,9 +2589,10 @@ impl<'a> Search<'a> {
     /// at the pole (read as one `Tangent`). Only where no foot is proved in the box; a box
     /// missing that stretch, or further than `H` from the side, holds nothing. `H` is read
     /// again over the box within `H` of the side while it narrows (each `H` holds every
-    /// meeting). Above the floor the box is taken only where the touch is of second order,
-    /// `e H <= d + tol` (a line crossing the pole is not taken), its stretch the whole
-    /// `|t - r|` bound about `r`; else the box splits.
+    /// meeting). A box is taken only where the touch is of second order, `e H <= d + tol`
+    /// (a line crossing the pole is not one: such a floor box stays undecided, as before);
+    /// above the floor its stretch is the whole `|t - r|` bound about `r`, else the box
+    /// splits.
     // perf: one second-order enclosure of the box out to the pole's side, on a surface with
     // a pole, at boxes whose feet are unproved (it saves the splits down to the floor about
     // the touch: a turned frame took 40 s on the floor boxes alone).
@@ -2688,15 +2689,16 @@ impl<'a> Search<'a> {
         if lo > hi || near > h {
             return true;
         }
-        // Above the floor the box is taken only where the touch is of second order (the
-        // first-order term within the slack: a line crossing the pole transversally is not
-        // one) and its stretch is about `r`, not out to the box's `T`.
+        // The box is taken only where the touch is of second order (the first-order term
+        // within the slack: a line crossing the pole, or a sheet leaving it across the line,
+        // is not one); its stretch is the box's part of it at the floor, else all of it.
+        if first > slack.hi {
+            return false;
+        }
         let (lo, hi) = if floor {
             (lo, hi)
-        } else if first <= slack.hi {
-            (r - reach, r + reach)
         } else {
-            return false;
+            (r - reach, r + reach)
         };
         let range = self.range;
         if hi < range.lo || lo > range.hi {

@@ -135658,9 +135658,12 @@ A line edge along a NURBS face's straight side, at the side's pole, left `Undeci
   (`q` the least `|Q_perp|`, `e` the most `|S_v,perp|`, `d` the line's gap to `P`) and its `t` within
   `(H |a.S_v| + H^2 |a.Q| + |a.(C(r) - P)| + tol) / |C'|` of the nearest parameter `r`: a touch,
   kept as a turning stretch at the pole (one `Tangent`). `H` is read again over the box within `H` of
-  the side while it narrows. At the floor the stretch is the box's part of it; above the floor a box is
-  taken only where the touch is of second order (`e H <= d + tol`), else it splits, and a box past
-  `H` or missing the stretch holds nothing. Certified, not sampled.
+  the side while it narrows. A box is taken only where the touch is of second order (`e H <= d + tol`):
+  a line crossing the pole is not one, and its floor boxes stay `Undecided` as before (taking them
+  hung scx-make `sweep::a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone` in CI: a spindle
+  torus's axis line, `H` 7 against a range of 0.03, 20 000 stretches). At the floor the stretch is the
+  box's part of it, above the floor all of it; a box past `H` or missing the stretch holds nothing.
+  Certified, not sampled.
 - No pin function ported (the pin's pipe never meets this: it cuts on the end plane).
 - Tests: scx-surface `nurbs_hits::a_line_along_the_straight_side_of_a_patch_from_its_pole_overlaps_it`
   (a degree-3 quarter cone, pole on the line, world and two turned frames; the line over exactly the
