@@ -255,19 +255,20 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
     len.is_finite().then_some(len)
 }
 
-/// `size` read at the feet `uv` (row `PF5145`, Brett's ruling D59): a chamfer held from the
-/// edge ([`Size::Chords`]) holds each foot its distance along its face's section from the
-/// spine's point `c` (the plane square to `d`), so in the station's system, which holds the
-/// feet's straight distances from `c`, each is `d_k - (L_k - |F_k - c|)` with `L_k` the
-/// section's length to the foot at `uv` ([`section_arc`]): at a root `L_k = d_k`. On a
-/// straight section `L_k` is the chord and the distance `d_k`. Read at `uv` in `f64` (the
-/// station's Newton iterate, or the middle of a box or a series), as the pin samples:
-/// `Owed::ChamferAlong`. Other sizes as they are. `Err(k)` where support `k`'s section has
-/// no length at `uv` (no point there, or [`section_arc`] / [`led_arc`] refuses): the
-/// station refuses ([`StationError::NoSection`]); it never reads the chord instead.
+/// `size` read at the feet `uv` at spine parameter `t` (row `PF5145`, Brett's ruling D59): a
+/// chamfer held from the edge ([`Size::Chords`]) holds each foot its distance along its face's
+/// section from the spine's point `c` (the plane square to `d`), so in the station's system, which
+/// holds the feet's straight distances from `c`, each is `d_k - (L_k - |F_k - c|)` with `L_k` the
+/// section's length to the foot at `uv` ([`section_arc`]): at a root `L_k = d_k`. On a straight
+/// section `L_k` is the chord and the distance `d_k`. Read at `uv` in `f64` (the station's Newton
+/// iterate, or the middle of a box or a series), as the pin samples: `Owed::ChamferAlong`. Other
+/// sizes as they are. `Err(k)` where support `k`'s section has no length at `uv` (no point there,
+/// or [`section_arc`] / [`led_arc`] refuses): the station refuses ([`StationError::NoSection`]); it
+/// never reads the chord instead.
 fn held_at<T: Ring>(
     blend: &Blend,
     size: SizeAt<T>,
+    t: f64,
     c: Vec3,
     d: Vec3,
     uv: [Point2; 2],
@@ -278,7 +279,7 @@ fn held_at<T: Ring>(
     let [s1, s2] = blend.supports();
     let short = |k: usize, s: &super::Support, uv: Point2| -> Result<f64, usize> {
         let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
-        let length = match s.lead() {
+        let length = match s.lead().filter(|lead| lead.holds(t)) {
             None => section_arc(s.surface(), c, d, c, uv),
             Some(lead) => led_arc(lead, s.surface(), c, d, uv),
         };
@@ -324,7 +325,17 @@ fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -
             }
         }
     }
-    let (mut lo, mut hi, _) = best?;
+    // a lead past a joint ([`super::RolledOff::past`]) whose station plane meets the seam
+    // nowhere in its span (the station at the joint itself, its plane through the vertex)
+    // has no section on the face rolled off: the section is the support's own from the
+    // spine's point
+    let Some((mut lo, mut hi, _)) = best else {
+        return if lead.past.is_some() {
+            section_arc(s, c, d, c, uv)
+        } else {
+            None
+        };
+    };
     let mut t = 0.5 * (lo + hi);
     let g_lo = g(lo).0;
     for _ in 0..60 {
@@ -379,7 +390,7 @@ pub(super) fn held_near<T: Ring>(
         return Ok(size);
     }
     let (c, d) = heading(blend, t);
-    held_at(blend, size, c, d, uv)
+    held_at(blend, size, t, c, d, uv)
 }
 
 /// `xs[k]`, or `or` past the end (never, for the four unknowns).
@@ -429,7 +440,7 @@ pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> 
     let a = foot(&jet_at(s1.surface(), u1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), u2)?, s2.side().sign());
     let (c, d) = heading(blend, t);
-    let held = held_at(blend, size_at(blend.size(), t), c, d, uv).ok()?;
+    let held = held_at(blend, size_at(blend.size(), t), t, c, d, uv).ok()?;
     let v = system(&a, &b, held, c, d);
     let [c1, c2] = v.centres;
     let all = [a.p, b.p, a.m, b.m, c1, c2];
@@ -502,7 +513,7 @@ fn root_near(
         let [Some(a), Some(b)] = feet else {
             return Ok(None);
         };
-        let held = match held_at(blend, size_at(size, t), c, d, uvs(x)) {
+        let held = match held_at(blend, size_at(size, t), t, c, d, uvs(x)) {
             Ok(held) => held,
             Err(k) => {
                 no_section = Some(k);
@@ -533,7 +544,7 @@ fn value_at(
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
-    let held = held_at(blend, size_at(blend.size(), t), c, d, [h1, h2]).ok()?;
+    let held = held_at(blend, size_at(blend.size(), t), t, c, d, [h1, h2]).ok()?;
     let v = system(&a, &b, held, c, d);
     let [v1, v2] = v.centres;
     let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
@@ -629,7 +640,7 @@ fn proved_from(
     let x = root_near(blend, t, start, (c, d), Settle::Step)?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
-    let at_t = held_at(blend, size_at(size, Ivl::from(t)), c, d, uvs(x))
+    let at_t = held_at(blend, size_at(size, Ivl::from(t)), t, c, d, uvs(x))
         .map_err(|support| StationError::NoSection { t, support })?;
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
@@ -1053,7 +1064,7 @@ fn system_over_on(
     let (p1, p2) = (h1.patch(surfaces[0])?, h2.patch(surfaces[1])?);
     // row PF5145: a chamfer held from the edge read at the box's middle
     let (cm, dm) = heading(blend, ts.mid());
-    let held = held_at(blend, size_at(size, ts), cm, dm, uvs(x)).ok()?;
+    let held = held_at(blend, size_at(size, ts), ts.mid(), cm, dm, uvs(x)).ok()?;
     Some(move |y: [Ivl; 4]| -> Tried {
         let [u1, v1, u2, v2] = y;
         if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
@@ -1475,7 +1486,7 @@ fn pinned_system(
         let d = Vec3::new(dual(d0.x, d1.x), dual(d0.y, d1.y), dual(d0.z, d1.z));
         // row PF5145: a chamfer held from the edge read at the knot line's feet
         let (cm, dm) = heading(blend, t.mid());
-        let Ok(held) = held_at(blend, size_at(size, D1::u(t)), cm, dm, homes) else {
+        let Ok(held) = held_at(blend, size_at(size, D1::u(t)), t.mid(), cm, dm, homes) else {
             return Ok(None);
         };
         let v = system(&fixed(&a), &fixed(&b), held, c, d);

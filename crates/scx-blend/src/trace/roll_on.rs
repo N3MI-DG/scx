@@ -520,6 +520,7 @@ fn march_piece(
                     seam: curve.clone(),
                     span,
                     seed: *pick(&before.uv(), swap),
+                    past: None,
                 })
             }
             None => round_s,

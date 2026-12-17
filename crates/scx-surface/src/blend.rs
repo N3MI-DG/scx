@@ -133,6 +133,24 @@ pub struct RolledOff {
     pub span: [f64; 2],
     /// A `uv` on `surface` near the seam where the piece starts (a Newton seed).
     pub seed: Point2,
+    /// Where set, `(joint, after)`: the face is rolled off only at spine parameters past
+    /// `joint` (above it where `after`, else below), a link's spine run on past its end along
+    /// the next link's edge (row `PF5145`), whose section starts on the next link's face and
+    /// reaches the link's own face across their seam; on the link's own edge its section
+    /// starts on its own face. `None` on a roll-on piece, rolled off at every station.
+    pub past: Option<(f64, bool)>,
+}
+
+impl RolledOff {
+    /// Whether the face is rolled off at spine parameter `t` ([`RolledOff::past`]).
+    #[must_use]
+    pub fn holds(&self, t: f64) -> bool {
+        match self.past {
+            None => true,
+            Some((joint, true)) => t > joint,
+            Some((joint, false)) => t < joint,
+        }
+    }
 }
 
 impl Support {
