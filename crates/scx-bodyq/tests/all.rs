@@ -78,4 +78,5 @@ mod trimmed_face;
 mod truth_ops_a;
 mod twin;
 mod wall;
+mod wall_scan;
 mod walls;
