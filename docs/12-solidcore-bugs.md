@@ -4591,3 +4591,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (before PF5377): built the chamfer through the wall's foot, taking the whole ring (169.646003, Pappus) and leaving the wall's foot hanging over the chamfer (step 12 faces, pocket and boss 15); refused the round of 3 at the step and the pocket (fits 0.99). Now every case builds Full clean at the truth to 1e-7.
 - Row: none for the pin's refusal (scx right); scx's own wrong body was PF5377.
 - Evidence: scx-blend `tests/rim_blend_by_a_wall.rs`; the closed form above.
+
+### `wedge-against-its-wall-past-the-front-refused`
+
+**solidcore refuses a constant round of a wedge's top front edge against its wall once the radius passes the front's height, though it builds every smaller radius there and the same radius on the free wedge; scx builds it by the into-wall rule.**
+
+- Input: SolidCraft's `tapering_plate(0, true)` (`fillet_fit_taper_closes_to_a_point`, row `PF5420`): the wedge (0, 0) (40, 0) (0, 20) from z 0 to 15, joined to its wall (40, 0) (0, 20) (0, 30) (40, 30) from z -15 to 30; its top front edge (the line y 0, z 15) rounded r 16.
+- Truth: the round on the part without the wall above the top, cut off by the wall carried down through it: at `x` the section less `r s - (F(c) - F(c - s))`, `s = min(c, 20 (1 - x / 40))`, `F(v) = (v sqrt(r^2 - v^2) + r^2 asin(v / r)) / 2`; with scx's slab law past the front (the circle through the front's foot, `c = sqrt(r^2 - (r - 15)^2)`) 40210.9255073; with the pin's cliff law (`c = r`) 40195.5788209, the pin's free wedge round plus the wall.
+- solidcore (8bab5bcad1): r 3 to 15 build at the truth (r 15 40392.1458676443, the free wedge's round plus the wall); r 15.1 and 16 refused, `unsupported: a blend past its faces lies on the body's boundary away from its creases` (not too large, so SolidCraft's taper fit never runs and the app test fails on the pin too).
+- scx (before PF5420): refused r 12 to 16 (`the overflow is not built: the vertex is not a corner of three edges`). Now r 12, 15 and 16 build Full clean at the truth to 1e-6 (r 16 by scx's slab law).
+- Row: none for the pin's refusal (scx builds); scx's slab law past a face's height against the pin's cliff law is its own row.
+- Evidence: scx-blend `tests/law.rs` `a_wedge_against_its_wall_is_rounded_into_the_wall`; a pin probe of `kernel-solidcore` `fillet` on the same bodies.
