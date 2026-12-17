@@ -430,7 +430,7 @@ pub(crate) fn stands_clear(
 }
 
 /// An upper bound of `b^(1/k)` (`b >= 0`, `k >= 1`), proved by raising it to the `k`th
-/// power in [`Ivl`]; infinity where the rounded root is not one.
+/// power in [`Ivl`]; 0 at 0, and infinity where the rounded root is not one.
 fn root_above(b: f64, k: usize) -> f64 {
     let Ok(n) = i32::try_from(k) else {
         return f64::INFINITY;
@@ -438,6 +438,12 @@ fn root_above(b: f64, k: usize) -> f64 {
     if !(b.is_finite() && b >= 0.0) || n < 1 {
         return f64::INFINITY;
     }
+    if b <= 0.0 {
+        return 0.0;
+    }
+    // a subnormal bound read as the least normal one (an upper bound), so that the power
+    // below stays normal and its outward rounding a few ulps under the margin
+    let b = b.max(f64::MIN_POSITIVE);
     // one part in 1e12 over the rounded root covers its few ulps
     let r = scx_num::fmath::powf(b, 1.0 / f64::from(n)) * (1.0 + 1e-12);
     let mut up = Ivl::from(1.0);
@@ -544,6 +550,12 @@ mod tests {
         matches!(t, Tangent::Proved { delta } if (0.0..1e-100).contains(&delta))
     }
 
+    /// Proved with a strip of 0 up to outward rounding, read through a root of order 3 or
+    /// more of the least normal number (`2.2e-308^(1/4)`, about `1.2e-77`).
+    fn tiny(t: Tangent) -> bool {
+        matches!(t, Tangent::Proved { delta } if (0.0..1e-60).contains(&delta))
+    }
+
     /// A net whose rim row and the next lie on the plane and whose other rows stand above it
     /// meets it only along the rim: exactly on the plane, `δ` is 0 up to the bound's outward
     /// rounding; rows a rounding off it
@@ -601,7 +613,7 @@ mod tests {
         let second = Contact::Tangent { order: 2 };
         let up = |j: usize| [0.0, 0.0, 0.0, 1.0, 3.0][j];
         for p in [3, 4] {
-            assert!(nil(meets_along(
+            assert!(tiny(meets_along(
                 &plane(0.0),
                 &net(p, up, None),
                 &whole(),
@@ -636,7 +648,7 @@ mod tests {
         );
         // Third order (G3): rows 0..3 in the plane, degree 4.
         let g3 = |j: usize| [0.0, 0.0, 0.0, 0.0, 2.0][j];
-        assert!(nil(meets_along(
+        assert!(tiny(meets_along(
             &plane(0.0),
             &net(4, g3, None),
             &whole(),
@@ -705,6 +717,9 @@ mod tests {
                 "{b} {k} {r}"
             );
         }
+        // a subnormal bound reads as the least normal number: above its root, finite
+        let sub = root_above(1e-320, 3);
+        assert!(sub >= scx_num::fmath::cbrt(1e-320) && sub < 1e-100, "{sub}");
         assert_eq!(root_above(f64::NAN, 3), f64::INFINITY);
         assert_eq!(root_above(-1.0, 3), f64::INFINITY);
     }
