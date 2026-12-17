@@ -1903,7 +1903,7 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
 - solidcore: tests the end pair to enter the test, then tests and reports the start pair's distance (`ok = !is_zero_to_tol(start_cpt_dist, ...)`, with the start pair's values; the port keeps it, "upstream tests and reports the start pair's values here"). With the start pair apart, test 4 passes; the end is still caught later by test 14 (the radius below the tolerance at the end), unless that end is a tangent end.
 - scx: test 4 reads the end pair, with the same tangent-end rule as test 3 (`ShapeTest::EndPoles`, `crates/scx-curve/src/shape_check.rs`); accepted 12-06 (nurbs port slice 2).
 - Evidence: by reading `nurbs/b_spline_curve/p3.rs` (`assert_valid_with`, "check for end ControlPoint coincidence"); `crates/scx-curve/tests/shape_check.rs`, `coincident_end_points_fail_tests_3_and_4`.
-- Seen: current pin, by reading.
+- Seen: pin 0c0da31e54 and earlier, by reading. Fixed in the pin at #33998 (pin 5f720d856c): test 4 tests and reports the end pair, with the same zero-speed tangent end exemption as test 3; its test `coincident_end_control_points_fail_at_the_end_as_at_the_start` is ported as scx-curve `shape_check.rs` `a_reversed_wr_668_curve_fails_test_4_at_its_end`.
 
 ### `straight-seam-zero-speed-radius`
 
@@ -3212,6 +3212,7 @@ Evidence: `scx-difftest t_blend_replay::pf2526_a_concave_nxn_corner_on_a_twisted
 - The truth: `S(pc(t))` is exact on every piece only when each piece lies in one patch.
 - Found on the twisted-sweep L-step with `PT67h` at 1.5 (row PF2527). The corner's side on `T` runs down `u` across three knots of `T`'s window image. One cut was kept, and the side ended 7.7e-5 off its mate, so the corner refused (`SideLeavesTangentPlane`). The pin's own sides on a B-spline `T` go through the same routine, so it can reach it too. No pin case is known to.
 - scx sorts the cuts before `refine` (`scx_blend::mixed::algebra::compose`). Its unit test is `compose_cuts_a_side_at_every_break_it_crosses`.
+- Fixed in the pin at #33900 (pin 5f720d856c): `compose` sorts and dedups the cuts before `refine`, as scx does; its test `compose_splits_at_every_crossing_in_order` is ported beside scx's.
 
 ### `kraw-nan-row-dropped`
 
