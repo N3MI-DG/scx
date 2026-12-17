@@ -39,6 +39,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
+- [`chamfer-across-g1-seam-creased`](#chamfer-across-g1-seam-creased): an equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces that crease, though the rim is smooth.
 - [`chamfer-held-at-feet-short-on-a-round`](#chamfer-held-at-feet-short-on-a-round): an equal chamfer on a closed rim that crosses onto a round is built much smaller than asked on the round.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
@@ -3969,7 +3970,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: SolidCraft's hell.sc F20: the equal 5 mm chamfer of the three edges round the elliptic hole through the wall (a cylinder, a concave cylinder and a plane, smooth to one another), from `hell_before_f20.step` (40 faces, 92 edges, 52 vertices, volume 107394.667560208).
 - Truth: setbacks of 5 along each face, the sections in the rim's normal planes, integrated independently (research 88, "PF4306 + PF4066 as built"): 955.97 removed (the integrator is good to about 1%: on the new pin's own rails it reads 968.87 for 976.67).
 - solidcore (ba1011fe0d): 106769.219587612, 43/98/55, 625.448 removed (35% short), valid. solidcore 1dd23931a8 (#30839, `offsets_vary`): 106418.001814141, 46/105/59, 976.666 removed, the wall link split where its rail rolls off the concave cylinder onto the plane and back.
-- scx: as the new pin (rows PF4066, PF4306), 106418.0018140, Full clean.
+- scx: as the new pin (rows PF4066, PF4306), 106418.0018140, Full clean, until ruling D59 (each foot along its face's section); since PF5212 the pin's counts, D59's 955.91 removed (`chamfer-across-g1-seam-creased`).
 - Evidence: research 88, "PF4306 + PF4066 as built".
 - Seen: pin ba1011fe0d; fixed at 1dd23931a8.
 ### `divide-cap-starves-the-range-end`
@@ -4426,3 +4427,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). PF5237 made the notched cases build.
 - Evidence: scx-taper `tests/sc_d8_drafted.rs` (`a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped`).
 - Seen: pin 5f720d856c.
+### `chamfer-across-g1-seam-creased`
+
+**An equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces whose rails turn and whose faces crease at those seams, though the rim is G1 and a chamfer measured from it is smooth there (to 0.03 degrees).**
+
+- Input: SolidCraft's hell.sc Chamfer4 as plain values (`repro-chamfered-slot.json` up to the chamfer; scx-blend `tests/chamfer_g1_seam.rs`): a disc of radius 24.207 joined to a bar `|y| <= 9.69` by concave arcs of radius 21, `0 <= z <= 44`, cut through along y by an ellipse (centre (-16, 18.8), semi-axes 12.8 and 5.2167); its `-y` rim chamfered 5. The rim crosses the disc/arc seams (B+, B-); on the arc the chamfer's outer foot runs over the arc/flat seam onto the flat and back (C+, C-).
+- Truth: each foot 5 along its face's section in the rim's normal plane (ruling D59), integrated independently (`coord/notes/pf5145-truth/hell_truth.py`): 955.9125 removed, 107512.0209 chamfered. At B the slot wall's rail turns 0.030 degrees and the face creases 0.020 degrees (the section planes turn with the rim's curvature, which jumps there; `seam_turn.py`); at C both rails and the face are smooth. A geodesic offset on each face would be exactly G1.
+- solidcore (22ba5d37ce, SolidCraft v0.64, and 22d4cd3e4c): five faces, the slot wall's rail turning 1.07 degrees at B and 13.66 degrees at C and the faces creasing 1.41 and 9.75 degrees (the peer's measurement); 5f720d856c: 107491.2676 chamfered (its #30528 setbacks, scx-blend `tests/hell_chamfer.rs`).
+- scx: before ruling D59, creased as the pin (the peer's g1007 build); at 316ce6f1c8 refuses `NoSection` (the roll-on onto the flat marched past its exit). Since PF5212: five faces, Full clean, 107512.0216 (7e-4 off the truth, within its own spread), the faces meeting within 0.0002 degrees and the rails within 0.0005 degrees at every seam and joint.
+- Row: none since PF5212 (S).
+- Evidence: scx-blend `tests/chamfer_g1_seam.rs`, `tests/hell_rim_chamfer.rs` (F20), `coord/notes/pf5145-truth/seam_turn.py`.
+- Seen: pin 22ba5d37ce, 22d4cd3e4c, 5f720d856c.

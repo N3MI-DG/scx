@@ -11503,6 +11503,44 @@ fn joined_on(mut pieces: Vec<FreePiece>) -> Vec<FreePiece> {
     pieces
 }
 
+/// Row `PF5212`: a loop's `uses` moved by whole periods of `domain`, each to start in uv where
+/// the one before it ends: uses chained from different sources (a face's own and a rail's
+/// pcurves, each charted alone) may lie on different turns of a periodic surface. `None` where
+/// a pcurve has no exact move ([`scx_brep::pcurve::shifted`]).
+fn in_one_window(mut uses: Vec<EdgeUse>, domain: &UvDomain) -> Option<Vec<EdgeUse>> {
+    let periods = [domain.u.period(), domain.v.period()];
+    if periods == [None, None] {
+        return Some(uses);
+    }
+    let end = |u: &EdgeUse, first: bool| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            let at_min = (u.sense == Sense::Forward) == first;
+            Some(curve.point(if at_min {
+                interval.min()
+            } else {
+                interval.max()
+            }))
+        }
+        UseGeom::Point(p) => Some(*p),
+    };
+    let mut last = end(uses.first()?, false)?;
+    for u in uses.iter_mut().skip(1) {
+        let gap = last - end(u, true)?;
+        let w = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
+        let m = [w(gap.x, periods[0]), w(gap.y, periods[1])];
+        if m != [0.0, 0.0] {
+            match &mut u.geom {
+                UseGeom::Pcurve { curve, .. } => {
+                    *curve = scx_brep::pcurve::shifted(curve, m, periods)?;
+                }
+                UseGeom::Point(_) => return None,
+            }
+        }
+        last = end(u, false)?;
+    }
+    Some(uses)
+}
+
 /// `uses` run the other way: last to first, each turned.
 fn turned_uses(uses: &mut [EdgeUse]) {
     uses.reverse();
@@ -14820,7 +14858,9 @@ impl Insert<'_> {
                 };
                 lp.extend(uses);
             }
-            loops.push(LoopRecord::new(lp));
+            loops.push(LoopRecord::new(
+                in_one_window(lp, &rec.surface.domain()).ok_or_else(|| bad.clone())?,
+            ));
         }
         if !free.is_empty() {
             return Err(bad);

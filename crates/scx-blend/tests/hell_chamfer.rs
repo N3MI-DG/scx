@@ -196,7 +196,7 @@ const PIN_HOLED: f64 = 108_467.933_354_975_82;
 const PIN_CHAMFERED: f64 = 107_491.267_608_907;
 
 #[test]
-#[ignore = "PF5145: held along the face, support 0 has no section length to its foot at t 19.52 (NoSection)"]
+#[ignore = "PF5212: builds; its pin volume is the setbacks law's, not ruling D59's (chamfer_g1_seam holds the truth)"]
 fn a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam() {
     let body = holed();
     assert!((vol(&body) - PIN_HOLED).abs() <= 1e-9 * PIN_HOLED);

@@ -510,8 +510,13 @@ fn march_piece(
     );
     // row PF5145 (ruling D59): a chamfer held from the edge measures its foot on the face
     // rolled onto along the section from the spine's point, over the face it rolled off to
-    // their seam and on
+    // their seam and on. Row PF5212: only where the spine's point lies on the face rolled off
+    // (one of the edge's own faces); a piece rolled back onto the edge's own face (the second
+    // of a roll-on off and back, row PF4306) has its section on that face alone, from the
+    // spine's point to the foot, as the run before the first crossing
+    let rolled_back = !crate::on_edge::faces_of(body, e).contains(pick(&run.faces(), swap));
     let round_s = match (size, pick(&run.faces(), swap)) {
+        (Size::Chords(_), _) if rolled_back => round_s,
         (Size::Chords(_), &off) => match crate::corner::shared_edge(body, off, at.onto) {
             Some(seam) => {
                 let (curve, span) = curve_of(body, seam)?;
@@ -709,7 +714,11 @@ fn march_piece(
     let left = leg.exits.iter().all(Option::is_some);
     // row PF1929: with `kept_may_leave` one rail of the two may leave, the kept one too
     let kept_on = pick(&leg.exits, keep).is_none() || (kept_may_leave && !left);
-    let reached = leg.reached == limit && kept_on;
+    // row PF5212: a rolled-on rail measured over the face it rolled off ends the leg at its
+    // exit ([`super::Tracer::led_off`]): the piece is the part before it, and the roll-on
+    // past that exit carries the kept rail on to the join
+    let led_out = pick(&leg.exits, swap).is_some() && tracer.led_off(swap);
+    let reached = (leg.reached == limit || led_out) && kept_on;
     if leg.out || (if free { !left } else { !reached }) {
         return Ok(None);
     }
@@ -736,7 +745,7 @@ fn march_piece(
             [stop_at, start]
         }
     };
-    let mut rails = [lo_hi(limit); 2];
+    let mut rails = [lo_hi(if led_out { leg.reached } else { limit }); 2];
     let mut ends = [[TraceEnd::RunsOut { t: start }; 2]; 2];
     for (j, end) in ends.iter_mut().enumerate() {
         if let Some(slot) = end.get_mut(at.end) {
