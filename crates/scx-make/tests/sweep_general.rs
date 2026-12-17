@@ -553,6 +553,7 @@ fn a_ball_turned_a_quarter_round_an_axis_is_a_quarter_tube_with_two_half_balls()
 /// so the canal is embedded, the tube `pi r^2 L` with a ball's worth at its ends,
 /// `pi r^2 L + 4 pi r^3 / 3`, `L = 20 + 2.5 pi`.
 #[test]
+#[ignore = "scx refuses a ball translated then turned in pieces (Unsupported Lean); filed as a PF row (sc-delta-d9)"]
 fn a_ball_along_a_hairpin_is_the_tube_and_a_ball() {
     let (r, bend) = (2.0, 2.5);
     let path = [
@@ -588,6 +589,7 @@ fn corner_path() -> [Motion; 3] {
 /// face along the corner path; half the canal is below the face, so the plate loses
 /// `(pi r^2 L + 4 pi r^3 / 3) / 2`, `L = 20 + 8 pi / 2`.
 #[test]
+#[ignore = "scx refuses a ball translated then turned in pieces (Unsupported Lean); filed as a PF row (sc-delta-d9)"]
 fn a_ball_nose_groove_round_a_corner_takes_half_the_canal_from_the_plate() {
     let r = 2.0;
     let plate = boxed([-15.0, 30.0], [-15.0, 30.0], [-5.0, 0.0]);

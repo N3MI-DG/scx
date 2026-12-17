@@ -310,7 +310,18 @@ fn a_large_circle_and_a_large_sheet_come_nearest_where_the_circle_meets_the_shee
         let sheet = [m.faces.sides[1]];
         let circle = Circle::new(at(pt(0.0, 0.0, 0.0)), mm(r), Sense::Forward).unwrap();
         let over = Extent1d::new(0.0, std::f64::consts::TAU).unwrap();
-        let c = measure(&(Curve::Circle(circle), over), &m.body, &sheet, &[]);
+        // the aim is 1e-6: at 1e5 an f64 step is 1.5e-11 and the bracket cannot narrow to 1e-10
+        let c = curve_contact(
+            &Curve::Circle(circle),
+            over,
+            &m.body,
+            &sheet,
+            &[],
+            Aim::Width(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let note = format!("r {r}, half side {half}: {c:?}");
         assert!(
             c.gap.lower() <= 1.0 + 1e-9 && 1.0 - 1e-9 <= c.gap.upper(),
