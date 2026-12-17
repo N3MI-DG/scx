@@ -985,10 +985,18 @@ fn selected(
     )?;
     // `b`'s pieces standing for a strip, each with `a`'s piece and whether `b`'s normal is with
     // `a`'s; `a`'s pieces they stand for go as `b`'s copy of a coincident pair does.
+    // PF5236: likewise `b`'s copy of a parted pair where it, not `a`'s, bounds the exact
+    // result ([`caps::Copies::b_stands`]); both copies face the same way.
+    let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
+    let parted_b: Vec<(FaceId, FaceId, FaceId)> = parted
+        .iter()
+        .filter_map(|c| c.b_stands(solid_alone))
+        .collect();
     let b_stands: BTreeMap<FaceId, (FaceId, bool)> = strip_copies
         .iter()
         .filter(|c| c.b_stands)
         .map(|c| (c.pieces[1], (c.pieces[0], c.with)))
+        .chain(parted_b.iter().map(|&(pb, pa, _)| (pb, (pa, true))))
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
     for (&f, &(side, of)) in order.chain(lone_last) {
@@ -1170,7 +1178,6 @@ fn selected(
     for r in wedges.removed {
         m.draft.note_removed(r);
     }
-    let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
     for copies in &parted {
         if let Some((piece, how, area)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
             warnings.push(Warning {
@@ -1597,12 +1604,15 @@ fn selected(
     // PF3958: a strip's copy of `b` standing for it stands for `a`'s face there too, in the
     // result's lineage, as `a`'s copy of a coincident pair stands for `b`'s (a sweep's wall
     // whose stretch is one strip with the next bend's wall is that wall's face).
-    for copy in strip_copies.iter().filter(|c| c.b_stands) {
-        let [pa, pb] = copy.pieces;
+    // PF5236: so does a parted pair's copy of `b` standing for it.
+    let standing = strip_copies
+        .iter()
+        .filter(|c| c.b_stands)
+        .map(|c| (c.pieces[1], c.pieces[0], c.faces[0]))
+        .chain(parted_b.iter().copied());
+    for (pb, pa, fa) in standing {
         if kept.contains_key(&pb) && !kept.contains_key(&pa) {
-            m.draft
-                .derive(pb, Origin::Face(copy.faces[0]))
-                .map_err(|_| defect())?;
+            m.draft.derive(pb, Origin::Face(fa)).map_err(|_| defect())?;
         }
     }
     // PF3958 (the 12-12 sub-resolution rule): each strip's lump goes, a solid one left out

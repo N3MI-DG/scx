@@ -192,7 +192,7 @@ use scx_surface::blend::{
 use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
-use crate::crease_end::{EndWall, Foot};
+use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
@@ -1510,7 +1510,7 @@ fn prepare(
             let [Some(c0), Some(c1)] = cuts else {
                 return Err(refuse(RollWhy::Short { edge: r.edge }));
             };
-            region(r, &[c0, c1], walls, foot, budget, cx)
+            region(r, &[c0, c1], walls, foot, body, budget, cx)
         };
         // a region that is not made, run on or not, answers its own cause (row PF1965: a
         // run-on's was named `Cap`, which hid it)
@@ -1569,7 +1569,7 @@ fn prepare(
             budget.charge(1)?;
             // the cut's point is the vertex ([`crossed`])
             let at = c.map_or(r.start, |c| c.at);
-            let piece = match corner_piece((r, rb), (o, ob), at, budget, cx) {
+            let piece = match corner_piece((r, rb), (o, ob), at, body, budget, cx) {
                 Ok(Ok(p)) => p,
                 Ok(Err(why)) => return Err(refuse(why)),
                 Err(cause) => {
@@ -1874,7 +1874,16 @@ fn take(
         // a concave round's region adds only its round: a face left of the region alone, not
         // its round (its side on a support past the face's edge, over a pocket or past a rim),
         // is a lip standing where the body is not, which the pin refuses ("adds material")
-        if fill && lip(&done.changes, *round) {
+        // a band's solid's top over the band lies on the body's band, on its very surface
+        // ([`band_cap`]): the body's own top, no lip
+        let bands: Vec<Surface> = body
+            .faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Nurbs(_) | Surface::Procedural(_) => Some(f.surface().clone()),
+                _ => None,
+            })
+            .collect();
+        if fill && lip(&done.changes, &done.body, *round, &bands) {
             return Err(refuse(RollWhy::Concave));
         }
         // what stood only on the part taken away is not left loose (row PF819); where the
@@ -2184,8 +2193,11 @@ fn opened(
 /// Whether the union that added a concave round's region (operand 1, its round `round`) made
 /// a face of the region's alone other than the round: a side of the region the body does not
 /// cover.
-fn lip(changes: &Changes, round: FaceId) -> bool {
-    changes.faces.created.iter().any(|(_, origins)| {
+fn lip(changes: &Changes, made: &Brep, round: FaceId, bands: &[Surface]) -> bool {
+    changes.faces.created.iter().any(|(id, origins)| {
+        if made.face(*id).is_some_and(|f| bands.contains(f.surface())) {
+            return false;
+        }
         let mut theirs = origins.iter().map(|o| match o {
             Origin::Operand(k, Entity::Face(f)) if k.raw() == 1 => Some(*f),
             _ => None,
@@ -3784,6 +3796,26 @@ fn end_wall(
     other: Option<FaceId>,
 ) -> Option<Cut> {
     let s = body.face(g).map(scx_brep::Face::surface)?;
+    let (d, hull) = end_hull(r, v)?;
+    let (wall, plane) = EndWall::cut(s, at, d, hull)?;
+    Some(Cut {
+        at: at + d * plane,
+        normal: d,
+        past: None,
+        cliff: None,
+        on: None,
+        gap: None,
+        crossing: None,
+        wall: None,
+        beside: other,
+        end_wall: Some(wall),
+        touches: false,
+    })
+}
+
+/// The direction along the straight round `r`'s edge from its end `v` and its section's hull
+/// there ([`end_wall`]); `None` for a turned round or a law's that varies.
+fn end_hull(r: &Round, v: VertexId) -> Option<(Vec3, [Vec3; 4])> {
     if r.turned.is_some() || r.taper.is_some_and(|t| t.varies()) {
         return None;
     }
@@ -3803,20 +3835,7 @@ fn end_wall(
     } else {
         [Vec3::new(0.0, 0.0, 0.0), fa, fb, fb]
     };
-    let (wall, plane) = EndWall::cut(s, at, d, hull)?;
-    Some(Cut {
-        at: at + d * plane,
-        normal: d,
-        past: None,
-        cliff: None,
-        on: None,
-        gap: None,
-        crossing: None,
-        wall: None,
-        beside: other,
-        end_wall: Some(wall),
-        touches: false,
-    })
+    Some((d, hull))
 }
 
 /// How far a wall support's arc stands out of the section's parallelogram along either side
@@ -4111,6 +4130,12 @@ fn curved_cap(
 /// that a rail ends on past the tangent line ([`slab_cap`], row PF5188).
 fn fill_cap(body: &Brep, r: &Round, v: VertexId, g: FaceId, tol: f64) -> Option<Cut> {
     let at = body.vertex(v)?.point();
+    if matches!(
+        body.face(g).map(scx_brep::Face::surface),
+        Some(Surface::Nurbs(_) | Surface::Procedural(_))
+    ) {
+        return band_cap(body, r, v, at, g, tol);
+    }
     let cut = end_wall(body, r, v, at, g, None)?;
     let wall = cut.end_wall?;
     if !wall.inside {
@@ -4308,6 +4333,70 @@ fn slab_cap(
         }
     }
     Some(*cut)
+}
+
+/// The end of the concave straight round `r` at `v` (at `at`) on the end face `g` where `g`
+/// is a band of one section carried along a line ([`Band`]) running on smoothly into a plane
+/// face `p` along a line (row PF5189, the SolidCraft user design `sharp_corner_in_fillet`: a
+/// hole's edge ending on an earlier curvature-continuous round of the top's edge, the round
+/// or chamfer of the hole's edge reaching back past that round's tangent line onto the flat
+/// top), as [`slab_cap`] ends one on a circular round's cylinder: the region is kept inside
+/// the solid under the band and the plane face, under the flat top before the tangent line
+/// and under the band past it. `None` where no such plane face runs on from `g`, where the
+/// edge does not run inside that solid, or where a rail crosses `p`'s plane past the
+/// tangent line but does not end there on a straight edge of its face whose other face is
+/// `p`.
+fn band_cap(body: &Brep, r: &Round, v: VertexId, at: Point3, g: FaceId, tol: f64) -> Option<Cut> {
+    let s = body.face(g).map(scx_brep::Face::surface)?;
+    let (d, hull) = end_hull(r, v)?;
+    let (_, feet, _) = at_end(r, v);
+    for u in body.face(g)?.uses() {
+        let Some(e) = body.edge(u.record().edge) else {
+            continue;
+        };
+        for p in e.fins().map(|n| n.face).filter(|f| *f != g) {
+            let Some(Surface::Plane(pl)) = body.face(p).map(scx_brep::Face::surface) else {
+                continue;
+            };
+            let Some(up) = crate::runout::outward(body, p) else {
+                continue;
+            };
+            let Some(band) = Band::of(g, s, pl.frame().origin(), up, tol) else {
+                continue;
+            };
+            let (wall, plane) = EndWall::cut_in(&EndSolid::Band(band), at, d, hull)?;
+            if !wall.inside {
+                return None;
+            }
+            // each rail crossing the plane face's plane past the tangent line ends there on
+            // an edge of its face shared with the plane face
+            let rise = d.dot(up);
+            for (f, k) in feet.iter().zip(r.faces) {
+                let o = at + *f;
+                if rise == 0.0 {
+                    continue;
+                }
+                let q = o + d * ((pl.frame().origin() - o).dot(up) / rise);
+                if band.past_tangent(q, tol) && !rail_ends_on(body, k, q, tol, |f| f == p) {
+                    return None;
+                }
+            }
+            return Some(Cut {
+                at: at + d * plane,
+                normal: d,
+                past: None,
+                cliff: None,
+                on: None,
+                gap: None,
+                crossing: None,
+                wall: None,
+                beside: None,
+                end_wall: Some(wall),
+                touches: false,
+            });
+        }
+    }
+    None
 }
 
 /// The end of the turned round `r` at `v` (at `at`) on the curved end face `g` where `g` is
@@ -5900,6 +5989,7 @@ fn corner_piece(
     (r, rb): (&Round, Crossing),
     (o, ob): (&Round, Crossing),
     at: Point3,
+    body: &Brep,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
@@ -5923,7 +6013,7 @@ fn corner_piece(
             plane(at - x.dir * reach, x.dir),
             plane(at + x.dir * reach, -x.dir),
         ];
-        region(x, &cuts, &[], None, budget, cx)
+        region(x, &cuts, &[], None, body, budget, cx)
     };
     let a = match past(r, rb.reach, cx, budget)? {
         Ok((a, _)) => a,
@@ -5979,6 +6069,7 @@ fn end_walls(
     r: &Round,
     cuts: &[Cut; 2],
     mut w: Brep,
+    body: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
     for (c, (far, v)) in cuts.iter().zip(cuts.iter().rev().zip(r.ends)) {
@@ -5994,7 +6085,7 @@ fn end_walls(
         let made = if e.is_capped() {
             e.solid.hull_made(cx)
         } else {
-            e.solid.made(&b, cx)
+            e.solid.made_on(&b, body, cx)
         };
         let Some(solid) = made.map_err(CreaseError::Make)? else {
             return Ok(Err(RollWhy::Section));
@@ -6017,6 +6108,7 @@ fn region(
     cuts: &[Cut; 2],
     walls: &[FillWall],
     foot: Option<&Brep>,
+    body: &Brep,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
@@ -6048,12 +6140,21 @@ fn region(
             }
             // a net of one size on a curved end face (row PF5189): its round is the region's
             // one procedural face, as [`crate::crease_net::net_region`] finds it
-            let w = match end_walls(r, cuts, w, cx)? {
+            let w = match end_walls(r, cuts, w, body, cx)? {
                 Ok(w) => w,
                 Err(why) => return Ok(Err(why)),
             };
+            // not the face a band's solid left on its band's surface ([`band_cap`])
+            let bands: Vec<&Surface> = cuts
+                .iter()
+                .filter_map(|c| match c.end_wall?.solid {
+                    EndSolid::Band(b) => body.face(b.face()).map(scx_brep::Face::surface),
+                    _ => None,
+                })
+                .collect();
             let round = w
                 .faces()
+                .filter(|f| !bands.contains(&f.surface()))
                 .find(|f| matches!(f.surface(), Surface::Procedural(_)))
                 .map(scx_brep::Face::id)
                 .ok_or(CreaseError::NoRound)?;
@@ -6190,7 +6291,7 @@ fn region(
         .map_err(CreaseError::Boolean)?
         .body;
     // an end on a curved end face ([`end_wall`])
-    w = match end_walls(r, cuts, w, cx)? {
+    w = match end_walls(r, cuts, w, body, cx)? {
         Ok(w) => w,
         Err(why) => return Ok(Err(why)),
     };

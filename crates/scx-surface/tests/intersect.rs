@@ -1440,3 +1440,37 @@ fn a_revolved_line_is_read_as_its_cone_in_its_own_uv() {
         .is_err()
     );
 }
+
+/// PF5236: a line in a plane through a cone's axis is placed in closed form by its radii gap
+/// only at the cone's apex; any other crossing is read generally against the face's extent.
+/// The flat cone of a bend run's slanted wall (radius 7 at height 0, slope -6, the apex at
+/// 7/6, the face's half turn below it): a line from the far nappe at height 1.5, past the
+/// apex, out to radius 11 on the base plane meets the face nowhere. The closed form reported
+/// its far-nappe end as a crossing of the face (its foot the apex), and the union of a bend
+/// run's swept parts failed tracing the face (`CornerJoin(Defect(Trace))`).
+#[test]
+fn a_line_through_a_cone_s_axis_is_placed_by_its_radii_only_at_the_apex() {
+    let res = Resolution::new(len(1e-5)).unwrap();
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let s: Surface = Cone::new(f, len(7.0), fmath::atan(-6.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let (a, b) = (Point3::new(2.0, 0.0, 1.5), Point3::new(11.0, 0.0, 0.0));
+    let line = Curve::Line(Line::new(a, b - a).unwrap());
+    let hits = intersect_curve(
+        &line,
+        &Extent1d::new(0.0, 1.0).unwrap(),
+        &s,
+        &Extent2d::from_bounds(0.0, 0.0, 0.5, 7.0 / 6.0).unwrap(),
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(hits.is_empty(), "{hits:?}");
+}

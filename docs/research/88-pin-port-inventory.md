@@ -136537,3 +136537,120 @@ closure shared with the wall route's `meet_corners`).
 - sampled: the existing site `MitreTwoPointTrace` (prove+sample) now covers these turns.
   retries: none added; split-support turns no longer reach the RD48 ScxRetry fallback.
   slow-downs: none measured.
+
+## PF5189 G2 R1 as built (12-17, area-apex-round-1): a concave round's end under an earlier G2 round's band
+
+SolidCraft user design sharp_corner_in_fillet as drawn. Block 30 x 40 x 10, triangular hole (9, 5) (21, 5) (15, 35), top back edge rounded G2 r6 first (R1, 9968.2305170843, the pin's). The apex round r 0.5 and chamfer d 1.5 (R2) were refused "the overflow is not built: the chain is concave" under Sample and Prove: `crease::fill_cap` found no end solid for R1's band (a procedural G2 net, no cylinder), so the cut kept its `past` face.
+
+**Built.** `crease_end::Band` (`EndSolid::Band`), the G2 analogue of PF5188's slab: a band whose net is one rational Bezier section moved along a line, tangent along a line to a plane face. The solid lies under the section, behind the plane at its far foot and under the plane face; it is convex, so `chord` (Bernstein subdivision roots against the section) and `reach` (its tangent plane at the point) are exact. It is made with `spline_body`, its top the band face's own surface, so the union with the body finds the band piece on the body's own surface. `crease::band_cap` takes it where the end face is a NURBS or procedural band beside a plane face, with `slab_cap`'s rail check; `region` and `end_walls` take the body to make it. `lip` does not count a made face lying on one of the body's band surfaces (the body's own top there).
+
+Pin route: none. The pin refuses past r 0.20395 / d 1.01975 (docs/12 `apex-round-past-round-tangent-refused-too-large`, extended with its R1 G2 values): beyond the pin, built in-row at tier S as an own case.
+
+Tests: scx-blend `acute_apex_overflow::the_apex_fills_under_the_top_and_an_earlier_g2_round` (Sample and Prove): round r 0.5, 1.5, G2 r 0.5, chamfer d 1.5, 2; added = plan area x 10 less `integral (10 - g2_top(y)) 2 (35 - y) tan h` over y 34..35, `g2_top` from R1's section as recorded (plain control values). Full clean, within 1e-6 (measured to ~1e-10).
+- retries: none.
+- slow-downs: not measured. Added work only on concave crease fills ending on a NURBS or procedural band: a walk over the band's edges for a plane face, and one seven-face spline body in place of an extrude.
+- sampled: none.
+- pin-shape: none.
+- forgone: none.
+- splits: none.
+- solidcore bugs: `apex-round-past-round-tangent-refused-too-large` (R1 G2 values added).
+
+## PF5307 / PF4953 as built (2026-12-17, area-swept-emboss-1): the slab under an emboss on a freeform face
+- Pin route: kernel-solidcore `emboss_slab_under` (#21347, #23360) crops the body to the profiles' boxes
+  (`emboss_patch::patch_outline`), keeps per box the piece of the face nearest the pick
+  (`emboss::pieces_of`, `joined_groups`, `emboss_patch::picked_pieces`), refuses a piece at a pole
+  (`emboss::reaches_pole`), offsets the pieces by `lo` and thickens them by `hi - lo`; only without that
+  slab does the emboss offset the whole face. Port: `scx_offset::slab_under` and its five helpers in
+  `scx_offset::under`, the same steps; the pin's four `emboss_patch` unit tests ported beside it.
+- Placement: scx-offset, not scx-plastic beside the emboss: family crates may not depend on each other in
+  any table, and the case's body is a sweep (scx-paths).
+- Pin shape: the profile heights read from the body's box corners, as the pin's exact bounds; one thicken
+  of the offset sheet, where the pin thickens each lump and joins them (one face here).
+- Result: the swept-wall emboss adds 12.402201 (pin 12.402194). The slab takes ~15 s on a dev-optimized
+  build (pin 1.5 s), each cropped piece's offset ~11.6 s in the rail fit of its many-knot pcurves; the
+  whole-wall offset it replaces ran past 300 s (the pin refuses it in 10.9 s). tests: scx-paths
+  `emboss_swept_wall`, scx-offset `slab_under_pole`, `under` unit tests.
+- sampled: none. retries: none. slow-downs: the cropped offset is ~8x the pin's (suggested Q row).
+## PF5236 as built (12-17, area-fin-sort-4): coaxial cones by their radii gap
+
+- Ruled (a) (12-17): the pin's cone-cone coincidence. The pin decides two cones (a cylinder a
+  cone of semi-angle 0) are one surface from their definitions: `Surface::same_analytic_surface`
+  (surface/surface/p8.rs) through `coaxial_cones_agree`, radii within the tolerance at both ends
+  of the faces' box along the axis, with `revolved_within` as its fallback (an enclosed bound on
+  the separation never below the radii gap, so it passes no pair the first fails). Its callers:
+  `faces_coincide` (merge/p1.rs), the coincident-copy runs and the seam turn. Two coaxial cones
+  reach its general intersector (`intersect_with_cone_on_into` returns early for them).
+- scx: `scx-ssi` `analytic::coaxial::lines` reads the meridians' gap as the radii difference at
+  a height again, as the pin does. 12-13 PF3843 had multiplied it by the cosine of the half angle
+  (the distance square to the walls), which made a shell's inner wall and a cone 1.02e-5 out
+  from it one surface (9.1e-6 square), so the selection kept one copy (S-J gave the shell, J-S
+  the band). Now S-J, J-S and S∩J are the truth (O-J, I and the film J-I), as the pin builds them.
+- Removed: `contested_rims` (area-fin-sort-3's ThinnerThanResolution refusal for the same case).
+- Tests to the pin's answers (pin 5f720d856c probe, volumes to 1e-12): cone walls 1.01e-5..1.11e-5
+  across (apex) and 1.02e-5, 1.04e-5 (frusta) are built to their closed forms (were gone); 9.9e-6
+  is gone (pin: empty). The shell/band cases build the truth. The hair-taller union is one surface
+  to a radii gap of 1e-5 (dl 1.5e-5, 1.9e-5; the pin keeps O's copy unnamed, scx names the tip);
+  at dl 2.1e-5 (gap 1.05e-5) two surfaces: the taller cone either way round (the pin refuses
+  `Status(1001)`). The opened-film witness case takes w 9e-6 (gone in both). `scx-ssi`
+  `coaxial_cones_are_one_by_their_radii_gap` replaces the square-distance unit test.
+- sampled: none. retries: none. slow-downs: none added (one multiplication removed).
+
+## PF5236 as built (12-17, area-fin-sort-5): apex-only closed form, the exact copy of a parted pair
+
+- Takes area-fin-sort-4's four commits (rebased; fin-sort-2's general vertex sum stays dropped).
+- `scx_surface::intersect::off_cone_by_radii`, line arm: a crossing of a line in a plane through a
+  cone's axis is placed in closed form only where it is at an end of the line and at the cone's apex
+  (a ruling of a coaxial cone through the shared apex). Every other crossing, at an end on the rim
+  or wall too, goes to the general reading, which places it against the face's extent. The closed
+  form had read a line's end on the far nappe, past a flat cone's apex, as a crossing of the face (its
+  foot the apex, inside the extent), and lost end crossings on a face's rim corner a rounding outside
+  the extent; the union of a bend run's swept parts (scx-make
+  `sweep::a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them`, legs 6, bar 9, the bend's
+  inner cone slope -6) failed `CornerJoin(Defect(Trace))`. Caused by fin-sort-4's commit 2 (the line
+  arm), not pre-existing: main builds the case. Test: scx-surface
+  `intersect::a_line_through_a_cone_s_axis_is_placed_by_its_radii_only_at_the_apex`.
+- `scx_boolean::build::caps::Copies::b_stands` (12-17 ruling): of a parted coincident pair (one
+  same-facing piece a side, one reaching past the other by more than the zone), `b`'s copy stands
+  where `a`'s would leave out or fill the reach and `b`'s would not, through the strip copies'
+  `b_stands` path (`b`'s piece takes `a`'s piece's cells; lineage derived from `a`'s face). A cone
+  united with one a hair taller (one surface by their radii gap) is the taller cone either order and
+  their intersection the lower, nothing recorded. Pin: keeps the first operand's copy (docs/12
+  `cone-union-taller-apex-status`). Under the zone the apexes are one vertex and `a`'s copy stands
+  as before (the orders differ within the resolution, nothing recorded). Test: scx-boolean
+  `thin_wall::a_cone_and_one_a_hair_taller_unite_to_the_taller_and_meet_in_the_lower_either_way_round`
+  (replaces `a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops`).
+- sampled: none. retries: none. slow-downs: none measured (the closed form answers fewer lines; the
+  general reading takes the rest, as on main).
+
+
+
+## PF5260 as built (2026-12-17, area-lobe-fit-1)
+
+SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-blend
+`tests/dual_ellipse_mitre.rs`), bottom loop rounded r 9.99 under Sample.
+
+- Truth: the mitred closed form (`want_turned`): 106434.479001. scx Sample 106434.479548; the pin
+  106435.217 is 0.74 over (docs/12 `mitre-at-a-turned-reflex-corner`; over at every radius tried,
+  0.043 at r 5). scx right, no volume change.
+- Cause of the Full finding: `Insert::rail_stands`' Sample arm read the tip rail's stand-off from
+  e1's wall at the pin's knot-span samples, 1.97e-5, and recorded it; the certified stand-off is
+  2.6153e-5 (a bulge narrower than a span), so the check found `EdgeOffFace` (lower 2.55e-5 past
+  1.97e-5). The pin's healing gain (1.1) on that read is still short (2.17e-5), so the sampled
+  arm is removed: the stand-off of a rail bounded past the zone is certified in every mode (one
+  behaviour; it was Prove's arm). Next, the wall rail's pcurve gap read at stations on a sampled net
+  (`on_support`'s Sample arm) recorded the largest station, 4.0391e-4, at the check's enclosure's
+  own lower end: `PcurveOffEdge` undecided `AtAllowance`. The Sample arm now records the read times
+  the pin's `tol_gap_gain` 1.1 (`scx_surface::TOL_GAP_GAIN`, shared with scx-import-sc's heal,
+  which had its own copy); the crossed ellipses' e24/e31 (2.6348e-4 read, 2.6470e-4 certified) are
+  covered too.
+- After (Sample, r 9.99): turned lobe Full lists only TrimShape/CurveShape on the bottom face's
+  rail at e1's tip (PF5247) and one SsiRefused Procedural pair (PF5248); crossed ellipses joined and
+  quarters Sample likewise (no rail findings; the test no longer tolerates them).
+- Prove r 9.99 on the turned lobe still refuses `BL16` (a rail leaves its face early): untouched.
+- Cost (instructions:u, test binary, blend only, Sample, one host): turned lobe r 9.99 11.36G ->
+  20.80G (+9.44G, +83%), all in the certified stand-off search of one rail (interval enclosure of
+  the NURBS wall); on_support's gain costs nothing. Pin op 72G (release, another host). Prove unchanged.
+- sampled: `Insert::rail_stands` (insert.rs) now certified only (the Sample arm owing
+  `EdgeFaceGap` removed); `on_support` (geom.rs) prove+sample, the Sample arm's value with the pin's
+  gain. retries: none. slow-downs: the +9.44G above, on rails whose use is bounded past the zone,
+  in Sample. pin-shape: none. forgone: none. splits: none added.

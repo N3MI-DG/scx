@@ -25,6 +25,13 @@ use scx_num::units::Length;
 use crate::error::SurfaceError;
 use crate::surface::Surface;
 
+/// The pin's gain on a gap read at samples when a tolerance is to hold it (`tol_gap_gain`,
+/// 1.1, in its `geom/tol.rs`): its healer gives an edge `1.1 g` less the zone for a measured
+/// edge/face gap `g` (`calc_gap_zone_tol`), and its round's rail decides on its own face only
+/// where `1.1 g` is under the edge's tolerance (`blend_rail_gap`). A tenth's room for what
+/// the samples did not see.
+pub const TOL_GAP_GAIN: f64 = 1.1;
+
 /// The samples the pin's `CalcMaxEdgeFaceGap` asks of its gap function (its constant 20).
 pub const EDGE_FACE_SAMPLES: usize = 20;
 

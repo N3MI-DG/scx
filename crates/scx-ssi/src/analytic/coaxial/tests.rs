@@ -176,13 +176,15 @@ fn a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less
     }
 }
 
-/// PF3843: two coaxial frusta (`tan a = 3/10`, the inner `w` in from the outer at every
-/// height) stand `w cos a` apart square to their walls, which is the surfaces' distance:
-/// one surface under a 1e-5 resolution where that is within it, though `w` is not
-/// (`w` 1.04e-5, 9.96e-6 apart), and two where it is past (`w` 1.1e-5, 1.054e-5 apart).
-/// Two cones to one apex the same at their base. Either way round.
+/// PF5236 (the pin's `coaxial_cones_agree`): two coaxial frusta (`tan a = 3/10`, the inner `w`
+/// in from the outer at every height) are one surface under a 1e-5 resolution where their
+/// radii gap `w` is within it at both ends along the axis (9.9e-6), two where it is past
+/// (1.04e-5), though that pair stands `w cos a` = 9.96e-6 apart square to the walls. Two cones
+/// to one apex the same at their base (9.9e-6 one; 1.01e-5 two, 9.0e-6 square to the walls).
+/// Either way round. The pin on the walls between them: 9.9e-6 gives an empty result (one
+/// surface), 1.01e-5 and 1.04e-5 build the wall to its closed form (two).
 #[test]
-fn coaxial_cones_are_one_by_their_distance_square_to_the_walls() {
+fn coaxial_cones_are_one_by_their_radii_gap() {
     let t = Accuracy::new(mm(1e-9)).unwrap();
     let res = Resolution::new(mm(1e-5)).unwrap();
     let at = |a: &Surface, b: &Surface| {
@@ -192,7 +194,7 @@ fn coaxial_cones_are_one_by_their_distance_square_to_the_walls() {
         ab
     };
     let outer = frustum(0.0, 5.0, 2.0, 10.0);
-    for (w, one) in [(1.04e-5, true), (1.1e-5, false)] {
+    for (w, one) in [(9.9e-6, true), (1.04e-5, false)] {
         let inner = frustum(0.0, 5.0 - w, 2.0 - w, 10.0);
         assert_eq!(
             matches!(at(&outer, &inner), Kind::Coincident(_)),
@@ -200,9 +202,8 @@ fn coaxial_cones_are_one_by_their_distance_square_to_the_walls() {
             "frusta w {w:e}"
         );
     }
-    // To one apex: `tan a = 1/2`, `w cos a` at the base 9.84e-6 and 1.029e-5.
     let outer = frustum(0.0, 5.0, 0.0, 10.0);
-    for (w, one) in [(1.1e-5, true), (1.15e-5, false)] {
+    for (w, one) in [(9.9e-6, true), (1.01e-5, false)] {
         let inner = frustum(0.0, 5.0 - w, 0.0, 10.0);
         assert_eq!(
             matches!(at(&outer, &inner), Kind::Coincident(_)),

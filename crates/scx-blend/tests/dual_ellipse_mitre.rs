@@ -317,14 +317,12 @@ fn crossed_ellipses_round_at_9_9() {
 /// PF5231). The wall rails of the runs that pass a tip inside them (not at a seam) run on a
 /// centre-curve spine whose wall contact moves a thousand times as fast as it at the tip:
 /// their pcurves bulge up to 7.1e-4 from the rows between nodes 3e-7 apart, and the rows
-/// stand up to 1.5e-5 off the wall. Under Prove each rail records what it is, certified (its
-/// pcurve's gap enclosed, its edge's stand-off past the zone as its accuracy): no
-/// `PcurveOffEdge` or `EdgeOffFace`. Under Sample the pin's knot-span samples read the
-/// stand-off of the two tip rails at a third of it (a bulge narrower than a span) and two
-/// other rails' pcurve gaps half a percent short, so those findings stay there (the Sample
-/// arm's gap, a row of its own). Not yet Full-clean in either mode: the bottom face's rails
-/// at a tip, of radius 0.01 there, read `TrimShape` and `CurveShape` (row PF5247), and pairs
-/// of faces are left undecided `SsiRefused` (row PF5248); those stay as they were.
+/// stand up to 1.5e-5 off the wall. Each rail records what it is in both modes (row
+/// PF5260): its edge's stand-off past the zone certified, its pcurve's gap enclosed (Prove)
+/// or read at the stations with the pin's gain on a sampled gap (Sample), so no
+/// `PcurveOffEdge` or `EdgeOffFace`. Not yet Full-clean in either mode: the bottom face's
+/// rails at a tip, of radius 0.01 there, read `TrimShape` and `CurveShape` (row PF5247), and
+/// pairs of faces are left undecided `SsiRefused` (row PF5248); those stay as they were.
 #[test]
 fn crossed_ellipses_round_at_9_99() {
     for joined in [true, false] {
@@ -332,28 +330,30 @@ fn crossed_ellipses_round_at_9_99() {
             let b = rounds_in(9.99, joined, proofs, false);
             let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
             let at = format!("{proofs:?}, joined {joined}: {report:?}");
-            let sampled = proofs == Proofs::Sample;
-            for f in &report.list {
-                let rail = matches!(
-                    f,
-                    Finding::PcurveOffEdge { .. } | Finding::EdgeOffFace { .. }
-                );
-                assert!(
-                    matches!(f, Finding::TrimShape { .. } | Finding::CurveShape { .. })
-                        || (sampled && rail),
-                    "{at}"
-                );
-            }
-            for u in &report.undecided {
-                assert!(
-                    matches!(
-                        u,
-                        Undecided::SsiRefused { .. } | Undecided::CurveShape { .. }
-                    ),
-                    "{at}"
-                );
-            }
+            only_tip_shapes_left(&report, &at);
         }
+    }
+}
+
+/// The Full check's findings left on a round a hundredth under a wall's tightest radius:
+/// only the bottom face's rails at a tip (`TrimShape`, `CurveShape`, row PF5247) and face
+/// pairs left undecided (`SsiRefused`, row PF5248); no rail off its face or its pcurve (row
+/// PF5260).
+fn only_tip_shapes_left(report: &scx_check::Findings, at: &str) {
+    for f in &report.list {
+        assert!(
+            matches!(f, Finding::TrimShape { .. } | Finding::CurveShape { .. }),
+            "{at}"
+        );
+    }
+    for u in &report.undecided {
+        assert!(
+            matches!(
+                u,
+                Undecided::SsiRefused { .. } | Undecided::CurveShape { .. }
+            ),
+            "{at}"
+        );
     }
 }
 
@@ -578,4 +578,143 @@ fn turned_lobe_round_at_the_wall_radius_names_the_size_that_builds() {
         });
         assert!(through, "{proofs:?}: {edge:?} does not run through a tip");
     }
+}
+
+/// `e`'s inner parallel curve at `d` and its derivative at the angle `t` of the ellipse of
+/// semi-axis vectors `u` and `v` (counter-clockwise, `u x v > 0`): the point pushed in along
+/// the unit normal by `d`, its speed scaled by `1 - d k` (`k` the curvature).
+fn inset(u: [f64; 2], v: [f64; 2], t: f64, d: f64) -> ([f64; 2], [f64; 2]) {
+    let (c, s) = (fmath::cos(t), fmath::sin(t));
+    let p = [u[0] * c + v[0] * s, u[1] * c + v[1] * s];
+    let dp = [-u[0] * s + v[0] * c, -u[1] * s + v[1] * c];
+    let len = fmath::hypot(dp[0], dp[1]);
+    let k = (u[0] * v[1] - u[1] * v[0]) / (len * len * len);
+    let f = 1.0 - d * k;
+    (
+        [p[0] - d * dp[1] / len, p[1] + d * dp[0] / len],
+        [dp[0] * f, dp[1] * f],
+    )
+}
+
+/// The area swept from the origin by that parallel curve from angle `t0` to `t1`.
+fn inset_sector(
+    u: [f64; 2],
+    v: [f64; 2],
+    (t0, t1): (f64, f64),
+    d: f64,
+    nodes: &[(f64, f64)],
+) -> f64 {
+    let (h, m) = (0.5 * (t1 - t0), 0.5 * (t1 + t0));
+    h * nodes
+        .iter()
+        .map(|&(x, w)| {
+            let ([px, py], [dx, dy]) = inset(u, v, h * x + m, d);
+            w * 0.5 * (px * dy - py * dx)
+        })
+        .sum::<f64>()
+}
+
+/// Where `e1`'s and `e2`'s parallel curves at `d` cross, by Newton's method from their
+/// angles `(a, s)` at a crossing of the walls: the angle on each.
+fn insets_cross(mut a: f64, mut s: f64, d: f64) -> (f64, f64) {
+    let (u1, v1) = ([SEMI_X, 0.0], [0.0, SEMI_Y]);
+    let (u2, v2) = e2_axes();
+    for _ in 0..100 {
+        let (p, dp) = inset(u1, v1, a, d);
+        let (q, dq) = inset(u2, v2, s, d);
+        let f = [p[0] - q[0], p[1] - q[1]];
+        let det = dq[0] * dp[1] - dp[0] * dq[1];
+        let (da, ds) = (
+            (dq[0] * f[1] - f[0] * dq[1]) / det,
+            (dp[0] * f[1] - f[0] * dp[1]) / det,
+        );
+        a -= da;
+        s -= ds;
+        if da.abs().max(ds.abs()) < 1e-15 {
+            break;
+        }
+    }
+    (a, s)
+}
+
+/// The turned lobe's section at depth `d` under a mitred round of its bottom loop: `e1`'s
+/// inner parallel region, and the lobe `e2`'s parallel curve bounds outside it between
+/// their crossings (the mitres: each wall's round is the ball rolled along that wall alone,
+/// meeting the other's where they cross).
+fn turned_section(d: f64, nodes: &[(f64, f64)]) -> f64 {
+    let (u1, v1) = ([SEMI_X, 0.0], [0.0, SEMI_Y]);
+    let (u2, v2) = e2_axes();
+    let x = e1_crossings();
+    let e2_at = |a: f64| e2_angle(on(u1, v1, a));
+    let (a1, s1) = insets_cross(x[1], e2_at(x[1]), d);
+    let (a2, s2) = insets_cross(x[2], e2_at(x[2]), d);
+    let whole: f64 = (0..4)
+        .map(|k| {
+            let t = FRAC_PI_2 * f64::from(k);
+            inset_sector(u1, v1, (t, t + FRAC_PI_2), d, nodes)
+        })
+        .sum();
+    whole + inset_sector(u2, v2, (s1, s2), d, nodes) - inset_sector(u1, v1, (a1, a2), d, nodes)
+}
+
+/// The turned lobe's volume rounded at `r` (row PF5260): the body less, at each height
+/// `z = r (1 - cos φ)` under `r`, the section lost to the parallel regions at
+/// `d = r (1 - sin φ)`, as [`want`] for the crossed ellipses.
+fn want_turned(r: f64) -> f64 {
+    let nodes = gauss(60);
+    let full = turned_section(0.0, &nodes);
+    let base = PI * SEMI_X * SEMI_Y * HEIGHT_A + (full - PI * SEMI_X * SEMI_Y) * HEIGHT_B;
+    let lost: f64 = nodes
+        .iter()
+        .map(|&(x, w)| {
+            let phi = (x + 1.0) * PI / 4.0;
+            w * (full - turned_section(r * (1.0 - fmath::sin(phi)), &nodes)) * r * fmath::sin(phi)
+        })
+        .sum::<f64>()
+        * PI
+        / 4.0;
+    base - lost
+}
+
+/// The turned lobe's closed form: at `r = 0` the body's volume, and at 9 and 9.99 the
+/// values an independent evaluation of the same integral (more nodes, crossings found
+/// afresh) gives, 107238.525416 and 106434.479001. The pin builds 107239.003 and 106435.217
+/// (0.48 and 0.74 over; docs/12 `mitre-at-a-turned-reflex-corner`).
+#[test]
+fn the_turned_lobe_round_closed_form_holds() {
+    let base = vol(&turned_lobe());
+    assert!((base - want_turned(0.0)).abs() < 1e-9 * base, "{base}");
+    for (r, independent) in [(9.0, 107_238.525_416), (9.99, 106_434.479_001)] {
+        let got = want_turned(r);
+        assert!((got - independent).abs() < 1e-5, "r {r}: {got}");
+    }
+}
+
+/// A hundredth under the walls' tightest radius the turned lobe's bottom loop rounds under
+/// Sample to its closed form (row PF5260, SolidCraft's `dual_ellipses` M2 at r 9.99): the
+/// rail at `e1`'s tip, on a centre spine, stands 2.6e-5 off the wall, which its edge now
+/// records certified (the pin's knot-span samples read 1.97e-5 and the check found
+/// `EdgeOffFace`), and the wall rail's pcurve gap read at the stations carries the pin's
+/// gain (it read the enclosure's lower end and was left `PcurveOffEdge` undecided). Left
+/// as in the crossed ellipses: the bottom face's rail at the tip (row PF5247) and one face
+/// pair undecided (row PF5248). Prove refuses it (`BL16`, a rail leaving its face early).
+#[test]
+fn turned_lobe_round_at_9_99_records_its_rails() {
+    let body = turned_lobe();
+    let ask = BlendAsk {
+        edges: bottom_edges(&body),
+        size: Size::Radius(Length::from_mm(9.99)),
+        section: Section::Circle,
+    };
+    let b = in_mode(Proofs::Sample, |cx| blend(&body, &[ask], cx))
+        .unwrap()
+        .done
+        .body;
+    let (got, want, reach) = (vol(&b), want_turned(9.99), reach(&b));
+    assert!(
+        (got - want).abs() <= reach,
+        "{got}, not {want} within {reach}"
+    );
+    let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+    only_tip_shapes_left(&report, &format!("{report:?}"));
 }

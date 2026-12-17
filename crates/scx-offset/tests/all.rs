@@ -164,6 +164,7 @@ mod shell_tangent_crease;
 mod shell_tight_corner;
 mod shell_turning_crease;
 mod shell_under_g2_corner;
+mod slab_under_pole;
 mod slant_cut_round;
 mod split_pocket;
 mod step_fillet;
