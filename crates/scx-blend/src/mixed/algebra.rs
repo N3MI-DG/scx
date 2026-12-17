@@ -1282,7 +1282,16 @@ pub fn coons_euclid(c: [&Crv; 4], f: [&Crv; 4]) -> Result<Srf> {
         [0.0, 1.0 / 3.0, 0.0, 0.0],
         [0.0, 0.0, -1.0 / 3.0, 0.0],
     ];
-    let w = |x: &Crv| map(x, |q| [q[3], 0.0, 0.0, 0.0]);
+    // perf: a side whose weights are all one value has that constant as its weight, of
+    // degree 0, so a polynomial side's terms keep its degree (the corner patch of four
+    // non-rational sides is bicubic, not of degree 7 or more: row PF5207); the same patch
+    let w = |x: &Crv| {
+        let w0 = x.seg.first().and_then(|s| s.first()).map(|q| q[3]);
+        match w0 {
+            Some(w0) if x.seg.iter().flatten().all(|q| q[3] == w0) => constant([w0, 0.0, 0.0, 0.0]),
+            _ => map(x, |q| [q[3], 0.0, 0.0, 0.0]),
+        }
+    };
     let wu = times(&w(c0), &w(c1))?;
     let wv = times(&w(d0), &w(d1))?;
     // A and B in homogeneous form, their weights Wu and Wv (H0 + H1 = 1)

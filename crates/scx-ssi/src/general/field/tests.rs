@@ -19,7 +19,9 @@ use scx_surface::{Cylinder, Plane, Surface};
 use scx_curve::INNER_POLE_ZONE;
 use scx_num::vector3d::Point3;
 
-use super::{Chain, Open, Out, Placed, collapse_pole_spans, placed_skipping, runs, runs_from};
+use super::{
+    Chain, Open, Out, Placed, collapse_pole_spans, floor_answered, placed_skipping, runs, runs_from,
+};
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
 /// length) and heights -2 to 2; the plane z = 0, its `u` and `v` along x and y, which meets
@@ -262,4 +264,54 @@ fn a_merge_past_the_bar_leaves_the_run() {
     let mut ws = along_x(&ys, 1e-9);
     collapse_pole_spans(&mut ws, 1e-5, 0.0);
     assert_eq!(read(&ws), read(&along_x(&ys, 1e-9)));
+}
+
+/// Row PF5311 (rig 1207's refusal 4): a crossing chain with an end left open inside a valley
+/// floor's zone, lying along the floor's chain nearer than the resolution, is the floor's own
+/// zero set and the floor answers it. On the plane z = 0 (`u`, `v` along x, y), the floor's
+/// chain runs along y = 0 from x = 0 to 1, its zone `[0, 0.5] x [-0.01, 0.01]`; the crossing
+/// runs from x = 0.5 (the zone's side, open there) to x = 1 (the net's rim), `dy` off the
+/// floor. The resolution is 1e-5 and both sags 1e-7: answered at 6e-6 (rig 1207's
+/// 6.2e-6), not at 2e-5, nor with its open end past the zone, nor with an end at a node.
+#[test]
+fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let zones = [Extent2d::from_bounds(0.0, -0.01, 0.5, 0.01).unwrap()];
+    let line = |n: usize, y: f64, x0: f64, x1: f64, ends: [Open; 2]| {
+        let mut c = chain(n, y, x0, x1, Some(ends));
+        c.sag = 1e-7;
+        c
+    };
+    let floor = [line(21, 0.0, 0.0, 1.0, [Open::Loose, Open::Rim])];
+    let answered = |c: Chain| floor_answered(&ns, &[c], &floor, &zones, 1e-5)[0];
+    assert!(answered(line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim])));
+    assert!(answered(line(
+        40,
+        -6e-6,
+        1.0,
+        0.5,
+        [Open::Rim, Open::Loose]
+    )));
+    assert!(!answered(line(
+        40,
+        2e-5,
+        0.5,
+        1.0,
+        [Open::Loose, Open::Rim]
+    )));
+    assert!(!answered(line(
+        40,
+        6e-6,
+        0.6,
+        1.0,
+        [Open::Loose, Open::Rim]
+    )));
+    assert!(!answered(line(
+        40,
+        6e-6,
+        0.5,
+        1.0,
+        [Open::Loose, Open::Node(0)]
+    )));
+    assert!(!answered(line(40, 6e-6, 0.5, 1.0, [Open::Rim, Open::Rim])));
 }

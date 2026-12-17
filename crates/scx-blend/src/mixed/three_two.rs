@@ -26,10 +26,12 @@
 //!
 //! **The ribs.** The pin's (`make_3x2_mixed_corner_topology`'s cross-section ribs): on a
 //! cylinder or torus round, the image of the straight line between the rib's two ends on
-//! the round's rational Bezier patch ([`super::round`]'s `round_patch`). On a cylinder that
-//! is the pin's rational quadratic, the section arc's control points each carried along
-//! the axis to its share of the line, the middle one to the ends' mean (the pin's stations
-//! on the stair, exactly); on a torus the line's exact image. These meet at `fv1` and
+//! the round's rational Bezier patch ([`super::round`]'s `round_patch`), exactly (on a
+//! cylinder a rational cubic whose coordinate along the axis is linear in its parameter: the
+//! pin's rib on the `PF3866` pocket corners, row `PF5127`), but on a cylinder whose rib's
+//! ends lie apart along it by more than 1% of its run the pin's plane section instead
+//! (`create_uv_curve`'s not-an-iso-curve test; the section arc's control points carried along
+//! the axis, the pin's ellipse on the stair: [`rib_on_patch`]). These meet at `fv1` and
 //! `fv2` at an angle. A round on any other surface keeps its section by the pin's plane
 //! for a cross-section rib (`create_uv_curve`'s plane branch, `rib_plane`): through the
 //! rib's two ends, square to the round's own section plane at the side end as near as the
@@ -102,13 +104,15 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{
     Closed, CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, pcurve_of,
 };
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FIELD_PIECES, FillBlend, pin_fill};
+use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, pin_fill};
 use super::round::{patch_of, round_patch, to_curve, u_of, u_on};
 use super::tangent_sides::tangent_to_sides;
 use super::{
@@ -596,11 +600,13 @@ pub(crate) fn corner(
         )),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
+    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127)
+    let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
     let srf = pin_fill(
-        [&side_e, &side_p, &side_c, &side_l],
+        [&ne, &np, &nc, &nl],
         on.clone(),
-        FIELD_PIECES,
-        FillBlend::Homogeneous,
+        FieldFit::PinKnots,
+        FillBlend::Euclidean,
     )
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's
@@ -704,7 +710,7 @@ pub(crate) fn corner(
 
 /// [`ThreeTwoStep::Folded`] where the patch's normal does not keep one sense against a
 /// real side's support along that side, read at the field pieces' ends and middles inside
-/// the side (the pin's [`FIELD_PIECES`]); a point without a normal (near the point side)
+/// the side ([`FIELD_PIECES`] even pieces); a point without a normal (near the point side)
 /// is skipped. Sampled, as the patch's tangency is ([`Owed::MixedCorner`]): a fold between
 /// the points goes unseen here, and the body's side check after the pass still holds.
 fn folded(face: &Surface, on: &super::tangent_sides::On) -> Result<(), CornerError> {
@@ -722,8 +728,8 @@ fn folded(face: &Surface, on: &super::tangent_sides::On) -> Result<(), CornerErr
             let t = i as f64 / n as f64;
             let (u, v) = uv(t);
             let (Some(a), Some(b)) = (
-                face.normal(Point2::new(u, v), [scx_nurbs::Approach::Above; 2]),
-                support.normal(pc.point(t), [scx_nurbs::Approach::Above; 2]),
+                face.normal(Point2::new(u, v), [Approach::Above; 2]),
+                support.normal(pc.point(t), [Approach::Above; 2]),
             ) else {
                 continue;
             };
@@ -777,8 +783,8 @@ fn exact_crv(c: &Curve, over: Extent1d) -> Option<Crv> {
 
 /// The rational quadratic Bezier of the conic `c` from `t0` to `t1` ([`exact_crv`]).
 fn conic_piece(c: &Curve, t0: f64, t1: f64) -> Option<Vec<algebra::V4>> {
-    let ja = c.jet::<1>(t0, scx_nurbs::Approach::Above);
-    let jb = c.jet::<1>(t1, scx_nurbs::Approach::Below);
+    let ja = c.jet::<1>(t0, Approach::Above);
+    let jb = c.jet::<1>(t1, Approach::Below);
     let (pa, [da]) = (ja.point, ja.d);
     let (pb, [db]) = (jb.point, jb.d);
     // where the end tangents meet: pa + s da = pb - u db, s and u positive
@@ -1012,12 +1018,12 @@ impl Unblended {
         // the branch's end on Eu's side: the way it leaves V along Eu's own tangent into the
         // edge there
         let approach = if self.far >= self.at_v {
-            scx_nurbs::Approach::Above
+            Approach::Above
         } else {
-            scx_nurbs::Approach::Below
+            Approach::Below
         };
         let into = self.curve.jet::<1>(self.at_v, approach).d[0] * (self.far - self.at_v).signum();
-        let along = bc.jet::<1>(at_v, scx_nurbs::Approach::Above).d[0];
+        let along = bc.jet::<1>(at_v, Approach::Above).d[0];
         let end = match into.dot(along) {
             d if d > 0.0 => dom.max(),
             d if d < 0.0 => dom.min(),
@@ -1351,44 +1357,234 @@ pub(super) fn on_line(c: &Curve, o: Point3, d: Vec3, tol: f64) -> Vec<Point3> {
     }
 }
 
+/// The fill's sides as the pin's `create_corner_blend_in` hands them to `corner_blend_4`
+/// (`create_non_rational_curve_with_context`, row `PF5127`): a rational side becomes its
+/// cubic non-rational fit within half the tolerance at the same parameter
+/// (`approximate_rational_curve`: `approx_nurbs_with_non_rat_crv`, inherited parameters, end
+/// tangents kept; certified here, [`fit_within`]); its arc-length reparametrisation
+/// (`reparametrize_with_arc_length`) moves only knots of multiplicity at least the degree,
+/// which the fit has none of, so it is the fit itself. A non-rational side (weights all one
+/// weight: a line, the point side, a polynomial piece) is the side itself, as the pin copies
+/// it. The pcurves the fields read stay the exact sides' own: at each parameter the fit is
+/// within half the tolerance of the exact side, where the pin drops the fit again.
+fn non_rational(
+    sides: [&Crv; 4],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Crv; 4], CornerError> {
+    let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
+    let mut out: [Crv; 4] = Default::default();
+    for (slot, side) in out.iter_mut().zip(sides) {
+        let w0 = side
+            .seg
+            .first()
+            .and_then(|s| s.first())
+            .map_or(1.0, |q| q[3]);
+        let rational = side
+            .seg
+            .iter()
+            .flatten()
+            .any(|q| (q[3] - w0).abs() > 4.0 * f64::EPSILON * w0.abs());
+        if !rational {
+            *slot = side.clone();
+            continue;
+        }
+        let exact = algebra::crv_to_nurbs(side).map_err(fill)?;
+        let tangent = |t: f64, at: Approach| {
+            exact
+                .derivs::<2>(t, at)
+                .ok()
+                .and_then(|[_, d]| d.iter().all(|x| x.is_finite()).then_some(d))
+                .ok_or_else(|| fill(MixedStep::Table))
+        };
+        let dom = exact.domain();
+        let aim = FitAim {
+            within: 0.5 * tol,
+            degree: 3,
+            start: Some(tangent(dom.min(), Approach::Above)?),
+            end: Some(tangent(dom.max(), Approach::Below)?),
+        };
+        let fitted = fit_within(&exact, &aim, budget, stop).map_err(|e| match e {
+            FitError::Exhausted(x) => CornerError::Exhausted(x),
+            FitError::Stopped(_) => CornerError::Stopped,
+            _ => fill(MixedStep::Table),
+        })?;
+        if fitted.ended != Ended::Within || fitted.bound.is_nan() || fitted.bound > aim.within {
+            return Err(fill(MixedStep::Table));
+        }
+        *slot = nurbs_pieces(&fitted.curve, dom).ok_or_else(|| fill(MixedStep::Table))?;
+    }
+    Ok(out)
+}
+
 /// The pin's rib on the round `r` from `ends[0]` (on its side rail) to `ends[1]` (on `T`),
 /// the image of the straight line between their parameters on the round's rational Bezier
-/// patch ([`round_patch`]): on a cylinder the pin's rational quadratic, the section arc's
-/// control points each carried along the axis to its share of the line (the middle one to
-/// the ends' mean); on a torus the line's exact image. `None` for a round that is neither.
+/// patch ([`round_patch`]), exactly ([`rib_on_patch`]), on a cylinder and on a torus. `None`
+/// for a round that is neither.
 fn pin_rib(plan: &Plan, r: &Round, ends: [Point3; 2]) -> Result<Option<Crv>, CornerError> {
     if !matches!(r.surface, Surface::Cylinder(_) | Surface::Torus(_)) {
         return Ok(None);
     }
     let [from, to] = ends;
     let srf = round_patch(plan, r.edge, from, to).map_err(CornerError::Mixed)?;
-    let u0 = u_of(plan, r.edge, &srf, from).map_err(CornerError::Mixed)?;
-    let u1 = u_of(plan, r.edge, &srf, to).map_err(CornerError::Mixed)?;
-    rib_on_patch(&srf, [u0, u1], r.edge).map(Some)
+    let u = |p: Point3| u_of(plan, r.edge, &srf, p).map_err(CornerError::Mixed);
+    let (u0, u1) = (u(from)?, u(to)?);
+    let (rail, over, _) = &r.rails[0];
+    let run = (u(rail.point(over.max()))? - u(rail.point(over.min()))?).abs();
+    rib_on_patch(&srf, [u0, u1], run, r.edge).map(Some)
 }
 
 /// [`pin_rib`] on a round an earlier pass built (row `PF2005`), read off its face's
-/// `surface` (a cylinder or a torus) for the round of `edge`.
-fn pin_rib_on(surface: &Surface, edge: EdgeId, ends: [Point3; 2]) -> Result<Crv, CornerError> {
+/// `surface` (a cylinder or a torus) for the round of `edge`, whose face has its corners at
+/// `rim` (the round's run along its straight direction, [`rib_on_patch`]).
+fn pin_rib_on(
+    surface: &Surface,
+    edge: EdgeId,
+    ends: [Point3; 2],
+    rim: &[Point3],
+) -> Result<Crv, CornerError> {
     let [from, to] = ends;
     let srf = patch_of(surface, edge, from, to).map_err(CornerError::Mixed)?;
-    let u0 = u_on(surface, edge, &srf, from).map_err(CornerError::Mixed)?;
-    let u1 = u_on(surface, edge, &srf, to).map_err(CornerError::Mixed)?;
-    rib_on_patch(&srf, [u0, u1], edge)
+    let u = |p: Point3| u_on(surface, edge, &srf, p).map_err(CornerError::Mixed);
+    let (u0, u1) = (u(from)?, u(to)?);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &p in rim {
+        let x = u(p)?;
+        (lo, hi) = (lo.min(x), hi.max(x));
+    }
+    rib_on_patch(&srf, [u0, u1], (hi - lo).max(0.0), edge)
 }
 
-/// The image of the line from `u0` (`v = 0`) to `u1` (`v = 1`) on the round's rational Bezier
-/// patch `srf` ([`pin_rib`]).
+/// The pin's rib from `u0` (`v = 0`) to `u1` (`v = 1`) on the round's rational Bezier patch
+/// `srf` ([`pin_rib`]), the round running `run` along the patch's `u`: as the pin's
+/// `create_uv_curve`, a rib whose ends lie apart along the round by more than 1% of its run
+/// is the round's section by the plane through its ends (`fillet_geom::p4`'s plane branch,
+/// not an iso-curve); on a cylinder that is the section arc's control points each carried
+/// along the axis to its share of the line, the middle one to the ends' mean (an affine
+/// image of the arc, in the plane through the ends square to the round as near as the chord
+/// lets it: the pin's ellipse on the stair). A rib nearer an iso-curve is the line's exact
+/// image (the pin's lifted uv line; `PF3866`'s pocket corners, row `PF5127`). A polynomial
+/// section (every weight equal, a chamfer's) is carried either way: there the carried
+/// points are the line's exact image too.
+///
+/// The pin's round holds an arc of 91 degrees or more as two arcs (`conic_data`'s count for
+/// a quadratic, the knot `0.5` double), so its rib runs half its parameter over each half
+/// arc; here such a rib is the same split: the carried section at its middle (the halves at
+/// equal angles), the line's image on each half of the patch (row `PF5207`).
 pub(super) fn rib_on_patch(
     srf: &algebra::Srf,
     [u0, u1]: [f64; 2],
+    run: f64,
     edge: EdgeId,
 ) -> Result<Crv, CornerError> {
     let bad = || refuse(ThreeTwoStep::Section { edge });
     let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
         return Err(bad());
     };
-    if srf.du == 1 && h1 > h0 {
+    // the pin's `create_uv_curve` test for a uv line that is not an iso-curve: its ends apart
+    // by more than 0.01 of the domain in both directions (the section's `v` runs its whole
+    // domain here)
+    let polynomial = pts.iter().all(|q| Some(q[3]) == pts.first().map(|f| f[3]));
+    let crosses = (u1 - u0).abs() > 0.01 * run;
+    let carried = srf.du == 1 && h1 > h0 && (polynomial || crosses);
+    let Some(rho) = two_arcs(srf) else {
+        return rib_piece(srf, [u0, u1], carried, edge);
+    };
+    let join = |a: Crv, b: Crv| Crv {
+        brk: vec![0.0, 0.5, 1.0],
+        seg: a.seg.into_iter().chain(b.seg).collect(),
+    };
+    if carried {
+        let whole = rib_piece(srf, [u0, u1], true, edge)?;
+        let [a, b] = whole
+            .seg
+            .first()
+            .and_then(|q| halve(q, rho))
+            .ok_or_else(bad)?;
+        return Ok(join(
+            Crv {
+                brk: vec![0.0, 1.0],
+                seg: vec![a],
+            },
+            Crv {
+                brk: vec![0.0, 1.0],
+                seg: vec![b],
+            },
+        ));
+    }
+    let n = srf.dv + 1;
+    let (mut lo, mut hi) = (Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()));
+    for row in pts.chunks(n) {
+        let [a, b] = halve(row, rho).ok_or_else(bad)?;
+        lo.extend(a);
+        hi.extend(b);
+    }
+    let half = |p: Vec<algebra::V4>| algebra::Srf {
+        du: srf.du,
+        dv: srf.dv,
+        ub: srf.ub.clone(),
+        vb: vec![0.0, 1.0],
+        p: vec![p],
+    };
+    let um = 0.5 * (u0 + u1);
+    Ok(join(
+        rib_piece(&half(lo), [u0, um], false, edge)?,
+        rib_piece(&half(hi), [um, u1], false, edge)?,
+    ))
+}
+
+/// The weight factor `rho` that brings each half of `srf`'s `v` arcs to its standard form
+/// ([`halve`]) where the arcs sweep 91 degrees or more (the pin's two arcs, [`rib_on_patch`]),
+/// else `None`: a single rational Bezier patch quadratic in `v`, its middle weight against
+/// its end weight `cos(sweep / 2)`.
+fn two_arcs(srf: &algebra::Srf) -> Option<f64> {
+    let pts = srf.p.first()?;
+    let (w0, w1) = (pts.first()?[3], pts.get(1)?[3]);
+    let cos = w1 / w0;
+    let limit = scx_num::fmath::cos(45.5 * core::f64::consts::PI / 180.0);
+    (srf.dv == 2 && srf.p.len() == 1 && cos.is_finite() && cos > 0.0 && cos <= limit)
+        .then(|| (2.0 / (1.0 + cos)).sqrt())
+}
+
+/// The quadratic rational Bezier `q` (homogeneous, its end weights equal) split at its
+/// middle, each half's middle weight scaled by `rho` and its end by `rho^2` so its end
+/// weights are equal again (the same curve; the pin's arc halves).
+fn halve(q: &[algebra::V4], rho: f64) -> Option<[Vec<algebra::V4>; 2]> {
+    let [a, b, c] = [q.first()?, q.get(1)?, q.get(2)?];
+    let mix = |x: &algebra::V4, y: &algebra::V4| -> algebra::V4 {
+        let [x0, x1, x2, x3] = *x;
+        let [y0, y1, y2, y3] = *y;
+        [
+            0.5 * (x0 + y0),
+            0.5 * (x1 + y1),
+            0.5 * (x2 + y2),
+            0.5 * (x3 + y3),
+        ]
+    };
+    let (ab, bc) = (mix(a, b), mix(b, c));
+    let m = mix(&ab, &bc);
+    let sc = |x: &algebra::V4, f: f64| -> algebra::V4 { x.map(|v| v * f) };
+    let r2 = rho * rho;
+    Some([
+        vec![*a, sc(&ab, rho), sc(&m, r2)],
+        vec![sc(&m, r2), sc(&bc, rho), *c],
+    ])
+}
+
+/// [`rib_on_patch`] on one rational Bezier patch: the carried section where `carried`, else
+/// the line's image.
+fn rib_piece(
+    srf: &algebra::Srf,
+    [u0, u1]: [f64; 2],
+    carried: bool,
+    edge: EdgeId,
+) -> Result<Crv, CornerError> {
+    let bad = || refuse(ThreeTwoStep::Section { edge });
+    let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
+        return Err(bad());
+    };
+    if carried {
         let n = srf.dv + 1;
         let mut seg = Vec::with_capacity(n);
         for j in 0..n {
@@ -1869,7 +2065,13 @@ pub(crate) fn after(
         rails: [rail(side)?, rail(top)?],
         on_top,
     };
-    let round_surface = body.face(round).ok_or_else(faces_bad)?.surface().clone();
+    let round_face = body.face(round).ok_or_else(faces_bad)?;
+    let round_surface = round_face.surface().clone();
+    let round_rim: Vec<Point3> = round_face
+        .uses()
+        .flat_map(|u| u.edge().ends())
+        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+        .collect();
 
     // fv1: the rails' crossing on T, the convex round's and the finished round's; in closed
     // form where both are lines or circles in T, else the convex round's traced rail across
@@ -1970,8 +2172,11 @@ pub(crate) fn after(
     // its section by the pin's plane), on the finished round to fv0
     let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
     let (side_e, rec_e, on_e) = rib_from(plan, &re, fv2, fv1, tol, res, budget, stop)?;
-    let side_c = oriented(Some(pin_rib_on(&round_surface, edge, [fv0, fv1])?), fv1)
-        .ok_or_else(|| section(edge))?;
+    let side_c = oriented(
+        Some(pin_rib_on(&round_surface, edge, [fv0, fv1], &round_rim)?),
+        fv1,
+    )
+    .ok_or_else(|| section(edge))?;
     let side_l = match un.line() {
         Some(_) => Crv {
             brk: vec![0.0, 1.0],
@@ -2018,11 +2223,13 @@ pub(crate) fn after(
         Some((Arc::new(round_surface.clone()), on_c.clone())),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
+    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127)
+    let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
     let srf = pin_fill(
-        [&side_e, &side_p, &side_c, &side_l],
+        [&ne, &np, &nc, &nl],
         on.clone(),
-        FIELD_PIECES,
-        FillBlend::Homogeneous,
+        FieldFit::PinKnots,
+        FillBlend::Euclidean,
     )
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
@@ -2174,7 +2381,7 @@ fn across_line(
     let (mut t, _) = crate::turn::rail_foot(rail, near, budget, stop)?;
     let (lo, hi) = (rail.over.min(), rail.over.max());
     for _ in 0..32 {
-        let j = rail.curve.jet::<1>(t, scx_nurbs::Approach::Above);
+        let j = rail.curve.jet::<1>(t, Approach::Above);
         let g = (j.point - line.origin()).dot(m);
         if g.abs() <= 0.5 * tol {
             return Ok(Some(j.point));

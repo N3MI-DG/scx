@@ -137000,3 +137000,135 @@ convex one body either way).
 Pin functions: `smlib_sweeps::loft` -> `scx_make::loft::loft_piecewise` (whole: the plain skin was
 already scx's no-joins path before PF5353; now named). The tube/flare ordinary-loft shell refusal is
 PF5396.
+
+## PF5127 slice 2 (corner-patch-2) as built (12-17): the pin's iso test chooses a cylinder rib's form
+
+- Slice 1 made every rational cylinder rib the uv line's exact image. Its CI census changed 11 tests, every volume moving away from the pin (stair 3x2 3000.00498 vs pin 3000.00172; three-two on free form 900.79400 vs 900.79238; chamfer among rounds 900.68598 vs 900.68706, and others).
+- Cause: the pin has two rib forms. `fillet_geom::p4::create_uv_curve_on_face` intersects the round with the plane through the rib's ends (normal `(z x d) x d`) when the uv line between them is not an iso-curve: the ends differ by more than 0.01 of the round's natural domain in both parameters. Otherwise it lifts the uv line. Pin probes at 0c0da31e54 confirm both forms. The stair rib (edge 24) is an `ellipse` from (0,0,1) to (1,-1,0); the run ratio is 0.1. PF3866's wall rib (edge 5) is a cubic spline fit of the lifted line: it is 2.7e-6 from the cylinder, 3.2e-3 off the plane, and 6e-7 from y linear in the arc's rational parameter. Its ends are 0.103 apart along a run of about 23, a ratio of about 0.004.
+- `rib_on_patch` now takes the round's run along the patch's `u`, read from the round's rail extent (`pin_rib`, `convex_nxn`) or its face's corners (`pin_rib_on`). A rational section is carried along the axis when `|u1 - u0| > 0.01 run`; main's carried quadratic is exactly the pin's plane section on a cylinder (an affine image of the arc in that plane). Otherwise the section takes slice 1's exact image. Polynomial sections are carried as before.
+- Tori keep the exact image. The pin cuts a torus by the plane when the rib is not an iso-curve, and no case is known. The run is read from scx's face or rail extent; the pin reads its fillet surface's natural domain, which can be longer than that.
+- Tests: `pin_move_pm1_8c::the_stair_3x2_corner_is_the_pin_s_three_sided_patch` covers the plane arm (65 stations against the pin's ellipse). `pocket_floor_corner_nets::pocket_floor_corner_ribs_are_the_line_on_the_wall_round` (slice 1) covers the image arm.
+## PF5127 slice 3 (corner-patch-4) as built (12-17): the 3x2 corner takes the pin's fill
+
+- The corner patch's folds near its point side (PF3866 pocket corners, faces 35/36/39/40) came from how
+  `pin_fill` built the 3x2 patch: scx blended the exact rational sides homogeneously; the pin
+  (`create_corner_blend_in` -> `create_non_rational_curve_with_context` -> `corner_blend_4`) makes every
+  rational side a non-rational cubic (`approximate_rational_curve`, `approx_nurbs_with_non_rat_crv`,
+  inherited parameter, end tangents kept, within half the tolerance), then blends in Euclidean space.
+- `three_two::non_rational` does the same for both 3x2 fills (`corner`, `after`): a rational side is
+  its certified cubic `fit_within` (0.5 tol, same parameter, end tangents held); a non-rational side
+  (line, point side, polynomial piece) is kept. The pin's arc-length step only moves knots of
+  multiplicity >= degree, which the fit has none of. The fill is `FillBlend::Euclidean`.
+- The fields read the exact sides' pcurves (the fit is within 0.5 tol at each parameter; the pin
+  re-drops the fit). Edges (ribs, contact) stay the exact curves, as the pin's body edges run along the
+  given curves; the patch's boundary lies within 0.5 tol of them.
+- Supersedes PF2385/PF2327's exact-homogeneous sides for the 3x2 fill only (route-tradeoffs 12-17
+  PF5127 line); concave/convex NxN and law_coons are unchanged.
+- sampled: no new site (the fit is certified; the corner's Owed::MixedCorner record is unchanged).
+  retries: none. pin-shape: none.
+
+## PF5207 as built (12-17, corner-patch-7): a rib on a round arc of 91 degrees or more is two arcs, as the pin's
+
+- Cause of PF5127's two CI failures (`creased_arm` A B C 4183.776339 against the pin's 4183.775516;
+  `rig_1207` F7/F10 Unresolved): the rib side's parameter, not the fit or the fill. Both kernels' ribs
+  lie on the same section (radius 0.87 to 1e-6), with the same ends and the same middle point, but at
+  t 0.125 they were 1.1e-2 apart: the pin's round holds an arc of 91 degrees or more as two rational
+  quadratic arcs (`conic_data`: `theta < 91` one arc, `< 181` two; knots `0, 0, 0, 0.5, 0.5, 1, 1, 1`),
+  so its rib runs half its parameter over each half arc; scx's `round_patch` holds it as one arc. The
+  fit inherits the parameter, the fields inherit its end derivatives (pin |D(0)| 1.531, scx 1.404), and
+  the Coons patch moved up to 3.3e-3 off the pin's.
+- `three_two::rib_on_patch` (3x2 and convex NxN ribs) now splits such a rib as the pin's: the carried
+  section at its middle (the halves at equal angles), the line's image on each half of the patch, each
+  half brought to its standard form (end weights equal). `round_patch` itself is unchanged (the
+  rounded Mixed corner's trace reads it). Checked against an instrumented pin: the pin's
+  `reparametrize_with_arc_length` after `approximate_rational_curve` only scales the parameter
+  linearly (knots x 1.69), the points at each share of the domain unchanged.
+- `rig_1207` still fails (F7/F10 Unresolved, size 7.9e-6, unchanged): not this cause; open.
+- Perf: not cut. `pocket_floor_corners_are_refined_one_knot_at_a_time` is 120.7 s in release: the
+  corner nets are 161 x 161 because `algebra::coons_euclid` multiplies by the sides' weights `Wu Wv`
+  even where every weight is 1 (degree 3 sides give degree 7 or more), and `scx_check` Full over them
+  dominates. Holding a one-weight side's weight as a degree-0 constant gave 97 x 97 bicubic nets, the
+  op 1.915G (main 1.529G, pin 35.0G) and the test 10.4 s (op 0.19 s, volume 0.27 s, check 10.1 s),
+  but it is not the same result: WR-547 (`tangent_to_sides`) moves the net's side rows, so the degree
+  changes the patch, and `corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` left the
+  pin's band (r 2: 8.0432e-3 against 8.016e-3 to 8.021e-3 +- 1.8e-5). Not kept; it needs the pin's
+  own degree for `create_coons_srf` on non-rational sides first.
+- sampled: none new. retries: none. slow-downs: carried from PF5127 (op 3.7x main, see above).
+  pin-shape: none.
+
+## PF5207 as built (12-17, corner-patch-9): the pin's field fit for the 3x2 corner's fill
+
+- Ported logic-level into `mixed::concave_nxn` (the 3x2 corner's `pin_fill`, `FieldFit::PinKnots`):
+  - `approximate_tangent_field` + `field_span_accuracy` -> `fit_field` + `span_passes`: one cubic
+    Hermite piece per knot span of the side, halved at its middle until the field at a quarter, a half
+    and three quarters of the span lies within the tolerance of the piece's nearest point
+    (`match_parameterization` off); the pin's floors (`EFF_ZERO`, interval / 1500) and its cap of 8192
+    halvings. The field's derivative is exact (`TangentField::jet`), where the pin differences at 1e-8.
+    `flush_crv`'s analytic arc is not ported (it would make the field rational, which
+    `sm_CreateCoonsSrf` refuses).
+  - `tangent_field_curve` -> `pin_fill` + `knots`: the breaks are the union of the side's and its
+    opposite side's breaks (the pin's `unique_knots` after `make_curves_compatible` joins the pair); the
+    tolerance is the corner's tangency tolerance in radians (`chain::TANGENCY_TOL`, the pin's 10-degree
+    default), read as a distance between field vectors, as the pin reads it.
+  - `match_cross_derivative` -> `match_cross_derivative`: a field end that misses its neighbour's
+    derivative by more than `SM_ZONE_TOL_3D` x the sides' box is rescaled by the linear function of the
+    magnitude ratios at the control points' Greville abscissae. On scx's construction the fields' ends are
+    the neighbours' derivatives, so it does not fire on the cases; it is kept as the pin's step.
+  - The degree stays the pin's bicubic (the degree-0 weight of a one-weight side, carried from
+    corner-patch-8-bicubic).
+- The Homogeneous Mixed fills (concave and convex NxN, `FIELD_PIECES` = 4) and the circle-among-Gn
+  corner (`law_coons`, 8 pieces) keep even pieces: their sides are exact rational curves, not the pin's
+  approximations, so the pin's knots do not exist there (`FieldFit::Even`).
+- rig_1207 (call 3 on `b12`), F10 against the R2 cylinder F7 within 1 mm of the old refusal point,
+  2000 x 2000 samples of F10's domain, signed distance to the cylinder (negative inside):
+  main 1eaff5c795 -8.25e-5 at uv (0.0405, 0.9145); corner-patch-8-bicubic -8.70e-6 at (0.0305, 0.957);
+  this slice -6.9e-7 at (0, 0.72), on the side itself, within the side fit's 2.5e-6. The patch no longer
+  enters the cylinder past its side's approximation.
+- `corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` passes at every radius with its
+  existing slack (not widened). `pocket_floor_corners_are_refined_one_knot_at_a_time` 11.9 s release
+  (corner-patch-7's bicubic try: 10.4 s; corner-patch-7 without it: 120.7 s).
+- Tests: `the_pin_s_field_fit_keeps_the_side_s_knots_and_halves_to_its_tolerance`,
+  `a_field_missing_its_neighbours_derivatives_is_rescaled_to_them` (unit, concave_nxn).
+- sampled: none new (the patch stays `Owed::MixedCorner`). retries: none (the halving is the pin's
+  adaptive subdivision by a stated bound). slow-downs: the op was not measured with pin-cost; the pocket
+  test is 11.9 s against main's 0.7 s (carried from PF5127, the Full check over the corner nets).
+  pin-shape: none.
+
+## PF5267 as built (12-17, corner-check-1)
+
+Check area, on top of PF5207 (corner-patch-9). No pin function ported: the pin's check asks no pair
+of faces (`check_brep`: its tolerance pass, test 4, reads each edge against its faces within the edge's
+tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sharpened instead.
+- `scx-check` `cross/band.rs` ("Both sides at once"): the bands' sides (`sided`) and the edge's plane
+  (`planar`) now return their linear ties `s ma + s' mb <= r` (`Tie`); a pair of pieces is also settled
+  where the depths a point needs to lie deeper than the allowance from both faces' boundaries at once
+  break a tie (`Tie::parts`). Each side alone bounded `e + acc_own`; together about
+  `(e + acc_a + acc_b) / 2`. No constant, no retry; the per-side bounds are kept and read first.
+- rig_1207 (b12 call 3): edge 23 (F8/F10, accuracies 3.0e-6 and 3.8e-6, least bound 9.79e-6) proved at
+  64 pieces where no count proved it: the F8/F10 refusal at V12 is gone. Edge 21 (F7/F10, 2.79e-6 and
+  4.35e-6, least 9.94e-6) proved with its pole end dropped (128 to 512 pieces, run 0.042 mm at V10).
+- Left (separate cause): the corner ball at V10, F10's pole, is not proved, so the dropped run is asked
+  and refused `Unresolved` (size 0.053). F10's pole factor reads a face gap of 2.1e-13 (rounding of the
+  fill's collapsed side or its refinement across), which sets the pole read's seam disc to the run's whole
+  plane reach (2.6e-4 mm) and leaves no inner disc under the allowance (`corner` module doc, "A pole face
+  past its band"). On main the fill's pole read had no gap.
+- Tests: `a_smooth_joint_whose_sides_cross_within_its_record_is_clean`,
+  `walls_crossing_beside_a_joint_recorded_near_the_allowance_are_found` (scx-check
+  faces_cross_shared), `a_smooth_joint_s_sides_tie_the_two_depths_together` (unit, band).
+- sampled: none. retries: none. slow-downs: not measured (a tie test per unsettled pair of pieces; bands
+  proved where pairs were asked whole before). pin-shape: none.
+
+## PF5267 (corner-check-3) as built (12-17)
+
+- scx-check `cross/band.rs`: a crease's proved band is taken only where each dropped tube run lies within half the widest ball its end can read (`corner::widest`, the bar grading uses at a smooth joint, row PF2945); otherwise finer counts are tried up to MAX_FINER and the finest proved is taken (module doc, "Runs the corner covers"). Where the ball cannot be read the band is taken as before. Smooth joints keep grading.
+- Cause: reading both depths at once ("Both sides at once") proves crease bands at coarser counts, whose tube end runs are longer; at a corner whose ball is short (capped by a near edge) the asks then met the faces along the joint near the vertex and were refused. Loft bottom loop r 0.05: E10/E11 proved at 16 pieces dropped 4.3e-3 against a ball of 1.24e-4 (now 2048 pieces, 6.7e-5); dual ellipse mitre r 9: E36 at 16 dropped 2.17 against a ball of 2.30 (now 32, 1.09); curved wall turn: E35/E36 now 32 where 8 was taken.
+- Tests: loft_bottom_loop_bevel, dual_ellipse_mitre r 9 and curved_wall_turn Prove turn green (red on 0ed6b61d5c).
+- sampled: none. retries: none. slow-downs: `corner::widest` read at each end of a crease's proved band that drops a run, and finer counts where a run is past the bar (loft bottom loop test 20.5 s -> 27.1 s in a debug-print build; instruction counts not measured). solidcore bugs: none.
+- Open: rig_1207_together_corner_rims_are_decided stays red for a separate cause: F7's rest beside its tube against F10's side-band strip along smooth joint E21 (V12 to F10's pole), refused Unresolved about 0.10 from the pole, past the pole-end run (0.042) and so not a corner ball's job.
+
+## PF5267 (corner-check-4) as built (12-17)
+
+- scx-check `cross/band.rs`: the bar's finer search (a crease's run past half its corner's widest ball) stops at the first count bringing every run within the bar, or at MAX_PIECES (512; was MAX_FINER, 2048), and its proofs are charged to the edge's share of the pair's budget (`banded`: what is left over the edges still to band plus one part kept for the asks after them); once the share runs out, or a finer proof fails, the finest proved count is kept (before, a finer count's failed proof dropped the whole band). Floored-sides (`past`) and short-reach (`short`) searches are unchanged.
+- Cause of the 3 reds on 7e9fa630a6: the bar is out of reach on some plain creases, so the search proved every count to 2048 and the asks over the finest tubes spent the pair's share. tilted_thread (moved cap; the stationary-cap test is the same pair): F4/F11 (cap against the flank), E12 256 -> 1024 pieces and E14 32 -> 1024 (start run stuck at 0.72 against a capped ball 0.306), pair spend 59.6e3 (main) -> 220e3 against the reopened check's share 200.5e3: undecided 1. rig_26766: F3/F5 E10 (ball cut to 2.7e-3 at V2, run 0.46 at 32 pieces, 0.014 at 2048) 32/256 -> 2048 pieces, pair spend 4.8e3/44e3 -> 744e3/795e3 (share 795.5e3): Exhausted. Now both take 512: F4/F11 123.8e3, F3/F5 71e3/99.9e3; all three tests pass (one debug-print run each).
+- Tests: `a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share` (unit, band): a frustum's base rim (radius 10 to 10 - h over height h, wall 45 degrees off the base; tube on the cap, runs dropped at the seam vertex), h = 5 (run 0.98 within the bar 1.77) and h = 0.01 (bar 7.1e-3 out of reach: run 0.123 at 512 pieces; at three quarters of the whole search's spend the band is still proved, run 0.49, without running out). A 90-degree crease reads no ball (`meet_reach`: the cap is no graph over the wall's tangent plane), so the test's crease is slanted.
+- sampled: none. retries: none. slow-downs: finer counts up to 512 on creases whose run is past the bar (wall times in a debug-print build, three runs in parallel: rig_26766 test 2.2 s main -> 15.4 s, tilted moved cap 9.8 s -> 22.2 s; instruction counts not measured).

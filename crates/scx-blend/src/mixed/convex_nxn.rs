@@ -46,7 +46,7 @@ use scx_surface::blend::ExactRound;
 use scx_surface::{Surface, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FIELD_PIECES, FillBlend, crossing, pin_fill};
+use super::concave_nxn::{FIELD_PIECES, FieldFit, FillBlend, crossing, pin_fill};
 use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
 use super::three_two::{oriented, rib_on_patch};
@@ -248,9 +248,15 @@ pub(crate) fn corner(
             },
             Some(ExactRound::Cylinder(_)) => {
                 let srf = round_patch(plan, e, from, to).map_err(CornerError::Mixed)?;
-                let u0 = u_of(plan, e, &srf, from).map_err(CornerError::Mixed)?;
-                let u1 = u_of(plan, e, &srf, to).map_err(CornerError::Mixed)?;
-                rib_on_patch(&srf, [u0, u1], e)?
+                let u = |p: Point3| u_of(plan, e, &srf, p).map_err(CornerError::Mixed);
+                let (u0, u1) = (u(from)?, u(to)?);
+                let mut run = 0.0_f64;
+                for r in &f.rails {
+                    run = run.max(
+                        (u(r.curve.point(r.over.max()))? - u(r.curve.point(r.over.min()))?).abs(),
+                    );
+                }
+                rib_on_patch(&srf, [u0, u1], run, e)?
             }
             _ => return Err(refuse(ConvexNxNStep::Section { edge: e })),
         };
@@ -289,7 +295,7 @@ pub(crate) fn corner(
     let srf = pin_fill(
         [&side_o, &side_d, &side_a, &side_b],
         on.clone(),
-        FIELD_PIECES,
+        FieldFit::Even(FIELD_PIECES),
         FillBlend::Homogeneous,
     )
     .map_err(patch)?;
