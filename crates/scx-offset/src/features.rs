@@ -67,7 +67,7 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 
 use crate::error::OffsetError;
-use crate::join::{Join, offset_body_by, offset_faces_opened};
+use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
 use crate::shell::{Shelled, solid_boolean};
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
@@ -290,9 +290,8 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
 }
 
 /// The inward shell of `body` by the wall `thickness` (negative), built as the body less
-/// `A`'s inward offset (open through `opened`) less `B`'s outward offset (module docs). `None`
-/// where the body has no feature, or a step refuses (the caller's refusal stands). A stop or
-/// an exhausted budget is returned.
+/// its feature split's cavity ([`cavity`]). `None` where the body has no feature, or a step
+/// refuses (the caller's refusal stands). A stop or an exhausted budget is returned.
 ///
 /// # Errors
 ///
@@ -304,13 +303,61 @@ pub(crate) fn shell_by_features(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let Some(inner) = cavity(body, opened, thickness, join, cx)? else {
+        return Ok(None);
+    };
+    let done = match solid_boolean(body, &inner.body, BooleanOp::Subtract, cx) {
+        Ok(d) => d,
+        Err(e) => return kept(OffsetError::Boolean(e)),
+    };
+    // Every step's report stands in the shell's (row `PF3482`).
+    let report = inner.report.kind().then(done.report.kind());
+    Ok(Some(Done::new(done.body, done.changes, report)))
+}
+
+/// The whole inward offset of `body` by `thickness` (negative), every face asked at that
+/// distance (the pin's solid inset, `OffsetExecutive::do_solid_offset`), by the feature split
+/// (row `PF5321`): the split's cavity, `A`'s inward offset less each pocket's material grown
+/// out, is the eroded body itself, the points at least the wall inside it. The pin's merge
+/// keeps the regions of its raw offset that are cavity (`inset_cavities`, solidcraft#33641);
+/// the split has no other region to drop (a hole's offset reaching past a corner of the
+/// body's inset leaves no lump past the corner). `None` as for [`shell_by_features`].
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step.
+pub(crate) fn inset_by_features(
+    body: &Brep,
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    cavity(body, &BTreeSet::new(), thickness, join, cx)
+}
+
+/// A step's refusal as the split's decline (`None`), a stop or an exhausted budget returned.
+fn kept<T>(e: OffsetError) -> Result<Option<T>, OffsetError> {
+    match e {
+        OffsetError::Stopped | OffsetError::Exhausted => Err(e),
+        _ => Ok(None),
+    }
+}
+
+/// The cavity of `body`'s inward shell by the wall `thickness` (negative), open through
+/// `opened`: `A`'s inward offset (open through `opened`) less `B`'s outward offset (module
+/// docs), as one result on `body` (the pockets' deletion, `A`'s offset and the subtractions,
+/// every step's report kept). `None` where the body has no feature, or a step refuses. A stop
+/// or an exhausted budget is returned.
+fn cavity(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     if thickness.mm() >= 0.0 {
         return Ok(None);
     }
-    let kept = |e: OffsetError| match e {
-        OffsetError::Stopped | OffsetError::Exhausted => Err(e),
-        _ => Ok(None),
-    };
     // A feature with an open face is no feature of the shell: its faces are the wall's.
     let Some(found) = pockets(body, cx) else {
         return Ok(None);
@@ -343,41 +390,40 @@ pub(crate) fn shell_by_features(
     let Some(filled) = delete(&all_faces, cx)? else {
         return Ok(None);
     };
-    let a = filled.body;
     // The open faces are kept by the deletions (a feature's rim face loses only that loop).
-    if opened.iter().any(|&o| a.face(o).is_none()) {
+    if opened.iter().any(|&o| filled.body.face(o).is_none()) {
         return Ok(None);
     }
-    let mut report: Report<Shelled> = filled.report.kind();
+    let filled: Done<Offset> = filled.kind();
     // perf: per pocket a deletion, a Boolean, an offset and a Boolean, and one offset of `A`
-    // and a Boolean for the shell, against the one offset and one Boolean of the shell's own
-    // route; taken only where that route refused (`TopologyChanges`).
+    // (and for a shell a Boolean), against the one offset (and Boolean) of the own route;
+    // taken only where that route refused (`TopologyChanges`).
+    let a = &filled.body;
     let a_asks: Vec<(FaceId, Length)> = a
         .faces()
         .map(scx_brep::Face::id)
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();
-    let inner = match offset_faces_opened(&a, &a_asks, opened, join, cx) {
+    let inner = match offset_faces_opened(a, &a_asks, opened, join, cx) {
         Ok(o) => o.done,
         Err(e) => return kept(e),
     };
-    let inner = match crate::apex::capped(&a, &a_asks, join, inner, cx) {
+    let inner = match crate::apex::capped(a, &a_asks, join, inner, cx) {
         Ok(o) => o,
         Err(e) => return kept(e),
     };
-    report = report.then(inner.report.kind());
-    let mut cavity = inner.body;
+    let mut made = filled.then(inner);
     let out = Length::from_mm(-thickness.mm());
     // Each pocket grown alone: grown pockets may run into each other, which their union
     // (taken here as one subtraction after another) settles.
     for (_, one) in alone {
-        report = report.then(one.report.kind());
+        made.report.extend(one.report.kind());
         let b = match solid_boolean(&one.body, body, BooleanOp::Subtract, cx) {
             Ok(d) => d,
             Err(e) => return kept(OffsetError::Boolean(e)),
         };
-        report = report.then(b.report.kind());
+        made.report.extend(b.report.kind());
         let b_asks: Vec<(FaceId, Length)> = b.body.faces().map(|f| (f.id(), out)).collect();
         let grown = match offset_body_by(&b.body, &b_asks, join, cx) {
             Ok(o) => o,
@@ -387,20 +433,11 @@ pub(crate) fn shell_by_features(
             Ok(o) => o,
             Err(e) => return kept(e),
         };
-        report = report.then(grown.report.kind());
-        cavity = match solid_boolean(&cavity, &grown.body, BooleanOp::Subtract, cx) {
-            Ok(d) => {
-                report = report.then(d.report.kind());
-                d.body
-            }
+        made.report.extend(grown.report);
+        made = match solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx) {
+            Ok(d) => made.then(d.kind()),
             Err(e) => return kept(OffsetError::Boolean(e)),
         };
     }
-    let done = match solid_boolean(body, &cavity, BooleanOp::Subtract, cx) {
-        Ok(d) => d,
-        Err(e) => return kept(OffsetError::Boolean(e)),
-    };
-    // Every step's report stands in the shell's (row `PF3482`).
-    let report = report.then(done.report.kind());
-    Ok(Some(Done::new(done.body, done.changes, report)))
+    Ok(Some(made))
 }

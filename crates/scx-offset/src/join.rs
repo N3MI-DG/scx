@@ -168,7 +168,24 @@ pub fn offset_faces(
     let retried = ring.is_some();
     // A solid with cavities asked whole at one distance is offset shell by shell (PF1901,
     // `crate::by_shell`); any other body face by face.
-    let made = match crate::by_shell::offset_faces_by_shell(body, asks, join, cx) {
+    let made = crate::by_shell::offset_faces_by_shell(body, asks, join, cx);
+    // The whole body moved in by one wall (the pin's solid inset) where the join cannot
+    // follow the change of topology is the feature split's cavity (row `PF5321`, the PF1277
+    // route the inward shell takes at the same refusal, `crate::features`); where the split
+    // declines the refusal stands.
+    let made = match made {
+        Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
+            match whole_inset(body, asks) {
+                Some(wall) => match crate::features::inset_by_features(body, wall, join, cx)? {
+                    Some(done) => Ok(done),
+                    None => Err(e),
+                },
+                None => Err(e),
+            }
+        }
+        made => made,
+    };
+    let made = match made {
         // A change of topology the join cannot follow is named, where the pin names it, by the
         // face the move closes or the side a plane passes (row `PT16`, `crate::closes`).
         Err(
@@ -222,6 +239,19 @@ pub fn offset_faces(
         done.settle(cx.scratch, mark);
         done
     })
+}
+
+/// The wall where `asks` moves every face of `body` in by one distance, each once (the
+/// pin's solid inset); `None` otherwise.
+fn whole_inset(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Length> {
+    let &(_, wall) = asks.first()?;
+    let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    (wall.mm() < 0.0
+        && asks.iter().all(|&(_, d)| d.mm().to_bits() == wall.mm().to_bits())
+        && asked.len() == asks.len()
+        && body.faces().all(|f| asked.contains(&f.id()))
+        && asked.iter().all(|&f| body.face(f).is_some()))
+    .then_some(wall)
 }
 
 /// [`OffsetError::NoRoom`] where every face of `asks` moves in by one distance and the room
