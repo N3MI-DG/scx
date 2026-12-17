@@ -28,9 +28,12 @@ use crate::sc::b3::{
     blend, chamfer_ask, edges_at, extrude_on, full_clean, g2_ask, p3, plane_xy, polygon, round_ask,
     vol,
 };
+use scx_blend::BlendOptions;
 use scx_bodyq::PointClass;
-use scx_brep::{Brep, RegionId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, RegionId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
 
@@ -197,4 +200,166 @@ fn the_apex_g2_round_fills_under_the_top_and_the_earlier_round() {
             added - expect
         );
     }
+}
+
+/// R1 rounded G2 (curvature continuous) r6 instead (row PF5189, the user case
+/// `sharp_corner_in_fillet` as drawn): its section, square to x, is the rational degree-7
+/// Bézier below from the foot (y 34, z 10) to (y 40, z 4), the same as scx and the pin build
+/// it (R1 adds the pin's volume, 9968.2305170843). Offsets `C` from the corner (40, 10) along
+/// each face, weights `W` mirrored.
+const G2_C: [f64; 3] = [
+    0.901_910_369_063_06,
+    2.157_921_856_719_135,
+    4.293_219_608_995_976,
+];
+const G2_W: [f64; 4] = [
+    1.0,
+    0.623_102_511_418_414_6,
+    0.321_721_193_417_390_9,
+    0.153_191_930_855_111_49,
+];
+
+/// The G2 section at `s` in `[0, 1]`: `(y, z)`.
+fn g2_section(s: f64) -> (f64, f64) {
+    let y = [
+        34.0,
+        34.0 + G2_C[0],
+        34.0 + G2_C[1],
+        34.0 + G2_C[2],
+        40.0,
+        40.0,
+        40.0,
+        40.0,
+    ];
+    let z = [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        4.0 + G2_C[2],
+        4.0 + G2_C[1],
+        4.0 + G2_C[0],
+        4.0,
+    ];
+    let w = [
+        G2_W[0], G2_W[1], G2_W[2], G2_W[3], G2_W[3], G2_W[2], G2_W[1], G2_W[0],
+    ];
+    let binom = [1.0, 7.0, 21.0, 35.0, 35.0, 21.0, 7.0, 1.0];
+    let (mut wy, mut wz, mut ww) = (0.0, 0.0, 0.0);
+    for i in 0..8 {
+        let b = binom[i] * fmath::powi(s, i as i32) * fmath::powi(1.0 - s, 7 - i as i32) * w[i];
+        wy += b * y[i];
+        wz += b * z[i];
+        ww += b;
+    }
+    (wy / ww, wz / ww)
+}
+
+/// The G2 R1 top's height over `y`: the flat top before y 34, the section past it (its `y`
+/// rises along it: bisection).
+fn g2_top(y: f64) -> f64 {
+    if y <= R1_Y {
+        return 10.0;
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if g2_section(mid).0 < y {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    g2_section(0.5 * (lo + hi)).1
+}
+
+/// The triangle's apex rounded r 0.5 and 1.5 (circular and G2, equal plan area) and
+/// chamfered d 1.5 and 2 under a G2 R1 (row PF5189; the user case's R2 round 0.5 and chamfer
+/// 1.5 were refused "the overflow is not built: the chain is concave"): the fill's top past
+/// y 34 is R1's G2 band, which no end solid followed (an end solid under the band now does). Closed form as
+/// for the G1 R1: the plan area under z 10, less `integral (10 - g2_top(y)) 2 (35 - y) tan h`
+/// over y 34..35 (5.006e-4), the fill being the whole wedge there. The pin refuses past r
+/// 0.20395 and d 1.0197 (docs/12 `apex-round-past-round-tangent-refused-too-large`). Under
+/// `Proofs::Sample` (what SolidCraft runs) and `Proofs::Prove` alike.
+#[test]
+fn the_apex_fills_under_the_top_and_an_earlier_g2_round() {
+    let body = extrude_on(
+        &plane_xy(),
+        polygon(&[[0.0, 0.0], [30.0, 0.0], [30.0, 40.0], [0.0, 40.0]]),
+        vec![polygon(&TRIANGLE)],
+        0.0,
+        10.0,
+    );
+    let h = fmath::atan(0.2);
+    let under_r1 = simpson(
+        |y| (10.0 - g2_top(y)) * 2.0 * (35.0 - y) * fmath::tan(h),
+        R1_Y,
+        35.0,
+        20_000,
+    );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let b = with_proofs(proofs, |cx| {
+            let r1 = g2_ask(edges_at(&body, &[p3(2.0, 40.0, 10.0)]), R1);
+            scx_blend::blend_with(&body, &[r1], &BlendOptions::default(), cx)
+        })
+        .unwrap()
+        .done
+        .body;
+        let before = vol(&b);
+        assert!(
+            (before - 9_968.230_517_084_3).abs() <= 1e-6,
+            "{proofs:?}: R1 {before}"
+        );
+        let edge = p3(15.0, 35.0, 5.0);
+        let round =
+            |r: f64| r * r * (1.0 / fmath::tan(h) - (core::f64::consts::PI - 2.0 * h) / 2.0);
+        let chamfer = |d: f64| fmath::tan(h) * (d * fmath::cos(h)) * (d * fmath::cos(h));
+        let cases = [
+            (
+                "round 0.5",
+                round_ask(edges_at(&b, &[edge]), 0.5),
+                round(0.5),
+            ),
+            (
+                "round 1.5",
+                round_ask(edges_at(&b, &[edge]), 1.5),
+                round(1.5),
+            ),
+            ("g2 0.5", g2_ask(edges_at(&b, &[edge]), 0.5), round(0.5)),
+            (
+                "chamfer 1.5",
+                chamfer_ask(edges_at(&b, &[edge]), 1.5),
+                chamfer(1.5),
+            ),
+            (
+                "chamfer 2",
+                chamfer_ask(edges_at(&b, &[edge]), 2.0),
+                chamfer(2.0),
+            ),
+        ];
+        for (name, ask, area) in cases {
+            let expect = 10.0 * area - under_r1;
+            let out = with_proofs(proofs, |cx| {
+                scx_blend::blend_with(&b, &[ask], &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("{proofs:?} {name}: {e}"))
+            .done
+            .body;
+            full_clean(&out, &format!("{proofs:?} {name}"));
+            let added = vol(&out) - before;
+            assert!(
+                (added - expect).abs() <= 1e-6,
+                "{proofs:?} {name}: added {added} vs {expect} ({:+e})",
+                added - expect
+            );
+        }
+    }
+}
+
+/// A context under `proofs`.
+fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
