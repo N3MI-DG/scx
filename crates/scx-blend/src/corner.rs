@@ -1447,6 +1447,13 @@ fn chord_corner(
         // two chords or chamfers that end apart, each on its own free cap (row `BL38b`'s
         // separate ends, for chords: row `PT8`)
         CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
+    } else if event == CornerEvent::Apex
+        && !law
+        && crate::saddle_mitre::mitred(body, plan, v).is_some()
+    {
+        // three concave chords or chamfers at a saddle vertex, each ending apart on its free
+        // cap, mitred over the corner their caps face (rows PF5183, PF5184, D58)
+        CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
     } else if corner.kind() == CornerKind::Turn
         && !law
         && curved()

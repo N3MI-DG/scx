@@ -2260,6 +2260,11 @@ fn ready(
                     true
                 })
             }
+            // three chords or chamfers at a saddle vertex, each ending apart on its free cap
+            // before their mitre (rows PF5183, PF5184)
+            Some(CornerKind::Meet {
+                bend: Some(crate::Bend::Concave),
+            }) => crate::saddle_mitre::mitred(body, plan, v).is_some(),
             _ => false,
         };
     }

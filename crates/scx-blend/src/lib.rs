@@ -153,6 +153,7 @@ mod rolled_end;
 mod rollover;
 mod room;
 mod runout;
+mod saddle_mitre;
 mod seam_pieces;
 mod setback;
 mod short_seam;
