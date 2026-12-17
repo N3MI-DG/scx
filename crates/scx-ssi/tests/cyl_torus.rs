@@ -1066,7 +1066,10 @@ fn a_turned_touching_pair_certifies_no_crossing_its_roundings_do_not_have() {
 /// with no part along `x`. The branch on the seam's far side was cut a rounding from the node
 /// (a seam node at `(10, 0, 1 - 6e-8)`), where the closed form's height, the square root of
 /// a rounding, is off the curve, and its tangent there, the normals' cross product, ran
-/// along `y`: its curve's radius fell to nothing at the node (the body check's `Radius`).
+/// along `y`: its curve's radius fell to nothing at the node (the body check's `Radius`, a slope of
+/// `5e-3`). At the node the normals give no direction, so a branch leaves along its first
+/// chord (`closed_walk::tangent`), within that span's turn of the null direction (a slope
+/// `0.3148` here): the bound is a hundredth.
 #[test]
 fn a_tube_touching_a_cylinder_on_its_seam_leaves_the_node_along_both_branches() {
     let t = Torus::new(
@@ -1107,7 +1110,13 @@ fn a_tube_touching_a_cylinder_on_its_seam_leaves_the_node_along_both_branches() 
             let Ends::Open { start, end } = br.ends else {
                 continue;
             };
+            // The tube's quarter ends on its outer equator, through the node: the branches
+            // going up from the node leave it at once, each a piece within the rounding of
+            // the node (`2e-13` long), not a branch the boss's wall cuts the round along.
             let d = br.curve.domain();
+            if d.max() - d.min() <= 1e-5 {
+                continue;
+            }
             for (e, s, side) in [
                 (start, d.min(), scx_nurbs::Approach::Above),
                 (end, d.max(), scx_nurbs::Approach::Below),
@@ -1123,13 +1132,16 @@ fn a_tube_touching_a_cylinder_on_its_seam_leaves_the_node_along_both_branches() 
                 let v = Vec3::new(v[0], v[1], v[2]);
                 let slope = v.z.abs() / v.y.abs();
                 assert!(
-                    (slope - 0.1_f64.sqrt()).abs() <= 1e-3 && v.x.abs() <= 1e-3 * v.length(),
+                    (slope - 0.1_f64.sqrt()).abs() <= 1e-2 && v.x.abs() <= 1e-3 * v.length(),
                     "leaves along {v:?}"
                 );
-                sides.push(v.y.signum());
+                // the way it leaves the node: down, to one side
+                let away = if e == start { v } else { -v };
+                assert!(away.z < 0.0, "leaves along {away:?}");
+                sides.push(away.y.signum());
             }
         }
         sides.sort_by(f64::total_cmp);
-        assert_eq!(sides, [-1.0, 1.0], "{:?}", got.branches.len());
+        assert_eq!(sides, [-1.0, 1.0]);
     }
 }
