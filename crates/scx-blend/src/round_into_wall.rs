@@ -17,17 +17,25 @@
 //! [`plan`] finds where that applies and measures it. For each flat face beside a picked edge,
 //! the concave edges of that face that are not picked and whose other face (the wall) is ruled
 //! square to the face (a plane square to it or a cylinder about an axis square to it, read
-//! exactly, or a NURBS surface of extrusion along its normal) and which close up into loops are the feet of walls the blend can run into; a loop
-//! within the blend's reach of a picked edge is planned as a [`WallColumn`]: the loop's pieces
-//! in the face's plane, and how far the column reaches either side of the face.
+//! exactly, or a NURBS surface of extrusion along its normal) are the feet of walls the blend
+//! can run into. Joined end to start as the face's loops run them (the face on their left, the
+//! walls on their right), they make runs: a closed run turning clockwise is a boss's foot (the
+//! wall within it), one turning counter-clockwise a pocket's sides round the face (the wall
+//! outside it), and an open run whose ends meet edges where the part falls away is a wall
+//! running off the face (a step; the wall past it). A run within the blend's reach of a picked
+//! edge is planned as a [`WallColumn`]: the region the wall stands on in the face's plane, and
+//! how far the column reaches either side of the face. The pin takes closed loops only and
+//! skips none of them; scx's beyond-pin cases (row `PF5378`): the open run and the pocket's
+//! sides, where the blend touches the wall's foot and the face narrows to a point (the pin
+//! refuses those, `FaceClosesToPoint`).
 //! [`blend_into_walls`] then:
 //!
-//! 1. cuts from the part the box below each loop: the loop's box grown by the size, from the
+//! 1. cuts from the part the box below each run: its box grown by [`GROW`] sizes, from the
 //!    face along its outward normal past the part (the walls' solid, and anything else of the
 //!    part on that side within it, given back whole at the end; no side of the box lies on a
 //!    wall, so the cut meets no wall along a face);
 //! 2. blends the picked edges, found again through their middles, on that part, as asked;
-//! 3. joins back on what the part had within each box below, and within each loop's column
+//! 3. joins back on what the part had within each box below, and within each run's column
 //!    from the face to [`ABOVE`] sizes into the face's material.
 //!
 //! The material within a column is then the part's, untouched; outside every column it is the
@@ -56,7 +64,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -80,6 +88,14 @@ pub const REACH: f64 = 3.0;
 /// (`cot(18.5 deg) = 3`).
 pub const ABOVE: f64 = 3.0;
 
+/// How far the box below reaches past a wall loop, in blend sizes: past the farthest contact
+/// line the plan takes ([`REACH`] sizes), with a size to spare. The pin grows it by one size,
+/// enough for a boss (the walls past the box stand away from the blend); a wall carried on past
+/// the face's edge (a step, a pocket's sides) stands on past the box, and the blend's contact
+/// line, which reaches a size past a foot the edge touches, would touch the foot left standing
+/// at one size (row `PF5378`).
+pub const GROW: f64 = REACH + 1.0;
+
 /// Samples along each piece of a loop for the distance to a picked edge (the pin's
 /// `SAMPLES`; a filter only: a loop planned that the blend does not reach gives back
 /// nothing).
@@ -101,13 +117,17 @@ pub(crate) struct WallColumn {
     /// The frame on the face's plane, its z axis the face's outward normal (from the face
     /// towards the walls).
     frame: Frame,
-    /// The loop's pieces in the frame, each one's end the next one's start.
-    pieces: Vec<Segment>,
+    /// The outline of the region the wall stands on, in the frame, within the box below: the
+    /// loop's pieces (a boss), the box's outline (a pocket's sides, the loop its hole) or an
+    /// open run closed round the box on the wall's side (a step).
+    outer: Vec<Segment>,
+    /// The region's holes: the loop of a pocket's sides.
+    holes: Vec<Vec<Segment>>,
     /// How far along the outward normal from the face the box below reaches: past the body.
     below: f64,
     /// How far against the outward normal (into the face's material) the column reaches.
     above: f64,
-    /// The box below's outline in the frame, the loop's box grown by the blend's size.
+    /// The box below's outline in the frame, the run's box grown by [`GROW`] sizes.
     box_corners: [Point2; 4],
     /// How near an edge of the part without the walls is to a picked edge's middle to be that
     /// edge found again: the larger of the body's tolerance and a millionth of the size.
@@ -271,95 +291,187 @@ fn nurbs_of(body: &Brep, e: EdgeId, reversed: bool, frame: &Frame) -> Option<Vec
     nurbs_segments(&flat).ok()
 }
 
-/// Whether the loop `chain` of wall feet, seen in `frame`, has a point of one of the edges
-/// `picked` inside it: the winding number about the point of the loop drawn through its edges'
-/// points at [`SAMPLES`] steps each, at the picked edges' points at as many. The chords of a
-/// boss's round foot lie within it, so a rim touching it from outside counts as outside.
-fn surrounds(body: &Brep, chain: &[(EdgeId, bool)], picked: &[EdgeId], frame: &Frame) -> bool {
+/// A run of wall feet on a face: each edge, with whether the face's loop runs it from its end
+/// to its start, in the order the face's loops run them (the face on their left seen from the
+/// side its plane's own normal points to); `closed` where the run comes back to its start.
+#[derive(Debug, Clone)]
+struct Chain {
+    edges: Vec<(EdgeId, bool)>,
+    closed: bool,
+}
+
+/// The vertices a use of edge `e` runs from and to, against the edge where `reversed`.
+fn use_ends(body: &Brep, e: EdgeId, reversed: bool) -> Option<[VertexId; 2]> {
+    let [s, t] = ends(body, e)?;
+    Some(if reversed { [t, s] } else { [s, t] })
+}
+
+/// The runs the feet `feet` (each with the sense its face's loop runs it) make, joined end to
+/// start at their vertices as the face's loops run them (the pin's `loops`, which takes only
+/// closed loops and joins edges either way; here a run left open, a wall whose foot runs off
+/// the face, is kept, and the loops' sense tells the wall's side). `None` where a vertex
+/// starts or ends two of them (more than one way on).
+fn chains(body: &Brep, feet: &[(EdgeId, bool)]) -> Option<Vec<Chain>> {
+    let mut runs = Vec::with_capacity(feet.len());
+    for &(e, reversed) in feet {
+        runs.push(use_ends(body, e, reversed)?);
+    }
+    let after = |at: VertexId| -> Option<Option<usize>> {
+        let mut found = None;
+        for (i, run) in runs.iter().enumerate() {
+            if run.first() == Some(&at) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(i);
+            }
+        }
+        Some(found)
+    };
+    let mut before = vec![false; feet.len()];
+    for run in &runs {
+        let [_, end] = *run;
+        if let Some(i) = after(end)? {
+            *before.get_mut(i)? = true;
+        }
+    }
+    let mut used = vec![false; feet.len()];
+    let mut out = Vec::new();
+    // open runs first, from the feet nothing runs into; then the closed ones
+    let starts: Vec<usize> = (0..feet.len())
+        .filter(|&i| !before.get(i).copied().unwrap_or(true))
+        .chain(0..feet.len())
+        .collect();
+    for start in starts {
+        if *used.get(start)? {
+            continue;
+        }
+        let [first, _] = *runs.get(start)?;
+        let mut edges = Vec::new();
+        let mut i = start;
+        let closed = loop {
+            *used.get_mut(i)? = true;
+            edges.push(*feet.get(i)?);
+            let [_, end] = *runs.get(i)?;
+            if end == first {
+                break true;
+            }
+            match after(end)? {
+                Some(next) if !*used.get(next)? => i = next,
+                Some(_) => return None,
+                None => break false,
+            }
+        };
+        out.push(Chain { edges, closed });
+    }
+    Some(out)
+}
+
+/// The signed area, positive counter-clockwise, of the polygon through the points of the
+/// closed run `chain` seen in `frame` at [`SAMPLES`] steps along each edge.
+fn turning(body: &Brep, chain: &[(EdgeId, bool)], frame: &Frame) -> Option<f64> {
     let mut ring: Vec<Point2> = Vec::new();
     for &(g, reversed) in chain {
         for i in 0..SAMPLES {
             let t = f64::from(i) / f64::from(SAMPLES);
-            let Some(p) = edge_point(body, g, if reversed { 1.0 - t } else { t }) else {
-                return false;
-            };
-            ring.push(seen(frame, p));
+            ring.push(seen(
+                frame,
+                edge_point(body, g, if reversed { 1.0 - t } else { t })?,
+            ));
         }
     }
-    if ring.len() < 3 {
-        return false;
-    }
-    let inside = |q: Point2| {
-        let mut winding = 0_i32;
-        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-            let side = (b - a).cross(q - a);
-            if a.y <= q.y && b.y > q.y && side > 0.0 {
-                winding += 1;
-            } else if a.y > q.y && b.y <= q.y && side < 0.0 {
-                winding -= 1;
-            }
-        }
-        winding != 0
-    };
-    picked.iter().any(|&e| {
-        (0..=SAMPLES).any(|i| {
-            edge_point(body, e, f64::from(i) / f64::from(SAMPLES))
-                .is_some_and(|p| inside(seen(frame, p)))
-        })
-    })
+    let area: f64 = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(a, b)| a.x * b.y - b.x * a.y)
+        .sum();
+    Some(area / 2.0)
 }
 
-/// A loop of wall feet: each edge, with whether the loop runs it from its end to its start.
-type Loop = Vec<(EdgeId, bool)>;
-
-/// The loops the edges `feet` close into (the pin's `loops`): `None` where they do not close
-/// into loops one way only (a vertex where three or more of them meet, or a chain left open).
-fn loops(body: &Brep, feet: &[EdgeId]) -> Option<Vec<Loop>> {
-    let mut used = vec![false; feet.len()];
-    let mut out = Vec::new();
-    for start in 0..feet.len() {
-        if *used.get(start)? {
-            continue;
+/// The use after (or before, `ahead` false) the use of edge `e` in the face's loop that holds
+/// it: the edge it runs on.
+fn beside(uses: &[Vec<(EdgeId, bool)>], e: EdgeId, ahead: bool) -> Option<EdgeId> {
+    for ring in uses {
+        if let Some(i) = ring.iter().position(|&(g, _)| g == e) {
+            let n = ring.len();
+            let j = if ahead { (i + 1) % n } else { (i + n - 1) % n };
+            return ring.get(j).map(|&(g, _)| g);
         }
-        let e0 = *feet.get(start)?;
-        let [v0, mut at] = ends(body, e0)?;
-        *used.get_mut(start)? = true;
-        let mut chain = vec![(e0, false)];
-        // each step takes one edge: at most one per edge
-        let mut steps = 0;
-        while at != v0 {
-            steps += 1;
-            if steps > feet.len() {
-                return None;
-            }
-            let mut next = None;
-            for (i, &e) in feet.iter().enumerate() {
-                if *used.get(i)? {
-                    continue;
-                }
-                let [s, t] = ends(body, e)?;
-                let step = if s == at {
-                    Some((e, false, t))
-                } else if t == at {
-                    Some((e, true, s))
-                } else {
-                    None
-                };
-                if let Some(step) = step {
-                    if next.is_some() {
-                        return None;
-                    }
-                    next = Some((i, step));
-                }
-            }
-            let (i, (e, reversed, onto)) = next?;
-            *used.get_mut(i)? = true;
-            chain.push((e, reversed));
-            at = onto;
-        }
-        out.push(chain);
     }
-    Some(out)
+    None
+}
+
+/// Where along the edge of the rectangle `corners` (counter-clockwise from its least corner) the
+/// point `p` on it lies, as the length run counter-clockwise from the least corner.
+fn round_the_box(corners: &[Point2; 4], p: Point2) -> f64 {
+    let [lo, _, hi, _] = *corners;
+    let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+    // the side it lies on: the one it is nearest
+    let sides = [
+        ((p.y - lo.y).abs(), p.x - lo.x),
+        ((hi.x - p.x).abs(), w + (p.y - lo.y)),
+        ((hi.y - p.y).abs(), w + h + (hi.x - p.x)),
+        ((p.x - lo.x).abs(), 2.0 * w + h + (hi.y - p.y)),
+    ];
+    sides
+        .iter()
+        .fold(
+            (f64::INFINITY, 0.0),
+            |best, &(d, t)| {
+                if d < best.0 { (d, t) } else { best }
+            },
+        )
+        .1
+}
+
+/// Where the ray from `p` (inside the rectangle `corners`) along `d` leaves it.
+fn leaves(corners: &[Point2; 4], p: Point2, d: Vec2) -> Option<Point2> {
+    let [lo, _, hi, _] = *corners;
+    let mut t = f64::INFINITY;
+    for (o, v, l, h) in [(p.x, d.x, lo.x, hi.x), (p.y, d.y, lo.y, hi.y)] {
+        if v > 0.0 {
+            t = t.min((h - o) / v);
+        } else if v < 0.0 {
+            t = t.min((l - o) / v);
+        }
+    }
+    (t.is_finite() && t > 0.0).then(|| p + d * t)
+}
+
+/// The region an open run's wall stands on within the rectangle `corners` (counter-clockwise
+/// from its least corner) that holds the run: the run's pieces `pieces` (the face on their
+/// left, the wall on their right), carried on straight from each end along its tangent to the
+/// rectangle's edge, closed round the rectangle's edge on the wall's side. `None` where an
+/// end has no tangent.
+fn beyond_open_run(pieces: &[Segment], corners: &[Point2; 4]) -> Option<Vec<Segment>> {
+    let (first, last) = (pieces.first()?, pieces.last()?);
+    let (s, e) = (first.start(), last.end());
+    let out_of_end = Vec2::from(last.derivative_at(1.0).normalized()?);
+    let into_start = Vec2::from(first.derivative_at(0.0).normalized()?);
+    let e_out = leaves(corners, e, out_of_end)?;
+    let s_out = leaves(corners, s, -into_start)?;
+    // counter-clockwise, the wall on the left: in from the rectangle to the run's end, back
+    // along the run, out from its start, round the rectangle's edge to where it came in
+    let mut ring = vec![Segment::line(e_out, e)];
+    ring.extend(pieces.iter().rev().map(Segment::reversed));
+    ring.push(Segment::line(s, s_out));
+    let [lo, _, hi, _] = *corners;
+    let perimeter = 2.0 * ((hi.x - lo.x) + (hi.y - lo.y));
+    let from = round_the_box(corners, s_out);
+    let to = (round_the_box(corners, e_out) - from).rem_euclid(perimeter);
+    let mut turns: Vec<(f64, Point2)> = corners
+        .iter()
+        .map(|&c| ((round_the_box(corners, c) - from).rem_euclid(perimeter), c))
+        .filter(|&(t, _)| t > 0.0 && t < to)
+        .collect();
+    turns.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut at = s_out;
+    for (_, c) in turns {
+        ring.push(Segment::line(at, c));
+        at = c;
+    }
+    ring.push(Segment::line(at, e_out));
+    Some(ring)
 }
 
 /// The rectangle around `pieces` in their plane (an arc within its circle's box), grown by
@@ -469,22 +581,33 @@ fn plan(
                 continue;
             };
             let (origin, up) = (plane.point, plane.outward);
+            // a forward use has its face on the left seen from the side the plane's own normal
+            // points to: seen from the outward side, on the right where that is the inside
+            let Some(Surface::Plane(natural)) = body.face(f).map(scx_brep::Face::surface) else {
+                continue;
+            };
+            let against = natural.frame().z().as_vec().dot(up) < 0.0;
             let Some(frame) = frame_square_to(origin, up) else {
                 continue;
             };
             // the concave edges of the face not picked whose walls are ruled along its normal
             let mut feet = Vec::new();
             let mut walls = Vec::new();
-            let edges: Vec<EdgeId> = match body.face(f) {
+            // the face's loops' uses, in order: each edge with whether the loop runs against it
+            let uses: Vec<Vec<(EdgeId, bool)>> = match body.face(f) {
                 Some(face) => face
                     .loops()
-                    .flat_map(scx_brep::Loop::uses)
-                    .map(|u| u.edge().id())
+                    .map(|l| {
+                        l.uses()
+                            .map(|u| (u.edge().id(), u.sense() == Sense::Reversed))
+                            .collect()
+                    })
                     .collect(),
                 None => continue,
             };
-            for g in edges {
-                if picked.contains(&g) || feet.contains(&g) {
+            let edges: Vec<(EdgeId, bool)> = uses.iter().flatten().copied().collect();
+            for (g, reversed) in edges {
+                if picked.contains(&g) || feet.iter().any(|&(x, _)| x == g) {
                     continue;
                 }
                 let mut budget = cx.budget();
@@ -499,14 +622,14 @@ fn plan(
                     continue;
                 };
                 if let Some(wall) = wall_of(body, *w, up) {
-                    feet.push(g);
+                    feet.push((g, reversed));
                     walls.push(wall);
                 }
             }
             if feet.is_empty() {
                 continue;
             }
-            let Some(found) = loops(body, &feet) else {
+            let Some(found) = chains(body, &feet) else {
                 continue;
             };
             let corners = match corners {
@@ -526,7 +649,11 @@ fn plan(
                 .copied()
                 .filter(|&q| faces_of(body, q).contains(&f))
                 .collect();
-            for chain in found {
+            for Chain {
+                edges: chain,
+                closed,
+            } in found
+            {
                 // within the blend's reach of a picked edge of this face
                 let mut near = f64::INFINITY;
                 for &(g, _) in &chain {
@@ -542,16 +669,44 @@ fn plan(
                 if near > REACH * size {
                     continue;
                 }
-                // the wall's material within its loop, the picked edges outside it: a loop
-                // round a picked edge (a pocket's sides about a bore in its floor) holds the
-                // face's material, not a wall's, and its column would take the edge away (the
-                // pin's ops find no edge there; scx's might find another's, so it is read here)
-                if surrounds(body, &chain, &on_face, &frame) {
-                    continue;
+                // an open run: a wall whose foot runs off the face where the part falls away
+                // either side of it (the face's next edges convex), not one that ends on it
+                if !closed {
+                    let (Some(&(first, _)), Some(&(last, _))) = (chain.first(), chain.last())
+                    else {
+                        continue;
+                    };
+                    let mut falls = true;
+                    for g in [beside(&uses, first, false), beside(&uses, last, true)] {
+                        let Some(g) = g else {
+                            falls = false;
+                            break;
+                        };
+                        if picked.contains(&g) {
+                            falls = false;
+                            break;
+                        }
+                        let mut budget = cx.budget();
+                        let concave = concave_edge(body, g, size, &mut budget, cx);
+                        cx.scratch.note_charged(budget.used());
+                        if concave? != Some(false) {
+                            falls = false;
+                            break;
+                        }
+                    }
+                    if !falls {
+                        continue;
+                    }
                 }
+                // the run as seen from the outward side with the face on its left
+                let chain: Vec<(EdgeId, bool)> = if against {
+                    chain.iter().rev().map(|&(g, r)| (g, !r)).collect()
+                } else {
+                    chain
+                };
                 let mut pieces = Vec::with_capacity(chain.len());
                 for &(g, reversed) in &chain {
-                    let Some(at) = feet.iter().position(|x| *x == g) else {
+                    let Some(at) = feet.iter().position(|&(x, _)| x == g) else {
                         break;
                     };
                     let Some(&wall) = walls.get(at) else {
@@ -566,12 +721,61 @@ fn plan(
                     continue;
                 }
                 let pieces: Vec<Segment> = pieces.into_iter().flatten().collect();
-                let Some(box_corners) = box_around(&pieces, size) else {
+                let Some(box_corners) = box_around(&pieces, GROW * size) else {
                     continue;
+                };
+                // the box below holds walls only: a picked edge running through it above the
+                // face (a rim over a slot whose floor is this face) would be given back
+                // unblended with it
+                let [lo, _, hi, _] = box_corners;
+                let mut above_face = false;
+                for &q in picked {
+                    for i in 0..=SAMPLES {
+                        let Some(p) = edge_point(body, q, f64::from(i) / f64::from(SAMPLES)) else {
+                            continue;
+                        };
+                        let s = seen(&frame, p);
+                        if (p - origin).dot(up) > tolerance
+                            && (lo.x..=hi.x).contains(&s.x)
+                            && (lo.y..=hi.y).contains(&s.y)
+                        {
+                            above_face = true;
+                        }
+                    }
+                }
+                if above_face {
+                    continue;
+                }
+                // the wall's side: right of the run as the face's loops run it (the face on
+                // their left seen from its outward side): within a closed run turning
+                // clockwise (a boss), outside one turning counter-clockwise (a pocket's sides
+                // round the face), past an open one (a step)
+                let (outer, holes) = if closed {
+                    let Some(turn) = turning(body, &chain, &frame) else {
+                        continue;
+                    };
+                    if turn < 0.0 {
+                        (pieces, Vec::new())
+                    } else {
+                        let [c0, c1, c2, c3] = box_corners;
+                        let rect = vec![
+                            Segment::line(c0, c1),
+                            Segment::line(c1, c2),
+                            Segment::line(c2, c3),
+                            Segment::line(c3, c0),
+                        ];
+                        (rect, vec![pieces])
+                    }
+                } else {
+                    let Some(ring) = beyond_open_run(&pieces, &box_corners) else {
+                        continue;
+                    };
+                    (ring, Vec::new())
                 };
                 columns.push(WallColumn {
                     frame,
-                    pieces,
+                    outer,
+                    holes,
                     below,
                     above: ABOVE * size,
                     box_corners,
@@ -658,8 +862,8 @@ pub(crate) fn blend_into_walls(
         without = cut.body;
         let Some(above) = prism(
             &column.frame,
-            column.pieces.clone(),
-            Vec::new(),
+            column.outer.clone(),
+            column.holes.clone(),
             [-column.above, 0.0],
             cx,
         )?
