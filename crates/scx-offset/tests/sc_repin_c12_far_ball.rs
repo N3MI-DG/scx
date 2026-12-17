@@ -53,7 +53,11 @@ fn vol(b: &Brep) -> f64 {
 fn half_ball(r: f64) -> Brep {
     let c = Point3::new(AT[0], AT[1], AT[2]);
     let ball = with_cx(|cx| {
-        scx_make::sphere(&Frame::new(c, Vec3::Z, Vec3::X).unwrap(), Length::from_mm(r), cx)
+        scx_make::sphere(
+            &Frame::new(c, Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(r),
+            cx,
+        )
     })
     .unwrap()
     .body;
@@ -103,7 +107,10 @@ fn a_half_ball_far_from_the_origin_offsets_its_sphere_face() {
         clean(&done, &what);
         let want = 2.0 / 3.0 * PI * (r + d) * (r + d) * (r + d);
         let got = vol(&done);
-        assert!((got - want).abs() <= 1e-8 * want, "{what}: {got} against {want}");
+        assert!(
+            (got - want).abs() <= 1e-8 * want,
+            "{what}: {got} against {want}"
+        );
         if first.is_none() {
             first = Some((b, done));
         }

@@ -167,8 +167,20 @@ fn a_line_seen_from_the_origin_has_the_quotients_derivatives() {
     let line =
         Curve::Line(Line::new(Point3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0)).unwrap());
     let c = ProjectedCurve::new(line, pr);
-    assert!(close(c.point(0.5).unwrap() - Point3::ORIGIN, Vec3::new(1.0 / 3.0, 0.0, 1.0), 1e-15));
+    assert!(close(
+        c.point(0.5).unwrap() - Point3::ORIGIN,
+        Vec3::new(1.0 / 3.0, 0.0, 1.0),
+        1e-15
+    ));
     let j = c.jet::<2>(0.5, Approach::Above).unwrap();
-    assert!(close(j.d[0], Vec3::new(4.0 / 9.0, 0.0, 0.0), 1e-14), "{:?}", j.d[0]);
-    assert!(close(j.d[1], Vec3::new(-16.0 / 27.0, 0.0, 0.0), 1e-14), "{:?}", j.d[1]);
+    assert!(
+        close(j.d[0], Vec3::new(4.0 / 9.0, 0.0, 0.0), 1e-14),
+        "{:?}",
+        j.d[0]
+    );
+    assert!(
+        close(j.d[1], Vec3::new(-16.0 / 27.0, 0.0, 0.0), 1e-14),
+        "{:?}",
+        j.d[1]
+    );
 }

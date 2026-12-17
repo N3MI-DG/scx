@@ -615,10 +615,16 @@ fn every_maximising_operation_starts_at_zero_and_finds_its_pairs() {
     let along = Vec3::Z;
     for op in [
         Operation::Maximize,
-        Operation::DirectedMaximize { normal: along, direction: Vec3::X },
+        Operation::DirectedMaximize {
+            normal: along,
+            direction: Vec3::X,
+        },
         Operation::ProjectedMaximize { normal: along },
     ] {
-        assert_eq!(Accumulator::<Obj>::new(SolveOptions::new(op, 1e-9)).best_sq(), 0.0);
+        assert_eq!(
+            Accumulator::<Obj>::new(SolveOptions::new(op, 1e-9)).best_sq(),
+            0.0
+        );
         let mut hooks = Visits { order: Vec::new() };
         let found = solve(
             [&a, &b],
@@ -656,6 +662,11 @@ fn a_rayfire_split_reads_the_split_trees_children() {
     )
     .unwrap();
     assert!(!hooks.order.is_empty());
-    assert!(hooks.order.iter().all(|ids| ray.get(ids[0]).unwrap().is_leaf()));
+    assert!(
+        hooks
+            .order
+            .iter()
+            .all(|ids| ray.get(ids[0]).unwrap().is_leaf())
+    );
     assert!(!found.solutions().is_empty());
 }

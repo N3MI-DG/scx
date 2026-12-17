@@ -61,6 +61,13 @@ fn tangent_balls_meet_on_their_exact_faces() {
         assert!(c.closest.gap.lower() <= 1e-9, "{aim:?}: {c:?}");
         assert_ne!(c.interiors, Interiors::Overlap, "{aim:?}");
     }
-    let c = contact(&a, &b, Aim::Width(1e-9), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let c = contact(
+        &a,
+        &b,
+        Aim::Width(1e-9),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(c.meets(1e-6), Some(true), "{c:?}");
 }

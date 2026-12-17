@@ -3131,7 +3131,12 @@ fn a_sheet_sweep_with_a_leg_along_its_path_is_refused_hair_off_or_exact() {
             "off {off}: {got:?}"
         );
         let (.., area) = sheet_of(&leg, &plane, &straight);
-        near(area, 10.0, 1e-9, &format!("off {off}: the first leg's band"));
+        near(
+            area,
+            10.0,
+            1e-9,
+            &format!("off {off}: the first leg's band"),
+        );
     }
 }
 
