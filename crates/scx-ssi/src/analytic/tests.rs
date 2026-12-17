@@ -1576,3 +1576,118 @@ fn a_plane_cutting_a_torus_tube_under_the_resolution_touches_it_at_the_deepest_p
         }
     }
 }
+
+/// Two ring tori linked, each centre on the other's centre circle, the axes square to each
+/// other and to the line of centres, the tube radii adding up to the major radius `R`
+/// (`linked.rs`, row PF5216, SolidCraft #32155): they touch along `C_1`, the circle of radius
+/// `r_A` about `o_B` square to `z_B`, and `C_2`, the circle of radius `r_B` about `o_A` square
+/// to `z_A`, both tangent and both starting and ending where they cross, `o_A + r_B x`. Each
+/// point of each circle is on both tori (the tori's equations, to rounding). A tube a
+/// thousandth thicker is no such pair.
+#[test]
+fn linked_tori_touching_along_two_circles_are_read_in_closed_form() {
+    use scx_surface::Torus;
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // A torus's equation at `p`: zero on it.
+    let on = |o: Point3, z: Vec3, big: f64, small: f64, p: Point3| {
+        let w = p - o;
+        let h = w.dot(z);
+        let rho = (w - z * h).length();
+        ((rho - big) * (rho - big) + h * h).sqrt() - small
+    };
+    let turned = Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0);
+    let turn = |v: Vec3| {
+        // About (1, 2, 2) / 3 by 0.7 (the pin's turned pose).
+        let (s, c) = fmath::sin_cos(0.7);
+        v * c + turned.cross(v) * s + turned * (turned.dot(v) * (1.0 - c))
+    };
+    for (big, ra, rb) in [(30.0, 15.0, 15.0), (30.0, 10.0, 20.0), (0.3, 0.05, 0.25)] {
+        for (pose, far) in [(false, [0.0; 3]), (true, [100.0, -200.0, 50.0])] {
+            let place = |v: [f64; 3]| {
+                let v = Vec3::new(v[0], v[1], v[2]);
+                if pose { turn(v) } else { v }
+            };
+            let o = Point3::new(far[0], far[1], far[2]);
+            let (x, y, z) = (
+                place([1.0, 0.0, 0.0]),
+                place([0.0, 1.0, 0.0]),
+                place([0.0, 0.0, 1.0]),
+            );
+            let oa = o;
+            let ob = o + x * big;
+            let ta = Torus::new(
+                Frame::new(oa, z, y).unwrap(),
+                Length::from_mm(big),
+                Length::from_mm(ra),
+                Sense::Forward,
+            )
+            .unwrap();
+            let tb = Torus::new(
+                Frame::new(ob, y, x).unwrap(),
+                Length::from_mm(big),
+                Length::from_mm(rb),
+                Sense::Forward,
+            )
+            .unwrap();
+            let (a, b) = (Surface::Torus(ta), Surface::Torus(tb));
+            let node = oa + x * rb;
+            let what = format!("R {big} r {ra} {rb} turned {pose}");
+            for first in [true, false] {
+                let got = if first {
+                    super::linked::touching(&a, &whole, &b, &whole, 1e-9)
+                } else {
+                    super::linked::touching(&b, &whole, &a, &whole, 1e-9)
+                };
+                let Some(Closed::Solved(Intersection::Pieces { curves, points })) = got else {
+                    panic!("{what} {got:?}");
+                };
+                assert_eq!(curves.len(), 2, "{what} {curves:?}");
+                assert!(
+                    points
+                        .iter()
+                        .all(|p| p.point.distance(node) < 1e-9 * big.max(1.0)),
+                    "{what} {points:?}"
+                );
+                let mut radii = Vec::new();
+                for c in &curves {
+                    assert_eq!(c.contact, super::Contact::Tangent, "{what}");
+                    for s in [c.span.min(), c.span.max()] {
+                        assert!(
+                            c.curve.point(s).distance(node) < 1e-9 * big.max(1.0),
+                            "{what}"
+                        );
+                    }
+                    for k in 0..16 {
+                        let s = c.span.min() + c.span.length() * f64::from(k) / 16.0;
+                        let p = c.curve.point(s);
+                        let off = on(oa, z, big, ra, p).abs().max(on(ob, y, big, rb, p).abs());
+                        assert!(off < 1e-12 * (big + far[1].abs()), "{what} {p:?} {off}");
+                    }
+                    let m = c.curve.point(c.span.mid());
+                    radii.push(m.distance(oa).min(m.distance(ob)));
+                }
+                radii.sort_by(f64::total_cmp);
+                let mut want = [ra, rb];
+                want.sort_by(f64::total_cmp);
+                // Each circle's middle is across it from the node, its radius from its centre.
+                for (r, w) in radii.iter().zip(want) {
+                    assert!((r - w).abs() < 1e-9 * big, "{what} {radii:?}");
+                }
+            }
+            // A tube a thousandth of `R` thicker: the tori overlap, no such pair.
+            let thick = Surface::Torus(
+                Torus::new(
+                    Frame::new(ob, y, x).unwrap(),
+                    Length::from_mm(big),
+                    Length::from_mm(rb + 1e-3 * big),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            assert!(
+                super::linked::touching(&a, &whole, &thick, &whole, 1e-9).is_none(),
+                "{what}"
+            );
+        }
+    }
+}

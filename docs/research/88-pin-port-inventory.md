@@ -135632,6 +135632,31 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
   recorded accuracy; the derivation against the pin's figures).
 - sampled: none. retries: none. slow-downs: none (the search is skipped where the edge runs
   through a rail end).
+## PF5216 slice 1 as built (12-17, area-tori-touch-1)
+
+- Case: SolidCraft #32155, two ring tori linked and touching along two circles (scx-boolean
+  `sc_d8_cases` `issue_32155_*`). On main the Boolean's face pair went to the general method, whose
+  critical solve cannot isolate a contact along a curve: `Survey::examined` split the pair along the contact
+  circles to about 7e-6 and refused each part (hours over the test's poses; 10 s to a refusal at scale 1).
+- Pin route: no torus-torus closed form; the SMLib general intersector traces the contact curves with its
+  tangent curve pass (`surface_intersector::tangent_curves::find_tangent_curves`, ported to scx as
+  `general::tangent::trace`, reached on scx's sampled arm only after the survey). The pin's #32155 fix
+  (`Surface::same_analytic_surface` keeping the two tori distinct, `combine_images_of_one_vertex`) is in the
+  pin's topology intersector, which scx does not share.
+- Built (coordinator's row text: closed form where it applies): `scx_ssi::analytic::linked::touching`, before
+  the general method for every torus-torus pair (both Prove and Sample). Each centre on the other's centre
+  circle, axes square to each other and to the line of centres, tube radii adding up to the major radius,
+  all within the tolerance: the two contact circles, tangent, cut at their crossing. Derivation in the
+  module docs: the two centre circles are `R` apart at least (`|q_A - q_B|^2 = R^2 (1 + 2 (1 - cos a)(1 +
+  cos b))`), so `d_A + d_B >= R = r_A + r_B` and the tubes meet only on the two circles.
+- Result: every pose of the pin's #32155 grid answers in about 2 ms. With A's seam meridian off the contact
+  circle the Boolean answers nothing (24 runs, new test `..._with_seams_off_the_contact_intersect_empty`).
+  With A's seam meridian on `C_1` (the test's own frames) the Boolean refuses `Defect(Loops)` (pcurve
+  `Winds`): stage 2 reads A's seam as lying on B's face whole, the section `C_1` is that piece, and the
+  inner equator `C_2` crosses the seam at the branch point where no vertex splits the lying seam, so it
+  winds round A's face. The original test stays ignored under PF5216 for that imprint part.
+- sampled: none. retries: none. slow-downs: a few dot products per torus-torus pair before the general
+  method (not measured; the pin has no such step).
 
 ## PF5214 as built (12-17)
 
