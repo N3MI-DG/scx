@@ -95,7 +95,8 @@ fn octant() -> NurbsSurface<3> {
     )
     .unwrap();
     let ball = Sphere::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
-    let over = Extent2d::from_bounds(0.0, 0.5, core::f64::consts::FRAC_PI_2, 1.0).unwrap();
+    // u in turns (a quarter turn), v from the equator (0.5) to the pole
+    let over = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
     ball.to_nurbs(&over).unwrap()
 }
 
