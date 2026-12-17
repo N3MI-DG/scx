@@ -453,6 +453,89 @@ fn a_line_dropped_onto_a_sphere_is_one_run_a_side() {
     lands_on_ball(&r, [0.0; 3], 20.0, |q| q.y, [-10.0, 10.0]);
 }
 
+/// PF5263 (SolidCraft `three_d_sketch_curves`, as SolidCraft reads the projection): the pieces
+/// over the top of the sphere (the side the drop meets first) chain end to end, each joint within
+/// a millionth of the body's box diagonal (SolidCraft's join), into one run from x = -10 to 10;
+/// its ends are the line's ends dropped onto the sphere, (+-10, 0, sqrt 300), and its curves stay
+/// on the top of the sphere in y = 0, both within SolidCraft's 40e-6 (a millionth of the
+/// sphere's 40 mm box).
+#[test]
+fn a_line_dropped_onto_a_sphere_chains_over_the_top_to_its_dropped_ends() {
+    let sketch = frame([0.0, 0.0, 50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let segs = [Segment::line(
+        Point2::new(-10.0, 0.0),
+        Point2::new(10.0, 0.0),
+    )];
+    let r = project_onto_face(
+        &ball([0.0; 3], 20.0),
+        Point3::new(0.0, 0.0, 20.0),
+        &sketch,
+        &segs,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let join = 40.0 * 3f64.sqrt() * 1e-6;
+    let tol = 40.0 * 1e-6;
+    let top = 300f64.sqrt();
+    // the top's pieces: their middles above the equator (the far side is hidden behind them)
+    let mut left: Vec<[Point3; 2]> = r
+        .pieces
+        .iter()
+        .filter(|p| p.curve.point(0.5 * (p.extent.min() + p.extent.max())).z > 0.0)
+        .map(|p| [p.curve.point(p.extent.min()), p.curve.point(p.extent.max())])
+        .collect();
+    assert!(
+        !left.is_empty(),
+        "{} pieces, none on the top",
+        r.pieces.len()
+    );
+    let count = left.len();
+    // chain from one piece, joining at either end, until none meets
+    let mut chain = left.remove(0);
+    while let Some(k) = left.iter().position(|e| {
+        e.iter()
+            .any(|q| q.distance(chain[0]) <= join || q.distance(chain[1]) <= join)
+    }) {
+        let e = left.remove(k);
+        if e[0].distance(chain[1]) <= join {
+            chain[1] = e[1];
+        } else if e[1].distance(chain[1]) <= join {
+            chain[1] = e[0];
+        } else if e[1].distance(chain[0]) <= join {
+            chain[0] = e[0];
+        } else {
+            chain[0] = e[1];
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{count} top pieces, {} not in the chain",
+        left.len()
+    );
+    for e in chain {
+        assert!(
+            (e.x.abs() - 10.0).abs() < tol && e.y.abs() < tol && (e.z - top).abs() < tol,
+            "{chain:?}"
+        );
+    }
+    assert!((chain[0].x + chain[1].x).abs() < tol, "{chain:?}");
+    for p in r
+        .pieces
+        .iter()
+        .filter(|p| p.curve.point(0.5 * (p.extent.min() + p.extent.max())).z > 0.0)
+    {
+        let (a, b) = (p.extent.min(), p.extent.max());
+        for i in 0..=32 {
+            let q = p.curve.point(a + (b - a) * f64::from(i) / 32.0);
+            let d = Vec3::new(q.x, q.y, q.z).length();
+            assert!(
+                (d - 20.0).abs() < tol && q.y.abs() < tol && q.z >= top - tol,
+                "{q:?}"
+            );
+        }
+    }
+}
+
 /// PF2723, the second shape: cubic pieces across the pole of a sphere off the origin, picked at
 /// that pole. Each piece's image lies above its own sketch curve: checked through the cubic's
 /// y at the image's x (its x runs one way along each piece).
