@@ -137026,3 +137026,32 @@ PF5396.
   PF5127 line); concave/convex NxN and law_coons are unchanged.
 - sampled: no new site (the fit is certified; the corner's Owed::MixedCorner record is unchanged).
   retries: none. pin-shape: none.
+
+## PF5207 as built (12-17, corner-patch-7): a rib on a round arc of 91 degrees or more is two arcs, as the pin's
+
+- Cause of PF5127's two CI failures (`creased_arm` A B C 4183.776339 against the pin's 4183.775516;
+  `rig_1207` F7/F10 Unresolved): the rib side's parameter, not the fit or the fill. Both kernels' ribs
+  lie on the same section (radius 0.87 to 1e-6), with the same ends and the same middle point, but at
+  t 0.125 they were 1.1e-2 apart: the pin's round holds an arc of 91 degrees or more as two rational
+  quadratic arcs (`conic_data`: `theta < 91` one arc, `< 181` two; knots `0, 0, 0, 0.5, 0.5, 1, 1, 1`),
+  so its rib runs half its parameter over each half arc; scx's `round_patch` holds it as one arc. The
+  fit inherits the parameter, the fields inherit its end derivatives (pin |D(0)| 1.531, scx 1.404), and
+  the Coons patch moved up to 3.3e-3 off the pin's.
+- `three_two::rib_on_patch` (3x2 and convex NxN ribs) now splits such a rib as the pin's: the carried
+  section at its middle (the halves at equal angles), the line's image on each half of the patch, each
+  half brought to its standard form (end weights equal). `round_patch` itself is unchanged (the
+  rounded Mixed corner's trace reads it). Checked against an instrumented pin: the pin's
+  `reparametrize_with_arc_length` after `approximate_rational_curve` only scales the parameter
+  linearly (knots x 1.69), the points at each share of the domain unchanged.
+- `rig_1207` still fails (F7/F10 Unresolved, size 7.9e-6, unchanged): not this cause; open.
+- Perf: not cut. `pocket_floor_corners_are_refined_one_knot_at_a_time` is 120.7 s in release: the
+  corner nets are 161 x 161 because `algebra::coons_euclid` multiplies by the sides' weights `Wu Wv`
+  even where every weight is 1 (degree 3 sides give degree 7 or more), and `scx_check` Full over them
+  dominates. Holding a one-weight side's weight as a degree-0 constant gave 97 x 97 bicubic nets, the
+  op 1.915G (main 1.529G, pin 35.0G) and the test 10.4 s (op 0.19 s, volume 0.27 s, check 10.1 s),
+  but it is not the same result: WR-547 (`tangent_to_sides`) moves the net's side rows, so the degree
+  changes the patch, and `corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` left the
+  pin's band (r 2: 8.0432e-3 against 8.016e-3 to 8.021e-3 +- 1.8e-5). Not kept; it needs the pin's
+  own degree for `create_coons_srf` on non-rational sides first.
+- sampled: none new. retries: none. slow-downs: carried from PF5127 (op 3.7x main, see above).
+  pin-shape: none.
