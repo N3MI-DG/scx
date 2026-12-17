@@ -3163,6 +3163,69 @@ fn on_edge_of(ops: Operands<'_>, p: &Point, q: &Point, line: bool) -> bool {
             })
 }
 
+/// Whether the point `p` holds the curve's place `q`, its oblique cut: within the pin's
+/// section tolerance of it ([`Resolution::xsect`](scx_num::units::Resolution::xsect), the ball
+/// of the pin's proto vertex, `xsect_tol_3d`), or where `q` lies within `d` of an edge `p` is
+/// on (an edge it lies on, or one ending at a vertex it is), or where `p` is on no edge. Past
+/// the ball an oblique cut stands for where the curve crosses the point's edge: a shallow
+/// crossing of an edge with a face is known along the edge only to the tolerance over the
+/// sine of the angle (the pin's `crossing_region`), and the pin holds such a point in the
+/// curve's end only by a crossing of the same edge with the same face
+/// (`find_proto_vertex_holding`, `is_same_edge_face_crossing`: the edge between the two proved
+/// inside the face's band). Where none of the point's edges comes within `d` of `q`, the curve
+/// runs on past the point inside both faces and the point is a place of its own, joined by its
+/// own edges, as the pin leaves it (PF5238: a notched wall's corner 8.6e-6 off a drafted side
+/// 6.8 degrees from it, 7.1e-5 above the two's section; cut there, the section ran up to the
+/// corner and back, a jog whose volume, 1.5e-11 at the notch 5e-5 wide, the removal it was
+/// recorded as, 1.6e-13, did not bound; the pin keeps the section straight from 2.4e-5 off and
+/// runs it through the corner at 1.6e-5). A point on no edge (two faces' contact) keeps its
+/// cut.
+///
+/// perf: one foot per edge of the point, only for a point cut obliquely past the ball.
+fn held_by_ball_or_edge(
+    ops: Operands<'_>,
+    p: &Point,
+    q: Point3,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if q.distance(p.at) <= ops.a.resolution().xsect().mm() {
+        return Ok(true);
+    }
+    let mut edges: Vec<(Side, EdgeId)> = Vec::new();
+    for (side, on) in [Side::A, Side::B].into_iter().zip(&p.on) {
+        for o in on {
+            match *o {
+                On::Edge { edge, .. } => edges.push((side, edge)),
+                On::Vertex(v) => {
+                    if let Some(vx) = ops.of(side).vertex(v) {
+                        edges.extend(vx.edges().map(|e| (side, e.id())));
+                    }
+                }
+                On::Face { .. } => {}
+            }
+        }
+    }
+    if edges.is_empty() {
+        return Ok(true);
+    }
+    for (side, e) in edges {
+        let Some(ed) = ops.of(side).edge(e) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            continue;
+        };
+        let t =
+            foot_within(curve, interval, q, budget, stop).map_err(|x| curve_failed(x, e, side))?;
+        if curve.point(t).distance(q) <= d {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How far off a curve, in units of a point's distance from both surfaces, a cut is looked
 /// for where the surfaces cross at an angle ([`oblique_cut`]): to surfaces meeting at about
 /// 7 degrees.
@@ -7886,6 +7949,7 @@ fn sections(
             && !opened
             && let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
             && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
+            && held_by_ball_or_edge(ops, p, c.curve.point(t), d, budget, stop)?
         {
             oblique.push((t, i));
         }
