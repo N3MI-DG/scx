@@ -3043,10 +3043,19 @@ fn blend_uncut(
             // `blend_into_walls`, #3466, tried where the pin tries it: after the pinched
             // wall's turns, before the run-out; its own retry, each face it makes owing
             // PinRetry, PF5313)
-            // perf: PF5313: on such a refusal only, a read of the picked edges' flat faces'
+            // perf: PF5313: on a corner refusal, the naming's tangent reads at its vertex; on
+            // such a refusal only, a read of the picked edges' flat faces'
             // concave edges and their walls; where a wall loop is planned, two prisms and three
             // Booleans per loop, the blend on the part without the walls and the joins back
-            if into_wall_refusal(&refused)
+            // scx refuses at a corner where the pin names the face closing to a point there:
+            // named first (the naming the refusal gets on its way out, row NG8)
+            let named = match refused {
+                InsertError::Corner { .. } => {
+                    crate::narrowing::named(body, asks, refused.clone(), &mut cx.budget(), cx.stop)?
+                }
+                _ => refused.clone(),
+            };
+            if into_wall_refusal(&named)
                 && let Some(made) = crate::round_into_wall::blend_into_walls(body, asks, opts, cx)?
             {
                 return Ok(made);
