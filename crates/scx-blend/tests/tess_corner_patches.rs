@@ -21,7 +21,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::face_surface;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
@@ -111,10 +111,11 @@ fn meshes_whole_at(body: &Brep, chord: f64, angle: f64, proofs: Proofs) {
 }
 
 /// Whether `fold` is two slivers folded on each other at a corner patch's point, which the
-/// proved mesh keeps (PF3932): the pair of one face, each corner within `chord` of a vertex
-/// of the face where its surface has no normal (a pole), each triangle's middle within the
-/// angle floor of the surface (it bends less than the floor) and each side's middle within
-/// the chord of it.
+/// proved mesh keeps (PF3932): the pair of one face, each corner within `chord` of a pole of
+/// the face (an end of its collapsed edge; PF5168: the pin's 3x2 fill closes at a cone point,
+/// where the evaluator gives a normal along some ways in, so a missing normal is no test),
+/// each triangle's middle within the angle floor of the surface (it bends less than the
+/// floor) and each side's middle within the chord of it.
 fn pole_sliver(body: &Brep, mesh: &Mesh, chord: f64, fold: &oracle::Violation) -> bool {
     let &oracle::Violation::Fold { a, b } = fold else {
         return false;
@@ -137,19 +138,10 @@ fn pole_sliver(body: &Brep, mesh: &Mesh, chord: f64, fold: &oracle::Violation) -
     let f = body.face(id).unwrap();
     let pole = f
         .uses()
+        .filter(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
         .flat_map(|u| u.edge().ends())
         .map(|v| body.vertex(v).unwrap().point())
-        .find(|q| {
-            ta.iter().chain(&tb).all(|p| (*p - *q).length() <= chord)
-                && fs
-                    .normal(
-                        fs.closest_point(*q, None, &mut Budget::unlimited(), &Stop::new())
-                            .unwrap()
-                            .uv,
-                    )
-                    .unwrap()
-                    .is_none()
-        });
+        .find(|q| ta.iter().chain(&tb).all(|p| (*p - *q).length() <= chord));
     if pole.is_none() {
         return false;
     }
