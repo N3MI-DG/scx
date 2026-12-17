@@ -27,6 +27,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -34,14 +35,23 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{cylinder, torus};
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_proofs(Proofs::Prove, f)
+}
+
+fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 
 fn op(a: &Brep, b: &Brep, how: BooleanOp, what: &str) -> Brep {
-    with_cx(|cx| {
+    op_under(Proofs::Prove, a, b, how, what)
+}
+
+fn op_under(proofs: Proofs, a: &Brep, b: &Brep, how: BooleanOp, what: &str) -> Brep {
+    with_proofs(proofs, |cx| {
         boolean(a, b, how, cx)
             .unwrap_or_else(|e| panic!("{what} {how:?}: {e:?}"))
             .body
@@ -186,5 +196,59 @@ fn the_cut_at_a_torus_s_top_circle_is_two_pieces_pinched_at_the_contact() {
             left > 0.0 && taken > 0.0 && (left + taken - whole).abs() <= 1e-6 * whole,
             "{what}: {left} + {taken} vs {whole}"
         );
+    }
+}
+
+/// The common part under `Proofs::Sample` (row PF5166): the tacnode's march from the pin's
+/// start points, the contact a touch end the half-branches stop at, gives the Prove arm's
+/// body at every seam: one vertex at the contact where the four half-branch ends meet, four
+/// faces, the Prove arm's volume (the pin's mass too), Full clean. The cut is the two pieces
+/// pinched at the contact, and with the common part the whole cylinder.
+#[test]
+fn the_sampled_common_part_at_a_torus_s_top_circle_meets_at_the_contact() {
+    let ring = ring();
+    let whole = PI * R * R * LENGTH;
+    for (seam, cut_too) in [
+        (0.6131_f64, true),
+        (0.0, true),
+        (PI / 2.0, false),
+        (-PI / 2.0, false),
+        (PI, false),
+    ] {
+        let what = format!("sampled, seam {seam}");
+        let rod = rod(seam);
+        let common = op_under(Proofs::Sample, &rod, &ring, BooleanOp::Intersect, &what);
+        solid_shells(&common, None, &what);
+        assert_eq!(common.faces().count(), 4, "{what}: faces");
+        let star: Vec<_> = common
+            .vertices()
+            .filter(|v| (v.point() - STAR).length() <= 1e-9)
+            .map(scx_brep::Vertex::id)
+            .collect();
+        assert_eq!(star.len(), 1, "{what}: one vertex at the contact");
+        let ends = common
+            .edges()
+            .flat_map(scx_brep::Edge::ends)
+            .filter(|v| *v == star[0])
+            .count();
+        assert_eq!(ends, 4, "{what}: half-branch ends at the contact");
+        let taken = vol(&common);
+        assert!(
+            (taken - 366.438_122_546).abs() <= 1e-9 * whole,
+            "{what}: volume {taken}"
+        );
+        if cut_too {
+            let cut = op_under(Proofs::Sample, &rod, &ring, BooleanOp::Subtract, &what);
+            assert_eq!(
+                solid_shells(&cut, Some(STAR), &what),
+                2,
+                "{what}: two pieces"
+            );
+            let left = vol(&cut);
+            assert!(
+                (left + taken - whole).abs() <= 1e-6 * whole,
+                "{what}: {left} + {taken} vs {whole}"
+            );
+        }
     }
 }
