@@ -246,12 +246,14 @@ fn lines(
     }
     // Each line's rho at a height (no line here is level: its u has a height).
     let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
-    // The lines' distance at a height, square to them: a point of one line is its rho gap
-    // times the other's `|u.y|` (the cosine of its half angle) from that line, so the larger
-    // cosine bounds both ways (PF3843: two cones' walls `w` apart at a height stand `w cos a`
-    // apart, which is what the surfaces' distance is; a cylinder's `u.y` is 1, unchanged).
-    let square = u1.y.abs().max(u2.y.abs());
-    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs() * square;
+    // The lines' gap at a height is their radii's difference there, the pin's test for two
+    // coaxial cones (`coaxial_cones_agree`, surface/surface/p8.rs: radii within the tolerance
+    // at both ends along the axis; its enclosed-bound fallback `revolved_within` bounds the
+    // same radii gap from above, so it never passes a pair this fails). PF5236: two cones a
+    // radii gap `w` past the tolerance are two surfaces though they stand `w cos a` apart
+    // square to the walls (the pin builds the wall between them; 12-13 PF3843 read the square
+    // distance, overturned).
+    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs();
     // One line over both extents' heights, end to end (the gap is linear in the height, so
     // its ends bound it): one cylinder or one cone, the same apex and half angle within the
     // tolerance over each extent, decided before any crossing is looked for. The crossing of
