@@ -30,7 +30,6 @@ fn class(b: &Brep, p: Point3) -> PointClass {
 }
 
 #[test]
-#[ignore = "PF5326: scx refuses the round at the crossing (Fill SpringLeaves); the pin builds it"]
 fn a_round_builds_at_the_crossing_of_spherical_valleys() {
     let row = |y: f64| union(&cap(0.0, y), &cap(20.0, y));
     let body = union(&row(0.0), &row(20.0));
@@ -58,6 +57,10 @@ fn a_round_builds_at_the_crossing_of_spherical_valleys() {
     sound("rounded", &made);
     assert_eq!(made.lumps().count(), 1);
     assert!(vol(&made) > vol(&body), "the rounds fill the valleys");
+    // the pin (8bab5bcad1) adds 1.0460956863 to 14173.0404858732; its rounds and corner are
+    // exact surfaces as scx's are, so the two agree well within the volume's own accuracy
+    let added = vol(&made) - vol(&body);
+    assert!((added - 1.046_095_686_3).abs() < 1e-4, "added {added}");
     let low = (31.0f64 * 31.0 - 200.0).sqrt() - 20.0 - 1.0;
     let at = |dz: f64| Point3::new(10.0, 10.0, low + dz);
     assert!(
