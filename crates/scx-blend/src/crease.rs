@@ -3401,8 +3401,16 @@ fn end_cut(
             }
             // a chamfer wider than its end face runs on across it and is capped where that face
             // ends (row PF2702, beyond the pin: [`crate::narrow_end`]): a plane cut past `v`,
-            // its region reaching no farther than the end face's own edge from `v`
-            if let (None, (d, feet, None)) = (r.turned, at_end(r, v)) {
+            // its region reaching no farther than the end face's own edge from `v`. A convex
+            // chain's only: a concave chain's region is added under the faces over its end,
+            // which a cap on the face beyond would leave standing proud of a lower end face
+            // (row PF5189: a hole's apex chamfer ending on an earlier round's band and the flat
+            // top past its tangent line), so it ends as a round's does, below
+            let convex = plan
+                .chains()
+                .get(r.chain)
+                .is_some_and(|c| c.bend() == Bend::Convex);
+            if convex && let (None, (d, feet, None)) = (r.turned, at_end(r, v)) {
                 let ([f0, f1], [g0, g1]) = (feet, r.faces);
                 let sec = crate::narrow_end::EndSection {
                     vertex: (v, at),
