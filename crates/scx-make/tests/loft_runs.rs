@@ -346,6 +346,7 @@ fn smooth_sections_beside_a_cornered_one_are_matched_at_its_corners() {
             .map(|k| piece(k, joints[k], joints[(k + 1) % 4]))
             .collect(),
         joins: vec![false; 4],
+        cuts: Vec::new(),
     };
     let sections = [
         around(&|k, a, b| curve(&[a, apexes[k], b], 0.0, Some(FRAC_1_SQRT_2))),

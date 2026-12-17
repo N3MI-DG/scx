@@ -755,6 +755,10 @@ pub(super) struct Matched {
     pub(super) joins: Option<Vec<bool>>,
     /// The connector through the start of each piece. Empty without connectors.
     pub(super) connectors: Vec<Option<usize>>,
+    /// Per section, whether each piece starts at a connector's cut inside the drawn segment the
+    /// piece before it lies on: one curve cut, not a joint of two ([`connector_cuts`]). Empty
+    /// where no section says which of its segments are one curve, or without connectors.
+    pub(super) cuts: Vec<Vec<bool>>,
     /// Where each rail crosses each section's plane.
     pub(super) crossings: Vec<Vec<Crossing>>,
     /// What the match owes: [`Owed::PinRetry`] for a retry it took (where the rails could not
@@ -854,6 +858,11 @@ pub(super) fn matched(
         mut owed,
         ..
     } = made;
+    let cuts = if joins.is_some() {
+        connector_cuts(sections, &placed, &connectors)?
+    } else {
+        Vec::new()
+    };
     // Two sections in parallel planes are skinned as matched, by ruled walls: walls that would
     // fold through themselves are refused, not built (`folds`, the pin's match_runs). Rails and
     // an apex make walls of their own.
@@ -864,7 +873,7 @@ pub(super) fn matched(
         // perf: the written curves are built once more here and sampled 32 times a piece: two
         // parallel squares +0.21M instructions (+22%), two fitted eggs +8.5M (+19%).
         owed.push(Owed::WallsFold);
-        if folds::walls_fold(&placed, joins.as_deref(), res)? {
+        if folds::walls_fold(&placed, joins.as_deref(), &cuts, res)? {
             return Err(LoftError::Refused(LoftRefusal::WallsFold { section: 0 }));
         }
     }
@@ -877,6 +886,7 @@ pub(super) fn matched(
         placed,
         joins,
         connectors,
+        cuts,
         crossings,
         owed,
     })
@@ -1159,6 +1169,7 @@ impl Loops {
             placed,
             joins,
             connectors,
+            cuts: Vec::new(),
             crossings: Vec::new(),
             owed,
         })
@@ -1593,6 +1604,39 @@ pub(super) fn piece_sources(
         out.push(from);
     }
     Ok(out)
+}
+
+/// Per section of the matched `placed`, whether each piece starts at a connector's point
+/// (`connectors`, [`Matched::connectors`]) inside the given segment the piece before it lies on
+/// ([`piece_sources`]): there the connector cut one drawn curve, and the two pieces are not a
+/// joint of two curves.
+///
+/// # Errors
+///
+/// As [`piece_sources`].
+fn connector_cuts(
+    sections: &[Section],
+    placed: &[Placed],
+    connectors: &[Option<usize>],
+) -> Result<Vec<Vec<bool>>, LoftError> {
+    if connectors.iter().all(Option::is_none) {
+        return Ok(Vec::new());
+    }
+    Ok(piece_sources(sections, placed)?
+        .into_iter()
+        .map(|from| {
+            let n = from.len();
+            (0..n)
+                .map(|j| {
+                    let before = from.get((j + n - 1) % n).and_then(|f| f.last());
+                    let this = from.get(j).and_then(|f| f.first());
+                    connectors.get(j).is_some_and(Option::is_some)
+                        && before.is_some()
+                        && before == this
+                })
+                .collect()
+        })
+        .collect())
 }
 
 /// For each wall of the matched sections `placed` (`joins` its runs, none for a wall per

@@ -608,7 +608,11 @@ fn open_rows(
         if runs {
             let pieces = nurbs::each(&placed, Ends::Apart)?;
             let joins = marks.iter().map(|m| !m.kept()).collect();
-            given.push(RunSection { pieces, joins });
+            given.push(RunSection {
+                pieces,
+                joins,
+                cuts: Vec::new(),
+            });
             sources.push(of.collect());
             let marks = marks.iter().enumerate().skip(1);
             let held_at = marks.filter(|(_, m)| matches!(m, Mark::Pinned(_)));

@@ -658,6 +658,7 @@ impl Plan {
         let Matched {
             placed,
             joins,
+            cuts,
             crossings,
             owed,
             ..
@@ -669,7 +670,7 @@ impl Plan {
                 return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
             }
         }
-        let (written, walls) = nurbs::written(&placed, joins.as_deref(), apex, res)?;
+        let (written, walls) = nurbs::written(&placed, joins.as_deref(), &cuts, apex, res)?;
         let draft_end = |e: LoftEnd, k: Option<usize>| -> Option<DraftEnd> {
             e.draft()?;
             Some(DraftEnd {

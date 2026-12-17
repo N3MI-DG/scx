@@ -75,6 +75,10 @@ pub struct RunSection {
     /// `joins[i]`: piece `i` goes on the curve of piece `i - 1`. A missing entry is `false`, and
     /// the first is not read: every section starts with a run of its own.
     pub joins: Vec<bool>,
+    /// `cuts[i]`: piece `i` starts where a connector cut one drawn curve, so its joint with the
+    /// piece before is no joint of two curves and is not made tangent. A missing entry is
+    /// `false`.
+    pub cuts: Vec<bool>,
 }
 
 /// A run of a section as the skin takes it.
@@ -99,6 +103,8 @@ pub(super) struct Run {
     /// Whether its column goes onto one knot vector: it is joined from several pieces, half of a
     /// run that was, or made tangent to its neighbour.
     pub(super) joined: bool,
+    /// Whether it starts at a connector's cut of one drawn curve ([`RunSection::cuts`]).
+    pub(super) cut: bool,
 }
 
 /// The runs of `sections`, all `closed` or all open, in order: every section has as many, and run
@@ -295,6 +301,11 @@ fn runs_of(k: usize, s: &RunSection, closed: bool, gap: f64) -> Result<Vec<Run>,
                     _ => None,
                 },
                 joined: run.len() > 1,
+                cut: run
+                    .first()
+                    .and_then(|&i| s.cuts.get(i))
+                    .copied()
+                    .unwrap_or(false),
                 pieces: run,
             })
         })
@@ -308,12 +319,13 @@ fn halve_longest(runs: &mut Vec<Run>) -> Result<(), LoftError> {
         return Err(LoftError::Defect(LoftDefect::Matching));
     };
     let [a, b] = halves(&run.curve)?;
-    let half = |curve| Run {
+    let half = |curve, cut| Run {
         curve,
         given: None,
+        cut,
         ..run.clone()
     };
-    let halves = [half(a), half(b)];
+    let halves = [half(a, run.cut), half(b, false)];
     runs.splice(i..=i, halves);
     Ok(())
 }
@@ -819,11 +831,13 @@ mod tests {
         let sections = [
             RunSection {
                 joins: vec![true; pieces.len()],
+                cuts: Vec::new(),
                 pieces,
             },
             RunSection {
                 pieces: fit(&b),
                 joins: vec![true; 4],
+                cuts: Vec::new(),
             },
         ];
         let runs = section_runs(&sections, false, GAP).unwrap();
@@ -868,11 +882,13 @@ mod tests {
         let sections = [
             RunSection {
                 joins: vec![true; pieces.len()],
+                cuts: Vec::new(),
                 pieces,
             },
             RunSection {
                 pieces: fit(&b),
                 joins: vec![true; 3],
+                cuts: Vec::new(),
             },
         ];
         let runs = section_runs(&sections, false, GAP).unwrap();
@@ -903,10 +919,12 @@ mod tests {
             RunSection {
                 pieces: fit(&a),
                 joins: vec![true; 2],
+                cuts: Vec::new(),
             },
             RunSection {
                 pieces: fit(&b),
                 joins: vec![true; 2],
+                cuts: Vec::new(),
             },
         ];
         let runs = section_runs(&sections, false, GAP).unwrap();
@@ -1108,6 +1126,7 @@ mod tests {
     fn each_its_own(pieces: Vec<NurbsCurve<3>>) -> RunSection {
         RunSection {
             joins: vec![false; pieces.len()],
+            cuts: Vec::new(),
             pieces,
         }
     }
@@ -1216,6 +1235,7 @@ mod tests {
         let section = RunSection {
             pieces: pieces.clone(),
             joins: vec![true; 3],
+            cuts: Vec::new(),
         };
         let runs = section_runs(&[section], false, GAP).unwrap();
         let [run] = runs[0].as_slice() else {
@@ -1309,10 +1329,12 @@ mod tests {
                 bezier(&[0.0, 1.0, 2.0, 3.0].map(|y| [3.0, y, 0.0]), None),
             ],
             joins: vec![false, true],
+            cuts: Vec::new(),
         };
         let smooth = RunSection {
             pieces: fit(&[[0.0, 0.0, 4.0], [2.0, 1.0, 4.0], [3.0, 3.0, 4.0]]),
             joins: vec![false, true],
+            cuts: Vec::new(),
         };
         let runs = section_runs(&[corner, smooth.clone()], false, GAP).unwrap();
         assert_eq!((runs[0].len(), runs[1].len()), (2, 2));
@@ -1484,6 +1506,7 @@ mod tests {
             RunSection {
                 pieces: (0..4).map(quarter).collect(),
                 joins: vec![true; 4],
+                cuts: Vec::new(),
             }
         };
         let alike = [ellipse(3.0, 2.0, 0.0), ellipse(6.0, 4.0, 5.0)];

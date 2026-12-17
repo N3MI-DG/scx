@@ -129,7 +129,8 @@ fn samples(pieces: usize) -> usize {
 
 /// Whether the ruled walls between the two matched sections `placed` (in parallel planes; any
 /// other count is not looked at), with
-/// `joins[j]` saying piece `j` goes on the run of the one before, fold through themselves
+/// `joins[j]` saying piece `j` goes on the run of the one before and `cuts` where a connector
+/// cut a drawn curve ([`nurbs::written`]), fold through themselves
 /// anywhere (the [module](self)'s rule), sampled on the curves the skin is made of. Pieces meet
 /// within `gap`.
 ///
@@ -139,12 +140,13 @@ fn samples(pieces: usize) -> usize {
 pub(super) fn walls_fold(
     placed: &[Placed],
     joins: Option<&[bool]>,
+    cuts: &[Vec<bool>],
     gap: f64,
 ) -> Result<bool, LoftError> {
     if placed.len() != 2 {
         return Ok(false);
     }
-    let (curves, walls) = nurbs::written(placed, joins, None, gap)?;
+    let (curves, walls) = nurbs::written(placed, joins, cuts, None, gap)?;
     let ([a, b], Some(pieces)) = (&curves[..], placed.first().map(|p| p.pieces.len())) else {
         return Ok(false);
     };

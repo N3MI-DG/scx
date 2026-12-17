@@ -306,6 +306,7 @@ fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>, MakeError>
             given.push(RunSection {
                 pieces: curves,
                 joins,
+                cuts: Vec::new(),
             });
             sources.push(of.collect());
         } else {

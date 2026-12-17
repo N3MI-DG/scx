@@ -41,14 +41,15 @@ pub(super) fn curves(
 }
 
 /// The sections as the skin takes them, and how many walls there are: [`curves`], or with
-/// `joins` [`runs`].
+/// `joins` [`runs`] (`cuts` per section where a connector cut a drawn curve).
 pub(super) fn walled(
     placed: &[Placed],
     joins: Option<&[bool]>,
+    cuts: &[Vec<bool>],
     apex: Option<Point3>,
     gap: f64,
 ) -> Result<(CompatibleCurves<3>, usize), LoftError> {
-    let (out, count) = written(placed, joins, apex, gap)?;
+    let (out, count) = written(placed, joins, cuts, apex, gap)?;
     Ok((CompatibleCurves::from_curves(&out)?, count))
 }
 
@@ -58,11 +59,12 @@ pub(super) fn walled(
 pub(super) fn written(
     placed: &[Placed],
     joins: Option<&[bool]>,
+    cuts: &[Vec<bool>],
     apex: Option<Point3>,
     gap: f64,
 ) -> Result<(Vec<NurbsCurve<3>>, usize), LoftError> {
     if let Some(joins) = joins {
-        return runs(placed, joins, apex, gap);
+        return runs(placed, joins, cuts, apex, gap);
     }
     let mut out = plain(placed)?;
     out.extend(tip(out.last(), apex)?);
@@ -71,19 +73,23 @@ pub(super) fn written(
 
 /// The closed sections as [`curves`] writes them, with their pieces in the runs `joins` gives: run
 /// `j` of every section on `[j, j + 1]` ([`section_runs`]), each on its own knots. And how many
-/// runs there are. Pieces meet within `gap`.
+/// runs there are. Pieces meet within `gap`; `cuts[k]` says where a connector cut a drawn curve
+/// of section `k` ([`RunSection::cuts`]).
 fn runs(
     placed: &[Placed],
     joins: &[bool],
+    cuts: &[Vec<bool>],
     apex: Option<Point3>,
     gap: f64,
 ) -> Result<(Vec<NurbsCurve<3>>, usize), LoftError> {
     let sections = placed
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(k, p)| {
             Ok(RunSection {
                 pieces: each(p, Ends::Meet)?,
                 joins: joins.to_vec(),
+                cuts: cuts.get(k).cloned().unwrap_or_default(),
             })
         })
         .collect::<Result<Vec<_>, LoftError>>()?;

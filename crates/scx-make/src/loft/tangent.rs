@@ -190,7 +190,8 @@ fn joint(all: &[Vec<Run>], left: usize, right: usize) -> Joint {
         if !(arrives.length() > 0.0 && leaves.length() > 0.0) {
             return Joint::Free;
         }
-        tangent.push(runs_on(arrives, leaves).then(|| {
+        // a connector's cut of one drawn curve is no joint of two: nothing to match there
+        tangent.push((!r.cut && runs_on(arrives, leaves)).then(|| {
             let ratio = leaves.length() / arrives.length();
             (
                 ratio,

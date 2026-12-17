@@ -178,7 +178,7 @@ pub fn loft_paired_points(
         for &owed in &made.owed {
             cx.scratch.owe(owed, None);
         }
-        let (wires, _) = nurbs::walled(&made.placed, made.joins.as_deref(), None, res)?;
+        let (wires, _) = nurbs::walled(&made.placed, made.joins.as_deref(), &made.cuts, None, res)?;
         (0..wires.count()).filter_map(|k| wires.curve(k)).collect()
     } else {
         open_curves(sections, &how.connectors, cx)?
