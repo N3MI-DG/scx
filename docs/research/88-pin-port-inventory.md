@@ -134541,6 +134541,24 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
   Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
   Pin-shape: none.
 
+## PF5122 as built (12-17)
+
+- Beyond the pin (a user's stacked_ovals case, via SolidCraft): the pin has no conic containment
+  test, so SolidCraft's `find_free_form` matched no trimmed ellipse piece and an ellipse cut at
+  crossings extruded to one wall per piece. `Segment::contains_piece` now also takes two
+  `Segment::Conic`s (`segment_piece.rs`): the cubic test carried to the homogeneous blossom
+  `H(s, t)` of the rational quadratic. Candidates are the roots of the chosen coordinate's
+  numerator (a quadratic Bernstein polynomial) plus `0` and `1`; the restriction to `[u, v]` is
+  read as `H(u,u)`, `H(u,v)`, `H(v,v)` brought to end weights 1, and accepted when its three
+  controls are within the pin's cubic tolerance and its weight is within what moves the piece by
+  that tolerance (the bound is derived in the doc comment). The cubic arm is unchanged
+  (refactored into shared helpers: tolerance, coordinate choice, candidates).
+- Tests: `a_trimmed_conic_is_a_piece_of_its_span_either_way_round`,
+  `off_curve_and_wrong_weight_conic_pieces_are_not_pieces` (tests/segment_piece.rs).
+- Pin functions: none (beyond pin; ledger unchanged). Retries: none. Slow-downs: none (a new
+  arm only conic pairs reach; the cubic arm does the same work). Sampled: none.
+  Solidcore bugs: docs/12 `trimmed-conic-piece-finds-no-source`.
+  Pin-shape: none.
 ### PF2921 as built (12-17, area-cyl-cross-2)
 
 - Scx-only (the pin's validator asks no face pair): the seated screw's union 1.9e-5 off its

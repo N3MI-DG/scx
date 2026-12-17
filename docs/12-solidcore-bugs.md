@@ -4297,3 +4297,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (no scx work).
 - Evidence: research 88, "PF5011 as built (12-16, area-step-acc-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `trimmed-conic-piece-finds-no-source`
+
+**solidcore's segment containment (`Seg2::cubic_contains`) takes cubics only, so a trimmed conic arc (an ellipse cut by a crossing curve) is not found to be a piece of its sketch ellipse, and SolidCraft extrudes one wall per piece.**
+
+- Input: a user design (stacked_ovals): an ellipse crossed by another curve at a point off its axes, extruded. The profile holds the ellipse as rational quadratic spans, one of them trimmed at the crossing.
+- Truth: the trimmed span lies on the sketch ellipse (it is the span's restriction to a parameter interval), so the side along the ellipse is one wall.
+- solidcore (pin 22d4cd3e4c): `cubic_contains` returns false for any non-cubic pair; the trimmed piece has no source and the wall splits at each piece joint.
+- scx: `Segment::contains_piece` accepts two `Segment::Conic`s by the homogeneous blossom (PF5122); SolidCraft's `find_free_form` calls it through `affine::conic_contains`.
+- Row: PF5122 (the scx work that builds it).
+- Evidence: research 88, "PF5122 as built (12-17)"; scx-planar `tests/segment_piece.rs`.
+- Seen: pin 22d4cd3e4c.
