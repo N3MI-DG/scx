@@ -3475,10 +3475,18 @@ mod tests {
     }
 
     /// Faces each recorded 4.13e-6 off their edge at an allowance of 1e-5 (rig 4567's shelled
-    /// vase, row PF1541): through the edge no count of pieces proves their bands, a side's
-    /// bound being at least `2 acc + acc`. Their images coincide, so linked directly the bands
-    /// are proved. Images 8.2e-6 apart, more than the allowance less an accuracy, are not
-    /// linked, and the band is not taken.
+    /// vase, row PF1541): through the edge each side's own bound is at least `2 acc + acc`,
+    /// past the allowance, but the two depths are tied (row PF5267, module doc "Both sides at
+    /// once"). By hand: the two faces are one cylinder, `a` below its rim and `b` above, so a
+    /// point of both lies `s` into `a`'s band and `s'` into `b`'s with
+    /// `s + s' <= |A0 - B0| <= 2 acc = 8.26e-6` (unit partials across, opposite ways, `A0` and
+    /// `B0` the boundary points each within `acc` of the edge; the turn of the tangent between
+    /// them adds a term of the order of `e` times the pieces' spread, under 1e-7 at 8 pieces
+    /// on a radius of 14). A point deeper than the allowance from both boundaries needs
+    /// `s, s' >= 1e-5 - 4.13e-6 = 5.87e-6`, a sum of 11.74e-6: none exists, so the bands are
+    /// proved through the edge, true (the faces meet on the rim alone). Their images coincide,
+    /// so linked directly the bands are proved too. Images 8.2e-6 apart, more than the
+    /// allowance less an accuracy, are not linked.
     #[test]
     fn faces_far_off_their_edge_are_banded_through_their_images() {
         let (allowed, acc) = (1e-5, 4.13e-6);
@@ -3503,7 +3511,12 @@ mod tests {
             )
             .unwrap_or_else(|| unreachable!())
         };
-        assert!(matches!(at(None, MAX_PIECES, &mut budget), Verdict::Not));
+        let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
+        assert!(
+            counts
+                .iter()
+                .any(|&n| matches!(at(None, n, &mut budget), Verdict::Proved(..)))
+        );
         let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
             .unwrap_or_else(|| unreachable!());
         // The images coincide; the bound is halved only as far as the proof needs.
@@ -3513,7 +3526,7 @@ mod tests {
             via.gap,
             via.seam
         );
-        let n = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES]
+        let n = counts
             .into_iter()
             .find(|&n| matches!(at(Some(&via), n, &mut budget), Verdict::Proved(..)));
         assert!(n.is_some());
@@ -3784,11 +3797,16 @@ mod tests {
 
     /// Faces meeting smoothly, each recorded a hair under a third of the allowance off their
     /// edge (row PF2850, the pf87 dome's outward offset halves: 3.333e-6 at 1.0e-5), their
-    /// pcurves 1e-8 off their box sides: the least bound through the edge leaves 1e-9 of the
-    /// allowance, under the slack, so no count of pieces proves the bands through the edge.
-    /// [`hair_under`] has the images measured, and linked through them, 3.3e-6 of room left,
-    /// the bands are proved. A pair whose least bound leaves half the allowance is not
-    /// measured.
+    /// pcurves 1e-8 off their box sides: each side's own bound through the edge leaves 1e-9
+    /// of the allowance, under the slack, but the two depths are tied (row PF5267, module
+    /// doc "Both sides at once"). By hand: one cylinder, `a` below its rim and `b` above, so a
+    /// point of both lies `s` into `a`'s band and `s'` into `b`'s with
+    /// `s + s' <= 2 acc + 2 slack = 6.69e-6` (unit partials, opposite ways; the tangent's turn
+    /// between the pieces adds under 1e-7), where a point deeper than the allowance from both
+    /// boundaries needs `s, s' >= 1e-5 - 3.333e-6 - 1e-8 = 6.66e-6`, a sum of 13.3e-6: none
+    /// exists, and the bands are proved through the edge, true (the faces meet on the rim
+    /// alone). [`hair_under`] has the images measured, and linked through them the bands are
+    /// proved too. A pair whose least bound leaves half the allowance is not measured.
     #[test]
     fn faces_a_hair_under_a_third_off_their_edge_are_banded_through_their_images() {
         let allowed = 1e-5;
@@ -3825,9 +3843,11 @@ mod tests {
             .unwrap_or_else(|| unreachable!())
         };
         let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
-        for n in counts {
-            assert!(matches!(at(None, n, &mut budget), Verdict::Not), "{n}");
-        }
+        assert!(
+            counts
+                .iter()
+                .any(|&n| matches!(at(None, n, &mut budget), Verdict::Proved(..)))
+        );
         let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
             .unwrap_or_else(|| unreachable!());
         assert!(via.gap < 2.0 * acc, "{}", via.gap);
