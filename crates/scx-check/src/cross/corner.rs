@@ -6402,20 +6402,28 @@ fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent
     )
 }
 
+/// The units in the last place within which a parameter found by Newton (a vertex's foot) is
+/// had: a hull no wider about one value is that value's rounding ([`encloses_no_area`]).
+const ROUNDING_ULPS: f64 = 4.0;
+
 /// Whether `hull` is degenerate within the face's box `uv`: across an axis its width is lost
-/// when added to the box's own (zero at the face's scale), or it holds no float between its
-/// sides but the one value they round out (`lo` and `hi` one step either side of it), so it
-/// encloses no area of the face. A run along an iso line is enclosed so: a cylinder's arc at
-/// `v = 0`, its box `v` in +-2e-300; a G2 band's rail-wise iso line `u = 20` along a pocket's
-/// side wall, its box `u` in `[20 - ulp, 20 + ulp]`, the enclosure of the one value 20 rounded
-/// outward (row PF5209: as a hole it cut the band's asks into a sliver that was that iso line,
-/// lying in the wall's plane, and the intersector refused it). Taken out of the asks it is not
-/// a hole, only borders on the run itself, along the shared edge where the faces meet, and the
+/// when added to the box's own (zero at the face's scale), or it is no wider than the rounding
+/// of the one value it encloses ([`ROUNDING_ULPS`] units in the last place of its larger side),
+/// so it encloses no area of the face. A run along an iso line is enclosed so: a cylinder's
+/// arc at `v = 0`, its box `v` in +-2e-300; a G2 band's rail-wise iso line `u = 20` along a
+/// pocket's side wall, its box `u` in `[20 - ulp, 20 + ulp]`, the enclosure of the one value 20
+/// rounded outward (row PF5209: as a hole it cut the band's asks into a sliver that was that
+/// iso line, lying in the wall's plane, and the intersector refused it); the same line `u = 10`
+/// along the other wall with the vertex's foot on the rail two units in the last place below
+/// 10, its box `u` in `[10 - 2 ulp, 10 + ulp]` (row PF5365: the wall's edge ends on the rail,
+/// where the foot, found by Newton, is had to its rounding). Taken out of the asks it is not a
+/// hole, only borders on the run itself, along the shared edge where the faces meet, and the
 /// intersector refuses there (`faces_cross_shared`).
 fn encloses_no_area(hull: Extent2d, uv: Extent2d) -> bool {
     let lost = |lo: f64, hi: f64, box_lo: f64, box_hi: f64| {
         let span = box_hi - box_lo;
-        span + (hi - lo) <= span || lo.next_up().next_up() >= hi
+        let ulp = |x: f64| x.abs().next_up() - x.abs();
+        span + (hi - lo) <= span || hi - lo <= ROUNDING_ULPS * ulp(lo.abs().max(hi.abs()))
     };
     lost(hull.x_min(), hull.x_max(), uv.x_min(), uv.x_max())
         || lost(hull.y_min(), hull.y_max(), uv.y_min(), uv.y_max())
@@ -8101,7 +8109,8 @@ mod tests {
     /// Row PF5209 (user case `sharp_corner_in_fillet`, pocket variant): the G2 band's run along
     /// the pocket's side wall is its iso line `u = 20` (`x = 10`), enclosed as `u` in
     /// `[20 - ulp, 20 + ulp]` in the band's box `[0, 30] x [0, 1]`: one value rounded outward,
-    /// no area, so no hole. One float more across, or the width of a few, is a hole.
+    /// no area, so no hole; so is `u = 10` with the vertex's foot two units in the last place
+    /// below it (row PF5365). Wider than four units in the last place is a hole.
     #[test]
     fn an_iso_line_run_away_from_zero_encloses_no_area() {
         let uv = Extent2d::from_bounds(-1.8225217517116475e-14, 0.0, 30.000000000000174, 1.0)
@@ -8114,7 +8123,14 @@ mod tests {
         assert_eq!((lo, hi), (19.999999999999996, 20.000000000000004));
         assert!(encloses_no_area(hull(lo, hi), uv));
         assert!(encloses_no_area(hull(20.0, 20.0_f64.next_up()), uv));
-        assert!(!encloses_no_area(hull(lo, hi.next_up()), uv));
+        // row PF5365: the other wall's line `u = 10`, the vertex's foot 2 ulp below it
+        let ten = 10.0_f64.next_down().next_down();
+        assert_eq!(ten, 9.999999999999996);
+        assert!(encloses_no_area(hull(ten, 10.0_f64.next_up()), uv));
+        // four units in the last place about 20 are its rounding; more is a hole
+        let wide = hi.next_up().next_up().next_up();
+        assert!(encloses_no_area(hull(lo, hi.next_up().next_up()), uv));
+        assert!(!encloses_no_area(hull(lo, wide), uv));
         assert!(!encloses_no_area(
             hull(19.992947048791144, 20.007052951208856),
             uv
