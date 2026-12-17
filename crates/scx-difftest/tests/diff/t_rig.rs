@@ -676,8 +676,8 @@ const ALLOWED: &[Allowed] = &[Allowed {
     row: "PF1480",
 }];
 
-/// A case whose expected refusal a ruling replaced with the volume of the body one call
-/// builds.
+/// A case whose expected refusal or volume a ruling replaced with the volume of the body one
+/// call builds.
 struct Retruth {
     case: &'static str,
     call: usize,
@@ -689,12 +689,24 @@ struct Retruth {
 /// equal sizes included, the asked rounds build `A ∩ B`. The 80 x 15 x 20 box's two end
 /// verticals at 7.51 expected a refusal naming 7.5 (past the full round); they build the box
 /// less the union of the two rounds' corner sections, 23515.857399105 (t_fillets `TRUTHS`).
-const RETRUTHED: &[Retruth] = &[Retruth {
-    case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
-    call: 3,
-    volume: 23_515.857_399_105,
-    row: "PF3326",
-}];
+///
+/// One reading per split run (row `PF5162`, the owner's one-behaviour rule 12-17): the bore's
+/// two chamfered edges are one run read at its middle, 741088.050905254 (t_fillets `TRUTHS`),
+/// where the case's 740832.7227191 reads each piece at its own middle.
+const RETRUTHED: &[Retruth] = &[
+    Retruth {
+        case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
+        call: 3,
+        volume: 23_515.857_399_105,
+        row: "PF3326",
+    },
+    Retruth {
+        case: "fillets/14283-chamfer-tangent-bore-edges",
+        call: 3,
+        volume: 741_088.050_905_254,
+        row: "PF5162",
+    },
+];
 
 /// The PF row allowing case `key` to build volume `v`, where one does.
 fn allowed(key: &str, v: f64) -> Option<&'static str> {
