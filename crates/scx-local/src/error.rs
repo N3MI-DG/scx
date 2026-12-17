@@ -845,6 +845,13 @@ impl fmt::Display for ExtendRefusal {
             Self::PickAcross(_) => {
                 "the grown face lengthens along a crease with the face beside it: pick that face's edge too"
             }
+            Self::ReEntrant(_) => {
+                "a side running on past a corner would run across a face next to it, which turns a re-entrant corner there or goes on past it"
+            }
+            Self::CrossesAtCorner(_) => {
+                "two faces grow past the corner where a side runs on free: their extensions would cross there (extend them at each other)"
+            }
+            Self::CrossesFace(_) => "the extended face would cross another face of the sheet",
         })
     }
 }
@@ -861,6 +868,8 @@ impl fmt::Display for ExtendUnsupported {
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
             Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
+            Self::TangentPastCorner(_) => "a side running on past a corner meets the face beside it tangent: that face would grow with it, past an edge between two faces",
+            Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
         })
     }
 }
