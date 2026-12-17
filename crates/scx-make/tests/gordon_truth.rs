@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Curve, Line};
-use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon};
+use scx_make::{GordonFaces, GordonFit, PatchSide, gordon};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -268,15 +268,28 @@ fn a_deck_whose_rails_run_at_different_speeds_is_proved_within_the_zone() {
     all_within(&f);
 }
 
-/// A deck whose rails run at very different speeds is refused, with the bound it reached, past
-/// the zone: never a surface that misses a curve by more than the zone.
+/// A deck whose rails run at very different speeds is refitted finer where a rail runs fast
+/// and proved within the zone, as the pin builds it (at 1e-5 and 1e-4). Before PF5278 it was
+/// refused past the zone: equal spans doubled to 64 a span left a rail past it; the refit's
+/// mesh is now split where a curve misses (the pin's `fit_direction`), up to the pin's 512
+/// spans a direction.
 #[test]
-fn a_deck_the_refit_cannot_hold_within_the_zone_is_refused_with_its_bound() {
+fn a_deck_whose_rails_run_at_very_different_speeds_is_refitted_finer_within_the_zone() {
     let (us, vs) = deck([0.0, 1.0, 30.0, 50.0], [0.0, 30.0, 45.0, 50.0]);
-    match gordon(&us, &vs, &mut PlainCx::new().cx(&doc())) {
-        Err(PatchError::Refused(PatchRefusal::PastTolerance { bound })) => {
-            assert!(bounded(bound) > zone(), "{bound:?}");
-        }
-        other => panic!("not refused past the zone: {:?}", other.map(|m| m.faces)),
+    let (s, f) = made(&us, &vs);
+    assert!(
+        matches!(f.fit, GordonFit::Refitted { points } if points > 64),
+        "{:?}",
+        f.fit
+    );
+    all_within(&f);
+    let tol = zone() + 1e-9;
+    for (u, v, want) in [
+        (0.0, 0.0, p(0.0, 0.0, 0.0)),
+        (1.0, 0.0, p(50.0, 0.0, 5.0)),
+        (0.0, 1.0, p(0.0, 10.0, 0.0)),
+        (1.0, 1.0, p(50.0, 10.0, 5.0)),
+    ] {
+        assert!(at(&s, u, v).distance(want) <= tol, "({u}, {v})");
     }
 }
