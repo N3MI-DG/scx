@@ -31,15 +31,21 @@
 //! blend's, an offset's), so every value the tests read is in the key. A surface with no
 //! record (a kind the format does not write, a value not finite) is tested without the memo.
 
-use scx_brep::Brep;
 use scx_brep::op::{Memo, Proofs, Scratch, Weigh, bits_key};
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
 use scx_record::{Record, Sink, WriteError, Writer};
-use scx_surface::{Definition, Flaw, Health, Procedural, Surface, nurbs_health, procedural_health};
+use scx_surface::{
+    Definition, Flaw, Health, Procedural, Surface, flat_corners, nurbs_health, partials_flat,
+    procedural_health,
+};
 
 use crate::error::CheckError;
 use crate::findings::Finding;
+use crate::gaps::reach_mm;
 
 /// A kept verdict.
 #[derive(Clone)]
@@ -90,13 +96,86 @@ pub(crate) fn run(
                 }
             }
         };
-        out.extend(health.flaws.into_iter().map(|flaw| Finding::SurfaceFlaw {
-            face: face.id(),
-            flaw,
-            basis: health.basis,
-        }));
+        out.extend(
+            health
+                .flaws
+                .into_iter()
+                .filter(|flaw| !(matches!(flaw, Flaw::FlatCorner { .. }) && fades_out(body, face)))
+                .map(|flaw| Finding::SurfaceFlaw {
+                    face: face.id(),
+                    flaw,
+                    basis: health.basis,
+                }),
+        );
     }
     Ok(out)
+}
+
+/// Whether every flat corner of `face`'s surface is where a sharp edge fades out into the face
+/// (row `PF5177`, Brett D61 12-17): a setback corner across an unselected sharp edge between
+/// two rounds ends the edge at its setback point `C*`, where the fill is tangent to both of
+/// the edge's faces, so its surface can have no normal there (a [`Flaw::FlatCorner`]). That
+/// point is accepted, and only that one: the corner is a vertex of the face, within its
+/// reach, with exactly three edges, the face's two and one sharp edge `E` not on the face;
+/// the face's two edges run on `E`'s two faces, one each; and the face's edges leave the
+/// vertex along `E`'s line, both the same way and `E` the other way (the face's boundary is
+/// a cusp closing onto `E`), by the flat-corner test's own angle ([`partials_flat`]). A flat
+/// corner anywhere else, or a face with any other, keeps its finding.
+fn fades_out(body: &Brep, face: Face<'_>) -> bool {
+    let corners = flat_corners(face.surface());
+    let zone = body.resolution().zone().mm();
+    !corners.is_empty()
+        && corners.iter().all(|&at| {
+            let mut ends = face.uses().flat_map(|u| u.edge().ends());
+            let near = ends.find(|&v| {
+                body.vertex(v)
+                    .is_some_and(|x| x.point().distance(at) <= reach_mm(x.accuracy(), zone))
+            });
+            near.is_some_and(|v| cusp_onto_edge(body, face.id(), v))
+        })
+}
+
+/// Whether vertex `v` of face `face` is a cusp of the face closing onto a sharp edge that
+/// ends there ([`fades_out`]).
+fn cusp_onto_edge(body: &Brep, face: FaceId, v: VertexId) -> bool {
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    let edges: Vec<Edge<'_>> = vertex.edges().collect();
+    let on_face = |e: &Edge<'_>| e.fins().any(|f| f.face == face);
+    let (mine, others): (Vec<Edge<'_>>, Vec<Edge<'_>>) = edges.into_iter().partition(on_face);
+    let ([e1, e2], [sharp]) = (mine.as_slice(), others.as_slice()) else {
+        return false;
+    };
+    // the sharp edge's two faces, each holding one of the face's two edges
+    let faces: Vec<FaceId> = sharp.fins().map(|f| f.face).collect();
+    let [f1, f2] = faces.as_slice() else {
+        return false;
+    };
+    let other = |e: &Edge<'_>| e.fins().map(|f| f.face).find(|f| *f != face);
+    let (o1, o2) = (other(e1), other(e2));
+    let paired = (o1 == Some(*f1) && o2 == Some(*f2)) || (o1 == Some(*f2) && o2 == Some(*f1));
+    if f1 == f2 || !paired {
+        return false;
+    }
+    let (Some(t1), Some(t2), Some(ts)) = (away(*e1, v), away(*e2, v), away(*sharp, v)) else {
+        return false;
+    };
+    partials_flat(t1, t2) && partials_flat(t1, ts) && t1.dot(t2) > 0.0 && t1.dot(ts) < 0.0
+}
+
+/// The unit tangent of `e` at its end `v`, pointing away from `v`; `None` for a closed edge,
+/// one with no curve or no tangent there.
+fn away(e: Edge<'_>, v: VertexId) -> Option<Vec3> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    match e.ends() {
+        [s, t] if s == t => None,
+        [s, _] if s == v => Some(curve.tangent_dir(interval.min(), Approach::Above)?.as_vec()),
+        [_, t] if t == v => Some(-curve.tangent_dir(interval.max(), Approach::Below)?.as_vec()),
+        _ => None,
+    }
 }
 
 /// A surface that takes a health test.

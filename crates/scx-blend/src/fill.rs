@@ -160,20 +160,39 @@ impl SetbackFill {
     #[must_use]
     pub fn section_join(&self, i: usize) -> Option<&OuterJoin> {
         match &self.made {
-            FillMade::Tangent(t) => t.outer.get(2 * i),
+            FillMade::Tangent(t) => t.outer.get(patch_sides(&self.hole).get(2 * i)?.start),
             FillMade::Graph(_) => None,
         }
     }
 
-    /// The n-sided patch's certificate along spring `i`'s side, against its face; none for
-    /// the graph fill.
+    /// The n-sided patch's certificates along spring `i`'s side, against its face: one, or a
+    /// crease's two halves, each against its own face ([`SpringForm::Crease`]); none for the
+    /// graph fill.
     #[must_use]
-    pub fn spring_join(&self, i: usize) -> Option<&OuterJoin> {
+    pub fn spring_join(&self, i: usize) -> Option<&[OuterJoin]> {
         match &self.made {
-            FillMade::Tangent(t) => t.outer.get(2 * i + 1),
+            FillMade::Tangent(t) => t.outer.get(patch_sides(&self.hole).get(2 * i + 1)?.clone()),
             FillMade::Graph(_) => None,
         }
     }
+}
+
+/// The n-sided patch's sides of each side of `hole` (side `2i` section `i`, side `2i + 1`
+/// spring `i`): one each, a crease's two halves ([`spring_sides`]).
+fn patch_sides(hole: &SetbackHole) -> Vec<core::ops::Range<usize>> {
+    let mut out = Vec::with_capacity(2 * hole.springs.len());
+    let mut at = 0;
+    for spring in &hole.springs {
+        out.push(at..at + 1);
+        let n = if matches!(spring.form, SpringForm::Crease { .. }) {
+            2
+        } else {
+            1
+        };
+        out.push(at + 1..at + 1 + n);
+        at += 1 + n;
+    }
+    out
 }
 
 /// Why [`setback_fill`] gives no fill.
@@ -427,9 +446,10 @@ pub fn setback_fill(
     for (section, spring) in hole.sections.iter().zip(&hole.springs) {
         sides.push(PatchSide::new(section.curve.clone(), section.over));
         neighbours.push(section_neighbour(section)?);
-        let (side, neighbour) = spring_side(body, spring)?;
-        sides.push(side);
-        neighbours.push(neighbour);
+        for (side, neighbour) in spring_sides(body, spring)? {
+            sides.push(side);
+            neighbours.push(neighbour);
+        }
     }
     let doc = Document::with_resolution(body.resolution());
     let made = PlainCx::metered(budget, &doc, stop, |cx| {
@@ -655,9 +675,9 @@ pub(crate) struct CornerFill {
     /// Its faces; one without an edge on the hole has the normal side of the faces before it.
     pub faces: Vec<FaceId>,
     /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`) its edges in
-    /// the sheet, in the loop's order.
+    /// the sheet, in the loop's order (a crease's two halves' together).
     pub rims: Vec<Vec<EdgeId>>,
-    /// For each side, the proved bound of its edges' distance from the hole's curve; none where
+    /// For each side of the patch (a crease's two halves two), the proved bound of its edges' distance from the hole's curve; none where
     /// the fill has its own springs.
     pub sides: Vec<SpanBound>,
 }
@@ -673,10 +693,21 @@ impl From<SetbackFill> for CornerFill {
                 sides: Vec::new(),
             },
             FillMade::Tangent(t) => Self {
+                // each side of the hole's edges, a crease's two halves' together
+                rims: patch_sides(&f.hole)
+                    .into_iter()
+                    .map(|k| {
+                        t.outer
+                            .get(k)
+                            .unwrap_or_default()
+                            .iter()
+                            .flat_map(|j| j.edges)
+                            .collect()
+                    })
+                    .collect(),
                 hole: f.hole,
                 sheet: f.sheet,
                 faces: t.fill.faces,
-                rims: t.outer.iter().map(|j| j.edges.to_vec()).collect(),
                 sides: t.fill.sides,
             },
         }
@@ -1522,18 +1553,52 @@ pub(crate) const fn defect(why: &'static str) -> FillError {
     FillError::Patch(PatchError::Defect { why })
 }
 
-/// A spring's side of the fill and what lies across it: its face's plane; across a turn's
-/// sharp edge ([`SpringForm::Crease`], row `BL14f`) its own creased curve, and the mitre
-/// plane, so the fill's cross direction at the crease lies between the two faces (G0 there).
+/// A spring's sides of the fill, each with what lies across it ([`spring_side`]); across a
+/// sharp edge between two rounds ([`SpringForm::Crease`], rows `BL14f`, `PF5177`) its two
+/// halves, each the parabola on its own face with that face's plane across it, meeting in a
+/// cusp at the edge's cut: the fill is tangent to each face up to the cut, where the sharp
+/// edge ends.
+pub(crate) fn spring_sides(
+    body: &Brep,
+    spring: &Spring,
+) -> Result<Vec<(PatchSide, Neighbour)>, FillError> {
+    let SpringForm::Crease {
+        inner: [a, b], at, ..
+    } = spring.form
+    else {
+        return Ok(vec![spring_side(body, spring)?]);
+    };
+    let [p, q] = spring.ends;
+    let half = |controls: [Point3; 3], face: FaceId| -> Result<_, FillError> {
+        let curve = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+                .map_err(|_| defect("a crease half's knots"))?,
+            controls.iter().map(|x| x.to_array()).collect(),
+            None,
+        )
+        .map_err(|_| defect("a crease half's curve"))?;
+        let over = Extent1d::new(0.0, 1.0).ok_or(defect("a crease half's interval"))?;
+        Ok((
+            PatchSide::new(Curve::Nurbs(Arc::new(curve)), over),
+            Neighbour::Plane {
+                normal: plane_normal(body, face)?,
+            },
+        ))
+    };
+    Ok(vec![
+        half([p, a, at], spring.faces[0])?,
+        half([at, b, q], spring.faces[1])?,
+    ])
+}
+
+/// A spring's side of the fill and what lies across it: its face's plane (a crease, two
+/// sides, is [`spring_sides`]').
 pub(crate) fn spring_side(
     body: &Brep,
     spring: &Spring,
 ) -> Result<(PatchSide, Neighbour), FillError> {
     match spring.form {
-        SpringForm::Crease { normal, .. } => Ok((
-            PatchSide::new(spring.curve.clone(), spring.over),
-            Neighbour::Plane { normal },
-        )),
+        SpringForm::Crease { .. } => Err(defect("a crease spring is two sides")),
         // on a curved face (#2343): the face itself, which the side runs on any way
         SpringForm::Curved { face } => Ok((
             PatchSide::new(spring.curve.clone(), spring.over),

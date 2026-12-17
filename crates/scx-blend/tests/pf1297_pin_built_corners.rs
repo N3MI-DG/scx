@@ -414,8 +414,8 @@ fn three_chamfers_at_a_skew_apex_build_the_half_space_polytope() {
     skew_pyramid_chamfers(&[(0, 1.0), (1, 1.3), (2, 0.8)], 251.398_961_099_075);
 }
 
-/// The same three edges rounded by 1: the setback vertex blend fills the corner, its hole
-/// creased across the sharp edge (as a turn's). The pin builds it (12 faces) with its own
+/// The same three edges rounded by 1: the setback vertex blend fills the corner, the sharp
+/// edge fading out into it (as at a turn). The pin builds it (12 faces) with its own
 /// three-sided patch where the rails cross, no setback: a fill either way, not the rolling
 /// ball, so the volumes differ by the fills' shapes.
 #[test]
@@ -427,8 +427,9 @@ fn three_of_four_rounds_at_an_octahedron_vertex_take_the_setback_fill() {
         edge(&body, v[4], v[2]),
     ];
     let out = filled(&body, &[round(three, 1.0)]);
-    // 8 planes, 3 rounds and the fill's 6 pieces (the pin: 8, 3 and 1)
-    assert_eq!(out.faces().count(), 17);
+    // 8 planes, 3 rounds and the fill's 7 pieces, the crease spring two sides (row
+    // `PF5177`; the pin: 8, 3 and 1)
+    assert_eq!(out.faces().count(), 18);
     let (v, pin) = (vol(&out), 1_329.489_350_370_805);
     assert!(
         (v - pin).abs() < FILLS_APART * pin,
@@ -458,8 +459,8 @@ fn three_of_four_rounds_at_a_skew_apex_take_the_setback_fill() {
     let body = solid(&c, &rings);
     let three = (0..3).map(|i| edge(&body, c[4], c[i])).collect();
     let out = filled(&body, &[round(three, 1.0)]);
-    // 5 planes, 3 rounds and the fill's 6 pieces
-    assert_eq!(out.faces().count(), 14);
+    // 5 planes, 3 rounds and the fill's 7 pieces
+    assert_eq!(out.faces().count(), 15);
     // no truth for a fill: below the pyramid (800/3) and above it less the three rounds'
     // whole wedges (measured 262.607373436018)
     let v = vol(&out);
