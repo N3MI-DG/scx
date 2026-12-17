@@ -493,6 +493,16 @@ fn root_near(
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
+    // row PF5145: a chamfer held from the edge reads its held distances at each iterate
+    // ([`held_at`]), so a step lags their change and the next can be the longer on the way in:
+    // its Newton settles at its residual, as the pin's plane solve iterates (row `PF3837`),
+    // not at the first step that does not shrink (a knot 1.3e-3 short of the root on the
+    // leaning wall's run on past its end)
+    let settle = if matches!(size, Size::Chords(_)) {
+        Settle::Residual
+    } else {
+        settle
+    };
     let mut no_foot = None;
     let mut no_section = None;
     let Ok(root) = newton_until(start, settle, |x| {
