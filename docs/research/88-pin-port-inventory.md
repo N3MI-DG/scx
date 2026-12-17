@@ -135375,3 +135375,27 @@ curve on the wall and the upright in one call at r just under 2. The pin builds 
   approximation over the ball).
 - sampled: none new (the seam ball and its crossing are proved; the run is sampled only where its
   trace is). retries: none. slow-downs: none known (one station solve per seam-ball joint).
+
+### PF5169 / PF5162 as built (12-06, area-chain-wedge-8): a rail within the tolerance of its own edge is on its face
+
+The tangent bore case `14283-chamfer-tangent-bore-edges#3`, read at its run's middle (PF5162), refused under both
+modes: under Prove the march along edge 17 stalled at t 87.0897, under Sample the run landed `BL16 blend_overflow`
+(`Overflow::Unsettled`, `NoCrossing { edge 17, face 7 }`). One cause behind both: rail 1 of edge 17, on the torus, was
+read leaving its face at t 86.9257, 0.21 short of the tangent tip. Its foot there was 1.9e-9 from edge 17 itself (the
+tolerance is 5e-6) and 0.21 from every other boundary edge of the face: toward a tangent end the chamfer's width
+closes to second order, its rails run within the tolerance of the blended edge, and the point-in-face test read the
+foot across that edge by rounding alone. The grazing rule (`Tracer::held_on_face`, rows MR1j, SD238, PF2434) held such
+a foot only near the face's other edges, so the rail was taken off the face; with one rail out the certified march
+went on alone and stalled, and the leave found no crossing to settle (there is none).
+
+Fix: `held_by` reads every boundary edge of the face, the blended edge included. The pin classifies the rail's
+curve against the face with its tolerance (`split_fillet_geom_in` over the curve classification) and keeps a point
+ON the boundary, so this is the pin's behaviour; a foot proved off across the blended edge past the tolerance is still
+an exit. With both rails on, the certified march closes at the tip in both modes: Prove 741088.050904941, Sample
+741088.050899288, truth 741088.050905254 (t_fillets TRUTHS).
+
+PF5169's sampled march toward the vanishing end (the VanishingEndMarch fork, Owed 18, chain-wedge-7's unfinished
+commit 5670c1cf12) is not needed: its stall was this spurious exit, and it is dropped from the branch (Owed 18 unused).
+
+Test: `chamfer_angle::a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds` (block bored r 25,
+cut by the tangent torus 50/25, the arch chamfered 1: builds a valid solid, takes a positive volume under length x d^2).

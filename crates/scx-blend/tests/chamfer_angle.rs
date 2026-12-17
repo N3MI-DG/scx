@@ -523,6 +523,73 @@ fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
     }
 }
 
+/// Row `PF5169` (the corpus case `14283-chamfer-tangent-bore-edges`, the pin's #20026): a
+/// block `[-50, 50]^2 x [0, 100]` bored by the cylinder of radius 25 about z and cut by the
+/// torus of radii 50 and 25 about the line through (-50, 0, 0) along y, whose tube is tangent
+/// to the bore along the circle of radius 25 in z = 0. The bore and the torus meet in the arch
+/// `x = -z^2 / 200` (to first order) from (0, -25, 0) to (0, 25, 0), the faces turning tangent
+/// at both ends. Chamfered 1, the chamfer's width closes to second order toward each end and
+/// its rails run within the tolerance of the arch there: a foot read off its face across the
+/// arch by rounding alone is still on it, as the pin classifies such a rail point on the
+/// boundary. The chamfer builds a valid solid; what it takes is positive and less than the
+/// arch's length times `d^2` (its section is a triangle of legs at most `d`, area under
+/// `d^2 / 2`), the arch shorter than `25 pi + 2 (25 sqrt 2 + 25)` (each half under the
+/// quarter circle of the bore plus the arch's height, `25 sqrt 2` at (-25, 0, 50 sqrt 2), and
+/// 25 more). The exact volume, from quadrature, is the corpus case's truth in the difftest
+/// (`TRUTHS`).
+#[test]
+fn a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds() {
+    let doc = Document::default();
+    let block = scx_make::block(
+        &at(-50.0, -50.0, 0.0),
+        [mm(100.0), mm(100.0), mm(100.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let bore = cylinder(
+        &at(0.0, 0.0, -10.0),
+        mm(25.0),
+        mm(120.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let about_y = Frame::new(
+        Point3::new(-50.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ring = scx_make::torus(&about_y, mm(50.0), mm(25.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let body = op(
+        &op(&block, &bore, BooleanOp::Subtract),
+        &ring,
+        BooleanOp::Subtract,
+    );
+    let before = vol(&body);
+    // the arch's edges: on the bore, x <= 0, rising off the floor
+    let arch: Vec<EdgeId> = edges(&body, |q| {
+        ((q.x * q.x + q.y * q.y).sqrt() - 25.0).abs() < 1e-6 && q.x < 1e-6 && q.z > -1e-6
+    })
+    .into_iter()
+    .filter(|e| {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(*e).map(scx_brep::Edge::shape)
+        else {
+            return false;
+        };
+        curve.point(0.5 * (interval.min() + interval.max())).z > 1.0
+    })
+    .collect();
+    assert!(!arch.is_empty());
+    let d = 1.0;
+    let taken = before - vol(&built(&body, &equal(arch, d)));
+    let length = 25.0 * PI + 2.0 * (25.0 * 2f64.sqrt() + 25.0);
+    assert!(taken > 0.0 && taken < length * d * d, "{taken}");
+}
+
 /// The volume and area of a ball of radius 5 about the origin with a bore of radius 2 along z,
 /// its upper rim `E = (2, sqrt 21)` chamfered `on_ball` on the ball and `down_bore` down the
 /// bore, each the straight line from the edge to its foot in the plane through the axis (the
