@@ -2494,3 +2494,72 @@ fn taper_follows_the_room_along_the_edge() {
     let want = 6000.0 - removed16;
     assert!((v - want).abs() < 1e-6 * want, "{v} vs {want}");
 }
+
+/// SolidCraft's `fillet_fit_taper_closes_to_a_point` (row PF5420), its constant rounds: the
+/// wedge (top narrowing from 20 to a point along 40, 15 high) against its wall (the slant
+/// side carried from 15 below to 30 above), its top front edge rounded. The top's rail runs
+/// into the wall and the top closes to a point where the wall's foot meets the edge, so the
+/// round is built by the into-wall rule: the round on the part without the wall above the
+/// top, cut off by the wall carried on down through it. At `x` the section takes off the
+/// corner region outside the ball's circle, as far as `s = min(c, w)` from the front, `w = 20
+/// (1 - x / 40)` the top's width: `r s - (F(c) - F(c - s))`, `F(v) = (v sqrt(r^2 - v^2) + r^2
+/// asin(v / r)) / 2`, `c` the circle's centre from the front. Up to 15 (the front's height)
+/// the ball keeps both faces, `c = r`, and the result is the free wedge's round plus the
+/// wall: the pin's 40929.5573684677 (r 12) and 40392.1458676443 (r 15). Past 15 the pin
+/// refuses (`unsupported`, a blend past its faces on the body's boundary); scx rounds the
+/// part without the wall as it rounds a 15 high slab past its front, the circle through the
+/// front's foot, `c = sqrt(r^2 - (r - 15)^2)` (that law against the pin's cliff overflow
+/// for a slab is its own row).
+#[test]
+fn a_wedge_against_its_wall_is_rounded_into_the_wall() {
+    let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
+    let wall = prism(
+        &[[40.0, 0.0], [0.0, 20.0], [0.0, 30.0], [40.0, 30.0]],
+        -15.0,
+        30.0,
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let walled = boolean(&wedge, &wall, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let e = edge_at(&walled, Point3::new(20.0, 0.0, 15.0));
+    let removed = |r: f64| {
+        let c = if r <= 15.0 {
+            r
+        } else {
+            (r * r - (r - 15.0) * (r - 15.0)).sqrt()
+        };
+        let f = |v: f64| {
+            0.5 * (v * (r * r - v * v).max(0.0).sqrt()
+                + r * r * fmath::asin((v / r).clamp(-1.0, 1.0)))
+        };
+        let section = |w: f64| {
+            let s = c.min(w);
+            r * s - (f(c) - f(c - s))
+        };
+        let n = 200_000;
+        (0..n)
+            .map(|i| section(20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
+            .sum::<f64>()
+            * 40.0
+            / f64::from(n)
+    };
+    for r in [12.0, 15.0, 16.0] {
+        let got = run(&walled, &[edge_ask(e, Size::Radius(mm(r)))])
+            .unwrap_or_else(|e| panic!("r {r}: {e}"));
+        let out = solid(got.done.body);
+        let v = volume(
+            &out,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let want = 42000.0 - removed(r);
+        assert!((v - want).abs() < 1e-6 * want, "r {r}: {v} vs {want}");
+    }
+}
