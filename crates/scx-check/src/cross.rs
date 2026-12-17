@@ -2249,6 +2249,45 @@ fn pair<'n, 'b: 'n>(
                 })
                 .collect();
         }
+        // A face vanishing at a vertex the pair shares, beside one of its supports (module
+        // doc of `corner`, "A face vanishing at the vertex", row PF5286): its run from the
+        // vertex proved within the allowance of its supports on its own net
+        // (`corner::vanishing_run`) is the faces' touch there, recorded, and taken out of
+        // every ask on that face, so the intersector does not meet the faces lying one within
+        // the allowance there.
+        // perf: a few control-point hulls of the net per piece of the run, only for a pair
+        // with a face vanishing at a shared vertex.
+        if !refused_at_once {
+            for (k, (f, g, s)) in [(a, b, sa), (b, a, sb)].into_iter().enumerate() {
+                for (vertex, hole) in corner::vanishing_run(body, f, g, s, allowed) {
+                    let touch = VanishingTouch {
+                        a: ia,
+                        b: ib,
+                        vertex,
+                    };
+                    // recorded only where the run takes something out of an ask
+                    let cuts = asked.iter().any(|&(x, y)| {
+                        let cut = if k == 0 { x } else { y };
+                        corner::less(cut, hole) != [cut]
+                    });
+                    if !cuts {
+                        continue;
+                    }
+                    if !out.touches.contains(&touch) {
+                        out.touches.push(touch);
+                    }
+                    asked = asked
+                        .iter()
+                        .flat_map(|&(x, y)| {
+                            let (cut, kept) = if k == 0 { (x, y) } else { (y, x) };
+                            corner::less(cut, hole)
+                                .into_iter()
+                                .map(move |c| if k == 0 { (c, kept) } else { (kept, c) })
+                        })
+                        .collect();
+                }
+            }
+        }
         // An ask whose two boxes lie apart by more than the coincidence is not asked (module
         // doc, "Asks apart"): decided from the boxes before the intersector is called, and
         // never for a procedural surface asked as itself, which is refused at its first ask.
