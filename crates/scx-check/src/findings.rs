@@ -896,11 +896,11 @@ pub struct Spent {
     pub work: u64,
 }
 
-/// A shared region two faces' intersector gave beside a vertex where one of them vanishes,
-/// read as the faces' touch there and not as one surface (`cross` module doc, "A face
-/// vanishing at the vertex", row `PF2606`): every point of it lies within the vanishing
-/// blend's run `sqrt(2 rho allowed)` of the vertex, where that blend lies within the
-/// allowance of its supports by its own radius. Listed so a reader sees the reading was taken.
+/// The faces' touch beside a vertex where one of them vanishes, read as a touch and not as
+/// one surface (`cross` module doc, "A face vanishing at the vertex", rows `PF2606`,
+/// `PF5286`): the vanishing blend's run from the vertex, every point of it proved within the
+/// allowance of one of its supports on its own net, taken out of the pair's asks. Listed so
+/// a reader sees the reading was taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VanishingTouch {

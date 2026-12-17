@@ -2259,7 +2259,7 @@ fn pair<'n, 'b: 'n>(
         // with a face vanishing at a shared vertex.
         if !refused_at_once {
             for (k, (f, g, s)) in [(a, b, sa), (b, a, sb)].into_iter().enumerate() {
-                for (vertex, hole) in corner::vanishing_run(body, f, g, s, allowed) {
+                for (vertex, hole) in corner::vanishing_run(body, f, g, s, allowed, budget, stop) {
                     let touch = VanishingTouch {
                         a: ia,
                         b: ib,
@@ -2358,26 +2358,7 @@ fn pair<'n, 'b: 'n>(
             match asked {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
-                Ok(mut t) => {
-                    // A shared region beside a vertex where one face vanishes, every point of
-                    // it within that run's reach, is the faces' touch there, not one surface
-                    // (module doc, "A face vanishing at the vertex", row PF2606).
-                    if !t.coincident.is_empty()
-                        && let Some(vertex) =
-                            corner::vanishing_touch(body, [a, b], [sa, sb], [&ea, &eb], allowed)
-                    {
-                        t.coincident.clear();
-                        let touch = VanishingTouch {
-                            a: ia,
-                            b: ib,
-                            vertex,
-                        };
-                        if !out.touches.contains(&touch) {
-                            out.touches.push(touch);
-                        }
-                    }
-                    all.push(widened(t, pad_a + pad_b));
-                }
+                Ok(t) => all.push(widened(t, pad_a + pad_b)),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
                     out.undecided.push(open(Why::Exhausted));

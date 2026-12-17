@@ -78,23 +78,17 @@
 //! `sqrt(2 rho allowed)` of a foot an arc of radius `rho` tangent there stays within the
 //! allowance of the tangent plane, so the band is graded to there and the asks left near `V`
 //! meet faces that part by about the allowance. Sizing only: nothing is proved from it.
-//! One reading is taken from it (row `PF2606`, ruled 12-10): a region the intersector gives
-//! as shared by the vanishing face and a support, for an ask either of whose boxes has its
-//! certified image within that reach of `V` ([`vanishing_touch`]), is the faces' touch at
-//! `V`, not one surface, and is listed ([`crate::VanishingTouch`]). Within the reach the
-//! blend lies within the allowance of its supports by its own radius, so the intersector
-//! finds them one there wherever the asks fall (the elbow's half round against its tube,
-//! where a band falling short of `V` leaves a strip `9.6e-5` long asked); read as one
-//! surface, the tube's edge leaving `V` was scored against the round and held at the
-//! allowance by the vertex's gap. A region any of whose asks reaches past every such run is
-//! one surface, as before.
-//! Before anything is asked (row `PF5286`), the vanishing face's run from `V` is read on
-//! its own net ([`vanishing_run`]): the pieces whose control-point hulls lie within the
-//! allowance of one of its supports (a plane or a cylinder) are proved within it, so the run
-//! they make from `V` is the faces' touch, recorded, and cut out of every ask on that face.
-//! With the blend's exact end derivative (PF5223) a round hugs its tubes far past
-//! `sqrt(2 rho allowed)` (about 0.06 mm on the elbow), and the asks over the whole faces
-//! met that stretch and were refused `Unresolved`.
+//! The faces' touch at `V` is one reading (row `PF5286`, which replaced row `PF2606`'s
+//! reading of a region the intersector gave as shared within that reach): before anything
+//! is asked, the vanishing face's run from `V` is read on its own net ([`vanishing_run`]):
+//! the pieces whose control-point hulls are proved within the allowance of one of its
+//! supports (a plane, a cylinder, a sphere or a NURBS surface, [`support_distance`]) make a
+//! run from `V` that is the faces' touch, listed ([`crate::VanishingTouch`]) and cut out of
+//! every ask on that face, so the intersector never meets the faces lying one within the
+//! allowance there. With the blend's exact end derivative (PF5223) a round hugs its tubes
+//! far past `sqrt(2 rho allowed)` (about 0.06 mm on the elbow), and a chamfer of a loft's
+//! crease whose faces turn tangent at its top hugs them about 0.3 mm (`chamfer_loft_seam`);
+//! the asks over the whole faces met that stretch and were refused `Unresolved`.
 //!
 //! **A face collapsed to the vertex** (row `PF2382`, Reader A; its adversarial review of
 //! 12-09). A NURBS patch with a side collapsed to `V` (a
@@ -5140,57 +5134,6 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
     (r.is_finite() && r > 0.0).then_some(r)
 }
 
-/// The vertex at which a shared region the intersector gave for the asked boxes `boxes` of
-/// `faces` (read as `surfaces`) is the faces' touch, not one surface (module doc, "A face
-/// vanishing at the vertex", row `PF2606`): a vertex both faces use where one of them is
-/// proved to vanish ([`vanishes_at`], a constant-radius blend, [`vanishing_reach`]), and the
-/// certified image of either asked box lies within that run's reach `sqrt(2 rho allowed)` of
-/// it. A region of both faces lies in both boxes, so the whole of it is in that ball, where
-/// the vanishing blend lies within the allowance of its supports by its own radius: the
-/// contact PF2295 sizes, not a region where the faces are one. `None` otherwise: a region
-/// any of whose box reaches past every such run is read as one surface, as before.
-pub(super) fn vanishing_touch(
-    body: &Brep,
-    faces: [Face<'_>; 2],
-    surfaces: [&Surface; 2],
-    boxes: [&Extent2d; 2],
-    allowed: f64,
-) -> Option<VertexId> {
-    let [a, b] = faces;
-    let theirs: Vec<VertexId> = b
-        .loops()
-        .flat_map(|l| l.uses().map(|u| u.start().id()).collect::<Vec<_>>())
-        .collect();
-    let mut seen = Vec::new();
-    for l in a.loops() {
-        for u in l.uses() {
-            let v = u.start().id();
-            if seen.contains(&v) || !theirs.contains(&v) {
-                continue;
-            }
-            seen.push(v);
-            let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
-                continue;
-            };
-            let Some(r) = faces
-                .iter()
-                .filter_map(|&f| vanishing_reach(f, v, allowed))
-                .reduce(f64::max)
-            else {
-                continue;
-            };
-            if surfaces
-                .iter()
-                .zip(boxes)
-                .any(|(s, bx)| within(s, *bx, at, r))
-            {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
 /// Whether face `g` is one of the supports of face `f` at `vertex`: it uses an edge of `f`'s
 /// that ends at `vertex` and is not a point (the contact edges `f`'s loop passes the vertex
 /// along, [`vanishes_at`]).
@@ -5228,6 +5171,8 @@ pub(super) fn vanishing_run(
     g: Face<'_>,
     s: &Surface,
     allowed: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Vec<(VertexId, Extent2d)> {
     let mut out = Vec::new();
     let Surface::Procedural(p) = f.surface() else {
@@ -5266,7 +5211,7 @@ pub(super) fn vanishing_run(
             } else {
                 (d.x_max(), -1.0)
             };
-            let proved = |a: f64, b: f64| {
+            let mut proved = |a: f64, b: f64| {
                 let (lo, hi) = (a.min(b), a.max(b));
                 (0..RUN_ACROSS).all(|j| {
                     let y0 =
@@ -5280,9 +5225,9 @@ pub(super) fn vanishing_run(
                     let Some(hull) = piece_hull(net, (lo, hi), (y0, y1)) else {
                         return false;
                     };
-                    [s0, s1]
-                        .iter()
-                        .any(|sup| support_distance(sup, &hull).is_some_and(|x| x <= allowed))
+                    [s0, s1].iter().any(|sup| {
+                        support_distance(sup, &hull, budget, stop).is_some_and(|x| x <= allowed)
+                    })
                 })
             };
             let length = d.x_max() - d.x_min();
@@ -5354,7 +5299,12 @@ fn piece_hull(
 /// larger of `max r - R` (`r` is convex: its largest over the hull is at a control point)
 /// and `R - min (P - o) . e` (`r >= (P - o) . e` for the unit `e` square to the axis toward
 /// the hull's first point, a linear bound). `None` for every other kind of support.
-fn support_distance(s: &Surface, hull: &scx_nurbs_surface::hull::Hull) -> Option<f64> {
+fn support_distance(
+    s: &Surface,
+    hull: &scx_nurbs_surface::hull::Hull,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
     let pts = hull.points();
     let first = pts.first()?;
     match s {
@@ -5403,8 +5353,233 @@ fn support_distance(s: &Surface, hull: &scx_nurbs_surface::hull::Hull) -> Option
                 .max((Ivl::from(r) - Ivl::from(least)).hi);
             out.is_finite().then_some(out)
         }
+        Surface::Sphere(sp) => {
+            // `|P - c|` is convex (its largest over the hull is at a control point) and at
+            // least `(P - c) . e` for the unit `e` toward the hull's first point (linear)
+            let c = sp.frame().origin();
+            let r = sp.radius().mm();
+            let from = |q: &[Ivl; 3]| {
+                [
+                    q[0] - Ivl::from(c.x),
+                    q[1] - Ivl::from(c.y),
+                    q[2] - Ivl::from(c.z),
+                ]
+            };
+            let e0 = from(first);
+            let e = Vec3::new(e0[0].mid(), e0[1].mid(), e0[2].mid())
+                .normalized()?
+                .as_vec();
+            let mut far: f64 = 0.0;
+            let mut least = f64::INFINITY;
+            for q in pts {
+                let w = from(q);
+                far = far.max((w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().hi);
+                let x = w[0] * Ivl::from(e.x) + w[1] * Ivl::from(e.y) + w[2] * Ivl::from(e.z);
+                least = least.min(x.lo);
+            }
+            let out = (Ivl::from(far) - Ivl::from(r))
+                .hi
+                .max((Ivl::from(r) - Ivl::from(least)).hi);
+            out.is_finite().then_some(out)
+        }
+        Surface::Nurbs(n) => nurbs_support_distance(s, n, hull, budget, stop),
         _ => None,
     }
+}
+
+/// An upper bound on the distance from every point of the convex hull of `hull`'s control
+/// points to the NURBS support `n` (`s`), proved over a box `B` of its parameters (row
+/// `PF5286`); `None` where it is not proved.
+///
+/// `B` holds the feet of the hull's points (found by Newton, [`Surface::point_near`]: any
+/// box will do, nothing is proved from the feet), widened each way by the hull's reach and
+/// kept in the support's domain. With `d` the axis of a cone proved to hold every normal
+/// of the support over `B` ([`Surface::normal_cone_over`], below a quarter turn), the
+/// projection along `d` onto a plane square to it has no fold over `B`, so the boundary of
+/// the shadow of `S(B)` lies in the shadow of `S(dB)` (the open mapping theorem). Each of
+/// `B`'s four sides is a curve whose Bézier control points (the side's row of each patch on
+/// it, [`scx_nurbs_surface::hull::Hulls::of_net_over`]) lie past a line of the plane that
+/// the hull and one certified point of the support (a patch's corner, `S(w)` at the centre's
+/// foot) lie before; so the shadow of the convex hull of those, which is connected and holds
+/// a point of the shadow of `S(B)`, meets no point of its boundary, and lies in it. Each
+/// point `P` of the hull is then over a point `X` of `S(B)`, and `|P - X|` is the difference
+/// of their heights along `d`: at most the larger of `max h(P) - min h(S(B))` and
+/// `max h(S(B)) - min h(P)`, all read from control points (linear, the patches' hulls). A
+/// support whose side within `B` is the domain's edge is read the same way, so a piece over
+/// the support's edge (beside a crease the blend narrows into) is proved only where its
+/// shadow stays within the edge's.
+fn nurbs_support_distance(
+    s: &Surface,
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    hull: &scx_nurbs_surface::hull::Hull,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
+    use scx_nurbs_surface::hull::Hulls;
+    let pts = hull.points();
+    let dom = n.domain();
+    let mid = |q: &[Ivl; 3]| Point3::new(q[0].mid(), q[1].mid(), q[2].mid());
+    // the feet, the reach of the hull and the box `B` (choices: nothing is proved from them)
+    let mut start = Point2::new(
+        0.5 * (dom.x_min() + dom.x_max()),
+        0.5 * (dom.y_min() + dom.y_max()),
+    );
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let mut centre = Vec3::new(0.0, 0.0, 0.0);
+    for q in pts {
+        let m = mid(q);
+        centre += m.to_vec();
+        let w = s.point_near(m, start, budget, stop).ok()??;
+        start = w;
+        lo = [lo[0].min(w.x), lo[1].min(w.y)];
+        hi = [hi[0].max(w.x), hi[1].max(w.y)];
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let centre = Point3::new(0.0, 0.0, 0.0) + centre / pts.len() as f64;
+    let foot = s.point_near(centre, start, budget, stop).ok()??;
+    let reach = pts
+        .iter()
+        .map(|q| mid(q).distance(centre))
+        .fold(0.0, f64::max);
+    let speed = |dir: Vec3| {
+        let h = 1e-6 * (dom.x_max() - dom.x_min()).max(dom.y_max() - dom.y_min());
+        let a = s.point(foot);
+        let b = s.point(Point2::new(foot.x + h * dir.x, foot.y + h * dir.y));
+        b.distance(a) / h
+    };
+    let (su, sv) = (
+        speed(Vec3::new(1.0, 0.0, 0.0)),
+        speed(Vec3::new(0.0, 1.0, 0.0)),
+    );
+    if !(su > 0.0 && sv > 0.0 && reach.is_finite()) {
+        return None;
+    }
+    let b = Extent2d::from_bounds(
+        (lo[0].min(foot.x) - reach / su).max(dom.x_min()),
+        (lo[1].min(foot.y) - reach / sv).max(dom.y_min()),
+        (hi[0].max(foot.x) + reach / su).min(dom.x_max()),
+        (hi[1].max(foot.y) + reach / sv).min(dom.y_max()),
+    )?;
+    let (axis, _) = s.normal_cone_over(b)?;
+    let d = axis.normalized()?.as_vec();
+    let di = [Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)];
+    let o = centre;
+    let rel = |q: &[Ivl; 3]| {
+        [
+            q[0] - Ivl::from(o.x),
+            q[1] - Ivl::from(o.y),
+            q[2] - Ivl::from(o.z),
+        ]
+    };
+    let dot = |a: [Ivl; 3], e: [Ivl; 3]| a[0] * e[0] + a[1] * e[1] + a[2] * e[2];
+    let dd = dot(di, di);
+    // a coordinate of the plane along `e`: of the point's projection along `d`, exactly
+    let across = |q: &[Ivl; 3], e: Vec3| {
+        let ei = [Ivl::from(e.x), Ivl::from(e.y), Ivl::from(e.z)];
+        let r = rel(q);
+        dot(r, ei) - dot(ei, di) / dd * dot(r, di)
+    };
+    let cells = Hulls::of_net_over(n, &b, 0.0)?;
+    let (p, qd) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let mut support = Vec::new();
+    let mut k = 0;
+    while let Some(c) = cells.get(k) {
+        support.push(c);
+        k += 1;
+    }
+    // one certified point of the support near the centre's foot: a patch's corner
+    let at = Extent2d::from_bounds(
+        foot.x,
+        foot.y,
+        (foot.x + 1e-9 * (b.x_max() - b.x_min())).min(b.x_max()),
+        (foot.y + 1e-9 * (b.y_max() - b.y_min())).min(b.y_max()),
+    )?;
+    let witness = Hulls::of_net_over(n, &at, 0.0)?;
+    let seen = witness.get(0)?.points().first().copied()?;
+    // the four sides (u low, u high, v low, v high) and the rows of the patches on them
+    let ends = support.iter().fold(
+        [
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |m, c| {
+            let r = c.uv();
+            [
+                m[0].min(r.x_min()),
+                m[1].max(r.x_max()),
+                m[2].min(r.y_min()),
+                m[3].max(r.y_max()),
+            ]
+        },
+    );
+    for side in 0..4 {
+        let mut row: Vec<[Ivl; 3]> = Vec::new();
+        for c in &support {
+            let r = c.uv();
+            let on = match side {
+                0 => r.x_min() == ends[0],
+                1 => r.x_max() == ends[1],
+                2 => r.y_min() == ends[2],
+                _ => r.y_max() == ends[3],
+            };
+            if !on {
+                continue;
+            }
+            let cp = c.points();
+            let idx: Vec<usize> = match side {
+                0 => (0..=qd).collect(),
+                1 => (0..=qd).map(|j| p * (qd + 1) + j).collect(),
+                2 => (0..=p).map(|i| i * (qd + 1)).collect(),
+                _ => (0..=p).map(|i| i * (qd + 1) + qd).collect(),
+            };
+            row.extend(idx.iter().filter_map(|&i| cp.get(i).copied()));
+        }
+        let (Some(f), Some(l)) = (row.first(), row.last()) else {
+            return None;
+        };
+        // `e`, square to `d` and to the side's chord, toward the side
+        let t = mid(l) - mid(f);
+        let e0 = d.cross(t);
+        let e = e0.normalized()?.as_vec();
+        let side_mid = mid(f) + t * 0.5;
+        let e = if (side_mid - o).dot(e) >= 0.0 { e } else { -e };
+        let near = row
+            .iter()
+            .map(|q| across(q, e).lo)
+            .fold(f64::INFINITY, f64::min);
+        let far = pts
+            .iter()
+            .chain(core::iter::once(&seen))
+            .map(|q| across(q, e).hi)
+            .fold(f64::NEG_INFINITY, f64::max);
+        // not proved where the side does not lie past the hull (NaN included)
+        if far.partial_cmp(&near) != Some(core::cmp::Ordering::Less) {
+            return None;
+        }
+    }
+    // heights along `d`, divided by `|d|` (rounded down)
+    let height = |q: &[Ivl; 3]| dot(rel(q), di);
+    let (mut flo, mut fhi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for q in pts {
+        let h = height(q);
+        flo = flo.min(h.lo);
+        fhi = fhi.max(h.hi);
+    }
+    let (mut slo, mut shi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for c in &support {
+        for q in c.points() {
+            let h = height(q);
+            slo = slo.min(h.lo);
+            shi = shi.max(h.hi);
+        }
+    }
+    let gap = (Ivl::from(fhi) - Ivl::from(slo))
+        .hi
+        .max((Ivl::from(shi) - Ivl::from(flo)).hi);
+    let out = (Ivl::from(gap) / dd.sqrt()).hi;
+    out.is_finite().then_some(out)
 }
 
 /// The farthest a ball about `vertex` (at `v`) may reach (module doc, "The ball"): a lower
@@ -9515,7 +9690,12 @@ mod tests {
             panic!("a cylinder")
         };
         let truth = (100.0 + h * h).sqrt() - 10.0;
-        let got = support_distance(&Surface::Cylinder(cyl), &hull);
+        let got = support_distance(
+            &Surface::Cylinder(cyl),
+            &hull,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
         assert!(
             got.is_some_and(|d| d >= truth && d <= 4.0 * truth + 1e-12),
             "{got:?} {truth:e}"
@@ -9526,7 +9706,12 @@ mod tests {
                 Vec3::new(1.0, 0.0, 0.0),
                 Vec3::new(0.0, 1.0, 0.0),
             ));
-            let got = support_distance(&Surface::Plane(pl), &hull);
+            let got = support_distance(
+                &Surface::Plane(pl),
+                &hull,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
             assert!(
                 got.is_some_and(|d| d >= want && d <= want + 1e-12),
                 "{got:?}"
@@ -9536,17 +9721,68 @@ mod tests {
         assert!(piece_hull(&n, (0.5, 0.25), (0.0, 1.0)).is_none());
     }
 
-    /// Row `PF2606` (ruled 12-10): the elbow's inner half round (`scx-blend` `elbow_halves`,
-    /// tubes of radius 10 mitred at a right bend, the round's radius 1, seams together) vanishes
-    /// at the tangent point `V = (0, -10, 0)`, its run graded to `sqrt(2 rho allowed)` there. A
-    /// shared region asked over boxes whose image lies within that reach (the strip `9.6e-5`
-    /// long that the round's band, falling short of `V`, left asked against the tube's cells
-    /// beside the joint) is the faces' touch at `V`, as is one with either box within it (the
-    /// region lies in both). One asked over boxes both reaching past it is still one surface,
-    /// and the pair is read by the coincident rule (its boundaries scored against each other,
-    /// the tube's edge leaving `V` held at the allowance) as before.
+    /// Row `PF5286`: a piece's distance to a NURBS support is proved over a box of the
+    /// support's parameters. The support is the flat square `[-1, 1]^2` at `z = 0` and the
+    /// piece the square `[-h, h]^2` tilted to rise from `z = c` to `z = c + 2 h t`: every
+    /// point of the piece lies over the support, at most `c + 2 h t` above it, which the
+    /// bound holds to rounding; a piece standing past the support's edge (over no point of
+    /// it) is not proved.
     #[test]
-    fn a_shared_region_within_a_vanishing_run_is_a_touch_and_one_past_it_is_not() {
+    fn a_pieces_distance_to_a_nurbs_support_is_proved_where_it_lies_over_it() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = || match scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]) {
+            Ok(k) => k,
+            Err(e) => panic!("{e:?}"),
+        };
+        let patch = |pts: Vec<[f64; 3]>| {
+            let Ok(net) = Net::new(2, 2, pts) else {
+                panic!("a net")
+            };
+            match NurbsSurface::new(k(), k(), net, None) {
+                Ok(n) => n,
+                Err(e) => panic!("{e:?}"),
+            }
+        };
+        let support = Surface::Nurbs(std::sync::Arc::new(patch(vec![
+            [-1.0, -1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ])));
+        let (h, c, t) = (0.1, 1e-5, 1e-4);
+        let piece = |x0: f64| {
+            let n = patch(vec![
+                [x0 - h, -h, c],
+                [x0 - h, h, c],
+                [x0 + h, -h, c + 2.0 * h * t],
+                [x0 + h, h, c + 2.0 * h * t],
+            ]);
+            match piece_hull(&n, (0.0, 1.0), (0.0, 1.0)) {
+                Some(hl) => hl,
+                None => panic!("the hull"),
+            }
+        };
+        let stop = Stop::new();
+        let truth = c + 2.0 * h * t;
+        let got = support_distance(&support, &piece(0.0), &mut Budget::unlimited(), &stop);
+        assert!(
+            got.is_some_and(|d| d >= truth && d <= truth + 1e-12),
+            "{got:?} {truth:e}"
+        );
+        // half over the support's edge at x = 1: no point of the support under its far half
+        let past = support_distance(&support, &piece(1.0), &mut Budget::unlimited(), &stop);
+        assert!(past.is_none(), "{past:?}");
+    }
+
+    /// Rows `PF2606`, `PF5286`: the elbow's inner half round (`scx-blend` `elbow_halves`,
+    /// tubes of radius 10 mitred at a right bend, the round's radius 1, seams together)
+    /// vanishes at the tangent point `V = (0, -10, 0)`. Its run from `V` is proved within the
+    /// allowance of its tube on its own net, past the strip `9.6e-5` long PF2606 read as a
+    /// touch (its sizing `sqrt(2 rho allowed)`, about 0.0045, the run reaching past that), so
+    /// the asks beside `V` are cut and the touch is listed; with an allowance a thousandth of
+    /// that the run is shorter, and none is proved against a face that is not a support there.
+    #[test]
+    fn a_vanishing_round_s_run_is_proved_within_its_tube_past_the_old_reach() {
         use scx_brep::Document;
         let doc = Document::default();
         let Ok(body) = scx_record::decode(
@@ -9571,49 +9807,47 @@ mod tests {
             panic!("the tube and the round")
         };
         assert!(vanishes_at(round, vertex));
-        let allowed = 1e-5;
-        let reach = vanishing_reach(round, vertex, allowed);
-        assert!(
-            reach.is_some_and(|r| (r - (2.0e-5_f64).sqrt()).abs() < 1e-12),
-            "{reach:?}"
-        );
-        let faces = [tube, round];
-        let surfaces = [tube.surface(), round.surface()];
-        let quarter = 2.5 * core::f64::consts::PI;
-        let bx = |x0, y0, x1, y1| match Extent2d::from_bounds(x0, y0, x1, y1) {
-            Some(b) => b,
-            None => panic!("a box"),
+        let (net, _) = super::super::as_asked(round.surface());
+        let stop = Stop::new();
+        let run = |allowed: f64| {
+            let mut budget = Budget::unlimited();
+            vanishing_run(&body, round, tube, &net, allowed, &mut budget, &stop)
         };
-        // the asks that were read as one surface beside V
-        let near = [
-            bx(
-                31.415_819_325,
-                29.997_067_705,
-                31.416_835_345,
-                29.999_912_273,
-            ),
-            bx(quarter, 6.8e-10, 7.854_077_508, 0.083_785_32),
-        ];
-        let got = vanishing_touch(&body, faces, surfaces, [&near[0], &near[1]], allowed);
-        assert_eq!(got, Some(vertex));
-        // the round's box past the run and the tube's within it: still a touch, the region
-        // lying in both boxes
-        let tube_past = bx(31.3, 29.8, 31.5, 30.0);
-        let round_past = bx(quarter, 0.0, quarter + 0.01, 1.0);
-        assert_eq!(
-            vanishing_touch(&body, faces, surfaces, [&near[0], &round_past], allowed),
-            Some(vertex)
-        );
-        // both past it (by a tenth of a millimetre and more), or the allowance so small the
-        // run is shorter than the near boxes: one surface, as before
-        assert_eq!(
-            vanishing_touch(&body, faces, surfaces, [&tube_past, &round_past], allowed),
-            None
-        );
-        assert_eq!(
-            vanishing_touch(&body, faces, surfaces, [&near[0], &near[1]], 1e-9),
-            None
-        );
+        let reach_of = |runs: &[(VertexId, Extent2d)]| {
+            let Some((at, hole)) = runs.iter().find(|(x, _)| *x == vertex) else {
+                panic!("no run at V: {runs:?}")
+            };
+            assert_eq!(*at, vertex);
+            // the run's far end, as a distance from V on the net's middle line
+            let y = 0.5 * (hole.y_min() + hole.y_max());
+            [hole.x_min(), hole.x_max()]
+                .map(|x| net.point(Point2::new(x, y)).distance(v))
+                .into_iter()
+                .fold(0.0, f64::max)
+        };
+        let allowed = 1e-5;
+        let far = reach_of(&run(allowed));
+        assert!(far > (2.0 * allowed).sqrt(), "{far}");
+        let short = reach_of(&run(1e-8));
+        assert!(short < far, "{short} {far}");
+        // a face of the body that is not one of the round's supports at V: no run
+        let other = body
+            .faces()
+            .find(|f| {
+                f.id() != tube.id() && f.id() != round.id() && !supports_at(round, *f, vertex)
+            })
+            .map(|f| {
+                vanishing_run(
+                    &body,
+                    round,
+                    f,
+                    &net,
+                    allowed,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+            });
+        assert!(other.is_none_or(|r| r.iter().all(|(x, _)| *x != vertex)));
     }
 
     /// Row PF3136: a pole face read within `fg > 0` of its factor's surface has a mean-value

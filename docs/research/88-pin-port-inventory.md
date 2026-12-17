@@ -136401,3 +136401,39 @@ whichever surface; analytic faces are unchanged.
 - Test: `closed::mitre::tests::the_closing_parabola_stays_within_its_second_derivative_s_spread`.
 - sampled: none. retries: none. slow-downs: two pcurve enclosures over the reach per close
   (one jet each); not measured.
+
+## PF5286 as built (12-17, area-vanish-touch-1, area-vanish-touch-2): a vanishing blend's run is its touch
+- Pin route: the pin's checker (validation `assert_valid`, `pointers`: `edge_tube_reaches`,
+  `check_vertex_clearance`, `face_contact`) has no face-pair crossing test and excludes the
+  entities ending at a vertex, so it never asks a vanishing blend against its supports; nothing
+  to port. The Full check's face-pair crossing is scx's own; this row is an scx design inside it.
+- `scx_check::cross::corner::vanishing_run`: for a pair (f, g), f a blend vanishing at a shared
+  vertex V (`vanishes_at`) and g using one of f's contact edges at V (`supports_at`), f's net is
+  cut into pieces along its spine from V (1/65536 of the run, doubling while proved, halving at
+  most 6 times) and 4 across; a piece is proved when the certified control-point boxes of its
+  Bezier sub-patch lie within the allowance of one of the blend's supports
+  (`support_distance`): a plane (linear), a cylinder or a sphere (the distance from the axis or
+  centre is convex, and bounded below by a linear form), or a NURBS surface
+  (`nurbs_support_distance`: over a box B of the support's parameters, a normal cone below a
+  quarter turn gives a projection with no fold; each side of B, read from its patches' rows of
+  control points, lies past a line that the piece and one certified support point lie before, so
+  the piece's shadow lies in the shadow of S(B) (open mapping); the distance is then at most the
+  spread of the heights of the piece's and S(B)'s control points along the cone's axis). The
+  proved run [u_V, u*] x whole v is listed as a `VanishingTouch` and cut out of every ask on f.
+- One reading (Brett 12-17, one behaviour): PF2606's reading of a region the intersector gave as
+  shared within `sqrt(2 rho allowed)` of V (`vanishing_touch`, constant-radius blends, any
+  support, unproved) is removed; the run is the only reading of a vanishing touch.
+  `vanishing_reach` stays as `widest`'s sizing only (nothing is decided from it).
+- Cases: elbow seams_apart x4, sc_g5 chained chamfer, issue1557_connected, t_rig rig_021 (round
+  vs cylinders; vanish-touch-1); `chamfer_loft_seam::every_crease_chamfer_checks_clean_at_full_scope`
+  (a chamfer of a loft crease whose faces turn tangent at the top circle: NURBS supports; the
+  chamfer lies within 1.4e-4 of the loft faces for about 0.3 mm from the tip with PF5223's
+  exact end derivative, and was refused `Unresolved` at z 39.70).
+- Tests: `corner::tests::a_pieces_distance_to_a_plane_or_a_cylinder_support_is_bounded`,
+  `a_pieces_distance_to_a_nurbs_support_is_proved_where_it_lies_over_it` (flat bilinear support,
+  a tilted square over it: bound = the truth `c + 2 h t` to rounding; half past its edge: not
+  proved), `a_vanishing_round_s_run_is_proved_within_its_tube_past_the_old_reach` (replaces the
+  PF2606 reading's test on the same elbow record).
+- perf: per piece, a few control-point hulls (and for a NURBS support, Newton feet of the hull's
+  points, a normal cone and the hulls over B), only for pairs with a face vanishing at a shared
+  vertex. Not measured against the pin (the pin runs no such test).
