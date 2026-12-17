@@ -135834,3 +135834,30 @@ the WR-614 strip cube, stay one place). All three operations now give the closed
   operand's material past the strip; until it is, the read stays at the pairs `strips` sets
   apart.
 - sampled: none. retries: none. slow-downs: one keep reading per witnessed pair per build.
+
+## PF5237 as built (12-17)
+
+- Cause: the D8 notched cases (`sc_d8_drafted`, `g` 5e-6 and 1e-5) refused `Defect(Trace)` on
+  the block's drafted side. The side meets the notched wall at 6.8 degrees. Its section at
+  `z*` passes under each notch side with two points cut obliquely at one parameter: the
+  notch's corner (1.25e-5 off the curve at `f` 0.3) and where the notch's edge leaves the
+  side's top (4.2e-5 off). The cuts were ordered by index, so the pieces on either side ended
+  at different points. One section edge then ran between two vertices its curve does not
+  reach, and the walk reused a half-edge.
+- Pin route: an interval's end joins the closest proto vertex holding it
+  (`ProtoTopologyManager::find_proto_vertex_within`, proto_topology/p1/proto.rs). Ported as one
+  rule in `faceface::sections`: oblique cuts within the reach of each other along the
+  section are one crossing, and the curve ends at the point nearest it (then the lower
+  index). The other point stays a vertex, joined by the edges through it (here the notch
+  edge's stretch lying on the side). Same rule for every section, no new constant.
+- Route evaluation: no scx route existed for two oblique cuts at one place (index order was an
+  artefact), so there was nothing to choose between.
+- Results (own probe, debug build): 130 of the 144 notched cases (3 k x 2 poses x 4 g x 2 f x 3
+  ops) build Full clean at the closed form with no warning, including `g` 5e-6 `f` 0.45,
+  which the pin refuses (docs/12 `notched-drafted-strip-floor-refused`). Still open: the
+  union at `g` 1e-5, 12 cases (`pinch::link` Defect(Build), PF5236), and the cut at k 0.01
+  `g` 1.9e-5 `f` 0.45, 2 poses (`FeatureRemoved{Collapsed}`, 1.2e-9 relative; needs a row).
+- Test: `a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped` is no longer ignored. It
+  skips the open cases named above.
+- sampled: none. retries: none. slow-downs: one pass over each section's oblique cut pairs
+  (a few points); not measured.

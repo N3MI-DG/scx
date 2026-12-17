@@ -7945,6 +7945,29 @@ fn sections(
                 })
         })
     });
+    // Two points cut only obliquely at one place on the curve (their cuts within the reach of
+    // each other along it) are one crossing, not two ends with nothing between them: the curve
+    // ends there at the one nearest it (then the lower index), as the pin ends an interval at
+    // the closest proto vertex holding its end (`find_proto_vertex_within`). The other stays a
+    // point of its own, joined by the edges through it. PF5237: a drafted side 6.8 degrees off
+    // a notched wall, its section 1.25e-5 under the notch's corner and 4.2e-5 under where the
+    // notch's edge leaves the side's top, both oblique cuts at one parameter: ordered by index,
+    // the pieces either side ended at different points, a section edge running between two
+    // vertices its curve does not reach, and the side's loops did not close (`Trace`).
+    // perf: one curve point and distance per oblique cut pair.
+    let off_curve = |&(t, i): &(f64, usize)| {
+        merged(points, i).map_or(f64::INFINITY, |p| p.at.distance(c.curve.point(t)))
+    };
+    let together = oblique.clone();
+    oblique.retain(|cut| {
+        let at = c.curve.point(cut.0);
+        let own = (off_curve(cut), cut.1);
+        !together.iter().any(|other| {
+            other.1 != cut.1
+                && c.curve.point(other.0).distance(at) <= reach
+                && (off_curve(other), other.1) < own
+        })
+    });
     // So is a point that cuts the curve only through its gap (its own place farther than the
     // reach off the curve, its members spread), beside a cut of a point within the reach on
     // that edge (PF2239: a bore's seam vertex 1.35e-5 below where the sphere's meridian
