@@ -137000,3 +137000,11 @@ convex one body either way).
 Pin functions: `smlib_sweeps::loft` -> `scx_make::loft::loft_piecewise` (whole: the plain skin was
 already scx's no-joins path before PF5353; now named). The tube/flare ordinary-loft shell refusal is
 PF5396.
+
+## PF5127 slice 2 (corner-patch-2) as built (12-17): the pin's iso test chooses a cylinder rib's form
+
+- Slice 1 made every rational cylinder rib the uv line's exact image. Its CI census changed 11 tests, every volume moving away from the pin (stair 3x2 3000.00498 vs pin 3000.00172; three-two on free form 900.79400 vs 900.79238; chamfer among rounds 900.68598 vs 900.68706, and others).
+- Cause: the pin has two rib forms. `fillet_geom::p4::create_uv_curve_on_face` intersects the round with the plane through the rib's ends (normal `(z x d) x d`) when the uv line between them is not an iso-curve: the ends differ by more than 0.01 of the round's natural domain in both parameters. Otherwise it lifts the uv line. Pin probes at 0c0da31e54 confirm both forms. The stair rib (edge 24) is an `ellipse` from (0,0,1) to (1,-1,0); the run ratio is 0.1. PF3866's wall rib (edge 5) is a cubic spline fit of the lifted line: it is 2.7e-6 from the cylinder, 3.2e-3 off the plane, and 6e-7 from y linear in the arc's rational parameter. Its ends are 0.103 apart along a run of about 23, a ratio of about 0.004.
+- `rib_on_patch` now takes the round's run along the patch's `u`, read from the round's rail extent (`pin_rib`, `convex_nxn`) or its face's corners (`pin_rib_on`). A rational section is carried along the axis when `|u1 - u0| > 0.01 run`; main's carried quadratic is exactly the pin's plane section on a cylinder (an affine image of the arc in that plane). Otherwise the section takes slice 1's exact image. Polynomial sections are carried as before.
+- Tori keep the exact image. The pin cuts a torus by the plane when the rib is not an iso-curve, and no case is known. The run is read from scx's face or rail extent; the pin reads its fillet surface's natural domain, which can be longer than that.
+- Tests: `pin_move_pm1_8c::the_stair_3x2_corner_is_the_pin_s_three_sided_patch` covers the plane arm (65 stations against the pin's ellipse). `pocket_floor_corner_nets::pocket_floor_corner_ribs_are_the_line_on_the_wall_round` (slice 1) covers the image arm.

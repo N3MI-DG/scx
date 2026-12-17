@@ -26,10 +26,12 @@
 //!
 //! **The ribs.** The pin's (`make_3x2_mixed_corner_topology`'s cross-section ribs): on a
 //! cylinder or torus round, the image of the straight line between the rib's two ends on
-//! the round's rational Bezier patch ([`super::round`]'s `round_patch`), exactly: on a
-//! cylinder a rational cubic whose coordinate along the axis is linear in its parameter (the
-//! pin's rib, read off its edge curve on the `PF3866` pocket corners; row `PF5127`), on a
-//! torus the line's image as well. These meet at `fv1` and
+//! the round's rational Bezier patch ([`super::round`]'s `round_patch`), exactly (on a
+//! cylinder a rational cubic whose coordinate along the axis is linear in its parameter: the
+//! pin's rib on the `PF3866` pocket corners, row `PF5127`), but on a cylinder whose rib's
+//! ends lie apart along it by more than 1% of its run the pin's plane section instead
+//! (`create_uv_curve`'s not-an-iso-curve test; the section arc's control points carried along
+//! the axis, the pin's ellipse on the stair: [`rib_on_patch`]). These meet at `fv1` and
 //! `fv2` at an angle. A round on any other surface keeps its section by the pin's plane
 //! for a cross-section rib (`create_uv_curve`'s plane branch, `rib_plane`): through the
 //! rib's two ends, square to the round's own section plane at the side end as near as the
@@ -1361,38 +1363,61 @@ fn pin_rib(plan: &Plan, r: &Round, ends: [Point3; 2]) -> Result<Option<Crv>, Cor
     }
     let [from, to] = ends;
     let srf = round_patch(plan, r.edge, from, to).map_err(CornerError::Mixed)?;
-    let u0 = u_of(plan, r.edge, &srf, from).map_err(CornerError::Mixed)?;
-    let u1 = u_of(plan, r.edge, &srf, to).map_err(CornerError::Mixed)?;
-    rib_on_patch(&srf, [u0, u1], r.edge).map(Some)
+    let u = |p: Point3| u_of(plan, r.edge, &srf, p).map_err(CornerError::Mixed);
+    let (u0, u1) = (u(from)?, u(to)?);
+    let (rail, over, _) = &r.rails[0];
+    let run = (u(rail.point(over.max()))? - u(rail.point(over.min()))?).abs();
+    rib_on_patch(&srf, [u0, u1], run, r.edge).map(Some)
 }
 
 /// [`pin_rib`] on a round an earlier pass built (row `PF2005`), read off its face's
-/// `surface` (a cylinder or a torus) for the round of `edge`.
-fn pin_rib_on(surface: &Surface, edge: EdgeId, ends: [Point3; 2]) -> Result<Crv, CornerError> {
+/// `surface` (a cylinder or a torus) for the round of `edge`, whose face has its corners at
+/// `rim` (the round's run along its straight direction, [`rib_on_patch`]).
+fn pin_rib_on(
+    surface: &Surface,
+    edge: EdgeId,
+    ends: [Point3; 2],
+    rim: &[Point3],
+) -> Result<Crv, CornerError> {
     let [from, to] = ends;
     let srf = patch_of(surface, edge, from, to).map_err(CornerError::Mixed)?;
-    let u0 = u_on(surface, edge, &srf, from).map_err(CornerError::Mixed)?;
-    let u1 = u_on(surface, edge, &srf, to).map_err(CornerError::Mixed)?;
-    rib_on_patch(&srf, [u0, u1], edge)
+    let u = |p: Point3| u_on(surface, edge, &srf, p).map_err(CornerError::Mixed);
+    let (u0, u1) = (u(from)?, u(to)?);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &p in rim {
+        let x = u(p)?;
+        (lo, hi) = (lo.min(x), hi.max(x));
+    }
+    rib_on_patch(&srf, [u0, u1], (hi - lo).max(0.0), edge)
 }
 
-/// The image of the line from `u0` (`v = 0`) to `u1` (`v = 1`) on the round's rational Bezier
-/// patch `srf` ([`pin_rib`]).
+/// The pin's rib from `u0` (`v = 0`) to `u1` (`v = 1`) on the round's rational Bezier patch
+/// `srf` ([`pin_rib`]), the round running `run` along the patch's `u`: as the pin's
+/// `create_uv_curve`, a rib whose ends lie apart along the round by more than 1% of its run
+/// is the round's section by the plane through its ends (`fillet_geom::p4`'s plane branch,
+/// not an iso-curve); on a cylinder that is the section arc's control points each carried
+/// along the axis to its share of the line, the middle one to the ends' mean (an affine
+/// image of the arc, in the plane through the ends square to the round as near as the chord
+/// lets it: the pin's ellipse on the stair). A rib nearer an iso-curve is the line's exact
+/// image (the pin's lifted uv line; `PF3866`'s pocket corners, row `PF5127`). A polynomial
+/// section (every weight equal, a chamfer's) is carried either way: there the carried
+/// points are the line's exact image too.
 pub(super) fn rib_on_patch(
     srf: &algebra::Srf,
     [u0, u1]: [f64; 2],
+    run: f64,
     edge: EdgeId,
 ) -> Result<Crv, CornerError> {
     let bad = || refuse(ThreeTwoStep::Section { edge });
     let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
         return Err(bad());
     };
-    // the control points carried along the patch's straight direction are the line's image
-    // only where the section is polynomial (every weight equal); a rational section (a
-    // cylinder's circle) takes the exact image below, as the pin's cross-section rib (row
-    // `PF5127`)
+    // the pin's `create_uv_curve` test for a uv line that is not an iso-curve: its ends apart
+    // by more than 0.01 of the domain in both directions (the section's `v` runs its whole
+    // domain here)
     let polynomial = pts.iter().all(|q| Some(q[3]) == pts.first().map(|f| f[3]));
-    if srf.du == 1 && h1 > h0 && polynomial {
+    let crosses = (u1 - u0).abs() > 0.01 * run;
+    if srf.du == 1 && h1 > h0 && (polynomial || crosses) {
         let n = srf.dv + 1;
         let mut seg = Vec::with_capacity(n);
         for j in 0..n {
@@ -1873,7 +1898,13 @@ pub(crate) fn after(
         rails: [rail(side)?, rail(top)?],
         on_top,
     };
-    let round_surface = body.face(round).ok_or_else(faces_bad)?.surface().clone();
+    let round_face = body.face(round).ok_or_else(faces_bad)?;
+    let round_surface = round_face.surface().clone();
+    let round_rim: Vec<Point3> = round_face
+        .uses()
+        .flat_map(|u| u.edge().ends())
+        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+        .collect();
 
     // fv1: the rails' crossing on T, the convex round's and the finished round's; in closed
     // form where both are lines or circles in T, else the convex round's traced rail across
@@ -1974,8 +2005,11 @@ pub(crate) fn after(
     // its section by the pin's plane), on the finished round to fv0
     let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
     let (side_e, rec_e, on_e) = rib_from(plan, &re, fv2, fv1, tol, res, budget, stop)?;
-    let side_c = oriented(Some(pin_rib_on(&round_surface, edge, [fv0, fv1])?), fv1)
-        .ok_or_else(|| section(edge))?;
+    let side_c = oriented(
+        Some(pin_rib_on(&round_surface, edge, [fv0, fv1], &round_rim)?),
+        fv1,
+    )
+    .ok_or_else(|| section(edge))?;
     let side_l = match un.line() {
         Some(_) => Crv {
             brk: vec![0.0, 1.0],
