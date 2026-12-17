@@ -277,20 +277,34 @@ pub(crate) fn axes_meet(a: &Cylinder, b: &Cylinder, tol: f64) -> Option<Point3> 
 /// The knot is placed up front from the closed form. Each rail runs on its cylinder at the
 /// angle `phi = +-t + c` (its radial part is the cylinder's circle, so the ellipse's two
 /// semi-axes' radial parts are square and of length `r`), its height `h(t)` along the axis
-/// a sinusoid of amplitude `A = |(X . z, Y . z)|`. The piece is straight in the cylinder's
-/// `(u, v)`, so it parts from the rail by at most `max|u''| dt^2 / 8` in `u` (`u(phi)` the
-/// arcs map, `C^1` across its breaks, its second derivative enclosed over one arc,
-/// [`Arcs::parameter_jet`]), which is at most `r * rates_most[0]` per unit of `u` on the
-/// cylinder, and by at most `A dt^2 / 8` in `v`, the axial length. `dt` is the largest
-/// whose sum stays within `room`, what the run's tolerance leaves past its bound (the rails
-/// are certified within the tolerance, [`crate::Run`]); never more than half the run. A knot
-/// closer to the tip is not certified on the near-radius seams (45 degrees, `R = 1.995`:
-/// `Undecided` at `dt = 2e-4`, certified from `1e-3` out). Returned with the gap it adds to
-/// the run's bound.
+/// a sinusoid of amplitude `A = |(X . z, Y . z)|`. A straight piece parts from the rail by
+/// at most `max|u''| dt^2 / 8` in `u` (`u(phi)` the arcs map, `C^1` across its breaks, its
+/// second derivative enclosed over one arc, [`Arcs::parameter_jet`]), which is at most
+/// `r * rates_most[0]` per unit of `u` on the cylinder, and by at most `A dt^2 / 8` in `v`,
+/// the axial length: `reach` is the largest `dt` whose sum stays within `room`, what the
+/// run's tolerance leaves past its bound (the rails are certified within the tolerance,
+/// [`crate::Run`]); never more than half the run. A knot closer to the tip is not certified
+/// on the near-radius seams (45 degrees, `R = 1.995`: `Undecided` at `dt = 2e-4`, certified
+/// from `1e-3` out; row `PF5268`: the knot at `t = 0.99967`).
+///
+/// The piece is the parabola from the knot's feet along their derivative to the tip's (row
+/// `PF5223`). Per coordinate its error `e` (rail less parabola) is naught at both ends with a
+/// naught derivative at the knot, and `e''` is the rail's second derivative less the
+/// parabola's, a weighted mean of the rail's over the piece (`2 (f(h) - f(0) - f'(0) h) /
+/// h^2`, weights `2 (h - s) / h^2`); so `|e''|` is at most the spread of the rail's second
+/// derivative over the piece, and `|e| <= spread dt^2 / 8`. The spread is that of the
+/// pcurve's second derivative enclosed over the `reach` next to the tip, `r * rates_most[0]`
+/// times its `u` part's plus its `v` part's, and `dt` the largest within `room` by it, never
+/// past `reach` (where it was enclosed). Near the tip the second derivative barely moves, so
+/// `dt` is `reach`; bounding by twice its size instead halved the room and put the knot
+/// where its station is not certified (row `PF5268`). Returned with the gap it adds to the
+/// run's bound, with the parabola's lean off the rail's own derivative (the knot's enclosure
+/// of it, `dt / 4` times its radius).
 ///
 /// A NURBS spine's rail (row `PF2221`) is read the same way, with `max|u''|` and `max|v''|`
 /// of its pcurve (the curve through the cylinder's chart) enclosed over the half of the run
-/// next to the tip, where the knot lies, through the rail's control hulls.
+/// next to the tip, where the knot lies, through the rail's control hulls, and its spread
+/// over the reach through them too.
 ///
 /// `None` where a rail is not an ellipse, or a NURBS curve with a chart pcurve, on a cylinder
 /// (not this module's run), its enclosure is not finite, or no room is left.
@@ -318,13 +332,16 @@ pub(super) fn close(
         Ivl::new(tip, tip + 0.5 * run)
     };
     let mut most = 0.0_f64;
-    for (s, rail) in blend.supports().iter().zip(rails) {
+    // `|S_u|` per unit `u`, per support
+    let mut per_us = [0.0_f64; 2];
+    for ((s, rail), per_u_k) in blend.supports().iter().zip(rails).zip(&mut per_us) {
         let (Surface::Cylinder(c), Rail3::Curve(rail)) = (s.surface(), rail) else {
             return Ok(None);
         };
         // `|S_u|` per unit `u`
         let arcs = c.arcs();
         let per_u = c.radius().mm() * arcs.rates_most()[0];
+        *per_u_k = per_u;
         match (rail, s.rail()) {
             (Curve::Ellipse(e), _) => {
                 // `|u''(phi)|` over one arc (the turn's arcs are copies)
@@ -355,11 +372,40 @@ pub(super) fn close(
             _ => return Ok(None),
         }
     }
-    let dt = (8.0 * room / most).sqrt().min(0.5 * run);
-    if !(dt > 0.0) {
+    // a straight piece's knot: within `most reach^2 / 8` of the rail
+    let reach = (8.0 * room / most).sqrt().min(0.5 * run);
+    if !(reach > 0.0) {
         return Ok(None);
     }
-    let gap = up(most * dt * dt / 8.0);
+    let over = if tip > far {
+        Ivl::new(tip - reach, tip)
+    } else {
+        Ivl::new(tip, tip + reach)
+    };
+    // the parabola parts from the rail by at most `spread dt^2 / 8` (the docs)
+    let mut spread = 0.0_f64;
+    for ((s, rail), per_u) in blend.supports().iter().zip(rails).zip(per_us) {
+        let d2 = match (rail, s.rail()) {
+            (Rail3::Curve(rail @ Curve::Nurbs(_)), Curve2::OnChart(pc)) => {
+                let [_, d2] = pc
+                    .jet_through::<Ivl, 2>(over, Approach::Above, |t| {
+                        rail.enclose_derivs_over::<2>(t)
+                    })
+                    .d;
+                d2
+            }
+            (_, pc) => {
+                let [_, d2] = pc.jet_over::<Ivl, 2>(over, Approach::Above).d;
+                d2
+            }
+        };
+        spread = spread.max(up(per_u * width(d2.x) + width(d2.y)));
+    }
+    if !spread.is_finite() {
+        return Ok(None);
+    }
+    let dt = (8.0 * room / spread).sqrt().min(reach);
+    let gap = up(spread * dt * dt / 8.0);
     let t = if tip > far { tip - dt } else { tip + dt };
     let [s0, s1] = blend.supports();
     let at = |t: f64| [s0.rail().point(t), s1.rail().point(t)];
@@ -378,5 +424,62 @@ pub(super) fn close(
     let piece = blend
         .tangent_close(&knot, tip, at(tip), ask.tol)
         .map_err(|cause| TraceError::Rail { edge, cause })?;
+    // the parabola leaves the knot along its stored derivative, not the rail's own: its
+    // middle control `dt / 2` along it, so its points move by at most `dt / 4` times the
+    // derivative's distance from the rail's, within the knot's enclosure of it
+    let off = |i: usize| {
+        let (v, e) = (knot.velocity(), knot.velocity_enclosure());
+        match (v.get(i), e.get(i)) {
+            (Some(&v), Some(e)) => (Ivl::from(v) - Ivl::from(e.lo))
+                .hi
+                .max((Ivl::from(e.hi) - Ivl::from(v)).hi),
+            _ => f64::INFINITY,
+        }
+    };
+    let lean = per_us
+        .iter()
+        .enumerate()
+        .map(|(k, per_u)| up(per_u * off(2 * k) + off(2 * k + 1)))
+        .fold(0.0_f64, f64::max);
+    let gap = up(gap + up(0.25 * dt * lean));
+    if !gap.is_finite() {
+        return Ok(None);
+    }
     Ok(Some((piece, gap)))
+}
+
+/// The width of `x`, rounded up.
+fn width(x: Ivl) -> f64 {
+    (Ivl::from(x.hi) - Ivl::from(x.lo)).hi
+}
+
+#[cfg(test)]
+mod tests {
+    use super::width;
+    use scx_num::fmath::{cos, sin};
+    use scx_num::interval::Ivl;
+    use scx_num::trig::Trig;
+
+    /// Row PF5268: the closing parabola (knot value and derivative, tip value) of the
+    /// sinusoid `cos t` (an ellipse rail's height on its cylinder) stays within the spread
+    /// of `f''` over the piece times `h^2 / 8`, the bound `close` places its knot by; the
+    /// old bound, twice `max |f''|`, is over a hundred times that near a crest.
+    #[test]
+    fn the_closing_parabola_stays_within_its_second_derivative_s_spread() {
+        let (t0, h) = (1e-3_f64, 2e-3_f64);
+        let t1 = t0 + h;
+        let (a, v, b) = (cos(t0), -sin(t0), cos(t1));
+        let c = (b - a - v * h) / (h * h);
+        let d2 = -Ivl::new(t0, t1).sin_cos().1;
+        let bound = width(d2) * h * h / 8.0;
+        let worst = (0..=1000)
+            .map(|i| {
+                let s = h * f64::from(i) / 1000.0;
+                (cos(t0 + s) - (a + v * s + c * s * s)).abs()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(worst <= bound, "{worst:e} past {bound:e}");
+        let old = 2.0 * d2.mag() * h * h / 8.0;
+        assert!(old > 100.0 * bound, "{old:e} against {bound:e}");
+    }
 }

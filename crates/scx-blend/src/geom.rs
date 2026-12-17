@@ -3356,7 +3356,7 @@ impl NetFeet {
             let hi = overs[0].max().max(overs[1].max());
             // a closing piece's knots are no stations: the net there is the close's own
             // piece ([`BlendNet::closed`]), its rows no feet solved at its knots, and the
-            // traced rail's piece there is the close's straight feet, which the pcurve keeps
+            // traced rail's piece there is the close's own feet, which the pcurve keeps
             let closed = |u: f64| closes.iter().any(|&[a, b]| a.min(b) <= u && u <= a.max(b));
             at.extend(
                 grid.knots(ParamAxis::U)

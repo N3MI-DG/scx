@@ -197,6 +197,49 @@ fn closes_an_equal_tee_at_its_tangent_point() {
     }
 }
 
+/// Row PF5223: each rail of the closing piece is the parabola that leaves the knot's feet
+/// along their derivative, the feet's second-order closure toward the tangent end, so the
+/// piece certifies from a knot ten times as far as the straight chord of the feet would (the
+/// chord's offset points stand 1.5e-5 to 3.6e-5 apart from `t = 0.01`, against a tolerance of
+/// 1e-6; it held only from `t = 0.001`). The piece's bound holds the offset points' distance
+/// at every sample, by the cylinders' closed-form normals, and is within the tolerance.
+#[test]
+fn closes_an_equal_tee_from_a_knot_its_chord_does_not_reach() {
+    let t0 = 0.01;
+    for tee in &TEES {
+        let b = tee.blend();
+        let cyls = tee.cylinders();
+        let end = tee.uv(&cyls, tee.centre(0.0));
+        let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+        let k = b.rail_knot(&s, Approach::Above).unwrap();
+        let close = b.tangent_close(&k, 0.0, end, 1e-6).unwrap();
+        assert!(close.gap() <= 1e-6, "{}", close.gap());
+        let ([a0, a1], [b0, b1]) = (close.from(), close.to());
+        let mut chord = 0.0_f64;
+        for i in 0..=64 {
+            let t = t0 * f64::from(i) / 64.0;
+            let u = 1.0 - t / t0;
+            let [c1, c2] = tee.offsets(&cyls, [a0 + (b0 - a0) * u, a1 + (b1 - a1) * u]);
+            chord = chord.max(c1.distance(c2));
+            let [v1, v2] = tee.offsets(&cyls, close.at(t));
+            assert!(v1.distance(v2) <= close.gap() + 1e-12, "{t}");
+        }
+        assert!(chord > 1e-5, "{chord}");
+        // the piece leaves the knot along the knot's own derivative
+        let [d0, _] = close.cubic();
+        let v = k.velocity();
+        let along = (d0[1] - d0[0]) * (3.0 / (0.0 - t0));
+        assert!(
+            (along.x - v[0]).abs() <= 1e-9 * v[0].abs().max(1.0),
+            "{along:?} {v:?}"
+        );
+        assert!(
+            (along.y - v[1]).abs() <= 1e-9 * v[1].abs().max(1.0),
+            "{along:?} {v:?}"
+        );
+    }
+}
+
 /// The net run on over the closing piece, stored and read back, is the net: a second build
 /// could not give it, the blend having no section at the tangent point.
 #[test]
@@ -375,8 +418,8 @@ fn a_wedge_closes_on_its_straight_rails() {
 
 /// The tee's net run on over its closing piece (research 80 `BL52d`): the piece's spans
 /// carry the backward bound, not a forward one; the net reaches the tangent point, where
-/// every section stands at the cylinders' common point; and each rail runs on straight to
-/// the end's feet.
+/// every section stands at the cylinders' common point; and each rail runs on to the end's
+/// feet.
 #[test]
 fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
     use scx_num::budget::{Budget, Stop};
@@ -427,6 +470,59 @@ fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
         assert!(c.is_none(), "a piece needs spans to run on from");
         let at = close.at(0.0)[k];
         assert!(at.distance(*e) <= 1e-15);
+    }
+}
+
+/// Row PF5223: the net over a long closing piece (from `t = 0.01`, where the straight chord
+/// did not certify) stands within the tolerance of the piece's own sections, not only its
+/// balls within the gap of tangent: each sampled point of the closing spans lies on the ball
+/// about the middle of the piece's offset points (the cylinders' closed-form normals at the
+/// parabola's feet), to within the tolerance and the gap.
+#[test]
+fn a_long_closing_piece_s_net_stands_within_the_tolerance_of_its_sections() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::{NetFit, SpanProof};
+
+    let t0 = 0.01;
+    for tee in &TEES {
+        let b = tee.blend();
+        let cyls = tee.cylinders();
+        let end = tee.uv(&cyls, tee.centre(0.0));
+        let open = b
+            .to_nurbs(
+                Extent1d::new(t0, 0.2).unwrap(),
+                1e-6,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+        let close = b
+            .tangent_close(&b.rail_knot(&s, Approach::Above).unwrap(), 0.0, end, 1e-6)
+            .unwrap();
+        let net = open.closed(&[close]).unwrap();
+        let d = net.net().domain();
+        let mut most = 0.0_f64;
+        for span in net.spans() {
+            if !matches!(span.proof(), SpanProof::Closing { .. }) {
+                continue;
+            }
+            let a = span.along();
+            for i in 0..=8 {
+                let t = a.min() + a.length() * f64::from(i) / 8.0;
+                let [c1, c2] = tee.offsets(&cyls, close.at(t));
+                let c = c1 + (c2 - c1) * 0.5;
+                for j in 0..=8 {
+                    let v = d.y_interval().min() + d.y_interval().length() * f64::from(j) / 8.0;
+                    let [x, y, z] = net.net().point_over([t, v], ABOVE);
+                    most = most.max((Point3::new(x, y, z).distance(c) - tee.r).abs());
+                }
+            }
+        }
+        assert!(most <= 1e-6 + close.gap(), "{most:e} {:e}", close.gap());
     }
 }
 

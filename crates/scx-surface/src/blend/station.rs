@@ -1643,3 +1643,79 @@ type Linearised4 = Option<([f64; 4], [[f64; 4]; 4])>;
 
 #[cfg(test)]
 mod tests;
+
+/// The feet over a run of spine parameters, as series in `t` to the first derivative
+/// ([`super::net::Ser`], each coefficient enclosing its value at every `t` of the run): the
+/// points, the unit normals towards the ball, the offset points and the offsets, read at the
+/// feet's parameters `uv` (each an enclosure over the run, `duv` their derivatives along `t`),
+/// each support's patch homed at `home`, a foot on a knot line of `lines` read on its side
+/// (row PF5223: a closing piece's sections over a cell of its net, [`feet_at`] over a run).
+/// The spine's point and derivative enter as enclosures only, so a chord's offset points
+/// (the spine's point) have no derivative. `None` where `uv` leaves a home piece or a jet is
+/// missing.
+pub(super) fn feet_over_run(
+    blend: &Blend,
+    ts: Ivl,
+    uv: [Ivl; 4],
+    duv: [Ivl; 4],
+    home: [f64; 4],
+    lines: Lines,
+) -> Option<SerFeet> {
+    use super::net::Ser;
+    let [s1, s2] = blend.supports();
+    let surfaces = [s1.surface(), s2.surface()];
+    let [h1, h2] = homes_on(home, lines);
+    let [u1, v1, u2, v2] = uv;
+    if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
+        return None;
+    }
+    let a = foot(&h1.patch(surfaces[0])?.jet(u1, v1)?, s1.side().sign());
+    let b = foot(&h2.patch(surfaces[1])?.jet(u2, v2)?, s2.side().sign());
+    let zero = Ivl::from(0.0);
+    let ser = |x: Ivl, d: Ivl| {
+        let mut c = [zero; super::net::K];
+        c[0] = x;
+        c[1] = d;
+        Ser::of(c).to_order(2)
+    };
+    // a value only, its derivative not held
+    let flat = |v: Vec3<Ivl>| {
+        let f = |x: Ivl| Ser::constant(x).to_order(1);
+        Vec3::new(f(v.x), f(v.y), f(v.z))
+    };
+    let moved = |x: Vec3<Ivl>, du: Vec3<Ivl>, dv: Vec3<Ivl>, (pu, pv): (Ivl, Ivl)| {
+        let d = du * pu + dv * pv;
+        Vec3::new(ser(x.x, d.x), ser(x.y, d.y), ser(x.z, d.z))
+    };
+    let [du1, dv1, du2, dv2] = duv;
+    let lift = |f: &Foot<Ivl>, rate: (Ivl, Ivl)| Foot {
+        p: moved(f.p, f.su, f.sv, rate),
+        su: flat(f.su),
+        sv: flat(f.sv),
+        m: moved(f.m, f.mu, f.mv, rate),
+        mu: flat(f.mu),
+        mv: flat(f.mv),
+    };
+    let (fa, fb) = (lift(&a, (du1, dv1)), lift(&b, (du2, dv2)));
+    let (ci, di) = heading_over(blend, ts, Approach::Above);
+    let t = ser(ts, Ivl::from(1.0));
+    let v = system(&fa, &fb, size_at(blend.size(), t), flat(ci), flat(di));
+    Some(SerFeet {
+        p: [fa.p, fb.p],
+        m: [fa.m, fb.m],
+        centres: v.centres,
+        radii: v.radii,
+    })
+}
+
+/// The feet [`feet_over_run`] reads, as series in `t`.
+pub(super) struct SerFeet {
+    /// The points.
+    pub(super) p: [Vec3<super::net::Ser>; 2],
+    /// The unit normals towards the ball.
+    pub(super) m: [Vec3<super::net::Ser>; 2],
+    /// The offset points.
+    pub(super) centres: [Vec3<super::net::Ser>; 2],
+    /// The offsets.
+    pub(super) radii: [super::net::Ser; 2],
+}

@@ -3681,7 +3681,10 @@ fn a_spline_mitre_round_runs_on_the_centre_ellipse(name: &str, pin: f64, nets: u
 // 40b03c4a3c2fc44e, 40b974bfbb5b15e4, 40b02bd951e4afa1, 40c1dd99f715551c): 60 degrees
 // R 1.7, 30 degrees R 1.7, 45 degrees R 1.95, 30 degrees R 1.9, and 60 degrees R 1.9,
 // which built before only by the pin's retry (sampled, `Owed::PinRetry`). The last column is
-// how many pairs the Full check leaves undecided (above). One test a case (they were one
+// how many pairs the Full check leaves undecided (above); row PF5286: none now, the legs'
+// cylinders against the seam's round decided where the round vanishes at the seam's tip (its
+// run proved within the allowance of the cylinders is their touch, `scx-check` `cross::corner`
+// `vanishing_run`). One test a case (they were one
 // loop of seven, 327 s on CI, the difftest job's tail).
 macro_rules! spline_mitre_case {
     ($test:ident, $name:literal, $pin:expr, $nets:expr) => {
@@ -3696,7 +3699,7 @@ spline_mitre_case!(
     a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_60_degrees_r_1_7,
     "pt-0de850a5863d4d42",
     9_151.829_882_098_487,
-    2
+    0
 );
 // row PF2438: 30 degrees R 1.7's two pairs are decided by the rim contact (the band counts
 // only a slope row against the rest's sign), Solid with no findings
@@ -3710,7 +3713,7 @@ spline_mitre_case!(
     a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_45_degrees_r_1_95,
     "pt-79376c5043f77c86",
     6_516.748_952_572_674,
-    2
+    0
 );
 spline_mitre_case!(
     a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_30_degrees_r_1_9,
@@ -3735,7 +3738,7 @@ spline_mitre_case!(
     a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_45_degrees_r_1_995,
     "pt-2b540f49d49be709",
     6_514.680_508_661_958,
-    2
+    0
 );
 spline_mitre_case!(
     a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse_30_degrees_r_1_99,

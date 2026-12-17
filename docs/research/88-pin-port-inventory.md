@@ -136304,6 +136304,171 @@ whichever surface; analytic faces are unchanged.
   +1.27e-4; pin = derivation to 1e-6). test: end_seam `a_round_on_the_lobe_rim_ends_across_its_closed_walls_seam`.
 - sampled: none. retries: none. slow-downs: none (one more edge read per end vertex).
 
+## PF5223 as built (12-17, area-chamfer-tip-1): a tangent end's closing piece on the knot's parabola
+- Case: `14283-chamfer-tangent-bore-edges#3` (the pin's #20026, chamfer 1 on a bore's arch whose
+  faces turn tangent at both ends). The straight closing piece (`Blend::tangent_close`) certified
+  only from a station whose section was under the check's 1e-6 pole zone, so both chamfer halves
+  failed `SurfaceFlaw:InternalPole` (listed in `checks::KNOWN` under PF5162). Ruled (b): a
+  curved closing piece, exact to the tip.
+- Pin route: the pin closes no piece; its trace starts at the regular end and marches the offset
+  surfaces' intersection, sampled, to the tangent tip (`fillet_solver::p4::c3_trace_start`,
+  #20026). Its volume there is 740832.7255 against the truth 741088.0509 (count line
+  `differs=1e-3`, unchanged).
+- As built: each rail of the closing piece is the parabola in its support's parameters from the
+  knot's feet, leaving them along the knot's derivative of the feet (`RailKnot::velocity`), to
+  the end's feet: the feet's second-order closure toward the tangent end. The certificate is the
+  same backward one (the station system's centred form along the piece, cells cut to `CUTS`),
+  now with the parabola's enclosure over each cell (cut to its controls' hull, so a piece ending
+  on a seam reads on its home piece) and its derivative `c1 + 2 s c2`. `TangentClose` stores the
+  quadratic controls; `rail_curve_closed` raises them to the cubic span (`TangentClose::cubic`);
+  `closing_on_faces` reads each cell's hull from the sub-piece's controls.
+- On 14283#3 the piece now certifies from t 86.2746, 0.86 short of the tip (gap 4.96e-6 against
+  the trace's 5e-6), where it certified only from t 87.0912 before: Prove and Sample both Full
+  clean, volumes 741088.050905 / 741088.050899 (truth 741088.0509). On the tee of
+  `close/tests.rs` it certifies from t0 = 1e-2, where the chord of the feet is out by 1.5e-5 to
+  3.6e-5 against 1e-6 (the chord held only from 1e-3).
+- The mitre seam's close (`closed::mitre::close`) placed its knot from the chord's error
+  `max|u''| dt^2 / 8`; the parabola's second derivative is the rail's at some point of the run,
+  so its error is at most twice that: `dt = sqrt(4 room / most)`, gap `most dt^2 / 4`, plus
+  `dt / 4` times the knot's derivative enclosure's radius (the parabola leans on the stored
+  derivative, not the rail's own).
+- Tests: `close::tests::closes_an_equal_tee_from_a_knot_its_chord_does_not_reach` (four tees,
+  t0 = 1e-2: certified within 1e-6, the closed-form offset gap within the bound at 65 samples,
+  the chord out by more than 1e-5, the piece leaving along the knot's derivative); the KNOWN
+  entry removed (`checks.rs`), so the difftest check now holds 14283#3 Full clean in both modes.
+- sampled: none. retries: none. slow-downs: not measured with pin-cost (time box); each closing
+  attempt evaluates the parabola's enclosure instead of the chord's (a few interval operations
+  per cell); the slow-tier test `a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds`
+  ran 101 s against 105 s before (test profile, one run each, different hosts).
+
+## PF5223 slice 2 as built (12-17, area-chamfer-tip-2): the closing net's own certificate
+- The closing piece's net is now certified against the piece's sections, not only by the
+  offset points' gap: `net::held` halves a closing span while `closing_bound` (the rows'
+  difference in centred form over cells of the span, the sections' derivative along `t` from
+  the feet as series, `station::feet_over_run`) is over the tolerance less half the gap;
+  refused where no room is left, a halving would store a point-sized row, or past 64 knots.
+- The closing knots' row derivatives come from the same series at the knot (were central or
+  one-sided differences with a step of a sixteenth of the piece): 14283#3's last span was
+  8.4e-6 off its sections at the samples (the forward check read 1.69e-5); now 3.1e-10 over
+  three spans, forward check clean, volumes 741088.050905 (Prove) / 741088.050899 (Sample),
+  truth 741088.0509.
+- sampled: none. retries: none. slow-downs: one series bound per closing span (cells cut
+  while over, at most 2^8) and one series per closing knot; not measured.
+
+## PF5223 slice 3 as built (12-17, area-chamfer-tip-3): one knot-derivative route, the piece's own tolerance
+- The third-derivative mitre `dt` of slice 2 is taken out (`closed::mitre::close` back to the
+  second derivative's `dt`); the NURBS mitre target moves to PF5268.
+- Closing knots: every knot's row derivative, the end's at the tangent point included, is the
+  piece's feet series at the knot (`closing_knot` through `closing_controls_over`): the pin's
+  net takes each knot's derivative from its station's series (`gn_solve_station_with` to sigma
+  order 1, `fillet_section/section.rs` `build`), and a closing piece's sections are its feet's.
+  Where it was missing (a piece ending on a NURBS support's knot line, the cusp peg's end at
+  u = 12 pi, 31207#2 and 31367#2), the foot on the line is now read on the piece's own side
+  (`station::feet_on_lines`, the pin's `sm_FeetOnKnots` sides) instead of the box failing
+  `holds` by a rounding past the line.
+- `net::held` allows a closing span the piece's own tolerance (`TangentClose::tol`, the `tol`
+  it was asked within) less half its gap, not the net's: a net fitted at 1e-12 over a piece
+  closed within 1e-6 (`close::tests::a_closed_net_reads_back_the_same`) refused for want of
+  room. In the trace both are the blend's tolerance, so nothing changes there.
+- Open: with the exact end derivative the elbow halves' inner round hugs its tubes near the
+  tangent point and the Full check leaves two `SsiRefused { Unresolved, size 0.027 }` there
+  (scx-check `corner::vanishing_touch` reads a touch only within `sqrt(2 rho allowed)` of V);
+  one-sided differences at the end knot (step a sixteenth of the piece) passed it by being
+  4.5e-3 per unit `t` off. Same family as slice 1's four SsiRefused at closing tips.
+- sampled: none. retries: none. slow-downs: one `feet_on_lines` read per closing cell; not measured.
+
+## PF5268 slice 1 as built (12-17, area-mitre-trace-1): the closing parabola bounded by its second derivative's spread
+- Cases: the pin's spline mitre seams (`t_fillets` `..._centre_ellipse_*`), 45 degrees R 1.995
+  (`pt-2b540f49d49be709`, pin 6514.680508661958) and 30 degrees R 1.7 / R 1.9 (`pt-1706c533`,
+  `pt-fb69463a`); on PF5223's parabola close (built on its slice 3).
+- Pin route: the pin has no closing piece (PF5223 slice 3: its net takes every knot from its
+  station's series; a singular station refuses); the knot's place is scx's own (BL52c), so
+  there is no pin function to port. The cause is scx's bound: PF5223 bounded the parabola by
+  twice `max |f''|`, which halved the room and put the knot at `t = 0.99967`, where the
+  near-radius station is not certified.
+- Change (`closed::mitre::close`): the parabola's error `e` has `e(0) = e'(0) = e(h) = 0` and
+  `e''` = the rail's `f''` less a weighted mean of it over the piece, so `|e| <= spread(f'')
+  h^2 / 8`. The spread is enclosed over `reach` (main's chord knot distance, `sqrt(8 room /
+  most)`) next to the tip, the same pcurve enclosures as before (NURBS: control hulls through
+  the chart; ellipse: the angle-wave pcurve's closed form); `dt = min(reach, sqrt(8 room /
+  spread))`. On the three cases `spread` is ~4.1 against `most` ~182, so `dt = reach`
+  (4.64e-4 against PF5223's 3.28e-4) and the gap 1.1e-7 (was the whole room, 5e-6).
+- Result (local, three named tests): 45 degrees R 1.995 builds and passes (was
+  `trace_station` refused at t 0.99967); 30 degrees R 1.99 passes. 30 degrees R 1.7 and
+  R 1.9 still fail the Full check: `SsiRefused { Unresolved }` faces 0/1 vs 9 at the tip
+  (7.7273, +-1.3e-4, 10.0), size 2.7e-4: the check's side (PF5223 slice 3's elbow family,
+  `corner::vanishing_touch`), not the knot.
+- Test: `closed::mitre::tests::the_closing_parabola_stays_within_its_second_derivative_s_spread`.
+- sampled: none. retries: none. slow-downs: two pcurve enclosures over the reach per close
+  (one jet each); not measured.
+
+## PF5286 as built (12-17, area-vanish-touch-1, area-vanish-touch-2): a vanishing blend's run is its touch
+- Pin route: the pin's checker (validation `assert_valid`, `pointers`: `edge_tube_reaches`,
+  `check_vertex_clearance`, `face_contact`) has no face-pair crossing test and excludes the
+  entities ending at a vertex, so it never asks a vanishing blend against its supports; nothing
+  to port. The Full check's face-pair crossing is scx's own; this row is an scx design inside it.
+- `scx_check::cross::corner::vanishing_run`: for a pair (f, g), f a blend vanishing at a shared
+  vertex V (`vanishes_at`) and g using one of f's contact edges at V (`supports_at`), f's net is
+  cut into pieces along its spine from V (1/65536 of the run, doubling while proved, halving at
+  most 6 times) and 4 across; a piece is proved when the certified control-point boxes of its
+  Bezier sub-patch lie within the allowance of one of the blend's supports
+  (`support_distance`): a plane (linear), a cylinder or a sphere (the distance from the axis or
+  centre is convex, and bounded below by a linear form), or a NURBS surface
+  (`nurbs_support_distance`: over a box B of the support's parameters, a normal cone below a
+  quarter turn gives a projection with no fold; each side of B, read from its patches' rows of
+  control points, lies past a line that the piece and one certified support point lie before, so
+  the piece's shadow lies in the shadow of S(B) (open mapping); the distance is then at most the
+  spread of the heights of the piece's and S(B)'s control points along the cone's axis). The
+  proved run [u_V, u*] x whole v is listed as a `VanishingTouch` and cut out of every ask on f.
+- One reading (Brett 12-17, one behaviour): PF2606's reading of a region the intersector gave as
+  shared within `sqrt(2 rho allowed)` of V (`vanishing_touch`, constant-radius blends, any
+  support, unproved) is removed; the run is the only reading of a vanishing touch.
+  `vanishing_reach` stays as `widest`'s sizing only (nothing is decided from it).
+- Cases: elbow seams_apart x4, sc_g5 chained chamfer, issue1557_connected, t_rig rig_021 (round
+  vs cylinders; vanish-touch-1); `chamfer_loft_seam::every_crease_chamfer_checks_clean_at_full_scope`
+  (a chamfer of a loft crease whose faces turn tangent at the top circle: NURBS supports; the
+  chamfer lies within 1.4e-4 of the loft faces for about 0.3 mm from the tip with PF5223's
+  exact end derivative, and was refused `Unresolved` at z 39.70).
+- Tests: `corner::tests::a_pieces_distance_to_a_plane_or_a_cylinder_support_is_bounded`,
+  `a_pieces_distance_to_a_nurbs_support_is_proved_where_it_lies_over_it` (flat bilinear support,
+  a tilted square over it: bound = the truth `c + 2 h t` to rounding; half past its edge: not
+  proved), `a_vanishing_round_s_run_is_proved_within_its_tube_past_the_old_reach` (replaces the
+  PF2606 reading's test on the same elbow record).
+- perf: per piece, a few control-point hulls (and for a NURBS support, Newton feet of the hull's
+  points, a normal cone and the hulls over B), only for pairs with a face vanishing at a shared
+  vertex. Not measured against the pin (the pin runs no such test).
+
+## PF5286 slice 3 as built (12-17, area-vanish-touch-3): the NURBS support read over its own box, its edges, and the contact strips
+- `nurbs_support_distance` read the net's whole knot-span patches (`Hulls::of_net_over` gives the
+  spans meeting the box, unclipped) as if clipped to its box B: each side's row and the witness
+  point were the span's, so a piece over the middle of a flat one-span support was refused (the
+  CI failure of `a_pieces_distance_to_a_nurbs_support_is_proved_where_it_lies_over_it`: the
+  defect was in the function, not the test). The patches are now clipped to B (`hulls_over`,
+  `patch_on` per span).
+- Edge bound (`side_curve_distance`): each side of B is a curve on the support, so the distance
+  to it bounds the distance to the support: the piece's farthest control point from the side's
+  chord, plus the row's spread from the chord's line, plus the ends' boxes (the curve's
+  projection onto the chord is continuous between its ends). The least of it and the shadow bound
+  is taken, both read on every call. A piece touching the support's domain corner at V, or lying
+  over the crease between the two supports, is proved against the crease (a side of each).
+- The run: a piece stops at a knot line of the net (`knot_between`; before, a piece crossing a
+  knot was never proved and the run stopped at the first knot line, about 0.07 mm from V on the
+  loft chamfer), and a piece across that is not proved is halved, at most 10 times.
+- Contact strips: the whole section's run on `chamfer_loft_seam` ends about 0.13 mm from V
+  (u 0.99678): past it the chamfer's middle is more than the allowance (1.39e-4) from both loft
+  faces (the bound converges there on pieces 1/4096 of the section), while the asks are refused
+  `Unresolved` at z 39.70 along the contact edges, where the chamfer hugs each face. Past the
+  whole run, a strip along each contact edge (a quarter of the section, halved each time its run
+  stops, at most 10 times) is run on as far as it is proved; each stretch is a box of the touch.
+  On the loft the strips reach z 37.3 (1/4096 of the section). Every point of every box is proved
+  within the allowance of a support, as before.
+- Tests: the NURBS unit test's past-the-edge piece is now proved against the edge, to the truth
+  `hypot(0.1, c + 2 h t)` to rounding (was asserted unproved); `chamfer_loft_seam` full scope
+  green locally.
+- perf: per strip stretch a run of pieces (6 halvings at its end, each piece up to 10 halvings
+  across), only for faces vanishing at a shared vertex; chamfer_loft_seam full scope 39.7 s
+  locally (dev profile, one test; main's CI shows 81.5 s on a loaded runner). Not compared with
+  the pin (the pin runs no such test).
 ## PF5302 as built (12-17, area-corner-mixed-1)
 
 Sheets of faces of mixed kinds grown face by face, with the corner solve over the faces grown

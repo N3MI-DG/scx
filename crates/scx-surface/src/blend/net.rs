@@ -2856,10 +2856,236 @@ fn close_knots(
             meet_at_closing_end(&mut end.q, tolerance);
         }
         if n == 1 || inner_rows_wide(&ks, at_end) {
-            return Ok(ks);
+            return held(blend, layout, c, ks, at_end);
         }
     }
     Err(NetError::Refused)
+}
+
+/// The most knots a closing piece's net is cut at ([`held`]).
+const CLOSE_MOST_KNOTS: usize = 64;
+
+/// The closing piece `c`'s knots `ks` with a span halved while its certified distance from
+/// the piece's own sections ([`closing_bound`]) is over what the piece's tolerance
+/// ([`TangentClose::tol`]: the closing pieces' allowance, whatever the net's fit) leaves past
+/// the piece's backward bound (half its gap): so every point of the net stands within that
+/// tolerance of a ball tangent to both supports to within that backward bound, the net's
+/// own error against the true envelope (row PF5223; a certificate of the gap alone let a long
+/// piece's four spans stand 1.7e-5 off it). [`NetError::Refused`] where no room is left past
+/// the gap, a halving would store a point-sized row ([`inner_rows_wide`]) or more than
+/// [`CLOSE_MOST_KNOTS`] knots would be needed.
+// perf: one bound per span (a cell of the piece's feet as series, cut while over: at most
+// 2^CLOSE_CELL_CUTS cells), and three sections for each knot a halving adds, PF5223
+fn held(
+    blend: &Blend,
+    layout: Layout,
+    c: &TangentClose,
+    mut ks: Vec<Knot>,
+    at_end: bool,
+) -> Result<Vec<Knot>, NetError> {
+    // the piece's own tolerance: what it was asked within, which its gap already spends from
+    let allow = c.tol() - 0.5 * c.gap();
+    if !(allow > 0.0) {
+        return Err(NetError::Refused);
+    }
+    let mut i = 0;
+    while let (Some(a), Some(b)) = (ks.get(i), ks.get(i + 1)) {
+        if closing_bound(blend, layout, c, a, b, allow) <= allow {
+            i += 1;
+            continue;
+        }
+        if ks.len() >= CLOSE_MOST_KNOTS {
+            return Err(NetError::Refused);
+        }
+        let mid = 0.5 * (a.t + b.t);
+        if !((mid - a.t) * (b.t - mid) > 0.0) {
+            return Err(NetError::Refused);
+        }
+        let k = closing_knot(blend, layout, c, mid)?;
+        ks.insert(i + 1, k);
+        if !inner_rows_wide(&ks, at_end) {
+            return Err(NetError::Refused);
+        }
+    }
+    Ok(ks)
+}
+
+/// How many times a cell of a closing span is cut in half before its bound stands
+/// ([`closing_bound`]).
+const CLOSE_CELL_CUTS: u32 = 8;
+
+/// A certified bound on the distance between the net's span `a..b` on the closing piece `c`
+/// (its rows [`coefs`]) and the piece's own sections ([`closing_controls`]) at every `t` of
+/// the span and every `v`: over cells of the span, each cut in halves while its bound is over
+/// `allow` ([`CLOSE_CELL_CUTS`] times), the centred form of the rows' difference, its value
+/// at the cell's middle and its derivative along `t` over the cell (the sections' from the
+/// feet as series in `t`, [`station::feet_over_run`]), turned into points' distance by the
+/// weights' least. Infinite where a cell has no enclosure; over `allow` where one cut as
+/// often is still over it.
+fn closing_bound(
+    blend: &Blend,
+    layout: Layout,
+    c: &TangentClose,
+    a: &Knot,
+    b: &Knot,
+    allow: f64,
+) -> f64 {
+    let rows = coefs(a, b);
+    if !coefs_valid(&rows) {
+        return f64::INFINITY;
+    }
+    let mut most = 0.0_f64;
+    let mut cells = vec![(0.0_f64, 1.0_f64, 0_u32)];
+    while let Some((s0, s1, depth)) = cells.pop() {
+        let e = closing_cell(blend, layout, c, (a.t, b.t), &rows, (s0, s1));
+        if e <= allow {
+            most = most.max(e);
+        } else if depth < CLOSE_CELL_CUTS {
+            let sm = 0.5 * (s0 + s1);
+            cells.push((sm, s1, depth + 1));
+            cells.push((s0, sm, depth + 1));
+        } else {
+            return if e.is_nan() { f64::INFINITY } else { e };
+        }
+    }
+    most
+}
+
+/// The piece `c`'s sections' control points over the spine run `ts` as series in `t`
+/// ([`station::feet_over_run`]), about `o`.
+fn closing_controls_over(
+    blend: &Blend,
+    layout: Layout,
+    c: &TangentClose,
+    ts: Ivl,
+    o: Vec3,
+) -> Option<Vec<Hom<Ser>>> {
+    let [t0, t1] = c.t();
+    let len = Ivl::from(t1) - Ivl::from(t0);
+    let s = (ts - Ivl::from(t0)) / len;
+    let s = Ivl::new(s.lo.max(0.0), s.hi.min(1.0));
+    if !(s.lo <= s.hi) {
+        return None;
+    }
+    let (uv, duv) = c.over(s);
+    let [p, q] = c.at(ts.mid());
+    let home = [p.x, p.y, q.x, q.y];
+    // a foot on a knot line of its support (a piece ending on a seam's line: the tee's end on
+    // its NURBS cylinder's) is read on the piece's own side of it, the side its feet come
+    // from as the piece runs toward its end (`sm_FeetOnKnots`' sides, as a knot of the net
+    // reads them, [`knot_lines`])
+    let toward = if t1 > t0 {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let lines = station::feet_on_lines(blend, home, toward, 2, || Some(duv.map(Ivl::mid)));
+    let f = station::feet_over_run(blend, ts, uv, duv, home, lines)?;
+    let [c1, c2] = f.centres;
+    let [r1, _] = f.radii;
+    let feet = Feet {
+        f: f.p,
+        c: (c1 + c2) * Ser::lift(0.5),
+        r: r1,
+        m: f.m,
+        vanishes: blend.vanishes(),
+        circle: Circle::of(blend, || None),
+    };
+    controls(layout, &feet, o)
+}
+
+/// [`closing_bound`] over the cell `s0..s1` of the span `ta..tb` holding the rows `rows`.
+fn closing_cell(
+    blend: &Blend,
+    layout: Layout,
+    c: &TangentClose,
+    (ta, tb): (f64, f64),
+    rows: &[Vec<Hom<f64>>; 4],
+    (s0, s1): (f64, f64),
+) -> f64 {
+    let h = Ivl::from(tb) - Ivl::from(ta);
+    let s = Ivl::new(s0, s1);
+    let sm = 0.5 * (s0 + s1);
+    let ts = Ivl::from(ta) + s * h;
+    let tm = Ivl::from(ta) + Ivl::from(sm) * h;
+    // about the section's first foot at the cell's middle
+    let Some(f) = station::feet_at(blend, tm.mid(), c.at(tm.mid())) else {
+        return f64::INFINITY;
+    };
+    let [o, _] = f.p;
+    let (Some(over), Some(at_mid)) = (
+        closing_controls_over(blend, layout, c, ts, o),
+        closing_controls_over(blend, layout, c, tm, o),
+    ) else {
+        return f64::INFINITY;
+    };
+    // the rows' Bernstein sums and their derivative along `t`, about `o`
+    let shift = |x: Hom<f64>| -> Hom<Ivl> {
+        let [x, y, z, w] = x.map(Ivl::from);
+        [
+            x - w * Ivl::from(o.x),
+            y - w * Ivl::from(o.y),
+            z - w * Ivl::from(o.z),
+            w,
+        ]
+    };
+    // a row's point at `sm` and its derivative along `t` over the cell, from its power form
+    // about `sm` (the Bernstein sums' own enclosures lose that their terms move together)
+    let half = Ivl::new(-0.5 * (s1 - s0), 0.5 * (s1 - s0));
+    let row = |j: usize| -> Option<(Hom<Ivl>, Hom<Ivl>)> {
+        let cs: Vec<Hom<Ivl>> = rows
+            .iter()
+            .map(|q| q.get(j).copied().map(shift))
+            .collect::<Option<_>>()?;
+        let mut v = [Ivl::from(0.0); 4];
+        let mut dv = [Ivl::from(0.0); 4];
+        let m = Ivl::from(sm);
+        let (three, two, six) = (Ivl::from(3.0), Ivl::from(2.0), Ivl::from(6.0));
+        for (i, (x, dx)) in v.iter_mut().zip(&mut dv).enumerate() {
+            let b = |k: usize| cs.get(k).and_then(|c| c.get(i)).copied();
+            let (b0, b1, b2, b3) = (b(0)?, b(1)?, b(2)?, b(3)?);
+            let p1 = three * (b1 - b0);
+            let p2 = three * (b2 - two * b1 + b0);
+            let p3 = b3 - three * b2 + three * b1 - b0;
+            *x = b0 + m * (p1 + m * (p2 + m * p3));
+            let d = p1 + m * (two * p2 + three * m * p3);
+            let dd = two * p2 + six * m * p3;
+            *dx = (d + half * (dd + half * three * p3)) / h;
+        }
+        Some((v, dv))
+    };
+    let (mut reach, mut least, mut worst) = (0.0_f64, f64::INFINITY, 0.0_f64);
+    let mut moves = Vec::with_capacity(over.len());
+    for (j, (x, xm)) in over.iter().zip(&at_mid).enumerate() {
+        let Some((nm, dn)) = row(j) else {
+            return f64::INFINITY;
+        };
+        let [px, py, pz, pw] = x.map(|q| q.value());
+        if !(pw.lo > 0.0) {
+            return f64::INFINITY;
+        }
+        reach = reach.max(mag3([px / pw, py / pw, pz / pw]).hi);
+        // the weight over the cell
+        least = least.min((nm[3] + half * h * dn[3]).lo);
+        let e: [Ivl; 4] = core::array::from_fn(|i| {
+            let (Some(a), Some(b), Some(da), Some(db)) =
+                (nm.get(i), xm.get(i), dn.get(i), x.get(i))
+            else {
+                return Ivl::whole();
+            };
+            (*a - b.value()) + (ts - tm) * (*da - db.at(1))
+        });
+        moves.push(e);
+    }
+    if !(least > 0.0) {
+        return f64::INFINITY;
+    }
+    for e in moves {
+        let [x, y, z, w] = e;
+        let d = Ivl::from(mag3([x, y, z]).hi) + Ivl::from(reach) * Ivl::from(w.mag());
+        worst = worst.max((d / Ivl::from(least)).hi);
+    }
+    if worst.is_nan() { f64::INFINITY } else { worst }
 }
 
 /// Whether every row the closing piece's spans between the knots `ks` store, but its first
@@ -2893,7 +3119,7 @@ fn inner_rows_wide(ks: &[Knot], at_end: bool) -> bool {
     rows.iter().take(inner).all(|q| wide(q))
 }
 
-/// The section's control points on the closing piece `c` at `t`: from its straight feet,
+/// The section's control points on the closing piece `c` at `t`: from its feet there,
 /// the ball about the middle of their offset points.
 fn closing_controls(
     blend: &Blend,
@@ -2917,37 +3143,22 @@ fn closing_controls(
 }
 
 /// The span end at `t` on the closing piece `c`: its sections' control points, their
-/// derivatives by differences along the piece (one-sided at its ends).
+/// derivatives along the piece from the feet as series in `t` ([`closing_controls_over`] at
+/// the point), at every knot of the piece, its end at the tangent point included. The pin's
+/// net takes every knot's derivative so, from its station's series (`gn_solve_station_with`
+/// to sigma order 1, `fillet_section/section.rs` `build`); a closing piece's sections are its
+/// feet's, so its series is theirs (row PF5223: differences along the piece were out by its
+/// curvature, 8e-6 on 14283's last span, which the net's certificate cannot halve beside the
+/// end).
 fn closing_knot(blend: &Blend, layout: Layout, c: &TangentClose, t: f64) -> Result<Knot, NetError> {
-    let [t0, t1] = c.t();
+    let no = NetError::Station(StationError::Undecided { t, residual: None });
     let q = closing_controls(blend, layout, c, t)?;
-    #[allow(clippy::cast_precision_loss)]
-    let step = (t1 - t0) / (4 * CLOSE_SPANS) as f64;
-    let inside = |x: f64| (x - t0) * (x - t1) <= 0.0;
-    let side = |dt: f64| {
-        let x = t + dt;
-        if inside(x) {
-            closing_controls(blend, layout, c, x).ok()
-        } else {
-            None
-        }
-    };
-    let diff = |a: &[Hom<f64>], b: &[Hom<f64>], h: f64| -> Vec<Hom<f64>> {
-        a.iter()
-            .zip(b)
-            .map(|(p, q)| {
-                core::array::from_fn(|i| {
-                    (q.get(i).copied().unwrap_or(0.0) - p.get(i).copied().unwrap_or(0.0)) / h
-                })
-            })
-            .collect()
-    };
-    let dq = match (side(-step), side(step)) {
-        (Some(l), Some(h)) => diff(&l, &h, 2.0 * step),
-        (None, Some(h)) => diff(&q, &h, step),
-        (Some(l), None) => diff(&l, &q, step),
-        (None, None) => vec![[0.0; 4]; q.len()],
-    };
+    let series = closing_controls_over(blend, layout, c, Ivl::from(t), Vec3::new(0.0, 0.0, 0.0))
+        .ok_or(no)?;
+    let dq: Vec<Hom<f64>> = series.iter().map(|h| h.map(|x| x.at(1).mid())).collect();
+    if dq.len() != q.len() || !dq.iter().flatten().all(|x| x.is_finite()) {
+        return Err(no);
+    }
     let [a, b] = c.at(t);
     Ok(Knot {
         t,
@@ -5057,7 +5268,7 @@ impl BlendNet {
     /// The net run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
     /// beginning where the net ends (or ending where it begins): every piece cut into
     /// [`CLOSE_SPANS`] spans (fewer where a stored row would be one point, rows PF2141 and
-    /// PF3893, [`close_knots`]), their sections built from the piece's straight feet
+    /// PF3893, [`close_knots`]), their sections built from the piece's feet
     /// ([`SpanProof::Closing`], research 80 `BL52d`).
     ///
     /// # Errors

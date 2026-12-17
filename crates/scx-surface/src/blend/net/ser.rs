@@ -61,7 +61,7 @@ impl Ser {
     }
 
     /// The series held to `sigma^(n-1)` only (at most what it holds).
-    pub(super) fn to_order(mut self, n: usize) -> Self {
+    pub(in crate::blend) fn to_order(mut self, n: usize) -> Self {
         self.n = self.n.min(n).max(1);
         for x in self.c.iter_mut().skip(self.n) {
             *x = zero();

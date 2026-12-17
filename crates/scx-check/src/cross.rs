@@ -2249,6 +2249,45 @@ fn pair<'n, 'b: 'n>(
                 })
                 .collect();
         }
+        // A face vanishing at a vertex the pair shares, beside one of its supports (module
+        // doc of `corner`, "A face vanishing at the vertex", row PF5286): its run from the
+        // vertex proved within the allowance of its supports on its own net
+        // (`corner::vanishing_run`) is the faces' touch there, recorded, and taken out of
+        // every ask on that face, so the intersector does not meet the faces lying one within
+        // the allowance there.
+        // perf: a few control-point hulls of the net per piece of the run, only for a pair
+        // with a face vanishing at a shared vertex.
+        if !refused_at_once {
+            for (k, (f, g, s)) in [(a, b, sa), (b, a, sb)].into_iter().enumerate() {
+                for (vertex, hole) in corner::vanishing_run(body, f, g, s, allowed, budget, stop) {
+                    let touch = VanishingTouch {
+                        a: ia,
+                        b: ib,
+                        vertex,
+                    };
+                    // recorded only where the run takes something out of an ask
+                    let cuts = asked.iter().any(|&(x, y)| {
+                        let cut = if k == 0 { x } else { y };
+                        corner::less(cut, hole) != [cut]
+                    });
+                    if !cuts {
+                        continue;
+                    }
+                    if !out.touches.contains(&touch) {
+                        out.touches.push(touch);
+                    }
+                    asked = asked
+                        .iter()
+                        .flat_map(|&(x, y)| {
+                            let (cut, kept) = if k == 0 { (x, y) } else { (y, x) };
+                            corner::less(cut, hole)
+                                .into_iter()
+                                .map(move |c| if k == 0 { (c, kept) } else { (kept, c) })
+                        })
+                        .collect();
+                }
+            }
+        }
         // An ask whose two boxes lie apart by more than the coincidence is not asked (module
         // doc, "Asks apart"): decided from the boxes before the intersector is called, and
         // never for a procedural surface asked as itself, which is refused at its first ask.
@@ -2319,26 +2358,7 @@ fn pair<'n, 'b: 'n>(
             match asked {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
-                Ok(mut t) => {
-                    // A shared region beside a vertex where one face vanishes, every point of
-                    // it within that run's reach, is the faces' touch there, not one surface
-                    // (module doc, "A face vanishing at the vertex", row PF2606).
-                    if !t.coincident.is_empty()
-                        && let Some(vertex) =
-                            corner::vanishing_touch(body, [a, b], [sa, sb], [&ea, &eb], allowed)
-                    {
-                        t.coincident.clear();
-                        let touch = VanishingTouch {
-                            a: ia,
-                            b: ib,
-                            vertex,
-                        };
-                        if !out.touches.contains(&touch) {
-                            out.touches.push(touch);
-                        }
-                    }
-                    all.push(widened(t, pad_a + pad_b));
-                }
+                Ok(t) => all.push(widened(t, pad_a + pad_b)),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
                     out.undecided.push(open(Why::Exhausted));
