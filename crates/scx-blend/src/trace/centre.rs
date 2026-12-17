@@ -295,7 +295,7 @@ pub(super) fn crossing_ball(
     let seams: Vec<EdgeId> = vertex
         .edges()
         .filter(|e| seam(e.fins().map(|f| f.face).collect()))
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     if seams.is_empty() {
         return Ok(None);
