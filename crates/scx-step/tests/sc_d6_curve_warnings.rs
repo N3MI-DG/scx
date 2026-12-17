@@ -62,9 +62,10 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// The kinds of the Full check's findings (their variant names), the body solid.
+/// The kinds of the Full check's findings (their variant names) under `Proofs::Sample`,
+/// SolidCraft's default, the body solid.
 fn findings(b: &Brep, what: &str) -> Vec<String> {
-    let r = run(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    let r = run_under(Proofs::Sample, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert_eq!(r.class, Class::Solid, "{what}: {r:?}");
     assert!(r.undecided.is_empty(), "{what}: {:?}", r.undecided);
     r.list
@@ -76,8 +77,12 @@ fn findings(b: &Brep, what: &str) -> Vec<String> {
         .collect()
 }
 
+/// Under `Proofs::Sample`, SolidCraft's default ("Certify geometry" off): under Prove the
+/// part's own Full check stays undecided (faces 1 and 4's intersection, edge 5 against
+/// itself), questions the pin never asks (row PF5138). The B-spline edge lies 2.2e-4 off the
+/// R60 cylinder it bounds, so its pcurve there is fitted as under Prove (row PF5147): the
+/// sampled fit's `2 s` would raise the edge, and three of the six cuts refused for it.
 #[test]
-#[ignore = "PF5138: under Prove the part's own Full check is undecided (SsiRefused faces 1/4, edge 5 against itself; the pin asks neither); under Sample 3 of 6 cuts refuse Pcurve on face 4"]
 fn an_imported_part_failing_only_curve_warnings_is_cut_on_every_side() {
     let text = include_str!("data/curve_warnings_block.step");
     let ex = parse(text)
@@ -119,9 +124,11 @@ fn an_imported_part_failing_only_curve_warnings_is_cut_on_every_side() {
                 .unwrap()
                 .body
             });
-            let cut = run(|cx| boolean(&part, &slab, BooleanOp::Subtract, cx))
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-                .body;
+            let cut = run_under(Proofs::Sample, |cx| {
+                boolean(&part, &slab, BooleanOp::Subtract, cx)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
             let removed = whole - vol(&cut);
             assert!(removed > 0.0, "{what}: the slab cuts the block ({removed})");
             for f in findings(&cut, &what) {

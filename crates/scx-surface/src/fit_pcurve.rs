@@ -546,8 +546,17 @@ pub fn spline_pcurve(
         over,
         asked: false,
         last: f64::INFINITY,
-        proving: if aim.proofs.samples() {
+        // Sample takes the fit on its samples and states twice the largest distance seen
+        // ([`sampled_stated`], the pin's `sampled_trim_raise_distance`, which raises the
+        // edge's tolerance to `2 s`). No image is nearer the curve than the surface is, so a
+        // curve seen off the surface by more than half the aim states past it whatever the
+        // fit: a raise a Boolean refuses (D10). Such a curve is proved as under Prove (row
+        // PF5147, as PF5119 proves a span seen within the aim but `2 s` past it), decided
+        // here from the curve's samples, before any fit is made.
+        proving: if aim.proofs.samples() && !off.is_some_and(|d| 2.0 * d > within) {
             Proving::None
+        } else if aim.proofs.samples() {
+            Proving::Every
         } else if aim.proofs.defers() {
             Proving::NearAim
         } else {
