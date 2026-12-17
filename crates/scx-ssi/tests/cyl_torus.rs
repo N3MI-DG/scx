@@ -1053,3 +1053,83 @@ fn a_turned_touching_pair_certifies_no_crossing_its_roundings_do_not_have() {
     }
     println!("turned pairs with crossings: {crossed}, refused: {refused}");
 }
+
+/// Row PF5329 (a disc's bottom rim rounded, r 1, beside a boss of radius 5 whose foot
+/// touches the rim at `(10, 0, 0)`; `scx-blend` `round_into_wall`): the round's tube, of
+/// radius 1 about a centre circle of radius 9 at `z = 1`, over its quarter from the bottom
+/// face to the side, against the boss's wall carried up, the cylinder of radius 5 about the
+/// vertical through `(5, 0)`. The two touch at `(10, 0, 1)`, on the torus's seam, where two
+/// branches cross; within the tube's quarter each leaves the node downward, one to each side.
+/// With both normals along `x` there, the relative form takes `z` (torus `1 / r = 1`, the
+/// cylinder `0`) and `y` (torus `1 / (R + r) = 1 / 10`, the cylinder `1 / 5`): its null
+/// directions are `z^2 = (1/5 - 1/10) y^2`, so each branch leaves at `|dz / dy| = sqrt(1/10)`
+/// with no part along `x`. The branch on the seam's far side was cut a rounding from the node
+/// (a seam node at `(10, 0, 1 - 6e-8)`), where the closed form's height, the square root of
+/// a rounding, is off the curve, and its tangent there, the normals' cross product, ran
+/// along `y`: its curve's radius fell to nothing at the node (the body check's `Radius`).
+#[test]
+fn a_tube_touching_a_cylinder_on_its_seam_leaves_the_node_along_both_branches() {
+    let t = Torus::new(
+        Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(9.0),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let k = Cylinder::new(
+        Frame::new(Point3::new(5.0, 0.0, -3.0), Vec3::Z, -Vec3::X).unwrap(),
+        Length::from_mm(5.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let tube = (Surface::Torus(t), ex(0.0, 0.75, 1.0, 1.0));
+    let wall = (Surface::Cylinder(k), ex(0.0, 0.0, 31.41592653589793, 4.0));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    assert!(scx_ssi::general::in_closed_form(
+        &tube.0,
+        &wall.0,
+        res,
+        Length::from_mm(1e-5)
+    ));
+    let node = Point3::new(10.0, 0.0, 1.0);
+    for (a, b) in [(&tube, &wall), (&wall, &tube)] {
+        let got = traced_pair(a, b, 1e-5);
+        let at: Vec<usize> = (0..got.nodes.len())
+            .filter(|&i| (got.nodes[i].point - node).length() <= 1e-3)
+            .collect();
+        assert!(
+            at.len() == 1 && got.nodes[at[0]].kind == NodeKind::Crossing,
+            "{:?}",
+            got.nodes
+        );
+        let mut sides = Vec::new();
+        for br in &got.branches {
+            let Ends::Open { start, end } = br.ends else {
+                continue;
+            };
+            let d = br.curve.domain();
+            for (e, s, side) in [
+                (start, d.min(), scx_nurbs::Approach::Above),
+                (end, d.max(), scx_nurbs::Approach::Below),
+            ] {
+                if e != End::Node(at[0]) {
+                    continue;
+                }
+                let [p, v] = br.curve.derivs::<2>(s, side).unwrap();
+                assert!(
+                    (Point3::new(p[0], p[1], p[2]) - node).length() <= 1e-12,
+                    "{p:?}"
+                );
+                let v = Vec3::new(v[0], v[1], v[2]);
+                let slope = v.z.abs() / v.y.abs();
+                assert!(
+                    (slope - 0.1_f64.sqrt()).abs() <= 1e-3 && v.x.abs() <= 1e-3 * v.length(),
+                    "leaves along {v:?}"
+                );
+                sides.push(v.y.signum());
+            }
+        }
+        sides.sort_by(f64::total_cmp);
+        assert_eq!(sides, [-1.0, 1.0], "{:?}", got.branches.len());
+    }
+}

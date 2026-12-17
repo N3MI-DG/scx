@@ -105,9 +105,10 @@ fn rim_blend_takes(off: f64, rounded: bool, size: f64, expect: f64) {
     );
 }
 
+/// The round's curve on the boss's wall leaves the touch along the round's crossing with the
+/// wall, a regular end (row PF5329; `scx-ssi` `cyl_torus`
+/// `a_tube_touching_a_cylinder_on_its_seam_leaves_the_node_along_both_branches`).
 #[test]
-#[ignore = "row to come (PF5313 split): built, but the round's curve on the boss's wall meets the touch \
-          tangentially and the full check reads its radius there (CurveShape Radius at its end)"]
 fn a_rim_round_into_a_boss_touching_the_rim_dies_out_at_the_touch() {
     for r in [1.0, 0.2] {
         rim_blend_takes(BOSS, true, r, taken(BOSS, round_section(r)));

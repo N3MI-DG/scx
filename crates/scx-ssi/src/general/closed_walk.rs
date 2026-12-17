@@ -359,14 +359,38 @@ pub(super) fn clip(
                     cur.push(rp);
                 }
             }
-            (false, Some(rp)) => {
+            (false, Some(mut rp)) => {
                 // a seam jump within the run: split there
                 let last = *cur.last()?;
                 let jump = zip3(rp.uv, last.uv, periods, |x, y, [pu, pv]| {
                     (x.x - y.x).abs() > 0.5 * pu || (x.y - y.y).abs() > 0.5 * pv
                 })
                 .contains(&true);
-                if jump {
+                // A run's end on the seam line itself (a node there, PF5329: a rim round's
+                // torus and a boss's cylinder tangent at the torus's seam) has its uv on both
+                // sides of it: the end is read on the side the run lies, and no seam is
+                // crossed. Cut there, the cut stood a rounding from the end, where the closed
+                // form's points are off the curve by the square root of the rounding and the
+                // normals' cross product there is no tangent of it.
+                let on_seam = |v: &RunPt, near: &RunPt| {
+                    let uv = align(v.uv, near.uv, periods);
+                    (clamp(uv, ext) == uv).then_some(uv)
+                };
+                let first = cur.len() == 1;
+                let end = i + 1 == seq.len() && !piece.closed;
+                if jump
+                    && first
+                    && let Some(uv) = on_seam(&last, &rp)
+                {
+                    if let Some(f) = cur.first_mut() {
+                        f.uv = uv;
+                    }
+                } else if jump
+                    && end
+                    && let Some(uv) = on_seam(&rp, &last)
+                {
+                    rp.uv = uv;
+                } else if jump {
                     let node = nodes.len();
                     let q = seam_cut(cx, &last, &rp, ext, periods);
                     nodes.push(Node {
