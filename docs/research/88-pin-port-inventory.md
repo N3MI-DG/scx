@@ -136507,3 +136507,26 @@ closure shared with the wall route's `meet_corners`).
   `extend_both_trimmed_tops_of_a_three_face_corner` from plain values: A 100 + 20 · 5√1.09, floor
   400 - 100/3 + 141/4 (its edge along the wall's cubic foot), the input Full clean, corner (0, 0, 8 + 5√1.09) past the spline wall's surface top, one pick refused as
   `PickAcross`).
+## PF5236 as built (12-17, area-fin-sort-4): coaxial cones by their radii gap
+
+- Ruled (a) (12-17): the pin's cone-cone coincidence. The pin decides two cones (a cylinder a
+  cone of semi-angle 0) are one surface from their definitions: `Surface::same_analytic_surface`
+  (surface/surface/p8.rs) through `coaxial_cones_agree`, radii within the tolerance at both ends
+  of the faces' box along the axis, with `revolved_within` as its fallback (an enclosed bound on
+  the separation never below the radii gap, so it passes no pair the first fails). Its callers:
+  `faces_coincide` (merge/p1.rs), the coincident-copy runs and the seam turn. Two coaxial cones
+  reach its general intersector (`intersect_with_cone_on_into` returns early for them).
+- scx: `scx-ssi` `analytic::coaxial::lines` reads the meridians' gap as the radii difference at
+  a height again, as the pin does. 12-13 PF3843 had multiplied it by the cosine of the half angle
+  (the distance square to the walls), which made a shell's inner wall and a cone 1.02e-5 out
+  from it one surface (9.1e-6 square), so the selection kept one copy (S-J gave the shell, J-S
+  the band). Now S-J, J-S and S∩J are the truth (O-J, I and the film J-I), as the pin builds them.
+- Removed: `contested_rims` (area-fin-sort-3's ThinnerThanResolution refusal for the same case).
+- Tests to the pin's answers (pin 5f720d856c probe, volumes to 1e-12): cone walls 1.01e-5..1.11e-5
+  across (apex) and 1.02e-5, 1.04e-5 (frusta) are built to their closed forms (were gone); 9.9e-6
+  is gone (pin: empty). The shell/band cases build the truth. The hair-taller union is one surface
+  to a radii gap of 1e-5 (dl 1.5e-5, 1.9e-5; the pin keeps O's copy unnamed, scx names the tip);
+  at dl 2.1e-5 (gap 1.05e-5) two surfaces: the taller cone either way round (the pin refuses
+  `Status(1001)`). The opened-film witness case takes w 9e-6 (gone in both). `scx-ssi`
+  `coaxial_cones_are_one_by_their_radii_gap` replaces the square-distance unit test.
+- sampled: none. retries: none. slow-downs: none added (one multiplication removed).
