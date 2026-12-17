@@ -38,6 +38,7 @@ mod dipped_ball;
 mod dome_seam_graze;
 mod dome_seam_parallel;
 mod drum;
+mod ellipse_kind;
 mod far_balls_mass;
 mod far_cylinders;
 mod fitted_pcurves;

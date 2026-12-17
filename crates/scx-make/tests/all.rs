@@ -18,6 +18,7 @@ mod drawn_stadium;
 mod drum_sleeve;
 mod editable_sheet;
 mod elbow_tube;
+mod ellipse_sliver_kind;
 mod extrude;
 mod extrude_general;
 mod extrude_pin_order;

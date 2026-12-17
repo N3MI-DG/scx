@@ -47,6 +47,8 @@ use scx_surface::{Cone, Cylinder, RecognizeKinds, Surface, SurfaceError, recogni
 
 use crate::error::BooleanError;
 
+mod circles;
+
 /// Each NURBS face of `draft` that is a plane, cone, cylinder or sphere, written as that surface
 /// with its loops written again on it.
 ///
@@ -133,6 +135,9 @@ fn read(
     let Some(kinds) = structure(net) else {
         return Ok(None);
     };
+    if !circles_hold(net, kinds) {
+        return Ok(None);
+    }
     let found = match recognize_kinds(surface, &net.domain(), acc, kinds, budget, stop) {
         Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r.surface,
         Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
@@ -160,6 +165,29 @@ fn structure(net: &NurbsSurface<3>) -> Option<RecognizeKinds> {
         return Some(RecognizeKinds::All);
     }
     (du == 2 && dv == 2).then_some(RecognizeKinds::UpToCylinder)
+}
+
+/// Whether `net`'s iso curves are the circles the pin's recogniser for `kinds` requires
+/// within its scaled zero, before the analytic is bounded at the zone (row `PF5121`): a ruled
+/// net's ([`circles::cone`], `Cone::is_nurb_surface_cone`) and a biquadratic net's
+/// ([`circles::sphere`], `Sphere::is_nurb_surface_sphere`). A plane's net has none to test.
+fn circles_hold(net: &NurbsSurface<3>, kinds: RecognizeKinds) -> bool {
+    let Some(zero) = circles::scaled_zero(net) else {
+        return false;
+    };
+    match kinds {
+        RecognizeKinds::Plane => true,
+        RecognizeKinds::All => {
+            let linear = if net.degree(ParamAxis::U) == 1 && net.points().nrows() == 2 {
+                ParamAxis::U
+            } else {
+                ParamAxis::V
+            };
+            circles::cone(net, linear, zero)
+        }
+        RecognizeKinds::UpToCylinder => circles::sphere(net, zero),
+        _ => false,
+    }
 }
 
 /// Whether a bilinear patch's first derivatives are square at its corners `(0, 0)` and

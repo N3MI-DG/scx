@@ -134758,3 +134758,30 @@ the faces' loops, vertices through the edges' ends). A pin probe of SolidCraft's
 - Exposed, not fixed: scx-blend `creased_side_edges` (three tests: plates drawn clockwise,
   creases at up to 0.99 of the unseen bound) leave a Full check undecided or a vertex not
   manifold with the new order and rim direction. Follow-up row asked for.
+
+## PF5121 as built (12-17)
+
+- Case: Brett's `stacked_ovals`. A ruled NURBS wall over an ellipse sliver near its axis
+  (`x = 10 cos t, y = 15 sin t`, `y` in `[0, 1]`, extruded) lies 1.3e-6 from its circle of
+  curvature: inside the zone, so the Boolean's analytics (`PF4669`) proved it a cylinder of
+  radius 22.475 and STEP wrote `CYLINDRICAL_SURFACE`. The pin keeps the net:
+  `Cone::is_nurb_surface_cone` requires its iso curves to be circles within the scaled zero
+  `100 EFF_ZERO (1 + |S(min)| + |S(max)|)` (~3e-9 here).
+- Built: `scx_boolean::analytics::circles` gates the cone/cylinder and sphere candidates
+  before `recognize_kinds` bounds them at the zone. Cone: circular knots `[3, 2, .., 2, 3]`,
+  end arcs (or arc and apex), sweeps and start directions within `EFF_ZERO_SQRT`, height,
+  axis square to the arcs, mid iso a circle of the mean radius on the axis. Sphere: iso
+  curves at knots and thirds both ways circles, one way on parallel planes (not one), the
+  other coaxial. Each circle is read by the pin's `iso_arc_exact` (control points: equal legs,
+  weight the half sweep's cosine, ends and corner on the circle), where the pin's cone and
+  sphere recognisers sample (`IsArc`, five points): a proof, and the same verdict on both
+  the circular and the elliptical nets. Torus: not a candidate (`kind_kept`). Plane: the pin's
+  test is corner-angle based (already `square_corners`); its normal-parallel checks are not
+  ported (not reached by this case).
+- Tests: `scx-boolean` `ellipse_kind` (ellipse sliver keeps its net; circular arc sliver
+  stays a cylinder of radius 22.5; sphere octant a sphere; ellipsoid octant within the zone
+  keeps its net); `scx-make` `ellipse_sliver_kind` (the extruded sliver cut by a box keeps one
+  NURBS face, volume to 1e-6). Pin tests: the pin's cone recogniser tests exercise
+  `is_nurb_surface_cylinder` (not this route); none ported.
+- Retries: none. Sampled: none (the gate proves by structure). Solidcore bugs: none.
+  Pin-shape: none.
