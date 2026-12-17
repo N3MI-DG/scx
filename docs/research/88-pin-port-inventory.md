@@ -134619,3 +134619,55 @@ every later round on the body was refused.
 
 retries: none. slow-downs: none (the check is cheaper on both cases). sampled: none (the trim readings stay under
 `Owed::TrimShape`, as before). solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF5015 as built (12-17, area-thick-emboss-1..3): thicken of emboss and spot-mark sheets
+
+SolidCraft's ignored K tests at 964 (coord row PF5015): thicken of an emboss or spot-mark sheet was refused
+`Unsupported(Sheet(Edge))` or ran without end. Three causes, two slices.
+
+- **Slice 1 (TEM1, `thicken::Read::layer`, `sheets::rail::cut_breaks`).**
+  - A rim edge on a plane, sphere or cylinder (an affine offset) has its image read from the face's normal at
+    the curve's own start, oriented to the vertex's up side, not from the vertex's normal. A traced rim (a spot
+    mark cut by a column) is held within its accuracy of its vertex; the start and vertex differ by about 2e-9,
+    and the vertex's normal named an image the offset does not take the start to: `similar_image` failed and
+    the edge was refused. SolidCraft `a_spot_on_an_extruded_spline_face_builds_every_look` and
+    `marks_thicker_than_a_concave_face_curves_are_refused_with_a_diameter_that_builds` pass against the slice.
+  - `offset_sheets`: a rail whose pcurve is a line holding u (or v) never crosses that direction's arc
+    breaks. A full revolve's seam runs along the sweep's first break; its enclosure, rounded outwards, held the
+    break at every width and the halving ran to the last bits of the parameter (16G OOM). Now milliseconds.
+  - Tests (`scx-offset` `thicken_spot_mark`): `a_mark_across_a_pipe_sector_thickens_toward_and_away_from_the_axis`
+    (Out 1.8 / In 0.5, Full-clean, closed-form volume by Gauss on the cylinder's u->angle map),
+    `marks_thicker_than_the_pipe_radius_are_refused_as_a_collapse`, `a_revolved_wall_offsets_along_its_seam`.
+- **Slice 2 (TEM2/TEM3, `thicken::Read::wall`, `thicken::Read::layer`, `sheets::rail_image`).** SolidCraft's
+  `projected_emboss_on_a_full_revolve_changes_only_the_sketch_side`: the dome (cubic Bezier meridian, flat top,
+  turned a whole turn) has its wall offset -0.2 (the emboss slab's base sheet), thickened 1.2.
+  - `Read::wall`: a circle rim with a Place on a procedural revolution face (a parallel) whose normals lie in no
+    plane falls through to the circle analysis: the normals of a parallel sweep a cylinder or cone about the
+    axis, and its image on every layer is a circle about the axis in closed form (`certified_image`). The dome's
+    top parallel (meridian square to the axis, axial normals) takes the r 5 cylinder as its wall. The pin rules
+    a NURBS wall between the edge and its image (`build_side_wall_of_edgeuse_with`, p1.rs:1839); scx keeps the
+    closed-form cylinder, the same surface.
+  - `Read::layer`: a layer face left procedural (`Route::Revolved`) keeps its route and uv map; an edge with a
+    Place on it takes the closed-form arm for lines and circles (as `sheets::fitted_on` decides) and the rail's
+    certified fit for other curves (`sheets::rail_image`, a crate wrapper over `rail::image`, the pin's
+    `offset_surface_rail`), its bound recorded; a map other than the identity is refused `Sheet(Edge)` (the
+    uses keep the source's pcurves). Before, the layer expected a NURBS net there and failed `Defect(Geometry)`.
+  - Test: `a_revolved_dome_sheet_thickens_with_a_cylinder_at_its_top`: Out and In 1.2, Full-clean solid of 4
+    faces with one r 5 cylinder, volume against the volume the meridian's normals sweep (Pappus, Gauss-Legendre
+    over the meridian) within 1e-8 relative. Out 4330.5965159780 vs 4330.5965174595, In 3893.7973219209 vs
+    3893.7973227355 (Prove and Sample build the same).
+- **Pin** (0c0da31e54, SolidCraft engine probe: the same revolve, `kernel::surfaces::offset_faces(-0.2)`,
+  `kernel::thicken(+-1.2)`): both build, 4 faces; volume Out 4330.5962911396, In 3893.7971385415, 5.2e-8 and
+  4.7e-8 relative below the swept volume (its offset surfaces are fits); scx is within 3.4e-10 and 2.1e-10.
+- **Cost** (instructions:u, one pinned core, best of 3, op = run minus the run that stops before the thicken):
+  pin release, P-core, atom+core lines summed: Out 55.97G - 25.63G = 30.34G, In 58.03G - 25.63G = 32.40G.
+  scx test profile with debug assertions off: Sample Out 33.57G - 4.31G = 29.27G (0.96x pin), In 32.87G - 4.31G
+  = 28.56G (0.88x); Prove Out 89.96G - 4.31G = 85.66G (2.8x), In 126.92G - 4.31G = 122.61G (3.8x). Under Sample
+  most of the op is the offset revolution's certified meridian fit (`revolved::revolution_offset`,
+  `Meridian::fitted`); under Prove the ThickenSweep proof (`sweep::one_to_one`, already marked `// perf:`) adds
+  the rest. SolidCraft runs Sample by default; the Prove figure is Prove-path perf (tier L, PROVE PERF rule).
+
+retries: none (route chosen up front by layer surface kind and curve kind). slow-downs: none under Sample; Prove
+2.8x/3.8x the pin (sweep proof, tier L). sampled: none. solidcore bugs: none (the pin's volumes are within its fit
+tolerance). pin-shape: none (the pin rules a NURBS wall at the top parallel; scx's closed-form cylinder is the same
+surface). forgone: none.
