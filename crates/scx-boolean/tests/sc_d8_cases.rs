@@ -608,13 +608,51 @@ fn issue_31839_sphere_nearly_tangent_to_cone_base_circle_step_nurb() {
 /// through the other's hole and they touch along two circles, sharing no volume. The
 /// intersection is nothing, in both orders, at scales 0.01, 1 and 1000 and four poses.
 #[test]
-#[ignore = "PF5216: the SSI survey sweeps the contact circle to the resolution for hours"]
+#[ignore = "PF5216: A's seam meridian is the contact circle C_1; the imprint leaves the inner equator uncut across it (pcurve Winds)"]
 fn issue_32155_linked_tori_touching_along_two_circles_intersect_empty() {
     let mut wrong = Vec::new();
     for s in [0.01, 1.0, 1000.0] {
         for pl in places() {
             let what = format!("scale {s} {}", pl.name);
             let a = torus(&pl.frame(O, Z, X), mm(30.0 * s), mm(15.0 * s), &doc())
+                .unwrap()
+                .body;
+            let b = torus(
+                &pl.frame([30.0 * s, 0.0, 0.0], Y, X),
+                mm(30.0 * s),
+                mm(15.0 * s),
+                &doc(),
+            )
+            .unwrap()
+            .body;
+            nothing(
+                &mut wrong,
+                &format!("{what} a*b"),
+                run(&a, &b, BooleanOp::Intersect),
+            );
+            nothing(
+                &mut wrong,
+                &format!("{what} b*a"),
+                run(&b, &a, BooleanOp::Intersect),
+            );
+        }
+    }
+    no_fails(&wrong);
+}
+
+/// The pair of `issue_32155_...` with A's seam meridian turned a quarter off the contact
+/// circle `C_1` (A's frame's `x` along `y`): the same two tori, so the same answer, nothing.
+/// The tubes share no volume: a point's distances from the two centre circles add up to at
+/// least their distance `R = 30 s`, which is the sum of the tube radii, and equal it only on
+/// the two contact circles (`scx_ssi::analytic` `linked.rs`). The pin answers nothing for
+/// the pair at these scales and poses (its `issue_32155` test).
+#[test]
+fn issue_32155_linked_tori_with_seams_off_the_contact_intersect_empty() {
+    let mut wrong = Vec::new();
+    for s in [0.01, 1.0, 1000.0] {
+        for pl in places() {
+            let what = format!("scale {s} {}", pl.name);
+            let a = torus(&pl.frame(O, Z, Y), mm(30.0 * s), mm(15.0 * s), &doc())
                 .unwrap()
                 .body;
             let b = torus(
