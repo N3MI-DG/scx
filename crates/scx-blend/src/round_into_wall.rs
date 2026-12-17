@@ -17,17 +17,25 @@
 //! [`plan`] finds where that applies and measures it. For each flat face beside a picked edge,
 //! the concave edges of that face that are not picked and whose other face (the wall) is ruled
 //! square to the face (a plane square to it or a cylinder about an axis square to it, read
-//! exactly, or a NURBS surface of extrusion along its normal) and which close up into loops are the feet of walls the blend can run into; a loop
-//! within the blend's reach of a picked edge is planned as a [`WallColumn`]: the loop's pieces
-//! in the face's plane, and how far the column reaches either side of the face.
+//! exactly, or a NURBS surface of extrusion along its normal) are the feet of walls the blend
+//! can run into. Joined end to start as the face's loops run them (the face on their left, the
+//! walls on their right), they make runs: a closed run turning clockwise is a boss's foot (the
+//! wall within it), one turning counter-clockwise a pocket's sides round the face (the wall
+//! outside it), and an open run whose ends meet edges where the part falls away is a wall
+//! running off the face (a step; the wall past it). A run within the blend's reach of a picked
+//! edge is planned as a [`WallColumn`]: the region the wall stands on in the face's plane, and
+//! how far the column reaches either side of the face. The pin takes closed loops only and
+//! skips none of them; scx's beyond-pin cases (row `PF5378`): the open run and the pocket's
+//! sides, where the blend touches the wall's foot and the face narrows to a point (the pin
+//! refuses those, `FaceClosesToPoint`).
 //! [`blend_into_walls`] then:
 //!
-//! 1. cuts from the part the box below each loop: the loop's box grown by the size, from the
+//! 1. cuts from the part the box below each run: its box grown by [`GROW`] sizes, from the
 //!    face along its outward normal past the part (the walls' solid, and anything else of the
 //!    part on that side within it, given back whole at the end; no side of the box lies on a
 //!    wall, so the cut meets no wall along a face);
 //! 2. blends the picked edges, found again through their middles, on that part, as asked;
-//! 3. joins back on what the part had within each box below, and within each loop's column
+//! 3. joins back on what the part had within each box below, and within each run's column
 //!    from the face to [`ABOVE`] sizes into the face's material.
 //!
 //! The material within a column is then the part's, untouched; outside every column it is the
@@ -119,7 +127,7 @@ pub(crate) struct WallColumn {
     below: f64,
     /// How far against the outward normal (into the face's material) the column reaches.
     above: f64,
-    /// The box below's outline in the frame, the loop's box grown by the blend's size.
+    /// The box below's outline in the frame, the run's box grown by [`GROW`] sizes.
     box_corners: [Point2; 4],
     /// How near an edge of the part without the walls is to a picked edge's middle to be that
     /// edge found again: the larger of the body's tolerance and a millionth of the size.
@@ -284,8 +292,8 @@ fn nurbs_of(body: &Brep, e: EdgeId, reversed: bool, frame: &Frame) -> Option<Vec
 }
 
 /// A run of wall feet on a face: each edge, with whether the face's loop runs it from its end
-/// to its start, in the order the face's loops run them (the face on their left seen from its
-/// outward side, so the walls on their right); `closed` where the run comes back to its start.
+/// to its start, in the order the face's loops run them (the face on their left seen from the
+/// side its plane's own normal points to); `closed` where the run comes back to its start.
 #[derive(Debug, Clone)]
 struct Chain {
     edges: Vec<(EdgeId, bool)>,
@@ -567,6 +575,12 @@ fn plan(
                 continue;
             };
             let (origin, up) = (plane.point, plane.outward);
+            // a forward use has its face on the left seen from the side the plane's own normal
+            // points to: seen from the outward side, on the right where that is the inside
+            let Some(Surface::Plane(natural)) = body.face(f).map(|x| x.surface()) else {
+                continue;
+            };
+            let against = natural.frame().z().as_vec().dot(up) < 0.0;
             let Some(frame) = frame_square_to(origin, up) else {
                 continue;
             };
@@ -673,6 +687,12 @@ fn plan(
                         continue;
                     }
                 }
+                // the run as seen from the outward side with the face on its left
+                let chain: Vec<(EdgeId, bool)> = if against {
+                    chain.iter().rev().map(|&(g, r)| (g, !r)).collect()
+                } else {
+                    chain
+                };
                 let mut pieces = Vec::with_capacity(chain.len());
                 for &(g, reversed) in &chain {
                     let Some(at) = feet.iter().position(|&(x, _)| x == g) else {
