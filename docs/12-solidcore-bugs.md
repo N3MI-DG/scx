@@ -2001,7 +2001,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Truth: direct evaluation.
 - solidcore: the maximum starts from 1e20 and finds no solution. The ray takes its order from the wrong tree's children and fails. The parameter count uses the first object's kind for all of them, and answers object 0, axis 0 past the end.
 - scx: right.
-- Evidence: `pin_defects::gsolve_projected_maximize`, `gsolve_rayfire`; `t_gsolve::sol_object_for_parameter`.
+- Evidence: `t_gsolve::gsolve_projected_maximize` and `gsolve_rayfire` (pin defects until the pin's fix; at 8bab5bcad1 all 144 inputs of each agree exactly, so they are plain difftests); `t_gsolve::sol_object_for_parameter`.
 - Seen: current pin for the first two, earlier pin for the third.
 
 ### `point-before-voxel-grid-goes-to-last-cell`

@@ -12,7 +12,7 @@
 //! `SM_BIG_DOUBLE` for the pin, read back as infinity. `gsolve_truths` checks the answers
 //! against brute force over every leaf pair.
 
-use crate::harness::{Args, SplitMix64, run, run_defect, seed_of};
+use crate::harness::{Args, SplitMix64, run, seed_of};
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
@@ -805,27 +805,8 @@ pub fn holds_the_best(sc: &Scenario, case: Case, r: &Res) -> Result<(), String> 
     Ok(())
 }
 
-#[test]
-fn gsolve_projected_maximize() {
-    let (x, s) = both("gsolve_projected_maximize", Case::ProjectedMaximize);
-    run_defect::<(u64, u64), _, _>(
-        &test_name("gsolve_projected_maximize"),
-        &crate::pin_defects::gsolve_projected_maximize(),
-        x,
-        s,
-    );
-}
-
-#[test]
-fn gsolve_rayfire() {
-    let (x, s) = both("gsolve_rayfire", Case::Rayfire);
-    run_defect::<(u64, u64), _, _>(
-        &test_name("gsolve_rayfire"),
-        &crate::pin_defects::gsolve_rayfire(),
-        x,
-        s,
-    );
-}
+gsolve!(gsolve_projected_maximize, Case::ProjectedMaximize);
+gsolve!(gsolve_rayfire, Case::Rayfire);
 
 /// The answers against brute force over every leaf pair: the best value is first and its
 /// square is the best, for every goal operation; every solution of a minimise or maximise
