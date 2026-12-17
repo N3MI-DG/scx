@@ -135375,3 +135375,14 @@ curve on the wall and the upright in one call at r just under 2. The pin builds 
   approximation over the ball).
 - sampled: none new (the seam ball and its crossing are proved; the run is sampled only where its
   trace is). retries: none. slow-downs: none known (one station solve per seam-ball joint).
+## PF5202 as built (12-17, area-full-round-1): equal G2 rounds past the full round build `A ∩ B` (rule B for every section)
+
+User case two_pillars (free block 20 x 20 x 20, uprights at `(20, 0)` and `(20, 20)`). Past the full round (`r > 10`) the circles already built `A ∩ B` under rule B (PF3326, the owner's 12-13 ruling, 12-14 scope); the G2 pair (`Fullness::EqualArea`) was refused `TooLarge` naming 10 (`BandsCross` sized by `bands_fit`), so G1 and G2 split the operation. The coordinator ruled 12-17 (option b): rule B for every section, one rule.
+
+- `crossing_bands` reads a Gⁿ round's band as the circle's: its rails are its ball's (the fullness shapes only the section between them; the block's G2 rail at 10.01 lies at y = 10.01, as `bands_clear` reads it), the axis read from the two planes for a Gⁿ round traced or not. Only rounds of one section pair (a circle beside a G2 round is left as it is). Larger-first (`follows`) reads the larger's cylinder, so unequal Gⁿ pairs keep main's answer (refused `BandsCross`, sized): a G2 reading of `follows` is open.
+- `ties` (`past_ties`, the fit named past ties, PF4209) reads the section the same way.
+- Results (dev-opt probe, Full check Solid): G2 10.5 builds 7 faces, 7053.607765 (each G2 round alone 7526.802950 = 8000 - 20 (1 - π/4) 10.5², the equal area; the circles' `A ∩ B` 7053.685293); 10.3 7089.315798; 11 6961.378903. Under Sample 10.01 builds 7 faces, 7139.874980 (circles 7139.874982), 10.1 7124.338667.
+- Under Prove, from just past 10 to about 10.1 the carry's intersection of the two G2 nets is refused `ThinWall` (scx-boolean `classify::exact_side`: the lens between the two nets near the face lies below the resolution and a net face has no exact side) or runs for minutes (the certified SSI of two nearly tangent nets, 10.1 over 5 min). Prove perf/refusal is tier L (rows asked in the hand-back). Main refused all of these at once naming 10.
+- The pin refuses both sections past 10 (`TooLarge`, `BandsOverlap`, 9.999999999998284 at 10.01; probe on 0c0da31e54), docs/12 `equal-crossing-rounds-built-a-and-b` (extended).
+- Tests: scx-blend `tests/full_round_past.rs` (both sections at 10: 7 faces, 7141.592654; circles at 10.01 and 10.5 at the closed form; G2 at 10.5 between the single rounds' closed forms and below the circles'; G2 at 10.01 under Sample within the lens's sliver of the circles').
+- retries: none. sampled: none added. slow-downs: G2 pairs past the full round now build where main refused at once: whole probe (op + Full check + mass at 1e-12, instructions:u, dev-opt) 10.5 Prove 169.9G, Sample 47.7G; 10.01 Sample 286.0G; main's refusal not measured.

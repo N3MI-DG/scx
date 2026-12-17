@@ -5790,7 +5790,8 @@ fn past_ties(
 
 /// Whether asked edges `a` and `b`, whose bands meet on face `f`, are a pair rule B ties
 /// ([`crossing_bands`]'s equal pair, rows `PF3326`, `PF3953`), read from the body: both rounds
-/// of one radius or both equal chord chamfers of one setback, each a convex straight edge
+/// of one radius and one section (a circle's or a Gⁿ one, row `PF5202`) or both equal chord
+/// chamfers of one setback, each a convex straight edge
 /// between two planes, `f` a plane, the edges parallel and side by side over their whole
 /// length, and their other faces planes facing apart ([`other_faces_parallel`]).
 #[allow(clippy::too_many_arguments)]
@@ -5807,18 +5808,19 @@ fn ties(
     use scx_surface::blend::Section;
     let kind = |e: EdgeId| {
         let ask = asks.iter().find(|x| x.edges.contains(&e))?;
+        // a round's circle or Gⁿ section (row PF5202), as `crossing_bands` reads it
         match (&ask.size, ask.section) {
-            (crate::Size::Radius(r), Section::Circle) => Some((true, r.mm())),
-            (crate::Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) => {
-                Some((false, d.mm()))
+            (crate::Size::Radius(r), Section::Circle | Section::Smooth { .. })
+            | (crate::Size::Chamfer(crate::Chamfer::Equal(r)), Section::Chord) => {
+                Some((ask.section, r.mm()))
             }
             _ => None,
         }
     };
-    let (Some((round_a, size_a)), Some((round_b, size_b))) = (kind(a), kind(b)) else {
+    let (Some((section_a, size_a)), Some((section_b, size_b))) = (kind(a), kind(b)) else {
         return Ok(false);
     };
-    if round_a != round_b || (size_a - size_b).abs() > tol {
+    if section_a != section_b || (size_a - size_b).abs() > tol {
         return Ok(false);
     }
     if !matches!(
@@ -7796,7 +7798,11 @@ struct Crossing {
 ///
 /// A band here is a round of one radius along one straight edge between two planes, its run
 /// the cylinder [`crate::trace::Run::exact`] reads: on a support plane it is the strip between
-/// the edge and the axis's foot on the plane. Two such chains on one plane cross where their
+/// the edge and the axis's foot on the plane. A Gⁿ round's rails are its ball's (its fullness
+/// shapes only the section between them), so its band is the same strip, read from the planes
+/// (row `PF5202`, the owner's rule B for every section: the G2 pair on a 20-wide face builds
+/// `A ∩ B` past 10 as the circles do, where it was refused naming 10). Only rounds of one
+/// section pair; larger-first ([`follows`]) reads the larger's cylinder, so circles only. Two such chains on one plane cross where their
 /// edges run side by side (their axes parallel within `tol` over the edges' length, and their
 /// extents along the axis overlap by more than `tol`) and their strips overlap across the
 /// face by more than `tol`; bands that only touch build together, as before. Empty where a
@@ -7821,6 +7827,9 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
         size: f64,
         /// A round (row `PF3326`); else an equal chord chamfer (row `PF3953`).
         round: bool,
+        /// The section asked: a round's circle or Gⁿ section (row `PF5202`), a chamfer's
+        /// chord.
+        section: scx_surface::blend::Section,
         /// No rail of the chain leaves its faces.
         on: bool,
         /// The faces its rail runs off whole ([`Overflow::Off`]), where that is its only
@@ -7835,8 +7844,14 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
             let ask = asks.get(c.ask())?;
             // rounds of one radius (rows PF3281, PF3326) and equal chord chamfers (row
             // PF3953, ruled by the owner 12-14: they cross as rounds do, a sharp ridge)
+            // (row PF5202) a Gⁿ round's rails are its ball's (its fullness shapes the
+            // section between them), so its band on a plane is the circle's
             let (size, round) = match (&ask.size, ask.section) {
-                (crate::Size::Radius(r), scx_surface::blend::Section::Circle) => (r.mm(), true),
+                (
+                    crate::Size::Radius(r),
+                    scx_surface::blend::Section::Circle
+                    | scx_surface::blend::Section::Smooth { .. },
+                ) => (r.mm(), true),
                 (
                     crate::Size::Chamfer(crate::Chamfer::Equal(d)),
                     scx_surface::blend::Section::Chord,
@@ -7869,8 +7884,9 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
             if other || c.bend() != Bend::Convex || c.chain().links().len() != 1 {
                 return None;
             }
+            let circle = ask.section == scx_surface::blend::Section::Circle;
             let (edge, faces, dir, foot) = match c.trace() {
-                Some(trace) if round => {
+                Some(trace) if round && circle => {
                     let [run] = trace.runs() else {
                         return None;
                     };
@@ -7887,8 +7903,9 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                 }
                 // a chain off its face is not traced (row PF3326: both rounds wider than the
                 // face): its cylinder read from the two planes, the axis `r` inside each; an
-                // equal chamfer's rails are read from the planes too (row PF3953)
-                _ if !round || (c.trace().is_none() && !off.is_empty()) => {
+                // equal chamfer's rails are read from the planes too (row PF3953), and a Gⁿ
+                // round's, whose rails are its ball's (row PF5202), traced or not
+                _ if !round || !circle || (c.trace().is_none() && !off.is_empty()) => {
                     let [link] = c.chain().links() else {
                         return None;
                     };
@@ -7938,6 +7955,7 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                 foot,
                 size,
                 round,
+                section: ask.section,
                 on: off.is_empty(),
                 off,
             })
@@ -7957,7 +7975,9 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
             else {
                 continue;
             };
-            if a.round != b.round {
+            // one section: equal rounds of one section tie (a Gⁿ round's `A ∩ B` as a
+            // circle's, row PF5202); a circle beside a Gⁿ round is left as it is
+            if a.round != b.round || a.section != b.section {
                 continue;
             }
             let d = a.dir;
@@ -8001,8 +8021,10 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                 }
                 continue;
             }
-            // unequal rounds (chamfers tie only, row PF3953), both on their faces
-            if !(a.round && a.on && b.on) {
+            // unequal rounds (chamfers tie only, row PF3953), both on their faces; the
+            // larger's cylinder is read ([`follows`]), so circles only (a Gⁿ pair: row PF5202's
+            // hand-back)
+            if !(a.round && a.section == scx_surface::blend::Section::Circle && a.on && b.on) {
                 continue;
             }
             let (big, small) = if a.size > b.size { (a, b) } else { (b, a) };
