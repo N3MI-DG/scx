@@ -13,13 +13,15 @@ use core::f64::consts::PI;
 
 use scx_boolean::NoItems;
 use scx_boolean::{BooleanError, BooleanRefusal, Imprint, imprint};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity, Operand, Origin};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, Entity, FaceId, Operand, Origin};
+use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn frame(o: [f64; 3]) -> Frame {
@@ -241,4 +243,62 @@ fn an_operand_of_another_resolution_is_refused() {
             operand: Operand::from_raw(1)
         })
     );
+}
+
+/// The face of the block `[lo, hi]` on the plane square to axis `axis` (0 x, 1 y, 2 z) at
+/// `at`, alone as a sheet.
+fn sheet(lo: [f64; 3], hi: [f64; 3], axis: usize, at: f64) -> Brep {
+    let doc = Document::default();
+    let b = cuboid(lo, hi, doc);
+    let pick = |v: Point3| [v.x, v.y, v.z][axis];
+    let keep = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                pick(p.frame().origin()) == at && [n.x, n.y, n.z][axis].abs() == 1.0
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let gone: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| f != keep)
+        .collect();
+    b.without_faces(&gone, &doc).unwrap()
+}
+
+/// The edges of `body` a face uses both ways (slits), each with its two end points.
+fn slits(body: &Brep) -> Vec<[Point3; 2]> {
+    body.edges()
+        .filter(|e| {
+            let faces: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+            faces.len() == 2 && faces[0] == faces[1]
+        })
+        .map(|e| [e.start().point(), e.end().point()])
+        .collect()
+}
+
+/// The public imprint places no section that ends inside a face (PF5179): a face holding it
+/// would be a slit, which no valid body holds (`PF3668`). The wall x = 5, y -1..4 crosses the
+/// square 0..10 x 0..10 at z = 0 from its edge y = 0 and ends inside at (5, 4): the square
+/// stays one face of area 100, no edge used twice, Full clean. (The crate's own imprint for
+/// `faces_met_first` keeps it: `imprint_with_slits`.)
+#[test]
+fn a_wall_ending_inside_a_face_leaves_no_slit() {
+    let square = sheet([0.0, 0.0, -1.0], [10.0, 10.0, 0.0], 2, 0.0);
+    let doc = Document::default();
+    for wall in [
+        sheet([5.0, -1.0, -1.0], [6.0, 4.0, 1.0], 0, 5.0),
+        sheet([5.0, 2.0, -1.0], [6.0, 6.0, 1.0], 0, 5.0),
+    ] {
+        let done = run(&square, &wall, Imprint::Edges).unwrap();
+        assert_eq!(done.body.faces().len(), 1);
+        assert_areas(&done.body, &[100.0]);
+        assert!(slits(&done.body).is_empty());
+        let r = scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(r.is_clean(), "{r:?}");
+    }
 }

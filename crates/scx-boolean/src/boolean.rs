@@ -18,7 +18,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
-use crate::imprint::{Imprint, imprint};
+use crate::imprint::{Dangling, Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
 use crate::witness::refute_empty;
@@ -590,8 +590,17 @@ fn stages_4_to_6(
     };
     crate::mouth::drop_lying(ops, &mut ff);
     given.judge_faces(&ff)?;
-    let imprinted =
-        imprint(ops, found, &ff, doc, proofs, budget, stop).map_err(|e| ff.after_feet(e))?;
+    let imprinted = imprint(
+        ops,
+        found,
+        &ff,
+        doc,
+        proofs,
+        Dangling::Dropped,
+        budget,
+        stop,
+    )
+    .map_err(|e| ff.after_feet(e))?;
     let nurbs = has_nurbs(ops);
     let d = sampling.proofs().fork_decision_when(
         DecisionSite::SampledRoots,

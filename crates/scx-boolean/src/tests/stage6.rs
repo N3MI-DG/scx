@@ -15,7 +15,7 @@ use super::{cuboid, run};
 use crate::classify::{Class, Reading, check_seed, classify, in_operand};
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
-use crate::imprint::imprint;
+use crate::imprint::{Dangling, imprint};
 use crate::{BooleanDefect, BooleanError, BooleanOp};
 
 #[test]
@@ -30,7 +30,17 @@ fn a_wrong_seed_is_a_seeds_defect() {
     let stop = Stop::new();
     let mut i = run(&a, &b).unwrap();
     let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();
-    let m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &stop).unwrap();
+    let m = imprint(
+        ops,
+        &i,
+        &f,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
     let c = classify(ops, &f, &m, Reading::CERTIFIED, &mut budget, &stop).unwrap();
     // No edge counts as met, so a cut's middle falls on the other operand and checks
     // nothing: the plate's two disks in the hole, bounded by the cut alone, go unchecked.
@@ -95,7 +105,17 @@ fn a_defect_at_a_piece_names_the_operands_face() {
     let stop = Stop::new();
     let mut i = run(&a, &b).unwrap();
     let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();
-    let m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &stop).unwrap();
+    let m = imprint(
+        ops,
+        &i,
+        &f,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
     let mut past = 0;
     for (&(side, of), pieces) in &m.pieces {
         let body = if side == Side::A { &a } else { &b };

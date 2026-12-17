@@ -84,7 +84,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, Section, Stated, face_face};
 use crate::geom::{Operands, Side, face_foot};
 use crate::given::Given;
-use crate::imprint::{draft_defect, imprint as stage5};
+use crate::imprint::{Dangling, draft_defect, imprint as stage5};
 use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
@@ -395,6 +395,7 @@ pub fn split_faces(
         &ff,
         doc,
         cx.settings.proofs,
+        Dangling::Dropped,
         &mut budget,
         cx.stop,
     )?;
