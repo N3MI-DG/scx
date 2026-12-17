@@ -328,7 +328,7 @@ pub(crate) fn frame_square_to(origin: Point3, d: Vec3) -> Option<Frame> {
 }
 
 /// `p` seen along the frame's z axis, in the frame's (x, y).
-fn seen(frame: &Frame, p: Point3) -> Point2 {
+pub(crate) fn seen(frame: &Frame, p: Point3) -> Point2 {
     let v = p - frame.origin();
     Point2::new(v.dot(frame.x().into()), v.dot(frame.y().into()))
 }
@@ -424,11 +424,11 @@ impl Trace {
                 },
             ) => {
                 let d = c0.distance(c1);
-                let u = (c1 - c0).normalized()?.as_vec();
                 if d <= SQUARE {
-                    // one circle: the foot of `p` on it
+                    // one circle (a wall parted at its seam): the foot of `p` on it
                     return near(self.foot(p));
                 }
+                let u = (c1 - c0).normalized()?.as_vec();
                 let a = (d * d + r0 * r0 - r1 * r1) / (2.0 * d);
                 let h2 = r0 * r0 - a * a;
                 let f = c0 + u * a;
@@ -539,6 +539,84 @@ pub(crate) fn floor_profile(
     let outer_loop = loops.swap_remove(outer).1;
     let holes = loops.into_iter().map(|(_, s)| s).collect();
     Ok(Region::new(outer_loop, holes, body.resolution()).ok())
+}
+
+/// [`floor_profile`] of a floor held as several faces of one surface (a turned surface's
+/// seam crossing it parts it in two), each face beside the boundary read exactly
+/// ([`Ruling::of`] of its own surface: a B-spline face is not read, the pin's
+/// `exact_ruling`, #31193): the sides of the edges between a face of `faces` and a face not
+/// among them, the edges between two of them left out, chained into loops by their vertices
+/// (each use from its start to its end in its face's order, so a side's end vertex is the
+/// next side's start), the largest loop the outer one. `None` as for [`floor_profile`], or
+/// where a side's end starts no other side or starts more than one (the pin's
+/// `faces_profile`).
+pub(crate) fn faces_profile(body: &Brep, faces: &[FaceId], frame: &Frame) -> Option<Region> {
+    let d: Vec3 = frame.z().into();
+    let zone = body.resolution().zone().mm();
+    let mut left: Vec<(scx_brep::VertexId, scx_brep::VertexId, Side)> = Vec::new();
+    for &floor in faces {
+        let f = body.face(floor)?;
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            let edge = u.edge();
+            let mut beside = edge.uses().map(|x| x.face().id());
+            if beside.clone().all(|g| faces.contains(&g)) {
+                continue;
+            }
+            let wall = beside.find(|g| !faces.contains(g))?;
+            let ruling = Ruling::of(body.face(wall)?.surface())?;
+            if !ruling.holds(d) {
+                return None;
+            }
+            let trace = Trace::of(ruling, frame)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            let (start, end) = (u.start(), u.end());
+            let allow = crate::chain::accuracy(body, edge)
+                .max(start.accuracy().map_or(zone, |r| r.acc.length().mm()))
+                .max(end.accuracy().map_or(zone, |r| r.acc.length().mm()));
+            let side = Side {
+                trace,
+                start: seen(frame, start.point()),
+                end: seen(frame, end.point()),
+                middle: seen(frame, curve.point(interval.evaluate(0.5))),
+                allow,
+                closed: start.id() == end.id(),
+            };
+            if [side.start, side.end, side.middle]
+                .into_iter()
+                .any(|p| side.trace.off(p) > side.allow)
+            {
+                return None;
+            }
+            left.push((start.id(), end.id(), side));
+        }
+    }
+    let mut loops: Vec<(f64, Vec<Segment>)> = Vec::new();
+    while let Some((from, mut to, first)) = left.pop() {
+        let mut sides = vec![first];
+        while to != from {
+            let mut next = left.iter().enumerate().filter(|(_, s)| s.0 == to);
+            let (i, _) = next.next()?;
+            if next.next().is_some() {
+                return None;
+            }
+            let (_, end, side) = left.swap_remove(i);
+            sides.push(side);
+            to = end;
+        }
+        let segments = loop_segments(&sides)?;
+        let curve = Polycurve::new(segments.clone(), body.resolution()).ok()?;
+        loops.push((curve.signed_area().abs(), segments));
+    }
+    let outer = loops
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
+        .map(|(i, _)| i)?;
+    let outer_loop = loops.swap_remove(outer).1;
+    let holes = loops.into_iter().map(|(_, s)| s).collect();
+    Region::new(outer_loop, holes, body.resolution()).ok()
 }
 
 /// A loop's segments from its sides in order: a whole circle for a lone closed circular

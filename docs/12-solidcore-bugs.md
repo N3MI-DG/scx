@@ -4023,6 +4023,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF4687 as built (area-bl16-user-1)".
 - Seen: pin a10f65bfd5.
 
+### `apex-round-past-round-tangent-refused-too-large`
+
+**Rounding the apex edge of a triangular hole whose tip ends on an earlier round of the top's edge, the pin refuses the round as too large once its rails reach back past that round's tangent line onto the flat top, although the round fits: its face lies under the flat top and the earlier round.**
+
+- Input: SolidCraft user design sharp_corner_in_fillet: a block 30 x 40 x 10, its top back edge (y 40, z 10) rounded r6 (its band on the top y 34..40), a triangular hole (9, 5) (21, 5) (15, 35) through it; the hole's apex edge (a concave vertical line, 22.62 degrees between its walls, ending on the r6 cylinder at z = 4 + sqrt(35)) rounded r 0.3, 0.5 or 1, or chamfered d 1.5.
+- Truth (closed form): the round fills the hole's tip, plan area r^2 (cot h - (pi - 2h) / 2) (h = atan(0.2)), under the flat top z 10 before y 34 and the r6 cylinder past it: +3.2611537578 (r 0.3), +9.0637125305 (r 0.5), +36.2632067775 (r 1).
+- solidcore (pin 0c0da31e54): refuses, `TooLarge { size: 0.20395, why: EndOverflowsSideEdge }` for every round (0.20395 = sin h / cos^2 h, where the feet reach y 34) and `TooLarge { size: 1.01975 }` for the chamfer (1 / cos h). The same block with a 90-degree pocket corner at (10, 35) builds in the pin (r3 +19.2608082919, correct).
+- scx: builds the rounds (row PF5188): the region kept in the slab of the r6 cylinder and the flat top (`scx-blend` `apex_round_under_two_faces`). Builds the chamfers too (row PF5189, `acute_apex_overflow`), ended as the rounds are: d 1.2 +2.7664452174, d 1.5 +4.3241375251, d 2 +7.6895221404, each its closed form (the plan's width `2 (35 - y) tan h` times the top's height over y) to 1e-10; d 1 +1.9202914514 and the pocket corner's d 1.5 +11.2151218559 equal the pin's.
+- Evidence: research 88, "PF5188 as built (area-overflow-trim-1)".
+- Seen: pin 0c0da31e54.
+
 ### `rim-edges-reads-past-four-fin-edge`
 
 **Asked for the outline of a face set where an edge is used twice by the set and also met by faces outside it (a four-fin, non-manifold edge), the pin drops that edge from the rim and returns an outline that reads past it silently.**

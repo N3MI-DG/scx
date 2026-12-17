@@ -849,3 +849,71 @@ fn a_turning_law_extension_past_a_bodys_side_is_refused() {
         "{err:?}"
     );
 }
+
+/// The law strip off the quarter cylinder's top arc at -60 degrees, `length` long, stopped by
+/// `body` ([`scx_boolean::stop::stop_extension`]): seeded on the cylinder's face, its far edges
+/// the strip's edges of one face use with neither end on the cylinder (z above 20).
+fn stopped_strip(length: f64, body: &Brep) -> (Brep, scx_boolean::stop::Stop) {
+    let c = quarter_cylinder();
+    let top = [edge_at(
+        &c,
+        p(
+            10.0 * fmath::cos(FRAC_PI_4),
+            10.0 * fmath::sin(FRAC_PI_4),
+            20.0,
+        ),
+    )];
+    let long = law(&c, &top, -60.0, length).unwrap();
+    let seeds: Vec<_> = long
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(seeds.len(), 1);
+    let far: Vec<EdgeId> = long
+        .edges()
+        .filter(|e| {
+            e.fins().len() == 1
+                && e.ends()
+                    .iter()
+                    .all(|&v| long.vertex(v).unwrap().point().z > 20.0 + 1e-6)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(far.len(), 1);
+    let stop =
+        with_cx(|cx| scx_boolean::stop::stop_extension(&long, &c, &seeds, &far, None, body, cx))
+            .unwrap();
+    (long, stop)
+}
+
+/// SolidCraft's `a_law_extension_up_to_a_slab_over_part_of_the_arc` (PF5180): the length
+/// search of a law extension up to a slab z 22 to 22.2 over x -1 to 3 bisects toward the fold
+/// at 10 / sin 60 = 11.547 and builds its last strip 11.5469974 long, whose far arc has shrunk
+/// to a radius of 10 - 11.5469974 sin 60 = 6.9e-6, under the resolution. The pin's stop reads
+/// every strip of the search as never meeting the slab (the strip runs on past it at x > 3 to
+/// its far end), so the search ends missed and the slab's underside, extended, stops the
+/// strip. scx's stop says the same ([`Stop::Clear`](scx_boolean::stop::Stop::Clear)) at
+/// that length and at a strip well short of the fold (6 long, far radius 4.8), never a partial
+/// shadow. A slab over the whole arc stops both at its underside, z = 22.
+#[test]
+fn a_law_strip_just_short_of_its_fold_never_meets_a_slab_over_part_of_the_arc() {
+    use scx_boolean::stop::Stop;
+    let part = cuboid(p(-1.0, -1.0, 22.0), [4.0, 13.0, 0.2]);
+    let whole = cuboid(p(-1.0, -1.0, 22.0), [13.0, 13.0, 0.2]);
+    for length in [6.0, 11.546_997_399_455_748] {
+        let (long, stop) = stopped_strip(length, &part);
+        assert!(matches!(stop, Stop::Clear { .. }), "{length}: {stop:?}");
+        let top = vertex_box(&long).1.z;
+        assert!(
+            (top - (20.0 + length / 2.0)).abs() < 1e-9,
+            "{length}: {top}"
+        );
+        let (_, stop) = stopped_strip(length, &whole);
+        let Stop::Stopped(cut) = stop else {
+            panic!("{length}: {stop:?}")
+        };
+        let top = vertex_box(&cut.body).1.z;
+        assert!((top - 22.0).abs() < 1e-9, "{length}: {top}");
+    }
+}

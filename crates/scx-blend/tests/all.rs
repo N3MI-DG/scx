@@ -2,9 +2,11 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod acute_apex_overflow;
 mod acute_mitre_seam;
 mod apex_end_chamfer;
 mod apex_round_past_rim;
+mod apex_round_under_two_faces;
 mod apex_trim;
 mod arc_side_turn;
 mod arc_upright_turn;
@@ -112,6 +114,7 @@ mod fin_top_round;
 mod foot_past_top;
 mod full_roll_over;
 mod full_round;
+mod g2_band_over_hole;
 mod g2_boss_rim;
 mod g2_corner_insert;
 mod g2_corner_truth;
@@ -269,6 +272,7 @@ mod round_end_wall_in_two_faces;
 mod round_fades;
 mod round_on_earlier_round;
 mod round_on_spring_line_wall;
+mod round_past_opening;
 mod round_tangency;
 mod rounded_foot_volume;
 mod rounds_off_a_seam_or_knot;

@@ -3401,8 +3401,16 @@ fn end_cut(
             }
             // a chamfer wider than its end face runs on across it and is capped where that face
             // ends (row PF2702, beyond the pin: [`crate::narrow_end`]): a plane cut past `v`,
-            // its region reaching no farther than the end face's own edge from `v`
-            if let (None, (d, feet, None)) = (r.turned, at_end(r, v)) {
+            // its region reaching no farther than the end face's own edge from `v`. A convex
+            // chain's only: a concave chain's region is added under the faces over its end,
+            // which a cap on the face beyond would leave standing proud of a lower end face
+            // (row PF5189: a hole's apex chamfer ending on an earlier round's band and the flat
+            // top past its tangent line), so it ends as a round's does, below
+            let convex = plan
+                .chains()
+                .get(r.chain)
+                .is_some_and(|c| c.bend() == Bend::Convex);
+            if convex && let (None, (d, feet, None)) = (r.turned, at_end(r, v)) {
                 let ([f0, f1], [g0, g1]) = (feet, r.faces);
                 let sec = crate::narrow_end::EndSection {
                     vertex: (v, at),
@@ -4016,7 +4024,8 @@ fn curved_cap(
 /// that rail ends there on a planar face lying on the disc and bounding `g` (a disc's top
 /// beside its rim round, [`rail_ends_on_disc`]): that face and `g` close over the region as
 /// the hull's disc and tube do, and the region is kept in the whole hull
-/// ([`EndWall::capped`]).
+/// ([`EndWall::capped`]). A cylinder's end is kept in its slab with a plane face tangent to it
+/// that a rail ends on past the tangent line ([`slab_cap`], row PF5188).
 fn fill_cap(body: &Brep, r: &Round, v: VertexId, g: FaceId, tol: f64) -> Option<Cut> {
     let at = body.vertex(v)?.point();
     let cut = end_wall(body, r, v, at, g, None)?;
@@ -4024,8 +4033,10 @@ fn fill_cap(body: &Brep, r: &Round, v: VertexId, g: FaceId, tol: f64) -> Option<
     if !wall.inside {
         return None;
     }
-    let Some(Surface::Torus(t)) = body.face(g).map(scx_brep::Face::surface) else {
-        return Some(cut);
+    let t = match body.face(g).map(scx_brep::Face::surface) {
+        Some(Surface::Torus(t)) => t,
+        Some(Surface::Cylinder(c)) => return slab_cap(body, r, v, g, c, &cut, tol),
+        _ => return Some(cut),
     };
     let (centre, axis): (Point3, Vec3) = (t.frame().origin(), t.frame().z().into());
     let (major, minor) = (t.major().mm(), t.minor().mm());
@@ -4077,9 +4088,6 @@ fn rail_ends_on_disc(
     (centre, axis, disc): (Point3, Vec3, f64),
     tol: f64,
 ) -> bool {
-    let Some(face) = body.face(k) else {
-        return false;
-    };
     // a face sharing an edge with `g`
     let beside_g = |f: FaceId| {
         body.face(f).is_some_and(|f| {
@@ -4089,6 +4097,30 @@ fn rail_ends_on_disc(
             })
         })
     };
+    let on_disc = |f: FaceId| {
+        matches!(
+            body.face(f).map(scx_brep::Face::surface),
+            Some(Surface::Plane(p))
+                if Vec3::from(p.frame().z()).cross(axis).length() <= 1e-12
+                    && ((p.frame().origin() - centre).dot(axis) - disc).abs() <= tol
+        )
+    };
+    rail_ends_on(body, k, q, tol, |f| on_disc(f) && beside_g(f))
+}
+
+/// Whether the rail on the face `k`, crossing a face's plane at `q`, ends there on a straight
+/// edge of `k` (within `tol` of `q`) whose other face `accept` takes ([`rail_ends_on_disc`],
+/// [`slab_cap`]).
+fn rail_ends_on(
+    body: &Brep,
+    k: FaceId,
+    q: Point3,
+    tol: f64,
+    accept: impl Fn(FaceId) -> bool,
+) -> bool {
+    let Some(face) = body.face(k) else {
+        return false;
+    };
     face.uses().any(|u| {
         let Some(e) = body.edge(u.record().edge) else {
             return false;
@@ -4096,12 +4128,6 @@ fn rail_ends_on_disc(
         let Some(other) = e.fins().map(|n| n.face).find(|f| *f != k) else {
             return false;
         };
-        let on_disc = matches!(
-            body.face(other).map(scx_brep::Face::surface),
-            Some(Surface::Plane(p))
-                if Vec3::from(p.frame().z()).cross(axis).length() <= 1e-12
-                    && ((p.frame().origin() - centre).dot(axis) - disc).abs() <= tol
-        );
         let EdgeShape::Curve {
             curve: curve @ Curve::Line(_),
             interval,
@@ -4117,8 +4143,88 @@ fn rail_ends_on_disc(
         } else {
             0.0
         };
-        on_disc && (a + ab * s - q).length() <= tol && beside_g(other)
+        (a + ab * s - q).length() <= tol && accept(other)
     })
+}
+
+/// The end of the concave straight round `r` at `v` on the cylinder `c` of the end face `g`,
+/// its region kept inside the cylinder's solid ([`fill_cap`]), where `g` is a round's band
+/// running on smoothly into a plane face `p` along a line of the cylinder (row PF5188, a
+/// SolidCraft user design: a hole's edge ending on an earlier round of the top's edge, the
+/// round of the hole's edge reaching back past that round's tangent line onto the flat top).
+/// The cylinder continued past the tangent line is not the body's end there: the flat top
+/// is. Where a rail crosses `p`'s plane past the tangent line and ends there on a straight
+/// edge of its face whose other face is `p`, `p` and `g` close over the region as the slab
+/// of the cylinder and that plane do ([`EndWall::slab`]), and the region is kept in it: under
+/// the flat top before the tangent line, under the cylinder past it. The plain cylinder end
+/// where no rail crosses; `None` where one crosses but does not end on `p` (the caller keeps
+/// the plain cylinder end, as before the row).
+fn slab_cap(
+    body: &Brep,
+    r: &Round,
+    v: VertexId,
+    g: FaceId,
+    c: &scx_surface::Cylinder,
+    cut: &Cut,
+    tol: f64,
+) -> Option<Cut> {
+    let wall = cut.end_wall?;
+    let (foot, axis): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
+    let radius = c.radius().mm();
+    let (at, d, _) = wall.lines();
+    let (_, feet, _) = at_end(r, v);
+    for u in body.face(g)?.uses() {
+        let Some(e) = body.edge(u.record().edge) else {
+            continue;
+        };
+        for p in e.fins().map(|n| n.face).filter(|f| *f != g) {
+            let Some(Surface::Plane(pl)) = body.face(p).map(scx_brep::Face::surface) else {
+                continue;
+            };
+            // a plane along the axis at the cylinder's radius from it: tangent along a line
+            let np: Vec3 = pl.frame().z().into();
+            let off = (pl.frame().origin() - foot).dot(np);
+            if np.dot(axis).abs() > 1e-12 || (off.abs() - radius).abs() > tol {
+                continue;
+            }
+            // from the axis to the tangent line, and along the plane into the face
+            let n = np * off.signum();
+            let side = axis.cross(n);
+            let Some(inner) = body.face(p).and_then(scx_brep::Face::inner_point) else {
+                continue;
+            };
+            let s = (inner - foot).dot(side);
+            if s.abs() <= tol {
+                continue;
+            }
+            let toward = side * s.signum();
+            let rise = d.dot(n);
+            if rise == 0.0 {
+                continue;
+            }
+            let mut onto = false;
+            for (f, k) in feet.iter().zip(r.faces) {
+                let o = at + *f;
+                let q = o + d * ((radius - (o - foot).dot(n)) / rise);
+                if (q - foot).dot(toward) <= tol {
+                    continue;
+                }
+                onto = true;
+                if !rail_ends_on(body, k, q, tol, |f| f == p) {
+                    return None;
+                }
+            }
+            if onto {
+                let (wall, plane) = wall.slab(toward)?;
+                return Some(Cut {
+                    at: at + d * plane,
+                    end_wall: Some(wall),
+                    ..*cut
+                });
+            }
+        }
+    }
+    Some(*cut)
 }
 
 /// The end of the turned round `r` at `v` (at `at`) on the curved end face `g` where `g` is

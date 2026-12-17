@@ -135291,3 +135291,87 @@ undecided at the edge's middle), and named no fit at 2 (its fit build at the nam
   `two_cylinders_on_parallel_axes_bound_nothing`.
 - sampled: none (the box and the plane judgement are rounded intervals; the seam ball is PF2076's Krawczyk
   root).
+
+## PF5188 as built (12-17, area-overflow-trim-1): a concave round's end kept under the flat top past an earlier round's tangent line
+
+SolidCraft user design sharp_corner_in_fillet. Block 30 x 40 x 10 with its top back edge rounded r6 (R1, G1). A hole's vertical concave edge at y 35 ends on R1's cylinder. Rounding it (R2) fills the corner from y 35 back past R1's tangent line y 34. `crease::fill_cap` kept the region inside R1's cylinder solid continued (`EndSolid::Cylinder`, the pin's `continued_surface` reading), so for y < 34 the fill's top was that cylinder below the flat top: pocket r3 +19.2453 (truth 19.2608083, the pin 19.2608082919), at (10.1, 33.2) a top of z 9.946.
+
+**Built.** `crease::slab_cap`: where the end face `g` is a cylinder bounded along a line of it by a plane face `p` tangent to it, and a rail crosses `p`'s plane past the tangent line and ends there on a straight edge of its face shared with `p`, the region is kept in the slab of the cylinder and that plane (`EndSolid::Slab`: the half disc and the strip running on from it along `p`, extruded along the axis; its chord `slab_chord`, its reach from the support plane at the end vertex as the torus hull's; `EndWall::slab` places the end plane again). The fill's top is then the flat top before the tangent line and the cylinder past it. Where no rail crosses, the plain cylinder end as before; where one crosses but does not end on `p`, the plain cylinder end as before (no worse than main). This is scx's own crease-trim route (PF4687's torus hull, here for a cylinder), not a port: the pin's pocket result comes through its blend-corner end (`blend_corner/end.rs`, which refuses the triangle as `EndOverflowsSideEdge`); its route was not traced in this slice.
+
+Tests: scx-blend `apex_round_under_two_faces` (3 tests, minimal bodies from plain values): the triangle's apex round r 0.3, 0.5, 1 (beyond the pin, which refuses r > 0.20395); the pocket corner round r3 (+19.260808292, the pin's to 1e-9); the pocket corner chamfer d 1.5 (+11.215121856, the pin's). Each Full clean, a solid, the added volume the closed form (Simpson over smooth pieces) to 1e-6, and the point 1e-3 under the flat top inside, 1e-3 over it outside.
+- retries: none.
+- slow-downs: not measured (op-only counts not taken). Added work: a walk over the end face's edges for a tangent plane face, only on concave crease fills ending on a cylinder; the region's solid is an extruded slab in place of a cylinder (one extrude for one cylinder make).
+- sampled: none.
+- pin-shape: none.
+- forgone: none.
+- splits: none.
+- solidcore bugs: `apex-round-past-round-tangent-refused-too-large`.
+- Open: the chamfer d 1.5 at the triangle's apex is refused `Concave` (a lip: the crease region runs on to a plane end at z 10 over R1's cylinder); the pin refuses it as too large (fit 1.01975). Beyond the pin.
+
+
+## PF4577 as built (12-17)
+
+Pin #31193 (`round_past_opening`, solidcore-blend `blend/past_opening.rs` + solidcore-ops
+`blend/past_opening.rs`): a concave round whose end on an opening's wall overflows the side edge fills
+the pocket, rounds the filled part and cuts the pocket again. scx main refused the pin's test inputs:
+circle 2.5 with `Geom` `OverflowsSideEdge`, circle 2.75 with `Unrolled` `Leaves` onto the outer wall.
+
+- Route: `scx_blend::past_opening::round_past_opening`, tried in `insert` after `crossing_in_turns`
+  and before `full_round_in_turns`, as in the pin's `blend.rs`. It is tried only for a refusal that
+  `past_opening::answers` accepts: `OverflowsSideEdge`, and also `Leaves`, because scx gives that
+  refusal where the pin gives the side-edge one. It needs one circular radius, no setbacks and no
+  edge turns. Each made face owes `Owed::PinRetry`.
+- Plan: the pin's `plan`/`plan_at`. The floor profile comes from `fill_past_rim::faces_profile`, which
+  reads the walls' exact own kinds through `Ruling::of`. The pin recognises B-spline standard
+  structures, but scx keeps exact kinds. The supports are a prism behind a plane and a revolve for a
+  cone or cylinder. Lids are found on the profile, and the run-on edges are joined by `Draft`.
+- Pin shape: the pin follows made faces by attribute. scx follows them by `Changes` through the fill,
+  the round and the cut (`kept`).
+- Fixes made on the way: `faces_profile`'s `meet` takes two sides on one circle (a wall parted at its
+  seam) as the foot on that circle. A cone's height axis is its frame z times its sense.
+- Tests: `scx-blend/tests/round_past_opening.rs` ports 5 of the pin tests to the pin's volumes (1e-6).
+  - `judged_once` is not portable, because scx has no judge option.
+  - `stopped_as_it_finishes` is not portable, because Breps are immutable: there is no
+    ChangedMeanwhile, and a stop surfaces as `Stopped`.
+  - The R0.3 case of `rounds_either_side_…` is ignored. scx refuses its second span (`RibTrace`
+    `Unresolved`), apart from this route.
+## PF5189 slice 1 as built (12-17, area-acute-overflow-1): a concave chamfer's end past an earlier round's tangent line
+
+- Case (SolidCraft user design `sharp_corner_in_fillet`, plain values): block 30 x 40 x 10, top back edge rounded r6 (G1), triangular hole (9, 5) (21, 5) (15, 35); the hole's apex edge chamfered d past 1 / cos h = 1.0197 (h = atan 0.2), where its feet reach back past R1's tangent line y 34 onto the flat top. Beyond the pin (pin refuses `TooLarge { size: 1.01975, EndOverflowsSideEdge }`, docs/12 `apex-round-past-round-tangent-refused-too-large`).
+- Cause: `crease::end_cut` took the narrow-end cap (row PF2702, `narrow_end::run_out`, written for a convex chain's end) for this concave chamfer: the cap lay on the flat top's plane z 10 at the end face's far vertex, so the added region stood above R1's cylinder past y 34 and the `lip` check refused it ("the chain is concave").
+- Fix: the narrow-end cap is taken for convex chains only (its module's stated domain); a concave chain's chamfer ends as its round does (`curved_cap` -> `fill_cap` -> PF5188's `slab_cap`): kept under the flat top before y 34 and the cylinder past it. No new constant, no retry, one rule for every corner angle (the pocket's 90-degree chamfer takes the same route and keeps the pin's +11.2151218559).
+- Tests: `scx-blend` `acute_apex_overflow` (triangle d 1, 1.2, 1.5, 2 and the pocket's d 1.5, closed forms to 1e-6, Full clean, the flat top reached).
+- Not built here: G2 R2 at the apex (a concave net fill: a one-size net's end on the curved end face reaches the union with the body, which stops "NURBS geometry is not intersected yet (imprint)" where the net's rim lies on the body's top faces; side branch acute-overflow-g2-side) and G2 R1 itself (row PF5187).
+
+## PF5195 as built (12-17)
+
+`still_ball`'s corner (hollow wall), front edge rounded r 2, then the arc edge, the front round's end
+curve on the wall and the upright in one call at r just under 2. The pin builds 1.999 (removed
+12.344255482), 1.99 (12.240195288), 1.98 (12.125034308), ten faces; scx refused 1.999 under Sample
+(`Rib`) and under Prove (`Station`).
+
+- Cause (Sample): the end curve's run starts at the seam ball (rows PF2076, PF5143: its top end's
+  plane holds no ball on the front round and the wall), where the round's rail crosses onto the top
+  face. The arc's round, the link joined there, runs on that top face, but the joint is smooth, so
+  `trace_links` read no crossing for it (`centre::crossing_ball` reads only a march's own rail
+  `Boundary`) and the arc kept its edge's end plane, 1.95 degrees from the seam ball's meridian: the
+  two faces' Join ribs were two balls 1e-3 apart and insert refused the rib.
+- Change (`centre::crossing_ball`): a run that ends at a seam ball whose crossing's face is the one
+  the joined link runs on (both its rails reaching the join) gives that seam ball as the crossing's
+  ball, as the pin's Join does for a rail rolled onto the other blend's face (`join::rolled_sides`):
+  the arc's round runs on to the seam ball's section and both faces share one rib. The seam ball's
+  crossing is already proved (Krawczyk root, PF2076), so no leave is read.
+- Results under Sample (removed; Full clean under Sample, ten faces): hollow 1.999 12.344256326,
+  1.99 12.240196114, 1.98 12.125035133 (pin +8.4e-7 each); crown 1.999 17.271399067 (pin
+  +1.6e-6; built on main too, unchanged).
+- Prove: unchanged, refuses (`Station`, the edge's plane): the cylinder-pair box stays Sample-only
+  (BF3). Probe with the box allowed under Prove: 1.999 builds clean (the pin's volume), 1.98 builds
+  clean in 5.8 s, 1.99 builds with `InnerPoles` on a rail (11.7 s): PF5194's still-tail net. Prove
+  parity waits on PF5194.
+- Pin route audit: no entry. Pin function: `join::rolled_sides` (already ported as
+  `crossing_ball`, PF1006/PF1017); the seam ball is scx's port of `c3_trace_start`'s offset trace.
+- Test: `still_ball::a_chain_just_inside_the_first_round_takes_the_seam_ball_as_its_join_when_sampled`
+  (hollow 1.999/1.99/1.98, crown 1.999; plain values, the pin's removal within the resolution's
+  approximation over the ball).
+- sampled: none new (the seam ball and its crossing are proved; the run is sampled only where its
+  trace is). retries: none. slow-downs: none known (one station solve per seam-ball joint).

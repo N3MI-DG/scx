@@ -3040,6 +3040,18 @@ fn blend_uncut(
             if let Some(made) = crossing_in_turns(body, asks, opts, &refused, cx)? {
                 return Ok(made);
             }
+            // a concave round whose end on an opening's wall overflows: the round on the
+            // part before the opening was cut, the opening then cut through it (the pin's
+            // `round_past_opening`, #20515/#31193, tried where the pin tries it: after the
+            // rounds in turns, before the full round; its own retry, each face it makes
+            // owing PinRetry, PF4577)
+            // perf: PF4577: on such a refusal only, a read of the chain's ends' faces; where an
+            // end is planned, the fill's Booleans, the round on the filled part and the cut
+            if crate::past_opening::answers(&refused)
+                && let Some(made) = crate::past_opening::round_past_opening(body, asks, opts, cx)?
+            {
+                return Ok(made);
+            }
             Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?)
         }
         done => done,
@@ -4202,7 +4214,7 @@ fn chains_of(body: &Brep, edges: &[(EdgeId, Option<Length>)]) -> Option<Vec<usiz
 /// the seams' vertices it reaches (the pin's parameter setup, `p2.rs`, #2864): a seam is the
 /// surface's parameterisation, not a feature, so no round ends at one. Decided once, before
 /// the plan, as the pin does (PF1515); a law is not run on.
-fn blend_seams(
+pub(crate) fn blend_seams(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
