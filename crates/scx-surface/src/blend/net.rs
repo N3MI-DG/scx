@@ -1480,7 +1480,8 @@ fn system_series(
             Point2::new(mid(&u1), mid(&v1)),
             Point2::new(mid(&u2), mid(&v2)),
         ],
-    );
+    )
+    .map_err(|_| Unenclosed::Other)?;
     let held = match at {
         SizeAt::Chords(d1, d2) => Some((d1, d2)),
         _ => None,

@@ -262,38 +262,43 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
 /// section's length to the foot at `uv` ([`section_arc`]): at a root `L_k = d_k`. On a
 /// straight section `L_k` is the chord and the distance `d_k`. Read at `uv` in `f64` (the
 /// station's Newton iterate, or the middle of a box or a series), as the pin samples:
-/// `Owed::ChamferAlong`. Other sizes as they are.
+/// `Owed::ChamferAlong`. Other sizes as they are. `Err(k)` where support `k`'s section has
+/// no length at `uv` (no point there, or [`section_arc`] / [`led_arc`] refuses): the
+/// station refuses ([`StationError::NoSection`]); it never reads the chord instead.
 fn held_at<T: Ring>(
     blend: &Blend,
     size: SizeAt<T>,
     c: Vec3,
     d: Vec3,
     uv: [Point2; 2],
-) -> SizeAt<T> {
+) -> Result<SizeAt<T>, usize> {
     let SizeAt::Chords(d1, d2) = size else {
-        return size;
+        return Ok(size);
     };
     let [s1, s2] = blend.supports();
-    let short = |s: &super::Support, uv: Point2| -> f64 {
-        let Some(f) = s.surface().jet::<0>(uv, ABOVE).get(0, 0) else {
-            return 0.0;
-        };
+    let short = |k: usize, s: &super::Support, uv: Point2| -> Result<f64, usize> {
+        let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
         let length = match s.lead() {
             None => section_arc(s.surface(), c, d, c, uv),
             Some(lead) => led_arc(lead, s.surface(), c, d, uv),
         };
-        length.map_or(0.0, |l| l - (f - c).length())
+        length.map(|l| l - (f - c).length()).ok_or(k)
     };
     let [k1, k2] = uv;
-    SizeAt::Chords(d1 - T::lift(short(s1, k1)), d2 - T::lift(short(s2, k2)))
+    Ok(SizeAt::Chords(
+        d1 - T::lift(short(0, s1, k1)?),
+        d2 - T::lift(short(1, s2, k2)?),
+    ))
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off
 /// (`lead`) to its seam and on over `s` to the foot at `uv` (row `PF5145`): the seam's point
 /// `X` in the plane through `c` square to `d` (the sign change of `(C(s) - c) . d` among
-/// sixteen samples of the seam's span nearest its middle, then Newton), its `uv` on the
+/// sixteen samples of the seam's span nearest the foot, then Newton), its `uv` on the
 /// surface rolled off (Newton from the lead's seed, no search), and [`section_arc`] on each
-/// side of it. `None` where no sample changes sign or a solve fails.
+/// side of it, the second signed: negative for a foot on `s` read back short of the seam
+/// (away from `c`'s side of `X` along the chord `X - c`). `None` where no sample changes
+/// sign or a solve fails.
 fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -> Option<f64> {
     let g = |t: f64| {
         let j = lead.seam.jet::<1>(t, Approach::Above);
@@ -303,16 +308,18 @@ fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -
             j.point,
         )
     };
+    let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let [a, b] = lead.span;
     let n = 16;
     let at = |k: usize| a + (b - a) * (k as f64) / (n as f64);
     let mut best: Option<(f64, f64, f64)> = None;
     for k in 0..n {
         let (t0, t1) = (at(k), at(k + 1));
-        let (g0, g1) = (g(t0).0, g(t1).0);
+        let ((g0, _, p0), (g1, _, p1)) = (g(t0), g(t1));
         if g0 == 0.0 || g0.signum() != g1.signum() {
-            let far = (0.5 * (t0 + t1) - 0.5 * (a + b)).abs();
-            if best.is_none_or(|(_, _, f)| far < f) {
+            // the crossing nearest the foot: the plane may meet the seam more than once
+            let far = ((p0 - Point3::ORIGIN + (p1 - Point3::ORIGIN)) * 0.5 - f).length();
+            if best.is_none_or(|(_, _, m)| far < m) {
                 best = Some((t0, t1, far));
             }
         }
@@ -350,7 +357,15 @@ fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -
     let x = x - Point3::ORIGIN;
     let before = section_arc(&lead.surface, c, d, c, x_uv)?;
     let after = section_arc(s, c, d, x, uv)?;
-    Some(before + after)
+    // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
+    // support is) shortens the length, so the length runs on through the seam with no fold
+    // where the seam and the faces' boundary differ within the tolerance
+    let ahead = (f - x).dot(x - c) >= 0.0;
+    Some(if ahead {
+        before + after
+    } else {
+        before - after
+    })
 }
 
 /// [`held_at`] at the spine's parameter `t` (the middle of a series' span).
@@ -359,9 +374,9 @@ pub(super) fn held_near<T: Ring>(
     size: SizeAt<T>,
     t: f64,
     uv: [Point2; 2],
-) -> SizeAt<T> {
+) -> Result<SizeAt<T>, usize> {
     if !matches!(size, SizeAt::Chords(..)) {
-        return size;
+        return Ok(size);
     }
     let (c, d) = heading(blend, t);
     held_at(blend, size, c, d, uv)
@@ -414,13 +429,8 @@ pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> 
     let a = foot(&jet_at(s1.surface(), u1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), u2)?, s2.side().sign());
     let (c, d) = heading(blend, t);
-    let v = system(
-        &a,
-        &b,
-        held_at(blend, size_at(blend.size(), t), c, d, uv),
-        c,
-        d,
-    );
+    let held = held_at(blend, size_at(blend.size(), t), c, d, uv).ok()?;
+    let v = system(&a, &b, held, c, d);
     let [c1, c2] = v.centres;
     let all = [a.p, b.p, a.m, b.m, c1, c2];
     (all.iter().all(|&x| vec_finite(x)) && v.radii.iter().all(|&r| finite(r))).then_some(Placed {
@@ -473,6 +483,7 @@ fn root_near(
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
     let mut no_foot = None;
+    let mut no_section = None;
     let Ok(root) = newton_until(start, settle, |x| {
         let mut feet = [None, None];
         let each = surfaces.iter().zip(signs).zip(uvs(x));
@@ -491,11 +502,21 @@ fn root_near(
         let [Some(a), Some(b)] = feet else {
             return Ok(None);
         };
-        let v = system(&a, &b, held_at(blend, size_at(size, t), c, d, uvs(x)), c, d);
+        let held = match held_at(blend, size_at(size, t), c, d, uvs(x)) {
+            Ok(held) => held,
+            Err(k) => {
+                no_section = Some(k);
+                return Ok(None);
+            }
+        };
+        let v = system(&a, &b, held, c, d);
         Ok(value_finite(&v).then_some((v.f, v.columns)))
     });
     if let Some(support) = no_foot {
         return Err(StationError::NoFoot { t, support });
+    }
+    if let Some(support) = no_section {
+        return Err(StationError::NoSection { t, support });
     }
     root.ok_or(StationError::Undecided { t, residual: None })
 }
@@ -512,13 +533,8 @@ fn value_at(
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
-    let v = system(
-        &a,
-        &b,
-        held_at(blend, size_at(blend.size(), t), c, d, [h1, h2]),
-        c,
-        d,
-    );
+    let held = held_at(blend, size_at(blend.size(), t), c, d, [h1, h2]).ok()?;
+    let v = system(&a, &b, held, c, d);
     let [v1, v2] = v.centres;
     let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
     Some(([Point3::ORIGIN + a.p, Point3::ORIGIN + b.p], centre, v))
@@ -613,7 +629,8 @@ fn proved_from(
     let x = root_near(blend, t, start, (c, d), Settle::Step)?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
-    let at_t = held_at(blend, size_at(size, Ivl::from(t)), c, d, uvs(x));
+    let at_t = held_at(blend, size_at(size, Ivl::from(t)), c, d, uvs(x))
+        .map_err(|support| StationError::NoSection { t, support })?;
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
     let (Some(p1), Some(p2)) = (Patch::at(surfaces[0], h1), Patch::at(surfaces[1], h2)) else {
@@ -1036,7 +1053,7 @@ fn system_over_on(
     let (p1, p2) = (h1.patch(surfaces[0])?, h2.patch(surfaces[1])?);
     // row PF5145: a chamfer held from the edge read at the box's middle
     let (cm, dm) = heading(blend, ts.mid());
-    let held = held_at(blend, size_at(size, ts), cm, dm, uvs(x));
+    let held = held_at(blend, size_at(size, ts), cm, dm, uvs(x)).ok()?;
     Some(move |y: [Ivl; 4]| -> Tried {
         let [u1, v1, u2, v2] = y;
         if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
@@ -1458,7 +1475,9 @@ fn pinned_system(
         let d = Vec3::new(dual(d0.x, d1.x), dual(d0.y, d1.y), dual(d0.z, d1.z));
         // row PF5145: a chamfer held from the edge read at the knot line's feet
         let (cm, dm) = heading(blend, t.mid());
-        let held = held_at(blend, size_at(size, D1::u(t)), cm, dm, homes);
+        let Ok(held) = held_at(blend, size_at(size, D1::u(t)), cm, dm, homes) else {
+            return Ok(None);
+        };
         let v = system(&fixed(&a), &fixed(&b), held, c, d);
         let f = v.f.map(|x| x.v);
         let tcol = v.f.map(|x| x.du);

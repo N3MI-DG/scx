@@ -939,6 +939,16 @@ pub enum StationError {
         /// Which support, 0 or 1.
         support: usize,
     },
+    /// A chamfer held from the edge has no length along support `support`'s section from the
+    /// spine to the foot at Newton's iterate (row `PF5145`): the section's solve failed, or a
+    /// rolled-off face's seam has no point in the station's plane. Refused, never read as the
+    /// chord.
+    NoSection {
+        /// The spine parameter.
+        t: f64,
+        /// Which support, 0 or 1.
+        support: usize,
+    },
     /// Newton settled, but a support's point and partials are not enclosed over a box about
     /// its foot, so the root cannot be proved there (a surface kind with no enclosure, or a
     /// value not finite over the box).
@@ -965,9 +975,10 @@ impl StationError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::ParamNotFinite { .. } => ErrorKind::Refused,
-            Self::NoFoot { .. } | Self::NotEnclosed { .. } | Self::Undecided { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NoFoot { .. }
+            | Self::NoSection { .. }
+            | Self::NotEnclosed { .. }
+            | Self::Undecided { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -977,6 +988,7 @@ impl StationError {
         match self {
             Self::ParamNotFinite { .. } => "station_param_not_finite",
             Self::NoFoot { .. } => "station_no_foot",
+            Self::NoSection { .. } => "station_no_section",
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
         }
@@ -990,6 +1002,10 @@ impl fmt::Display for StationError {
             Self::NoFoot { t, support } => {
                 write!(f, "support {support} has no normal at its foot at t = {t}")
             }
+            Self::NoSection { t, support } => write!(
+                f,
+                "support {support} has no section length to its foot at t = {t}"
+            ),
             Self::NotEnclosed { t, support } => write!(
                 f,
                 "the station at t = {t} is not proved: support {support} is not enclosed about its foot"
