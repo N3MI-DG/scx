@@ -17,10 +17,12 @@
 //! tolerance": the curve is within `tol` over the run, so the end stands for it). The extent's
 //! side is the same kind of end, for the surface: here a touch whose run reaches a side line
 //! of the extent (no seam) is placed on it, at the curve's nearest approach to the side's iso
-//! curve, where that approach is no farther from the side than the touch is from the surface,
-//! and the curve's middle point between the two lies within `tol` of the surface (one run, as
+//! curve, where the curve meets the side there (the approach within the rounding of a touch,
+//! [`TOUCH_REL`] of the point's size, and no farther than the touch is from the surface) and the
+//! curve's middle point between the two lies within `tol` of the surface (one run, as
 //! [`Search::seeded`] joins two roots into one). On the rail the approach is the exact
-//! meeting, `0` off.
+//! meeting. A near miss (a ray passing a sphere 5e-6 off) has no meeting on a side and keeps
+//! its touch at its least gap.
 
 use std::sync::Arc;
 
@@ -31,7 +33,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
-use super::{Halt, Search};
+use super::{Halt, Search, TOUCH_REL};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
 impl Search<'_> {
@@ -64,7 +66,11 @@ impl Search<'_> {
                 let Some((t2, uv2, gap)) = self.nearest_on_side(t, uv, axis, at, budget)? else {
                     continue;
                 };
-                if gap > near || !self.one_run(t, uv, t2, uv2, budget)? {
+                // the curve meets the side there (within the rounding of a touch,
+                // `TOUCH_REL`), a true meeting nearer than the touch; a near miss whose least
+                // gap lies beside the side keeps its touch
+                let scale = 1.0 + point.to_vec().length();
+                if gap > TOUCH_REL * scale || gap > near || !self.one_run(t, uv, t2, uv2, budget)? {
                     continue;
                 }
                 near = gap;

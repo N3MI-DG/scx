@@ -226,14 +226,17 @@ fn joins_its_bin(ym: f64, faces_edges_vertices: [usize; 3]) {
 /// #18064: the insert's top meets the floor tangentially along the far wall y = 249.15, which
 /// is tangent to the corner round about (4, 248) at its end (4, 249.15); the curve where the
 /// top crosses the round runs within 1e-10 of the round's floor edge for 0.027 before it ends
-/// there. The join holds that run as the one contact at the round's end vertex.
+/// there. The join holds that run as the one contact at the round's end vertex: the same
+/// faces, edges and vertices as the flatter top's below (row PF5365: the touch of the run is
+/// placed at the round's side, where the curve meets it, not 1e-3 along the run, which left
+/// one more edge and vertex).
 #[test]
 fn an_insert_whose_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin() {
     // One edge and one vertex more than the pin's [17, 41, 27]: the insert's own subtraction
     // ends the curve where its top meets its slanted side 0.004 short of the floor's corner,
     // within 2e-8 of the floor (that vertex's recorded accuracy), and an edge along the floor
     // runs on to the corner.
-    joins_its_bin(200.0, [17, 42, 28]);
+    joins_its_bin(200.0, [17, 41, 27]);
 }
 
 /// The same insert with its top's control point at y = 100: ten times flatter where it meets
