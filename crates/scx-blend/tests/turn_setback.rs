@@ -5,7 +5,7 @@
 //! blend (unequal rounds with none asked are mitred, as the pin mitres them: row `PF933`,
 //! `unequal_turn.rs`): each round stops at its setback `s_x`, `s_y`, the sharp edge at its own
 //! `s_z`, and the hole (two sections, the parabola on the top, the creased spring across the
-//! sharp edge) is filled.
+//! sharp edge, as two sides) is filled.
 //!
 //! The setbacks are read off by hand. Round x's least is round y's radius (its rail on the
 //! top), and its rail on the face `y = 10` meets the sharp edge at `r_x` from the vertex; so
@@ -18,8 +18,9 @@
 //! fill takes some of the box's block and leaves some, so
 //! `U − s_x s_y s_z < V < U`, `U = 1000 − Σ r² (1 − π/4)(10 − s)` over the two rounds.
 //! The creased spring's geometry is checked in closed form: each half on its face, tangent
-//! to its rail at the rail end, through the sharp edge's setback point at its middle, with a
-//! true crease there.
+//! to its rail at the rail end, through the sharp edge's setback point at its middle, and
+//! tangent to the sharp edge there from both sides, a cusp (row `PF5177`, Brett D61 12-17:
+//! the sharp edge fades out into the fill, no crease).
 
 #![allow(
     clippy::unwrap_used,
@@ -166,14 +167,15 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
     let a = run(&body, &asks, opts).unwrap();
     let out = &a.done.body;
     sound(out);
-    // the block's six faces, the two rounds and the fill's four faces
-    assert_eq!(out.faces().len(), 12, "{r:?}");
+    // the block's six faces, the two rounds and the fill's five faces (two sections, the
+    // parabola and the crease's two halves)
+    assert_eq!(out.faces().len(), 13, "{r:?}");
     assert_eq!(a.made.len(), 2);
     let [fill] = a.fills.as_slice() else {
         panic!("{:?}", a.fills);
     };
-    assert_eq!(fill.faces().len(), 4);
-    assert_eq!(fill.sides().len(), 4);
+    assert_eq!(fill.faces().len(), 5);
+    assert_eq!(fill.sides().len(), 5);
     for b in fill.sides() {
         match b {
             SpanBound::Bounded(l) => assert!(l.mm() < 1e-9, "{r:?}: {b:?}"),
@@ -246,12 +248,12 @@ fn the_creased_spring_is_on_its_faces_and_tangent_to_its_rails() {
         "{:?}",
         crease.ends
     );
-    // the middle on the sharp edge at its setback 3; the inner points halfway to where the
-    // rails meet it, (10, 10, 8) and (10, 10, 9)
+    // the middle on the sharp edge at its setback 3; the inner points where the rails meet
+    // it, (10, 10, 8) and (10, 10, 9)
     assert!(close(at, p(10.0, 10.0, 7.0)));
     assert!(close(crease.base, at) && crease.base_at == 0.5);
-    assert!(close(inner[0], p(10.0, 8.5, 8.0)));
-    assert!(close(inner[1], p(8.875, 10.0, 9.0)));
+    assert!(close(inner[0], p(10.0, 10.0, 8.0)));
+    assert!(close(inner[1], p(10.0, 10.0, 9.0)));
     let m = crease.curve.point(0.5);
     assert!(close(m, at), "{m:?}");
     // each half on its face: x = 10, then y = 10
@@ -261,8 +263,8 @@ fn the_creased_spring_is_on_its_faces_and_tangent_to_its_rails() {
         assert!((crease.curve.point(0.5 + t).y - 10.0).abs() < 1e-12);
     }
     // tangent to the rails at the ends (each end's first leg along its rail: y, then x),
-    // and a true crease at C*: the halves meet it along (0, 1.5, -1) and leave along
-    // (-1.125, 0, 2), not opposite
+    // and a cusp at C*: both halves run along the sharp edge there, the first down onto it
+    // along (0, 0, -1), the second back up along (0, 0, 2)
     let (d0, d1) = (inner[0] - crease.ends[0], crease.ends[1] - inner[1]);
     assert!(
         d0.x.abs() < 1e-12 && d0.z.abs() < 1e-12 && d0.y > 0.0,
@@ -274,7 +276,8 @@ fn the_creased_spring_is_on_its_faces_and_tangent_to_its_rails() {
     );
     let into = (at - inner[0]).normalized().unwrap().as_vec();
     let out = (inner[1] - at).normalized().unwrap().as_vec();
-    assert!(into.dot(out) > -0.99);
+    assert!(into.dot(out) < -1.0 + 1e-12, "{into:?} {out:?}");
+    assert!(into.x.abs() < 1e-12 && into.y.abs() < 1e-12 && into.z < 0.0);
     // just either side of the middle, the curve runs along those legs
     let h = 1e-6;
     let left = (at - crease.curve.point(0.5 - h))

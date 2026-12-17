@@ -1,6 +1,24 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF5177`: the setback corner where three concave rounds meet at the saddle vertex of
-//! three boxes (three_square).
+//! Row `PF5177` (Brett D61 12-17, option (a), fully smooth): the setback corner where three
+//! concave rounds meet at the saddle vertex of three boxes (the user case `three_square`), the
+//! three convex edges between them left sharp.
+//!
+//! The pin refuses it (`CornerUnsupported`: its setback corner takes only vertices whose
+//! every edge is blended; docs/12 `setback-corner-sharp-edges`). scx walks round the vertex:
+//! each round stops at its setback `max(1.5 r, least + r/4)` = 1.5 r (least 0 here), each
+//! sharp edge at its own `C*`, 1.5 r from the vertex, and between two rounds the spring across
+//! their sharp edge is two quadratic halves, each on its own face and tangent to the edge at
+//! `C*` (a cusp), so the sharp edge fades out to a point and the fill is G1 to every face
+//! round it. At each `C*` the fill is tangent to both of the edge's faces, so its surface has
+//! no normal there: a flat corner, which the check accepts there and only there
+//! (`scx-check` `health::fades_out`).
+//!
+//! Volume: the three boxes are 50000; each round takes `(1 - pi/4) r^2` off its straight run,
+//! 20, 25 and 25 less its setback 1.5 r, so `(1 - pi/4) r^2 (70 - 4.5 r)` in all; the corner
+//! adds `c r^3`, as every point of the construction (setbacks, rails, the edges' meeting
+//! points, `C*`, the sides and so the patch built from them) is the vertex plus `r` times a
+//! fixed vector. `c` = 0.741623174 is read off r = 2 and holds at r = 1 and 3 to 1e-9 of the
+//! cube, which is the scaling's check.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +29,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -22,7 +40,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::blend::{Fullness, Section, SmoothOrder};
+use scx_surface::blend::Section;
+use scx_surface::flat_corners;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -130,30 +149,58 @@ fn concave(body: &Brep) -> [(&'static str, EdgeId, f64); 3] {
     ]
 }
 
+/// The corner's volume over r^3 (module doc).
+const CORNER: f64 = 0.741_623_174;
+
+/// The three boxes with the three concave edges rounded at `r`.
+fn rounded(body: &Brep, r: f64) -> Brep {
+    let asks: Vec<BlendAsk> = concave(body)
+        .iter()
+        .map(|&(_, e, _)| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    with_cx(|cx| blend(body, &asks, cx)).unwrap().done.body
+}
+
 #[test]
-#[ignore = "PF5177 design probe; ruling pending"]
-fn probe_all_three() {
+fn three_concave_rounds_meet_in_a_smooth_setback_corner() {
     let body = three_square();
     for r in [1.0, 2.0, 3.0] {
-        let asks: Vec<BlendAsk> = concave(&body)
-            .iter()
-            .map(|&(_, e, _)| BlendAsk {
-                edges: vec![e],
-                size: Size::Radius(mm(r)),
-                section: Section::Circle,
-            })
-            .collect();
-        match with_cx(|cx| blend(&body, &asks, cx)) {
-            Ok(d) => {
-                let b = d.done.body;
-                eprintln!("r={r}: built {:?} vol {:.6}", counts(&b), vol(&b));
-                seams(&b);
-                with_cx(|cx| {
-                    let rep = scx_check::check(&b, cx, Scope::Full).unwrap();
-                    eprintln!("  check {:?} {:?}", rep.class, rep.list);
-                });
-            }
-            Err(e) => eprintln!("r={r}: refused {} {e}", e.name()),
+        let b = rounded(&body, r);
+        let name = format!("r = {r}");
+        // 12 planes, 3 rounds and the fill's 9 pieces, one per side: 3 sections and the
+        // three sharp edges' 6 halves (the pin refuses)
+        assert_eq!(counts(&b), [24, 60, 38], "{name}");
+        let want = 50_000.0 + (1.0 - PI / 4.0) * r * r * (70.0 - 4.5 * r) + CORNER * r * r * r;
+        let v = vol(&b);
+        assert!((v - want).abs() < 1e-6, "{name}: {v} against {want}");
+        assert_clean(&b, &name);
+        // G1 across every edge of the fill: sampled, 0.000 degrees measured at each r
+        let (worst, read) = seams(&b);
+        assert!(read >= 27, "{name}: {read} edges read");
+        assert!(worst < 1e-2, "{name}: {worst} degrees");
+        // each sharp edge fades out at its C*, 1.5 r from the vertex, where a fill face has
+        // its flat corner; no surface has one anywhere else
+        let d = 1.5 * r;
+        let mut stars = vec![
+            p(25.0 - d, 25.0, 20.0),
+            p(25.0, 25.0 + d, 20.0),
+            p(25.0, 25.0, 20.0 + d),
+        ];
+        let mut flats: Vec<Point3> = b.faces().flat_map(|f| flat_corners(f.surface())).collect();
+        let key = |q: &Point3| (q.x + 2.0 * q.y + 4.0 * q.z).to_bits();
+        stars.sort_by_key(key);
+        flats.sort_by_key(key);
+        assert_eq!(flats.len(), 3, "{name}: {flats:?}");
+        for (f, s) in flats.iter().zip(&stars) {
+            assert!((*f - *s).length() < 1e-9, "{name}: {flats:?}");
+            assert!(
+                b.vertices().any(|x| (x.point() - *s).length() < 1e-9),
+                "{name}: no vertex at {s:?}"
+            );
         }
     }
 }
@@ -167,10 +214,11 @@ fn kind(s: &scx_surface::Surface) -> &'static str {
     }
 }
 
-/// Each edge beside a NURBS face: its faces' kinds and the angle (degrees) between their
-/// normals at 15 stations inside it, largest and at each end station.
-fn seams(body: &Brep) {
+/// The largest angle (degrees) between the two faces' normals at 15 stations inside each edge
+/// beside a NURBS face (the fill's), with the edges so read.
+fn seams(body: &Brep) -> (f64, usize) {
     use scx_nurbs::Approach;
+    let (mut worst, mut read) = (0.0f64, 0);
     for e in body.edges() {
         let faces: Vec<_> = body
             .faces()
@@ -199,307 +247,8 @@ fn seams(body: &Brep) {
             angles
                 .push(scx_num::fmath::atan2(n0.cross(n1).length(), n0.dot(n1).abs()).to_degrees());
         }
-        let a = curve.point(interval.min());
-        let b = curve.point(interval.max());
-        let big = angles.iter().fold(0.0f64, |m, x| m.max(*x));
-        eprintln!(
-            "  {}{} max {:7.3} ends {:7.3} {:7.3}  [{:.3} {:.3} {:.3}]->[{:.3} {:.3} {:.3}]",
-            kind(s0),
-            kind(s1),
-            big,
-            angles[0],
-            angles[14],
-            a.x,
-            a.y,
-            a.z,
-            b.x,
-            b.y,
-            b.z
-        );
+        read += 1;
+        worst = angles.iter().fold(worst, |m, x| m.max(*x));
     }
-}
-
-/// A Bezier (rational with `w`) over [0, 1].
-fn bez(points: &[Point3], w: Option<Vec<f64>>) -> scx_make::PatchSide {
-    let deg = points.len() - 1;
-    let mut knots = vec![0.0; deg + 1];
-    knots.resize(2 * (deg + 1), 1.0);
-    let k = scx_nurbs::KnotVector::new(deg, knots).unwrap();
-    let c =
-        scx_nurbs::NurbsCurve::new(k, points.iter().map(|p| p.to_array()).collect(), w).unwrap();
-    scx_make::PatchSide::new(
-        scx_curve::Curve::Nurbs(std::sync::Arc::new(c)),
-        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
-    )
-}
-
-/// The 9-sided hole of three_square at r, setbacks d and s on the sharp edges: each sharp
-/// edge's spring split at C* into two halves, each on its own face; `cusp` puts their middle
-/// control at K (tangent to the edge at C*), else halfway to K (an angle at C*).
-#[allow(clippy::too_many_lines)]
-fn nine(
-    r: f64,
-    d: f64,
-    s: f64,
-    cusp: bool,
-) -> (
-    Vec<scx_make::PatchSide>,
-    Vec<scx_make::Neighbour>,
-    Vec<String>,
-) {
-    use scx_make::Neighbour;
-    use scx_num::vector3d::Vec3;
-    let w = Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]);
-    let plane = |x: f64, y: f64, z: f64| Neighbour::Plane {
-        normal: Vec3::new(x, y, z),
-    };
-    let mid = |pp: Point3, k: Point3| {
-        if cusp {
-            k
-        } else {
-            p((pp.x + k.x) / 2.0, (pp.y + k.y) / 2.0, (pp.z + k.z) / 2.0)
-        }
-    };
-    let mut sides = Vec::new();
-    let mut nb = Vec::new();
-    let mut names = Vec::new();
-    // V
-    let (v0, v1) = (p(25.0 - r, 25.0, 20.0 - d), p(25.0, 25.0 + r, 20.0 - d));
-    sides.push(bez(&[v0, p(25.0, 25.0, 20.0 - d), v1], w.clone()));
-    nb.push(Neighbour::Cylinder {
-        origin: p(25.0 - r, 25.0 + r, 20.0 - d),
-        axis: Vec3::new(0.0, 0.0, 1.0),
-    });
-    names.push("V".into());
-    // Cy: C-x half, C-top half
-    let (k, cs) = (p(25.0, 25.0 + r, 20.0), p(25.0, 25.0 + s, 20.0));
-    let x0 = p(25.0 + d, 25.0 + r, 20.0);
-    sides.push(bez(&[v1, mid(v1, k), cs], None));
-    nb.push(plane(1.0, 0.0, 0.0));
-    names.push("Cx".into());
-    sides.push(bez(&[cs, mid(x0, k), x0], None));
-    nb.push(plane(0.0, 0.0, 1.0));
-    names.push("Ctop".into());
-    // X
-    let x1 = p(25.0 + d, 25.0, 20.0 + r);
-    sides.push(bez(&[x0, p(25.0 + d, 25.0, 20.0), x1], w.clone()));
-    nb.push(Neighbour::Cylinder {
-        origin: p(25.0 + d, 25.0 + r, 20.0 + r),
-        axis: Vec3::new(1.0, 0.0, 0.0),
-    });
-    names.push("X".into());
-    // Bz: B-y half, B-x half
-    let (k, cs) = (p(25.0, 25.0, 20.0 + r), p(25.0, 25.0, 20.0 + s));
-    let y0 = p(25.0, 25.0 - d, 20.0 + r);
-    sides.push(bez(&[x1, mid(x1, k), cs], None));
-    nb.push(plane(0.0, 1.0, 0.0));
-    names.push("By".into());
-    sides.push(bez(&[cs, mid(y0, k), y0], None));
-    nb.push(plane(1.0, 0.0, 0.0));
-    names.push("Bx".into());
-    // Y
-    let y1 = p(25.0 - r, 25.0 - d, 20.0);
-    sides.push(bez(&[y0, p(25.0, 25.0 - d, 20.0), y1], w));
-    nb.push(Neighbour::Cylinder {
-        origin: p(25.0 - r, 25.0 - d, 20.0 + r),
-        axis: Vec3::new(0.0, 1.0, 0.0),
-    });
-    names.push("Y".into());
-    // Ax: A-top half, A-y half
-    let (k, cs) = (p(25.0 - r, 25.0, 20.0), p(25.0 - s, 25.0, 20.0));
-    sides.push(bez(&[y1, mid(y1, k), cs], None));
-    nb.push(plane(0.0, 0.0, 1.0));
-    names.push("Atop".into());
-    sides.push(bez(&[cs, mid(v0, k), v0], None));
-    nb.push(plane(0.0, 1.0, 0.0));
-    names.push("Ay".into());
-    (sides, nb, names)
-}
-
-#[test]
-#[ignore = "PF5177 design probe; ruling pending"]
-fn probe_nine_sided() {
-    for cusp in [false, true] {
-        for r in [1.0, 2.0] {
-            let (sides, nb, _names) = nine(r, 1.5 * r, 1.5 * r, cusp);
-            match with_cx(|cx| scx_make::n_sided_tangent(&sides, &nb, cx)) {
-                Ok(m) => {
-                    eprintln!("cusp={cusp} r={r}: built {} faces", m.body.faces().count());
-                    for (o, n) in m.faces.outer.iter().zip(&_names) {
-                        let deg = match o.tangency {
-                            scx_make::Tangency::Within { angle } => {
-                                format!("within {:.4}", angle.to_degrees())
-                            }
-                            scx_make::Tangency::Unproven { sampled } => {
-                                format!("UNPROVEN sampled {:.3}", sampled.to_degrees())
-                            }
-                        };
-                        eprintln!("  outer {n}: {deg} flipped {}", o.flipped);
-                    }
-                    seams(&m.body);
-                }
-                Err(e) => eprintln!("cusp={cusp} r={r}: refused {e:?}"),
-            }
-        }
-    }
-}
-
-/// Dumps the corner's edges and the fill's iso-lines near the vertex (for pictures) to the
-/// file in `SETBACK_DUMP`, and prints the fill's deepest point inside each round's envelope.
-#[test]
-#[ignore = "PF5177 design probe; ruling pending"]
-fn probe_dump() {
-    use std::fmt::Write as _;
-    let Ok(path) = std::env::var("SETBACK_DUMP") else {
-        return;
-    };
-    let body = three_square();
-    let mut out = String::new();
-    for r in [1.0, 2.0, 3.0] {
-        let d = 1.5 * r;
-        let asks: Vec<BlendAsk> = concave(&body)
-            .iter()
-            .map(|&(_, e, _)| BlendAsk {
-                edges: vec![e],
-                size: Size::Radius(mm(r)),
-                section: Section::Circle,
-            })
-            .collect();
-        let b = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
-        let near = |q: Point3| (q - p(25.0, 25.0, 20.0)).length() < 4.0 * r;
-        for e in b.edges() {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                continue;
-            };
-            let pts: Vec<Point3> = (0..=40)
-                .map(|k| {
-                    curve.point(
-                        interval.min() + (interval.max() - interval.min()) * f64::from(k) / 40.0,
-                    )
-                })
-                .collect();
-            if !pts.iter().any(|q| near(*q)) {
-                continue;
-            }
-            let kinds: String = b
-                .faces()
-                .filter(|f| f.uses().any(|u| u.record().edge == e.id()))
-                .map(|f| kind(f.surface()))
-                .collect();
-            write!(out, "{r} edge {kinds}").unwrap();
-            for q in &pts {
-                write!(out, " {:.6},{:.6},{:.6}", q.x, q.y, q.z).unwrap();
-            }
-            out.push('\n');
-        }
-        // the fill's iso-lines, and its depth inside each round's envelope (the round run on
-        // to the vertex planes)
-        let mut deepest = [0.0f64; 3];
-        let mut where_ = [Point3::new(0.0, 0.0, 0.0); 3];
-        for f in b.faces() {
-            let s = f.surface();
-            if kind(s) != "N" {
-                continue;
-            }
-            let dom = s.domain();
-            let (
-                scx_num::domain::ParamDomain::Bounded(du),
-                scx_num::domain::ParamDomain::Bounded(dv),
-            ) = (dom.u, dom.v)
-            else {
-                continue;
-            };
-            let at = |a: f64, c: f64| {
-                s.point(Point2::new(
-                    du.min() + (du.max() - du.min()) * a,
-                    dv.min() + (dv.max() - dv.min()) * c,
-                ))
-            };
-            for k in 0..=6 {
-                let a = f64::from(k) / 6.0;
-                for (tag, line) in [
-                    (
-                        "isou",
-                        (0..=30)
-                            .map(|j| at(a, f64::from(j) / 30.0))
-                            .collect::<Vec<_>>(),
-                    ),
-                    (
-                        "isov",
-                        (0..=30).map(|j| at(f64::from(j) / 30.0, a)).collect(),
-                    ),
-                ] {
-                    write!(out, "{r} {tag}").unwrap();
-                    for q in &line {
-                        write!(out, " {:.6},{:.6},{:.6}", q.x, q.y, q.z).unwrap();
-                    }
-                    out.push('\n');
-                }
-            }
-            for i in 0..=60 {
-                for j in 0..=60 {
-                    let q = at(f64::from(i) / 60.0, f64::from(j) / 60.0);
-                    let tol = 1e-9;
-                    // V: column x in [25-r,25], y in [25,25+r], z in [20-d,20]
-                    if q.x >= 25.0 - r - tol
-                        && q.x <= 25.0 + tol
-                        && q.y >= 25.0 - tol
-                        && q.y <= 25.0 + r + tol
-                        && q.z >= 20.0 - d - tol
-                        && q.z <= 20.0 + tol
-                    {
-                        let pen =
-                            (((q.x - (25.0 - r)).hypot(q.y - (25.0 + r))) - r).min(20.0 - q.z);
-                        if pen > deepest[0] {
-                            deepest[0] = pen;
-                            where_[0] = q;
-                        }
-                    }
-                    // X: y in [25,25+r], z in [20,20+r], x in [25,25+d]
-                    if q.y >= 25.0 - tol
-                        && q.y <= 25.0 + r + tol
-                        && q.z >= 20.0 - tol
-                        && q.z <= 20.0 + r + tol
-                        && q.x >= 25.0 - tol
-                        && q.x <= 25.0 + d + tol
-                    {
-                        let pen =
-                            (((q.y - (25.0 + r)).hypot(q.z - (20.0 + r))) - r).min(q.x - 25.0);
-                        if pen > deepest[1] {
-                            deepest[1] = pen;
-                            where_[1] = q;
-                        }
-                    }
-                    // Y: x in [25-r,25], z in [20,20+r], y in [25-d,25]
-                    if q.x >= 25.0 - r - tol
-                        && q.x <= 25.0 + tol
-                        && q.z >= 20.0 - tol
-                        && q.z <= 20.0 + r + tol
-                        && q.y >= 25.0 - d - tol
-                        && q.y <= 25.0 + tol
-                    {
-                        let pen =
-                            (((q.x - (25.0 - r)).hypot(q.z - (20.0 + r))) - r).min(25.0 - q.y);
-                        if pen > deepest[2] {
-                            deepest[2] = pen;
-                            where_[2] = q;
-                        }
-                    }
-                }
-            }
-        }
-        let v = vol(&b);
-        let corner = v - 50_000.0 - (1.0 - core::f64::consts::PI / 4.0) * r * r * (70.0 - 3.0 * d);
-        eprintln!(
-            "r={r} counts {:?} vol {v:.9} corner/r^3 {:.9} deepest/r V {:.2e} X {:.2e} Y {:.2e}",
-            counts(&b),
-            corner / (r * r * r),
-            deepest[0] / r,
-            deepest[1] / r,
-            deepest[2] / r
-        );
-        eprintln!("  deepest at {:?}", where_);
-        writeln!(out, "{r} vol {v:.9}").unwrap();
-    }
-    std::fs::write(path, out).unwrap();
+    (worst, read)
 }
