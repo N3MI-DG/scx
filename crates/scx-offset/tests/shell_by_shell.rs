@@ -96,12 +96,16 @@ fn a_block_with_a_box_cavity_shells_shell_by_shell() {
     let b = minus(&b, &cuboid([-15.0, -15.0, 5.0], [30.0, 30.0, 10.0]));
     assert!((vol(&b) - 23000.0).abs() < 1e-9 * 23000.0);
     assert!(b.face(top).is_some());
-    for (wall, open, want) in [
-        (1.0, &[][..], 9296.0),
-        (1.0, &[top][..], 7852.0),
-        (3.0, &[top][..], 20688.0),
+    // Faces as the pin's (pin probe, 12-17): the outer wall's 12 or 11, the skin's 6 and the
+    // cavity's 6; at wall 3 the skin's top, the hollow's floor and sides are gone into one
+    // another, 11 + 6 (the skin's sides and bottom continue the cavity's walls).
+    for (wall, open, want, faces) in [
+        (1.0, &[][..], 9296.0, 24),
+        (1.0, &[top][..], 7852.0, 23),
+        (3.0, &[top][..], 20688.0, 17),
     ] {
-        shelled(&b, open, wall, want, &format!("wall {wall} open {}", open.len()));
+        let s = shelled(&b, open, wall, want, &format!("wall {wall} open {}", open.len()));
+        assert_eq!(s.faces().len(), faces, "wall {wall} open {}", open.len());
     }
 }
 
@@ -116,7 +120,10 @@ fn two_cavities_nearer_than_the_wall_both_stay_empty() {
     for x in [-15.0, 0.5] {
         b = minus(&b, &cuboid([x, -15.0, 5.0], [14.5, 30.0, 10.0]));
     }
-    shelled(&b, &[], 1.5, 14184.0, "two cavities");
+    let s = shelled(&b, &[], 1.5, 14184.0, "two cavities");
+    // The outer wall's 12, the two skins' outside as one box's 6, and the cavities' 12 (the
+    // pin's 30).
+    assert_eq!(s.faces().len(), 30);
 }
 
 /// A ball cavity of radius 3 at (0, 0, 10), wall 1, top open: the outer wall 4564 and a skin
