@@ -260,6 +260,7 @@ mod removed_carried;
 mod rib_top_round;
 mod ridge_mitre_check;
 mod rim_chamfer_apex;
+mod rim_blend_tangent_wall;
 mod rim_full_width;
 mod rim_near_axis;
 mod rim_onto_spline_round;
