@@ -13,13 +13,15 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -35,8 +37,10 @@ const XK: f64 = 20.0;
 const R: f64 = 6.1;
 
 /// The block whose top falls by `deg` degrees past `x = XK`, its top one degree-1 NURBS
-/// surface over both planes (`u = x`, `v = y`), merged into one face.
-fn folded(deg: f64) -> Brep {
+/// surface over both planes (`u = x`, `v = y`), merged into one face. With `one_edge`, the
+/// top's front edge is one edge too: one degree-1 NURBS curve through the fold's vertex, a
+/// `C0` knot there (as E136 crosses its support's knot lines inside one edge).
+fn folded(deg: f64, one_edge: bool) -> Brep {
     let doc = Document::default();
     let drop = (L - XK) * fmath::tan(deg.to_radians());
     let profile = [[0.0, 0.0], [L, 0.0], [L, H - drop], [XK, H], [0.0, H]];
@@ -78,6 +82,42 @@ fn folded(deg: f64) -> Brep {
         draft.face_mut(*f).unwrap().surface = top.clone();
     }
     draft.merge_faces(&BTreeSet::new(), &doc).unwrap();
+    let front: Vec<_> = body
+        .edges()
+        .filter(|e| {
+            [e.start().point(), e.end().point()]
+                .iter()
+                .all(|p| p.y.abs() < 1e-9 && p.z > 1.0)
+        })
+        .map(|e| (e.id(), e.start().point(), e.end().point()))
+        .collect();
+    assert_eq!(front.len(), 2, "{front:?}");
+    if one_edge {
+        // both run one way round the front face's loop: the chain's points in that order
+        let rises = front.iter().any(|(_, a, b)| a.x < XK && b.x > a.x);
+        let mut points = [0.0, XK, L].map(|x| {
+            let z = H - (x - XK).max(0.0) * fmath::tan(deg.to_radians());
+            [x, 0.0, z]
+        });
+        if !rises {
+            points.reverse();
+        }
+        let k = (points[1][0] - points[0][0]).abs();
+        let knots = KnotVector::new(1, vec![0.0, 0.0, k, L, L]).unwrap();
+        let chain = Arc::new(NurbsCurve::new(knots, points.to_vec(), None).unwrap());
+        for (e, a, _) in &front {
+            let first = (a.x - points[0][0]).abs() < 1e-9;
+            let interval = if first {
+                Extent1d::new(0.0, k)
+            } else {
+                Extent1d::new(k, L)
+            };
+            draft.edge_mut(*e).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(chain.clone()),
+                interval: interval.unwrap(),
+            };
+        }
+    }
     for f in body.faces() {
         // the top face merged away is not live
         if draft.face_mut(f.id()).is_none() {
@@ -91,6 +131,16 @@ fn folded(deg: f64) -> Brep {
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
+            .unwrap();
+    }
+    if one_edge {
+        let v = body
+            .vertices()
+            .find(|v| (v.point() - Point3::new(XK, 0.0, H)).length() < 1e-9)
+            .unwrap()
+            .id();
+        draft
+            .join_edges_at_fitting(v, &doc, &mut Budget::unlimited(), &Stop::new())
             .unwrap();
     }
     draft.finish(&doc).unwrap().0
@@ -130,32 +180,65 @@ fn one(b: &Brep, x: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError>
 /// with its centre at `x = XK - a`: on the left edge (`x` from `XK` down to 0) the section
 /// there is the plane `x = XK - a`; on the right edge (from `L` to `XK`, along `d = (cos
 /// theta, 0, -sin theta)`) the plane square to `d` through that centre meets the edge at
-/// `x = XK + cos theta (r sin theta - a cos theta)`. The sampled march finds the change-over
-/// where the ball's reach into the other piece is within the tolerance traced to (5e-6), so
-/// along `x` within `5e-6 / sin theta`, which bounds `t` here (both edges are 20 long, their
-/// parameters running from 0 to 1).
+/// `x = XK + cos theta (r sin theta - a cos theta)`. The march places the change-over by the
+/// secant on the two balls' separation (to `1e-12` in the ball's units), also where its knot
+/// had passed it (s4b: the last span is cut back to it), so `t` is the closed form's to
+/// rounding (both edges are 20 long, their parameters running from 0 to 1).
 #[test]
 fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let theta = 0.36_f64.to_radians();
-    let b = folded(0.36);
+    let b = folded(0.36, false);
     let a = R * fmath::tan(0.5 * theta);
     let near = (XK - (XK - a)) / 20.0;
     let far =
         (L - (XK + fmath::cos(theta) * (R * fmath::sin(theta) - a * fmath::cos(theta)))) / 20.0;
-    let within = 5e-6 / fmath::sin(theta) / 20.0;
+    let within = 1e-9;
     for (x, want) in [(10.0, near), (30.0, far)] {
-        let e = one(&b, x, Proofs::Sample).map(|_| ()).unwrap_err();
-        let d = format!("{e:?}");
-        let t: f64 = d
-            .split("KnotLine { t: [")
-            .nth(1)
-            .and_then(|r| r.split(',').next())
-            .and_then(|t| t.parse().ok())
-            .unwrap_or_else(|| panic!("{e} {d}"));
-        assert!(d.contains(&format!("[{t:?}, {t:?}]")), "{d}");
+        let t = refused_at(&one(&b, x, Proofs::Sample).map(|_| ()).unwrap_err());
         assert!(
             (t - want).abs() <= within,
             "{x}: {t} for {want} within {within}"
         );
     }
+}
+
+/// The `t` of a refusal's one-point `KnotLine { t: [t, t] }`.
+fn refused_at(e: &scx_blend::InsertError) -> f64 {
+    let d = format!("{e:?}");
+    let t: f64 = d
+        .split("KnotLine { t: [")
+        .nth(1)
+        .and_then(|r| r.split(',').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("{e} {d}"));
+    assert!(d.contains(&format!("[{t:?}, {t:?}]")), "{d}");
+    t
+}
+
+/// Row PF5338 s4b: the block's front edge as ONE edge, a degree-1 NURBS curve through the
+/// fold's vertex (its knot there), as E136 crosses its support's knot lines inside one edge.
+/// Rounded 6.1 under `Proofs::Sample` it is traced to the one valley and refused over its
+/// lune at the change-over, on the left piece's spine: the curve's point there is at `x = XK -
+/// r tan(theta / 2)`, the closed form's to rounding.
+#[test]
+fn the_folded_top_s_front_as_one_edge_is_refused_over_its_lune_at_the_change_over() {
+    let theta = 0.36_f64.to_radians();
+    let b = folded(0.36, true);
+    let e = edge_near(&b, Point3::new(10.0, 0.0, H));
+    let Some(g) = b.edge(e) else {
+        panic!("{e:?}");
+    };
+    let EdgeShape::Curve { curve, interval } = g.shape() else {
+        panic!("{e:?} collapsed");
+    };
+    // one edge from end to end of the front's top
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t).x);
+    assert!(
+        (ends[0].min(ends[1])).abs() <= 1e-9 && (ends[0].max(ends[1]) - L).abs() <= 1e-9,
+        "{ends:?}"
+    );
+    let t = refused_at(&one(&b, 10.0, Proofs::Sample).map(|_| ()).unwrap_err());
+    let x = curve.point(t).x;
+    let want = XK - R * fmath::tan(0.5 * theta);
+    assert!((x - want).abs() <= 1e-9, "{t}: x {x} for {want}");
 }

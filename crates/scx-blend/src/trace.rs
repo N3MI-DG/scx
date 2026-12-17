@@ -9379,6 +9379,9 @@ impl<'a> Tracer<'a> {
             ..*self
         };
         let mut cur = *k0;
+        // the knot the leg's last span started at, while that span ends at `cur` on this
+        // piece (a valley's change-over behind `cur` cuts it back, row PF5338)
+        let mut last: Option<RailKnot> = None;
         let mut h_prev: Option<Last> = None;
         let mut open = [true, true];
         let mut leg = Leg {
@@ -9412,6 +9415,7 @@ impl<'a> Tracer<'a> {
                 && here.blend.at_spine_knot(cur.t())
             {
                 budget.charge(1)?;
+                last = None;
                 cur = match here.rail_knot_across(&cur) {
                     Ok(k) => k,
                     // as a step that fails there
@@ -9543,6 +9547,7 @@ impl<'a> Tracer<'a> {
                     &mut cur,
                     &mut leg,
                     &mut h_prev,
+                    last.as_ref(),
                     open,
                     t1,
                     dir,
@@ -9551,6 +9556,7 @@ impl<'a> Tracer<'a> {
                 )? {
                     Sampled::Crossed(far) => {
                         held = [None, None];
+                        last = None;
                         here = *far;
                         continue;
                     }
@@ -9923,9 +9929,11 @@ impl<'a> Tracer<'a> {
                     open = [false, false];
                 }
                 leg.spans.push(cut);
+                last = Some(cur);
                 cur = kout;
             } else {
                 leg.spans.push(span);
+                last = Some(cur);
                 cur = knot;
             }
             leg.reached = cur.t();
@@ -10031,12 +10039,17 @@ impl<'a> Tracer<'a> {
     /// before the line, as a sampled span over it is halved. [`Sampled::Uncrossed`] where the
     /// step meets no such line, or the near span leaves an open rail's face (the march meets
     /// the exit on this piece).
+    ///
+    /// In a valley whose change-over the march passed (row PF5338): the leg's last span,
+    /// from `back` to `cur`, is cut back to the change-over station, and the far piece starts
+    /// there.
     #[allow(clippy::too_many_arguments)]
     fn joint_sampled(
         &self,
         cur: &mut RailKnot,
         leg: &mut Leg,
         h_prev: &mut Option<Last>,
+        back: Option<&RailKnot>,
         open: [bool; 2],
         t1: f64,
         dir: f64,
@@ -10054,7 +10067,16 @@ impl<'a> Tracer<'a> {
             cause,
         };
         budget.charge(8)?;
-        let Some(joint) = self.blend.rail_joint_sampled(line, cur, t1).map_err(rail)? else {
+        // the last span's start, where that span ends at `cur` (a span's `t` runs up)
+        let back = back.filter(|b| {
+            let ends = [b.t().min(cur.t()), b.t().max(cur.t())];
+            leg.spans.last().is_some_and(|s| s.t() == ends)
+        });
+        let Some(joint) = self
+            .blend
+            .rail_joint_sampled(line, cur, back, t1)
+            .map_err(rail)?
+        else {
             return Ok(Sampled::Uncrossed);
         };
         // The near piece's station at the joint and the far piece's, where they are two
@@ -10094,8 +10116,29 @@ impl<'a> Tracer<'a> {
                 valley = true;
             }
         }
-        if joint.t != cur.t() {
-            // the near piece's span to the joint (none in a valley, which joins at `cur`)
+        let behind = (joint.t - cur.t()) * dir < 0.0;
+        if let (true, Some(back)) = (behind, back) {
+            // a valley's change-over behind `cur`, inside the last span: that span is the
+            // near piece's from `back` to the station. Its part was read with no exit and
+            // within the tolerance, which holds on the part
+            let near = self.on(joint.near.clone(), joint.near_end);
+            budget.charge(2)?;
+            let span = near.span(back, &joint.near_knot).map_err(rail)?;
+            if worst(&span) > self.tol {
+                return Err(rail(RailError::KnotLine {
+                    t: [joint.t, joint.t],
+                }));
+            }
+            *h_prev = Some(Last::of(&span, (joint.t - back.t()).abs(), false));
+            if let Some(s) = leg.spans.last_mut() {
+                *s = span;
+            }
+        } else if behind {
+            return Err(rail(RailError::KnotLine {
+                t: [joint.t, joint.t],
+            }));
+        } else if joint.t != cur.t() {
+            // the near piece's span to the joint (none in a valley joined at `cur`)
             let near = self.on(joint.near.clone(), joint.near_end);
             budget.charge(2)?;
             let span = near.span(cur, &joint.near_knot).map_err(rail)?;
