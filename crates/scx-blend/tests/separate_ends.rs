@@ -21,10 +21,13 @@
 //! opening's upright below it are concave, the post's upright and the opening's two rims convex.
 //! Two equal chamfers there mitre over the opening's corner (rows `PF5183`, `PF5184`, rulings
 //! D58 and D60; the pin builds them flush, docs/12 `chamfers-meeting-at-a-saddle-vertex-not-mitred`),
-//! adding [`Kind::mitre`]; rounds still end apart. Where the size is the rim's length (5 here,
-//! 3 at the second post) the piece's corner reaches the rim and the gate's box test leaves the
-//! corner flush, as does the triangular opening (its slanted wall in the piece's box): splits
-//! of the D60 rule, reported for a follow-up row, which these tests record as built today.
+//! adding [`Kind::mitre`]; rounds still end apart.
+//!
+//! Test change: D60 mitre (12-17, row `PF5214`): every such pair, including where the size is
+//! the rim's length (5 here, 3 at the second post: the piece's foot on the rim's corner, the
+//! far wall touching it there), the triangular opening (its slanted wall beside the piece, clear
+//! of it) and the post foot turned about z: the gate tests the other faces against the piece
+//! itself, no longer against its box, so these mitre too, `+ s^3 / 6` per corner.
 
 #![allow(
     clippy::unwrap_used,
@@ -247,7 +250,12 @@ fn foot_blends_stop_at_a_through_cut_corner() {
                 es.reverse();
             }
             let built = run(&b, &[kind.ask(&es, s)]).unwrap();
-            assert_vol(&built, BASE + 20.0 * kind.area(s), &format!("{kind:?}"));
+            // Test change: D60 mitre (PF5214): the chamfer of the rim's length mitres too
+            assert_vol(
+                &built,
+                BASE + 20.0 * kind.area(s) + kind.mitre(s),
+                &format!("{kind:?}"),
+            );
             // both ends meet the post's upright at the height of the size; the opening's
             // upright below the plate's top and the post's above stay apart
             assert!(has_vertex(&built, [10.0, 10.0, 4.0 + s]), "{kind:?}");
@@ -262,6 +270,12 @@ fn foot_blends_stop_at_a_through_cut_corner() {
 /// The z range of the vertices of the faces lying in the plane `axis = 10` (x for 0, y for
 /// 1) with x and y in [10, 15]: the opening's wall there, and a cap beside it.
 fn on_wall_plane(b: &Brep, axis: usize) -> Vec<[f64; 2]> {
+    on_plane(b, axis, 10.0)
+}
+
+/// The z range of the vertices of the faces lying in the plane `axis = at` with the other of
+/// x and y in [10, 15].
+fn on_plane(b: &Brep, axis: usize, at: f64) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
     for f in b.faces() {
         let pts: Vec<Point3> = f
@@ -270,7 +284,7 @@ fn on_wall_plane(b: &Brep, axis: usize) -> Vec<[f64; 2]> {
             .filter_map(|v| b.vertex(v).map(scx_brep::Vertex::point))
             .collect();
         let c = |p: &Point3| [p.x, p.y, p.z];
-        let flat = pts.iter().all(|p| (c(p)[axis] - 10.0).abs() < 1e-9);
+        let flat = pts.iter().all(|p| (c(p)[axis] - at).abs() < 1e-9);
         let across = pts
             .iter()
             .all(|p| (10.0 - 1e-9..=15.0 + 1e-9).contains(&c(p)[1 - axis]));
@@ -291,13 +305,12 @@ fn on_wall_plane(b: &Brep, axis: usize) -> Vec<[f64; 2]> {
 /// larger edge id's) cap into its wall: the wall then runs from the plate's bottom up to the
 /// cap's top, the other cap stands on its wall, and the counts are the pin's, in both orders.
 /// (Short of the rim both caps go into their walls, row `PF1018`:
-/// [`caps_on_split_spokes_are_both_built_into_their_walls`].)
+/// [`caps_on_split_spokes_are_both_built_into_their_walls`].) Test change: D60 mitre (row
+/// `PF5214`): the chamfer pair at 5 mitres instead, [`chamfers_of_the_rims_length_mitre`].
 #[test]
 fn the_later_rounds_cap_is_built_into_its_wall() {
-    for (kind, s, counts) in [
-        (Kind::Round, 5.0, [16, 39, 24]),
-        (Kind::Chamfer, 5.0, [16, 39, 24]),
-    ] {
+    {
+        let (kind, s, counts) = (Kind::Round, 5.0, [16, 39, 24]);
         for reverse in [false, true] {
             let b = post_foot(true);
             let mut es = foot_edges(&b);
@@ -332,6 +345,40 @@ fn the_later_rounds_cap_is_built_into_its_wall() {
     }
 }
 
+/// Row `PF5214` (ruling D60): the chamfer pair of the rim's length, 5, mitres like any shorter
+/// one. Each cap's foot on the floor is the rim's corner, `(15, 10, 4)` and `(10, 15, 4)`, where
+/// the far walls `x = 15` and `y = 15` meet the piece; every corner of the piece (`P`, the feet,
+/// `M`) has `x <= 15` and `y <= 15`, so the walls touch it on its boundary and do not enter it.
+/// The piece adds `5^3 / 6` ([`Kind::mitre`]) and its top meets at `M = (12.5, 12.5, 6.5)`; the
+/// far walls stay whole, from the plate's bottom to its top.
+#[test]
+fn chamfers_of_the_rims_length_mitre() {
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+    for reverse in [false, true] {
+        let b = post_foot(true);
+        let mut es = foot_edges(&b);
+        if reverse {
+            es.reverse();
+        }
+        let built = run(&b, &[Kind::Chamfer.ask(&es, 5.0)]).unwrap();
+        let what = format!("reverse {reverse}");
+        assert_vol(
+            &built,
+            BASE + 20.0 * Kind::Chamfer.area(5.0) + Kind::Chamfer.mitre(5.0),
+            &what,
+        );
+        assert!(has_vertex(&built, [12.5, 12.5, 6.5]), "{what}");
+        assert!(has_vertex(&built, [10.0, 10.0, 4.0]), "{what}");
+        for axis in [0, 1] {
+            let wall = on_plane(&built, axis, 15.0);
+            assert!(
+                wall.len() == 1 && near(wall[0], [0.0, 4.0]),
+                "{what}: {wall:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn foot_blends_past_the_rim_name_its_length_and_build_at_it() {
     for kind in [Kind::Round, Kind::Chamfer] {
@@ -342,9 +389,10 @@ fn foot_blends_past_the_rim_name_its_length_and_build_at_it() {
         assert!(es.contains(&edge), "{kind:?}: {edge:?}");
         assert!((fits - 5.0).abs() <= 1e-9, "{kind:?}: {fits}");
         let built = run(&b, &[kind.ask(&es, fits)]).unwrap();
+        // Test change: D60 mitre (PF5214)
         assert_vol(
             &built,
-            12_900.0 + 20.0 * kind.area(5.0),
+            12_900.0 + 20.0 * kind.area(5.0) + kind.mitre(5.0),
             &format!("{kind:?}"),
         );
     }
@@ -360,9 +408,8 @@ fn foot_blends_name_no_fit_past_a_boss_across_the_sweep() {
             for asked in [0.25, 4.75, 5.0, 6.0] {
                 let what = format!("{kind:?} boss at {at:?}, {asked}");
                 let got = run(&b, &[kind.ask(&es, asked)]);
-                // Test change: D60 mitre; at 5, the rim's length, the corner stays flush
-                // (the gate's box test, a split reported for a follow-up row)
-                let mitre = if asked < 5.0 { kind.mitre(asked) } else { 0.0 };
+                // Test change: D60 mitre, at 5 (the rim's length) too (PF5214)
+                let mitre = kind.mitre(asked);
                 if across && (4.75..6.0).contains(&asked) {
                     // the boss lies in the band of the foot round along x = 10 and stands
                     // through its fill (a kept boss; the pin refuses it in its corridor):
@@ -453,11 +500,11 @@ fn foot_blends_name_the_shortest_rim_across_two_corners() {
         assert_eq!(edge, es[1], "{kind:?}");
         assert!((fits - 3.0).abs() <= 1e-9, "{kind:?}: {fits}");
         let built = run(&b, &[kind.ask(&es, fits)]).unwrap();
-        // Test change: D60 mitre at the first post's corner (its rim 5 long); the second's
-        // rim is the size, 3, and its corner stays flush (a split reported for a follow-up row)
+        // Test change: D60 mitre at both posts' corners: the first's rim 5 long, the second's
+        // the size, 3 (PF5214)
         assert_vol(
             &built,
-            15_840.0 + 40.0 * kind.area(3.0) + kind.mitre(3.0),
+            15_840.0 + 40.0 * kind.area(3.0) + 2.0 * kind.mitre(3.0),
             &format!("{kind:?}"),
         );
     }
@@ -469,7 +516,12 @@ fn foot_blends_stop_at_two_corners_in_one_call() {
         let (b, es) = two_posts(5.0);
         let built = run(&b, &[kind.ask(&es, s)]).unwrap();
         let base = 50.0 * 50.0 * 4.0 + 2.0 * (10.0 * 10.0 * 30.0 - 5.0 * 5.0 * 4.0);
-        assert_vol(&built, base + 40.0 * kind.area(s), &format!("{kind:?}"));
+        // Test change: D60 mitre at both corners (PF5214)
+        assert_vol(
+            &built,
+            base + 40.0 * kind.area(s) + 2.0 * kind.mitre(s),
+            &format!("{kind:?}"),
+        );
         for x in [10.0, 40.0] {
             assert!(has_vertex(&built, [x, 10.0, 4.0 + s]), "{kind:?} at {x}");
         }
@@ -690,15 +742,15 @@ fn post_foot_triangle() -> Brep {
 /// and its two closing faces through `P`, `M` and the lone feet: two faces, four edges and two
 /// vertices more (`P` kept, `M` new; Euler's change 2 - 4 + 2 = 0), 17/43/27 as built. The
 /// opening's walls stay whole up to the plate's top (no cap in them) and the opening's upright
-/// runs sharp up to `P`. The triangle's pair stays flush (its slanted wall in the piece's box:
-/// a split of the D60 rule, reported for a follow-up row).
+/// runs sharp up to `P`. The triangle's pair mitres the same way (row `PF5214`: its slanted
+/// wall, `x + y = 25`, stays clear of the piece, `x + y <= 24.2`), 16/40/25 as built.
 #[test]
 fn caps_on_split_spokes_are_both_built_into_their_walls() {
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
     for (triangle, kind, s, counts, mitred) in [
         (false, Kind::Round, 2.0, [15, 39, 25], false),
         (false, Kind::Chamfer, 4.2, [17, 43, 27], true),
-        (true, Kind::Chamfer, 4.2, [14, 36, 23], false),
+        (true, Kind::Chamfer, 4.2, [16, 40, 25], true),
         (true, Kind::Round, 4.2, [14, 36, 23], false),
         (true, Kind::Round, 2.0, [14, 36, 23], false),
     ] {
@@ -783,9 +835,18 @@ fn a_turned_post_foot_blends_as_the_square_one() {
         edge_at(&b, turned(t, [10.0, 5.0, 4.0])),
         edge_at(&b, turned(t, [5.0, 10.0, 4.0])),
     ];
-    for (kind, s) in [(Kind::Round, 2.0), (Kind::Chamfer, 5.0)] {
+    for (kind, s) in [
+        (Kind::Round, 2.0),
+        (Kind::Chamfer, 2.0),
+        (Kind::Chamfer, 5.0),
+    ] {
         let built = run(&b, &[kind.ask(&es, s)]).unwrap();
-        assert_vol(&built, BASE + 20.0 * kind.area(s), &format!("{kind:?}"));
+        // Test change: D60 mitre, turned as the square one (PF5214)
+        assert_vol(
+            &built,
+            BASE + 20.0 * kind.area(s) + kind.mitre(s),
+            &format!("{kind:?}"),
+        );
         assert!(
             has_vertex(&built, turned(t, [10.0, 10.0, 4.0 + s])),
             "{kind:?}"

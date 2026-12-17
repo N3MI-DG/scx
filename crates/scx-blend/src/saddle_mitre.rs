@@ -33,6 +33,7 @@ use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, VertexId};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::corner::{Cap, solve3_rows};
@@ -56,7 +57,7 @@ pub(crate) struct Piece {
 /// The piece where the chords or chamfers of `caps` (two or three, each ended apart on its free cap at
 /// `v`) mitre; `None` where `v` is no saddle vertex of three concave lines and three convex
 /// ones whose caps meet on them, or where the planes do not meet beyond the vertex on every
-/// edge's side, or another face of the body comes within the piece's box.
+/// edge's side, or another face of the body enters the piece.
 pub(crate) fn piece(body: &Brep, plan: &Plan, v: VertexId, caps: &[Cap]) -> Option<Piece> {
     let corner = plan.corner(v)?;
     // chords and chamfers alone: each a plane face (a round's pair keeps its own end, D56)
@@ -187,7 +188,11 @@ pub(crate) fn piece(body: &Brep, plan: &Plan, v: VertexId, caps: &[Cap]) -> Opti
             rings.push((outward([0, lone, mi], other, &corners)?, cap.edge));
         }
     }
-    // no other face of the body within the piece's box
+    // no other face of the body enters the piece (row `PF5214`): a face whose box meets the
+    // piece's box is clear where its plane leaves every corner of the piece on one side (to
+    // within `tol`), so it at most touches the piece's boundary: the far wall through a foot
+    // on the rim's corner where the size is the rim's length, a slanted wall beside the piece.
+    // The piece lies in the hull of its corners, so the test is exact on the clear side.
     let bx = Extent3d::hull(corners.iter().copied())?.expanded(tol)?;
     let mut near: Vec<FaceId> = corner
         .blended()
@@ -198,7 +203,21 @@ pub(crate) fn piece(body: &Brep, plan: &Plan, v: VertexId, caps: &[Cap]) -> Opti
         .collect();
     near.sort_unstable();
     near.dedup();
-    if body.faces_meeting(bx).any(|f| !near.contains(&f.id())) {
+    let clear = |f: &scx_brep::Face<'_>| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let (o, nrm) = (p.frame().origin(), Vec3::from(p.frame().z()));
+        let sides = corners.iter().map(|&c| nrm.dot(c - o));
+        let (lo, hi) = sides.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| {
+            (lo.min(s), hi.max(s))
+        });
+        lo >= -tol || hi <= tol
+    };
+    if body
+        .faces_meeting(bx)
+        .any(|f| !near.contains(&f.id()) && !clear(&f))
+    {
         return None;
     }
     Some(Piece {

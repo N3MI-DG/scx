@@ -748,6 +748,10 @@ pub enum InsertError {
     CornerSolve {
         /// The vertex.
         vertex: VertexId,
+        /// Where it stands, named in the message as a mitre's contact is (row `PF5210`, the
+        /// peer's ask: a design's vertex found by its point); `None` for a vertex the body does
+        /// not hold.
+        at: Option<Point3>,
         /// The cause.
         cause: CornerError,
     },
@@ -1345,6 +1349,14 @@ impl fmt::Display for InsertError {
                 f,
                 "an asked edge that another round of the same blend takes away whole is not \
                  rounded (row PF2798): {cause}"
+            ),
+            Self::CornerSolve {
+                at: Some(Point3 { x, y, z }),
+                cause,
+                ..
+            } => write!(
+                f,
+                "the corner at the vertex ({x}, {y}, {z}) does not close: {cause}"
             ),
             Self::CornerSolve { cause, .. } => {
                 write!(f, "the corner at the vertex does not close: {cause}")
@@ -4496,6 +4508,7 @@ fn blend_turned(
             | InsertError::CornerSolve {
                 vertex,
                 cause: CornerError::Apart { .. },
+                ..
             }),
         ) => Err(match corners_fit(body, asks, &[vertex], cx) {
             Ok(Some(refused)) => refused,
@@ -8698,6 +8711,11 @@ fn on_edited(
     ))
 }
 
+/// Where corner `v` stands on `body`, for [`InsertError::CornerSolve`]'s message.
+fn corner_point(body: &Brep, v: VertexId) -> Option<Point3> {
+    body.vertex(v).map(scx_brep::Vertex::point)
+}
+
 /// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
 /// rounds' and then the convex ones'.
 #[allow(clippy::too_many_arguments)]
@@ -8927,7 +8945,11 @@ fn passes(
                 let solve = |cause| match cause {
                     CornerError::Exhausted(x) => InsertError::Exhausted(x),
                     CornerError::Stopped => InsertError::Stopped,
-                    cause => InsertError::CornerSolve { vertex, cause },
+                    cause => InsertError::CornerSolve {
+                        vertex,
+                        at: corner_point(body, vertex),
+                        cause,
+                    },
                 };
                 if !crate::mixed::three_two::splits_buildable(
                     body, plan, vertex, edges, budget, cx.stop,
@@ -8936,6 +8958,7 @@ fn passes(
                 {
                     return Err(InsertError::CornerSolve {
                         vertex,
+                        at: corner_point(body, vertex),
                         cause: CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
                             step: crate::mixed::ThreeTwoStep::SplitAcrossPasses { edges },
                         }),
@@ -10017,7 +10040,11 @@ fn once_routed(
             CornerError::Exhausted(x) => InsertError::Exhausted(x),
             CornerError::Stopped => InsertError::Stopped,
             CornerError::Trace(cause) => InsertError::Mitre { vertex: *v, cause },
-            cause => InsertError::CornerSolve { vertex: *v, cause },
+            cause => InsertError::CornerSolve {
+                vertex: *v,
+                at: corner_point(body, *v),
+                cause,
+            },
         };
         match route {
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
@@ -10148,7 +10175,11 @@ fn once_routed(
     for (v, fill) in fills {
         budget.charge(1)?;
         let ends = corner::setback(body, &mut all, v, &fill.hole, reach, res, budget, cx.stop)
-            .map_err(|cause| InsertError::CornerSolve { vertex: v, cause })?;
+            .map_err(|cause| InsertError::CornerSolve {
+                vertex: v,
+                at: corner_point(body, v),
+                cause,
+            })?;
         setbacks.push(SetbackCorner {
             vertex: v,
             fill,
