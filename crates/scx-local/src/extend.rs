@@ -154,6 +154,7 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::{NewCurve, Work, absent};
 
+mod curved;
 mod each_other;
 mod mate_net;
 
@@ -223,6 +224,9 @@ pub enum ExtendRefusal {
     TooFar(EdgeId),
     /// The face's grown loops cross or touch.
     Crosses(FaceId),
+    /// The edge's offset along its curved face folds over itself: the distance is past the
+    /// edge's radius of curvature on the surface (the pin's "the offset folds over itself").
+    Folds(EdgeId),
     /// The face's surface does not meet the mating surface within the work box
     /// ([`mate_sheet_edge`]; the pin's `NoMatingCurve`).
     NoSection(EdgeId),
@@ -359,11 +363,14 @@ pub fn extend_sheet(
             return Err(ExtendRefusal::NotBoundary(e).into());
         }
     }
+    let proofs = cx.settings.proofs;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let mut x = Grow::new(sheet, res, &mut budget, cx.stop, d, None);
     x.corners = x.corners()?;
-    let plan = if nurbs_and_planes(sheet) || one_procedural(sheet) {
+    let plan = if curved::takes_curved_trim(sheet, &picked) {
+        x.curved_trim(&picked, proofs)?
+    } else if nurbs_and_planes(sheet) || one_procedural(sheet) {
         x.nurbs(&picked, how)?
     } else if several_nurbs(sheet) {
         x.pieces(&picked, how)?
@@ -517,6 +524,10 @@ struct Added {
     /// Where the added edge's use goes in the face: `(loop, position, sense)`.
     face: FaceId,
     slot: (usize, usize, Sense),
+    /// The added edge's curve over its interval, run from `to` back to `at` (a curved trim's
+    /// moved edge carried on along its geodesic to the corner, [`curved`]); `None`: the line
+    /// from `at` to `to`.
+    curve: Option<(Curve, Extent1d)>,
 }
 
 /// The geometry the draft is given.
@@ -1294,6 +1305,7 @@ impl Grow<'_, '_> {
                     edge: e,
                     face,
                     slot,
+                    curve: None,
                 }))
             }
             // A side run on along an edge of the face beside it (the pin's `Along`): the vertex
@@ -1451,6 +1463,7 @@ impl Grow<'_, '_> {
             edge: e,
             face,
             slot,
+            curve: None,
         }))
     }
 
@@ -3160,15 +3173,14 @@ fn build(
             .ok_or_else(|| absent(a.at.into()))?
             .point();
         let w = draft.add_vertex(VertexRecord::new(a.to))?;
-        let line: Curve = Line::through(from, a.to)?.into();
-        let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
-        let g = draft.add_edge(EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: line,
-                interval: unit,
-            },
-            [a.at, w],
-        ))?;
+        let (curve, interval, ends, back) = if let Some((c, over)) = &a.curve {
+            (c.clone(), *over, [w, a.at], true)
+        } else {
+            let line: Curve = Line::through(from, a.to)?.into();
+            let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
+            (line, unit, [a.at, w], false)
+        };
+        let g = draft.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))?;
         let geom = draft
             .edge_mut(a.edge)
             .ok_or_else(|| absent(a.edge.into()))?;
@@ -3178,6 +3190,8 @@ fn build(
             }
         }
         let (li, at, sense) = a.slot;
+        // a curve run from the wall back to `at` is used against its own sense
+        let sense = if back { sense.reversed() } else { sense };
         let placed = draft.edit_face(a.face, |rec| {
             rec.loops.get_mut(li).is_some_and(|lp| {
                 let fits = at <= lp.uses.len();
