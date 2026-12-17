@@ -40,11 +40,13 @@
 //! turn only where two faces meet is not refined.
 //!
 //! **Ends.** A [`LoftEnd::Square`] end leaves its section square to the section's plane, the
-//! pin's `skin_ends`: each control point's boundary derivative is `weight |Q - P| / dv` along
-//! the plane's normal, `Q` the neighbouring section's control point, `dv` the parameter step
-//! to it, turned toward the neighbour at the start and away from the one before at the end.
-//! The skin holds them on the rows' weights ([`Edge::Held`]), so a rational row's boundary
-//! derivative is that field exactly.
+//! pin's `skin_ends`: each control point's boundary derivative is `weight L / dv` along the
+//! plane's normal, `L` the mean of `|Q - P|` over the row's distinct points (one length for the
+//! section, as a [`LoftEnd::Drafted`] end's, whatever its seam), `Q` the neighbouring section's
+//! control point, `dv` the parameter step to it, turned toward the neighbour at the start and
+//! away from the one before at the end. Each point's own `|Q - P|` would make the wall crease
+//! across the section's knots. The skin holds them on the rows' weights ([`Edge::Held`]), so a
+//! rational row's boundary derivative is that field exactly.
 //!
 //! **Which way round.** The loft is taken to run from its first section toward the second. Where
 //! that step runs against the rest of it (a dish, its first section at the bottom of the hollow in
@@ -124,9 +126,9 @@ pub enum LoftEnd {
     /// the section leaving along the plane through it that leans `angle` (radians) from square,
     /// outward from the section's inside (positive) or in over it (negative) on the way into
     /// the loft, each circle arc along the cone about its centre that leans so; with one length
-    /// for the whole section, `weight` times the mean of its control points' straight ways to
-    /// the next section over the parameter step. It meets that drafted extrusion (a body's
-    /// drafted walls, where the section is its face) with G1, G2 or G3 exactly. Only for
+    /// for the whole section, `weight` times the mean of its distinct control points' straight
+    /// ways to the next section over the parameter step. It meets that drafted extrusion (a
+    /// body's drafted walls, where the section is its face) with G1, G2 or G3 exactly. Only for
     /// sections of one closed loop of lines and circle arcs (by type, or proved one) whose
     /// corners join two lines or are smooth ([`LoftRefusal::DraftNotExact`]), within
     /// [`DRAFT_MOST_ANGLE`]; at angle 0 it is [`LoftEnd::Square`].
@@ -1184,6 +1186,21 @@ fn cornered_knots(v: &[f64], corners: &[usize]) -> Result<KnotVector, scx_nurbs:
     Ok(KnotVector::new(MAX_DEGREE, knots)?)
 }
 
+/// The mean of `|Q - P|` over the distinct control points of row `p` and its neighbour `q`: a
+/// row that closes on itself (its last point its first, on both rows) counts that point once,
+/// so the length does not depend on where the section's seam is. `0` for an empty row.
+fn section_chord(p: &[[f64; 3]], q: &[[f64; 3]]) -> f64 {
+    let closes = p.len() > 1 && p.first() == p.last() && q.first() == q.last();
+    let count = p.len().saturating_sub(usize::from(closes));
+    let sum: f64 = p
+        .iter()
+        .zip(q)
+        .take(count)
+        .map(|(p, q)| Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length())
+        .sum();
+    if count == 0 { 0.0 } else { sum / count as f64 }
+}
+
 /// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.
 #[allow(clippy::too_many_arguments)] // (the two ends' conditions, each its own)
 fn held(
@@ -1221,58 +1238,51 @@ fn held(
     }
     let toward = if step > 0.0 { normal } else { -normal };
     let dir = if end == End::Start { toward } else { -toward };
-    // A drafted end: each point along its own drafted direction, one length for the section
-    // (the weight times the rows' mean speed; the pin's drafted field).
-    let field = if angle == 0.0 {
+    // One length for the whole section, the weight times the rows' mean speed (the pin's
+    // drafted field): each point's own |Q - P| would leave the knot points and the points
+    // between at different speeds, and the skin would crease across the section's knots.
+    let chord = section_chord(p, q);
+    let length = weight * chord / dv;
+    // A square end leaves along the normal; a drafted one, each point along its own drafted
+    // direction.
+    let units = if angle == 0.0 {
         None
     } else {
         let draft = drafts.get(i).copied().flatten().ok_or_else(bad)?;
         let row = wires.curve(rows[0]).ok_or_else(bad)?;
         let toward = if end == End::Start { 1.0 } else { -1.0 };
-        let unit = draft.field(end, &row, dir, angle * toward, res)?;
-        let sum: f64 = p
-            .iter()
-            .zip(q)
-            .map(|(p, q)| Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length())
-            .sum();
-        let length = weight * sum / (dv * cp.max(1) as f64);
-        Some((unit, length))
+        Some(draft.field(end, &row, dir, angle * toward, res)?)
     };
     // A finite weight can still overflow the derivative it scales (`f64::MAX` times a
     // chord over the step), or pull the end so far (`weight` times the chord) that
     // rounding at that length is past the resolution, so no body made from it could
     // hold its own geometry: the caller's weight, refused by name (81 §39).
-    let held = p
-        .iter()
-        .zip(q)
-        .enumerate()
-        .map(|(k, (p, q))| {
-            let d = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length();
-            let (along, s) = match &field {
-                Some((unit, length)) => (*unit.get(k).ok_or_else(bad)?, *length),
-                None => (dir, weight * d / dv),
+    if !(length.is_finite() && weight * chord * f64::EPSILON <= res) {
+        return Err(LoftError::Refused(LoftRefusal::Weight {
+            end,
+            value: weight,
+        }));
+    }
+    let held = (0..p.len())
+        .map(|k| {
+            let along = match &units {
+                Some(unit) => *unit.get(k).ok_or_else(bad)?,
+                None => dir,
             };
-            if s.is_finite() && weight * d * f64::EPSILON <= res {
-                // Past the first, the derivatives across the end are 0: the row leaves on the
-                // straight prism through the section to that order (G2, G3; the pin's
-                // `skin_through_hermite`), or on its drafted extrusion.
-                let d1 = [along.x * s, along.y * s, along.z * s];
-                Ok(match order {
-                    1 => Held::Tangent { d1 },
-                    2 => Held::Curvature { d1, d2: [0.0; 3] },
-                    _ => Held::Hermite {
-                        d1,
-                        d2: [0.0; 3],
-                        d3: [0.0; 3],
-                    },
-                })
-            } else {
-                Err(LoftError::Refused(LoftRefusal::Weight {
-                    end,
-                    value: weight,
-                }))
-            }
+            // Past the first, the derivatives across the end are 0: the row leaves on the
+            // straight prism through the section to that order (G2, G3; the pin's
+            // `skin_through_hermite`), or on its drafted extrusion.
+            let d1 = [along.x * length, along.y * length, along.z * length];
+            Ok(match order {
+                1 => Held::Tangent { d1 },
+                2 => Held::Curvature { d1, d2: [0.0; 3] },
+                _ => Held::Hermite {
+                    d1,
+                    d2: [0.0; 3],
+                    d3: [0.0; 3],
+                },
+            })
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, LoftError>>()?;
     Ok(Edge::Held(held))
 }
