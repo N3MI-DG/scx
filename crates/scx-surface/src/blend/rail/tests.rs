@@ -563,7 +563,9 @@ fn ridge_joint(s: f64) -> RailJoint {
         [Point2::new(t0, 0.4), Point2::new(t0, -1.0)],
         Approach::Above,
     );
-    b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap()
+    b.rail_joint_sampled(line, &from, None, 0.01)
+        .unwrap()
+        .unwrap()
 }
 
 /// Row PF5308: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = -s |x|`
@@ -597,6 +599,12 @@ fn a_ridge_joint_is_where_the_near_foot_meets_the_line() {
 /// the sampled joint of a round of radius 1 along `x` between the plane `y = 0` and the wall
 /// `z = s |x|`, marched from `t0 = -s / (2 q)` to `0.01`; and `q = sqrt(1 + s^2)`.
 fn valley_joint(s: f64) -> (RailJoint, f64) {
+    let root = (1.0 + s * s).sqrt();
+    (valley_joint_from(s, -0.5 * s / root, None), root)
+}
+
+/// [`valley_joint`]'s round marched from `t0` to `0.01`, its last span from `back`.
+fn valley_joint_from(s: f64, t0: f64, back: Option<f64>) -> RailJoint {
     let points = [(-2.0, 2.0 * s), (0.0, 0.0), (2.0, 2.0 * s)]
         .into_iter()
         .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
@@ -624,18 +632,21 @@ fn valley_joint(s: f64) -> (RailJoint, f64) {
         axis: ParamAxis::U,
         knot: 0.0,
     };
+    // seeded at the near piece's foot (`s / q` behind the section), on `x < 0`
     let root = (1.0 + s * s).sqrt();
-    let t0 = -0.5 * s / root;
-    let from = knot(
-        &b,
-        t0,
-        [Point2::new(t0, 0.4), Point2::new(t0, -1.0)],
-        Approach::Above,
-    );
-    (
-        b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap(),
-        root,
-    )
+    let at = |t: f64| {
+        let u = t - s / root;
+        knot(
+            &b,
+            t,
+            [Point2::new(u, 0.4), Point2::new(t, -1.0)],
+            Approach::Above,
+        )
+    };
+    let (from, back) = (at(t0), back.map(at));
+    b.rail_joint_sampled(line, &from, back.as_ref(), 0.01)
+        .unwrap()
+        .unwrap()
 }
 
 /// Row PF5338: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = s |x|`
@@ -664,6 +675,37 @@ fn a_valley_joint_is_the_station_where_one_ball_touches_both_pieces() {
         near.feet
     );
     assert!((far.feet[0].x - s / root).abs() <= 1e-12, "{:?}", far.feet);
+}
+
+/// Row PF5338 (s4b): [`valley_joint`]'s round marched from `t0 = s / (2 q)`, past the
+/// change-over at `t = 0`: the near foot is still `s / (2 q)` short of the line there and the
+/// far one past it, and the balls part along the step. With the last span's start `back =
+/// -t0` the joint is the change-over station, behind `t0`, the two centres one point; with
+/// no `back` it is `t0`, the two balls `2 s t0` apart.
+#[test]
+fn a_valley_joint_passed_by_the_march_is_the_change_over_behind_it() {
+    let s = 1e-3_f64;
+    let root = (1.0 + s * s).sqrt();
+    let t0 = 0.5 * s / root;
+    let j = valley_joint_from(s, t0, Some(-t0));
+    assert!(j.t.abs() <= 1e-12, "{}", j.t);
+    let (near, far) = (j.near_knot.near(), j.far_knot.near());
+    assert_eq!((near.t, far.t), (j.t, j.t));
+    assert!(
+        near.centre.distance(far.centre) <= 1e-12,
+        "{near:?} {far:?}"
+    );
+    assert!(
+        (near.feet[0].x + s / root).abs() <= 1e-12,
+        "{:?}",
+        near.feet
+    );
+    assert!((far.feet[0].x - s / root).abs() <= 1e-12, "{:?}", far.feet);
+    let j = valley_joint_from(s, t0, None);
+    assert_eq!(j.t, t0);
+    let (near, far) = (j.near_knot.near(), j.far_knot.near());
+    let gap = near.centre.distance(far.centre);
+    assert!((gap - 2.0 * s * t0).abs() <= 1e-12, "{gap}");
 }
 
 /// Row PF5338: the valley's lune ([`super::ValleyLune`]). At the change-over the ball's centre
