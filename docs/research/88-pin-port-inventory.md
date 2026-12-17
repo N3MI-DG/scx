@@ -137000,3 +137000,21 @@ convex one body either way).
 Pin functions: `smlib_sweeps::loft` -> `scx_make::loft::loft_piecewise` (whole: the plain skin was
 already scx's no-joins path before PF5353; now named). The tube/flare ordinary-loft shell refusal is
 PF5396.
+
+## PF5377 as built (12-17, area-wall-undercut-2)
+
+- One into-wall rule for PF5377 and PF5378: `scx_blend::round_into_wall::plan` is TWL1's (`chains()` from the face's
+  loops' sense: boss within a clockwise run, pocket sides outside a counter-clockwise one, a step past an open run whose
+  neighbours fall away; box grown `REACH + 1`; no column over a picked edge above the face). area-wall-undercut-1's own
+  plan (`Stand::Loop/Outside/Inside`) was dropped at the rebase: every PF5377 case (step/pocket/boss gap 1, chamfer 3
+  158.361129034, round 3 66.5631964; the taper ledge r3; the tube with a bar, chamfer as wide as the wall) builds at
+  its closed form under TWL1's plan.
+- `insert::into_material` judges a chord (equal chamfer) as a round, so a chamfer whose rail leaves across a concave
+  edge takes the into-wall route (Owed::PinRetry, PF5313) instead of the crease trim (which left the wall's foot
+  hanging over it, 169.646003 on the step).
+- difftest: `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7/#22/#25/#28/#31 re-truthed in `t_fillets::TRUTHS`
+  (ruling D-WU1 (a)): the chamfer cut off by the pocket's sides carried down, d = 2 9354.766111138 (the case's
+  9353.6667 is the whole ring); they land `built sampled ... owed=PinRetry` (rank PF5411). 20516 #10 blessed
+  (`refused blend_too_large`, was `built MISSED owed=NurbsEdgeFoot`, same rank).
+- retries: none new (the PF5313 PinRetry route reached by chamfers). slow-downs: chamfers that leave across a concave
+  edge now run the route's booleans (not measured).
