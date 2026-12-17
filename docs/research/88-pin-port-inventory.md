@@ -137093,3 +137093,27 @@ PF5396.
   adaptive subdivision by a stated bound). slow-downs: the op was not measured with pin-cost; the pocket
   test is 11.9 s against main's 0.7 s (carried from PF5127, the Full check over the corner nets).
   pin-shape: none.
+
+## PF5267 as built (12-17, corner-check-1)
+
+Check area, on top of PF5207 (corner-patch-9). No pin function ported: the pin's check asks no pair
+of faces (`check_brep`: its tolerance pass, test 4, reads each edge against its faces within the edge's
+tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sharpened instead.
+- `scx-check` `cross/band.rs` ("Both sides at once"): the bands' sides (`sided`) and the edge's plane
+  (`planar`) now return their linear ties `s ma + s' mb <= r` (`Tie`); a pair of pieces is also settled
+  where the depths a point needs to lie deeper than the allowance from both faces' boundaries at once
+  break a tie (`Tie::parts`). Each side alone bounded `e + acc_own`; together about
+  `(e + acc_a + acc_b) / 2`. No constant, no retry; the per-side bounds are kept and read first.
+- rig_1207 (b12 call 3): edge 23 (F8/F10, accuracies 3.0e-6 and 3.8e-6, least bound 9.79e-6) proved at
+  64 pieces where no count proved it: the F8/F10 refusal at V12 is gone. Edge 21 (F7/F10, 2.79e-6 and
+  4.35e-6, least 9.94e-6) proved with its pole end dropped (128 to 512 pieces, run 0.042 mm at V10).
+- Left (separate cause): the corner ball at V10, F10's pole, is not proved, so the dropped run is asked
+  and refused `Unresolved` (size 0.053). F10's pole factor reads a face gap of 2.1e-13 (rounding of the
+  fill's collapsed side or its refinement across), which sets the pole read's seam disc to the run's whole
+  plane reach (2.6e-4 mm) and leaves no inner disc under the allowance (`corner` module doc, "A pole face
+  past its band"). On main the fill's pole read had no gap.
+- Tests: `a_smooth_joint_whose_sides_cross_within_its_record_is_clean`,
+  `walls_crossing_beside_a_joint_recorded_near_the_allowance_are_found` (scx-check
+  faces_cross_shared), `a_smooth_joint_s_sides_tie_the_two_depths_together` (unit, band).
+- sampled: none. retries: none. slow-downs: not measured (a tie test per unsettled pair of pieces; bands
+  proved where pairs were asked whole before). pin-shape: none.

@@ -51,6 +51,23 @@
 //! but a fold, so smooth joints are banded too, as wide as at the smoothest crease. A pair of
 //! pieces takes the smaller of the two bounds each proves.
 //!
+//! **Both sides at once** (row `PF5267`). A pair of pieces is settled by either face: a
+//! common point need only lie within the allowance of one face's boundary. The bands' sides
+//! bound `s` and `s'` together, `s (w . alpha) + s' (-w . beta) <= r` (and so the edge's
+//! plane below), and the bounds above read each alone, taking the other as zero. A point
+//! deeper than the allowance from both boundaries lies at least `(allowed - acc_a) / |alpha|`
+//! into the first band and `(allowed - acc_b) / |beta|` into the second at once (each side's
+//! slack taken off too), so where those two depths break the tie the pair is settled too
+//! ([`Tie::parts`]). At a smooth joint the tie reads `s |alpha| + s' |beta| <= e`, about, so the
+//! bound is about `(e + acc_a + acc_b) / 2` where each side alone bounds `e` plus its own
+//! accuracy: two sides each fitted within a few millionths of the edge (a corner fill's rib
+//! fitted within half the tolerance, `4.4e-6`, and the round beside it, `2.8e-6`, on rig 1207's
+//! bar top and boss arc rounded together, whose least bound `2 acc + acc'` is `9.94e-6` at an
+//! allowance of `1e-5`) are banded at a smooth joint where no count proved them. The pin's
+//! check asks no pair of faces (its tolerance pass reads only each edge against its faces);
+//! this reads the same records, and a point deeper than the allowance into both faces is
+//! still a crossing. Decided from the pieces before anything is asked.
+//!
 //! **Planar edges** (row `PF2846`). Where the edge's tangent turns between two pieces and the
 //! directions into the bands lie close to it, neither bound settles them: an oblique skin's
 //! walls meeting at the section the sweep is cut at (PF2847), a disc leaning 85 degrees,
@@ -2670,6 +2687,8 @@ fn proved(
             // Cramer's rule where `[tau alpha beta]` is proved independent (module doc), and
             // the bands' sides, where the faces meet flat (module doc, "Flat ends"): each
             // bound where it holds, the smaller of the two where both do.
+            // The bands' sides and the edge's plane also tie the two depths together (module
+            // doc, "Both sides at once"): every such tie read for the pair is kept.
             let bound = |tau: Vec3<Ivl>, e: f64| {
                 let ta = tau.norm().hi;
                 let det = tau.dot(alpha.cross(beta)).mig();
@@ -2680,12 +2699,14 @@ fn proved(
                             grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(na) / Ivl::from(det)),
                         )
                     });
-                let sided = sided(tau, alpha, beta, e, dt).map(|(a, b)| (a * up, b * up));
-                match (cramer, sided) {
+                let tied = sided(tau, alpha, beta, e, dt).unwrap_or_default();
+                let sided = reach_of(&tied).map(|(a, b)| (a * up, b * up));
+                let k = match (cramer, sided) {
                     (Some(c), Some(d)) => Some((c.0.min(d.0), c.1.min(d.1))),
                     (Some(k), None) | (None, Some(k)) => Some(k),
                     (None, None) => None,
-                }
+                };
+                (k, tied)
             };
             let depth = |(ka, kb): (f64, f64)| {
                 (
@@ -2701,17 +2722,34 @@ fn proved(
                     ),
                 )
             };
-            let mut ks = bound(tau, e);
+            // How far into band `a` and band `b` at once a point of both must lie to be deeper
+            // than the allowance from both faces' boundaries (module doc, "Both sides at
+            // once"); `None` where a side's bound reaches no further than its accuracy.
+            let need = |acc: f64, slack: f64, n: f64| {
+                let room = Ivl::from(allowed / up) - Ivl::from(acc) - Ivl::from(slack);
+                if room.lo <= 0.0 {
+                    Some(0.0)
+                } else if n > 0.0 {
+                    Some((room / Ivl::from(n)).lo)
+                } else {
+                    None
+                }
+            };
+            let needs = need(sides[0].acc, p.slack, na).zip(need(sides[1].acc, q.slack, nb));
+            let unsettled = |ks: Option<(f64, f64)>, ties: &[Tie]| {
+                ks.is_none_or(|k| {
+                    let (da, db) = depth(k);
+                    da.min(db) > allowed
+                }) && needs.is_none_or(|n| !ties.iter().any(|t| t.parts((n.0 / up, n.1 / up))))
+            };
+            let (mut ks, mut ties) = bound(tau, e);
             // The image's tangent split at the surface's breaks where neither settles the
             // pair (module doc, "Images measured against each other", row `PF3424`): the
             // slab left out adds its reach out of the kept tangent to `e`.
             // perf: a pcurve point and jet, a tangent per slab and one more bound, only for
             // a linked pair not settled by the whole tangent whose stretch crosses a break.
             if let Some(v) = via
-                && ks.is_none_or(|k| {
-                    let (da, db) = depth(k);
-                    da.min(db) > allowed
-                })
+                && unsettled(ks, &ties)
             {
                 let split = match reach {
                     Stretch::Within(a, b) => image_tangent_split(v.surface, v.pcurve, a, b),
@@ -2719,35 +2757,36 @@ fn proved(
                         .zip(image_tangent_split(v.surface, v.pcurve, t0, b))
                         .map(|((x, ex, sx), (y, ey, sy))| (x.hull(y), (ex + ey) * up, sx || sy)),
                 };
-                if let Some(k) = split
-                    .filter(|s| s.2)
-                    .and_then(|(tau, extra, _)| bound(tau, (e + extra) * up))
-                {
-                    ks = Some(ks.map_or(k, |c| (c.0.min(k.0), c.1.min(k.1))));
+                if let Some((tau, extra, _)) = split.filter(|s| s.2) {
+                    let (k, tied) = bound(tau, (e + extra) * up);
+                    if let Some(k) = k {
+                        ks = Some(ks.map_or(k, |c| (c.0.min(k.0), c.1.min(k.1))));
+                    }
+                    ties.extend(tied);
                 }
             }
             // The edge's plane where neither settles the pair, on the second search (module
             // doc, "Planar edges").
-            if ks.is_none_or(|k| {
-                let (da, db) = depth(k);
-                da.min(db) > allowed
-            }) && let Some(k) = plane.and_then(|pl| planar(pl, alpha, beta, e))
+            if unsettled(ks, &ties)
+                && let Some(tie) = plane.and_then(|pl| planar(pl, alpha, beta, e))
             {
+                let k = tie.reach();
                 let k = (k.0 * up, k.1 * up);
                 ks = Some(ks.map_or(k, |c| (c.0.min(k.0), c.1.min(k.1))));
+                ties.push(tie);
             }
-            let Some(k) = ks else {
+            if ks.is_none() {
                 if ends.drop(p.own, q.own) {
                     continue;
                 }
                 return Some(Verdict::Not);
-            };
-            let (da, db) = depth(k);
+            }
+            let settled = !unsettled(ks, &ties);
             // Pieces whose own stretches do not meet, tried apart by their halved boxes
             // where neither bound settles them (module doc, "Pieces apart").
             // perf: row PF2564: up to APART_READS box readings for each such pair, every count.
             let parted = p.own.1 < q.own.0 || q.own.1 < p.own.0;
-            if da.min(db) > allowed
+            if !settled
                 && parted
                 && apart(sides[0].surface(), p.uv, sides[1].surface(), q.uv, &mut {
                     APART_READS
@@ -2755,7 +2794,7 @@ fn proved(
             {
                 continue;
             }
-            if da.min(db) > allowed && !ends.drop(p.own, q.own) {
+            if !settled && !ends.drop(p.own, q.own) {
                 return Some(Verdict::Not);
             }
         }
@@ -3073,16 +3112,16 @@ fn plane_of_edge(
     plane_of(&[(curve, span)], allowed).ok().flatten()
 }
 
-/// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
-/// from the edge's plane `pl` (module doc, "Planar edges"); `None` where the directions into
-/// the bands are not proved on opposite sides of it.
+/// The bound tying how far into the two bands, in their parameters, a point of both faces
+/// lies, from the edge's plane `pl` (module doc, "Planar edges"); `None` where the directions
+/// into the bands are not proved on opposite sides of it.
 ///
 /// A point of both is `C(t) + s alpha = C(t') + s' beta + eps` with `s, s' >= 0` and
 /// `|eps| <= e`, and `C(t)`, `C(t')` lie within `pl.deviation` of the plane, so for its unit
 /// normal `n`, `s (n . alpha) + s' (-n . beta) = n . (C(t') - C(t)) + n . eps`, at most
 /// `2 deviation + |n| e`: where both terms on the left are positive each is bounded, whatever
 /// `t - t'` and however the edge's tangent turns between them.
-fn planar(pl: &PlaneOf, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64) -> Option<(f64, f64)> {
+fn planar(pl: &PlaneOf, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64) -> Option<Tie> {
     let n = pl.normal.as_vec().map(Ivl::from);
     let (a, b) = (n.dot(alpha), -n.dot(beta));
     // the side of the plane band `a` runs into
@@ -3094,8 +3133,7 @@ fn planar(pl: &PlaneOf, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64) -> Option<(f6
         return None;
     };
     let r = Ivl::from(n.norm().hi) * Ivl::from(e) + Ivl::from(2.0) * Ivl::from(pl.deviation);
-    let k = ((r / Ivl::from(ma)).hi, (r / Ivl::from(mb)).hi);
-    (k.0.is_finite() && k.1.is_finite()).then_some(k)
+    Tie::new(ma, mb, r.hi)
 }
 
 /// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
@@ -3110,7 +3148,7 @@ fn planar(pl: &PlaneOf, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64) -> Option<(f6
 /// both terms on the left are nonnegative. `|t - t'|` is at most `dt`, and along the tangent
 /// `T` at the middle it is at most `(s |alpha . T| + s' |beta . T| + e) / (tau . T)`; the
 /// second keeps the bound first order in `e`, the first holds where the tangent turns.
-fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> Option<(f64, f64)> {
+fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> Option<Vec<Tie>> {
     let mid = |v: Vec3<Ivl>| Vec3::new(v.x.mid(), v.y.mid(), v.z.mid());
     let t = mid(tau).normalized()?.as_vec();
     let off = |v: Vec3<f64>| {
@@ -3131,7 +3169,7 @@ fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> 
     );
     // `|t - t'| <= dt`.
     let r = wn * e + Ivl::from(dt) * g;
-    let mut k = ((r / ma).hi, (r / mb).hi);
+    let mut ties = vec![Tie::new(ma.lo, mb.lo, r.hi)?];
     // `|t - t'|` along the tangent at the middle.
     let ti = t.map(Ivl::from);
     let c = tau.dot(ti).lo;
@@ -3144,11 +3182,48 @@ fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> 
         let r = e * (wn + g / c);
         let (ca, cb) = ((ma - g * a / c).lo, (mb - g * b / c).lo);
         if ca > 0.0 && cb > 0.0 {
-            k.0 = k.0.min((r / Ivl::from(ca)).hi);
-            k.1 = k.1.min((r / Ivl::from(cb)).hi);
+            ties.extend(Tie::new(ca, cb, r.hi));
         }
     }
-    (k.0.is_finite() && k.1.is_finite()).then_some(k)
+    Some(ties)
+}
+
+/// A bound tying how far a point of both faces lies into the two bands, `s` and `s'` in their
+/// parameters: `s ma + s' mb <= r`, with `ma` and `mb` positive lower bounds and `r` an upper
+/// bound, so that it holds as written ([`sided`], [`planar`]).
+#[derive(Clone, Copy, Debug)]
+struct Tie {
+    ma: f64,
+    mb: f64,
+    r: f64,
+}
+
+impl Tie {
+    /// `None` where either coefficient is not proved positive or `r` is not finite.
+    fn new(ma: f64, mb: f64, r: f64) -> Option<Self> {
+        (ma > 0.0 && mb > 0.0 && r.is_finite()).then_some(Self { ma, mb, r })
+    }
+
+    /// How far into each band alone a point of both may lie: `r / ma` and `r / mb`, each
+    /// taking the other depth as zero.
+    fn reach(self) -> (f64, f64) {
+        let r = Ivl::from(self.r);
+        ((r / Ivl::from(self.ma)).hi, (r / Ivl::from(self.mb)).hi)
+    }
+
+    /// Whether no point lies at least `need.0` into band `a` and `need.1` into band `b` at
+    /// once (module doc, "Both sides at once").
+    fn parts(self, (na, nb): (f64, f64)) -> bool {
+        (Ivl::from(na) * Ivl::from(self.ma) + Ivl::from(nb) * Ivl::from(self.mb)).lo > self.r
+    }
+}
+
+/// The least of each depth's reach over `ties` ([`Tie::reach`]); `None` with none.
+fn reach_of(ties: &[Tie]) -> Option<(f64, f64)> {
+    ties.iter()
+        .map(|t| t.reach())
+        .reduce(|k, x| (k.0.min(x.0), k.1.min(x.1)))
+        .filter(|k| k.0.is_finite() && k.1.is_finite())
 }
 
 #[cfg(test)]
@@ -4049,9 +4124,14 @@ mod tests {
         let e = 1e-7;
         let (x, minus_x, z) = (v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
         assert_eq!(tau.dot(x.cross(minus_x)).mig(), 0.0);
-        let (a, b) = sided(tau, x, minus_x, e, 0.5).unwrap_or_else(|| unreachable!());
+        let sides = |tau, alpha, beta| {
+            sided(tau, alpha, beta, e, 0.5)
+                .and_then(|t| reach_of(&t))
+                .unwrap_or_else(|| unreachable!())
+        };
+        let (a, b) = sides(tau, x, minus_x);
         assert!(a <= e * (1.0 + 1e-12) && b <= e * (1.0 + 1e-12), "{a} {b}");
-        let (a, b) = sided(tau, x, z, e, 0.5).unwrap_or_else(|| unreachable!());
+        let (a, b) = sides(tau, x, z);
         let root2 = 2f64.sqrt() * (1.0 + 1e-12);
         assert!(a <= root2 * e && b <= root2 * e, "{a} {b}");
         assert!(sided(tau, x, x, e, 0.5).is_none());
@@ -4061,8 +4141,24 @@ mod tests {
             Ivl::from(2.0),
             Ivl::from(0.0),
         );
-        let (a, _) = sided(turned, x, minus_x, e, 0.5).unwrap_or_else(|| unreachable!());
+        let (a, _) = sides(turned, x, minus_x);
         assert!(a < 1e-6, "{a}");
+    }
+
+    /// At a smooth joint the bands' sides bound the two depths together (module doc, "Both
+    /// sides at once"): `s + s' <= e` for unit partials, so no point lies more than `e / 2`
+    /// into both bands at once, though either alone may reach `e`.
+    #[test]
+    fn a_smooth_joint_s_sides_tie_the_two_depths_together() {
+        let v = |x: f64, y: f64, z: f64| Vec3::new(Ivl::from(x), Ivl::from(y), Ivl::from(z));
+        let (tau, x, minus_x) = (v(0.0, 2.0, 0.0), v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0));
+        let e = 1e-7;
+        let ties = sided(tau, x, minus_x, e, 0.5).unwrap_or_else(|| unreachable!());
+        let (a, b) = reach_of(&ties).unwrap_or_else(|| unreachable!());
+        assert!(a >= 0.999 * e && b >= 0.999 * e, "{a} {b}");
+        assert!(ties.iter().any(|t| t.parts((0.51 * e, 0.51 * e))));
+        assert!(ties.iter().all(|t| !t.parts((0.49 * e, 0.49 * e))));
+        assert!(ties.iter().all(|t| !t.parts((0.98 * e, 0.0))));
     }
 
     /// The edge's plane bounds two bands running into its two sides to the slack and the
@@ -4086,13 +4182,19 @@ mod tests {
         let tau = Vec3::new(span(-1.0, 1.0), span(0.0, 1.0), one(0.0));
         let alpha = Vec3::new(span(0.9, 1.1), span(-0.1, 0.1), one(0.1));
         let beta = Vec3::new(span(-1.1, -0.9), span(-0.1, 0.1), one(-0.1));
-        let (a, b) = sided(tau, alpha, beta, e, 0.5).unwrap_or_else(|| unreachable!());
+        let (a, b) = sided(tau, alpha, beta, e, 0.5)
+            .and_then(|t| reach_of(&t))
+            .unwrap_or_else(|| unreachable!());
         assert!(a.min(b) > 0.1, "{a} {b}");
-        let (a, b) = planar(&pl, alpha, beta, e).unwrap_or_else(|| unreachable!());
+        let (a, b) = planar(&pl, alpha, beta, e)
+            .unwrap_or_else(|| unreachable!())
+            .reach();
         let want = (e + 2e-13) / 0.1 * (1.0 + 1e-12);
         assert!(a <= want && b <= want, "{a} {b} {want}");
         // the other way round: both read off the plane's other side
-        let (a, b) = planar(&pl, beta, alpha, e).unwrap_or_else(|| unreachable!());
+        let (a, b) = planar(&pl, beta, alpha, e)
+            .unwrap_or_else(|| unreachable!())
+            .reach();
         assert!(a <= want && b <= want, "{a} {b} {want}");
         let across = Vec3::new(span(0.9, 1.1), one(0.0), span(-0.1, 0.1));
         assert!(planar(&pl, across, beta, e).is_none());
