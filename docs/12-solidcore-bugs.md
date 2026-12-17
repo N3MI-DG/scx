@@ -2773,7 +2773,7 @@ Evidence: a run of the pin's `blend` on that sheet (every upstream fix) and rese
 - Input: #21215's offset tube and flare, shelled 2 (`crates/scx-offset/tests/offset_tube_flare.rs`), the corner of faces 4, 5 and 15. Edge 16's section rises to face 15's plane (z = 98) tangent to it; edge 17's section crosses that plane square to it.
 - Truth: edge 17's section meets the plane in closed form at the corner, held on all three faces to rounding. The tangential hit nearest the old vertex stood 3.2e-5 from it, past the tolerance.
 - The pin's rule, ported as written, took the tangential hit. Not checked on a pin run: the pin solves its candidates from a fitted section of the two costliest surfaces, so its own candidate set at this corner may differ.
-- scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) when a crossing is held too, and keeps the pin's nearest rule otherwise (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`).
+- scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) by one rule at every curved corner (`replace::split` `placed`, PF5163): a crossing before a tangential hit, then the nearest the old vertex, so where every held hit is tangential the nearest stands, each held on all three surfaces within the tolerance (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`, `a_crossing_places_a_curved_corner_before_a_nearer_tangential_hit`).
 
 Evidence: research 88, "ssi10 port slice 1 as built"; ruling 12-06 (ssi10 PF1170 c). Current pin.
 
@@ -3690,7 +3690,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: the rod run into a thread's first part, the rod moved by `|d|` = 1e-7..3e-6 along y (scx's `rod_into_thread` band). The rod's end rim and the thread's start rim lie within `|d|` of each other over their whole length, touching at one point (distance 1.2e-12) and `|d|` apart at the far end.
 - Truth: the whole rim lies within the coincidence (1e-5) of the other wall, both ends included: it is one place, and the section of the walls there is the rim (Brett 12-10 (a): within the coincidence is the same place).
 - solidcore (ba1011fe0d): `find_boundary_start_points_under` (`p3.rs`) skips the range, `size_ratio > 100 || < 0.01`: the distances are read at its wider approximation tolerance, where a range of uneven ends may run off the patch.
-- scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
+- scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`). The ratio is read nowhere, whether the search proves the range or answers it from stations: every stretch kept has a pcurve on each patch whose computed gap is within the coincidence at every parameter (one rule, PF5163).
 - Evidence: research 88, "PF3006 (wedge-open-3) as built".
 - Seen: current pin.
 
@@ -4556,4 +4556,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: every case of 1.2 to 3 on all five parts, and 4 and 5 on the narrowing cone (where the cone continued reaches the boss under the blend's foot on it), builds Full clean within 1.9e-12 of the integral.
 - Row: none for the pin's refusals (scx right); PF4580 built the cone wall.
 - Evidence: scx-blend `tests/boss_past_leaning_rim.rs`; a pin probe of the same inputs.
+
+### `capped-bend-near-axis-small-turn-refused`
+
+**solidcore refuses the sweep of a square whose side runs within about 2.5 zones of a bend's axis when the bend turns little and is capped at one end; scx builds it, the vertex turned in place, recorded and warned.**
+
+- Input: a 6 x 6 square reaching `e` past the axis (or short of it, `e < 0`) of a bend of radius 2 turning 0.2 rad about +y, capped at one end, a stretch of 10 at the other, either order (scx's `capped_square`, `a_bend_capped_at_one_end_turns_in_place_wherever_the_step_is_under_the_zone`, row `PF5163`).
+- Truth: `3 theta ((6 - e)^2 - max(-e, 0)^2) + 360`. Turning the vertex in place collapses a step at most `|e| 2 sin(theta / 2)` thin, under the zone for `|e|` up to 5.0e-5; the true route's own geometry there (the side past the axis turning, or the inner wall's edge) is under the resolution too.
+- solidcore (pin 8bab5bcad1): refuses `e` 1.2e-5 to 6e-5 past ("SMLib's result is not a closed solid") and -1.2e-5 to -4.5e-5 short (status 1006); builds -6e-5 at 381.600432, the truth.
+- scx: from `e` 2e-5 to 4.5e-5 either side the vertex turns in place, the step recorded (`Removal::Collapsed`) and warned, Full and testkit clean, the volume within the record's bound of the truth (before PF5163 scx refused them too: the pin's corner band for the radius capped the reach). From 6e-5 on, either side, the true route builds the truth with nothing removed.
+- Row: none (scx right).
+- Evidence: pin probe (split-check-1, PF5163 hand-back); the closed form above.
 - Seen: pin 8bab5bcad1.
