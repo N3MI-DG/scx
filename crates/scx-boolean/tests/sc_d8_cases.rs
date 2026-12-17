@@ -529,7 +529,7 @@ fn sphere_minus_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
 /// sphere's polar axis: one solid of the closed-form volume, the poles `g` (above the
 /// zone) from the cylinder, at four sizes and poses.
 #[test]
-#[ignore = "PF5215: R10000 (g 2e-5, 1e-4, turned+far): the check's traced sphere/cylinder branch claims 5.6e-5 to 1.3e-3 near the grazing contact, past the 1e-5 allowance, so FacesCross stays AtAllowance"]
+#[ignore = "PF5303: R10000 g 1e-4 and g 2e-5 turned+far leave the sphere/cylinder FacesCross AtAllowance (2.9e-5, 4.4e-4); turned+far also RadialOrder Exhausted on edge 13 (R10000 g 2e-5 is Full clean: viviani_r10000_seam_vertex_beside_the_pole_joins)"]
 fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
     let seam = 0.6131_f64;
     let cases = [
