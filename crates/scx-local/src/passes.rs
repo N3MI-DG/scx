@@ -67,8 +67,8 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use crate::LocalError;
 use crate::motion::TANGENT_ANGLE;
-use crate::{LocalError, delete_faces};
 
 /// A moved plane: its point and outward unit normal.
 #[derive(Clone, Copy)]
@@ -364,7 +364,7 @@ pub fn deleted<K>(
     moved: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, PassError> {
-    delete_faces(body, faces, cx)
+    crate::delete::delete_once(body, faces, cx)
         .map(Done::kind)
         .map_err(|e| match e {
             LocalError::Refused(_) | LocalError::Unsupported(_) => {

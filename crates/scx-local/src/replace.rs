@@ -1269,6 +1269,7 @@ fn replace_core(
         open: known.open.clone(),
         inverts: known.inverts,
         cut: BTreeSet::new(),
+        distances: crate::delete::Distances::Automatic,
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -2163,6 +2164,9 @@ pub(crate) struct Work<'a, 'b> {
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
+    /// The extension distances a deletion's extended closure tries
+    /// ([`crate::delete::Distances`]).
+    pub(crate) distances: crate::delete::Distances,
     /// The certified fit accuracies of the new surfaces that are fitted nets ([`Known`]).
     pub(crate) fits: BTreeMap<FaceId, Accuracy>,
     /// The definitions some new surfaces' nets follow ([`Known`]), asked first for a
@@ -4983,6 +4987,53 @@ impl Work<'_, '_> {
         None
     }
 
+    /// The run across the cuts of `pieces` ([`Self::across_joint`]) from `ends[0]` to
+    /// `ends[1]`, where it and the open piece `through`, both through the ends, are the two
+    /// arcs between them of one loop (the joint closes on a point) and its middle is nearer
+    /// `mid`, the old edge's middle, than the middle of `through`'s run: the arc the edge
+    /// takes, as the pin chooses between the two arcs of a closed section (`trim_extended_edge`,
+    /// WR-463), whose section is one curve where scx's is cut at the surfaces' seams.
+    fn other_arc_nearer(
+        &mut self,
+        pieces: &[IntersectionCurve],
+        through: &Curve,
+        ends: [Point3; 2],
+        mid: Point3,
+    ) -> Result<Option<(Curve, Option<Taken>)>, LocalError> {
+        if !matches!(through, Curve::Nurbs(_)) || closure(through, self.tol).is_some() {
+            return Ok(None);
+        }
+        let Some((joint, dev)) = self.across_joint(pieces, ends) else {
+            return Ok(None);
+        };
+        let Some(whole) = closure(&joint, self.tol) else {
+            return Ok(None);
+        };
+        let at = |w: &mut Self, c: &Curve, p: Point3| -> Result<f64, LocalError> {
+            Ok(w.feet.invert(c, p, None, w.budget, w.stop)?.foot().at)
+        };
+        let (a, b) = (at(self, through, ends[0])?, at(self, through, ends[1])?);
+        let in_mid = through.point(0.5 * (a + b));
+        // the ends and the through arc's middle on the loop; the other arc is the one of the
+        // two between the ends that does not hold that middle
+        let len = whole.length();
+        let on = |t: f64| (t - whole.min()).rem_euclid(len);
+        let (s0, s1, s) = (
+            on(at(self, &joint, ends[0])?),
+            on(at(self, &joint, ends[1])?),
+            on(at(self, &joint, in_mid)?),
+        );
+        let (lo, hi) = (s0.min(s1), s0.max(s1));
+        let out = if lo <= s && s <= hi {
+            hi + 0.5 * (len - (hi - lo))
+        } else {
+            0.5 * (lo + hi)
+        };
+        let out_mid = joint.point(whole.min() + out.rem_euclid(len));
+        let arc = ends.iter().all(|&p| out_mid.distance(p) > self.tol);
+        Ok((arc && out_mid.distance(mid) < in_mid.distance(mid)).then_some((joint, dev)))
+    }
+
     /// [`ReplaceRefusal::SeamPassed`] or [`ReplaceRefusal::EndsPassed`] where an arc of the
     /// new `edges` had its ends pass each other, else `None`.
     ///
@@ -5193,7 +5244,21 @@ impl Work<'_, '_> {
                         .map(|pc| pc.curve.clone())
                 })?;
                 let sure = ps.certified();
-                let found = if let Some(pc) = through {
+                // A section the surfaces' seams cut into pieces that close into one loop (two
+                // rings crossing in a plate, row PF4927): the piece through both ends is one
+                // of the loop's two arcs between them, the run across the cuts the other.
+                let other = match through {
+                    Some(pc) if !closed && sure.len() > 1 => {
+                        self.other_arc_nearer(sure, &pc.curve, [p0, p1], old.point(old_ivl.mid()))?
+                    }
+                    _ => None,
+                };
+                let found = if let Some((joint, dev)) = other {
+                    if let (Some(sampled), Some(dev)) = (self.sampled.as_mut(), dev) {
+                        sampled.edges.insert(e, dev);
+                    }
+                    Some(joint)
+                } else if let Some(pc) = through {
                     if let (Some(sampled), Curve::Nurbs(n)) = (self.sampled.as_mut(), &pc.curve)
                         && let Some(&(_, dev)) =
                             sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
@@ -5987,6 +6052,7 @@ mod reach_extent_tests {
             open: BTreeSet::new(),
             inverts: false,
             cut: BTreeSet::new(),
+            distances: crate::delete::Distances::Automatic,
         };
         let corners = work.work_box(&BTreeSet::new()).unwrap();
         let grown = work.face_extent(f, &s, &corners).unwrap();

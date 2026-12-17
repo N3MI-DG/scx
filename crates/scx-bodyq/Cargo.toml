@@ -10,6 +10,8 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+# The pin's line-plane crossing (`line_plane_intersect`), for the wall scan's back faces.
+scx-algo = { path = "../scx-algo" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 # The exact region proofs on a native face (`native_face`, the pin's #26471): this crate reads

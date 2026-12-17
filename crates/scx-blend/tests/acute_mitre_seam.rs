@@ -122,9 +122,9 @@ fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-/// The kite with its top legs rounded `R` (mitred), then the apex edge and the mitre seam
-/// rounded `big_r` in one call.
-fn sequential(wedge: f64, big_r: f64) -> Result<Brep, String> {
+/// The kite with its top legs rounded `R` (mitred): the body [`seam_round`] takes, built once
+/// for every `big_r` of a wedge.
+fn legs_rounded(wedge: f64) -> Result<Brep, String> {
     let theta = (0.5 * wedge).to_radians();
     let (ct, st) = (fmath::cos(theta), fmath::sin(theta));
     let b = kite(wedge);
@@ -132,10 +132,16 @@ fn sequential(wedge: f64, big_r: f64) -> Result<Brep, String> {
         edge_at(&b, [0.5 * L * ct, -0.5 * L * st, H]),
         edge_at(&b, [0.5 * L * ct, 0.5 * L * st, H]),
     ];
-    let b = rounded(&b, legs, R).map_err(|e| format!("legs: {e}"))?;
+    rounded(&b, legs, R).map_err(|e| format!("legs: {e}"))
+}
+
+/// `b` (the kite with its legs rounded, [`legs_rounded`]) with the apex edge and the mitre
+/// seam rounded `big_r` in one call.
+fn seam_round(b: &Brep, wedge: f64, big_r: f64) -> Result<Brep, String> {
+    let st = fmath::sin((0.5 * wedge).to_radians());
     let seam_mid = [0.5 * R / st, 0.0, H - R + 0.5 * 3.0_f64.sqrt() * R];
-    let chain = vec![edge_at(&b, [0.0, 0.0, 4.0]), edge_at(&b, seam_mid)];
-    rounded(&b, chain, big_r)
+    let chain = vec![edge_at(b, [0.0, 0.0, 4.0]), edge_at(b, seam_mid)];
+    rounded(b, chain, big_r)
 }
 
 fn counts(b: &Brep) -> [usize; 3] {
@@ -170,9 +176,14 @@ fn sweep(wedge: f64, radii: &[f64]) -> Vec<String> {
     let theta = (0.5 * wedge).to_radians();
     let mut prev = f64::INFINITY;
     let mut failed = Vec::new();
+    let legs = legs_rounded(wedge);
     for &big_r in radii {
         let case = format!("{wedge} deg R {big_r}");
-        let b = match sequential(wedge, big_r) {
+        let b = match legs
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|l| seam_round(l, wedge, big_r))
+        {
             Ok(b) => b,
             Err(e) => {
                 failed.push(format!("{case}: {e}"));
@@ -191,6 +202,14 @@ fn sweep(wedge: f64, radii: &[f64]) -> Vec<String> {
             || v >= prev
             || v.is_nan()
             || probes.iter().any(|&d| d >= 1e-6 || d.is_nan());
+        // the pin's volume where `PIN` has the case, to `1e-10` relative: ten times the volume's
+        // own accuracy (the march the closed-form run replaced left 45 degrees `R = 1.95`
+        // `3.4e-10` off; row PF1862's run keeps every row within `1e-14`)
+        for &(_, _, want) in PIN.iter().filter(|(w, r, _)| *w == wedge && *r == big_r) {
+            if (v - want).abs() > 1e-10 * want {
+                failed.push(format!("{case}: volume {v}, pin {want}"));
+            }
+        }
         let mut extra = String::new();
         if big_r == R {
             let want = equal_r_volume(wedge);
@@ -224,7 +243,8 @@ fn equal_radius_mitre_seams_round_to_the_closed_form() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The pin's volumes (303f928276) of radii below `r`, by wedge angle and radius.
+/// The pin's volumes (303f928276) of radii below `r`, by wedge angle and radius: [`sweep`]
+/// compares each built one.
 const PIN: [(f64, f64, f64); 5] = [
     (45.0, 1.8, 6_523.293_227_957_791),
     (45.0, 1.95, 6_516.748_952_572_671),
@@ -233,29 +253,13 @@ const PIN: [(f64, f64, f64); 5] = [
     (30.0, 1.99, 4_131.830_880_027_004),
 ];
 
-/// Each of `PIN`'s cases of wedge angle `wedge` and a radius in `radii` that built: its volume
-/// against the pin's, to `1e-10` relative: ten times the volume's own accuracy (the march
-/// the closed-form run replaced left 45 degrees `R = 1.95` `3.4e-10` off; row PF1862's run
-/// keeps every row within `1e-14`).
-fn against_pin(wedge: f64, radii: &[f64]) -> Vec<String> {
-    PIN.iter()
-        .filter(|(w, r, _)| *w == wedge && radii.contains(r))
-        .filter_map(|&(w, r, want)| {
-            let v = vol(&sequential(w, r).ok()?);
-            ((v - want).abs() > 1e-10 * want)
-                .then(|| format!("{w} deg R {r}: volume {v}, pin {want}"))
-        })
-        .collect()
-}
-
 /// #26424 part 1: the 45 degree corner over the two lower bands the pin refused. The seam
 /// between the leg rounds is an ellipse: the round's spine is the conic its ball's centre runs
 /// on (scx-blend `trace::centre::mitre`), the pin's trace on the legs' offsets.
 #[test]
 fn an_acute_mitre_seam_rounds_up_to_the_legs_radius() {
     let radii = [1.5, 1.7, 1.8, 1.95, 2.0];
-    let mut failed = sweep(45.0, &radii);
-    failed.extend(against_pin(45.0, &radii));
+    let failed = sweep(45.0, &radii);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -270,7 +274,6 @@ fn mitre_seams_of_other_wedge_angles_round_up_to_the_legs_radius() {
         (120.0, &[2.0][..]),
     ] {
         failed.extend(sweep(wedge, radii));
-        failed.extend(against_pin(wedge, radii));
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -284,7 +287,6 @@ fn mitre_seams_round_just_below_the_legs_radius() {
     let mut failed = Vec::new();
     for (wedge, radii) in [(45.0, &[1.995][..]), (30.0, &[1.99][..])] {
         failed.extend(sweep(wedge, radii));
-        failed.extend(against_pin(wedge, radii));
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

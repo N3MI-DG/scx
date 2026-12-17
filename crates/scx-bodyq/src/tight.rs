@@ -200,6 +200,31 @@ pub fn tight_box_charged(
     run.entity(e).map(|b| b.outer)
 }
 
+/// [`tight_boxes`] charging a budget the caller keeps (the inner and outer box of one search),
+/// for a caller that boxes many entities under one budget ([`wall_scan`](crate::wall_scan)
+/// reads the inner box, the pin's tight face box).
+///
+/// # Errors
+///
+/// As [`tight_box`].
+pub fn tight_boxes_charged(
+    body: &Brep,
+    e: Entity,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<TightBox, BodyqError> {
+    let mut run = Run {
+        body,
+        scratch,
+        budget,
+        stop,
+        floor: UNSEEDED,
+        reads: Vec::new(),
+    };
+    run.entity(e)
+}
+
 /// A certified box of the whole body: every face, wire edge and lone vertex, each as
 /// [`tight_box`] gives it. Charged as [`tight_box`] is.
 ///

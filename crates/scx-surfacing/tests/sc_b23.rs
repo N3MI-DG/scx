@@ -197,16 +197,10 @@ fn quarter_cylinder() -> Brep {
     .body
 }
 
-/// SolidCraft's `a_law_extension_of_a_trimmed_curved_edge` (`surface_extend.rs`, #17384): the
-/// quarter cylinder cut by the plane z = 15 - y/2 and offset 2 outward: the cylinder of radius
-/// 12 under the edge C(phi) = (12 cos phi, 12 sin phi, 15 - 5 sin phi), area int 12 (15 - 5 sin
-/// phi) dphi = 90 pi - 60. The edge is no side of the surface's box: the other continuations
-/// refuse it. The law extension at 0 degrees, 3 long, is the ruled strip C(phi) + v D(phi), D
-/// the unit direction tangent to the cylinder, square to the edge and away from the face; its
-/// area int int |C' x D + v D' x D| dv dphi is integrated here from those formulas. The strip's
-/// corner over phi = 0 is (12, 0, 15) + 3 (0, 5, 12) / 13.
-#[test]
-fn a_law_extension_of_a_trimmed_curved_edge() {
+/// The quarter cylinder cut by the plane z = 15 - y/2 and offset 2 outward: the cylinder of
+/// radius 12 under the edge C(phi) = (12 cos phi, 12 sin phi, 15 - 5 sin phi), area
+/// int 12 (15 - 5 sin phi) dphi = 90 pi - 60.
+fn trimmed_offset() -> Brep {
     let c = quarter_cylinder();
     let cut = Surface::Plane(Plane::new(
         Frame::new(
@@ -234,24 +228,30 @@ fn a_law_extension_of_a_trimmed_curved_edge() {
         "{} vs {base}",
         area_of(&off)
     );
-    let on_edge = |phi: f64| {
-        p(
-            12.0 * fmath::cos(phi),
-            12.0 * fmath::sin(phi),
-            15.0 - 5.0 * fmath::sin(phi),
-        )
-    };
+    off
+}
+
+/// The trimmed edge of [`trimmed_offset`] at `phi`.
+fn on_trimmed_edge(phi: f64) -> Point3 {
+    p(
+        12.0 * fmath::cos(phi),
+        12.0 * fmath::sin(phi),
+        15.0 - 5.0 * fmath::sin(phi),
+    )
+}
+
+/// SolidCraft's `a_law_extension_of_a_trimmed_curved_edge` (`surface_extend.rs`, #17384): on
+/// [`trimmed_offset`], the law extension at 0 degrees, 3 long, is the ruled strip
+/// C(phi) + v D(phi), D the unit direction tangent to the cylinder, square to the edge and away
+/// from the face; its area int int |C' x D + v D' x D| dv dphi is integrated here from those
+/// formulas. The strip's corner over phi = 0 is (12, 0, 15) + 3 (0, 5, 12) / 13. (The other
+/// continuations of that edge, which the pin builds since #30989:
+/// [`a_trimmed_curved_edge_grows_its_trim_in_every_continuation`].)
+#[test]
+fn a_law_extension_of_a_trimmed_curved_edge() {
+    let (base, on_edge) = (90.0 * PI - 60.0, on_trimmed_edge);
+    let off = trimmed_offset();
     let e = edge_at(&off, on_edge(FRAC_PI_4));
-    for how in [
-        Continuation::Natural,
-        Continuation::Tangent,
-        Continuation::Curvature,
-    ] {
-        assert!(
-            with_cx(|cx| extend_sheet(&off, &[e], mm(3.0), how, cx)).is_err(),
-            "{how:?}"
-        );
-    }
     let out = law(&off, e, 0.0, 3.0);
     let dc = |phi: f64| {
         Vec3::new(
@@ -290,6 +290,56 @@ fn a_law_extension_of_a_trimmed_curved_edge() {
         out.vertices().any(|v| v.point().distance(corner) < 1e-6),
         "{corner:?}"
     );
+}
+
+/// SolidCraft's `a_law_extension_of_a_trimmed_curved_edge` at 22d4cd3e4c (#30989): on
+/// [`trimmed_offset`] the edge is no side of the surface's box, and the natural, tangent and
+/// curvature continuations grow its trim across the cylinder. Unrolled (s = 12 phi) the edge
+/// is z = 15 - 5 sin(s/12), s from 0 to 6 pi; moved 3 it is its parallel curve 3 above: at
+/// phi = 0 (slope -5/12, normal (5, 12)/13) it ends at s = 15/13 and is carried on along its
+/// tangent to the side s = 0, at z = 15 + 36/13 + 25/52 = 18.25; at phi = pi/2 (slope 0) it
+/// meets the side itself, at z = 13. Area: 90 pi - 60 under the edge, plus the band
+/// 3 L - (9/2) atan(5/12) (L the edge's length, the band turning atan(5/12) toward its far
+/// side), less what lies before the end normal at phi = 0 (15 s0 + (6/5) s0^2, s0 = 15/13),
+/// plus the carried end's trapezoid under it: 281.7702. One face. (The pin checks it to 1e-3 on
+/// meshes.) scx refuses every continuation of an edge that is no side of the box.
+#[test]
+#[ignore = "PF4939: Surface Extend of a trimmed edge of a curved sheet in Natural, Tangent and Curvature (pin #30989)"]
+fn a_trimmed_curved_edge_grows_its_trim_in_every_continuation() {
+    let off = trimmed_offset();
+    let e = edge_at(&off, on_trimmed_edge(FRAC_PI_4));
+    let n = 4000;
+    let length = (0..n)
+        .map(|i| FRAC_PI_2 * (f64::from(i) + 0.5) / f64::from(n))
+        .map(|phi| {
+            let slope = 5.0 / 12.0 * fmath::cos(phi);
+            12.0 * (1.0 + slope * slope).sqrt()
+        })
+        .sum::<f64>()
+        * (FRAC_PI_2 / f64::from(n));
+    let s0 = 15.0 / 13.0;
+    let corner = 15.0 + 36.0 / 13.0 + 5.0 / 12.0 * s0;
+    assert!((corner - 18.25_f64).abs() < 1e-12);
+    let grown = 90.0 * PI - 60.0 + 3.0 * length
+        - 4.5 * fmath::atan(5.0 / 12.0)
+        - (15.0 * s0 + 1.2 * s0 * s0)
+        + s0 * (corner + 15.0 + 36.0 / 13.0) / 2.0;
+    assert!((grown - 281.7702).abs() < 1e-4, "{grown}");
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = with_cx(|cx| extend_sheet(&off, &[e], mm(3.0), how, cx))
+            .unwrap_or_else(|x| panic!("{how:?}: {x:?}"))
+            .body;
+        assert_eq!(out.faces().len(), 1, "{how:?}");
+        assert!(
+            rel(area_of(&out), grown) < 1e-6,
+            "{how:?}: {} vs {grown}",
+            area_of(&out)
+        );
+    }
 }
 
 /// The midpoint of the hexagon's side `k` (corners at radius 20, angles 0.3 + k tau / 6).

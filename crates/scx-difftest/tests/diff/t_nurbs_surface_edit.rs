@@ -384,13 +384,14 @@ diff!(
 );
 // Against the exact elevation on every input (80 QK12b: was against the pin, with this
 // check where the two disagreed; its record 0.69 MB of rounding differences). The exact
-// elevation costs about 49 s on one thread, so the one pool is judged in 8 shards.
+// elevation costs about 49 s on one thread, so the one pool is judged in 16 shards (8 left shard 3 twice as long as shard 2: the
+// costly inputs fall on a stride of the pool, which 16 halves).
 macro_rules! surface_elevate_shard {
     ($name:ident, $i:expr) => {
         holds!(
             $name,
             elevate_exact,
-            shard = ($i, 8, "nurbs_surface_elevate"),
+            shard = ($i, 16, "nurbs_surface_elevate"),
             |a: Raise| x::elevate(&a.0)
         );
     };
@@ -403,6 +404,14 @@ surface_elevate_shard!(nurbs_surface_elevate_4, 4);
 surface_elevate_shard!(nurbs_surface_elevate_5, 5);
 surface_elevate_shard!(nurbs_surface_elevate_6, 6);
 surface_elevate_shard!(nurbs_surface_elevate_7, 7);
+surface_elevate_shard!(nurbs_surface_elevate_8, 8);
+surface_elevate_shard!(nurbs_surface_elevate_9, 9);
+surface_elevate_shard!(nurbs_surface_elevate_10, 10);
+surface_elevate_shard!(nurbs_surface_elevate_11, 11);
+surface_elevate_shard!(nurbs_surface_elevate_12, 12);
+surface_elevate_shard!(nurbs_surface_elevate_13, 13);
+surface_elevate_shard!(nurbs_surface_elevate_14, 14);
+surface_elevate_shard!(nurbs_surface_elevate_15, 15);
 diff!(
     nurbs_surface_reversed,
     recorded,

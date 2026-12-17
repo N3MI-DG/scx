@@ -71,7 +71,7 @@ impl Sol {
 
 /// The pin's `natural_interval`: a bounded curve's domain, a closed curve's period; `None`
 /// for a curve without ends.
-fn natural(curve: &Curve) -> Option<Extent1d> {
+pub(super) fn natural(curve: &Curve) -> Option<Extent1d> {
     match curve.domain() {
         ParamDomain::Bounded(e) => Some(e),
         ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
