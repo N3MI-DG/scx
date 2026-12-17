@@ -1962,20 +1962,24 @@ pub(super) fn span_reading(
             .take(SPAN_POINTS - 2)
             .fold(0.0_f64, |m, &x| m.max(x))
     };
-    let record = |col: &[f64; SPAN_POINTS]| {
-        let most = col.iter().fold(0.0_f64, |m, &x| m.max(x));
-        let sag = col.windows(3).fold(0.0_f64, |m, w| match *w {
-            [a, b, c] => m.max((a - 2.0 * b + c).abs()),
-            _ => m,
-        });
-        most + sag / 8.0
-    };
     let [qa, qb, qd] = &q;
     Some(SpanReading {
         on: [inner(qa), inner(qb)],
         dist: inner(qd),
         bound: ([record(qa), record(qb)], record(qd)),
     })
+}
+
+/// What a quantity read at a span's equally spaced points `col` (its ends among them) is
+/// recorded within ([`SpanReading::bound`]): the largest reading plus the sag between the
+/// points read from their second differences (`M h^2 / 8`).
+pub(super) fn record(col: &[f64]) -> f64 {
+    let most = col.iter().fold(0.0_f64, |m, &x| m.max(x));
+    let sag = col.windows(3).fold(0.0_f64, |m, w| match *w {
+        [a, b, c] => m.max((a - 2.0 * b + c).abs()),
+        _ => m,
+    });
+    most + sag / 8.0
 }
 
 #[cfg(test)]

@@ -135018,3 +135018,38 @@ Other report lines:
 - solidcore bugs: none.
 - pin-shape: none.
 - forgone: none.
+
+## PF5124 tacnode slice 3 as built (12-17)
+
+Route (a) of the coordinator's 12-17 ruling: the branches beside the contact `P*` are placed and read
+by the tacnode's closed form, as the pin's tracer steps there, so the edge keeps to the zone and the
+vertex at `P*` stays at the zone (the pin's body: all vertices and edges 1e-5). No node-run record.
+
+- Cause (seam 0.6131, common part, FacesCross AtAllowance on cylinder face 3 and torus face 10,
+  depth up to 2.2e-5): the branch really lay off its branch beside `P*`, linearly in the distance
+  from it (1.9e-5 at 8e-3, 4.7e-6 at 2e-3), not only its claim. Two sources:
+  1. the march's arrival tangent at the contact (`touch_vert`) is the null direction read from the
+     surfaces' relative second form, which is semi-definite there: it lay 2.3e-3 to 3.9e-3 rad off
+     the cylinder's axis, the pin's closed-form tangent at `x = 0`;
+  2. the middle vertices (`tacnode_vert`) ran the corrector from the closed form's point; across the
+     branch the surfaces lie within far less than the coincidence of each other (residuals 1e-11 at
+     4.7e-6 off the branch), so the solve stopped off it.
+  The first-order span reading (residual over the angle between the surfaces) did not see it: the
+  span 4.7e-6 off read 2e-9.
+- Built: `tacnode_vert` is the pin's `step_on_torus_cylinder_tacnode` whole (the closed form's point
+  and tangent, the feet on both surfaces within the pin's rounding `gamma(64)` of the scale, no
+  corrector); `touch_vert` at a tacnode's contact arrives along the cylinder's axis; a span in the
+  zone reads its distance off the closed form (`Tacnode::off_branch`: the distance from the branch's
+  point at the same `x`, with the record's sag as `span_reading`'s, factored out as
+  `sampled::record`), still at `Owed::TacnodeSpan`'s site. Spans into `P*` now read 2e-15 off their
+  branch (were 4.7e-6..1.9e-5). The survey's valleys within the tacnode's reach are the contact's,
+  as its plans' critical points already were (seam 0 common part: was SsiRefused Untraced on (3, 9)
+  at 5.6e-5 from `P*`).
+- Tests: scx-boolean `sc_d6_cuts::a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two` (the pin's
+  #30925 test, seam 0.6131) un-ignored: cut two pieces pinched at `P*`, common part Full clean, the
+  volumes sum to the cylinder. Seam 0 split out as
+  `..._seam_on_the_x_axis`, still ignored: the common part's check is undecided FacesCross AtAllowance
+  on (3, 9) with the bound the contact's reach (9.1e-3); main refused the same pair (SsiRefused).
+- Pin: common 366.438122546, 5 faces, 9 edges, 6 vertices; cut 173.523114790.
+- sampled: no new site; `Owed::TacnodeSpan` (march/certify.rs, `sampled_span` and `tacnode_vert`)
+  keeps its arms (pending: Prove runs the sampled arm).

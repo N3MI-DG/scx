@@ -45,6 +45,9 @@ pub(super) struct Tacnode {
     z_max: f64,
     tol: f64,
     reach: f64,
+    /// The pin's rounding of the scale (`gamma(64)`), within which its step takes a point
+    /// as on a surface.
+    rounding: f64,
 }
 
 impl Tacnode {
@@ -117,6 +120,7 @@ impl Tacnode {
             z_max,
             tol,
             reach,
+            rounding,
         })
     }
 
@@ -238,6 +242,39 @@ impl Tacnode {
         let dz_dx = (2.0 * x / fp) * (2.0 * s);
         let point = self.star + e_x * x + e_y * y + e_z * (s * s);
         Some((point, e_x + e_y * dy_dx + e_z * dz_dx))
+    }
+
+    /// How far each of `points` (a span's, in the zone) lies from the branch through `off`
+    /// (the span's end farther from `P*`), by the closed form ([`Self::branch_point`]): the
+    /// distance from the branch's point at the same `x` along the cylinder's axis, which is at
+    /// least the distance from the branch. The branches meet the surfaces at angles that
+    /// vanish towards `P*`, so a first-order reading of the distance to the intersection
+    /// (a residual over the sine of the angle) grows there past what the curve's distance
+    /// from its branch is; the closed form reads that distance itself. `None` where the
+    /// closed form gives no point for one of them.
+    pub(super) fn off_branch<const N: usize>(
+        &self,
+        points: &[Point3; N],
+        off: Point3,
+    ) -> Option<[f64; N]> {
+        let mut out = [0.0; N];
+        for (p, d) in points.iter().zip(&mut out) {
+            let (q, _) = self.branch_point(off, self.along(*p))?;
+            *d = (*p - q).length();
+        }
+        Some(out)
+    }
+
+    /// The pin's rounding of the scale, within which its step takes the closed form's point
+    /// as on a surface (`local_point_solve_0`'s value at most it).
+    pub(super) const fn rounding(&self) -> f64 {
+        self.rounding
+    }
+
+    /// The cylinder's axis, along which every half-branch arrives at `P*` (the closed form's
+    /// tangent at `x = 0`).
+    pub(super) const fn axis(&self) -> Vec3 {
+        self.e[0]
     }
 
     /// `p`'s coordinate along the cylinder's axis from `P*`.

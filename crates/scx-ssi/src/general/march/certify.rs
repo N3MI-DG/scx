@@ -1475,6 +1475,35 @@ impl March<'_, '_> {
             };
         }
         let read = sampled::span_reading(&points, [self.side(0).s, self.side(1).s]);
+        // `Owed::TacnodeSpan`'s site (row PF5124, chosen up front from where the ends lie, as
+        // in `span`): a span in the pin's zone of a torus/cylinder tacnode reads its distance
+        // from the intersection off the branch's closed form (`Tacnode::off_branch`), as
+        // its vertices are placed by it, not by the first-order reading: beside the contact
+        // the surfaces lie within far less than the coincidence of each other across the
+        // branch, so a residual over the vanishing angle between them reads neither way
+        // true (a span 4.7e-6 off its branch 2e-3 from the contact read 2e-9, with residuals
+        // of 1e-11).
+        let read = match self.tacnode {
+            Some(t) if t.holds(a.p, 0.0) && t.holds(b.p, 0.0) => read.and_then(|r| {
+                let off = if t.along(a.p).abs() >= t.along(b.p).abs() {
+                    a.p
+                } else {
+                    b.p
+                };
+                let d = t.off_branch(&points.map(|(p, _)| p), off)?;
+                let inner = d
+                    .iter()
+                    .skip(1)
+                    .take(sampled::SPAN_POINTS - 2)
+                    .fold(0.0_f64, |m, &x| m.max(x));
+                Some(sampled::SpanReading {
+                    dist: inner,
+                    bound: (r.bound.0, sampled::record(&d)),
+                    ..r
+                })
+            }),
+            _ => read,
+        };
         let (direct, _) = by_node(c, nodes);
         let bar = RESIDUAL * self.tol;
         let turned = (b.p - a.p).length() > self.tol
@@ -1965,15 +1994,21 @@ impl March<'_, '_> {
     }
 
     /// The vertex halfway along the cylinder's axis between `a` and `b` on the tacnode's
-    /// branch through the one farther from its contact: the closed form's point, then the
-    /// corrector on the plane square to the axis through it, from the feet of the point on
-    /// both surfaces.
+    /// branch through the one farther from its contact, as the pin's step places it
+    /// (`step_on_torus_cylinder_tacnode`): the closed form's point and tangent, with the
+    /// point's feet on both surfaces, each within the pin's rounding of it. No corrector: near
+    /// the contact the surfaces lie within far less than the coincidence of each other across
+    /// the branch, so a solve on both from the point may stop well off the branch (row
+    /// PF5124: 4.7e-6 across it 2e-3 from the contact, with residuals of 1e-11), where the
+    /// closed form's point is on it.
     fn tacnode_vert(
         &mut self,
         t: &super::super::tacnode::Tacnode,
         a: &Vert,
         b: &Vert,
     ) -> Result<Option<Vert>, SsiError> {
+        self.budget.charge(1)?;
+        self.stop.check()?;
         let (xa, xb) = (t.along(a.p), t.along(b.p));
         let off = if xa.abs() >= xb.abs() { a.p } else { b.p };
         let Some((q, tangent)) = t.branch_point(off, 0.5 * (xa + xb)) else {
@@ -1989,11 +2024,33 @@ impl March<'_, '_> {
                 Err(scx_surface::SurfaceError::Stopped) => return Err(SsiError::Stopped),
                 Err(_) => return Ok(None),
             }
+            if (s.point(*out) - q).length() > t.rounding() {
+                return Ok(None);
+            }
         }
-        let Some(n) = tangent.normalized().map(Vec3::from) else {
+        let (Some(st), Some(d)) = (self.state(uv), tangent.normalized().map(Vec3::from)) else {
             return Ok(None);
         };
-        self.solved(a, b, uv, Fix::Plane { x0: q, n })
+        let chord = b.p - a.p;
+        let along = (st.p - a.p).dot(chord);
+        if !(along > 0.0 && along < chord.dot(chord)) {
+            return Ok(None);
+        }
+        let d = if d.dot(a.t + b.t) >= 0.0 { d } else { -d };
+        let [ja, jb] = st.j;
+        let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+            return Ok(None);
+        };
+        Ok(Some(Vert {
+            p: st.p,
+            uv,
+            t: d,
+            vel: [va, vb],
+            node: None,
+            arrive: None,
+            sided: false,
+            limited: None,
+        }))
     }
 
     /// The vertex the corrector finds on the plane across the span at its parameter `s`;
