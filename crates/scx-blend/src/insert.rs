@@ -19594,7 +19594,23 @@ impl Insert<'_> {
                 None
             };
             let mut by_face: Vec<(FaceId, Vec<OnFace>)> = Vec::with_capacity(2);
-            for &h in &rim {
+            // a spring's edges run in the loop's order, half on each half of the spring (a
+            // crease's two sides, row PF5177, two edges each): the half from its first end on
+            // its first face, the half that starts at the other end on the other
+            let starts_at_first = match (spring, rim.first()) {
+                (Some(sp), Some(&h)) => {
+                    match self.draft.edge(h).map(|x| x.geometry().shape.clone()) {
+                        Some(EdgeShape::Curve { curve, interval }) => {
+                            let near =
+                                |t: f64| (curve.point(t) - sp.ends[0]).length() <= self.reach;
+                            near(interval.min()) || near(interval.max())
+                        }
+                        _ => return Err(bad_rib),
+                    }
+                }
+                _ => true,
+            };
+            for (at, &h) in rim.iter().enumerate() {
                 let shape = self.draft.edge(h).map(|x| x.geometry().shape.clone());
                 let Some(EdgeShape::Curve { curve, interval }) = shape else {
                     return Err(bad_rib);
@@ -19602,8 +19618,7 @@ impl Insert<'_> {
                 let face = match (round, spring) {
                     (Some(f), _) => f,
                     (None, Some(sp)) => {
-                        let near = |t: f64| (curve.point(t) - sp.ends[0]).length() <= self.reach;
-                        if near(interval.min()) || near(interval.max()) {
+                        if (2 * at < rim.len()) == starts_at_first {
                             sp.faces[0]
                         } else {
                             sp.faces[1]

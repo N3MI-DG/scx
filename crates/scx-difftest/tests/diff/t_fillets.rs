@@ -299,9 +299,21 @@ const DIFFERS: [(&str, &str); 11] = [
 /// chamfer adds `(2/3) r d^2 = (20/3) d^2` at 0.5, 1 and 2, the pin's own answer with the pipes'
 /// seams turned off the run (the pin reads the pieces: `20 d^2`).
 ///
+/// `3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9` and `...-three-convex-...#9` (row
+/// `PF5177`, Brett D61 12-17: where three rounds meet at a vertex with a sharp edge between
+/// each two, the corner is a smooth setback corner, the sharp edges fading out to points). The
+/// cases' own truths (256103.008882 and 255896.991118) are the rounds run square to the vertex,
+/// a crease at each sharp edge's end, which D61 rules out. Here each round stops at its setback
+/// 1.5 r = 3, so the three straight runs take or add `(1 - pi/4) r^2 (120 - 9)` = 95.283215,
+/// and the corner adds `c r^3` with `c` = 0.741623174, the coefficient of the same vertex in
+/// `scx-blend` `setback_saddle.rs` (three_square: one octant and its three face neighbours
+/// full, as at the tripod's vertex; the corner scales as `r^3`, checked there at r = 1, 2, 3).
+/// The convex case is the concave one's complement at the vertex: the same corner, taken off.
+/// So `256000 +- (95.283215 + 5.932985)`.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 28] = [
+const TRUTHS: [(&str, usize, f64, f64); 30] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -395,6 +407,18 @@ const TRUTHS: [(&str, usize, f64, f64); 28] = [
     ("pt-6a66dd49329cd077", 0, 19801.074562052, ACCURACY),
     ("pt-86bf41bb3c2578d7", 0, 19806.074562052, ACCURACY),
     ("pt-f83c36b60ad650e8", 0, 19826.074562052, ACCURACY),
+    (
+        "3295-fillet-three-concave-edges-of-a-tripod-corner-r2",
+        9,
+        256101.2162008435,
+        ACCURACY,
+    ),
+    (
+        "3295-fillet-three-convex-edges-of-a-tripod-corner-r2",
+        9,
+        255898.7837991565,
+        ACCURACY,
+    ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,
