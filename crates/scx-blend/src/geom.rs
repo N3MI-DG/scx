@@ -2744,7 +2744,12 @@ fn ready(
                 .and_then(|c| crate::corner::two_end_faces(body, &c, split_faces(end)))
         };
         Ok(match (leave(0, end), leave(1, end), a, b) {
-            (Some(a), Some(b), ..) if on_end && a.onto() == b.onto() => EndAt::Cut(v, a.onto()),
+            // one end face met across its own seam at the vertex (row PF5293, a closed wall's
+            // seam through the end): its two sectors are the two end faces, the seam between
+            (Some(a), Some(b), ..) if on_end && a.onto() == b.onto() => match two() {
+                Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
+                _ => EndAt::Cut(v, a.onto()),
+            },
             (Some(a), Some(b), ..) if on_end => match two() {
                 Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
                 // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):

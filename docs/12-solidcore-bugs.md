@@ -4450,4 +4450,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds both bodies at every radius tried, 5.05 to 7 under Sample and 5.1 to 7 under Prove, Full clean, in the bracket (triangle r 5.2: 10025.914990; pocket r 5.1: 9332.546188), the pin's volume within 1e-9 wherever the pin builds.
 - Row: none (scx right). PF5187 made the Sample radii build.
 - Evidence: scx-blend `tests/g2_band_over_hole.rs` (the `_sampled` tests).
+
+
+### `ellipse-lobe-bottom-rim-under-truth-or-refused`
+
+**solidcore rounds the bottom rim of an elliptic lobe joined to a taller ellipse up to 0.042 mm³ under the closed form, and refuses it where the taller wall is one closed wall. scx builds it at the closed form.**
+
+- Input: dual_ellipses M5. Ellipse A (centre 0, semi-axes 20 along x, 40 along y) extruded 0..40; ellipse B (semi-axes 40 along x, 20 along y) extruded 0..20 and joined. Round r 1/2/5 on B's left lobe's bottom rim, the edge through (-40, 0, 0). (a) A's wall in four conic pieces cut at the crossings (±c, ±c), c = sqrt(320); (b) as SolidCraft extrudes it, A's wall one closed wall seamed at (-c, c).
+- Truth: the mirror image of the lobe's top rim (end_seam's `rim_truth`): 121110.136815, 121072.254546, 120819.015384.
+- solidcore (pin 5f720d856c, kernel-solidcore): (a) 121110.136802, 121072.254140, 120818.973589 (r 5: 0.042 under); (b) refuses r 1/2/5 ("SMLib's result is not a closed solid"). On the top rim it builds at the truth both ways.
+- scx: (a) and (b) build at the truth within the recorded reach (+3.9e-5, +7.3e-5, +1.3e-4). r 1/2 are Full clean; r 5 has one sampled TrimShape Sharp finding (5.8e-5 under the tolerance 9.0e-5, owed TrimShape: the finding PF5229 named).
+- Row: none (scx right). The finding at r 5 is PF5229's, folded into PF5293.
+- Evidence: rim-setback-1's probes (research 88, "PF5293 as built").
 - Seen: pin 5f720d856c.
