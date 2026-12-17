@@ -135082,3 +135082,18 @@ The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sam
   from x = -10 to 10 on one side, ends joined within the fit tolerance; 4 pieces, was 20).
 - sampled: no new site (Owed::ProjectFit unchanged). retries: none. slow-downs: none (no added
   reads; fewer runs).
+
+## PF5167 as built (12-17, area-floor-trim-1)
+
+- A sheet tool's own edge lying in a face of the target is now a cut line of `split_faces`, as
+  it already was for a surface tool's seam ruling: the pin's `trim_sheet`/`split_sheet` cut by
+  the imprint boolean, whose `intersection_edges` list such an edge (`sheet_regions`,
+  O/trim.rs:284). The case: an L of two walls standing on a floor, their bottom edges in the
+  floor's plane, ran face to face only as lying edges, so the trim found no cut line and
+  refused `DoesNotCut`; the pin trims it (SolidCraft `surface_fillet_rounds_an_l_on_a_floor`).
+  A lying cut names the tool face the edge bounds.
+- Test: scx-boolean `trim::an_l_standing_on_a_floor_parts_its_inside_corner` (400 / 500 kept,
+  closed forms; the L inside a larger floor still `DoesNotCut`).
+- Ledger: `solidcore_ops::trim::sheet_regions` note.
+- sampled: none. retries: none. slow-downs: one pass over the lying pieces face-face already
+  found, for sheet tools.
