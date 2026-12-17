@@ -128,7 +128,6 @@ fn a_ball_through_a_roll_is_cut_where_it_turns_edge_on() {
 /// (`crates/engine/src/cmd/sheet_surface_cut_tests.rs`): the ball centred on the roll's
 /// outside face.
 #[test]
-#[ignore = "PF3054: Full check leaves two radial orders undecided (volume exact)"]
 fn a_ball_centred_on_a_rolls_face_is_cut_where_it_turns_edge_on() {
     ball_through_roll(50.0);
 }

@@ -136718,3 +136718,46 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
 - tests: scx-blend `sc_repin_c12_valleys::a_round_builds_at_the_crossing_of_spherical_valleys`
   un-ignored. sampled: none (the meet is proved in intervals). retries: none. slow-downs: not
   measured (main refused the case). forgone: none. splits: none added.
+## PF5309 as built (12-17, area-zone-apart-1)
+
+- Question: the pin joins two features 0.5 to 2 zones apart (the step of `zone_apart`: tops joined, [12, 27, 18]; the
+  shelf of `pf48_49`: crevice filled); scx keeps them apart past one zone. Port the pin's reach?
+- Pin route: `boolean::topology_intersector::p2::coincident_line_edges` pairs line edges whose ends lie within
+  `xsect_tol_3d_from_zones(zone1 + zone2)`, the sum of the two edges' zones. The pin's own coincidence
+  (`geom::tol::coincidence_tol_3d`) is the larger of the zones, as scx's `scx_num::units::coincident`.
+- Decided by the correct-result rules: not ported. The operands are exact; a step past the resolution is a feature
+  (nothing at or above the resolution is removed), and the pin's joined body leaves out the riser (area `2 s`) and
+  carries an edge `s` off the low top. scx already builds the truth (volume `4016 + 4 s`, area `1624 + 8 s`,
+  [13, 30, 20]). docs/12 `shelf-gap-merged-past-tolerance` extended with the step.
+- The sized zone (`operand_tolerances::sized_tolerances`, #3528): not needed on main. It undoes the sum's merging for
+  parts under 0.5 across; scx never sums, and its operands carry the document's resolution (ledger: replaced by
+  `Document::with_resolution`). `small_parts` and the `thin_lens` cube pass on main; fin-sort-4's variant D needed it
+  only on top of the dropped vv/ve sum (ec9f5be08e).
+- tests: scx-boolean `zone_apart::a_step_past_the_zone_keeps_its_riser` (1.5, 1.99, 2.0 zones, upright and turned,
+  both orders and the bosses alone: closed-form volume and area, the riser's `2 s` resolved to a tenth).
+  sampled: none. retries: none. slow-downs: none (tests and docs only). pin-shape: none. forgone: none.
+  splits: none added.
+
+## PF5321 as built (2026-12-17, area-inset-round-1): a rounded inset of a hole near a corner
+- Case: the pin's #33798 (solidcraft#33641), `scx-offset sc_repin_c12_inset::a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner`:
+  a block 40 x 30 x 20 less a blind hole r 5 about (6.5, 6.5) from z = 10 up, every face offset -2 with `Join::Round`.
+  Main refused `TopologyChanges { faces: [7, 10] }`; the pin builds one solid of 13822.772012536085 (probed at
+  8bab5bcad1), the closed form in the test to 1e-9. The sibling at (6.5, 15) built on main and is unchanged.
+- Pin route: `OffsetExecutive::do_solid_offset` merges its raw offset (`piecewise_merge`) and now keeps only the
+  regions that are cavity (`inset_cavities`, the extended inset's WR-667 selection shared with the rounded one), so the
+  lens the merge closed past the corner is no longer a second solid.
+- scx: the merge is not ported (PF1491, L); the inward shell already builds this body's cavity by the feature split
+  (PF1277 ruling 12-06: chosen where the join refuses `TopologyChanges`, also for `Join::Round`). That cavity,
+  `erode(A) \ dilate(B)`, is the eroded body itself, so `offset_faces` now takes it where every face of the body moves
+  in by one wall and the join refuses the change of topology (`features::inset_by_features`; `shell_by_features` is the
+  body less the same `cavity`). The split has no merge region to select, so nothing past the corner can survive.
+  Ledger: `inset_cavities` replaced by `scx_offset::features::inset_by_features`.
+- Cost (instructions:u, op only, one core; scx dev build opt 2 with debug assertions, pin release): (6.5, 6.5) main
+  refused at 0.296G, now builds at 0.626G, the pin 3.106G (0.20x). (6.5, 15) unchanged route: scx 6.08G dev against
+  the pin's 2.32G (2.6x in the dev build, a main slow-down, not this row's).
+- docs/12 `round-offset-corner-tube-short`: fixed at the pin 8bab5bcad1.
+- tests: the ignored test un-ignored (closed-form volume to 1e-9, one lump, Full check clean, Solid).
+  sampled: none. retries: the split is taken on the join's `TopologyChanges` refusal, as the shell's own split is
+  (the PF1277 placement); no Owed tag, as the shell's has none. slow-downs: none on cases that built (the new route runs
+  only after a refusal); the refused case now builds at 0.626G. pin-shape: none. forgone: the pin's merge with
+  `inset_cavities` (PF1491 holds it). splits: none added.

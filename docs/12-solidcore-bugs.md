@@ -57,7 +57,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
 - [`hair-apart-balls-whole-ball`](#hair-apart-balls-whole-ball): two balls whose centres are a hair past the resolution apart come back as one whole ball, or refused, or invalid.
 - [`step-operator-axis1-without-axis2`](#step-operator-axis1-without-axis2): a STEP transformation operator with `axis1` along +Y and no `axis2` is indeterminate in the standard; scx takes the pin's `axis3` x `axis1` so the item is placed.
-- [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
+- [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap, or drops a step's riser, up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
 - [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
@@ -249,6 +249,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tangent-strip-removal-refused`](#tangent-strip-removal-refused): removing a flat strip beside a large round is refused, though the round runs on to close it.
 - [`groove-own-patch-past-seam-refused`](#groove-own-patch-past-seam-refused): a groove about a drum's rim taken off, its wall rim closed by its own patch and the top run on, is refused once the band passes the torus's outer equator before it meets the top.
 - [`hemisphere-thickened-by-its-radius`](#hemisphere-thickened-by-its-radius): a half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.
+- [`saved-trimmed-patch-thicken-refused`](#saved-trimmed-patch-thicken-refused): a large trimmed patch as SolidCraft 0.64.0 saved it (one rim edge split, edge tolerance 0.014) is refused by Thicken as not closed, though it thickens to the closed form.
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`check-passes-a-slit`](#check-passes-a-slit): a block read from STEP whose top face runs out along a line edge and straight back (a slit) is read and passes solidcore's checks; scx reads it as written and its check names the slit.
@@ -744,14 +745,19 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ### `shelf-gap-merged-past-tolerance`
 
-**A union closes a gap up to 2e-5, twice the coincidence tolerance.**
+**A union closes a gap, or drops a step's riser, up to 2e-5, twice the coincidence tolerance.**
 
 - Input: a shelf shifted by `d` from a pocket wall, `d` from 1.01e-5 to 2e-5.
 - Truth: volume `3968 − 36d`, with the gap left open.
-- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5. At exactly 2e-5 it refuses (status 1001) with the operands swapped, and in both orders when turned in space.
+- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5. At exactly 2e-5 it refuses (status 1001) with the operands swapped, and in both orders when turned in space. Pin 5f720d856c: 3968 (16 faces) at 1.5e-5 and 1.99e-5, `3968 − 36d` (15 faces) at 2.01e-5.
 - scx: keeps the gap: 15 faces, 36 edges, 24 vertices.
-- Evidence: research 88, "PF48/PF49 as built".
-- Seen: current pin.
+- Second input (PF5309): a slab 20 x 20 x 10 with two bosses on it side by side, 2 x 2 x 2 and 2 x 2 x (2 + `s`), united in either order; and the two bosses alone.
+- Truth: a step of `s` with its riser: volume `4016 + 4s`, area `1624 + 8s` (the bosses alone `16 + 4s`, `40 + 8s`). At or past the resolution (1e-5) nothing is removed, so the riser stays.
+- solidcore (pin 5f720d856c): for `s` from 0.5 to 2.0 zones it joins the tops: 12 faces, 27 edges, 18 vertices, valid by its own check, volume `4016 + 4s` but area `1624 + 6s`: the riser (area `2s`) is left out and the tops share one edge lying `s` off the low top. From 2.01 zones it builds the step (13, 30, 20). The bosses alone: 7 faces to 2.0 zones, 8 from 2.01. Cause: `coincident_line_edges` (boolean/topology_intersector/p2.rs) pairs line edges whose ends lie within `xsect_tol_3d_from_zones(zone1 + zone2)`, the sum of the two edges' zone tolerances, so two exact edges up to two zones apart become one; the same reach closes the shelf's gap.
+- scx: the step past one zone with its riser, 13 faces, 30 edges, 20 vertices, volume and area at the closed forms (the bosses alone 8 faces); coincidence is read once at the document's resolution (`scx_num::units::coincident`, the larger of the resolution and the two accuracies), not their sum.
+- Evidence: research 88, "PF48/PF49 as built"; scx-boolean `tests/zone_apart.rs` (`a_step_past_the_zone_keeps_its_riser`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`), `tests/pf48_49.rs`; a pin probe of the same inputs; picture coord PF5309 `step_1_5_zones.png`.
+- Row: none (scx right); PF5309 decided it.
+- Seen: pin 5f720d856c.
 
 ### `round-just-past-a-split-leaves-gaps`
 
@@ -2791,7 +2797,8 @@ Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, 
 - The pin builds the shell 9388.361595217479 (cavity 13826.240241385). The same section with the hole one side away (axis at (6.5, 15), cut by x = 2 only) agrees with the closed form to 1e-15 (9565.499294768377), and the extended join at the corner too (9409.361567747135 against 9409.361567747137): only the rounded tube cut by both sides is short.
 - scx (row `PF1524`) rounds every piece of the floor circle the extended join splits and builds 9391.829824066464 (`scx-offset shell_open_features::a_block_with_a_hole_in_its_corner_shells_closed_rounded_to_its_closed_form`).
 
-Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Current pin.
+Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Pins before 8bab5bcad1.
+- Fixed at the pin 8bab5bcad1 (#33798, solidcraft#33641; probed 12-17, row PF5321): the 3.47 was a lump the merge closed past the corner, kept as a second solid; the pin now keeps only the cavity regions and builds one solid of 13822.772012536085 at (6.5, 6.5) (body less it 9391.829824066) and 13649.102541834172 at (6.5, 15). scx's `offset_faces` builds the same by the feature split (`scx-offset sc_repin_c12_inset`).
 
 ### `sheet-arc-corner-sewn-over`
 
@@ -4512,4 +4519,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 27.922683888 (8.6e-7 from the truth), no Full check finding.
 - Row: PF5319 (its own case, built at its tier).
 - Evidence: scx-offset `tests/slab_under_pole.rs` (`a_mark_beside_a_domes_tip_has_its_slab`); a pin probe of the same inputs; picture coord PF5319 mark-at-x4.
+
+### `saved-trimmed-patch-thicken-refused`
+
+**solidcore refuses to thicken a trimmed sheet as SolidCraft 0.64.0 saved it ("not a closed solid"); scx thickens the same sheet to the closed form.**
+
+- Input: SolidCraft's fixture `large-patch-trimmed-0.64.0.sc` (#32867): the 20000 square patch on z = 0, trimmed by a cylinder of radius r = 10000.00002 about (10000, 10000) keeping the middle (a disc with four flats 1.26 long), saved with the sheet's tolerance 0.014 and one rim edge split (9 edges; made again today it has 8). Thicken by 2000.
+- Truth: the disc with its four flats times 2000, `2000 (pi r^2 - 4 (r^2 acos(h / r) - h sqrt(r^2 - h^2)))`, h = 10000: 628318533231.172. The split rim edge and the stored tolerance change no point of the sheet.
+- solidcore (pin 5f720d856c): refuses the thicken of the sheet as saved; SolidCraft's test `a_large_patch_saved_by_0_64_0_is_made_again_and_thickens` asserts the refusal ("as saved it still does not thicken") and passes at the pin. The rebuilt sheet thickens.
+- scx (SolidCraft on scx, gate 1027): the sheet as saved thickens to one valid solid, 10 faces, 26 edges, volume 628318533231.098 (1.2e-13 from the truth, no validity finding); the rebuilt sheet gives 10 faces, 24 edges, 628318533231.098.
+- Row: none (scx right; SolidCraft's test expectation changes, PF5298).
+- Evidence: SolidCraft-on-scx probe of the fixture (PF5298 hand-back); the closed form above.
 - Seen: pin 5f720d856c.

@@ -102,6 +102,7 @@ use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, reach_mm};
 
 mod ball;
+mod coaxial;
 #[cfg(test)]
 mod kinked;
 mod sections;
@@ -154,6 +155,9 @@ struct Leg<'a> {
     /// The lower bound of the chart's normal's length at the middle ([`Normal::Chart`];
     /// `0` where it is not read there), found when first asked.
     middle: OnceCell<f64>,
+    /// The use's reach: how far its pcurve's image may lie from the edge's curve at the same
+    /// parameter (the gaps pass proves it within that, [`crate::gaps`]).
+    lift: f64,
 }
 
 /// An edge set up for the certificate: its curve, interval, fins and their middle angles.
@@ -266,6 +270,7 @@ impl<'a> Edgewise<'a> {
                 leave,
                 stalled,
                 middle: OnceCell::new(),
+                lift: reach_mm(u.bound(), zone),
             });
         }
         let n = legs.len();
@@ -380,6 +385,11 @@ impl<'a> Edgewise<'a> {
         let ask: Vec<usize> = ask.iter().copied().filter(|&k| !self.opposed(k)).collect();
         if ask.is_empty() {
             return Verdict::Kept;
+        }
+        // A two-fin circle about the axis its faces turn about: the order at the middle is
+        // the order all round (PF5220, [`coaxial`]), chosen by the geometry before any piece.
+        if let Some(read) = coaxial::Coaxial::read(self, budget) {
+            return read.verdict(self);
         }
         let floor = (self.hi - self.lo) * FLOOR;
         // Pieces still to prove, the last first: halves are pushed right then left.

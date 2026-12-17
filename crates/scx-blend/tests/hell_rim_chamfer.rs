@@ -148,17 +148,17 @@ const F21_PICKS: [[f64; 3]; 3] = [
     ],
 ];
 
-/// The pin's F21 on the new F20 (solidcore 22ba5d37ce): removes 22.464765858 and adds seven
-/// faces (46 -> 53): three rounds and four plane caps, one at each end of 134 and at the far
-/// ends of 130 and 132.
-const PIN_F21_REMOVED: f64 = 22.464_765_858;
-
-/// F21's removal as scx builds it under `Proofs::Sample`: 1.98e-4 short of the pin's. The
-/// faces agree with the pin's to its own spread: the pin's mirror rounds of 130 and 132
-/// differ from each other by 1.1e-5 mm^2 (110.106151 and 110.106140), scx's by 2e-11
-/// (110.106161 each), so 2e-4 mm^3 over the 400 mm^2 of new faces is a mean offset of 5e-7 mm,
-/// the pin's surface fit (row PF4311, research 88 "PF4311 as built").
-const F21_REMOVED: f64 = 22.464_568_259;
+/// F21's truth on ruling D59's F20 (row PF5308): the 6.1 rolling ball between the hole's
+/// elliptic wall and D59's chamfer (its feet from `coord/notes/pf5145-truth/hell_truth.py`),
+/// chains {130, 132} (V92 to V88 over V93) and {134} (V89 to V95), each end cut by the plane
+/// through its vertex square to the rail there (the smooth End's cap; no crease leans at
+/// these vertices on D59's F20). The normal-plane sweep about the ball's centre curve,
+/// dV = (A - dT/ds . M1) ds, each section clipped to the caps' half spaces:
+/// `coord/notes/pf5308-truth/f21truth2.py`: 18.0617694 + 2.9698018, steady to 1e-8 as the
+/// Gauss-Legendre parts double (split at the caps' first and last cut and where the chamfer
+/// foot crosses D59's curvature breaks). The pin's F21 on its own F20 (solidcore 22ba5d37ce,
+/// the setbacks law, wider on the hole wall) removes 22.464765858.
+const TRUTH_F21_REMOVED: f64 = 21.031_571_2;
 
 /// F21 on F20 under `proofs`.
 fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
@@ -175,32 +175,43 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
     blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|r| r.done.body)
 }
 
-/// Row PF4311: F21 on the new F20 under `Proofs::Sample`, as the pin builds it. The rounds
-/// of 130 and 132 run on past their edges' ends toward a limit point of the sections, where
-/// the station at a span's end is not proved: the decision site `ExitPastEnd`'s Sample arm
-/// reads that span as holding no exit and the End cuts the round before it, as the pin's SSI
-/// trace on extended supports does (`FilletIntersector::compute_next_point`). At V88 and V92
-/// the End at the smooth vertex caps each round on the held plane, the chamfer-side rail
-/// ending on it at the limit point (V88) or on its seam with the next chamfer (V92). The
-/// round of 134 runs out at V89 and V95, its rail on F47 missing the side edge there (128,
-/// 136), which leaves the vertex away from it: the pin's `cap_end_whose_rail_misses_side_edge`
-/// caps it on the smooth End's plane through the vertex. The pin's counts (46 -> 53 faces,
-/// four triangular plane caps), its removal to its surface fit ([`F21_REMOVED`]), and Full,
-/// read under Sample, finds nothing wrong and leaves nothing undecided. `ExitPastEnd` is
-/// joined into the rails of 130 and 132, whose sampled traces (`SampledTrace`, the lesser
-/// kind) the marks name. Under `Proofs::Prove` the op still refuses, first at E134's knot
-/// line (`rail_joint`, row PF4461).
+/// Row PF5308: F21 on ruling D59's F20 under `Proofs::Sample` builds and removes the
+/// rolling ball's truth ([`TRUTH_F21_REMOVED`]): 6.5e-6 short of it, a mean offset of
+/// 5e-8 mm over the new faces' 140 mm^2, far inside the 1e-5 mm the faces are fitted to.
+/// Each End's cap through its vertex cuts the rails where they cross its plane: the round of
+/// 134's hole-side rail 0.097 past the edge's end at V89 (its sections lean from the square
+/// plane), so the piece rolled onto F52 there runs on to that plane
+/// (`roll_on::kept_to_end_plane`); E132's chamfer rail leaves F54 0.132 past the cap at
+/// V88, which the cap cuts first (`plan::within_cap`). Full is not yet clean (row PF5308's
+/// next slice): [`f21_rounds_the_chamfers_inner_rim_on_the_new_f20`].
 #[test]
-#[ignore = "PF5308: on ruling D59's F20 the round of E132 stalls past V88 (t 25.445), its chamfer rail leaving F54 0.132 past the square cap there, which stall_capped does not take; the counts and removal here are on the pin's F20"]
+fn f21_under_sample_removes_the_rolling_ball_truth() {
+    let b = f20(&before_f20());
+    let body = f21_under(&b, Proofs::Sample).unwrap_or_else(|e| panic!("{e} {e:?}"));
+    let removed = vol(&b) - vol(&body);
+    assert!((removed - TRUTH_F21_REMOVED).abs() <= 1e-5, "{removed}");
+}
+
+/// Rows PF4311 and PF5308: F21 on ruling D59's F20 under `Proofs::Sample`. The rounds of 130
+/// and 132 run on past their edges' ends toward a limit point of the sections, where the
+/// station at a span's end is not proved: the decision site `ExitPastEnd`'s Sample arm reads
+/// that span as holding no exit and the End cuts the round before it, as the pin's SSI trace
+/// on extended supports does (`FilletIntersector::compute_next_point`). Each End's cap
+/// through its vertex cuts the rails where they cross its plane. The round of 134 rolls off
+/// F55 onto F52 and F56 before its ends, so it is three faces (the pin's F20 has no such
+/// crossing): nine new faces, four of them triangular plane caps; the truth's removal; Full,
+/// read under Sample, finds nothing wrong and leaves nothing undecided. The rails past the
+/// edges' ends are marked sampled. Under `Proofs::Prove` the op still refuses (row PF4461).
+#[test]
+#[ignore = "PF5308: Full finds folds in the rounds of 130 and 132 (F64, F65) and sharp trims and curve shapes at the rails' ends and the roll-on joints (edges 147-157), two radial orders undecided"]
 fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     let b = f20(&before_f20());
     assert!(f21_under(&b, Proofs::Prove).is_err());
     let body = f21_under(&b, Proofs::Sample).unwrap_or_else(|e| panic!("{e} {e:?}"));
     let (f0, e0, v0) = counts(&b);
-    assert_eq!(counts(&body), (f0 + 7, e0 + 16, v0 + 9));
+    assert_eq!(counts(&body), (f0 + 9, e0 + 22, v0 + 13));
     let removed = vol(&b) - vol(&body);
-    assert!((removed - F21_REMOVED).abs() <= 1e-6, "{removed}");
-    assert!((removed - PIN_F21_REMOVED).abs() <= 2.5e-4, "{removed}");
+    assert!((removed - TRUTH_F21_REMOVED).abs() <= 1e-5, "{removed}");
     let doc = Document::default();
     let mut settings = Settings::new();
     settings.proofs = Proofs::Sample;
@@ -224,16 +235,16 @@ fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     );
 }
 
-/// Row PF4461's target: F21 on the new F20 under `Proofs::Prove`, the pin's counts and the
-/// Sample body's removal. Prove refuses at E134's knot line (`rail_joint`).
+/// Row PF4461's target: F21 on the new F20 under `Proofs::Prove`, the Sample body's faces
+/// and the truth's removal ([`TRUTH_F21_REMOVED`]).
 #[test]
 #[ignore = "row PF4461: on ruling D59's F20 Prove's certified march of E132 stalls at t 24.652 (its span bound holds at 4.2e-6 as the step shrinks)"]
 fn f21_under_prove_builds_the_sample_body() {
     let b = f20(&before_f20());
     let body = f21_under(&b, Proofs::Prove).unwrap_or_else(|e| panic!("{e} {e:?}"));
-    assert_eq!(counts(&body).0, counts(&b).0 + 7);
+    assert_eq!(counts(&body).0, counts(&b).0 + 9);
     let removed = vol(&b) - vol(&body);
-    assert!((removed - PIN_F21_REMOVED).abs() <= 2.5e-4, "{removed}");
+    assert!((removed - TRUTH_F21_REMOVED).abs() <= 1e-5, "{removed}");
     let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.is_clean(), "{found:?}");
 }

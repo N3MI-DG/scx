@@ -3036,6 +3036,30 @@ fn blend_uncut(
             {
                 return answer;
             }
+            // a convex equal chamfer or constant round refused as running off a flat face into
+            // a wall standing on it, or as that face narrowing to a point where the wall's foot
+            // touches the edge: the blend on the part without the walls' solid, the part's
+            // material within each wall carried on through the face given back (the pin's
+            // `blend_into_walls`, #3466, tried where the pin tries it: after the pinched
+            // wall's turns, before the run-out; its own retry, each face it makes owing
+            // PinRetry, PF5313)
+            // perf: PF5313: on a corner refusal, the naming's tangent reads at its vertex; on
+            // such a refusal only, a read of the picked edges' flat faces'
+            // concave edges and their walls; where a wall loop is planned, two prisms and three
+            // Booleans per loop, the blend on the part without the walls and the joins back
+            // scx refuses at a corner where the pin names the face closing to a point there:
+            // named first (the naming the refusal gets on its way out, row NG8)
+            let named = match refused {
+                InsertError::Corner { .. } => {
+                    crate::narrowing::named(body, asks, refused.clone(), &mut cx.budget(), cx.stop)?
+                }
+                _ => refused.clone(),
+            };
+            if into_wall_refusal(&named)
+                && let Some(made) = crate::round_into_wall::blend_into_walls(body, asks, opts, cx)?
+            {
+                return Ok(made);
+            }
             // an equal chamfer or a constant round refused or not built: carried on past its
             // edges' ends until it leaves the part, where every edge is straight between
             // planes and the part falls away past its ends (the pin's `blend_running_out`,
@@ -3068,6 +3092,22 @@ fn blend_uncut(
         }
         done => done,
     }
+}
+
+/// Whether a blend's refusal `e` is one after which the pin builds the blend into the walls
+/// on its face ([`crate::round_into_wall::blend_into_walls`]): its `TooLarge` of reason
+/// `RunsIntoMaterial` and its `FaceClosesToPoint`. scx's [`InsertError::TooLarge`] does not
+/// keep its reason, so every `TooLarge` is taken, and the route's plan (a wall loop standing on
+/// a flat face beside an asked edge, within the blend's reach) decides, as the rail running
+/// into that wall's material does in the pin; [`InsertError::IntoMaterial`] where no fit
+/// names a size.
+const fn into_wall_refusal(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::TooLarge { .. }
+            | InsertError::IntoMaterial { .. }
+            | InsertError::FaceClosesToPoint { .. }
+    )
 }
 
 /// Whether a blend's refusal `e` is one at a corner no kind builds, after which the pin tries
