@@ -3721,20 +3721,27 @@ impl Ctx<'_> {
         // bound: a use bound past the edge's reach sends scx_check to the face-level gap
         // through the support's net (SD132: about 20 s per flank use on a twisted sweep's
         // round). The ask costs one gap search per such rail (0.2-0.4 s on that round's flanks).
-        let asks: &[f64] = if traced > self.tol {
+        // the Prove arm on a sampled net records what the Sample arm reads, certified: the
+        // larger of the rail's gap and `first` (row PF5231: asked against the tolerance alone,
+        // a chamfer's loft rails recorded 5e-6 where they had recorded their traced 1.38e-4,
+        // and the check, given no room past the tolerance, left their faces undecided)
+        let asks: &[f64] = if sampled {
+            &[first]
+        } else if traced > self.tol {
             &[self.tol, traced, reach]
         } else {
             &[first, reach]
         };
         let got = match within(s.surface(), rail, curve, over, asks, budget, self.stop) {
+            Ok((pc, gap)) if sampled => Ok((pc.clone(), gap.max(first))),
             Ok((pc, gap)) => Ok((pc.clone(), gap)),
             // the Prove arm on a sampled net: the traced rail is the pin's uv curve, and its
-            // gap past the reach is enclosed and recorded, certified (row PF5231: 7.12e-4
+            // gap past `first` is enclosed and recorded, certified (row PF5231: 7.12e-4
             // against a reach of 7.05e-4 at a wall tip under a centre spine), the search
-            // carried on past the reach, not another route
+            // carried on past `first`, not another route
             Err(Off::Gap(_)) if sampled => {
                 enclosed(s.surface(), rail, curve, over, reach, budget, self.stop)
-                    .map(|gap| (rail.clone(), gap))
+                    .map(|gap| (rail.clone(), gap.max(first)))
             }
             Err(Off::Gap(_)) => {
                 let ask = Projected {
