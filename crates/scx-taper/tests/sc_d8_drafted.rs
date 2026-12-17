@@ -249,8 +249,15 @@ fn a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside() {
     );
 }
 
+/// PF5237: at `g` 5e-6 and 1e-5 the side's section at `z*` passes `1.25e-5` (`0.3 h`) under
+/// the notch's corners on the wall, and the notch's edges leave the side's top `h` above it:
+/// both are oblique cuts at one parameter of the section, which now ends at the nearer (the
+/// corner), as the pin ends it at the closest proto vertex; before, the side's loops did not
+/// close (`Defect(Trace)`). Two cases stay open, skipped with their rows: the union at `g` 1e-5
+/// (`Defect(Build)` at the four faces of the crossing, `pinch::link`, PF5236, as in the
+/// unnotched test) and the cut at k 0.01, `g` 1.9e-5, `f` 0.45 (`FeatureRemoved{Collapsed}`,
+/// volume 1.2e-9 relative off; taper-sliver-1's third item, its own row).
 #[test]
-#[ignore = "PF5222: the block's notched side strip does not walk into loops: Defect(Trace)"]
 fn a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped() {
     let mut wrong = Vec::new();
     for k in [0.01, 1.0, 1000.0] {
@@ -285,6 +292,12 @@ fn a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped() {
                         ("union", BooleanOp::Union, 1, whole + notched - inside + q),
                         ("intersection", BooleanOp::Intersect, 1, inside - q),
                     ] {
+                        // open: PF5236 (pinch::link) and the collapsed strip at k 0.01
+                        if (what == "union" && g == 1e-5)
+                            || (what == "cut" && k == 0.01 && g == 1.9e-5 && f == 0.45)
+                        {
+                            continue;
+                        }
                         let bound = if at[0] == 0.0 { 1e-9 } else { 1e-8 };
                         let r =
                             run(&block, &tool, op).and_then(|got| judge(&got, solids, want, bound));

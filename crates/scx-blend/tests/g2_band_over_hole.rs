@@ -25,10 +25,9 @@
 use core::f64::consts::FRAC_PI_4;
 
 use crate::sc::b3::{
-    blend, edges_at, extrude_on, faces, full_clean, g2_ask, p3, plane_xy, polygon, vol, with_cx,
+    blend, edges_at, extrude_on, faces, full_clean, g2_ask, p3, plane_xy, polygon, vol,
 };
 use scx_brep::Brep;
-use scx_check::{Class, Scope};
 
 /// The block with `hole` through it.
 fn holed(hole: &[[f64; 2]]) -> Brep {
@@ -46,20 +45,13 @@ const POCKET: [[f64; 2]; 4] = [[10.0, 10.0], [20.0, 10.0], [20.0, 35.0], [10.0, 
 
 /// The top back edge rounded G2 of setback `r`: it builds, one face more, and its volume is
 /// `pin` and within the closed-form bracket (`hole_area`: the hole's area at `y > 40 - r`,
-/// which bounds the term over the hole with the band's depth there). Full clean where
-/// `clean`, else Full finds no failure and a solid, its undecided pairs allowed.
-fn check(hole: &[[f64; 2]], hole_area: f64, r: f64, pin: f64, clean: bool) {
+/// which bounds the term over the hole with the band's depth there), and Full clean.
+fn check(hole: &[[f64; 2]], hole_area: f64, r: f64, pin: f64) {
     let body = holed(hole);
     let base = vol(&body);
     let out = blend(&body, &[g2_ask(edges_at(&body, &[p3(2.0, 40.0, 10.0)]), r)])
         .unwrap_or_else(|e| panic!("r {r}: {e}"));
-    if clean {
-        full_clean(&out, &format!("r {r}"));
-    } else {
-        let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
-        assert!(found.list.is_empty(), "r {r}: {found:?}");
-        assert_eq!(found.class, Class::Solid, "r {r}");
-    }
+    full_clean(&out, &format!("r {r}"));
     assert_eq!(faces(&out), faces(&body) + 1, "r {r}");
     let v = vol(&out);
     let plain = base - (1.0 - FRAC_PI_4) * r * r * 30.0;
@@ -96,14 +88,16 @@ fn g2_band_over_a_triangular_hole_builds_at_every_radius() {
         (6.5, 9_927.996_185_141_4),
         (7.0, 9_884.551_319_553_3),
     ] {
-        check(&TRIANGLE, apex(r), r, pin, true);
+        check(&TRIANGLE, apex(r), r, pin);
     }
 }
 
 /// The pocket variant: the band crosses the pocket's back wall (y = 35) and runs on along
-/// its sides. Full finds no failure; it leaves the band against the back wall undecided (the
-/// general intersector's iso line of the band's net lies in the wall's plane, `IsoTouch`
-/// unresolved), a check gap asked as its own row.
+/// its sides. Full clean (row PF5209): the band's run along the side wall x = 10 is its iso
+/// line u = 20, whose enclosure (`u` one rounding either side of 20) the check took as a hole
+/// in the band's asks, leaving a sliver ask that was that iso line, lying in the wall's plane,
+/// which the intersector refused (pair side wall / band undecided). Such a hull encloses no
+/// area and is no hole now.
 #[test]
 fn g2_band_over_a_pocket_builds() {
     for (r, pin) in [
@@ -111,6 +105,6 @@ fn g2_band_over_a_pocket_builds() {
         (5.8, 9_283.451_376_500_3),
         (6.0, 9_268.302_198_072_1),
     ] {
-        check(&POCKET, 10.0 * (r - 5.0), r, pin, false);
+        check(&POCKET, 10.0 * (r - 5.0), r, pin);
     }
 }
