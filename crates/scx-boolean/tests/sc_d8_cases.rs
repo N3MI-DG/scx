@@ -206,7 +206,6 @@ fn doc() -> Document {
 /// less the ball's and plus that) once the ball clears the wall; the upper is what the body
 /// has above z₂ less the ball's cap there; the union is one solid of the body and that.
 #[test]
-#[ignore = "PF5220: the check leaves RadialOrder Exhausted at eps 5e-6"]
 fn a_ball_a_hair_past_touching_the_wall_round_it_cuts_the_body_in_two() {
     let mut wrong = Vec::new();
     for (scale, slope) in [(1.0, 0.75), (1e-3, 0.75), (1.0, 0.0), (1e-3, 0.0)] {
@@ -292,6 +291,45 @@ fn a_ball_a_hair_past_touching_the_wall_round_it_cuts_the_body_in_two() {
                 ),
                 Err(e) => wrong.push(format!("{what} union: {e}")),
             }
+        }
+    }
+    no_fails(&wrong);
+}
+
+/// The case above reduced (PF5220): a cone of slope 0.75 (base 30,000, height 40,000) less a
+/// ball 5e-6 past touching its wall round it, in place and turned and moved far. The ball meets
+/// the wall in two circles about the cone's axis, the faces leaving each
+/// `asin(sqrt(r^2 - touch^2) / r)`, 2.9e-5 rad, apart all round (the ball's and the cone's
+/// normals at a circle part by its angle from the touching circle, seen from the ball's centre,
+/// `touch` from the wall). The check reads each circle's order
+/// at its middle by the faces' symmetry about the axis (`radial/coaxial.rs`): Full clean, two
+/// solids, of the cone's volume less the ball's and plus the ball's part outside the wall,
+/// `pi (1 + k^2) (z2 - z1)^3 / 6`.
+#[test]
+fn a_ball_a_hair_past_a_cone_wall_keeps_the_order_round_its_contact_circles() {
+    let (base, height, up, touch, eps): (f64, f64, f64, f64, f64) =
+        (30000.0, 40000.0, 20000.0, 12000.0, 5e-6);
+    let (slope, cos) = (0.75, 0.8);
+    let r = touch + eps;
+    let half = (eps * (r + touch)).sqrt() * cos;
+    let outside = PI * (1.0 + slope * slope) * 8.0 * half * half * half / 6.0;
+    let want = PI * base * base * height / 3.0 - 4.0 / 3.0 * PI * r * r * r + outside;
+    let mut wrong = Vec::new();
+    for pl in [&places()[0], &places()[3]] {
+        let body = cone(
+            &Place::frame(pl, O, Z, X),
+            [mm(base), mm(0.0)],
+            mm(height),
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        let ball = sphere(&Place::frame(pl, [0.0, 0.0, up], Z, X), mm(r), &doc())
+            .unwrap()
+            .body;
+        match run(&body, &ball, BooleanOp::Subtract) {
+            Ok(c) => note(&mut wrong, pl.name, judge(&c, 2, want, 1e-9)),
+            Err(e) => wrong.push(format!("{}: {e}", pl.name)),
         }
     }
     no_fails(&wrong);
