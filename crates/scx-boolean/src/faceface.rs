@@ -11737,7 +11737,7 @@ fn gap_on_edge(
         let (frame, sx, sy) = match curve {
             Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
             Curve::Ellipse(e) => (e.frame(), e.semi_x().mm(), e.semi_y().mm()),
-            _ => return Ok(false),
+            _ => return Ok(tube_on_edge(ops, body, curve, (open, at), &straight, acc)),
         };
         if sweep > PI {
             return Ok(false);
@@ -11774,6 +11774,52 @@ fn gap_on_edge(
         return Ok(held);
     }
     Ok(true)
+}
+
+/// Whether the gap of `curve` (not a line or a conic: a NURBS rim) from `open` to `at` lies
+/// within coincidence of one of the `straight` boundary edges, as [`gap_on_edge`] reads a
+/// conic's: the gap's piece lies within its tube's radius of the tube's segment
+/// ([`Curve::piece_tube`], its control hull), and that segment within its ends' farther
+/// distance of the edge's segment (the distance to a segment is convex along a segment), so
+/// the sum bounds the whole gap's distance from the edge (row PF5187: a G2 round's section
+/// net, ending on a block's corner edge, past its plane by 7e-9 over its last 0.02 mm where
+/// the window cut it). `false` where the piece has no tube.
+fn tube_on_edge(
+    ops: Operands<'_>,
+    body: &scx_brep::Brep,
+    curve: &Curve,
+    (open, at): (f64, f64),
+    straight: &[EdgeId],
+    acc: Option<Accuracy>,
+) -> bool {
+    let Some(([p, q], rho)) = curve.piece_tube(open.min(at), open.max(at)) else {
+        return false;
+    };
+    let big = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
+    straight.iter().any(|&e| {
+        body.edge(e).is_some_and(|ed| {
+            let EdgeShape::Curve {
+                curve: line,
+                interval,
+            } = ed.shape()
+            else {
+                return false;
+            };
+            let (a, b) = (line.point(interval.min()), line.point(interval.max()));
+            let far = segment_point_distance(a, b, p)
+                .0
+                .max(segment_point_distance(a, b, q).0)
+                + rho;
+            let size = big(a).max(big(b)).max(big(p)).max(big(q));
+            far <= coincidence_reach_3d(
+                ops.a.resolution(),
+                recorded(ed.accuracy()).unwrap_or(Accuracy::ZERO),
+                acc.unwrap_or(Accuracy::ZERO),
+                size,
+            )
+            .mm()
+        })
+    })
 }
 
 /// A bound on how far the conic `o + sx cos t x + sy sin t y` (`frame`'s axes) strays over
@@ -12015,6 +12061,34 @@ fn lying(
         }
         let [Some(i), Some(j)] = ends else {
             if touch_end(points, ends) {
+                // A piece kept inside the face whose open end the window cut a hair short of a
+                // merged point on a straight boundary edge, the gap within coincidence of that
+                // edge ([`bridged`]), reaches that point: no lens (PF5187: a G2 round's section
+                // net from its tangent foot to a block's corner edge, past the end plane by
+                // 7e-9 over its last 0.02 mm).
+                if along.is_none()
+                    && let Some((t, ends)) = bridged(
+                        ops,
+                        ix,
+                        of[0],
+                        curve,
+                        t,
+                        ends,
+                        &edge_points(),
+                        worst,
+                        budget,
+                        stop,
+                    )?
+                {
+                    out.push(Lying {
+                        side,
+                        edge: span.edge,
+                        face: span.face,
+                        t,
+                        along,
+                        ends,
+                    });
+                }
                 continue;
             }
             // An open end is where the uv-box window cut the curve, not a point of the
