@@ -4131,8 +4131,9 @@ mod tests {
     }
 
     /// Row PF5267 (module doc, "Runs the corner covers"): the crease between a half-cylinder
-    /// wall (R10, a D-shaped profile extruded 10 mm) and its start cap, banded by tubes on the
-    /// closed cylinder, which drop a run at each end where the profile's flat sides come in.
+    /// wall (R10, a D-shaped profile extruded 10 mm) and its start cap, banded by a tube (on
+    /// the cap, the cylinder's side a side band), which drops a run at each end where the
+    /// profile's flat sides come in.
     /// `h` is the height of the flat sides: a near edge cuts the corner's ball to about `h`.
     fn d_crease(h: f64, budget: &mut Budget) -> (Option<[Strip; 2]>, f64) {
         use scx_num::frame::Sense;
@@ -4233,7 +4234,10 @@ mod tests {
         let mut wide = Budget::unlimited();
         let (band, bar) = d_crease(5.0, &mut wide);
         let band = band.unwrap_or_else(|| panic!("the wide crease is banded"));
-        assert!(matches!(band[0], Strip::Tube(..)), "{band:?}");
+        assert!(
+            band.iter().any(|s| matches!(s, Strip::Tube(..))),
+            "{band:?}"
+        );
         assert!(bar.is_finite() && bar > 0.5, "{bar}");
         assert!(
             longest_run(&band) <= bar,
