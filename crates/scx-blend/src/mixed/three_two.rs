@@ -104,6 +104,8 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{
     Closed, CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, pcurve_of,
@@ -598,11 +600,13 @@ pub(crate) fn corner(
         )),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
+    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127)
+    let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
     let srf = pin_fill(
-        [&side_e, &side_p, &side_c, &side_l],
+        [&ne, &np, &nc, &nl],
         on.clone(),
         FIELD_PIECES,
-        FillBlend::Homogeneous,
+        FillBlend::Euclidean,
     )
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's
@@ -724,8 +728,8 @@ fn folded(face: &Surface, on: &super::tangent_sides::On) -> Result<(), CornerErr
             let t = i as f64 / n as f64;
             let (u, v) = uv(t);
             let (Some(a), Some(b)) = (
-                face.normal(Point2::new(u, v), [scx_nurbs::Approach::Above; 2]),
-                support.normal(pc.point(t), [scx_nurbs::Approach::Above; 2]),
+                face.normal(Point2::new(u, v), [Approach::Above; 2]),
+                support.normal(pc.point(t), [Approach::Above; 2]),
             ) else {
                 continue;
             };
@@ -779,8 +783,8 @@ fn exact_crv(c: &Curve, over: Extent1d) -> Option<Crv> {
 
 /// The rational quadratic Bezier of the conic `c` from `t0` to `t1` ([`exact_crv`]).
 fn conic_piece(c: &Curve, t0: f64, t1: f64) -> Option<Vec<algebra::V4>> {
-    let ja = c.jet::<1>(t0, scx_nurbs::Approach::Above);
-    let jb = c.jet::<1>(t1, scx_nurbs::Approach::Below);
+    let ja = c.jet::<1>(t0, Approach::Above);
+    let jb = c.jet::<1>(t1, Approach::Below);
     let (pa, [da]) = (ja.point, ja.d);
     let (pb, [db]) = (jb.point, jb.d);
     // where the end tangents meet: pa + s da = pb - u db, s and u positive
@@ -1014,12 +1018,12 @@ impl Unblended {
         // the branch's end on Eu's side: the way it leaves V along Eu's own tangent into the
         // edge there
         let approach = if self.far >= self.at_v {
-            scx_nurbs::Approach::Above
+            Approach::Above
         } else {
-            scx_nurbs::Approach::Below
+            Approach::Below
         };
         let into = self.curve.jet::<1>(self.at_v, approach).d[0] * (self.far - self.at_v).signum();
-        let along = bc.jet::<1>(at_v, scx_nurbs::Approach::Above).d[0];
+        let along = bc.jet::<1>(at_v, Approach::Above).d[0];
         let end = match into.dot(along) {
             d if d > 0.0 => dom.max(),
             d if d < 0.0 => dom.min(),
@@ -1351,6 +1355,67 @@ pub(super) fn on_line(c: &Curve, o: Point3, d: Vec3, tol: f64) -> Vec<Point3> {
         }
         _ => vec![],
     }
+}
+
+/// The fill's sides as the pin's `create_corner_blend_in` hands them to `corner_blend_4`
+/// (`create_non_rational_curve_with_context`, row `PF5127`): a rational side becomes its
+/// cubic non-rational fit within half the tolerance at the same parameter
+/// (`approximate_rational_curve`: `approx_nurbs_with_non_rat_crv`, inherited parameters, end
+/// tangents kept; certified here, [`fit_within`]); its arc-length reparametrisation
+/// (`reparametrize_with_arc_length`) moves only knots of multiplicity at least the degree,
+/// which the fit has none of, so it is the fit itself. A non-rational side (weights all one
+/// weight: a line, the point side, a polynomial piece) is the side itself, as the pin copies
+/// it. The pcurves the fields read stay the exact sides' own: at each parameter the fit is
+/// within half the tolerance of the exact side, where the pin drops the fit again.
+fn non_rational(
+    sides: [&Crv; 4],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Crv; 4], CornerError> {
+    let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
+    let mut out: [Crv; 4] = Default::default();
+    for (slot, side) in out.iter_mut().zip(sides) {
+        let w0 = side
+            .seg
+            .first()
+            .and_then(|s| s.first())
+            .map_or(1.0, |q| q[3]);
+        let rational = side
+            .seg
+            .iter()
+            .flatten()
+            .any(|q| (q[3] - w0).abs() > 4.0 * f64::EPSILON * w0.abs());
+        if !rational {
+            *slot = side.clone();
+            continue;
+        }
+        let exact = algebra::crv_to_nurbs(side).map_err(fill)?;
+        let tangent = |t: f64, at: Approach| {
+            exact
+                .derivs::<2>(t, at)
+                .ok()
+                .and_then(|[_, d]| d.iter().all(|x| x.is_finite()).then_some(d))
+                .ok_or_else(|| fill(MixedStep::Table))
+        };
+        let dom = exact.domain();
+        let aim = FitAim {
+            within: 0.5 * tol,
+            degree: 3,
+            start: Some(tangent(dom.min(), Approach::Above)?),
+            end: Some(tangent(dom.max(), Approach::Below)?),
+        };
+        let fitted = fit_within(&exact, &aim, budget, stop).map_err(|e| match e {
+            FitError::Exhausted(x) => CornerError::Exhausted(x),
+            FitError::Stopped(_) => CornerError::Stopped,
+            _ => fill(MixedStep::Table),
+        })?;
+        if fitted.ended != Ended::Within || fitted.bound.is_nan() || fitted.bound > aim.within {
+            return Err(fill(MixedStep::Table));
+        }
+        *slot = nurbs_pieces(&fitted.curve, dom).ok_or_else(|| fill(MixedStep::Table))?;
+    }
+    Ok(out)
 }
 
 /// The pin's rib on the round `r` from `ends[0]` (on its side rail) to `ends[1]` (on `T`),
@@ -2056,11 +2121,13 @@ pub(crate) fn after(
         Some((Arc::new(round_surface.clone()), on_c.clone())),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
+    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127)
+    let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
     let srf = pin_fill(
-        [&side_e, &side_p, &side_c, &side_l],
+        [&ne, &np, &nc, &nl],
         on.clone(),
         FIELD_PIECES,
-        FillBlend::Homogeneous,
+        FillBlend::Euclidean,
     )
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
@@ -2212,7 +2279,7 @@ fn across_line(
     let (mut t, _) = crate::turn::rail_foot(rail, near, budget, stop)?;
     let (lo, hi) = (rail.over.min(), rail.over.max());
     for _ in 0..32 {
-        let j = rail.curve.jet::<1>(t, scx_nurbs::Approach::Above);
+        let j = rail.curve.jet::<1>(t, Approach::Above);
         let g = (j.point - line.origin()).dot(m);
         if g.abs() <= 0.5 * tol {
             return Ok(Some(j.point));

@@ -1129,7 +1129,10 @@ pub(crate) enum FillBlend {
     /// angle between the patch and its sides is 0.112 degrees on the 3x2 corner and the
     /// `pm1_8c` stair and 0.124 on the creased arm, where the pin's Euclidean blend reaches
     /// 0.428 and 0.100; it moves the 3x2 volume toward the pin's and the creased-arm volume
-    /// away, and neither has a closed form.
+    /// away, and neither has a closed form. (The 3x2 corner has since taken the pin's own
+    /// fill, its sides made non-rational and blended [`FillBlend::Euclidean`]ly, row
+    /// `PF5127`: the homogeneous fill of its exact rational ribs turned the normal 0.97 rad
+    /// near the point side, where the pin's turns as the round does.)
     Homogeneous,
     /// The sides in Euclidean space with the fields' mean twists, as the pin
     /// ([`algebra::coons_euclid`]): exact on rational sides (row `PF2327`).
