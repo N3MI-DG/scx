@@ -197,6 +197,49 @@ fn closes_an_equal_tee_at_its_tangent_point() {
     }
 }
 
+/// Row PF5223: each rail of the closing piece is the parabola that leaves the knot's feet
+/// along their derivative, the feet's second-order closure toward the tangent end, so the
+/// piece certifies from a knot ten times as far as the straight chord of the feet would (the
+/// chord's offset points stand 1.5e-5 to 3.6e-5 apart from `t = 0.01`, against a tolerance of
+/// 1e-6; it held only from `t = 0.001`). The piece's bound holds the offset points' distance
+/// at every sample, by the cylinders' closed-form normals, and is within the tolerance.
+#[test]
+fn closes_an_equal_tee_from_a_knot_its_chord_does_not_reach() {
+    let t0 = 0.01;
+    for tee in &TEES {
+        let b = tee.blend();
+        let cyls = tee.cylinders();
+        let end = tee.uv(&cyls, tee.centre(0.0));
+        let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+        let k = b.rail_knot(&s, Approach::Above).unwrap();
+        let close = b.tangent_close(&k, 0.0, end, 1e-6).unwrap();
+        assert!(close.gap() <= 1e-6, "{}", close.gap());
+        let ([a0, a1], [b0, b1]) = (close.from(), close.to());
+        let mut chord = 0.0_f64;
+        for i in 0..=64 {
+            let t = t0 * f64::from(i) / 64.0;
+            let u = 1.0 - t / t0;
+            let [c1, c2] = tee.offsets(&cyls, [a0 + (b0 - a0) * u, a1 + (b1 - a1) * u]);
+            chord = chord.max(c1.distance(c2));
+            let [v1, v2] = tee.offsets(&cyls, close.at(t));
+            assert!(v1.distance(v2) <= close.gap() + 1e-12, "{t}");
+        }
+        assert!(chord > 1e-5, "{chord}");
+        // the piece leaves the knot along the knot's own derivative
+        let [d0, _] = close.cubic();
+        let v = k.velocity();
+        let along = (d0[1] - d0[0]) * (3.0 / (0.0 - t0));
+        assert!(
+            (along.x - v[0]).abs() <= 1e-9 * v[0].abs().max(1.0),
+            "{along:?} {v:?}"
+        );
+        assert!(
+            (along.y - v[1]).abs() <= 1e-9 * v[1].abs().max(1.0),
+            "{along:?} {v:?}"
+        );
+    }
+}
+
 /// The net run on over the closing piece, stored and read back, is the net: a second build
 /// could not give it, the blend having no section at the tangent point.
 #[test]

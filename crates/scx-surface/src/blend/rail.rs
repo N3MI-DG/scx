@@ -168,6 +168,13 @@ impl RailKnot {
         self.dx
     }
 
+    /// The enclosure of the feet's parameters' derivatives along `t` whose middle
+    /// [`RailKnot::velocity`] is (a sampled knot's: its velocity alone).
+    #[must_use]
+    pub const fn velocity_enclosure(&self) -> [Ivl; 4] {
+        self.dxe
+    }
+
     /// An upper bound on `|x_4|` per unknown at this station (the fourth derivative over
     /// 24): the Hermite remainder's factor, from which a caller sizes the next span.
     #[must_use]
