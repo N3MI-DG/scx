@@ -33,14 +33,16 @@
 //! rounds): any of the four faces may be curved. `A` and `B` are then where the edges' new
 //! sections cross the third face: `A` is edge `k`'s section on `F_{k+2}` (or edge `k + 1`'s
 //! on `F_k`), `B` edge `k + 2`'s on `F_k` (or edge `k + 3`'s on `F_{k+2}`); of the hits held
-//! on all three surfaces within the tolerance, the nearest the old vertex, as the pin's
-//! `triple_point` keeps the nearest of its candidates. The pin solves three surfaces from a
-//! fitted section of the two costliest; the edges' sections are the same curves, already
-//! made, and a plane meets a curved surface tangent to it (as a round's offset meets the
-//! side it rolls on) in a root as wide as the square root of the zone, which a three-surface
-//! solve cannot hold. Where `F_k` and `F_{k+2}` are both planes the new edge is their exact
-//! line; where one is curved it is the piece of the two faces' section (replace's own, over
-//! the corners' box) through both corners, run from `A` to `B`.
+//! on all three surfaces within the tolerance, a crossing before a tangential hit, then the
+//! nearest the old vertex (`placed`; the pin's `triple_point` keeps the nearest of its
+//! candidates, docs/12 `corner-split-keeps-a-tangential-hit`). The pin solves three
+//! surfaces from a fitted section of the two costliest; the edges' sections are the same
+//! curves, already made, and a plane meets a curved surface tangent to it (as a round's
+//! offset meets the side it rolls on) in a root as wide as the square root of the zone,
+//! which a three-surface solve cannot hold. Where `F_k` and `F_{k+2}` are both planes the
+//! new edge is their exact line; where one is curved it is the piece of the two faces'
+//! section (replace's own, over the corners' box) through both corners, run from `A` to
+//! `B`.
 //!
 //! With a curved face, a corner is inside a face where it stands past the tolerance below
 //! the face's outward normal at its foot, as the pin's `inside_surf` reads every face: an
@@ -597,22 +599,12 @@ impl Work<'_, '_> {
 
     /// The point where three faces' new surfaces meet, from the two edges' sections given
     /// with the face each crosses (`(e, f)`: edge `e`'s section hit on `f`'s surface): of the
-    /// hits held on all three surfaces within the tolerance, the nearest the old vertex, as
-    /// the pin's `triple_point` keeps the nearest of its candidates on all three (both are
-    /// read, neither is a fallback for the other); `None` where neither is. An edge between
-    /// two kept faces is read on its own curve. The pin's further step, a fitted section of
-    /// the two costliest surfaces cut by the third, is not taken: a plane meets a round's
-    /// offset tangent to it in a root as wide as the square root of the zone (module docs).
-    ///
-    /// For the same reason a hit where the section meets the face tangentially ([`touches`])
-    /// is passed over when the other section's hit, a crossing, is held too (differs from the
-    /// pin, which keeps the nearest either way: truth). Every point of such a root is held on
-    /// all three surfaces, so the nearest the old vertex of them is no better placed than any
-    /// other, and may stand past the tolerance from the corner the crossing pins down (#21215
-    /// shelled 2, faces 4, 5 and 15: the tangential hit 3.2e-5 from the corner, the crossing
-    /// on it to rounding). Where no crossing is held, the pin's rule stands.
-    ///
-    /// [`touches`]: Self::touches
+    /// hits held on all three surfaces within the tolerance, the one [`placed`] ranks first;
+    /// `None` where neither is. Both are read, neither is a fallback for the other. An edge
+    /// between two kept faces is read on its own curve. The pin's further step, a fitted
+    /// section of the two costliest surfaces cut by the third, is not taken: a plane meets a
+    /// round's offset tangent to it in a root as wide as the square root of the zone (module
+    /// docs).
     fn triple(
         &mut self,
         tries: [(EdgeId, FaceId); 2],
@@ -621,8 +613,7 @@ impl Work<'_, '_> {
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
-        let mut best: Option<Point3> = None;
-        let mut crossing: Option<Point3> = None;
+        let mut held: Vec<(Point3, bool)> = Vec::with_capacity(2);
         'hits: for (e, f) in tries {
             let Some(c) = self.new_curve(e, old, curves)? else {
                 continue;
@@ -637,15 +628,9 @@ impl Work<'_, '_> {
                     continue 'hits;
                 }
             }
-            let nearer = |q: Option<Point3>| q.is_none_or(|q| p.distance(old) < q.distance(old));
-            if nearer(best) {
-                best = Some(p);
-            }
-            if nearer(crossing) && !self.touches(&c, &s, p)? {
-                crossing = Some(p);
-            }
+            held.push((p, self.touches(&c, &s, p)?));
         }
-        Ok(crossing.or(best))
+        Ok(placed(&held, old))
     }
 
     /// Whether curve `c` meets surface `s` tangentially at its hit `p` ([`touches`] at the
@@ -1124,6 +1109,22 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
     Ok(())
 }
 
+/// Where a curved corner stands, from the hits held on all three surfaces (each with whether
+/// it is a tangential hit, [`touches`]), by one rule over every corner: a crossing before a
+/// tangential hit, then the nearer `old` (the first of equals). The pin's `triple_point`
+/// keeps the nearest of its candidates; a tangential hit's root runs far past the tolerance
+/// along its curve, every point of it held on all three surfaces, so its nearest point is no
+/// better placed than any other and may stand past the tolerance from the corner a crossing
+/// pins down (#21215 shelled 2, faces 4, 5 and 15: the tangential hit 3.2e-5 from the
+/// corner, the crossing on it to rounding; docs/12 `corner-split-keeps-a-tangential-hit`).
+/// Where every held hit is tangential the nearest stands: each is held on all three surfaces
+/// within the tolerance, and no crossing places the corner better.
+fn placed(held: &[(Point3, bool)], old: Point3) -> Option<Point3> {
+    held.iter()
+        .min_by(|(p, tp), (q, tq)| tp.cmp(tq).then(p.distance(old).total_cmp(&q.distance(old))))
+        .map(|&(p, _)| p)
+}
+
 /// Whether curve `c` meets surface `s` tangentially at its hit (`c` at `t`, its foot on `s`
 /// at `uv`), proved: over the curve's run within `tol` of the hit (in length, from its speed
 /// there) and the surface's uv box within `tol` of the foot, the enclosed tangent `c'` and
@@ -1253,6 +1254,27 @@ mod tests {
         let deg = core::f64::consts::PI / 180.0;
         let shallow = Vec3::new(fmath::cos(deg), 0.0, fmath::sin(deg));
         assert!(on_top(&line(shallow), 0.0), "one degree");
+    }
+
+    /// The one rule [`placed`] ranks a curved corner's held hits by, on #21215 shelled 2's
+    /// corner (faces 4, 5 and 15): the tangential hit 3.2e-5 from the old vertex (edge 16's
+    /// section) gives way to the crossing farther off (edge 17's), whichever is read first; of
+    /// two crossings, or of two tangential hits with no crossing, the nearer stands, the
+    /// first of equals; nothing held places nothing.
+    #[test]
+    fn a_crossing_places_a_curved_corner_before_a_nearer_tangential_hit() {
+        let old = Point3::new(0.0, 0.0, 98.0);
+        let touch = Point3::new(3.2e-5, 0.0, 98.0);
+        let cross = Point3::new(0.0, 4e-5, 98.0);
+        let far = Point3::new(0.0, 0.0, 98.0 + 9e-5);
+        assert_eq!(placed(&[(touch, true), (cross, false)], old), Some(cross));
+        assert_eq!(placed(&[(cross, false), (touch, true)], old), Some(cross));
+        assert_eq!(placed(&[(far, false), (cross, false)], old), Some(cross));
+        assert_eq!(placed(&[(far, true), (touch, true)], old), Some(touch));
+        let twin = Point3::new(-3.2e-5, 0.0, 98.0);
+        assert_eq!(placed(&[(touch, true), (twin, true)], old), Some(touch));
+        assert_eq!(placed(&[(twin, true), (touch, true)], old), Some(twin));
+        assert_eq!(placed(&[], old), None);
     }
 
     /// A circle of radius 2 about the z axis in z = 98, over `[lo, hi]`, as a section piece.

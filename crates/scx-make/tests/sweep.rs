@@ -5796,9 +5796,9 @@ fn a_square_within_the_band_about_a_bend_capped_at_one_end_is_the_truth() {
     }
 }
 
-/// PF3340: a bend capped at one end turning little keeps the pin's band where the vertex's
-/// turn moves it less than the zone (`walls::band`): turning 0.2 rad, the square reaching up
-/// to the pin's band past or short of the axis (`1.41e-5` at radius 2) turns its vertex in
+/// PF3340: a bend capped at one end turning little turns its vertex in place where the
+/// vertex's turn moves it less than the zone (`walls::band`): turning 0.2 rad, the square
+/// reaching up to the pin's band past or short of the axis (`1.41e-5` at radius 2) turns its vertex in
 /// place, the step it collapses `e sin 0.2` thin, recorded and warned, Full and testkit clean
 /// within the records' bound of the truth, as main built it (the exact routes would refuse:
 /// the side past the axis turns less than the resolution, and the inner wall's edges short of
@@ -8807,5 +8807,52 @@ fn an_arc_cut_twice_past_a_lone_bend_s_axis_names_each_piece() {
         let v = measure_to(&made.body, 1e-13).unwrap().volume;
         let want = angle * (disc - cap - tri);
         assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");
+    }
+}
+
+/// PF5163, one law for a bend capped at one end: its vertex turns in place wherever the step
+/// it collapses, at most `e` times the chord of the turn, is under the zone, with no cap at
+/// the pin's band for the radius (`walls::band`). Turning 0.2 rad at radius 2 that reach is
+/// `zone / (2 sin 0.1)`, 5.0e-5, against the pin's band 1.41e-5: the square reaching 2e-5 to
+/// 4.5e-5 past or short of the axis, both orders, turns its vertex in place, recorded and
+/// warned, Full and testkit clean within the records' bound of the truth. Before, these
+/// refused (`Turn` past the axis, `ShortPiece` short of it: the true route's side past the
+/// axis turns, and its inner wall's edge is, under the zone); the pin refuses them too
+/// ("not a closed solid" past, status 1006 short). From 6e-5 on, either side, the true route
+/// builds the truth with nothing removed, as on main and the pin (381.600432 at -6e-5).
+#[test]
+fn a_bend_capped_at_one_end_turns_in_place_wherever_the_step_is_under_the_zone() {
+    for bend_first in [true, false] {
+        for e in [2e-5, 3e-5, 4.5e-5, -2e-5, -3e-5, -4.5e-5] {
+            let what = format!("theta 0.2, bend first {bend_first}, e = {e:e}");
+            let (made, truth) = capped_square(e, 0.2, bend_first);
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            assert_recorded(
+                &m.body,
+                &m.faces,
+                truth,
+                scx_brep::op::Removal::Collapsed,
+                &what,
+            );
+        }
+        for e in [6e-5, -6e-5] {
+            let what = format!("theta 0.2, bend first {bend_first}, e = {e:e}");
+            let (made, truth) = capped_square(e, 0.2, bend_first);
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            assert_full(&m.body, &what);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert!(
+                m.body.removed().is_empty(),
+                "{what}: {:?}",
+                m.body.removed()
+            );
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            assert!(
+                (mass.volume - truth).abs() <= 1e-9,
+                "{what}: volume {} vs {truth}",
+                mass.volume
+            );
+        }
     }
 }
