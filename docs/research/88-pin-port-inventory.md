@@ -135151,3 +135151,27 @@ Full check stayed undecided, FacesCross AtAllowance on (3, 9) with the bound the
   period below a domain's start (0.35 above its end) is now at its own u, not a period on (was
   asserted inside `[start, start + period)`), plus domains a rounding past the foot on either side.
 - sampled: none. retries: none.
+
+## PF5182 as built (12-17)
+
+Chamfer singles at the 6-edge saddle vertex (union of `[0,25]x[0,25]x[0,20]`, `[25,50]x[0,25]x[0,40]`,
+`[25,50]x[25,50]x[0,20]`, vertex `(25, 25, 20)`, three concave edges between three convex ones) were refused
+`blend_via_setback` (`End(OnEndFace)`, `Crowded`); the pin builds each one with a flat end flush in the plane
+through the vertex square to the edge.
+
+- Cause: `corner::classify` took a crowded `OnEndFace` end to the free cap (row `BL14i`) only for a ball
+  round (`ball_round`: circular section, radius size). The pin's free cap is section-agnostic
+  (`original_trim.rs`: "an End whose sides do not lie on the same extended face builds a free cap bounded by
+  its end rib and side edges"; `blend_corner/end.rs` `create_end_cap_patch`), and scx's `free_cap` and its
+  proof (`free_cap.rs`: the cap region inside the triangle of vertex and feet, every face shown clear of it)
+  hold for any rib inside that triangle, a chamfer's chord included.
+- Built: the guard is gone; one end rule for every section. A chamfer, round or curvature-continuous round
+  ending there takes the free cap where `free_cap` proves it, else stays `Crowded`.
+- Outcomes (all equal the closed form `50000 + L d^2/2` for a chamfer, `50000 + L r^2 (1 - pi/4)` for the
+  rounds, and the pin's volume and counts `[13, 31, 20]`; Full clean): chamfer, round and G2 equal-area round
+  on V (L = 20), Y and X (L = 25) at sizes 1, 2, 3. The row's text said 12 faces; the pin and Euler give 13.
+- Pairs and all three (PF5183/PF5184, decision D58) untouched: the change is in the single-end route only.
+- Tests: scx-blend `saddle_flush_end` (base, chamfer singles, round and G2 singles: 27 builds).
+- sampled: none. retries: none. slow-downs: a crowded chamfer or smooth-section end that still refuses now
+  pays `free_cap`'s proof (one box query and one closed-form test per face found) before the refusal, as a
+  round's did; not measured on a still-refused case.
