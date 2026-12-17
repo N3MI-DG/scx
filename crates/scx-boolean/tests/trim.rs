@@ -73,20 +73,20 @@ fn refusal(r: Result<Done<NoItems>, BooleanError>) -> TrimRefusal {
     }
 }
 
+fn face_area(f: scx_brep::Face<'_>) -> f64 {
+    scx_mass::face_area(
+        f,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 fn area(b: &Brep) -> f64 {
-    b.faces()
-        .map(|f| {
-            scx_mass::face_area(
-                f,
-                scx_mass::RelAccuracy::new(1e-10).unwrap(),
-                &mut Scratch::new(),
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap()
-            .value
-        })
-        .sum()
+    b.faces().map(face_area).sum()
 }
 
 fn close(got: f64, want: f64, what: &str) {
@@ -742,4 +742,79 @@ fn a_split_refuses_non_cuts_and_solid_tools() {
         Err(BooleanError::Refused(BooleanRefusal::Trim(TrimRefusal::DoesNotCut))) => {}
         other => panic!("itself: {other:?}"),
     }
+}
+
+/// An L of two walls standing on z = 0 (PF5160, SolidCraft's surface fillet and chamfer of an L
+/// on a floor): the wall y = 0 over x in [0, 20] and the wall x = 20 over y in [0, 20], z in
+/// [z0, 15], sharing the edge x = 20, y = 0.
+fn l_walls(z0: f64) -> Brep {
+    polygons(&[
+        (
+            &[
+                [0.0, 0.0, z0],
+                [20.0, 0.0, z0],
+                [20.0, 0.0, 15.0],
+                [0.0, 0.0, 15.0],
+            ],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            &[
+                [20.0, 0.0, z0],
+                [20.0, 20.0, z0],
+                [20.0, 20.0, 15.0],
+                [20.0, 0.0, 15.0],
+            ],
+            [1.0, 0.0, 0.0],
+        ),
+    ])
+}
+
+/// PF5160: a mutual trim of a sheet of two faces cuts every face the other's surface crosses.
+/// The L of [`l_walls`] run down to z = -5 is split by the floor's plane z = 0 on both walls:
+/// four faces, each wall 20 x 5 below and 20 x 15 above, 800 in all.
+#[test]
+fn the_floor_plane_splits_both_walls_of_an_l() {
+    let l = l_walls(-5.0);
+    let faces: Vec<scx_brep::FaceId> = l.faces().map(scx_brep::Face::id).collect();
+    let floor = plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let done =
+        run(|cx| scx_boolean::split_faces(&l, &faces, &[scx_boolean::Tool::Surface(&floor)], cx))
+            .unwrap();
+    assert_eq!(done.body.faces().len(), 4);
+    let mut areas: Vec<f64> = done.body.faces().map(face_area).collect();
+    areas.sort_by(f64::total_cmp);
+    for (got, want) in areas.iter().zip([100.0, 100.0, 300.0, 300.0]) {
+        close(*got, want, "a piece of a wall");
+    }
+    close(area(&done.body), 800.0, "the L");
+}
+
+/// PF5160: the other way, the floor [0, 30] x [-10, 20] at z = 0 trimmed by the L standing on
+/// it (z in [0, 15]) as a whole sheet of two surfaces: the L runs from the floor's edge x = 0 to
+/// its edge y = 20, so it parts the inside corner [0, 20]^2 (400) from the rest (30 x 30 - 400 =
+/// 500). On a floor larger than the L ([-5, 30]^2) its legs end inside the floor and part
+/// nothing: refused, not guessed (SolidCraft's L ending inside a larger floor).
+#[test]
+fn an_l_standing_on_a_floor_parts_its_inside_corner() {
+    let l = l_walls(0.0);
+    let floor = polygons(&[(
+        &[
+            [0.0, -10.0, 0.0],
+            [30.0, -10.0, 0.0],
+            [30.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    for (p, want) in [([10.0, 10.0, 0.0], 400.0), ([25.0, -5.0, 0.0], 500.0)] {
+        let (got, faces) = kept(&floor, &l, &[p]);
+        close(got, want, &format!("{p:?}"));
+        assert_eq!(faces, 1, "{p:?}");
+    }
+    let larger = square(-5.0, 30.0, 0.0);
+    assert!(matches!(
+        refusal(trimmed(&larger, &l, &[[10.0, 10.0, 0.0]])),
+        TrimRefusal::DoesNotCut
+    ));
 }
