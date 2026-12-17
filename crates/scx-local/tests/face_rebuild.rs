@@ -10,7 +10,7 @@ use std::sync::Arc;
 use scx_bodyq::{ContinuityTolerances, Order};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, FaceId};
-use scx_check::{Class, Contacts, ContractError, Scope, contract};
+use scx_check::{Class, Contacts, Scope, contract};
 use scx_local::{
     EdgeKind, EditLimits, EditReport, FaceRebuild, LocalCause, LocalError, LocalRefusal,
     NetRefusal, NetUnsupported, edit_faces, tied_points,
@@ -880,10 +880,9 @@ fn crescent() -> (Brep, FaceId) {
 /// wall rebuilt straight across (one linear span along the arch) is its chord `y = 0`,
 /// within 3 of the arch (which rises 1.5), but the chord runs below the inner wall, which
 /// rises 0.75 above it: every edge still closes (the caps follow the chord in their
-/// planes), and the body turns inside out. The pin's edit refuses it by its own solid test;
-/// here an operation does not run the result contract (04 row 106): the edit is made and
-/// the contract the kernel's edge runs refuses it, the body no longer outward. Rebuilt as a
-/// quadratic on four spans it stays a solid, and the contract proves it.
+/// planes), and the body turns inside out. Refused by the finished body's orientation test
+/// (the pin's solid verdict by volume sign): about 4.2 cubic mm on the wrong side. Rebuilt as a quadratic on
+/// four spans it stays a solid, and the contract at the kernel's edge proves it.
 #[test]
 fn a_rebuild_that_turns_a_solid_inside_out_is_refused() {
     let (body, outer) = crescent();
@@ -893,9 +892,14 @@ fn a_rebuild_that_turns_a_solid_inside_out_is_refused() {
         keep: None,
     };
     let flat = along_cubic(&body, outer, 1, 1);
-    let made = with_cx(|cx| edit_faces(&body, &[flat], &limits, cx)).unwrap();
-    let refused = with_cx(|cx| contract(&made.done.body, cx, Contacts::Refused)).unwrap_err();
-    assert!(matches!(refused, ContractError::Broken(_)), "{refused:?}");
+    let refused = with_cx(|cx| edit_faces(&body, &[flat], &limits, cx)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::InsideOut { volume })) if volume.abs() > 1.0
+        ),
+        "{refused:?}"
+    );
     let quadratic = along_cubic(&body, outer, 2, 4);
     let made = with_cx(|cx| edit_faces(&body, &[quadratic], &limits, cx)).unwrap();
     with_cx(|cx| contract(&made.done.body, cx, Contacts::Refused)).unwrap();

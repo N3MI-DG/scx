@@ -457,6 +457,11 @@ impl fmt::Display for LocalError {
                 order_name(Some(*before)),
                 order_name(*after)
             ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::InsideOut { volume })) => write!(
+                f,
+                "edit refused: the body would be inside out (its shell encloses {volume} cubic mm \
+                 on the wrong side)"
+            ),
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,

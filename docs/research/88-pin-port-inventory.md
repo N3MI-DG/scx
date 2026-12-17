@@ -136060,15 +136060,16 @@ pin's is not layered beside it; that port stays unmapped (ledger).
 - Route: the pin samples 33 stations and takes the order met at all of them; scx proves the
   order (the ledger maps `continuity_report` to `scx_bodyq::continuity`). Proved is the more
   correct reading (no kink between stations passes) and is the one route; no Sample arm.
-- Solid verdict: not run in the operation (04 row 106: operations do not run the result
-  contract); `scx_check::contract` at the kernel's edge refuses the inside-out crescent
-  (`Breach`), and proves the quadratic rebuild. SolidCraft's adapter must run it after
-  `edit_faces` as the pin's op did inside (swap-time note).
+- Solid verdict: the volume-sign part is the finished body's own orientation test
+  (`Draft::finish`, `OrientationCause::Inward`), which the splice now words as
+  `NetRefusal::InsideOut { volume }` (was a `LocalDefect::Finish`): the inside-out crescent
+  is refused, as the pin. The rest (manifold, Level0 validity) is not run in the operation
+  (04 row 106); `scx_check::contract` at the kernel's edge proves the quadratic rebuild.
 - Order of refusals: the pin screens followed edges before the bounds; here the proof runs
   in the splice, after `PastTolerance`. A case past both is named by its bound.
 - Tests (`scx-local/tests/face_rebuild.rs`): ported `a_loose_edge_tolerance_does_not_let_an_
   edge_leave_its_neighbour`, `a_rebuild_that_breaks_a_tangent_seam_is_refused_under_keep`,
-  `a_rebuild_that_turns_a_solid_inside_out_is_refused` (against the contract),
+  `a_rebuild_that_turns_a_solid_inside_out_is_refused` (`InsideOut`; the quadratic case against the contract),
   `walls_rebuilt_together_share_their_held_corners_or_name_the_edge`;
   `sewn_panels_rebuilt_together_share_their_seam` now under `keep` as the pin's;
   `a_panel_rebuilt_alone_holds_its_seam_or_names_it`'s quadratic case changed from

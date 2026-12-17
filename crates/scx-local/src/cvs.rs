@@ -70,8 +70,8 @@ use core::fmt;
 
 use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, Given,
-    PcurveWriteError, UseGeom, VertexId,
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, FinishCause,
+    Given, OrientationCause, PcurveWriteError, UseGeom, VertexId,
 };
 use scx_curve::{AngleAxis, Curve, Curve2, Line, Line2};
 use scx_make::{EditableError, EditableUnsupported, editable_sheet};
@@ -219,6 +219,14 @@ pub enum NetRefusal {
         angle_before_deg: f64,
         /// The largest normal angle measured after, degrees.
         angle_after_deg: f64,
+    },
+    /// The edited body is inside out: a closed shell's faces, moved, enclose its region with
+    /// their normals turned in (a crescent's outer wall rebuilt below its inner one; the
+    /// finished body's own orientation test, the pin's solid verdict by volume sign).
+    InsideOut {
+        /// The volume the finish's orientation test found on the wrong side, cubic
+        /// millimetres ([`scx_brep::OrientationCause::Inward`]).
+        volume: f64,
     },
 }
 
@@ -1727,9 +1735,12 @@ fn splice(
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mark = cx.scratch.owed_mark();
-    let (mut made, changes) = draft
-        .finish(cx.doc)
-        .map_err(|un| LocalDefect::Finish(un.cause))?;
+    let (mut made, changes) = draft.finish(cx.doc).map_err(|un| match un.cause {
+        FinishCause::Orientation(OrientationCause::Inward { volume, .. }) => {
+            LocalError::from(NetRefusal::InsideOut { volume })
+        }
+        cause => LocalDefect::Finish(cause).into(),
+    })?;
     for e in edits {
         steps += e.points.len() as u64;
         // A plane's Coons spline taken on the pin's sampled no-fold grid: the edited face
