@@ -1429,9 +1429,11 @@ fn coplanar_plane_faces_grow_together_on_either_half() {
 
 /// The pin refuses two plane walls at a right angle (a skin of an L) as plane faces that do
 /// not merge into one (`a_sheet_no_route_fits_is_refused_with_its_reason`). Here their top
-/// rises whole from either wall's top edge, the seam running on: `5·5` more on each wall.
+/// rises whole when both walls' top edges are picked, the seam running on: `5·5` more on each
+/// wall. One top edge alone would run its wall up past the other's along the crease:
+/// refused, naming the other top edge (SolidCraft's `grown`, PF5287).
 #[test]
-fn an_l_of_walls_rises_whole() {
+fn an_l_of_walls_rises_whole_from_both_tops() {
     let b = loft(&[
         vec![
             side_line([0.0, 0.0, 0.0], [5.0, 0.0, 0.0]),
@@ -1443,12 +1445,23 @@ fn an_l_of_walls_rises_whole() {
         ],
     ]);
     assert_eq!(b.faces().count(), 2);
-    for through in [[2.5, 0.0, 10.0], [5.0, 2.5, 10.0]] {
-        let e = edge_through(&b, through);
-        let out = natural(&b, e, 5.0);
-        assert_eq!(counts(&out), (2, 7, 6), "{through:?}");
-        assert!((total_area(&out) - 150.0).abs() < 1e-9, "{through:?}");
-        assert!(near_box(vbox(&out), [0.0, 0.0, 0.0, 5.0, 5.0, 15.0]));
+    let tops = [
+        edge_through(&b, [2.5, 0.0, 10.0]),
+        edge_through(&b, [5.0, 2.5, 10.0]),
+    ];
+    let out = run(&b, &tops, 5.0, Continuation::Natural).unwrap().body;
+    assert_eq!(counts(&out), (2, 7, 6));
+    assert!((total_area(&out) - 150.0).abs() < 1e-9);
+    assert!(near_box(vbox(&out), [0.0, 0.0, 0.0, 5.0, 5.0, 15.0]));
+    for (pick, across) in [(tops[0], tops[1]), (tops[1], tops[0])] {
+        let err = run(&b, &[pick], 5.0, Continuation::Natural).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::PickAcross(e))) if e == across
+            ),
+            "{err:?}"
+        );
     }
 }
 
