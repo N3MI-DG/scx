@@ -491,7 +491,9 @@ fn a_rebuild_s_bound_holds_the_refit_and_refuses_past_the_tolerance() {
     let tol = r.bound / 2.0;
     let err = with_cx(|cx| rebuild_face(&b, face, (2, 2), (2, 2), tol, cx).unwrap_err());
     match err {
-        LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol: t })) => {
+        LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance {
+            bound, tol: t, ..
+        })) => {
             assert_eq!(bound, r.bound);
             assert_eq!(t, tol);
         }
@@ -557,8 +559,10 @@ fn a_rebuild_carries_a_planar_neighbour() {
     clean(&r.done.body);
 }
 
-/// Degrees of 0, no spans and a tolerance not finite or negative are refused, as a net face
-/// on its neighbour net face is (the neighbour would not follow).
+/// Degrees of 0, no spans and a tolerance not finite or negative are refused. A net face on
+/// a neighbour net face is rebuilt where the refit holds their shared row (PF4576, the pin's
+/// `edit_faces`): the biquadratic's row raised to a cubic of one span is that row exactly, so
+/// the edge is held, kept as it was with the neighbour.
 #[test]
 fn a_rebuild_refuses_what_it_cannot_take() {
     let b = sheet(bump(0.0, 2.0));
@@ -579,15 +583,17 @@ fn a_rebuild_refuses_what_it_cannot_take() {
             "{d:?} {n:?} {tol}: {err:?}"
         );
     }
-    let (body, fa, _) = two_patches(bump(10.0, 1.0));
-    let err = with_cx(|cx| rebuild_face(&body, fa, (3, 3), (1, 1), 1.0, cx).unwrap_err());
-    assert!(
-        matches!(
-            err,
-            LocalError::Unsupported(LocalCause::Net(NetUnsupported::Neighbour { .. }))
-        ),
-        "{err:?}"
+    let (body, fa, fb) = two_patches(bump(10.0, 1.0));
+    let r = with_cx(|cx| rebuild_face(&body, fa, (3, 3), (1, 1), 1.0, cx).unwrap());
+    // a degree raise holds the whole surface: the bound is rounding
+    assert!(r.bound <= 1e-12, "{}", r.bound);
+    let e = shared_edge(&body);
+    assert_eq!(
+        r.done.body.edge(e).unwrap().shape(),
+        body.edge(e).unwrap().shape()
     );
+    assert_eq!(nurbs_of(&r.done.body, fb), nurbs_of(&body, fb));
+    clean(&r.done.body);
 }
 
 /// The pin's `a_ruled_sheets_face_net_reports_its_knots_and_degrees` (#26261), on the
@@ -1036,7 +1042,11 @@ fn a_dense_sheet_rebuilds_within_its_tolerance() {
     for (r, along) in [(&fine, 147), (&coarse, 20)] {
         let less = r.bound * 0.5;
         match rebuilt(along, less).unwrap_err() {
-            LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol })) => {
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance {
+                bound,
+                tol,
+                ..
+            })) => {
                 assert_eq!((bound, tol), (r.bound, less));
             }
             other => panic!("{other:?}"),

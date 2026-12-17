@@ -75,9 +75,10 @@ pub use crossing::{
     resolve_plane_loops_crossing_themselves,
 };
 pub use cvs::{
-    FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, REBUILD_MAX_SAMPLES, Rebuilt,
-    SurfaceNet, TiedEdge, face_net, move_face_cvs, move_face_net, rebuild_face, surface_net,
-    tied_points,
+    EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited, FaceNet,
+    FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape, NetUnsupported, REBUILD_MAX_SAMPLES,
+    Rebuilt, SurfaceNet, TiedEdge, edit_faces, face_net, move_face_cvs, move_face_net,
+    rebuild_face, surface_net, tied_points,
 };
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{

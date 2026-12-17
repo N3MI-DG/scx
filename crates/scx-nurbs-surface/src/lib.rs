@@ -113,6 +113,7 @@ pub mod patch_tree;
 pub mod planar_chart;
 pub mod pole_factor;
 mod radial;
+pub mod rebuild;
 mod removal;
 pub mod rim_coincidence;
 pub mod seam_normals;

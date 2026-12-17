@@ -81,15 +81,21 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::fit::least_squares_on;
+use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::net_edit::{
     Falloff, Index, NetEditError, Picks, Seam, SeamMismatch, net_weights, seam_twins, tied,
 };
-use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
+
+mod edit;
+
+pub use edit::{
+    EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited,
+    FaceRebuild, NetShape, edit_faces,
+};
 
 /// A face's control net as an edit reads it: its surface and the side of its box each edge
 /// it uses runs along (the pin's `NetFace`).
@@ -166,12 +172,30 @@ pub enum NetRefusal {
         /// The most the caller takes.
         max: usize,
     },
-    /// The refit is farther than the tolerance from the surface at some parameter.
+    /// The refit of `face` is farther than the tolerance from its surface at some parameter.
     PastTolerance {
+        /// The face.
+        face: FaceId,
         /// The certified bound of the refit's distance from the surface.
         bound: f64,
         /// The tolerance asked.
         tol: f64,
+    },
+    /// An edge of two refitted faces ([`edit_faces`]) with another degree or span count along
+    /// it on each; or one whose faces' held rows keep knots that do not match along it (as
+    /// they would have to for its two rows to be one curve).
+    SpansDiffer {
+        /// The edge.
+        edge: EdgeId,
+        /// Its faces.
+        faces: [FaceId; 2],
+    },
+    /// More sample points than a face's refit, or an [`edit_faces`] call, takes.
+    TooManySamples {
+        /// The samples asked.
+        samples: usize,
+        /// The most taken.
+        max: usize,
     },
 }
 
@@ -242,6 +266,32 @@ pub enum NetUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// A closed face's own seam `edge` whose two uses are not on opposite sides of the
+    /// face's box ([`edit_faces`]).
+    SeamAcross {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A vertex of refitted faces ([`edit_faces`]) that two held rows put at different
+    /// points: the rows shared there cannot meet with each held row exact. Named by an edge
+    /// between refitted faces (or a closed face's seam) that reaches the vertex.
+    CornerHeld {
+        /// The edge.
+        edge: EdgeId,
+        /// The face whose held row sets the vertex's point, then the face whose held row
+        /// puts it elsewhere (the same face twice for two held rows of one face).
+        faces: [FaceId; 2],
+    },
+    /// A side of a refitted face's box holding more than one edge, which the refit does not
+    /// hold exactly (one row cannot be shared by several edges; [`edit_faces`]).
+    SideSplit {
+        /// The face.
+        face: FaceId,
+        /// An edge on that side.
+        edge: EdgeId,
+    },
 }
 
 impl fmt::Display for NetUnsupported {
@@ -281,7 +331,25 @@ impl fmt::Display for NetUnsupported {
                 f,
                 "{face}: a moved edge bounds a face that is not planar, which is not rebuilt yet"
             ),
+            Self::SeamAcross { face, edge } => {
+                write!(f, "{face}: its seam {edge} is not across its box")
+            }
+            Self::CornerHeld { edge, faces } => write!(
+                f,
+                "edge {edge}: held rows of {} and {} put a shared corner at two points",
+                faces[0], faces[1]
+            ),
+            Self::SideSplit { face, edge } => write!(
+                f,
+                "{face}: a side of several edges (edge {edge}) that the refit does not hold"
+            ),
         }
+    }
+}
+
+impl From<NetRefusal> for LocalError {
+    fn from(r: NetRefusal) -> Self {
+        Self::Refused(LocalRefusal::Net(r))
     }
 }
 
@@ -892,29 +960,27 @@ pub struct Rebuilt {
 
 /// `body` with face `face`'s surface refitted to degrees `degrees` on `spans` uniform spans
 /// each way over the surface's own box, kept when it is within `tol` of the surface at
-/// every parameter, certified ([`NurbsSurface::distance`]); the face's edges are the refit's
-/// iso curves on the box's sides, its vertices the refit's corners, and planar neighbours
-/// follow as [`move_face_cvs`] has them. The pin's `surface_cvs::rebuild`.
+/// every parameter, certified ([`NurbsSurface::distance`]): [`edit_faces`] of the one face
+/// (the pin's `surface_cvs::rebuild`, which the pin's `edit_faces` refits the same way). An
+/// edge to a neighbour is held where the refit's space holds the face's row along it (the
+/// edge does not move), else followed as [`move_face_cvs`] has it; a free edge is the refit's
+/// iso curve on its side.
 ///
 /// The surface is sampled at even steps of each parameter, four per control point of the
-/// refit each way plus one, and fitted by least squares through its boundary rows: each
-/// column of samples along u, then each row of the result along v
-/// ([`scx_nurbs_surface::fit::least_squares_on`], The NURBS Book §9.4.3), as the pin does.
+/// refit each way plus one, and fitted by least squares through its boundary rows
+/// ([`scx_nurbs_surface::rebuild::refit`], The NURBS Book §9.4.3), as the pin does.
 ///
-/// Departures from the pin, on purpose: the refit keeps the surface's box (the pin maps it
-/// onto `[0, 1]²`), so the face's pcurves stay exact and it stays on its body; a corner the
-/// refit leaves within the zone keeps its vertex, so a planar neighbour stays as it was; the
-/// pin's record limits (three to 4096 control points each way, the record's most degree) are
-/// not kept, only the sample count. A rational surface is refitted too (the pin refuses it for
-/// want of a bound): [`NurbsSurface::distance`] bounds a polynomial refit of a rational
-/// surface through their cross form, near the true gap (a quarter cylinder's cubic refit on
-/// four spans, off by about `8e-4` where sampled, is bounded by `1.6e-3`).
+/// Departures from the pin, on purpose: the refit keeps the surface's box (the pin's
+/// `rebuild` maps it onto `[0, 1]²`; its `edit_faces` keeps it), so the face's pcurves stay
+/// exact and it stays on its body; a corner the refit leaves within the zone keeps its
+/// vertex. A rational surface is refitted too (the pin refuses it for want of a bound):
+/// [`NurbsSurface::distance`] bounds a polynomial refit of a rational surface through their
+/// cross form, near the true gap (a quarter cylinder's cubic refit on four spans, off by about
+/// `8e-4` where sampled, is bounded by `1.6e-3`).
 ///
 /// # Errors
 ///
-/// As [`face_net`]; [`NetRefusal::Rebuild`] for degrees, spans or a tolerance it refuses;
-/// [`NetRefusal::PastTolerance`] with the bound when the refit is past `tol`; the
-/// [`NetUnsupported`] causes [`move_face_cvs`] gives for neighbours; [`LocalError::Stopped`].
+/// As [`edit_faces`].
 pub fn rebuild_face(
     body: &Brep,
     face: FaceId,
@@ -923,98 +989,22 @@ pub fn rebuild_face(
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Rebuilt, LocalError> {
-    if body.resolution() != cx.doc.resolution() {
-        return Err(LocalRefusal::OtherDocument.into());
-    }
-    cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let (net, form) = edit_net(body, face, cx)?;
-    let fit = refit(&net.surface, degrees, spans, tol)?;
-    cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let bound = fit.distance(&net.surface).map_err(NetEditError::Surface)?;
-    if bound.is_nan() || bound > tol {
-        return Err(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol }).into());
-    }
-    let steps = (fit.points().nrows() * fit.points().ncols()) as u64;
-    let done = splice(
-        body,
-        &[Edit {
-            face,
-            net,
-            moved: fit,
-            points: Vec::new(),
-            whole: true,
-            form,
-        }],
-        steps,
-        cx,
-    )?;
-    Ok(Rebuilt { done, bound })
-}
-
-/// [`rebuild_face`]'s fit of `s`: degrees `(p, q)`, `spans` uniform spans each way over its
-/// box, least squares through samples four per control point each way plus one.
-fn refit(
-    s: &NurbsSurface<3>,
-    (p, q): (usize, usize),
-    spans: (usize, usize),
-    tol: f64,
-) -> Result<NurbsSurface<3>, LocalError> {
-    let refused = || LocalError::from(LocalRefusal::Net(NetRefusal::Rebuild));
-    if p == 0 || q == 0 || spans.0 == 0 || spans.1 == 0 || !(tol.is_finite() && tol >= 0.0) {
-        return Err(refused());
-    }
-    let [[u0, u1], [v0, v1]] = domain_box(s);
-    let samples = |spans: usize, degree: usize| {
-        spans
-            .checked_add(degree)
-            .and_then(|c| c.checked_mul(4))
-            .and_then(|c| c.checked_add(1))
+    let asked = FaceRebuild {
+        face,
+        degree: [degrees.0, degrees.1],
+        spans: [spans.0, spans.1],
     };
-    let (su, sv) = (
-        samples(spans.0, p).ok_or_else(refused)?,
-        samples(spans.1, q).ok_or_else(refused)?,
-    );
-    if su.checked_mul(sv).is_none_or(|n| n > REBUILD_MAX_SAMPLES) {
-        return Err(refused());
-    }
-    let even = |a: f64, b: f64, n: usize| -> Vec<f64> {
-        let last = n - 1;
-        (0..n)
-            .map(|i| {
-                if i == last {
-                    b
-                } else {
-                    a + (b - a) * (i as f64 / last as f64)
-                }
-            })
-            .collect()
-    };
-    let uniform = |a: f64, b: f64, degree: usize, spans: usize| {
-        let mut k = vec![a; degree + 1];
-        k.extend((1..spans).map(|i| a + (b - a) * (i as f64 / spans as f64)));
-        k.extend(core::iter::repeat_n(b, degree + 1));
-        KnotVector::new(degree, k).map_err(|_| refused())
-    };
-    let (pu, pv) = (even(u0, u1, su), even(v0, v1, sv));
-    let (ku, kv) = (uniform(u0, u1, p, spans.0)?, uniform(v0, v1, q, spans.1)?);
-    let mut grid = Vec::with_capacity(su * sv);
-    for &u in &pu {
-        for &v in &pv {
-            let side = |t: f64, lo: f64| {
-                if t == lo {
-                    Approach::Above
-                } else {
-                    Approach::Below
-                }
-            };
-            grid.push(
-                s.point([u, v], [side(u, u0), side(v, v0)])
-                    .map_err(NetEditError::Surface)?,
-            );
-        }
-    }
-    let grid = Net::new(su, sv, grid).map_err(NetEditError::Surface)?;
-    least_squares_on(&grid, &ku, &kv, &pu, &pv).map_err(|_| refused())
+    let edited = edit_faces(body, &[asked], &EditLimits { tolerance: tol }, cx)?;
+    let bound = edited
+        .report
+        .faces
+        .first()
+        .map(|f| f.bound)
+        .ok_or(LocalDefect::Boundary)?;
+    Ok(Rebuilt {
+        done: edited.done,
+        bound,
+    })
 }
 
 /// One face's part of an edit: the face, its net before, its surface after and the points
@@ -1024,8 +1014,10 @@ struct Edit {
     net: FaceNet,
     moved: NurbsSurface<3>,
     points: Vec<Index>,
-    /// Every side and corner moved (a refit, whose net is not the old one's).
+    /// Every side and corner moved (a refit, whose net is not the old one's), but `kept`.
     whole: bool,
+    /// The sides whose rows a refit holds exactly ([`edit_faces`]): their edges stay.
+    kept: Vec<Boundary>,
     /// Where the face's net came from: an analytic face's exact form (PF2961) or a plane's
     /// Coons spline (PF2987) gives its uses new pcurves ([`Form`]).
     form: Form,
@@ -1035,7 +1027,8 @@ impl Edit {
     /// Whether the boundary row of `side` holds a moved point.
     fn changed(&self, side: Boundary) -> bool {
         let (rows, cols) = self.net.dims();
-        self.whole || self.points.iter().any(|&p| on_side(side, p, rows, cols))
+        !self.kept.contains(&side)
+            && (self.whole || self.points.iter().any(|&p| on_side(side, p, rows, cols)))
     }
 
     /// Whether the net point `c` of the moved surface moved.
@@ -1106,6 +1099,7 @@ fn follow_and_splice(
         moved,
         points: mine.into_keys().collect(),
         whole: false,
+        kept: Vec::new(),
         form,
     }];
     for (g, points) in moves {
@@ -1120,6 +1114,7 @@ fn follow_and_splice(
             moved,
             points: points.into_keys().collect(),
             whole: false,
+            kept: Vec::new(),
             form: Form::Own,
         });
     }
@@ -1609,6 +1604,8 @@ fn splice(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
 
     /// A 4 x 4 bicubic on `u` knots `u` and clamped `v` knots.
     fn bicubic(u: Vec<f64>) -> NurbsSurface<3> {
