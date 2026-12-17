@@ -48,7 +48,7 @@ use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
 use scx_curve::circle_gap::circle_on_arc;
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
@@ -3201,6 +3201,7 @@ fn holds_crossing(
     p: &Point,
     of: &[Of<'_>; 2],
     curve: &Curve,
+    span: Extent1d,
     t: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -3313,6 +3314,108 @@ fn holds_crossing(
                 if crate::points::piece_near(ec, (tp, s), band, &near, budget)
                     .map_err(|x| x.into_boolean(ed.id(), side))?
                 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    edge_point_holds_end(ops, p, of, curve, span, tol, budget, stop)
+}
+
+/// Whether `p`, a point of an edge `e` of one side in a face of the other and on nothing else
+/// there (no curve fixes it: the pin's face pair's single point), holds the curve's end on
+/// `e`: the pin's `crossing_region` with no crossing, whose reach along the edge is the
+/// capture distance (the edge crosses the face's surface at an angle nothing encloses), across
+/// it the tolerance `tol` and `e`'s stray from its tangent within that reach
+/// ([`Curve::stray_from_line`]; the capture ball where that is not enclosed). The curve's end
+/// is where it leaves its face bounded by `e` across `e` (the pin classifies the end onto the
+/// edge by the face's trims, and its point is the edge's): a place where the curve comes
+/// within `e`'s section tolerance of `e` ([`Curve::meetings`]), read at `e`'s point. Only a
+/// found meeting holds; one not found leaves the curve's place its own.
+///
+/// PF5238: a thread's edge grazing a cylinder (ladder/06-threads/023-external-1-2-npt#6)
+/// touches it at one parameter, and the section of the cylinder with the thread's flank meets
+/// the edge 2.1e-3 along it, 5.8e-5 from the touch; the pin makes one vertex of the two.
+///
+/// perf: only for a point cut obliquely past the ball whose other holds failed: one meeting
+/// search of the curve with each such edge of `p`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the point, the curve's faces, the curve and its span, the tolerance, the budget"
+)]
+fn edge_point_holds_end(
+    ops: Operands<'_>,
+    p: &Point,
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    span: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let zone = ops.a.resolution().zone().mm();
+    let limit = ops.capture();
+    for x in of {
+        let k = usize::from(x.side == Side::B);
+        let (Some(own_on), Some(other_on)) = (p.on.get(k), p.on.get(1 - k)) else {
+            continue;
+        };
+        let single = !other_on.is_empty()
+            && other_on.iter().all(|o| matches!(o, On::Face { .. }))
+            && !own_on.iter().any(|o| matches!(o, On::Vertex(_)));
+        if !single {
+            continue;
+        }
+        for o in own_on {
+            let On::Edge { edge, t: sp } = *o else {
+                continue;
+            };
+            let bounds = x
+                .face
+                .loops()
+                .any(|lp| lp.uses().any(|u| u.edge().id() == edge));
+            let Some(ed) = ops.of(x.side).edge(edge).filter(|_| bounds) else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: ec,
+                interval,
+            } = ed.shape()
+            else {
+                continue;
+            };
+            let fail = |e| curve_failed(e, edge, x.side);
+            let Some(along) = ec
+                .tangent_dir(sp, Approach::Above)
+                .map(scx_num::math::UnitVec3::as_vec)
+            else {
+                continue;
+            };
+            let stray = ec
+                .stray_from_line(sp, along, p.at, limit, stop)
+                .map_err(fail)?;
+            let own = recorded(ed.accuracy()).map_or(zone, |a| a.length().mm().max(zone));
+            let met = match curve.meetings(span, ec, *interval, 2.0 * own, budget, stop) {
+                Ok(m) => m,
+                Err(scx_curve::CurveError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
+                Err(scx_curve::CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                // A range or weight the search does not take: no end found.
+                Err(_) => continue,
+            };
+            for m in &met.meets {
+                let s = match *m {
+                    Meeting::Point { t, .. } => t[1],
+                    Meeting::Overlap { over, .. } => over[1].clamp_value(sp),
+                };
+                let w = ec.point(s) - p.at;
+                let a = w.dot(along);
+                let inside = match stray {
+                    Some(stray) => {
+                        a.abs() <= limit + tol && (w - along * a).length() <= tol + stray
+                    }
+                    None => w.length() <= limit + tol,
+                };
+                if inside {
                     return Ok(true);
                 }
             }
@@ -8044,7 +8147,7 @@ fn sections(
             && !opened
             && let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
             && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
-            && holds_crossing(ops, p, of, &c.curve, t, budget, stop)?
+            && holds_crossing(ops, p, of, &c.curve, c.span, t, budget, stop)?
         {
             oblique.push((t, i));
         }
