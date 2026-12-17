@@ -4545,3 +4545,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right; SolidCraft's test expectation changes, PF5298).
 - Evidence: SolidCraft-on-scx probe of the fixture (PF5298 hand-back); the closed form above.
 - Seen: pin 5f720d856c.
+
+### `boss-foot-past-a-leaning-rim-refused`
+
+**solidcore refuses some chamfers and rounds of a boss's foot that pass the rim of a cone wall leaning in over the top, or of a tapered hole, by little or by more than the boss leaves; scx builds every one at the integral.**
+
+- Input: the pin's `solidcore-ops/tests/blend_room.rs` `a_boss_foot_blend_past_a_leaning_walls_rim_is_trimmed_by_that_wall` (#32764): a truncated cone from radius 30 at z = 0 to 25 at z = 15 (leaning in), and a disc of radius 40 with a hole from radius 7 to 10 (widening); a boss of radius 17.5 at 6.5 from the cone's axis (8 at 19 from the hole's), 25 high, its foot 1 from the rim; the foot chamfered or rounded wider than 1, the boss along x and along y.
+- Truth: the pin test's integral over the height `u` of the circle about the boss's axis the blend's section reaches to, as far as it lies inside the cone continued (radius `rim + lean u`), less the boss's own; midpoints over `s`, `u = size s^2` (1e5 points).
+- solidcore (pin 8bab5bcad1, the same inputs): refuses "too large" (it builds at 0.99 / 0.999) the narrowing cone's chamfer of 1.2, round of 1.2 and 1.5, round of 2 along x, and every chamfer and round of 3.5, 4 and 5; the widening hole's round of 1.2 and 1.5, and of 2 along x. Every other case of 1.2 to 3 builds at the integral to 7e-13. The pin test skips the refused sizes (its `least` column).
+- scx: every case of 1.2 to 3 on all five parts, and 4 and 5 on the narrowing cone (where the cone continued reaches the boss under the blend's foot on it), builds Full clean within 1.9e-12 of the integral.
+- Row: none for the pin's refusals (scx right); PF4580 built the cone wall.
+- Evidence: scx-blend `tests/boss_past_leaning_rim.rs`; a pin probe of the same inputs.
+- Seen: pin 8bab5bcad1.
