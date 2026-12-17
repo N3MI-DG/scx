@@ -39,9 +39,9 @@
 //!   past the axis, or its crease short of it) is thinner than the resolution, recorded on
 //!   the body ([`Brep::removed`](scx_brep::Brep::removed)) and warned of
 //!   ([`SweepFaces::warnings`]), as on every route that turns a vertex in place (PF3345).
-//!   A bend with a cap at one end and a wall at the other ([`Cap::End`], PF3340) keeps the
-//!   pin's band only where the vertex's turn moves it less than the zone, else the zone
-//!   ([`band`]); its vertex is where the cap's plane meets the wall's line, or, nearer a
+//!   A bend with a cap at one end and a wall at the other ([`Cap::End`], PF3340) turns it
+//!   in place wherever the vertex's turn moves it less than the zone, and within the zone
+//!   ([`band`], one law, PF5163); its vertex is where the cap's plane meets the wall's line, or, nearer a
 //!   quarter turn where they meet far off or never, between the two (`turns`, PF3822). A
 //!   bend between walls ([`Cap::Walls`], PF3371) keeps the pin's band only where the
 //!   vertex's move to the walls' meeting stays under the zone.
@@ -2585,8 +2585,13 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Ca
 /// place collapses. Within the zone of the axis that step is under the resolution. Beyond
 /// it, the step stands at most the chord of the vertex's turn `theta` off the body turning
 /// it in place builds (`e sin theta <= 2 e sin(theta / 2)`, the turned places' spread): the
-/// band is the pin's only as far as that chord stays under the zone,
-/// `zone / (2 sin(min(theta, pi) / 2))`, and never below the zone.
+/// band is as far as that chord stays under the zone, `zone / (2 sin(min(theta, pi) / 2))`,
+/// and never below the zone (one law over every turn, PF5163: the pin's band for the radius
+/// no longer caps it). That reach is also where the true route's own geometry goes under
+/// the resolution (the side past the axis turning less than the zone, the inner wall's edge
+/// shorter than it), so a vertex inside it that the pin's band left out was refused
+/// (`Turn`, `ShortPiece`; 0.2 rad at radius 2, 2e-5 to 4.5e-5 either side, where the pin
+/// refuses too) and is now turned in place, recorded and warned.
 ///
 /// A bend with walls at both ends ([`Cap::Walls`], PF3371: a stretch either side, or a
 /// closed path's neighbouring runs): the vertex turning in place stands where the walls'
@@ -2657,10 +2662,17 @@ pub(super) fn band(radius: f64, zone: f64, cap: Cap, angle: f64) -> Band {
         Cap::Lone { .. } => both(zone),
         Cap::End { turn } => {
             let chord = 2.0 * fmath::sin(0.5 * turn.min(PI));
-            // no turn (chord 0, or NaN) keeps the pin's band
-            both(zone.max(pin.min(zone / chord)))
+            // PF5163, one law: the vertex turns in place where the step it collapses is under
+            // the zone (no turn, chord 0 or NaN, collapses nothing: the zone)
+            both(zone.max(finite(zone / chord)))
         }
     }
+}
+
+/// `x` where it is finite, else 0: a reach over no turn (`zone / 0`, or NaN) bounds nothing
+/// and gives way to the zone in [`band`].
+fn finite(x: f64) -> f64 {
+    if x.is_finite() { x } else { 0.0 }
 }
 
 /// The corner band about an arc piece's axis ([`band`]), on each side of it: a profile

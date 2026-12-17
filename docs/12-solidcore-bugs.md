@@ -4545,3 +4545,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right; SolidCraft's test expectation changes, PF5298).
 - Evidence: SolidCraft-on-scx probe of the fixture (PF5298 hand-back); the closed form above.
 - Seen: pin 5f720d856c.
+
+### `capped-bend-near-axis-small-turn-refused`
+
+**solidcore refuses the sweep of a square whose side runs within about 2.5 zones of a bend's axis when the bend turns little and is capped at one end; scx builds it, the vertex turned in place, recorded and warned.**
+
+- Input: a 6 x 6 square reaching `e` past the axis (or short of it, `e < 0`) of a bend of radius 2 turning 0.2 rad about +y, capped at one end, a stretch of 10 at the other, either order (scx's `capped_square`, `a_bend_capped_at_one_end_turns_in_place_wherever_the_step_is_under_the_zone`, row `PF5163`).
+- Truth: `3 theta ((6 - e)^2 - max(-e, 0)^2) + 360`. Turning the vertex in place collapses a step at most `|e| 2 sin(theta / 2)` thin, under the zone for `|e|` up to 5.0e-5; the true route's own geometry there (the side past the axis turning, or the inner wall's edge) is under the resolution too.
+- solidcore (pin 8bab5bcad1): refuses `e` 1.2e-5 to 6e-5 past ("SMLib's result is not a closed solid") and -1.2e-5 to -4.5e-5 short (status 1006); builds -6e-5 at 381.600432, the truth.
+- scx: from `e` 2e-5 to 4.5e-5 either side the vertex turns in place, the step recorded (`Removal::Collapsed`) and warned, Full and testkit clean, the volume within the record's bound of the truth (before PF5163 scx refused them too: the pin's corner band for the radius capped the reach). From 6e-5 on, either side, the true route builds the truth with nothing removed.
+- Row: none (scx right).
+- Evidence: pin probe (split-check-1, PF5163 hand-back); the closed form above.
+- Seen: pin 8bab5bcad1.
