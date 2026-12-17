@@ -63,6 +63,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::imprint::Imprint;
+use crate::plane_strip::plane_strip_class;
 
 #[cfg(test)]
 mod tests;
@@ -323,6 +324,23 @@ fn classify_pieces(
     for &(root, c) in &welded {
         put(&mut answer, &owner, &mut set, root, c)?;
     }
+    // PF5222: each plane strip along a plane of the other operand takes the class of the
+    // material just past it (the pin's `plane_strip_witness`, read at every face before the
+    // radial sector): the sections' sides beside it read past the strip, within the
+    // tolerance of both planes. A piece whose witness is not proved is seeded as any other.
+    // perf: a plane piece's vertices read against each plane of the other operand that
+    // crosses its plane on the same side; other pieces return at their surface.
+    let mut witnessed = BTreeSet::new();
+    for (&p, &(side, _)) in &owner {
+        if on.contains_key(&p) {
+            continue;
+        }
+        stop.check()?;
+        if let Some(c) = plane_strip_class(ops, m, side, p, read, budget, stop)? {
+            put(&mut answer, &owner, &mut set, p, c)?;
+            witnessed.insert(set.root(p));
+        }
+    }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
@@ -344,7 +362,11 @@ fn classify_pieces(
             };
             let mine_fins: Vec<_> = fins
                 .iter()
-                .filter(|f| side_of(f.face) == Some(side) && !on.contains_key(&f.face))
+                .filter(|f| {
+                    side_of(f.face) == Some(side)
+                        && !on.contains_key(&f.face)
+                        && !witnessed.contains(&set.root(f.face))
+                })
                 .collect();
             if mine_fins.is_empty() {
                 continue;
@@ -399,6 +421,11 @@ fn classify_pieces(
         // sure of a side: their class is the weld's, put before every seed, so a section's
         // seed that disagrees is already a defect of the seeds ([`put`]).
         if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
+            continue;
+        }
+        // A strip's witness is its proof: the strip lies within the tolerance of the other
+        // operand's plane, where a point on its edges is sure of no side (PF5222).
+        if witnessed.contains(&set.root(root)) {
             continue;
         }
         if matches!(seed, Class::On { .. }) {
@@ -1766,7 +1793,9 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// The pieces of `a` and of `b` that are one strip, each pair with whether the operands'
 /// materials lie on one side of it: both bounded by the same edges, and every point of one
 /// within coincidence of the other's surface ([`strip_gap`]); and the indices in
-/// [`FaceFace::lying`] of the lying pieces that bound one.
+/// [`FaceFace::lying`] of the lying pieces that bound one. Two plane pieces whose bodies run
+/// on into each other past them (outward normals agreeing) are two places, each classified
+/// by its witness ([`crate::plane_strip`], PF5222).
 ///
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
 /// either side of the crossing. Where an edge of an operand lies in that while, it and the
@@ -1841,9 +1870,22 @@ fn strips(
                 let Some((gap, with)) = gap else {
                     continue;
                 };
+                let flat = matches!(
+                    (sa.surface(), sb.surface()),
+                    (Surface::Plane(_), Surface::Plane(_))
+                );
                 if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
                     let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
-                    out.insert((pa, pb, with == (backs[0] == backs[1])));
+                    let same = with == (backs[0] == backs[1]);
+                    // PF5222: two planes bounding their bodies on one side (outward normals
+                    // agreeing) cross with each body running on into the other past the
+                    // strip; the wedge between the two strips is one operand's material, so
+                    // they are not one place: each takes its witness's class
+                    // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
+                    if same && flat {
+                        continue;
+                    }
+                    out.insert((pa, pb, same));
                     bounding.insert(i);
                 }
             }

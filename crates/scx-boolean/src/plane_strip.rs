@@ -1,0 +1,297 @@
+// Written for solidcorex. Apache-2.0.
+//! A plane crossing a plane of the other operand at an angle, on one side of the crossing
+//! within the intersection tolerance of it up to an edge of its own (PF5222: the pin's
+//! `wall_strips::plane_strip_witness` and `outward_plane`, #32349 and its #32502 review).
+//!
+//! A block's side drafted until its top edge stops `g` inside a box's wall crosses the wall
+//! `g / sin θ` below that edge, and between the crossing and the edge the side lies within `g`
+//! of the wall, the wall within `g` of the side. Each body runs on into the other past the
+//! strip (the faces bound their bodies on the same side), so the thin wedge between the two
+//! strips is real material of one operand and not of the other: it belongs to the cut's
+//! leftover nowhere, to the union, and to the intersection nowhere either (the side's strip
+//! bounds it). Read as one place ([`crate::classify`]'s strips), one copy stood for both and
+//! the wedge, `g` thick, went with it unnamed: the union lost it and the intersection kept
+//! it (`a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside`, k 0.01). So the
+//! two strips are not one place; each takes the class of the material just past it on its own
+//! side, a hundred intersection tolerances off a point of the strip: a cut then drops both
+//! and ends the walls at the crossing, a union keeps the wall's strip and an intersection the
+//! side's, as the pin builds them.
+//!
+//! **The proof**, as the pin reads it. The distance to a plane is affine, so a plane face whose
+//! edges are lines lies between its vertices' distances from the other plane: where every
+//! vertex lies within the intersection tolerance of it, all on one side past the rounding
+//! (none on the other past the contact tolerance), and some edge of the face lies on it to
+//! the contact tolerance (the crossing), the whole face does. Its vertices' feet must fall
+//! within the other face's box, so that face is the one the strip lies along. The planes must
+//! cross: two whose gap changes by no more than the intersection tolerance across both faces'
+//! box (the sine of their angle times its diagonal) part nowhere either face reaches, the
+//! coincident case. And the faces must bound their bodies on the same side (outward normals
+//! within a quarter turn); two facing each other are bodies touching along a sliver, which
+//! stays a contact (the one-place strip of [`crate::classify`]).
+//!
+//! **The witness.** The crossing's middle stepped across it, in the face's plane, half the way
+//! to the nearest other edge that line meets: a point of the face whatever its outline (the
+//! vertices' mean of a U-shaped strip, notched where the other operand's wall is notched,
+//! lies over the notch, where the other operand has no material: #32502's review). The point
+//! must lie in the piece and its foot in the other face, against their loops, or the piece is
+//! classified as before.
+//!
+//! Deviations from the pin: the piece's own draft face is read (the pin reads the operand's
+//! face after imprinting, the same face); the tolerances are the document's zone (the pin's
+//! contact tolerance) and twice it (its intersection tolerance), each widened by the
+//! coordinates' rounding as [`crate::classify`]'s flat strips read it (the pin's
+//! `within_contact_tol`).
+
+use scx_bodyq::PointClass;
+use scx_brep::{EdgeShape, FaceId, UvSide};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::classify::{Class, Reading, bodyq, class_of, material_back};
+use crate::error::BooleanError;
+use crate::geom::{Operands, Side, face_foot};
+use crate::imprint::Imprint;
+
+/// The length of the cross product of two unit normals within which the planes are parallel
+/// (the pin's `PARALLEL`).
+const PARALLEL: f64 = 1.0e-9;
+
+/// How far off the strip the witness lies, in intersection tolerances (the pin's
+/// `WITNESS_STEP`).
+const WITNESS_STEP: f64 = 100.0;
+
+/// Where the draft face `f` of `side` is a plane strip along a plane face of the other
+/// operand (the module's proof): the class `f` takes, that of the other operand's material at
+/// the witness point; `None` where it is not proved to be one, or the point query does not
+/// place the witness in a region.
+///
+/// # Errors
+///
+/// Those of the feet and the point query.
+// perf: a surface-kind check per face of the other operand for each plane piece read; the
+// vertices' offsets only against the planes that cross the piece's at an angle.
+pub(crate) fn plane_strip_class(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+    read: Reading<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Class>, BooleanError> {
+    let Some(q) = witness(ops, m, side, f, budget, stop)? else {
+        return Ok(None);
+    };
+    let other = ops.of(side.other());
+    let pc = read
+        .class(other, q, budget, stop)
+        .map_err(|e| bodyq(e, side, f))?;
+    // a witness on the other operand is no reading: the caller goes on
+    Ok(match pc {
+        PointClass::In(r) => Some(class_of(other, r)),
+        _ => None,
+    })
+}
+
+/// The unit normal of the plane face `g` of `side`'s operand pointing out of its material
+/// (the pin's `outward_plane`), with a point of the plane; `None` for a face on another
+/// surface.
+fn outward(
+    ops: Operands<'_>,
+    side: Side,
+    g: FaceId,
+) -> Result<Option<(Point3, Vec3)>, BooleanError> {
+    let Some(face) = ops.of(side).face(g) else {
+        return Ok(None);
+    };
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(None);
+    };
+    // the material behind the face: its surface normal points out of it
+    let sense = if material_back(ops.of(side), g)? {
+        1.0
+    } else {
+        -1.0
+    };
+    Ok(Some((
+        plane.frame().origin(),
+        plane.frame().z().as_vec() * sense,
+    )))
+}
+
+/// The witness point of the module's proof for the draft face `f` of `side`; `None` where
+/// the proof does not hold.
+#[allow(clippy::too_many_lines)] // the pin's one proof, read in its order
+fn witness(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BooleanError> {
+    let Some(&(_, mine)) = m
+        .pieces
+        .iter()
+        .find_map(|(k, ps)| (k.0 == side && ps.contains(&f)).then_some(k))
+    else {
+        return Ok(None);
+    };
+    let Some((_, own)) = outward(ops, side, mine)? else {
+        return Ok(None);
+    };
+    let Some(face) = m.draft.face(f) else {
+        return Ok(None);
+    };
+    // the piece's line edges' ends: every edge a line, so the piece lies within the hull of
+    // its vertices
+    let mut lines: Vec<(Point3, Point3)> = Vec::new();
+    for u in face.uses() {
+        let (Some(e), Some(s), Some(z)) = (u.edge(), u.start(), u.end()) else {
+            return Ok(None);
+        };
+        if !matches!(
+            e.shape(),
+            Some(EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            })
+        ) {
+            return Ok(None);
+        }
+        lines.push((s.point(), z.point()));
+    }
+    if lines.len() < 3 {
+        return Ok(None);
+    }
+    let vertices: Vec<Point3> = lines.iter().flat_map(|&(s, z)| [s, z]).collect();
+    let zone = ops.a.resolution().zone().mm();
+    // the pin's `contact_tol_3d` and `xsect_tol_3d` at normal size
+    let (contact, reach) = (zone, 2.0 * zone);
+    let Some(own_box) = lines
+        .iter()
+        .filter_map(|&(s, z)| Extent3d::spanning(s, z))
+        .reduce(Extent3d::union)
+    else {
+        return Ok(None);
+    };
+    let other = side.other();
+    for g in ops.of(other).faces() {
+        let g = g.id();
+        let Some((origin, normal)) = outward(ops, other, g)? else {
+            continue;
+        };
+        // the planes cross, and the two faces bound their bodies on the same side: each body
+        // runs on into the other past the strip; two faces facing each other touch along a
+        // sliver, which stays a contact
+        if own.cross(normal).length() <= PARALLEL || own.dot(normal) <= 0.0 {
+            continue;
+        }
+        let Some(gb) = ops.of(other).face(g) else {
+            continue;
+        };
+        let Some(bounds) = gb.bounding_box() else {
+            continue;
+        };
+        // the planes part across the two faces by more than the intersection tolerance
+        let gap = own.cross(normal).length() * bounds.union(own_box).size().length();
+        // (a NaN gap is not proved to part)
+        if gap.is_nan() || gap <= reach {
+            continue;
+        }
+        let rounding = |p: &Point3| gamma(16) * (p.to_vec().length() + origin.to_vec().length());
+        let offset = |p: &Point3| (*p - origin).dot(normal);
+        let within = |p: &Point3, tol: f64| offset(p).abs() <= tol + rounding(p);
+        // every vertex within the intersection tolerance of the plane
+        if !vertices.iter().all(|p| within(p, reach)) {
+            continue;
+        }
+        // an edge on the plane: the crossing (the longest, where the piece has more)
+        let Some((crossing, &(start, end))) = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, (s, z))| within(s, contact) && within(z, contact))
+            .max_by(|(_, a), (_, b)| a.0.distance(a.1).total_cmp(&b.0.distance(b.1)))
+        else {
+            continue;
+        };
+        // one side: the farthest vertex past the rounding, none on the other side past the
+        // contact tolerance
+        let Some(far) = vertices
+            .iter()
+            .max_by(|p, q| offset(p).abs().total_cmp(&offset(q).abs()))
+        else {
+            continue;
+        };
+        let far_offset = offset(far);
+        if far_offset.abs() <= rounding(far)
+            || vertices
+                .iter()
+                .any(|p| offset(p) * far_offset < 0.0 && !within(p, contact))
+        {
+            continue;
+        }
+        // the strip lies along `g`: every vertex's foot within `g`'s box
+        if !vertices
+            .iter()
+            .all(|p| bounds.contains_point(*p - normal * offset(p), reach))
+        {
+            continue;
+        }
+        // the witness: from the crossing's middle, across it in the piece's plane towards
+        // the strip, half the way to the nearest other edge that line meets
+        let sign = if far_offset > 0.0 { 1.0 } else { -1.0 };
+        let along = end - start;
+        let length = along.length();
+        let across = normal - own * normal.dot(own);
+        let across = across - along * (across.dot(along) / (length * length));
+        let width = across.length();
+        // (a NaN is no direction)
+        if !(length > 0.0 && width > 0.0) {
+            continue;
+        }
+        let (along, across) = (along / length, across * (sign / width));
+        let middle = start + (end - start) * 0.5;
+        let mut depth = f64::INFINITY;
+        for (i, &(s, z)) in lines.iter().enumerate() {
+            let (xs, xz) = ((s - middle).dot(along), (z - middle).dot(along));
+            if i == crossing || (xs <= 0.0) == (xz <= 0.0) {
+                continue;
+            }
+            let (ys, yz) = ((s - middle).dot(across), (z - middle).dot(across));
+            let y = ys + (yz - ys) * xs / (xs - xz);
+            if y > 0.0 {
+                depth = depth.min(y);
+            }
+        }
+        if !depth.is_finite() {
+            continue;
+        }
+        let inside = middle + across * (0.5 * depth);
+        // the point lies in the piece and its foot in `g` (against their loops), or the piece
+        // is classified as before
+        let in_piece = match face.surface() {
+            Surface::Plane(plane) => {
+                let d = inside - plane.frame().origin();
+                let uv = Point2::new(d.dot(*plane.frame().x()), d.dot(*plane.frame().y()));
+                face.contains_uv(uv) == Some(UvSide::Inside)
+            }
+            _ => false,
+        };
+        if !in_piece {
+            continue;
+        }
+        stop.check()?;
+        let foot = face_foot(gb, other, inside - normal * offset(&inside), budget, stop)?;
+        if foot.side != Some(UvSide::Inside) {
+            continue;
+        }
+        return Ok(Some(inside + normal * (sign * WITNESS_STEP * reach)));
+    }
+    Ok(None)
+}
