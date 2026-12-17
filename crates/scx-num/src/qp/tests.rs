@@ -6,7 +6,7 @@
 
 use std::sync::Mutex;
 
-use super::{DenseRows, QpOutcome, QpRows, Solve, dual_qp, violation};
+use super::{DenseRows, LANES, QpOutcome, QpRows, Solve, dual_qp, scan, violation};
 use crate::matrix::Matrix;
 
 /// Every other slot holds no row, so slots and dense rows differ.
@@ -238,4 +238,42 @@ fn mismatched_dimensions_are_refused() {
         Err(super::QpError::Dimensions)
     );
     assert!(DenseRows::new(&cm, &[]).is_none());
+}
+
+/// The scan of four rows side by side gives each row's [`violation`] to the bit, on full
+/// blocks of four and on a last block of fewer (the pin's `scan_rows` against `violation`):
+/// rows of mixed signs and magnitudes, so their sums round.
+#[test]
+fn the_four_row_scan_is_each_rows_violation_to_the_bit() {
+    let n = 7;
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        // in [-1, 1) times a power of ten from 1e-3 to 1e3
+        let unit = (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0;
+        unit * [1e-3, 1e-2, 1e-1, 1.0, 1e1, 1e2, 1e3][(seed % 7) as usize]
+    };
+    let m = 11;
+    let cm: Vec<f64> = (0..m * n).map(|_| next()).collect();
+    let b: Vec<f64> = (0..m).map(|_| next()).collect();
+    let y: Vec<f64> = (0..n).map(|_| next()).collect();
+    let mut i = 0;
+    while i < m {
+        let lanes = LANES.min(m - i);
+        let values = scan(&cm, &b, &y, i, lanes, n).unwrap();
+        for (j, v) in values.iter().take(lanes).enumerate() {
+            let row = &cm[(i + j) * n..(i + j + 1) * n];
+            assert_eq!(
+                v.to_bits(),
+                violation(row, b[i + j], &y).to_bits(),
+                "row {}",
+                i + j
+            );
+        }
+        i += lanes;
+    }
+    // a block of four read past the table's end is the solver's fault, not a panic
+    assert!(scan(&cm, &b, &y, m - 2, LANES, n).is_err());
 }
