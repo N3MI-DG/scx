@@ -356,6 +356,16 @@ impl Taper {
         }
     }
 
+    /// Whether the section changes along the edge. A smooth section's net of one size (a G2
+    /// round between planes, [`section`]) does not: its every section is the start's, as a
+    /// circular round's is, so its ends are cut as that round's are (row PF5189).
+    fn varies(&self) -> bool {
+        match *self {
+            Self::Cone { .. } => true,
+            Self::Net { law, .. } => law.varies(),
+        }
+    }
+
     /// The most the section is scaled over the edge: a bound for a net's (its largest
     /// Bernstein value bounds the law).
     fn most(&self) -> f64 {
@@ -1276,7 +1286,10 @@ fn cut_rounds(
     }
     // a law's round is taken alone and away (row `PF1092`): its region is not compared with
     // another's, mitred, or added
-    if rounds.iter().any(|r| r.taper.is_some()) && (rounds.len() > 1 || fill) {
+    // (a net of one size is added as a circular round's region is, row PF5189)
+    if rounds.iter().any(|r| r.taper.is_some()) && rounds.len() > 1
+        || fill && rounds.iter().any(|r| r.taper.is_some_and(|t| t.varies()))
+    {
         return Err(refuse(RollWhy::Section));
     }
     // entered by [`meet`]'s test, the regions are taken away in the body's order of their
@@ -3424,7 +3437,15 @@ fn end_cut(
                 });
             // a run-out's cap on the end face's plane holds any section; a rail run on into
             // the end face, or a curved end face, compares sections of one size
-            if law && (into || p.is_none()) {
+            // A concave chain's net of one size ends on a curved end face as a circular
+            // round does, its region added under that face (row PF5189); a convex one's is
+            // not built there yet
+            let concave = plan
+                .chains()
+                .get(r.chain)
+                .is_some_and(|c| c.bend() == Bend::Concave);
+            let one_size = concave && !r.taper.is_some_and(|t| t.varies());
+            if law && (into || (p.is_none() && !one_size)) {
                 return Err(RollWhy::Section);
             }
             // a chamfer wider than its end face runs on across it and is capped where that face
@@ -3729,7 +3750,7 @@ fn end_wall(
     other: Option<FaceId>,
 ) -> Option<Cut> {
     let s = body.face(g).map(scx_brep::Face::surface)?;
-    if r.turned.is_some() || r.taper.is_some() {
+    if r.turned.is_some() || r.taper.is_some_and(|t| t.varies()) {
         return None;
     }
     let (d, [fa, fb], _) = at_end(r, v);
@@ -5918,6 +5939,44 @@ fn with_gaps(
     Ok(Ok(slab))
 }
 
+/// `w`, the region of `r` between `cuts`, ended on each curved end face ([`end_wall`]): less
+/// the solid its surface bounds, or kept inside it, made as long as the region along its axis.
+fn end_walls(
+    r: &Round,
+    cuts: &[Cut; 2],
+    mut w: Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Check<Brep>, CreaseError> {
+    for (c, (far, v)) in cuts.iter().zip(cuts.iter().rev().zip(r.ends)) {
+        let Some(e) = c.end_wall.filter(|e| e.foot().is_none()) else {
+            continue;
+        };
+        if !e.holds(far.at, far.normal) {
+            return Ok(Err(RollWhy::Crowded { vertex: v }));
+        }
+        let Some(b) = w.bounding_box() else {
+            return Ok(Err(RollWhy::Section));
+        };
+        let made = if e.is_capped() {
+            e.solid.hull_made(cx)
+        } else {
+            e.solid.made(&b, cx)
+        };
+        let Some(solid) = made.map_err(CreaseError::Make)? else {
+            return Ok(Err(RollWhy::Section));
+        };
+        let op = if e.inside {
+            BooleanOp::Intersect
+        } else {
+            BooleanOp::Subtract
+        };
+        w = boolean(&w, &solid, op, cx)
+            .map_err(CreaseError::Boolean)?
+            .body;
+    }
+    Ok(Ok(w))
+}
+
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
 fn region(
     r: &Round,
@@ -5934,7 +5993,7 @@ fn region(
             let Some(blend) = &r.blend else {
                 return Ok(Err(RollWhy::NotExact));
             };
-            return crate::crease_net::net_region(
+            let (w, round) = match crate::crease_net::net_region(
                 &crate::crease_net::NetRound {
                     start: r.start,
                     dir: r.dir,
@@ -5946,7 +6005,25 @@ fn region(
                 [(cuts[0].at, cuts[0].normal), (cuts[1].at, cuts[1].normal)],
                 budget,
                 cx,
-            );
+            )? {
+                Ok(made) => made,
+                Err(why) => return Ok(Err(why)),
+            };
+            if cuts.iter().all(|c| c.end_wall.is_none()) {
+                return Ok(Ok((w, round)));
+            }
+            // a net of one size on a curved end face (row PF5189): its round is the region's
+            // one procedural face, as [`crate::crease_net::net_region`] finds it
+            let w = match end_walls(r, cuts, w, cx)? {
+                Ok(w) => w,
+                Err(why) => return Ok(Err(why)),
+            };
+            let round = w
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Procedural(_)))
+                .map(scx_brep::Face::id)
+                .ok_or(CreaseError::NoRound)?;
+            return Ok(Ok((w, round)));
         }
         None => {}
     }
@@ -6078,35 +6155,11 @@ fn region(
     let mut w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
         .map_err(CreaseError::Boolean)?
         .body;
-    // an end on a curved end face ([`end_wall`]): less the solid its surface bounds, or kept
-    // inside it, made as long as the region along its axis
-    for (c, (far, v)) in cuts.iter().zip(cuts.iter().rev().zip(r.ends)) {
-        let Some(e) = c.end_wall.filter(|e| e.foot().is_none()) else {
-            continue;
-        };
-        if !e.holds(far.at, far.normal) {
-            return Ok(Err(RollWhy::Crowded { vertex: v }));
-        }
-        let Some(b) = w.bounding_box() else {
-            return Ok(Err(RollWhy::Section));
-        };
-        let made = if e.is_capped() {
-            e.solid.hull_made(cx)
-        } else {
-            e.solid.made(&b, cx)
-        };
-        let Some(solid) = made.map_err(CreaseError::Make)? else {
-            return Ok(Err(RollWhy::Section));
-        };
-        let op = if e.inside {
-            BooleanOp::Intersect
-        } else {
-            BooleanOp::Subtract
-        };
-        w = boolean(&w, &solid, op, cx)
-            .map_err(CreaseError::Boolean)?
-            .body;
-    }
+    // an end on a curved end face ([`end_wall`])
+    w = match end_walls(r, cuts, w, cx)? {
+        Ok(w) => w,
+        Err(why) => return Ok(Err(why)),
+    };
     // a wall's real foot carried down through the chain (row PF4003)
     if let Some(p) = foot {
         w = less_foot(w, p, cx)?;
