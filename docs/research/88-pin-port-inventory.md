@@ -135308,3 +135308,11 @@ Tests: scx-blend `apex_round_under_two_faces` (3 tests, minimal bodies from plai
 - solidcore bugs: `apex-round-past-round-tangent-refused-too-large`.
 - Open: the chamfer d 1.5 at the triangle's apex is refused `Concave` (a lip: the crease region runs on to a plane end at z 10 over R1's cylinder); the pin refuses it as too large (fit 1.01975). Beyond the pin.
 
+
+## PF5189 slice 1 as built (12-17, area-acute-overflow-1): a concave chamfer's end past an earlier round's tangent line
+
+- Case (SolidCraft user design `sharp_corner_in_fillet`, plain values): block 30 x 40 x 10, top back edge rounded r6 (G1), triangular hole (9, 5) (21, 5) (15, 35); the hole's apex edge chamfered d past 1 / cos h = 1.0197 (h = atan 0.2), where its feet reach back past R1's tangent line y 34 onto the flat top. Beyond the pin (pin refuses `TooLarge { size: 1.01975, EndOverflowsSideEdge }`, docs/12 `apex-round-past-round-tangent-refused-too-large`).
+- Cause: `crease::end_cut` took the narrow-end cap (row PF2702, `narrow_end::run_out`, written for a convex chain's end) for this concave chamfer: the cap lay on the flat top's plane z 10 at the end face's far vertex, so the added region stood above R1's cylinder past y 34 and the `lip` check refused it ("the chain is concave").
+- Fix: the narrow-end cap is taken for convex chains only (its module's stated domain); a concave chain's chamfer ends as its round does (`curved_cap` -> `fill_cap` -> PF5188's `slab_cap`): kept under the flat top before y 34 and the cylinder past it. No new constant, no retry, one rule for every corner angle (the pocket's 90-degree chamfer takes the same route and keeps the pin's +11.2151218559).
+- Tests: `scx-blend` `acute_apex_overflow` (triangle d 1, 1.2, 1.5, 2 and the pocket's d 1.5, closed forms to 1e-6, Full clean, the flat top reached).
+- Not built here: G2 R2 at the apex (a concave net fill: a one-size net's end on the curved end face reaches the union with the body, which stops "NURBS geometry is not intersected yet (imprint)" where the net's rim lies on the body's top faces; side branch acute-overflow-g2-side) and G2 R1 itself (row PF5187).

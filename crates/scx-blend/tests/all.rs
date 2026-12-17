@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod acute_apex_overflow;
 mod acute_mitre_seam;
 mod apex_end_chamfer;
 mod apex_round_past_rim;
