@@ -23,8 +23,8 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
 use scx_curve::Curve;
 use scx_make::loft::{
-    Loft, LoftEnd, LoftFaces, OpenSection, RunSection, Section, SpaceEnds, SpaceSkin, loft,
-    loft_open, loft_rails, loft_rails_space, loft_sheet, loft_to_point, open_space_curves,
+    Loft, LoftEnd, LoftFaces, OpenSection, RunSection, Section, SectionPoint, SpaceEnds, SpaceSkin,
+    loft, loft_open, loft_rails, loft_rails_space, loft_sheet, loft_to_point, open_space_curves,
     section_runs,
 };
 use scx_make::{Made, PatchSide, RailFit};
@@ -999,4 +999,36 @@ fn a_sheet_through_one_spline_a_section_follows_two_rails_on_its_runs() {
         }
     }
     assert!(knot_crease(&m.body, &[face]) < 1e-3);
+}
+
+/// A connector inside a side of two squares drawn each side apart, the top one turned so the
+/// sides are skew: the connector's cut of each side ends the walls there, and the two walls
+/// either side meet tangent along it, as the side is one straight line in each section (the
+/// pin's `smooth_joints` matches this joint too). Left unmatched, with each section's pieces
+/// kept on their own parameter, the walls meet at up to 13 degrees. The corners stay creased.
+#[test]
+fn walls_either_side_of_a_connector_inside_skew_sides_meet_tangent() {
+    let turned = |h: f64, by: f64| {
+        let (c, s) = (fmath::cos(by), fmath::sin(by));
+        let turn = |[x, y]: Q| [c * x - s * y, s * x + c * y];
+        polygon(&[[h, -h], [h, h], [-h, h], [-h, -h]].map(turn))
+    };
+    let apart = |z: f64, segments: Vec<Segment>| plain(z, segments).with_joins(vec![false; 4]);
+    let given = [
+        apart(0.0, turned(50.0, 0.0)),
+        apart(40.0, turned(30.0, 0.5)),
+    ];
+    let on = |segment, fraction| SectionPoint { segment, fraction };
+    let how = Loft::new().with_connectors(vec![vec![on(0, 0.3), on(0, 0.6)]]);
+    let m = loft(&given, &how, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    clean(&m.body);
+    assert_eq!(m.faces.walls.len(), 5);
+    // Per edge between walls, the largest angle up it (degrees).
+    let worst: Vec<f64> = creases(&m.body, &m.faces.walls)
+        .chunks(21)
+        .map(|c| c.iter().map(|x| x.1).fold(0.0, f64::max))
+        .collect();
+    // The joint's matching is exact reparametrisation: what is left is rounding.
+    assert_eq!(worst.iter().filter(|&&a| a < 1e-9).count(), 1, "{worst:?}");
+    assert_eq!(worst.iter().filter(|&&a| a > 45.0).count(), 4, "{worst:?}");
 }
