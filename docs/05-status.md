@@ -972,6 +972,13 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-ssi/src/general/march.rs (march)`
 - Cases: none
 
+### `ChamferAlong`
+
+- Proof owed: an enclosure of the section's length over a box of feet and spine parameters (the section's arc as a certified integral, or a closed form per surface class), tier L.
+- Pin method: none (no pin twin)
+- Sites: 1: `scx-blend/src/trace.rs (run)`
+- Cases: none
+
 ## Deferred proofs and sample sites (research 99, 105)
 
 Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.

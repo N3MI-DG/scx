@@ -286,24 +286,25 @@ fn a_chamfer_round_a_creased_island_runs_on_as_round_a_tangent_one() {
 }
 
 /// The chamfer of 0.3 round the floor loop held from the edge (rows `PF4992`, `PF5145`, ruling
-/// D50 b: the floor, the rod of radius [`FLOOR`], bends in the section, so each foot is the
-/// straight distance asked from the loop's point in the plane square to it), derived
+/// D50 b, ruling D59: the floor, the rod of radius [`FLOOR`], bends in the section, so each
+/// foot is the distance asked along its face's section from the loop's point in the plane
+/// square to it), derived
 /// independently of scx: the sections in the loop's normal planes (the region between the
 /// rod's and the wall's section curves, read from their closed forms, and the chord between
 /// the feet) swept along the loop (the area less the loop's curvature against the section's
 /// first moment), Gauss-Legendre over each of the profile's eight pieces, plus at each fold
 /// the mitre's wedge (twice the half fold's tangent against the section's first moment
-/// across the turn), converged to 1e-7 (research 88, "PF5145 slice 2"): the tangent island
-/// and the folds of a thousandth and of 8e-5 add 1.0756840, the fold of a hundredth
-/// 1.0756841. The same integrator with the pin's law (setbacks back from where the feet's
+/// across the turn), each foot's arc by polylines (Richardson), converged to 1e-7 (research
+/// 88, "PF5145 slice 3"): the tangent island and the folds of a thousandth, of 8e-5 and of a
+/// hundredth add 1.0756781 (held straight from the loop, slice 2: 1.0756840 and 1.0756841). The same integrator with the pin's law (setbacks back from where the feet's
 /// tangent lines meet, #30528) gives 1.0802951 and 1.0802949 against the pin's own
 /// 1.0803149 and 1.0803143 (12-15), within 2e-5: the pin's law lands the rod's foot past the
 /// distance asked, 0.43% more volume (docs/12 `chamfer-held-at-feet-short-on-a-round`).
 const HELD_FROM_EDGE: [(f64, f64); 4] = [
-    (0.0, 1.075_684_0),
-    (1e-2, 1.075_684_1),
-    (1e-3, 1.075_684_0),
-    (8e-5, 1.075_684_0),
+    (0.0, 1.075_678_1),
+    (1e-2, 1.075_678_1),
+    (1e-3, 1.075_678_1),
+    (8e-5, 1.075_678_1),
 ];
 
 /// Row `PF2754`: a fold of a hundredth of a radian, well past what the chamfer resolves. The

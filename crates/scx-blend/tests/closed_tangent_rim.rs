@@ -244,13 +244,16 @@ fn a_round_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin() {
 }
 
 /// Equal-distance chamfers over the rim: `(r, x0, distance, removed, pin)`. The removed
-/// volume is the chamfer held from the edge (rows `PF4992`, `PF5145`, ruling D50 b: each foot
-/// the straight distance asked from the rim's point in the plane square to the rim), derived
+/// volume is the chamfer held from the edge (rows `PF4992`, `PF5145`, rulings D50 b and D59:
+/// each foot the distance asked from the rim's point along its face's section in the plane
+/// square to the rim, the section's arc length; held straight from the rim, research 88
+/// "PF5145 slice 2", they removed 0.14159440, 0.20952666 and 0.62424320), derived
 /// independently of scx: the sections in the rim's normal planes, each the region between the
 /// two faces' section curves (the top read from the slope, the rim's round and the groove in
 /// closed form) and the chord between the feet, swept along the rim (the area less the
 /// rim's curvature against the section's first moment), Gauss-Legendre between the rim's
-/// joints, converged to 1e-8 (research 88, "PF5145 slice 2").
+/// joints, each foot's arc by polylines of 64 and 128 chords (Richardson), converged to 1e-7
+/// (research 88, "PF5145 slice 3").
 /// The same integrator with the pin's law (setbacks back from where the feet's tangent lines
 /// meet, #30528) gives 0.149088, 0.217229 and 0.651495 against the pin's own volumes
 /// `pin` (pin probe, `solid.chamfer` with its distance), within 0.03%: the pin's law misses
@@ -259,9 +262,9 @@ fn a_round_whose_wall_link_runs_on_its_centre_curve_builds_as_the_pin() {
 /// (0.501 448 903) still refuses here, `TooLarge` named after a `Trim` at the joint between
 /// the slope's two links, with or without the group: row `PF4642`.
 const CHAMFERS: [(f64, f64, f64, f64, f64); 3] = [
-    (1.0, 1.66, 0.2, 0.141_594_40, 0.149_038_635),
-    (1.5, 1.66, 0.2, 0.209_526_66, 0.217_224_697),
-    (2.0, 1.9, 0.3, 0.624_243_20, 0.651_668_002),
+    (1.0, 1.66, 0.2, 0.141_549_80, 0.149_038_635),
+    (1.5, 1.66, 0.2, 0.209_492_35, 0.217_224_697),
+    (2.0, 1.9, 0.3, 0.624_084_38, 0.651_668_002),
 ];
 
 /// Rows `PF4568`, `PF5145`: a chamfer held at every station puts its feet at its centre's
