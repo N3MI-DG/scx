@@ -122,7 +122,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{Cx, Done, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
@@ -156,6 +156,8 @@ use crate::replace::{NewCurve, Work, absent};
 
 mod each_other;
 mod mate_net;
+
+use each_other::{STRAIGHT, crosses_nothing_now};
 
 pub use each_other::{MeetRefusal, MeetUnsupported, extend_each_other};
 
@@ -236,6 +238,17 @@ pub enum ExtendRefusal {
     /// picked, so the extension would run past that face (SolidCraft's "pick that face's
     /// edge too").
     PickAcross(EdgeId),
+    /// A side running on free past a corner (the face beside it can't grow with it) would
+    /// run on across a face round that corner: a re-entrant corner, or a face the corner lies
+    /// on the side of (the pin's `runs_free`, `Enters`). The side.
+    ReEntrant(EdgeId),
+    /// A second face grows past this edge, which ends at a corner where a side runs on free:
+    /// the two extensions would cross there (the pin's `grown`; extend the two at each other,
+    /// [`extend_each_other`]).
+    CrossesAtCorner(EdgeId),
+    /// A face grown with a side running on free past a corner would cross this face of the
+    /// sheet, or end on it (the pin's `crosses_nothing_now`).
+    CrossesFace(FaceId),
 }
 
 /// What an extension does not do yet.
@@ -278,6 +291,13 @@ pub enum ExtendUnsupported {
     /// NURBS curve of degree at most 3 or a rational quadratic one proved a circle's arc, so
     /// its loops are not checked for crossings.
     Unchecked(FaceId),
+    /// A side that would run on free past a corner meets the face beside it tangent: that face
+    /// would have to grow with it, past an edge it shares with another face (the pin's
+    /// `grown`). The side.
+    TangentPastCorner(EdgeId),
+    /// A side that would run on free past a corner runs on along an edge of a face round the
+    /// corner, or the corner can't be read (the pin's `runs_free`, `Along`). The side.
+    Along(EdgeId),
 }
 
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
@@ -341,8 +361,14 @@ pub fn extend_sheet(
     };
     let calls = x.work.calls;
     let owed = core::mem::take(&mut x.owed);
+    let free = core::mem::take(&mut x.free);
     let (mut made, changes, _) = build(sheet, &plan, cx)?;
     check_loops(&made, &plan.faces)?;
+    if !free.is_empty() {
+        // perf: one face taken alone per face and an intersection per pair, only where a side
+        // runs on free past a corner (a case that was refused before).
+        crosses_nothing_now(&made, &free, cx)?;
+    }
     for o in owed {
         cx.scratch.owe(o.owed, o.at);
     }
@@ -446,6 +472,9 @@ struct Grow<'a, 'b> {
     /// The retries taken (a surface grown by a shorter ask, RD4), each with the face it grew:
     /// noted on the operation when it finishes (`Scratch::owe`).
     owed: Vec<Owing>,
+    /// The faces grown with a side run on free past a corner ([`runs_free`]): checked against
+    /// the other faces once built ([`crosses_nothing_now`]).
+    free: BTreeSet<FaceId>,
 }
 
 /// An edge's middle and the directions across it there ([`Grow::outward`]).
@@ -535,6 +564,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             through: BTreeMap::new(),
             mating,
             owed: Vec::new(),
+            free: BTreeSet::new(),
         }
     }
 }
@@ -563,11 +593,27 @@ impl Grow<'_, '_> {
 
     fn plan(&mut self, mut picked: BTreeSet<EdgeId>) -> Result<Plan, LocalError> {
         let body = self.work.body;
+        // The sides that run on free past a corner (the pin's `grown`, `runs_free`): their
+        // vertex stays, so it takes no closure; an edge is added along the side instead.
+        let mut free: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
+        if self.mating.is_none() {
+            for &e in &picked {
+                for (v, side) in runs_free(body, e, self.work.budget, self.work.stop)? {
+                    free.insert(v, side);
+                    if let Some(fin) = body.edge(e).and_then(|x| x.fins().next()) {
+                        self.free.insert(fin.face);
+                    }
+                }
+            }
+        }
         // The side's closure: at a vertex with a seam, every boundary edge is picked.
         let mut queue: Vec<EdgeId> = picked.iter().copied().collect();
         while let Some(e) = queue.pop() {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             for v in edge.ends() {
+                if free.contains_key(&v) {
+                    continue;
+                }
                 let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
                 let mut seam = false;
                 let mut boundary = Vec::new();
@@ -615,7 +661,7 @@ impl Grow<'_, '_> {
         let mut added: Vec<Added> = Vec::new();
         for &v in &ends {
             self.work.stop.check().map_err(|_| LocalError::Stopped)?;
-            match self.vertex(v, &picked, &moved)? {
+            match self.vertex(v, &picked, &moved, free.get(&v).copied())? {
                 End::Moves(p) => {
                     vertices.insert(v, p);
                 }
@@ -956,16 +1002,21 @@ impl Grow<'_, '_> {
         })
     }
 
-    /// Where the vertex goes (module docs).
+    /// Where the vertex goes (module docs); `free`, the side of a picked edge's face that runs
+    /// on free past `v` ([`runs_free`]).
     fn vertex(
         &mut self,
         v: VertexId,
         picked: &BTreeSet<EdgeId>,
         moved: &BTreeMap<EdgeId, Moved>,
+        free: Option<EdgeId>,
     ) -> Result<End, LocalError> {
         let body = self.work.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
+        if let Some(side) = free {
+            return self.run_free(v, side, picked, moved);
+        }
         // A mated corner already on the surface stays.
         if let Some(mating) = self.mating.clone() {
             let (_, dist) = self.work.foot(&mating, old)?;
@@ -1087,6 +1138,64 @@ impl Grow<'_, '_> {
             }
             _ => Err(ExtendUnsupported::Vertex(v).into()),
         }
+    }
+
+    /// A side running on free past its corner `v` (the pin's `continued` with a free side: the
+    /// face grown alone, its side split where the corner lies on it): `v` stays where the
+    /// faces round it meet, and an edge is added from it along `side` (a line carried on as
+    /// itself, a curved side on a plane along its end tangent) to the picked edge's wall. A
+    /// second face grown past an edge ending at `v` would cross the first there (the pin's
+    /// `grown`): [`ExtendRefusal::CrossesAtCorner`].
+    fn run_free(
+        &mut self,
+        v: VertexId,
+        side: EdgeId,
+        picked: &BTreeSet<EdgeId>,
+        moved: &BTreeMap<EdgeId, Moved>,
+    ) -> Result<End, LocalError> {
+        let body = self.work.body;
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mine: Vec<EdgeId> = vx
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|x| picked.contains(x))
+            .collect();
+        let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
+        let [e] = mine.as_slice() else {
+            // The edge whose face is not the side's: the second face grown at the corner.
+            let beside = |x: &EdgeId| {
+                moved
+                    .get(x)
+                    .is_some_and(|m| !sv.fins().any(|f| f.face == m.face))
+            };
+            let other = mine.iter().copied().find(beside).unwrap_or(side);
+            return Err(ExtendRefusal::CrossesAtCorner(other).into());
+        };
+        let e = *e;
+        let m = moved.get(&e).ok_or_else(|| absent(e.into()))?;
+        let (face, wall) = (m.face, m.wall.clone());
+        let on = self.filter(m)?;
+        let plane = matches!(self.work.surface_of(face)?, Surface::Plane(_));
+        let EdgeShape::Curve { curve, .. } = &sv.geometry().shape else {
+            return Err(ExtendUnsupported::Vertex(v).into());
+        };
+        if !plane && !matches!(curve, Curve::Line(_)) {
+            return Err(ExtendUnsupported::Vertex(v).into());
+        }
+        let old = vx.point();
+        let (_, out) = self.carried(side, v)?;
+        let along: Curve = Line::new(old, out)?.into();
+        let to = self
+            .reach(&along, old, out, &wall, on.as_ref(), None)?
+            .ok_or(ExtendRefusal::NeverMeets(side))?;
+        let slot = slot(body, face, side, e, v)?;
+        Ok(End::Adds(Added {
+            at: v,
+            to,
+            edge: e,
+            face,
+            slot,
+        }))
     }
 
     /// The edge's curve and its direction out of the edge at its end `v`.
@@ -2227,7 +2336,7 @@ impl Grow<'_, '_> {
                 if v == corner || plan.vertices.contains_key(&v) {
                     continue;
                 }
-                match self.vertex(v, &picked, &moved)? {
+                match self.vertex(v, &picked, &moved, None)? {
                     End::Moves(p) => {
                         plan.vertices.insert(v, p);
                         fresh.insert(v);
@@ -2365,6 +2474,96 @@ fn next_to(body: &Brep, f: FaceId, e: EdgeId) -> Result<Vec<(EdgeId, VertexId)>,
         }
     }
     Ok(out)
+}
+
+/// The ends of picked edge `e` (on a sheet's face `f`) where `f`'s side runs on free past a
+/// corner, each with that side (the pin's `grown` and `runs_free`, SolidCraft #31078): the
+/// side is a seam with a face `g` whose edge continuing the side there lies between `g` and
+/// another face (a base whose next edge carries a second strip), so `g` can't grow with
+/// `f`, which grows alone. The side must meet `g` at a crease (tangent all along at
+/// [`TANGENT_ANGLE`], as [`grown`] reads a smooth side, is
+/// [`ExtendUnsupported::TangentPastCorner`]) and its continuation must leave every face round
+/// the corner ([`scx_bodyq::past_corner`] at the pin's smooth-join angle): into a face is
+/// [`ExtendRefusal::ReEntrant`], along a face's edge [`ExtendUnsupported::Along`].
+fn runs_free(
+    body: &Brep,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(VertexId, EdgeId)>, LocalError> {
+    let f = body
+        .edge(e)
+        .ok_or_else(|| absent(e.into()))?
+        .fins()
+        .next()
+        .ok_or(ExtendRefusal::NotBoundary(e))?
+        .face;
+    let mut out = Vec::new();
+    for (side, at) in next_to(body, f, e)? {
+        let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
+        let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
+            [a, b] if a != b => {
+                if *a == f {
+                    *b
+                } else {
+                    *a
+                }
+            }
+            _ => continue,
+        };
+        let Some(cont) = goes_on(body, g, side, at)? else {
+            continue;
+        };
+        if body
+            .edge(cont)
+            .ok_or_else(|| absent(cont.into()))?
+            .fins()
+            .len()
+            == 1
+        {
+            continue;
+        }
+        match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
+            Ok(Tangency::Tangent { .. }) => {
+                return Err(ExtendUnsupported::TangentPastCorner(side).into());
+            }
+            Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
+            | Err(BodyqError::Exhausted { .. }) => {}
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(other) => return Err(LocalDefect::Tangency(other).into()),
+        }
+        match past_corner(body, side, f, at, STRAIGHT).map_err(LocalDefect::Corner)? {
+            PastCorner::Leaves => out.push((at, side)),
+            PastCorner::Enters => return Err(ExtendRefusal::ReEntrant(side).into()),
+            PastCorner::Along => return Err(ExtendUnsupported::Along(side).into()),
+        }
+    }
+    Ok(out)
+}
+
+/// The edge of face `g`'s outer loop that meets its side `side` at vertex `at`, whatever
+/// it lies between; `None` where the side is not in that loop or is the loop's only edge
+/// there.
+fn goes_on(
+    body: &Brep,
+    g: FaceId,
+    side: EdgeId,
+    at: VertexId,
+) -> Result<Option<EdgeId>, LocalError> {
+    let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+    let outer = face.loops().next().ok_or_else(|| absent(g.into()))?;
+    let Some(u) = outer.uses().find(|u| u.record().edge == side) else {
+        return Ok(None);
+    };
+    let n = if u.start().id() == at {
+        u.prev()
+    } else if u.end().id() == at {
+        u.next()
+    } else {
+        return Ok(None);
+    };
+    let cont = n.record().edge;
+    Ok((cont != side).then_some(cont))
 }
 
 /// The edge of face `g`'s outer loop that meets its side `side` at vertex `at`, a boundary

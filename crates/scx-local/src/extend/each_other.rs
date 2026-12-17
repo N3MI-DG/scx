@@ -51,7 +51,7 @@ use crate::remove::remove_faces;
 
 /// The angle, radians, within which a side runs along a face's edge or two faces join smooth
 /// (the pin's `smooth_edges::ANGLE`, half a degree).
-const STRAIGHT: f64 = 0.5 * core::f64::consts::PI / 180.0;
+pub(super) const STRAIGHT: f64 = 0.5 * core::f64::consts::PI / 180.0;
 
 /// The reaches tried, as multiples of the two faces' size, nearest first (the pin's
 /// `MEET_REACHES`).
@@ -631,6 +631,51 @@ fn shared_end(body: &Brep, a: EdgeId, b: EdgeId) -> Option<VertexId> {
 /// Whether edge `e` is used by both faces `f` and `g` (two different faces).
 fn meets(e: &scx_brep::Edge<'_>, f: FaceId, g: FaceId) -> bool {
     f != g && e.fins().any(|x| x.face == f) && e.fins().any(|x| x.face == g)
+}
+
+/// The pin's `crosses_nothing_now`: refuses `out` (a sheet extended) where one of the faces
+/// `free` (grown with a side run on free past a corner) crosses another face of it, or ends on
+/// one: each face taken alone, a face it shares edges with read off those edges
+/// ([`meets_off_shared`]), any other wherever they meet ([`meeting`]).
+pub(super) fn crosses_nothing_now(
+    out: &Brep,
+    free: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(), LocalError> {
+    let faces: Vec<FaceId> = out.faces().map(scx_brep::Face::id).collect();
+    let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
+    let mut taken = |f: FaceId, cx: &mut Cx<'_>| -> Result<Brep, LocalError> {
+        if let Some(b) = alone.get(&f) {
+            return Ok(b.clone());
+        }
+        let others: Vec<FaceId> = faces.iter().copied().filter(|g| *g != f).collect();
+        let b = if others.is_empty() {
+            out.clone()
+        } else {
+            remove_faces(out, &others, cx)?.done.body
+        };
+        alone.insert(f, b.clone());
+        Ok(b)
+    };
+    for &f in free {
+        let piece = taken(f, cx)?;
+        for &h in &faces {
+            if h == f {
+                continue;
+            }
+            let other = taken(h, cx)?;
+            let shared = shared_edges(out, f, h);
+            let crosses = if shared.is_empty() {
+                meeting(&piece, &other, cx)?
+            } else {
+                meets_off_shared(out, &piece, &other, &shared, cx)?
+            };
+            if crosses {
+                return Err(super::ExtendRefusal::CrossesFace(h).into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The edges faces `f` and `g` both use.

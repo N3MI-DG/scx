@@ -18,12 +18,13 @@ use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
 use scx_check::Class;
 use scx_local::{
-    Continuation, Extended, LocalCause, LocalError, LocalRefusal, MeetRefusal, MeetUnsupported,
-    extend_each_other,
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
+    MeetRefusal, MeetUnsupported, extend_each_other, extend_sheet,
 };
 use scx_make::sheet;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -573,5 +574,63 @@ fn a_corner_asked_wrongly_is_refused() {
     assert!(matches!(
         past_corner(&s, seam, face, origin, rad(0.5)),
         Err(BodyqError::Refused(BodyqRefusal::NotAnEnd { .. }))
+    ));
+}
+
+/// One strip's end edge extended by a distance alone (#31078's first step, SolidCraft's
+/// `extend_one_strip_alone_at_a_corner`): the 30 degree strip's end edge at V = (20, 20, 0)
+/// pushed 5 on along +y. The base's next edge there carries the 15 degree strip, so the base
+/// can't grow with it: the strip grows alone, its side along the base running on free past V
+/// (the pin's `grown`, `runs_free`), V staying where the three faces meet. 660 + 5 x 5 = 685;
+/// one edge and one vertex more (the side's run past V, to (20, 25, 0)); still three faces.
+#[test]
+fn one_strip_alone_extends_past_the_corner() {
+    let s = with_strips(30.0, 5.0, 15.0, 8.0);
+    assert!(rel(total_area(&s), 660.0) < 1e-12, "{}", total_area(&s));
+    let e = edge_through(&s, end_on_x(30.0, 5.0));
+    let out = with_cx(|cx| extend_sheet(&s, &[e], Length::from_mm(5.0), Continuation::Natural, cx))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .body;
+    assert_eq!(class(&out), Class::Sheet);
+    assert!(rel(total_area(&out), 685.0) < 1e-12, "{}", total_area(&out));
+    assert_eq!(out.faces().count(), 3);
+    assert_eq!(out.edges().count(), s.edges().count() + 1);
+    assert_eq!(out.vertices().count(), s.vertices().count() + 1);
+    let a = rad(30.0);
+    for p in [
+        [20.0, 20.0, 0.0],
+        [20.0, 25.0, 0.0],
+        [20.0 + 5.0 * fmath::cos(a), 25.0, 5.0 * fmath::sin(a)],
+    ] {
+        assert!(has_vertex(&out, p, 1e-9), "{p:?}");
+    }
+}
+
+/// A side running on free past the corner is refused where it can't: both strips' end edges
+/// at V grown at once cross there (extend them at each other); a strip lying in the base's
+/// plane (0 degrees) meets it tangent, so the base would grow with it; the other strip in the
+/// base's plane takes the side's run along its edge. The pin refuses each.
+#[test]
+fn a_side_run_free_past_the_corner_refused() {
+    let grow = |b: &Brep, at: &[[f64; 3]]| {
+        let edges: Vec<EdgeId> = at.iter().map(|p| edge_through(b, *p)).collect();
+        with_cx(|cx| extend_sheet(b, &edges, Length::from_mm(5.0), Continuation::Natural, cx))
+            .map(|_| ())
+            .unwrap_err()
+    };
+    let s = with_strips(30.0, 5.0, 15.0, 8.0);
+    assert!(matches!(
+        grow(&s, &[end_on_x(30.0, 5.0), end_on_y(15.0, 8.0)]),
+        LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::CrossesAtCorner(_)))
+    ));
+    let flat_a = with_strips(0.0, 5.0, 15.0, 8.0);
+    assert!(matches!(
+        grow(&flat_a, &[end_on_x(0.0, 5.0)]),
+        LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::TangentPastCorner(_)))
+    ));
+    let flat_b = with_strips(30.0, 5.0, 0.0, 8.0);
+    assert!(matches!(
+        grow(&flat_b, &[end_on_x(30.0, 5.0)]),
+        LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Along(_)))
     ));
 }

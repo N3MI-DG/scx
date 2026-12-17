@@ -134868,3 +134868,27 @@ vertex (SsiRefused on two face pairs whose extents hold `P*` only on a rim, Radi
 edge ends) and reports VertexNotManifold (the two pieces touch at `P*`, the 12-15 pinch rule), so
 the test stays ignored. scx-step `sc_d6_curve_warnings`: a separate cause (the imported part's
 own Full check is undecided), not touched. Pin: both pin tests pass at 0c0da31e54.
+
+## PF5136 as built (12-17)
+
+SolidCraft #31078 first step: one strip's end edge extended by a distance alone at a base's
+corner where the base's next edge carries a second strip (SolidCraft engine test
+`extend_one_strip_alone_at_a_corner`, 660 + 5 x 5 = 685). Pin route: SolidCraft's
+`kernel-solidcore::surface_extend::grown` free branch (the face beside the side can't grow
+past its continuing edge, which lies between two faces, so the face grows alone and its side
+runs on free past the corner), `runs_free` (solidcore `past_corner_ordered` at the smooth-join
+angle), the second-face-at-the-corner refusal, and `crosses_nothing_now` after the build.
+- `scx_local::extend` plane path: `runs_free` finds each free corner of a picked edge; the
+  seam closure skips that vertex, and `Grow::run_free` keeps the vertex and adds an edge along
+  the side (a line as itself, a curved side on a plane along its end tangent) to the picked
+  edge's wall (the pin's split of the lengthened side at the corner gives the same sheet).
+  A second picked edge at that vertex is `ExtendRefusal::CrossesAtCorner`; a tangent side
+  `ExtendUnsupported::TangentPastCorner`; `past_corner` Enters `ExtendRefusal::ReEntrant`,
+  Along `ExtendUnsupported::Along`. After the build `each_other::crosses_nothing_now` takes
+  each free face alone against every other face (`ExtendRefusal::CrossesFace`).
+- Not ported here: the free branch in the NURBS face-by-face `grown` (still
+  `ExtendUnsupported::Vertex` there), a free side on a curved face other than a line, mates.
+- The pin functions are SolidCraft kernel code, not in the pin ledger: no ledger rows.
+- Tests: `extend_each_other::one_strip_alone_extends_past_the_corner` (685, counts, vertices),
+  `a_side_run_free_past_the_corner_refused` (both ends at the corner, tangent strip, strip
+  along the base's plane).
