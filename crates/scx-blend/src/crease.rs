@@ -6325,12 +6325,13 @@ fn region(
                 let foot = c - n * (c - at).dot(n);
                 keep_side(&w, foot, n, e1, big, cx)?
             }
-            Continued::Cylinder {
+            Continued::Cone {
                 origin,
                 axis,
                 radius,
+                tan,
                 inside,
-            } => keep_in_cylinder(&w, r.start, origin, axis, radius, inside, cx)?,
+            } => keep_in_cone(&w, r.start, origin, axis, (radius, tan), inside, cx)?,
         };
     }
     let round = w
@@ -6678,18 +6679,20 @@ fn keep_side(
         .body)
 }
 
-/// `w` kept on the material side of the cylinder of `radius` about the line through `origin`
-/// along `axis`, continued past `w`'s extent: `w` with the solid cylinder (`inside`) or less
-/// it (a bore). Its seam ruling is put on the far side from `centre`, the turned round's.
-fn keep_in_cylinder(
+/// `w` kept on the material side of the cone about the line through `origin` along `axis`
+/// of radius `size.0` at `origin` gaining `size.1` per length along `axis` (a cylinder for
+/// 0), continued past `w`'s extent (up to its apex): `w` with the solid cone (`inside`) or
+/// less it (a bore). Its seam ruling is put on the far side from `centre`, the turned round's.
+fn keep_in_cone(
     w: &Brep,
     centre: Point3,
     origin: Point3,
     axis: Vec3,
-    radius: f64,
+    size: (f64, f64),
     inside: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, CreaseError> {
+    let (radius, tan) = size;
     let Some(b) = w.bounding_box() else {
         return Ok(w.clone());
     };
@@ -6702,22 +6705,36 @@ fn keep_in_cylinder(
         hi = hi.max(s);
     }
     let margin = 1.0 + (hi - lo);
+    let (mut lo, mut hi) = (lo - margin, hi + margin);
+    // a cone ends at its apex (its radius 0 exactly there)
+    let apex = -radius / tan;
+    let (mut r_lo, mut r_hi) = (radius + tan * lo, radius + tan * hi);
+    if tan > 0.0 && lo <= apex {
+        (lo, r_lo) = (apex, 0.0);
+    } else if tan < 0.0 && hi >= apex {
+        (hi, r_hi) = (apex, 0.0);
+    }
+    if hi <= lo {
+        return Err(CreaseError::NoRound);
+    }
     let away = centre - origin;
     let away = away - axis * away.dot(axis);
     let hint = unit(-away)
         .or_else(|| unit(axis.cross(Vec3::new(1.0, 0.0, 0.0))))
         .or_else(|| unit(axis.cross(Vec3::new(0.0, 1.0, 0.0))))
         .ok_or(CreaseError::NoRound)?;
-    let frame =
-        Frame::new(origin + axis * (lo - margin), axis, hint).ok_or(CreaseError::NoRound)?;
-    let solid = scx_make::cylinder(
-        &frame,
-        Length::from_mm(radius),
-        Length::from_mm(hi - lo + 2.0 * margin),
-        cx,
-    )
-    .map_err(CreaseError::Make)?
-    .body;
+    let frame = Frame::new(origin + axis * lo, axis, hint).ok_or(CreaseError::NoRound)?;
+    let height = Length::from_mm(hi - lo);
+    let solid = if tan == 0.0 {
+        scx_make::cylinder(&frame, Length::from_mm(radius), height, cx)
+            .map_err(CreaseError::Make)?
+            .body
+    } else {
+        let radii = [Length::from_mm(r_lo), Length::from_mm(r_hi)];
+        scx_make::cone(&frame, radii, height, cx)
+            .map_err(CreaseError::Make)?
+            .body
+    };
     let op = if inside {
         BooleanOp::Intersect
     } else {
@@ -6737,66 +6754,99 @@ struct FillWall {
 }
 
 /// A wall's surface continued past its face, with its outward side (the pin's
-/// `fillet_overflow::ContinuedWall`, #31695): a plane, or a cylinder (which continues as
-/// itself) about an axis along the turned round's.
+/// `fillet_overflow::ContinuedWall`, #31695, #32764): a plane, or a cylinder or cone (which
+/// continues as itself) about an axis along the turned round's.
 #[derive(Clone, Copy, Debug)]
 enum Continued {
     /// A plane through `at`, `normal` its unit normal away from the material.
     Plane { at: Point3, normal: Vec3 },
-    /// A cylinder of `radius` about the line through `origin` along the unit `axis`;
-    /// `inside` where the material lies inside it (an outer rim), not where outside (a bore).
-    Cylinder {
+    /// A cone about the line through `origin` along the unit `axis`, of `radius` at `origin`
+    /// and gaining `tan` (the tangent of its semi-angle) per length along `axis`: a cylinder
+    /// for `tan = 0` (the pin's `ContinuedWall::Cone`, #32764). `inside` where the material
+    /// lies inside it (an outer rim), not where outside (a bore).
+    Cone {
         origin: Point3,
         axis: Vec3,
         radius: f64,
+        tan: f64,
         inside: bool,
     },
 }
 
 impl Continued {
-    /// The wall of face `g` continued past it: a plane, or a cylinder whose axis runs along
-    /// `along` (a unit vector); `None` for any other face (the pin's `ContinuedWall::of`, here
-    /// kept to the walls square to the round's face).
+    /// The wall of face `g` continued past it: a plane, or a cylinder or cone whose axis runs
+    /// along `along` (a unit vector); `None` for any other face (the pin's
+    /// `ContinuedWall::of`, here kept to the walls square to the round's face).
     fn of(body: &Brep, g: FaceId, along: Vec3) -> Option<Self> {
         let face = body.face(g)?;
-        match face.surface() {
-            Surface::Plane(_) => {
+        // the axis, the radius at the frame's origin, the slope, and a point of the surface
+        // with its normal there (on the nappe's side of positive radius)
+        let (frame, axis, radius, tan, p, n) = match face.surface() {
+            Surface::Plane(q) => {
                 let normal = crate::runout::outward(body, g)?;
-                let Surface::Plane(q) = face.surface() else {
-                    return None;
-                };
-                Some(Self::Plane {
+                return Some(Self::Plane {
                     at: q.frame().origin(),
                     normal,
-                })
+                });
             }
             Surface::Cylinder(c) => {
-                let frame = c.frame();
-                let axis = Vec3::from(frame.z());
-                if axis.cross(along).length() > crate::fill_past_rim::SQUARE {
-                    return None;
-                }
                 let uv = Point2::new(0.0, 0.0);
                 let n = Vec3::from(c.normal(uv));
-                let w = c.point(uv) - frame.origin();
-                let radial = w - axis * w.dot(axis);
-                let out = if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
-                    -n
-                } else {
-                    n
-                };
-                let dot = radial.dot(out);
-                if dot == 0.0 {
-                    return None;
-                }
-                Some(Self::Cylinder {
-                    origin: frame.origin(),
-                    axis,
-                    radius: c.radius().mm(),
-                    inside: dot > 0.0,
-                })
+                let frame = *c.frame();
+                (
+                    frame,
+                    Vec3::from(frame.z()),
+                    c.radius().mm(),
+                    0.0,
+                    c.point(uv),
+                    n,
+                )
             }
-            _ => None,
+            Surface::Cone(c) => {
+                let (radius, tan) = (c.radius().mm(), c.slope());
+                // the cone's height runs along its frame's z in its sense; a cone of radius 0
+                // at the origin (its apex) is read a unit along its nappe
+                let v = if radius > 0.0 { 0.0 } else { tan.signum() };
+                let uv = Point2::new(0.0, v);
+                let n = Vec3::from(c.normal(uv)?);
+                let frame = *c.frame();
+                let axis = Vec3::from(frame.z()) * c.sense().sign();
+                (frame, axis, radius, tan, c.point(uv), n)
+            }
+            _ => return None,
+        };
+        if axis.cross(along).length() > crate::fill_past_rim::SQUARE {
+            return None;
+        }
+        let w = p - frame.origin();
+        let s = w.dot(axis);
+        let radial = w - axis * s;
+        let out = if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
+            -n
+        } else {
+            n
+        };
+        let dot = radial.dot(out);
+        // (the point is on the cone's side of positive radius)
+        let here = radius + tan * s;
+        if dot == 0.0 || !(here.is_finite() && here > 0.0) {
+            return None;
+        }
+        Some(Self::Cone {
+            origin: frame.origin(),
+            axis,
+            radius,
+            tan,
+            inside: dot > 0.0,
+        })
+    }
+
+    /// Whether the wall is ruled along its axis (a plane or a cylinder, not a cone): what a
+    /// line round's wall must be to hold the edge's direction ([`line_fill_walls`]).
+    fn ruled(&self) -> bool {
+        match *self {
+            Self::Plane { .. } => true,
+            Self::Cone { tan, .. } => tan == 0.0,
         }
     }
 
@@ -6809,31 +6859,38 @@ impl Continued {
                 let across = (normal - axis * along).length();
                 (c - at).dot(normal) + rho * across <= -tol
             }
-            Self::Cylinder {
+            Self::Cone {
                 origin,
                 axis: a,
                 radius,
+                tan,
                 inside,
             } => {
+                // the circle's plane cuts the cone in the circle of radius `here`; the
+                // circle's farthest (nearest) point from the axis lies `slant` times its
+                // radial gap from the cone along the cone's normal (the pin's
+                // `signed_outward_distance`)
                 let w = c - origin;
-                let d = (w - a * w.dot(a)).length();
-                if inside {
-                    d + rho <= radius - tol
-                } else {
-                    d - rho >= radius + tol
-                }
+                let s = w.dot(a);
+                let d = (w - a * s).length();
+                let here = radius + tan * s;
+                let slant = (1.0 + tan * tan).sqrt();
+                here > 0.0
+                    && if inside {
+                        (d + rho - here) / slant <= -tol
+                    } else {
+                        (here - (d - rho)) / slant <= -tol
+                    }
             }
         }
     }
 
     /// Whether the wall stands square to a face square to `axis`: a plane holding `axis`, a
-    /// cylinder about a line along it.
+    /// cylinder or cone about a line along it.
     fn square(&self, axis: Vec3) -> bool {
         match *self {
             Self::Plane { normal, .. } => normal.dot(axis).abs() <= crate::fill_past_rim::SQUARE,
-            Self::Cylinder { axis: a, .. } => {
-                a.cross(axis).length() <= crate::fill_past_rim::SQUARE
-            }
+            Self::Cone { axis: a, .. } => a.cross(axis).length() <= crate::fill_past_rim::SQUARE,
         }
     }
 }
@@ -6843,10 +6900,12 @@ impl Continued {
 /// square to the axis, every other face across one of its edges whose surface, continued
 /// ([`Continued`]), the rail's circle reaches past. Each such wall is a plane square to the
 /// face or a cylinder about a line along the axis (row PF3042, the pin's #31695: a boss's
-/// foot running out over a round disc's rim), the edge's circle and the other foot's circle
-/// lie wholly behind it (so the rim is convex and the round stands on the face where it
-/// starts), and the round is the whole ring less what lies past the walls, continued up into
-/// the void. `None` (refused as before) where a wall the rail reaches is not so, or no wall
+/// foot running out over a round disc's rim) or a cone about one (row PF4580, the pin's
+/// #32764: the disc's wall leaning), the edge's circle lies wholly behind it (so the rim is
+/// convex and the round stands on the face where it starts), and the round is the whole ring
+/// less what lies past the walls, continued up into the void. As in the pin, the other
+/// foot may meet a wall continued (a cone leaning in over the face reaches the boss above
+/// it): what lies past the wall is taken off there too. `None` (refused as before) where a wall the rail reaches is not so, or no wall
 /// is reached.
 ///
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
@@ -6869,8 +6928,6 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
             continue;
         }
         let (rail_c, rail_r) = circle(r.start + r.feet.get(k).copied()?);
-        let other = r.feet.get(1 - k).copied()?;
-        let (foot_c, foot_r) = circle(r.start + other);
         for u in face.uses() {
             let e = u.record().edge;
             if e == r.edge {
@@ -6880,17 +6937,14 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 if g == *f || walls.iter().any(|w| w.face == g) {
                     continue;
                 }
-                // a plane, or a cylinder along the axis (the pin's #31695); any other face
-                // across: the rail must stay clear of its edge (not read)
+                // a plane, or a cylinder or cone along the axis (the pin's #31695, #32764);
+                // any other face across: the rail must stay clear of its edge (not read)
                 let wall = Continued::of(body, g, t.axis);
                 if wall.is_some_and(|w| w.behind(rail_c, rail_r, t.axis, tol)) {
                     continue;
                 }
                 let wall = wall?;
-                if !wall.square(t.axis)
-                    || !wall.behind(t.centre, t.radius, t.axis, tol)
-                    || !wall.behind(foot_c, foot_r, t.axis, tol)
-                {
+                if !wall.square(t.axis) || !wall.behind(t.centre, t.radius, t.axis, tol) {
                     return None;
                 }
                 walls.push(FillWall { wall, face: g });
@@ -6933,7 +6987,8 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 if g == *f || walls.iter().any(|w| w.face == g) {
                     continue;
                 }
-                let wall = Continued::of(body, g, r.dir);
+                // (a cone does not hold the edge's direction: not read, the region as before)
+                let wall = Continued::of(body, g, r.dir).filter(Continued::ruled);
                 // an end face (across the edge's end): the end cuts take it
                 if wall.is_some_and(|w| !w.square(r.dir)) {
                     continue;
@@ -7123,7 +7178,8 @@ fn turned_region(
         return Err(CreaseError::NoRound);
     };
     // each wall a concave round is kept behind ([`fill_walls`]): a box on a plane's inner
-    // side, a cylinder continued past the region's height on a cylinder's (the pin's #31695)
+    // side, a cylinder or cone continued past the region's height on a cylinder's or cone's
+    // (the pin's #31695, #32764)
     for wall in walls {
         match wall.wall {
             Continued::Plane { at, normal } => {
@@ -7134,13 +7190,14 @@ fn turned_region(
                 let foot = t.centre - n * (t.centre - at).dot(n);
                 w_body = keep_side(&w_body, foot, n, e1, big, cx)?;
             }
-            Continued::Cylinder {
+            Continued::Cone {
                 origin,
                 axis,
                 radius,
+                tan,
                 inside,
             } => {
-                w_body = keep_in_cylinder(&w_body, t.centre, origin, axis, radius, inside, cx)?;
+                w_body = keep_in_cone(&w_body, t.centre, origin, axis, (radius, tan), inside, cx)?;
             }
         }
     }
@@ -7425,7 +7482,7 @@ mod tests {
         let tol = doc.resolution().approx().mm();
         let outer = Continued::of(&rod.body, rod.faces.wall, z).unwrap();
         assert!(
-            matches!(outer, Continued::Cylinder { inside: true, .. }),
+            matches!(outer, Continued::Cone { inside: true, tan, .. } if tan == 0.0),
             "{outer:?}"
         );
         // the circle of radius 2 about (6, 0) reaches 8 < 9: behind; about (7.5, 0), 9.5: not
@@ -7440,7 +7497,7 @@ mod tests {
             .id();
         let inner = Continued::of(&bored, bore, z).unwrap();
         assert!(
-            matches!(inner, Continued::Cylinder { inside: false, .. }),
+            matches!(inner, Continued::Cone { inside: false, tan, .. } if tan == 0.0),
             "{inner:?}"
         );
         // the circle of radius 1 about (6, 0) keeps 5 > 4 from the axis: behind; about (4.5, 0),
@@ -7466,6 +7523,64 @@ mod tests {
         assert!(plane.square(z));
         assert!(plane.behind(Point3::new(5.0, 0.0, 1.0), 4.0, z, tol));
         assert!(!plane.behind(Point3::new(5.0, 0.0, 1.0), 6.0, z, tol));
+    }
+
+    /// The pin's #32764 (row PF4580): a cone's wall continues as the cone, its material
+    /// inside for a truncated cone and outside for a tapered hole, and a circle about an axis
+    /// along it is behind it only wholly on the material side at its own height (the cone's
+    /// radius there), `tol` clear. A line round does not read it (it does not hold the
+    /// edge's direction).
+    #[test]
+    fn continued_walls_read_cones_and_tapered_holes() {
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let mm = Length::from_mm;
+        let tol = doc.resolution().approx().mm();
+        // radius 30 at z = 0 to 25 at z = 15: 25 + (15 - z) / 3 at z
+        let cone = scx_make::cone(&Frame::WORLD, [mm(30.0), mm(25.0)], mm(15.0), &mut cx).unwrap();
+        let wall = Continued::of(&cone.body, cone.faces.wall, z).unwrap();
+        let Continued::Cone { inside, tan, .. } = wall else {
+            panic!("{wall:?}")
+        };
+        assert!(inside && (tan + 1.0 / 3.0).abs() < 1e-12, "{wall:?}");
+        assert!(wall.square(z) && !wall.ruled());
+        // at z = 15 the cone's radius is 25: a circle of 17.5 about (6.5, 0) reaches 24,
+        // behind; of 18.6, 25.1: not; at z = 12 the radius is 26, so 19 (25.5) is behind
+        assert!(wall.behind(Point3::new(6.5, 0.0, 15.0), 17.5, z, tol));
+        assert!(!wall.behind(Point3::new(6.5, 0.0, 15.0), 18.6, z, tol));
+        assert!(wall.behind(Point3::new(6.5, 0.0, 12.0), 19.0, z, tol));
+        // continued past its rim at z = 18 the radius is 24: 18 about (6.5, 0) reaches 24.5
+        assert!(!wall.behind(Point3::new(6.5, 0.0, 18.0), 18.0, z, tol));
+        assert!(Continued::of(&cone.body, cone.faces.wall, Vec3::new(1.0, 0.0, 0.0)).is_none());
+        // a hole from radius 7 at z = 0 to 10 at z = 15 in a disc of radius 40
+        let disc = scx_make::cylinder(&Frame::WORLD, mm(40.0), mm(15.0), &mut cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::cone(&Frame::WORLD, [mm(7.0), mm(10.0)], mm(15.0), &mut cx)
+            .unwrap()
+            .body;
+        let holed = boolean(&disc, &tool, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let bore = holed
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .id();
+        let hole = Continued::of(&holed, bore, z).unwrap();
+        let Continued::Cone { inside, tan, .. } = hole else {
+            panic!("{hole:?}")
+        };
+        assert!(!inside && (tan - 0.2).abs() < 1e-12, "{hole:?}");
+        // at z = 15 the hole's radius is 10: a circle of 8 about (19, 0) keeps 11 from the
+        // axis, behind; of 9.5, 9.5: not; continued to z = 20 the radius is 11, so 8 (11) is
+        // not behind
+        assert!(hole.behind(Point3::new(19.0, 0.0, 15.0), 8.0, z, tol));
+        assert!(!hole.behind(Point3::new(19.0, 0.0, 15.0), 9.5, z, tol));
+        assert!(!hole.behind(Point3::new(19.0, 0.0, 20.0), 8.0, z, tol));
     }
 
     #[test]

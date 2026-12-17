@@ -132,7 +132,6 @@ fn stacked_rounds_compose_once_per_level() {
 /// quadrature of the circle the blend reaches to over the continued cone). The pin still
 /// refuses the rounds of 1.2 and 1.5 on the base radius 30 cone: those are not asked here.
 #[test]
-#[ignore = "PF5092: scx refuses the 1.2 chamfer on the base-30 cone (Unrolled overflow); pin builds"]
 fn a_boss_foot_blend_wider_than_the_room_to_a_cones_rim_is_trimmed_by_the_cone() {
     let on_cone = |base: f64| {
         // the section in (radius along world x, height along world z); the frame's y is z
