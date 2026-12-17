@@ -3267,7 +3267,10 @@ fn holds_crossing(
                 let band = 2.0 * (zone + own.max(p.gap.min(LOCAL_TOLERANCE_RATIO * zone)));
                 // `p` in the crossing's region
                 let fail = |x| curve_failed(x, ed.id(), side);
-                if let Some(along) = ec.tangent_dir(s, Approach::Above).map(|a| a.as_vec()) {
+                if let Some(along) = ec
+                    .tangent_dir(s, Approach::Above)
+                    .map(scx_num::math::UnitVec3::as_vec)
+                {
                     let reach = curve
                         .crossing_reach(t, ec, s, q, xsect, stop)
                         .map_err(fail)?
