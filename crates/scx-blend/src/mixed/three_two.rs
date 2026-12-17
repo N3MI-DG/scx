@@ -26,10 +26,10 @@
 //!
 //! **The ribs.** The pin's (`make_3x2_mixed_corner_topology`'s cross-section ribs): on a
 //! cylinder or torus round, the image of the straight line between the rib's two ends on
-//! the round's rational Bezier patch ([`super::round`]'s `round_patch`). On a cylinder that
-//! is the pin's rational quadratic, the section arc's control points each carried along
-//! the axis to its share of the line, the middle one to the ends' mean (the pin's stations
-//! on the stair, exactly); on a torus the line's exact image. These meet at `fv1` and
+//! the round's rational Bezier patch ([`super::round`]'s `round_patch`), exactly: on a
+//! cylinder a rational cubic whose coordinate along the axis is linear in its parameter (the
+//! pin's rib, read off its edge curve on the `PF3866` pocket corners; row `PF5127`), on a
+//! torus the line's image as well. These meet at `fv1` and
 //! `fv2` at an angle. A round on any other surface keeps its section by the pin's plane
 //! for a cross-section rib (`create_uv_curve`'s plane branch, `rib_plane`): through the
 //! rib's two ends, square to the round's own section plane at the side end as near as the
@@ -1353,9 +1353,8 @@ pub(super) fn on_line(c: &Curve, o: Point3, d: Vec3, tol: f64) -> Vec<Point3> {
 
 /// The pin's rib on the round `r` from `ends[0]` (on its side rail) to `ends[1]` (on `T`),
 /// the image of the straight line between their parameters on the round's rational Bezier
-/// patch ([`round_patch`]): on a cylinder the pin's rational quadratic, the section arc's
-/// control points each carried along the axis to its share of the line (the middle one to
-/// the ends' mean); on a torus the line's exact image. `None` for a round that is neither.
+/// patch ([`round_patch`]), exactly ([`rib_on_patch`]), on a cylinder and on a torus. `None`
+/// for a round that is neither.
 fn pin_rib(plan: &Plan, r: &Round, ends: [Point3; 2]) -> Result<Option<Crv>, CornerError> {
     if !matches!(r.surface, Surface::Cylinder(_) | Surface::Torus(_)) {
         return Ok(None);
@@ -1388,7 +1387,12 @@ pub(super) fn rib_on_patch(
     let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
         return Err(bad());
     };
-    if srf.du == 1 && h1 > h0 {
+    // the control points carried along the patch's straight direction are the line's image
+    // only where the section is polynomial (every weight equal); a rational section (a
+    // cylinder's circle) takes the exact image below, as the pin's cross-section rib (row
+    // `PF5127`)
+    let polynomial = pts.iter().all(|q| Some(q[3]) == pts.first().map(|f| f[3]));
+    if srf.du == 1 && h1 > h0 && polynomial {
         let n = srf.dv + 1;
         let mut seg = Vec::with_capacity(n);
         for j in 0..n {
