@@ -71,14 +71,14 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Cone, Cylinder, Plane, Surface, WholeBox};
+use scx_surface::{Cone, Cylinder, Plane, Surface, UvMap, WholeBox};
 
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     Part, SheetWhy,
 };
 use crate::join::{Join, gate, gate_except};
-use crate::sheets::certified_image;
+use crate::sheets::{certified_image, fitted_on as sheets_fitted_on, rail_image};
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, Parting, near_tangent_meet, parting, sampled_record, station_meet};
 use crate::surface::{Apex, clamped, fold_on, offset_with};
@@ -1469,14 +1469,21 @@ impl Read {
                 *u = n.ok_or_else(fail)?.as_vec();
             }
             let at = ts.iter().copied().zip(ups);
-            return match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
-                Some(p) => Ok(Wall::On(Surface::Plane(p))),
-                None if spline_rim::rules(curve, *interval) => Ok(Wall::Ruled),
-                None => Err(fail()),
-            };
-        }
-        for (u, &t) in ups.iter_mut().zip(&ts) {
-            *u = normal_at(&surface, curve.point(t), budget, stop)?;
+            match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
+                Some(p) => return Ok(Wall::On(Surface::Plane(p))),
+                None if spline_rim::rules(curve, *interval) => return Ok(Wall::Ruled),
+                // A circle on a revolution (a parallel) has its image on each layer in closed
+                // form, a circle about the axis (`certified_image`, as in `crate::sheets`), so
+                // its normals sweep a cylinder or cone, read below as on a surface of
+                // revolution in closed form: a parallel where the meridian runs square to the
+                // axis has axial normals and a cylinder wall (row `PF5015`, the dome's top).
+                None if matches!(curve, Curve::Circle(_)) && is_revolution(&surface) => {}
+                None => return Err(fail()),
+            }
+        } else {
+            for (u, &t) in ups.iter_mut().zip(&ts) {
+                *u = normal_at(&surface, curve.point(t), budget, stop)?;
+            }
         }
         match curve {
             Curve::Line(l) => {
@@ -1626,6 +1633,7 @@ impl Read {
         // the exact offsets of the faces met on their extended offsets, for the stations
         let mut exact = BTreeMap::new();
         let mut deferred = Vec::new();
+        let mut routes = BTreeMap::new();
         let ended = self.tangent_ended(body)?;
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
@@ -1671,6 +1679,11 @@ impl Read {
                 (made.surface.clone(), deferred_fit(&made))
             };
             deferred.extend(fit.map(|k| (f, k)));
+            // A face left on a procedural surface (a revolution's offset, `Route::Revolved`):
+            // its edges' images are taken as `crate::sheets` takes them on it.
+            if matches!(surface, Surface::Procedural(_)) {
+                routes.insert(f, (made.route, made.map));
+            }
             // A near-G1 join's meet lies past one face's offset or both, by up to half the
             // offsets' parting there (row `PF4144`): the net is continued ruled past its sides
             // by the parting ([`Read::extension`]). The meet is solved on the exact offset of
@@ -1705,15 +1718,36 @@ impl Read {
             let [a, b] = e.ends();
             let shape = match (kind, e.shape()) {
                 (Kind::Collapsed, _) => EdgeShape::Collapsed,
-                (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { interval, .. })
-                    if let Some(place) = self.places.get(&id) =>
+                // On a procedural layer face, a line or circle the offset moves in closed form
+                // takes the closed-form arm below, as in `crate::sheets` (`fitted_on`).
+                (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval })
+                    if let Some(place) = self.places.get(&id)
+                        && routes
+                            .get(&f)
+                            .is_none_or(|(route, _)| sheets_fitted_on(*route, curve)) =>
                 {
-                    let Some(Surface::Nurbs(net)) = faces.get(&f) else {
-                        return Err(defect());
+                    let image = match (faces.get(&f), routes.get(&f)) {
+                        (Some(Surface::Nurbs(net)), _) => place
+                            .image(net, *interval, aim, budget, stop)
+                            .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?,
+                        // The fitted image of the edge's pcurve on the procedural offset, the
+                        // one `offset_sheets` makes (`rail::image`, row `PF5015`). Its uses keep
+                        // the source's pcurves, so only a map that leaves uv as it is serves.
+                        (Some(s), Some((_, map))) if *map == UvMap::IDENTITY => {
+                            let pcurve = e
+                                .uses()
+                                .filter(|u| u.face().id() == f)
+                                .find_map(|u| match u.geom() {
+                                    UseGeom::Pcurve { curve, .. } => Some(curve.clone()),
+                                    UseGeom::Point(_) => None,
+                                })
+                                .ok_or_else(defect)?;
+                            rail_image(s, map, &pcurve, *interval, aim, budget, stop)
+                                .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?
+                        }
+                        (Some(_), Some(_)) => return Err(sheet(SheetWhy::Edge { edge: id })),
+                        _ => return Err(defect()),
                     };
-                    let image = place
-                        .image(net, *interval, aim, budget, stop)
-                        .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
                     if let Some(b) = image.bound {
                         bounds.insert(id, b);
                     }
@@ -2118,6 +2152,12 @@ fn one_way(body: &Brep, faces: &[FaceId]) -> Result<(), OffsetError> {
         return Err(sheet(SheetWhy::Pieces { count: pieces }));
     }
     Ok(())
+}
+
+/// Whether `s` is a procedural surface of revolution, whose offset is a revolution again
+/// (`Route::Revolved`): a circle about its axis moves to a circle about it.
+fn is_revolution(s: &Surface) -> bool {
+    matches!(s, Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Revolution(_)))
 }
 
 /// Whether the offset of `s` is an affine map of space on it (a plane's a translation, a

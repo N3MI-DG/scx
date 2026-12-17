@@ -45,7 +45,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{NoItems, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch};
 
-use scx_surface::{Surface, revolution_axis};
+use scx_surface::{Surface, UvMap, revolution_axis};
 
 use crate::error::OffsetFacesError;
 use crate::faces::{FaceOffset, offset_surfaces};
@@ -706,12 +706,32 @@ impl Sheet<'_> {
 /// offset made by `route`: every curve on a procedural offset (`Defined`, `Identity`); on a
 /// fitted revolution (`Revolved`) every curve but a line or circle, whose image is in closed
 /// form or refused by name ([`certified_image`]). Decided by the curve's kind, before any fit.
-fn fitted_on(route: Route, curve: &Curve) -> bool {
+pub(crate) fn fitted_on(route: Route, curve: &Curve) -> bool {
     match route {
         Route::Defined | Route::Identity => true,
         Route::Revolved => !matches!(curve, Curve::Line(_) | Curve::Circle(_)),
         _ => false,
     }
+}
+
+/// The fitted image ([`rail::image`]) of the edge whose use runs along `pcurve` over `over`,
+/// on the offset `surface` reached through `map`, with its certified gap: a thickened
+/// sheet's layer takes an edge on a procedural face's offset as `offset_sheets` does (row
+/// `PF5015`). `None` where the rail refuses.
+pub(crate) fn rail_image(
+    surface: &Surface,
+    map: &UvMap,
+    pcurve: &Curve2,
+    over: Extent1d,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<crate::spline_rim::Fitted> {
+    let fit = rail::image(surface, map, pcurve, over, aim, budget, stop).ok()?;
+    Some(crate::spline_rim::Fitted {
+        curve: fit.curve,
+        bound: fit.recorded,
+    })
 }
 
 /// The offset surface's point for the source's `uv`.
