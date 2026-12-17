@@ -11895,7 +11895,8 @@ fn on_edge(
 /// hair inside its tangent, where the window opens past the corner the merge holds). A circle
 /// also holds on a circular boundary edge whose arc it stays within coincidence of over the
 /// whole gap ([`circle_on_arc`], `PF2233`). On a closed curve the point beyond may be a period
-/// on or back. `None` for any other edge, or no such point.
+/// on or back. A piece open at both ends has each end carried so, to two different points.
+/// `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn bridged(
     ops: Operands<'_>,
@@ -11966,6 +11967,23 @@ fn bridged(
                 || (i != j
                     && !gap_on_edge(ops, ix, of, curve, (hi, lo + period, i), acc, budget, stop)?)
             {
+                return Ok(None);
+            }
+            Extent1d::new(lo, hi).map(|t| (t, [i, j]))
+        }
+        // Both ends open on an open curve: each end carried to the point beyond it the way
+        // it runs, by the same test, and the piece is the stretch between those two points
+        // (PF5187: a G2 round's sampled section net on a block's end face, its tangent foot on
+        // the face's top edge and its far end on the face's back edge, bulging past the top
+        // plane by 7e-7 over its first 0.07 mm and past the back plane over its last, where
+        // the window cut it at both ends).
+        [None, None] => {
+            let (Some((lo, i)), Some((hi, j))) =
+                (gap(t.min(), false, budget)?, gap(t.max(), true, budget)?)
+            else {
+                return Ok(None);
+            };
+            if i == j {
                 return Ok(None);
             }
             Extent1d::new(lo, hi).map(|t| (t, [i, j]))
