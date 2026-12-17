@@ -135470,6 +135470,57 @@ adapter); D58 was asked on that premise, so the pairs now differ from the pin on
 - sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
   routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
   polyhedron and a Boolean union (not measured against the pin, which refuses).
+
+## PF5203 as built (12-17, area-g2-cut-1): a round's rail ending on a G2 round's tangent seam run on as itself
+
+- Case (user case `two_pillars`): a block with a pillar, the pillar's inner vertical edges rounded
+  G2 (equal-area) of setback r, then the bridge's front top edge rounded r3. The round's front rail
+  (y 0, z 20 - r3) meets the G2 round only at the round's tangent seam with the front face, below
+  the seam's lower vertex (z 20). On main (fc2b9d2ff2) scx refused most of the mirror (M) and the
+  two-pillar bridge (U) and A at r 9.99 with `RunOut` ("the rail along the edge that runs out does
+  not cross its support's edge on the end face", BL35); the row's earlier "procedural surface"
+  message no longer appears on this main.
+- Cause: the seam is the G2 net's iso line, a straight rational cubic NURBS whose domain runs on
+  past the edge's interval (z -7..60 for an edge z 20..40). `runout::crossing` found the rail's
+  crossing of the seam's curve, but a NURBS foot at (or past) the vertex end was read as the
+  clamped end of a bounded curve and sent to `beyond` -> `past_vertex`, which looks for the rail's
+  crossing of the end surface continued; the rail only touches that surface (the seam is a tangent
+  seam), so no crossing was found. Whether the scan's foot landed inside the interval decided the
+  direction dependence.
+- Change (`runout.rs`, `seam_run_on`): at a tangent seam (`tangent_seam`, the existing test, RD18's
+  owing) whose NURBS curve runs on past the vertex end in its own domain, the rail's crossing is
+  read on that run-on, as a line seam's is read on its line: within the reach it is the crossing
+  (on the edge's extension past the vertex, not past the face). The rib from that tangent end is the
+  existing `from_tangent_end` route. Decided from the geometry, before `beyond`: no retry.
+- Pin route: `fillet_corner/topology.rs` (nx1 end at a tangent side edge): "the rail's end is the
+  tangent end, where the rail crosses the seam T ... found by the solver's rail/edge crossing
+  (`RailEdgeuseIntersect`, which follows T on as itself past the vertex)". Mapping:
+  `fillet_corner/topology.rs` nx1 tangent side edge rail end -> `scx_blend::runout::crossing_owing`
+  + `seam_run_on` (whole for NURBS seams continued in their own domain; PF1602's `seam_continued`
+  covers lines, circles and NURBS arcs).
+- Results (scx, debug build; pin 0c0da31e54): A, M and U build at every r 5, 8, 9, 9.99 and r3 0.5,
+  1, 2, 3; V(M) = V(A) to 1e-9, V(U) = 2 V(A) to 1e-8; the pin's volume wherever it builds (21 of
+  the 40 A/M cells at r3 0.5-5; U at r3 0.5 and 1, and r 8 r3 2). r 9 r3 2: A = M = 23282.182309 (pin: M only),
+  U 46564.364617 (pin refuses). r3 3: r 5 23741.487791, r 8 23402.350662, r 9 23254.926258, r 9.99
+  23092.049874 (pin refuses all; docs/12 `round-ending-on-g2-round-refused-one-way`).
+- Still refused: r3 5 at r 8-9.99 both ways and at r 5 in A ("the overflow is not built: a rail does
+  not end on the end face at the vertex", BL16); M at r 5 r3 5 builds (23666.186112). That r = r3
+  case puts the top rail on the round's foot at the pillar face, and the split by direction is
+  main's, not this slice's. The pin refuses every r3 5 case.
+- Check: Full finds no failure on every case; on M (r 5, 9) and U (r 5, 9, 9.99 r3 0.5) one pair
+  stays undecided, `LoopsCross` on the top face where the G2 round's foot meets the face's straight
+  back edge with curvature contact (work exhausted). The rounded block has it before the r3 round
+  (A's is at the front seam, which the r3 round removes), so it is the G2 rounds' check gap, not
+  this cut's.
+- PF5189 recheck (G2 R1 r6 body): the apex round r 0.5 and chamfer d 1.5 now refuse "the overflow
+  is not built: the chain is concave" (crease `lip`), no longer `e46`; G1 R1 builds both (9977.296515,
+  9972.556940). Not this cut: the concave overflow's end solid over a G2 R1 is not the slab cap
+  (PF5188 takes a cylinder R1).
+- Test: `two_pillars` (A and M at r 9 r3 2; U at r 9 r3 2; ten sizes both ways). Plain values,
+  closed-form bracket, mirror and doubling identities, the pin's volume where it builds.
+- sampled: none new (the tangent end's rib is `from_tangent_end`'s, already owing RibTangentEnd).
+  retries: none (the run-on is read before `beyond`, from the geometry). slow-downs: one more curve
+  inversion over the seam's run-on at a NURBS tangent seam's run-out end; not measured.
 ## PF5198 as built (2026-12-17)
 
 A round of the bottom face of two crossed extruded ellipses (A 20 x 40 high 40, B 40 x 20 high 20, joined) met at its four reflex corners in a section mitre (two circle-section rounds of one radius on the bottom plane, the pin's `section_mitre_curve`, #23151). From 9.9 up (the walls' tightest radius is 10, at the tips) the mitre was refused "not proved": the rib's stations agreed to 4e-10, but its pcurve on B's round jumped. The round's net had been continued past its ends and rails (`beyond`, `widen`) before the route was chosen, and near a wall's tightest radius the continued end piece runs wild, so the continued net's control box was millions of mm across, the certified foot only good to a relative gap of that size (about 5e-6 mm), and a point near the rails' crossing found a foot on the runaway piece instead of on the round. The same continuation failed outright at 9.99 on quarter walls ("the face of the edge is not a net"). The pin holds its section mitre's trims in each round's own domain (`held_in_domain`) and continues nothing; `turn::net_mitre` now chooses the route (`section_pair`) first and reads a section pair on the two rounds' own nets, continuing the nets only for the intersector routes (leaning and other pairs, unchanged).

@@ -613,15 +613,22 @@ fn crossing_owing(
         Ok(Inversion::Inside(foot))
             if matches!(curve, Curve::Nurbs(_)) && foot.at == near && foot.distance > 0.0 =>
         {
-            return beyond(
-                body,
-                (s, support, f, v),
-                (curve, [near, far]),
-                ([start, reached], t),
-                reach,
-                budget,
-                stop,
-            );
+            match seam_run_on(curve, [near, far], p, reach, budget, stop)? {
+                Some(d) if tangent_seam(body, ek.id(), v, budget, stop)?.owing(retried) => {
+                    (d, None)
+                }
+                _ => {
+                    return beyond(
+                        body,
+                        (s, support, f, v),
+                        (curve, [near, far]),
+                        ([start, reached], t),
+                        reach,
+                        budget,
+                        stop,
+                    );
+                }
+            }
         }
         Ok(Inversion::Inside(f)) => (f.distance, None),
         // past the end nearer the point (by distance: a periodic curve's parameter wraps)
@@ -630,6 +637,11 @@ fn crossing_owing(
             let (dn, df) = (to(near), to(far));
             if df < dn {
                 (df, Some(foot.distance))
+            } else if let Curve::Nurbs(_) = curve
+                && let Some(d) = seam_run_on(curve, [near, far], p, reach, budget, stop)?
+                && tangent_seam(body, ek.id(), v, budget, stop)?.owing(retried)
+            {
+                (d, None)
             } else if matches!(curve, Curve::Nurbs(_)) {
                 return beyond(
                     body,
@@ -751,6 +763,44 @@ pub(crate) fn seam_continued(
             .as_arc(interval, tol)
             .map(|(circle, over)| (Cow::Owned(Curve::Circle(circle)), over)),
         _ => None,
+    }
+}
+
+/// The distance of `p` from the NURBS side edge `curve` run on past its vertex end `near` as
+/// itself, over its own domain beyond the edge's interval (`[near, far]`): where its foot
+/// there is within `reach`. A tangent seam that is a net's iso line (a G2 round's seam with
+/// the flat it leaves, its net built past the face) runs on past the vertex as the curve it
+/// is, as a line runs on as its line: the pin's rail/edge crossing (`RailEdgeuseIntersect`,
+/// `fillet_corner/topology.rs`, the nx1 end's tangent side edge) follows the seam T on as
+/// itself past the vertex, and the rail's end there is the tangent end (row PF5203). `None`
+/// where the domain ends at the vertex or the foot is off the run-on by more than `reach`.
+fn seam_run_on(
+    curve: &Curve,
+    [near, far]: [f64; 2],
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let Curve::Nurbs(n) = curve else {
+        return Ok(None);
+    };
+    let domain = n.domain();
+    let past = if near < far {
+        scx_num::extent1d::Extent1d::new(domain.min(), near)
+    } else {
+        scx_num::extent1d::Extent1d::new(near, domain.max())
+    };
+    let Some(past) = past.filter(|x| x.length() > 0.0) else {
+        return Ok(None);
+    };
+    match curve.invert_within(p, Some(&past), budget, stop) {
+        Ok(Inversion::Inside(foot)) if foot.distance <= reach => Ok(Some(foot.distance)),
+        Ok(_) => Ok(None),
+        Err(CurveError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(Missed::Stopped),
+        // a foot that could not be read is never read as none (retry audit PF1219)
+        Err(_) => Err(Missed::Unread),
     }
 }
 
