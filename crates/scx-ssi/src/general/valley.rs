@@ -1945,6 +1945,10 @@ pub(super) fn chains(
         match found.as_slice() {
             [j] => *partner.get_mut(i)? = Some(*j),
             [] if along_rim(a) => *rim.get_mut(i)? = true,
+            // Row PF5311: floors meeting at one point along the net side's rim (rig 1207's
+            // corner fill, whose floors fan out from its pole row) have no one partner there;
+            // each ends at the rim, as a lone end along it does.
+            [_, _, ..] if along_rim(a) => *rim.get_mut(i)? = true,
             [] => {
                 // Row PF5311 (rig 1207's corner fill along its pole row): a floor running
                 // off the face past its side, where the net beyond its line is proved apart
@@ -2372,6 +2376,44 @@ mod tests {
     fn a_loose_end_inside_the_side_is_refused() {
         let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
         assert!(chains(&ne, &[floor([0.248_046_875, 0.25])], |_| None, |_| false).is_none());
+    }
+
+    /// Row PF5311: three floors on the line `u = 0.25` meeting at its point on the rim
+    /// `v = 1` (floors fanning out from a pole row): no end there has one partner, so each
+    /// is open at the rim, three chains. Away from the rim the same meeting is refused.
+    #[test]
+    fn floors_meeting_at_a_rim_point_end_there() {
+        let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let fan = |along: f64| {
+            let mut f = floor([0.0, 0.25]);
+            for e in &mut f.ends {
+                e.along = along;
+                e.span = [along - 0.015_625, along];
+            }
+            f
+        };
+        let mut down = floor([0.25, 0.5]);
+        for e in &mut down.ends {
+            e.along = 1.0;
+            e.span = [0.984_375, 1.0];
+        }
+        let floors = [fan(1.0), fan(1.0), down.clone()];
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
+        assert_eq!(out.len(), 3);
+        assert!(
+            out.iter()
+                .all(|c| matches!(c.ends, Some([Open::Rim, Open::Rim])))
+        );
+        let inner = |f: &Floor| {
+            let mut f = f.clone();
+            for e in &mut f.ends {
+                e.along = 0.5;
+                e.span = [0.484_375, 0.5];
+            }
+            f
+        };
+        let floors = [inner(&fan(1.0)), inner(&fan(1.0)), inner(&down)];
+        assert!(chains(&ne, &floors, |_| None, |_| false).is_none());
     }
 
     /// Row PF5311: an end inside the side that meets no other floor and no node, whose
