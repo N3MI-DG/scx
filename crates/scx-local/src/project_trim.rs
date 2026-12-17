@@ -47,9 +47,8 @@
 //!   at the least distance on different sides of the curve are
 //!   [`ProjectTrimUnsupported::NearestTies`], where the pin answers with whichever its search
 //!   finds; a torus seen at a slant or a NURBS face is [`ProjectTrimUnsupported::LineMisses`].
-//! - The pin keeps a slit where the curve ends inside a face (`MergeCurvesOnSurface`); the
-//!   imprint leaves such a face as it was, which [`ends_inside`] and the both-sides vote read
-//!   alike.
+//! - The pin keeps a slit where the curve ends inside a face (`MergeCurvesOnSurface`); so
+//!   does the imprint (PF5179), and [`ends_inside`] and the both-sides vote read it.
 //!
 //! The body is operand 0 of the result's lineage and the sweep sheet operand 1: the cut
 //! edges name its face.

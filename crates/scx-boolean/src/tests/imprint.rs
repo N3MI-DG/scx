@@ -20,7 +20,7 @@ use super::{cuboid, run, unit};
 use crate::BooleanError;
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
-use crate::imprint::{Imprint, imprint};
+use crate::imprint::{Dangling, Imprint, imprint};
 
 fn imp(a: &Brep, b: &Brep) -> Result<(Imprint, u64), BooleanError> {
     let doc = Document::default();
@@ -29,7 +29,16 @@ fn imp(a: &Brep, b: &Brep) -> Result<(Imprint, u64), BooleanError> {
     let mut i = run(a, b)?;
     let f = face_face(ops, &mut i, &mut budget, &Stop::new())?;
     let before = budget.used();
-    let m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &Stop::new())?;
+    let m = imprint(
+        ops,
+        &i,
+        &f,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &Stop::new(),
+    )?;
     Ok((m, budget.used() - before))
 }
 
@@ -445,7 +454,17 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
         if noted {
             f.undecided.insert((Side::A, e));
         }
-        let mut m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &Stop::new()).unwrap();
+        let mut m = imprint(
+            ops,
+            &i,
+            &f,
+            doc,
+            Proofs::Prove,
+            Dangling::Dropped,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
         m.record_sampled();
         m.draft
             .edges()

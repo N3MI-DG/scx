@@ -13,13 +13,15 @@ use core::f64::consts::PI;
 
 use scx_boolean::NoItems;
 use scx_boolean::{BooleanError, BooleanRefusal, Imprint, imprint};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity, Operand, Origin};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, Entity, FaceId, Operand, Origin};
+use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn frame(o: [f64; 3]) -> Frame {
@@ -241,4 +243,89 @@ fn an_operand_of_another_resolution_is_refused() {
             operand: Operand::from_raw(1)
         })
     );
+}
+
+/// The face of the block `[lo, hi]` on the plane square to axis `axis` (0 x, 1 y, 2 z) at
+/// `at`, alone as a sheet.
+fn sheet(lo: [f64; 3], hi: [f64; 3], axis: usize, at: f64) -> Brep {
+    let doc = Document::default();
+    let b = cuboid(lo, hi, doc);
+    let pick = |v: Point3| [v.x, v.y, v.z][axis];
+    let keep = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                pick(p.frame().origin()) == at && [n.x, n.y, n.z][axis].abs() == 1.0
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let gone: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| f != keep)
+        .collect();
+    b.without_faces(&gone, &doc).unwrap()
+}
+
+/// The edges of `body` a face uses both ways (slits), each with its two end points.
+fn slits(body: &Brep) -> Vec<[Point3; 2]> {
+    body.edges()
+        .filter(|e| {
+            let faces: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+            faces.len() == 2 && faces[0] == faces[1]
+        })
+        .map(|e| [e.start().point(), e.end().point()])
+        .collect()
+}
+
+/// PF5179 (the pin's imprint, solidcore#3563's `imprint_edges`): a wall that ends inside the
+/// square 0..10 x 0..10 at z = 0 leaves a slit, not a cut. The wall x = 5, y -1..4 crosses the
+/// square's edge y = 0 and ends inside at (5, 4): one face still (area 100), its loop out along
+/// the slit and back (the edge y = 0 split at x = 5, the slit of length 4 used both ways), so 6
+/// vertices, 6 edges. The wall x = 5, y 2..6 lies wholly inside: the slit (5, 2)..(5, 6) is a
+/// loop of its own in the one face, 6 vertices, 5 edges. Both pass the full check; the changes
+/// name the slit as a section.
+#[test]
+fn a_wall_ending_inside_a_face_imprints_a_slit() {
+    let square = sheet([0.0, 0.0, -1.0], [10.0, 10.0, 0.0], 2, 0.0);
+    let doc = Document::default();
+    let full = |b: &Brep| {
+        let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(r.is_clean(), "{r:?}");
+    };
+    let length = |s: &[Point3; 2]| (s[1] - s[0]).length();
+    // Into the face from its edge y = 0.
+    let wall = sheet([5.0, -1.0, -1.0], [6.0, 4.0, 1.0], 0, 5.0);
+    let done = run(&square, &wall, Imprint::Edges).unwrap();
+    assert!(!done.changes.is_empty());
+    assert_eq!(counts(&done.body), (6, 6, 1));
+    assert_areas(&done.body, &[100.0]);
+    let face = done.body.faces().next().unwrap();
+    assert_eq!(face.loops().count(), 1);
+    assert_eq!(face.loops().next().unwrap().uses().count(), 7);
+    let s = slits(&done.body);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!((length(&s[0]) - 4.0).abs() < 1e-12, "{s:?}");
+    assert!(
+        s[0].iter()
+            .all(|p| (p.x - 5.0).abs() < 1e-12 && p.z.abs() < 1e-12)
+    );
+    full(&done.body);
+    // Wholly inside: a loop of its own.
+    let wall = sheet([5.0, 2.0, -1.0], [6.0, 6.0, 1.0], 0, 5.0);
+    let done = run(&square, &wall, Imprint::Edges).unwrap();
+    assert!(!done.changes.is_empty());
+    assert_eq!(counts(&done.body), (6, 5, 1));
+    assert_areas(&done.body, &[100.0]);
+    let face = done.body.faces().next().unwrap();
+    let mut uses: Vec<usize> = face.loops().map(|l| l.uses().count()).collect();
+    uses.sort_unstable();
+    assert_eq!(uses, [2, 4]);
+    let s = slits(&done.body);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!((length(&s[0]) - 4.0).abs() < 1e-12, "{s:?}");
+    full(&done.body);
 }

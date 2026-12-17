@@ -16,13 +16,16 @@ use crate::boolean::{NoItems, interfere};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
-use crate::imprint::{Imprint as Stage5, imprint as stage5};
+use crate::imprint::{Dangling, Imprint as Stage5, imprint as stage5};
 
 /// What an [`imprint`] writes into the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Imprint {
     /// Only where the tool's surfaces cross the target's: each transversal section is a new
     /// edge, and the target's edges are cut where the tool's vertices and faces meet them.
+    /// A section that ends inside a target face (a sheet tool that stops there) is kept as a
+    /// slit: the face's loop runs out along it and back, and the face is not split (the
+    /// pin's imprint, PF5179).
     /// A tool edge that runs along a target face, and the outline of a tool face lying on
     /// one, cut nothing.
     Edges,
@@ -75,6 +78,7 @@ pub fn imprint(
         &ff,
         *cx.doc,
         cx.settings.proofs,
+        Dangling::Slits,
         &mut budget,
         cx.stop,
     )?;
