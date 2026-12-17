@@ -1701,5 +1701,23 @@ pub fn g1_scale(
     })
 }
 
+impl scx_brep::Located for FillError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Hole(c0) => c0.loci(),
+            Self::NotPlane { face } | Self::BelowG2 { face } => face.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Net { edge, .. } | Self::UnlikeSections { edge } | Self::TangentOnly { edge } => {
+                edge.loci()
+            }
+            Self::Curved(c0) => c0.loci(),
+            Self::LawNotG1 { vertex } | Self::RollingBall { vertex, .. } => vertex.loci(),
+            Self::Planar(..)
+            | Self::SetbackTooShort { .. }
+            | Self::SetbackUncertifiedWithinRails { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

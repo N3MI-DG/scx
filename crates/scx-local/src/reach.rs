@@ -207,3 +207,9 @@ pub(crate) fn ring(
     }
     .into())
 }
+
+impl scx_brep::Located for SupportReach {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.face.loci()
+    }
+}

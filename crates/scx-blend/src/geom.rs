@@ -9308,6 +9308,52 @@ pub(crate) struct NearestRun<T> {
     pub(crate) skipped: bool,
 }
 
+impl scx_brep::Located for GeomError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NeedsFitter { face } => face.loci(),
+            Self::RibNeedsGeneral { edge, face }
+            | Self::CapShort { edge, face }
+            | Self::EndPlane { edge, face }
+            | Self::AtSeam { edge, face }
+            | Self::PastEnd { edge, face }
+            | Self::RunOut { edge, face }
+            | Self::Grazes { edge, face, .. }
+            | Self::MidRun { edge, face }
+            | Self::RailPastEndFace { edge, face }
+            | Self::PastSideEdge { edge, face, .. }
+            | Self::OverflowsSideEdge { edge, face, .. }
+            | Self::PassesOverEndFace { edge, face, .. }
+            | Self::HandOff { edge, face }
+            | Self::RailOff { edge, face, .. } => [edge.loci(), face.loci()].concat(),
+            Self::PastFace { edge, face, other } => {
+                [edge.loci(), face.loci(), other.loci()].concat()
+            }
+            Self::Crossing { edge, other } => [edge.loci(), other.loci()].concat(),
+            Self::RibTrace { edge, face, cause } => {
+                [edge.loci(), face.loci(), cause.at().loci()].concat()
+            }
+            Self::OpenOffSection { edge, vertex } | Self::PoleEnd { edge, vertex } => {
+                [edge.loci(), vertex.loci()].concat()
+            }
+            Self::RollOn { cause } => cause.loci(),
+            Self::RollingBallLaw { edge }
+            | Self::Empty { edge }
+            | Self::Net { edge, .. }
+            | Self::Surface { edge, .. }
+            | Self::Orient { edge }
+            | Self::Station { edge, .. }
+            | Self::Pcurve { edge, .. } => edge.loci(),
+            Self::NoChain { .. }
+            | Self::NoTrace { .. }
+            | Self::Tolerance
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Foot(..) => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

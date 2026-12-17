@@ -1917,3 +1917,19 @@ fn unit_scale(ex: &Exchange, unit: u64, depth: u8) -> Option<f64> {
         .unwrap_or_else(|| measure.params());
     Some(params.first()?.as_f64()? * unit_scale(ex, params.get(1)?.as_ref_id()?, depth + 1)?)
 }
+
+impl scx_brep::Located for Item {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Face(c0) | Self::Centre(c0) => c0.loci(),
+            Self::Edge(c0) => c0.loci(),
+            Self::Vertex(c0) => c0.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for On {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.item.loci()
+    }
+}

@@ -1861,3 +1861,16 @@ fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
 fn up(x: f64) -> f64 {
     scx_num::interval::round_up(x)
 }
+
+impl scx_brep::Located for Leave {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        [
+            self.point.loci(),
+            self.edge.loci(),
+            self.on_edge.loci(),
+            self.onto.loci(),
+            self.vertex.loci(),
+        ]
+        .concat()
+    }
+}

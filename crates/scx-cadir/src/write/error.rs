@@ -114,3 +114,15 @@ impl std::error::Error for WriteError {
         }
     }
 }
+
+impl scx_brep::Located for WriteError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Curve { at }
+            | Self::Surface { at }
+            | Self::NoOuterShell { at }
+            | Self::Dangling { at } => at.loci(),
+            Self::Sign(c0) => c0.loci(),
+        }
+    }
+}

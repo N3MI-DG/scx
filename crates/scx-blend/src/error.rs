@@ -961,3 +961,86 @@ impl fmt::Display for PlanError {
 }
 
 impl std::error::Error for PlanError {}
+
+impl scx_brep::Located for PlanError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Twice { edge } | Self::NoBend { edge } => edge.loci(),
+            Self::NoVertex { vertex } => vertex.loci(),
+            Self::Read { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::Trace { cause, .. } => cause.loci(),
+            Self::IntoThePart { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
+            Self::NoEdges { .. }
+            | Self::SweptNotRound { .. }
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Foot(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for TraceError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEdge { edge }
+            | Self::Repeated { edge }
+            | Self::Gap { edge }
+            | Self::Collapsed { edge }
+            | Self::NotTwoFaces { edge }
+            | Self::Smooth { edge }
+            | Self::Osculating { edge }
+            | Self::KnifeEdge { edge }
+            | Self::BallFolds { edge, .. }
+            | Self::RailBelowResolution { edge, .. }
+            | Self::RailPastAxis { edge, .. }
+            | Self::Stalled { edge, .. }
+            | Self::TangentEnd { edge, .. }
+            | Self::Folds { edge, .. }
+            | Self::LeavesWedge { edge, .. }
+            | Self::WedgeUnbounded { edge }
+            | Self::Station { edge, .. }
+            | Self::Rail { edge, .. }
+            | Self::Support { edge, .. } => edge.loci(),
+            Self::NotSmooth { vertex } => vertex.loci(),
+            Self::RoundFades { edge, at } | Self::RollsPastEnd { edge, at, .. } => {
+                [edge.loci(), at.loci()].concat()
+            }
+            Self::NoFoot { edge, face }
+            | Self::StartsOutside { edge, face }
+            | Self::TooTight { edge, face, .. }
+            | Self::OffsetCollapses { edge, face, .. }
+            | Self::StandsStill { edge, face }
+            | Self::AtSeam { edge, face }
+            | Self::NoCrossing { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::RegionUnproved { face }
+            | Self::Procedural { face }
+            | Self::Extended { face, .. } => face.loci(),
+            Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::JoinUncrossed { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::Grazing { edge, boundary } | Self::Undecided { edge, boundary } => {
+                [edge.loci(), boundary.loci()].concat()
+            }
+            Self::RollOn {
+                edge,
+                boundary,
+                face,
+            }
+            | Self::CreaseOnClosed {
+                edge,
+                boundary,
+                face,
+                ..
+            } => [edge.loci(), boundary.loci(), face.loci()].concat(),
+            Self::ContinuesTangentially {
+                edge,
+                boundary,
+                next,
+            } => [edge.loci(), boundary.loci(), next.loci()].concat(),
+            Self::EmptyChain
+            | Self::Blend { .. }
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Foot(..) => Vec::new(),
+        }
+    }
+}

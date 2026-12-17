@@ -516,3 +516,14 @@ fn corner_faces_away(net: &NurbsSurface<3>, frame: &Frame, front: Vec3, zone: f6
         cross < -zone * reach
     })
 }
+
+impl scx_brep::Located for EditableError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace(c0) => c0.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Unsupported(..) | Self::Surface(..) => Vec::new(),
+        }
+    }
+}

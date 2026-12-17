@@ -340,3 +340,12 @@ fn index(p: &Param, len: usize) -> Option<usize> {
     let i = usize::try_from(p.as_i64()?).ok()?.checked_sub(1)?;
     (i < len).then_some(i)
 }
+
+impl scx_brep::Located for TessellatedError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Mesh { cause, .. } => cause.loci(),
+            Self::Unsupported { .. } | Self::Malformed { .. } | Self::Units { .. } => Vec::new(),
+        }
+    }
+}

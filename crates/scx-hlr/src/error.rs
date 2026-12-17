@@ -218,3 +218,22 @@ impl fmt::Display for HlrError {
 }
 
 impl std::error::Error for HlrError {}
+
+impl scx_brep::Located for HlrError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Surface { face, .. } | Self::Curve { face, .. } => face.loci(),
+            Self::Bodyq(c0) => c0.loci(),
+            Self::NotALineEdge { edge, .. } => edge.loci(),
+            Self::BadView(..)
+            | Self::BadPlacement { .. }
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Projected(..)
+            | Self::ImagePending { .. }
+            | Self::Crossing(..)
+            | Self::EndOn(..)
+            | Self::Defect { .. } => Vec::new(),
+        }
+    }
+}

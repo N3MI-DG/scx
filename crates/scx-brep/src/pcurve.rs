@@ -4613,3 +4613,27 @@ impl Draft {
         Ok(fitted)
     }
 }
+
+impl crate::Located for PcurveWriteError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Absent(c0) => c0.loci(),
+            Self::Pending { edge }
+            | Self::NeedsFit { edge }
+            | Self::OffSurface { edge, .. }
+            | Self::CrossesPole { edge, .. }
+            | Self::Pcurve { edge, .. }
+            | Self::Fit { edge, .. }
+            | Self::Gap { edge, .. }
+            | Self::PastReach { edge, .. } => edge.loci(),
+            Self::LoopOpen { .. }
+            | Self::PoleNeedsEdge { .. }
+            | Self::PoleEdgeOffPole { .. }
+            | Self::Winds { .. }
+            | Self::Reversed { .. }
+            | Self::NoCurveUse { .. }
+            | Self::CollapsedRun { .. }
+            | Self::PoleTurnUndecided { .. } => Vec::new(),
+        }
+    }
+}

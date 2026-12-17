@@ -232,3 +232,14 @@ fn combined(reports: &[FairReport]) -> FairReport {
             .collect(),
     }
 }
+
+impl scx_brep::Located for FairCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace(c0) => c0.loci(),
+            Self::Net { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Fair { face, .. } => face.loci(),
+            Self::NoFaces => Vec::new(),
+        }
+    }
+}

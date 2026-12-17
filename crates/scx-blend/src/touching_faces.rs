@@ -843,3 +843,14 @@ pub(crate) fn first(
         fills,
     )))
 }
+
+impl scx_brep::Located for TouchingError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::EdgeGone { edge } => edge.loci(),
+            Self::OtherMaterial | Self::Definition => Vec::new(),
+        }
+    }
+}

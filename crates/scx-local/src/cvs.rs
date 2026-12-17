@@ -1759,6 +1759,41 @@ fn splice(
     Ok(Done::new(made, changes, report))
 }
 
+impl scx_brep::Located for NetRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::PastTolerance { face, .. } => face.loci(),
+            Self::SpansDiffer { edge, faces } => [edge.loci(), faces.loci()].concat(),
+            Self::HeldEdge { edge, neighbour } => [edge.loci(), neighbour.loci()].concat(),
+            Self::ContinuityLost { edge, .. } => edge.loci(),
+            Self::Edit(..)
+            | Self::Rebuild
+            | Self::TooLarge { .. }
+            | Self::TooManySamples { .. }
+            | Self::InsideOut { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for NetUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotNurbs(c0) | Self::Holes(c0) => c0.loci(),
+            Self::Editable { face, .. }
+            | Self::Periodic { face, .. }
+            | Self::Unclamped { face, .. }
+            | Self::Neighbour { face } => face.loci(),
+            Self::Trimmed { face, edge }
+            | Self::LeavesPlane { face, edge }
+            | Self::SeamAcross { face, edge }
+            | Self::SideSplit { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::SeamMismatch { edge, .. } | Self::EdgeLeftBehind { edge } => edge.loci(),
+            Self::CornerHeld { edge, faces } => [edge.loci(), faces.loci()].concat(),
+            Self::Continuity { edge, cause } => [edge.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

@@ -981,3 +981,20 @@ pub(crate) fn swept_turn(
         pole: true,
     })
 }
+
+impl scx_brep::Located for SweptRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoRoom { edge, side, .. } => [edge.loci(), side.loci()].concat(),
+            Self::ShortRound { edge, .. } => edge.loci(),
+            Self::OneRound
+            | Self::NotThreeEdges
+            | Self::NoSharedFace
+            | Self::MixedConvexity
+            | Self::NotEqualConstant
+            | Self::TangentSide
+            | Self::NotSquare
+            | Self::NearStraight { .. } => Vec::new(),
+        }
+    }
+}

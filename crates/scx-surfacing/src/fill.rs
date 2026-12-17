@@ -490,3 +490,19 @@ fn nearest_edge(body: &Brep, p: Point3, reach: f64, cx: &mut Cx<'_>) -> Result<E
         .map(|(_, e)| e)
         .ok_or_else(|| fail(Stage::Params, FillCause::NoEdgeAt { at: p }))
 }
+
+impl scx_brep::Located for FillCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEdgeAt { at } | Self::NotOnLoop { at } => at.loci(),
+            Self::Nearest { edge, .. } => edge.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Picks { .. }
+            | Self::Crown { .. }
+            | Self::EdgePicks { .. }
+            | Self::Points { .. }
+            | Self::MixedOrders
+            | Self::ThroughPoints { .. } => Vec::new(),
+        }
+    }
+}

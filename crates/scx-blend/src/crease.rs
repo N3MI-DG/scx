@@ -7406,6 +7406,18 @@ pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTree
     (c, rounds)
 }
 
+impl scx_brep::Located for CreaseError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Flatten(c0) => c0.loci(),
+            Self::Region(c0) => c0.loci(),
+            Self::NoRound | Self::Net(..) | Self::Surface(..) | Self::Stopped => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // test

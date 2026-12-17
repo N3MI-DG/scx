@@ -3777,6 +3777,56 @@ fn nearest_piece(
     Ok(best.map(|(_, c)| c))
 }
 
+impl scx_brep::Located for ExtendRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEdge(c0)
+            | Self::Repeated(c0)
+            | Self::NotBoundary(c0)
+            | Self::PastCentre(c0)
+            | Self::Wraps(c0)
+            | Self::NeverMeets(c0)
+            | Self::Flips(c0)
+            | Self::TooFar(c0)
+            | Self::Folds(c0)
+            | Self::NoSection(c0)
+            | Self::OnMating(c0)
+            | Self::Parts(c0)
+            | Self::PickAcross(c0)
+            | Self::ReEntrant(c0)
+            | Self::CrossesAtCorner(c0)
+            | Self::PastEnd(c0) => c0.loci(),
+            Self::WallsDisagree(c0) => c0.loci(),
+            Self::Crosses(c0) | Self::CrossesFace(c0) => c0.loci(),
+            Self::NoEdges | Self::NotPositive | Self::BelowResolution => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for ExtendUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Surface(c0)
+            | Self::Continuation(c0)
+            | Self::Unchecked(c0)
+            | Self::CornerSecondPick(c0)
+            | Self::CornerShallow(c0)
+            | Self::CornerStill(c0)
+            | Self::CornerUnmet(c0) => c0.loci(),
+            Self::NotSide(c0)
+            | Self::NotExact(c0)
+            | Self::Curve(c0)
+            | Self::Offset(c0)
+            | Self::Neighbour(c0)
+            | Self::Kinked(c0)
+            | Self::OffSurface(c0)
+            | Self::TangentPastCorner(c0)
+            | Self::Along(c0) => c0.loci(),
+            Self::Vertex(c0) => c0.loci(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

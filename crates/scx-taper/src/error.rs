@@ -311,3 +311,27 @@ impl From<SurfaceError> for TaperError {
         scx_make::Defect::Surface(e).into()
     }
 }
+
+impl scx_brep::Located for TaperError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Refused(..)
+            | Self::Defect(..)
+            | Self::Full(..)
+            | Self::Stopped(..)
+            | Self::Straight(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for TaperUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::CornerParts { point, .. }
+            | Self::WallsMeet { point, .. }
+            | Self::Past { point, .. } => point.loci(),
+            Self::GeneralCurve { .. } | Self::Seam { .. } | Self::Undecided { .. } => Vec::new(),
+        }
+    }
+}

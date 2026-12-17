@@ -168,3 +168,12 @@ pub fn edge_off_face(body: &Brep) -> Result<EdgeOffFace, FaultyRefusal> {
         gap,
     })
 }
+
+impl scx_brep::Located for FaultyRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unfinished(c0) => c0.loci(),
+            Self::NoStraightEdge => Vec::new(),
+        }
+    }
+}

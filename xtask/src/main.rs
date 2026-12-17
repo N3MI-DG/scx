@@ -68,6 +68,8 @@
 //!   marking only the files that differ from the tree it was built from (`warm_target.rs`).
 //! - `test-list [crate ...]`: rewrite `tests/all.rs`, the one test program of a big crate, from its
 //!   `tests/` directory (`test_programs.rs`); `lint` fails on a test file it does not list.
+//! - `located`: the `lint` rule alone that an error naming a place implements
+//!   `scx_brep::Located` (PF5415, `located_lint.rs`).
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
 //!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
 //!   by hand, outside the gate.
@@ -85,6 +87,7 @@ mod corpus;
 mod display_lint;
 mod json;
 mod ledger;
+mod located_lint;
 mod parity;
 mod pin_cases;
 mod pin_ledger;
@@ -132,10 +135,11 @@ fn main() -> ExitCode {
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
+        Some("located") => located_lint::check(&root),
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1392,6 +1396,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", headers(root)?);
     println!("{}", composed_reports(root)?);
     println!("{}", display_lint::check(root)?);
+    println!("{}", located_lint::check(root)?);
     println!("{}", value_lint::check(root)?);
     println!("{}", ledger::check(root)?);
     println!("{}", site_lint::check(root)?);

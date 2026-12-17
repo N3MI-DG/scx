@@ -347,6 +347,15 @@ fn counter_clockwise(uses: Vec<Placed>) -> Option<(Vec<Placed>, Point2)> {
     ))
 }
 
+impl scx_brep::Located for RegionError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Finish(c0) => c0.loci(),
+            Self::Index | Self::Pcurve { .. } | Self::Turn { .. } | Self::Full(..) => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {

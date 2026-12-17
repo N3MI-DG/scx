@@ -487,3 +487,18 @@ pub fn vertex_chamfers(
         .collect::<Result<Vec<_>, _>>()?;
     corner_cuts(&corners)
 }
+
+impl scx_brep::Located for VertexChamferRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoVertex { vertex } => vertex.loci(),
+            Self::Twice { at }
+            | Self::NotThreeEdges { at, .. }
+            | Self::Curved { at }
+            | Self::TooLong { at, .. }
+            | Self::Flat { at } => at.loci(),
+            Self::Overlap { at, .. } => at.loci(),
+            Self::Distance { .. } => Vec::new(),
+        }
+    }
+}

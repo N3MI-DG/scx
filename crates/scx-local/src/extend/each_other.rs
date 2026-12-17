@@ -1040,3 +1040,43 @@ fn closes_corner(
     }
     Ok(())
 }
+
+impl scx_brep::Located for MeetRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotOnFace { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::OneFace(c0)
+            | Self::Behind(c0)
+            | Self::InPart(c0)
+            | Self::Crosses(c0)
+            | Self::SewnTo(c0) => c0.loci(),
+            Self::AlreadyMeet(c0) => c0.loci(),
+            Self::ReEntrant { edge, side } => [edge.loci(), side.loci()].concat(),
+            Self::Farther { farther, .. } => farther.loci(),
+            Self::TwoEdges
+            | Self::NoCorner
+            | Self::Apart { .. }
+            | Self::MoreFaces
+            | Self::Parts
+            | Self::NotClosed { .. }
+            | Self::TooLarge { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MeetUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::GrowsWith {
+                edge,
+                side,
+                goes_on,
+            } => [edge.loci(), side.loci(), goes_on.loci()].concat(),
+            Self::Tangent { edge, side } | Self::Along { edge, side } => {
+                [edge.loci(), side.loci()].concat()
+            }
+            Self::OnlySide(c0) => c0.loci(),
+            Self::NoRest => Vec::new(),
+        }
+    }
+}

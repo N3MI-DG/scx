@@ -482,6 +482,16 @@ fn range(body: &Brep, side: Side, d: Vec3, budget: &mut Budget) -> Result<Ivl, B
     out.ok_or_else(|| refused(InterferenceRefusal::NotSolid(side.operand())))
 }
 
+impl scx_brep::Located for InterferenceUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unsettled { a, b, .. } => [a.loci(), b.loci()].concat(),
+            Self::Query(c0) => c0.loci(),
+            Self::AtCoincidence { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

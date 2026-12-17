@@ -867,3 +867,43 @@ fn pull_back(out: Vec3, faces: &[Option<Vec3>], centre: Vec3, radius: f64) -> f6
     }
     back
 }
+
+impl scx_brep::Located for DogboneCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEdge(c0) | Self::Frame(c0) => c0.loci(),
+            Self::NoFace(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::NoRelief(c0) => c0.loci(),
+            Self::Contract(c0) => c0.loci(),
+            Self::Radius
+            | Self::Gap
+            | Self::MaxAngle
+            | Self::Along
+            | Self::TooMany
+            | Self::Misses => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for DogboneError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.cause.loci()
+    }
+}
+
+impl scx_brep::Located for DogboneSkip {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.pick.loci()
+    }
+}
+
+impl scx_brep::Located for Pick {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Edge(c0) => c0.loci(),
+            Self::Face(c0) => c0.loci(),
+        }
+    }
+}

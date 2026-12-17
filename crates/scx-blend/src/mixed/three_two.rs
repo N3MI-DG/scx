@@ -2398,6 +2398,25 @@ fn across_line(
     Ok(None)
 }
 
+impl scx_brep::Located for ThreeTwoStep {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotThreeTwo { vertex } => vertex.loci(),
+            Self::UnblendedNotLine { edge }
+            | Self::Section { edge }
+            | Self::PastSideExtension { edge, .. } => edge.loci(),
+            Self::SplitAcrossPasses { edges } => edges.loci(),
+            Self::Faces
+            | Self::Crossing { .. }
+            | Self::Sides
+            | Self::Roles
+            | Self::NoRoom
+            | Self::Fill { .. }
+            | Self::Folded { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// A marched rib refits on the fewest even spans that keep to the march (row

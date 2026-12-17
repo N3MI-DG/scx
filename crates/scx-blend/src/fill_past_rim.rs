@@ -1229,6 +1229,30 @@ pub fn fill_past_rim(
     }
 }
 
+impl scx_brep::Located for FillPastRimError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unplanned(c0) => c0.loci(),
+            Self::NoEdges | Self::Reach | Self::Exhausted(..) | Self::Stopped => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for Unplanned {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotConcave { edge } => edge.loci(),
+            Self::NotRuled { face } | Self::Rim { face } => face.loci(),
+            Self::NoFloor
+            | Self::NoDirection
+            | Self::NoRim
+            | Self::Floor
+            | Self::NotBelow
+            | Self::Profile => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

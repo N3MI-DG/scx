@@ -297,3 +297,23 @@ pub(crate) fn size(dimension: Dimension, value: Length, floor: Length) -> Result
         }))
     }
 }
+
+impl scx_brep::Located for Defect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Absent(c0) => c0.loci(),
+            Self::Pcurve(c0) => c0.loci(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Curve(..) | Self::Interval | Self::PlaneFrame | Self::Surface(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MakeError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Defect(c0) => c0.loci(),
+            Self::Refused(..) | Self::Unsupported(..) | Self::Full(..) => Vec::new(),
+        }
+    }
+}

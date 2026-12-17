@@ -971,3 +971,68 @@ pub(crate) fn size(dimension: Dimension, value: Length, floor: Length) -> Result
         }))
     }
 }
+
+impl scx_brep::Located for Defect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Absent(c0) => c0.loci(),
+            Self::Pcurve(c0) => c0.loci(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Curve(..)
+            | Self::Interval
+            | Self::PlaneFrame
+            | Self::Surface(..)
+            | Self::NoSolid
+            | Self::Station(..)
+            | Self::RegionUnion
+            | Self::CornerUnrun { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MakeError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::SplineBody(c0) => c0.loci(),
+            Self::Refused(..)
+            | Self::Full(..)
+            | Self::Stopped(..)
+            | Self::Loft(..)
+            | Self::Sew(..)
+            | Self::SewUnsupported(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for Unsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::EndsJoin(c0) | Self::SkinHole(c0) | Self::CornerJoin(c0) => c0.loci(),
+            Self::Profile(..)
+            | Self::Segment(..)
+            | Self::ObliqueTrim(..)
+            | Self::RegionsMeet { .. }
+            | Self::RegionsTouch { .. }
+            | Self::RegionUnion(..)
+            | Self::NurbsFace
+            | Self::FittedSurface
+            | Self::NeedsKind { .. }
+            | Self::RailsAtCorner
+            | Self::OpenFrameAtCorner
+            | Self::JoinedRun { .. }
+            | Self::SpindleTorus { .. }
+            | Self::EllipseTouch { .. }
+            | Self::HelixPiece { .. }
+            | Self::CornerOnArc { .. }
+            | Self::EndsOverlap(..)
+            | Self::EndsWallLost { .. }
+            | Self::BendCut(..)
+            | Self::CornerWallLost { .. }
+            | Self::CornerSew { .. }
+            | Self::CornerSeamOpen { .. }
+            | Self::BlendedJoin { .. } => Vec::new(),
+        }
+    }
+}

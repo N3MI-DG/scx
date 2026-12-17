@@ -841,6 +841,33 @@ impl Seen {
     }
 }
 
+impl scx_brep::Located for ProjectTrimError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Strip(c0) => c0.loci(),
+            Self::Ruled(c0) => c0.loci(),
+            Self::Imprint(c0) => c0.loci(),
+            Self::Query(c0) => c0.loci(),
+            Self::Remove(c0) => c0.loci(),
+            Self::Refused(..)
+            | Self::Project(..)
+            | Self::Curve(..)
+            | Self::Exhausted(..)
+            | Self::Stopped(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for ProjectTrimUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::LineMisses(c0) | Self::NearestTies(c0) => c0.loci(),
+            Self::ClosedSweep => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use scx_num::fmath::hypot;

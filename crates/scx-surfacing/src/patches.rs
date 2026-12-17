@@ -166,3 +166,13 @@ pub fn patch_sheet(
     let refs: Vec<&Brep> = sheets.iter().collect();
     stitch(&refs, Want::Sheets, cx).map_err(PatchSheetError::Stitch)
 }
+
+impl scx_brep::Located for PatchSheetError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Patch { error, .. } => error.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Empty => Vec::new(),
+        }
+    }
+}

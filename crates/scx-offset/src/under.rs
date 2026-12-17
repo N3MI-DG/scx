@@ -451,6 +451,17 @@ pub fn slab_under(
     Ok(Ok(slab.body))
 }
 
+impl scx_brep::Located for SlabUnderError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Query(c0) => c0.loci(),
+            Self::Sheets(c0) => c0.loci(),
+            Self::Thicken(c0) => c0.loci(),
+            Self::Params | Self::Make(..) | Self::Boolean(..) | Self::Surface(..) => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

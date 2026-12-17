@@ -138,3 +138,14 @@ impl fmt::Display for FateError {
 }
 
 impl core::error::Error for FateError {}
+
+impl scx_brep::Located for FateError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::UnknownEntity { entity, .. }
+            | Self::Conflict { entity, .. }
+            | Self::Head { entity, .. } => entity.loci(),
+            Self::StepOutOfRange { .. } | Self::Reversed { .. } => Vec::new(),
+        }
+    }
+}

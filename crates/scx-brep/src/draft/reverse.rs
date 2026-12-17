@@ -320,3 +320,13 @@ const fn flip(s: Sense) -> Sense {
         Sense::Reversed => Sense::Forward,
     }
 }
+
+impl crate::Located for ReverseError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::NotSheet { face } => face.loci(),
+            Self::NonManifold { edge } => edge.loci(),
+            Self::Pcurve(c0) => c0.loci(),
+        }
+    }
+}

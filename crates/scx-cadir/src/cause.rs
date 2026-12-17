@@ -259,3 +259,25 @@ impl std::error::Error for Cause {
         }
     }
 }
+
+impl scx_brep::Located for Cause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Build(c0) => c0.loci(),
+            Self::Missing { .. }
+            | Self::Ambiguous { .. }
+            | Self::Owner { .. }
+            | Self::Twice { .. }
+            | Self::NotFinite { .. }
+            | Self::Unsupported { .. }
+            | Self::Placement { .. }
+            | Self::Cycle { .. }
+            | Self::Point { .. }
+            | Self::Collapsed { .. }
+            | Self::EmptyLoop { .. }
+            | Self::Pcurve { .. }
+            | Self::NoFaces
+            | Self::Wire => Vec::new(),
+        }
+    }
+}

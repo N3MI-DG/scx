@@ -273,3 +273,12 @@ fn unchanged(body: &Brep, face: FaceId) -> Subdivided {
         basis: None,
     }
 }
+
+impl scx_brep::Located for SubdivideError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Imprint(c0) => c0.loci(),
+            Self::Refused(..) | Self::Form(..) | Self::Iso(..) => Vec::new(),
+        }
+    }
+}

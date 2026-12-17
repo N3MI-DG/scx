@@ -138,3 +138,13 @@ pub fn turned_about_y(frame: &Frame, angle: f64) -> Option<Frame> {
     let nz = x * s + z * c;
     Frame::new(frame.origin(), nz, nx)
 }
+
+impl scx_brep::Located for SideError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Turn(c0) => c0.loci(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Query(..) => Vec::new(),
+        }
+    }
+}

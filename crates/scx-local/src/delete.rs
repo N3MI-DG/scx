@@ -133,6 +133,46 @@ mod prism;
 mod rebuild;
 mod rejoin;
 mod sections;
+impl scx_brep::Located for DeleteRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::PatchIntersectsFace { face }
+            | Self::PatchEnclosesFace { face }
+            | Self::IncompleteChain { face }
+            | Self::BadReach { face }
+            | Self::Disconnected { face } => face.loci(),
+            Self::GapDoesNotClose { faces, .. } | Self::LoopNotPlanar { faces } => faces.loci(),
+            Self::InsufficientReach { faces, supports } => [faces.loci(), supports.loci()].concat(),
+            Self::LoopDoesNotSplit { edge }
+            | Self::NotALoopEdge { edge }
+            | Self::LoopRebuildsDiffer { edge } => edge.loci(),
+            Self::LaterRoundCorner { face, by } => [face.loci(), by.loci()].concat(),
+            Self::NoNeighbours | Self::LoopCount { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for DeleteUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NeighbourCount { faces, .. }
+            | Self::MixedLoops { faces }
+            | Self::MeetsOtherFaces { faces }
+            | Self::Ambiguous { faces }
+            | Self::PlanarCap { faces } => faces.loci(),
+            Self::LoopRebuild { edge }
+            | Self::TangentMeet { edge }
+            | Self::NonManifold { edge } => edge.loci(),
+            Self::RepeatedNeighbour { face }
+            | Self::Surface { face }
+            | Self::LoopSense { face }
+            | Self::Interacting { face }
+            | Self::BlendSideUnextended { face, .. } => face.loci(),
+            Self::Junction { vertex } | Self::Pinched { vertex } => vertex.loci(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 mod tips;

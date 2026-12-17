@@ -220,3 +220,21 @@ fn prove_star(outline: &outline::Outline, steps: &mut u64) -> Result<(), LocalEr
         },
     }
 }
+
+impl scx_brep::Located for DomeDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Lineage(c0) => c0.loci(),
+            Self::Absent | Self::Nurbs(..) | Self::Surface(..) | Self::Orientation => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for DomeUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::EdgeCurve { edge } | Self::Unproven { edge, .. } => edge.loci(),
+            Self::Inward => Vec::new(),
+        }
+    }
+}

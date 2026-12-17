@@ -1,0 +1,3 @@
+# Error types that name a place (a point, vertex, edge or face) but do not yet carry it as
+# data through scx_brep::Located (PF5415). `cargo xtask lint` (located) checks it: this list only
+# shrinks. One `crate Type` per line.

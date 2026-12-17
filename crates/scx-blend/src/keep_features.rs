@@ -2055,3 +2055,15 @@ pub(crate) fn carry_made(
         fill.carried(c, out);
     }
 }
+
+impl scx_brep::Located for KeepError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Delete(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::OtherRound { face } => face.loci(),
+            Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
+        }
+    }
+}

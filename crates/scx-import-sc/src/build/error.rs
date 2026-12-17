@@ -220,3 +220,35 @@ impl fmt::Display for BuildCause {
 }
 
 impl std::error::Error for BuildCause {}
+
+impl scx_brep::Located for BuildCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Pcurve(c0) => c0.loci(),
+            Self::Structure(..)
+            | Self::Frame(..)
+            | Self::NotRightHanded
+            | Self::DegeneratePlane
+            | Self::Curve(..)
+            | Self::Surface(..)
+            | Self::Nurbs(..)
+            | Self::NurbsSurface(..)
+            | Self::Offset(..)
+            | Self::FormOffLabel { .. }
+            | Self::FormDirection
+            | Self::FormBackward
+            | Self::FormSide
+            | Self::IntersectionCurve
+            | Self::BackwardSheetFace { .. }
+            | Self::SharedFace
+            | Self::PoleVertexLoop
+            | Self::TableFull(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BuildError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.cause.loci()
+    }
+}

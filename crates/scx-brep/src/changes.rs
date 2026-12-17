@@ -43,6 +43,28 @@ use crate::table::{Id, Table};
 use crate::tables::Tables;
 
 mod join;
+impl crate::Located for LineageError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::NotCreated { entity } => entity.loci(),
+            Self::UnknownOrigin { origin } => origin.loci(),
+        }
+    }
+}
+
+impl crate::Located for Origin {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Face(c0) => c0.loci(),
+            Self::Edge(c0) => c0.loci(),
+            Self::Vertex(c0) => c0.loci(),
+            Self::Offset(c0) => c0.loci(),
+            Self::Operand(_, c1) => c1.loci(),
+            Self::Free => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 mod then;

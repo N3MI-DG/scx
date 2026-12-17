@@ -241,3 +241,11 @@ impl Draft {
         Ok(order)
     }
 }
+
+impl crate::Located for FinOrderError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Malformed { edge } | Self::Tied { edge } => edge.loci(),
+        }
+    }
+}

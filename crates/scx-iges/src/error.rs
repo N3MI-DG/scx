@@ -232,3 +232,20 @@ impl From<scx_p21::P21Error> for IgesError {
         Self::Exchange(Box::new(e))
     }
 }
+
+impl scx_brep::Located for IgesError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Body { cause, .. } => cause.loci(),
+            Self::Nothing
+            | Self::TooLarge { .. }
+            | Self::Line { .. }
+            | Self::Entity { .. }
+            | Self::Unsupported { .. }
+            | Self::Limit { .. }
+            | Self::NoGeometry
+            | Self::Step(..)
+            | Self::Exchange(..) => Vec::new(),
+        }
+    }
+}

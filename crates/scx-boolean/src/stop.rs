@@ -1026,3 +1026,29 @@ pub fn faces_met_first(
         owed: sampled.then_some(Owed::ExtensionSide),
     })
 }
+
+impl scx_brep::Located for StopCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotAStartEdge(c0)
+            | Self::StartNotBehind(c0)
+            | Self::PartialShadow(c0)
+            | Self::SideUndecided(c0)
+            | Self::NoFoot(c0) => c0.loci(),
+            Self::Imprint { cause, .. } => cause.loci(),
+            Self::Direction
+            | Self::NoStart
+            | Self::CutsOriginal { .. }
+            | Self::Build
+            | Self::NotOfExtension
+            | Self::Exhausted
+            | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for StopError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.cause.loci()
+    }
+}

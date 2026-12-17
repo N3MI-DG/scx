@@ -378,3 +378,14 @@ pub(crate) fn corner(
         points: vec![(dd.1, vec![dd.0]), (pp.1, vec![pp.0]), (qq.1, vec![qq.0])],
     })
 }
+
+impl scx_brep::Located for ConvexNxNStep {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotThree { vertex } => vertex.loci(),
+            Self::Crossing { face } => face.loci(),
+            Self::Section { edge } => edge.loci(),
+            Self::Faces | Self::NoRoom | Self::Patch { .. } => Vec::new(),
+        }
+    }
+}

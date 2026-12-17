@@ -259,3 +259,28 @@ impl From<MakeError> for FramesError {
         Self::Make(e)
     }
 }
+
+impl scx_brep::Located for FramesError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Path(..)
+            | Self::NotTangent { .. }
+            | Self::Closed
+            | Self::Turn(..)
+            | Self::CutAlong { .. }
+            | Self::MitreFolds { .. }
+            | Self::TooFar { .. }
+            | Self::EndsCross
+            | Self::FacesAway { .. }
+            | Self::SameEnd { .. }
+            | Self::MeetsNone
+            | Self::NotStraight { .. }
+            | Self::Exhausted(..)
+            | Self::Stopped(..)
+            | Self::Cope { .. }
+            | Self::Defect(..) => Vec::new(),
+        }
+    }
+}

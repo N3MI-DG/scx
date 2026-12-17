@@ -2212,3 +2212,29 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
         interval,
     })
 }
+
+impl crate::Located for Refusal {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Absent(c0) => c0.loci(),
+            Self::Left(c0) => c0.loci(),
+            Self::NotACandidate => Vec::new(),
+        }
+    }
+}
+
+impl crate::Located for Why {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Pcurves(c0) => c0.loci(),
+            Self::Protected
+            | Self::Sides
+            | Self::Orientation
+            | Self::Loops
+            | Self::Fins
+            | Self::Interval
+            | Self::Uses
+            | Self::Curves => Vec::new(),
+        }
+    }
+}

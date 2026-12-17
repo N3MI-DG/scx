@@ -810,3 +810,24 @@ pub fn prepare(
 ) -> Result<Gusset, GussetError> {
     plan(supports, dims, placement)?.prove(supports, cx)
 }
+
+impl scx_brep::Located for GussetError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::NoMaterial
+            | Self::Resolution { .. }
+            | Self::NotFinite
+            | Self::Dimension { .. }
+            | Self::Consumed { .. }
+            | Self::ClipTooLong { .. }
+            | Self::Parallel { .. }
+            | Self::JointFar { .. }
+            | Self::NoCommonSpan { .. }
+            | Self::NotCoplanar { .. }
+            | Self::Profile(..)
+            | Self::Uncovered { .. }
+            | Self::Region(..) => Vec::new(),
+        }
+    }
+}

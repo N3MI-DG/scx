@@ -66,6 +66,12 @@ impl fmt::Display for Absent {
 
 impl core::error::Error for Absent {}
 
+impl crate::Located for Absent {
+    fn loci(&self) -> Vec<crate::Locus> {
+        self.entity.loci()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

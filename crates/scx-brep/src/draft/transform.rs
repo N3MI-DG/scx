@@ -1484,3 +1484,17 @@ fn refit_use(face: FaceId, u: &EdgeUse, edge: &EdgeImage) -> Result<UseGeom> {
         interval: moved,
     })
 }
+
+impl crate::Located for TransformError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Pending { edge } | Self::Curve { edge, .. } => edge.loci(),
+            Self::Surface { face, .. } => face.loci(),
+            Self::Pcurve { face, edge, .. }
+            | Self::PcurveKind { face, edge }
+            | Self::MissingEdge { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::Overflow { entity } => entity.loci(),
+            Self::MapNotFinite | Self::MapSingular => Vec::new(),
+        }
+    }
+}

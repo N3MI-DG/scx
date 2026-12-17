@@ -22612,6 +22612,118 @@ fn left_short(draft: &Draft, x: EdgeId, o: VertexId, reach: f64) -> bool {
     }
 }
 
+impl scx_brep::Located for FitSite {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        [self.face.loci(), self.at.loci()].concat()
+    }
+}
+
+impl scx_brep::Located for InsertError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Plan(c0) => c0.loci(),
+            Self::Overflow(c0) => c0.loci(),
+            Self::Unrolled { overflow, why } => [overflow.loci(), why.loci()].concat(),
+            Self::NoRoom { edge, why } => [edge.loci(), why.loci()].concat(),
+            Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.loci(),
+            Self::Kept { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::SplitBack { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Flatten { vertex, cause } | Self::Fans { vertex, cause } => {
+                [vertex.loci(), cause.loci()].concat()
+            }
+            Self::ClosedTurn { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::SeamAcross { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Touching { vertex, at, cause } => {
+                [vertex.loci(), at.loci(), cause.loci()].concat()
+            }
+            Self::RimCone { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::Corner { vertex, kind } => [vertex.loci(), kind.loci()].concat(),
+            Self::FaceClosesToPoint { vertex }
+            | Self::Crowded { vertex }
+            | Self::WrapSeam { vertex }
+            | Self::Rib { vertex }
+            | Self::NearStraight { vertex, .. } => vertex.loci(),
+            Self::NoHeight { vertex, at } => [vertex.loci(), at.loci()].concat(),
+            Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
+            Self::RailsCross { vertex, edges, .. }
+            | Self::MixedRounds { vertex, edges, .. }
+            | Self::MixedOfFourEdges { vertex, edges, .. } => {
+                [vertex.loci(), edges.loci()].concat()
+            }
+            Self::BandsCross {
+                edges,
+                face,
+                at,
+                past_ends,
+                near_ends,
+            } => [
+                edges.loci(),
+                face.loci(),
+                at.loci(),
+                past_ends.loci(),
+                near_ends.loci(),
+            ]
+            .concat(),
+            Self::TurnRefused { vertex, why } => [vertex.loci(), why.loci()].concat(),
+            Self::ViaSetback { vertex, event, .. } => [vertex.loci(), event.loci()].concat(),
+            Self::EndFaces { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
+            Self::Swallowed { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
+            Self::CornerSolve { vertex, at, cause } => {
+                [vertex.loci(), at.loci(), cause.loci()].concat()
+            }
+            Self::Mitre { vertex, cause } => [vertex.loci(), cause.at().loci()].concat(),
+            Self::Geom { cause, .. } => cause.loci(),
+            Self::Unbounded { edge, face } | Self::PastFace { edge, face } => {
+                [edge.loci(), face.loci()].concat()
+            }
+            Self::AtSeam { seam, face } => [seam.loci(), face.loci()].concat(),
+            Self::Trim { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::IntoMaterial { edge, across, face } => {
+                [edge.loci(), across.loci(), face.loci()].concat()
+            }
+            Self::LeavesFace { face, across, at } => {
+                [face.loci(), across.loci(), at.loci()].concat()
+            }
+            Self::Joint {
+                edge,
+                across,
+                cause,
+            } => [edge.loci(), across.loci(), cause.loci()].concat(),
+            Self::BandSample { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::BandCrossings { face, .. }
+            | Self::Consumed { face, .. }
+            | Self::Ring { face }
+            | Self::Strip { face }
+            | Self::OneCurve { face }
+            | Self::Loop { face }
+            | Self::LoopSense { face } => face.loci(),
+            Self::Side { edge } | Self::TooSmall { edge, .. } => edge.loci(),
+            Self::FlatCorner { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::FlatCornerNoEdge { face, sides } => [face.loci(), sides.loci()].concat(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Lineage(c0) => c0.loci(),
+            Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
+            Self::OtherDocument
+            | Self::Full
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Foot(..)
+            | Self::BreaksThrough(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for SwallowedWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Alone(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Adds => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

@@ -8036,6 +8036,80 @@ pub(crate) fn setback(
     Ok(out)
 }
 
+impl scx_brep::Located for CornerError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotCylinder { edge }
+            | Self::NotPlane { edge }
+            | Self::Trim { edge }
+            | Self::NotNet { edge }
+            | Self::Leaves { edge } => edge.loci(),
+            Self::Trace(c0) => c0.at().loci(),
+            Self::Mixed(c0) => c0.loci(),
+            Self::SplitEndOffSupport { face } | Self::SideCutOffFace { face } => face.loci(),
+            Self::Faces
+            | Self::NoBall
+            | Self::AxesApart { .. }
+            | Self::NearStraight { .. }
+            | Self::Apart { .. }
+            | Self::Wide
+            | Self::Shape
+            | Self::Pcurve(..)
+            | Self::Fit { .. }
+            | Self::TeeUnanswered
+            | Self::TeeRuns { .. }
+            | Self::SectionMitre { .. }
+            | Self::Patch
+            | Self::EndFace(..)
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Foot(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for CornerEvent {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::End(c0) => c0.loci(),
+            Self::Join(..)
+            | Self::Turn(..)
+            | Self::Ball
+            | Self::Mixed
+            | Self::Facet
+            | Self::Apex
+            | Self::Setback
+            | Self::Bridge => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for LeastSetbackError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Plan(c0) => c0.loci(),
+            Self::NotMeet { vertex } => vertex.loci(),
+            Self::Setback(c0) => c0.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for SetbackError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotLine { edge }
+            | Self::NoSize { edge }
+            | Self::TooShort { edge, .. }
+            | Self::TooLong { edge, .. }
+            | Self::LawNotLinear { edge } => edge.loci(),
+            Self::NotPlanar { face } | Self::FaceCorner { face } => face.loci(),
+            Self::NoVertex { vertex } => vertex.loci(),
+            Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::NeverClears { edge, beside } => [edge.loci(), beside.loci()].concat(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod spokes {

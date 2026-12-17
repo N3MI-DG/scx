@@ -404,3 +404,26 @@ impl From<Exhausted> for MeshError {
 }
 
 impl std::error::Error for MeshError {}
+
+impl scx_brep::Located for MeshCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::FaceKind { face } | Self::Unbounded { face } => face.loci(),
+            Self::EdgeKind { edge } => edge.loci(),
+            Self::FlatTriangle { .. } | Self::FoldedFace { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MeshError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Refused(..) | Self::Defect(..) | Self::Stopped | Self::Exhausted(..) => {
+                Vec::new()
+            }
+        }
+    }
+}

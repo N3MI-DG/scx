@@ -417,3 +417,55 @@ impl From<P21Error> for WriteError {
         Self::Exchange(Box::new(e))
     }
 }
+
+impl scx_brep::Located for BodyCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Unwritable { at, .. }
+            | Self::WireOrVertex { at }
+            | Self::NoOuterShell { at }
+            | Self::NotItsFace { at } => at.loci(),
+            Self::Sign(c0) => c0.loci(),
+            Self::NotFinite => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for PmiCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotWritten { item } | Self::NotACylinder { item } => item.loci(),
+            Self::CentreNotAlone
+            | Self::NoItems
+            | Self::Letters { .. }
+            | Self::UnknownDatum { .. }
+            | Self::TooManyDatums
+            | Self::NeedsDatum
+            | Self::TakesNoDatum
+            | Self::NotALength { .. }
+            | Self::NotAnAngle { .. }
+            | Self::Deviations { .. }
+            | Self::TheoreticalToleranced
+            | Self::FitOnAngle
+            | Self::NotAFit { .. }
+            | Self::PatternTooSmall
+            | Self::DatumNotOnASize
+            | Self::Compartment
+            | Self::TargetId { .. }
+            | Self::TargetMovable
+            | Self::TargetGeometry => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for WriteError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Body { cause, .. } => cause.loci(),
+            Self::Pmi { cause, .. } => cause.loci(),
+            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
+                Vec::new()
+            }
+        }
+    }
+}

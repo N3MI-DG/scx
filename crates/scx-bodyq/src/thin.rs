@@ -282,3 +282,24 @@ fn moves(d: Vec3) -> Vec<Vec3> {
     };
     vec![e1 * len, e1 * -len, e2 * len, e2 * -len]
 }
+
+impl scx_brep::Located for Cut {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        [self.faces.loci(), self.reached.loci(), self.found.loci()].concat()
+    }
+}
+
+impl scx_brep::Located for ThinError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Short(c0) => c0.loci(),
+            Self::Query(c0) => c0.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for ThinPlace {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        [self.faces.loci(), self.closest.loci()].concat()
+    }
+}

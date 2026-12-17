@@ -495,3 +495,29 @@ fn turned(sheet: &Brep, facing: FaceId) -> BTreeMap<FaceId, Option<bool>> {
     }
     out
 }
+
+impl scx_brep::Located for SplitRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace(c0)
+            | Self::Unoriented(c0)
+            | Self::NotBodyFace(c0)
+            | Self::FaceTwice(c0) => c0.loci(),
+            Self::ToolStopsShort { face, .. } | Self::ToolsOverlap { face, .. } => face.loci(),
+            Self::NotSolid
+            | Self::NotSheet
+            | Self::DoesNotDivide
+            | Self::NoFaces
+            | Self::NoTools => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for SplitUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Crossing { face, .. } => face.loci(),
+            Self::Surface(..) => Vec::new(),
+        }
+    }
+}

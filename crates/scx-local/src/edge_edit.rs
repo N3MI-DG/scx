@@ -282,3 +282,12 @@ pub fn make_edge_in_face(
         faces,
     })
 }
+
+impl scx_brep::Located for EdgeInFaceError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Imprint(c0) => c0.loci(),
+            Self::Refused(..) => Vec::new(),
+        }
+    }
+}
