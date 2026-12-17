@@ -65,6 +65,7 @@ mod ring_pair;
 mod sampled;
 mod shared;
 mod solve;
+mod tacnode;
 mod tangent;
 mod touch_end;
 mod traced;
@@ -106,6 +107,7 @@ use crate::error::{Refusal, SingularKind, SsiError};
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
+use tacnode::Tacnode;
 use touch_end::{TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
 pub use tube::{TouchingLoop, touching_loop};
@@ -1054,8 +1056,16 @@ fn traced_here(
         // classified the same way before the march (`settled`). A definite or undecided
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
+            let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
             let ends: Vec<TouchEnd> = if crosses_at(a, ae, b, be, at, budget, stop) {
                 Vec::new()
+            } else if let Some(end) = match tacnode {
+                // The pin's torus/cylinder tacnode (#30927): its contact, where the four
+                // half-branches end ([`tacnode`]), is the march's touch end.
+                Some(t) => t.end([a, b], [ae, be], tol, budget, stop)?,
+                None => None,
+            } {
+                vec![end]
             } else {
                 let res = found.floor();
                 match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
@@ -1380,6 +1390,7 @@ fn settled(
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
     let mut ends: Vec<TouchEnd> = touch.to_vec();
+    let tacnode = Tacnode::of(a, b, tol);
     let (plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
@@ -1401,6 +1412,26 @@ fn settled(
                     .any(|o| touch_end::covered([a, b], o, at, size, res))
                 {
                     return true;
+                }
+                // The pin's torus/cylinder tacnode (#30927): a square about its contact is
+                // the contact's, a touch end the four half-branches arrive at ([`tacnode`]).
+                if let Some(t) = tacnode.filter(|t| t.holds(at, size)) {
+                    match t.end([a, b], [ae, be], tol, budget, stop) {
+                        Ok(Some(t)) => {
+                            if !ends
+                                .iter()
+                                .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                            {
+                                ends.push(t);
+                            }
+                            return true;
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            ended.get_or_insert(e);
+                            return false;
+                        }
+                    }
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
                     Ok(Some((t, touch_end::Contact::Crossing))) => {
@@ -1450,6 +1481,11 @@ fn settled(
     for plan in &plans {
         if let Loops::Critical { points, .. } = &plan.loops {
             for c in points {
+                // A critical point within a tacnode's reach is the contact's: the branches
+                // there are not told apart at the coincidence, and the march joins them at it.
+                if tacnode.is_some_and(|t| t.owns(touch, c.point)) {
+                    continue;
+                }
                 match c.kind {
                     CriticalKind::Singular(kind) => {
                         if singular.is_none_or(|(p, _)| less(c.point, p)) {
@@ -1586,21 +1622,6 @@ fn settled(
     // keeps it for a given node, never an answer without the branches.
     // perf: SD48, where this fires the pair is surveyed again on the sampled route, and the
     // survey's interval enclosures of nearly tangent faces cost up to 2.8x the pin's op.
-    if let Some(t) = touch.iter().find(|t| !m.reaches(t)) {
-        return Err(SsiError::Unresolved {
-            at: t.point,
-            size: Length::from_mm(t.err),
-        });
-    }
-    // A proved crossing node away from the nets' rims is two branches crossing (the relative
-    // curvature certified indefinite: its zero set there is two transversal curves), so four
-    // arms leave it. A march that reached it by fewer has lost the others (row PF3656: a
-    // saddle node on a knot line, the pairs about it taken whole for the node, the seeds of
-    // three of its arms with them). It is refused there as an unreached node is, never
-    // answered with the arms it found. A node within its reach of a rim may have arms that
-    // leave across the rim at once (a tangent node at a face's side, row PF2451), and a
-    // crossing corner of both nets has its own arms ([`touch_end::arms`]): neither is
-    // counted. The reach is read at each side level with the node's uv.
     let inside = |t: &TouchEnd| {
         let reach = march::NEAR * t.err;
         let off = |s: &Surface, e: &Extent2d, p: Point2| {
@@ -1617,6 +1638,25 @@ fn settled(
         };
         off(a, ae, t.uv[0]) && off(b, be, t.uv[1])
     };
+    // A tacnode's contact on a rim of either face (a vertex of both, where the face pair
+    // holds only some of its half-branches, which leave across the rims at once) is not
+    // reached by the march: its branches there are the faces' sides (row PF5124).
+    let rim_tacnode = |t: &TouchEnd| tacnode.is_some_and(|c| c.star() == t.point) && !inside(t);
+    if let Some(t) = touch.iter().find(|t| !m.reaches(t) && !rim_tacnode(t)) {
+        return Err(SsiError::Unresolved {
+            at: t.point,
+            size: Length::from_mm(t.err),
+        });
+    }
+    // A proved crossing node away from the nets' rims is two branches crossing (the relative
+    // curvature certified indefinite: its zero set there is two transversal curves), so four
+    // arms leave it. A march that reached it by fewer has lost the others (row PF3656: a
+    // saddle node on a knot line, the pairs about it taken whole for the node, the seeds of
+    // three of its arms with them). It is refused there as an unreached node is, never
+    // answered with the arms it found. A node within its reach of a rim may have arms that
+    // leave across the rim at once (a tangent node at a face's side, row PF2451), and a
+    // crossing corner of both nets has its own arms ([`touch_end::arms`]): neither is
+    // counted. The reach is read at each side level with the node's uv.
     if let Some(t) = touch
         .iter()
         .find(|t| inside(t) && touch_end::arms([a, b], t).is_empty() && m.arms_at(t) != 4)

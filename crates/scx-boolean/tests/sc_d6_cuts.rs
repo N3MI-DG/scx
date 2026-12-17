@@ -74,7 +74,7 @@ fn solid_shells(b: &Brep, what: &str) -> usize {
 }
 
 #[test]
-#[ignore = "PF5124: Subtract refuses the cylinder/torus tangent pair (SSI Unresolved)"]
+#[ignore = "PF5124: the cut builds; its Full check is undecided at the tacnode vertex (SsiRefused, RadialOrder)"]
 fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two() {
     const R: f64 = 2.5;
     const LENGTH: f64 = 27.5;

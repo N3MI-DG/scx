@@ -1245,6 +1245,19 @@ impl March<'_, '_> {
         if self.rule.samples() {
             return self.sampled_span(a, b, s, &c, &pc, nodes);
         }
+        // The named site `Owed::TacnodeSpan` (row PF5124; Prove arm pending, so Prove takes
+        // the sampled arm too and the march's answer owes the code, [`March::tacnode`]): a
+        // span with both ends in the pin's zone of a torus/cylinder tacnode, where the two
+        // branches lie within the coincidence of each other near the contact and no Krawczyk
+        // test isolates one, takes the pin's span test, as the pin's tracer reads the
+        // branches there by their closed form (`step_on_torus_cylinder_tacnode`). Chosen up
+        // front from where the ends lie.
+        if self
+            .tacnode
+            .is_some_and(|t| t.holds(a.p, 0.0) && t.holds(b.p, 0.0))
+        {
+            return self.sampled_span(a, b, s, &c, &pc, nodes);
+        }
         let [pa, pb] = &pc;
         // The second surface's residual only where the first's
         // passed (either failing splits the span alike).
@@ -1938,7 +1951,49 @@ impl March<'_, '_> {
     /// The vertex the corrector finds on the plane across the span's middle; `None` when
     /// it finds none between `a` and `b`.
     fn mid_vert(&mut self, a: &Vert, b: &Vert) -> Result<Option<Vert>, SsiError> {
+        // In the pin's zone of a torus/cylinder tacnode the middle is the branch's point by
+        // its closed form halfway along the cylinder's axis (`Owed::TacnodeSpan`'s site, row
+        // PF5124), where the corrector, from a guess between two branches lying within the
+        // coincidence of each other, may land on either.
+        if let Some(t) = self.tacnode
+            && t.holds(a.p, 0.0)
+            && t.holds(b.p, 0.0)
+        {
+            return self.tacnode_vert(&t, a, b);
+        }
         self.plane_vert(a, b, 0.5)
+    }
+
+    /// The vertex halfway along the cylinder's axis between `a` and `b` on the tacnode's
+    /// branch through the one farther from its contact: the closed form's point, then the
+    /// corrector on the plane square to the axis through it, from the feet of the point on
+    /// both surfaces.
+    fn tacnode_vert(
+        &mut self,
+        t: &super::super::tacnode::Tacnode,
+        a: &Vert,
+        b: &Vert,
+    ) -> Result<Option<Vert>, SsiError> {
+        let (xa, xb) = (t.along(a.p), t.along(b.p));
+        let off = if xa.abs() >= xb.abs() { a.p } else { b.p };
+        let Some((q, tangent)) = t.branch_point(off, 0.5 * (xa + xb)) else {
+            return Ok(None);
+        };
+        let mut uv = Self::guess(a, b, 0.5);
+        for (k, out) in uv.iter_mut().enumerate() {
+            let [sa, sb] = &self.sides;
+            let (s, e) = if k == 0 { (sa.s, sa.e) } else { (sb.s, sb.e) };
+            match s.invert(q, Some(*out), Some(&e), self.budget, self.stop) {
+                Ok(f) => *out = f.into_foot().at,
+                Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(SsiError::Budget(x)),
+                Err(scx_surface::SurfaceError::Stopped) => return Err(SsiError::Stopped),
+                Err(_) => return Ok(None),
+            }
+        }
+        let Some(n) = tangent.normalized().map(Vec3::from) else {
+            return Ok(None);
+        };
+        self.solved(a, b, uv, Fix::Plane { x0: q, n })
     }
 
     /// The vertex the corrector finds on the plane across the span at its parameter `s`;

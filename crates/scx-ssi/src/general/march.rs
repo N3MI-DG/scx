@@ -914,6 +914,9 @@ struct March<'a, 'b> {
     /// `trace_curve_with`), [`Owed::TraceOnFoundCurve`]; a survey node left out as no crossing
     /// (the curve passes it further off than [`PIN_ON_CURVE`] coincidences),
     /// [`Owed::NodeNotCrossing`].
+    /// The pin's torus/cylinder tacnode among the touch ends, where one is
+    /// ([`super::tacnode`]).
+    tacnode: Option<super::tacnode::Tacnode>,
     sampled_owed: Vec<Owed>,
     budget: &'b mut Budget,
     stop: &'b Stop,
@@ -968,6 +971,7 @@ impl<'a, 'b> March<'a, 'b> {
             corners: Vec::new(),
             sampled_hairpin: false,
             found_curve_end: false,
+            tacnode: None,
             sampled_owed: Vec::new(),
             gaps: None,
             rule: Rule::CERTIFIED,
@@ -1202,6 +1206,14 @@ pub(crate) fn march(
     m.gaps = gaps;
     m.rule = rule;
     m.touch = touch;
+    // The pin's torus/cylinder tacnode among the touch ends (row PF5124): its contact is
+    // taken from the pin's closed form, not proved, and the spans beside it by the pin's span
+    // test (`Owed::TacnodeSpan`; Prove arm pending, so every mode's answer owes it).
+    m.tacnode = super::tacnode::Tacnode::of(sa, sb, tol)
+        .filter(|t| touch.iter().any(|e| e.point == t.star()));
+    if m.tacnode.is_some() {
+        m.sampled_owed.push(Owed::TacnodeSpan);
+    }
     m.arms = touch.iter().map(|t| touch_end::arms([sa, sb], t)).collect();
     // perf: per crossing-corner touch end, its lobes' first- and second-order terms over
     // pieces of at most 0.01 rad (a Hessian enclosure per held quadrant per piece).
