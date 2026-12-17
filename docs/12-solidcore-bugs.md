@@ -4413,3 +4413,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF5203 (the scx work that builds it).
 - Evidence: scx-blend `tests/two_pillars.rs`; research 88, "PF5203 as built (12-17)".
 - Seen: pin 0c0da31e54.
+
+### `notched-drafted-strip-floor-refused`
+
+**solidcore refuses a drafted block less a notched box when the notch's floor stands 0.45 of the strip's height above the crossing at `g` 5e-6. scx builds it at the closed form.**
+
+- Input: the pin's `a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped` (solidcore-ops `tests/boolean.rs`, #32349 / #32502). A `60k x 40k x 25k` block drafted in by `s = (3k + g) / 25k`, less, joined with or intersected with the box `[3k, 57k] x [3k, 37k] x [3k, 28k]` notched over `y` in `[13k, 18k]` down to `zp = z* + f h`. The case: `g` 5e-6, `f` 0.45, k 0.01 / 1 / 1000, at the origin and far.
+- Truth: the test's closed forms (cut `F(0, 25k) - I + Q`, two solids; union `F(0, 25k) + T - I + Q`; intersection `I - Q`).
+- solidcore (pin 5f720d856c): refuses (the test skips it: "a floor at 0.45 h for g 5e-6, 2.25e-6 off the wall, is refused").
+- scx: builds all three operations at every k and pose, Full clean, within 1e-9 (origin) / 1e-8 (far) relative of the closed form, with no warning.
+- Row: none (scx right). PF5237 made the notched cases build.
+- Evidence: scx-taper `tests/sc_d8_drafted.rs` (`a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped`).
+- Seen: pin 5f720d856c.
