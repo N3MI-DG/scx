@@ -338,7 +338,10 @@ fn crossed_ellipses_round_at_9_99() {
 /// The Full check's findings left on a round a hundredth under a wall's tightest radius:
 /// only the bottom face's rails at a tip (`TrimShape`, `CurveShape`, row PF5247) and face
 /// pairs left undecided (`SsiRefused`, row PF5248); no rail off its face or its pcurve (row
-/// PF5260).
+/// PF5260). The tip findings are right about the rail as built: run on a centre-curve spine,
+/// it reads a radius of 3.8e-4 at the tip, under the check's 5.3e-4, where the true rail's is
+/// 0.01 (the pin's rail reads 1.04e-2 and its check passes); the same tip on the edge's own
+/// spine passes (`one_ellipse_round_at_9_99_follows_its_tip_radius`).
 fn only_tip_shapes_left(report: &scx_check::Findings, at: &str) {
     for f in &report.list {
         assert!(
@@ -717,4 +720,54 @@ fn turned_lobe_round_at_9_99_records_its_rails() {
     );
     let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
     only_tip_shapes_left(&report, &format!("{report:?}"));
+}
+
+/// One ellipse (A: semi-axes 20 along x and 40 along y, tightest wall radius 10 at its two
+/// tips), its bottom edge rounded a hundredth under that (row PF5247). On the floor the
+/// round's rail is the ellipse's inner parallel curve at 9.99, of true radius
+/// `10 - 9.99 = 0.01` at each tip: far above the check's radius tolerance here (about
+/// `5e-4`), so a rail that follows it passes tests 13 and 14, and this one does (the run is on
+/// the edge's own spine). The volume is the closed form: the section at height `z` is the
+/// inner parallel region at `d(z)`, of area `pi a b - P d + pi d²` (Steiner, while `d` is
+/// under the least radius 10), so the round removes `P r² (1 - pi/4) - pi r³ (5/3 - pi/2)`
+/// from the prism, `P` the ellipse's perimeter. The turned lobe's and the crossed ellipses'
+/// tip rails run on a centre-curve spine instead, and read 3.8e-4 at the tip though within
+/// 2.2e-7 of the true rail in position: their fit's kink, not the geometry, is what the check
+/// finds there (PF5247).
+#[test]
+fn one_ellipse_round_at_9_99_follows_its_tip_radius() {
+    let (a, b, h, r) = (SEMI_X, SEMI_Y, HEIGHT_B, 9.99);
+    // the perimeter by the midpoint rule, exponentially exact on a smooth periodic integrand
+    let n = 4096_u32;
+    let perimeter = (0..n)
+        .map(|i| {
+            let t = 2.0 * PI * (f64::from(i) + 0.5) / f64::from(n);
+            fmath::hypot(a * fmath::sin(t), b * fmath::cos(t))
+        })
+        .sum::<f64>()
+        * 2.0
+        * PI
+        / f64::from(n);
+    let want = PI * a * b * h - perimeter * r * r * (1.0 - PI / 4.0)
+        + PI * r * r * r * (5.0 / 3.0 - PI / 2.0);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let body = prism(a, b, h, true);
+        let ask = BlendAsk {
+            edges: bottom_edges(&body),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let got = in_mode(proofs, |cx| blend(&body, &[ask], cx))
+            .unwrap_or_else(|err| panic!("{proofs:?}: {err}"))
+            .done
+            .body;
+        let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "{proofs:?}: {report:?}");
+        assert!(report.undecided.is_empty(), "{proofs:?}: {report:?}");
+        let (v, reach) = (vol(&got), reach(&got));
+        assert!(
+            (v - want).abs() <= reach,
+            "{proofs:?}: {v}, not {want} within {reach}"
+        );
+    }
 }
