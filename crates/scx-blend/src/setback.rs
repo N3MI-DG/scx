@@ -196,18 +196,20 @@ pub enum SpringForm {
         /// The two inner control points.
         inner: [Point3; 2],
     },
-    /// Across the sharp edge at a turn (row `BL14f`): two parabolas joined at `at` on the
-    /// edge, the degree-2 B-spline `P, inner[0], at, inner[1], Q` on knots
+    /// Across a sharp edge between two rounds (rows `BL14f`, `PF5177`): two parabolas joined
+    /// at `at` on the edge, the degree-2 B-spline `P, inner[0], at, inner[1], Q` on knots
     /// `0, 0, 0, ½, ½, 1, 1, 1`. Each half lies on its own face, tangent to its rail at the
-    /// rail end; `inner[k]` is halfway from the rail end to where its rail's line meets the
-    /// edge, so the halves meet at an angle (a crease, not a cusp). The fill is G0 there.
+    /// rail end; `inner[k]` is where its rail's line meets the edge, so each half is tangent
+    /// to the edge at `at` and the two meet there in a cusp. The fill takes each half as a
+    /// side of its own, tangent to its own face ([`crate::fill`]): the sharp edge ends at
+    /// `at` and fades into the fill, which is G1 to both faces up to that point (row
+    /// `PF5177`, ruled 12-17: no crease at the corner).
     Crease {
-        /// The two inner control points, on the rails' lines.
+        /// The two inner control points, where the rails' lines meet the sharp edge.
         inner: [Point3; 2],
         /// The point on the sharp edge, the spring's middle.
         at: Point3,
-        /// The unit normal of the mitre plane through the edge, halfway between the faces:
-        /// the fill's cross direction at `at` lies in it.
+        /// The unit normal of the mitre plane through the edge, halfway between the faces.
         normal: Vec3,
     },
     /// On a cylinder, a cone or a sphere (#2343, [`spring_on`](mod@spring_on)): the parabola
@@ -466,7 +468,8 @@ fn end_on(s: &EdgeSetback, face: FaceId) -> Option<Point3> {
 ///
 /// [`HoleError::Setback`] where the setbacks have no closed form;
 /// [`HoleError::SharpEdge`] for a vertex with an edge that is not rounded, except one such
-/// edge at a turn or among three or more rounds of one convexity ([`turn_hole`]);
+/// edge at a turn, or such edges among three or more rounds of one convexity each between
+/// two rounds ([`turn_hole`]);
 /// [`HoleError::NotCircle`] for a round whose section is neither an arc of a radius or a
 /// chord width nor a chord of a constant size (at a turn or a join, an arc of a radius);
 /// [`HoleError::Pinched`] for a setback at the least on a face;
@@ -513,14 +516,16 @@ pub(crate) fn hole(
         return join_hole(body, plan, asks, corner, opts);
     }
     if let Some(&edge) = corner.others().first() {
+        // a turn's one sharp edge; among three or more rounds, a sharp edge between any two
+        // ([`turn_hole`], one rule)
         let chain = match corner.kind() {
-            CornerKind::Turn => true,
+            CornerKind::Turn => corner.others().len() == 1,
             CornerKind::Meet { bend: Some(_) } => corner.blended().len() >= 3,
             _ => false,
         };
-        if chain && corner.others().len() == 1 {
+        if chain {
             circles()?;
-            return turn_hole(body, plan, asks, corner, opts, edge);
+            return turn_hole(body, plan, asks, corner, opts);
         }
         return Err(HoleError::SharpEdge { edge });
     }
@@ -905,54 +910,65 @@ fn join_hole(
     })
 }
 
-/// The hole at a turn of two ball rounds with one sharp edge (row `BL14f`): rounds `A` and
-/// `B` share face `top`; `A`'s other face and `B`'s meet along the sharp edge `C`. Each round
-/// stops at its setback ([`setbacks`]); the hole is `A`'s section, the parabola on `top`,
-/// `B`'s section, and across `C` the creased spring ([`SpringForm::Crease`]) through the
-/// point `C*` at `C`'s setback, where the sharp edge now ends.
+/// The hole at a corner of ball rounds with sharp edges between them (rows `BL14f`,
+/// `PF1297`, `PF5177`): going round the vertex, each round shares a face with the next, or
+/// its face and the next round's meet along a sharp edge `C`. Each round stops at its
+/// setback ([`setbacks`]); the hole is each round's section and after it, on the face it
+/// shares with the next round, the parabola between their rails ([`spring`]), or across `C`
+/// the creased spring ([`SpringForm::Crease`]) through the point `C*` at `C`'s setback,
+/// where the sharp edge now ends.
 ///
-/// Three or more rounds of one convexity with one sharp edge (row `PF1297`, the pin's
-/// crowded corner) are the same hole with more rounds between: from `A` on one face of `C`
-/// each round shares a face with the next, the last's other face `C`'s other face, and
-/// between each two a parabola on the face they share.
+/// One rule for every such corner: a turn of two rounds with one sharp edge (`BL14f`), three
+/// or more rounds of one convexity with one sharp edge (`PF1297`, the pin's crowded corner),
+/// and three or more rounds with a sharp edge between each two (`PF5177`, a saddle such as
+/// three concave rounds between three convex sharp edges). Two sharp edges side by side, with
+/// no round between, are no such corner ([`HoleError::SharpEdge`]).
 ///
-/// `C`'s least setback is the farther of the points where the two rails' lines meet it;
-/// its default is `max(1.5 r, least + r/4)` with `r` the larger radius, as a round's; an
-/// asked one is honoured above the least.
+/// Each `C`'s least setback is the farther of the points where its two rails' lines meet
+/// it; its default is `max(1.5 r, least + r/4)` with `r` the corner's largest radius, as a
+/// round's; an asked one is honoured above the least.
 fn turn_hole(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
-    sharp: EdgeId,
 ) -> Result<SetbackHole, HoleError> {
     let v = corner.vertex();
     let bad_loop = HoleError::NoLoop { vertex: v };
-    let not_taken = HoleError::SharpEdge { edge: sharp };
+    let sharps = corner.others();
+    let first = *sharps.first().ok_or(bad_loop)?;
     let sets = setbacks(body, plan, asks, corner, opts)?;
     let at = body
         .vertex(v)
         .map(scx_brep::Vertex::point)
         .ok_or(bad_loop)?;
-    let on: Vec<FaceId> = body
-        .edge(sharp)
-        .ok_or(not_taken)?
-        .fins()
-        .map(|f| f.face)
-        .collect();
-    let [on0, on1] = <[FaceId; 2]>::try_from(on).map_err(|_| not_taken)?;
-    if on0 == on1 {
-        return Err(not_taken);
-    }
-    // the chain from the first round (in the setbacks' order) beside `C`, each round with
-    // the face it comes from and the face it goes on to
+    // the two faces of a sharp edge
+    let faces_of = |e: EdgeId| -> Result<[FaceId; 2], HoleError> {
+        let not_taken = HoleError::SharpEdge { edge: e };
+        let on: Vec<FaceId> = body
+            .edge(e)
+            .ok_or(not_taken)?
+            .fins()
+            .map(|f| f.face)
+            .collect();
+        let [on0, on1] = <[FaceId; 2]>::try_from(on).map_err(|_| not_taken)?;
+        if on0 == on1 {
+            return Err(not_taken);
+        }
+        Ok([on0, on1])
+    };
+    let [on0, on1] = faces_of(first)?;
+    // the chain from the first round (in the setbacks' order) beside the first sharp edge,
+    // each round with the face it comes from and the face it goes on to, and the sharp edge
+    // crossed after it, if any
     let mut from = sets
         .iter()
         .find_map(|s| s.faces.iter().copied().find(|f| *f == on0 || *f == on1))
-        .ok_or(not_taken)?;
-    let fa = from;
+        .ok_or(HoleError::SharpEdge { edge: first })?;
+    let start = from;
     let mut chain: Vec<(EdgeSetback, [FaceId; 2])> = Vec::with_capacity(sets.len());
+    let mut crossed: Vec<Option<EdgeId>> = Vec::with_capacity(sets.len());
     for _ in 0..sets.len() {
         let s = sets
             .iter()
@@ -965,13 +981,27 @@ fn turn_hole(
             .find(|f| *f != from)
             .ok_or(bad_loop)?;
         chain.push((*s, [from, to]));
-        from = to;
+        if sets.iter().any(|t| t.edge != s.edge && t.faces.contains(&to)) {
+            crossed.push(None);
+            from = to;
+        } else {
+            let c = sharps
+                .iter()
+                .copied()
+                .find(|&e| faces_of(e).is_ok_and(|f| f.contains(&to)))
+                .ok_or(HoleError::SharpEdge { edge: first })?;
+            let [f0, f1] = faces_of(c)?;
+            from = if f0 == to { f1 } else { f0 };
+            crossed.push(Some(c));
+        }
     }
-    let fb = from;
-    if fa == fb || !(fa == on0 && fb == on1 || fa == on1 && fb == on0) {
-        return Err(not_taken);
+    // the walk closes, each sharp edge crossed once
+    let each_once = sharps
+        .iter()
+        .all(|e| crossed.iter().filter(|c| **c == Some(*e)).count() == 1);
+    if from != start || !each_once || crossed.iter().flatten().count() != sharps.len() {
+        return Err(HoleError::SharpEdge { edge: first });
     }
-    let c = away(body, sharp, v).ok_or(not_taken)?;
     let end = |s: &EdgeSetback, f: FaceId| end_on(s, f).ok_or(bad_loop);
     let mut axes = Vec::with_capacity(chain.len());
     let mut sections = Vec::with_capacity(chain.len());
@@ -983,119 +1013,128 @@ fn turn_hole(
     }
     let r = sections.iter().fold(0.0_f64, |m, x| m.max(x.size().mm()));
     let scale = chain.iter().fold(r, |m, (s, _)| m.max(s.chosen.mm()));
-    let (Some((sa, _)), Some((sb, _)), Some(&aa), Some(&ab)) =
-        (chain.first(), chain.last(), axes.first(), axes.last())
-    else {
-        return Err(bad_loop);
-    };
-    let (sa, sb) = (*sa, *sb);
     let room = 1e-12 * scale.max(1.0);
-    // where round R's rail on face f, P + a t, meets C, at + c u: with w = P - at and
-    // k = a.c, u = (w.c - k w.a) / (1 - k²); the rail end is past it (t < 0)
-    let meet = |p: Point3, a: Vec3, face: FaceId| -> Result<(f64, Point3), HoleError> {
-        let pinched = HoleError::Pinched { face };
-        let w = p - at;
-        let k = a.dot(c);
-        let det = 1.0 - k * k;
-        if !(det > 1e-12) {
-            return Err(pinched);
+    // the creased spring across sharp edge `sharp`, from round `sb` (axis `ab`) on its face
+    // `fb` to round `sa` (axis `aa`) on its face `fa`
+    let crease = |sharp: EdgeId,
+                  (sb, ab, fb): (&EdgeSetback, Vec3, FaceId),
+                  (sa, aa, fa): (&EdgeSetback, Vec3, FaceId)|
+     -> Result<Spring, HoleError> {
+        let not_taken = HoleError::SharpEdge { edge: sharp };
+        let c = away(body, sharp, v).ok_or(not_taken)?;
+        // where round R's rail on face f, P + a t, meets C, at + c u: with w = P - at and
+        // k = a.c, u = (w.c - k w.a) / (1 - k²); the rail end is past it (t < 0)
+        let meet = |p: Point3, a: Vec3, face: FaceId| -> Result<(f64, Point3), HoleError> {
+            let pinched = HoleError::Pinched { face };
+            let w = p - at;
+            let k = a.dot(c);
+            let det = 1.0 - k * k;
+            if !(det > 1e-12) {
+                return Err(pinched);
+            }
+            let u = (w.dot(c) - k * w.dot(a)) / det;
+            let t = k * u - w.dot(a);
+            let hit = at + c * u;
+            if !((p + a * t - hit).length() <= 1e-9 * scale.max(1.0)) {
+                return Err(bad_loop);
+            }
+            if !(u > room && t < -room) {
+                return Err(pinched);
+            }
+            Ok((u, hit))
+        };
+        let (pa, pb) = (end(sa, fa)?, end(sb, fb)?);
+        let (ua, ka) = meet(pa, aa, fa)?;
+        let (ub, kb) = meet(pb, ab, fb)?;
+        let least = ua.max(ub);
+        let default = (1.5 * r).max(least + 0.25 * r);
+        let chosen = match opts.asked(sharp, v) {
+            Some(d) if !(d.mm() > least + room) => {
+                return Err(HoleError::Setback(SetbackError::TooShort {
+                    edge: sharp,
+                    least: Length::from_mm(least),
+                }));
+            }
+            Some(d) => d.mm(),
+            None => default,
+        };
+        // the sharp edge must reach past its setback
+        let long = body
+            .edge(sharp)
+            .and_then(|e| {
+                let [x, y] = e.ends();
+                let far = if x == v { y } else { x };
+                body.vertex(far).map(|f| (f.point() - at).length())
+            })
+            .ok_or(not_taken)?;
+        if !(chosen < long - room) {
+            return Err(HoleError::Pinched { face: fb });
         }
-        let u = (w.dot(c) - k * w.dot(a)) / det;
-        let t = k * u - w.dot(a);
-        let hit = at + c * u;
-        if !((p + a * t - hit).length() <= 1e-9 * scale.max(1.0)) {
-            return Err(bad_loop);
-        }
-        if !(u > room && t < -room) {
-            return Err(pinched);
-        }
-        Ok((u, hit))
-    };
-    let (pa, pb) = (end(&sa, fa)?, end(&sb, fb)?);
-    let (ua, ka) = meet(pa, aa, fa)?;
-    let (ub, kb) = meet(pb, ab, fb)?;
-    let least = ua.max(ub);
-    let default = (1.5 * r).max(least + 0.25 * r);
-    let chosen = match opts.asked(sharp, v) {
-        Some(d) if !(d.mm() > least + room) => {
-            return Err(HoleError::Setback(SetbackError::TooShort {
-                edge: sharp,
-                least: Length::from_mm(least),
-            }));
-        }
-        Some(d) => d.mm(),
-        None => default,
-    };
-    // the sharp edge must reach past its setback
-    let long = body
-        .edge(sharp)
-        .and_then(|e| {
-            let [x, y] = e.ends();
-            let far = if x == v { y } else { x };
-            body.vertex(far).map(|f| (f.point() - at).length())
+        let cut = at + c * chosen;
+        // the mitre plane's normal: each face's direction into it from C, square to C
+        let into = |a: Vec3| {
+            (a - c * a.dot(c))
+                .normalized()
+                .map(scx_num::math::UnitVec3::as_vec)
+        };
+        let (wa, wb) = (into(aa).ok_or(not_taken)?, into(ab).ok_or(not_taken)?);
+        let normal = (wa - wb).normalized().ok_or(not_taken)?.as_vec();
+        // each half tangent to the edge at the cut (the cusp, row PF5177)
+        let inner = [kb, ka];
+        let pinched = HoleError::Pinched { face: fb };
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0])
+            .map_err(|_| pinched)?;
+        let curve = NurbsCurve::new(
+            knots,
+            vec![
+                pb.to_array(),
+                inner[0].to_array(),
+                cut.to_array(),
+                inner[1].to_array(),
+                pa.to_array(),
+            ],
+            None,
+        )
+        .map_err(|_| pinched)?;
+        Ok(Spring {
+            faces: [fb, fa],
+            from: sb.edge,
+            to: sa.edge,
+            curve: Curve::Nurbs(Arc::new(curve)),
+            over: Extent1d::new(0.0, 1.0).ok_or(pinched)?,
+            ends: [pb, pa],
+            form: SpringForm::Crease {
+                inner,
+                at: cut,
+                normal,
+            },
+            base: cut,
+            base_at: 0.5,
         })
-        .ok_or(not_taken)?;
-    if !(chosen < long - room) {
-        return Err(HoleError::Pinched { face: fb });
-    }
-    let cut = at + c * chosen;
-    // the mitre plane's normal: each face's direction into it from C, square to C
-    let into = |a: Vec3| {
-        (a - c * a.dot(c))
-            .normalized()
-            .map(scx_num::math::UnitVec3::as_vec)
     };
-    let (wa, wb) = (into(aa).ok_or(not_taken)?, into(ab).ok_or(not_taken)?);
-    let normal = (wa - wb).normalized().ok_or(not_taken)?.as_vec();
-    let inner = [pb + (kb - pb) * 0.5, pa + (ka - pa) * 0.5];
-    let pinched = HoleError::Pinched { face: fb };
-    let knots =
-        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).map_err(|_| pinched)?;
-    let curve = NurbsCurve::new(
-        knots,
-        vec![
-            pb.to_array(),
-            inner[0].to_array(),
-            cut.to_array(),
-            inner[1].to_array(),
-            pa.to_array(),
-        ],
-        None,
-    )
-    .map_err(|_| pinched)?;
-    let crease = Spring {
-        faces: [fb, fa],
-        from: sb.edge,
-        to: sa.edge,
-        curve: Curve::Nurbs(Arc::new(curve)),
-        over: Extent1d::new(0.0, 1.0).ok_or(pinched)?,
-        ends: [pb, pa],
-        form: SpringForm::Crease {
-            inner,
-            at: cut,
-            normal,
-        },
-        base: cut,
-        base_at: 0.5,
-    };
-    // a parabola on the face each round shares with the next, then the crease back
-    let mut springs = Vec::with_capacity(chain.len());
-    for (k, pair) in chain.windows(2).enumerate() {
-        let [(si, [_, top]), (sj, _)] = pair else {
+    // after each round, a parabola on the face it shares with the next, or the crease across
+    // the sharp edge between them
+    let n = chain.len();
+    let mut springs = Vec::with_capacity(n);
+    for (k, ((si, [_, top]), ai)) in chain.iter().zip(&axes).enumerate() {
+        let (Some((sj, [next, _])), Some(&aj), Some(&over)) = (
+            chain.get((k + 1) % n),
+            axes.get((k + 1) % n),
+            crossed.get(k),
+        ) else {
             return Err(bad_loop);
         };
-        let (Some(&ai), Some(&aj)) = (axes.get(k), axes.get(k + 1)) else {
-            return Err(bad_loop);
-        };
-        springs.push(spring(
-            *top,
-            [si.edge, sj.edge],
-            [end(si, *top)?, end(sj, *top)?],
-            [ai, aj],
-            scale,
-        )?);
+        springs.push(match over {
+            Some(c) => crease(c, (si, *ai, *top), (sj, aj, *next))?,
+            None => spring(
+                *top,
+                [si.edge, sj.edge],
+                [end(si, *top)?, end(sj, *top)?],
+                [*ai, aj],
+                scale,
+            )?,
+        });
     }
-    springs.push(crease);
     Ok(SetbackHole {
         vertex: v,
         setbacks: chain.iter().map(|(s, _)| *s).collect(),
