@@ -617,7 +617,10 @@ fn viviani_r10_turned_far_ball_face_decides_its_loop() {
 /// check's trace of the pair, proved by the march to `4.3e-6` (the enclosures' rounding over
 /// that angle), was refused for missing its `6.25e-7` bar and written instead by the dense
 /// cubic, `6.7e-5` from the intersection, whose claim held the pair `FacesCross` at the
-/// allowance. Kept as proved, the pair is decided clean.
+/// allowance. The proof's bar is now the larger of that bar and the run's rounding floor,
+/// the Krawczyk test's radius at rounding-only residuals over that angle (`8.0e-6` and
+/// `8.5e-6` on the two runs, read from the traced points before the march): the proofs
+/// (`4.3e-6`, `4.6e-6`) are kept and the pair is decided clean.
 #[test]
 fn viviani_r10000_seam_vertex_beside_the_pole_joins() {
     let res = viviani(10_000.0, 2e-5, 0).unwrap();

@@ -2368,34 +2368,15 @@ impl March<'_, '_> {
             -mid(part(&jb, 1, 0)?),
             -mid(part(&jb, 0, 1)?),
         ];
-        let row = |r: usize| {
-            cols.map(|v| match r {
-                0 => v.x,
-                1 => v.y,
-                _ => v.z,
-            })
-        };
-        // The fourth row: n . (S_A + S_B) / 2, so the B columns with `+`.
-        let j4 = cols.map(|v| 0.5 * nrm.dot(v));
-        let j4 = {
-            let [a0, a1, a2, a3] = j4;
-            [a0, a1, -a2, -a3]
-        };
-        let jm = [row(0), row(1), row(2), j4];
-        let m = inv4(&jm)?;
+        let m = inv4(&jacobian(cols, nrm))?;
         let z: [f64; 4] = match gaps {
-            None => m.map(|r| up(r.iter().zip(f).map(|(x, y)| x.abs() * y).sum::<f64>())),
+            None => spread(&m, f),
             Some(_) => m.map(|[r0, r1, r2, r3]| {
                 let len = up(up(r0 * r0 + r1 * r1 + r2 * r2).sqrt());
                 up(up(len * fsum) + up(r3.abs() * up(0.5 * fsum)))
             }),
         };
-        let scale = |b: &[Ivl; 2]| b.iter().fold(0.0_f64, |s, x| s.max(x.mag())) + 1.0;
-        let (sa, sb) = (scale(&xa), scale(&xb));
-        let floor = [sa, sa, sb, sb].map(|s| 4.0 * f64::EPSILON * s);
-        let r: [f64; 4] = core::array::from_fn(|i| {
-            up(2.0 * z.get(i).copied().unwrap_or(0.0) + floor.get(i).copied().unwrap_or(0.0))
-        });
+        let r = radius(z, [xa, xb]);
         let widen = |b: [Ivl; 2], r0: f64, r1: f64| {
             let [u, v] = b;
             [
@@ -2442,16 +2423,107 @@ impl March<'_, '_> {
             *ki = s;
         }
         let [k0, k1, k2, k3] = kr;
-        let reach = |u: Vec3<Ivl>, v: Vec3<Ivl>, x: f64, y: f64| {
-            let c = |a: Ivl, b: Ivl| up(a.mag() * x + b.mag() * y);
-            let (cx, cy, cz) = (c(u.x, v.x), c(u.y, v.y), c(u.z, v.z));
-            up((cx * cx + cy * cy + cz * cz).sqrt())
-        };
         let da = up(on[0] + reach(au, av, k0, k1));
         let db = up(on[1] + reach(bu, bv, k2, k3));
         let d = da.min(db);
         d.is_finite().then_some(d)
     }
+}
+
+/// The mid Jacobian of the Krawczyk test's four equations (module docs) in the offsets of
+/// the pcurves' points, from the columns `cols` (the first partials of `S_A`, then those of
+/// `S_B` negated) and the normal `nrm` of the plane across the curve.
+fn jacobian(cols: [Vec3; 4], nrm: Vec3) -> [[f64; 4]; 4] {
+    let row = |r: usize| {
+        cols.map(|v| match r {
+            0 => v.x,
+            1 => v.y,
+            _ => v.z,
+        })
+    };
+    // The fourth row: n . (S_A + S_B) / 2, so the B columns with `+`.
+    let [a0, a1, a2, a3] = cols.map(|v| 0.5 * nrm.dot(v));
+    [row(0), row(1), row(2), [a0, a1, -a2, -a3]]
+}
+
+/// The box form of `m f`: each row's magnitudes against the residual's `f`, rounded up.
+fn spread(m: &[[f64; 4]; 4], f: [f64; 4]) -> [f64; 4] {
+    m.map(|r| up(r.iter().zip(f).map(|(x, y)| x.abs() * y).sum::<f64>()))
+}
+
+/// The Krawczyk test's radius in the offsets (module docs): twice `z`, the box form of the
+/// residual's image, plus the rounding of the uv boxes `uv` (`A`'s, then `B`'s) at their size.
+/// A test that closes proves each offset under it.
+fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
+    let scale = |b: &[Ivl; 2]| b.iter().fold(0.0_f64, |s, x| s.max(x.mag())) + 1.0;
+    let [xa, xb] = uv;
+    let (sa, sb) = (scale(&xa), scale(&xb));
+    let floor = [sa, sa, sb, sb].map(|s| 4.0 * f64::EPSILON * s);
+    core::array::from_fn(|i| {
+        up(2.0 * z.get(i).copied().unwrap_or(0.0) + floor.get(i).copied().unwrap_or(0.0))
+    })
+}
+
+/// An upper bound of the length of `x S_u + y S_v`, the partials enclosed as `u` and `v`.
+fn reach(u: Vec3<Ivl>, v: Vec3<Ivl>, x: f64, y: f64) -> f64 {
+    let c = |a: Ivl, b: Ivl| up(a.mag() * x + b.mag() * y);
+    let (cx, cy, cz) = (c(u.x, v.x), c(u.y, v.y), c(u.z, v.z));
+    up((cx * cx + cy * cy + cz * cz).sqrt())
+}
+
+/// The rounding floor of the Krawczyk test at the traced point `uv` (on `n[0]`, then `n[1]`)
+/// of a crossing (row PF5303): the distance to the intersection the test may claim where its
+/// residuals are rounding alone. Each residual is its surface's enclosure at the point (that
+/// enclosure's radius: the rounding at the point's size), the plane is across the curve's
+/// tangent `n_A x n_B`, and the offsets are the test's radius ([`radius`]), the most a test
+/// that closes proves: `z` is the residual's image by the inverse Jacobian, which carries one
+/// over the sine of the angle between the surfaces, so this is the rounding at the point's
+/// size over the crossing angle, as the test reads it. A span whose residuals are rounding
+/// alone proves no tighter bound at any split, and one it proves stays under this; a bound
+/// past it carries more than rounding. `None` where a point's partials are not enclosed or
+/// the surfaces are tangent there.
+fn point_floor(n: [&NurbsSurface<3>; 2], uv: [Point2; 2]) -> Option<f64> {
+    let jet = |k: usize| {
+        let (s, q) = (n.get(k)?, uv.get(k)?);
+        jets::<1>(s, [iv(q.x), iv(q.y)], 0)
+    };
+    let (ja, jb) = (jet(0)?, jet(1)?);
+    let rounding = |s: Vec3<Ivl>| mag3(s - iv3(s.map(Ivl::mid)));
+    let (ea, eb) = (rounding(part(&ja, 0, 0)?), rounding(part(&jb, 0, 0)?));
+    let (au, av) = (part(&ja, 1, 0)?, part(&ja, 0, 1)?);
+    let (bu, bv) = (part(&jb, 1, 0)?, part(&jb, 0, 1)?);
+    let mid = |v: Vec3<Ivl>| v.map(Ivl::mid);
+    let tangent = mid(au).cross(mid(av)).cross(mid(bu).cross(mid(bv)));
+    let nrm = Vec3::from(tangent.normalized()?);
+    let cols = [mid(au), mid(av), -mid(bu), -mid(bv)];
+    let m = inv4(&jacobian(cols, nrm))?;
+    let fsum = up(ea + eb);
+    let z = spread(&m, [fsum, fsum, fsum, up(0.5 * fsum)]);
+    let pt = |q: Point2| [iv(q.x), iv(q.y)];
+    let [r0, r1, r2, r3] = radius(z, [pt(*uv.first()?), pt(*uv.get(1)?)]);
+    let da = up(ea + reach(au, av, r0, r1));
+    let db = up(eb + reach(bu, bv, r2, r3));
+    let d = da.min(db);
+    d.is_finite().then_some(d)
+}
+
+/// The greatest [`point_floor`] over the traced points `pts` of a crossing run on
+/// `surfaces` (row PF5303), read before any march: the distance bound below which the
+/// rounding at the points' size over the crossing angle keeps every proof of the run. 0
+/// where a surface has no NURBS form or no point gives a floor.
+pub(in crate::general) fn rounding_floor(
+    surfaces: [&scx_surface::Surface; 2],
+    extents: [&scx_num::extent2d::Extent2d; 2],
+    pts: &[([Point2; 2], Point3)],
+) -> f64 {
+    let [sa, sb] = surfaces;
+    let [ea, eb] = extents;
+    let (Some(na), Some(nb)) = (nurbs(sa, ea), nurbs(sb, eb)) else {
+        return 0.0;
+    };
+    pts.iter()
+        .filter_map(|(uv, _)| point_floor([&na, &nb], *uv))
+        .fold(0.0, f64::max)
 }
 
 /// What multiplies each partial `S^(i,m)` of a surface, `2 <= i + m <= 4`, in the fourth
@@ -3465,6 +3537,43 @@ mod tests {
             }
             Ok(j) => panic!("a solve that stopped short decided {j:?}"),
         }
+    }
+
+    /// A bilinear patch over `x` in `[size - 2, size + 2]` and `y` in `[-2, 2]`, of height
+    /// `z = slope (x - at)`.
+    fn tilted(size: f64, slope: f64, at: f64) -> NurbsSurface<3> {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [size - 2.0, size + 2.0]
+            .into_iter()
+            .flat_map(|x| [-2.0, 2.0].map(|y| [x, y, slope * (x - at)]))
+            .collect();
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap()
+    }
+
+    /// The rounding floor (row PF5303) of two planes crossing at the slope `slope` (the
+    /// tangent of their angle) along a line `size` from the origin, at the point of uv
+    /// `(0.37, 0.61)` on both, which is on it.
+    fn floor_at(size: f64, slope: f64) -> Option<f64> {
+        let q = Point2::new(0.37, 0.61);
+        let at = size - 2.0 + 4.0 * q.x;
+        let (a, b) = (tilted(size, 0.0, at), tilted(size, slope, at));
+        point_floor([&a, &b], [q, q])
+    }
+
+    /// PF5303: the rounding floor is the rounding at the point's size over the crossing
+    /// angle. It grows as one over the angle (the inverse Jacobian's `1 / sin`) and with
+    /// the point's size (the enclosures' rounding), so a graze far from the origin floors a
+    /// proof where a steep crossing near it does not, whose floor is at the rounding.
+    /// Tangent surfaces have no floor (no plane across the curve).
+    #[test]
+    fn the_rounding_floor_is_the_rounding_over_the_crossing_angle() {
+        let f = |size, slope| floor_at(size, slope).unwrap();
+        let by_angle = f(1e4, 1e-4) / f(1e4, 1e-2);
+        assert!((50.0..=200.0).contains(&by_angle), "{by_angle}");
+        let by_size = f(1e4, 1e-4) / f(4.0, 1e-4);
+        assert!(by_size >= 1e2, "{by_size}");
+        assert!(f(4.0, 0.5) < 1e-12, "{}", f(4.0, 0.5));
+        assert!(floor_at(4.0, 0.0).is_none());
     }
 
     /// Two planes as NURBS patches meeting along the y axis: A is z = 0, B is x = z.
