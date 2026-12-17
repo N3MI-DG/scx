@@ -114,6 +114,7 @@ mod fin_top_round;
 mod foot_past_top;
 mod full_roll_over;
 mod full_round;
+mod g2_band_over_hole;
 mod g2_boss_rim;
 mod g2_corner_insert;
 mod g2_corner_truth;
