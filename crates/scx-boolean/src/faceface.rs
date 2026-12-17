@@ -3163,64 +3163,153 @@ fn on_edge_of(ops: Operands<'_>, p: &Point, q: &Point, line: bool) -> bool {
             })
 }
 
-/// Whether the point `p` holds the curve's place `q`, its oblique cut: within the pin's
-/// section tolerance of it ([`Resolution::xsect`](scx_num::units::Resolution::xsect), the ball
-/// of the pin's proto vertex, `xsect_tol_3d`), or where `q` lies within `d` of an edge `p` is
-/// on (an edge it lies on, or one ending at a vertex it is), or where `p` is on no edge. Past
-/// the ball an oblique cut stands for where the curve crosses the point's edge: a shallow
-/// crossing of an edge with a face is known along the edge only to the tolerance over the
-/// sine of the angle (the pin's `crossing_region`), and the pin holds such a point in the
-/// curve's end only by a crossing of the same edge with the same face
-/// (`find_proto_vertex_holding`, `is_same_edge_face_crossing`: the edge between the two proved
-/// inside the face's band). Where none of the point's edges comes within `d` of `q`, the curve
-/// runs on past the point inside both faces and the point is a place of its own, joined by its
-/// own edges, as the pin leaves it (PF5238: a notched wall's corner 8.6e-6 off a drafted side
-/// 6.8 degrees from it, 7.1e-5 above the two's section; cut there, the section ran up to the
-/// corner and back, a jog whose volume, 1.5e-11 at the notch 5e-5 wide, the removal it was
-/// recorded as, 1.6e-13, did not bound; the pin keeps the section straight from 2.4e-5 off and
-/// runs it through the corner at 1.6e-5). A point on no edge (two faces' contact) keeps its
-/// cut.
+/// Whether the merged point `p` holds the curve's place `curve(t)`, its oblique cut: the
+/// pin's lookup of the proto vertex that holds a curve's end (`find_or_create_proto_vertex`:
+/// `find_proto_vertex_within_if` over the end's `crossing_region`, then
+/// `find_proto_vertex_holding` with `is_same_edge_face_crossing`), read at the one place an
+/// oblique cut is taken. The place `q` holds where
+/// - it lies within the section tolerance of `p` ([`Resolution::xsect`](scx_num::units::Resolution::xsect),
+///   the proto vertex's ball);
+/// - or `q` is a crossing of an edge `e` bounding one of the curve's faces with the other
+///   face (the curve's end classifies onto `e`: `q` within the band that puts a point of the
+///   face on the edge, the pin's `xsect_tol_3d_from_zones` of the zone and the edge's width:
+///   its record, or `p`'s gap where wider, at most `LOCAL_TOLERANCE_RATIO` zones), and `p`
+///   lies in that crossing's region (`crossing_region`, `DeclaredContact::of_crossing`): along
+///   `e`'s tangent within the reach the tolerance over the sine of the crossing's angle gives
+///   ([`Curve::crossing_reach`]; the capture distance where none is proved or it is longer),
+///   across it within the tolerance and `e`'s stray from its tangent there
+///   ([`Curve::stray_from_line`]; the capture ball where that is not enclosed);
+/// - or `p` is itself a crossing of the same edge with the same face (`p` on `e` and in the
+///   other face), and the piece of `e` between the two lies inside the band of that face
+///   ([`crate::points::piece_near`], the pin's `edge_piece_in_face_band`), `e` crossing the
+///   face at both ends (sine at least the pin's `COINCIDENT_TANGENT_SINE`).
 ///
-/// perf: one foot per edge of the point, only for a point cut obliquely past the ball.
-fn held_by_ball_or_edge(
+/// Anything else is a place of its own, and the curve runs on past `p` (PF5238: a notched
+/// wall's corner 8.6e-6 off a drafted side 6.8 degrees from it, 7.1e-5 above the two's
+/// section and on no edge the section crosses; cut there, the section ran up to the corner
+/// and back, a jog whose volume, 1.5e-11 at the notch 5e-5 wide, the removal it was recorded
+/// as, 1.6e-13, did not bound; the pin keeps the section straight from 2.4e-5 off). A point
+/// on no edge or vertex (two faces' contact alone) has no class in the pin's lookup and keeps
+/// its cut.
+///
+/// perf: for a point cut obliquely past the ball only, one foot per rim edge of the two faces
+/// whose box comes within the band of `q`, and a crossing reach per edge `q` lies on.
+fn holds_crossing(
     ops: Operands<'_>,
     p: &Point,
-    q: Point3,
-    d: f64,
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    t: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    if q.distance(p.at) <= ops.a.resolution().xsect().mm() {
+    /// The pin's `LOCAL_TOLERANCE_RATIO`: the most a local tolerance may be, in zones.
+    const LOCAL_TOLERANCE_RATIO: f64 = 1000.0;
+    /// The pin's `COINCIDENT_TANGENT_SINE`: below it an edge runs in the face, not across.
+    const COINCIDENT_TANGENT_SINE: f64 = 0.017;
+    let q = curve.point(t);
+    let res = ops.a.resolution();
+    let (zone, xsect) = (res.zone().mm(), res.xsect().mm());
+    if q.distance(p.at) <= xsect {
         return Ok(true);
     }
-    let mut edges: Vec<(Side, EdgeId)> = Vec::new();
-    for (side, on) in [Side::A, Side::B].into_iter().zip(&p.on) {
-        for o in on {
-            match *o {
-                On::Edge { edge, .. } => edges.push((side, edge)),
-                On::Vertex(v) => {
-                    if let Some(vx) = ops.of(side).vertex(v) {
-                        edges.extend(vx.edges().map(|e| (side, e.id())));
+    if p.on.iter().flatten().all(|o| matches!(o, On::Face { .. })) {
+        return Ok(true);
+    }
+    let limit = ops.capture();
+    let tol = xsect + p.gap;
+    for (i, x) in of.iter().enumerate() {
+        let Some(y) = of.get(1 - i) else {
+            continue;
+        };
+        let (side, other) = (x.side, y.side);
+        let on_of = |s: Side| {
+            p.on.get(usize::from(s == Side::B))
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let (on_side, on_other) = (on_of(side), on_of(other));
+        let in_face = on_other
+            .iter()
+            .any(|o| matches!(*o, On::Face { face, .. } if face == y.face.id()));
+        let mut seen: Vec<EdgeId> = Vec::new();
+        for lp in x.face.loops() {
+            for u in lp.uses() {
+                let ed = u.edge();
+                if seen.contains(&ed.id()) {
+                    continue;
+                }
+                seen.push(ed.id());
+                let EdgeShape::Curve {
+                    curve: ec,
+                    interval,
+                } = ed.shape()
+                else {
+                    continue;
+                };
+                let width = recorded(ed.accuracy())
+                    .map_or(zone, |a| a.length().mm().max(zone))
+                    .max(p.gap.min(LOCAL_TOLERANCE_RATIO * zone));
+                let band = 2.0 * (zone + width);
+                if ed
+                    .bounding_box()
+                    .is_some_and(|bx| !bx.contains_point(q, band))
+                {
+                    continue;
+                }
+                budget.charge(1)?;
+                let s = foot_within(ec, interval, q, budget, stop)
+                    .map_err(|x| curve_failed(x, ed.id(), side))?;
+                if ec.point(s).distance(q) > band {
+                    continue;
+                }
+                // `p` in the crossing's region
+                let fail = |x| curve_failed(x, ed.id(), side);
+                if let Some(along) = ec.tangent_dir(s, Approach::Above).map(|a| a.as_vec()) {
+                    let reach = curve
+                        .crossing_reach(t, ec, s, q, xsect, stop)
+                        .map_err(fail)?
+                        .map_or(limit, |r| r.min(limit));
+                    let w = p.at - q;
+                    let a = w.dot(along);
+                    let inside = match ec.stray_from_line(s, along, q, reach, stop).map_err(fail)? {
+                        Some(stray) => {
+                            a.abs() <= reach + tol && (w - along * a).length() <= tol + stray
+                        }
+                        None => w.length() <= limit + tol,
+                    };
+                    if inside {
+                        return Ok(true);
                     }
                 }
-                On::Face { .. } => {}
+                // `p` the same edge's crossing of the same face
+                let Some(tp) = on_side.iter().find_map(|o| match *o {
+                    On::Edge { edge, t } if edge == ed.id() => Some(t),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                if !in_face {
+                    continue;
+                }
+                let crosses = |at: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
+                    let (uv, _, _) = surface_foot(y.face, other, ec.point(at), budget, stop)?;
+                    let n = y.face.surface().normal(uv, [Approach::Above; 2]);
+                    let d = ec.tangent_dir(at, Approach::Above);
+                    Ok(matches!((n, d), (Some(n), Some(d))
+                        if d.as_vec().dot(n.as_vec()).abs() >= COINCIDENT_TANGENT_SINE))
+                };
+                if !crosses(tp, budget)? || !crosses(s, budget)? {
+                    continue;
+                }
+                let near = |at: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+                    Ok(surface_foot(y.face, other, at, budget, stop)?.2)
+                };
+                if crate::points::piece_near(ec, (tp, s), band, &near, budget)
+                    .map_err(|x| x.into_boolean(ed.id(), side))?
+                {
+                    return Ok(true);
+                }
             }
-        }
-    }
-    if edges.is_empty() {
-        return Ok(true);
-    }
-    for (side, e) in edges {
-        let Some(ed) = ops.of(side).edge(e) else {
-            continue;
-        };
-        let EdgeShape::Curve { curve, interval } = ed.shape() else {
-            continue;
-        };
-        let t =
-            foot_within(curve, interval, q, budget, stop).map_err(|x| curve_failed(x, e, side))?;
-        if curve.point(t).distance(q) <= d {
-            return Ok(true);
         }
     }
     Ok(false)
@@ -7949,7 +8038,7 @@ fn sections(
             && !opened
             && let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
             && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
-            && held_by_ball_or_edge(ops, p, c.curve.point(t), d, budget, stop)?
+            && holds_crossing(ops, p, of, &c.curve, t, budget, stop)?
         {
             oblique.push((t, i));
         }
