@@ -136717,3 +136717,27 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   both orders and the bosses alone: closed-form volume and area, the riser's `2 s` resolved to a tenth).
   sampled: none. retries: none. slow-downs: none (tests and docs only). pin-shape: none. forgone: none.
   splits: none added.
+
+## PF5321 as built (2026-12-17, area-inset-round-1): a rounded inset of a hole near a corner
+- Case: the pin's #33798 (solidcraft#33641), `scx-offset sc_repin_c12_inset::a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner`:
+  a block 40 x 30 x 20 less a blind hole r 5 about (6.5, 6.5) from z = 10 up, every face offset -2 with `Join::Round`.
+  Main refused `TopologyChanges { faces: [7, 10] }`; the pin builds one solid of 13822.772012536085 (probed at
+  8bab5bcad1), the closed form in the test to 1e-9. The sibling at (6.5, 15) built on main and is unchanged.
+- Pin route: `OffsetExecutive::do_solid_offset` merges its raw offset (`piecewise_merge`) and now keeps only the
+  regions that are cavity (`inset_cavities`, the extended inset's WR-667 selection shared with the rounded one), so the
+  lens the merge closed past the corner is no longer a second solid.
+- scx: the merge is not ported (PF1491, L); the inward shell already builds this body's cavity by the feature split
+  (PF1277 ruling 12-06: chosen where the join refuses `TopologyChanges`, also for `Join::Round`). That cavity,
+  `erode(A) \ dilate(B)`, is the eroded body itself, so `offset_faces` now takes it where every face of the body moves
+  in by one wall and the join refuses the change of topology (`features::inset_by_features`; `shell_by_features` is the
+  body less the same `cavity`). The split has no merge region to select, so nothing past the corner can survive.
+  Ledger: `inset_cavities` replaced by `scx_offset::features::inset_by_features`.
+- Cost (instructions:u, op only, one core; scx dev build opt 2 with debug assertions, pin release): (6.5, 6.5) main
+  refused at 0.296G, now builds at 0.626G, the pin 3.106G (0.20x). (6.5, 15) unchanged route: scx 6.08G dev against
+  the pin's 2.32G (2.6x in the dev build, a main slow-down, not this row's).
+- docs/12 `round-offset-corner-tube-short`: fixed at the pin 8bab5bcad1.
+- tests: the ignored test un-ignored (closed-form volume to 1e-9, one lump, Full check clean, Solid).
+  sampled: none. retries: the split is taken on the join's `TopologyChanges` refusal, as the shell's own split is
+  (the PF1277 placement); no Owed tag, as the shell's has none. slow-downs: none on cases that built (the new route runs
+  only after a refusal); the refused case now builds at 0.626G. pin-shape: none. forgone: the pin's merge with
+  `inset_cavities` (PF1491 holds it). splits: none added.
