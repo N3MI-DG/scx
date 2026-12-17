@@ -13,6 +13,10 @@
 //! form `A |(R + t)^2 - R^2| / 2`, `A` the region's area in angle and height, by Gauss
 //! quadrature, read nowhere from the kernel's build. Marks thicker than the radius collapse
 //! the face and are refused as the collapse.
+//!
+//! SolidCraft's `projected_emboss_on_a_full_revolve_changes_only_the_sketch_side` thickens the
+//! offset of a revolved dome's wall: its top parallel, where the meridian runs square to the
+//! axis, takes a cylinder for its rim wall, its image a circle about the axis in closed form.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -186,22 +190,20 @@ fn marks_thicker_than_the_pipe_radius_are_refused_as_a_collapse() {
     );
 }
 
-/// SolidCraft's projected emboss on a full revolve (`projected_emboss_on_a_full_revolve_changes_only_the_sketch_side`):
-/// the dome's wall, a cubic meridian turned a whole turn, offset 0.2 into the body as the
-/// emboss's slab starts. Its seam's pcurve runs along the sweep's first arc break; read as
-/// crossing it at every width, the rail's breaks were halved to the last bits of the
-/// parameter, without end. The offset sheet is the one face, its two parallels and the seam.
-#[test]
-fn a_revolved_wall_offsets_along_its_seam() {
+/// The meridian of SolidCraft's dome (`projected_emboss_on_a_full_revolve_changes_only_the_sketch_side`):
+/// a cubic Bezier from the floor's rim up to the flat top, square to the axis at both ends.
+const MERIDIAN: [(f64, f64); 4] = [(20.0, 0.0), (20.0, 20.0), (10.0, 30.0), (5.0, 30.0)];
+
+/// The dome's wall, the cubic meridian with a flat top and the axis turned a whole turn about
+/// z, offset 0.2 into the body as the emboss's slab starts: one face, its two parallels and
+/// the seam.
+fn dome_sheet() -> Brep {
     use scx_curve::Curve;
     use scx_num::extent1d::Extent1d;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use std::sync::Arc;
     let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-    let pts: Vec<[f64; 3]> = [(20.0, 0.0), (20.0, 20.0), (10.0, 30.0), (5.0, 30.0)]
-        .iter()
-        .map(|&(x, z)| [x, 0.0, z])
-        .collect();
+    let pts: Vec<[f64; 3]> = MERIDIAN.iter().map(|&(x, z)| [x, 0.0, z]).collect();
     let spline = Arc::new(NurbsCurve::new(kv, pts, None).unwrap());
     let line = |a: [f64; 3], b: [f64; 3]| {
         let (a, b) = (Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]));
@@ -240,11 +242,101 @@ fn a_revolved_wall_offsets_along_its_seam() {
         .map(scx_brep::Face::id)
         .collect();
     assert_eq!(wall.len(), 1);
-    let sheet = scx_offset::offset_sheets(&made, &[(wall[0], mm(-0.2))], 1e-5, &mut cx)
+    scx_offset::offset_sheets(&made, &[(wall[0], mm(-0.2))], 1e-5, &mut cx)
         .unwrap()
         .done
-        .body;
+        .body
+}
+
+/// SolidCraft's projected emboss on a full revolve: the offset sheet of the dome's wall. Its
+/// seam's pcurve runs along the sweep's first arc break; read as crossing it at every width,
+/// the rail's breaks were halved to the last bits of the parameter, without end. The offset
+/// sheet is the one face, its two parallels and the seam.
+#[test]
+fn a_revolved_wall_offsets_along_its_seam() {
+    let sheet = dome_sheet();
     assert_eq!((sheet.faces().len(), sheet.edges().len()), (1, 3));
     let found = scx_check::check(&sheet, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
+}
+
+/// The emboss's slab: the dome sheet thickened 1.2 out (back through the wall, to 1 outside
+/// it) and in. The top parallel, where the meridian runs square to the axis, has axial
+/// normals: its rim wall is the cylinder of radius 5 between the parallel and its image, a
+/// circle about the axis in closed form; the floor's parallel has radial normals and a plane
+/// wall; the seam's image is the rail's certified fit on the offset revolution. Each solid is
+/// Full-clean, of four faces, with the volume the meridian's normals sweep from the dome's
+/// offset -0.2 to 1 (out) or -1.4 to -0.2 (in), turned a whole turn ([`swept_by_normals`]).
+#[test]
+fn a_revolved_dome_sheet_thickens_with_a_cylinder_at_its_top() {
+    let sheet = dome_sheet();
+    for (how, span) in [
+        (Thicken::Out(mm(1.2)), [-0.2, 1.0]),
+        (Thicken::In(mm(1.2)), [-1.4, -0.2]),
+    ] {
+        let body = thicken_with(&sheet, how).unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert_eq!(found.class, Class::Solid, "{how:?}");
+        assert!(found.is_clean(), "{how:?}: {found:?}");
+        assert_eq!(body.faces().len(), 4, "{how:?}");
+        let walls = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 5.0).abs() < 1e-9))
+            .count();
+        assert_eq!(
+            walls, 1,
+            "{how:?}: the top rim's wall is the radius 5 cylinder"
+        );
+        let want = swept_by_normals(span);
+        let got = vol(&body);
+        // the layers' meridians are fitted within the resolution's approximation tolerance
+        assert!(
+            (got - want).abs() <= 1e-8 * want,
+            "{how:?}: {got} vs {want}"
+        );
+    }
+}
+
+/// The volume the dome meridian's outward normals sweep from `t0` to `t1`, turned a whole
+/// turn: by Pappus, `2 pi` times the integral over the meridian's parameter `s` and the
+/// distance `t` of `x(s, t)` times the area element `|c'| + t (x' z'' - z' x'') / |c'|^2`; the
+/// integral over `t` is exact (a cubic in `t`), over `s` by 5-point Gauss-Legendre on 400
+/// pieces. Read nowhere from the kernel's build.
+fn swept_by_normals([t0, t1]: [f64; 2]) -> f64 {
+    let p = MERIDIAN;
+    let bez = |s: f64, k: fn((f64, f64)) -> f64| {
+        let m = 1.0 - s;
+        let [a, b, c, d] = [k(p[0]), k(p[1]), k(p[2]), k(p[3])];
+        let at = m * m * m * a + 3.0 * m * m * s * b + 3.0 * m * s * s * c + s * s * s * d;
+        let d1 = 3.0 * (m * m * (b - a) + 2.0 * m * s * (c - b) + s * s * (d - c));
+        let d2 = 6.0 * (m * (c - 2.0 * b + a) + s * (d - 2.0 * c + b));
+        [at, d1, d2]
+    };
+    let f = |s: f64| {
+        let [x, dx, ddx] = bez(s, |q| q.0);
+        let [_, dz, ddz] = bez(s, |q| q.1);
+        let speed = (dx * dx + dz * dz).sqrt();
+        let nx = dz / speed;
+        let bend = (dx * ddz - dz * ddx) / (speed * speed);
+        // (x + t nx)(speed + t bend) = a + b t + c t^2
+        let (a, b, c) = (x * speed, x * bend + nx * speed, nx * bend);
+        let i = |t: f64| t * (a + t * (b / 2.0 + t * c / 3.0));
+        i(t1) - i(t0)
+    };
+    let gauss = [
+        (0.0, 0.568_888_888_888_888_9),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let n = 400_u32;
+    let mut sum = 0.0;
+    for k in 0..n {
+        let (a, b) = (f64::from(k) / f64::from(n), f64::from(k + 1) / f64::from(n));
+        for (xi, w) in gauss {
+            sum += w * (b - a) / 2.0 * f((a + b) / 2.0 + xi * (b - a) / 2.0);
+        }
+    }
+    2.0 * core::f64::consts::PI * sum
 }
