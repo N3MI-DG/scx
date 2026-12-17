@@ -12895,13 +12895,16 @@ impl Insert<'_> {
     /// is no farther from it than from the lift), else the largest distance, as the pin
     /// records an edge's tolerance (`calc_max_edge_face_gap`). The rail is the row of its
     /// round's net, on the round's face by its iso-line there, so the stand-off is the
-    /// wall's. A fork of two arms: under Prove the distance certified, enclosed past the
-    /// zone to [`scx_surface::NEAR`] of it; under Sample (and Defer) the pin's sampled
-    /// stand-off ([`scx_surface::sampled_curve_surface_gap`], the ends and centre of every
-    /// knot span), owing [`Owed::EdgeFaceGap`]. A distance neither arm reads is left
-    /// unrecorded: the check then reads the edge against the zone, as before.
-    // perf: one curve-surface gap search per rail whose use is bounded past the zone (Prove),
-    // or a foot per knot span half (Sample), row PF5231
+    /// wall's. Certified in every mode, enclosed past the zone to [`scx_surface::NEAR`] of
+    /// it (row PF5260): the pin's sampled stand-off (the ends and centre of every knot span)
+    /// read the rail at a turned lobe's wall tip under a centre spine at 1.97e-5 where it is
+    /// 2.6e-5 (a bulge narrower than a span), a bound measured to be false, which the check
+    /// then found `EdgeOffFace`; the pin's healing gain on it (1.1) still falls short. A
+    /// distance that is not bracketed is left unrecorded: the check then reads the edge
+    /// against the zone, as before.
+    // perf: one certified curve-surface gap search per rail whose use is bounded past the
+    // zone, in every mode (row PF5260: the turned lobe at r 9.99 under Sample 11.4G -> 20.8G
+    // instructions, the pin 72G; the time is the interval enclosure of the NURBS wall)
     fn rail_stands(
         &self,
         r: &FaceRail,
@@ -12914,51 +12917,36 @@ impl Insert<'_> {
             return Ok(None);
         }
         let over = r.over();
-        let gap = if matches!(self.proofs, Proofs::Prove) {
-            let carry = |b: scx_surface::Bracket| b.exceeds(zone) != Some(false);
-            let then = Aim::Width(scx_surface::NEAR * zone);
-            match scx_surface::curve_surface_gap_then(
-                written,
-                &over,
-                surface,
-                Aim::near(zone),
-                then,
-                carry,
-                budget,
-                self.stop,
-            ) {
-                Ok((_, Some(b))) if b.upper().is_finite() => Some((
-                    b.upper(),
-                    Basis::Certified(Cert {
-                        claim: Claim::CurveOnSurfaces,
-                        bound: Length::from_mm(b.upper()),
-                        method: Method::Interval,
-                        reads: Reads::NONE,
-                    }),
-                )),
-                Err(GapError::Undecided {
-                    why: Short::Exhausted(e),
-                    ..
-                }) => return Err(InsertError::Exhausted(e)),
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(InsertError::Stopped),
-                _ => None,
-            }
-        } else {
-            match scx_surface::sampled_curve_surface_gap(written, &over, surface, budget, self.stop)
-            {
-                Ok(Some(g)) if g.mm() > zone => Some((
-                    g.mm(),
-                    Basis::Sampled {
-                        owed: Owed::EdgeFaceGap,
-                    },
-                )),
-                Err(SurfaceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
-                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
-                _ => None,
-            }
+        let carry = |b: scx_surface::Bracket| b.exceeds(zone) != Some(false);
+        let then = Aim::Width(scx_surface::NEAR * zone);
+        let gap = match scx_surface::curve_surface_gap_then(
+            written,
+            &over,
+            surface,
+            Aim::near(zone),
+            then,
+            carry,
+            budget,
+            self.stop,
+        ) {
+            Ok((_, Some(b))) if b.upper().is_finite() => Some((
+                b.upper(),
+                Basis::Certified(Cert {
+                    claim: Claim::CurveOnSurfaces,
+                    bound: Length::from_mm(b.upper()),
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            )),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(InsertError::Stopped),
+            _ => None,
         };
         Ok(gap.and_then(|(g, basis)| {
             Accuracy::new(Length::from_mm(g)).map(|acc| Arc::new(Recorded { acc, basis }))
