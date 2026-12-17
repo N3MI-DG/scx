@@ -1790,19 +1790,26 @@ fn feet_x(s: &FeetNear) -> [f64; 4] {
     [p.x, p.y, q.x, q.y]
 }
 
-/// The span end at `t`: from the station's series at the point where it is reached, else
-/// the section's control points with central differences.
+/// The span end at `t`: from the station's series where it is reached, else the section's
+/// control points with central differences ([`sampled_knot`]).
+///
+/// Every mode reads each side of a span end from the station's own series, as the pin's net
+/// does (`FilletSection`'s `solve_after`, and `solve_before` for the side before a knot):
+/// Prove about the box Krawczyk's test proves there, Sample and Defer about Newton's point
+/// ([`point_over`]), proving nothing. Before row PF5247 a sampled knot off a foot on a knot
+/// line was differenced over `1e-5` of `|t|`; at a wall's tip a hair under its tightest
+/// radius (an ellipse 20 x 40 rounded at 9.99, the rail on the floor of radius 0.01 there)
+/// that step spanned the rail's turn, the difference read about half of it, and the net's
+/// row bent between its knots to a radius of 3.7e-4, which the Full check found. A smaller
+/// step carried Newton's one-step error over a smaller divisor (row PF5247's first try).
 ///
 /// At an interior knot of the spine each side's series is solved on its own: the spine read
 /// from that side, and a foot standing on a knot line of its support read on the piece of
 /// that side (the pin's `solve_before` with `sm_FeetOnKnots`' sides, 3bc54a4/c5b6bb7, row
-/// PF4559), in every mode: the pin's sampled net solves the same series by Newton, with no
-/// proof ([`point_over`]). Sampled, only where a foot is on a line: elsewhere the knot is
-/// differenced as before, as a proved knot is where its box fails (a point's series stands
-/// where no box would, and over cylinders touching at a point the net then failed). Before PF4559 a foot on a line failed the box test there and the
-/// knot was differenced instead, whose two sides differ from the true ones by the
-/// differences' error, so the net was not `C1` across the knot (`1e-10` to `2e-9` on a
-/// round's rim over an extruded wall fitted to the rim's own knots).
+/// PF4559). Before PF4559 a foot on a line failed the box test there and the knot was
+/// differenced instead, whose two sides differ from the true ones by the differences'
+/// error, so the net was not `C1` across the knot (`1e-10` to `2e-9` on a round's rim over
+/// an extruded wall fitted to the rim's own knots).
 fn knot(
     blend: &Blend,
     layout: Layout,
@@ -1811,56 +1818,21 @@ fn knot(
     how: How,
 ) -> Result<Knot, NetError> {
     let at_spine = breaks::at_spine_knot(blend.spine(), t);
-    if how.samples() {
+    let proved = !how.samples();
+    let (near, x, origin) = if proved {
+        let s = station::solve(blend, t).map_err(NetError::Station)?;
+        let x = station_x(&s);
+        // enclosed about the station's centre (row `MR1z`): an enclosure about the world's
+        // origin carries each weight's width times the distance, so far out it is wider than
+        // any allowance; the stored points are the middles moved back by their weights
+        let origin = s.centre() - Point3::ORIGIN;
+        (s.near(), x, origin)
+    } else {
         let s = station::sampled(blend, t).map_err(NetError::Station)?;
         let x = feet_x(&s);
-        let lines = at_spine.then(|| knot_lines(blend, t, Approach::Above, x));
-        let below = at_spine.then(|| knot_lines(blend, t, Approach::Below, x));
-        if let (Some(la), Some(lb)) = (lines, below)
-            && (on_a_line(la) || on_a_line(lb))
-        {
-            let origin = s.centre - Point3::ORIGIN;
-            if let (Some((q, after)), Some((_, before))) = (
-                series_side(
-                    blend,
-                    layout,
-                    t,
-                    x,
-                    origin,
-                    Approach::Above,
-                    la,
-                    false,
-                    memo,
-                ),
-                series_side(
-                    blend,
-                    layout,
-                    t,
-                    x,
-                    origin,
-                    Approach::Below,
-                    lb,
-                    false,
-                    memo,
-                ),
-            ) {
-                return Ok(Knot {
-                    t,
-                    x,
-                    q,
-                    after,
-                    before: Some(before),
-                });
-            }
-        }
-        return sampled_knot(blend, layout, t, &s, x, memo, how);
-    }
-    let s = station::solve(blend, t).map_err(NetError::Station)?;
-    let x = station_x(&s);
-    // enclosed about the station's centre (row `MR1z`): an enclosure about the world's origin
-    // carries each weight's width times the distance, so far out it is wider than any
-    // allowance; the stored points are the middles moved back by their weights
-    let origin = s.centre() - Point3::ORIGIN;
+        let origin = s.centre - Point3::ORIGIN;
+        (s, x, origin)
+    };
     let lines = |a| {
         if at_spine {
             knot_lines(blend, t, a, x)
@@ -1868,18 +1840,21 @@ fn knot(
             OFF_LINES
         }
     };
-    let above = lines(Approach::Above);
-    if let Some((q, after)) = series_side(
-        blend,
-        layout,
-        t,
-        x,
-        origin,
-        Approach::Above,
-        above,
-        true,
-        memo,
-    ) {
+    // A chamfer held from the edge (`Size::Chords`, row PF5145) holds its distances at the
+    // station's feet, and the system's series holds them there too: its `t`-derivative
+    // leaves out how they move with the feet, 2.4e-3 of the knot's derivative on the hell
+    // rim's F20 chamfer. Under Sample such a knot is differenced as before PF5247, but
+    // where a foot stands on a knot line at a spine knot (row PF4559); the series that
+    // carries the held distances' change is row PF5247's follow-up.
+    let held = matches!(blend.size(), Size::Chords(_));
+    if held
+        && !proved
+        && !(at_spine && (on_a_line(lines(Approach::Above)) || on_a_line(lines(Approach::Below))))
+    {
+        return sampled_knot(blend, layout, t, &near, x, memo, how);
+    }
+    let mut side = |a| series_side(blend, layout, t, x, origin, a, lines(a), proved, memo);
+    if let Some((q, after)) = side(Approach::Above) {
         if !at_spine {
             return Ok(Knot {
                 t,
@@ -1889,18 +1864,7 @@ fn knot(
                 before: None,
             });
         }
-        let below_lines = lines(Approach::Below);
-        if let Some((_, before)) = series_side(
-            blend,
-            layout,
-            t,
-            x,
-            origin,
-            Approach::Below,
-            below_lines,
-            true,
-            memo,
-        ) {
+        if let Some((_, before)) = side(Approach::Below) {
             return Ok(Knot {
                 t,
                 x,
@@ -1910,7 +1874,7 @@ fn knot(
             });
         }
     }
-    sampled_knot(blend, layout, t, &s.near(), x, memo, how)
+    sampled_knot(blend, layout, t, &near, x, memo, how)
 }
 
 /// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
@@ -1970,6 +1934,11 @@ fn series_side(
     ))
 }
 
+/// Whether some foot of `lines` stands on a knot line.
+fn on_a_line(lines: Lines) -> bool {
+    lines.iter().flatten().any(Option::is_some)
+}
+
 /// The feet of the station `x` at `t` on a knot line of their support, with the side each is
 /// read on from `approach` ([`station::feet_on_lines`] to the knot's series order): the
 /// side the feet's derivative along `t` there moves them into, read from the series about
@@ -1984,14 +1953,9 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
     })
 }
 
-/// Whether some foot of `lines` stands on a knot line.
-fn on_a_line(lines: Lines) -> bool {
-    lines.iter().flatten().any(Option::is_some)
-}
-
 /// The station's system at the feet `x` (on `lines`, read on their sides) and `t`, the spine
-/// read from `approach`, as a box test's answer at the point: the root the point itself and
-/// the Jacobian there. The series about it is the series Newton's root reads (the pin's
+/// read from `approach`, as a box test's answer at the point: the root Newton's root of that
+/// system from `x` ([`station::point_root_on`]) and the Jacobian there. The series about it is the series Newton's root reads (the pin's
 /// sampled net's, `solve_before`), proved nothing: `None` where the system is not finite
 /// there.
 fn point_over(
@@ -2001,8 +1965,9 @@ fn point_over(
     x: [f64; 4],
     lines: Lines,
 ) -> Option<Over> {
-    let at = x.map(Ivl::from);
-    let columns = station::columns_at(blend, t, approach, x, lines)?;
+    let root = station::point_root_on(blend, t, approach, x, lines)?;
+    let at = root.map(Ivl::from);
+    let columns = station::columns_at(blend, t, approach, root, lines)?;
     Some(Over {
         root: at,
         region: at,
@@ -2012,7 +1977,8 @@ fn point_over(
 
 /// The span end at `t` from the station `s` there in `f64`: the section's control points,
 /// with central differences along `t` of two more stations, solved as `how` decides spans
-/// ([`station_from_as`]; the pin's sampled fit reads no enclosure).
+/// ([`station_from_as`]; the pin's sampled fit reads no enclosure). Only where the
+/// station's series is not reached ([`knot`]).
 ///
 /// The two stations a step either side are Newton's continuation of this one: started at its
 /// feet `x`, not at the rails' points there (row PF4142). At a run's end the step lands past
