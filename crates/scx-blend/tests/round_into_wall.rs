@@ -194,8 +194,6 @@ fn taken_by_ellipse(section: impl Fn(f64) -> (f64, f64, f64)) -> f64 {
 
 /// T-6921's shape: the boss's wall a spline (an extruded ellipse) touching the rim.
 #[test]
-#[ignore = "row to come (PF5313 split): the extruded ellipse's wall is planned (one column), but a step \
-          after the plan gives nothing and the corner refusal stands"]
 fn a_rim_round_into_an_elliptic_boss_touching_the_rim_dies_out_at_the_touch() {
     let b = elliptic_boss_under_disc();
     let before = vol(&b);
