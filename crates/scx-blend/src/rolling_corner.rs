@@ -34,7 +34,7 @@
 //! towards the corner ball. The sheets and the cylinder meet in a crease, and so do the
 //! cylinder and the sphere: on the round's mid-line at
 //! `t = r (1/sqrt2 - sqrt(1 - 2 (sqrt2 - 1)^2)) = -0.10336 r`, the normals
-//! `acos(2 - sqrt2)` = 54.10 degrees apart. The sheets run into the sphere smoothly.
+//! `acos(2 - sqrt2)` = 54.14 degrees apart. The sheets run into the sphere smoothly.
 //!
 //! **The cylinder's cut** ([`RollingCorner::trim`]). On the ruling at angle `theta` (0 on the
 //! plane `s_i = 0`, `pi/2` on `s_j = 0`) the ball at `R(tau)` covers the ruling between

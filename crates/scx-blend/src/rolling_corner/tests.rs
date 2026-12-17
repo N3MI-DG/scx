@@ -215,7 +215,7 @@ fn the_sphere_cuts_the_mid_line_in_closed_form() {
                 let deg = fmath::acos(n_cyl.dot(n_sph)).to_degrees();
                 let want = fmath::acos(2.0 - SQRT_2).to_degrees();
                 assert!(
-                    (deg - want).abs() < 1e-9 && (deg - 54.10).abs() < 0.01,
+                    (deg - want).abs() < 1e-9 && (deg - 54.141).abs() < 1e-3,
                     "{deg}"
                 );
             }

@@ -136892,7 +136892,7 @@ SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the 
   the sphere's touch (`r/sqrt2`), a crease with the cylinder (from the rail end to the triple point), and the corner
   ball's characteristic circle, along which it runs tangent into the sphere. The sphere meets each cylinder in a
   crease between the triple points: on the mid-line at `t = r (1/sqrt2 - sqrt(1 - 2 (sqrt2 - 1)^2)) = -0.10336 r`,
-  normals `acos(2 - sqrt2)` = 54.10 degrees apart. The ellipse's curvature `sqrt2/r` at the round's end folds the pipe
+  normals `acos(2 - sqrt2)` = 54.14 degrees apart. The ellipse's curvature `sqrt2/r` at the round's end folds the pipe
   back on the material's side, so the cylinder's own balls cover it except in the sheets.
 - tests (`rolling_corner/tests.rs`, unit): bad frames and radii refused; the touches and the ridges' ends; the
   mid-line crease and its angle in closed form; the cut against a dense scan of `g` on 39 rulings to 1e-9 r and against
