@@ -237,9 +237,11 @@ fn the_bound_is_at_least_the_sampled_distance() {
 }
 
 /// Row PF3856: the sampled fit solves its stations as the pin does, Newton's feet with no
-/// proof, and they are the proved stations' own values where the proof holds; so the
-/// sampled distance of a span and its sampled knots are the same whichever way their
-/// stations are solved, and the sections read the same from either.
+/// proof, and they are the proved stations' own values where the proof holds, so the
+/// sections read the same from either. Row PF5247: the sampled knots read the station's
+/// series about Newton's point, as the proved knots read it about the proved box, so they
+/// are the proved knots to the rounding of the box's middle (`1e-12` of their size here),
+/// and so is the sampled distance of a span read from either.
 #[test]
 fn a_sampled_station_is_the_proved_one_without_its_proof() {
     let cases = [
@@ -265,20 +267,31 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
         let n = net(&b, along, 1e-5);
         for s in n.spans() {
             let [a, z] = [s.along().min(), s.along().max()];
-            // the sampled knots as they were read before, from proved stations
-            let mut from_proved = |t: f64| {
-                let st = super::station::solve(&b, t).unwrap();
-                let x = super::station_x(&st);
-                let how = super::How::Certified;
-                super::sampled_knot(&b, n.layout, t, &st.near(), x, &mut memo, how).unwrap()
-            };
-            let (pa, pz) = (from_proved(a), from_proved(z));
+            let [pa, pz] = [a, z]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
             let [sa, sz] = [a, z]
                 .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Sampled).unwrap());
-            assert_eq!((&sa, &sz), (&pa, &pz));
+            for (p, q) in [(&pa, &sa), (&pz, &sz)] {
+                assert_eq!((p.t, p.x, p.before.is_some()), (q.t, q.x, q.before.is_some()));
+                let rows = [(&p.q, &q.q), (&p.after.dq, &q.after.dq)];
+                for (u, v) in rows {
+                    for (hu, hv) in u.iter().zip(v) {
+                        for (cu, cv) in hu.iter().zip(hv) {
+                            assert!(
+                                (cu - cv).abs() <= 1e-12 * (1.0 + cu.abs()),
+                                "at {}: {p:?} vs {q:?}",
+                                p.t
+                            );
+                        }
+                    }
+                }
+            }
             let proved = super::sampled(&b, n.layout, &pa, &pz, &mut memo, super::How::Certified);
             let sampled = super::sampled(&b, n.layout, &sa, &sz, &mut memo, super::How::Sampled);
-            assert_eq!(proved.to_bits(), sampled.to_bits());
+            assert!(
+                (proved - sampled).abs() <= 1e-12 * (1.0 + proved.abs()),
+                "{proved} vs {sampled}"
+            );
         }
     }
 }
