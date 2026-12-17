@@ -262,9 +262,22 @@ pub(super) fn wrap(x: f64, period: f64) -> f64 {
     }
 }
 
+/// The slack an extent's side from `lo` to `hi` is read within: the rounding of its numbers.
+fn slack(lo: f64, hi: f64) -> f64 {
+    64.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0)
+}
+
+/// Whether `uv` lies in the extent `e`, within [`slack`].
+fn within(uv: Point2, e: &Extent2d) -> bool {
+    let (sx, sy) = (slack(e.x_min(), e.x_max()), slack(e.y_min(), e.y_max()));
+    uv.x >= e.x_min() - sx
+        && uv.x <= e.x_max() + sx
+        && uv.y >= e.y_min() - sy
+        && uv.y <= e.y_max() + sy
+}
+
 /// `uv` moved by whole periods into the extent, within a small slack; `None` outside.
 pub(super) fn inside(uv: Point2, e: &Extent2d, pu: f64, pv: f64) -> Option<Point2> {
-    let slack = |lo: f64, hi: f64| 64.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);
     let fit = |x: f64, lo: f64, hi: f64, per: f64| {
         let sl = slack(lo, hi);
         let x = if per.is_finite() {
@@ -359,14 +372,38 @@ pub(super) fn clip(
                     cur.push(rp);
                 }
             }
-            (false, Some(rp)) => {
+            (false, Some(mut rp)) => {
                 // a seam jump within the run: split there
                 let last = *cur.last()?;
                 let jump = zip3(rp.uv, last.uv, periods, |x, y, [pu, pv]| {
                     (x.x - y.x).abs() > 0.5 * pu || (x.y - y.y).abs() > 0.5 * pv
                 })
                 .contains(&true);
-                if jump {
+                // A run's end on the seam line itself (a node there, PF5329: a rim round's
+                // torus and a boss's cylinder tangent at the torus's seam) has its uv on both
+                // sides of it: the end is read on the side the run lies, and no seam is
+                // crossed. Cut there, the cut stood a rounding from the end, where the closed
+                // form's points are off the curve by the square root of the rounding and the
+                // normals' cross product there is no tangent of it.
+                let on_seam = |v: &RunPt, near: &RunPt| {
+                    let uv = align(v.uv, near.uv, periods);
+                    (zip2(uv, ext, within) == [true, true]).then(|| clamp(uv, ext))
+                };
+                let first = cur.len() == 1;
+                let end = i + 1 == seq.len() && !piece.closed;
+                if jump
+                    && first
+                    && let Some(uv) = on_seam(&last, &rp)
+                {
+                    if let Some(f) = cur.first_mut() {
+                        f.uv = uv;
+                    }
+                } else if jump
+                    && end
+                    && let Some(uv) = on_seam(&rp, &last)
+                {
+                    rp.uv = uv;
+                } else if jump {
                     let node = nodes.len();
                     let q = seam_cut(cx, &last, &rp, ext, periods);
                     nodes.push(Node {

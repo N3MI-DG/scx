@@ -216,6 +216,11 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
 ///
+/// A solid with closed cavities shelled inward (no open face on a cavity's wall) is shelled
+/// shell by shell: the outer shell's solid shelled alone, a skin of the wall round each
+/// cavity as far as that solid reaches, and every cavity empty (the pin's `shell_by_shell`,
+/// row `PF4579`, `crate::by_shell`).
+///
 /// Before the faces are offset, the seam of each face that wraps about its axis is turned
 /// clear of its loops, and turned back after on the faces the shell keeps ([`crate::seams`],
 /// research 80 `SE1b`). Where that is refused and a seam's end may be the cause (the rim's
@@ -245,25 +250,35 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
-    // A dome whose inset ball would touch the main cavity at one point, decided up front from
-    // the geometry, as the pin's `shell_brep` (solidcraft#22788).
-    if open.is_empty()
-        && let Some((face, at)) = crate::thin::voids_touch(body, thickness)
-    {
-        return Err(OffsetError::VoidsTouch { face, at });
-    }
-    // A feature standing on an opened face that overhangs a face tangent to it would be held
-    // only along a curve: refused by name, before the offset (the pin's #25732,
-    // `crate::overhang`).
-    if t < 0.0
-        && !open.is_empty()
-        && let Some(vertex) = crate::overhang::overhang_on_opening(body, open, cx)?
-    {
-        return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
-            ShellWhy::OverhangsRound { vertex },
-        )));
-    }
-    let made = hollowed_once_or_twice(body, open, thickness, join, cx);
+    // A solid with closed cavities shelled inward, shell by shell: its cavities stay empty
+    // (the pin's `shell_brep_full` takes `shell_by_shell` before `shell_brep`,
+    // solidcraft#32524, pin #32578, row `PF4579`). Decided up front from the body's regions
+    // and the open faces, not after a refusal.
+    let made = match crate::by_shell::shell_by_shell(body, open, thickness, join, cx) {
+        Ok(Some(done)) => Ok(done),
+        Err(e) => Err(e),
+        Ok(None) => {
+            // A dome whose inset ball would touch the main cavity at one point, decided up
+            // front from the geometry, as the pin's `shell_brep` (solidcraft#22788).
+            if open.is_empty()
+                && let Some((face, at)) = crate::thin::voids_touch(body, thickness)
+            {
+                return Err(OffsetError::VoidsTouch { face, at });
+            }
+            // A feature standing on an opened face that overhangs a face tangent to it would
+            // be held only along a curve: refused by name, before the offset (the pin's
+            // #25732, `crate::overhang`).
+            if t < 0.0
+                && !open.is_empty()
+                && let Some(vertex) = crate::overhang::overhang_on_opening(body, open, cx)?
+            {
+                return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OverhangsRound { vertex },
+                )));
+            }
+            hollowed_once_or_twice(body, open, thickness, join, cx)
+        }
+    };
     // An inward shell refused otherwise is named by its cause where the pin finds one, in the
     // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
     // the build, `WallLeavesNoRoom`; [`no_room`], row `PF4924`), else a closed shell whose

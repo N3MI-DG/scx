@@ -25,6 +25,12 @@
 //! made on what is left, which looks for the next such feature. Where it does not come off, or
 //! the draft without it fails, the draft runs as before: the pin's own retry, owed
 //! [`Owed::PinRetry`] on the result (RD69).
+//!
+//! **A pocket the draft closes off** (the top of a shelled box's walls, with the sides leaning
+//! in as far as or past its inner walls, [`crate::pockets`], the pin's #32349): where the
+//! draft refuses and a plain pocket opens on a face beside a drafted face, the draft is made
+//! again with the pocket filled first and cut again after, the pin's own retry
+//! (`move_draft_onto`), owed [`Owed::PinRetry`] on the result.
 
 use std::collections::BTreeSet;
 
@@ -40,6 +46,7 @@ use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
 use crate::error::OffsetError;
 use crate::passed::passed_features;
+use crate::pockets::{Pocket, closed_pockets, draft_without_pockets};
 use crate::standing::{over_round, reached, refused, without};
 
 /// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
@@ -73,7 +80,7 @@ pub fn draft_faces(
     // fitted here (`draft_picks`).
     let picks = scx_local::draft_picks(body, faces, neutral, pull, angle, cx)
         .map_err(OffsetError::Local)?;
-    drafted(body, &picks.kept, neutral, pull, angle, cx).map(|mut done| {
+    pocketed(body, &picks.kept, neutral, pull, angle, cx).map(|mut done| {
         done.settle(cx.scratch, mark);
         if !picks.warnings.is_empty() {
             done.report.warnings.extend(picks.warnings);
@@ -118,6 +125,62 @@ fn drafted(
         return Ok(done);
     }
     follow(body, cx)
+}
+
+/// [`drafted`], made again where it refuses with the plain pockets that open on a face beside
+/// a drafted face filled first and cut again after ([`crate::pockets`], the pin's #32349):
+/// drafted faces leaning in as far as or past such a pocket's walls close off the face it
+/// opens on, which the draft's replacement cannot take away. Where no such pocket opens, the
+/// draft as it always was; where that route fails too, the first refusal stands. The second
+/// try is the pin's own retry (`move_draft_onto`), owing [`Owed::PinRetry`] on the result
+/// (RD row to be assigned, `PF4578`).
+fn pocketed(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, OffsetError> {
+    // Input the draft refuses up front is refused by the draft itself, and a zero angle moves
+    // nothing: no pocket is looked for.
+    let looked = angle != 0.0 && !faces.is_empty() && faces.iter().all(|&f| body.face(f).is_some());
+    let pockets: Vec<Pocket> = if looked {
+        closed_pockets(body, faces)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mark = cx.scratch.owed_mark();
+    let first = match drafted(body, faces, neutral, pull, angle, cx) {
+        Err(e) if !pockets.is_empty() && !is_stop(&e) => e,
+        made => return made,
+    };
+    // The first try's notes go with it.
+    drop(cx.scratch.take_owed(mark));
+    let draft = |b: &Brep, cx: &mut Cx<'_>| drafted(b, faces, neutral, pull, angle, cx);
+    match draft_without_pockets(body, faces, &pockets, cx, draft) {
+        Ok(Some(done)) => {
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(done)
+        }
+        Err(e) if is_stop(&e) => Err(OffsetError::Stopped),
+        // Not filled, or the draft or cut without it failed: the first refusal stands.
+        Ok(None) | Err(_) => {
+            drop(cx.scratch.take_owed(mark));
+            Err(first)
+        }
+    }
+}
+
+/// Whether `e` is the stop flag's, from the draft or a stage under it.
+fn is_stop(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Stopped | OffsetError::Local(LocalError::Stopped)
+    )
 }
 
 /// [`drafted`] with what stands on a plane beside a following round, where the round made

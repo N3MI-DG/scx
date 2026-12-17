@@ -226,9 +226,9 @@ pub enum TessDefect {
         /// The face.
         face: FaceIndex,
     },
-    /// Two of a face's boundary points coincide in its `uv`, or on a planar face three on one
-    /// triangle are on a line to rounding: two edges that touch where the body has no vertex
-    /// for both.
+    /// Two of a face's points coincide in its `uv` (its boundary's, or on a planar face its
+    /// fill's), or on a planar face three on one triangle are on a line to rounding: two edges
+    /// that touch where the body has no vertex for both.
     Duplicate {
         /// The face.
         face: FaceIndex,
@@ -440,7 +440,11 @@ impl fmt::Display for TessError {
                 write!(f, "f{}: two boundary segments cross in uv", face.raw())
             }
             Self::Defect(TessDefect::Duplicate { face }) => {
-                write!(f, "f{}: two boundary points coincide", face.raw())
+                write!(
+                    f,
+                    "f{}: two of its points coincide (boundary or fill)",
+                    face.raw()
+                )
             }
             Self::Defect(TessDefect::Triangulation { face }) => {
                 write!(f, "f{}: the triangulation failed", face.raw())

@@ -136738,6 +136738,35 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   sampled: none. retries: none. slow-downs: none (tests and docs only). pin-shape: none. forgone: none.
   splits: none added.
 
+## PF4579 as built (2026-12-17, area-cavity-shell-1): a solid with closed cavities shelled shell by shell
+- Pin: #32578 (solidcraft#32524), `offset_executive::by_shell::shell_by_shell`, taken by `solidcore_ops::offset::shell_brep_full`
+  before `shell_brep`. scx refused every shell of a body with a cavity (`ShellWhy::Shells`, PF1051).
+- Ported whole as `scx_offset::by_shell::shell_by_shell`, taken first by `scx_offset::shell` (decided up front from the body's
+  regions and the open faces; no retry): the outer solid (`by_shell::outer`, the pin's `without_faces` of the cavity walls)
+  shelled by `shell` itself; each cavity's solid (`by_shell::cavity_solid`) grown by the wall (`shell_offset`, the PF1901 helper),
+  met with the outer solid and united; every cavity subtracted after every skin. `None` (the old route, still `Shells`) for a wall
+  outward, a body without cavities `cavities` takes, or an open face on a cavity wall or not in the body, as the pin's `None`.
+  `delete_faces` / `all_material` / `without_faces`: duplicates of the draft edits in `outer` / `cavity_solid`.
+- Lineage: the outer solid's shell follows the body's ids (`cut.then`); a skin entity is the offset of the cavity wall it grew from
+  or a piece of the outer face it met (`skin_origins`); a cavity wall the last difference puts back is a piece of the body's wall.
+- Pin probe (8bab5bcad1, 12-17) on the SolidCraft cases, all equal to the closed forms: box cavity wall 1 closed 9296 (24 faces),
+  wall 1 top open 7852 (23), wall 3 top open 20688 (17), two cavities wall 1.5 14184 (30), ball cavity wall 1 top open 4718.98524 (13),
+  hollow cube wall 1 / 2 2140 / 4176 (23). Outward (hollow cube, 1) the pin still gives 2380, truth 2316: docs/12
+  `shell-of-hollow-body-fills-its-void` (inward part fixed by #32578); scx keeps the `Shells` refusal there.
+- tests: scx-offset `shell_by_shell` (the SolidCraft test's cases in plain values: volume to 1e-9, Full check `Solid`, faces as
+  the pin, equal record bytes on a second run); `offset_shell::a_hollow_body_shelled_again_is_refused_by_name` became
+  `a_hollow_body_shelled_again_keeps_its_cavity` (2140, 4176, 23 faces; outward still `Shells`).
+- sampled: none. retries: none (route chosen up front). slow-downs: the route is one shell, one offset + intersection + union
+  per cavity and one difference per cavity, as the pin; cases refused before now build (costs below). pin-shape: none.
+  forgone: none. splits: none added (outward stays `Shells`, a refusal, not a second law).
+- Costs (main box, instructions:u, op only, best of 3, run minus load-only; scx release with debug-assertions off, Sample;
+  pin probe release, `shell` with its room test and result proof): box wall 1 closed scx 0.0135G / pin 1.594G; wall 1 open
+  0.0130 / 1.573; wall 3 open 0.0114 / 2.076; two cavities 0.0390 / 2.344; ball 0.0151 / 3.075; hollow cube wall 1 0.0129 / 1.618.
+  Every case was refused on main (`Shells`, before any offset), so there is no before figure for a built case.
+- SolidCraft r1034 against this branch (local, engine `integration` filtered to `shell_regressions::`): the two group tests
+  `shell_keeps_a_closed_cavity_of_the_body_empty` and `a_shell_over_a_cavity_saved_by_0_64_0_says_it_came_out_differently`
+  pass; the two other failures there (`cut_into_shelled_spline_extrusion_void`, `revolved_spline_shell_distinguishes_wall_pole_from_cap`)
+  fail as on failing-1027, same messages.
 ## PF5333 as built (12-17, area-split-offset-1)
 SolidCraft's `copies_of_an_offset_face_on_one_body_keep_the_pieces_of_split_faces_apart` and its saved-by-0.61.0 twin,
 reduced to plain values: a 40 x 40 x 10 block, its four sides split at z = 5, the upper piece of each side offset 1 out
@@ -136787,3 +136816,33 @@ The PR made `tangent::smooth_joints` leave a joint alone where a connector cut o
 - CodeRabbit's finding (the joint at a cut becomes `Free`, leaving the seam unconstrained) is the same defect seen from the code.
 - Seen, not changed: with no joins given at all, the turned squares crease 12.0 degrees at the connector (volume 248663.385); with joins given they are tangent. Two behaviours for one drawing, depending on whether the app says which segments are one curve.
 - Cost: tests only, no code change. retries: none. slow-downs: none. sampled: none. pin-shape: none. splits: none added. solidcore bugs: none.
+## PF4578 as built (2026-12-17, area-draft-shell-1): a shelled block's sides drafted past its inner walls
+- Case: the pin's #32349 test `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down`, ported as
+  `scx-offset draft_shelled_walls`: a 60 x 40 x 25 block (scales 0.01, 1, 1000; at the origin and at
+  (100000, -200000, 50000)) shelled to walls 3 with its top open, the four sides drafted about the bottom so they reach
+  `w` short of the inner walls at the top (`w` 0, -0.0001, -0.01, -3). Main refused all twenty (`w` 0: BreaksThrough;
+  past: `NoUvBox` on the closed-off top). The pin builds all twenty (probed at 8bab5bcad1: 10 faces, 20 edges, 12
+  vertices, the closed form to 1e-9, 1e-8 moved far); scx now builds all twenty to the same bounds, 10 faces, Solid.
+- Pin route: `OffsetFacesExecutive::move_draft_onto` drafts; where that refuses and `closed_pockets` finds a plain
+  pocket opening on a plane face beside a drafted face (`pocket_from`, `is_wall`, `clear_above`), it drafts again with
+  the pocket filled (`defeature_and_rebuild` ExtendSurface), then cuts the floor loop's prism (`prism`) back out
+  (`draft_without_pockets`, `fill_draft_cut`); a failure keeps the first refusal.
+- scx: `scx_offset::pockets` (the pin's functions, one each) and `draft::pocketed` around `drafted`: the fill is
+  `scx_local::passes::deleted` (delete_once, the pin's ExtendSurface rebuild), the prism the floor's edge curves read
+  by `scx_planar::regions_in_frame` and extruded by `scx_make::extrude_joined`, the cut `scx_boolean::boolean`.
+- Cost (instructions:u, op only, one core; scx test build opt with debug assertions off, pin probe release; scale 1 at
+  the origin): `w` 0 scx 14.5M (first try refused + pocket route) vs pin 1168M; `w` -3 scx 9.3M vs pin 613M; `w` 0.5
+  (built by the plain draft, no pocket route) scx 2.1M vs pin 547M. Main refused `w` 0 and -3; its refusal cost was not
+  measured.
+- tests: `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down` (the pin's 20 rows, closed-form volume, Solid,
+  10 faces, owes PinRetry); `a_shelled_blocks_sides_drafted_short_of_its_walls_keep_their_tops` (`w` 0.5: the plain
+  draft, 11 faces, no retry, the pin's 13566.333333333).
+- sampled: none. retries: `scx-offset/src/draft.rs` `pocketed`: the pin's own retry (`move_draft_onto`, #32349), the
+  draft made again with the pockets filled after the first draft refuses (any error but Stopped), owing
+  `Owed::PinRetry`; RD row to be assigned. slow-downs: every draft with a drafted face beside a plane face now walks
+  that face's neighbours for plain pockets (`closed_pockets`: topology and face boxes, no geometry), not measured on main;
+  a refused draft with a pocket pays the pocket route after its refusal. pin-shape: the pin's retry kept (the alternative,
+  choosing the pocket route up front from whether a drafted surface reaches the pocket's mouth, would skip the failing
+  first draft); the pin's two volume checks of the cut are not ported (ops do not check their own results); cylinder
+  walls only as analytic cylinders (the pin's `holes::cylinder_of` also reads NURBS); the prism's faces carry the
+  Boolean's operand lineage, not the old walls' (as the pin's). forgone: none built. splits: none added.

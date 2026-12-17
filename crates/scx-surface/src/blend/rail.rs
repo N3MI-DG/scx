@@ -832,8 +832,10 @@ impl Blend {
     /// Where the near piece's own foot is past the line at that station (a ridge to the ball,
     /// row PF5308), the near piece's foot met the line first: the joint is where it does, the
     /// near piece's station there and the far piece's at the same `t`, which the caller joins
-    /// only within its tolerance, as at a valley (where the far piece's foot is past the line
-    /// at `from` already and the joint is at `from`).
+    /// only within its tolerance, as at a valley. In a valley the far piece's foot is past the
+    /// line at `from` already: the joint is the change-over station, where one ball touches
+    /// the other support and both pieces (row PF5338, [`valley_station`]), or `from` where the
+    /// balls part along the step.
     ///
     /// `Ok(None)` where the line does not turn there, or the far piece's foot at `t1` is not
     /// past it (the step does not cross).
@@ -934,10 +936,20 @@ impl Blend {
             }
         } else {
             // the far piece's foot is past the line at `from` already (a valley to the
-            // ball): the contact passes to the far piece at `from` itself, where the pin's
-            // bracket misses; the caller keeps the join only where the two stations' balls
-            // and feet agree to its tolerance (scx-blend `Tracer::joint_sampled`)
-            (t0, *from, far.rail_knot_sampled(&s0, Approach::Above)?)
+            // ball), where the pin's bracket misses: the contact passes from the near piece
+            // to the far one at the change-over station, where one ball touches the other
+            // support and both pieces at once (row PF5338)
+            match valley_station(&near, &far, from, &s0, t1).ok_or_else(refuse)? {
+                ChangeOver::At(tv, st) => {
+                    let [sn, sf] = *st;
+                    (
+                        tv,
+                        near.rail_knot_sampled(&sn, Approach::Above)?,
+                        far.rail_knot_sampled(&sf, Approach::Above)?,
+                    )
+                }
+                ChangeOver::From => (t0, *from, far.rail_knot_sampled(&s0, Approach::Above)?),
+            }
         };
         // the crossed unknown grows along `t` where the march runs up into the piece above
         let dir = (t1 - t0).signum();
@@ -963,6 +975,57 @@ impl Blend {
             net,
         }))
     }
+}
+
+/// The change-over station of a valley (row PF5338): the parameter in `(from, t1)` where
+/// the near piece's ball and the far piece's are one ball, which touches the other support
+/// and both pieces at once, with the near and far stations there. Each piece's ball centre
+/// lies on the other support's offset in the station's plane, so the two centres part along
+/// one curve: their distance along the direction they stand apart at `from`, `s(t)`, is
+/// positive at `from` and changes sign at the change-over. Placed by the crossing's secant
+/// ([`secant`]) on `s`, to the pin's `1e-12 (1 + |t|)` read in the ball's units.
+///
+/// [`ChangeOver::From`] where the change-over is `from` itself: the balls agree there, or `s(t1)`
+/// keeps the sign of `s(from)` (the balls part along the step, so the change-over is behind
+/// `from`, the nearest station to it the march holds; the caller holds that join to its
+/// tolerance). `None` where a station is not solved or the secant's rounds run out.
+fn valley_station(
+    near: &Blend,
+    far: &Blend,
+    from: &RailKnot,
+    far_from: &Station,
+    t1: f64,
+) -> Option<ChangeOver> {
+    let t0 = from.t();
+    let on = |piece: &Blend, t: f64| piece.station_from(t, from.ahead(t - t0)).ok();
+    let apart = far_from.near().centre - from.near().centre;
+    let reach = 1.0e-12 * (1.0 + t0.abs());
+    if apart.length() <= reach {
+        return Some(ChangeOver::From);
+    }
+    let along = apart.normalized()?.as_vec();
+    let sep = |t: f64| -> Result<((Station, Station), f64), RailError> {
+        let none = || RailError::KnotLine {
+            t: [t0.min(t1), t0.max(t1)],
+        };
+        let a = on(near, t).ok_or_else(none)?;
+        let b = on(far, t).ok_or_else(none)?;
+        Ok(((a, b), -(b.near().centre - a.near().centre).dot(along)))
+    };
+    let (_, g1) = sep(t1).ok()?;
+    if !(g1 > 0.0) {
+        return Some(ChangeOver::From);
+    }
+    let (t, (a, b)) = secant(&sep, [t0, t1], [-apart.length(), g1], reach)?;
+    Some(ChangeOver::At(t, Box::new([a, b])))
+}
+
+/// Where a valley's contact passes from the near piece to the far one ([`valley_station`]).
+enum ChangeOver {
+    /// At the march's knot `from` itself.
+    From,
+    /// At this parameter, with the near piece's station and the far piece's there.
+    At(f64, Box<[Station; 2]>),
 }
 
 /// The pin's secant placing a crossing station (`SmGnSectionFSG::Build`, #25322): the

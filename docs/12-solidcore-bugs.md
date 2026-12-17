@@ -35,7 +35,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
-- [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
+- [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void outward fills the void in (inward fixed by #32578).
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
@@ -158,6 +158,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 - [`loft-display-mesh-misses-chord-and-angle`](#loft-display-mesh-misses-chord-and-angle): a fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.
 - [`ball-strip-meshed-onto-box-corner`](#ball-strip-meshed-onto-box-corner): a ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment is a side of four triangles.
+- [`flat-fill-hidden-centre-near-duplicate`](#flat-fill-hidden-centre-near-duplicate): the flat fill of a planar face adds a skinny triangle's circumcentre across a segment from the triangle, and two such triangles on one circle each add it, two points 3e-13 apart.
 
 **Curves and surfaces**
 
@@ -553,14 +554,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ### `shell-of-hollow-body-fills-its-void`
 
-**Shelling a body that already has a void fills the void in.**
+**Shelling a body that already has a void outward fills the void in (inward fixed by #32578).**
 
 - Input: a 20 x 20 x 20 box with a 6 x 6 x 6 cube void at its centre (the box less the cube 7 <= x, y, z <= 13), shelled 1 inward and opened at its top.
 - Truth: 2140. The outer wall is 20^3 - 18 x 18 x 19 = 1844, and the void's wall is 8^3 - 6^3 = 296 (the void grows by 1 each way, its old faces still bound it). Shelled 2 inward: 3392 + 784 = 4176; shelled 1 outward: 2164 + 152 = 2316.
 - solidcore: 2356, 4392 and 2380. Each is the truth plus the volume of the void the true result keeps (216, 216 and 4^3 = 64), and the result has 17 faces, not 23: the void's six faces are dropped and its wall is a solid block (`solidcore_ops::offset::shell`, PF1051 probe 12-06).
-- scx: refuses by name (`ShellWhy::Shells`), never a body.
-- Evidence: `crates/scx-offset/tests/offset_shell.rs`, `a_hollow_body_shelled_again_is_refused_by_name`.
-- Seen: current pin.
+- Since #32578 (pin 8bab5bcad1, probe 12-17) the pin shells a body with closed cavities inward shell by shell and builds the truth, 2140 and 4176, 23 faces; outward it still gives 2380.
+- scx: inward builds the truth shell by shell (row `PF4579`, the pin's `shell_by_shell`); outward refuses by name (`ShellWhy::Shells`), never a body.
+- Evidence: `crates/scx-offset/tests/offset_shell.rs`, `a_hollow_body_shelled_again_keeps_its_cavity`.
+- Seen: pin 8bab5bcad1 (outward).
 
 ### `turned-over-chamfers-at-a-seam-built-together`
 
@@ -1674,6 +1676,18 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: the ball's face splits that chord at its middle on the ball, so the segment is on the two walls' triangles alone (row PF3640, `scx-boolean sphere_box_meshes`). Before, scx refused the display plan, `Crack` on the edge.
 - Evidence: a pin probe counting each side's triangles in the evaluated mesh; scx-tess `cracks`' census of the same mesh; research 88, "PF3640 (crack-tess-1) as built".
 - Seen: pin `ba1011fe0d`.
+
+### `flat-fill-hidden-centre-near-duplicate`
+
+**The flat fill of a planar face adds a skinny triangle's circumcentre across a segment from the triangle, and two such triangles on one circle each add it, two points 3e-13 apart.**
+
+- Input: scx-algo `cdt::tests::a_centre_across_a_segment_from_its_triangle_is_not_added` (outside PR #89): a 31.7 by 65.3 outline with an eight-sided hole whose top lies 0.053 under the outline's top, filled with the boundary kept whole at 15 deg, least side 5e-5.
+- Truth: the strip between the hole's top and the outline's top is two triangles whose four corners lie on one circle, so their circumcentres are one point; it lies across the hole's top from both, so inserting it removes neither (the cavity stops at the segment, Shewchuk 2002). A fill that adds it once leaves both triangles; adding it twice puts two points a rounding apart.
+- solidcore (spade 2.15.1 `refine` with the pin's flat-fill parameters as `mesher::cdt::triangulate_impl` sets them: `keep_constraint_edges`, `exclude_outer_faces`, the same angle, least area and most points): 16 points added, the closest two 3.06e-13 apart; spade locates the centre from the triangle's corner without stopping at segments.
+- scx: before PR #89 the same, 2.98e-13 apart, and the face refused as `TessDefect::Duplicate`; now a centre its triangle cannot see is not added: 15 points added, closest two 0.496 apart.
+- Row: none (scx right).
+- Evidence: a probe of spade with the pin's parameters on the test's input; the scx test above.
+- Seen: spade 2.15.1 as the current pin uses it.
 
 ## Curves and surfaces
 

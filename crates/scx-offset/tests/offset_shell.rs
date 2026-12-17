@@ -220,29 +220,36 @@ fn a_closed_shell_has_a_void_region() {
     assert_eq!(open.face(m.faces.top).unwrap().loops().len(), 2);
 }
 
-/// PF1051: a body already hollow (a 20 block shelled closed 7 in: a cube void of 6 at its
-/// centre), shelled again 1 in, open at its top, is refused by name
-/// ([`ShellWhy::Shells`](scx_offset::ShellWhy::Shells)). The pin builds 2356 here, the void
-/// filled in (`bug:shell-of-hollow-body-fills-its-void`); the truth is 2140: the outer wall,
-/// 20^3 - 18^2 x 19 = 1844, and the void's wall, 8^3 - 6^3 = 296.
+/// PF1051, PF4579: a body already hollow (a 20 block shelled closed 7 in: a cube void of 6 at
+/// its centre), shelled again inward, open at its top, keeps its void: 2140 at 1 in (the
+/// outer wall, 20^3 - 18^2 x 19 = 1844, and the void's wall, 8^3 - 6^3 = 296), 23 faces (the
+/// open block's 11, the skin's 6 and the void's 6). The pin filled the void in before #32578
+/// (`bug:shell-of-hollow-body-fills-its-void`); scx refused by name. Outward the body's shells
+/// are still refused by name ([`ShellWhy::Shells`](scx_offset::ShellWhy::Shells)).
 #[test]
-fn a_hollow_body_shelled_again_is_refused_by_name() {
+fn a_hollow_body_shelled_again_keeps_its_cavity() {
     let m = block(20.0, 20.0, 20.0);
     let hollow = shelled(&m.body, &[], -7.0).unwrap().body;
     close(vol(&hollow), 8000.0 - 216.0);
-    for t in [-1.0, -2.0, 1.0] {
-        let made = shelled(&hollow, &[m.faces.top], t);
-        assert!(
-            matches!(
-                made,
-                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
-                    scx_offset::ShellWhy::Shells
-                )))
-            ),
-            "t {t}: {:?}",
-            made.map(|d| vol(&d.body))
-        );
+    // Inward, shell by shell (row `PF4579`, the pin's `shell_by_shell`): the outer solid
+    // shelled open at the top, 8000 - (20 - 2t)^2 (20 - t), and the cavity [7, 13]^3 grown by
+    // t less itself, (6 + 2t)^3 - 216: t 1, 1844 + 296 = 2140; t 2, 3392 + 784 = 4176.
+    for (t, want) in [(1.0, 2140.0), (2.0, 4176.0)] {
+        let s = held(|| shelled(&hollow, &[m.faces.top], -t).unwrap().body, want);
+        assert_eq!(counts(&s)[0], 23, "t {t}");
     }
+    // Outward the body's shells are still refused by name.
+    let made = shelled(&hollow, &[m.faces.top], 1.0);
+    assert!(
+        matches!(
+            made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                scx_offset::ShellWhy::Shells
+            )))
+        ),
+        "{:?}",
+        made.map(|d| vol(&d.body))
+    );
 }
 
 #[test]
