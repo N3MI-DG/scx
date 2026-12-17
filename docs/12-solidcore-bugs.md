@@ -1196,7 +1196,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe through SolidCraft's adapter): one face, area 10.000000000, its check passing: the second leg is gone, and nothing says so. Along the polyline (0, 0, 0)-(0, 0, 5) the same chain is refused (SMLib status 1001).
 - scx: refused by name, as the plane holding the path exactly is: `Refusal::Placement` along the spline, `LawFault::Crossing` along the line (`scx_make::collapsed_wall`); before PF3158 it built a two-face sheet with the 1e-10 strip that failed the Full check. Tests: `crates/scx-paths/tests/path_sweep.rs` `an_l_chain_a_hair_off_holding_the_tangent_is_refused`.
 - Evidence: research 88, "PF3158 as built".
-- Seen: current pin.
+- Seen: pin 5f720d856c and earlier. Fixed in the pin at #34115 (pin 8bab5bcad1): a dropped piece of the wall longer than the tolerance is refused, "a profile curve runs along the path"; its test is ported as scx-paths `path_sweep.rs` `a_sheet_sweep_with_a_leg_along_its_path_is_refused_hair_off_or_exact` (the plane exactly holding the path and 1e-10 off, and the first leg's band of area 10).
 
 ### `loft-wall-of-no-area-on-a-shared-side`
 
@@ -1768,7 +1768,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore: projects each derivative as if it were a vector at the point already projected. A spline surface mapped by such a matrix has each point divided by its own row.
 - scx: the quotient rule.
 - Evidence: `crates/scx-curve/src/projected.rs`, `crates/scx-nurbs-surface/src/edit.rs`; research 86, IN3.
-- Seen: earlier pin.
+- Seen: earlier pin. Fixed in the pin at #34011 (pin 8bab5bcad1) for a projected curve: its derivatives are those of the projected curve, by Leibniz on the quotient; its test case (the line (t, 0, 1 + t) seen from the origin on z = 1: Q' = 4/9, Q'' = -16/27 at t = 0.5) is ported as scx-curve `projected.rs` `a_line_seen_from_the_origin_has_the_quotients_derivatives`. The spline surface mapped by a projective matrix is not touched by #34011.
 
 ### `surface-jet-one-sided-at-seam`
 
@@ -2002,7 +2002,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: the maximum starts from 1e20 and finds no solution. The ray takes its order from the wrong tree's children and fails. The parameter count uses the first object's kind for all of them, and answers object 0, axis 0 past the end.
 - scx: right.
 - Evidence: `t_gsolve::gsolve_projected_maximize` and `gsolve_rayfire` (pin defects until the pin's fix; at 8bab5bcad1 all 144 inputs of each agree exactly, so they are plain difftests); `t_gsolve::sol_object_for_parameter`.
-- Seen: current pin for the first two, earlier pin for the third.
+- Seen: current pin for the first two, earlier pin for the third. Fixed in the pin at #34117 (pin 8bab5bcad1): every maximising operation starts its best answer from 0, and a ray solve splits the node by the split tree's own children; its tests are ported as scx-algo `global_solve_truth.rs` `every_maximising_operation_starts_at_zero_and_finds_its_pairs` and `a_rayfire_split_reads_the_split_trees_children`.
 
 ### `point-before-voxel-grid-goes-to-last-cell`
 
