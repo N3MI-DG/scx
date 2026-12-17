@@ -488,15 +488,26 @@ name = "scx-gears"
 version = "0.1.0"
 dependencies = [
  "scx-bodyq",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
+ "scx-teeth",
+]
+
+[[package]]
+name = "scx-gears-scx"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
+ "scx-gears",
  "scx-make",
  "scx-mass",
  "scx-num",
  "scx-offset",
  "scx-planar",
- "scx-record",
  "scx-surface",
  "scx-teeth",
 ]

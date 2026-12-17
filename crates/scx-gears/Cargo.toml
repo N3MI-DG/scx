@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-gears"
-description = "solidcorex feature family: gear bodies and splines from scx-teeth outlines, proved by the contract (research 86 §3, research 89)"
+description = "solidcorex feature family: gear bodies and splines from scx-teeth outlines, proved by the contract, over its own Kernel trait (research 86 §3, research 89, ruling D49)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -10,19 +10,10 @@ publish.workspace = true
 
 [dependencies]
 scx-bodyq = { path = "../scx-bodyq" }
-scx-boolean = { path = "../scx-boolean" }
-scx-brep = { path = "../scx-brep" }
-scx-check = { path = "../scx-check" }
-scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
-scx-offset = { path = "../scx-offset" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
-scx-surface = { path = "../scx-surface" }
 scx-teeth = { path = "../scx-teeth" }
-
-[dev-dependencies]
-scx-mass = { path = "../scx-mass" }
 
 [lints]
 workspace = true

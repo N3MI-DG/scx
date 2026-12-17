@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! What a part has past the ends of a picked round face, and the faces that make it: the
 //! readings of `scx_bodyq::round_face` asked of the exact body, their probes answered here
-//! by the Boolean (the pin's `feature-shaft-spline/src/ops/round_face.rs`).
+//! by the kernel's Boolean (the pin's `feature-shaft-spline/src/ops/round_face.rs`).
 //!
 //! A probe is a plain ring or disc about the seat's axis over a stretch along it: it is
 //! extruded, intersected with the part (a copy: the part is only read), and what it met is
@@ -10,32 +10,30 @@
 //! the cuts stop at it.
 
 use scx_bodyq::{End, Extent, Met, Near, Probe, SeatFrame};
-use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId};
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
+
+use crate::kernel::{Combine, Kernel};
 
 /// A part read about a seat: the seat, the part's extent in its frame, and the coincidence.
-pub(crate) struct Reading<'b> {
-    body: &'b Brep,
+pub(crate) struct Reading<'b, K: Kernel> {
+    body: &'b K::Body,
     seat: SeatFrame,
     into: Affine,
     extent: Extent,
     near: Near,
 }
 
-impl<'b> Reading<'b> {
+impl<'b, K: Kernel> Reading<'b, K> {
     /// The part read about `seat`; none where its extent in the seat's frame cannot be read
     /// (every end is then shut, as the pin's unread body).
-    pub(crate) fn new(body: &'b Brep, seat: &SeatFrame, cx: &mut Cx<'_>) -> Option<Self> {
+    pub(crate) fn new(body: &'b K::Body, seat: &SeatFrame, cx: &mut K::Cx<'_>) -> Option<Self> {
         let into = scx_bodyq::into_seat(seat).ok()?;
-        let extent = scx_bodyq::extent_in(body, seat, cx).ok()?;
+        let extent = extent_in::<K>(body, seat, cx)?;
         let near = Near::of(
-            cx.doc.resolution(),
+            K::resolution(cx),
             Accuracy::ZERO,
             Accuracy::ZERO,
             Length::from_mm(seat.room),
@@ -52,7 +50,7 @@ impl<'b> Reading<'b> {
 
     /// What lies past the seat's free end of a round face of `radius` (a bore's when `bore`);
     /// `reach` is the radius the cuts reach. Shut where a probe is not read.
-    pub(crate) fn past_end(&self, radius: f64, bore: bool, reach: f64, cx: &mut Cx<'_>) -> End {
+    pub(crate) fn past_end(&self, radius: f64, bore: bool, reach: f64, cx: &mut K::Cx<'_>) -> End {
         let mut probe = |p: &Probe| self.met(p, cx);
         scx_bodyq::past_end(
             &self.seat,
@@ -83,14 +81,11 @@ impl<'b> Reading<'b> {
         // The box is outer: the plane lies at or inside the reading, by the edges' tolerance
         // (at most a coincidence) and the box's own rounding (within another).
         let within = |slack: f64| slack >= -c && slack <= 2.0 * c;
-        let exact = self.body.faces().find_map(|f| match f.surface() {
-            Surface::Plane(p) => {
-                let n = p.frame().z().as_vec();
-                let square = n.cross(k).length() * reach <= c;
-                let past = -(p.frame().origin() - o).dot(k) * sign;
-                (square && within(e.end - past) && past > 0.0).then_some(past)
-            }
-            _ => None,
+        let exact = K::plane_frames(self.body).into_iter().find_map(|f| {
+            let n = f.z().as_vec();
+            let square = n.cross(k).length() * reach <= c;
+            let past = -(f.origin() - o).dot(k) * sign;
+            (square && within(e.end - past) && past > 0.0).then_some(past)
         });
         if let Some(end) = exact {
             if e.through == e.end {
@@ -108,7 +103,7 @@ impl<'b> Reading<'b> {
         radius: f64,
         above: f64,
         [from, to]: [f64; 2],
-        cx: &mut Cx<'_>,
+        cx: &mut K::Cx<'_>,
     ) -> Option<f64> {
         let mut probe = |p: &Probe| self.met(p, cx);
         scx_bodyq::stands_over(
@@ -126,24 +121,21 @@ impl<'b> Reading<'b> {
 
     /// Whether the part leaves the stretch just past the end empty within `within` of the
     /// axis; false where it cannot be read.
-    pub(crate) fn beside_clear(&self, radius: f64, within: f64, cx: &mut Cx<'_>) -> bool {
+    pub(crate) fn beside_clear(&self, radius: f64, within: f64, cx: &mut K::Cx<'_>) -> bool {
         let mut probe = |p: &Probe| self.met(p, cx);
         scx_bodyq::beside_clear(&self.seat, radius, within, &self.near, &mut probe).unwrap_or(false)
     }
 
     /// The faces of the part on the round face of `radius` over the seat's stretch.
-    pub(crate) fn band_faces(&self, radius: f64) -> Vec<FaceId> {
-        scx_bodyq::band_faces(self.body, &self.seat, radius, &self.near).unwrap_or_default()
+    pub(crate) fn band_faces(&self, radius: f64) -> Vec<K::Face> {
+        K::band_faces(self.body, &self.seat, radius, &self.near)
     }
 
     /// Whether the round face of `radius` is a whole band of the part: nothing opens in it
     /// (the pin's `whole_band`, `Some(true)`). False where it cannot be read, or where an
     /// edge is not proved an end or a seam.
     pub(crate) fn whole_band(&self, radius: f64) -> bool {
-        matches!(
-            scx_bodyq::whole_band(self.body, &self.seat, radius, &self.near),
-            Ok(scx_bodyq::Band::Whole)
-        )
+        K::whole_band(self.body, &self.seat, radius, &self.near)
     }
 
     /// The part's extent in the seat's frame.
@@ -152,17 +144,18 @@ impl<'b> Reading<'b> {
     }
 
     /// The probe answered on the part.
-    fn met(&self, p: &Probe, cx: &mut Cx<'_>) -> Met {
-        let Some(ring) = ring(p, cx) else {
+    fn met(&self, p: &Probe, cx: &mut K::Cx<'_>) -> Met {
+        let Some(ring) = ring::<K>(p, cx) else {
             return Met::Unread;
         };
-        let Ok(common) = boolean(self.body, &ring, BooleanOp::Intersect, cx) else {
+        let Ok(common) = K::boolean(self.body, &ring, Combine::Intersect, cx) else {
             return Met::Unread;
         };
-        if common.body.faces().len() == 0 {
+        let common = K::done_body(&common);
+        if K::is_empty(common) {
             return Met::Nothing;
         }
-        let Ok(b) = scx_bodyq::tight_body_box(&common.body, cx) else {
+        let Some(b) = K::tight_box(common, cx) else {
             return Met::Unread;
         };
         match self.into.transformed_box(b) {
@@ -185,15 +178,22 @@ pub(crate) fn circle(radius: f64) -> Segment {
 }
 
 /// The probe's ring (a disc where it has no hole) extruded over its stretch.
-fn ring(p: &Probe, cx: &mut Cx<'_>) -> Option<Brep> {
+fn ring<K: Kernel>(p: &Probe, cx: &mut K::Cx<'_>) -> Option<K::Body> {
     let holes = p.inner.map_or_else(Vec::new, |r| vec![vec![circle(r)]]);
-    let region = Region::new(vec![circle(p.outer)], holes, cx.doc.resolution()).ok()?;
-    scx_make::extrude(
-        &region,
-        &p.plane,
-        scx_make::Span::new(Length::from_mm(p.from), Length::from_mm(p.to)),
-        cx,
+    let region = Region::new(vec![circle(p.outer)], holes, K::resolution(cx)).ok()?;
+    K::extrude(&region, &p.plane, [p.from, p.to], cx).ok()
+}
+
+/// How far `body` reaches in the seat's frame (`scx_bodyq::extent_in`): the body moved into
+/// the frame (a rigid motion, which keeps it exact) and boxed there. None where it cannot be
+/// read.
+fn extent_in<K: Kernel>(body: &K::Body, seat: &SeatFrame, cx: &mut K::Cx<'_>) -> Option<Extent> {
+    let map = scx_bodyq::into_seat(seat).ok()?;
+    let b = K::box_in(body, &map, cx)?;
+    scx_bodyq::extent(
+        seat,
+        [b.x_min(), b.y_min(), b.z_min()],
+        [b.x_max(), b.y_max(), b.z_max()],
     )
     .ok()
-    .map(|m| m.body)
 }

@@ -3,9 +3,9 @@
 
 use core::fmt;
 
-use scx_check::ContractError;
 use scx_num::error::ErrorKind;
 
+use crate::kernel::{Kernel, KernelError};
 use crate::params::{Feature, ParamError};
 
 /// Which part of a feature ran.
@@ -18,7 +18,7 @@ pub enum Stage {
     Make,
     /// A Boolean.
     Boolean,
-    /// The contract at the feature's exit ([`crate::exit`]).
+    /// The contract at the feature's exit ([`Kernel::prove_made`], [`Kernel::prove_edit`]).
     Contract,
 }
 
@@ -66,11 +66,11 @@ pub trait Caused {
     fn name(&self) -> &'static str;
 }
 
-/// Why a feature gave no body. Every variant names its step. `C` is the feature's own
-/// cause for an operation it called.
+/// Why a feature gave no body. Every variant names its step. `K` is the kernel the feature
+/// ran on; `C` is the feature's own cause for an operation it called.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub enum FeatureError<C> {
+pub enum FeatureError<K: Kernel, C> {
     /// An operation the feature called failed at `step`.
     Op {
         /// Where.
@@ -84,7 +84,7 @@ pub enum FeatureError<C> {
         /// Where.
         step: StepName,
         /// Which test it failed, or why it was not decided.
-        cause: ContractError,
+        cause: K::ContractError,
     },
     /// The parameters did not encode or decode.
     Params {
@@ -95,7 +95,7 @@ pub enum FeatureError<C> {
     },
 }
 
-impl<C> FeatureError<C> {
+impl<K: Kernel, C> FeatureError<K, C> {
     /// The step that failed.
     #[must_use]
     pub const fn step(&self) -> StepName {
@@ -107,13 +107,13 @@ impl<C> FeatureError<C> {
     }
 }
 
-impl<C: Caused> FeatureError<C> {
+impl<K: Kernel, C: Caused> FeatureError<K, C> {
     /// What the caller can do about it, read from the cause.
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Op { cause, .. } => cause.kind(),
-            Self::Contract { cause, .. } => cause.kind(),
+            Self::Contract { cause, .. } => K::classify(KernelError::Contract(cause)).0,
             Self::Params { cause, .. } => cause.kind(),
         }
     }
@@ -123,16 +123,16 @@ impl<C: Caused> FeatureError<C> {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Op { cause, .. } => cause.name(),
-            Self::Contract { cause, .. } => cause.name(),
+            Self::Contract { cause, .. } => K::classify(KernelError::Contract(cause)).1,
             Self::Params { cause, .. } => cause.name(),
         }
     }
 }
 
-impl<C: Caused> fmt::Display for FeatureError<C> {
+impl<K: Kernel, C: Caused> fmt::Display for FeatureError<K, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {} ({})", self.step(), self.name(), self.kind())
     }
 }
 
-impl<C: Caused + fmt::Debug> std::error::Error for FeatureError<C> {}
+impl<K: Kernel + fmt::Debug, C: Caused + fmt::Debug> std::error::Error for FeatureError<K, C> {}

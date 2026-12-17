@@ -2,8 +2,8 @@
 //! `gear` (`FE6c`) on involute wheels, built since `extrude` makes exact NURBS walls for
 //! the cubic spans of involute flanks and root fillets (research 72 MK18): the volume is the
 //! width times the planar layer's exact area of the drawn region, the body passes the
-//! contract (`exit`), and the same input gives the same body. The straight-outline truths of
-//! the shared builder are unit tests in `src/toothed.rs`.
+//! contract (`Kernel::prove_made`), and the same input gives the same body. The
+//! straight-outline truths of the shared builder are in `toothed_outline.rs`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
@@ -11,6 +11,7 @@ use core::f64::consts::PI;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_gears::{FeatureError, Fill, Gear, Teeth, ToothedBody, ToothedCause, gear};
+use scx_gears_scx::Scx;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -19,7 +20,7 @@ use scx_planar::Region;
 use scx_teeth::section::outline_loop;
 use scx_teeth::{InvoluteRack, Outline};
 
-type Out = Result<ToothedBody, FeatureError<ToothedCause>>;
+type Out = Result<ToothedBody<Scx>, FeatureError<Scx, ToothedCause<Scx>>>;
 
 const WITHIN: f64 = 1e-6;
 
@@ -70,8 +71,8 @@ fn near(got: f64, want: f64, what: &str) {
 
 /// The same gear twice, its volume, and that both runs give the same body.
 fn twice(g: &Gear<'_>) -> f64 {
-    let a: Out = run(|cx| gear(g, cx));
-    let b: Out = run(|cx| gear(g, cx));
+    let a: Out = run(|cx| gear::<Scx>(g, cx));
+    let b: Out = run(|cx| gear::<Scx>(g, cx));
     let (a, b) = (a.unwrap(), b.unwrap());
     assert!(a.body.body.body().same_content(b.body.body.body()));
     volume(a.body.body.body())
