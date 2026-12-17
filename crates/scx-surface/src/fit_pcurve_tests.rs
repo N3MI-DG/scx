@@ -315,10 +315,10 @@ fn a_deferred_fit_samples_inside_each_knot_span_of_its_edge() {
     );
 }
 
-/// PF4445: under `Proofs::Sample` no span's gap is proved, as the pin's fit takes a span on
-/// its samples (`test_span_accuracy`) and its trim with "Certify geometry" off states twice
-/// the largest distance seen (`sampled_trim_raise_distance`). The helix fitted under Sample
-/// charges the budget less than under Defer (which proves the spans seen past half the aim),
+/// PF4445: under `Proofs::Sample` a span is taken on its samples, as the pin's fit takes a
+/// span (`test_span_accuracy`), and its trim with "Certify geometry" off states twice the
+/// largest distance seen (`sampled_trim_raise_distance`). The helix fitted under Sample
+/// charges the budget no more than under Defer (which also looks inside the curve's spans),
 /// is marked deferred, and states twice the largest of what its spans saw and of what the
 /// pin's samples of the whole trim see ([`pcurve_trim_seen_gap`]), at most twice the aim.
 /// Truth: the fit's distance from its edge and from the closed-form helix at 2000 points is
@@ -327,7 +327,7 @@ fn a_deferred_fit_samples_inside_each_knot_span_of_its_edge() {
 ///
 /// [`pcurve_trim_seen_gap`]: crate::pcurve_trim_seen_gap
 #[test]
-fn a_fit_under_sample_proves_no_span_and_states_twice_what_it_saw() {
+fn a_fit_under_sample_takes_spans_on_their_samples_and_states_twice_what_it_saw() {
     let (r, pitch) = (2.0, 0.3);
     let cyl = Surface::Cylinder(Cylinder::new(world(), mm(r), Sense::Forward).unwrap());
     let helix = |t: f64| [r * fmath::cos(t), r * fmath::sin(t), pitch * t];
@@ -392,6 +392,56 @@ fn a_fit_under_sample_proves_no_span_and_states_twice_what_it_saw() {
         fit.deferred && to_edge <= fit.bound,
         "{} {to_edge}",
         fit.bound
+    );
+}
+
+/// PF5119: under `Proofs::Sample` a span seen within the aim whose distance, twice over,
+/// passes it is proved as under Prove, so the fit states its certified gap and raises no
+/// edge's accuracy past the aim. An edge lifted a constant `g` off a plane, fitted to an aim
+/// between `g` and `2 g`: the pin's trim would state `2 g` (and raise the edge to it); the
+/// fit under Sample states what Prove proves, at least `g`, within the aim, and is not
+/// deferred. (The #17595 imported corner's spline edge, 3.0e-3 seen against an aim of
+/// 4.34e-3, was refused by the Boolean for the raise under Sample alone.)
+#[test]
+fn a_fit_under_sample_proves_a_span_whose_twice_seen_gap_passes_the_aim() {
+    let plane = Surface::Plane(Plane::new(world()));
+    let (g, within) = (3e-3, 4.3e-3);
+    let lifted = |t: f64| [10.0 * t, fmath::sin(t), g];
+    let edge = through(lifted, 0.0, 1.0, 64);
+    let over = span(0.0, 1.0);
+    let fit = |proofs| {
+        let aim = PcurveAim::within(within).with_proofs(proofs);
+        spline_pcurve(
+            &edge,
+            &plane,
+            over,
+            aim,
+            res(1e-9),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (proved, sampled_fit) = (fit(Proofs::Prove), fit(Proofs::Sample));
+    assert!(proved.bound <= within, "{proved:?}");
+    assert!(
+        !sampled_fit.deferred && sampled_fit.bound <= within && sampled_fit.bound >= g * 0.999,
+        "{:?} {}",
+        sampled_fit.spans,
+        sampled_fit.bound
+    );
+    let (to_edge, _) = sampled(
+        &plane,
+        &sampled_fit.curve(),
+        &edge,
+        |t| point(lifted(t)),
+        over,
+        2000,
+    );
+    assert!(
+        to_edge <= sampled_fit.bound,
+        "{to_edge} {}",
+        sampled_fit.bound
     );
 }
 

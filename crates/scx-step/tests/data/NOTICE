@@ -63,3 +63,11 @@ tiny_knot_span_block.step is copied unchanged from the same repository and commi
 tests/kernel-cases/import/3098-bspline-edges-over-tiny-knot-span/input.step (kernel case 3098). It
 is written by hand, entity by entity (its FILE_DESCRIPTION says so); none comes from another
 program. Same copyright and licence.
+
+curve_warnings_block.step is copied unchanged from https://github.com/tangency-labs/solidcraft, file
+tests/step-regressions/curve_warnings_block.step, at commit 22d4cd3e4c (solidcore#3653; SolidCraft's
+test an_imported_part_failing_only_curve_warnings_is_cut_on_every_side). It is a 12-face block the
+kernel cut, around one of its imported B-spline edges, from the part of CADGenBench task 214 by
+HuggingAI4Engineering (https://huggingface.co/datasets/HuggingAI4Engineering/cadgenbench-data,
+revision f76f9655), and is licensed under the Open Data Commons Attribution License (ODC-By-1.0),
+as SolidCraft's attribution record for it says.

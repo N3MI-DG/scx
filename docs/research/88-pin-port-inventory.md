@@ -134541,6 +134541,46 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
   Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
   Pin-shape: none.
 
+## PF5122 as built (12-17)
+
+- Beyond the pin (a user's stacked_ovals case, via SolidCraft): the pin has no conic containment
+  test, so SolidCraft's `find_free_form` matched no trimmed ellipse piece and an ellipse cut at
+  crossings extruded to one wall per piece. `Segment::contains_piece` now also takes two
+  `Segment::Conic`s (`segment_piece.rs`): the cubic test carried to the homogeneous blossom
+  `H(s, t)` of the rational quadratic. Candidates are the roots of the chosen coordinate's
+  numerator (a quadratic Bernstein polynomial) plus `0` and `1`; the restriction to `[u, v]` is
+  read as `H(u,u)`, `H(u,v)`, `H(v,v)` brought to end weights 1, and accepted when its three
+  controls are within the pin's cubic tolerance and its weight is within what moves the piece by
+  that tolerance (the bound is derived in the doc comment). The cubic arm is unchanged
+  (refactored into shared helpers: tolerance, coordinate choice, candidates).
+- Tests: `a_trimmed_conic_is_a_piece_of_its_span_either_way_round`,
+  `off_curve_and_wrong_weight_conic_pieces_are_not_pieces` (tests/segment_piece.rs).
+- Pin functions: none (beyond pin; ledger unchanged). Retries: none. Slow-downs: none (a new
+  arm only conic pairs reach; the cubic arm does the same work). Sampled: none.
+  Solidcore bugs: docs/12 `trimmed-conic-piece-finds-no-source`.
+  Pin-shape: none.
+### PF2921 as built (12-17, area-cyl-cross-2)
+
+- Scx-only (the pin's validator asks no face pair): the seated screw's union 1.9e-5 off its
+  hole left `FacesCross`/`Exhausted` items, and its Full check spent 8.5 s, all on ONE pair:
+  the plate's bottom plane against the shank cylinder, not two cylinders. The shank's section
+  circle on the plane lies 0..d inside the hole's rim (an edge of the plane); the plane bound
+  (`Pair::outside_plane`, PF1931) read a circular edge only by box distance, 0 all along the
+  rim, so pieces were decided only by `beside` (gap within the allowance) or the Lipschitz
+  bound at ~2e-5 long: 65536 pieces, then `Exhausted`.
+- `scx_curve::circle_gap::arc_apart`: `arc_gap`'s closed forms read from below, a lower bound
+  on the distance of a circle's piece from another circle (least `|h|`, least `|rho - rb|`
+  from the `rho^2 - rb^2` range, same rounding bound). `outside_plane` takes
+  `max(box bound, arc_apart)` for a `Curve::Circle` edge where the box bound is at or under
+  the need. Unit tests: soundness against dense sampling over coplanar inside/outside/
+  crossing, parallel and tilted circles; tightness (1e-3) on the crevice.
+- Probe (test profile): Full check at 1.9e-5 8.53 s Open Exhausted -> 0.04 s
+  Clean; at 1.5e-5 8.85 s Clean -> 0.03 s Clean. Pin: no counterpart (no crossing search).
+- Tests: interference.rs crevice tests now assert nothing undecided at every `d`; the PF4322
+  Sample-owed test runs on budgets 1/40..39/40 of the whole check's work, so the crossing
+  test runs out by budget rather than by the crevice.
+- Retries: none. Slow-downs: none (one closed form per circle edge piece, only where the box
+  bound fails). Sampled: none. Solidcore bugs: none. Pin-shape: none.
 ## PF5062 as built (12-17, area-qp-shell-cost-1, slice 1)
 
 - The pin's `qp::scan_rows` (pin #28608, the QP half): the dual steps' scan of the held rows sums four rows side by
@@ -134671,3 +134711,101 @@ retries: none (route chosen up front by layer surface kind and curve kind). slow
 2.8x/3.8x the pin (sweep proof, tier L). sampled: none. solidcore bugs: none (the pin's volumes are within its fit
 tolerance). pin-shape: none (the pin rules a NURBS wall at the top parallel; scx's closed-form cylinder is the same
 surface). forgone: none.
+## PF4847 findings (12-16, area-extrude-arcs-1): the pin's arc-wall order follows rounding residue
+
+PF4826 left arc and circle profiles unmatched and gave the cause as "the stitch keeps the curve with fewer knots". A
+copy of the pin's solidcore with traces at the glues, shell merges, region splits and keep choices, run under
+`solidcore_ops::sweep::extrude` with the pin's fix set, reproduces the pin probe's record order exactly on 20 profiles
+(lines, slots, fillets, circles, annuli, D and slot holes, the D shape, the arc triangle, concave notches). It shows how
+the order arises, and that the knot count plays no part:
+
+- `create_linear_sweep` makes each wall (in curve order), then the bottom and top caps, each in its own shell with its
+  own edges and vertices.
+- The vertex glue takes the vertices in order of their projection onto (1, 1, 1) and merges the shells of the vertices
+  it glues, the kept vertex's shell taking the other's face uses at its end. The face-use list this leaves depends on
+  the profile's geometry.
+- The edge glue then runs vertex by vertex. Each glue asks `select_topology_to_keep` with `dist_between` set to the
+  stitch tolerance (1e-5). That is always more than a third of the two edge tolerances (2e-5 / 3), so every pair is
+  decided by the larger drop distance of each curve to the other edge's faces. The fewer-knots test is never reached.
+- For two lines both distances are exactly 0, and the first edge is kept: that is why PF4826's rule matches every line
+  profile. For an arc or a circle the two distances are rounding residue, 1e-16 to 1e-14 (for example 7.44e-15 against
+  8.88e-15 for a circle hole's top rim, or 0 against 7.1e-15 for the D shape's straight top rim, from `cos(pi)`). Of the
+  259 keep choices over the 20 profiles, 115 were decided by such residue.
+- The glue that closes the shell splits the region, starting from the kept edge's face use. When that use is on the empty
+  side, the record's face order is the depth-first walk from it (PF4826's walk, which starts at the top cap only when
+  the top cap's rim is the one kept). When it is on the material side, the face order is the face-use list order from the
+  vertex glue (the annulus: outer wall, hole wall, bottom, top).
+- The kept curve also gives each rim its direction: the cap's copy of the profile curve runs along the loop, the wall's
+  iso curve runs the other way at the top.
+
+So the residue decides both the face order and the arc rims' direction. Two equal r2 circle holes in one disc keep
+different top rims, and so do the two half turns of one slot. scx's arcs and circles are exact, with no such residue to
+compare, so no rule built from the profile alone can match the pin on every arc profile. PF4826's order (depth first from
+the top cap, arc rims counter-clockwise) is kept. It matches the pin wherever the closing glue keeps the top cap's rim:
+every line profile, and the slot, fillet, circle-hole and slot-hole cases listed under PF4826.
+
+Not built (decided against, 12-16): a replay of the deterministic part (vertex order and glue, shell merges, glue order,
+the split's side, the walk) with a fixed keep rule for curved pairs. It would still differ from the pin wherever the
+residue picks the other edge. PF4847 closes as not portable; the difference is row PF4873 (X) and
+`bug:extrude-curved-wall-numbering-follows-rounding` in docs/12.
+
+Evidence: the trace patch, probe, per-profile traces and comparison scripts are kept with the coordinator's notes for
+this row; the probe's order equals the pin probe's (`kernel::extrude`) on all 20 profiles.
+
+## PF5125 (12-17, area-extrude-arc-order-1): not built, same cause as PF4847
+
+PF5125 asked to extend `scx_make::extrude::pin_order` to arc- and circle-only profiles. That is the PF4847 ask again:
+the pin orders those walls by the 1e-15 drop-distance residue in its stitch keep choice (section above), and Brett
+confirmed D28 (A) on 12-16: scx keeps PF4826s deterministic order, the pins behaviour stays docs/12
+`extrude-curved-wall-numbering-follows-rounding`, row PF4873 (X). At pin 0c0da31e54 the as-drawn dump is identical to
+the one PF4847 traced (PF4826 slice 4), so the finding holds at the current pin. No code change; no tests change.
+## PF4826 as built (12-16, area-extrude-order-1): extrusions in the pin's order
+
+The follow-up PF4812 left: a solid extrusion (`extrude`, `extrude_joined`, `extrude_arcs_joined`, `extrude_drawn`,
+`prism`, and the sweep walls' `extrude_into`) now makes its faces, edges and vertices in the order the pin numbers
+them, so a SolidCraft design saved on the pin that picks a sketch extrude's face, edge or vertex by index finds the
+same one. The pin's index is its record's (faces in the stitched shell's face-use order, edges by first use through
+the faces' loops, vertices through the edges' ends). A pin probe of SolidCraft's `kernel::extrude` and
+`extrude_whole_sides` over 45 profiles gave the rule, built as `pin_order` in scx-make's extrude.rs:
+
+- Faces: depth first from the top cap. A face's loops are walked edge by edge and the face across each edge is
+  pushed; the last pushed is taken next. The top cap's loop of `n` runs starts at the last run's rim; the bottom cap's
+  runs back from the last; a run's wall goes top rim, upright at its start, bottom rim, upright at its end. A
+  rectangle: top, +y, -x, -y, +x, bottom (the pin's box). Holes' walls come between the top and the bottom.
+- Edges as those loops first meet them; vertices as the edges first reach them (start, then end). Uprights run
+  bottom to top; straight rims run along the loop as the region runs it (outer counter-clockwise, holes clockwise):
+  the pin orients the region before it sweeps (`build::extrusion_plans`), so a profile drawn clockwise has
+  counter-clockwise rims on the pin too (probe of the PF4602 section either way round). PF4602's test now expects
+  that; a sheet extrusion's rims still run as given.
+- A lone circle is the pin's cylinder (`create_linear_sweep`'s single-cylinder `stitch_solid` route): wall, top,
+  bottom; seam, bottom rim, top rim.
+- Matches the pin exactly (faces, edges with direction, vertices) for every line profile probed (rectangles either
+  way and from any corner, L, triangle, pentagon, holes either way given, two holes, sides drawn in pieces), for
+  outer loops with counter-clockwise arcs of up to a quarter turn or half turns (slot, fillet), and for circle holes
+  in a polygon or a polygon/slot hole in a circle.
+- Not matched (the pin's stitch keeps, of the two edges it glues, the curve with fewer knots, and its face-use order
+  then depends on that): profiles of circles only (annulus, circle with circle holes: the pin keeps creation order),
+  a clockwise arc in an outer loop (concave notch), half-turn arcs in holes (D or slot holes: some rims run the other
+  way), a D shape and an arc triangle (the pin starts at a wall). Also arc rims: scx's run counter-clockwise; the pin's
+  run along the loop. Follow-up row asked for.
+- Made by a planned ring (`ring_plan`: runs, joined curves) and a builder (`Rings`) that makes vertices, edges and
+  walls in any order; a sheet's ring and `extrude_walls` keep their old order.
+- Costs (instructions:u per make, 30 deep; the pin is SolidCraft's `extrude_whole_sides`):
+
+  | profile | pin | scx before | scx after | change |
+  |---|---:|---:|---:|---:|
+  | rectangle | 18.9M | 396k | 416k | +5.1% |
+  | rectangle, square hole | 20.0M | 773k | 815k | +5.5% |
+  | slot (two half turns) | 92.1M | 1.84M | 1.86M | +1.0% |
+  | circle | 40.3M | 490k | 494k | +0.8% |
+  | 48-point star, circle hole | 221M | 5.29M | 5.23M | -1.2% |
+
+  The added work is the order plan (a set and a list per ring); all stay far under the pin.
+- Tests: scx-make `extrude_pin_order` (13 cases, every expectation the pin probe's). Tests
+  that named an extrusion's pieces by number now read them by geometry: scx-offset `drop`,
+  `holed_block_reblend` (the mirror-image hole's refused vertical round is either one),
+  `pin_move_pm1_8c_d` (Prove and Sample volumes 2 ulp apart, by the faces' summing order),
+  scx-paths `fold_cut`.
+- Exposed, not fixed: scx-blend `creased_side_edges` (three tests: plates drawn clockwise,
+  creases at up to 0.99 of the unseen bound) leave a Full check undecided or a vertex not
+  manifold with the new order and rim direction. Follow-up row asked for.

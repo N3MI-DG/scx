@@ -31,9 +31,11 @@
 //!   whose sampled distance is at most half the aim states twice that distance and skips the
 //!   proof, as the pin's "Certify geometry" off takes `2 s` for a trim's gap
 //!   (`sampled_trim_raise_distance`); the fit is then [`FittedPcurve::deferred`]. Under
-//!   [`Proofs::Sample`] (`PF4445`) no span is proved: a span is taken on its samples, as the
-//!   pin's fit takes one (`test_span_accuracy`), and the fit states twice the largest
-//!   distance seen, also at the pin's samples of the whole trim (`sampled_stated`).
+//!   [`Proofs::Sample`] (`PF4445`) a span is taken on its samples, as the pin's fit takes one
+//!   (`test_span_accuracy`), stating twice the distance seen where that is within the aim,
+//!   and the fit states twice the largest distance seen, also at the pin's samples of the
+//!   whole trim (`sampled_stated`); a span seen within the aim but twice that past it is
+//!   proved as under Prove (`PF5119`).
 //!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
@@ -165,8 +167,10 @@ pub struct PcurveAim {
     /// The fit's degree, `1..=MAX_DEGREE` ([`PCURVE_DEGREE`] unless asked otherwise).
     pub degree: usize,
     /// Whether every span's gap is proved ([`Proofs::Prove`], the default), a span seen
-    /// well within the aim may state twice what was seen ([`Proofs::Defer`]), or no span is
-    /// proved and the fit states twice the largest distance seen ([`Proofs::Sample`]).
+    /// well within the aim may state twice what was seen ([`Proofs::Defer`]), or a span is
+    /// taken on its samples, stating twice what was seen, where that is within the aim and
+    /// proved otherwise, and the fit states twice the largest distance seen
+    /// ([`Proofs::Sample`]).
     pub proofs: Proofs,
 }
 
@@ -203,8 +207,8 @@ pub struct FittedPcurve {
     pub fits: usize,
     /// Whether some span's gap was not proved but stated from its samples, under
     /// [`Proofs::Defer`] (twice the largest distance seen at [`SEEN`] points, at most the
-    /// aim) or [`Proofs::Sample`] (every span: twice that, and the pin's trim samples,
-    /// at most twice the aim where those see no more than the spans did). Its `bound` and that span's are then estimates, not bounds (the pin's sampled
+    /// aim) or [`Proofs::Sample`] (each span seen within half the aim: twice that, and the
+    /// pin's trim samples). Its `bound` and that span's are then estimates, not bounds (the pin's sampled
     /// trim gap, `sampled_trim_raise_distance`); [`pcurve_edge_gap`] over the span proves
     /// them. Never set under [`Proofs::Prove`].
     ///
@@ -605,7 +609,7 @@ pub fn spline_pcurve(
         fits: fitted.fits,
         deferred: gap.deferred,
     };
-    let fit = if gap.proving == Proving::None {
+    let fit = if gap.proving == Proving::None && gap.deferred {
         sampled_stated(fit, surface, curve, over)
     } else {
         fit
@@ -624,12 +628,12 @@ pub fn spline_pcurve(
     })
 }
 
-/// A fit made under [`Proofs::Sample`] ([`EdgeGap::sample`]), its spans holding the distances
-/// seen on them, with what the pin's trim with "Certify geometry" off leaves on the use
-/// (`sampled_trim_raise_distance`): twice the largest distance seen, `2 s`, `s` also taken at
-/// the pin's own samples of the trim ([`pcurve_trim_seen_gap`], what the check's sampled arm
-/// of `PcurveEdgeGap` sees, so the fit and the check take one `s`). Each span states twice
-/// its own. MEASURED, not a bound: the fit is [`FittedPcurve::deferred`]. Where the trim's
+/// A fit made under [`Proofs::Sample`] some span of which was taken on its samples, each such
+/// span stating twice the distance seen on it, with what the pin's trim with "Certify
+/// geometry" off leaves on the use (`sampled_trim_raise_distance`): twice the largest distance
+/// seen, `2 s`, `s` also taken at the pin's own samples of the trim ([`pcurve_trim_seen_gap`],
+/// what the check's sampled arm of `PcurveEdgeGap` sees, so the fit and the check take one
+/// `s`). MEASURED, not a bound: the fit is [`FittedPcurve::deferred`]. Where the trim's
 /// samples see nothing finite the spans' own stand.
 ///
 /// [`pcurve_trim_seen_gap`]: crate::pcurve_trim_seen_gap
@@ -639,12 +643,9 @@ fn sampled_stated(
     curve: &Curve,
     over: Extent1d,
 ) -> FittedPcurve {
-    for s in &mut fit.spans {
-        s.bound *= 2.0;
-    }
     let trim = crate::pcurve_trim_seen_gap(surface, &fit.curve(), curve, &over)
         .map_or(0.0, scx_num::units::Length::mm);
-    fit.bound = 2.0 * fit.bound.max(trim);
+    fit.bound = fit.bound.max(2.0 * trim);
     fit
 }
 
@@ -2425,10 +2426,11 @@ enum Proving {
     /// Only a span seen past half the aim: one seen within it states twice what was seen
     /// ([`Proofs::Defer`]).
     NearAim,
-    /// None ([`Proofs::Sample`]): a span seen within the aim is taken at what was seen, as
-    /// the pin's `test_span_accuracy` takes a span on its samples, and the fit then states
-    /// twice the largest distance seen ([`sampled_stated`], the pin's
-    /// `sampled_trim_raise_distance`).
+    /// Only a span seen within the aim but past half of it ([`Proofs::Sample`]): one seen
+    /// within half the aim is taken on its samples, as the pin's `test_span_accuracy` takes
+    /// a span, and states twice what was seen, as the fit then states twice the largest
+    /// distance seen ([`sampled_stated`], the pin's `sampled_trim_raise_distance`); one seen
+    /// past the aim is halved unproved (row PF5119).
     None,
 }
 
@@ -2650,21 +2652,29 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             let (Some(span), Some(slot)) = (spans.get(k), out.get_mut(k)) else {
                 continue;
             };
-            // Sample: no span is proved (the pin's `test_span_accuracy` takes a span on its
-            // samples). A span seen within the aim is taken at what was seen, which the fit
-            // then doubles ([`sampled_stated`], where the pin's samples of the whole trim,
-            // each knot span of the edge curve among them, are looked at once).
+            // Sample: a span is taken on its samples (the pin's `test_span_accuracy`) and
+            // states twice what was seen, where that is within the aim (the pin's
+            // `sampled_trim_raise_distance` leaves `2 s` on the trim; [`sampled_stated`] adds
+            // the pin's samples of the whole trim). A span seen past the aim is known to
+            // reach past it and is halved unproved. One seen within the aim but `2 s` past
+            // it is proved as under Prove (row PF5119): the pin would raise the edge's
+            // tolerance to `2 s` there, which a Boolean refuses (D10), while the proof finds
+            // it within the aim, as Defer and Prove do. Decided from the samples up front,
+            // never after a refusal.
             if self.proving == Proving::None {
-                if at <= within {
+                if 2.0 * at <= within {
                     self.deferred = true;
                     *slot = Certified {
-                        bound: at,
+                        bound: 2.0 * at,
                         lower: at,
                         method: Method::Interval,
                         floor: false,
                     };
+                    continue;
                 }
-                continue;
+                if at > within {
+                    continue;
+                }
             }
             // Fast mode: twice the distance seen, where that is within the aim, is stated
             // and the proof skipped (the pin's `sampled_trim_raise_distance`, which leaves

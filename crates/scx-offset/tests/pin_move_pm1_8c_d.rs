@@ -350,7 +350,10 @@ fn a_local_offset_fits_its_net_certified_under_every_proofs_mode() {
             !listed.iter().any(|&(_, o)| o == Owed::OffsetFit),
             "{proofs:?}: {listed:?}"
         );
-        assert_eq!(vol(&body), vol(&proved), "{proofs:?}: {listed:?}");
+        // the same net, so the same volume up to the sum's rounding (the faces' order sets
+        // the order the volume adds them in: 2 ulp apart in the pin's extrude order)
+        let (v, w) = (vol(&body), vol(&proved));
+        assert!((v - w).abs() <= 1e-14 * w, "{proofs:?}: {v} {w} {listed:?}");
         assert_eq!(
             [body.faces().len(), body.edges().len()],
             [proved.faces().len(), proved.edges().len()],

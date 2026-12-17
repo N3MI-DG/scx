@@ -304,18 +304,13 @@ fn sheet_extruded(
     };
     let place = Place::of(frame);
     let mut asm = Assembly::one_sheet(doc)?;
-    let at = |segment: usize| SegmentRef {
-        in_loop: LoopId::Outer,
-        segment,
-    };
     let ring = ring(
         &mut asm,
         &place,
         profile.segments(),
         joins,
         [lo, hi],
-        &at,
-        false,
+        (LoopId::Outer, false),
         profile.closed(),
         Lines::Part,
         arcs,
@@ -340,16 +335,13 @@ pub(crate) fn extrude_walls(
     let place = Place::of(frame);
     let mut asm = Assembly::one_sheet(&doc)?;
     for (l, turned, in_loop) in loops_of(region) {
-        let n = l.segments().len();
-        let at = |i: usize| given(in_loop, turned, n, i);
         ring(
             &mut asm,
             &place,
             l.segments(),
             &[],
             [lo, hi],
-            &at,
-            turned,
+            (in_loop, turned),
             true,
             Lines::Part,
             Arcs::AsGiven,
@@ -568,6 +560,13 @@ fn wall_of(rings: &[Ring], at: SegmentRef) -> Result<FaceId, MakeError> {
 /// [`extrude_into`]'s walls and caps of `region`, each vertex at one of `pins` shared with
 /// whatever else goes through it; the uprights there are put in order by the caller, once
 /// every face through them is made. Returns the faces and the rings.
+///
+/// The faces, edges and vertices are made in the pin's order ([`pin_order`], PF4826): the
+/// faces as it numbers them, the edges as it numbers them, each straight rim running along
+/// its loop as the region runs it, and each vertex as the edges first reach it (an edge's
+/// start, then its end). A lone circle is numbered as the pin's cylinder: the wall, the top,
+/// the bottom; the seam, the bottom rim, the top rim.
+#[allow(clippy::too_many_arguments)]
 fn component_into(
     asm: &mut Assembly<'_>,
     region: &Region,
@@ -578,51 +577,97 @@ fn component_into(
     ascending: bool,
     pins: &mut Pins,
 ) -> Result<(ExtrudeFaces, Vec<Ring>), MakeError> {
-    let mut rings = Vec::with_capacity(1 + region.holes().len());
-    let mut walls = Vec::with_capacity(1 + region.holes().len());
+    let mut plans = Vec::with_capacity(1 + region.holes().len());
     for (k, (l, turned, in_loop)) in loops_of(region).enumerate() {
         let n = l.segments().len();
-        let at = |i: usize| given(in_loop, turned, n, i);
         let joined = joins_in_loop(joins.get(k).map_or(&[], Vec::as_slice), turned, n);
-        let ring = ring(
-            asm,
+        plans.push(ring_plan(
+            *asm.doc(),
             place,
             l.segments(),
             &joined,
             [lo, hi],
-            &at,
-            turned,
+            (in_loop, turned, false),
             true,
             Lines::Merge,
             arcs,
             pins,
-        )?;
-        let mut as_given = ring.walls.clone();
-        if turned {
-            as_given.reverse();
-        }
-        walls.push(as_given);
-        rings.push(ring);
+        )?);
     }
-    let top_frame = Frame::new(place.at(Point2::new(0.0, 0.0), hi), place.z, place.x)
-        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let top_loops: Vec<Vec<(EdgeId, Sense)>> = if region.pinches().is_empty() {
-        rings.iter().map(|r| r.top.clone()).collect()
+    let lone_circle = matches!(
+        plans.as_slice(),
+        [one] if matches!(one.shape.as_slice(), [Segment::Circle { .. }])
+    );
+    let (faces, edges) = if lone_circle {
+        (
+            vec![RingFace::Wall(0, 0), RingFace::Top, RingFace::Bottom],
+            vec![
+                RingEdge::Up(0, 0),
+                RingEdge::Bottom(0, 0),
+                RingEdge::Top(0, 0),
+            ],
+        )
     } else {
-        walked(&region.walks(), &rings, |r| &r.top)?
+        pin_order(&plans.iter().map(|p| p.runs.len()).collect::<Vec<_>>())
     };
-    let top = asm.face(Surface::Plane(Plane::new(top_frame)), &top_loops)?;
-    let bottom_frame = Frame::new(place.at(Point2::new(0.0, 0.0), lo), place.z * -1.0, place.x)
-        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let bottom_loops: Vec<Vec<(EdgeId, Sense)>> = if region.pinches().is_empty() {
-        rings.iter().map(|r| r.bottom.clone()).collect()
-    } else {
-        walked(&region.walks(), &rings, |r| &r.bottom)?
+    let mut rings = Rings::new(plans);
+    for e in edges {
+        rings.edge(asm, place, pins, [lo, hi], e)?;
     }
-    .into_iter()
-    .map(|l| l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect())
-    .collect();
-    let bottom = asm.face(Surface::Plane(Plane::new(bottom_frame)), &bottom_loops)?;
+    let cap = |rings: &Rings<'_>, high: bool| -> Result<Vec<Vec<(EdgeId, Sense)>>, MakeError> {
+        if region.pinches().is_empty() {
+            (0..rings.plans.len())
+                .map(|l| rings.rims(l, high))
+                .collect()
+        } else {
+            let walks = region.walks();
+            walked(
+                &walks,
+                |k, i| rings.plans.get(k).and_then(|p| p.run_of.get(i)).copied(),
+                |k, run| {
+                    let side = if high { &rings.top } else { &rings.bottom };
+                    side.get(k).and_then(|s| s.get(run)).copied().flatten()
+                },
+            )
+        }
+    };
+    let (mut top, mut bottom) = (None, None);
+    for f in faces {
+        match f {
+            RingFace::Wall(l, r) => rings.wall(asm, place, [lo, hi], l, r)?,
+            RingFace::Top => {
+                let frame = Frame::new(place.at(Point2::new(0.0, 0.0), hi), place.z, place.x)
+                    .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+                top = Some(asm.face(Surface::Plane(Plane::new(frame)), &cap(&rings, true)?)?);
+            }
+            RingFace::Bottom => {
+                let frame =
+                    Frame::new(place.at(Point2::new(0.0, 0.0), lo), place.z * -1.0, place.x)
+                        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+                let loops: Vec<Vec<(EdgeId, Sense)>> = cap(&rings, false)?
+                    .into_iter()
+                    .map(|l| l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect())
+                    .collect();
+                bottom = Some(asm.face(Surface::Plane(Plane::new(frame)), &loops)?);
+            }
+        }
+    }
+    let (Some(top), Some(bottom)) = (top, bottom) else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    let turned: Vec<bool> = rings.plans.iter().map(|p| p.turned).collect();
+    let rings = rings.finish()?;
+    let walls = rings
+        .iter()
+        .zip(turned)
+        .map(|(ring, turned)| {
+            let mut as_given = ring.walls.clone();
+            if turned {
+                as_given.reverse();
+            }
+            as_given
+        })
+        .collect();
     let (start, end) = if ascending {
         (bottom, top)
     } else {
@@ -791,11 +836,12 @@ fn drawn_extruded(
 }
 
 /// A cap's loops along the region's walks ([`Region::walks`]): each step's run's rim edge
-/// (`rims` of its loop's ring), a run once however many of its segments the walk takes.
+/// (`rim` of its loop and run), a run once however many of its segments the walk takes
+/// (`run_of` a loop's segment).
 fn walked(
     walks: &[Vec<SegmentRef>],
-    rings: &[Ring],
-    rims: impl Fn(&Ring) -> &Vec<(EdgeId, Sense)>,
+    run_of: impl Fn(usize, usize) -> Option<usize>,
+    rim: impl Fn(usize, usize) -> Option<(EdgeId, Sense)>,
 ) -> Result<Vec<Vec<(EdgeId, Sense)>>, MakeError> {
     let loop_index = |id: LoopId| match id {
         LoopId::Outer => 0,
@@ -806,11 +852,7 @@ fn walked(
         let mut steps: Vec<(usize, usize)> = Vec::with_capacity(walk.len());
         for at in walk {
             let k = loop_index(at.in_loop);
-            let ring = rings.get(k).ok_or(MakeError::Defect(Defect::Interval))?;
-            let run = *ring
-                .run_of
-                .get(at.segment)
-                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let run = run_of(k, at.segment).ok_or(MakeError::Defect(Defect::Interval))?;
             if steps.last() != Some(&(k, run)) {
                 steps.push((k, run));
             }
@@ -821,12 +863,7 @@ fn walked(
         }
         let uses = steps
             .iter()
-            .map(|&(k, run)| {
-                rings
-                    .get(k)
-                    .and_then(|r| rims(r).get(run).copied())
-                    .ok_or(MakeError::Defect(Defect::Interval))
-            })
+            .map(|&(k, run)| rim(k, run).ok_or(MakeError::Defect(Defect::Interval)))
             .collect::<Result<Vec<_>, _>>()?;
         out.push(uses);
     }
@@ -955,49 +992,79 @@ impl Place {
     }
 }
 
-/// One loop's rim edges at each height, as uses along the loop, and its walls in the
-/// region's segment order.
+/// One loop's walls in the region's segment order, a run's segments each with its run's.
 struct Ring {
-    bottom: Vec<(EdgeId, Sense)>,
-    top: Vec<(EdgeId, Sense)>,
     walls: Vec<FaceId>,
-    /// The run of each segment, by its index in `bottom` and `top`.
-    run_of: Vec<usize>,
 }
 
-/// The ring of one loop: a vertex at each height at the start of each run of segments
-/// (`joins` in loop order, [`runs_of`]), the rim edge of each run at each height, an upright at
-/// each vertex, and each run's wall; the walls come back one per segment, a run's segments
-/// each with its wall. An open chain (`closed` false) has no joint from its last segment to
-/// its first: its first segment starts a run, and its last segment's end has its own
-/// vertices and upright, so its rims are paths, not loops. A vertex at one of `pins` is
-/// the pinch's, shared with the other loops through it.
+/// One loop of a ring before anything of it is made: its segments' runs and what each run's
+/// rims and wall are made of.
+struct RingPlan<'s> {
+    segments: &'s [Segment],
+    in_loop: LoopId,
+    /// Whether the region turned the loop (its segments are numbered back to front).
+    turned: bool,
+    /// Whether a straight rim's curve runs as its segment was given ([`rim`]'s `turned`)
+    /// rather than along the loop.
+    rims_as_given: bool,
+    closed: bool,
+    runs: Vec<Vec<usize>>,
+    run_of: Vec<usize>,
+    /// Each run's one segment: its line ([`straight_run`]), its arc or circle
+    /// (`Arcs::Join`), its lone segment, or for a run of more pieces its first.
+    shape: Vec<Segment>,
+    /// A run of more pieces' one curve at each height ([`joined_run`]), none for any other.
+    joined: Vec<Option<[NurbsCurve<3>; 2]>>,
+}
+
+impl RingPlan<'_> {
+    /// Segment `i` as the region was given it.
+    const fn at(&self, i: usize) -> SegmentRef {
+        given(self.in_loop, self.turned, self.segments.len(), i)
+    }
+
+    /// The vertex after run `r`'s first: the next run's, cyclically in a closed loop, the
+    /// chain's end after its last run in an open one.
+    const fn next(&self, r: usize) -> usize {
+        if self.closed {
+            (r + 1) % self.runs.len()
+        } else {
+            r + 1
+        }
+    }
+
+    /// The vertices at each height: one per run, and an open chain's end.
+    fn vertex_count(&self) -> usize {
+        self.runs.len() + usize::from(!self.closed)
+    }
+}
+
+/// The plan of one loop's ring: a vertex at each height at the start of each run of segments
+/// (`joins` in loop order, [`runs_of`]), the rim edge of each run at each height, an upright
+/// at each vertex, and each run's wall. An open chain (`closed` false) has no joint from its
+/// last segment to its first: its first segment starts a run, and its last segment's end has
+/// its own vertices and upright, so its rims are paths, not loops. A vertex at one of `pins`
+/// starts a run: its upright is the pinch's, shared with the other loops through it.
 #[allow(clippy::too_many_arguments)]
-fn ring(
-    asm: &mut Assembly<'_>,
+fn ring_plan<'s>(
+    doc: Document,
     place: &Place,
-    segments: &[Segment],
+    segments: &'s [Segment],
     joins: &[bool],
     [lo, hi]: [f64; 2],
-    at: &dyn Fn(usize) -> SegmentRef,
-    turned: bool,
+    (in_loop, turned, rims_as_given): (LoopId, bool, bool),
     closed: bool,
     lines: Lines,
     arcs: Arcs,
-    pins: &mut Pins,
-) -> Result<Ring, MakeError> {
+    pins: &Pins,
+) -> Result<RingPlan<'s>, MakeError> {
     // a missing entry is false
     let mut joins = joins.to_vec();
     joins.resize(segments.len(), false);
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
-    cut_where_pin_parts(
-        &mut joins,
-        segments,
-        asm.doc().resolution().zone().mm(),
-        lines,
-    );
+    cut_where_pin_parts(&mut joins, segments, doc.resolution().zone().mm(), lines);
     // a pinch's vertex starts a run: its upright is shared with the other loops there
     for (j, s) in joins.iter_mut().zip(segments) {
         if pins.is(s.start()) {
@@ -1008,7 +1075,7 @@ fn ring(
     // segment (`Arcs::Join`). The pin cuts no arc joint above, so these runs meet no other.
     let mut arc_runs: Vec<Option<Segment>> = vec![None; segments.len()];
     if arcs == Arcs::Join {
-        for run in crate::join_circle_runs(segments, asm.doc().resolution()) {
+        for run in crate::join_circle_runs(segments, doc.resolution()) {
             let [first, rest @ ..] = run.members.as_slice() else {
                 continue;
             };
@@ -1032,16 +1099,6 @@ fn ring(
             }
         }
     }
-    // A run's one segment: its line ([`straight_run`]) or its arc, none for any other run.
-    let one_segment = |run: &[usize]| -> Result<Option<Segment>, MakeError> {
-        match run
-            .first()
-            .and_then(|&i| arc_runs.get(i).copied().flatten())
-        {
-            Some(arc) => Ok(Some(arc)),
-            None => straight_run(segments, run),
-        }
-    };
     let runs = runs_of(&joins, segments.len());
     let mut run_of = vec![0; segments.len()];
     for (r, run) in runs.iter().enumerate() {
@@ -1051,87 +1108,308 @@ fn ring(
             }
         }
     }
-    let n = runs.len();
-    let segment = |i: usize| segments.get(i).ok_or(MakeError::Defect(Defect::Interval));
-    let mut low = Vec::with_capacity(n + 1);
-    let mut high = Vec::with_capacity(n + 1);
+    let at = |i: usize| given(in_loop, turned, segments.len(), i);
+    let mut shape = Vec::with_capacity(runs.len());
+    let mut joined = Vec::with_capacity(runs.len());
     for run in &runs {
-        let first = segment(*run.first().ok_or(MakeError::Defect(Defect::Interval))?)?;
-        low.push(pins.vertex(asm, place, first.start(), lo, false)?);
-        high.push(pins.vertex(asm, place, first.start(), hi, true)?);
-    }
-    if !closed {
-        let last = segments.last().ok_or(MakeError::Defect(Defect::Interval))?;
-        low.push(asm.vertex(place.at(last.end(), lo))?);
-        high.push(asm.vertex(place.at(last.end(), hi))?);
-    }
-    // The vertex after each run's first: the next run's, cyclically in a closed loop (one
-    // vertex per run), the chain's end vertex after its last run in an open one.
-    let next = |v: &[VertexId]| -> Vec<VertexId> {
-        let m = v.len().max(1);
-        (0..n).filter_map(|r| v.get((r + 1) % m).copied()).collect()
-    };
-    let (low_next, high_next) = (next(&low), next(&high));
-    let mut bottom = Vec::with_capacity(n);
-    let mut top = Vec::with_capacity(n);
-    let mut uprights = Vec::with_capacity(n);
-    // Each run of more than one segment as the one curve it is, at each height.
-    let mut curves: Vec<Option<[NurbsCurve<3>; 2]>> = Vec::with_capacity(n);
-    for (r, run) in runs.iter().enumerate() {
-        let (Some(&b), Some(&bn), Some(&t), Some(&tn), Some(&i)) = (
-            low.get(r),
-            low_next.get(r),
-            high.get(r),
-            high_next.get(r),
-            run.first(),
-        ) else {
-            return Err(MakeError::Defect(Defect::Interval));
+        let &i = run.first().ok_or(MakeError::Defect(Defect::Interval))?;
+        let first = *segments.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+        // A run's one segment: its arc or circle, or its line; none for any other run.
+        let one = match arc_runs.get(i).copied().flatten() {
+            Some(arc) => Some(arc),
+            None => straight_run(segments, run)?,
         };
-        if let Some(s) = one_segment(run)? {
-            bottom.push(rim(asm, place, &s, lo, [b, bn], at(i), turned)?);
-            top.push(rim(asm, place, &s, hi, [t, tn], at(i), turned)?);
-            curves.push(None);
+        if let Some(s) = one {
+            shape.push(s);
+            joined.push(None);
         } else if run.len() == 1 {
-            let s = segment(i)?;
-            bottom.push(rim(asm, place, s, lo, [b, bn], at(i), turned)?);
-            top.push(rim(asm, place, s, hi, [t, tn], at(i), turned)?);
-            curves.push(None);
+            shape.push(first);
+            joined.push(None);
         } else {
-            let [bot, tip] = joined_run(*asm.doc(), place, segments, run, [lo, hi], at)?;
-            bottom.push((
-                asm.edge(Curve::Nurbs(Arc::new(bot.clone())), bot.domain(), [b, bn])?,
-                Sense::Forward,
-            ));
-            top.push((
-                asm.edge(Curve::Nurbs(Arc::new(tip.clone())), tip.domain(), [t, tn])?,
-                Sense::Forward,
-            ));
-            curves.push(Some([bot, tip]));
+            shape.push(first);
+            joined.push(Some(joined_run(doc, place, segments, run, [lo, hi], &at)?));
         }
-        uprights.push(asm.line(b, t)?);
     }
-    if !closed && let (Some(&b), Some(&t)) = (low.last(), high.last()) {
-        uprights.push(asm.line(b, t)?);
+    Ok(RingPlan {
+        segments,
+        in_loop,
+        turned,
+        rims_as_given,
+        closed,
+        runs,
+        run_of,
+        shape,
+        joined,
+    })
+}
+
+/// A ring's edge, by loop and run: a run's rim at the top or the bottom, or the upright at a
+/// run's first vertex (at an open chain's end, at the index past its last run).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RingEdge {
+    Top(usize, usize),
+    Bottom(usize, usize),
+    Up(usize, usize),
+}
+
+/// A face of a solid extrusion: a cap, or a run's wall by loop and run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RingFace {
+    Top,
+    Bottom,
+    Wall(usize, usize),
+}
+
+/// The order the pin numbers a solid extrusion's faces and edges in, for loops of `runs`
+/// runs each (outer first; each loop as the region runs it, the outer counter-clockwise and
+/// the holes clockwise): the order of the face uses its stitch leaves the one shell in
+/// (`create_linear_sweep`, `stitch_exact_sweep`), which walks the faces depth first from the
+/// top cap, taking each face's loops edge by edge and going on from the face last reached
+/// across them; the edges as the faces' loops first meet them.
+///
+/// The top cap's loop of `n` rims starts at the last run's, the bottom cap's runs back from
+/// the last, and a run's wall goes along its top rim, the upright at its start, its bottom
+/// rim and the upright at its end. A rectangle numbers its faces top, the third side, the
+/// fourth, the first, the second, bottom (a box's `+z, +y, -x, -y, +x, -z`). Measured on the
+/// pin (`kernel::extrude`, `extrude_whole_sides`) for lines and arcs with and without holes;
+/// a lone circle is the cylinder's order instead ([`component_into`]).
+fn pin_order(runs: &[usize]) -> (Vec<RingFace>, Vec<RingEdge>) {
+    let n = |l: usize| runs.get(l).copied().unwrap_or(1).max(1);
+    let loop_of = |f: RingFace| -> Vec<RingEdge> {
+        match f {
+            RingFace::Top => (0..runs.len())
+                .flat_map(|l| (0..n(l)).map(move |i| RingEdge::Top(l, (i + n(l) - 1) % n(l))))
+                .collect(),
+            RingFace::Bottom => (0..runs.len())
+                .flat_map(|l| (0..n(l)).rev().map(move |i| RingEdge::Bottom(l, i)))
+                .collect(),
+            RingFace::Wall(l, i) => vec![
+                RingEdge::Top(l, i),
+                RingEdge::Up(l, i),
+                RingEdge::Bottom(l, i),
+                RingEdge::Up(l, (i + 1) % n(l)),
+            ],
+        }
+    };
+    let faces_of = |e: RingEdge| -> [RingFace; 2] {
+        match e {
+            RingEdge::Top(l, i) => [RingFace::Top, RingFace::Wall(l, i)],
+            RingEdge::Bottom(l, i) => [RingFace::Bottom, RingFace::Wall(l, i)],
+            RingEdge::Up(l, i) => [
+                RingFace::Wall(l, (i + n(l) - 1) % n(l)),
+                RingFace::Wall(l, i),
+            ],
+        }
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut faces = Vec::new();
+    let mut stack = vec![RingFace::Top];
+    while let Some(f) = stack.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        faces.push(f);
+        for e in loop_of(f) {
+            stack.extend(faces_of(e).into_iter().filter(|&g| g != f));
+        }
     }
-    let m = uprights.len().max(1);
-    let uprights_next: Vec<(EdgeId, Sense)> = (0..n)
-        .filter_map(|r| uprights.get((r + 1) % m).copied())
-        .collect();
-    let mut walls: Vec<Option<FaceId>> = vec![None; segments.len()];
-    for (((((run, curve), &b), &t), &(here, up)), &(there, up_next)) in runs
+    let mut met = std::collections::BTreeSet::new();
+    let edges = faces
         .iter()
-        .zip(curves)
-        .zip(&bottom)
-        .zip(&top)
-        .zip(&uprights)
-        .zip(&uprights_next)
-    {
-        let i = *run.first().ok_or(MakeError::Defect(Defect::Interval))?;
-        let s = match one_segment(run)? {
-            Some(one) => one,
-            None => *segment(i)?,
+        .flat_map(|&f| loop_of(f))
+        .filter(|&e| met.insert(e))
+        .collect();
+    (faces, edges)
+}
+
+/// The rings of a component's loops as they are made, in whatever order the caller makes
+/// their vertices, edges and walls: each made once, a vertex when an edge through it is made
+/// if not before.
+struct Rings<'s> {
+    plans: Vec<RingPlan<'s>>,
+    /// `[loop][vertex][high]`.
+    vertices: Vec<Vec<[Option<VertexId>; 2]>>,
+    bottom: Vec<Vec<Option<(EdgeId, Sense)>>>,
+    top: Vec<Vec<Option<(EdgeId, Sense)>>>,
+    /// Each vertex's upright, as the use from the bottom to the top.
+    ups: Vec<Vec<Option<(EdgeId, Sense)>>>,
+    walls: Vec<Vec<Option<FaceId>>>,
+}
+
+impl<'s> Rings<'s> {
+    fn new(plans: Vec<RingPlan<'s>>) -> Self {
+        let per_vertex = |p: &RingPlan<'_>| p.vertex_count();
+        Self {
+            vertices: plans
+                .iter()
+                .map(|p| vec![[None; 2]; per_vertex(p)])
+                .collect(),
+            bottom: plans.iter().map(|p| vec![None; p.runs.len()]).collect(),
+            top: plans.iter().map(|p| vec![None; p.runs.len()]).collect(),
+            ups: plans.iter().map(|p| vec![None; per_vertex(p)]).collect(),
+            walls: plans.iter().map(|p| vec![None; p.runs.len()]).collect(),
+            plans,
+        }
+    }
+
+    fn plan(&self, l: usize) -> Result<&RingPlan<'s>, MakeError> {
+        self.plans.get(l).ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    /// The vertex `k` of loop `l` at the top (`high`) or the bottom, made the first time: a
+    /// run's first vertex (a pinch's shared through `pins`), or an open chain's end.
+    #[allow(clippy::too_many_arguments)]
+    fn vertex(
+        &mut self,
+        asm: &mut Assembly<'_>,
+        place: &Place,
+        pins: &mut Pins,
+        [lo, hi]: [f64; 2],
+        l: usize,
+        k: usize,
+        high: bool,
+    ) -> Result<VertexId, MakeError> {
+        let slot = self
+            .vertices
+            .get(l)
+            .and_then(|v| v.get(k))
+            .and_then(|v| v.get(usize::from(high)))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        if let Some(v) = *slot {
+            return Ok(v);
+        }
+        let z = if high { hi } else { lo };
+        let plan = self.plan(l)?;
+        let v = if let Some(&i) = plan.runs.get(k).and_then(|run| run.first()) {
+            let p = plan
+                .segments
+                .get(i)
+                .ok_or(MakeError::Defect(Defect::Interval))?
+                .start();
+            pins.vertex(asm, place, p, z, high)?
+        } else {
+            let last = plan
+                .segments
+                .last()
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            asm.vertex(place.at(last.end(), z))?
         };
-        let s = &s;
+        if let Some(slot) = self
+            .vertices
+            .get_mut(l)
+            .and_then(|v| v.get_mut(k))
+            .and_then(|v| v.get_mut(usize::from(high)))
+        {
+            *slot = Some(v);
+        }
+        Ok(v)
+    }
+
+    /// Makes the edge `e`, its vertices first where they are not made yet (its start, then
+    /// its end).
+    fn edge(
+        &mut self,
+        asm: &mut Assembly<'_>,
+        place: &Place,
+        pins: &mut Pins,
+        [lo, hi]: [f64; 2],
+        e: RingEdge,
+    ) -> Result<(), MakeError> {
+        let (l, r, high) = match e {
+            RingEdge::Top(l, r) => (l, r, true),
+            RingEdge::Bottom(l, r) => (l, r, false),
+            RingEdge::Up(l, k) => {
+                let b = self.vertex(asm, place, pins, [lo, hi], l, k, false)?;
+                let t = self.vertex(asm, place, pins, [lo, hi], l, k, true)?;
+                // from the bottom to the top, as the pin's uprights run
+                let up = asm.line_along(b, t)?;
+                let slot = self
+                    .ups
+                    .get_mut(l)
+                    .and_then(|u| u.get_mut(k))
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                *slot = Some(up);
+                return Ok(());
+            }
+        };
+        let next = self.plan(l)?.next(r);
+        let from = self.vertex(asm, place, pins, [lo, hi], l, r, high)?;
+        let to = self.vertex(asm, place, pins, [lo, hi], l, next, high)?;
+        let z = if high { hi } else { lo };
+        let plan = self.plan(l)?;
+        let &i = plan
+            .runs
+            .get(r)
+            .and_then(|run| run.first())
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let made = if let Some([bot, tip]) = plan.joined.get(r).and_then(Option::as_ref) {
+            let c = if high { tip } else { bot };
+            (
+                asm.edge(Curve::Nurbs(Arc::new(c.clone())), c.domain(), [from, to])?,
+                Sense::Forward,
+            )
+        } else {
+            let s = plan
+                .shape
+                .get(r)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            rim(
+                asm,
+                place,
+                s,
+                z,
+                [from, to],
+                plan.at(i),
+                plan.turned && plan.rims_as_given,
+            )?
+        };
+        let side = if high {
+            &mut self.top
+        } else {
+            &mut self.bottom
+        };
+        let slot = side
+            .get_mut(l)
+            .and_then(|s| s.get_mut(r))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        *slot = Some(made);
+        Ok(())
+    }
+
+    /// Makes run `r`'s wall in loop `l`, its rims and uprights made before.
+    fn wall(
+        &mut self,
+        asm: &mut Assembly<'_>,
+        place: &Place,
+        [lo, hi]: [f64; 2],
+        l: usize,
+        r: usize,
+    ) -> Result<(), MakeError> {
+        let get = |v: &Vec<Vec<Option<(EdgeId, Sense)>>>, k: usize| {
+            v.get(l)
+                .and_then(|x| x.get(k))
+                .copied()
+                .flatten()
+                .ok_or(MakeError::Defect(Defect::Interval))
+        };
+        let next = self.plan(l)?.next(r);
+        let (b, t) = (get(&self.bottom, r)?, get(&self.top, r)?);
+        let ((here, up), (there, up_next)) = (get(&self.ups, r)?, get(&self.ups, next)?);
+        let curve = self
+            .plans
+            .get_mut(l)
+            .and_then(|p| p.joined.get_mut(r))
+            .and_then(Option::take);
+        let plan = self.plan(l)?;
+        let &i = plan
+            .runs
+            .get(r)
+            .and_then(|run| run.first())
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let s = plan
+            .shape
+            .get(r)
+            .ok_or(MakeError::Defect(Defect::Interval))?;
         let face = if let Some(rims) = curve {
             extruded_wall(asm, rims, [lo, hi], [b, t], [(here, up), (there, up_next)])?
         } else if s.is_general() {
@@ -1142,10 +1420,10 @@ fn ring(
                 [lo, hi],
                 [b, t],
                 [(here, up), (there, up_next)],
-                at(i),
+                plan.at(i),
             )?
         } else {
-            let surface = wall(place, s, lo, at(i))?;
+            let surface = wall(place, s, lo, plan.at(i))?;
             // Seen from the front: along the bottom, up at the segment's end, back along the
             // top, down at its start.
             let uses = vec![
@@ -1156,22 +1434,106 @@ fn ring(
             ];
             asm.face(surface, &[uses])?
         };
-        for &j in run {
-            if let Some(w) = walls.get_mut(j) {
-                *w = Some(face);
-            }
+        let slot = self
+            .walls
+            .get_mut(l)
+            .and_then(|w| w.get_mut(r))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        *slot = Some(face);
+        Ok(())
+    }
+
+    /// The rim uses of loop `l` at the top (`high`) or the bottom, along the loop.
+    fn rims(&self, l: usize, high: bool) -> Result<Vec<(EdgeId, Sense)>, MakeError> {
+        let side = if high { &self.top } else { &self.bottom };
+        side.get(l)
+            .ok_or(MakeError::Defect(Defect::Interval))?
+            .iter()
+            .map(|u| u.ok_or(MakeError::Defect(Defect::Interval)))
+            .collect()
+    }
+
+    /// The rings, every part of them made: each loop's walls one per segment, a run's
+    /// segments each with its run's wall.
+    fn finish(self) -> Result<Vec<Ring>, MakeError> {
+        let mut out = Vec::with_capacity(self.plans.len());
+        for (l, plan) in self.plans.iter().enumerate() {
+            let walls = self
+                .walls
+                .get(l)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let walls = plan
+                .run_of
+                .iter()
+                .map(|&r| {
+                    walls
+                        .get(r)
+                        .copied()
+                        .flatten()
+                        .ok_or(MakeError::Defect(Defect::Interval))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(Ring { walls });
+        }
+        Ok(out)
+    }
+}
+
+/// The ring of one loop on its own ([`ring_plan`]), made run by run: the vertices at each
+/// run's start, low then high (and an open chain's end); each run's bottom rim, top rim and
+/// upright (and the open end's upright); then the walls. The walls come back one per
+/// segment, a run's segments each with its wall. A straight rim runs as its segment was
+/// given ([`rim`]).
+#[allow(clippy::too_many_arguments)]
+fn ring(
+    asm: &mut Assembly<'_>,
+    place: &Place,
+    segments: &[Segment],
+    joins: &[bool],
+    [lo, hi]: [f64; 2],
+    (in_loop, turned): (LoopId, bool),
+    closed: bool,
+    lines: Lines,
+    arcs: Arcs,
+    pins: &mut Pins,
+) -> Result<Ring, MakeError> {
+    let plan = ring_plan(
+        *asm.doc(),
+        place,
+        segments,
+        joins,
+        [lo, hi],
+        (in_loop, turned, true),
+        closed,
+        lines,
+        arcs,
+        pins,
+    )?;
+    let (n, m) = (plan.runs.len(), plan.vertex_count());
+    let mut rings = Rings::new(vec![plan]);
+    for k in 0..m {
+        rings.vertex(asm, place, pins, [lo, hi], 0, k, false)?;
+        rings.vertex(asm, place, pins, [lo, hi], 0, k, true)?;
+    }
+    for r in 0..n {
+        for e in [
+            RingEdge::Bottom(0, r),
+            RingEdge::Top(0, r),
+            RingEdge::Up(0, r),
+        ] {
+            rings.edge(asm, place, pins, [lo, hi], e)?;
         }
     }
-    let walls = walls
-        .into_iter()
-        .collect::<Option<Vec<FaceId>>>()
-        .ok_or(MakeError::Defect(Defect::Interval))?;
-    Ok(Ring {
-        bottom,
-        top,
-        walls,
-        run_of,
-    })
+    if m > n {
+        rings.edge(asm, place, pins, [lo, hi], RingEdge::Up(0, n))?;
+    }
+    for r in 0..n {
+        rings.wall(asm, place, [lo, hi], 0, r)?;
+    }
+    rings
+        .finish()?
+        .pop()
+        .ok_or(MakeError::Defect(Defect::Interval))
 }
 
 /// A run of more than one segment, all lines ([`cut_where_pin_parts`] keeps only lines that
