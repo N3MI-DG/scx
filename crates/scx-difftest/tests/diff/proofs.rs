@@ -84,6 +84,17 @@ pub const DEFER_KNOWN: &[(&str, &str, &str)] = &[
         "20516-fillet-slot-floor-under-a-rim-round-r2-5#10",
         "PF2539",
     ),
+    // a touch decided on the deferred rail: PF3143's `touch_edges_across` meets the round's
+    // deferred rail fit with the flange's edge at a gap of 1.7e-8 inside both, within the
+    // coincidence, where the certified rail under Prove comes nowhere within it (the fit's
+    // own error at the rail's ends is 6.5e-7). Defer splits both edges there and owes
+    // RailMeetings; the volume still meets the truth (rel 1.2e-10), so it lands `built
+    // sampled` where Prove lands `built truth` (found by PF5058)
+    (
+        "fillets",
+        "report-round-branch-tube-under-flange-ledge#20",
+        "PF5065",
+    ),
 ];
 
 /// The open row of a case in [`DEFER_KNOWN`], under a mode that defers only

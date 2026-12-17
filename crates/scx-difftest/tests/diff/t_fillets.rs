@@ -2325,14 +2325,28 @@ fn fillets_corpus_progress() {
         let was = blessed
             .get(r.key.as_str())
             .map(|(c, v, ..)| rank(c, verdict_of(v)));
+        // Under Proofs::Defer, a case listed in `proofs::DEFER_KNOWN` may land worse (its row
+        // is open), and one that no longer does must come off the list, as the side corpora
+        // read it (PF2484, PF5058).
+        let known = super::proofs::known_worse(&r.key);
         if let Some(was) = was
             && now < was
+            && known.is_none()
         {
             fails.push(format!(
                 "{}: lands worse than {COUNT_FILE:?} records: {} {}",
                 r.key,
                 r.scx.category(),
                 r.scx.why()
+            ));
+        }
+        if let Some(row) = known
+            && was.is_none_or(|was| now >= was)
+        {
+            fails.push(format!(
+                "{}: listed in proofs::DEFER_KNOWN ({row}) but no longer lands worse under \
+                 Defer: take it off the list",
+                r.key
             ));
         }
         if let Some(was) = was
