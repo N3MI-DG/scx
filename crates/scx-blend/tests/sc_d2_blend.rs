@@ -208,15 +208,16 @@ const WIDTH: f64 = 5e-4;
 #[test]
 fn wr698_rounds_enclosures_hold_the_pins_volume() {
     let (b, root) = wr698();
-    let circular = round(&b, &[root], 2.0).unwrap();
-    for (case, body, want) in [("round 2", circular, ROUNDED)] {
-        let e = enclose_volume(&body, WIDTH, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        assert!(
-            matches!(e.settle, Settle::Reached | Settle::Floor),
-            "{case}: {e:?}"
-        );
-        assert!(e.holds(want), "{case}: {e:?} misses the pin's {want}");
-    }
+    let body = round(&b, &[root], 2.0).unwrap();
+    let e = enclose_volume(&body, WIDTH, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(
+        matches!(e.settle, Settle::Reached | Settle::Floor),
+        "round 2: {e:?}"
+    );
+    assert!(
+        e.holds(ROUNDED),
+        "round 2: {e:?} misses the pin's {ROUNDED}"
+    );
 }
 
 /// `mass_enclosure.rs::a_round_whose_definition_is_not_enclosed_at_a_trims_end_is_read_on_its_net`
