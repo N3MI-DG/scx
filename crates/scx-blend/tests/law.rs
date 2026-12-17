@@ -2421,8 +2421,12 @@ fn a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side() {
 /// constant rounds the app test asks first are these:
 ///
 /// - the plate against its wall (top narrowing from 20 to 2 along 40, both ends square):
-///   r 3 does not fit at the narrow end and is refused as too large; r 1 fits and takes off
-///   `40 (1 - pi / 4)` (the faces go on past both ends);
+///   r 1 fits and takes off `40 (1 - pi / 4)` (the faces go on past both ends); r 3 runs
+///   under the wall's foot at the narrow end (x past 340 / 9) and is cut off by the wall carried
+///   on down through the top (the into-wall rule, rows `PF5313` and `PF5378`; the app test and
+///   the pin refuse it as too large): at `x` the section is the corner's 3 x 3 square less the
+///   ball's quarter disc, as far as `m = min(3, 20 - 0.45 x)` from the front, `3 m - (F(3) -
+///   F(3 - m))` with `F(t) = (t sqrt(9 - t^2) + 9 asin(t / 3)) / 2`, integrated along `x`;
 /// - the free-standing wedge's r 16 runs over the top's far edge and the front's bottom edge
 ///   (cliffs) and is cut from the wedge: at `x` the section is the `w x 15` rectangle,
 ///   `w = 20 (1 - x / 40)`, less the part of the 16 x 16 square at the edge outside the
@@ -2447,8 +2451,20 @@ fn taper_follows_the_room_along_the_edge() {
         .body;
     let at = Point3::new(20.0, 0.0, 15.0);
     let e = edge_at(&ledge, at);
-    let refused = run(&ledge, &[edge_ask(e, Size::Radius(mm(3.0)))]).unwrap_err();
-    assert_eq!(refused.name(), "blend_too_large", "{refused:?}");
+    let section = |x: f64| {
+        let m = (20.0 - 0.45 * x).clamp(0.0, 3.0);
+        let big_f = |t: f64| 0.5 * (t * (9.0 - t * t).max(0.0).sqrt() + 9.0 * fmath::asin(t / 3.0));
+        3.0 * m - (big_f(3.0) - big_f(3.0 - m))
+    };
+    let n = 200_000;
+    let removed3: f64 = (0..n)
+        .map(|i| section(40.0 * (f64::from(i) + 0.5) / f64::from(n)))
+        .sum::<f64>()
+        * 40.0
+        / f64::from(n);
+    let got = run(&ledge, &[edge_ask(e, Size::Radius(mm(3.0)))]).unwrap();
+    let out = solid(got.done.body);
+    removes(&ledge, &out, removed3);
     let got = run(&ledge, &[edge_ask(e, Size::Radius(mm(1.0)))]).unwrap();
     let out = solid(got.done.body);
     removes(&ledge, &out, 40.0 * CIRCLE);
