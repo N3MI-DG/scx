@@ -24,6 +24,14 @@
 //! with Pappus at `a = 0` (a torus) to 7e-11 relative, and with the pin's volumes (probe on
 //! the pin, every rim edge picked) to 4e-9 relative; scx's sampled mitre stands within the
 //! fitted rounds' tolerance of it.
+//!
+//! **A split side** (the user's design: an elliptic post of semi-axes 24 and 16, its side two
+//! arcs split at `(+-24, 0)`, where the rim meets the ridge; and a round post's side so split).
+//! The split, a smooth edge between the two rounds' side faces, is passed as the seam is, and
+//! each round's rail ends on it where the two rails cross: the pin's supports are its
+//! surfaces, and its turn crosses the rails on the split support. The truth is the same
+//! opening integral in the ellipse's normal coordinates (curvature `ab / |P'|^3`), which is the
+//! circle's at `a = b`; the pin builds both, the split kept (seven faces here), at the truth.
 
 #![allow(
     clippy::unwrap_used,
@@ -46,7 +54,7 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
@@ -60,15 +68,44 @@ fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
+/// The post's side: a circle of radius `R` seamed at `(R, 0)`, or an ellipse of semi-axes
+/// `(ax, ay)` as two arcs split at `(+-ax, 0)`.
+#[derive(Clone, Copy, Debug)]
+enum Side {
+    Seamed,
+    Split(f64, f64),
+}
+
+impl Side {
+    /// The semi-axes along x and y.
+    fn axes(self) -> (f64, f64) {
+        match self {
+            Self::Seamed => (R, R),
+            Self::Split(ax, ay) => (ax, ay),
+        }
+    }
+}
+
 /// The post (seamed at `(R, 0)`) under the gable of slope `a` degrees.
 fn post(a: f64) -> Brep {
+    post_of(a, Side::Seamed)
+}
+
+/// The post with side `side` under the gable of slope `a` degrees.
+fn post_of(a: f64, side: Side) -> Brep {
     let doc = Document::default();
-    let disc = Region::new(
-        vec![Segment::circle(Point2::new(0.0, 0.0), R, Sense::Forward)],
-        vec![],
-        doc.resolution(),
-    )
-    .unwrap();
+    let c = Point2::new(0.0, 0.0);
+    let segs = match side {
+        Side::Seamed => vec![Segment::circle(c, R, Sense::Forward)],
+        Side::Split(ax, ay) => {
+            let (e, w) = (Point2::new(ax, 0.0), Point2::new(-ax, 0.0));
+            [[e, w], [w, e]]
+                .into_iter()
+                .map(|ends| Segment::ellipse(c, Vec2::new(ax, 0.0), ay / ax, ends, Sense::Forward))
+                .collect()
+        }
+    };
+    let disc = Region::new(segs, vec![], doc.resolution()).unwrap();
     let post = extrude(
         &disc,
         &Frame::WORLD,
@@ -196,23 +233,51 @@ fn simpson(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64, n: u32) -> f64 {
 /// The volume of the post under the gable of slope `a` degrees, its rim rounded `r` and the
 /// rounds mitred on `y = 0` (the module docs).
 fn truth(a: f64, r: f64) -> f64 {
+    truth_of(a, r, Side::Seamed)
+}
+
+/// [`truth`] for the post with side `side`: in the side's normal coordinates `q = P(t) - u
+/// n(t)`, whose area element is `|P'| (1 - u k)`.
+fn truth_of(a: f64, r: f64, side: Side) -> f64 {
+    let (ax, ay) = side.axes();
     let s = fmath::tan(a.to_radians());
     let k = (1.0 + s * s).sqrt();
     // the ball tangent to the roof above a column stands this far across from it
     let c = s * r / k;
     let rim = |t: f64| {
         let (sn, cs) = fmath::sin_cos(t);
-        (R * cs, R * sn)
+        (ax * cs, ay * sn)
+    };
+    // the unit outward normal at `t`, and the rim's speed there
+    let normal = |t: f64| {
+        let (sn, cs) = fmath::sin_cos(t);
+        let speed = fmath::hypot(ay * cs, ax * sn);
+        (ay * cs / speed, ax * sn / speed, speed)
     };
     // the centres' rim curve, `r` inside the post
     let inner = |t: f64| {
-        let (sn, cs) = fmath::sin_cos(t);
-        ((R - r) * cs, (R - r) * sn)
+        let (x, y) = rim(t);
+        let (nx, ny, _) = normal(t);
+        (x - r * nx, y - r * ny)
     };
-    // whether a ball centred over `(x, y)` stands inside the post
-    let inside = |x: f64, y: f64| fmath::hypot(x, y) <= R - r;
+    // whether a ball centred over `(x, y)` stands inside the post: inside the side and at
+    // least `r` from it (its nearest rim point near parameter `t0`)
+    let inside = |x: f64, y: f64, t0: f64| {
+        if (x / ax) * (x / ax) + (y / ay) * (y / ay) > 1.0 {
+            return false;
+        }
+        let near = -golden(
+            &|t: f64| {
+                let (px, py) = rim(t);
+                -((px - x) * (px - x) + (py - y) * (py - y))
+            },
+            t0 - 1.0,
+            t0 + 1.0,
+        );
+        near >= r * r
+    };
     let top = |x: f64, y: f64, t0: f64| {
-        if inside(x, y + c) {
+        if inside(x, y + c, t0) {
             return TOP + s * y;
         }
         golden(
@@ -230,18 +295,19 @@ fn truth(a: f64, r: f64) -> f64 {
             t0 + 1.0,
         )
     };
-    // the roof prism over the half disc y <= 0
-    let prism = TOP * PI * R * R / 2.0 - (2.0 / 3.0) * s * R * R * R;
+    // the roof prism over the half y <= 0
+    let prism = TOP * PI * ax * ay / 2.0 - (2.0 / 3.0) * s * ax * ay * ay;
     let per_t = |t: f64| {
         let (px, py) = rim(t);
-        let (sn, cs) = fmath::sin_cos(t);
-        let q = |u: f64| (px - u * cs, py - u * sn);
+        let (nx, ny, speed) = normal(t);
+        let kappa = ax * ay / (speed * speed * speed);
+        let q = |u: f64| (px - u * nx, py - u * ny);
         // the band's inner edge: the first depth whose roof ball stands inside
         let (mut lo, mut hi) = (0.0, r + 2.0 * c + 1e-3);
         for _ in 0..60 {
             let m = 0.5 * (lo + hi);
             let (x, y) = q(m);
-            if inside(x, y + c) {
+            if inside(x, y + c, t) {
                 hi = m;
             } else {
                 lo = m;
@@ -250,7 +316,7 @@ fn truth(a: f64, r: f64) -> f64 {
         let uk = 0.5 * (lo + hi);
         let g = |u: f64| {
             let (x, y) = q(u);
-            (TOP + s * y - top(x, y, t)) * (R - u)
+            (TOP + s * y - top(x, y, t)) * speed * (1.0 - u * kappa)
         };
         simpson(&|w: f64| g(uk * w * w) * 2.0 * uk * w, 0.0, 1.0, 128)
     };
@@ -311,6 +377,70 @@ fn a_gable_post_rim_round_is_mitred_on_the_ridge_plane() {
         assert!(
             (v - want).abs() <= approx * area,
             "a {a} r {r}: {v} != {want}"
+        );
+    }
+}
+
+/// The split sides (the module docs): both ridge ends turn, the split passed as the seam is.
+#[test]
+fn a_split_post_rim_turns_at_both_ridge_ends() {
+    for side in [Side::Split(24.0, 16.0), Side::Split(R, R)] {
+        let body = post_of(0.535, side);
+        let asks = round(&body, 6.1);
+        let p = plan(
+            &body,
+            &asks,
+            mm(1e-7),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(p.corners().len(), 2, "{side:?}");
+        for c in p.corners() {
+            assert_eq!(c.kind(), CornerKind::Turn, "{side:?}");
+            assert!(
+                matches!(
+                    classify(&body, &p, &asks, c, &BlendOptions::default()),
+                    CornerRoute::Built(_)
+                ),
+                "{side:?}"
+            );
+        }
+    }
+}
+
+/// The split sides' rounds mitred across the split, against the truth (the module docs): the
+/// user's elliptic post (the pin, every rim edge picked: 29152.75417 and 29849.61489 at 0.535
+/// degrees, 29041.30836 at 1.5 degrees r 6.1) and the round post split alike (the seamed post's
+/// volumes). Seven faces: bottom, the side's two, two roof planes, two rounds; Sample, as the
+/// seamed post's.
+#[test]
+fn a_split_post_rim_round_is_mitred_across_the_split() {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let approx = doc.resolution().approx().mm();
+    let ellipse = Side::Split(24.0, 16.0);
+    for (side, a, r) in [
+        (ellipse, 0.535, 6.1),
+        (ellipse, 0.535, 3.0),
+        (ellipse, 1.5, 6.1),
+        (Side::Split(R, R), 0.535, 6.1),
+        (Side::Split(R, R), 1.5, 3.0),
+    ] {
+        let body = post_of(a, side);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &round(&body, r), &mut cx)
+            .unwrap_or_else(|e| panic!("{side:?} a {a} r {r}: {e}"));
+        let b = &out.done.body;
+        sound(b);
+        assert_eq!(b.faces().count(), 7, "{side:?} a {a} r {r}");
+        let (v, want) = (vol(b), truth_of(a, r, side));
+        // the rim no longer than the circle of its larger semi-axis
+        let area = 2.0 * PI * R * (PI / 2.0) * r;
+        assert!(
+            (v - want).abs() <= approx * area,
+            "{side:?} a {a} r {r}: {v} != {want}"
         );
     }
 }

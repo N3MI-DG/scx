@@ -5860,6 +5860,8 @@ pub(crate) fn mitre(
     stop: &Stop,
     proofs: Proofs,
 ) -> Result<Option<Owed>, CornerError> {
+    // row PF5210: the smooth splits of the support the two rounds share, read as one support
+    let seams = plan.corner(v).map_or(&[][..], Corner::turn_seams);
     let at = ends_at(all, v);
     let [a, b] = at.as_slice() else {
         return Err(CornerError::Faces);
@@ -5891,7 +5893,7 @@ pub(crate) fn mitre(
         // apart where their side rails cross the side edge apart (the pin's
         // `adjust_topology_nx2`, [`crate::turn::side_ends_on_edge`])
         let ([xa, xb], _) =
-            crate::turn::side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
+            crate::turn::side_ends_on_edge(body, v, seams, all, [a, b], reach, budget, stop)?;
         let apart = !((xa - xb).length() <= within);
         // on one plane support, their side rails leaving apart: the pin's concave corner
         // with its bevel-gap patch (row `PF4342`, #31415), as a round and a net's (row
@@ -5901,6 +5903,7 @@ pub(crate) fn mitre(
                 body,
                 all,
                 v,
+                seams,
                 [a, b],
                 reach,
                 res,
@@ -5909,7 +5912,10 @@ pub(crate) fn mitre(
                 proofs,
             );
         }
-        if crate::turn::share_no_support(all, [a, b])? || apart {
+        if (crate::turn::share_no_support(all, [a, b])?
+            && !crate::turn::split_shared(body, seams, all, [a, b])?)
+            || apart
+        {
             return crate::turn::stepped_mitre(
                 body,
                 plan,
@@ -5928,6 +5934,7 @@ pub(crate) fn mitre(
             body,
             all,
             v,
+            seams,
             [a, b],
             (reach, within),
             res,
@@ -5941,7 +5948,7 @@ pub(crate) fn mitre(
     // `PF1080b`) but its round is the spindle torus's apple, so the turn is `BL54d`'s
     if crate::turn::cylinder_and_spindle(all, [a, b])?
         && plane_shared(body, all, [a, b])?
-        && let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
+        && let Ok([xa, xb]) = crate::turn::side_ends(body, v, seams, all, [a, b])
         && (xa - xb).length() <= reach
     {
         return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop)
@@ -5951,13 +5958,14 @@ pub(crate) fn mitre(
     // rails leave at one point (SolidCraft #19691), else stepped where they share no
     // support or their rails reach the sharp edge apart (rows `PF528`, `PF962`)
     if face_at(all, a)?.exact.is_none() != face_at(all, b)?.exact.is_none() {
-        if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
+        if let Ok([xa, xb]) = crate::turn::side_ends(body, v, seams, all, [a, b])
             && (xa - xb).length() <= reach
         {
             return crate::turn::net_mitre(
                 body,
                 all,
                 v,
+                seams,
                 [a, b],
                 (reach, reach),
                 res,
@@ -5973,6 +5981,7 @@ pub(crate) fn mitre(
                 body,
                 all,
                 v,
+                seams,
                 [a, b],
                 reach,
                 res,
@@ -6017,7 +6026,7 @@ pub(crate) fn mitre(
         (Some(ExactRound::Cylinder(_)), Some(ExactRound::Torus(_)))
             | (Some(ExactRound::Torus(_)), Some(ExactRound::Cylinder(_)))
     ) {
-        if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
+        if let Ok([xa, xb]) = crate::turn::side_ends(body, v, seams, all, [a, b])
             && !((xa - xb).length() <= reach)
         {
             return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);

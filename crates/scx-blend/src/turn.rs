@@ -671,6 +671,7 @@ fn pair<'f>(f: &'f BlendFace, g: &BlendFace) -> Option<(&'f FaceRail, &'f FaceRa
 fn pair_at<'f>(
     body: &Brep,
     v: VertexId,
+    seams: &[EdgeId],
     f: &'f BlendFace,
     g: &BlendFace,
 ) -> Option<(&'f FaceRail, &'f FaceRail)> {
@@ -679,7 +680,13 @@ fn pair_at<'f>(
     }
     let [r0, r1] = &f.rails;
     let on = |r: &FaceRail| g.rails.iter().any(|q| q.face == r.face);
-    if r0.face == r1.face || !on(r0) || !on(r1) {
+    if r0.face == r1.face {
+        return None;
+    }
+    if !on(r0) && !on(r1) {
+        return split_pair(body, seams, f, g);
+    }
+    if !on(r0) || !on(r1) {
         return None;
     }
     let side = seam_face_at(body, v)?;
@@ -689,6 +696,37 @@ fn pair_at<'f>(
         Some((r1, r0))
     } else {
         None
+    }
+}
+
+/// [`pair`] across a split of the shared support at a turn (row `PF5210`: a post's side split
+/// where its rim meets a gable's ridge): `f`'s rail on the one face of the two that one of the
+/// turn's `seams` ([`crate::Corner::turn_seams`], smooth) splits the support into, `g`'s
+/// rail on the other, as the pin's
+/// supports are its surfaces (`calc_nx2_vert_fillet_x_fillet` crosses the rails there), and
+/// its other rail; `None` where no such pair is, or both are.
+fn split_pair<'f>(
+    body: &Brep,
+    seams: &[EdgeId],
+    f: &'f BlendFace,
+    g: &BlendFace,
+) -> Option<(&'f FaceRail, &'f FaceRail)> {
+    let [r0, r1] = &f.rails;
+    let split = |r: &FaceRail| {
+        seams.iter().filter_map(|&e| body.edge(e)).any(|e| {
+            let mut fins = e.fins().map(|fin| fin.face);
+            let (Some(x), Some(y)) = (fins.next(), fins.next()) else {
+                return false;
+            };
+            g.rails
+                .iter()
+                .any(|q| (x, y) == (r.face, q.face) || (y, x) == (r.face, q.face))
+        })
+    };
+    match (split(r0), split(r1)) {
+        (true, false) => Some((r0, r1)),
+        (false, true) => Some((r1, r0)),
+        _ => None,
     }
 }
 
@@ -722,6 +760,22 @@ pub(crate) fn share_no_support(
         .rails
         .iter()
         .any(|r| fb.rails.iter().any(|q| q.face == r.face)))
+}
+
+/// Whether faces `a` and `b` have their rails on the two faces of one of the turn's `seams`
+/// (row `PF5210`, [`split_pair`]): a support they share, split.
+///
+/// # Errors
+///
+/// [`CornerError::Faces`] where a face is missing.
+pub(crate) fn split_shared(
+    body: &Brep,
+    seams: &[EdgeId],
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    Ok(split_pair(body, seams, fa, fb).is_some())
 }
 
 pub(crate) fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
@@ -1001,6 +1055,7 @@ pub(crate) fn net_mitre(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
+    seams: &[EdgeId],
     [a, b]: [At; 2],
     (reach, within): (f64, f64),
     res: Resolution,
@@ -1018,11 +1073,13 @@ pub(crate) fn net_mitre(
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sa, da) = net_of(fa)?;
     // each face's rails as (shared support, beside the sharp edge)
-    let (Some((a0, a1)), Some((b0, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
-    else {
+    let (Some((a0, a1)), Some((b0, b1))) = (
+        pair_at(body, v, seams, fa, fb),
+        pair_at(body, v, seams, fb, fa),
+    ) else {
         return Err(CornerError::Faces);
     };
-    let ([xa, xb], on_edge) = side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
+    let ([xa, xb], on_edge) = side_ends_on_edge(body, v, seams, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
     if !(gap <= within) {
         return Err(CornerError::Apart { gap });
@@ -1122,7 +1179,7 @@ pub(crate) fn net_mitre(
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
-        pair_at(body, v, f, g).is_some_and(|(shared, _)| core::ptr::eq(shared, r0))
+        pair_at(body, v, seams, f, g).is_some_and(|(shared, _)| core::ptr::eq(shared, r0))
     };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sh_a, sh_b) = (first(fa, fb), first(fb, fa));
@@ -1276,12 +1333,15 @@ fn hold_end_joint(
 pub(crate) fn side_ends(
     body: &Brep,
     v: VertexId,
+    seams: &[EdgeId],
     all: &[Vec<BlendFace>],
     [a, b]: [At; 2],
 ) -> Result<[Point3; 2], CornerError> {
     let (fa, fb) = (face(all, a)?, face(all, b)?);
-    let (Some((_, a1)), Some((_, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
-    else {
+    let (Some((_, a1)), Some((_, b1))) = (
+        pair_at(body, v, seams, fa, fb),
+        pair_at(body, v, seams, fb, fa),
+    ) else {
         return Err(CornerError::Faces);
     };
     let end = |r: &FaceRail, k: usize| {
@@ -1314,16 +1374,19 @@ pub(crate) fn side_ends(
 pub(crate) fn side_ends_on_edge(
     body: &Brep,
     v: VertexId,
+    seams: &[EdgeId],
     all: &[Vec<BlendFace>],
     [a, b]: [At; 2],
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<([Point3; 2], bool), CornerError> {
-    let ends = side_ends(body, v, all, [a, b])?;
+    let ends = side_ends(body, v, seams, all, [a, b])?;
     let (fa, fb) = (face(all, a)?, face(all, b)?);
-    let (Some((_, a1)), Some((_, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
-    else {
+    let (Some((_, a1)), Some((_, b1))) = (
+        pair_at(body, v, seams, fa, fb),
+        pair_at(body, v, seams, fb, fa),
+    ) else {
         return Err(CornerError::Faces);
     };
     let Some((curve, interval)) = side_edge_at(body, v, [a1.face, b1.face]) else {
@@ -1430,6 +1493,7 @@ pub(crate) fn net_side_turn(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
+    seams: &[EdgeId],
     [a, b]: [At; 2],
     reach: f64,
     res: Resolution,
@@ -1444,7 +1508,7 @@ pub(crate) fn net_side_turn(
         [a, b]
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
-    let ([xa, xb], _) = side_ends_on_edge(body, v, all, [a, b], reach, budget, stop)?;
+    let ([xa, xb], _) = side_ends_on_edge(body, v, seams, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
     // the large round: its side rail's end on the sharp edge the farther from the vertex
     // (the pin's `pnt_l`)
@@ -4659,8 +4723,10 @@ fn exact_side_turn(
     // part within it, as where the right order has no cut at all
     let first = ordered(deep, shallow)?;
     let thin = match &first {
-        Some(turn) if matches!(turn.cut, Cut::Marched) => side_ends(body, v, all, [deep, shallow])
-            .is_ok_and(|[_, end]| !((turn.fv - end).length() > reach)),
+        Some(turn) if matches!(turn.cut, Cut::Marched) => {
+            side_ends(body, v, &[], all, [deep, shallow])
+                .is_ok_and(|[_, end]| !((turn.fv - end).length() > reach))
+        }
         _ => false,
     };
     let (deep, shallow, turn) = match first {
