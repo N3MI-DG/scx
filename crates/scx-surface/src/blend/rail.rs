@@ -1829,8 +1829,8 @@ pub fn rail_curve(spans: &[RailSpan], support: usize) -> Option<Curve2> {
 }
 
 /// [`rail_curve`] run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
-/// beginning where the spans end or begin: a piece's rail is its straight feet, one cubic
-/// span with its control points a third of the way apart (research 80 `BL52d`). The rail is
+/// beginning where the spans end or begin: a piece's rail is its parabola of feet raised to
+/// one cubic span ([`TangentClose::cubic`], research 80 `BL52d`, row PF5223). The rail is
 /// `C0` where a piece meets the spans. `None` as for [`rail_curve`], and for a piece that
 /// does not begin at an end of the spans.
 #[must_use]
@@ -1848,9 +1848,7 @@ pub fn rail_curve_closed(
     }
     for c in closes {
         let [t0, t1] = c.t();
-        let (a, b) = (*c.from().get(support)?, *c.to().get(support)?);
-        let third = |k: f64| a + (b - a) * (k / 3.0);
-        let line = [a, third(1.0), third(2.0), b];
+        let line = *c.cubic().get(support)?;
         let first = pieces.first().map(|p| p.0[0]);
         let last = pieces.last().map(|p| p.0[1]);
         if last == Some(t0) && t1 > t0 {

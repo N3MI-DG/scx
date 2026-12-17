@@ -2893,7 +2893,7 @@ fn inner_rows_wide(ks: &[Knot], at_end: bool) -> bool {
     rows.iter().take(inner).all(|q| wide(q))
 }
 
-/// The section's control points on the closing piece `c` at `t`: from its straight feet,
+/// The section's control points on the closing piece `c` at `t`: from its feet there,
 /// the ball about the middle of their offset points.
 fn closing_controls(
     blend: &Blend,
@@ -5057,7 +5057,7 @@ impl BlendNet {
     /// The net run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
     /// beginning where the net ends (or ending where it begins): every piece cut into
     /// [`CLOSE_SPANS`] spans (fewer where a stored row would be one point, rows PF2141 and
-    /// PF3893, [`close_knots`]), their sections built from the piece's straight feet
+    /// PF3893, [`close_knots`]), their sections built from the piece's feet
     /// ([`SpanProof::Closing`], research 80 `BL52d`).
     ///
     /// # Errors

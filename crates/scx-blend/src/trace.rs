@@ -8722,7 +8722,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
-    /// `err`, the leg closed: a straight piece from `cur` to the vertex's feet, certified
+    /// `err`, the leg closed: a piece from `cur` to the vertex's feet, certified
     /// backward ([`Blend::tangent_close`]). Where that one is not certified, one from
     /// nearer the end ([`Tracer::approach`]). `err` where that end does not vanish or neither
     /// piece is certified. A piece shorter than the resolution is not kept: the leg closes
@@ -9143,8 +9143,8 @@ impl<'a> Tracer<'a> {
     }
 
     /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
-    /// stays on its face up to the end's tolerance ball (row PF22-e): its straight run in
-    /// the face's parameters is cut in halves while a piece reads near the boundary, each
+    /// stays on its face up to the end's tolerance ball (row PF22-e): its run in the face's
+    /// parameters (row PF5223: a parabola) is cut in halves while a piece reads near the boundary, each
     /// piece proved inside, but for the last, at the end, once within the tolerance of the
     /// end's foot. With `own`, a piece whose ends and middle lie within that edge's accuracy of
     /// it is on the face too ([`Own`]). A piece outside, or one still near after its cuts ([`CLOSE_DEPTH`] at the
@@ -9157,23 +9157,29 @@ impl<'a> Tracer<'a> {
         own: Option<&Own<'_>>,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
-        let (from, to) = (c.from(), c.to());
+        let to = c.to();
         for (j, s) in self.blend.supports().iter().enumerate() {
             if !open.get(j).copied().unwrap_or(false) {
                 continue;
             }
-            let (Some(&a), Some(&b)) = (from.get(j), to.get(j)) else {
+            let Some(&b) = to.get(j) else {
                 return Ok(false);
             };
-            let lerp = |u: f64| a + (b - a) * u;
+            let lerp = |u: f64| c.at_s(u).get(j).copied().unwrap_or(b);
             let end = s.surface().point(b);
             let mut pieces = vec![(0.0_f64, 1.0_f64, CLOSE_DEPTH)];
             while let Some((s0, s1, depth)) = pieces.pop() {
                 budget.charge(1)?;
-                let (p, q) = (lerp(s0), lerp(s1));
-                let Some(cell) =
-                    Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y))
-                else {
+                let p = lerp(s0);
+                // the sub-piece lies in its controls' hull
+                let Some(cell) = c.controls_over(s0, s1).get(j).and_then(|[x, y, z]| {
+                    Extent2d::from_bounds(
+                        x.x.min(y.x).min(z.x),
+                        x.y.min(y.y).min(z.y),
+                        x.x.max(y.x).max(z.x),
+                        x.y.max(y.y).max(z.y),
+                    )
+                }) else {
                     return Ok(false);
                 };
                 let side = self.cell_side(j, cell)?;
@@ -9212,7 +9218,7 @@ impl<'a> Tracer<'a> {
     /// along the chord to the next through point (WR-603). Here the next through point is
     /// `k0`, and the first step is the closing piece from the end's feet ([`Tracer::closing`]'s,
     /// research 80 `BL52d`): the knot a step from the end along the chord of each rail's
-    /// parameters toward `k0`'s feet, Newton from there, and the straight piece back to the
+    /// parameters toward `k0`'s feet, Newton from there, and the closing piece back to the
     /// end, certified within the tolerance ([`Blend::tangent_close`]) and on both faces
     /// ([`Tracer::closing_on_faces`]). The step is the rails' own at `k0` ([`Tracer::step`]),
     /// at most the way to `k0`, halved while its piece does not hold: the pin's step control
