@@ -813,6 +813,9 @@ const SAMPLE_BUILDS: &[(&str, f64, &str)] = &[
     // closed form is 12.7896771169
     ("pt-5edef9bf415905eb", 12.789_677_116_915_492, "A"),
     ("pt-e761295312c5a9d7", 12.789_677_116_915_492, "A"),
+    // C: a decision marked on the imported edge off its face (#17595) left its record stated,
+    // so the check does not read it as the construction's raise (`LooseEdge`)
+    ("pt-cf76b5d74d9e0086", 6.569_300_844_484_124, "C"),
 ];
 
 /// [`SAMPLE_BUILDS`]' calls under `Proofs::Sample`: each builds one body, clean or warned
