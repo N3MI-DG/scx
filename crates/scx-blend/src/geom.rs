@@ -6930,8 +6930,9 @@ impl Ctx<'_> {
     /// owes: across a face's own seam (research 80 `SE1j`, [`Owed::TraceAtSeam`]), on a
     /// trace its box test held under the rails' steps (row `BB1b`,
     /// [`Owed::TraceContraction`]), traced sampled because the caller samples (row PF3742,
-    /// [`Owed::SampledTrace`]), or up to a closing piece on a net support (row PF840,
-    /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]). Each is read from the run and
+    /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
+    /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
+    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
@@ -6940,8 +6941,23 @@ impl Ctx<'_> {
             // a decision site's kind (only the fork's sampled arm writes one on a run)
             Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),
+            None if self.held_along() => Some(Owed::ChamferAlong),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
+    }
+
+    /// Whether the run is a chamfer held from the edge ([`Size::Chords`]) on a support that is
+    /// no plane (row `PF5145`, ruling D59): each foot stands its distance along its face's
+    /// section, a length read by quadrature with no enclosure, so the net is sampled in every
+    /// mode whatever its march proved of the stations (each proved with the length read at
+    /// Newton's feet). The march itself is the run's own route: the mark is not a route.
+    fn held_along(&self) -> bool {
+        matches!(self.blend.size(), scx_surface::blend::Size::Chords(_))
+            && self
+                .blend
+                .supports()
+                .iter()
+                .any(|s| !matches!(s.surface(), Surface::Plane(_)))
     }
 
     /// Whether the run ends in a closing piece (research 80 `BL52d`), crosses no rail joint,

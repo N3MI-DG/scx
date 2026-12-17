@@ -132,10 +132,14 @@ pub(crate) fn piece(
     }
     let round = pick(next.blend().supports(), n);
     // equal setbacks held at every station (80 "BL54c as built") are held on the piece too: a
-    // run between planes keeps them by its offsets, which the round's wedge does not
-    let size = match next.blend().size() {
-        held @ (Size::Setbacks(_) | Size::Chords(_)) => held,
-        _ => run.blend().size(),
+    // run between planes keeps them by its offsets, which the round's wedge does not. A run
+    // itself held (by setbacks, or from the edge: row PF5145) keeps its own law on its piece,
+    // whose first station is the run's at the crossing: a straight next link may keep its
+    // setbacks' closed forms where the run is held from the edge (one law per run)
+    let size = match (run.blend().size(), next.blend().size()) {
+        (own @ (Size::Setbacks(_) | Size::Chords(_)), _) => own,
+        (_, held @ (Size::Setbacks(_) | Size::Chords(_))) => held,
+        (own, _) => own,
     };
     let side = round.side();
     // row PF4438: the kept rail leaves its face before the join across a side edge of the
@@ -624,7 +628,10 @@ fn march_piece(
     };
     // over a slight crease (row PF2075) the ball is the run's turned onto the new face
     // ([`over_crease`]); across a smooth seam it is the run's own
-    let expected = if at.swing > 0.0 {
+    // A chamfer held from the edge (row PF5145) has no ball: its offset point is the spine's
+    // point and each foot is measured from it along its face's section, over the crease as
+    // over the face it leaves, so its first station is the run's own at the crossing too
+    let expected = if at.swing > 0.0 && !matches!(size, Size::Chords(_)) {
         let spine = own.spine().jet::<1>(at.t, Approach::Above).d[0];
         let Some(turned) = over_crease(&before, round.surface(), inv.foot().at, swap, spine) else {
             return Ok(None);
