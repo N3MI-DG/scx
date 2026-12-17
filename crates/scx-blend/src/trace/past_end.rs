@@ -152,7 +152,7 @@ fn march_past(
         // the other end keeps its closing piece where the rail vanishes there (row PF1924):
         // the spans run on at `end` only, and a rail cut at the spans' far end would be read
         // past it, over the closing piece, as its last cubic continued
-        let closes = own_closes(run.closes, ends);
+        let closes = own_closes(&run.closes, ends);
         curves.push(match rail_curve_closed(&spans, &closes, j) {
             Some(c) => c,
             None => placeholder(s.rail().point(t0))?,

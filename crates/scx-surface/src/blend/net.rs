@@ -2856,7 +2856,7 @@ fn close_knots(
             meet_at_closing_end(&mut end.q, tolerance);
         }
         if n == 1 || inner_rows_wide(&ks, at_end) {
-            return held(blend, layout, c, ks, at_end, tolerance);
+            return held(blend, layout, c, ks, at_end);
         }
     }
     Err(NetError::Refused)
@@ -2866,8 +2866,9 @@ fn close_knots(
 const CLOSE_MOST_KNOTS: usize = 64;
 
 /// The closing piece `c`'s knots `ks` with a span halved while its certified distance from
-/// the piece's own sections ([`closing_bound`]) is over what the tolerance leaves past the
-/// piece's backward bound (half its gap): so every point of the net stands within the
+/// the piece's own sections ([`closing_bound`]) is over what the piece's tolerance
+/// ([`TangentClose::tol`]: the closing pieces' allowance, whatever the net's fit) leaves past
+/// the piece's backward bound (half its gap): so every point of the net stands within that
 /// tolerance of a ball tangent to both supports to within that backward bound, the net's
 /// own error against the true envelope (row PF5223; a certificate of the gap alone let a long
 /// piece's four spans stand 1.7e-5 off it). [`NetError::Refused`] where no room is left past
@@ -2881,9 +2882,9 @@ fn held(
     c: &TangentClose,
     mut ks: Vec<Knot>,
     at_end: bool,
-    tolerance: f64,
 ) -> Result<Vec<Knot>, NetError> {
-    let allow = tolerance - 0.5 * c.gap();
+    // the piece's own tolerance: what it was asked within, which its gap already spends from
+    let allow = c.tol() - 0.5 * c.gap();
     if !(allow > 0.0) {
         return Err(NetError::Refused);
     }
@@ -2968,7 +2969,18 @@ fn closing_controls_over(
     }
     let (uv, duv) = c.over(s);
     let [p, q] = c.at(ts.mid());
-    let f = station::feet_over_run(blend, ts, uv, duv, [p.x, p.y, q.x, q.y])?;
+    let home = [p.x, p.y, q.x, q.y];
+    // a foot on a knot line of its support (a piece ending on a seam's line: the tee's end on
+    // its NURBS cylinder's) is read on the piece's own side of it, the side its feet come
+    // from as the piece runs toward its end (`sm_FeetOnKnots`' sides, as a knot of the net
+    // reads them, [`knot_lines`])
+    let toward = if t1 > t0 {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let lines = station::feet_on_lines(blend, home, toward, 2, || Some(duv.map(Ivl::mid)));
+    let f = station::feet_over_run(blend, ts, uv, duv, home, lines)?;
     let [c1, c2] = f.centres;
     let [r1, _] = f.radii;
     let feet = Feet {
@@ -3132,8 +3144,12 @@ fn closing_controls(
 
 /// The span end at `t` on the closing piece `c`: its sections' control points, their
 /// derivatives along the piece from the feet as series in `t` ([`closing_controls_over`] at
-/// the point; row PF5223: differences along the piece were out by its curvature, 8e-6 on
-/// 14283's last span, which the net's certificate cannot halve beside the end).
+/// the point), at every knot of the piece, its end at the tangent point included. The pin's
+/// net takes every knot's derivative so, from its station's series (`gn_solve_station_with`
+/// to sigma order 1, `fillet_section/section.rs` `build`); a closing piece's sections are its
+/// feet's, so its series is theirs (row PF5223: differences along the piece were out by its
+/// curvature, 8e-6 on 14283's last span, which the net's certificate cannot halve beside the
+/// end).
 fn closing_knot(blend: &Blend, layout: Layout, c: &TangentClose, t: f64) -> Result<Knot, NetError> {
     let no = NetError::Station(StationError::Undecided { t, residual: None });
     let q = closing_controls(blend, layout, c, t)?;

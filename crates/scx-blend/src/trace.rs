@@ -6835,7 +6835,7 @@ fn march_run<R: Reach>(
         *run = [lo, hi];
         *end = [e0, e1];
         let seed = seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
-        let c = match rail_curve_closed(&spans, &own_closes([bwd.close, fwd.close], [e0, e1]), j) {
+        let c = match rail_curve_closed(&spans, &own_closes(&[bwd.close, fwd.close], [e0, e1]), j) {
             Some(c) => c,
             None => placeholder(seed)?,
         };
@@ -6897,9 +6897,10 @@ fn reach(a: &RailKnot, b: &RailKnot) -> f64 {
 }
 
 /// The closing pieces a rail runs on over: a leg's where the rail vanishes at its end.
-fn own_closes(closes: [Option<TangentClose>; 2], ends: [TraceEnd; 2]) -> Vec<TangentClose> {
+fn own_closes(closes: &[Option<TangentClose>; 2], ends: [TraceEnd; 2]) -> Vec<TangentClose> {
     closes
-        .into_iter()
+        .iter()
+        .copied()
         .zip(ends)
         .filter_map(|(close, end)| match end {
             TraceEnd::Vanishes { .. } => close,

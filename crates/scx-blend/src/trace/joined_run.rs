@@ -262,7 +262,7 @@ fn march_joined(
     let own = tracer.blend.supports();
     let mut curves = Vec::with_capacity(2);
     for (j, (s, ends)) in own.iter().zip(run.ends).enumerate() {
-        let closes = own_closes(run.closes, ends);
+        let closes = own_closes(&run.closes, ends);
         curves.push(match rail_curve_closed(&spans, &closes, j) {
             Some(c) => c,
             None => placeholder(s.rail().point(t0))?,

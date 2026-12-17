@@ -136352,9 +136352,27 @@ whichever surface; analytic faces are unchanged.
   8.4e-6 off its sections at the samples (the forward check read 1.69e-5); now 3.1e-10 over
   three spans, forward check clean, volumes 741088.050905 (Prove) / 741088.050899 (Sample),
   truth 741088.0509.
-- Mitre close (`closed::mitre::close`): the knot's `dt` also by the Hermite-Birkhoff remainder
-  `2 M3 dt^3 / 81` where the run is `C^3` (no break of the cylinder's arcs, a NURBS rail with
-  no knot of multiplicity above its degree less two in the near half); the larger of that
-  `dt` and the second-derivative one's.
 - sampled: none. retries: none. slow-downs: one series bound per closing span (cells cut
   while over, at most 2^8) and one series per closing knot; not measured.
+
+## PF5223 slice 3 as built (12-17, area-chamfer-tip-3): one knot-derivative route, the piece's own tolerance
+- The third-derivative mitre `dt` of slice 2 is taken out (`closed::mitre::close` back to the
+  second derivative's `dt`); the NURBS mitre target moves to PF5268.
+- Closing knots: every knot's row derivative, the end's at the tangent point included, is the
+  piece's feet series at the knot (`closing_knot` through `closing_controls_over`): the pin's
+  net takes each knot's derivative from its station's series (`gn_solve_station_with` to sigma
+  order 1, `fillet_section/section.rs` `build`), and a closing piece's sections are its feet's.
+  Where it was missing (a piece ending on a NURBS support's knot line, the cusp peg's end at
+  u = 12 pi, 31207#2 and 31367#2), the foot on the line is now read on the piece's own side
+  (`station::feet_on_lines`, the pin's `sm_FeetOnKnots` sides) instead of the box failing
+  `holds` by a rounding past the line.
+- `net::held` allows a closing span the piece's own tolerance (`TangentClose::tol`, the `tol`
+  it was asked within) less half its gap, not the net's: a net fitted at 1e-12 over a piece
+  closed within 1e-6 (`close::tests::a_closed_net_reads_back_the_same`) refused for want of
+  room. In the trace both are the blend's tolerance, so nothing changes there.
+- Open: with the exact end derivative the elbow halves' inner round hugs its tubes near the
+  tangent point and the Full check leaves two `SsiRefused { Unresolved, size 0.027 }` there
+  (scx-check `corner::vanishing_touch` reads a touch only within `sqrt(2 rho allowed)` of V);
+  one-sided differences at the end knot (step a sixteenth of the piece) passed it by being
+  4.5e-3 per unit `t` off. Same family as slice 1's four SsiRefused at closing tips.
+- sampled: none. retries: none. slow-downs: one `feet_on_lines` read per closing cell; not measured.

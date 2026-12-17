@@ -1648,21 +1648,23 @@ mod tests;
 /// ([`super::net::Ser`], each coefficient enclosing its value at every `t` of the run): the
 /// points, the unit normals towards the ball, the offset points and the offsets, read at the
 /// feet's parameters `uv` (each an enclosure over the run, `duv` their derivatives along `t`),
-/// each support's patch homed at `home` (row PF5223: a closing piece's sections over a cell
-/// of its net, [`feet_at`] over a run). The spine's point and derivative enter as
-/// enclosures only, so a chord's offset points (the spine's point) have no derivative.
-/// `None` where `uv` leaves a home piece or a jet is missing.
+/// each support's patch homed at `home`, a foot on a knot line of `lines` read on its side
+/// (row PF5223: a closing piece's sections over a cell of its net, [`feet_at`] over a run).
+/// The spine's point and derivative enter as enclosures only, so a chord's offset points
+/// (the spine's point) have no derivative. `None` where `uv` leaves a home piece or a jet is
+/// missing.
 pub(super) fn feet_over_run(
     blend: &Blend,
     ts: Ivl,
     uv: [Ivl; 4],
     duv: [Ivl; 4],
     home: [f64; 4],
+    lines: Lines,
 ) -> Option<SerFeet> {
     use super::net::Ser;
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
-    let [h1, h2] = homes_on(home, OFF_LINES);
+    let [h1, h2] = homes_on(home, lines);
     let [u1, v1, u2, v2] = uv;
     if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
         return None;

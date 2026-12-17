@@ -49,6 +49,7 @@ pub struct TangentClose {
     /// (`t = t0 + s (t1 - t0)`): the knot's feet, the tangents' meeting point, the end's.
     rails: [[Point2; 3]; 2],
     gap: f64,
+    tol: f64,
 }
 
 impl TangentClose {
@@ -150,6 +151,14 @@ impl TangentClose {
     pub const fn gap(&self) -> f64 {
         self.gap
     }
+
+    /// The tolerance the piece was asked within ([`Blend::tangent_close`]'s `tol`): its gap
+    /// is at most it, and the net run on over it stands within it of the true envelope (row
+    /// PF5223).
+    #[must_use]
+    pub const fn tol(&self) -> f64 {
+        self.tol
+    }
 }
 
 impl Blend {
@@ -244,6 +253,7 @@ impl Blend {
             t: [t0, t_end],
             rails: [[a0, m0, b0], [a1, m1, b1]],
             gap: worst,
+            tol,
         })
     }
 }
