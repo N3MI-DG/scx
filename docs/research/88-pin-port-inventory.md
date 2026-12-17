@@ -136775,3 +136775,34 @@ unchanged. Test: scx-offset `offset_split_sides` (volumes, face counts, Full che
   (the PF1277 placement); no Owed tag, as the shell's has none. slow-downs: none on cases that built (the new route runs
   only after a refusal); the refused case now builds at 0.626G. pin-shape: none. forgone: the pin's merge with
   `inset_cavities` (PF1491 holds it). splits: none added.
+
+## PF4578 as built (2026-12-17, area-draft-shell-1): a shelled block's sides drafted past its inner walls
+- Case: the pin's #32349 test `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down`, ported as
+  `scx-offset draft_shelled_walls`: a 60 x 40 x 25 block (scales 0.01, 1, 1000; at the origin and at
+  (100000, -200000, 50000)) shelled to walls 3 with its top open, the four sides drafted about the bottom so they reach
+  `w` short of the inner walls at the top (`w` 0, -0.0001, -0.01, -3). Main refused all twenty (`w` 0: BreaksThrough;
+  past: `NoUvBox` on the closed-off top). The pin builds all twenty (probed at 8bab5bcad1: 10 faces, 20 edges, 12
+  vertices, the closed form to 1e-9, 1e-8 moved far); scx now builds all twenty to the same bounds, 10 faces, Solid.
+- Pin route: `OffsetFacesExecutive::move_draft_onto` drafts; where that refuses and `closed_pockets` finds a plain
+  pocket opening on a plane face beside a drafted face (`pocket_from`, `is_wall`, `clear_above`), it drafts again with
+  the pocket filled (`defeature_and_rebuild` ExtendSurface), then cuts the floor loop's prism (`prism`) back out
+  (`draft_without_pockets`, `fill_draft_cut`); a failure keeps the first refusal.
+- scx: `scx_offset::pockets` (the pin's functions, one each) and `draft::pocketed` around `drafted`: the fill is
+  `scx_local::passes::deleted` (delete_once, the pin's ExtendSurface rebuild), the prism the floor's edge curves read
+  by `scx_planar::regions_in_frame` and extruded by `scx_make::extrude_joined`, the cut `scx_boolean::boolean`.
+- Cost (instructions:u, op only, one core; scx test build opt with debug assertions off, pin probe release; scale 1 at
+  the origin): `w` 0 scx 14.5M (first try refused + pocket route) vs pin 1168M; `w` -3 scx 9.3M vs pin 613M; `w` 0.5
+  (built by the plain draft, no pocket route) scx 2.1M vs pin 547M. Main refused `w` 0 and -3; its refusal cost was not
+  measured.
+- tests: `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down` (the pin's 20 rows, closed-form volume, Solid,
+  10 faces, owes PinRetry); `a_shelled_blocks_sides_drafted_short_of_its_walls_keep_their_tops` (`w` 0.5: the plain
+  draft, 11 faces, no retry, the pin's 13566.333333333).
+- sampled: none. retries: `scx-offset/src/draft.rs` `pocketed`: the pin's own retry (`move_draft_onto`, #32349), the
+  draft made again with the pockets filled after the first draft refuses (any error but Stopped), owing
+  `Owed::PinRetry`; RD row to be assigned. slow-downs: every draft with a drafted face beside a plane face now walks
+  that face's neighbours for plain pockets (`closed_pockets`: topology and face boxes, no geometry), not measured on main;
+  a refused draft with a pocket pays the pocket route after its refusal. pin-shape: the pin's retry kept (the alternative,
+  choosing the pocket route up front from whether a drafted surface reaches the pocket's mouth, would skip the failing
+  first draft); the pin's two volume checks of the cut are not ported (ops do not check their own results); cylinder
+  walls only as analytic cylinders (the pin's `holes::cylinder_of` also reads NURBS); the prism's faces carry the
+  Boolean's operand lineage, not the old walls' (as the pin's). forgone: none built. splits: none added.
