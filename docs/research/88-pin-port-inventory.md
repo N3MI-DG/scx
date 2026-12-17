@@ -135151,3 +135151,45 @@ Full check stayed undecided, FacesCross AtAllowance on (3, 9) with the bound the
   period below a domain's start (0.35 above its end) is now at its own u, not a period on (was
   asserted inside `[start, start + period)`), plus domains a rounding past the foot on either side.
 - sampled: none. retries: none.
+
+## PF5141 as built (12-17, area-csk-flip-4): a point made within a tangent point's spread is that point
+
+The coordinator's 12-17 ruling (route trade-offs): the pin has no route here (its producer
+Intersect fails at eps > 0), so the producer is fixed under the sub-resolution rule. A column
+standing on the plane tangent to a large cylinder's side, cut into the cylinder (SolidCraft's
+countersunk hole on a tangent plane, `hole_run_on_clearing`'s `body ∩ column`): the rounding of
+the side leaves a dip `1.7e-13` deep where the column's front rim touches the side, so the wall's
+section with the side runs past the touch by `1.84e-5` either way. One piece of the section ended
+at the touch (`spread_end`, spread `1.84e-5`); the other, with no point at either end, ended at
+points of its own (`edge_end`, PF1124) `1.84e-5` the other way, and the rim's piece between the
+two was an edge inside its own end's record. The next boolean (the countersink less the piece)
+refused it, VerticesWithinCoincidence.
+
+- scx-boolean `faceface::stage`: a seed (a point made at an open end, PF1124) within the zone plus
+  the spread of a tangent point is dropped, and that point takes its spread as its gap before the
+  seeded pass, which then reads those ends as the point. Only where the tangent point is an exact
+  touch (`exact_touch`: a circle whose plane supports the other face, PF4072's `supported_dip`
+  within the operands' own accuracies) and the seed is not at the spread piece's own end (a lens
+  rim another piece ends at too: point_dip's PF3383 cases keep their seed). `Spreading` carries the
+  spread piece's end. The held points' first-pass spreads are carried to the stage's end, so the
+  lenses stay named (`DipLens`). A seeded pass is flagged (`seeded`). No change to
+  `points::vertices_of`'s capture rule (csk-flip-3's consumer route was a dead end).
+- scx-boolean `imprint::Build::vertices`: a point at `a`'s vertex that a `b` vertex joins without
+  moving records the `b` vertex's accuracy where that is past `a`'s vertex's coincidence (PF3617
+  already did so for a moved point). The countersink's pole vertex meets the piece's touch vertex
+  exactly; without this the `b` edges ending there, `1.84e-5` loose, failed the Full check
+  (LooseEdge). Recording narrower `b` accuracies too broke a sweep and a blend test (first CI run).
+- Test: scx-boolean `tests/column_on_tangent_plane.rs`
+  `a_column_on_a_plane_tangent_to_a_large_cylinder_leaves_no_vertex_inside_another` (plain
+  values: the r1000 sector, an r6.2 column 3.346 deep with its seam across the tangent line, the
+  countersink tool): no vertex within another's record plus the zone, both results Full-clean,
+  volumes against the midpoint-rule integral of the column (and the frustum) less the side's
+  depth under the plane (`1e-3`). Main: the piece has 6 vertices, 2 Full findings, and the
+  countersink refuses.
+- SolidCraft's dumped operands (eps 4e-7 and 6.3e-8, hole z -60): the producer builds 4
+  vertices, 5 edges, Full-clean, volume unchanged (403.51066 / 403.51066); `tool0 - piece` builds
+  Full-clean at both, 222.722208 and 222.722249 (the pin's eps-0 figure 222.72). Main refused at
+  4e-7 (VerticesWithinCoincidence) and at 6.3e-8 (UndecidedSpan) on this squeezed replay.
+- Cost: the producer Intersect, op only (dev profile, instructions:u, one core), dumped operands
+  eps 4e-7: main 135.3M, branch 120.7M; eps 6.3e-8: main 135.7M, branch 120.9M (no edge-end
+  points, one pass's spreads re-read). The pin's producer fails here, so no pin figure.

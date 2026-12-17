@@ -16,6 +16,7 @@ mod boxes_a_hair_apart;
 mod carried_sides;
 mod cavity_pieces;
 mod close_balls;
+mod column_on_tangent_plane;
 mod cone_apex_hole;
 mod cone_beside_hole;
 mod cone_copies;
