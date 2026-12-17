@@ -24,7 +24,7 @@ use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Finding, Scope, Undecided};
+use scx_check::Scope;
 use scx_make::{Span, extrude_joined};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -321,43 +321,39 @@ fn crossed_ellipses_round_at_9_9() {
 /// stand up to 1.5e-5 off the wall. Each rail records what it is in both modes (row
 /// PF5260): its edge's stand-off past the zone certified, its pcurve's gap enclosed (Prove)
 /// or read at the stations with the pin's gain on a sampled gap (Sample), so no
-/// `PcurveOffEdge` or `EdgeOffFace`. Not yet Full-clean in either mode: the bottom face's
-/// rails at a tip, of radius 0.01 there, read `TrimShape` and `CurveShape` (row PF5247), and
-/// pairs of faces are left undecided `SsiRefused` (row PF5248); those stay as they were.
+/// `PcurveOffEdge` or `EdgeOffFace`. Full clean in both modes (row PF5247): the bottom
+/// face's rails at each tip `(0, +-30.01)`, `(+-30.01, 0)` are the walls' inner parallel
+/// curves at 9.99, of radius `10 - 9.99 = 0.01` there, and read it within a tenth (Sample
+/// 9.96e-3, Prove 1.0e-2). Before row PF5247 the sampled net's span ends took their
+/// derivative by a difference whose step spanned the rail's turn at a tip, the rail bent to
+/// a radius of 3.8e-4 there and the check found `TrimShape` and `CurveShape`, and face
+/// pairs were left undecided `SsiRefused` (row PF5248).
 #[test]
 fn crossed_ellipses_round_at_9_99() {
+    let least_true = SEMI_X * SEMI_X / SEMI_Y - 9.99;
+    let tips = [
+        Point2::new(0.0, -SEMI_Y + 9.99),
+        Point2::new(0.0, SEMI_Y - 9.99),
+        Point2::new(-SEMI_Y + 9.99, 0.0),
+        Point2::new(SEMI_Y - 9.99, 0.0),
+    ];
     for joined in [true, false] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let b = rounds_in(9.99, joined, proofs, false);
             let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
             let at = format!("{proofs:?}, joined {joined}: {report:?}");
-            only_tip_shapes_left(&report, &at);
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{at}"
+            );
+            for tip in tips {
+                let least = floor_radius_near(&b, tip, 0.05).unwrap();
+                assert!(
+                    least >= 0.9 * least_true && least.is_finite(),
+                    "{proofs:?}, joined {joined}, tip {tip:?}: least radius {least}, true {least_true}"
+                );
+            }
         }
-    }
-}
-
-/// The Full check's findings left on a round a hundredth under a wall's tightest radius:
-/// only the bottom face's rails at a tip (`TrimShape`, `CurveShape`, row PF5247) and face
-/// pairs left undecided (`SsiRefused`, row PF5248); no rail off its face or its pcurve (row
-/// PF5260). The tip findings are right about the rail as built: run on a centre-curve spine,
-/// it reads a radius of 3.8e-4 at the tip, under the check's 5.3e-4, where the true rail's is
-/// 0.01 (the pin's rail reads 1.04e-2 and its check passes); the same tip on the edge's own
-/// spine passes (`one_ellipse_round_at_9_99_follows_its_tip_radius`).
-fn only_tip_shapes_left(report: &scx_check::Findings, at: &str) {
-    for f in &report.list {
-        assert!(
-            matches!(f, Finding::TrimShape { .. } | Finding::CurveShape { .. }),
-            "{at}"
-        );
-    }
-    for u in &report.undecided {
-        assert!(
-            matches!(
-                u,
-                Undecided::SsiRefused { .. } | Undecided::CurveShape { .. }
-            ),
-            "{at}"
-        );
     }
 }
 
@@ -733,18 +729,19 @@ fn floor_radius_near(b: &Brep, tip: Point2, near: f64) -> Option<f64> {
 
 /// A hundredth under the walls' tightest radius the turned lobe's bottom loop rounds under
 /// Sample to its closed form (rows PF5260, PF5247; SolidCraft's `dual_ellipses` M2 at r
-/// 9.99). The round's rail on the floor at `e1`'s tip `(0, -30.01)` (its link mitred at both
-/// ends, run on the centre curve) is `e1`'s inner parallel curve at 9.99, of radius `rho -
-/// 9.99 >= 10 - 9.99 = 0.01`, least at the tip; it reads within a factor 2 of that (6.2e-3 at
-/// its least, at a knot's end; the pin's reads 1.04e-2) and the Full check finds nothing. Before row PF5247 the sampled net's
-/// span ends took their derivative over a step that spanned the rail's turn there, and the
-/// row bent between its knots to a radius of 3.8e-4, which the check found (`TrimShape`,
-/// `CurveShape`). The rail at the wall's other tip `(0, 30.01)`, on the edge's own spine,
-/// reads the same way. The rail at the tip stands 2.6e-5 off the wall, which its edge
-/// records certified (row PF5260; the check found `EdgeOffFace`), and the wall rail's pcurve
-/// gap read at the stations carries the pin's gain (it was left `PcurveOffEdge` undecided).
-/// Left: one face pair undecided (row PF5248). Prove refuses it (`BL16`, a rail leaving its
-/// face early).
+/// 9.99), Full clean. The round's rail on the floor at `e1`'s tip `(0, -30.01)` (its link
+/// mitred at both ends, run on the centre curve) is `e1`'s inner parallel curve at 9.99, of
+/// radius `rho - 9.99 >= 10 - 9.99 = 0.01`, least at the tip; it reads 1.04e-2 at its least
+/// (the pin's 1.04e-2). Before row PF5247 the sampled net's span ends took their derivative
+/// by a difference over `1e-5` of `|t|`, a step that spanned the rail's turn there: the row
+/// bent between its knots to a radius of 3.7e-4, which the check found (`TrimShape`,
+/// `CurveShape`), and a face pair was left undecided (`SsiRefused`, row PF5248). They now
+/// read the station's series, as the pin's do. The rail at the wall's other tip
+/// `(0, 30.01)`, on the edge's own spine, reads the same way. The rail at the tip stands
+/// 2.6e-5 off the wall, which its edge records certified (row PF5260; the check found
+/// `EdgeOffFace`), and the wall rail's pcurve gap read at the stations carries the pin's
+/// gain (it was left `PcurveOffEdge` undecided). Prove refuses it (`BL16`, a rail leaving
+/// its face early).
 #[test]
 fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
     let body = turned_lobe();
@@ -763,16 +760,16 @@ fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
         "{got}, not {want} within {reach}"
     );
     let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-    assert!(report.list.is_empty(), "{report:?}");
-    for u in &report.undecided {
-        assert!(matches!(u, Undecided::SsiRefused { .. }), "{report:?}");
-    }
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{report:?}"
+    );
     let (r, truth) = (9.99, SEMI_Y - 9.99);
     let least_true = SEMI_X * SEMI_X / SEMI_Y - r;
     for y in [-truth, truth] {
         let least = floor_radius_near(&b, Point2::new(0.0, y), 0.05).unwrap();
         assert!(
-            least >= 0.5 * least_true && least.is_finite(),
+            least >= 0.9 * least_true && least.is_finite(),
             "tip (0, {y}): least radius {least}, true {least_true}"
         );
     }
@@ -787,9 +784,9 @@ fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
 /// inner parallel region at `d(z)`, of area `pi a b - P d + pi d²` (Steiner, while `d` is
 /// under the least radius 10), so the round removes `P r² (1 - pi/4) - pi r³ (5/3 - pi/2)`
 /// from the prism, `P` the ellipse's perimeter. The turned lobe's and the crossed ellipses'
-/// tip rails run on a centre-curve spine instead, and read 3.8e-4 at the tip though within
-/// 2.2e-7 of the true rail in position: their fit's kink, not the geometry, is what the check
-/// finds there (PF5247).
+/// tip rails run on a centre-curve spine instead; before row PF5247 they read 3.8e-4 at the
+/// tip though within 2.2e-7 of the true rail in position, a kink of their fit that the check
+/// found, and now read the true radius as this one does.
 #[test]
 fn one_ellipse_round_at_9_99_follows_its_tip_radius() {
     let (a, b, h, r) = (SEMI_X, SEMI_Y, HEIGHT_B, 9.99);

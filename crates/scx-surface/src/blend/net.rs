@@ -1935,11 +1935,6 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
     })
 }
 
-/// Whether some foot of `lines` stands on a knot line.
-fn on_a_line(lines: Lines) -> bool {
-    lines.iter().flatten().any(Option::is_some)
-}
-
 /// The station's system at the feet `x` (on `lines`, read on their sides) and `t`, the spine
 /// read from `approach`, as a box test's answer at the point: the root the point itself and
 /// the Jacobian there. The series about it is the series Newton's root reads (the pin's
