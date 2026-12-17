@@ -1015,9 +1015,10 @@ mod tests {
             "the loop's, the crease's two, the ring's 13 and the crossing"
         );
         assert_eq!(s.creases.len(), 1, "{:?}", s.creases);
+        // the crease keeps its order: its end inside the cap became the crossing
         let crease = s.creases[0];
-        assert_eq!(crease[0], outside);
-        let m = crease[1];
+        assert_eq!(crease[1], outside);
+        let m = crease[0];
         let q = s.uv[m as usize];
         assert!(
             (q.x - 0.25).abs() < 1e-12 && (q.y - 0.985).abs() < 1e-12,
