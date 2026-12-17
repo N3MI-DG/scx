@@ -281,3 +281,57 @@ fn bad_requests_are_refused() {
         )))
     ));
 }
+
+/// The pin's `closest_points_of_a_large_circle_and_a_large_sheet_are_the_closest` (#30901): the
+/// circle of radius `r` about the z axis and a square sheet in the plane x = -r - 1, centred
+/// on (-r - 1, 0, 0), sides `2 half`. The circle's point (-r, 0, 0) is 1 in front of the
+/// sheet's middle and every other circle point is farther from the plane, so the distance is 1
+/// for every `r` and `half`, from (-r, 0, 0) to (-r - 1, 0, 0): a 10 m circle against a 40 m
+/// sheet once gave the sheet's far edge, 12.37 m away. The sheet is the far x face of a block
+/// 1 thick behind it (only that face is a member).
+#[test]
+fn a_large_circle_and_a_large_sheet_come_nearest_where_the_circle_meets_the_sheets_middle() {
+    for (r, half) in [
+        (10_000.0, 100.0),
+        (10_000.0, 16_010.0),
+        (10_000.0, 17_000.0),
+        (10_000.0, 18_000.0),
+        (10_000.0, 20_010.0),
+        (8_000.0, 20_010.0),
+        (100_000.0, 200_010.0),
+    ] {
+        let m = block(
+            &at(pt(-r - 2.0, -half, -half)),
+            [mm(1.0), mm(2.0 * half), mm(2.0 * half)],
+            &Document::default(),
+        )
+        .unwrap();
+        // sides: y = 0, x = size x, y = size y, x = 0: the sheet is the x = -r - 1 face
+        let sheet = [m.faces.sides[1]];
+        let circle = Circle::new(at(pt(0.0, 0.0, 0.0)), mm(r), Sense::Forward).unwrap();
+        let over = Extent1d::new(0.0, std::f64::consts::TAU).unwrap();
+        // the aim is 1e-6: at 1e5 an f64 step is 1.5e-11 and the bracket cannot narrow to 1e-10
+        let c = curve_contact(
+            &Curve::Circle(circle),
+            over,
+            &m.body,
+            &sheet,
+            &[],
+            Aim::Width(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let note = format!("r {r}, half side {half}: {c:?}");
+        assert!(
+            c.gap.lower() <= 1.0 + 1e-9 && 1.0 - 1e-9 <= c.gap.upper(),
+            "{note}"
+        );
+        let w = c.witness.expect("a witness");
+        assert!(w.on_curve.distance(pt(-r, 0.0, 0.0)) <= 1e-6, "{note}");
+        assert!(
+            w.on_body.point.distance(pt(-r - 1.0, 0.0, 0.0)) <= 1e-6,
+            "{note}"
+        );
+    }
+}
