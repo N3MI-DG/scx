@@ -225,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
 - [`curved-end-cap-own-face`](#curved-end-cap-own-face): a blend's end cap on a curved end face is a face of its own on the same surface.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
+- [`extrude-curved-wall-numbering-follows-rounding`](#extrude-curved-wall-numbering-follows-rounding): the pin numbers an extrusion of a profile with arcs or circles by rounding residue in its stitch, so equal holes and the two ends of one slot come out numbered differently.
 - [`zero-offset-refused`](#zero-offset-refused): an offset of zero is an error in solidcore and does nothing in scx.
 - [`resolution-sized-features`](#resolution-sized-features): what happens below the resolution `c`.
 - [`touch-measured-by-gap-or-radius`](#touch-measured-by-gap-or-radius): when two spheres touch.
@@ -2191,6 +2192,21 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 ## Differences by choice
 
 Neither answer is wrong, or the two were not asked the same thing.
+
+### `extrude-curved-wall-numbering-follows-rounding`
+
+**The pin numbers the faces, edges and vertices of a solid extrusion of a profile with arcs or circles by rounding residue in its stitch. The order and the arc rims' direction change with where a curve lies, not with the profile's shape.** No answer here is wrong: an order is not a correctness matter. It is filed as a difference because scx cannot follow it.
+
+- Input: profiles extruded 0 to 30 along z: an r10 disc with two r2 circle holes at (-4, 0) and (4, 0); a slot (two half turns); the D shape (a line and a half circle); the arc triangle; a rectangle with a concave half-turn notch.
+- Truth: the two circle holes are mirror images, and so are the slot's two ends, so a numbering built from the profile alone treats each pair alike.
+- solidcore (pin 45f4a1dfd5): `create_linear_sweep` makes each wall, cap and edge on its own and stitches them (`stitch_faces_exact_sweep`). Of two coincident edges, `select_topology_to_keep` keeps the one whose curve lies closer to the other edge's faces. It is always passed the stitch tolerance as the gap (1e-5), more than a third of the edges' tolerances, so it never reaches its fewer-knots test.
+  - Two lines are both exactly 0 apart from the other's faces, and the first is kept.
+  - An arc or circle is 1e-16 to 1e-14 apart, rounding residue: 7.44e-15 against 8.88e-15 on a hole's top rim, or 0 against 7.1e-15 on the D shape's straight top rim, from `cos(pi)`. Over 20 profiles, 115 of 259 choices were decided this way.
+  - The kept curve gives the rim its direction. The kept edge of the glue that closes the shell picks the face the region split starts from, and so the record's face order.
+  - The disc's two equal holes keep different top rims, the cap's on one and the wall's on the other. So do the slot's two half turns.
+- scx: its arcs and circles are exact and leave no residue to compare. A solid extrusion keeps PF4826's order: depth first from the top cap, arc rims counter-clockwise. That is the pin's order wherever the closing glue keeps the top cap's rim, which covers every line profile and the slot, fillet, circle-hole and slot-hole profiles probed. Recorded as row PF4873 (X).
+- Evidence: research 88, "PF4847 findings". An instrumented copy of the pin's stitch reproduces the pin probe's order on all 20 profiles.
+- Seen: pin 45f4a1dfd5.
 
 ### `loft-land-on-conic-misses-foot`
 

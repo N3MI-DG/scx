@@ -134660,6 +134660,54 @@ every later round on the body was refused.
 retries: none. slow-downs: none (the check is cheaper on both cases). sampled: none (the trim readings stay under
 `Owed::TrimShape`, as before). solidcore bugs: none. pin-shape: none. forgone: none.
 
+## PF4847 findings (12-16, area-extrude-arcs-1): the pin's arc-wall order follows rounding residue
+
+PF4826 left arc and circle profiles unmatched and gave the cause as "the stitch keeps the curve with fewer knots". A
+copy of the pin's solidcore with traces at the glues, shell merges, region splits and keep choices, run under
+`solidcore_ops::sweep::extrude` with the pin's fix set, reproduces the pin probe's record order exactly on 20 profiles
+(lines, slots, fillets, circles, annuli, D and slot holes, the D shape, the arc triangle, concave notches). It shows how
+the order arises, and that the knot count plays no part:
+
+- `create_linear_sweep` makes each wall (in curve order), then the bottom and top caps, each in its own shell with its
+  own edges and vertices.
+- The vertex glue takes the vertices in order of their projection onto (1, 1, 1) and merges the shells of the vertices
+  it glues, the kept vertex's shell taking the other's face uses at its end. The face-use list this leaves depends on
+  the profile's geometry.
+- The edge glue then runs vertex by vertex. Each glue asks `select_topology_to_keep` with `dist_between` set to the
+  stitch tolerance (1e-5). That is always more than a third of the two edge tolerances (2e-5 / 3), so every pair is
+  decided by the larger drop distance of each curve to the other edge's faces. The fewer-knots test is never reached.
+- For two lines both distances are exactly 0, and the first edge is kept: that is why PF4826's rule matches every line
+  profile. For an arc or a circle the two distances are rounding residue, 1e-16 to 1e-14 (for example 7.44e-15 against
+  8.88e-15 for a circle hole's top rim, or 0 against 7.1e-15 for the D shape's straight top rim, from `cos(pi)`). Of the
+  259 keep choices over the 20 profiles, 115 were decided by such residue.
+- The glue that closes the shell splits the region, starting from the kept edge's face use. When that use is on the empty
+  side, the record's face order is the depth-first walk from it (PF4826's walk, which starts at the top cap only when
+  the top cap's rim is the one kept). When it is on the material side, the face order is the face-use list order from the
+  vertex glue (the annulus: outer wall, hole wall, bottom, top).
+- The kept curve also gives each rim its direction: the cap's copy of the profile curve runs along the loop, the wall's
+  iso curve runs the other way at the top.
+
+So the residue decides both the face order and the arc rims' direction. Two equal r2 circle holes in one disc keep
+different top rims, and so do the two half turns of one slot. scx's arcs and circles are exact, with no such residue to
+compare, so no rule built from the profile alone can match the pin on every arc profile. PF4826's order (depth first from
+the top cap, arc rims counter-clockwise) is kept. It matches the pin wherever the closing glue keeps the top cap's rim:
+every line profile, and the slot, fillet, circle-hole and slot-hole cases listed under PF4826.
+
+Not built (decided against, 12-16): a replay of the deterministic part (vertex order and glue, shell merges, glue order,
+the split's side, the walk) with a fixed keep rule for curved pairs. It would still differ from the pin wherever the
+residue picks the other edge. PF4847 closes as not portable; the difference is row PF4873 (X) and
+`bug:extrude-curved-wall-numbering-follows-rounding` in docs/12.
+
+Evidence: the trace patch, probe, per-profile traces and comparison scripts are kept with the coordinator's notes for
+this row; the probe's order equals the pin probe's (`kernel::extrude`) on all 20 profiles.
+
+## PF5125 (12-17, area-extrude-arc-order-1): not built, same cause as PF4847
+
+PF5125 asked to extend `scx_make::extrude::pin_order` to arc- and circle-only profiles. That is the PF4847 ask again:
+the pin orders those walls by the 1e-15 drop-distance residue in its stitch keep choice (section above), and Brett
+confirmed D28 (A) on 12-16: scx keeps PF4826s deterministic order, the pins behaviour stays docs/12
+`extrude-curved-wall-numbering-follows-rounding`, row PF4873 (X). At pin 0c0da31e54 the as-drawn dump is identical to
+the one PF4847 traced (PF4826 slice 4), so the finding holds at the current pin. No code change; no tests change.
 ## PF4826 as built (12-16, area-extrude-order-1): extrusions in the pin's order
 
 The follow-up PF4812 left: a solid extrusion (`extrude`, `extrude_joined`, `extrude_arcs_joined`, `extrude_drawn`,
