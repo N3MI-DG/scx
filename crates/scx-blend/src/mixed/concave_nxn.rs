@@ -2906,6 +2906,7 @@ mod tests {
             edge: EdgeId::from_raw(0),
             surface,
             exact: None,
+            ball: None,
             proof: None,
             sampled: None,
             rails: [rail(0, o0, 0.0), rail(1, o1, 1.0)],

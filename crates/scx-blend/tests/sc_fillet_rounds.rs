@@ -302,3 +302,68 @@ fn three_rounds_at_one_box_corner_have_the_analytic_volume() {
     }
     assert_eq!((cylinders, spheres), (3, 1));
 }
+
+/// PF5402 probe.
+fn nut(flats: &[[f64; 4]]) -> scx_brep::Brep {
+    let mut b = cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 20.0);
+    for &[x0, y0, x1, y1] in flats {
+        b = crate::sc::common(&b, &crate::sc::block([x0, y0, 0.0], [x1 - x0, y1 - y0, 20.0]));
+    }
+    let torus = crate::sc::with_cx(|cx| {
+        scx_make::torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            crate::sc::mm(10.0),
+            crate::sc::mm(5.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    cut(&b, &torus)
+}
+
+#[test]
+fn pf5402_probe() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    for (name, flats) in [
+        ("oneflat", vec![[-11.0, -11.0, 9.0, 11.0]]),
+        ("fourflat", vec![[-9.0, -9.0, 9.0, 9.0]]),
+    ] {
+        let b = nut(&flats);
+        eprintln!("{name}: body V {} faces {}", vol(&b), b.faces().count());
+        let h = core::f64::consts::FRAC_1_SQRT_2 * 10.0;
+        let picks = edges_at(&b, &[[9.0, 0.0, 24f64.sqrt()], [h, h, 5.0]]);
+        let edges = chain(&b, &picks);
+        for r in [0.5, 1.0, 1.5] {
+            for proofs in [scx_brep::op::Proofs::Prove, scx_brep::op::Proofs::Sample] {
+                let doc = scx_brep::Document::default();
+                let mut settings = Settings::new();
+                settings.proofs = proofs;
+                let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = scx_blend::BlendAsk {
+                    edges: edges.clone(),
+                    size: scx_blend::Size::Radius(crate::sc::mm(r)),
+                    section: scx_surface::blend::Section::Circle,
+                };
+                match scx_blend::blend(&b, &[ask], &mut cx) {
+                    Ok(d) => {
+                        let out = d.done.body;
+                        let rep = crate::sc::with_cx(|cx| {
+                            scx_check::check(&out, cx, scx_check::Scope::Full).unwrap()
+                        });
+                        eprintln!(
+                            "{name} r{r} {proofs:?}: V {:.6} faces {} edges {} clean {} {:?}",
+                            vol(&out),
+                            out.faces().count(),
+                            edges.len(),
+                            rep.is_clean(),
+                            if rep.is_clean() { String::new() } else { format!("{rep:?}").chars().take(1500).collect() }
+                        );
+                    }
+                    Err(e) => eprintln!("{name} r{r} {proofs:?}: refused {e:?}"),
+                }
+            }
+        }
+    }
+}

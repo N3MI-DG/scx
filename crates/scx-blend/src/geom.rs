@@ -137,6 +137,9 @@ pub struct BlendFace {
     pub(crate) edge: EdgeId,
     pub(crate) surface: Surface,
     pub(crate) exact: Option<ExactRound>,
+    /// The ball's radius where the face is a circle-section round of one constant radius
+    /// ([`crate::turn::circle_of`]), its surface exact or a net (row `PF5402`).
+    pub(crate) ball: Option<f64>,
     pub(crate) proof: Option<NetProof>,
     /// What the rails' bounds owe where they are sampled, not certified
     /// ([`BlendFace::sampled`]).
@@ -4509,6 +4512,7 @@ impl Ctx<'_> {
             edge: self.edge(),
             surface,
             exact: Some(round),
+            ball: crate::turn::circle_of(self.blend),
             proof: None,
             sampled: None,
             rails,
@@ -4629,6 +4633,7 @@ impl Ctx<'_> {
             edge: e,
             surface,
             exact: Some(round),
+            ball: crate::turn::circle_of(self.blend),
             proof: None,
             sampled: None,
             rails,
@@ -7617,6 +7622,7 @@ impl Ctx<'_> {
             edge: e,
             surface,
             exact: None,
+            ball: crate::turn::circle_of(self.blend),
             proof: Some(proof),
             sampled,
             rails,
