@@ -5,7 +5,7 @@
 //! For `r` past 5 the band on the top face (y from `40 - r` to 40) runs over the hole's apex
 //! or the pocket's back wall, so the crease trim cuts the band by the hole's walls. scx
 //! refused some radii ("NURBS geometry is not intersected yet (after a foot)") and built
-//! others; the pin builds every one.
+//! others; the pin builds every one but 5.2 (the pocket: but 5.05 to 5.2).
 //!
 //! The volume: the block less the hole, less the G2 section `(1 - pi/4) r²` along the 30,
 //! plus what the section would take off over the hole: `∫ w(y) d(y) dy` for `y` from `40 - r`
@@ -14,6 +14,15 @@
 //! `y = 35`; the G2 section leaves the face with order-3 contact, so it is small. Each case
 //! is also checked against the pin's volume (solidcore at the pin, `blend` with
 //! `Blend::Curvature`, `volume(1e-12)`), which lies within that bracket.
+//!
+//! Under `Proofs::Sample` (SolidCraft's default, "Certify geometry" off) the round's section
+//! net is the sampled fit, which bulges past the top plane by up to 7e-7 over its first
+//! 0.07 mm from the tangent foot and past the back plane near its far end. Stage 2's window
+//! cut the net's piece on the end face x = 0 at both ends, and the piece, open at both, was
+//! refused (`LooseSpan`, reported "after a foot") at 5.3, 5.65, 5.95, 6.25, 6.75 and 7 (5.65
+//! and 5.95 built at gate 964, before the extrusion's faces were numbered in the pin's order,
+//! PF4826, which changed the fit). Each open end is now carried to the merged point beyond it
+//! on the face's straight edge, as one open end was.
 
 #![allow(
     clippy::unwrap_used,
@@ -24,10 +33,20 @@
 
 use core::f64::consts::FRAC_PI_4;
 
-use crate::sc::b3::{
-    blend, edges_at, extrude_on, faces, full_clean, g2_ask, p3, plane_xy, polygon, vol,
-};
-use scx_brep::Brep;
+use crate::sc::b3::{edges_at, extrude_on, faces, full_clean, g2_ask, p3, plane_xy, polygon, vol};
+use scx_blend::BlendOptions;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+
+/// A context under `proofs`.
+fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
 
 /// The block with `hole` through it.
 fn holed(hole: &[[f64; 2]]) -> Brep {
@@ -43,14 +62,18 @@ fn holed(hole: &[[f64; 2]]) -> Brep {
 const TRIANGLE: [[f64; 2]; 3] = [[9.0, 5.0], [21.0, 5.0], [15.0, 35.0]];
 const POCKET: [[f64; 2]; 4] = [[10.0, 10.0], [20.0, 10.0], [20.0, 35.0], [10.0, 35.0]];
 
-/// The top back edge rounded G2 of setback `r`: it builds, one face more, and its volume is
-/// `pin` and within the closed-form bracket (`hole_area`: the hole's area at `y > 40 - r`,
-/// which bounds the term over the hole with the band's depth there), and Full clean.
-fn check(hole: &[[f64; 2]], hole_area: f64, r: f64, pin: f64) {
+/// The top back edge rounded G2 of setback `r` under `proofs`: it builds, one face more, and
+/// its volume is within the closed-form bracket (`hole_area`: the hole's area at
+/// `y > 40 - r`, which bounds the term over the hole with the band's depth there) and is
+/// `pin`'s where the pin builds, and Full clean.
+fn check(hole: &[[f64; 2]], hole_area: f64, r: f64, pin: Option<f64>, proofs: Proofs) {
     let body = holed(hole);
     let base = vol(&body);
-    let out = blend(&body, &[g2_ask(edges_at(&body, &[p3(2.0, 40.0, 10.0)]), r)])
-        .unwrap_or_else(|e| panic!("r {r}: {e}"));
+    let ask = g2_ask(edges_at(&body, &[p3(2.0, 40.0, 10.0)]), r);
+    let out = with_proofs(proofs, |cx| {
+        scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+    })
+    .map_or_else(|e| panic!("r {r} {proofs:?}: {e}"), |m| m.done.body);
     full_clean(&out, &format!("r {r}"));
     assert_eq!(faces(&out), faces(&body) + 1, "r {r}");
     let v = vol(&out);
@@ -64,7 +87,9 @@ fn check(hole: &[[f64; 2]], hole_area: f64, r: f64, pin: f64) {
         "r {r}: {v} outside [{plain}, {}]",
         plain + over
     );
-    assert!((v - pin).abs() < 1e-6, "r {r}: {v} against the pin's {pin}");
+    if let Some(pin) = pin {
+        assert!((v - pin).abs() < 1e-6, "r {r}: {v} against the pin's {pin}");
+    }
 }
 
 /// The triangle's area at `y > 40 - r`: the apex triangle of height `r - 5`.
@@ -88,7 +113,7 @@ fn g2_band_over_a_triangular_hole_builds_at_every_radius() {
         (6.5, 9_927.996_185_141_4),
         (7.0, 9_884.551_319_553_3),
     ] {
-        check(&TRIANGLE, apex(r), r, pin);
+        check(&TRIANGLE, apex(r), r, Some(pin), Proofs::Prove);
     }
 }
 
@@ -105,6 +130,40 @@ fn g2_band_over_a_pocket_builds() {
         (5.8, 9_283.451_376_500_3),
         (6.0, 9_268.302_198_072_1),
     ] {
-        check(&POCKET, 10.0 * (r - 5.0), r, pin);
+        check(&POCKET, 10.0 * (r - 5.0), r, Some(pin), Proofs::Prove);
+    }
+}
+
+/// The triangular hole under `Proofs::Sample`, at the radii SolidCraft refused (gate 1027) and
+/// 5.2, which the pin refuses (`NotSolidBecause(PointersInvalid)`): the bracket alone there.
+#[test]
+fn g2_band_over_a_triangular_hole_builds_sampled() {
+    for (r, pin) in [
+        (5.2, None),
+        (5.3, Some(10_019.155_032_858_6)),
+        (5.65, Some(9_994.481_233_834_9)),
+        (5.95, Some(9_972.077_135_331_1)),
+        (6.25, Some(9_948.515_075_273_2)),
+        (6.75, Some(9_906.674_624_308_6)),
+        (7.0, Some(9_884.551_319_553_3)),
+    ] {
+        check(&TRIANGLE, apex(r), r, pin, Proofs::Sample);
+    }
+}
+
+/// The pocket under `Proofs::Sample`, at the same radii and 5.1, which the pin refuses ("a
+/// body edge moved onto a blend's crease leaves geometry the trim does not take off").
+#[test]
+fn g2_band_over_a_pocket_builds_sampled() {
+    for (r, pin) in [
+        (5.1, None),
+        (5.3, Some(9_319.155_315_011_2)),
+        (5.65, Some(9_294.492_058_287_1)),
+        (5.95, Some(9_272.134_812_420_0)),
+        (6.25, Some(9_248.694_485_984_2)),
+        (6.75, Some(9_207.326_547_006_8)),
+        (7.0, Some(9_185.604_997_661_5)),
+    ] {
+        check(&POCKET, 10.0 * (r - 5.0), r, pin, Proofs::Sample);
     }
 }
