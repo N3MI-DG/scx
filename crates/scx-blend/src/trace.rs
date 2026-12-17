@@ -29,7 +29,7 @@ use scx_surface::Definition;
 use scx_surface::blend::{
     Blend, BlendError, EndTurn, ExactRound, FeetNear, JointEnd, Law, Measure, NetJoint, RailError,
     RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize, Spine, Station, StationError,
-    Support, TangentClose, rail_curve_closed,
+    Support, TangentClose, ValleyLune, rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -3596,6 +3596,11 @@ struct Leg {
     /// Whether a span past the edge's end was read as holding no exit, its end station not
     /// proved ([`Tracer::exit_past_end`]).
     exit_past_end: bool,
+    /// Row PF5338: the sampled joins at a valley's change-over whose step passes the
+    /// tolerance, each its joint's index in `joints` and its parameter: the round there is
+    /// the ball's lune ([`ValleyLune`]), so the leg's net ends at the station and the far
+    /// piece's starts there.
+    valleys: Vec<(usize, f64)>,
 }
 
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
@@ -6763,35 +6768,38 @@ fn march_run<R: Reach>(
                 }
                 None => None,
             };
-            match start {
-                Some((d, (k, close))) => {
-                    let ended = Leg {
-                        spans: Vec::new(),
-                        exits: [None, None],
-                        reached: close.t()[1],
-                        out: false,
-                        joints: Vec::new(),
-                        close: Some(close),
-                        stall: None,
-                        exit_past_end: false,
-                    };
-                    let i = usize::from(d < 0.0);
-                    let (limit, join, plain) = (
-                        lims.get(i).copied().unwrap_or(tm),
-                        joins.get(i).copied().flatten(),
-                        plain.get(i).copied().unwrap_or(false),
-                    );
-                    let away = tracer.march(&k, -d, limit, join, plain, budget, stop)?;
-                    if d > 0.0 {
-                        (ended, away)
-                    } else {
-                        (away, ended)
-                    }
+            if let Some((d, (k, close))) = start {
+                let ended = Leg {
+                    spans: Vec::new(),
+                    exits: [None, None],
+                    reached: close.t()[1],
+                    out: false,
+                    joints: Vec::new(),
+                    close: Some(close),
+                    stall: None,
+                    exit_past_end: false,
+                    valleys: Vec::new(),
+                };
+                let i = usize::from(d < 0.0);
+                let (limit, join, plain) = (
+                    lims.get(i).copied().unwrap_or(tm),
+                    joins.get(i).copied().flatten(),
+                    plain.get(i).copied().unwrap_or(false),
+                );
+                let away = tracer.march(&k, -d, limit, join, plain, budget, stop)?;
+                if d > 0.0 {
+                    (ended, away)
+                } else {
+                    (away, ended)
                 }
-                None => (
-                    tracer.march(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?,
-                    tracer.march(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?,
-                ),
+            } else {
+                // row PF5338: both legs are traced before either's lunes are refused, so
+                // a refusal of a leg past them (such as a stall, row PF5363) is reported
+                let fwd = tracer.march_leg(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?;
+                let bwd =
+                    tracer.march_leg(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?;
+                tracer.no_valleys(&[&fwd, &bwd])?;
+                (fwd, bwd)
             }
         }
         (None, None) => return Err(TraceError::Stopped),
@@ -8983,6 +8991,7 @@ impl<'a> Tracer<'a> {
         };
         leg.spans.truncate(spans);
         leg.joints.truncate(joints);
+        leg.valleys.retain(|&(j, _)| j < joints);
         leg.reached = t_end;
         leg.close = Some(close);
         Ok(Ok(leg))
@@ -9328,6 +9337,42 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
+        let leg = self.march_leg(k0, dir, limit, join, plain, budget, stop)?;
+        self.no_valleys(&[&leg])?;
+        Ok(leg)
+    }
+
+    /// Row PF5338: `Err` where `legs` went on past a valley's change-over whose step passes
+    /// the tolerance on the far piece (`Leg::valleys`): the ball's lune between the two
+    /// pieces' rounds is not built yet, so the run is refused, after its legs are traced, as
+    /// the pin's Defect at a valley over the parameters from the least such station to the
+    /// greatest.
+    fn no_valleys(&self, legs: &[&Leg]) -> Result<(), TraceError> {
+        let ts = legs.iter().flat_map(|l| l.valleys.iter().map(|v| v.1));
+        let (lo, hi) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+            (a.min(t), b.max(t))
+        });
+        if lo <= hi {
+            return Err(TraceError::Rail {
+                edge: self.edge,
+                cause: RailError::KnotLine { t: [lo, hi] },
+            });
+        }
+        Ok(())
+    }
+
+    /// [`Tracer::march`]'s leg, its valleys' lunes not yet refused.
+    #[allow(clippy::too_many_arguments)]
+    fn march_leg(
+        &self,
+        k0: &RailKnot,
+        dir: f64,
+        limit: f64,
+        join: Option<VertexId>,
+        plain: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
         let mut here = Tracer {
             blend: self.blend.clone(),
             sides: self.sides.clone(),
@@ -9345,6 +9390,7 @@ impl<'a> Tracer<'a> {
             close: None,
             stall: None,
             exit_past_end: false,
+            valleys: Vec::new(),
         };
         // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
         let mut creeps = false;
@@ -10020,6 +10066,7 @@ impl<'a> Tracer<'a> {
         // tolerance traced to ([`joins_within`]: the envelope by [`valley_gap`], PF1718, and
         // each rail's step across the join, PF5347), else the pin's Defect, typed.
         let (a, b) = (joint.near_knot.near(), joint.far_knot.near());
+        let mut valley = false;
         if a != b {
             let (s, [fa, fb]) = (line.support, [a.feet, b.feet]);
             let (Some(pa), Some(pb), Some(qa), Some(qb)) =
@@ -10029,6 +10076,9 @@ impl<'a> Tracer<'a> {
                     t: [joint.t, joint.t],
                 }));
             };
+            // row PF5338: past the tolerance a valley's change-over is the ball's lune: the
+            // near piece's round ends at the station and the far piece's starts there
+            // (`Leg::valleys`); any other join past it is refused
             if !joins_within(
                 [a.centre, b.centre],
                 [*pa, *pb],
@@ -10036,9 +10086,12 @@ impl<'a> Tracer<'a> {
                 a.offsets[0],
                 self.tol,
             ) {
-                return Err(rail(RailError::KnotLine {
-                    t: [joint.t, joint.t],
-                }));
+                if ValleyLune::of(&joint, self.tol).is_none() {
+                    return Err(rail(RailError::KnotLine {
+                        t: [joint.t, joint.t],
+                    }));
+                }
+                valley = true;
             }
         }
         if joint.t != cur.t() {
@@ -10068,6 +10121,9 @@ impl<'a> Tracer<'a> {
             });
         }
         leg.joints.push(joint.net);
+        if valley {
+            leg.valleys.push((leg.joints.len() - 1, joint.t));
+        }
         leg.reached = joint.t;
         *cur = joint.far_knot;
         Ok(Sampled::Crossed(Box::new(
@@ -12904,6 +12960,7 @@ mod tests {
             close: None,
             stall: None,
             exit_past_end: false,
+            valleys: Vec::new(),
         };
         let refused = || TraceError::Stalled {
             edge: e,

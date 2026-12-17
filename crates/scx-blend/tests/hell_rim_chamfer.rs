@@ -199,6 +199,40 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     }
 }
 
+/// Fillet5's first pick (Brett's hell.sc): E136, the inner-loop edge on ruling D59's F20.
+const E136_PICK: [f64; 3] = [-20.839, -7.843, 13.970];
+
+/// Row PF5338 s3: E136 alone at 6.1 under `Proofs::Sample`. Its march meets the valley at t
+/// 29.4596 (one ball touching both pieces of D59's chamfer, its feet there 0.03415 apart) and
+/// five more at t 16.106 to 15.555 whose feet step 1.3e-5 to 2.8e-5, past the 5e-6 traced to.
+/// Each is a change-over to the ball's lune ([`scx_surface::blend::ValleyLune`]), so each leg
+/// goes on along the far piece instead of refusing at the first; the run, traced to both its
+/// ends, is refused over its lunes, t 15.555 to 29.460, until their faces are built.
+#[test]
+fn e136_goes_on_past_its_valleys_lunes_and_is_refused_over_them() {
+    let b = f20(&before_f20());
+    let ask = BlendAsk {
+        edges: vec![edge_near(&b, E136_PICK)],
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match blend_with(&b, &[ask], &BlendOptions::default(), &mut cx) {
+        Ok(_) => panic!("E136 built"),
+        Err(e) => {
+            let d = format!("{e:?}");
+            assert!(
+                d.contains("KnotLine { t: [15.5554") && d.contains(", 29.45962"),
+                "{e} {d}"
+            );
+        }
+    }
+}
+
 /// Rows PF4311 and PF5308: F21 on ruling D59's F20 under `Proofs::Sample`. The rounds of 130
 /// and 132 run on past their edges' ends toward a limit point of the sections, where the
 /// station at a span's end is not proved: the decision site `ExitPastEnd`'s Sample arm reads
