@@ -1047,6 +1047,53 @@ pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]
     Some(caps)
 }
 
+/// The free caps of the chamfers that end apart at `v` (rows `BL38b`, `PF5184`): the two of a
+/// turn ([`two_caps`]), or at a meeting of three concave chords or chamfers at a saddle vertex
+/// (three concave line edges between planes and three convex ones), each one's own, every two
+/// apart as [`two_caps`]' are and each sweep clear; `None` otherwise. The three caps' corner is
+/// then the mitre's ([`crate::saddle_mitre`]).
+pub(crate) fn apart_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<Vec<Cap>> {
+    let c = plan.corner(v)?;
+    if c.kind() == CornerKind::Turn {
+        return two_caps(body, plan, v).map(Vec::from);
+    }
+    let blended = c.blended();
+    if !(matches!(
+        c.kind(),
+        CornerKind::Meet {
+            bend: Some(Bend::Concave)
+        }
+    ) && blended.len() == 3
+        && c.others().len() == 3
+        && blended.iter().all(|&e| corner::plane_round(body, e)))
+    {
+        return None;
+    }
+    let caps: Vec<Cap> = blended
+        .iter()
+        .map(|&e| {
+            corner::cap_by(
+                body,
+                plan,
+                v,
+                e,
+                corner::Next::InLoop,
+                corner::CapOn::Square,
+            )
+        })
+        .collect::<Option<_>>()?;
+    for (i, a) in caps.iter().enumerate() {
+        for b in caps.iter().skip(i + 1) {
+            if !apart(body, plan, [a.edge, b.edge], &[a.clone(), b.clone()]) {
+                return None;
+            }
+        }
+    }
+    caps.iter()
+        .all(|cap| sweep(body, cap.edge, cap) == Sweep::Clear)
+        .then_some(caps)
+}
+
 /// The face the cap `caps[i]` of two rounds ending apart is built into (rows `PF993`,
 /// `PF1018`): the face across its spoke the other cap does not share, where that spoke runs
 /// along its edge and the face is a plane flush with the cap; for the earlier round's cap

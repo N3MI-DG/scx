@@ -4373,3 +4373,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx already right; built with PF5143).
 - Evidence: scx-blend `sc::b5::knife::a_ball_nearly_as_wide_as_the_round_it_rolls_on_builds_and_at_the_round_is_refused`; research 88, "PF5143 as built (12-17)".
 - Seen: pin 0c0da31e54.
+
+### `chamfers-meeting-at-a-saddle-vertex-not-mitred`
+
+**solidcore refuses three equal concave chamfers that meet at a saddle vertex of three concave and three convex line edges, and builds two of them unmitred, their flat ends pinching to the vertex; scx mitres both on purpose (ruling D58).**
+
+- Input: the union of the boxes `[0,25]x[0,25]x[0,20]`, `[25,50]x[0,25]x[0,40]` and `[25,50]x[25,50]x[0,20]`; at `P = (25, 25, 20)` the concave edges V (`x = y = 25`), Y (`x = 25, z = 20`) and X (`y = 25, z = 20`); any two of them, or all three, chamfered at an equal distance `d` (1, 2, 3).
+- Truth (ruling D58, 12-17): the chamfers mitre. Each chamfer's face runs on past the plane through `P` square to its edge over the part of the empty corner where its own edge's distance back to `P` is the least, up to `M = (25 - d/2, 25 + d/2, 20 + d/2)`, where the three chamfer planes meet. All three: 15 planar faces, `V = 50000 + 35 d^2 + d^3/4` (50035.25, 50142, 50321.75). A pair: the singles' volume plus `d^3/6` (V+Y and V+X `50000 + 22.5 d^2 + d^3/6`, Y+X `50000 + 25 d^2 + d^3/6`), 16 faces, the third edge sharp up to `P`.
+- solidcore (pin 0c0da31e54, bare kernel, every upstream fix on): builds each pair as the two flush-ended prisms, the sum of the singles (V+Y 50022.5 / 50090 / 50202.5, Y+X 50025 / 50100 / 50225, V+X as V+Y at d = 1 / 2 / 3), the corner at `P` left open; refuses all three (`CornerUnsupported`). (The rows' "the pin refuses" pairs was SolidCraft's adapter, as for the round pairs of D56.)
+- scx: builds each, Full clean, at those volumes and counts (before this, the pairs as the pin).
+- Row: PF5183 (pairs), PF5184 (all three).
+- Evidence: research 88, "PF5183 / PF5184 as built (12-17)"; scx-blend `tests/saddle_flush_end.rs` (`chamfer_pairs_mitre`, `chamfer_three_mitre_at_one_point`).
+- Seen: pin 0c0da31e54.

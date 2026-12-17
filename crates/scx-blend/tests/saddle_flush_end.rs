@@ -14,6 +14,11 @@
 //! (the blend's) to the body's 12, and its cap lies on two faces of the body, which it joins:
 //! 13 faces, 31 edges, 20 vertices, as the pin (solidcore at the pin) gives for every case
 //! here. The row's text said 12 faces; the pin and Euler's `V - E + F = 2` both give 13.
+//!
+//! Rows `PF5183`, `PF5184` (ruling D58, beyond the pin, which builds two unmitred and refuses
+//! three; docs/12 `chamfers-meeting-at-a-saddle-vertex-not-mitred`): two or all three
+//! of the concave edges chamfered mitre over the empty corner at `P` (`crate::saddle_mitre`'s
+//! docs; [`chamfer_pairs_mitre`], [`chamfer_three_mitre_at_one_point`]).
 
 #![allow(
     clippy::unwrap_used,
@@ -214,5 +219,91 @@ fn round_singles_end_flush() {
                 );
             }
         }
+    }
+}
+
+/// Blends `edges` by one equal chamfer `d` and checks the closed-form volume `want` and the
+/// Full check; the body.
+fn chamfered(body: &Brep, name: &str, edges: Vec<EdgeId>, d: f64, want: f64) -> Brep {
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    }];
+    let done = with_cx(|cx| blend(body, &asks, cx))
+        .unwrap_or_else(|err| panic!("{name}: {err:?}"))
+        .done
+        .body;
+    let got = vol(&done);
+    assert!(
+        (got - want).abs() <= 1e-9 * want,
+        "{name}: volume {got}, want {want}"
+    );
+    assert_clean(&done, name);
+    done
+}
+
+/// Whether `b` has a vertex at `at`.
+fn has_vertex(b: &Brep, at: Point3) -> bool {
+    b.vertices().any(|v| (v.point() - at).length() < 1e-9)
+}
+
+/// The mitre point `M`, where the three concave edges' chamfer planes meet.
+fn mitre_point(d: f64) -> Point3 {
+    p(25.0 - d / 2.0, 25.0 + d / 2.0, 20.0 + d / 2.0)
+}
+
+/// Two chamfers mitre over the corner (rows PF5183, D58): each one's face runs on past its
+/// flush end over the part of the corner where its own edge's distance back to `P` is the
+/// least of the three, up to the point `M` where the three concave edges' chamfer planes meet
+/// (`P + (-1, 1, 1) d / 2`), adding the tetrahedron of `P`, its two feet and `M`, `d^3 / 12`.
+/// The third edge's tetrahedron is left out: the two faces against it, through `P`, `M` and
+/// its foot on each chamfer's cap, close the corner, and that edge stays sharp. In
+/// `a = 25 - x, b = y - 25, c = z - 20` (the corner is `a, b, c >= 0`), V's piece is
+/// `c <= a, c <= b, a + b <= d`; the volume is the singles' plus `d^3 / 6`.
+#[test]
+fn chamfer_pairs_mitre() {
+    let body = three_square();
+    let edges = concave(&body);
+    for d in [1.0, 2.0, 3.0] {
+        for (i, j) in [(0, 1), (1, 2), (0, 2)] {
+            let [(ni, ei, li), (nj, ej, lj)] = [edges[i], edges[j]];
+            let name = format!("pair {ni}+{nj} d={d}");
+            let got = chamfered(
+                &body,
+                &name,
+                vec![ei, ej],
+                d,
+                50_000.0 + (li + lj) * d * d / 2.0 + d * d * d / 6.0,
+            );
+            // the two chamfers' faces and the two closing the corner against the third: 12 +
+            // 4 faces; P stays, the third edge sharp up to it, and M is a corner
+            assert_eq!(counts(&got), [16, 37, 23], "{name}");
+            assert!(has_vertex(&got, mitre_point(d)), "{name}: no vertex at M");
+            let k = 3 - i - j;
+            let far = [p(25.0, 25.0, 0.0), p(25.0, 0.0, 20.0), p(50.0, 25.0, 20.0)][k];
+            edge(&got, far, p(25.0, 25.0, 20.0));
+        }
+    }
+}
+
+/// All three chamfers mitre at one point (row PF5184, D58): the planes `y - x = d`,
+/// `(25 - x) + (z - 20) = d` and `(y - 25) + (z - 20) = d` meet at
+/// `(25 - d/2, 25 + d/2, 20 + d/2)`, each chamfer's face carried over the part of the corner
+/// where its edge's distance is the least; the three tetrahedra fill the corner up to the
+/// planes, `d^3 / 4`: `V = 50000 + 35 d^2 + d^3 / 4` (50035.25, 50142, 50321.75), 15 planar
+/// faces.
+#[test]
+fn chamfer_three_mitre_at_one_point() {
+    let body = three_square();
+    let [v, y, x] = concave(&body);
+    for (d, want) in [(1.0_f64, 50_035.25_f64), (2.0, 50_142.0), (3.0, 50_321.75)] {
+        assert!((want - (50_000.0 + 35.0 * d * d + d * d * d / 4.0)).abs() < 1e-9);
+        let name = format!("three d={d}");
+        let got = chamfered(&body, &name, vec![v.1, y.1, x.1], d, want);
+        // the three chamfers' faces on the body's 12; P is gone into the corner, M a corner
+        assert_eq!(counts(&got), [15, 36, 23], "{name}");
+        assert!(has_vertex(&got, mitre_point(d)), "{name}: no vertex at M");
+        assert!(!has_vertex(&got, p(25.0, 25.0, 20.0)), "{name}: P left");
     }
 }
