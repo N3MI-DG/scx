@@ -697,8 +697,11 @@ fn sealed_pocket_edges_round() {
 }
 
 /// A post whose foot circle touches the disk's rim circle at a point, chamfered at the rim, the
-/// foot, or both. The rim alone leaves the top face no width between it and the foot there
-/// (`FaceClosesToPoint`, the pin's `narrowed`); both make a convex and a concave blend at a
+/// foot, or both. The rim alone leaves the top face no width between it and the foot there,
+/// and runs into the post's wall: since the pin's `round_into_wall` (#3466, row PF5313) it is cut
+/// off by the wall carried down through the top, the chamfer's triangle turned about the disk's
+/// axis over the angles outside the post's circle taken off (r = 10 - u^2 midpoints, 800000:
+/// 7.3867218398699, to 1e-11 between 400000 and 800000); both make a convex and a concave blend at a
 /// vertex of four edges, refused as the pin refuses it (`MIXED_CORNER_OF_FOUR_EDGES`, #10876):
 /// the pin's tangent cliff takes only a rim not blended. The foot alone builds since the pin's #33487 (row PF4852): its
 /// chamfer runs through the touch, trimmed by the disk's wall continued up. Its added volume is
@@ -720,7 +723,11 @@ fn chamfer_where_a_posts_foot_touches_the_rim() {
     let mut all = rim.clone();
     all.extend(foot.iter().copied());
     refused(&chamfer(&both, all, 0.5), "MixedOfFourEdges");
-    refused(&chamfer(&both, rim, 0.5), "FaceClosesToPoint");
+    truth(
+        &chamfer(&both, rim, 0.5),
+        PI * (300.0 + 80.0) - 7.386_721_839_869_9,
+        1e-9,
+    );
     truth(
         &chamfer(&both, foot, 0.5),
         PI * (300.0 + 80.0) + 2.914_665_966_392_565,
