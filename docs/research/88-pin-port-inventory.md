@@ -136507,3 +136507,21 @@ closure shared with the wall route's `meet_corners`).
   `extend_both_trimmed_tops_of_a_three_face_corner` from plain values: A 100 + 20 · 5√1.09, floor
   400 - 100/3 + 141/4 (its edge along the wall's cubic foot), the input Full clean, corner (0, 0, 8 + 5√1.09) past the spline wall's surface top, one pick refused as
   `PickAcross`).
+
+## PF5189 G2 R1 as built (12-17, area-apex-round-1): a concave round's end under an earlier G2 round's band
+
+SolidCraft user design sharp_corner_in_fillet as drawn. Block 30 x 40 x 10, triangular hole (9, 5) (21, 5) (15, 35), top back edge rounded G2 r6 first (R1, 9968.2305170843, the pin's). The apex round r 0.5 and chamfer d 1.5 (R2) were refused "the overflow is not built: the chain is concave" under Sample and Prove: `crease::fill_cap` found no end solid for R1's band (a procedural G2 net, no cylinder), so the cut kept its `past` face.
+
+**Built.** `crease_end::Band` (`EndSolid::Band`), the G2 analogue of PF5188's slab: a band whose net is one rational Bezier section moved along a line, tangent along a line to a plane face. The solid lies under the section, behind the plane at its far foot and under the plane face; it is convex, so `chord` (Bernstein subdivision roots against the section) and `reach` (its tangent plane at the point) are exact. It is made with `spline_body`, its top the band face's own surface, so the union with the body finds the band piece on the body's own surface. `crease::band_cap` takes it where the end face is a NURBS or procedural band beside a plane face, with `slab_cap`'s rail check; `region` and `end_walls` take the body to make it. `lip` does not count a made face lying on one of the body's band surfaces (the body's own top there).
+
+Pin route: none. The pin refuses past r 0.20395 / d 1.01975 (docs/12 `apex-round-past-round-tangent-refused-too-large`, extended with its R1 G2 values): beyond the pin, built in-row at tier S as an own case.
+
+Tests: scx-blend `acute_apex_overflow::the_apex_fills_under_the_top_and_an_earlier_g2_round` (Sample and Prove): round r 0.5, 1.5, G2 r 0.5, chamfer d 1.5, 2; added = plan area x 10 less `integral (10 - g2_top(y)) 2 (35 - y) tan h` over y 34..35, `g2_top` from R1's section as recorded (plain control values). Full clean, within 1e-6 (measured to ~1e-10).
+- retries: none.
+- slow-downs: not measured. Added work only on concave crease fills ending on a NURBS or procedural band: a walk over the band's edges for a plane face, and one seven-face spline body in place of an extrude.
+- sampled: none.
+- pin-shape: none.
+- forgone: none.
+- splits: none.
+- solidcore bugs: `apex-round-past-round-tangent-refused-too-large` (R1 G2 values added).
+

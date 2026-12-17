@@ -56,6 +56,9 @@ use scx_surface::{Cylinder, Surface};
 
 use crate::crease::unit;
 
+mod band;
+pub(crate) use band::Band;
+
 /// How far past the region along its axis a cylinder's or a cone's solid runs at each end,
 /// so that its caps stand clear of the region (the unit [`crate::crease`]'s end walls took
 /// before PF2014).
@@ -63,6 +66,7 @@ const PAST: f64 = 1.0;
 
 /// The solid one of a curved end face's surfaces bounds, continued as itself.
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value carried in each `Cut`; a band holds its section inline
 pub(crate) enum EndSolid {
     /// The solid cylinder about the axis through `foot` along the unit `axis`.
     Cylinder {
@@ -103,6 +107,10 @@ pub(crate) enum EndSolid {
         radius: f64,
         toward: Vec3,
     },
+    /// The solid under a band of one section carried along a line, tangent along a line to
+    /// the plane face it was rolled off (row PF5189, [`Band`]): a curvature-continuous round's
+    /// band and its flat top, as [`EndSolid::Slab`] is a circular round's.
+    Band(Band),
 }
 
 impl EndSolid {
@@ -140,6 +148,9 @@ impl EndSolid {
     /// cone's own nappe. `None` where the line misses the solid or only touches it.
     pub(crate) fn chord(&self, o: Point3, d: Vec3) -> Option<[f64; 2]> {
         let perp = |w: Vec3, z: Vec3| w - z * w.dot(z);
+        if let Self::Band(band) = self {
+            return band.chord(o, d);
+        }
         if let Self::Torus {
             centre,
             axis,
@@ -177,7 +188,7 @@ impl EndSolid {
                     pe.dot(pe) - k2 * ez * ez,
                 )
             }
-            Self::Torus { .. } | Self::Slab { .. } => return None,
+            Self::Torus { .. } | Self::Slab { .. } | Self::Band(_) => return None,
         };
         let disc = b * b - 4.0 * a * c;
         if !(disc > 0.0 && a != 0.0) {
@@ -254,6 +265,7 @@ impl EndSolid {
                 }
                 w / into
             }
+            Self::Band(band) => return band.reach(at, w, d),
             Self::Slab { foot, axis, .. } => {
                 let e = at - foot;
                 let into = -d.dot(unit(e - axis * e.dot(axis))?);
@@ -269,6 +281,24 @@ impl EndSolid {
     /// The solid made finite over the box `b`: a cylinder or cone `PAST` beyond `b` along its
     /// axis each way (the cone from its apex at the most), the whole ball, the whole torus. `None` where the
     /// box lies wholly behind a cone's apex.
+    ///
+    /// # Errors
+    ///
+    /// The maker's.
+    pub(crate) fn made_on(
+        &self,
+        b: &Extent3d,
+        body: &Brep,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, MakeError> {
+        match self {
+            Self::Band(band) => band.made(b, body, cx),
+            _ => self.made(b, cx),
+        }
+    }
+
+    /// The solid made finite over the box `b`, as [`EndSolid::made_on`] makes it but for a
+    /// band, which needs its body's face (`None` here).
     ///
     /// # Errors
     ///
@@ -336,6 +366,7 @@ impl EndSolid {
             // the half disc and its strip run `PAST` beyond the box along `toward`, turned to
             // the frame's x and y (y = axis x toward), extruded `PAST` beyond the box along the
             // axis each way
+            Self::Band(_) => return Ok(None),
             Self::Slab {
                 foot,
                 axis,
@@ -645,7 +676,16 @@ impl EndWall {
     /// along the surface, or where the surface does not end every line of the region (the
     /// section reaches past the solid, or the plane cannot lie in every line's interval).
     pub(crate) fn cut(s: &Surface, at: Point3, d: Vec3, hull: [Vec3; 4]) -> Option<(Self, f64)> {
-        let solid = EndSolid::of(s)?;
+        Self::cut_in(&EndSolid::of(s)?, at, d, hull)
+    }
+
+    /// [`EndWall::cut`] on the solid `solid` (a band's, row PF5189, [`Band`]).
+    pub(crate) fn cut_in(
+        solid: &EndSolid,
+        at: Point3,
+        d: Vec3,
+        hull: [Vec3; 4],
+    ) -> Option<(Self, f64)> {
         // a torus's end vertex on the tube's outer half, where it is the hull
         if !solid.within(&[at]) {
             return None;
@@ -683,7 +723,7 @@ impl EndWall {
         };
         Some((
             Self {
-                solid,
+                solid: *solid,
                 inside,
                 at,
                 d,
