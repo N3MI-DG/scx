@@ -3898,8 +3898,9 @@ impl<'a> Search<'a> {
     }
 
     /// The tangent of a run at its nearest possible turning point: `delta'` bisected by sign
-    /// over the stretch where its ends' signs differ, else the stretch's point nearest its foot
-    /// ([`Self::nearest_in`]).
+    /// over the stretch where its ends' signs differ; else, where an end's foot is clamped to a
+    /// side of the extent, the stretch's point nearest its foot ([`Self::nearest_in`]); else
+    /// the stretch's middle.
     ///
     /// `delta'` keeps one sign over a turning stretch where the curve's nearest approach is at
     /// a side of the extent: past the side the foot is clamped there and `delta'` reads the
@@ -3946,7 +3947,9 @@ impl<'a> Search<'a> {
                 }
             }
             t = 0.5 * (a + b);
-        } else if let Some((tn, un)) = self.nearest_in(lo, hi, start, budget)? {
+        } else if (self.clamped_at(lo, start) || self.clamped_at(hi, start))
+            && let Some((tn, un)) = self.nearest_in(lo, hi, start, budget)?
+        {
             t = tn;
             uv = un;
         }
@@ -3954,12 +3957,26 @@ impl<'a> Search<'a> {
         Ok(self.point_hit(t, Point2::new(foot[0], foot[1]), Contact::Tangent))
     }
 
+    /// Whether the foot of the curve's point at `t` lies on a side of the extent: the foot
+    /// search clamped it there ([`Self::float_foot`]).
+    ///
+    /// Only there is the nearest approach a touch's place: where the feet lie inside, a stretch
+    /// whose `delta'` keeps one sign is a run of the curve within the tolerance of the surface
+    /// all along (a sliver 1e-9 thick, `scx-make` `sc_weld_tack`), its gap flat to the
+    /// rounding, and its least is noise.
+    fn clamped_at(&self, t: f64, uv: [f64; 2]) -> bool {
+        let [cu, cv] = self.clip;
+        self.float_foot(t, uv)
+            .is_some_and(|[u, v]| u == cu.lo || u == cu.hi || v == cv.lo || v == cv.hi)
+    }
+
     /// The `t` of `[lo, hi]` whose point stands nearest its foot on the extent (the foot
     /// clamped to it, [`Self::float_foot`]), with that foot: the least of the distance by
     /// golden section, in floating point, to where the steps no longer shrink the bracket or
     /// [`BISECTIONS`] of them. `None` where a foot is not found.
-    // perf: only where `delta'` keeps one sign over a turning stretch: up to `BISECTIONS`
-    // feet, each a few Newton steps (PF5330).
+    // perf: only where `delta'` keeps one sign over a turning stretch and an end's foot is
+    // clamped to the extent's side: two feet for that test, then up to `BISECTIONS` feet,
+    // each a few Newton steps (PF5330).
     fn nearest_in(
         &self,
         lo: f64,
