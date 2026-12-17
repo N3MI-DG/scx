@@ -134541,6 +134541,25 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
   Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
   Pin-shape: none.
 
+## PF5059 as built (12-17, area-tori-order-1): a field square past a torus's angle is dropped
+
+`creased_side_edges::a_chain_of_short_walls_shares_the_bound_along_it` (r 0.3, n 3, s 1e-4,
+k 0.3, alt, R 5, concave) was left with a Full-check crossing `Unresolved` between two
+neighbouring tori when drawn back: the check asks the pair lower id first, so the operand order
+follows the face order, and the field path then took the torus whose face ends about 5e-5 mm
+short of the square. Its partner boxes reach that far (they hold more than the face), and
+`past_side` read only affine feet (a plane's u and v, a cylinder's height), so nothing dropped
+the square and it stayed undecided at the resolution. Now `past_side` also reads, for any net
+side (an analytic one's rounding `gamma(16)` of the box size, as `past_end`), the angle about the axis of a
+cylinder, a cone (radius not negative over the face) or a ring torus whose face sweeps under
+half a turn (`Surface::past_sector`, crates/scx-surface/src/sector.rs): such a sector lies on
+one side of the plane through the axis at each of its ends, and a point at angle `d` outside it
+and `rho` from the axis is `rho sin d` from that plane, so at least as far from the face. Pin:
+no face-face crossing search in its validator, so no pin route; scx design on an scx-only path.
+An analytic net side is read past the angle only: read past a plane's or a cylinder's
+affine foot parameters too, `kinked_wall_past_arc::a_wall_kinked_in_runs_on` (eps -0.001, r
+0.3) built an edge with a Kink (CI on the first tip), so that reading stays NURBS-only.
+No pin function, so no ledger change.
 ## PF5004 as built (12-17, area-join-trim-1)
 
 SolidCraft's ignored `nudge_slivers::a_round_far_from_the_joined_loft_works` (#1488) and

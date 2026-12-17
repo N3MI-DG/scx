@@ -43,6 +43,7 @@ mod nurbs_stretches;
 mod offset;
 mod offset_definition;
 mod offset_nurbs_b3;
+mod past_sector;
 mod pcurve_nurbs_iso;
 mod pcurve_off_cone;
 mod pcurve_tp;
