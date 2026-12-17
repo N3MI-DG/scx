@@ -279,52 +279,61 @@ pub fn split_faces(
                 near: s.near,
             });
         }
-        // A surface tool's own edge lying in an asked face is a cut there too: a seam
-        // ruling that falls in a plane of the body (a plane through the axis, or tangent to
-        // it) is not a crossing of the two surfaces, so stage 4 keeps it as a lying edge.
-        if matches!(tools.get(i), Some(Tool::Surface(_))) {
-            let tool_face = h
-                .get()
-                .faces()
-                .next()
-                .map(scx_brep::Face::id)
-                .ok_or_else(defect)?;
-            for l in &ff.lying {
-                if l.side != Side::B || l.along.is_some() || !asked.contains(&l.face) {
-                    continue;
-                }
-                let EdgeShape::Curve { curve, .. } =
-                    h.get().edge(l.edge).ok_or_else(defect)?.shape()
-                else {
-                    continue;
-                };
-                let mut ends = [0; 2];
-                for (o, e) in ends.iter_mut().zip(l.ends) {
-                    *o = if let Some(&k) = mapped.get(&e) {
-                        k
-                    } else {
-                        let p = found.points.get(e).ok_or_else(defect)?;
-                        let k = merged(&mut points, p, coin);
-                        mapped.insert(e, k);
-                        k
-                    };
-                }
-                cuts.push(Cut {
-                    tool: i,
-                    face: l.face,
-                    tool_face,
-                    also: Vec::new(),
-                    curve: curve.clone(),
-                    t: l.t,
-                    contact: Contact::Transversal,
-                    ends: Some(ends),
-                    pcurve: None,
-                    gap: None,
-                    stated: None,
-                    sampled: None,
-                    near: Length::ZERO,
-                });
+        // A tool's own edge lying in an asked face is a cut there too, as the pin's imprint
+        // makes it a common edge (`trim_sheet`'s `intersection_edges`, O/trim.rs:315): a
+        // surface's seam ruling that falls in a plane of the body (a plane through the axis,
+        // or tangent to it), or a sheet's boundary edge lying in the face (a wall standing
+        // on a floor, PF5167), is not a crossing of the two surfaces, so stage 4 keeps it as
+        // a lying edge. A sheet's cut names the face the edge bounds; a surface's, its only
+        // face.
+        let surface_face = match tools.get(i) {
+            Some(Tool::Surface(_)) => Some(
+                h.get()
+                    .faces()
+                    .next()
+                    .map(scx_brep::Face::id)
+                    .ok_or_else(defect)?,
+            ),
+            _ => None,
+        };
+        for l in &ff.lying {
+            if l.side != Side::B || l.along.is_some() || !asked.contains(&l.face) {
+                continue;
             }
+            let edge = h.get().edge(l.edge).ok_or_else(defect)?;
+            let tool_face = match surface_face {
+                Some(f) => f,
+                None => edge.fins().next().map(|f| f.face).ok_or_else(defect)?,
+            };
+            let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                continue;
+            };
+            let mut ends = [0; 2];
+            for (o, e) in ends.iter_mut().zip(l.ends) {
+                *o = if let Some(&k) = mapped.get(&e) {
+                    k
+                } else {
+                    let p = found.points.get(e).ok_or_else(defect)?;
+                    let k = merged(&mut points, p, coin);
+                    mapped.insert(e, k);
+                    k
+                };
+            }
+            cuts.push(Cut {
+                tool: i,
+                face: l.face,
+                tool_face,
+                also: Vec::new(),
+                curve: curve.clone(),
+                t: l.t,
+                contact: Contact::Transversal,
+                ends: Some(ends),
+                pcurve: None,
+                gap: None,
+                stated: None,
+                sampled: None,
+                near: Length::ZERO,
+            });
         }
     }
     // 2. Where two tools' sections cross on a face.
