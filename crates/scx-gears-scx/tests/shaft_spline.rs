@@ -19,6 +19,7 @@ use scx_gears::{
     Canonical, Fit, PIN_DEDENDUM, Place, Seat, Spline, SplineCause, Unbuilt, pin_record,
     shaft_spline, spline_body,
 };
+use scx_gears_scx::Scx;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -142,7 +143,7 @@ fn near(got: f64, want: f64, what: &str) {
 fn a_cut_removes_the_spaces_of_the_outline() {
     let n = numbers(Some(2.0 * R), 12.0);
     let (f, fit) =
-        run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
             .unwrap();
     assert_eq!(fit, Fit::Exact);
     near(
@@ -152,7 +153,7 @@ fn a_cut_removes_the_spaces_of_the_outline() {
     );
     // The same twice.
     let (g, _) =
-        run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
             .unwrap();
     assert!(f.body.body().same_content(g.body.body()));
 }
@@ -161,7 +162,7 @@ fn a_cut_removes_the_spaces_of_the_outline() {
 fn a_size_left_out_is_the_shafts_own_and_is_said() {
     let n = numbers(None, 12.0);
     let (f, fit) =
-        run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
             .unwrap();
     assert_eq!(
         fit,
@@ -185,9 +186,10 @@ fn a_size_left_out_is_the_shafts_own_and_is_said() {
 fn another_size_than_the_shafts_turns_or_builds_the_shaft_to_it() {
     for major in [17.0, 22.0] {
         let n = numbers(Some(major), 12.0);
-        let (f, fit) =
-            run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
-                .unwrap();
+        let (f, fit) = run(|cx| {
+            shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx)
+        })
+        .unwrap();
         assert_eq!(fit, Fit::Exact);
         let r = major / 2.0;
         near(
@@ -201,8 +203,9 @@ fn another_size_than_the_shafts_turns_or_builds_the_shaft_to_it() {
 #[test]
 fn teeth_longer_than_the_face_are_refused() {
     let n = numbers(Some(2.0 * R), H + 1.0);
-    let e = run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
-        .unwrap_err();
+    let e =
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+            .unwrap_err();
     assert_eq!(e.name(), "too_long");
 }
 
@@ -210,8 +213,9 @@ fn teeth_longer_than_the_face_are_refused() {
 fn what_is_not_built_is_named() {
     let mut n = numbers(Some(2.0 * R), 12.0);
     n.master = SplineMaster::ToothOut { angle: 0.0 };
-    let e = run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
-        .unwrap_err();
+    let e =
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+            .unwrap_err();
     assert!(matches!(
         e,
         scx_gears::FeatureError::Op {
@@ -241,8 +245,8 @@ fn involute(teeth: u32, make: SplineMake) -> SplineNumbers {
 #[test]
 fn involute_bodies_are_the_outlines_extruded_and_a_cut_is_named() {
     let n = involute(19, SplineMake::Both { hub_diameter: 40.0 });
-    let b = run(|cx| spline_body(&Spline { numbers: n }, cx)).unwrap();
-    let again = run(|cx| spline_body(&Spline { numbers: n }, cx)).unwrap();
+    let b = run(|cx| spline_body::<Scx>(&Spline { numbers: n }, cx)).unwrap();
+    let again = run(|cx| spline_body::<Scx>(&Spline { numbers: n }, cx)).unwrap();
     let (shaft_body, hub_body) = (b.shaft.unwrap(), b.hub.unwrap());
     near(
         volume(shaft_body.body.body()),
@@ -267,8 +271,9 @@ fn involute_bodies_are_the_outlines_extruded_and_a_cut_is_named() {
             .same_content(again.hub.unwrap().body.body())
     );
     let n = involute(19, SplineMake::Shaft);
-    let e = run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
-        .unwrap_err();
+    let e =
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+            .unwrap_err();
     assert_eq!(e.name(), "involute_walls");
 }
 
@@ -276,8 +281,9 @@ fn involute_bodies_are_the_outlines_extruded_and_a_cut_is_named() {
 fn a_bad_number_names_itself() {
     let mut n = numbers(Some(2.0 * R), 12.0);
     n.teeth = 1;
-    let e = run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
-        .unwrap_err();
+    let e =
+        run(|cx| shaft_spline::<Scx>(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+            .unwrap_err();
     let scx_gears::FeatureError::Op {
         cause: SplineCause::Plan(p),
         ..
@@ -292,7 +298,7 @@ fn a_bad_number_names_itself() {
 fn bodies_are_the_outlines_extruded() {
     let mut n = numbers(Some(2.0 * R), 12.0);
     n.make = SplineMake::Both { hub_diameter: 40.0 };
-    let b = run(|cx| spline_body(&Spline { numbers: n }, cx)).unwrap();
+    let b = run(|cx| spline_body::<Scx>(&Spline { numbers: n }, cx)).unwrap();
     near(
         volume(b.shaft.unwrap().body.body()),
         12.0 * area(&n, false),
@@ -343,7 +349,7 @@ fn a_hub_is_cut_into_a_bore() {
     let face = RoundFace::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), tips, 0.0, H).unwrap();
     let frame = seat_frame(&face, Point3::new(tips, 0.0, H), None).unwrap();
     let (cut, fit) = run(|cx| {
-        shaft_spline(
+        shaft_spline::<Scx>(
             &ring,
             &Spline { numbers: n },
             Place::Bore(Seat { face, frame }),
@@ -425,9 +431,10 @@ fn a_bore_wider_than_the_hub_s_tips_is_filled_to_them() {
     let wide = tips + 1.0;
     let cut = |body: &Brep, length: f64| {
         let n = numbers(Some(2.0 * R), length);
-        let (done, fit) =
-            run(|cx| shaft_spline(body, &Spline { numbers: n }, Place::Bore(seat(wide)), cx))
-                .unwrap_or_else(|e| panic!("{length}: {e}"));
+        let (done, fit) = run(|cx| {
+            shaft_spline::<Scx>(body, &Spline { numbers: n }, Place::Bore(seat(wide)), cx)
+        })
+        .unwrap_or_else(|e| panic!("{length}: {e}"));
         assert_eq!(fit, Fit::Exact);
         done.body.body().clone()
     };

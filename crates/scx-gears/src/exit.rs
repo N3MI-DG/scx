@@ -1,68 +1,20 @@
 // Written for solidcorex. Apache-2.0.
-//! [`Featured`], [`exit`] and [`exit_since`]: the contract run at a gear feature's exit (R19).
-
-use scx_brep::Brep;
-use scx_brep::op::{Cx, Done};
-use scx_check::{Contacts, ContractError, Proved, contract, contract_since};
+//! The contract run at a gear feature's exit (R19): the kernel's [`Kernel::prove_made`] or
+//! [`Kernel::prove_edit`], its refusal named at the feature's [`Stage::Contract`].
 
 use crate::error::{FeatureError, Stage, StepName};
-
+use crate::kernel::Kernel;
 use crate::params::Feature;
-/// What a feature returns: [`scx_check::Featured`].
-pub use scx_check::Featured;
 
-/// Runs [`scx_check::contract`] on the body `done` holds and returns it as [`Featured`].
-/// A feature that makes its body from nothing ends here; one that edits a body ends in
-/// [`exit_since`]. Nothing else builds a `Featured`.
-///
-/// `contacts` says whether an edge of more than two fins may pass, as for `contract`.
-/// The feature chooses; there is no default.
-///
-/// # Errors
-///
-/// [`FeatureError::Contract`] at `feature`'s [`Stage::Contract`], with the contract's own
+/// `proved` (the contract's answer on `feature`'s body) as the feature's result: its refusal
+/// is [`FeatureError::Contract`] at `feature`'s [`Stage::Contract`], with the contract's own
 /// cause.
-pub fn exit<C, E>(
+pub(crate) fn exit<K: Kernel, C>(
     feature: Feature,
-    done: Done<C>,
-    cx: &mut Cx<'_>,
-    contacts: Contacts,
-) -> Result<Featured<C>, FeatureError<E>> {
-    finish(feature, done, |body| contract(body, cx, contacts))
-}
-
-/// As [`exit`], for a feature that edited `base`: [`scx_check::contract_since`] proves only
-/// what the edit touched when `base` was proved under the same `contacts` (research 74
-/// CF7), and is the whole contract otherwise.
-///
-/// # Errors
-///
-/// As [`exit`].
-pub fn exit_since<C, E>(
-    feature: Feature,
-    base: &Brep,
-    done: Done<C>,
-    cx: &mut Cx<'_>,
-    contacts: Contacts,
-) -> Result<Featured<C>, FeatureError<E>> {
-    finish(feature, done, |body| {
-        contract_since(body, base, cx, contacts)
-    })
-}
-
-fn finish<C, E>(
-    feature: Feature,
-    done: Done<C>,
-    prove: impl FnOnce(&Brep) -> Result<Proved, ContractError>,
-) -> Result<Featured<C>, FeatureError<E>> {
-    let Done {
-        body,
-        changes,
-        report,
-    } = done;
-    let proved = prove(&body).map_err(|cause| FeatureError::Contract {
+    proved: Result<K::Featured, K::ContractError>,
+) -> Result<K::Featured, FeatureError<K, C>> {
+    proved.map_err(|cause| FeatureError::Contract {
         step: StepName::new(feature, Stage::Contract),
         cause,
-    })?;
-    Ok(Featured::new(proved, changes, report))
+    })
 }
