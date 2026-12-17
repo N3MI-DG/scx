@@ -49,6 +49,9 @@
 //! rulings the sphere cuts are those between the triple angle `theta*` and `pi/2 - theta*`
 //! ([`RollingCorner::triple`], 0.58526 rad), where cylinder, pipe and sphere meet.
 
+// `!(x > bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -110,12 +113,16 @@ pub struct RollingCorner {
 /// vector's products.
 const SQUARE: f64 = 1e-12;
 
+fn sq(x: f64) -> f64 {
+    x * x
+}
+
 /// The rulings' slope sign at `phi` (`tau = r sin phi`) for the unit radius:
 /// `2 cos phi sqrt(1 - h) + h'`, the sign of `g'`. Positive where no ball reaches the ruling.
 fn slope(cs: f64, sn: f64, phi: f64) -> f64 {
     let (s, c) = fmath::sin_cos(phi);
     let d = 1.0 - c;
-    let room = 1.0 - (d - cs).powi(2) - (d - sn).powi(2);
+    let room = 1.0 - sq(d - cs) - sq(d - sn);
     if !(room > 0.0) {
         return 1.0;
     }
@@ -126,7 +133,7 @@ fn slope(cs: f64, sn: f64, phi: f64) -> f64 {
 fn lower(cs: f64, sn: f64, phi: f64) -> f64 {
     let (s, c) = fmath::sin_cos(phi);
     let d = 1.0 - c;
-    let room = (1.0 - (d - cs).powi(2) - (d - sn).powi(2)).max(0.0);
+    let room = (1.0 - sq(d - cs) - sq(d - sn)).max(0.0);
     s - room.sqrt()
 }
 

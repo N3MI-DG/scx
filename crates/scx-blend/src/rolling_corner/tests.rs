@@ -7,6 +7,10 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, SQRT_2};
 
 use super::*;
 
+fn sq(x: f64) -> f64 {
+    x * x
+}
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -76,13 +80,13 @@ fn to_fitting(s: [f64; 3], r: f64) -> f64 {
     let p = s.map(|x| x / r);
     let pos = |x: f64| x.max(0.0);
     let fits = |c: [f64; 3]| {
-        let q = |i: usize, j: usize| pos(c[i]).powi(2) + pos(c[j]).powi(2) - 1.0;
+        let q = |i: usize, j: usize| sq(pos(c[i])) + sq(pos(c[j])) - 1.0;
         q(0, 1) >= -1e-12 && q(0, 2) >= -1e-12 && q(1, 2) >= -1e-12
     };
     if fits(p) {
         return 0.0;
     }
-    let d2 = |c: [f64; 3]| (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f64>();
+    let d2 = |c: [f64; 3]| (0..3).map(|i| sq(p[i] - c[i])).sum::<f64>();
     let mut best = f64::INFINITY;
     let mut take = |c: [f64; 3]| {
         if fits(c) {
@@ -94,7 +98,7 @@ fn to_fitting(s: [f64; 3], r: f64) -> f64 {
         let (a, b) = (p[i], p[j]);
         let mut near = vec![(1.0, b.min(0.0)), (a.min(0.0), 1.0), (1.0, 0.0), (0.0, 1.0)];
         if a > 0.0 && b > 0.0 {
-            let n = a.hypot(b);
+            let n = (a * a + b * b).sqrt();
             near.push((a / n, b / n));
         }
         for (x, y) in near {
@@ -194,7 +198,7 @@ fn the_corner_ball_touches_each_edge_at_r_over_root2() {
 /// `t = r (1/sqrt2 - sqrt(1 - 2 (sqrt2 - 1)^2))`, a crease of `acos(2 - sqrt2)`.
 #[test]
 fn the_sphere_cuts_the_mid_line_in_closed_form() {
-    let mid = FRAC_1_SQRT_2 - (1.0 - 2.0 * (SQRT_2 - 1.0).powi(2)).sqrt();
+    let mid = FRAC_1_SQRT_2 - (1.0 - 2.0 * sq(SQRT_2 - 1.0)).sqrt();
     assert!((mid + 0.103_38).abs() < 1e-5, "{mid}");
     for r in [1.0, 2.0, 3.0] {
         for c in corners(r) {
@@ -238,7 +242,7 @@ fn the_cut_is_the_least_ball_end_and_bounds_the_closing() {
                 for i in 0..=n {
                     let tau = FRAC_1_SQRT_2 * f64::from(i) / f64::from(n);
                     let a = (1.0 - tau * tau).sqrt();
-                    let h = (1.0 - cs - a).powi(2) + (1.0 - sn - a).powi(2);
+                    let h = sq(1.0 - cs - a) + sq(1.0 - sn - a);
                     if h < 1.0 {
                         let g = tau - (1.0 - h).sqrt();
                         if g < low {
