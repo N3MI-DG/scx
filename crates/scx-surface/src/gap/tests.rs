@@ -3683,8 +3683,17 @@ fn both_ways(p: Point3, c: &Curve, o: (f64, f64), w: f64) -> [(Bracket, u64); 2]
     let (mut all, mut few) = (Budget::unlimited(), Budget::unlimited());
     let field = Nearest { p: q, curve: c };
     let cuts = cuts_of(o.0, o.1, &knots3(c));
-    let a = nearest_from(&field, &[cuts], None, o.0, Ask::width(w), &mut all, &stop).unwrap();
-    let b = nearest(q, c, o, Ask::width(w), None, &mut few, &stop).unwrap();
+    let a = nearest_from(
+        &field,
+        &[cuts],
+        None,
+        o.0,
+        Ask::enough(w, None),
+        &mut all,
+        &stop,
+    )
+    .unwrap();
+    let b = nearest(q, c, o, Ask::enough(w, None), None, &mut few, &stop).unwrap();
     assert!(b.1 >= o.0 && b.1 <= o.1);
     [(a.0, all.used()), (b.0, few.used())]
 }
@@ -3774,7 +3783,7 @@ fn walking_the_span_tree_charges_and_stops() {
         q,
         &c,
         (0.0, 4000.0),
-        Ask::width(1e-9),
+        Ask::enough(1e-9, None),
         None,
         &mut all,
         &stop,
@@ -3788,7 +3797,15 @@ fn walking_the_span_tree_charges_and_stops() {
     );
     stop.set();
     let mut b = Budget::unlimited();
-    let got = nearest(q, &c, (0.0, 4000.0), Ask::width(1e-9), None, &mut b, &stop);
+    let got = nearest(
+        q,
+        &c,
+        (0.0, 4000.0),
+        Ask::enough(1e-9, None),
+        None,
+        &mut b,
+        &stop,
+    );
     assert!(matches!(got, Err(Short::Stopped)), "{got:?}");
 }
 
@@ -4640,4 +4657,44 @@ fn a_traced_curve_of_many_knots_is_decided_beside_its_edge_in_few_points() {
     // 12840284 units before (four nearest points in every span first, then pieces cut to
     // tame the jets' second derivative), 20916 now.
     assert!(budget.used() < 100_000, "{} units", budget.used());
+}
+
+/// Row PF5215: a traced curve beside an edge that is itself a traced curve of many knots
+/// (the check's branch beside the boolean's edge), every point of it well within the
+/// allowance. The outer search reads no point's lower end that low, so each point's nearest
+/// on the edge ends at its first foot (the neighbours' guess, polished) rather than being
+/// narrowed to a thousandth of the allowance: the cubic on 20000 spans of
+/// `a_traced_curve_of_many_knots_is_decided_beside_its_edge_in_few_points` against a cubic
+/// on 30000 spans whose control points lie on the same circle: both lie inside the circle
+/// by under 1e-6 (the earlier test's sampled 6e-7 for the coarser), far within the
+/// allowance.
+#[test]
+fn a_traced_curve_beside_a_traced_edge_is_decided_from_its_feet() {
+    let f = tilted();
+    let r = 35.0;
+    let on_circle = |spans: u32| {
+        Curve::Nurbs(Arc::new(many_knots(spans, false, |s| {
+            let p = at(&f, r * fmath::cos(TAU * s), r * fmath::sin(TAU * s), 0.0);
+            [p.x, p.y, p.z]
+        })))
+    };
+    let (traced, edge) = (on_circle(20_000), on_circle(30_000));
+    let allowance = 1e-5;
+    let mut budget = Budget::unlimited();
+    let got = curve_curve_gap(
+        &traced,
+        &over(0.0, 1.0),
+        &edge,
+        &over(0.0, 1.0),
+        Aim::Decide {
+            allowance,
+            width: NEAR * allowance * 0.25,
+        },
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(got.exceeds(allowance), Some(false), "{got:?}");
+    // 72821 units before (each point's nearest narrowed to 6.25e-10), 629 now.
+    assert!(budget.used() < 5_000, "{} units", budget.used());
 }

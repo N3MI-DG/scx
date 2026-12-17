@@ -136240,6 +136240,33 @@ whichever surface; analytic faces are unchanged.
   `a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side` (20 tolerances in now grows its trim,
   six edges, the arc 0.75, was NotSide).
 
+## PF5215 gap-hang-2 as built (2026-12-17)
+
+- Where the D8 Full checks spent their time (perf with frame pointers, test profile): 75-78% in
+  `cross::Pair::beside` -> `curve_curve_gap` -> `CurveCurve::between` -> `nearest` on the edge (a
+  traced curve of many knots): each point of the branch had its nearest point on the edge narrowed
+  to `Aim::inner` (6.25e-10 against a 1e-5 allowance) by an interval search over the edge's spans
+  (`nearest_from`, 50%) after a global inversion (`invert_within`, 17%). The interval NURBS jets
+  (`derivs_over<Ivl,8,2>`, `blend_by`) are that search's evaluations.
+- Change (`scx-surface` gap.rs): `Aim::point_enough` gives the distance under which an outer
+  search to `Against(a)` / `Decide { a, w }` never reads a point's lower end (`a`, and `a - w`,
+  rounded down); `Ask::enough` carries it into `nearest`, which ends on its upper end there:
+  first at the neighbours' guess (`between`'s seed, now also read on many-knot edges), else at the
+  inversion's foot. Points at or past that line are searched to the width as before, so every
+  exceeds decision and every straddle at the width is the one the narrowed points gave; only the
+  lower ends of points well within the allowance (and so a decided-within bracket's lower end)
+  are no longer narrowed. All bounds certified; no cap, no retry (the guess is one more point of
+  the search, and the inversion runs as before where it does not settle).
+- Measured (test profile, one host): D8 viviani R10000 g=2e-5 check 1006 s (release, PF5274
+  hand-back) -> 152 s; g=1e-4 130 s; turned+far 57 s; torus check hours (killed at 45 min) ->
+  521 s. Unit `a_traced_curve_beside_a_traced_edge_is_decided_from_its_feet`: 72821 units -> 629.
+- Still open (the D8 ignores stay): the viviani pairs are held by the check's traced
+  sphere/cylinder branch, whose certificate claims 2.0e-4 (g=2e-5), 5.6e-5 (g=1e-4) and 1.3e-3
+  (turned+far) near the grazing contact against a 1e-5 allowance: the width rule leaves the whole
+  branch AtAllowance at once, not the gap search. Under `Proofs::Sample` both origin cases check
+  clean (the pairs owed, PF4322); turned+far and the torus keep RadialOrder Exhausted.
+- sampled: none. retries: none. slow-downs: none measured; one more point (the guess) per
+  `between` on a many-knot edge where it does not settle.
 ## PF5278 as built (2026-12-17, area-gordon-tol-1)
 - Case: SolidCraft `a_canopy_split_by_a_closed_3d_spline_computes_each_polar_box_once`, a 5 x 4 network of 3D
   sketch splines (SolidCraft passes each as its centripetal Catmull-Rom samples, 24 a span). scx refused it

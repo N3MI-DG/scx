@@ -517,7 +517,7 @@ fn sphere_minus_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
 /// sphere's polar axis: one solid of the closed-form volume, the poles `g` (above the
 /// zone) from the cylinder, at four sizes and poses.
 #[test]
-#[ignore = "R10000 (g 2e-5, 1e-4, turned+far): the Full check leaves the sphere-cylinder FacesCross undecided at the allowance (PF5274 hand-back)"]
+#[ignore = "PF5215: R10000 (g 2e-5, 1e-4, turned+far): the check's traced sphere/cylinder branch claims 5.6e-5 to 1.3e-3 near the grazing contact, past the 1e-5 allowance, so FacesCross stays AtAllowance; turned+far also RadialOrder Exhausted on edge 13"]
 fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
     let seam = 0.6131_f64;
     let cases = [
@@ -1214,7 +1214,7 @@ fn a_ring_joins_a_domed_floor_with_holes_tangent_to_the_bore() {
 /// where `p -> -p` maps each side onto the other: half the torus is left,
 /// `pi^2 R r^2 = 28424460769885.555`, one Full clean solid with a vertex at each crossing.
 #[test]
-#[ignore = "PF5215: the Full check runs for hours in curve_curve_gap"]
+#[ignore = "PF5215: the Full check ends (about 9 min) but leaves the torus/cylinder FacesCross AtAllowance and RadialOrder Exhausted on three edges"]
 fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
     let pl = places()[0];
     let ring = torus(&pl.frame(O, Z, X), mm(20000.0), mm(12000.00002), &doc())
