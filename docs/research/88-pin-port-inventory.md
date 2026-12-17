@@ -134058,6 +134058,27 @@ Follows PF4894. `scx_planar::crossings_under(proofs, ...)` gives `crossings` a m
   Ranges taken (Prove): halves 185 → 97, cup/steep 361 → 89; the other cases are unchanged. The Sample arm's own cost over `meetings_under` is 1-13%. What stays over 2x the pin under Sample (cup/cap 2.5x, wave/half 2.3x, cup/steep 3.9x, cap/flat 3.1x) is `meetings_under(Sample)` itself, not this site.
 - Meets: the Sample arm gives the pin's meets on all seven cases (same points and multiplicities as Prove). On wave/half, `meetings_under(Sample)` hands back the shared stretch as two touching pieces, a [0, 0.375] x [0, 0.75] and [0.375, 0.5] x [0.75, 1]. The pin gives one, [0, 0.5] x [0, 1]: its `merge_split_solutions` adds the parts through `add_sorted_solution(.., combine_contiguous_ranges = true)`, which joins touching ranges and takes in points inside them. scx's `Search::merged` only concatenates. Same cover, different pieces; follow-up row.
 - Tests (tests/cubic_pairs.rs): `the_pins_route_gives_the_same_meets_under_sample` (both orders of all seven pairs: Sample owes `CrossPairSeeded`, Prove owes nothing, same meets and multiplicities, stretches compared joined; this is the L6 twin); `the_pairs_at_a_tangent_end_stop_short_of_the_resolution` (cup/steep and halves, one meet, at most 150 ranges). None removed.
+## PF5054 as built (12-17, area-meetings-perf-1 slice 1): the pin's local solve and pseudo-box pair test under Sample
+
+Follows PF4960. Under Sample, `meetings_under` (the seeded arm, `scx_curve::meetings::seeded`) was 2.3-3.7x the pin's `global_curve_intersect` on four of the seven one-span cubic pairs. Two causes, both measured against the pin with callgrind and side-channel counters (no repo counters):
+- **Local solve**: scx polished every guess to the nearest approach by damped Gauss-Newton (`Search::polished`, up to 100 steps; cup/steep 1346 steps over 50 polishes, 85% of the call). The pin runs `local_curve_intersect`: Newton through `LocalSolveNd` on `CcIntersectEnfo`, to `SM_EFF_ZERO / 10`. Ported as `seeded::newton` (`Search::intersected`, `crossing`, `tangent`, `unit_tangent`, the guess test `GapConverged`) on `scx_algo::local_solve_nd::LocalSolveNd<2>`: the re-solve from a moved result, the nearest approach (`Search::polished`, the pin's `Minimize`) where still not within `SM_EFF_ZERO`, and the tangent equations where the tangents are within 2 degrees.
+- **Pairs**: scx solved every leaf pair whose axis boxes met. The pin's `SmCCIGlobalSolver::LocalSolve` first drops a pair whose pseudo boxes (boxes along the leaf, `CalculateBoundingBox`) are disjoint, and its intersection-test pass counts only the pairs left. On cap/flat the pin solves 1 pair, scx solved 6. Ported as `seeded::pseudo_box` and `apart`. Differences from the pin: the leaf's own control points are boxed (the pin splits a quadratic or cubic polygon at the middle and boxes a line by its ends), so scx's box holds the pin's and never drops a pair the pin keeps. The local solve reads jets as they are (the pin's `nonZeroTangent` is not taken), and its tangent solve does not wrap closed curves.
+- Cost (instructions:u per call, release, P-core pinned, best of 3, (100 calls - 0 calls)/100, fresh curves per call for the pin so its cache memo is paid every call):
+
+| case | Sample before | Sample after | pin | after / pin | Prove before | Prove after |
+|---|---|---|---|---|---|---|
+| cup/cap | 777k | 564k | 305k | 1.85x | 7.50M | 7.76M |
+| wave/mirror | 2.84M | 2.95M | 2.70M | 1.09x | 11.1M | 11.5M |
+| wave/half | 2.77M | 2.88M | 1.25M | 2.30x | 77.4M | 77.6M |
+| halves | 870k | 914k | 454k | 2.01x | 2.73M | 2.65M |
+| cup/steep | 5.71M | 1.53M | 1.54M | 0.99x | 16.0M | 16.0M |
+| s1/s2 | 1.59M | 1.32M | 1.17M | 1.13x | 464M | 463M |
+| cap/flat | 588k | 342k | 204k | 1.67x | 5.94M | 5.94M |
+
+  Prove does not run this code; its columns move by noise only. Local solves per call (before -> after): cup/cap 3 -> 1, cup/steep 10 -> 2, s1/s2 9 -> 3, cap/flat 6 -> 1; coincidence checks on cup/cap and cap/flat 1 -> 0 (the one-pair exit now answers, as the pin's does).
+- Still over 2x: wave/half (2.3x) and halves (2.0x). On wave/half, building the leaves is 40% (interval blossoms per leaf, `piece_points`) and the coincidence check is 42% (`sampled_curve_curve_gap` through `nurbs_invert`). The pin builds its leaves by f64 de Casteljau splits (`CurveCache::tessellate`). Follow-up row.
+- Meets: the same on all seven cases; s1/s2's points move by about 1e-15 in parameter (gaps 1e-14 to 1e-16, the pin's accuracy).
+- Tests: `newton::tests::crossing_and_tangent_equations_have_their_jacobians`, `seeded::tests::leaves_whose_boxes_along_them_lie_apart_are_no_pair`; the cubic_pairs suite (`the_pins_route_gives_the_same_meets_under_sample`, tangent ends) checks the answers. None removed.
 ## PF4970 as built (12-16, area-chorded-bool-2 slice 1): a line's foreign vertex moves onto it
 
 The three 128 x 120 / 0.003 cases left by PF4874: at 8 places a chord line of one drawing straddles the other's joint of
