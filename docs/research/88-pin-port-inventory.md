@@ -135633,6 +135633,31 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
 - sampled: none. retries: none. slow-downs: none (the search is skipped where the edge runs
   through a rail end).
 
+## PF5210 as built (2026-12-17, area-cliff-join-1 slice 1)
+
+- Case (a user design's Fillet5, reduced): a post under a gable roof sloping `a` each way from a ridge;
+  the rim's two edges meet where the ridge ends, turning `2a` (inside the rounds' 10 degree tangency
+  tolerance). Where the post's own seam (or any edge smooth along its length) also ends there, scx's
+  `plan::side_at` read the vertex's two other edges as "two or more side edges", linked the rounds and
+  classified a cliff join (`JoinKind::Cliff`), which `corner` refuses there (`BL12`). The pin's
+  `blend_corner::classify` -> `side_edges_tangent` passes every other edge tangent along its length
+  (`is_tangent_edge`) and turns the rounds at the one sharp edge (`BlendCornerEvent::Turn`, mitred).
+- Ported (logic): `side_at` passes the other edges smooth along their length (`character` Smooth); one
+  sharp edge among them is the side edge, read as before. Two or more sharp ones stay a cliff join;
+  a lone other edge is unchanged. The Turn's seam is already taken out of its side edges (PF4882).
+- Truth (tests `gable_rim_turn`): the half `y <= 0` is the opening of the post under one roof plane by
+  the ball `r` (convex body, mirror symmetry puts the mitre on `y = 0`): a one-dimensional maximum per
+  column, integrated in the rim's normal coordinates; Pappus at `a = 0` to 7e-11, the pin to 4e-9.
+  scx (Sample) at r 6.1 / 3 and 0.3-3 degrees builds 6 faces, Full clean, within the fitted rounds'
+  approximation tolerance of the truth (3.6e-9 relative).
+- InsertError::CornerSolve carries the vertex's point and names it in its message (peer ask c).
+- Left (slice 2): a post whose side is two faces split where the rim meets the ridge (the elliptic post
+  as two arcs): the smooth split edge stays among the Turn's side edges (`CornerSolve Faces`) and the
+  ellipse's trace rolls on across it (`RollOn`, BL47b); Prove's net mitre stalls on the near-tangent
+  nets (SSI `Stalled`), as before the change (the corner was refused).
+- sampled: none new (the mitre is the existing `MitreTwoPointTrace` Sample arm). retries: none.
+  slow-downs: `side_at` reads each other edge's character once more where two or more stand (one
+  reading per edge, not measured).
 ## PF5201 as built (12-17, area-full-round-2)
 
 - Case: user case `two_pillars`. Rounds of a pillar's two inner upright edges at half its width (`r = t/2`), both running out on the floor (a concave edge between them). The pin builds them as it builds them just below `t/2`: each end is capped on the floor as a lone run-out, the inner face is taken whole and the concave edge is cut at the shared foot (U 12 faces 46283.185307, A 9 faces 23141.592654; Circle and Curvature alike).
