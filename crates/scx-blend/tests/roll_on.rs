@@ -590,16 +590,27 @@ fn a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled() {
     }
 }
 
-/// The leaning wall's chamfers held from the edge (row `PF5145`): the top's link and the
-/// round's meet on the seam where the top's rail, `d = 1` in from the front, crosses the
-/// round's tangent line on the top. That line is `R = 3` in from the wall's top edge, square
-/// to it in the top plane; the wall's edge runs from `(20, 0)` by `(-lean, 10)`, so along
-/// `y = d` the line is `R sqrt(1 + (lean / 10)^2)` short of the wall's `x = 20 - lean d / 10`.
+/// The leaning wall's chamfers held from the edge (row `PF5145`, ruling D59: each foot `d = 1`
+/// along its face's section in the plane square to the edge) meet on the top's seam with the
+/// round, at the section where one link's rail crosses it.
+/// - Leaning inward (`lean > 0`) the top's rail crosses: its sections are planes `x = c`
+///   between two planes, so its rail is `y = d` on the top, which meets the round's tangent
+///   line on the top. That line is `R = 3` in from the wall's top edge, square to it in the
+///   top plane; the wall's edge runs from `(20, 0)` by `(-lean, 10)`, so along `y = d` it is
+///   `R sqrt(1 + (lean / 10)^2)` short of the wall's `x = 20 - lean d / 10`. The pin's vertex
+///   is there at every lean, either way (to 1e-8, pin 5f720d856c, its setbacks).
+/// - Leaning outward the round's rail crosses, past the joint, where its foot 1 along the
+///   round's section (an ellipse arc in the plane square to the round's front edge) lands on
+///   the seam: no closed form, the root found independently of scx (the cylinder's section
+///   by polylines of 16000 chords, bisection; converged to 1e-12) at a `y` just under `d`
+///   ([`LEANING_OUT_MEET`]). The pin's setbacks put it at `y = d` (its tangent planes there
+///   are the top and the front), 9.1e-6 and 1.3e-4 away.
+///
 /// The built body has its vertex there, within the approximation tolerance its rails are
 /// traced to, is a Full-clean solid, and keeps the 10 faces, every run settled, at every lean
 /// that builds (lean -5 is open: [`a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled`]).
 #[test]
-fn a_leaning_walls_rails_meet_on_the_seam_at_its_closed_form() {
+fn a_leaning_walls_rails_meet_on_the_seam_where_one_crosses() {
     let (d, r) = (1.0, 3.0);
     for lean in [1.5, 3.0, 5.0, -1.5, -3.0] {
         let body = leaning(lean);
@@ -613,7 +624,13 @@ fn a_leaning_walls_rails_meet_on_the_seam_at_its_closed_form() {
         assert!(found.is_clean(), "{lean}: {found:?}");
         assert_eq!(out.faces().count(), 10, "{lean}");
         let s = lean / 10.0;
-        let meet = Point3::new(20.0 - s * d - r * (1.0 + s * s).sqrt(), d, 10.0);
+        let meet = match LEANING_OUT_MEET
+            .iter()
+            .find(|m| m.0.total_cmp(&lean).is_eq())
+        {
+            Some(&(_, [x, y])) => Point3::new(x, y, 10.0),
+            None => Point3::new(20.0 - s * d - r * (1.0 + s * s).sqrt(), d, 10.0),
+        };
         let tol = body.resolution().approx().mm();
         let near = (out.vertices())
             .map(|v| (v.point() - meet).length())
@@ -624,3 +641,12 @@ fn a_leaning_walls_rails_meet_on_the_seam_at_its_closed_form() {
         );
     }
 }
+
+/// Leaning outward, `(lean, [x, y])` of the point on the top's seam with the round where the
+/// round's foot, 1 along its section from its front edge, lands
+/// ([`a_leaning_walls_rails_meet_on_the_seam_where_one_crosses`]).
+const LEANING_OUT_MEET: [(f64, [f64; 2]); 3] = [
+    (-1.5, [17.116_436_394_619, 0.999_991_046_952]),
+    (-3.0, [17.167_870_379_270, 0.999_874_439_810]),
+    (-5.0, [17.145_531_972_865, 0.999_267_878_230]),
+];
