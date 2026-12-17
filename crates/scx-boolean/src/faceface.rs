@@ -4066,14 +4066,21 @@ impl Found {
                     }
                     None => return Err(uncertified(&b.curve)),
                 }
-            } else if decided.is_some() && contact == Contact::Transversal && !speck {
+            } else if decided.is_some()
+                && contact == Contact::Transversal
+                && !speck
+                && !general::runs_along_seam(&b.pcurves, surfaces, res.zone().mm())
+            {
                 // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
                 // pin's marcher does: Hermite cubic spans within the approximation tolerance,
                 // judged by the pin's span test (`trace_curve_with`, `test_span_accuracy`; row
                 // PF4809, as PF4627 for a projection), where the march's chords keep within
                 // half of it (a coil's rim on a rod's end: 288 controls, now 136, the pin
                 // 109). The record stays the march's decision, at the refit's sampled
-                // deviation.
+                // deviation. Chosen up front from the geometry: a branch running within
+                // the zone of a seam along its whole length keeps the march's spans
+                // ([`general::runs_along_seam`], row PF5119), so it still reads along the
+                // seam's edge as under Prove.
                 // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
                 let walls = c.walls.clone();
                 match refit_keeping(

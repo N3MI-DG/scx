@@ -179,6 +179,7 @@ owed_kinds! {
     TwoPointDirect = 61, "two_point_direct", "solidcore::blend::fillet_geom::p1::two_pnts_intersection", decision;
     OutlineSampled = 63, "outline_sampled", "solidcore::eval::outline::stretches", pending;
     TraceOnFoundCurve = 255, "trace_on_found_curve", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
+    TacnodeSpan = 241, "tacnode_span", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::step_on_torus_cylinder_tacnode", pending;
     NodeNotCrossing = 57, "node_not_crossing", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     SeededNearest = 64, "seeded_nearest", "none", decision;
     CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;

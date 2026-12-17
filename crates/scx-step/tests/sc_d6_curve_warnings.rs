@@ -68,7 +68,7 @@ fn findings(b: &Brep, what: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "PF5124: the cuts refuse (SSI Unresolved, LoopsCross on face 1)"]
+#[ignore = "PF5124: the imported part's own Full check is undecided (SsiRefused faces 1/4, LoopsCross on face 1)"]
 fn an_imported_part_failing_only_curve_warnings_is_cut_on_every_side() {
     let text = include_str!("data/curve_warnings_block.step");
     let ex = parse(text)

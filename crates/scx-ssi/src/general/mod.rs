@@ -65,6 +65,7 @@ mod ring_pair;
 mod sampled;
 mod shared;
 mod solve;
+mod tacnode;
 mod tangent;
 mod touch_end;
 mod traced;
@@ -77,7 +78,8 @@ pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{
-    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, sampled_deviation, within_domains,
+    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, runs_along_seam, sampled_deviation,
+    within_domains,
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
@@ -106,6 +108,7 @@ use crate::error::{Refusal, SingularKind, SsiError};
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
+use tacnode::Tacnode;
 use touch_end::{TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
 pub use tube::{TouchingLoop, touching_loop};
@@ -1054,8 +1057,16 @@ fn traced_here(
         // classified the same way before the march (`settled`). A definite or undecided
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
+            let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
             let ends: Vec<TouchEnd> = if crosses_at(a, ae, b, be, at, budget, stop) {
                 Vec::new()
+            } else if let Some(end) = match tacnode {
+                // The pin's torus/cylinder tacnode (#30927): its contact, where the four
+                // half-branches end ([`tacnode`]), is the march's touch end.
+                Some(t) => t.end([a, b], [ae, be], tol, budget, stop)?,
+                None => None,
+            } {
+                vec![end]
             } else {
                 let res = found.floor();
                 match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
@@ -1108,6 +1119,26 @@ fn traced_here(
                     stop,
                 )
             };
+            // A tacnode's contact on a rim of either face (a vertex of both; row PF5124): the
+            // face pair may hold none of the four half-branches, which then leave across the
+            // rims at once into the neighbouring faces, and the march, from the survey's seeds
+            // elsewhere on the pair, rightly finds no branch. The pair meets at the contact
+            // alone: answered as that touch, not as a crossing node whose branches were lost.
+            let rim = ends.first().filter(|t| {
+                tacnode.is_some_and(|c| c.star() == t.point) && !off_rims([a, b], [ae, be], t)
+            });
+            if let Some(&end) = rim {
+                let marched = marched.map(|mut traced| {
+                    if traced.branches.is_empty() && traced.touches.is_empty() {
+                        traced.touches.push(Touch {
+                            point: end.point,
+                            uv: end.uv,
+                        });
+                    }
+                    traced
+                });
+                return kept(false, marched, e);
+            }
             return kept(!ends.is_empty(), marched, e);
         }
         Err(e) => return Err(e),
@@ -1181,6 +1212,26 @@ fn leaves_marched(
         owed: sampled_seeds(m.owed, rule, false, found),
         strips: Vec::new(),
     })
+}
+
+/// Whether touch end `t` lies off every rim of both extents, by more than its reach
+/// (`march::NEAR` times its error) in space: strictly inside each in uv, and each side line
+/// through its uv farther than the reach from it.
+fn off_rims([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2], t: &TouchEnd) -> bool {
+    let reach = march::NEAR * t.err;
+    let off = |s: &Surface, e: &Extent2d, p: Point2| {
+        let strictly = p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max();
+        strictly
+            && [
+                Point2::new(e.x_min(), p.y),
+                Point2::new(e.x_max(), p.y),
+                Point2::new(p.x, e.y_min()),
+                Point2::new(p.x, e.y_max()),
+            ]
+            .iter()
+            .all(|q| (s.point(*q) - t.point).length() > reach)
+    };
+    off(a, ae, t.uv[0]) && off(b, be, t.uv[1])
 }
 
 /// The answer of the march run where the field path refused with `e`: a cut (stop or
@@ -1380,6 +1431,7 @@ fn settled(
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
     let mut ends: Vec<TouchEnd> = touch.to_vec();
+    let tacnode = Tacnode::of(a, b, tol);
     let (plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
@@ -1401,6 +1453,26 @@ fn settled(
                     .any(|o| touch_end::covered([a, b], o, at, size, res))
                 {
                     return true;
+                }
+                // The pin's torus/cylinder tacnode (#30927): a square about its contact is
+                // the contact's, a touch end the four half-branches arrive at ([`tacnode`]).
+                if let Some(t) = tacnode.filter(|t| t.holds(at, size)) {
+                    match t.end([a, b], [ae, be], tol, budget, stop) {
+                        Ok(Some(t)) => {
+                            if !ends
+                                .iter()
+                                .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                            {
+                                ends.push(t);
+                            }
+                            return true;
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            ended.get_or_insert(e);
+                            return false;
+                        }
+                    }
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
                     Ok(Some((t, touch_end::Contact::Crossing))) => {
@@ -1450,6 +1522,11 @@ fn settled(
     for plan in &plans {
         if let Loops::Critical { points, .. } = &plan.loops {
             for c in points {
+                // A critical point within a tacnode's reach is the contact's: the branches
+                // there are not told apart at the coincidence, and the march joins them at it.
+                if tacnode.is_some_and(|t| t.owns(touch, c.point)) {
+                    continue;
+                }
                 match c.kind {
                     CriticalKind::Singular(kind) => {
                         if singular.is_none_or(|(p, _)| less(c.point, p)) {
@@ -1586,7 +1663,12 @@ fn settled(
     // keeps it for a given node, never an answer without the branches.
     // perf: SD48, where this fires the pair is surveyed again on the sampled route, and the
     // survey's interval enclosures of nearly tangent faces cost up to 2.8x the pin's op.
-    if let Some(t) = touch.iter().find(|t| !m.reaches(t)) {
+    let inside = |t: &TouchEnd| off_rims([a, b], [ae, be], t);
+    // A tacnode's contact on a rim of either face (a vertex of both, where the face pair
+    // holds only some of its half-branches, which leave across the rims at once) is not
+    // reached by the march: its branches there are the faces' sides (row PF5124).
+    let rim_tacnode = |t: &TouchEnd| tacnode.is_some_and(|c| c.star() == t.point) && !inside(t);
+    if let Some(t) = touch.iter().find(|t| !m.reaches(t) && !rim_tacnode(t)) {
         return Err(SsiError::Unresolved {
             at: t.point,
             size: Length::from_mm(t.err),
@@ -1601,22 +1683,6 @@ fn settled(
     // leave across the rim at once (a tangent node at a face's side, row PF2451), and a
     // crossing corner of both nets has its own arms ([`touch_end::arms`]): neither is
     // counted. The reach is read at each side level with the node's uv.
-    let inside = |t: &TouchEnd| {
-        let reach = march::NEAR * t.err;
-        let off = |s: &Surface, e: &Extent2d, p: Point2| {
-            let strictly = p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max();
-            strictly
-                && [
-                    Point2::new(e.x_min(), p.y),
-                    Point2::new(e.x_max(), p.y),
-                    Point2::new(p.x, e.y_min()),
-                    Point2::new(p.x, e.y_max()),
-                ]
-                .iter()
-                .all(|q| (s.point(*q) - t.point).length() > reach)
-        };
-        off(a, ae, t.uv[0]) && off(b, be, t.uv[1])
-    };
     if let Some(t) = touch
         .iter()
         .find(|t| inside(t) && touch_end::arms([a, b], t).is_empty() && m.arms_at(t) != 4)

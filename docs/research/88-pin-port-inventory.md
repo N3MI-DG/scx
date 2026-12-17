@@ -134853,3 +134853,110 @@ SolidCraft user case `the_toilet`: block `[0, 50] x [0, 50] x [0, 10]`, top edge
 - `scx_surface::blend::Size::Chords` (new): a chamfer held by its feet's straight distances from the spine's point in the station's plane; the station's system is the feet's own (`station::chords`: `(F_k - c) . D = 0`, `(|F_k - c|^2 - d_k^2) / 2 = 0`), the same in the net's series (`net::system_series`); the offset point is the spine's point. Record tag 6 `chords`, format version 20.
 - `scx_blend::chamfer_section::held_from_edge`: a held link takes `Chords` where, at the link's middle, a face bends in the plane square to the edge far enough that its setback times its bend is at least 1/2 (`HELD_FROM_EDGE_REACH`, d/r >= 1/2: the offset passes half the bend radius; Brett's ruling D50 option a, 12-17; `bends_at`, factored out of `measured`); otherwise the pin's `Setbacks`. Up-front choice by geometry. The 1/2 is a chosen number in the measured gap between the bending held links the pin builds and scx matches (largest d/r 0.238, a hell rim chamfer d 5; also cut_bar 0.001, roll_on 0.025, creased_island 0.015, closed_tangent_rim 0.106) and the toilet rim (0.8); those keep the pin's values (creased_island 1.08031) although the pin's feet miss the asked distance there by -6.4%..+12%. Chords on every bending link (D50 option b) refused Loop/TooTight/Untraced on 12 of them (toilet-chamfer-1 CI); a tolerance on the miss (toilet-chamfer-2) picked Chords on all of them.
 - PF4993: not in this slice (toilet-chamfer-3, 12-17). Reading `Setbacks` on two line sections at the lines' own wedge as the exact chamfer (the pin's `fillet_exact::keep_circle_chord`) turned the toilet's top pieces into exact cones but moved `creased_island::a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` to a Sample refusal (Mitre Unresolved at the side point; CI 12-17, confirmed by reverting only that arm). `exact::radii` reads `Chords` on two lines only; held `Setbacks` stay the net, as on main. The toilet's volume does not depend on it (truth within 1e-3 either way).
+
+## PF5124 tacnode slice 1 as built (12-17)
+
+Pin route: `p3.rs::SurfaceIntersector::step_on_torus_cylinder_tacnode` (#30927). A ring torus and a
+cylinder square to its axis, the cylinder's extreme generator on the torus's flat top or bottom
+circle, radii apart: two branches meet tangentially at `P*` and the relative form there is
+semi-definite, so scx's survey refused the square (SSI Unresolved) where the pin traces the four
+half-branches into `P*`. Ported in `scx-ssi/src/general/tacnode.rs`: the pin's test and rounding,
+`P*` and its frame, the pin's zone and its closed-form branch point. Used as: the contact is a
+touch end of the march (field-path refusal squares and survey criticals in the zone are the
+contact's); a middle vertex between two vertices in the zone is the closed form's point at half
+the axial distance (then the corrector on the plane square to the branch through it); spans with
+both ends in the zone take the pin's span test (named site, `Owed::TacnodeSpan` 241, Prove arm
+pending: every answer with the end owes it). A tacnode end on a rim of either face is not
+required to be reached.
+
+Moved: scx-ssi `sc_d6_traces::torus_cylinder_tacnode_branches_meet_at_exact_contact` (both
+cases) un-ignored. scx-boolean `sc_d6_cuts::a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two`:
+the Subtract now builds (main refused); the result's Full check is still undecided at the tacnode
+vertex (SsiRefused on two face pairs whose extents hold `P*` only on a rim, RadialOrder at four
+edge ends) and reports VertexNotManifold (the two pieces touch at `P*`, the 12-15 pinch rule), so
+the test stays ignored. scx-step `sc_d6_curve_warnings`: a separate cause (the imported part's
+own Full check is undecided), not touched. Pin: both pin tests pass at 0c0da31e54.
+
+## PF5124 tacnode slice 2 as built (12-17)
+
+The cut of the torus touching the cylinder's top line now checks Full-clean save the one pinch at
+`P*` (12-15 pinch rule), on both seams; new test `sc_d6_cuts::the_cut_at_a_torus_s_top_circle_is_two_pieces_pinched_at_the_contact`.
+- scx-ssi `general::traced`'s unresolved route: a face pair whose extents hold the tacnode's contact
+  only on a rim (`off_rims`, the test the march's unreached-node refusal already used, factored out)
+  and whose march finds no branch is answered as the touch at `P*`, not refused as a crossing node
+  whose branches were lost (the half-branches leave across the rims into the neighbouring faces).
+- scx-check `radial`: a piece whose stretch from the nearer end of the edge lies within the edge's
+  reach of the vertex (`at_vertex`) is the vertex's, as at a pole: at the tacnode the two faces'
+  angle grows as the square of the distance from the vertex, which `tie_stretch`'s first-order
+  certificate cannot show. The pin reads the order at one inner point (`assert_valid/edge.rs::radial_order`).
+- Left: the pin test `a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two` stays ignored for the
+  common part: FacesCross AtAllowance (cylinder face vs torus face) on a branch piece about 1.9e-3
+  from `P*`, inside the branch's node ball (`Away`, radius 4.4e-3, claim 2.4e-5 > allowance 1e-5);
+  the boolean records no node run on the vertex at `P*` (scx-local's replace does, PF2491), so the
+  check's "piece within a shared vertex's recorded accuracy" rule cannot apply.
+retries: none. slow-downs: radial `at_vertex` evaluates one curve-derivative enclosure per piece
+that fails every other test (before halving), not measured (no corpus case reaches it but this one).
+sampled: none new. pin-shape: none. forgone: none. solidcore bugs: none.
+## PF5137 as built (2026-12-17)
+
+D51 a: designs older SolidCraft releases saved open as saved from their model caches. The cache
+bodies are solidcore's `SCBREP05` files, which `scx-import-sc` already reads and opens (research
+86 §7; SolidCraft's `decode_native_body` uses it). No new converter crate: a second reader
+(record to `scx-cadir-model` to `scx_cadir::read`) would duplicate `scx-import-sc::{read, open}`.
+All 131 cached bodies of SolidCraft's 40 such designs read and open (`Trust::Heal`, Sample and
+Prove, none stitched) and measure as the pin's reader (`native::decode`, `to_kernel`) to 1e-9
+relative in volume and area. `tests/old_designs.rs` keeps eight of them, covering every curve
+and surface kind among the 131. The open itself was refused on the SolidCraft side: its model
+cache key took only caches its own kernel wrote, so a solidcore cache was never shown; the
+SolidCraft branch reads it as a stale cache on scx (shown, then rebuilt and compared). No pin
+function ported; no ledger rows change.
+## PF5119 as built (12-17, area-sample-regress-1..3): pin_tests calls Sample refused while Defer built
+
+Five booleans pin_tests calls built under Defer and Prove but not under `Proofs::Sample` (SolidCraft's
+default) on main 9d28653df8. Three causes, one slice each; all five now build under Sample.
+
+- **B (slice 1, SRG1; pt-2eec13b2, pt-b41d25ac, the #17595 imported corner joined).** `fit_pcurve`'s
+  sampled arm took every span seen within the aim and stated twice what it saw; where 2s passed the
+  aim the edge was raised and the Boolean refused it (D10). A span is now taken on its samples only
+  where 2s is within the aim; else it is proved, as under Prove. Not ported: the pin's
+  `sampled_trim_raise_distance` (raise the trim tolerance to 2s). Trade-off row PF5129 (L).
+- **A (slice 2; pt-5edef9bf, pt-e7612953, the #19261 notch past a torus seam, d = 1e-6, both
+  sides).** A short wall branch lies within 8.7e-6 of the torus's u-seam meridian (zone 1e-5). Under
+  Prove `judge` reads it along the seam edge, as the pin does. Under Sample the PF4809 Hermite
+  re-trace (12 controls to 4) moved it up to 3.2e-6 off the cylinder, a judge sample stood 1.05e-5
+  off the seam, and the piece was kept as its own edge; classify then refused (classify_seeds).
+  Chosen up front from the geometry: a branch whose pcurve lies within the zone of a closed side of
+  its surface's domain along its whole length (`scx_ssi::general::runs_along_seam`, 9 samples) keeps
+  the march's spans. Not ported: the pin's reading of such a run at its intersection tolerance with
+  the seam edge's tolerance grown to 3.6e-5 (D10 bars growth). Trade-off row PF5134 (L).
+- **C (slice 3; pt-cf76b5d7, #17595 slab intersected with an imported corner whose edge lies 3.3e-3
+  off its face).** The geometry under Sample is the same as under Prove (every edge, vertex and
+  accuracy alike); only two records differ. The decisions taken at the pin's samples (edge
+  coincidence, PF4447; classification ray fire, PF3304) were marked on the first free edges, which
+  were imported ones: the mark joined over their `Stated` records and erased them, and the check's
+  LooseEdge test (constructed edges only) then read the import's own record, its curve ending 3.1e-3
+  off its vertex within the vertex's 2.8e-3, as a raise of the construction's. A decision now goes on
+  a free edge whose record is not `Stated` first, in the imprint (`record_decided`) and for body-level
+  notes (`Brep::owe`); only where every free edge is stated does it go on one, as before. No pin
+  route to port: the pin keeps no record basis and has no LooseEdge test; its own #17595 fix (an
+  interval end the boundary left unclassified is classified by the face's trims,
+  `classify_face_interval_on`) is matched by scx's sub-span route in both modes.
+- Tests: t_booleans `pin_tests_refused_under_sample_build` (the five calls under Sample through a
+  per-process override `proofs::under`: built, not failing SolidCraft's check, volume within 1e-8 of
+  the pin's), scx-surface `a_fit_under_sample_proves_a_span_whose_twice_seen_gap_passes_the_aim` (B),
+  scx-brep `a_body_level_decision_leaves_an_imported_record_stated` (C).
+  scx-boolean seam_hair `a_notch_beside_a_torus_seam_is_cut_under_sample` (A in plain values: the pin's
+  #19261 torus less a notch at d = 1e-6..5e-5 on both sides of the seam, closed form 12.7896771169,
+  three faces, under Sample). C's volume is asserted within 1e-8 of the pin's 6.569300844484124, as A
+  and B: the operands and the section are the same curves in both kernels, so only the volume's own
+  quadrature error separates them (the pin's test allows 1e-4); CI PASS e451eb500e held it.
+- Costs (op only, instructions:u, release, one pinned core; scx = case minus no case, which includes
+  building the operands from their records; pin = op minus load only):
+
+  | case | pin | scx main Sample | scx Sample | scx main Prove | scx Prove |
+  |---|---:|---:|---:|---:|---:|
+  | pt-5edef9bf (A) | 0.798G | 0.260G (refused) | 0.308G | 0.424G | 0.424G |
+  | pt-cf76b5d7 (C) | 2.901G | 0.134G (check fails) | 0.134G (built, clean) | 0.144G | 0.144G |
+
+- sampled: no new site. A adds a geometry test before the MarchCert Sample arm's re-trace (`Found::traced`);
+  C changes where DecisionSite marks are recorded, not what is decided.
