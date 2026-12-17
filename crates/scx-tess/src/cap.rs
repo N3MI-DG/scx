@@ -514,8 +514,7 @@ pub(crate) fn fan_poles(
                     || (s.pole.get(k).copied().unwrap_or(false)
                         && mesh.is_some()
                         && mesh == pole_mesh)
-                    || (mesh.is_none()
-                        && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
+                    || (mesh.is_none() && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
             })
             .collect();
         let under = |i: u32| covered.get(i as usize).copied().unwrap_or(false);
@@ -541,7 +540,11 @@ pub(crate) fn fan_poles(
             };
             let across = |r: Point2| ab.x * (r.y - a.y) - ab.y * (r.x - a.x);
             let (x, y) = (across(qp), across(qq));
-            let f = if x == y { 0.5 } else { (x / (x - y)).clamp(0.0, 1.0) };
+            let f = if x == y {
+                0.5
+            } else {
+                (x / (x - y)).clamp(0.0, 1.0)
+            };
             let m = Point2::new(qp.x + (qq.x - qp.x) * f, qp.y + (qq.y - qp.y) * f);
             let t = (ab.x * (m.x - a.x) + ab.y * (m.y - a.y)) / span;
             placeable &= t > 0.0 && t < 1.0;
@@ -652,22 +655,19 @@ pub(crate) fn fan_poles(
                 let mut part: Vec<u32> = Vec::new();
                 for w in chain.windows(2) {
                     let [p, q] = *w else { continue };
-                    match cut([p, q]) {
-                        Some([x, y]) => {
-                            if part.last() != Some(&x) {
-                                if part.len() > 1 {
-                                    chains.push(core::mem::take(&mut part));
-                                }
-                                part = vec![x];
-                            }
-                            part.push(y);
-                        }
-                        None => {
+                    if let Some([x, y]) = cut([p, q]) {
+                        if part.last() != Some(&x) {
                             if part.len() > 1 {
                                 chains.push(core::mem::take(&mut part));
                             }
-                            part.clear();
+                            part = vec![x];
                         }
+                        part.push(y);
+                    } else {
+                        if part.len() > 1 {
+                            chains.push(core::mem::take(&mut part));
+                        }
+                        part.clear();
                     }
                 }
                 if part.len() > 1 {
@@ -1009,20 +1009,24 @@ mod tests {
         assert!(made);
         // The point inside went; the one outside is renumbered one down.
         let outside = outside - 1;
-        assert_eq!(s.uv.len(), 9 + 14, "the loop's, the crease's two, the ring's 13 and the crossing");
+        assert_eq!(
+            s.uv.len(),
+            9 + 14,
+            "the loop's, the crease's two, the ring's 13 and the crossing"
+        );
         assert_eq!(s.creases.len(), 1, "{:?}", s.creases);
         let crease = s.creases[0];
         assert_eq!(crease[0], outside);
         let m = crease[1];
         let q = s.uv[m as usize];
-        assert!((q.x - 0.25).abs() < 1e-12 && (q.y - 0.985).abs() < 1e-12, "{q:?}");
+        assert!(
+            (q.x - 0.25).abs() < 1e-12 && (q.y - 0.985).abs() < 1e-12,
+            "{q:?}"
+        );
         assert_eq!(s.segments.iter().filter(|g| **g == crease).count(), 2);
         // No side reaches the pole's line: the cap is the fan's alone.
         assert!(
-            s.segments
-                .iter()
-                .flatten()
-                .all(|&i| !s.pole[i as usize]),
+            s.segments.iter().flatten().all(|&i| !s.pole[i as usize]),
             "{:?}",
             s.segments
         );
