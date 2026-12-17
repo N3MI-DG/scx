@@ -381,11 +381,22 @@ pub(crate) fn side_alike(f: Face<'_>, own: &Surface, to: &Surface, cx: &Cx<'_>) 
 }
 
 /// The proved bound of the distance of spline face `f` from `to`, where it is within the
-/// approximation tolerance of it and has the same side out.
-fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
+/// approximation tolerance of it and has the same side out. A NURBS face is read over its
+/// `uv` box; a procedural one (a blend's net, row `PF5146`) by its net there, the gap of
+/// its points from the net's ([`scx_surface::Procedural::net_pad`], 0 for a blend's placed
+/// net) added to the bound. Any other kind: `None`.
+pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
     let kind = Analytic::of(to)?;
     let region = f.uv_box()?;
-    let Surface::Nurbs(piece) = f.surface().restrict(region).ok()? else {
+    let (whole, pad) = match f.surface() {
+        Surface::Nurbs(_) => (f.surface().clone(), 0.0),
+        Surface::Procedural(p) => {
+            let (net, pad) = p.net_over(&region)?;
+            (Surface::Nurbs(Arc::clone(net)), pad)
+        }
+        _ => return None,
+    };
+    let Surface::Nurbs(piece) = whole.restrict(region).ok()? else {
         return None;
     };
     let tol = Accuracy::new(cx.doc.resolution().approx())?;
@@ -393,6 +404,11 @@ fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
     let Proof::Proved { bound } = on_analytic(&piece, &kind, tol, &mut budget, cx.stop).ok()?
     else {
         return None;
+    };
+    let bound = if pad > 0.0 {
+        Length::from_mm(round_up(bound.mm() + pad))
+    } else {
+        bound
     };
     let (mid, side) = (region.evaluate(0.5, 0.5), [Approach::Above; 2]);
     let foot = to

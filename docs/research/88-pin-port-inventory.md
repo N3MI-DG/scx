@@ -135104,3 +135104,50 @@ coord/swap-time-solidcraft.md. Tests: `the_faces_an_extension_meets_first` (the 
 `extends_up_to_a_wall_over_half_the_edge` (PF4942; still ignored: scx's imprint drops a section
 that ends inside the face, the wall's slit, so nothing is met first; the pin's `imprint_edges`
 keeps it. A new row for the imprint is asked for).
+## PF5146 as built (12-17, area-exact-cone-2..4): a held chamfer's net keeps its closed form, as the pin's does
+
+Option (a), ruled 12-17 (coord route ruling): the pin's shape. A chamfer whose setbacks are held at every station (`Size::Setbacks`) on two supports whose sections are lines has a closed form, the chamfer of the lines' own wedge (a hole's rim on a plane: the 45 degree cone of row PF4993). The pin's `fillet_exact::keep_circle_chord` (solidcore-blend `blend/fillet_exact.rs`, its station-wise arm re-reading `constant_setback` at the feet's wedge) keeps that chamfer only as the definition of the net it turned: `ExactRound::recertify` proves the net on it, then `Surface::set_exact_round` stores it; every intersection (mitres, two-point traces), check and boolean runs on the net. Where recertify fails the pin refuses the fillet.
+
+- scx-surface `Blend::exact` reads held setbacks as no class (the net), as main did; `Blend::kept` gives their closed form (the same `radii` arm under `Held::Kept`). Chords (PF4992) stay built as their class, as on main.
+- scx-surface `BlendSurface::kept`: the closed form the face's net keeps, read from the blend the net was built from and placed as the net is. Derived, not stored: a placement, flip or extension carries the blend, so no second surface has to follow an edit or a record (the pin stores it and must carry it through its edits).
+- scx-blend `kept(face, cx)` (pub): the kept closed form with the proved bound of the face from it, `own_splits::lies_on` proving the net within the approximation tolerance with the same side out, on each read, as the pin's recertify. `lies_on` reads a procedural face by its net over the face's box (`Procedural::net_over`, pad 0 for a blend's placed net); its other caller passes NURBS faces only. Not proved: `None`, the face keeps its net (the pin refuses there; same shape, route trade-off 12-17).
+- The made face is never moved onto the closed form. area-exact-cone-3 put it on at `blend_with`'s output: that left 4 cone-vs-net pairs at the creased island's mitre undecided in the Full check (`SsiRefused`, scx-ssi refuses a procedural operand; scx-check bands a blend face as its net only along proved slowly-parting edges), so `creased_island::a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` failed. Building on the cone (area-exact-cone-1) broke the Sample two-point mitre trace (cone vs fitted net nearly tangent, sin 6e-5, the net's fit ripple as large).
+- Op unchanged from main: nothing in the blend reads `kept`; cost is a reader's (the proof per read).
+- Open: STEP output writes the face as its net; writing the kept cone at output (the pin's writer reads the definition) is a follow-up.
+- Tests: `toilet_rim_chamfer::the_toilet_rim_chamfer_is_8_from_the_rim` asserts the two top-plane pieces are one net face keeping the 45 degree cone about the hole's axis, spanning both arcs (y 12..38, out to x 23); new `a_plate_hole_rim_chamfer_is_a_cone` (PF4993's minimal case, closed-form volume within the proved bound over the cone's area; one chamfer face, the cone itself or a net keeping it). `creased_island::a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only` unchanged (nets, as main).
+- sampled: none. retries: none. slow-downs: none in the op. pin-shape: none (the pin stores the definition; scx derives it from the blend the face already holds).
+## PF5167 as built (12-17, area-floor-trim-1)
+
+- A sheet tool's own edge lying in a face of the target is now a cut line of `split_faces`, as
+  it already was for a surface tool's seam ruling: the pin's `trim_sheet`/`split_sheet` cut by
+  the imprint boolean, whose `intersection_edges` list such an edge (`sheet_regions`,
+  O/trim.rs:284). The case: an L of two walls standing on a floor, their bottom edges in the
+  floor's plane, ran face to face only as lying edges, so the trim found no cut line and
+  refused `DoesNotCut`; the pin trims it (SolidCraft `surface_fillet_rounds_an_l_on_a_floor`).
+  A lying cut names the tool face the edge bounds.
+- Test: scx-boolean `trim::an_l_standing_on_a_floor_parts_its_inside_corner` (400 / 500 kept,
+  closed forms; the L inside a larger floor still `DoesNotCut`).
+- Ledger: `solidcore_ops::trim::sheet_regions` note.
+- sampled: none. retries: none. slow-downs: one pass over the lying pieces face-face already
+  found, for sheet tools.
+## PF5165 as built (12-17, area-tacnode-5)
+
+Seam 0 of the PF5124 torus/cylinder tacnode (`sc_d6_cuts::..._seam_on_the_x_axis`): the common part's
+Full check stayed undecided, FacesCross AtAllowance on (3, 9) with the bound the contact's reach (9.1e-3).
+
+- Cause: not the tracer. The march of the cylinder with the torus face whose u extent starts at
+  0.5 + 1.7e-11 (turns) took the contact `P*` (u exactly 0.5) as its touch end by `Tacnode::end`'s
+  inversion, which wrapped every foot from the domain's start (`scx_surface::invert::invert`), so the
+  foot a rounding below the start landed a whole period on, u = 1.5. The spans from `P*` then
+  interpolated u from 1.5 to 0.504 across the torus: their samples read the torus 20 mm off (`on` 20.0),
+  failed the bar, and down to the split's depth kept only the gap span's bound by the node (e + far),
+  9.1e-3.
+- Built: `invert` puts a foot outside the domain on the period nearer the domain (one rule for every
+  periodic kind; a foot inside is unchanged). No pin function ported: the pin's tracer route was
+  ported in PF5124; the pin has no such wrap (its feet are clamped to the domain).
+- Tests: scx-boolean `sc_d6_cuts::a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two_seam_on_the_x_axis`
+  un-ignored (cut two pieces pinched at `P*`, common Full clean, volumes sum to the cylinder);
+  scx-surface `invert::invert_places_the_foot_against_the_domain` restated: the outside foot 0.05 of a
+  period below a domain's start (0.35 above its end) is now at its own u, not a period on (was
+  asserted inside `[start, start + period)`), plus domains a rounding past the foot on either side.
+- sampled: none. retries: none.

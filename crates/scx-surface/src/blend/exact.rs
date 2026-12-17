@@ -114,6 +114,29 @@ impl Blend {
     /// (`c3_try_analytic`) and its exact-class flag. A function of the definition alone.
     #[must_use]
     pub fn exact(&self) -> Option<ExactRound> {
+        self.exact_as(Held::Net)
+    }
+
+    /// The closed form a held chamfer's net keeps as its definition (row `PF5146`, the pin's
+    /// `fillet_exact::keep_circle_chord` and its surface's `set_exact_round`): setbacks held
+    /// at every station ([`Size::Setbacks`]) on two supports whose sections are lines, where the feet's wedge is the lines' own at every station, so the offsets
+    /// are fixed and the chamfer is the class's plane, cylinder or cone. `None` for every
+    /// other blend, an exact one included ([`Blend::exact`]).
+    ///
+    /// The blend is built, met and cut as its net, as the pin's is: the closed form is only
+    /// the definition the made face's net keeps ([`crate::BlendSurface::kept`]), never a
+    /// surface its intersections run on (an exact cone met by a neighbour's fitted net nearly tangent leaves the net's fit
+    /// ripple as large as the crossing angle).
+    #[must_use]
+    pub fn kept(&self) -> Option<ExactRound> {
+        match self.size {
+            Size::Setbacks(_) => self.exact_as(Held::Kept),
+            _ => None,
+        }
+    }
+
+    /// [`Blend::exact`], held setbacks read as `held` says.
+    fn exact_as(&self, held: Held) -> Option<ExactRound> {
         match self.section {
             Section::Circle | Section::Chord => {}
             _ => return None,
@@ -124,7 +147,7 @@ impl Blend {
         {
             return law_cone(&self.supports, self.spine.single()?, &law, self.section);
         }
-        let a = analyse(self)?;
+        let a = analyse_as(self, held)?;
         match (a.class, self.section) {
             (Class::Line(m), Section::Circle) => line_round(&m, &a),
             (Class::Line(m), _) => line_chord(&m, &a),
@@ -841,8 +864,22 @@ fn reads(blend: &Blend) -> Option<([Read; 2], f64)> {
     Some((reads, ROUNDING * scale))
 }
 
+/// How a chamfer's setbacks held at every station are read ([`Blend::kept`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// As no class: the blend is its net.
+    Net,
+    /// On two lines, as the chamfer of the lines' own wedge: the net's kept definition.
+    Kept,
+}
+
 /// The blend's class, the supports' sections and the centre (module docs), or `None`.
 pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
+    analyse_as(blend, Held::Net)
+}
+
+/// [`analyse`], held setbacks read as `held` says.
+fn analyse_as(blend: &Blend, held: Held) -> Option<Analysis> {
     let (reads, tol) = reads(blend)?;
     let [r0, r1] = reads;
     let [s0, s1] = &blend.supports;
@@ -852,7 +889,7 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
         .map(|(m, tr)| (Class::Line(m), tr))
         .or_else(|| circle_class(&reads, tol).map(|(m, tr)| (Class::Circle(m), tr)))
     {
-        let radii = radii(blend.size, traces, sides)?;
+        let radii = radii(blend.size, traces, sides, held)?;
         let [radius, _] = radii;
         let seed = seed_centre(&reads, radii);
         let seed = match class {
@@ -903,16 +940,15 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
 }
 
 /// How far the centre stands off each support: the constant radius twice, a chord width's
-/// where both sections are lines (`w / |m_0 - m_1|`, the same at every station), or the
-/// two offsets; `None` for a law.
-fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
+/// where both sections are lines (`w / |m_0 - m_1|`, the same at every station), the two
+/// offsets, chords' on two lines, or held setbacks' there read as their kept definition
+/// (`held`); `None` for a law and for held setbacks read as the net.
+fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Option<[f64; 2]> {
     match size {
         Size::Constant(r) => Some([r.mm(); 2]),
         Size::Offsets([a, b]) => Some([a.mm(), b.mm()]),
         // a rolling ball's constant law is its one radius (a constant piece of a cornered
-        // law, row PT200); another law's round is no analytic surface: the net's; held
-        // setbacks are asked only where the wedge varies (research 80 BL17c), where no class
-        // holds
+        // law, row PT200); another law's round is no analytic surface: the net's
         Size::Law(l)
             if l.measure() == Measure::Radius
                 && l.round() == LawRound::RollingBall
@@ -921,23 +957,15 @@ fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
             l.values().first().map(|&r| [r; 2])
         }
         // Held setbacks (research 80 BL17c) take their offsets from the angle between the
-        // normals at the feet: no class here, the net's (row PF4993 would read them on two
-        // lines at the lines' own wedge, as the pin's `fillet_exact` `circle_chord` does; held
-        // back: it moved a creased island's Sample mitre to a refusal). A chamfer held by its
-        // feet's distances from the spine (row PF4992) is, on two lines, the chamfer whose
-        // sections meet at the spine.
-        Size::Chords([d0, d1]) => {
-            let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
-                return None;
-            };
-            let [s0, s1] = sides;
-            // each normal towards the ball, as the station's `q = m_1 . m_2`
-            let q = (n * s0.sign()).dot(m * s1.sign());
-            let s = (1.0 - q * q).sqrt();
-            let (d0, d1) = (d0.mm(), d1.mm());
-            let r = [(d1 + d0 * q) / s, (d0 + d1 * q) / s];
-            (s > ROUNDING && r.iter().all(|x| x.is_finite() && *x > 0.0)).then_some(r)
-        }
+        // normals at the feet; a chamfer held by its feet's distances from the spine (row
+        // PF4992) is, on two lines, the chamfer whose sections meet at the spine. Where both
+        // sections are lines those normals are the lines' own at every station, so the offsets
+        // are fixed and the class's surface is the chamfer (row PF4993: a hole's rim on a
+        // plane is the exact cone). As the pin's `fillet_exact::keep_circle_chord` does, that
+        // chamfer is only the net's kept definition (row PF5146, [`Blend::kept`]): held
+        // setbacks are built on their net, no class here. Chords stay built as the class.
+        Size::Setbacks(d) if held == Held::Kept => held_on_lines(d, traces, sides),
+        Size::Chords(d) => held_on_lines(d, traces, sides),
         Size::Law(_) | Size::Setbacks(_) => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
@@ -948,6 +976,22 @@ fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
             (gap > ROUNDING).then(|| [w.mm() / gap; 2])
         }
     }
+}
+
+/// The radii of a chamfer whose setbacks `d` are held on two supports whose sections are
+/// lines ([`radii`]): the offsets at the lines' own wedge; `None` off two lines.
+fn held_on_lines(d: [Length; 2], traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
+    let [d0, d1] = d;
+    let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
+        return None;
+    };
+    let [s0, s1] = sides;
+    // each normal towards the ball, as the station's `q = m_1 . m_2`
+    let q = (n * s0.sign()).dot(m * s1.sign());
+    let s = (1.0 - q * q).sqrt();
+    let (d0, d1) = (d0.mm(), d1.mm());
+    let r = [(d1 + d0 * q) / s, (d0 + d1 * q) / s];
+    (s > ROUNDING && r.iter().all(|x| x.is_finite() && *x > 0.0)).then_some(r)
 }
 
 /// The mean of the supports' points moved `r` towards the ball: near the centre the rails
