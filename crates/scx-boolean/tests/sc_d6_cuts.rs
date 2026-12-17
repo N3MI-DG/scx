@@ -24,7 +24,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -60,25 +60,38 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// Full clean and solid; the solid shells, counted over every solid region.
-fn solid_shells(b: &Brep, what: &str) -> usize {
+/// Full clean and solid save for a pinch at `pinch`, if given: exactly one
+/// `VertexNotManifold` finding, at that point (two lobes meeting at a point build with that
+/// one finding, the 12-15 pinch ruling; the pin's check reports none there). The solid
+/// shells, counted over every solid region.
+fn solid_shells(b: &Brep, pinch: Option<Point3>, what: &str) -> usize {
     let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
     assert!(
-        report.is_clean() && report.class == Class::Solid,
+        report.undecided.is_empty() && report.class == Class::Solid,
         "{what}: {report:?}"
     );
+    match pinch {
+        None => assert!(report.is_clean(), "{what}: {report:?}"),
+        Some(at) => match report.list.as_slice() {
+            [Finding::VertexNotManifold { vertex, .. }] => {
+                let p = b.vertex(*vertex).unwrap().point();
+                assert!((p - at).length() <= 1e-9, "{what}: pinch at {p:?}");
+            }
+            _ => panic!("{what}: one pinch at {at:?} wanted: {report:?}"),
+        },
+    }
     b.regions()
         .filter(|r| r.is_solid())
         .map(|r| r.shells().count())
         .sum()
 }
 
-#[test]
-#[ignore = "PF5124: the cut builds; its Full check is undecided at the tacnode vertex (SsiRefused, RadialOrder)"]
-fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two() {
-    const R: f64 = 2.5;
-    const LENGTH: f64 = 27.5;
-    let ring = with_cx(|cx| {
+const R: f64 = 2.5;
+const LENGTH: f64 = 27.5;
+
+/// The torus: centre `(15, 10, 7.5)` about z, radii 10 and 5.
+fn ring() -> Brep {
+    with_cx(|cx| {
         torus(
             &Frame::new(
                 Point3::new(15.0, 10.0, 7.5),
@@ -92,25 +105,70 @@ fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two() {
         )
         .unwrap()
         .body
-    });
+    })
+}
+
+/// The cylinder along y, its seam at `seam` from -x towards +z, as the pin's frame.
+fn rod(seam: f64) -> Brep {
+    let x = Vec3::new(-fmath::cos(seam), 0.0, fmath::sin(seam));
+    with_cx(|cx| {
+        cylinder(
+            &Frame::new(Point3::new(5.0, 0.0, 10.0), Vec3::new(0.0, 1.0, 0.0), x).unwrap(),
+            Length::from_mm(R),
+            Length::from_mm(LENGTH),
+            cx.doc,
+        )
+        .unwrap()
+        .body
+    })
+}
+
+/// The contact of the torus's top circle and the cylinder's top line.
+const STAR: Point3 = Point3::new(5.0, 10.0, 12.5);
+
+#[test]
+#[ignore = "PF5124: the common part's Full check is undecided (FacesCross AtAllowance beside the tacnode vertex, which records no node run)"]
+fn a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two() {
+    let ring = ring();
     for seam in [0.6131_f64, 0.0] {
         let what = format!("seam {seam}");
-        // The cylinder along y, its seam at `seam` from -x towards +z, as the pin's frame.
-        let x = Vec3::new(-fmath::cos(seam), 0.0, fmath::sin(seam));
-        let rod = with_cx(|cx| {
-            cylinder(
-                &Frame::new(Point3::new(5.0, 0.0, 10.0), Vec3::new(0.0, 1.0, 0.0), x).unwrap(),
-                Length::from_mm(R),
-                Length::from_mm(LENGTH),
-                cx.doc,
-            )
-            .unwrap()
-            .body
-        });
+        let rod = rod(seam);
         let cut = op(&rod, &ring, BooleanOp::Subtract, &what);
-        assert_eq!(solid_shells(&cut, &what), 2, "{what}: two pieces");
+        // The two pieces meet at the contact alone: one vertex of both, a pinch.
+        assert_eq!(
+            solid_shells(&cut, Some(STAR), &what),
+            2,
+            "{what}: two pieces"
+        );
         let common = op(&rod, &ring, BooleanOp::Intersect, &what);
-        solid_shells(&common, &what);
+        solid_shells(&common, None, &what);
+        let whole = PI * R * R * LENGTH;
+        let (left, taken) = (vol(&cut), vol(&common));
+        assert!(
+            left > 0.0 && taken > 0.0 && (left + taken - whole).abs() <= 1e-6 * whole,
+            "{what}: {left} + {taken} vs {whole}"
+        );
+    }
+}
+
+/// The cut of the pin's test alone (row PF5124): Full clean save the one pinch at the
+/// contact, two solid pieces, and with the common part (built, its check aside) the whole
+/// cylinder. The check's face pairs that meet at the contact alone (a vertex on their rims)
+/// are answered as that touch, and the radial order of the four edges at the contact, whose
+/// faces share their tangent plane there, is the vertex's within its reach.
+#[test]
+fn the_cut_at_a_torus_s_top_circle_is_two_pieces_pinched_at_the_contact() {
+    let ring = ring();
+    for seam in [0.6131_f64, 0.0] {
+        let what = format!("seam {seam}");
+        let rod = rod(seam);
+        let cut = op(&rod, &ring, BooleanOp::Subtract, &what);
+        assert_eq!(
+            solid_shells(&cut, Some(STAR), &what),
+            2,
+            "{what}: two pieces"
+        );
+        let common = op(&rod, &ring, BooleanOp::Intersect, &what);
         let whole = PI * R * R * LENGTH;
         let (left, taken) = (vol(&cut), vol(&common));
         assert!(

@@ -465,6 +465,9 @@ impl<'a> Edgewise<'a> {
             if self.excused(&at, &left, !halves) {
                 continue;
             }
+            if self.at_vertex(a, b) {
+                continue;
+            }
             if halves {
                 stack.push((mid, b, left.clone(), misses));
                 stack.push((a, mid, left, misses));
@@ -840,6 +843,28 @@ impl<'a> Edgewise<'a> {
         } else {
             None
         }
+    }
+
+    /// **A piece at the vertex** (row PF5124): a piece whose stretch from the nearer end of
+    /// the interval (the end to the piece's far side) lies within the edge's reach of the
+    /// vertex there, its parameter length times `max |T|` over it. The faces may part from
+    /// the vertex more slowly than [`Edgewise::tie_stretch`]'s first-order term shows, as at
+    /// a tacnode of a torus and a cylinder, where the edge's two faces share their tangent
+    /// plane at the vertex and their angle grows as the square of the distance from it: the
+    /// pieces past the reach are certified, and within it the order is the vertex's, as at a
+    /// pole (the pin reads the order at one inner point of the edge,
+    /// `assert_valid/edge.rs::radial_order`, never at a vertex).
+    fn at_vertex(&self, a: f64, b: f64) -> bool {
+        let (lo, hi) = if a - self.lo <= self.hi - b {
+            (self.lo, b)
+        } else {
+            (a, self.hi)
+        };
+        let t = self
+            .curve
+            .jet_over::<Ivl, 1>(Ivl::new(lo, hi), Approach::Above)
+            .d[0];
+        length_hi(t) * (hi - lo) <= self.reach
     }
 
     /// Whether a piece whose test failed is excused: a fin of one of the pairs `left` has a
