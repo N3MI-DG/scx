@@ -136437,3 +136437,35 @@ whichever surface; analytic faces are unchanged.
 - perf: per piece, a few control-point hulls (and for a NURBS support, Newton feet of the hull's
   points, a normal cone and the hulls over B), only for pairs with a face vanishing at a shared
   vertex. Not measured against the pin (the pin runs no such test).
+
+## PF5286 slice 3 as built (12-17, area-vanish-touch-3): the NURBS support read over its own box, its edges, and the contact strips
+- `nurbs_support_distance` read the net's whole knot-span patches (`Hulls::of_net_over` gives the
+  spans meeting the box, unclipped) as if clipped to its box B: each side's row and the witness
+  point were the span's, so a piece over the middle of a flat one-span support was refused (the
+  CI failure of `a_pieces_distance_to_a_nurbs_support_is_proved_where_it_lies_over_it`: the
+  defect was in the function, not the test). The patches are now clipped to B (`hulls_over`,
+  `patch_on` per span).
+- Edge bound (`side_curve_distance`): each side of B is a curve on the support, so the distance
+  to it bounds the distance to the support: the piece's farthest control point from the side's
+  chord, plus the row's spread from the chord's line, plus the ends' boxes (the curve's
+  projection onto the chord is continuous between its ends). The least of it and the shadow bound
+  is taken, both read on every call. A piece touching the support's domain corner at V, or lying
+  over the crease between the two supports, is proved against the crease (a side of each).
+- The run: a piece stops at a knot line of the net (`knot_between`; before, a piece crossing a
+  knot was never proved and the run stopped at the first knot line, about 0.07 mm from V on the
+  loft chamfer), and a piece across that is not proved is halved, at most 10 times.
+- Contact strips: the whole section's run on `chamfer_loft_seam` ends about 0.13 mm from V
+  (u 0.99678): past it the chamfer's middle is more than the allowance (1.39e-4) from both loft
+  faces (the bound converges there on pieces 1/4096 of the section), while the asks are refused
+  `Unresolved` at z 39.70 along the contact edges, where the chamfer hugs each face. Past the
+  whole run, a strip along each contact edge (a quarter of the section, halved each time its run
+  stops, at most 10 times) is run on as far as it is proved; each stretch is a box of the touch.
+  On the loft the strips reach z 37.3 (1/4096 of the section). Every point of every box is proved
+  within the allowance of a support, as before.
+- Tests: the NURBS unit test's past-the-edge piece is now proved against the edge, to the truth
+  `hypot(0.1, c + 2 h t)` to rounding (was asserted unproved); `chamfer_loft_seam` full scope
+  green locally.
+- perf: per strip stretch a run of pieces (6 halvings at its end, each piece up to 10 halvings
+  across), only for faces vanishing at a shared vertex; chamfer_loft_seam full scope 39.7 s
+  locally (dev profile, one test; main's CI shows 81.5 s on a loaded runner). Not compared with
+  the pin (the pin runs no such test).

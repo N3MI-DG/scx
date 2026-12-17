@@ -88,7 +88,10 @@
 //! allowance there. With the blend's exact end derivative (PF5223) a round hugs its tubes
 //! far past `sqrt(2 rho allowed)` (about 0.06 mm on the elbow), and a chamfer of a loft's
 //! crease whose faces turn tangent at its top hugs them about 0.3 mm (`chamfer_loft_seam`);
-//! the asks over the whole faces met that stretch and were refused `Unresolved`.
+//! the asks over the whole faces met that stretch and were refused `Unresolved`. Past the
+//! run over the whole section, a strip along each contact edge, where the blend hugs that
+//! support, is run on the same way, narrowing each time it stops; each stretch is a box of
+//! the touch.
 //!
 //! **A face collapsed to the vertex** (row `PF2382`, Reader A; its adversarial review of
 //! 12-09). A NURBS patch with a side collapsed to `V` (a
@@ -5156,9 +5159,10 @@ fn supports_at(f: Face<'_>, g: Face<'_>, vertex: VertexId) -> bool {
 /// face `g`, one of its supports there ([`vanishes_at`], [`supports_at`]), over which every
 /// point of the net is proved within `allowed` of one of its blend's supports (row
 /// `PF5286`): the vertex and the run as a box of `f`'s parameters (the spine along `u`, the
-/// whole section along `v`), one for each such vertex (a round vanishing at both ends has
-/// two). None where `f` is not a blend of supports read here ([`support_distance`]), and
-/// none at a vertex where no run is proved.
+/// whole section along `v`), first at each such vertex (a round vanishing at both ends has
+/// two), then the boxes of the contact strips run on past it. None where `f` is not a blend
+/// of supports read here ([`support_distance`]), and none at a vertex where no run is
+/// proved.
 ///
 /// Read on the net itself, the face's own points: the run is cut into pieces along `u`
 /// ([`RUN_START`], doubling while proved, halving at most [`RUN_HALVINGS`] times where not)
@@ -5214,69 +5218,46 @@ pub(super) fn vanishing_run(
             } else {
                 (d.x_max(), -1.0)
             };
-            let mut proved = |a: f64, b: f64| {
-                let (lo, hi) = (a.min(b), a.max(b));
-                // pieces across, each halved where not proved (at most `RUN_ACROSS_HALVINGS`
-                // times): a piece over the crease between the supports narrows to one within
-                // the allowance of the crease, a side of each
-                let mut todo: Vec<(f64, f64, u32)> = (0..RUN_ACROSS)
-                    .rev()
-                    .map(|j| {
-                        let y0 = d.y_min()
-                            + (d.y_max() - d.y_min()) * f64::from(j) / f64::from(RUN_ACROSS);
-                        let y1 = if j + 1 == RUN_ACROSS {
-                            d.y_max()
-                        } else {
-                            d.y_min()
-                                + (d.y_max() - d.y_min()) * f64::from(j + 1) / f64::from(RUN_ACROSS)
-                        };
-                        (y0, y1, 0)
-                    })
-                    .collect();
-                while let Some((y0, y1, depth)) = todo.pop() {
-                    let near = piece_hull(net, (lo, hi), (y0, y1)).is_some_and(|hull| {
-                        [s0, s1].iter().any(|sup| {
-                            support_distance(sup, &hull, budget, stop).is_some_and(|x| x <= allowed)
-                        })
-                    });
-                    if near {
-                        continue;
-                    }
-                    let half =
-                        knot_between(net.knots(ParamAxis::V), y0, y1).unwrap_or(0.5 * (y0 + y1));
-                    if depth >= RUN_ACROSS_HALVINGS || !(y0 < half && half < y1) {
-                        return false;
-                    }
-                    todo.push((half, y1, depth + 1));
-                    todo.push((y0, half, depth + 1));
-                }
-                true
+            let run = Run {
+                net,
+                sups: [s0, s1],
+                allowed,
+                dir,
+                stop,
             };
-            let length = d.x_max() - d.x_min();
-            let mut step = length * RUN_START;
-            let mut reached = end;
-            let mut halvings = 0;
-            while halvings <= RUN_HALVINGS {
-                // a piece stops at a knot line it would cross (its hull is one patch's)
-                let next = knot_between(net.knots(ParamAxis::U), reached, reached + dir * step)
-                    .unwrap_or(reached + dir * step);
-                if (next - d.x_min()) * (next - d.x_max()) > 0.0 {
-                    break;
-                }
-                if proved(reached, next) {
-                    reached = next;
-                    step *= 2.0;
-                } else {
-                    step *= 0.5;
-                    halvings += 1;
-                }
-            }
+            let whole = (d.y_min(), d.y_max());
+            let reached = run_march(&run, end, whole, RUN_ACROSS, budget);
             if reached == end {
                 continue;
             }
             let (lo, hi) = (end.min(reached), end.max(reached));
             if let Some(hole) = Extent2d::from_bounds(lo, d.y_min(), hi, d.y_max()) {
                 out.push((v, hole));
+            }
+            // past the whole section's run, a strip along each contact edge (the band where
+            // the blend hugs that support): from a share of [`RUN_ACROSS`] of the section, run
+            // on as far as it is proved, then halved and run on from there, at most
+            // [`RUN_ACROSS_HALVINGS`] times, a box for each stretch
+            let width = d.y_max() - d.y_min();
+            for at_min in [true, false] {
+                let mut share = width / f64::from(RUN_ACROSS);
+                let mut from = reached;
+                for _ in 0..=RUN_ACROSS_HALVINGS {
+                    let (y0, y1) = if at_min {
+                        (d.y_min(), d.y_min() + share)
+                    } else {
+                        (d.y_max() - share, d.y_max())
+                    };
+                    let far = run_march(&run, from, (y0, y1), 1, budget);
+                    if far != from
+                        && let Some(hole) =
+                            Extent2d::from_bounds(from.min(far), y0, from.max(far), y1)
+                    {
+                        out.push((v, hole));
+                    }
+                    from = far;
+                    share *= 0.5;
+                }
             }
         }
     }
@@ -5299,6 +5280,90 @@ const RUN_ACROSS: u32 = 4;
 /// How many times a piece across a vanishing run's section is halved, where not proved,
 /// before the run's piece is not proved. A choice of method, as [`RUN_START`].
 const RUN_ACROSS_HALVINGS: u32 = 10;
+
+/// What a vanishing run is read on ([`vanishing_run`]): the face's net, its blend's two
+/// supports, the allowance, the direction along `u` from the vertex, and `stop`.
+struct Run<'a> {
+    net: &'a scx_nurbs_surface::NurbsSurface<3>,
+    sups: [&'a Surface; 2],
+    allowed: f64,
+    dir: f64,
+    stop: &'a Stop,
+}
+
+/// Whether the net over `[a, b]` along `u` and `[y0, y1]` across, cut into `n` pieces
+/// across, each halved where not proved (at most [`RUN_ACROSS_HALVINGS`] times), is proved
+/// within the allowance of one of the supports, piece by piece: a piece over the crease
+/// between the supports narrows to one within the allowance of the crease, a side of each
+/// ([`nurbs_support_distance`]).
+fn run_piece(
+    run: &Run<'_>,
+    (a, b): (f64, f64),
+    (y0, y1): (f64, f64),
+    n: u32,
+    budget: &mut Budget,
+) -> bool {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let mut todo: Vec<(f64, f64, u32)> = (0..n)
+        .rev()
+        .map(|j| {
+            let p0 = y0 + (y1 - y0) * f64::from(j) / f64::from(n);
+            let p1 = if j + 1 == n {
+                y1
+            } else {
+                y0 + (y1 - y0) * f64::from(j + 1) / f64::from(n)
+            };
+            (p0, p1, 0)
+        })
+        .collect();
+    while let Some((p0, p1, depth)) = todo.pop() {
+        let near = piece_hull(run.net, (lo, hi), (p0, p1)).is_some_and(|hull| {
+            run.sups.iter().any(|sup| {
+                support_distance(sup, &hull, budget, run.stop).is_some_and(|x| x <= run.allowed)
+            })
+        });
+        if near {
+            continue;
+        }
+        let half = knot_between(run.net.knots(ParamAxis::V), p0, p1).unwrap_or(0.5 * (p0 + p1));
+        if depth >= RUN_ACROSS_HALVINGS || !(p0 < half && half < p1) {
+            return false;
+        }
+        todo.push((half, p1, depth + 1));
+        todo.push((p0, half, depth + 1));
+    }
+    true
+}
+
+/// How far a vanishing run reaches along `u` from `from` over `part` of the section, cut into
+/// `n` pieces across ([`run_piece`]): pieces of [`RUN_START`] of the net's `u` length,
+/// doubling while proved, halving at most [`RUN_HALVINGS`] times where not, each stopping at
+/// a knot line it would cross (its hull is one patch's).
+fn run_march(run: &Run<'_>, from: f64, part: (f64, f64), n: u32, budget: &mut Budget) -> f64 {
+    let d = run.net.domain();
+    let mut step = (d.x_max() - d.x_min()) * RUN_START;
+    let mut reached = from;
+    let mut halvings = 0;
+    while halvings <= RUN_HALVINGS {
+        let next = knot_between(
+            run.net.knots(ParamAxis::U),
+            reached,
+            reached + run.dir * step,
+        )
+        .unwrap_or(reached + run.dir * step);
+        if (next - d.x_min()) * (next - d.x_max()) > 0.0 {
+            break;
+        }
+        if run_piece(run, (reached, next), part, n, budget) {
+            reached = next;
+            step *= 2.0;
+        } else {
+            step *= 0.5;
+            halvings += 1;
+        }
+    }
+    reached
+}
 
 /// The knot line in `knots` strictly between `a` and `b` nearest `a` (either order), where
 /// a piece of a vanishing run from `a` toward `b` stops ([`vanishing_run`]).
@@ -5649,7 +5714,8 @@ fn hulls_over(
         t.windows(2)
             .enumerate()
             .filter_map(|(i, w)| {
-                let (lo, hi) = (a.max(w[0]), z.min(w[1]));
+                let [t0, t1] = *w.first_chunk::<2>()?;
+                let (lo, hi) = (a.max(t0), z.min(t1));
                 (lo < hi).then_some((i, lo, hi))
             })
             .collect()
@@ -9921,7 +9987,7 @@ mod tests {
         // so the shadow proves nothing, and the edge does: the farthest point is a far corner,
         // `0.1` past the edge and `c + 2 h t` up, the near corners `0.1` from it and `c` up
         let past = support_distance(&support, &piece(1.0), &mut Budget::unlimited(), &stop);
-        let truth = truth.hypot(h);
+        let truth = (truth * truth + h * h).sqrt();
         assert!(
             past.is_some_and(|d| d >= truth && d <= truth + 1e-12),
             "{past:?} {truth:e}"
