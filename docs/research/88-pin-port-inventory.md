@@ -136805,6 +136805,27 @@ unchanged. Test: scx-offset `offset_split_sides` (volumes, face counts, Full che
   only after a refusal); the refused case now builds at 0.626G. pin-shape: none. forgone: the pin's merge with
   `inset_cavities` (PF1491 holds it). splits: none added.
 
+## PF5344 as built (12-17)
+
+- Cause: `scx-blend` `trace/seam_ball.rs` `cylinder_pair_box` (row PF5143, scx's own bound, no pin
+  counterpart) took the axes' nearest approach as `(b e - d) / sin^2` in floats. Far from the origin
+  `b e - d` cancels and loses the transverse term before the division by a small `sin^2`; the 1e-9
+  relative widening cannot recover it. Reviewer's case (review 1217d, BF3): tubes of r 0.001, one
+  along x through (300000, -r, r), one through the origin along x tilted 1e-8 toward y; both hold
+  p = (0, 0, r) on the plane x = 0, but the box began at x 99999.9985 and `plane_misses` returned
+  true (a false exclusion), in both operand orders.
+- Fix: the box from `s* = ((a2 - a1) x u2) . n / |n|^2`, `n = u1 x u2`, and
+  `|s - s*| <= (r1 + r2) |u2| / |n|`, the foot `a1 + s u1` widened by `r1`, all in outward-rounded
+  `Ivl` arithmetic: it holds every common point of the two tubes as given (no unit-length assumption
+  on `u`). The parallel cut (`|u1 x u2| <= 1e-9`: no box) is unchanged.
+- Test: `trace::seam_ball::tests::cylinder_origin_shift_preserves_a_known_centre` (shifts 0,
+  +-300000, 1e9, both orders: the box holds p and the plane is not proved to miss). PF5143's knife
+  and seam-ball tests unchanged (CI).
+- tests: 1 added. sampled: none (no site changed). retries: none. slow-downs: a few dozen interval
+  operations in place of float ones, once per two-cylinder end judged; not measured (below the
+  noise of the plane's box judging). solidcore bugs: none (scx-only bound).
+- Not in this row: the reviewer's second BF3 point (Prove runs with internal sampling take the
+  seamed `NoCrossing` route in `plan.rs` without a caller-mode guard) is left for its own row.
 ## PR90 as reviewed (12-17, area-pr90-land-1): outside PR #90 by @jyviko, a connector's cut of one drawn segment
 
 The PR made `tangent::smooth_joints` leave a joint alone where a connector cut one drawn segment (`RunSection::cuts`, `Run::cut`), so that two squares drawn each side apart with a connector inside a side build flat walls, and the egg-to-square loft with its square drawn apart builds as with its joins left out. Landed: the PR's test `loft_connectors::a_connector_inside_a_side_drawn_apart_keeps_the_walls_flat` (its commit by @jyviko). Not landed: the change to the joints.
