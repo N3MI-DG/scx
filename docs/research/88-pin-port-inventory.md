@@ -135632,3 +135632,12 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
   recorded accuracy; the derivation against the pin's figures).
 - sampled: none. retries: none. slow-downs: none (the search is skipped where the edge runs
   through a rail end).
+
+## PF5201 as built (12-17, area-full-round-2)
+
+- Case: user case `two_pillars`. Rounds of a pillar's two inner upright edges at half its width (`r = t/2`), both running out on the floor (a concave edge between them). The pin builds them as it builds them just below `t/2`: each end is capped on the floor as a lone run-out, the inner face is taken whole and the concave edge is cut at the shared foot (U 12 faces 46283.185307, A 9 faces 23141.592654; Circle and Curvature alike).
+- scx before: `crease::met_ends` (row PF3369) takes two run-out ends on one plane whose sections are not proved apart by more than the zone as meeting, and routes them to the crease trim. That trim takes only regions proved apart, so it refused `Interacts`, then `TooLarge`, and `fit_named_if_built` found that the size it named does not build: "no size shown to build is named" (SolidCraft's '0 mm'). Refused from about `t/2 - 1e-5` to `t/2 + 1e-5`.
+- Fix: `crease::full_round_halves`. When the two sections share a rail point and overlap by no more than the zone and both slacks, they are the halves of one full round, which do not meet. Those ends take the insert's route, the same route as below `t/2`. Ends past the full round overlap by more, so they still meet and are refused, naming about `t/2 - 4e-12`, which builds (the pin refuses `BandsOverlap` from 10.0001 and builds 10.00001).
+- Pin functions: none ported. This is a routing decision local to scx. The pin has no meeting-ends test, and its end capping is the insert's.
+- Tests: scx-blend `full_round_on_floor` has three tests: U and A at 10 for both sections; continuity at 9.999 and `10 ± 1e-6`; and past the full round, a named size that builds. The free block's full round was already covered by `full_round_past`.
+- sampled: none. retries: none. slow-downs: one extra rail-point comparison per pair of run-out ends not proved apart. Not measured: the comparison costs nothing next to the blend.

@@ -723,7 +723,8 @@ pub(crate) fn meet(
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
 /// ([`meet`]) whose regions there are not proved apart by more than `gap` ([`apart_on`], row
-/// PF3369), as the [`Overflow::End`] of the first, or `None`. `None` too where a chain's edge is neither a line (a NURBS one
+/// PF3369) and are not the two halves of a full round ([`full_round_halves`], row PF5201), as
+/// the [`Overflow::End`] of the first, or `None`. `None` too where a chain's edge is neither a line (a NURBS one
 /// proved a line within `tol`) nor a circle (row PF1906): such a chain is not the crease
 /// trim's ([`RollWhy::NotLine`]), so the route is the insert's, which builds ends apart on the
 /// face as rounds of any edge. The pin's `trim_at_creases` trims any blend's sheet; this
@@ -769,13 +770,16 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
         // its floor) are each capped on its plane by the insert, as a run-out alone. Decided
         // from the sections, not from how the face's boundary is cut into edges (a split
         // edge, a seam vertex); a section that cannot be read is not proved apart, so it
-        // keeps the crease trim's route
+        // keeps the crease trim's route. Two halves of a full round (row PF5201,
+        // [`full_round_halves`]) only touch: each is capped as a run-out alone, as just below
+        // the full round
         let here = end_section(body, plan, chain, *e, c.vertex(), n, tol);
         let meets = |&(o, w, f, there): &(usize, VertexId, FaceId, Option<EndSection>)| {
             o != chain
                 && w != c.vertex()
                 && f == g
-                && !matches!((&here, there), (Some(a), Some(b)) if apart_on(a, &b, n, gap))
+                && !matches!((&here, there), (Some(a), Some(b))
+                    if apart_on(a, &b, n, gap) || full_round_halves(a, &b, n, gap))
         };
         if let Some(&(chain, vertex, face, _)) = ends.iter().find(|x| meets(x)) {
             return Some(Overflow::End {
@@ -1061,6 +1065,31 @@ fn law_carry(law: &Law, t: f64, interval: Extent1d, speed: f64, sine: f64, h: f6
 /// convex polygons that overlap or touch have no such axis). The rounding of the dot
 /// products is in the slack.
 fn apart_on(a: &EndSection, b: &EndSection, n: Vec3, gap: f64) -> bool {
+    separated(a, b, n, gap + a.slack + b.slack)
+}
+
+/// Whether two end sections on one plane (normal `n`) are the two halves of a full round (row
+/// PF5201, user case `two_pillars`): rounds of a face's two parallel edges at half its width,
+/// whose rails on that face are one line, so their sections share that rail's point and touch
+/// there only. Read as [`apart_on`] reads its sections, within `gap` and both slacks: a rail
+/// point of each within that of the other's, and an axis on which their extents overlap by no
+/// more than that (they touch, back to back across the shared foot). The pin builds these as
+/// it builds the pair just below the full round, each end capped on its end face as a run-out
+/// alone (the face between taken whole, the concave edge each cut at the shared foot); so do
+/// the insert's ends, the same route on both sides of `t/2`. A pair past the full round
+/// overlaps by more and is not such.
+fn full_round_halves(a: &EndSection, b: &EndSection, n: Vec3, gap: f64) -> bool {
+    let margin = gap + a.slack + b.slack;
+    let foot = a.tri[1..]
+        .iter()
+        .any(|p| b.tri[1..].iter().any(|q| (*p - *q).length() <= margin));
+    foot && separated(a, b, n, -margin)
+}
+
+/// Whether, on an axis in the plane (normal `n`) square to a side of either triangle, the two
+/// sections' extents leave more than `margin` between them (a negative `margin`: overlap by
+/// less than its size).
+fn separated(a: &EndSection, b: &EndSection, n: Vec3, margin: f64) -> bool {
     let sides = |t: &[Point3; 3]| {
         let [p, q, r] = *t;
         [q - p, r - q, p - r]
@@ -1072,7 +1101,6 @@ fn apart_on(a: &EndSection, b: &EndSection, n: Vec3, gap: f64) -> bool {
                 (lo.min(h), hi.max(h))
             })
     };
-    let margin = gap + a.slack + b.slack;
     sides(&a.tri).into_iter().chain(sides(&b.tri)).any(|s| {
         let Some(m) = unit(n.cross(s)) else {
             return false;
