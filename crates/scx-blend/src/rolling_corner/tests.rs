@@ -199,7 +199,7 @@ fn the_corner_ball_touches_each_edge_at_r_over_root2() {
 #[test]
 fn the_sphere_cuts_the_mid_line_in_closed_form() {
     let mid = FRAC_1_SQRT_2 - (1.0 - 2.0 * sq(SQRT_2 - 1.0)).sqrt();
-    assert!((mid + 0.103_38).abs() < 1e-5, "{mid}");
+    assert!((mid + 0.103_359).abs() < 1e-6, "{mid}");
     for r in [1.0, 2.0, 3.0] {
         for c in corners(r) {
             for k in 0..3 {
