@@ -441,9 +441,9 @@ fn root_above(b: f64, k: usize) -> f64 {
     if b <= 0.0 {
         return 0.0;
     }
-    // a subnormal bound read as the least normal one (an upper bound), so that the power
-    // below stays normal and its outward rounding a few ulps under the margin
-    let b = b.max(f64::MIN_POSITIVE);
+    // a bound under 1e-280 read as 1e-280 (an upper bound), so that the interval power's
+    // absolute widening (1e-300 a product, `scx_num::interval`) stays under the margin
+    let b = b.max(1e-280);
     // one part in 1e12 over the rounded root covers its few ulps
     let r = scx_num::fmath::powf(b, 1.0 / f64::from(n)) * (1.0 + 1e-12);
     let mut up = Ivl::from(1.0);
@@ -709,7 +709,14 @@ mod tests {
     /// The root bound is above the root and within a few parts in 1e12 of it.
     #[test]
     fn root_above_bounds_the_root() {
-        for (b, k) in [(8.0, 3), (1e-20, 3), (16.0, 4), (0.0, 3), (2.0, 5)] {
+        for (b, k) in [
+            (8.0, 3),
+            (1e-20, 3),
+            (16.0, 4),
+            (0.0, 3),
+            (2.0, 5),
+            (1e-279, 3),
+        ] {
             let r = root_above(b, k);
             let exact = scx_num::fmath::powf(b, 1.0 / k as f64);
             assert!(
@@ -717,9 +724,11 @@ mod tests {
                 "{b} {k} {r}"
             );
         }
-        // a subnormal bound reads as the least normal number: above its root, finite
-        let sub = root_above(1e-320, 3);
-        assert!(sub >= scx_num::fmath::cbrt(1e-320) && sub < 1e-100, "{sub}");
+        // a bound under 1e-280 (here subnormal) reads as 1e-280: above its root, finite
+        for b in [1e-320, 1e-300, 1e-285] {
+            let sub = root_above(b, 3);
+            assert!(sub >= scx_num::fmath::cbrt(b) && sub < 1e-90, "{b} {sub}");
+        }
         assert_eq!(root_above(f64::NAN, 3), f64::INFINITY);
         assert_eq!(root_above(-1.0, 3), f64::INFINITY);
     }
