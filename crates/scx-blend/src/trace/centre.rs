@@ -305,7 +305,7 @@ pub(super) fn crossing_ball(
     // pin's Join takes the rolled rail's ball from its trace; a certified run's crossing is
     // proved by the leave
     if run.sampled() == Some(Owed::SampledTrace) {
-        return rolled_exit(body, run, k, bracket, onto, &seams, budget, stop);
+        return rolled_exit(body, run, k, bracket, off, onto, &seams, budget, stop);
     }
     let l = match crate::leave::leave(body, run, k, i, bracket, true, budget, stop) {
         Ok(l) => l,
@@ -330,7 +330,7 @@ pub(super) fn crossing_ball(
 
 /// [`crossing_ball`] of a run traced by the pin's sampled trace (decision site `SampledTrace`'s
 /// sampled arm, [`Owed::SampledTrace`] on the run): the crossing where rail `k` leaves its
-/// face, at the middle of the exit `bracket` its own march read (inside end first), and the
+/// face `off`, narrowed in the exit `bracket` its own march read (inside end first), and the
 /// ball there. The pin's Join (`join::rolled_sides`, solidcore-blend
 /// `fillet_corner/topology/join.rs`) takes the face a rail rolled onto from its trace
 /// (`FilletSolver::rolled_faces`) and meets the other blend in the rolled rail's ball, with no
@@ -352,6 +352,7 @@ fn rolled_exit(
     run: &Run,
     k: usize,
     [t_in, t_out]: [f64; 2],
+    off: FaceId,
     onto: FaceId,
     seams: &[EdgeId],
     budget: &mut Budget,
@@ -407,8 +408,38 @@ fn rolled_exit(
     if !on {
         return Ok(None);
     }
-    let t = 0.5 * (t_in + t_out);
-    Ok(Some((t, station(t, budget)?.centre())))
+    // the crossing narrowed in the bracket by halves, each read by the rail's foot on its own
+    // face (inside or near it: on the face), until the halves meet in f64: the links' joint
+    // section is the crossing's own, as the leave's narrowed root is (the bracket's middle,
+    // 1.2e-7 past the root on the focal-distance fuzz round's link, left the rib off the
+    // next link's end: `Rib`)
+    // perf: one station and one point-in-face test a halving, about 25 a sampled crossing
+    let own = body
+        .face(off)
+        .ok_or(TraceError::RegionUnproved { face: off })?;
+    let (mut a, mut b) = (t_in, t_out);
+    let mut last = None;
+    loop {
+        let m = 0.5 * (a + b);
+        if m == a || m == b {
+            break;
+        }
+        let st = station(m, budget)?;
+        let Some(&uv) = st.uv().get(k) else {
+            return Ok(None);
+        };
+        if own.contains_uv(uv) == Some(UvSide::Outside) {
+            b = m;
+        } else {
+            a = m;
+            last = Some(st);
+        }
+    }
+    let centre = match last {
+        Some(st) => st.centre(),
+        None => station(a, budget)?.centre(),
+    };
+    Ok(Some((a, centre)))
 }
 
 /// Whether the runs of `chain` meet at each join both of whose runs reach it in one ball, its
