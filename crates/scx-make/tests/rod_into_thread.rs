@@ -1519,13 +1519,16 @@ fn a_rod_moved_back_under_the_rim_top_seam_holds_its_section_within_the_zone() {
     }
 }
 
-/// PF3406 review FIX1: the imprint takes stage 5's reach pass as the Boolean does, so the
-/// rod moved back `1e-9` and `3e-9` under the rim-top seam widens the touch's vertex there too
-/// (`7.2e-5`, `1.25e-4`). Every such vertex records its disc removed and warns, whichever body
-/// is the target and whatever is imprinted; before the fix the imprint widened it silently,
-/// with nothing removed.
+/// PF3406 review FIX1: the imprint takes stage 5's reach pass as the Boolean does, so a vertex
+/// it widens records its disc removed and warns, whichever body is the target and whatever is
+/// imprinted. PF5238: with the rod moved back `1e-9` and `3e-9` under the rim-top seam, the
+/// curve the rod's wall leaves the thread along passes the rim's touch at `x = 5.1` `7.2e-5`
+/// and `1.25e-4` off, on no edge there, so it is not cut at the touch (the pin's lookup of the
+/// proto vertex holding a curve's end): the touch keeps its own vertex within the section
+/// tolerance, as the pin's does (`2.09e-5`, `2e-5`), nothing is widened there, and the
+/// imprints have the pin's counts (thread target 4/8/6, rod target 6/10/6).
 #[test]
-fn an_imprint_of_a_rod_moved_back_under_the_rim_top_seam_records_its_widened_vertex() {
+fn an_imprint_of_a_rod_moved_back_under_the_rim_top_seam_keeps_the_touch_unwidened() {
     let zone = 1e-5;
     for dx in [-1e-9, -3e-9] {
         for what in [Imprint::Edges, Imprint::EdgesAndFaces] {
@@ -1547,7 +1550,24 @@ fn an_imprint_of_a_rod_moved_back_under_the_rim_top_seam_records_its_widened_ver
                     .filter_map(|v| v.accuracy().map(|r| r.acc.length().mm()))
                     .filter(|&h| h > zone)
                     .collect();
-                assert!(!held.is_empty(), "{dx} {what:?} thread {thread_target}");
+                let counts = (
+                    done.body.faces().count(),
+                    done.body.edges().count(),
+                    done.body.vertices().count(),
+                );
+                let pin = if thread_target { (4, 8, 6) } else { (6, 10, 6) };
+                assert_eq!(counts, pin, "{dx} {what:?} thread {thread_target}");
+                let touch = done
+                    .body
+                    .vertices()
+                    .filter(|v| v.point().distance(Point3::new(5.1, 0.5, 0.0)) <= 1e-3)
+                    .map(|v| v.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+                    .collect::<Vec<_>>();
+                assert!(
+                    touch.len() == 1 && touch.iter().all(|&h| h <= 2.0 * zone),
+                    "{dx} {what:?} thread {thread_target}: {touch:?}"
+                );
+                let widened = !held.is_empty();
                 for h in held {
                     assert!(
                         done.body
@@ -1559,12 +1579,13 @@ fn an_imprint_of_a_rod_moved_back_under_the_rim_top_seam_records_its_widened_ver
                     );
                 }
                 assert!(
-                    done.report.warnings.iter().any(|w| matches!(
-                        w.kind,
-                        WarningKind::FeatureRemoved {
-                            how: Removal::Collapsed
-                        }
-                    )),
+                    !widened
+                        || done.report.warnings.iter().any(|w| matches!(
+                            w.kind,
+                            WarningKind::FeatureRemoved {
+                                how: Removal::Collapsed
+                            }
+                        )),
                     "{dx} {what:?} thread {thread_target}: {:?}",
                     done.report.warnings
                 );

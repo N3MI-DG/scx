@@ -175,6 +175,7 @@ mod torus_subres;
 mod torus_touch;
 mod touch_at_end;
 mod touch_lenses;
+mod touching_cylinders_cut_meshes;
 mod tp_kernel_contact;
 mod tp_kernel_d;
 mod tp_kernel_lump;

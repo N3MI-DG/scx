@@ -320,3 +320,87 @@ fn chord_lines_straddling_the_other_joint_keep_their_slivers() {
         assert!((got - want).abs() <= 0.02 * truth, "{got:e} vs {want:e}");
     }
 }
+
+/// A 10 x 5 flange on `y = 0` and, below it, a bend zone 3 deep whose ends are cubics leaving
+/// the flange's corners at an angle, drawn with its corners `d` along `y = 0` outside the
+/// flange's: its line runs along the flange's edge and on `d` past each end.
+fn flange_and_torn_zone(d: f64) -> (Region, Region) {
+    let res = Resolution::DEFAULT;
+    let flange = Region::new(
+        vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, 5.0)),
+            Segment::line(p(10.0, 5.0), p(0.0, 5.0)),
+            Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+        ],
+        vec![],
+        res,
+    )
+    .unwrap();
+    let (left, right) = (p(-d, 0.0), p(10.0 + d, 0.0));
+    let zone = Region::new(
+        vec![
+            Segment::cubic(left, p(0.2, -1.0), p(0.5, -2.0), p(1.0, -3.0)),
+            Segment::line(p(1.0, -3.0), p(9.0, -3.0)),
+            Segment::cubic(p(9.0, -3.0), p(9.5, -2.0), p(9.8, -1.0), right),
+            Segment::line(right, left),
+        ],
+        vec![],
+        res,
+    )
+    .unwrap();
+    (flange, zone)
+}
+
+/// PF5277 (SolidCraft `a_tear_of_the_rule_reaches_the_part_the_flat_pattern_and_the_dxf` and
+/// `corner_reliefs_at_non_orthogonal_corners_reach_the_flat_pattern_and_the_dxf`, tear corner
+/// reliefs): a sheet's flanges united with its bend zones, whose torn ends are cubics from the
+/// flanges' corners, each corner drawn by the two a rounding apart (`4e-10` in the case, its
+/// zones' points read to 1e-9). Within the zone the two are one vertex: the union is the
+/// flange's three sides, the zone's far line and its two cubics, each cubic ending at the
+/// corner, with no hairline. Since PF4970 the cubic, put back exact, was carried to the
+/// flange's corner over a piece about a zone long (`1.16e-5` in the case), the hairline the
+/// flat pattern showed; gate 988 and the pin draw the corner as one vertex. The area is the two
+/// operands' (they share only the flange's edge), as the regions measure them. At `d = 4e-7`
+/// the cubic starts outside the flange and crosses its side `2e-6` below the corner, where the
+/// answer's vertex is: within the zone of the corner.
+#[test]
+fn a_cubic_ending_a_rounding_off_the_others_corner_meets_it_there() {
+    let zone = Resolution::DEFAULT.zone().mm();
+    for d in [0.0, 2e-15, 4e-10, -4e-10, 4e-7] {
+        let (flange, bend) = flange_and_torn_zone(d);
+        let out = op(&flange, &bend, RegionOp::Union);
+        assert_eq!(out.len(), 1, "{d:e}");
+        let region = &out[0].region;
+        assert!(region.holes().is_empty(), "{d:e}");
+        let segs = region.outer().segments();
+        let shortest = segs
+            .iter()
+            .map(|s| s.start().distance(s.end()))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            segs.len() == 6 && shortest > 1.0,
+            "{d:e}: {} segments, the shortest {shortest:e}: {segs:?}",
+            segs.len()
+        );
+        let cubics: Vec<&Segment> = segs
+            .iter()
+            .filter(|s| matches!(s, Segment::Cubic { .. }))
+            .collect();
+        assert_eq!(cubics.len(), 2, "{d:e}");
+        for corner in [p(0.0, 0.0), p(10.0, 0.0)] {
+            assert!(
+                cubics
+                    .iter()
+                    .any(|c| c.start().distance(corner) <= zone || c.end().distance(corner) <= zone),
+                "{d:e}: no cubic ends at {corner:?}: {segs:?}"
+            );
+        }
+        let want = flange.area() + bend.area();
+        assert!(
+            (region.area() - want).abs() <= 1e-9 * want,
+            "{d:e}: {} vs {want}",
+            region.area()
+        );
+    }
+}

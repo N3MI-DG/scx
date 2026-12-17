@@ -137,6 +137,19 @@ fn run(a: &Brep, b: &Brep, how: BooleanOp) -> Result<Brep, String> {
     })
 }
 
+/// [`run`], refused where the result records or warns of anything removed (PF5238).
+fn run_whole(a: &Brep, b: &Brep, how: BooleanOp) -> Result<Brep, String> {
+    let done = with_cx(|cx| boolean(a, b, how, cx)).map_err(|e| format!("{e:?}"))?;
+    if !done.report.warnings.is_empty() || !done.body.removed().is_empty() {
+        return Err(format!(
+            "removed {:?}, warned {:?}",
+            done.body.removed(),
+            done.report.warnings
+        ));
+    }
+    Ok(done.body)
+}
+
 /// PF5222: the first test's block with its top edge `g` = 5e-6 inside the box's walls, under
 /// the zone: the side's strip above the crossing and the wall's strip beside it are two
 /// places, not one. The wedge between them, `g` thick and `g / s` tall along the tool's
@@ -253,10 +266,14 @@ fn a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside() {
 /// the notch's corners on the wall, and the notch's edges leave the side's top `h` above it:
 /// both are oblique cuts at one parameter of the section, which now ends at the nearer (the
 /// corner), as the pin ends it at the closest proto vertex; before, the side's loops did not
-/// close (`Defect(Trace)`). Two cases stay open, skipped with their rows: the union at `g` 1e-5
-/// (`Defect(Build)` at the four faces of the crossing, `pinch::link`, PF5236, as in the
-/// unnotched test) and the cut at k 0.01, `g` 1.9e-5, `f` 0.45 (`FeatureRemoved{Collapsed}`,
-/// volume 1.2e-9 relative off; taper-sliver-1's third item, its own row).
+/// close (`Defect(Trace)`). PF5238: from `g` 1e-5 the notch's corners stand `f h`, 2.5e-5 to
+/// 7.1e-5, above the section, past the pin's section tolerance (2e-5), each 8.6e-6 or less off
+/// the side: the section runs on straight under the notch, as the pin's does, and the corners
+/// are the notch piece's own; cut through them it ran up to each corner and back, a jog whose
+/// volume (1.5e-11 at k 0.01, `g` 1.9e-5, `f` 0.45: 1.2e-9 relative) its `FeatureRemoved`
+/// record did not bound. No result removes anything. One case stays open, skipped with its
+/// row: the union at `g` 1e-5 (`Defect(Build)` at the four faces of the crossing,
+/// `pinch::link`, PF5236, as in the unnotched test).
 #[test]
 fn a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped() {
     let mut wrong = Vec::new();
@@ -292,15 +309,13 @@ fn a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped() {
                         ("union", BooleanOp::Union, 1, whole + notched - inside + q),
                         ("intersection", BooleanOp::Intersect, 1, inside - q),
                     ] {
-                        // open: PF5236 (pinch::link) and the collapsed strip at k 0.01
-                        if (what == "union" && g == 1e-5)
-                            || (what == "cut" && k == 0.01 && g == 1.9e-5 && f == 0.45)
-                        {
+                        // open: PF5236 (pinch::link)
+                        if what == "union" && g == 1e-5 {
                             continue;
                         }
                         let bound = if at[0] == 0.0 { 1e-9 } else { 1e-8 };
-                        let r =
-                            run(&block, &tool, op).and_then(|got| judge(&got, solids, want, bound));
+                        let r = run_whole(&block, &tool, op)
+                            .and_then(|got| judge(&got, solids, want, bound));
                         if let Err(e) = r {
                             wrong.push(format!("k {k} at {at:?} g {g} f {f} {what}: {e}"));
                         }
@@ -315,4 +330,60 @@ fn a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// PF5238: the notched cut at k 0.01 and 1, `g` 1.9e-5, `f` 0.45, at the origin and moved:
+/// the notch's corners stand 8.55e-6 off the side and `f h` = 7.1e-5 above its section with
+/// the wall, past the pin's section tolerance (2e-5). The section stays straight, so the
+/// result is the pin's: 16 faces, 32 edges, 20 vertices, nothing removed, no warning. Cut
+/// through the corners the section jogged up to each and back, a sliver of volume
+/// `J = 5k s (f h)^2 / 2` (1.5e-11 at k 0.01) recorded as a removal bounded by 1.6e-13; at k
+/// 0.01 the volume is now within `J / 10` of the closed form at both poses (the far pose's
+/// rounding, `2e5 * 2^-52` over about 1e-3 mm² of faces near the notch, stays under it).
+#[test]
+fn a_notched_walls_corners_past_the_section_tolerance_leave_the_section_straight() {
+    let (g, f) = (1.9e-5, 0.45);
+    for k in [0.01, 1.0] {
+        let (a, b, c, t) = (60.0 * k, 40.0 * k, 25.0 * k, 3.0 * k);
+        let (y1, y2, w) = (13.0 * k, 18.0 * k, k);
+        for at in [[0.0; 3], [100_000.0, -200_000.0, 50_000.0]] {
+            let s = (t + g) / c;
+            let z = t / s;
+            let zp = z + f * (c - z);
+            let block = drafted(at, [a, b, c], s);
+            let body = cuboid(
+                [at[0] + t, at[1] + t, at[2] + t],
+                [a - 2.0 * t, b - 2.0 * t, c],
+            );
+            let notch = cuboid(
+                [at[0] + t - w, at[1] + y1, at[2] + zp],
+                [2.0 * w, y2 - y1, c + 2.0 * t - zp],
+            );
+            let tool = run(&body, &notch, BooleanOp::Subtract).unwrap();
+            let section = |p: f64, q: f64| {
+                a * b * (q - p) - (a + b) * s * (q * q - p * p)
+                    + 4.0 / 3.0 * s * s * (q * q * q - p * p * p)
+            };
+            let inside = (a - 2.0 * t) * (b - 2.0 * t) * (z - t) + section(z, c);
+            let q = (y2 - y1) * ((t + w) * (c - zp) - s * (c * c - zp * zp) / 2.0);
+            let want = section(0.0, c) - inside + q;
+            let got = run_whole(&block, &tool, BooleanOp::Subtract).unwrap();
+            let counts = (
+                got.faces().count(),
+                got.edges().count(),
+                got.vertices().count(),
+            );
+            assert_eq!(counts, (16, 32, 20), "k {k} at {at:?}");
+            let bound = if at[0] == 0.0 { 1e-9 } else { 1e-8 };
+            judge(&got, 2, want, bound).unwrap();
+            if k == 0.01 {
+                let jog = (y2 - y1) * s * (zp - z) * (zp - z) / 2.0;
+                let v = volume(&got);
+                assert!(
+                    (v - want).abs() < jog / 10.0,
+                    "k {k} at {at:?}: {v} vs {want}, jog {jog}"
+                );
+            }
+        }
+    }
 }

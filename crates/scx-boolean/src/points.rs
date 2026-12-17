@@ -856,9 +856,19 @@ fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
 }
 
 /// An error of [`piece_near`].
-enum PieceError {
+pub(crate) enum PieceError {
     Boolean(BooleanError),
     Curve(CurveError),
+}
+
+impl PieceError {
+    /// The Boolean's error, a curve's failure read on `edge` of `side`.
+    pub(crate) fn into_boolean(self, edge: EdgeId, side: Side) -> BooleanError {
+        match self {
+            Self::Boolean(b) => b,
+            Self::Curve(x) => curve_error(x, edge, side),
+        }
+    }
 }
 
 /// Most times [`piece_near`] halves a part of a piece: parts down to 1/1024 of it (the pin's
@@ -872,7 +882,7 @@ const PIECE_HALVINGS: u32 = 10;
 /// length, proved by [`Curve::length_at_most`]. A part not proved is halved, at most
 /// [`PIECE_HALVINGS`] deep; an end past `reach` ends the proof. The pin's
 /// `edge_piece_in_face_band` (#17595), to a curve instead of a face.
-fn piece_near(
+pub(crate) fn piece_near(
     curve: &Curve,
     ends: (f64, f64),
     reach: f64,

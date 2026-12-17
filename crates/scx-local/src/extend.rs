@@ -52,8 +52,11 @@
 //! edges along the two sides beside it run on along their iso curves. The box sides are read
 //! exactly from the uses' straight pcurves (the pin samples them within ten tolerances).
 //! Tangent and Curvature are the pin's mirror constructions, which start at the net's end:
-//! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, a holed
-//! face and more than one picked edge are not grown.
+//! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, more than one
+//! picked edge is not grown. A one-face NURBS sheet trimmed within its surface (holes, not its
+//! surface's whole box, or the edge along no one side of it) grows its trim within the
+//! surface instead, the surface continued past the sides of its box the new trim crosses
+//! (the pin's `extend_trim_on_surface`, [`curved`]).
 //!
 //! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
 //! (the pin's `pieces_extended`), and otherwise **face by face** (SolidCraft's kernel
@@ -237,8 +240,8 @@ pub enum ExtendRefusal {
     /// corners or their runs-on of the seam do not meet again), SolidCraft's "the extended
     /// faces part along the sides they lengthen".
     Parts(EdgeId),
-    /// A sheet of NURBS faces grown face by face: the grown face lengthens along a crease
-    /// with the face beside it, whose edge continuing the grown one (this edge) is not
+    /// A sheet of several faces: the grown face lengthens along a crease with the face
+    /// beside it, whose edge continuing the grown one (this edge) is not
     /// picked, so the extension would run past that face (SolidCraft's "pick that face's
     /// edge too").
     PickAcross(EdgeId),
@@ -374,8 +377,8 @@ pub fn extend_sheet(
     let mut budget = cx.budget();
     let mut x = Grow::new(sheet, res, &mut budget, cx.stop, d, None);
     x.corners = x.corners()?;
-    let plan = if curved::takes_curved_trim(sheet, &picked) {
-        x.curved_trim(&picked, proofs)?
+    let plan = if curved::takes_curved_trim(sheet, &picked, NEAR * x.work.tol) {
+        x.curved_trim(&picked, proofs, how)?
     } else if nurbs_and_planes(sheet) || one_procedural(sheet) {
         x.nurbs(&picked, how)?
     } else if several_nurbs(sheet) {
@@ -647,11 +650,15 @@ impl Grow<'_, '_> {
                 }
             }
         }
-        // The side's closure: at a vertex with a seam, every boundary edge is picked, but where
-        // the side runs on along an edge of a face that does not grow (the pin's `Along`).
+        // The side's closure (SolidCraft's `grown`): across a smooth side the face beside grows
+        // past its continuing edge too; across a crease that edge must be picked as well
+        // ([`ExtendRefusal::PickAcross`]), but where the side runs on along an edge of a face
+        // that does not grow (the pin's `Along`). The mate takes every boundary edge at a seam.
         let asked = picked.clone();
         let mut along: BTreeMap<VertexId, (FaceId, EdgeId)> = BTreeMap::new();
         let mut queue: Vec<EdgeId> = picked.iter().copied().collect();
+        // The face across's continuing edges at creased sides: each must be picked.
+        let mut creased: Vec<EdgeId> = Vec::new();
         while let Some(e) = queue.pop() {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             for v in edge.ends() {
@@ -674,14 +681,53 @@ impl Grow<'_, '_> {
                         _ => return Err(ExtendUnsupported::Vertex(v).into()),
                     }
                 }
-                if seam {
+                if !seam {
+                    continue;
+                }
+                if self.mating.is_some() {
                     for n in boundary {
                         if picked.insert(n) {
                             queue.push(n);
                         }
                     }
+                    continue;
+                }
+                // The face's side at `v` onto the face across (SolidCraft's `grown`): a
+                // smooth side grows that face past its continuing edge too; across a crease
+                // that edge must be picked as well (checked once the closure is whole).
+                let f = edge
+                    .fins()
+                    .next()
+                    .ok_or(ExtendRefusal::NotBoundary(e))?
+                    .face;
+                for (side, at) in next_to(body, f, e)? {
+                    if at != v {
+                        continue;
+                    }
+                    let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
+                    let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
+                        [a, b] if a != b => {
+                            if *a == f {
+                                *b
+                            } else {
+                                *a
+                            }
+                        }
+                        _ => continue,
+                    };
+                    let cont = continuing(body, g, side, v)?;
+                    if self.smooth(side)? {
+                        if picked.insert(cont) {
+                            queue.push(cont);
+                        }
+                    } else {
+                        creased.push(cont);
+                    }
                 }
             }
+        }
+        if let Some(&c) = creased.iter().find(|c| !picked.contains(c)) {
+            return Err(ExtendRefusal::PickAcross(c).into());
         }
         // A face beside a side run along its edge must not grow at all: the side would run on
         // past its grown edge (the pin's crease).
@@ -1413,14 +1459,28 @@ impl Grow<'_, '_> {
             }
         }
         // a smooth seam grows the face beside it with the face, as the closure does
-        match tangent_all_along(body, s, TANGENT_ANGLE, self.work.budget, self.work.stop) {
-            Ok(Tangency::Tangent { .. }) => return Ok(None),
-            Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
-            | Err(BodyqError::Exhausted { .. }) => {}
-            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-            Err(other) => return Err(LocalDefect::Tangency(other).into()),
+        if self.smooth(s)? {
+            return Ok(None);
         }
         Ok(Some((g, c)))
+    }
+
+    /// Whether seam `s` is smooth: its faces meet tangent all along it at [`TANGENT_ANGLE`]
+    /// (SolidCraft's `smooth_joins`); refuted, undecided or out of budget is a crease.
+    fn smooth(&mut self, s: EdgeId) -> Result<bool, LocalError> {
+        match tangent_all_along(
+            self.work.body,
+            s,
+            TANGENT_ANGLE,
+            self.work.budget,
+            self.work.stop,
+        ) {
+            Ok(Tangency::Tangent { .. }) => Ok(true),
+            Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
+            | Err(BodyqError::Exhausted { .. }) => Ok(false),
+            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+            Err(other) => Err(LocalDefect::Tangency(other).into()),
+        }
     }
 
     /// A side running on free past its corner `v` (the pin's `continued` with a free side: the

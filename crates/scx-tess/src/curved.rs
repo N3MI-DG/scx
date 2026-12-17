@@ -2787,6 +2787,18 @@ pub(crate) fn refine(
             // turn the lattice's cells, long along the way the face hardly bends, toward square
             // and ask for points both ways (de933's lofted wall f15: 79 117 triangles to meet
             // the chord against 9 847 split so; the pin's own wall 6 488).
+            // The chords another face shares ([`split_apart`], the mend asked of this face) are
+            // split first: the face is kept as [`split_sides`] leaves it, and a chord left whole
+            // would stay a side of both faces' triangles (PF5275: a cylinder's wall and a cross
+            // cylinder's touching it, both cutting the edge's corner by one triangle).
+            if room.is_some()
+                && in_place
+                && !s.apart.is_empty()
+                && split_apart(s, &tris, surface).ok_or_else(lost)?
+            {
+                live = None;
+                continue;
+            }
             if let Some(room) = room
                 && in_place
             {
@@ -2819,6 +2831,11 @@ pub(crate) fn refine(
                 // Under the cap (PF4476) the face is kept as it is, as the pin's
                 // `mesher::sag::refine` keeps every face it refines.
                 if cap.is_some() {
+                    // Its shared chords split first, as above.
+                    if !s.apart.is_empty() && split_apart(s, &tris, surface).ok_or_else(lost)? {
+                        live = None;
+                        continue;
+                    }
                     capped = true;
                     break;
                 }
