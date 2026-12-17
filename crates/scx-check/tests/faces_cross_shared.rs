@@ -29,13 +29,14 @@ use scx_brep::{
 use scx_check::{Finding, Findings, Scope, check, faces_cross};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Surface};
 
 const R: f64 = 2.0;
@@ -736,4 +737,139 @@ fn walls_joined_smoothly_past_both_boxes_are_clean() {
     let b = smooth_joint_past_both_boxes();
     let f = found_within(&b, 200_000);
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+}
+
+/// The shared line's record in [`joint_off_its_line`]: a third of the allowance, so that the
+/// least bound through the line on either side alone, `2 acc + acc'`, is `9.99e-6` against an
+/// allowance of `1e-5`.
+const JOINT_REC: f64 = 3.33e-6;
+
+fn recorded(mm: f64) -> Option<Arc<Recorded>> {
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    }))
+}
+
+/// A flat wall on the plane `z = R` and the cylinder's wall leaving it smoothly along the
+/// shared line `theta = 0`, `y` from 0 to 8, the line recorded [`JOINT_REC`] wide. The flat
+/// wall runs on past the line's start to `x = 0.3` for `y` from -1 to 0, so its box holds the
+/// line inside it (its band a tube, as a round's beside a corner fill's rib); the round one's
+/// side along the line is its box's. Both as NURBS images, the round one's side then moved
+/// `dip` up at `y = 0` and as far down at `y = 8`: its side lies within `dip` of the line and
+/// crosses the flat wall's halfway along it (row PF5267, rig 1207's fill rib about the round).
+fn joint_off_its_line(dip: f64) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let rim = [0.0, 8.0].map(|y| s.v(at(R, 0.0, y)));
+    let shared = s.line(rim[0], rim[1]);
+    s.d.edge_mut(shared.0).unwrap().accuracy = recorded(JOINT_REC);
+    let flat = [(-3.0, -1.0), (0.3, -1.0), (0.3, 0.0), (-3.0, 8.0)]
+        .map(|(x, y)| s.v(Point3::new(x, y, R)));
+    let flat = vec![
+        s.line(flat[0], flat[1]),
+        s.line(flat[1], flat[2]),
+        s.line(flat[2], rim[0]),
+        shared,
+        s.line(rim[1], flat[3]),
+        s.line(flat[3], flat[0]),
+    ];
+    let far = [0.0, 8.0].map(|y| s.v(at(R, 1.0, y)));
+    let round_wall = vec![
+        s.arc(0.0, 0.0, 1.0, rim[0], far[0]),
+        s.line(far[0], far[1]),
+        s.arc(8.0, 1.0, 0.0, far[1], rim[1]),
+        (shared.0, Sense::Reversed),
+    ];
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, R), Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let cylinder =
+        Surface::Cylinder(Cylinder::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap());
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    for (surface, uses) in [(plane, flat), (cylinder, round_wall)] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    let body = twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, |_| true);
+    // The round one's image is the rational one; its control points on the line are moved.
+    let on_line = |p: &[f64; 3]| p[0].abs() < 1e-12 && (p[2] - R).abs() < 1e-12;
+    let images: Vec<(FaceId, Surface)> = body
+        .faces()
+        .filter_map(|f| {
+            let Surface::Nurbs(n) = f.surface() else {
+                unreachable!()
+            };
+            n.weights()?;
+            let moved = n.points().map(|p| {
+                if on_line(p) {
+                    [p[0], p[1], p[2] + dip * (1.0 - p[1] / 4.0)]
+                } else {
+                    *p
+                }
+            });
+            let image = NurbsSurface::new(
+                n.knot_vector(ParamAxis::U).clone(),
+                n.knot_vector(ParamAxis::V).clone(),
+                moved,
+                n.weights().cloned(),
+            )
+            .unwrap();
+            Some((f.id(), Surface::Nurbs(Arc::new(image))))
+        })
+        .collect();
+    assert_eq!(images.len(), 1);
+    let mut d = body.into_draft();
+    for (id, s) in images {
+        d.face_mut(id).unwrap().surface = s;
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row PF5267: a smooth joint whose sides each lie within the line's record of it, but not
+/// on each other: the round's side crosses the flat wall halfway along, `1e-6` above it at one
+/// end and below at the other. No point of both faces lies deeper than the allowance into
+/// both (a point deep in the flat wall is past the round's side, and the round leaves the
+/// plane at second order), so the pair is clean. Each side alone bounds the bands at
+/// `2 acc + acc'`, `9.99e-6` and its slack, past the allowance at every count, and the pair
+/// was asked whole along the joint; the two depths bounded together (band module doc, "Both
+/// sides at once") prove the bands at about `2 acc`.
+#[test]
+fn a_smooth_joint_whose_sides_cross_within_its_record_is_clean() {
+    for dip in [0.0, 1e-6] {
+        let f = found_within(&joint_off_its_line(dip), 1 << 22);
+        assert!(f.is_clean(), "{dip}: {:?} {:?}", f.list, f.undecided);
+    }
+}
+
+/// Row PF5267: the bands read both depths together, never a crossing away: walls that leave
+/// their shared edge smoothly, recorded [`JOINT_REC`] wide, and cross a millimetre and a
+/// tenth of one from it are still found, and walls that turn back without reaching the flat
+/// one are clean.
+#[test]
+fn walls_crossing_beside_a_joint_recorded_near_the_allowance_are_found() {
+    let allowed = 1e-5;
+    let with_record = |b: Brep| {
+        let e = b.edges().find(|e| e.uses().count() == 2).unwrap().id();
+        let mut d = b.edit();
+        d.edge_mut(e).unwrap().accuracy = recorded(JOINT_REC);
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    };
+    let f = found_within(&with_record(turned_back_short(-0.1)), 1 << 22);
+    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+    for back in [1e-3, 0.1] {
+        let f = found_within(&with_record(turned_back_short(back)), 1 << 22);
+        let [Finding::FacesCross { witness, depth, .. }] = &f.list[..] else {
+            panic!("{back}: {:?} {:?}", f.list, f.undecided);
+        };
+        assert!(depth.lower() > allowed, "{back}: {depth:?}");
+        assert!(
+            (witness.x + back).abs() < 1e-5 && witness.z.abs() < 1e-5,
+            "{witness:?}"
+        );
+    }
 }

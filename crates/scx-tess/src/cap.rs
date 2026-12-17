@@ -497,8 +497,90 @@ pub(crate) fn fan_poles(
             made = false;
             continue;
         }
-        let inner = cap_ring(surface, a, b, pole, turned, chord, min);
+        let ringed = cap_ring(surface, a, b, pole, turned, chord, min);
+        // What the cap covers: its copies, the points a crease laid on its pole's line
+        // ([`crate::grid`]), and the inner points inside its polygon (the ring a straight line
+        // in `uv`, so the polygon of the ring as planned).
+        let polygon: Vec<Point2> = [cap.before, cap.after]
+            .iter()
+            .chain(cap.copies.iter().rev())
+            .map(|&i| s.uv.get(i as usize).copied())
+            .collect::<Option<_>>()?;
+        let pole_mesh = s.mesh.get(*cap.copies.first()? as usize).copied().flatten();
+        let covered: Vec<bool> = (0..s.uv.len())
+            .map(|k| {
+                let mesh = s.mesh.get(k).copied().flatten();
+                cap.copies.contains(&(k as u32))
+                    || (s.pole.get(k).copied().unwrap_or(false)
+                        && mesh.is_some()
+                        && mesh == pole_mesh)
+                    || (mesh.is_none() && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
+            })
+            .collect();
+        let under = |i: u32| covered.get(i as usize).copied().unwrap_or(false);
+        // A crease (or display guide) into the cap is cut where it crosses the ring: the ring
+        // takes a point there, so the line stays the triangles' sides up to the fan (the pin
+        // has no crease lines; its fan covers the cap alone). Each such side's crossing, by
+        // its place along the ring.
+        let ab = b - a;
+        let span = ab.x * ab.x + ab.y * ab.y;
+        let run = |i: u32| i == cap.before || under(i);
+        let out = |i: u32| i == cap.after || under(i);
+        let mut crossed: Vec<([u32; 2], f64, Point2)> = Vec::new();
+        let mut placeable = true;
+        for &[p, q] in &s.segments {
+            if under(p) == under(q)
+                || (run(p) && out(q))
+                || crossed.iter().any(|c| c.0 == [p, q] || c.0 == [q, p])
+            {
+                continue;
+            }
+            let (Some(&qp), Some(&qq)) = (s.uv.get(p as usize), s.uv.get(q as usize)) else {
+                return None;
+            };
+            let across = |r: Point2| ab.x * (r.y - a.y) - ab.y * (r.x - a.x);
+            let (x, y) = (across(qp), across(qq));
+            let f = if x == y {
+                0.5
+            } else {
+                (x / (x - y)).clamp(0.0, 1.0)
+            };
+            let m = Point2::new(qp.x + (qq.x - qp.x) * f, qp.y + (qq.y - qp.y) * f);
+            let t = (ab.x * (m.x - a.x) + ab.y * (m.y - a.y)) / span;
+            placeable &= t > 0.0 && t < 1.0;
+            crossed.push(([p, q], t, m));
+        }
+        // A side leaving the cap across the run (it would cross the ring off its span) is
+        // the ring off the face: its sides are halved, as for a ring off the boundary.
+        if !placeable {
+            s.splits.extend(halving(s, &cap)?);
+            made = false;
+            continue;
+        }
+        // The ring's inner points by their place along it, the crossings among them.
+        let along = |q: Point2| (ab.x * (q.x - a.x) + ab.y * (q.y - a.y)) / span;
+        let mut placed: Vec<(f64, Point2, Point3, Option<usize>)> = ringed
+            .iter()
+            .map(|&(q, p)| (along(q), q, p, None))
+            .chain(
+                crossed
+                    .iter()
+                    .enumerate()
+                    .map(|(k, c)| (c.1, c.2, surface.point(c.2), Some(k))),
+            )
+            .collect();
+        placed.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let inner: Vec<(Point2, Point3)> = placed.iter().map(|x| (x.1, x.2)).collect();
         let first = u32::try_from(s.uv.len()).ok()?;
+        // Each crossing's ring point.
+        let mut cut_at = vec![0u32; crossed.len()];
+        for (k, x) in placed.iter().enumerate() {
+            if let Some(c) = x.3
+                && let Some(slot) = cut_at.get_mut(c)
+            {
+                *slot = first + k as u32;
+            }
+        }
         let ids: Vec<u32> = core::iter::once(cap.before)
             .chain((0..inner.len()).map(|k| first + k as u32))
             .chain(core::iter::once(cap.after))
@@ -545,18 +627,55 @@ pub(crate) fn fan_poles(
             made = false;
             continue;
         };
-        let polygon: Vec<Point2> = ids
-            .iter()
-            .chain(cap.copies.iter().rev())
-            .map(|&i| uv(i))
-            .collect::<Option<_>>()?;
         for (q, p) in inner {
             s.push(q, p, None, false);
         }
-        // The run's segments leave the loop, and the ring's take their place.
-        let run = |i: u32| i == cap.before || cap.copies.contains(&i);
-        let out = |i: u32| i == cap.after || cap.copies.contains(&i);
+        // The run's segments leave the loop (with the pole's line's points a crease laid),
+        // and the ring's take their place; a side across the ring keeps its part outside, to
+        // the ring's point, and a side inside the cap goes.
         s.segments.retain(|&[x, y]| !(run(x) && out(y)));
+        let cut = |[p, q]: [u32; 2]| -> Option<[u32; 2]> {
+            match (under(p), under(q)) {
+                (false, false) => Some([p, q]),
+                (true, true) => None,
+                _ => {
+                    let k = crossed
+                        .iter()
+                        .position(|c| c.0 == [p, q] || c.0 == [q, p])?;
+                    let m = *cut_at.get(k)?;
+                    Some(if under(p) { [m, q] } else { [p, m] })
+                }
+            }
+        };
+        s.segments = s.segments.iter().filter_map(|&g| cut(g)).collect();
+        s.creases = s.creases.iter().filter_map(|&g| cut(g)).collect();
+        if !crossed.is_empty() || s.guides.iter().flatten().any(|&i| under(i)) {
+            let mut chains: Vec<Vec<u32>> = Vec::new();
+            for chain in &s.guides {
+                let mut part: Vec<u32> = Vec::new();
+                for w in chain.windows(2) {
+                    let [p, q] = *w else { continue };
+                    if let Some([x, y]) = cut([p, q]) {
+                        if part.last() != Some(&x) {
+                            if part.len() > 1 {
+                                chains.push(core::mem::take(&mut part));
+                            }
+                            part = vec![x];
+                        }
+                        part.push(y);
+                    } else {
+                        if part.len() > 1 {
+                            chains.push(core::mem::take(&mut part));
+                        }
+                        part.clear();
+                    }
+                }
+                if part.len() > 1 {
+                    chains.push(part);
+                }
+            }
+            s.guides = chains;
+        }
         for w in ids.windows(2) {
             if let [p, q] = *w {
                 s.segments.push([p, q]);
@@ -564,13 +683,14 @@ pub(crate) fn fan_poles(
             }
         }
         s.fans.extend(fan);
-        // Inner points the cap covers (a lattice's) would be the triangulation's, not the fan's.
+        // Inner points the cap covers (a lattice's, a crease's) would be the triangulation's,
+        // not the fan's; nothing names them now.
         let gone: Vec<bool> = (0..s.uv.len())
             .map(|k| {
                 k < first as usize
                     && s.mesh.get(k).is_some_and(Option::is_none)
+                    && under(k as u32)
                     && !s.fans.iter().flatten().any(|&i| i as usize == k)
-                    && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q))
             })
             .collect();
         if gone.contains(&true) {
@@ -837,6 +957,82 @@ mod tests {
             let t = turn(w[0] - pole, w[1] - pole).to_degrees();
             assert!(t >= 25.0, "pair {k} turns {t} degrees at the pole");
         }
+    }
+
+    /// PF5168: a crease laid into a pole's cap (as [`crate::grid`] lays a NURBS net's crease
+    /// lines, a point on the pole's line where it meets it) is cut at the ring, which takes a
+    /// point there: no side is left inside the cap, so the face's triangulation does not mesh
+    /// the cap the fan covers again (the corner patches' export mesh overlapped at each pole).
+    #[test]
+    fn a_crease_into_a_cap_is_cut_at_the_ring() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let sphere =
+            scx_surface::Sphere::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let surface = Surface::Sphere(sphere);
+        let mut s = Points::default();
+        let add = |s: &mut Points, q: [f64; 2], mesh: Option<u32>, pole: bool| {
+            let p = Point2::new(q[0], q[1]);
+            s.push(p, surface.point(p), mesh, pole);
+        };
+        // The loop: below the cap, the point before the pole, the pole's three copies, the
+        // point after it.
+        add(&mut s, [0.0, 0.9], Some(0), false);
+        add(&mut s, [1.0, 0.9], Some(1), false);
+        add(&mut s, [1.0, 0.985], Some(2), false);
+        for u in [1.0, 0.5, 0.0] {
+            add(&mut s, [u, 1.0], Some(9), true);
+        }
+        add(&mut s, [0.0, 0.985], Some(3), false);
+        let n = s.uv.len();
+        s.set_rings(&[(0, n)]);
+        s.segments = (0..n as u32).map(|k| [k, (k + 1) % n as u32]).collect();
+        // A crease at u = 0.25: its point on the pole's line (on the run's side from 0.5 to
+        // 0), one inside the cap, one outside it.
+        add(&mut s, [0.25, 1.0], Some(9), true);
+        add(&mut s, [0.25, 0.99], None, false);
+        add(&mut s, [0.25, 0.95], None, false);
+        let (on_pole, inside, outside) = (7u32, 8u32, 9u32);
+        s.segments.retain(|g| *g != [4, 5]);
+        s.segments.extend([[4, on_pole], [on_pole, 5]]);
+        for g in [[on_pole, inside], [inside, outside]] {
+            s.segments.extend([g, g]);
+            s.creases.push(g);
+        }
+        let made = fan_poles(&mut s, &surface, 25f64.to_radians(), 1.0, &|_| true).unwrap();
+        assert!(made);
+        // The point inside went; the one outside is renumbered one down.
+        let outside = outside - 1;
+        assert_eq!(
+            s.uv.len(),
+            9 + 14,
+            "the loop's, the crease's two, the ring's 13 and the crossing"
+        );
+        assert_eq!(s.creases.len(), 1, "{:?}", s.creases);
+        // the crease keeps its order: its end inside the cap became the crossing
+        let crease = s.creases[0];
+        assert_eq!(crease[1], outside);
+        let m = crease[0];
+        let q = s.uv[m as usize];
+        assert!(
+            (q.x - 0.25).abs() < 1e-12 && (q.y - 0.985).abs() < 1e-12,
+            "{q:?}"
+        );
+        assert_eq!(s.segments.iter().filter(|g| **g == crease).count(), 2);
+        // No side reaches the pole's line: the cap is the fan's alone.
+        assert!(
+            s.segments.iter().flatten().all(|&i| !s.pole[i as usize]),
+            "{:?}",
+            s.segments
+        );
+        // The ring point on the crease is a corner of the fan.
+        assert!(s.fans.iter().any(|t| t.contains(&m)));
     }
 
     /// A full turn at 25 degrees is 14 segments; a quarter turn at most a segment.

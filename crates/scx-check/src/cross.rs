@@ -374,6 +374,20 @@
 //! face 6 at 0.28 along with its foot 4.5e-4 from that edge, and read as crossing at
 //! [9.137e-3, 2.76e-2] against an allowance of 9.134e-3.
 //!
+//! **A shared piece found by an ask** (row `PF5267`). A traced shared piece lies within the
+//! ask that found it, so a boundary is scored against the other face for it only where the
+//! boundary's box meets that ask's two boxes in space, widened by twice the allowance and the
+//! nets' pads; a closed form's piece, which may be anywhere on the faces, still has every
+//! boundary scored. Any boundary point of one face lying inside the other within the
+//! coincidence is a point of a shared piece, so it lies in an ask that found one, and nothing
+//! is lost. Scoring a boundary far from every shared piece asked only whether it was off the
+//! other surface by more than the allowance, and could not settle a point off by about the
+//! allowance: `sc_repin_c12_rim_round` at r 0.5, where the concave round runs into the end
+//! plane smoothly at its rim end, and an ask beside that vertex finds the round within 1e-5 of
+//! the plane over a strip beyond the plane face (no place in both faces), while the end
+//! plane's edge with the front face, 4.5 mm away, leaves the round's other end vertex along
+//! the round's tangent and passes 1e-5 from the round 3e-5 past it (`Why::Precision`).
+//!
 //! **One sphere on two frames** (row `PF3090`). Two sphere faces are one surface where their
 //! centres and radii are one within the pair's reach, whatever their frames; but the closed
 //! forms chart such a pair only where the frames' axes agree within it (the map between two
@@ -1794,6 +1808,10 @@ fn pair<'n, 'b: 'n>(
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
     // [`corners_in`] (0 where none, and where nothing is traced).
+    // Where each traced answer's ask lies in space, for a shared piece it finds (module doc,
+    // "Coincident surfaces", "A shared piece found by an ask"): the images of the ask's two
+    // boxes (`None` where one is not enclosed), and the nets' pads.
+    let mut scopes: Vec<([Option<Extent3d>; 2], f64)> = Vec::new();
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
@@ -2358,7 +2376,16 @@ fn pair<'n, 'b: 'n>(
             match asked {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
-                Ok(t) => all.push(widened(t, pad_a + pad_b)),
+                Ok(t) => {
+                    // perf: two box enclosures per ask that finds a shared piece.
+                    let images = if t.coincident.is_empty() {
+                        [None, None]
+                    } else {
+                        [sa.box_over(ea), sb.box_over(eb)]
+                    };
+                    scopes.push((images, pad_a + pad_b));
+                    all.push(widened(t, pad_a + pad_b));
+                }
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
                     out.undecided.push(open(Why::Exhausted));
@@ -2580,12 +2607,42 @@ fn pair<'n, 'b: 'n>(
         SharedRegion::Polygon(o) => o.has_width(a.surface(), allowed),
         SharedRegion::InBothFaces(_) => true,
     };
+    // A closed form's shared piece (or the one surface a tied fold is proved on) is read over
+    // the whole faces; a traced one only where its ask lies (module doc, "A shared piece found
+    // by an ask").
+    let mut whole = coincident;
+    let mut near: Vec<(Extent3d, f64)> = Vec::new();
+    for (t, (images, pad)) in traced.iter().zip(&scopes) {
+        if t.coincident.iter().any(wide) {
+            for image in images {
+                match image {
+                    Some(x) => near.push((*x, pad + 2.0 * allowed)),
+                    None => whole = true,
+                }
+            }
+        }
+    }
+    let by_a_piece = |bx: &[Ivl; 3]| {
+        whole
+            || near.iter().any(|(x, w)| {
+                let [bx_x, bx_y, bx_z] = bx;
+                bx_x.lo <= x.x_max() + w
+                    && bx_x.hi >= x.x_min() - w
+                    && bx_y.lo <= x.y_max() + w
+                    && bx_y.hi >= x.y_min() - w
+                    && bx_z.lo <= x.z_max() + w
+                    && bx_z.hi >= x.z_min() - w
+            })
+    };
     coincident |= traced.iter().any(|t| t.coincident.iter().any(wide));
     if coincident {
         let before = items.len();
         for (k, other) in [(0, 1), (1, 0)] {
             let mine = pair.bounds.get(k).map_or(&[][..], |v| &v[..]);
-            for bd in mine.iter().filter(|x| !shared.contains(&x.edge)) {
+            for bd in mine
+                .iter()
+                .filter(|x| !shared.contains(&x.edge) && by_a_piece(&x.bx))
+            {
                 items.push(Item {
                     target: Target::Against(other),
                     uv: bd.uv,
