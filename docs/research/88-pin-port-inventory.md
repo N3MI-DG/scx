@@ -135086,10 +135086,11 @@ The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sam
 ## PF5156 slice 1 as built (12-17)
 
 Surface Extend up to a whole body smaller than the extension (SolidCraft #31077, the pin's
-#31350): the kernel part. `scx_boolean::stop::faces_met_first(long, original, seeds, body, cx)
+#31350): the kernel part. `scx_boolean::stop::faces_met_first(long, original, inside, body, cx)
 -> MetFirsts` ports the pin's ops `stop::faces_met_first` and `facing_back`: the body imprinted
-on the extension (sections only, as `stop_extension`), the pieces joined to the seeds kept
-(`imprinted_kept`, now shared with `stop_extension`), and of the sections bounding a kept piece
+on the extension (sections only, as `stop_extension`: `imprinted`, shared), the pieces joined to
+those the points `inside` lie on kept (the pin's `regions_at`; `joined_to`, shared; seeding by
+face kept the piece inside a box section too, since every piece has the same origin), and of the sections bounding a kept piece
 those it lies before at one of the pin's seven `SIDE_SAMPLES` (direction into the piece leads
 back toward the original's nearest point by more than `ON_PAST`); each such section names the
 body face nearest its middle, with seven points along it. A section through the original
@@ -135100,4 +135101,6 @@ surfaces, extended (the pin's kernel-solidcore `past_the_body`, `stopping_faces`
 and the grown target (`grown_target`) are SolidCraft adapter code over existing kernel calls
 (trim by a face's surface, extend by a distance); their adapter port is in
 coord/swap-time-solidcraft.md. Tests: `the_faces_an_extension_meets_first` (the pin's test),
-`extends_up_to_a_wall_over_half_the_edge` (un-ignored, PF4942: met face x = 15, mated: 150).
+`extends_up_to_a_wall_over_half_the_edge` (PF4942; still ignored: scx's imprint drops a section
+that ends inside the face, the wall's slit, so nothing is met first; the pin's `imprint_edges`
+keeps it. A new row for the imprint is asked for).
