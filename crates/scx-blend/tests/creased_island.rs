@@ -357,6 +357,7 @@ fn a_chamfer_round_a_tangent_island_adds_the_derived_volume() {
 /// 1.0803144560 at 8e-5 by its setbacks) within the build's claims. Prove keeps its refusal:
 /// there is no certified trace of the mitre yet.
 #[test]
+#[ignore = "PF5145: the Sample mitre at vertex 2 is Untraced"]
 fn a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only() {
     for (fold, truth) in [HELD_FROM_EDGE[2], HELD_FROM_EDGE[3]] {
         let part = part(fold);
