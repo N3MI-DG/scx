@@ -136376,3 +136376,28 @@ whichever surface; analytic faces are unchanged.
   one-sided differences at the end knot (step a sixteenth of the piece) passed it by being
   4.5e-3 per unit `t` off. Same family as slice 1's four SsiRefused at closing tips.
 - sampled: none. retries: none. slow-downs: one `feet_on_lines` read per closing cell; not measured.
+
+## PF5268 slice 1 as built (12-17, area-mitre-trace-1): the closing parabola bounded by its second derivative's spread
+- Cases: the pin's spline mitre seams (`t_fillets` `..._centre_ellipse_*`), 45 degrees R 1.995
+  (`pt-2b540f49d49be709`, pin 6514.680508661958) and 30 degrees R 1.7 / R 1.9 (`pt-1706c533`,
+  `pt-fb69463a`); on PF5223's parabola close (built on its slice 3).
+- Pin route: the pin has no closing piece (PF5223 slice 3: its net takes every knot from its
+  station's series; a singular station refuses); the knot's place is scx's own (BL52c), so
+  there is no pin function to port. The cause is scx's bound: PF5223 bounded the parabola by
+  twice `max |f''|`, which halved the room and put the knot at `t = 0.99967`, where the
+  near-radius station is not certified.
+- Change (`closed::mitre::close`): the parabola's error `e` has `e(0) = e'(0) = e(h) = 0` and
+  `e''` = the rail's `f''` less a weighted mean of it over the piece, so `|e| <= spread(f'')
+  h^2 / 8`. The spread is enclosed over `reach` (main's chord knot distance, `sqrt(8 room /
+  most)`) next to the tip, the same pcurve enclosures as before (NURBS: control hulls through
+  the chart; ellipse: the angle-wave pcurve's closed form); `dt = min(reach, sqrt(8 room /
+  spread))`. On the three cases `spread` is ~4.1 against `most` ~182, so `dt = reach`
+  (4.64e-4 against PF5223's 3.28e-4) and the gap 1.1e-7 (was the whole room, 5e-6).
+- Result (local, three named tests): 45 degrees R 1.995 builds and passes (was
+  `trace_station` refused at t 0.99967); 30 degrees R 1.99 passes. 30 degrees R 1.7 and
+  R 1.9 still fail the Full check: `SsiRefused { Unresolved }` faces 0/1 vs 9 at the tip
+  (7.7273, +-1.3e-4, 10.0), size 2.7e-4: the check's side (PF5223 slice 3's elbow family,
+  `corner::vanishing_touch`), not the knot.
+- Test: `closed::mitre::tests::the_closing_parabola_stays_within_its_second_derivative_s_spread`.
+- sampled: none. retries: none. slow-downs: two pcurve enclosures over the reach per close
+  (one jet each); not measured.
