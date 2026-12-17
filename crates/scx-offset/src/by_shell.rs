@@ -30,17 +30,24 @@
 //! perf: a body with cavities is offset as `1 + cavities` bodies plus a Boolean difference
 //! for each cavity that stays. The pin does the same. A body without voids pays one scan of
 //! its regions.
+//!
+//! **A shell inward** is taken shell by shell too ([`shell_by_shell`], the pin's
+//! `by_shell::shell_by_shell`, solidcraft#32524, pin #32578, row `PF4579`): inset with every
+//! face at once, the wall kept the region between the outer shell's inset and the cavity's,
+//! the cavity's own walls were not in the result, and the cavity came back full of material.
+//! perf: such a shell is the outer solid's shell, one offset, one intersection and one union
+//! per cavity, and one difference per cavity, as in the pin.
 
 use std::collections::BTreeSet;
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, FaceId, RegionId, ShellId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, RegionId, ShellId, VertexId};
 use scx_num::units::Length;
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Join, Offset, offset_faces_by};
-use crate::shell::{offset_origins, operands_as, solid_boolean};
+use crate::shell::{Shelled, offset_origins, operands_as, solid_boolean};
 
 /// One cavity: its void region, its shell, and the material's shell across its faces.
 pub(crate) struct Cavity {
@@ -316,4 +323,111 @@ pub(crate) fn offset_faces_by_shell(
         }
     }
     Ok(Done::new(made, changes, report))
+}
+
+/// What the skin's entity `x` stands for in the body: the skin is the Boolean of a cavity's
+/// solid grown (whose changes are `grown`, an edit of the cavity's solid, which keeps the
+/// body's ids) and the outer solid (an edit of the body that keeps its ids), as its operand.
+/// An entity of the grown cavity is the offset of the body's entity it stands for
+/// ([`offset_origins`]); one the Boolean took from the outer solid is a piece of the body's
+/// entity of that id; one the Boolean made stands for what it was made from.
+fn skin_origins(skin: &Changes, grown: &Changes, x: Entity) -> Vec<Origin> {
+    let made = match x {
+        Entity::Face(f) => skin.faces.origins(f),
+        Entity::Edge(e) => skin.edges.origins(e),
+        Entity::Vertex(v) => skin.vertices.origins(v),
+        Entity::Region(_) | Entity::Shell(_) => return vec![Origin::Free],
+    };
+    let Some(made) = made else {
+        return offset_origins(grown, x);
+    };
+    made.iter()
+        .flat_map(|&o| match o {
+            Origin::Face(f) => offset_origins(grown, Entity::Face(f)),
+            Origin::Edge(e) => offset_origins(grown, Entity::Edge(e)),
+            Origin::Vertex(v) => offset_origins(grown, Entity::Vertex(v)),
+            Origin::Operand(_, y) => Origin::of(y).into_iter().collect(),
+            o @ (Origin::Offset(_) | Origin::Free) => vec![o],
+        })
+        .collect()
+}
+
+/// `body` shelled with a wall inward (`thickness` < 0) shell by shell, `open` its faces left
+/// open (the pin's `offset_executive::by_shell::shell_by_shell`, solidcraft#32524, pin
+/// #32578, row `PF4579`). The material that stays is what lies within the wall of a face
+/// that stays: the outer shell's solid shelled by itself, and round each cavity a skin of
+/// the wall's thickness (the cavity's solid grown by the wall), as far as the outer solid
+/// reaches; then every cavity is taken out again, after every skin is there, since the skin
+/// of one cavity reaches into another nearer than the wall. `None` for a wall outward, a body
+/// without cavities or with cavities this does not take ([`cavities`]), and an open face that
+/// is a cavity's wall or not the body's: those shell as before.
+///
+/// **Lineage.** The outer solid's shell follows the body's ids through the edit, as
+/// [`offset_faces_by_shell`] does. A skin face is the offset of the cavity wall it grew from,
+/// or a piece of the outer solid's face it met; a cavity wall the last difference takes back
+/// is a piece of the body's wall of that id.
+///
+/// # Errors
+///
+/// Those of the outer solid ([`outer`]), its shell ([`crate::shell`]), the cavities' solids
+/// and offsets, and the Booleans ([`OffsetError::Boolean`]).
+pub(crate) fn shell_by_shell(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let wall = Length::from_mm(-thickness.mm());
+    if wall.mm() <= 0.0 {
+        return Ok(None);
+    }
+    let found = cavities(body);
+    if found.is_empty()
+        || open
+            .iter()
+            .any(|f| body.face(*f).is_none() || found.iter().any(|c| c.faces.contains(f)))
+    {
+        return Ok(None);
+    }
+    // the solid inside the outer shell, every cavity wall removed; it keeps the open faces'
+    // ids
+    let (solid, cut) = outer(body, &found, cx)?;
+    let shelled = crate::shell(&solid, open, thickness, join, cx)?;
+    let mut report: Report<Shelled> = shelled.report;
+    let mut changes = cut.then(shelled.changes, &shelled.body, |o| o);
+    let mut made = shelled.body;
+    let mut rooms = Vec::with_capacity(found.len());
+    for c in &found {
+        // the cavity as a solid, grown by the wall, as far as the outer solid reaches
+        let room = cavity_solid(body, c, cx)?;
+        let every: Vec<(FaceId, Length)> = room.faces().map(|f| (f.id(), wall)).collect();
+        let grown = shell_offset(&room, &every, wall, join, cx)?;
+        report = report.then(grown.report.kind());
+        let skin = solid_boolean(&grown.body, &solid, BooleanOp::Intersect, cx)
+            .map_err(OffsetError::Boolean)?;
+        report = report.then(skin.report.kind());
+        if skin.body.faces().len() != 0 {
+            let done = solid_boolean(&made, &skin.body, BooleanOp::Union, cx)
+                .map_err(OffsetError::Boolean)?;
+            report = report.then(done.report.kind());
+            let own = operands_as(done.changes, |x| {
+                skin_origins(&skin.changes, &grown.changes, x)
+            });
+            changes = changes.then(own, &done.body, |o| o);
+            made = done.body;
+        }
+        rooms.push(room);
+    }
+    // every cavity goes after every skin is there: the skin of one cavity reaches into another
+    // that is nearer than the wall, and would fill part of it again
+    for room in &rooms {
+        let done =
+            solid_boolean(&made, room, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
+        report = report.then(done.report.kind());
+        let own = operands_as(done.changes, |x| Origin::of(x).into_iter().collect());
+        changes = changes.then(own, &done.body, |o| o);
+        made = done.body;
+    }
+    Ok(Some(Done::new(made, changes, report)))
 }

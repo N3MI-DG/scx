@@ -397,8 +397,9 @@ pub enum ShellWhy {
         /// The open face.
         face: FaceId,
     },
-    /// The body's faces bound more than one pair of shells (a body already hollow, or
-    /// several solids).
+    /// The body's faces bound more than one pair of shells and the shell is not taken shell
+    /// by shell (`PF4579`): a body already hollow shelled outward or opened at a cavity's
+    /// wall, or several solids.
     Shells,
     /// An inward shell with a feature standing on an open face that crosses onto a face
     /// tangent to it (a boss over a round's tangent edge): the cavity reaching the open face's
