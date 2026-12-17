@@ -1174,8 +1174,14 @@ pub(crate) fn net_mitre(
             edges: [fa.edge, fb.edge],
         };
         // a leaning pair on the pin's route, the pin's two-point trace first; the others,
-        // the intersector
-        traced_or_marched(&nets, pin && leaning, reach, res, budget, stop)?
+        // the intersector. Row PF5256: so too a pair whose shared rails lie on the two
+        // pieces of a split support (a turn seam, row PF5210): the pin's rails hit the split
+        // edge there (`RailXEdgeuse`) and its `srf_srf_intersection` traces the rib between
+        // the two fillet vertices (`two_pnts_intersection`); the intersector's branch is cut
+        // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
+        // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
+        let split = a0.face != b0.face;
+        traced_or_marched(&nets, pin && (leaning || split), reach, res, budget, stop)?
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
