@@ -520,3 +520,82 @@ fn a_round_wider_than_the_wall_runs_on_past_it_and_is_cut_at_the_front() {
         }
     }
 }
+
+/// The edge between the front's r 2 round and the arc wall, on `rounded` (the part with its
+/// front top edge rounded r 2): the edge nearest SolidCraft's pick on it.
+fn round_wall_edge(rounded: &Brep) -> scx_brep::EdgeId {
+    use scx_num::budget::{Budget, Stop};
+    let q = p3(
+        41.174_866_883_630_82,
+        -20.413_218_067_968_56,
+        9.415_188_112_149_071,
+    );
+    let edges = crate::sc::pick_edges(rounded, q);
+    let near = scx_bodyq::closest_to_point(
+        rounded,
+        &[],
+        &edges,
+        q,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let scx_brep::Entity::Edge(e) = near.member else {
+        panic!("{:?}", near.member)
+    };
+    e
+}
+
+/// `issue_851_tests.rs::a_ball_as_wide_as_the_round_it_rolls_on_is_refused_saying_why` (row
+/// PF5143). The front's top edge rounded r 2, then the edge between that round and the arc
+/// wall rounded at nearly the round's radius: the ball's centre stays within `2 - r` of the
+/// round's axis, so the edge's own normal planes near its top end hold no ball on the round
+/// and the wall, and the run starts at the seam ball where the round's rail reaches the top
+/// face (tangent to the round there) and rolls on over it to the End. It is asked under SolidCraft's
+/// proofs (`Proofs::Sample`; the certified march at 1.99 stalls on the round's still tail
+/// and is refused as such). solidcore builds 1.95, 1.98 and 1.99, taking off 1.892797608,
+/// 1.943143357 and 1.960018580 (1.98 is not asked again here); scx takes the same,
+/// within the blend's fitted surface's bound: the approximation tolerance over a bound on
+/// the faces' area (the ball's sphere and the round's quarter over the ball's width). At the
+/// round's own radius the ball's centre is fixed on the axis and no round ends at the edge's
+/// top end: refused as a collapsed offset, naming a radius below 2 that builds (solidcore
+/// names 1.96, also below the 1.99 it builds; scx names the one its fit build proves).
+/// Past solidcore, 1.999 builds too (solidcore refuses it).
+#[test]
+fn a_ball_nearly_as_wide_as_the_round_it_rolls_on_builds_and_at_the_round_is_refused() {
+    let rounded = fillet(&part(), &[tf()], 2.0).unwrap();
+    let e = round_wall_edge(&rounded);
+    let approx = rounded.resolution().approx().mm();
+    for (r, pin) in [(1.95, 1.892_797_608), (1.99, 1.960_018_580)] {
+        let tol = approx * (4.0 * PI * r * r + PI * r);
+        let how = format!("r {r}");
+        let made = super::blend_sampled(&rounded, &[super::round_ask(vec![e], r)]);
+        let made = made.unwrap_or_else(|e| panic!("{how}: {e:?}"));
+        super::full_clean_sampled(&made, &how);
+        let removed = vol(&rounded) - vol(&made);
+        assert!(
+            (removed - pin).abs() < tol,
+            "{how}: removed {removed}, expected {pin}"
+        );
+    }
+    // past solidcore (docs/12 `ball-near-round-radius-refused-continuing-into-the-upright`):
+    // at 1.999 it refuses the round as running on into the front's upright; scx builds it
+    // clean, its removal on the trend of solidcore's own (1.674 to 1.687 per mm from 1.95 to
+    // 1.99, growing): more than at 1.99 and less than 1.99's plus 0.009 mm at 1.7 per mm
+    let made = super::blend_sampled(&rounded, &[super::round_ask(vec![e], 1.999)]);
+    let made = made.unwrap_or_else(|e| panic!("r 1.999: {e:?}"));
+    super::full_clean_sampled(&made, "r 1.999");
+    let removed = vol(&rounded) - vol(&made);
+    assert!(
+        removed > 1.960_018_580 && removed < 1.960_018_580 + 0.009 * 1.7,
+        "r 1.999 removed {removed}"
+    );
+    match super::blend_sampled(&rounded, &[super::round_ask(vec![e], 2.0)]) {
+        Err(InsertError::Plan(scx_blend::PlanError::Trace {
+            cause: scx_blend::TraceError::OffsetCollapses { fits, .. },
+            ..
+        })) => assert!(fits > 1.9 && fits < 2.0, "names {fits}"),
+        got => panic!("{:?}", got.map(|b| faces(&b))),
+    }
+}
