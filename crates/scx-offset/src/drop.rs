@@ -429,7 +429,7 @@ mod tests {
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    use scx_brep::{Brep, Document, EdgeId, FaceId};
+    use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::Span;
     use scx_num::budget::Stop;
@@ -477,10 +477,11 @@ mod tests {
     }
 
     /// The block 30 x 20 x 10 whose back wall is the cubic from (30, 20) over (20, 26) and
-    /// (10, 26) to (0, 20), its back top rim rounded by 1 (face 6, a circular round on the
-    /// top 2 and the cubic wall 4), then the round's end on the wall x = 30 (edge 14) and edge
-    /// 4 chamfered 0.1 (drop-review-1's repro).
-    fn cubic_back_chamfered() -> Brep {
+    /// (10, 26) to (0, 20), its back top rim rounded by 1 (a circular round on the top and the
+    /// cubic wall), then the round's end on the wall x = 30 and that wall's top edge chamfered
+    /// 0.1 (drop-review-1's repro). Returns the body, the round, the wall x = 30 and the
+    /// chamfer on the round's end, all read by geometry.
+    fn cubic_back_chamfered() -> (Brep, FaceId, FaceId, FaceId) {
         let mm = Length::from_mm;
         let p = |x: f64, y: f64| Point2::new(x, y);
         let doc = Document::default();
@@ -501,62 +502,90 @@ mod tests {
         })
         .unwrap()
         .body;
-        for e in b.edges() {
-            let faces: Vec<u32> = e.fins().map(|n| n.face.raw()).collect();
-            eprintln!("base edge {} faces {faces:?}", e.id().raw());
-        }
-        let rim = edge(&b, RIM);
+        // the cubic's top rim and the wall x = 30's top edge, by their middles
+        let rim = edge_at(&b, |m| (m.z - 10.0).abs() < 1e-9 && m.y > 20.5);
+        let side_top = edge_at(&b, |m| {
+            (m.z - 10.0).abs() < 1e-9 && (m.x - 30.0).abs() < 1e-9
+        });
+        let top = faces_of(&b, rim)
+            .intersection(&faces_of(&b, side_top))
+            .copied()
+            .next()
+            .unwrap();
+        let wall = faces_of(&b, side_top)
+            .into_iter()
+            .find(|&f| f != top)
+            .unwrap();
         let round = BlendAsk {
             edges: vec![rim],
             size: Size::Radius(mm(1.0)),
             section: Section::Circle,
         };
-        let b = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
-        for e in b.edges() {
-            let faces: Vec<u32> = e.fins().map(|n| n.face.raw()).collect();
-            eprintln!("round edge {} faces {faces:?}", e.id().raw());
-        }
+        let r = with_cx(|cx| blend(&b, &[round], cx)).unwrap().done.body;
+        let before: BTreeSet<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        let new: Vec<FaceId> = r
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| !before.contains(f))
+            .collect();
+        assert_eq!(new.len(), 1, "{new:?}");
+        let round_face = new[0];
+        let end = r
+            .edges()
+            .find(|e| {
+                let f = faces_of(&r, e.id());
+                f.contains(&round_face) && f.contains(&wall)
+            })
+            .unwrap()
+            .id();
         let chamfer = BlendAsk {
-            edges: vec![edge(&b, 14), edge(&b, 4)],
+            edges: vec![end, side_top],
             size: Size::Chamfer(Chamfer::Equal(mm(0.1))),
             section: Section::Chord,
         };
-        with_cx(|cx| blend(&b, &[chamfer], cx)).unwrap().done.body
+        let c = with_cx(|cx| blend(&r, &[chamfer], cx)).unwrap().done.body;
+        let before: BTreeSet<FaceId> = r.faces().map(scx_brep::Face::id).collect();
+        let on_round: Vec<FaceId> = c
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| !before.contains(f))
+            .filter(|&f| stored_supports(&c, f).is_some_and(|s| s.contains(&round_face)))
+            .collect();
+        assert_eq!(on_round.len(), 1, "{on_round:?}");
+        (c, round_face, wall, on_round[0])
     }
 
-    const RIM: u32 = 7;
-
-    fn edge(b: &Brep, raw: u32) -> EdgeId {
-        b.edges().find(|e| e.id().raw() == raw).unwrap().id()
+    /// The edge whose middle passes `keep`.
+    fn edge_at(b: &Brep, keep: impl Fn(Point3) -> bool) -> EdgeId {
+        b.edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                keep(curve.point(interval.mid()))
+            })
+            .unwrap()
+            .id()
     }
 
-    fn face(b: &Brep, raw: u32) -> FaceId {
-        b.faces().find(|f| f.id().raw() == raw).unwrap().id()
-    }
-
-    fn raws(s: Option<BTreeSet<FaceId>>) -> Option<Vec<u32>> {
-        s.map(|s| s.into_iter().map(FaceId::raw).collect())
+    fn faces_of(b: &Brep, e: EdgeId) -> BTreeSet<FaceId> {
+        b.edge(e).unwrap().fins().map(|n| n.face).collect()
     }
 
     /// A chamfer's foot on its support is a crease, not a tangent edge, so the drop does not
-    /// read it tangent by the chamfer's stored definition (drop-review-1): the chamfer 9 lists
-    /// the round 6 as a support, but only the round's own (circular) definition is read.
+    /// read it tangent by the chamfer's stored definition (drop-review-1): the chamfer lists
+    /// the round as a support, but only the round's own (circular) definition is read.
     #[test]
     fn a_chamfer_on_a_collapsing_round_is_not_read_tangent_by_definition() {
-        let b = cubic_back_chamfered();
-        for f in b.faces() {
-            eprintln!(
-                "face {} stored {:?}",
-                f.id().raw(),
-                raws(stored_supports(&b, f.id()))
-            );
-        }
-        let (round, chamfer) = (face(&b, 6), face(&b, 9));
-        assert_eq!(raws(stored_supports(&b, chamfer)), Some(vec![1, 6]));
-        assert_eq!(raws(super::tangent_supports(&b, chamfer)), None);
+        let (b, round, wall, chamfer) = cubic_back_chamfered();
         assert_eq!(
-            raws(super::tangent_supports(&b, round)),
-            raws(stored_supports(&b, round))
+            stored_supports(&b, chamfer),
+            Some(BTreeSet::from([wall, round]))
+        );
+        assert_eq!(super::tangent_supports(&b, chamfer), None);
+        assert_eq!(
+            super::tangent_supports(&b, round),
+            stored_supports(&b, round)
         );
     }
 }

@@ -134659,3 +134659,54 @@ every later round on the body was refused.
 
 retries: none. slow-downs: none (the check is cheaper on both cases). sampled: none (the trim readings stay under
 `Owed::TrimShape`, as before). solidcore bugs: none. pin-shape: none. forgone: none.
+
+## PF4826 as built (12-16, area-extrude-order-1): extrusions in the pin's order
+
+The follow-up PF4812 left: a solid extrusion (`extrude`, `extrude_joined`, `extrude_arcs_joined`, `extrude_drawn`,
+`prism`, and the sweep walls' `extrude_into`) now makes its faces, edges and vertices in the order the pin numbers
+them, so a SolidCraft design saved on the pin that picks a sketch extrude's face, edge or vertex by index finds the
+same one. The pin's index is its record's (faces in the stitched shell's face-use order, edges by first use through
+the faces' loops, vertices through the edges' ends). A pin probe of SolidCraft's `kernel::extrude` and
+`extrude_whole_sides` over 45 profiles gave the rule, built as `pin_order` in scx-make's extrude.rs:
+
+- Faces: depth first from the top cap. A face's loops are walked edge by edge and the face across each edge is
+  pushed; the last pushed is taken next. The top cap's loop of `n` runs starts at the last run's rim; the bottom cap's
+  runs back from the last; a run's wall goes top rim, upright at its start, bottom rim, upright at its end. A
+  rectangle: top, +y, -x, -y, +x, bottom (the pin's box). Holes' walls come between the top and the bottom.
+- Edges as those loops first meet them; vertices as the edges first reach them (start, then end). Uprights run
+  bottom to top; straight rims run along the loop as the region runs it (outer counter-clockwise, holes clockwise):
+  the pin orients the region before it sweeps (`build::extrusion_plans`), so a profile drawn clockwise has
+  counter-clockwise rims on the pin too (probe of the PF4602 section either way round). PF4602's test now expects
+  that; a sheet extrusion's rims still run as given.
+- A lone circle is the pin's cylinder (`create_linear_sweep`'s single-cylinder `stitch_solid` route): wall, top,
+  bottom; seam, bottom rim, top rim.
+- Matches the pin exactly (faces, edges with direction, vertices) for every line profile probed (rectangles either
+  way and from any corner, L, triangle, pentagon, holes either way given, two holes, sides drawn in pieces), for
+  outer loops with counter-clockwise arcs of up to a quarter turn or half turns (slot, fillet), and for circle holes
+  in a polygon or a polygon/slot hole in a circle.
+- Not matched (the pin's stitch keeps, of the two edges it glues, the curve with fewer knots, and its face-use order
+  then depends on that): profiles of circles only (annulus, circle with circle holes: the pin keeps creation order),
+  a clockwise arc in an outer loop (concave notch), half-turn arcs in holes (D or slot holes: some rims run the other
+  way), a D shape and an arc triangle (the pin starts at a wall). Also arc rims: scx's run counter-clockwise; the pin's
+  run along the loop. Follow-up row asked for.
+- Made by a planned ring (`ring_plan`: runs, joined curves) and a builder (`Rings`) that makes vertices, edges and
+  walls in any order; a sheet's ring and `extrude_walls` keep their old order.
+- Costs (instructions:u per make, 30 deep; the pin is SolidCraft's `extrude_whole_sides`):
+
+  | profile | pin | scx before | scx after | change |
+  |---|---:|---:|---:|---:|
+  | rectangle | 18.9M | 396k | 416k | +5.1% |
+  | rectangle, square hole | 20.0M | 773k | 815k | +5.5% |
+  | slot (two half turns) | 92.1M | 1.84M | 1.86M | +1.0% |
+  | circle | 40.3M | 490k | 494k | +0.8% |
+  | 48-point star, circle hole | 221M | 5.29M | 5.23M | -1.2% |
+
+  The added work is the order plan (a set and a list per ring); all stay far under the pin.
+- Tests: scx-make `extrude_pin_order` (13 cases, every expectation the pin probe's). Tests
+  that named an extrusion's pieces by number now read them by geometry: scx-offset `drop`,
+  `holed_block_reblend` (the mirror-image hole's refused vertical round is either one),
+  `pin_move_pm1_8c_d` (Prove and Sample volumes 2 ulp apart, by the faces' summing order),
+  scx-paths `fold_cut`.
+- Exposed, not fixed: scx-blend `creased_side_edges` (three tests: plates drawn clockwise,
+  creases at up to 0.99 of the unseen bound) leave a Full check undecided or a vertex not
+  manifold with the new order and rim direction. Follow-up row asked for.
