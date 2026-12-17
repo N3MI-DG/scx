@@ -135939,6 +135939,34 @@ mitre and refused (`Corner { kind: Turn }`, 8 `stepped_chamfers` tests, fillets 
 - sampled: none. retries: none. slow-downs: one pass over each section's oblique cut pairs
   (a few points); not measured.
 
+## PF4576 as built, slice 1 (12-17, face-rebuild-1)
+
+The pin's multi-face rebuild (`surface_cvs::edit::edit_faces`, kernel `nurbs::srf_rebuild`)
+ported as `scx_local::edit_faces` (`cvs/edit.rs`) and `scx_nurbs_surface::rebuild`. The
+single-face `rebuild_face` is now `edit_faces` on one face: one route. Each edge of a picked
+face is read per side: free (no other use), seam (the face's own closed side), inner (both
+faces picked: one degree, one knot vector along it, the rows copied, the corners agreed where
+three or more faces meet), held (the other face not picked: the face's own row raised and
+refined into the target space bit for bit, `held_row`, with its knots kept), or followed (not
+held: the existing planar follow in `splice`, else `Neighbour`). Refusals by kind:
+`NetRefusal::{Rebuild, TooManySamples, SpansDiffer, PastTolerance}` and
+`NetUnsupported::{SideSplit, CornerHeld, SeamAcross}`.
+
+- pin-shape: the refit is made on the planned knots directly (the pin fits uniform knots then
+  writes the planned ones); the same knots and rows.
+- not needed: certificate budgets (`certificates`, `refit_certificate`, `certificate_points`,
+  `boundary_strip`): the bound is `NurbsSurface::distance`, which reads fitted patches lazily;
+  knots fix-up check: scx has no sheet constructor that fixes knots up.
+- rational faces are refitted but their rows are never held (a rational row is no polynomial
+  row of the target).
+- changed expectation: `net_edit::a_rebuild_refuses_what_it_cannot_take`'s biquadratic on a
+  biquadratic neighbour, rebuilt to a bicubic of one span, was refused `Neighbour`; the
+  quadratic row raised to a cubic is that row exactly, so the edge is held and the rebuild is
+  made (the pin's answer), the neighbour and edge as they were, the bound rounding.
+- left for slice 2: `EditLimits` keep (continuity, `edge_orders`, `seam_orders`), followed
+  edges proved on a non-planar neighbour (`follows`, `unproved`, `measured`), the solid
+  verdict (`splice_judged`, `stays_solid`, `solid_verdict`).
+- sampled: none. retries: none. slow-downs: none known (no pin-cost run).
 ## PF5254 slice 1b as built (2026-12-17)
 - The pin's `trim_extend::curved::extend_trim_on_surface` route for a one-face sheet on a cylinder, cone, sphere or torus whose one picked edge is an ellipse or a NURBS curve: `scx_local::extend::curved` (`Grow::curved_trim`), chosen up front (`takes_curved_trim`); lines and circles stay on `Grow::wall`'s closed forms. Ported: `trimmed` (straight neighbours), `corner`, `geodesic`, `crosses_itself`, `first_crossing`, `offset_by_pieces` (one piece), and `geodesic_offset_between` (`scx_surface`). The pin's `intersect_curves` is scx's `Curve::meetings_under` (the `global_curve_intersect` replacement already on main). Carried ends are added as curved edges (`Added.curve`); the face's pcurves are fitted.
 - Refusal: an offset that folds over itself is `ExtendRefusal::Folds` (the pin's "folds over itself").

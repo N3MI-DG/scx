@@ -422,10 +422,21 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Net(NetRefusal::TooLarge { count, max })) => {
                 write!(f, "net read refused: {count} points, past the {max} asked")
             }
-            Self::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol })) => {
+            Self::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { face, bound, tol })) => {
                 write!(
                     f,
-                    "rebuild refused: the refit is up to {bound} from the surface, past {tol}"
+                    "rebuild refused: the refit of {face} is up to {bound} from its surface, past {tol}"
+                )
+            }
+            Self::Refused(LocalRefusal::Net(NetRefusal::SpansDiffer { edge, faces })) => write!(
+                f,
+                "rebuild refused: edge {edge} has other degrees, spans or held knots along it on {} and {}",
+                faces[0], faces[1]
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::TooManySamples { samples, max })) => {
+                write!(
+                    f,
+                    "rebuild refused: {samples} samples, past the {max} taken"
                 )
             }
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
