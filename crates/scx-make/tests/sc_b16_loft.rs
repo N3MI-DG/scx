@@ -28,7 +28,9 @@ use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, MatchedSection, Section, loft, loft_open, matched_sections};
+use scx_make::loft::{
+    Loft, MatchedSection, Section, loft, loft_open, loft_piecewise, matched_sections,
+};
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -607,16 +609,35 @@ fn loft_pairs_the_vertices_of_matching_non_convex_sections() {
 /// direction.
 #[test]
 fn loft_rectangle_to_circle_pairs_each_span_on_its_own_parameter() {
+    rectangle_to_circle(false);
+}
+
+/// #19478 by solidcore's piece-by-piece skin ([`loft_piecewise`], the pin's
+/// `smlib_sweeps::loft`, which SolidCraft's test calls): each span on its own parameter, the
+/// rule's volume 1 312 579.2213408777 exactly as SolidCraft's figure, six faces (scx keeps
+/// each x-side's two spans one wall, the same surface).
+#[test]
+fn piecewise_loft_rectangle_to_circle_pairs_each_span_on_its_own_parameter() {
+    rectangle_to_circle(true);
+}
+
+/// The rectangle-to-circle loft of #19478, ordinary or `piecewise`, checked against the rule.
+fn rectangle_to_circle(piecewise: bool) {
     let (hx, hy) = (56.12, 74.17);
     let rect = polygon(&[(hx, -hy), (hx, hy), (-hx, hy), (-hx, -hy)]);
     let r = 55.76;
-    let body = lofted(&[
+    let sections = [
         at(0.0, rect),
         at(
             100.0,
             vec![Segment::circle(p2(0.0, 0.0), r, Sense::Forward)],
         ),
-    ]);
+    ];
+    let body = if piecewise {
+        run(|cx| loft_piecewise(&sections, cx)).unwrap().body
+    } else {
+        lofted(&sections)
+    };
     checked("rectangle to circle", &body, Class::Solid);
     let c = hy.atan2(hx);
     // (line from, line to, arc from, arc to), counter-clockwise from the corner (hx, -hy)
@@ -645,8 +666,12 @@ fn loft_rectangle_to_circle_pairs_each_span_on_its_own_parameter() {
         "the rule against SolidCraft's figure",
     );
     let got = volume(&body);
-    near(got, 1_312_919.940_017_308, 1e-9, "the pin's app's volume");
-    assert!(got > want, "{got} above the rule's {want}");
+    if piecewise {
+        near(got, want, 1e-9, "the rule's volume");
+    } else {
+        near(got, 1_312_919.940_017_308, 1e-9, "the pin's app's volume");
+        assert!(got > want, "{got} above the rule's {want}");
+    }
     let d = hx.hypot(hy);
     let (cx, cy) = (r * hx / d, r * hy / d);
     for (x, y, px, py) in [

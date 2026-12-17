@@ -1008,7 +1008,7 @@ fn a_sheet_through_one_spline_a_section_follows_two_rails_on_its_runs() {
 /// kept on their own parameter, the walls meet at up to 13 degrees. The corners stay creased.
 #[test]
 fn walls_either_side_of_a_connector_inside_skew_sides_meet_tangent() {
-    skew_squares_with_a_connector(Some(&[false; 4]));
+    skew_squares_with_a_connector([Some(&[false; 4]), Some(&[false; 4])]);
 }
 
 /// [`walls_either_side_of_a_connector_inside_skew_sides_meet_tangent`] with no joins given: a
@@ -1017,28 +1017,82 @@ fn walls_either_side_of_a_connector_inside_skew_sides_meet_tangent() {
 /// creased (12.0 degrees, PF5353), and the volume the same to the last bit.
 #[test]
 fn a_connector_inside_skew_sides_with_no_joins_given_is_the_loft_with_none_joined() {
-    let unsaid = volume_of(&skew_squares_with_a_connector(None).body);
-    let apart = volume_of(&skew_squares_with_a_connector(Some(&[false; 4])).body);
+    let none: &[bool] = &[false; 4];
+    let unsaid = volume_of(&skew_squares_with_a_connector([None, None]).body);
+    let apart = volume_of(&skew_squares_with_a_connector([Some(none), Some(none)]).body);
+    let mixed = volume_of(&skew_squares_with_a_connector([Some(none), None]).body);
     assert_eq!(unsaid.to_bits(), apart.to_bits(), "{unsaid} {apart}");
+    assert_eq!(unsaid.to_bits(), mixed.to_bits(), "{unsaid} {mixed}");
+    // the pin's app (`loft_with_rails_joined`, joins all `false`, 8bab5bcad1): 248252.44887699146
+    near(unsaid, 248_252.448_876_991_46, 1e-9);
+}
+
+/// A rail along the skew squares' side 0 pairs the sections alike with no joins given, with
+/// them all `false`, and with them given on one section only (PF5353: the 1-2 rail pairing
+/// applies whether joins are given or not).
+#[test]
+fn a_rail_pairs_skew_squares_alike_with_or_without_joins() {
+    let turned = |h: f64, by: f64| {
+        let (c, s) = (fmath::cos(by), fmath::sin(by));
+        let turn = |[x, y]: Q| [c * x - s * y, s * x + c * y];
+        polygon(&[[h, -h], [h, h], [-h, h], [-h, -h]].map(turn))
+    };
+    let (c, s) = (fmath::cos(0.5), fmath::sin(0.5));
+    let rail = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [50.0, 10.0, 0.0],
+            [30.0 * c - 6.0 * s, 30.0 * s + 6.0 * c, 40.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let none: &[bool] = &[false; 4];
+    let with = |joins: [Option<&[bool]>; 2]| {
+        let section = |k: usize, z: f64, segments: Vec<Segment>| match joins[k] {
+            Some(j) => plain(z, segments).with_joins(j.to_vec()),
+            None => plain(z, segments),
+        };
+        let given = [
+            section(0, 0.0, turned(50.0, 0.0)),
+            section(1, 40.0, turned(30.0, 0.5)),
+        ];
+        let m = loft_rails(
+            &given,
+            &Loft::new(),
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        clean(&m.body);
+        volume_of(&m.body)
+    };
+    let unsaid = with([None, None]);
+    for joins in [[Some(none), Some(none)], [None, Some(none)]] {
+        let got = with(joins);
+        assert_eq!(unsaid.to_bits(), got.to_bits(), "{unsaid} {got}");
+    }
 }
 
 /// Two squares drawn 40 apart, the top one (half side 30) turned 0.5 rad so the sides are skew,
 /// with a connector at 0.3 / 0.6 of side 0, each section's segments joined as `joins` says
 /// (none given: `None`). Checks the walls either side of the connector meet tangent and the
 /// corners stay creased.
-fn skew_squares_with_a_connector(joins: Option<&[bool]>) -> Made<LoftFaces> {
+fn skew_squares_with_a_connector(joins: [Option<&[bool]>; 2]) -> Made<LoftFaces> {
     let turned = |h: f64, by: f64| {
         let (c, s) = (fmath::cos(by), fmath::sin(by));
         let turn = |[x, y]: Q| [c * x - s * y, s * x + c * y];
         polygon(&[[h, -h], [h, h], [-h, h], [-h, -h]].map(turn))
     };
-    let section = |z: f64, segments: Vec<Segment>| match joins {
+    let section = |k: usize, z: f64, segments: Vec<Segment>| match joins[k] {
         Some(j) => plain(z, segments).with_joins(j.to_vec()),
         None => plain(z, segments),
     };
     let given = [
-        section(0.0, turned(50.0, 0.0)),
-        section(40.0, turned(30.0, 0.5)),
+        section(0, 0.0, turned(50.0, 0.0)),
+        section(1, 40.0, turned(30.0, 0.5)),
     ];
     let on = |segment, fraction| SectionPoint { segment, fraction };
     let how = Loft::new().with_connectors(vec![vec![on(0, 0.3), on(0, 0.6)]]);
