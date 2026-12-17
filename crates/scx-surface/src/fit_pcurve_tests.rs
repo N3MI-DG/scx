@@ -445,6 +445,65 @@ fn a_fit_under_sample_proves_a_span_whose_twice_seen_gap_passes_the_aim() {
     );
 }
 
+/// PF5147: under `Proofs::Sample` a curve seen off its surface by more than half the aim is
+/// fitted as under Prove, decided before the fit from the curve's samples: no image is nearer
+/// the curve than the surface is, so the pin's sampled trim (`sampled_trim_raise_distance`,
+/// twice the largest distance seen) would state past the aim and raise the edge, which a
+/// Boolean refuses. An edge lifted off a plane by a bump `g (1 - cos 2 pi t) / 2`, fitted to an
+/// aim between `g` and `2 g`: the spans far from the bump see little and were taken on their
+/// samples, so the fit was deferred and stated twice the bump's height, past the aim. It now
+/// states a certified gap within the aim, at least `g` (the lift at `t = 1/2`, closed form),
+/// as Prove does. (The D6 curve-warnings part's spline edge on its R60 cylinder, seen 2.18e-4
+/// off against an aim of 2.26e-4, refused three of its six slab cuts under Sample alone.)
+#[test]
+fn a_fit_under_sample_of_a_curve_seen_off_its_surface_past_half_the_aim_is_proved() {
+    let plane = Surface::Plane(Plane::new(world()));
+    let (g, within) = (3e-3, 4.3e-3);
+    let lifted = |t: f64| {
+        [
+            10.0 * t,
+            fmath::sin(t),
+            g * (1.0 - fmath::cos(TAU * t)) / 2.0,
+        ]
+    };
+    let edge = through(lifted, 0.0, 1.0, 64);
+    let over = span(0.0, 1.0);
+    let fit = |proofs| {
+        let aim = PcurveAim::within(within).with_proofs(proofs);
+        spline_pcurve(
+            &edge,
+            &plane,
+            over,
+            aim,
+            res(1e-9),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (proved, sampled_fit) = (fit(Proofs::Prove), fit(Proofs::Sample));
+    assert!(proved.bound <= within, "{proved:?}");
+    assert!(
+        !sampled_fit.deferred && sampled_fit.bound <= within && sampled_fit.bound >= g * 0.999,
+        "{:?} {}",
+        sampled_fit.spans,
+        sampled_fit.bound
+    );
+    let (to_edge, _) = sampled(
+        &plane,
+        &sampled_fit.curve(),
+        &edge,
+        |t| point(lifted(t)),
+        over,
+        2000,
+    );
+    assert!(
+        to_edge <= sampled_fit.bound,
+        "{to_edge} {}",
+        sampled_fit.bound
+    );
+}
+
 /// PF1762: the uv a fit follows visits a spline's knots as `on_chart` does (PF1732). A lead
 /// screw's crest of 220 and 281 turns (pitch 1.5875, radius 8.5), over the 64 samples alone,
 /// has steps of 7/8 of a turn that read as 1/8 back, and the lift's band was refused. The

@@ -135053,3 +135053,32 @@ vertex at `P*` stays at the zone (the pin's body: all vertices and edges 1e-5). 
 - Pin: common 366.438122546, 5 faces, 9 edges, 6 vertices; cut 173.523114790.
 - sampled: no new site; `Owed::TacnodeSpan` (march/certify.rs, `sampled_span` and `tacnode_vert`)
   keeps its arms (pending: Prove runs the sampled arm).
+## PF5147 as built (12-17, area-step-cut-1)
+
+The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sample`, 3 of its 6 1 mm slab cuts (axis 0 bottom, axis 1 top, axis 2 top) refused `Unsupported(Pcurve { operand 0, face 4 })`; Prove and the pin build all 6.
+
+- Cause: the refusal is `imprint::certified`. Edge 5, the part's B-spline edge, lies about 2.2e-4 off the R60 cylinder (face 4) it bounds (its recorded accuracy 2.2146e-4). Under Sample the pcurve fit took its spans on their samples and then stated twice the largest distance the pin's samples of the whole trim see (`sampled_stated`, the pin's `sampled_trim_raise_distance`): 2 x 2.18e-4 = 4.36e-4, past D10's sum (2.31e-4). The fit's raise (2.21e-4 -> 4.36e-4) is refused by the Boolean. The pin with "Certify geometry" off raises the edge's tolerance to `2 s` and goes on.
+- Built: `scx_surface::fit_pcurve::spline_pcurve` decides the search's proving up front: under Sample, a curve seen off the surface (`seen_off`, its 64 samples, already taken before any fit) by more than half the aim is fitted as under Prove (`Proving::Every`). No image lies nearer the curve than the surface does, so such a fit's sampled statement passes the aim whatever the fit. This is PF5119's rule (a span seen within the aim but `2 s` past it is proved), applied to the whole trim; same trade-off (route-tradeoffs 12-17 PF5119): the pin's raise is not ported because a Boolean refuses raised edges.
+- Not caught: a curve whose off-surface peak falls between `seen_off`'s 64 samples but is seen by the trim's samples still states past the aim and refuses as before.
+- Tests: `scx-surface fit_pcurve_tests::a_fit_under_sample_of_a_curve_seen_off_its_surface_past_half_the_aim_is_proved` (a plane, an edge lifted by a cosine bump of height `g`, aim between `g` and `2 g`: Sample states a certified bound within the aim and at least `g`, not deferred); `scx-step sc_d6_curve_warnings::an_imported_part_failing_only_curve_warnings_is_cut_on_every_side` un-ignored and run under Sample (import, part check, the six cuts and their checks), SolidCraft's default.
+- Cost: the six cuts, test profile, Sample: 0.36 s before (three refused) vs 0.21 s after (all built), one run each, wall time from the probe, not instructions:u. The pin's op not measured.
+- sampled: none new (a Sample site now proves for these curves). retries: none. slow-downs: a curve seen past half the aim now pays Prove's fit under Sample (not measured beyond the above). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF5142 as built (12-17)
+
+- Case: SolidCraft `three_d_sketch_curves`, the line (-10, 0)-(10, 0) on a sketch at z = 50 dropped
+  onto the sphere of 20. scx gave 20 pieces (ten a side, not meeting), so SolidCraft joined them
+  into 9 wires; the pin gives one wire over the top. Not an scx change between gates 988 and 1007:
+  gate 988's tree gives the same 20 pieces (the SolidCraft test was ignored before, for NoFace).
+- Cause: `scx_bodyq::project`'s fitter keeps its Hermite spans within `fit_within` (a millionth of
+  the body's size, 6.9e-5 here) of the sphere, their middles 1.5e-5 inside it, but its sampled
+  trim (`sampled_cuts`, `keep`) took a point as on the face only within the face's accuracy
+  (coincidence), so every span's middle read as off the face.
+- Pin route: `face::create_curves_by_trimming` allows the 3D curves a distance of
+  `max(face tolerance, curve_tolerance)`, the projection's `approx_tol_3d`. Ported as that
+  tolerance: `fit` judges its images on the face within `max(coincidence, fit_within)`; exact
+  images keep the face's accuracy. The pin trims in uv by the pcurves; scx keeps its foot + loop
+  test (ledger: replaced).
+- Test: scx-paths `project::a_line_dropped_onto_a_sphere_is_one_run_a_side` (two runs, each
+  from x = -10 to 10 on one side, ends joined within the fit tolerance; 4 pieces, was 20).
+- sampled: no new site (Owed::ProjectFit unchanged). retries: none. slow-downs: none (no added
+  reads; fewer runs).
