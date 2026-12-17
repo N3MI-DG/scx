@@ -10002,7 +10002,8 @@ impl<'a> Tracer<'a> {
             return Ok(Sampled::Uncrossed);
         };
         // The near piece's station at the joint and the far piece's, where they are two
-        // balls: in a valley (the far piece's foot past the line at `cur` already) and at a
+        // balls: in a valley (the far piece's foot past the line at `cur` already; one ball at
+        // the change-over station, row PF5338, the feet on the kinked support apart) and at a
         // ridge (the near piece's foot on the line before the far piece's, row PF5308) the
         // contact passes from one piece to the other at one station. The pin raises a Defect
         // in a valley (its bracket misses); scx joins only where the join is within the
