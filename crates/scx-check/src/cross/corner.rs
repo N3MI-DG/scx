@@ -5162,9 +5162,12 @@ fn supports_at(f: Face<'_>, g: Face<'_>, vertex: VertexId) -> bool {
 ///
 /// Read on the net itself, the face's own points: the run is cut into pieces along `u`
 /// ([`RUN_START`], doubling while proved, halving at most [`RUN_HALVINGS`] times where not)
-/// and each piece into [`RUN_ACROSS`] pieces along `v`, and each of those is proved within
-/// the allowance of one support from the certified boxes of its Bézier control points
-/// (`patch_on`, `Hull::of`), whose convex hull holds the piece.
+/// and each piece into [`RUN_ACROSS`] pieces along `v`, each halved where not proved (at
+/// most [`RUN_ACROSS_HALVINGS`] times), and each of those is proved within the allowance of
+/// one support from the certified boxes of its Bézier control points (`patch_on`,
+/// `Hull::of`), whose convex hull holds the piece. A piece over the crease the blend narrows
+/// into is proved against the crease itself, an edge of each support
+/// ([`nurbs_support_distance`]).
 pub(super) fn vanishing_run(
     body: &Brep,
     f: Face<'_>,
@@ -5213,29 +5216,50 @@ pub(super) fn vanishing_run(
             };
             let mut proved = |a: f64, b: f64| {
                 let (lo, hi) = (a.min(b), a.max(b));
-                (0..RUN_ACROSS).all(|j| {
-                    let y0 =
-                        d.y_min() + (d.y_max() - d.y_min()) * f64::from(j) / f64::from(RUN_ACROSS);
-                    let y1 = if j + 1 == RUN_ACROSS {
-                        d.y_max()
-                    } else {
-                        d.y_min()
-                            + (d.y_max() - d.y_min()) * f64::from(j + 1) / f64::from(RUN_ACROSS)
-                    };
-                    let Some(hull) = piece_hull(net, (lo, hi), (y0, y1)) else {
-                        return false;
-                    };
-                    [s0, s1].iter().any(|sup| {
-                        support_distance(sup, &hull, budget, stop).is_some_and(|x| x <= allowed)
+                // pieces across, each halved where not proved (at most `RUN_ACROSS_HALVINGS`
+                // times): a piece over the crease between the supports narrows to one within
+                // the allowance of the crease, a side of each
+                let mut todo: Vec<(f64, f64, u32)> = (0..RUN_ACROSS)
+                    .rev()
+                    .map(|j| {
+                        let y0 = d.y_min()
+                            + (d.y_max() - d.y_min()) * f64::from(j) / f64::from(RUN_ACROSS);
+                        let y1 = if j + 1 == RUN_ACROSS {
+                            d.y_max()
+                        } else {
+                            d.y_min()
+                                + (d.y_max() - d.y_min()) * f64::from(j + 1) / f64::from(RUN_ACROSS)
+                        };
+                        (y0, y1, 0)
                     })
-                })
+                    .collect();
+                while let Some((y0, y1, depth)) = todo.pop() {
+                    let near = piece_hull(net, (lo, hi), (y0, y1)).is_some_and(|hull| {
+                        [s0, s1].iter().any(|sup| {
+                            support_distance(sup, &hull, budget, stop).is_some_and(|x| x <= allowed)
+                        })
+                    });
+                    if near {
+                        continue;
+                    }
+                    let half =
+                        knot_between(net.knots(ParamAxis::V), y0, y1).unwrap_or(0.5 * (y0 + y1));
+                    if depth >= RUN_ACROSS_HALVINGS || !(y0 < half && half < y1) {
+                        return false;
+                    }
+                    todo.push((half, y1, depth + 1));
+                    todo.push((y0, half, depth + 1));
+                }
+                true
             };
             let length = d.x_max() - d.x_min();
             let mut step = length * RUN_START;
             let mut reached = end;
             let mut halvings = 0;
             while halvings <= RUN_HALVINGS {
-                let next = reached + dir * step;
+                // a piece stops at a knot line it would cross (its hull is one patch's)
+                let next = knot_between(net.knots(ParamAxis::U), reached, reached + dir * step)
+                    .unwrap_or(reached + dir * step);
                 if (next - d.x_min()) * (next - d.x_max()) > 0.0 {
                     break;
                 }
@@ -5271,6 +5295,21 @@ const RUN_HALVINGS: u32 = 6;
 /// How many pieces across its section a piece of a vanishing run is cut into, each proved
 /// near one support. A choice of method, as [`RUN_START`].
 const RUN_ACROSS: u32 = 4;
+
+/// How many times a piece across a vanishing run's section is halved, where not proved,
+/// before the run's piece is not proved. A choice of method, as [`RUN_START`].
+const RUN_ACROSS_HALVINGS: u32 = 10;
+
+/// The knot line in `knots` strictly between `a` and `b` nearest `a` (either order), where
+/// a piece of a vanishing run from `a` toward `b` stops ([`vanishing_run`]).
+fn knot_between(knots: &[f64], a: f64, b: f64) -> Option<f64> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    knots
+        .iter()
+        .copied()
+        .filter(|&k| lo < k && k < hi)
+        .min_by(|x, y| (x - a).abs().total_cmp(&(y - a).abs()))
+}
 
 /// The certified control-point boxes of `net` over `[u0, u1] x [v0, v1]`, the whole box
 /// within one knot span each way (`patch_on`); `None` past a knot line or where the hull
@@ -5389,25 +5428,31 @@ fn support_distance(
 
 /// An upper bound on the distance from every point of the convex hull of `hull`'s control
 /// points to the NURBS support `n` (`s`), proved over a box `B` of its parameters (row
-/// `PF5286`); `None` where it is not proved.
+/// `PF5286`): the least of two certified bounds, each read on every call (one reading, its
+/// least taken); `None` where neither is proved.
 ///
 /// `B` holds the feet of the hull's points (found by Newton, [`Surface::point_near`]: any
-/// box will do, nothing is proved from the feet), widened each way by the hull's reach and
-/// kept in the support's domain. With `d` the axis of a cone proved to hold every normal
-/// of the support over `B` ([`Surface::normal_cone_over`], below a quarter turn), the
-/// projection along `d` onto a plane square to it has no fold over `B`, so the boundary of
-/// the shadow of `S(B)` lies in the shadow of `S(dB)` (the open mapping theorem). Each of
-/// `B`'s four sides is a curve whose Bézier control points (the side's row of each patch on
-/// it, [`scx_nurbs_surface::hull::Hulls::of_net_over`]) lie past a line of the plane that
-/// the hull and one certified point of the support (a patch's corner, `S(w)` at the centre's
-/// foot) lie before; so the shadow of the convex hull of those, which is connected and holds
-/// a point of the shadow of `S(B)`, meets no point of its boundary, and lies in it. Each
-/// point `P` of the hull is then over a point `X` of `S(B)`, and `|P - X|` is the difference
-/// of their heights along `d`: at most the larger of `max h(P) - min h(S(B))` and
-/// `max h(S(B)) - min h(P)`, all read from control points (linear, the patches' hulls). A
-/// support whose side within `B` is the domain's edge is read the same way, so a piece over
-/// the support's edge (beside a crease the blend narrows into) is proved only where its
-/// shadow stays within the edge's.
+/// box will do, nothing is proved from the feet; a point with no foot is passed over),
+/// widened each way by the hull's reach and kept in the support's domain; its certified
+/// Bézier patches are the net's knot-span patches clipped to it ([`hulls_over`]).
+///
+/// The shadow bound: with `d` the axis of a cone proved to hold every normal of the support
+/// over `B` ([`Surface::normal_cone_over`], below a quarter turn), the projection along `d`
+/// onto a plane square to it has no fold over `B`, so the boundary of the shadow of `S(B)`
+/// lies in the shadow of `S(dB)` (the open mapping theorem). Each of `B`'s four sides is a
+/// curve whose Bézier control points (the side's row of each patch on it) lie past a line of
+/// the plane that the hull and one certified point of the support (`S` at the centre's foot,
+/// a clipped patch's corner) lie before; so the shadow of the convex hull of those, which is
+/// connected and holds a point of the shadow of `S(B)`, meets no point of its boundary, and
+/// lies in it. Each point `P` of the hull is then over a point `X` of `S(B)`, and `|P - X|`
+/// is the difference of their heights along `d`: at most the larger of
+/// `max h(P) - min h(S(B))` and `max h(S(B)) - min h(P)`, all read from control points
+/// (linear, the patches' hulls). A piece over the support's edge (beside a crease the blend
+/// narrows into) is not proved so.
+///
+/// The edge bound: each side of `B` is a curve on the support ([`side_curve_distance`]), so
+/// the distance to it bounds the distance to the support; at a crease the blend narrows into,
+/// the side on the domain's edge is the crease, and a piece lying over it is proved so.
 fn nurbs_support_distance(
     s: &Surface,
     n: &scx_nurbs_surface::NurbsSurface<3>,
@@ -5415,7 +5460,6 @@ fn nurbs_support_distance(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<f64> {
-    use scx_nurbs_surface::hull::Hulls;
     let pts = hull.points();
     let dom = n.domain();
     let mid = |q: &[Ivl; 3]| Point3::new(q[0].mid(), q[1].mid(), q[2].mid());
@@ -5429,10 +5473,11 @@ fn nurbs_support_distance(
     for q in pts {
         let m = mid(q);
         centre += m.to_vec();
-        let w = s.point_near(m, start, budget, stop).ok()??;
-        start = w;
-        lo = [lo[0].min(w.x), lo[1].min(w.y)];
-        hi = [hi[0].max(w.x), hi[1].max(w.y)];
+        if let Some(w) = s.point_near(m, start, budget, stop).ok().flatten() {
+            start = w;
+            lo = [lo[0].min(w.x), lo[1].min(w.y)];
+            hi = [hi[0].max(w.x), hi[1].max(w.y)];
+        }
     }
     #[allow(clippy::cast_precision_loss)]
     let centre = Point3::new(0.0, 0.0, 0.0) + centre / pts.len() as f64;
@@ -5460,10 +5505,68 @@ fn nurbs_support_distance(
         (hi[0].max(foot.x) + reach / su).min(dom.x_max()),
         (hi[1].max(foot.y) + reach / sv).min(dom.y_max()),
     )?;
+    let support = hulls_over(n, b)?;
+    // the four sides (u low, u high, v low, v high): the rows of the patches on each, in order
+    // along it, so the row runs from the side's first end to its last
+    let (p, qd) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let rows: Vec<Vec<[Ivl; 3]>> = (0..4)
+        .map(|side| {
+            let mut on: Vec<&scx_nurbs_surface::hull::Hull> = support
+                .iter()
+                .filter(|c| {
+                    let r = c.uv();
+                    match side {
+                        0 => r.x_min() == b.x_min(),
+                        1 => r.x_max() == b.x_max(),
+                        2 => r.y_min() == b.y_min(),
+                        _ => r.y_max() == b.y_max(),
+                    }
+                })
+                .collect();
+            if side < 2 {
+                on.sort_by(|a, c| a.uv().y_min().total_cmp(&c.uv().y_min()));
+            } else {
+                on.sort_by(|a, c| a.uv().x_min().total_cmp(&c.uv().x_min()));
+            }
+            let idx: Vec<usize> = match side {
+                0 => (0..=qd).collect(),
+                1 => (0..=qd).map(|j| p * (qd + 1) + j).collect(),
+                2 => (0..=p).map(|i| i * (qd + 1)).collect(),
+                _ => (0..=p).map(|i| i * (qd + 1) + qd).collect(),
+            };
+            on.iter()
+                .flat_map(|c| idx.iter().filter_map(|&i| c.points().get(i).copied()))
+                .collect()
+        })
+        .collect();
+    let edge = rows
+        .iter()
+        .filter_map(|row| side_curve_distance(pts, row))
+        .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.min(x))));
+    let shadow = shadow_distance(s, n, b, foot, pts, &support, &rows);
+    match (shadow, edge) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// The shadow bound of [`nurbs_support_distance`] over `B` (`b`): its certified patches
+/// `support`, the rows of its four sides `rows`, the centre's foot `foot`; `None` where the
+/// normals over `B` have no cone below a quarter turn or a side does not lie past the hull.
+fn shadow_distance(
+    s: &Surface,
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    b: Extent2d,
+    foot: Point2,
+    pts: &[[Ivl; 3]],
+    support: &[scx_nurbs_surface::hull::Hull],
+    rows: &[Vec<[Ivl; 3]>],
+) -> Option<f64> {
+    let mid = |q: &[Ivl; 3]| Point3::new(q[0].mid(), q[1].mid(), q[2].mid());
     let (axis, _) = s.normal_cone_over(b)?;
     let d = axis.normalized()?.as_vec();
     let di = [Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)];
-    let o = centre;
+    let o = s.point(foot);
     let rel = |q: &[Ivl; 3]| {
         [
             q[0] - Ivl::from(o.x),
@@ -5479,70 +5582,22 @@ fn nurbs_support_distance(
         let r = rel(q);
         dot(r, ei) - dot(ei, di) / dd * dot(r, di)
     };
-    let cells = Hulls::of_net_over(n, &b, 0.0)?;
-    let (p, qd) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
-    let mut support = Vec::new();
-    let mut k = 0;
-    while let Some(c) = cells.get(k) {
-        support.push(c);
-        k += 1;
-    }
-    // one certified point of the support near the centre's foot: a patch's corner
-    let at = Extent2d::from_bounds(
-        foot.x,
-        foot.y,
-        (foot.x + 1e-9 * (b.x_max() - b.x_min())).min(b.x_max()),
-        (foot.y + 1e-9 * (b.y_max() - b.y_min())).min(b.y_max()),
-    )?;
-    let witness = Hulls::of_net_over(n, &at, 0.0)?;
-    let seen = witness.get(0)?.points().first().copied()?;
-    // the four sides (u low, u high, v low, v high) and the rows of the patches on them
-    let ends = support.iter().fold(
-        [
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ],
-        |m, c| {
-            let r = c.uv();
-            [
-                m[0].min(r.x_min()),
-                m[1].max(r.x_max()),
-                m[2].min(r.y_min()),
-                m[3].max(r.y_max()),
-            ]
-        },
+    // one certified point of the support at the centre's foot: the corner of a patch on a
+    // box of `B` a billionth of it wide from there
+    let (wx, wy) = (
+        1e-9 * (b.x_max() - b.x_min()),
+        1e-9 * (b.y_max() - b.y_min()),
     );
-    for side in 0..4 {
-        let mut row: Vec<[Ivl; 3]> = Vec::new();
-        for c in &support {
-            let r = c.uv();
-            let on = match side {
-                0 => r.x_min() == ends[0],
-                1 => r.x_max() == ends[1],
-                2 => r.y_min() == ends[2],
-                _ => r.y_max() == ends[3],
-            };
-            if !on {
-                continue;
-            }
-            let cp = c.points();
-            let idx: Vec<usize> = match side {
-                0 => (0..=qd).collect(),
-                1 => (0..=qd).map(|j| p * (qd + 1) + j).collect(),
-                2 => (0..=p).map(|i| i * (qd + 1)).collect(),
-                _ => (0..=p).map(|i| i * (qd + 1) + qd).collect(),
-            };
-            row.extend(idx.iter().filter_map(|&i| cp.get(i).copied()));
-        }
+    let (fx, fy) = (foot.x.min(b.x_max() - wx), foot.y.min(b.y_max() - wy));
+    let at = Extent2d::from_bounds(fx, fy, fx + wx, fy + wy)?;
+    let seen = *hulls_over(n, at)?.first()?.points().first()?;
+    for row in rows {
         let (Some(f), Some(l)) = (row.first(), row.last()) else {
             return None;
         };
         // `e`, square to `d` and to the side's chord, toward the side
         let t = mid(l) - mid(f);
-        let e0 = d.cross(t);
-        let e = e0.normalized()?.as_vec();
+        let e = d.cross(t).normalized()?.as_vec();
         let side_mid = mid(f) + t * 0.5;
         let e = if (side_mid - o).dot(e) >= 0.0 { e } else { -e };
         let near = row
@@ -5568,7 +5623,7 @@ fn nurbs_support_distance(
         fhi = fhi.max(h.hi);
     }
     let (mut slo, mut shi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for c in &support {
+    for c in support {
         for q in c.points() {
             let h = height(q);
             slo = slo.min(h.lo);
@@ -5579,6 +5634,99 @@ fn nurbs_support_distance(
         .hi
         .max((Ivl::from(shi) - Ivl::from(flo)).hi);
     let out = (Ivl::from(gap) / dd.sqrt()).hi;
+    out.is_finite().then_some(out)
+}
+
+/// The certified Bézier patches of `n` over `b` as hulls: one for each knot-span rectangle
+/// that meets `b` in a rectangle, clipped to `b` ([`scx_nurbs_surface::bezier::patch_on`]);
+/// `None` where none does or one cannot be read.
+fn hulls_over(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    b: Extent2d,
+) -> Option<Vec<scx_nurbs_surface::hull::Hull>> {
+    let spans = |axis: ParamAxis, a: f64, z: f64| -> Vec<(usize, f64, f64)> {
+        let t = n.knots(axis);
+        t.windows(2)
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let (lo, hi) = (a.max(w[0]), z.min(w[1]));
+                (lo < hi).then_some((i, lo, hi))
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (su, u0, u1) in spans(ParamAxis::U, b.x_min(), b.x_max()) {
+        for &(sv, v0, v1) in &spans(ParamAxis::V, b.y_min(), b.y_max()) {
+            let patch = scx_nurbs_surface::bezier::patch_on(
+                n,
+                su,
+                sv,
+                Point2::new(u0, v0),
+                Point2::new(u1, v1),
+            )?;
+            out.push(scx_nurbs_surface::hull::Hull::of(&patch, 0.0)?);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// An upper bound on the distance from every point of the convex hull of `pts` to a curve on
+/// the support: the Bézier pieces whose control points, in order, are `row` (a side of the
+/// box [`nurbs_support_distance`] reads), the curve running from the first's box to the
+/// last's (row `PF5286`). With `a`, `b` the middles of those boxes, each within `r` of its
+/// end of the curve, and `delta` the farthest of `row`'s points from the line `ab` (the curve
+/// lies in its pieces' hulls, so within `delta` of the line): the curve's projection onto the
+/// line runs from within `r` of `a` to within `r` of `b` (continuous), so every point of the
+/// chord `ab` is within `delta + 2 r` of a point of the curve, and every point `P` within
+/// `|P - ab| + delta + 2 r`; `|P - ab|` is convex, so its largest over the hull is at a
+/// control point, read against a certified point of the chord. A chord of no proved length
+/// is read as the point `a`, `delta` not needed. `None` for an empty row or a value not
+/// finite.
+fn side_curve_distance(pts: &[[Ivl; 3]], row: &[[Ivl; 3]]) -> Option<f64> {
+    let (f, l) = (row.first()?, row.last()?);
+    let mid = |q: &[Ivl; 3]| {
+        [
+            Ivl::from(q[0].mid()),
+            Ivl::from(q[1].mid()),
+            Ivl::from(q[2].mid()),
+        ]
+    };
+    let sub = |x: [Ivl; 3], y: [Ivl; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let dot = |x: [Ivl; 3], y: [Ivl; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let len = |x: [Ivl; 3]| dot(x, x).sqrt();
+    let (a, b) = (mid(f), mid(l));
+    let r = len(sub(*f, a)).hi.max(len(sub(*l, b)).hi);
+    let ab = sub(b, a);
+    let ll = dot(ab, ab);
+    let chord = ll.lo > 0.0;
+    let delta = if chord {
+        row.iter()
+            .map(|q| {
+                let w = sub(*q, a);
+                let c = [
+                    w[1] * ab[2] - w[2] * ab[1],
+                    w[2] * ab[0] - w[0] * ab[2],
+                    w[0] * ab[1] - w[1] * ab[0],
+                ];
+                (len(c) / ll.sqrt()).hi
+            })
+            .fold(0.0, f64::max)
+    } else {
+        0.0
+    };
+    let mut far: f64 = 0.0;
+    for q in pts {
+        // a point of the chord at `t` in [0, 1], certified as a box (any `t` bounds above)
+        let t = if chord {
+            (dot(sub(mid(q), a), ab).mid() / ll.mid()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ti = Ivl::from(t);
+        let at = [a[0] + ti * ab[0], a[1] + ti * ab[1], a[2] + ti * ab[2]];
+        far = far.max(len(sub(*q, at)).hi);
+    }
+    let out = (Ivl::from(far) + Ivl::from(delta) + Ivl::from(2.0) * Ivl::from(r)).hi;
     out.is_finite().then_some(out)
 }
 
@@ -9725,8 +9873,8 @@ mod tests {
     /// support's parameters. The support is the flat square `[-1, 1]^2` at `z = 0` and the
     /// piece the square `[-h, h]^2` tilted to rise from `z = c` to `z = c + 2 h t`: every
     /// point of the piece lies over the support, at most `c + 2 h t` above it, which the
-    /// bound holds to rounding; a piece standing past the support's edge (over no point of
-    /// it) is not proved.
+    /// bound holds to rounding; a piece standing half past the support's edge is proved
+    /// against that edge, its farthest corner's distance to it, to rounding too.
     #[test]
     fn a_pieces_distance_to_a_nurbs_support_is_proved_where_it_lies_over_it() {
         use scx_nurbs_surface::{Net, NurbsSurface};
@@ -9769,9 +9917,15 @@ mod tests {
             got.is_some_and(|d| d >= truth && d <= truth + 1e-12),
             "{got:?} {truth:e}"
         );
-        // half over the support's edge at x = 1: no point of the support under its far half
+        // half over the support's edge at x = 1: no point of the support under its far half,
+        // so the shadow proves nothing, and the edge does: the farthest point is a far corner,
+        // `0.1` past the edge and `c + 2 h t` up, the near corners `0.1` from it and `c` up
         let past = support_distance(&support, &piece(1.0), &mut Budget::unlimited(), &stop);
-        assert!(past.is_none(), "{past:?}");
+        let truth = truth.hypot(h);
+        assert!(
+            past.is_some_and(|d| d >= truth && d <= truth + 1e-12),
+            "{past:?} {truth:e}"
+        );
     }
 
     /// Rows `PF2606`, `PF5286`: the elbow's inner half round (`scx-blend` `elbow_halves`,
