@@ -22,11 +22,12 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Axis, Point3, Vec3};
@@ -35,7 +36,15 @@ use scx_step::{ReadOptions, import};
 use scx_testkit::bodies::made::block;
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    run_under(Proofs::Prove, f)
+}
+
+fn run_under<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (
+        Document::default(),
+        Settings::new().with_proofs(proofs),
+        Stop::new(),
+    );
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
@@ -123,4 +132,48 @@ fn an_imported_part_failing_only_curve_warnings_is_cut_on_every_side() {
             }
         }
     }
+}
+
+/// The imported part (row `PF5138`). Its B-spline edge has slow and zero-speed points and
+/// near-kinks, and the Full check's search of that edge against itself, a test the pin never
+/// asks (its loop test pairs two different edges), ends at the precision on both of its faces.
+/// Under `Proofs::Sample` the edge is owed (`Owed::OwnEdgeCross`), not undecided; under Prove
+/// it stays undecided. The one curve finding is the same in both modes.
+#[test]
+fn the_part_s_own_edge_search_is_owed_under_sample_only() {
+    let text = include_str!("data/curve_warnings_block.step");
+    let ex = parse(text)
+        .unwrap_or_else(|e| panic!("{}", e.one_line()))
+        .exchange;
+    let mut imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    let part = imp.built.remove(0).body;
+    let own = |u: &Undecided| matches!(u, Undecided::LoopsCross { a, b, .. } if a == b);
+    let proved = run(|cx| scx_check::check(&part, cx, Scope::Full)).unwrap();
+    let edges: Vec<_> = proved
+        .undecided
+        .iter()
+        .filter_map(|u| match u {
+            Undecided::LoopsCross { a, b, .. } if a == b => Some(*a),
+            _ => None,
+        })
+        .collect();
+    assert!(!edges.is_empty(), "{:?}", proved.undecided);
+    assert!(proved.unchecked.is_empty(), "{:?}", proved.unchecked);
+    let sampled = run_under(Proofs::Sample, |cx| {
+        scx_check::check(&part, cx, Scope::Full)
+    })
+    .unwrap();
+    assert_eq!(sampled.class, Class::Solid);
+    assert!(sampled.undecided.is_empty(), "{:?}", sampled.undecided);
+    assert!(!sampled.undecided.iter().any(own));
+    for e in edges {
+        assert!(
+            sampled
+                .unchecked
+                .contains(&(Entity::Edge(e), Owed::OwnEdgeCross)),
+            "{e:?}: {:?}",
+            sampled.unchecked
+        );
+    }
+    assert_eq!(proved.list.len(), sampled.list.len(), "{:?}", sampled.list);
 }

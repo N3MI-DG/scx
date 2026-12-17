@@ -129,7 +129,7 @@ use scx_brep::{
 };
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, BoundSite, Licence, Owed, Unproved};
+use scx_num::cert::{Basis, BoundSite, DecisionSite, Licence, Owed, Unproved};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -2032,7 +2032,24 @@ fn checked(
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
-            undecided.extend(looped.undecided);
+            // The own-edge site (row PF5138): under Proofs::Sample a NURBS edge the search
+            // could not settle against itself is owed, not undecided (the pin's loop test
+            // never pairs an edge with itself); a proved crossing stays a finding.
+            let (owed, rest) = cx
+                .settings
+                .proofs
+                .fork_decision(
+                    DecisionSite::OwnEdgeCross,
+                    &mut (),
+                    looped.undecided,
+                    |(), open| Ok((Vec::new(), open)),
+                    |(), lic, open| crate::sampled::owed_own_edges(lic, open),
+                )
+                .unwrap_or_else(|never: core::convert::Infallible| match never {})
+                // the mark is the owed entries themselves, listed in `unchecked`
+                .settle_with(|_| ());
+            unchecked.extend(owed);
+            undecided.extend(rest);
             list.extend(trims::run(body, cx.scratch, &mut knees, budget, cx.stop)?);
             let shaped = curves::run(
                 body,
