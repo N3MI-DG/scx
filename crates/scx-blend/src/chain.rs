@@ -1213,6 +1213,22 @@ pub(crate) fn fades(
     Ok(found.map(|_| middle))
 }
 
+/// Whether a held chamfer's chain bends in the section (rows `PF4992`, `PF5145`): where a face
+/// of some link bends in the plane square to its edge at the link's middle
+/// ([`crate::chamfer_section::held_from_edge`]), a chamfer held at every station along the
+/// chain is held from the edge on every link, so the links' sections are one law where a rail
+/// crosses a smooth seam at a joint.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainBend {
+    /// No link's face bends: setbacks and the edge hold the same feet.
+    Straight,
+    /// Some link's face bends.
+    Bends,
+    /// Some link's face bends and the chain's planar wedges differ (`conflicting` on its
+    /// other links): the whole chain is held.
+    BendsConflicting,
+}
+
 /// Each link's middle reading and, where it reads, the wedge a chamfer along the chain is
 /// measured at (research 80 `BL54a`, the pin's chain wedge). The sizes are turned into
 /// fixed offsets once, at that wedge; on curved faces they then hold only where it was
@@ -1241,14 +1257,10 @@ pub(crate) struct Measured {
     pub(crate) varies: bool,
     /// Both its faces are planes.
     pub(crate) between_planes: bool,
-    /// A face of some link of the chain bends in the plane square to its edge at the link's
-    /// middle (rows `PF4992`, `PF5145`, [`crate::chamfer_section::held_from_edge`]): a
-    /// chamfer held at every station along the chain is held from the edge on every link, so
-    /// the links' sections are one law where a rail crosses a smooth seam at a joint.
-    pub(crate) chain_bends: bool,
-    /// Some link of the chain keeps its own wedge because the chain's planar wedges differ
-    /// (`conflicting` on that link): the chain's chamfer is held at every station.
-    pub(crate) chain_conflicting: bool,
+    /// Whether a face of some link of the chain bends in the plane square to its edge at the
+    /// link's middle, and whether the chain's planar wedges conflict (rows `PF4992`,
+    /// `PF5145`).
+    pub(crate) chain_bend: ChainBend,
     /// Its chamfer measured on its faces' curves, where its chain takes that (row `PF2094`,
     /// [`crate::chamfer_section::on_chain`]); `None` from [`measure_chain`].
     pub(crate) curved: Option<crate::chamfer_section::Curved>,
@@ -1333,6 +1345,11 @@ pub(crate) fn measure_chain(
             crate::chamfer_section::held_from_edge(body, link.edge(), r).unwrap_or(false)
         })
     });
+    let chain_bend = match (chain_bends, conflict) {
+        (false, _) => ChainBend::Straight,
+        (true, false) => ChainBend::Bends,
+        (true, true) => ChainBend::BendsConflicting,
+    };
     own.into_iter()
         .map(|(reading, w)| {
             let (wedge, conflicting) = match w {
@@ -1347,8 +1364,7 @@ pub(crate) fn measure_chain(
                 conflicting,
                 varies: false,
                 between_planes: matches!(w, Some((_, true))),
-                chain_bends,
-                chain_conflicting: conflict,
+                chain_bend,
                 curved: None,
             }
         })

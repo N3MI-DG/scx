@@ -4438,7 +4438,11 @@ fn run<R: Reach>(
     // wall beside its arcs: one closed form's offsets set it back 0.2978 against 0.3)
     // row PF5145: a held chain with a bending face is held from the edge on every link, its
     // links between planes too, so its links meet in one law at a smooth joint
-    let held_chain = m.chain_bends && (m.chain_conflicting || m.varies);
+    let held_chain = match m.chain_bend {
+        crate::chain::ChainBend::BendsConflicting => true,
+        crate::chain::ChainBend::Bends => m.varies,
+        crate::chain::ChainBend::Straight => false,
+    };
     if cusp.is_none()
         && curved.is_none()
         && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
@@ -4452,10 +4456,10 @@ fn run<R: Reach>(
         // chain: a link between planes holds the same feet either way, and one law along the
         // chain lets the links meet in one section where a rail crosses a smooth seam at a
         // joint. perf: a chain with no bend keeps the setbacks' closed forms (same chamfer)
-        size = if m.chain_bends {
-            DefSize::Chords(held)
-        } else {
+        size = if m.chain_bend == crate::chain::ChainBend::Straight {
             DefSize::Setbacks(held)
+        } else {
+            DefSize::Chords(held)
         };
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
