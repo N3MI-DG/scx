@@ -982,7 +982,12 @@ fn a_nurbs_sheet_grows_tangent_or_curvature_continuous() {
 /// The pin takes an edge within ten tolerances of its box side as on it (`grown_side`): an
 /// edge about five tolerances inside the parabola sheet's `x = 1` side grows the sheet as the
 /// side does, the arc from `x = 1` to the new side 0.75. The band is decided by an enclosed
-/// bound on the surface's speed across the strip, not by samples.
+/// bound on the surface's speed across the strip, not by samples. Twenty tolerances in, the
+/// face is trimmed within its surface (its box's `x = 1` side is on no edge of it) and grows
+/// its trim instead (the pin's ops `one_face` over `trimmed_within`, row PF5269): the edge
+/// moved 0.75 across the surface to where the arc from it is 0.75, the surface continued past
+/// the side it crosses, and the top and bottom arcs kept, each carried on by its geodesic
+/// (the parabola's own continuation) as an edge of its own: one face of six edges.
 #[test]
 fn a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side() {
     let tol = doc().resolution().xsect().mm();
@@ -998,18 +1003,20 @@ fn a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side() {
         (parabola_arc(end) - parabola_arc(1.0) - 0.75).abs() < 1e-7,
         "{end}"
     );
-    // Twenty tolerances in is past the band: not a side.
+    // Twenty tolerances in is past the band: not a side, the trim grows.
     let far = parabola_sheet_to(1.0 - 20.0 * tol / 5f64.sqrt());
     let u = 1.0 - 20.0 * tol / 5f64.sqrt();
     let side = edge_through(&far, [u, u * u, 0.5]);
-    let err = run(&far, &[side], 0.75, Continuation::Natural).unwrap_err();
+    let out = natural(&far, side, 0.75);
+    assert_eq!(counts(&out), (1, 6, 6));
+    assert_eq!(class(&out), Class::Sheet);
+    let end = vbox(&out)[3];
     assert!(
-        matches!(
-            err,
-            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::NotSide(_)))
-        ),
-        "{err:?}"
+        (parabola_arc(end) - parabola_arc(u) - 0.75).abs() < 1e-6,
+        "{end}"
     );
+    let bb = vbox(&out);
+    assert!(bb[2].abs() < 1e-9 && (bb[5] - 1.0).abs() < 1e-9, "{bb:?}");
 }
 
 /// The pin's legs arch (`brep_side_extend::legs_arch`), its top a polynomial cubic: at

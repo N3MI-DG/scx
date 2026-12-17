@@ -52,8 +52,11 @@
 //! edges along the two sides beside it run on along their iso curves. The box sides are read
 //! exactly from the uses' straight pcurves (the pin samples them within ten tolerances).
 //! Tangent and Curvature are the pin's mirror constructions, which start at the net's end:
-//! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, a holed
-//! face and more than one picked edge are not grown.
+//! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, more than one
+//! picked edge is not grown. A one-face NURBS sheet trimmed within its surface (holes, not its
+//! surface's whole box, or the edge along no one side of it) grows its trim within the
+//! surface instead, the surface continued past the sides of its box the new trim crosses
+//! (the pin's `extend_trim_on_surface`, [`curved`]).
 //!
 //! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
 //! (the pin's `pieces_extended`), and otherwise **face by face** (SolidCraft's kernel
@@ -374,8 +377,8 @@ pub fn extend_sheet(
     let mut budget = cx.budget();
     let mut x = Grow::new(sheet, res, &mut budget, cx.stop, d, None);
     x.corners = x.corners()?;
-    let plan = if curved::takes_curved_trim(sheet, &picked) {
-        x.curved_trim(&picked, proofs)?
+    let plan = if curved::takes_curved_trim(sheet, &picked, NEAR * x.work.tol) {
+        x.curved_trim(&picked, proofs, how)?
     } else if nurbs_and_planes(sheet) || one_procedural(sheet) {
         x.nurbs(&picked, how)?
     } else if several_nurbs(sheet) {

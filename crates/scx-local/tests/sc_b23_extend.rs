@@ -15,7 +15,7 @@
 
 use crate::common;
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use common::{class, doc, edge_through, mm, plain, rel, total_area, with_cx};
@@ -321,7 +321,7 @@ fn a_cylinder_strip_extended_along_its_axis_and_around() {
 /// (controls (10, 0), (10, 10), (0, 10), weights 1, 1/sqrt 2, 1) in u, heights 0..20 in v
 /// (SolidCraft's `cylinder_strip` swept as a B-spline sheet).
 fn rational_strip() -> Brep {
-    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let w = FRAC_1_SQRT_2;
     let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let net = Net::new(
@@ -1107,7 +1107,7 @@ fn slanted_with_nurbs_top(kink: f64) -> Brep {
             15.01 - 0.501 * y + kink * x
         }
     };
-    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let r = FRAC_1_SQRT_2;
     let mut pts = vec![
         [10.0, 0.0, 15.0],
         [10.0, 10.0, 10.0],
@@ -1271,4 +1271,253 @@ fn a_slanted_bottom_meeting_an_arc_at_an_acute_corner_adds_both_carried_ends() {
         assert!((vbox(&grown)[2] - a.1).abs() < 1e-6, "{how:?}");
         full_clean(&grown);
     }
+}
+
+/// The half cylinder of radius 10 about z as one rational B-spline surface: `u` 0..2 its two
+/// rational quarters from (10, 0) over (0, 10) to (-10, 0) (middle weights 1/sqrt 2, a double
+/// knot at 1), `v` 0..1 for z 0..20 (the pin's `half_cylinder_at(_, true, 0)`).
+fn spline_half_cylinder() -> Surface {
+    let w = FRAC_1_SQRT_2;
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let xy = [
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+        [-10.0, 0.0],
+    ];
+    let wt = [1.0, w, 1.0, w, 1.0];
+    let pts: Vec<[f64; 3]> = xy
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 20.0]])
+        .collect();
+    let weights: Vec<f64> = wt.iter().flat_map(|&a| [a, a]).collect();
+    let net = Net::new(5, 2, pts).unwrap();
+    let weights = Net::new(5, 2, weights).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, net, Some(weights)).unwrap(),
+    ))
+}
+
+/// The face of `s` over the box `[u0, u1] x [v0, v1]` of its parameters.
+fn box_face(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Brep {
+    let region = Region::new(
+        polygon(&[[u[0], v[0]], [u[1], v[0]], [u[1], v[1]], [u[0], v[1]]]),
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    face(s, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// Row PF5269 (b), the pin's `a_cylinder_continued_along_its_rulings_is_the_same_every_way`
+/// on the cylinder's B-spline form: the spline half cylinder ([`spline_half_cylinder`], 20
+/// high) cut flat at z = 18, its top (inside the surface's box: the face is trimmed within its
+/// surface) moved 5 up: the top passes the surface's own top, which is continued past it by
+/// its own net, straight along the rulings, the same line every continuation. Each gives one
+/// face on the cylinder 23 high, pi 10 23 = 230 pi, four edges, Full clean. Cut at 10, the top
+/// moved 5 stays within the box: the face keeps its surface, 150 pi.
+#[test]
+fn a_spline_half_cylinder_cut_flat_grows_past_its_surfaces_top() {
+    let s = spline_half_cylinder();
+    let cut = box_face(&s, [0.0, 2.0], [0.0, 0.9]);
+    assert!(rel(total_area(&cut), 180.0 * PI) < 1e-9);
+    let top = edge_through(&cut, [0.0, 10.0, 18.0]);
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let grown = with_cx(|cx| extend_sheet(&cut, &[top], mm(5.0), how, cx))
+            .unwrap_or_else(|err| panic!("{how:?}: {err}"))
+            .body;
+        let a = total_area(&grown);
+        assert!(rel(a, 230.0 * PI) < 1e-6, "{how:?}: {a}");
+        assert!((vbox(&grown)[5] - 23.0).abs() < 1e-6, "{how:?}");
+        assert_eq!(counts(&grown), (1, 4), "{how:?}");
+        full_clean(&grown);
+    }
+    let low = box_face(&s, [0.0, 2.0], [0.0, 0.5]);
+    let top = edge_through(&low, [0.0, 10.0, 10.0]);
+    let grown = run(&low, &[top], 5.0).unwrap().body;
+    assert!(rel(total_area(&grown), 150.0 * PI) < 1e-6);
+    assert_eq!(counts(&grown), (1, 4));
+    let same = grown.faces().all(|f| f.surface() == &s);
+    assert!(same, "the face keeps its surface");
+    full_clean(&grown);
+}
+
+/// The pin's `narrow_bump_sheet`: the cubic B-spline sheet over x in [-2, 18] and y in
+/// [0, 10] (its parameters x and y, each control point at its Greville abscissae: the plane
+/// z = 0), knots at the integers and a run 0.02 apart at x 8.30 to 8.38 and 0.04 apart at y
+/// 6.92 to 7.08, the one control point whose basis lives on exactly that box raised `bump`:
+/// the sheet rises 4/9 of `bump` at (8.34, 7) and is z = 0 off the box.
+fn narrow_bump_sheet(bump: f64) -> Surface {
+    let clamped = |lo: i32, hi: i32, extra: &[f64]| {
+        let mut inner: Vec<f64> = ((lo + 1)..hi).map(f64::from).collect();
+        inner.extend_from_slice(extra);
+        inner.sort_by(f64::total_cmp);
+        let mut k = vec![f64::from(lo); 4];
+        k.extend(inner);
+        k.extend([f64::from(hi); 4]);
+        k
+    };
+    let u = clamped(-2, 18, &[8.30, 8.32, 8.34, 8.36, 8.38]);
+    let v = clamped(0, 10, &[6.92, 6.96, 7.04, 7.08]);
+    let greville = |t: &[f64]| -> Vec<f64> {
+        (0..t.len() - 4)
+            .map(|i| (t[i + 1] + t[i + 2] + t[i + 3]) / 3.0)
+            .collect()
+    };
+    let (gu, gv) = (greville(&u), greville(&v));
+    let iu = u.iter().position(|&x| x == 8.30).unwrap();
+    let iv = v.iter().position(|&x| x == 6.92).unwrap();
+    let mut pts = Vec::new();
+    for (i, &x) in gu.iter().enumerate() {
+        for (j, &y) in gv.iter().enumerate() {
+            pts.push([x, y, if (i, j) == (iu, iv) { bump } else { 0.0 }]);
+        }
+    }
+    let net = Net::new(gu.len(), gv.len(), pts).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(3, u).unwrap(),
+            KnotVector::new(3, v).unwrap(),
+            net,
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// Row PF5269 (b), the pin's `a_moved_edge_off_its_surface_between_the_points_read_is_refused`
+/// on the extension: the face x 0..16, y 0..5 of [`narrow_bump_sheet`], its edge y = 5 moved 2
+/// across it. On the flat sheet the moved edge is the line y = 7 and the face 16 x 7 = 112, four
+/// edges. With a bump of 1e-4 (the sheet 4.4e-5 above y = 7 at x = 8.34, about 22 tolerances,
+/// between every station and quarter point the offset is measured at, all on the integers'
+/// spans) the measured gaps pass but the moved edge is proved off the surface: refused under
+/// Prove (the pin's `moved_edge_gap`), not built into a face off its surface; under Sample it
+/// is taken on its measured gaps, owing the offset's proof, as the pin's kernel with its proofs
+/// off takes it.
+#[test]
+fn a_moved_edge_off_a_spline_between_the_points_read_is_refused_when_proved() {
+    let flat = box_face(&narrow_bump_sheet(0.0), [0.0, 16.0], [0.0, 5.0]);
+    let e = edge_through(&flat, [8.0, 5.0, 0.0]);
+    let grown = run(&flat, &[e], 2.0).unwrap().body;
+    assert!(
+        rel(total_area(&grown), 112.0) < 1e-9,
+        "{}",
+        total_area(&grown)
+    );
+    assert_eq!(counts(&grown), (1, 4));
+    full_clean(&grown);
+
+    let bumped = box_face(&narrow_bump_sheet(1e-4), [0.0, 16.0], [0.0, 5.0]);
+    let e = edge_through(&bumped, [8.0, 5.0, 0.0]);
+    match run(&bumped, &[e], 2.0) {
+        Err(LocalError::Unsupported(scx_local::LocalCause::Extend(
+            scx_local::ExtendUnsupported::OffSurface(x),
+        ))) => assert_eq!(x, e),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let d = doc();
+    let settings = scx_brep::op::Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+    let (mut scratch, stop) = (scx_brep::op::Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let sampled = extend_sheet(&bumped, &[e], mm(2.0), Continuation::Natural, &mut cx).unwrap();
+    assert_eq!(counts(&sampled.body), (1, 4));
+}
+
+/// The slanted half cylinder's quarter x >= 0 (`u` 0 to 90 degrees), its top the slanted
+/// ellipse's two rational quarters over [0, 1 + 1e-13] (or the reverse): the quarter knot at 1
+/// lies 1e-13 from the edge's end, within the tolerance along it.
+fn quarter_with_a_knot_at_its_end() -> Brep {
+    use scx_brep::EdgeShape;
+    use scx_nurbs::NurbsCurve;
+    let half = slanted_half_cylinder();
+    let cut = with_cx(|cx| {
+        scx_boolean::trim_by(
+            &half,
+            scx_boolean::Tool::Surface(&plane([0.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
+            &[Point3::new(5.0, 5.0, 1.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let e = edge_through(
+        &cut,
+        [
+            10.0 * FRAC_1_SQRT_2,
+            10.0 * FRAC_1_SQRT_2,
+            15.0 - 5.0 * FRAC_1_SQRT_2,
+        ],
+    );
+    let r = FRAC_1_SQRT_2;
+    let mut pts = vec![
+        [10.0, 0.0, 15.0],
+        [10.0, 10.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [-10.0, 10.0, 10.0],
+        [-10.0, 0.0, 15.0],
+    ];
+    let mut weights = vec![1.0, r, 1.0, r, 1.0];
+    let edge = cut.edge(e).unwrap();
+    let first = cut.vertex(edge.ends()[0]).unwrap().point();
+    let interval = if first.distance(Point3::new(10.0, 0.0, 15.0)) < 1e-6 {
+        scx_num::extent1d::Extent1d::new(0.0, 1.0 + 1e-13).unwrap()
+    } else {
+        pts.reverse();
+        weights.reverse();
+        scx_num::extent1d::Extent1d::new(1.0 - 1e-13, 2.0).unwrap()
+    };
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let curve = NurbsCurve::new(knots, pts, Some(weights)).unwrap();
+    let face = edge.fins().next().unwrap().face;
+    let doc = doc();
+    let mut draft = cut.edit();
+    draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: scx_curve::Curve::Nurbs(curve.into()),
+        interval,
+    };
+    let (mut budget, stop) = (
+        scx_num::budget::Budget::unlimited(),
+        scx_num::budget::Stop::new(),
+    );
+    draft
+        .write_pcurves_fitting(face, &doc, scx_num::cert::Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// Ported from the pin (`a_knot_at_an_edges_end_makes_no_piece`): the slanted cut's quarter
+/// ([`quarter_with_a_knot_at_its_end`]), its top's knot 1e-13 from its end making no piece.
+/// Moved 5 up it grows as half the slanted cut does (the end at 90 degrees has its normal
+/// straight up: no corner piece there): half of 538.6268884 (`a_slanted_trimmed_top_...`),
+/// one face of five edges (the arc, the two rulings, the carried end at x = 10, the new top),
+/// Full clean.
+#[test]
+fn a_knot_at_an_edges_end_makes_no_piece() {
+    let cut = quarter_with_a_knot_at_its_end();
+    assert!(
+        rel(total_area(&cut), 75.0 * PI - 50.0) < 1e-6,
+        "{}",
+        total_area(&cut)
+    );
+    let e = edge_through(
+        &cut,
+        [
+            10.0 * FRAC_1_SQRT_2,
+            10.0 * FRAC_1_SQRT_2,
+            15.0 - 5.0 * FRAC_1_SQRT_2,
+        ],
+    );
+    let grown = run(&cut, &[e], 5.0).unwrap().body;
+    let a = total_area(&grown);
+    assert!(rel(a, 0.5 * 538.626_888_4) < 1e-6, "{a}");
+    assert_eq!(counts(&grown), (1, 5));
+    full_clean(&grown);
 }
