@@ -19,16 +19,19 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use common::{class, doc, edge_through, mm, plain, rel, total_area, with_cx};
-use scx_boolean::stop::{Reach, Start, Stop, stop_at_bodies};
+use scx_boolean::stop::{
+    MetFirsts, Reach, SIDE_SAMPLES, Start, Stop, StopCause, faces_met_first, stop_at_bodies,
+};
 use scx_boolean::trim;
 use scx_brep::op::{Done, PlainCx};
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, Extended, Holes, LocalError, LocalRefusal, Untrim, extend_sheet,
     mate_sheet_edge, untrim,
 };
 use scx_make::{Bound, Span, extrude_sheet, face, sheet};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -629,12 +632,59 @@ fn extends_up_to_every_face_of_a_whole_body() {
     assert!(to(&through).is_err());
 }
 
-/// SolidCraft's `extends_up_to_every_face_of_a_whole_body` at 22d4cd3e4c (#31077): the square
-/// grown in x up to a wall over half its edge (x = 15, y -1 to 5). The wall's plane x = 15,
-/// extended, stops the other half too: 10 x 15 = 150, from x = 0 to 15. scx stops the half the
-/// wall covers and leaves the rest clear ([`Stop::Clear`]).
+/// The faces of `body` the extension `long` of `original` meets first ([`faces_met_first`],
+/// seeded with every face of `long` holding a point of `original`'s inside at `inside`).
+fn met_first(long: &Brep, original: &Brep, inside: [f64; 3], body: &Brep) -> MetFirsts {
+    let p = Point3::new(inside[0], inside[1], inside[2]);
+    with_cx(|cx| faces_met_first(long, original, &[p], body, cx)).unwrap()
+}
+
+/// The face of `b` at `p` (nearest it, within 1e-9).
+fn face_at(b: &Brep, p: [f64; 3]) -> FaceId {
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let near = with_cx(|cx| {
+        scx_bodyq::closest_to_point(
+            b,
+            &all,
+            &[],
+            Point3::new(p[0], p[1], p[2]),
+            &mut cx.budget(),
+            cx.stop,
+        )
+        .unwrap()
+        .unwrap()
+    });
+    assert!(near.distance.mm() < 1e-9, "{near:?}");
+    match near.member {
+        scx_brep::Entity::Face(f) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The box `[x0, x0 + dx] x [y0, y0 + dy] x [z0, z0 + dz]`.
+fn cuboid(at: [f64; 3], size: [f64; 3]) -> Brep {
+    let frame = Frame::new(
+        Point3::new(at[0], at[1], at[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_make::block(
+        &frame,
+        [mm(size[0]), mm(size[1]), mm(size[2])],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// SolidCraft's `extends_up_to_every_face_of_a_whole_body` at 22d4cd3e4c (#31077, pin #31350):
+/// the square grown in x up to a wall over half its edge (x = 15, y -1 to 5). The stop on the
+/// wall as it is leaves the other half clear ([`Stop::Clear`]); the face it meets first is the
+/// wall's ([`faces_met_first`]), and that face's plane x = 15, extended, stops the whole edge:
+/// 10 x 15 = 150, from x = 0 to 15 (SolidCraft cuts by it; here [`mate_sheet_edge`] up to it).
 #[test]
-#[ignore = "PF4942: up to a body smaller than the extension, stop on its faces' surfaces extended (pin #31350)"]
+#[ignore = "PF4942: scx's imprint drops a section that ends inside the face (the wall's slit), so no face is met first; the pin's imprint_edges keeps it"]
 fn extends_up_to_a_wall_over_half_the_edge() {
     let s = square();
     let long = natural(&s, &[[10.0, 5.0, 0.0]], 1100.0);
@@ -652,13 +702,69 @@ fn extends_up_to_a_wall_over_half_the_edge() {
             cx,
         )
     });
-    let out = match r {
-        Ok(Stop::Stopped(done)) => done.body,
-        other => panic!("not stopped: {other:?}"),
-    };
+    assert!(matches!(r, Ok(Stop::Clear { .. })), "{r:?}");
+    let met = met_first(&long, &s, [5.0, 5.0, 0.0], &half);
+    let wall = face_at(&half, [15.0, 2.0, 0.0]);
+    assert_eq!(
+        met.faces.iter().map(|m| m.face).collect::<Vec<_>>(),
+        vec![wall]
+    );
+    assert_eq!(met.owed, Some(Owed::ExtensionSide));
+    let out = mated(
+        &s,
+        [10.0, 5.0, 0.0],
+        &plane([15.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    )
+    .unwrap()
+    .body;
     assert!(rel(total_area(&out), 150.0) < 1e-12, "{}", total_area(&out));
     let bb = vbox(&out);
     assert!(bb[0].abs() < 1e-9 && (bb[3] - 15.0).abs() < 1e-9, "{bb:?}");
+    for p in &met.faces[0].points {
+        assert!(
+            (p.x - 15.0).abs() < 1e-9 && p.y > 0.0 && p.y < 5.0 && p.z.abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+}
+
+/// The pin's `the_faces_an_extension_meets_first` (solidcore-ops `stop.rs`, #31077): the sheet
+/// 0..20 x 0..20 at z = 0 extended to x = 100 meets the box x 30..34, y 5..11, z -2..2 first on
+/// its face x = 30: that face alone, not its far face x = 34 (the extension runs on past it)
+/// nor its sides y = 5 and y = 11 (the extension runs along them), with points along the
+/// section there (x = 30, y 5..11, z = 0). The box covers only part of the edge, so the stop on
+/// it as it is leaves the rest clear. A box across the whole edge is met first on the same
+/// plane; a box beside the extension is met nowhere.
+#[test]
+fn the_faces_an_extension_meets_first() {
+    let s = rect_in(&plain(), 0.0, 0.0, 20.0, 20.0);
+    let long = natural(&s, &[[20.0, 10.0, 0.0]], 80.0);
+    let inside = [10.0, 10.0, 0.0];
+    let stop = cuboid([30.0, 5.0, -2.0], [4.0, 6.0, 4.0]);
+    let met = met_first(&long, &s, inside, &stop);
+    assert_eq!(
+        met.faces.iter().map(|m| m.face).collect::<Vec<_>>(),
+        vec![face_at(&stop, [30.0, 8.0, 0.0])]
+    );
+    assert_eq!(met.faces[0].points.len(), SIDE_SAMPLES.len());
+    for p in &met.faces[0].points {
+        assert!(
+            (p.x - 30.0).abs() < 1e-9 && p.y > 5.0 && p.y < 11.0 && p.z.abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+    let wide = cuboid([30.0, -5.0, -2.0], [4.0, 30.0, 4.0]);
+    let met = met_first(&long, &s, inside, &wide);
+    assert_eq!(
+        met.faces.iter().map(|m| m.face).collect::<Vec<_>>(),
+        vec![face_at(&wide, [30.0, 8.0, 0.0])]
+    );
+    let aside = cuboid([30.0, 40.0, -2.0], [4.0, 6.0, 4.0]);
+    let met = met_first(&long, &s, inside, &aside);
+    assert!(met.faces.is_empty(), "{met:?}");
+    assert_eq!(met.owed, None);
+    let none = with_cx(|cx| faces_met_first(&long, &s, &[], &stop, cx)).unwrap_err();
+    assert_eq!(none.cause, StopCause::NoStart);
 }
 
 /// SolidCraft's `hostile_requests_are_refused` (`surface_extend.rs`), the kernel's part: a

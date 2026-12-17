@@ -135083,6 +135083,27 @@ The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sam
 - sampled: no new site (Owed::ProjectFit unchanged). retries: none. slow-downs: none (no added
   reads; fewer runs).
 
+## PF5156 slice 1 as built (12-17)
+
+Surface Extend up to a whole body smaller than the extension (SolidCraft #31077, the pin's
+#31350): the kernel part. `scx_boolean::stop::faces_met_first(long, original, inside, body, cx)
+-> MetFirsts` ports the pin's ops `stop::faces_met_first` and `facing_back`: the body imprinted
+on the extension (sections only, as `stop_extension`: `imprinted`, shared), the pieces joined to
+those the points `inside` lie on kept (the pin's `regions_at`; `joined_to`, shared; seeding by
+face kept the piece inside a box section too, since every piece has the same origin), and of the sections bounding a kept piece
+those it lies before at one of the pin's seven `SIDE_SAMPLES` (direction into the piece leads
+back toward the original's nearest point by more than `ON_PAST`); each such section names the
+body face nearest its middle, with seven points along it. A section through the original
+between two pieces refuses `CutsOriginal` (the pin's `cut_feet`). Sampled: `MetFirsts::owed` is
+`Owed::ExtensionSide` (same bound owed as `stop_extension`'s side; arms: pending). Not ported:
+the pin's `MAX_MET_FACES` cap (scx charges the budget per sample). The cut by the met faces'
+surfaces, extended (the pin's kernel-solidcore `past_the_body`, `stopping_faces`, `ends_on`)
+and the grown target (`grown_target`) are SolidCraft adapter code over existing kernel calls
+(trim by a face's surface, extend by a distance); their adapter port is in
+coord/swap-time-solidcraft.md. Tests: `the_faces_an_extension_meets_first` (the pin's test),
+`extends_up_to_a_wall_over_half_the_edge` (PF4942; still ignored: scx's imprint drops a section
+that ends inside the face, the wall's slit, so nothing is met first; the pin's `imprint_edges`
+keeps it. A new row for the imprint is asked for).
 ## PF5146 as built (12-17, area-exact-cone-2..4): a held chamfer's net keeps its closed form, as the pin's does
 
 Option (a), ruled 12-17 (coord route ruling): the pin's shape. A chamfer whose setbacks are held at every station (`Size::Setbacks`) on two supports whose sections are lines has a closed form, the chamfer of the lines' own wedge (a hole's rim on a plane: the 45 degree cone of row PF4993). The pin's `fillet_exact::keep_circle_chord` (solidcore-blend `blend/fillet_exact.rs`, its station-wise arm re-reading `constant_setback` at the feet's wedge) keeps that chamfer only as the definition of the net it turned: `ExactRound::recertify` proves the net on it, then `Surface::set_exact_round` stores it; every intersection (mitres, two-point traces), check and boolean runs on the net. Where recertify fails the pin refuses the fillet.
