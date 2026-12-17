@@ -117,6 +117,7 @@ mod join_gap;
 pub mod keep_edge;
 mod keep_features;
 mod keeps_nothing;
+mod kept;
 mod law_ball;
 mod law_coons;
 mod law_corner;
@@ -202,6 +203,7 @@ pub use insert::{
     blend, blend_with,
 };
 pub use keep_features::KeepError;
+pub use kept::kept;
 pub use leave::{Leave, leaves};
 pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
