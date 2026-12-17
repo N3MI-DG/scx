@@ -610,13 +610,24 @@ fn viviani_r10_turned_far_ball_face_decides_its_loop() {
 /// `3.7e-9` of a turn from the seam's end, which the larger speed took for a jump along the
 /// pole's line (`PoleNeedsEdge`, a `Defect(Loops)`); it is the rounding of the turn read
 /// `2e-5` from the axis. The subtract builds one body of the closed-form volume (the pin:
-/// 3 faces, check clean); its Full check is owed to the `FacesCross` row (the D8 test's
-/// ignore).
+/// 3 faces, check clean).
+///
+/// PF5303: and its Full check is clean. The cylinder's far wall passes `2e-5` outside the
+/// sphere by `(R, 0, 0)`, so the two meet there at about `sqrt(2 R g) / R = 6.3e-5` rad; the
+/// check's trace of the pair, proved by the march to `4.3e-6` (the enclosures' rounding over
+/// that angle), was refused for missing its `6.25e-7` bar and written instead by the dense
+/// cubic, `6.7e-5` from the intersection, whose claim held the pair `FacesCross` at the
+/// allowance. Kept as proved, the pair is decided clean.
 #[test]
 fn viviani_r10000_seam_vertex_beside_the_pole_joins() {
     let res = viviani(10_000.0, 2e-5, 0).unwrap();
-    let (v, want) = (volume(&res), sphere_minus_cylinder(10_000.0, 5_000.0, 2e-5));
-    assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
+    judge(
+        &res,
+        1,
+        sphere_minus_cylinder(10_000.0, 5_000.0, 2e-5),
+        1e-6,
+    )
+    .unwrap();
 }
 
 /// PF5304: turned and moved `2.3e5` from the origin, the cut's traced sphere/cylinder edge
