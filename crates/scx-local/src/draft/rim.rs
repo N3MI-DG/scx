@@ -275,7 +275,7 @@ pub(super) fn build(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Draf
     let tol = body.resolution().xsect().mm();
     let not_rebuilt = || -> LocalError { DraftUnsupported::RimRebuilt { face: rim.face }.into() };
     // The bar made whole, its wall's seam turned to the side the flat was on.
-    let whole = crate::delete_faces(body, &[rim.face], cx)?;
+    let whole = crate::delete::delete_once(body, &[rim.face], cx)?;
     let whole = seam_to_flat_side(whole.kind(), rim, cx)?;
     // The block behind the new plane, its top face on it: a square of half-side `s` about the
     // plane's point, `s` deep, where every point of the whole bar's box is within `s / 2` of

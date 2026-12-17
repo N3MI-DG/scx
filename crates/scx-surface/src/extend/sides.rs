@@ -59,7 +59,7 @@
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::closure::{Tol, closes};
-use scx_nurbs_surface::{Boundary, ParamAxis};
+use scx_nurbs_surface::{Boundary, ParamAxis, SideRows};
 
 use scx_num::budget::{Budget, Stop};
 use scx_nurbs_surface::NurbsSurface;
@@ -363,13 +363,23 @@ fn in_turn(
                 None => {}
             }
         }
+        // Tangent past straight rows is Ruled, read on the source's form (the pin's
+        // `continuity_at`, #30942): a side grown Ruled past the rows' reach before is in the
+        // product form, whose rows across are not each straight, though its lines are.
+        let by = if how == ContinueAs::Tangent
+            && SideRows::of(&form, on_form).is_ok_and(|rows| rows.is_straight())
+        {
+            ContinueAs::Ruled
+        } else {
+            how
+        };
         let grown = if is_offset {
             let Some((budget, stop)) = refit.as_mut() else {
                 return Err(not_kind());
             };
-            extend_offset_by_distance(&current, dom, side, ask, how, budget, stop)
+            extend_offset_by_distance(&current, dom, side, ask, by, budget, stop)
         } else {
-            extend_by_distance_at(&current, dom, at, side, ask, how)
+            extend_by_distance_at(&current, dom, at, side, ask, by)
         };
         match grown {
             Ok(ByDistance {

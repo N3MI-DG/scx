@@ -103,6 +103,10 @@
 //! inside a cylinder about it, and [`material_reentry`] where material comes back above a
 //! point after air: the pin's `face_rise`, Sampled.
 //!
+//! **Wall scan** (#26292, Weldments end-plate mating). [`wall_scan`] reads whether a plate
+//! can sit flat on a face and what a bolt hole square to it passes through, by rays along the
+//! face's inward normal: the pin's `wall_scan`, ported whole on [`pick`] and the face reads.
+//!
 //! **Range along a direction.** [`face_range_along`] is a certified interval of `d . p` over a
 //! face (its surface's interval range met with its box), for proofs that a face, a lump or a
 //! body lies on one side of a plane.
@@ -177,6 +181,7 @@ mod twin;
 // The shared test helpers (`tests/common`, also read by this crate's unit tests) name the crate.
 #[cfg(test)]
 extern crate self as scx_bodyq;
+mod wall_scan;
 mod walls;
 
 pub use betti::{Betti, betti};
@@ -290,10 +295,15 @@ pub use tangent::{Tangency, tangent_all_along, tangent_between};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{
     TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged, tight_boxes,
+    tight_boxes_charged,
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
 pub use twin::{Kept, Twin, TwinError, nurbs_twin};
+pub use wall_scan::{
+    TAPER_COS, WALL_LINE_TOLERANCE, WALL_MAX_FACES, WALL_MAX_LINES, WALL_MAX_POINTS,
+    WALL_MAX_REACH, WallQuery, WallRun, WallScan, WallVerdict, wall_scan,
+};
 pub use walls::{Draft, MOST_DRAFT, walls_draft};
 
 #[cfg(test)]

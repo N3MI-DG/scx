@@ -37,6 +37,7 @@ pub mod finish;
 pub mod id;
 mod inner;
 pub mod iso_face;
+mod made;
 pub mod need;
 pub mod op;
 mod part;
@@ -80,8 +81,8 @@ pub use pcurve::{
 pub use proof::{Contacts, ContractProof};
 pub use query::CellSides;
 pub use record::{
-    EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
-    ShellRecord, UseGeom, VertexRecord,
+    EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, MadeOver,
+    RegionRecord, ShellRecord, UseGeom, VertexRecord,
 };
 pub use since::Since;
 pub use use_proof::{OnSurface, UseProof};

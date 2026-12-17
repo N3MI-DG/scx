@@ -190,8 +190,8 @@ fn a_sharp_outset_names_the_faces_that_separate_at_a_tangent_tip() {
 /// extended to the moved face meet in a closed loop whose seam lies on the notch's edge). The
 /// face at z = -d, the volumes the pin lists (by hand, tanh-sinh, to 1e-6 absolute).
 #[test]
-#[ignore = "PF4974 offset_faces gives a Pcurves LoopOpen defect"]
 fn offset_face_moves_a_half_torus_flat_face_with_a_notch_across_its_rim() {
+    let mut misses = Vec::new();
     for (d, want) in [
         (1.0, 21953.028073539),
         (0.5, 20452.624125403),
@@ -206,13 +206,22 @@ fn offset_face_moves_a_half_torus_flat_face_with_a_notch_across_its_rim() {
         let notch = crate::sc_b11::cylinder([0.0, 38.0, 0.0], [0.0, 0.0, 1.0], 0.95, 4.0);
         let part = cut(&half, &notch);
         let flat = face_at(&part, [30.0, 0.0, 0.0]);
-        let made =
-            moved(&part, &[(flat, d)], Join::Extend).unwrap_or_else(|e| panic!("{d}: {e:?}"));
-        assert_eq!(crate::sc_b11::solid_shells(&made), 1, "{d}");
+        let made = match moved(&part, &[(flat, d)], Join::Extend) {
+            Ok(m) => m,
+            Err(e) => {
+                misses.push(format!("{d}: {e:?}"));
+                continue;
+            }
+        };
+        let shells = crate::sc_b11::solid_shells(&made);
         let got = vol(&made);
-        assert!(rel(got, want) < 1e-9, "{d}: {got} vs {want}");
+        if shells != 1 || rel(got, want) >= 1e-9 {
+            misses.push(format!("{d}: {shells} shells, {got} vs {want}"));
+            continue;
+        }
         sound(&format!("{d}"), &made);
     }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
 // ---------------------------------------------------------------- #31431

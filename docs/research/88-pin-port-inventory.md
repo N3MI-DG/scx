@@ -134210,6 +134210,86 @@ The pin's figures are lower than research 88's PF4865 table (1.46G there for the
 - Pin functions: `smlib_sweeps::in_path_plane_check` -> `scx_make::sweep::in_plane::in_path_plane` (whole: sampled sine test replaced by the zone test in closed form); `smlib_sweeps::turning_check`/`path_starts_in` -> the start-in clause of `in_path_plane` (partial: the pin's own `crossing_check` wording stays `LawFault::Crossing`). Both are SolidCraft adapter code, not in `pin_fn_ledger.tsv`.
 - Test: `sweep_along::a_profile_off_the_path_in_the_paths_own_plane_is_refused_in_that_plane` (SolidCraft's two cases, circle and line, `InPathPlane`; the path starting in the profile, `Crossing`).
 - sampled: none. retries: none. slow-downs: none on built cases (read only after a refusal). pin-shape: none.
+
+## PF4899 as built (12-16, area-chain-removal-1): the extended closure's shorter distances
+
+- **Cause.** Taking off the later round chain of PF4855's block case (cylinder r1, torus r1 and
+  the free-form corner patch between the bottom R5 and upright R3 rounds) went to the extended
+  closure. At the automatic distance (twice the gap box's largest side) its curved neighbours
+  run past the corner, cross the others again and leave the patch open: scx refused
+  `GapDoesNotClose { TangentNeighbours }`, and the pin's `remove_extending_neighbours` refuses
+  the same way ("extended by 40, do not enclose it"). The pin's fillet-chain removal
+  (`solidcore_ops::blend::delete_fillet_chain`) returns `None` here. The pin builds the
+  chain off through `solidcore_ops::trim::remove_extending_neighbours_retrying`, which
+  SolidCraft's Delete Face runs from `heal_extending_curved`: at diag/4 (13.46) and diag/16
+  (3.37) it is still open, at diag/64 (0.841) it closes: 8 faces, 23732.8194076832, the body
+  before the later round (pin probe, release, about 3 s).
+- **Built.** `scx_local::delete::extended::trimmed_retrying`: the automatic distance, then
+  the body's tight box diagonal (`scx_bodyq::tight_body_box`) over 4, 16 and 64, first that
+  closes taken, owing `Owed::PinRetry` (RD100). Only where a neighbour of the cycle is curved
+  (the pin's `curved_neighbour` dispatch to `heal_extending_curved`; an all-plane gap goes
+  to its planar healer, no retry). Refused and unsupported tries are passed over, as the pin
+  passes over its failures; a stop, exhaustion or defect is returned; with none closing the
+  first refusal stands. `trimmed` takes the asked distance (the pin's `set_base_ext_dist`).
+  Only `delete_faces` / `delete_faces_within` (the pin's Delete Face) ask for the shorter
+  distances (`Distances::Shorter` on the deletion's `Work`); defeature, the feature's own patch
+  and the operations built on a deletion (round junction, blend removal, passes, draft rims,
+  now through `delete_once`) keep the automatic distance alone, as their pin routes do.
+- **Not ported.** The pin's last tries, capping a neighbour that runs a picked round on past
+  its end (`remove_extending_neighbours_capping_round_ends`, `round_end_caps`): row PF4908.
+- **Not closed in this slice (12-16; closed by PF4971 below).** scx still refuses at diag/64 (0.841): the pin's
+  neighbours grow past their *surfaces' natural boxes* (`ext_surface_rebuild` ->
+  `Surface::extended_sides` over `BoxSide::ALL`; a plane's box is the block face it was made
+  on, y 0..20, z 0..30 for the left face), scx's rings past the *faces' region boxes*
+  (`ring`, `grown(surface, uv, ..)`; the left face's box is y 3..20, z 1..30). At 0.841 the
+  left face's ring then stops at z 0.159 and the bottom's at x 0.159: their cuts of the back
+  face's ring end inside it, nothing is split off, and the left face's kept piece runs up its
+  y < 3 strip to its top rim (open side x 0, y 3, z 30..30.84 on the R3 ring:
+  `TangentNeighbours`). The pin's patch at 0.841 (instrumented copy): left face pieces 15
+  (gap fill, y 3..20, z 0..1.536), 16 (top strip) and 17 (y < 3 strip) apart, 16 and 17
+  dropped by `trim_patches`; five faces kept, every lamina edge on the loop.
+- **Tests.** scx-blend `delete_later_round`: new
+  `the_later_round_chain_comes_off_at_the_pins_shorter_distance` (step 1, pin volume, the
+  retry owed); it and `an_upright_round_comes_off_through_a_later_round_{on_a_block,in_a_pocket}`
+  (pin 23780.5689533540, 72219.4310466460) ignored until the rings grow as the pin's.
+- retries: extended.rs `trimmed_retrying`, Owed::PinRetry, RD100.
+- slow-downs: a cycle refused at the automatic distance with a curved neighbour now pays the
+  tight body box and up to three more ring builds and cuts before the same refusal (`// perf:`
+  at the site).
+
+## PF4971 as built (12-16, area-chain-removal-2): rings grow from where their faces were made
+
+- **Cause (PF4899's finding, confirmed).** The pin grows each neighbour of an extended
+  closure from its surface's domain (`ext_surface_rebuild` -> `extended_sides` over
+  `BoxSide::ALL`), which for an analytic surface is the face it was created for: the block's
+  left side y 0..20, z 0..30 after its edges are rounded. scx grew the ring from the face's
+  region (y 3..20, z 1..30), so at diag/64 the left and bottom rings stopped short of each
+  other and the patch stayed open (`TangentNeighbours`).
+- **Built.** `scx_brep::FaceRecord::made_over` (`MadeOver`: a uv box with the surface it is on;
+  read through `made_box`, which holds only while the face is on that surface). A draft's
+  finish (`scx_brep::made::carry`) keeps it on each face the draft started with and wrote, and
+  on each piece of its split, while on the same plane, cylinder, cone, sphere or torus: the box
+  it already kept, else its region before the write (`uv_extent` of the record as it was). A
+  transform maps it by the surface's `UvMap`. It is history, not shape: `FaceRecord`'s
+  equality, the content compare, the cells and the record file do not read it. Only
+  `scx_local::delete::extended::ring` reads it: an analytic ring grows from its faces' region
+  joined with their made boxes (never round a whole turn: `whole_turn`), so nothing else moves.
+- **The gate.** With the rings closing at diag/64, the delete's own patch gate
+  (`patch_meets`, scx's, no pin counterpart) refused `PatchIntersectsFace` for the block's
+  front face: its vertex at the foot of the upright, where the corner patch closes to a point
+  on the bottom round, lies on the R5 carrier inside the gap's box. A vertex on the gap's own
+  loop is now no certificate of contact (the patch ends there).
+- **Moved.** scx-blend `delete_later_round`: `the_later_round_chain_comes_off_at_the_pins_shorter_distance`
+  (8 faces, pin 23732.8194076832), `an_upright_round_comes_off_through_a_later_round_{on_a_block,in_a_pocket}`
+  (pin 23780.5689533540, 72219.4310466460) un-ignored: steps 2-5 of
+  `delete_faces_past_later_round` run on them. New `a_rounded_side_keeps_the_face_it_was_made_as`.
+- **Not carried (as the pin would):** faces a boolean takes from an operand (a pocket's walls
+  keep their region at the next write, not the tool face's box), and the record file (a body
+  read back has none until written again). The retry still wraps only the ring closure: a try
+  the later gate refuses is not followed by the next distance, where the pin passes over any
+  failure.
+- retries: none new (RD100 as PF4899). slow-downs: each draft finish reads `uv_extent` of each
+  written analytic face's old record the first time it is written (a cell, often filled).
 ## PF4995 plan and slice S2 as built (12-16)
 
 - Plan: research 107 (app geometry onto scx maths): every `cad-geom` module's scx home, the
@@ -134332,3 +134412,110 @@ pin `kernel-solidcore::surface_extend::each_other`, ported as `scx_local::extend
   sews the two alone).
 - Tests: `scx-local` `tests/extend_each_other.rs`, the pin's #31078 strip tests restated
   (strips made as planes and sewn, not by law extensions), and its `past_corner` tests.
+## PF4974 as built (12-16, torus-notch-1)
+
+Pin #31092 (solidcraft#29694): the flat face of a half torus (R 30, r 8) with a diameter 1.9 notch 4 deep across its outer rim, moved by d. The pin's two commits: a reach bound at a plane, torus and quadric corner (`reach::corner`, `quadric::evaluate`'s torus arm), and an edge run across the seam of its closed section (`trim_extended_edge_ends`' `across_seam`, `restarted_curves`).
+
+- The reach arms are not needed: scx continues no analytic kept surface, so the corner has nothing to bound.
+- `restarted_curves` was already ported (`scx_local::replace::restarted`, PF4887).
+- What scx lacked: for d > 0 the torus/notch edge's traced curve ended at the old face (z = 0), and the edge took it clamped to its new ends (a 0.01-0.07 uv gap, `Pcurves(LoopOpen)`). Now a kept edge between two kept faces whose NURBS curve lies farther than the section tolerance from a moved end is met again over the work box (`Work::falls_short`, then `edge_section` as for a changed edge), as the pin mates an extended edge on its extended faces' section (`mate_edges`). The torus's seam splits the new section's loop into two pieces, both ends on one; `Work::across_joint` now joins the pieces round from that piece back into it, and the edge's run reads the closed curve across its closure (`restarted`).
+- Edges whose curve reaches both ends keep their run as before; the test costs one foot per moved end of a kept NURBS edge, the one `Work::edge` reads again (cached in `Feet`).
+- Test: `probe_offset_cases::offset_face_moves_a_half_torus_flat_face_with_a_notch_across_its_rim` (the pin's own six moves, volumes to 1e-9, one shell, Full-clean) is un-ignored and reads every move.
+
+## PF5050 as built (12-16): the wall scan (end-plate mating), also PF4941
+
+- What. SolidCraft's end-plate mating asks the kernel for a wall scan of the member's mating
+  face (rays square to it: flat wall, root or corner radius, web behind, hole, off, proud,
+  tube). The adapter stopped with `Gap::Queries`. The pin's `solidcore_ops::wall_scan`
+  (#26292, 726 lines) is ported whole as `scx_bodyq::wall_scan`.
+- Route. The pin's steps, caps and constants unchanged (back faces by a 12 x 12 grid over
+  each face's tight box; columns; line runs sampled in 64 and bisected to 0.01). The pin's
+  `Probe` reads map to scx_bodyq: `ray_hits` = `pick` faces within the body's zone (the pin's
+  `face_hits` rules), `outward_normal` = `face_uv` + `outward_normal`, `principal_curvatures`
+  (same convex-positive sign), `lies_on_face` = `point_on_face`, `within_outline` =
+  `point_within_face_outline`, `face_box` = the inner box of the new `tight_boxes_charged`
+  (the pin's tight face box). The plane crossing is `scx_algo::geom::line::line_plane_intersect`
+  (the pin's `line_plane_intersect`), the frame normal `scx_forms::curves::selection_normal`.
+- Errors. The pin's whole-scan `None` is a typed error: `BodyqRefusal::WallQuery { part }`
+  for the caps, `NotFinite`, `NoEntity`, `NoDirection`. Where the pin read a probe `None` as
+  "no answer here", a refusal of the read is that answer; Exhausted, Cancelled, Unsupported
+  and Defect end the scan (outline reads: Unsupported is "cannot say", the route's own
+  fallback to rays along the plane).
+- Differs (scx choice). A ray through an edge meets both faces at one distance; the pin keeps
+  whichever its sort puts first, so a line sample landing on a tangent seam could read the
+  curved face (not flat: `Behind`) or the plane (`Flat`) by face order. scx reads the crossing
+  on the plane when one of the tied faces is one (the box-section line gave a 0.007 mm
+  `Behind` sliver at one seam and none at the mirror seam before this).
+- Not needed: `segment_clear_of_cylinder`, `Cone::segment_misses_by`/`orthonormal_axes`
+  (a saving inside the pin's iterative face solves; `pick` solves a ray and a cylinder in
+  closed form); the `minus`/`sum`/`less` lint wrappers; `cad_geom::plate_samples` (app-side,
+  SolidCraft keeps `solidcraft_math::plate_samples`).
+- Tests. `scx-bodyq` `tests/wall_scan.rs`: the pin's 15 cases on members drawn as extruded
+  sections (the pin joins boxes and rounds edges; the solids are the same). The window case of
+  `each_scan_line_reads_the_same_alone_or_after_others` is not an extrusion: a weaker
+  line-independence check on the box section stands in (test gap).
+- Sampled: none. Retries: none. Solidcore bugs: none.
+## PF4916 as built (12-17)
+
+Row PF4916 (tier S, blocks PF4826): scx-blend's creased side-edge chains drawn the other way.
+At a Join across a sharp side edge the shared section is the first link's (the pin's
+`make_join_topology`, `SM_FV_RAIL_X_EDGEUSE` / `SM_FV_MATE`). On creased_side_edges' chains the
+links' wall rails meet the vertical side edge exactly at the vertex, in the section's plane. The
+march reads that tie by its rounding. Drawn forward, the first link's wall rail runs on to the
+vertex (a Join end). Drawn back, the other link is first, and its march stepping toward its
+start read the rail as just off the wall (a Boundary end bracketed [1.25e-6, 0]). The ends
+stood less than the tolerance off the plane, so `Run::side_crossing` (PF4403) did not move the
+section, and the Boundary end was left. The rail then left onto the next wall: r1 n2 s1e-4 alt
+built 12 faces instead of 13, one torus spanning both short walls, and was Full undecided.
+r.3 n5 was Full undecided as well, and r.3 n2 s.03 was refused `Crease`/`SsiPair` (torus/plane).
+
+- trace.rs `Run::join_tie`: where `side_crossing` finds no crossing short of the plane, the
+  first link's Boundary rail end at the Join (the other rail a Join end) is read as ending on
+  the Join. That is the pin's rail-crossing vertex at the vertex itself.
+- tests/creased_side_edges.rs: the chain group now runs r.3 n5, r.3 n2 s.03 and r1 n2 s1e-4 alt
+  both ways (`both` true). r.3 n3 s1e-4 alt drawn back now has the same tori both ways (the
+  same frames, only the face ids swap) but is still Full undecided on one neighbouring tori pair
+  that the check decides by operand order. That is row PF5059 (tori-order-1, check side), so the
+  case stays one-way here.
+## 88 PF4972 as built (12-17, area-chamfer-cone-1): a chamfer ending on an earlier chamfer beside a cone wall
+
+The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer_beside_a_cone`): a flat wall's top-edge chamfer, d = 0.1, 0.25, 0.5 and 1, ends on the concave chamfer between that wall and a hollow cone. scx refused every d with `Finish(Geometry(OutsideDomain))` on the concave chamfer's face; it now builds each at the pin's length (prism volume over d^2 / 2) to 1e-3.
+- Cause: the new chamfer's rail crosses past its end vertex onto the concave chamfer, a procedural chord blend. Its rib is marched on that face's surface read past the face's domain (the surface is the net's end polynomial there), past the section's foot by up to 0.95 in v at d = 1, but the rib carried no box to grow the face over, so the end edge's pcurve was left off the face's domain.
+- Fix: `Ctx::past_domain` (scx-blend geom.rs) gives a crossed rail end's marched rib the box its pcurve and the face's box span, padded past the ends the pcurve leaves by; `Insert::grow` continues the face over it, as the pin's Nx1 end marches the rib on its end face's extended surface and the face takes it. `BlendSurface::extended` (scx-surface) now continues a blend face across its feet over a box (`across_by`, the across branch of the pin's `blend_extended`, Natural; the spine edited first, as the pin's `extended_sides` orders a blend's sides); before it refused any box past `v`.
+- #30942 itself (Tangent past straight degree-1 rows is Ruled, decided on the source rows) is ported in `mirror::by_distance` and `sides::in_turn` with `SideRows::is_straight`, and its four kernel tests in scx-surface tests/extend.rs. In the pin it is what builds this case: the pin's concave chamfer is a B-spline face (MEASURED, pin probe), its end face takes `extended_sides(ALL, Tangent, ext_dist)`, and its straight chord rows go Ruled. scx's concave chamfer is a procedural chord blend, continued Natural across its foot over a box (`scx_surface::extend`): a chord row is degree 1, so Natural continues it along the same line, as Ruled does, and the lengths agree with the pin's to 1e-3. So this case does not reach the check in scx; the port stands for the by-distance callers (scx-local delete) and any B-spline end face.
+- Cost (instructions:u): pin op only (chamfer run minus a notch-only run, two runs each, the pin's counts vary up to 2x run to run) d = 0.1 about 7.7G, 0.25 0.8G, 0.5 1.2G, 1 2.2G; scx not isolated: the whole test (four notches, four chamfers, volumes and four Full checks) 16.9G, against the pin's four notches and chamfers about 17G.
+- Before/after: only a crossed rail end whose marched rib left a bounded end face's domain changes, and that end was refused at the Finish check before; `end_box` on a blend end face past its section now continues the face where it returned no box.
+## PF5007 as built (12-17, area-screw-axis-1): a coil profile touching the axis at a vertex
+- Cases. SolidCraft's `coil_cuts_from_end_face_sectors_make_helical_flutes` (45 degree sectors
+  of a radius 5 shaft's end face, 2 turns at pitch 50) and
+  `coil_quarter_disk_on_the_top_end_with_a_picked_rim_cuts_and_reopens` (a quarter disk on
+  the top, 4 turns at pitch 8 about `-z`). The profile is square to the axis (a twisted
+  extrusion) and its centre vertex is on the axis. scx refused it in `across`'s exact
+  clearance ("segment 2 of the outer loop comes within the resolution of the axis"); the
+  ignores were not stale on main eb852295.
+- The pin. `sweep::screw::sweep` has no clearance check across the helix with no law: the
+  walls' nets carry a row of control points on the axis (`path` of a point on the axis is a
+  line) and the stitch closes the body. Volumes 981.7477042468 and 628.3185307180 (truth
+  `pi 25 / 8 * 100` and `200 pi`).
+- scx. `clearance` (with `ends`) lets a line or arc touch the axis at one end only (one end
+  within `zone / |k . n|` of the point where the axis meets the plane, the other farther);
+  the vertex is snapped onto that point and its wall starts on the axis, so the existing
+  axis run (`AxisRun`, the meridian route's) gives its path: one line edge up the axis the
+  two walls share. A pinch there is refused by name (`Region::unpinched`); a side through
+  the axis inside it, both ends on it or a circle still give `ScrewFault::Axis`. The sampled
+  route (not one way, or other curve kinds) still refuses any touch. `twists_exactly`
+  (the sweep's routing to the screw) is unchanged.
+- Results (release probe): sector 981.7477042468408, quarter 628.3185307177221, both Full
+  clean, no undecided pairs; the shaft less the quarter coil 7225.6631032568 (truth
+  `2300 pi`), one solid; the shaft less the four sector coils 3926.9908169871 (truth
+  `1250 pi`), four solids, Full clean.
+- Cost (instructions:u, one pinned core, best of 3, op only, release; probe minus load):
+  sector scx 0.2156G vs pin 0.1618G (1.33x); quarter scx 0.2667G vs pin 0.2918G (0.91x).
+  Refused cases elsewhere: the added work is one distance compare per segment already
+  within the zone, on the way to the refusal.
+- Tests: `scx-make` `screw_axis_vertex` (sector and quarter coils, the quarter cut, the
+  four flutes, a side through the axis still refused). The pin has no unit test of this case
+  (SolidCraft's engine tests above are its tests).
+- Pin functions: `sweep::screw::path`, `sweep::screw::sweep` (notes updated). Retries: none.
+  Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
+  Pin-shape: none.

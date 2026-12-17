@@ -15,6 +15,7 @@ use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
@@ -95,14 +96,12 @@ fn later_round_deletes_to_never(pocket: bool, pin_volume: f64) {
 /// The pin's block case: 11 faces less the upright round leaves the block with the bottom
 /// round and the later round on the sharp corner, 10 faces.
 #[test]
-#[ignore = "PF4899: delete_faces refuses the later round off (GapDoesNotClose TangentNeighbours); the pin builds it"]
 fn an_upright_round_comes_off_through_a_later_round_on_a_block() {
     later_round_deletes_to_never(false, PIN_BLOCK);
 }
 
 /// The same inside a pocket (the rounds concave).
 #[test]
-#[ignore = "PF4899: delete_faces refuses the later round off (GapDoesNotClose TangentNeighbours); the pin builds it"]
 fn an_upright_round_comes_off_through_a_later_round_in_a_pocket() {
     later_round_deletes_to_never(true, PIN_POCKET);
 }
@@ -154,8 +153,103 @@ fn a_notched_upright_round_is_refused_by_the_later_round() {
     );
 }
 
+/// Step 1 alone (row PF4899): the later round's chain (its cylinder and torus of radius 1 and
+/// its free-form corner patch) comes off by its neighbours. Extended by the automatic distance
+/// the curved neighbours run past the corner and leave the patch open (`TangentNeighbours`); at a
+/// sixty-fourth of the block's diagonal they close, the pin's own retry (`shorter_ext_dists`),
+/// owing it. The result is the body before the later round, as the pin's (8 faces).
+#[test]
+fn the_later_round_chain_comes_off_at_the_pins_shorter_distance() {
+    let blk = block([0.0; 3], [40.0, 20.0, 30.0]);
+    let bottom = fillet(&blk, &[p(20.0, 0.0, 0.0)], 5.0);
+    let upright = fillet(&bottom, &[p(0.0, 0.0, 15.0)], 3.0);
+    let ch = chain(&upright, &[p(0.0, 12.5, 0.0)]);
+    let input = blend_turn(&upright, &[round_ask(ch, 1.0)], TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body;
+    let later: Vec<FaceId> = input
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => (c.radius().mm() - 1.0).abs() <= 1e-9,
+            Surface::Torus(t) => (t.minor().mm() - 1.0).abs() <= 1e-9,
+            Surface::Nurbs(_) | Surface::Procedural(_) => true,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(later.len(), 3, "{later:?}");
+    let done = with_cx(|cx| delete_faces(&input, &later, cx)).unwrap();
+    let b = &done.body;
+    assert!(
+        with_cx(|cx| scx_check::check(b, cx, Scope::Full))
+            .unwrap()
+            .is_clean()
+    );
+    assert_eq!(faces(b), faces(&upright));
+    let (got, want) = (vol(b), vol(&upright));
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    assert!(
+        (got - PIN_LATER_OFF).abs() <= 1e-6 * PIN_LATER_OFF,
+        "{got} vs pin {PIN_LATER_OFF}"
+    );
+    assert!(
+        done.report.warnings.iter().any(|w| w.kind
+            == WarningKind::Sampled {
+                owed: Owed::PinRetry
+            }),
+        "{:?}",
+        done.report.warnings
+    );
+}
+
+/// Where a face was made on its surface (row PF4971, the pin's surface domain): the block's
+/// left side keeps its whole 20 x 30 face through the rounds that cut it down, and a move
+/// carries it with the face.
+#[test]
+fn a_rounded_side_keeps_the_face_it_was_made_as() {
+    let blk = block([0.0; 3], [40.0, 20.0, 30.0]);
+    let left = |b: &Brep| face_near(b, p(0.0, 12.0, 15.0));
+    // never written since the block made it: nothing kept
+    assert_eq!(blk.face(left(&blk)).unwrap().record().made_box(), None);
+    let bottom = fillet(&blk, &[p(20.0, 0.0, 0.0)], 5.0);
+    let upright = fillet(&bottom, &[p(0.0, 0.0, 15.0)], 3.0);
+    let rec = upright.face(left(&upright)).unwrap().record();
+    let made = rec.made_box().unwrap();
+    let region = rec.uv_extent().unwrap();
+    // the block's face, 20 x 30, around the rounded one's region
+    let lengths = [made.x_length(), made.y_length()];
+    assert!(
+        (lengths[0] * lengths[1] - 600.0).abs() <= 1e-9 && lengths[0].max(lengths[1]) == 30.0,
+        "{made:?}"
+    );
+    assert_eq!(made.union(region), made, "{made:?} {region:?}");
+    assert!(
+        region.x_length() * region.y_length() < 600.0 - 1.0,
+        "{region:?}"
+    );
+    // moved, the box stays on the moved face's surface
+    let doc = scx_brep::Document::default();
+    let mut d = upright.edit();
+    d.transform(
+        &scx_num::math::Affine::translation(scx_num::vector3d::Vec3::new(3.0, -7.0, 11.0)),
+        &doc,
+    )
+    .unwrap();
+    let moved = d.finish(&doc).unwrap().0;
+    let rec = moved
+        .face(face_near(&moved, p(3.0, 5.0, 26.0)))
+        .unwrap()
+        .record();
+    let m = rec.made_box().unwrap();
+    assert!((m.x_length() * m.y_length() - 600.0).abs() <= 1e-9, "{m:?}");
+    assert_eq!(m.union(rec.uv_extent().unwrap()), m);
+}
+
 // The pin's volumes (kernel-solidcore at 22d4cd3e4c, `delete_faces`): the block and pocket
 // cases' results, and the pocket's upright alone; each the never-rounded body's to 1e-10.
 const PIN_BLOCK: f64 = 23_780.568_953_354;
 const PIN_POCKET: f64 = 72_219.431_046_646;
+// The block case's later round alone off (`solidcore_ops::trim::remove_extending_neighbours_retrying`).
+const PIN_LATER_OFF: f64 = 23_732.819_407_683_2;
 const PIN_POCKET_UPRIGHT: f64 = 72_214.601_836_602_6;
