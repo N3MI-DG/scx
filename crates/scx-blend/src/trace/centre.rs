@@ -19,15 +19,16 @@
 //! (`fillet_exact::rational::plane_section`). Here it is the second trace of a chain whose
 //! first one failed, so a chain that traces on its edges keeps its net.
 
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_curve::{Curve, Ellipse, ParamShift};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 use scx_surface::blend::{Size, Support};
 
 use super::{ABOVE, Run, TraceEnd};
@@ -291,11 +292,20 @@ pub(super) fn crossing_ball(
     let vertex = if i == 0 { edge.start() } else { edge.end() };
     let seam =
         |faces: Vec<FaceId>| faces.len() == 2 && faces.contains(&off) && faces.contains(&onto);
-    if !vertex
+    let seams: Vec<EdgeId> = vertex
         .edges()
-        .any(|e| seam(e.fins().map(|f| f.face).collect()))
-    {
+        .filter(|e| seam(e.fins().map(|f| f.face).collect()))
+        .map(|e| e.id())
+        .collect();
+    if seams.is_empty() {
         return Ok(None);
+    }
+    // row PF5314: a run the caller samples (the decision site SampledTrace's sampled arm, whose
+    // mark the run carries) meets at the crossing its own march read ([`rolled_exit`]), as the
+    // pin's Join takes the rolled rail's ball from its trace; a certified run's crossing is
+    // proved by the leave
+    if run.sampled() == Some(Owed::SampledTrace) {
+        return rolled_exit(body, run, k, bracket, onto, &seams, budget, stop);
     }
     let l = match crate::leave::leave(body, run, k, i, bracket, true, budget, stop) {
         Ok(l) => l,
@@ -316,6 +326,89 @@ pub(super) fn crossing_ball(
             edge: run.edge(),
             cause,
         })
+}
+
+/// [`crossing_ball`] of a run traced by the pin's sampled trace (decision site `SampledTrace`'s
+/// sampled arm, [`Owed::SampledTrace`] on the run): the crossing where rail `k` leaves its
+/// face, at the middle of the exit `bracket` its own march read (inside end first), and the
+/// ball there. The pin's Join (`join::rolled_sides`, solidcore-blend
+/// `fillet_corner/topology/join.rs`) takes the face a rail rolled onto from its trace
+/// (`FilletSolver::rolled_faces`) and meets the other blend in the rolled rail's ball, with no
+/// root search of its own. Taken only where one of the `seams` between the rail's face and
+/// `onto` at the joint is smooth ([`crate::sides`]), as the pin rolls over a smooth far edge
+/// only, and the rail's foot just past the exit lies on `onto` within the seam's accuracy and
+/// the station's bound (the pin's rolled rail classified on the face beyond). `None`
+/// otherwise, as for a crossing the leave does not read.
+///
+/// The certified leave ([`crate::leave::leave`]) is not asked: on the sliver rim's ring
+/// (SolidCraft T-4812, edge 18 into edge 23 across the smooth NURBS seam 17) the sampled run
+/// on the edge's own spine leaves its face at t 22.2528, its foot there on the seam's line
+/// (z 10, 1.7e-6 from the face across), but the NURBS system across the smooth seam (a
+/// double root) reads no crossing there, even over a window 0.3 wider, so the links were
+/// not joined and the plan refused the ring (`Rib`), then offered a false "fits 0".
+#[allow(clippy::too_many_arguments)]
+fn rolled_exit(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    [t_in, t_out]: [f64; 2],
+    onto: FaceId,
+    seams: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Point3)>, TraceError> {
+    let blend = run.blend();
+    let station = |t: f64, budget: &mut Budget| {
+        budget.charge(1)?;
+        blend
+            .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
+            .map_err(|cause| TraceError::Station {
+                edge: run.edge(),
+                cause,
+            })
+    };
+    let past = station(t_out, budget)?;
+    let [o0, o1] = past.offsets();
+    let scale = o0.abs().max(o1.abs());
+    let mut smooth = None;
+    for &e in seams {
+        match crate::sides(body, e, scale, budget, stop) {
+            Err(TraceError::Smooth { .. }) => {
+                smooth = body.edge(e);
+                break;
+            }
+            Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(cause),
+            // a sharp seam, or one whose sides are not read: the rail does not roll over it
+            Ok(_) | Err(_) => {}
+        }
+    }
+    let Some(seam) = smooth else {
+        return Ok(None);
+    };
+    let face = body
+        .face(onto)
+        .ok_or(TraceError::RegionUnproved { face: onto })?;
+    let Some(&foot) = past.feet().get(k) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    let inv = match face.surface().invert(foot, None, None, budget, stop) {
+        Ok(inv) => inv,
+        Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+        // no foot on the face across: no crossing onto it read
+        Err(_) => return Ok(None),
+    };
+    let reach = crate::chain::accuracy(body, seam) + past.bound();
+    let on = inv.foot().distance <= reach
+        && face
+            .contains_uv(inv.foot().at)
+            .is_some_and(|s| s != UvSide::Outside);
+    if !on {
+        return Ok(None);
+    }
+    let t = 0.5 * (t_in + t_out);
+    Ok(Some((t, station(t, budget)?.centre())))
 }
 
 /// Whether the runs of `chain` meet at each join both of whose runs reach it in one ball, its
