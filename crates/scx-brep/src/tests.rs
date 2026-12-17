@@ -493,8 +493,8 @@ fn record_sizes_stay_small() {
     // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9;
     // three now: boundary, surface box, uv extent), and a pointer to an edit's seed: 8. The
     // content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
-    // on an edge.
-    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 48 + 8 + 16);
+    // on an edge. Where the face was made (`made_over`, PF4971) is one optional pointer: 8.
+    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 48 + 8 + 16 + 8);
     assert!(size_of::<EdgeUse>() <= size_of::<UseGeom>() + 24);
     assert!(size_of::<VertexRecord>() <= 32);
     assert!(size_of::<EdgeGeom>() <= size_of::<EdgeShape>() + 24 + 16 + 16);

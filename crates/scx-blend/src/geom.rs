@@ -4701,7 +4701,7 @@ impl Ctx<'_> {
                 None,
                 budget,
             )? {
-                return Ok(rib);
+                return Ok(self.past_domain(f, rib));
             }
             return self.cut_between(
                 surface,
@@ -4724,6 +4724,59 @@ impl Ctx<'_> {
             self.march(),
             budget,
         )
+    }
+
+    /// `rib`, marched on end face `f`'s surface read past its bounded domain (a crossed rail
+    /// end's march, [`Self::round_cut`]), with the box the face is continued over
+    /// ([`Rib::grown`]): its pcurve's control points and the face's box, padded, as the pin
+    /// marches the rib on its end face's extended surface and the face takes that surface
+    /// (`fillet_corner/topology/nx1_end.rs`). A blend face past its section's feet is
+    /// continued across them ([`scx_surface::extend`], row PF4972): a chamfer ending on an
+    /// earlier chamfer beside a cone wall. The rib as it is where its pcurve lies in the
+    /// domain, or the face's surface is analytic.
+    fn past_domain(&self, f: FaceId, rib: Rib) -> Rib {
+        let Some(face) = self.body.face(f) else {
+            return rib;
+        };
+        let fs = face.surface();
+        let (Some(Curve2::Nurbs(c)), true) = (
+            rib.on_face.as_ref(),
+            matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)),
+        ) else {
+            return rib;
+        };
+        if rib.grown.is_some() {
+            return rib;
+        }
+        let d = fs.domain();
+        let (ParamDomain::Bounded(du), ParamDomain::Bounded(dv)) = (d.u, d.v) else {
+            return rib;
+        };
+        let uv: Vec<Point2> = c.points().iter().map(|q| Point2::new(q[0], q[1])).collect();
+        let Some(over) = bounds(&uv) else {
+            return rib;
+        };
+        let inside = |o: Extent1d, d: Extent1d| d.min() <= o.min() && o.max() <= d.max();
+        let (ou, ov) = (over.x_interval(), over.y_interval());
+        if inside(ou, du) && inside(ov, dv) {
+            return rib;
+        }
+        let Some(pad) = face.uv_box().and_then(|raw| padded(&over.union(raw))) else {
+            return rib;
+        };
+        // padded only past an end the pcurve leaves the domain by: elsewhere the face keeps
+        // its own run (a blend's spine is not edited for a cut across its section, nor its
+        // other foot continued)
+        let keep = |o: Extent1d, d: Extent1d, p: Extent1d| {
+            let lo = if o.min() < d.min() { p.min() } else { d.min() };
+            let hi = if o.max() > d.max() { p.max() } else { d.max() };
+            Extent1d::new(lo, hi).unwrap_or(d)
+        };
+        let grown = Some(Extent2d::from_intervals(
+            keep(ou, du, pad.x_interval()),
+            keep(ov, dv, pad.y_interval()),
+        ));
+        Rib { grown, ..rib }
     }
 
     /// The round `surface` over `re` cut by the plane of end face `f` between both rails' ends

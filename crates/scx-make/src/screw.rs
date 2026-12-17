@@ -79,6 +79,14 @@
 //!   the reach and coil checks below are skipped. An axis through the region square to its
 //!   plane is so (a twisted extrusion; SolidCraft's twisted sweep of a notched disk). The pin's
 //!   screw sweep has no reach or coil check across the helix at all.
+//! - **Touching the axis at a vertex** (`PF5007`; SolidCraft's coil cut from an end face's
+//!   sectors). One way, with every segment a line, an arc or a circle, the profile may touch
+//!   the axis where it meets the plane at one vertex: a line or arc reaching it at one end
+//!   only (`clearance`). The vertex is placed on the axis and rises along it, one run of the
+//!   axis the walls beside it meet along, as on the axis in a meridian plane. The pin's
+//!   screw sweep has no clearance check across the helix: its walls' nets hold a row on the
+//!   axis there. A pinch there is refused by name, and a segment reaching the axis inside it
+//!   is [`ScrewFault::Axis`].
 //! - **Sampled, owed `HelixTilt`.** The rest is read at points along each segment (the pin's
 //!   own check reads eight a segment): the clearance from the axis ([`ScrewFault::Axis`]),
 //!   how far round the axis the profile reaches (under half a turn, [`ScrewFault::Around`]),
@@ -458,8 +466,8 @@ pub(crate) fn twists_exactly(region: &Region, plane: &Frame, axis: ScrewAxis) ->
         return false;
     }
     matches!(
-        clearance(&loops, &refs, plane, axis.origin, k, zone),
-        Some(Ok(()))
+        clearance(&loops, &refs, plane, axis.origin, k, zone, false),
+        Some(Ok(None))
     )
 }
 
@@ -959,6 +967,10 @@ struct Across {
     cap: TiltCap,
     /// Whether any check was read at sample points (`Owed::HelixTilt`).
     sampled: bool,
+    /// Where the profile touches the axis at a vertex (exact clearance only, PF5007): the
+    /// point where the axis meets the plane, in the plane's coordinates, and how near in the
+    /// plane a vertex is to be on it (the zone over `|k . n|`).
+    touch: Option<(Point2, f64)>,
 }
 
 /// The checks of a screw of `loops` (in `frame`'s plane) about the tilted axis (module docs).
@@ -1012,10 +1024,12 @@ fn across(
         let h = w.dot(k);
         (w - k * h, h)
     };
+    // The first segment start off the axis: a profile may touch it at a vertex (PF5007).
     let first = loops
-        .first()
-        .and_then(|lp| lp.segments().first())
+        .iter()
+        .flat_map(|lp| lp.segments())
         .map(|s| split(s.point_at(0.0)).0)
+        .find(|w| w.length() > zone)
         .and_then(Vec3::normalized)
         .ok_or_else(|| refused(ScrewFault::Axis { at: refs(0, 0) }))?
         .as_vec();
@@ -1029,9 +1043,11 @@ fn across(
     // `|p - q| |k . n|` from the axis, `q` where the axis meets the plane, since `p - q` lies
     // in the plane; the least `|p - q|` over a segment is read in closed form. Every point
     // moves across the plane at least `speed` per radian, so the turn moves it at least
-    // `speed` times the turn.
-    if one_way && let Some(clear) = clearance(loops, refs, frame, o, k, zone) {
-        clear?;
+    // `speed` times the turn. The profile may touch the axis at a vertex there (PF5007, the
+    // pin's screw sweep, which has no clearance check across the helix): the vertex rises
+    // along the axis and the walls beside it meet there, as on the axis in a meridian plane.
+    if one_way && let Some(clear) = clearance(loops, refs, frame, o, k, zone, true) {
+        let touch = clear?;
         if total * speed <= zone {
             return Err(refused(ScrewFault::Turns { turns }));
         }
@@ -1040,6 +1056,7 @@ fn across(
             along,
             cap,
             sampled: false,
+            touch,
         });
     }
     // The samples: each point's offset from the axis and height along it.
@@ -1082,6 +1099,7 @@ fn across(
         along,
         cap,
         sampled: true,
+        touch: None,
     })
 }
 
@@ -1089,6 +1107,13 @@ fn across(
 /// through `o` along the unit `k`, which crosses the plane, read in closed form: `None` where
 /// a segment is no line, arc or circle (or the axis runs along the plane), else
 /// [`ScrewFault::Axis`] at the first segment that comes within `zone`.
+///
+/// With `ends`, a line or arc may touch the axis at one of its ends (PF5007): the point `q`
+/// where the axis meets the plane is then given back with the plane distance `zone / |k . n|`
+/// within which an end is on it, `Some((q, tol))`. A line or an arc touches the point `q` at
+/// most once (a circle through `q` passes it once), so one end within `tol` of `q` and the
+/// other farther is a touch at that end alone; both ends at `q`, a circle, or a segment
+/// reaching `q` inside it is still [`ScrewFault::Axis`].
 fn clearance(
     loops: &[&scx_planar::Loop],
     refs: &impl Fn(usize, usize) -> SegmentRef,
@@ -1096,7 +1121,8 @@ fn clearance(
     o: Point3,
     k: Vec3,
     zone: f64,
-) -> Option<Result<(), MakeError>> {
+    ends: bool,
+) -> Option<Result<Option<(Point2, f64)>, MakeError>> {
     let n = *frame.z();
     let kn = k.dot(n);
     if kn == 0.0 {
@@ -1104,13 +1130,22 @@ fn clearance(
     }
     let q3 = o + k * ((frame.origin() - o).dot(n) / kn) - frame.origin();
     let q = Point2::new(q3.dot(*frame.x()), q3.dot(*frame.y()));
-    let mut out = Ok(());
+    let tol = zone / kn.abs();
+    let mut out = Ok(None);
     for (l, lp) in loops.iter().enumerate() {
         for (i, s) in lp.segments().iter().enumerate() {
             let d = plane_distance(s, q)?;
-            if out.is_ok() && d * kn.abs() <= zone {
-                out = Err(refused(ScrewFault::Axis { at: refs(l, i) }));
+            if out.is_err() || d * kn.abs() > zone {
+                continue;
             }
+            let at_an_end = ends
+                && matches!(s, Segment::Line { .. } | Segment::Arc { .. })
+                && ((dist(s.start(), q) <= tol) != (dist(s.end(), q) <= tol));
+            out = if at_an_end {
+                Ok(Some((q, tol)))
+            } else {
+                Err(refused(ScrewFault::Axis { at: refs(l, i) }))
+            };
         }
     }
     Some(out)
@@ -1621,12 +1656,24 @@ impl Plan {
         let refs = |l: usize, i: usize| given_ref(region, l, i);
         let total = TAU * turns;
         let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
-        let (origin, axis, radial, along, cap, sampled) = if let Some(t) = tilt {
+        let (origin, axis, radial, along, cap, sampled, touch) = if let Some(t) = tilt {
             if !law.is_empty() {
                 return Err(refused(ScrewFault::LawAcross));
             }
             let a = across(&loops, &refs, frame, t, pitch, turns, zone)?;
-            (t.origin, t.axis, a.radial, a.along, Some(a.cap), a.sampled)
+            if a.touch.is_some() {
+                // a pinch on a profile on the axis is not held yet: refused by name
+                region.unpinched()?;
+            }
+            (
+                t.origin,
+                t.axis,
+                a.radial,
+                a.along,
+                Some(a.cap),
+                a.sampled,
+                a.touch,
+            )
         } else {
             // Which side of the axis the region is on, how near and far it reaches, and its
             // height along the axis.
@@ -1699,6 +1746,7 @@ impl Plan {
                 side > 0.0,
                 None,
                 false,
+                None,
             )
         };
         // A line's wall is a cylinder where the line runs along the axis: in a meridian plane,
@@ -1706,9 +1754,15 @@ impl Plan {
         let side = if along { 1.0 } else { -1.0 };
         // With no law offset the profile may touch the axis (module docs): an end within the
         // resolution of it is placed on it.
+        // Across the helix (PF5007) a vertex within the zone of the axis is placed where the
+        // axis meets the plane.
         let still = tilt.is_none() && law.iter().all(|p| p.offset == 0.0);
-        let snap = |p: Point2| if still { on_axis(p, zone) } else { p };
-        let on = |p: Point2| still && p.x == 0.0;
+        let snap = |p: Point2| match touch {
+            _ if still => on_axis(p, zone),
+            Some((q, tol)) if dist(p, q) <= tol => q,
+            _ => p,
+        };
+        let on = |p: Point2| (still && p.x == 0.0) || touch.is_some_and(|(q, _)| p == q);
         let axial = |p: Point2, q: Point2| -> Option<(f64, Sense)> {
             if tilt.is_none() {
                 return axial_line(p, q, side, zone);
