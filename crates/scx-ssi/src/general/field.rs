@@ -5053,6 +5053,75 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
     }
 }
 
+/// The crossing chains a valley floor answers (row PF5311, ruled 12-17): a chain with an end
+/// left open (`Open::Loose`, a square dropped by its box) at a vertex inside a floor's zone
+/// ([`valley::Floor::zone`], where every exact zero of the floor's square lies), no end at a
+/// node, and every vertex within the resolution `floor` of one tangent chain in space, the
+/// two chains' sags taken off. Such a chain is the floor's own zero set traced again from the
+/// square beside it: rig 1207's corner fill, whose floor runs along edge 21 into its net's
+/// pole, where the pole row's squares hold the floor's last 2.4e-4 again as a crossing,
+/// 6.2e-6 from the floor's chord, starting at the floor's zone's side. Kept, it was refused
+/// for its open end; split off the floor at a node it would be a second edge along the
+/// first, nearer than the resolution. A chain any of whose vertices is further is not
+/// answered so, and its open end is refused as before.
+fn floor_answered(
+    ns: &Surface,
+    chains: &[Chain],
+    tangent: &[Chain],
+    zones: &[Extent2d],
+    floor: f64,
+) -> Vec<bool> {
+    let lines: Vec<(Vec<Point3>, f64)> = tangent
+        .iter()
+        .map(|t| (t.verts.iter().map(|v| ns.point(v.0)).collect(), t.sag))
+        .collect();
+    chains
+        .iter()
+        .map(|c| {
+            let Some(ends) = c.ends else { return false };
+            let tips = [c.verts.first(), c.verts.last()];
+            let open_in_zone = ends.iter().zip(tips).any(|(e, tip)| {
+                *e == Open::Loose
+                    && tip.is_some_and(|t| zones.iter().any(|z| z.contains_point(t.0, 0.0)))
+            });
+            if !open_in_zone || ends.iter().any(|e| matches!(e, Open::Node(_))) {
+                return false;
+            }
+            lines.iter().any(|(line, sag)| {
+                let reach = floor - sag - c.sag;
+                reach > 0.0
+                    && c.verts
+                        .iter()
+                        .all(|v| to_polyline(ns.point(v.0), line) <= reach)
+            })
+        })
+        .collect()
+}
+
+/// The distance from `p` to the polyline through `line`'s points; infinite for none.
+fn to_polyline(p: Point3, line: &[Point3]) -> f64 {
+    let seg = |a: Point3, b: Point3| {
+        let ab = b - a;
+        let len2 = ab.dot(ab);
+        let s = if len2 > 0.0 {
+            ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p - (a + ab * s)).length()
+    };
+    match line {
+        [only] => (p - *only).length(),
+        _ => line
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(seg(*a, *b)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
 /// Whether a node group's box `e` lies in a square of `abouts` at whose node some chain ends
 /// ([`split_at_joins`], row PF2528).
 fn joined_at(e: &Extent2d, chains: &[Chain], abouts: &[Extent2d], base: usize) -> bool {
@@ -5548,7 +5617,8 @@ pub(super) fn traced(
     // Each branch's vertex box in the net side's uv, for the open lens below.
     let mut hulls: Vec<Option<Extent2d>> = Vec::new();
     // The chains of a seam loop proved a touch are answered by that touch.
-    let mut joined = vec![false; chains.len()];
+    let zones: Vec<Extent2d> = floors.iter().filter_map(valley::Floor::zone).collect();
+    let mut joined = floor_answered(ns, &chains, &tangent, &zones, out.floor);
     // Each sliver touch (row PF2606), at its point solved on both sides; a chain in its box is
     // that touch's zero set, and one that leaves the box is refused.
     for (p, bx) in &slivers {
