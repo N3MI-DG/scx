@@ -136085,3 +136085,35 @@ NoBox at the first station's rail knot over a span of 4e-13 on edge 125/27, not 
 creased_island mitre under Sample (Mitre Untraced), and expected value changes not yet derived:
 closed_tangent_rim chamfers (r 1 x0 1.66: removed 0.141594 vs pin 0.149039) and creased_island
 (1.0756840 vs pin 1.0803143, -0.43%). Handoff: coord notes area-chamfer-blend-1-handoff.
+
+## PF5145 slice 2 (area-chamfer-blend-2, 12-17): truths for the chamfer held from the edge
+
+The volumes the tests now hold for a chamfer held from the edge (`Size::Chords`, ruling D50 b)
+are derived independently of scx. Sections are taken in the edge's normal planes: each is the
+region between the two faces' section curves, read from the faces' closed forms (an
+inside/outside test of the analytic solid, bisected on circles round the edge point), and the
+chord between the feet, each foot the distance asked from the edge point. The volume is the
+normal-plane sweep `dV = (A - dT/ds . M1) ds` (`A` the section's area, `M1` its first moment
+about the edge point), by Gauss-Legendre between the edge curve's joints (the integrand jumps
+there with the curve's curvature), Richardson in the section sampling; at a fold of the edge
+the mitre's wedge `2 tan(a/2) M1 . k_out` is added. Run with the pin's own law (setbacks back
+from where the feet's tangent lines meet, #30528) the same integrator gives the pin's probe
+volumes to 0.03% (rim) and 0.002% (island), which checks the geometry and the sweep.
+
+| case | pin | integrator, pin's law | held from the edge | scx |
+|---|---|---|---|---|
+| closed_tangent_rim r 1, x0 1.66, d 0.2 | 0.149038635 | 0.149088 | 0.14159440 | 0.14159440 (Prove) |
+| closed_tangent_rim r 1.5, x0 1.66, d 0.2 | 0.217224697 | 0.217229 | 0.20952666 | within 2e-6 |
+| closed_tangent_rim r 2, x0 1.9, d 0.3 | 0.651668002 | 0.651495 | 0.62424320 | within 2e-6 |
+| creased_island tangent, d 0.3 | 1.0803149 | 1.0802951 | 1.0756840 | 1.0756840 |
+| creased_island fold 1e-2 | 1.0803143 | 1.0802949 | 1.0756841 | 1.0756841 |
+| creased_island folds 1e-3, 8e-5 | 1.0803145 | - | 1.0756840 | mitre refused under Sample (open) |
+
+The pin's law lands its feet off the distance asked where a face bends in the section (0.19745
+and 0.20298 for 0.2 on the rim's round; 0.29968 and 0.30230 for 0.3 on the rod): 5% more
+volume on the rim, 0.43% on the island (docs/12 `chamfer-held-at-feet-short-on-a-round`).
+
+Open: on the hell rim at d 5 the foot held from the edge on the plane the link rolls onto
+reaches tangency (the circle of radius 5 round the edge point touches the plane's section line
+at t 25.578 on edge 125, the chord shrunk to 0.15): the law has no continuation there. A ruling
+is asked (refuse there, or measure along the face's section curve on bending faces).

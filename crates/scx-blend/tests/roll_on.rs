@@ -541,14 +541,18 @@ fn a_smooth_crossing_onto_the_next_links_face_meets_at_its_section() {
         taken
     };
     let square = taken(0.0);
+    // at a lean the round's face bends in the section (its edge on the front is an ellipse),
+    // so the chain is held from the edge (row PF5145) on traced nets, each within the
+    // approximation tolerance of its chamfer (about sqrt 2 by 30 + 1.5 pi mm^2); at no lean
+    // it keeps the setbacks' closed forms, the same feet (5e-9 apart at a lean of 1e-4)
+    let approx = leaning(3e-5).resolution().approx().mm();
+    let bound = approx * core::f64::consts::SQRT_2 * (30.0 + 1.5 * core::f64::consts::PI);
     for l in [4.0, 1e-1, 1e-2, 1e-3, 3e-4, 1e-4] {
         for lean in [l, -l] {
             let off = taken(lean) - (square - lean / 60.0);
-            assert!(off.abs() <= 0.03 * lean * lean + 1e-9, "{lean}: {off}");
+            assert!(off.abs() <= 0.03 * lean * lean + bound, "{lean}: {off}");
         }
     }
-    let approx = leaning(3e-5).resolution().approx().mm();
-    let bound = approx * core::f64::consts::SQRT_2 * (30.0 + 1.5 * core::f64::consts::PI);
     for lean in [3e-5, -3e-5] {
         let off = taken(lean) - (square - lean / 60.0);
         assert!(off.abs() <= bound, "{lean}: {off} over {bound}");
