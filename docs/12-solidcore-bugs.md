@@ -4325,3 +4325,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF5122 (the scx work that builds it).
 - Evidence: research 88, "PF5122 as built (12-17)"; scx-planar `tests/segment_piece.rs`.
 - Seen: pin 22d4cd3e4c.
+
+### `square-loft-end-creases-at-section-knots`
+
+**solidcore's square loft end (`skin_with_end_tangents`) gives each control point its own boundary derivative length, `weight |Q - P| / dt`, so the derivative row is not one length for the section and the wall creases across the section's interior knots; its drafted end takes one length but counts a closed section's seam point twice, so the drafted wall moves with the seam.**
+
+- Input: a loft between two coaxial circles of radii 5 and 3 (7 apart), or of radii 17 and 11 with the second on a plane tilted 20 degrees, square start (weight 1, order 1). Drafted: circles of radius 10 and 5 (2 aside, 20 up), drafted -5 and 8 degrees, the seams turned 0, 1, 2 and 3 quarter turns.
+- Truth: a square end leaves its section along the plane's normal; nothing in the condition calls for a kink inside the wall, and a circle's knot points and its corner points (radius `r` and `r sqrt 2` from the axis) lie at different distances from the next section, so per-point lengths turn the normal across the knot lines between the rims. The loft of the same circles must not depend on where their seams are.
+- solidcore (pin 0c0da31e54): the normal turns by up to 6.4e-3 rad across the knot lines mid-wall (zero at the rims). Drafted cone volumes 3785.146 / 3785.406 / 3785.660 / 3785.406 (orders 1,1) with the seams a quarter turn apart; 3698.262 / 3698.217 / 3698.171 / 3698.217 (2,3); 3970.820 / 3971.485 / 3972.134 / 3971.485 (3,2).
+- scx: one length per section, the mean of `|Q - P|` over the row's distinct control points, for square and drafted ends (`scx_make::loft` `section_chord`); the wall is smooth across the knots and the drafted volumes are 3785.562477311293, 3698.188909638528 and 3971.884307749394 at every seam. Square sections whose corners all lie one chord apart are unchanged (the pin's volumes).
+- Row: none (scx already right; landed from outside PR #81 by jyviko).
+- Evidence: scx-make `tests/loft_ends.rs` (`a_square_start_s_wall_is_smooth_across_its_knots`, `a_square_start_s_length_does_not_depend_on_the_seam`), `tests/loft.rs` (`drafted_ends_have_the_pin_s_volumes`).
+- Seen: pin 0c0da31e54.
