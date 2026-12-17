@@ -24,8 +24,8 @@ use scx_num::fmath::hypot;
 use scx_planar::{Segment, Sense};
 
 use crate::sc::{
-    block, chain, common, cut, cylinder, edge_at, extrude_xy, frame, line, p2, p3, revolve_in,
-    round, sound, vol,
+    block, chain, common, cut, cylinder, edge_at, extrude_xy, frame, line, mm, p2, p3, revolve_in,
+    round, sound, vol, with_cx,
 };
 
 /// The closed polygon of (r, z) points turned a whole turn about z, drawn in the YZ plane.
@@ -257,11 +257,24 @@ fn split_round(radius: f64) -> Result<Brep, scx_blend::InsertError> {
     Ok(done)
 }
 
+/// The pocket of [`split_round`]: the pin's `split_step_pocket`, a column of radius 1.3 about
+/// (1, 9.5) above the cone r + z = -2.5. Its wall's seam lies where the pin's `make_cylinder`
+/// puts it, on the frame's x axis (the line x = 2.3, y = 9.5), clear of both rounds' ends on
+/// the wall (row PF5205). [`cylinder`] puts it 0.6131 rad round (SolidCraft's), at (2.063,
+/// 10.248), between the second span's rail ends on the wall: there the pin refuses R0.3 too
+/// (`CalcFilletIntSideFace` fails), a case beyond the pin.
 fn split_pocket() -> Brep {
-    common(
-        &cylinder([1.0, 9.5, -30.0], [0.0, 0.0, 1.0], 1.3, 30.0),
-        &ring_above(-2.5),
-    )
+    let column = with_cx(|cx| {
+        scx_make::cylinder(
+            &frame([1.0, 9.5, -30.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(1.3),
+            mm(30.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    common(&column, &ring_above(-2.5))
 }
 
 /// Pin `rounds_either_side_of_a_pocket_across_their_edge_run_on_across_it`: a pocket cut
@@ -279,11 +292,10 @@ fn rounds_either_side_of_a_pocket_across_their_edge_run_on_across_it() {
 }
 
 /// The same pin test's R0.3 case: the two rounds end on the pocket's wall, with no overflow,
-/// so the run-on is not asked (the pin's 5674.269312593932). scx refuses the second span
-/// (`RibTrace` `Unresolved` where its rail meets the pocket's wall), a refusal this route
-/// does not answer.
+/// so the run-on is not asked (the pin's 5674.269312593932). Row PF5205: the port had the
+/// pocket's seam between the second span's rail ends on the wall, where scx and the pin both
+/// refuse; on the pin's own pocket ([`split_pocket`]) it builds.
 #[test]
-#[ignore = "scx refuses R0.3 on the second span (RibTrace Unresolved), apart from PF4577; reported to main"]
 fn rounds_either_side_of_a_pocket_end_on_its_wall_below_the_overflow() {
     let v = vol(&split_round(0.3).unwrap_or_else(|e| panic!("{e:?}")));
     assert!((v - 5674.269312593932).abs() < 1e-6, "{v}");
