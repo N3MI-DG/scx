@@ -1869,7 +1869,11 @@ fn end_on_rim(ne: &Extent2d, e: &FloorEnd) -> bool {
 /// The floors joined into chains through their ends (module docs): an end on the net
 /// side's rim is [`Open::Rim`]; any other end must meet exactly one other floor's end, or
 /// be one `node` names (row PF2415: given the certified enclosure of where the exact floor
-/// meets its line, the node it is proved to end at, [`Open::Node`]), else `None` (refused).
+/// meets its line, the node it is proved to end at, [`Open::Node`]), or be one `past`
+/// proves past a side of the field side's face (row PF5311: given that enclosure, every
+/// point of the net side over it lies past the face, [`Open::Loose`], as a crossing's end
+/// beside a square dropped by its box: the floor is clipped at the face's side, which the
+/// clip confirms), else `None` (refused).
 ///
 /// A floor whose two ends lie on one grid line ([`same_line`]) at one point is a sliver a
 /// rounding wide (a square cut between a net side's bound and a knot a rounding from it,
@@ -1879,6 +1883,7 @@ pub(super) fn chains(
     ne: &Extent2d,
     floors: &[Floor],
     mut node: impl FnMut(&Extent2d) -> Option<usize>,
+    mut past: impl FnMut(&Extent2d) -> bool,
 ) -> Option<Vec<Chain>> {
     let floors: Vec<&Floor> = floors.iter().filter(|f| !f.sliver()).collect();
     if floors.is_empty() {
@@ -1903,6 +1908,8 @@ pub(super) fn chains(
     let mut rim: Vec<bool> = ends.iter().map(|(_, _, x)| on_rim(x)).collect();
     // The node an end with no partner is proved to end at.
     let mut at_node: Vec<Option<usize>> = vec![None; ends.len()];
+    // An end with no partner proved past the field side's face (row PF5311).
+    let mut loose: Vec<bool> = vec![false; ends.len()];
     // The ends by axis and grid line, so each end asks only those near its own line: a
     // window holding every line `same_line` can call one with it, then the exact test.
     // Asking every other end made the pass quadratic in the floors (PF1503: half of a
@@ -1938,7 +1945,17 @@ pub(super) fn chains(
         match found.as_slice() {
             [j] => *partner.get_mut(i)? = Some(*j),
             [] if along_rim(a) => *rim.get_mut(i)? = true,
-            [] => *at_node.get_mut(i)? = Some(node(&a.enclosure()?)?),
+            [] => {
+                // Row PF5311 (rig 1207's corner fill along its pole row): a floor running
+                // off the face past its side, where the net beyond its line is proved apart
+                // from the face, ends there as a rim end does: open, and clipped at the side.
+                let enclosure = a.enclosure()?;
+                match node(&enclosure) {
+                    Some(n) => *at_node.get_mut(i)? = Some(n),
+                    None if past(&enclosure) => *loose.get_mut(i)? = true,
+                    None => return None,
+                }
+            }
             _ => return None,
         }
     }
@@ -1956,6 +1973,8 @@ pub(super) fn chains(
     let open_at = |i: usize| -> Option<Open> {
         if rim.get(i).copied()? {
             Some(Open::Rim)
+        } else if loose.get(i).copied()? {
+            Some(Open::Loose)
         } else {
             at_node.get(i).copied()?.map(Open::Node)
         }
@@ -2271,7 +2290,7 @@ mod tests {
     fn floors_ending_along_the_rim_chain_as_open_at_the_rim() {
         let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let floors = [floor([0.248_046_875, 0.25]), floor([0.25, 0.251_953_125])];
-        let out = chains(&ne, &floors, |_| None).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
         assert_eq!(out.len(), 1);
         let c = out.first().unwrap();
         assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
@@ -2290,13 +2309,13 @@ mod tests {
             floor([0.499_999_999_999_998_7, 0.5]),
             floor([0.5, 0.501_953_125]),
         ];
-        let out = chains(&ne, &floors, |_| None).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
         assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
         assert_eq!(c.verts.len(), 2);
-        assert!(chains(&ne, &floors[..2], |_| None).is_none());
+        assert!(chains(&ne, &floors[..2], |_| None, |_| false).is_none());
     }
 
     /// PF1503: ends meet through a grid line read a rounding apart (`same_line`), and a
@@ -2314,7 +2333,7 @@ mod tests {
                 floor([a, if k + 1 < n { b * (1.0 + 2e-16) } else { b }])
             })
             .collect();
-        let out = chains(&ne, &floors, |_| None).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
@@ -2331,24 +2350,54 @@ mod tests {
         let mut f = floor([0.0, 0.25]);
         let [_, end] = &mut f.ends;
         end.reach = 1e-9;
-        let out = chains(&ne, std::slice::from_ref(&f), |e| {
-            (e.x_min() <= 0.25 && e.x_max() >= 0.25).then_some(7)
-        })
+        let out = chains(
+            &ne,
+            std::slice::from_ref(&f),
+            |e| (e.x_min() <= 0.25 && e.x_max() >= 0.25).then_some(7),
+            |_| false,
+        )
         .unwrap();
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
         assert!(matches!(c.ends, Some([Open::Rim, Open::Node(7)])));
-        assert!(chains(&ne, std::slice::from_ref(&f), |_| None).is_none());
+        assert!(chains(&ne, std::slice::from_ref(&f), |_| None, |_| false).is_none());
         let [_, end] = &mut f.ends;
         end.reach = f64::INFINITY;
-        assert!(chains(&ne, &[f], |_| Some(7)).is_none());
+        assert!(chains(&ne, &[f], |_| Some(7), |_| false).is_none());
     }
 
     /// An end inside the side that meets no other floor is still refused.
     #[test]
     fn a_loose_end_inside_the_side_is_refused() {
         let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
-        assert!(chains(&ne, &[floor([0.248_046_875, 0.25])], |_| None).is_none());
+        assert!(chains(&ne, &[floor([0.248_046_875, 0.25])], |_| None, |_| false).is_none());
+    }
+
+    /// Row PF5311: an end inside the side that meets no other floor and no node, whose
+    /// enclosure the caller proves past the field side's face, is open there
+    /// ([`Open::Loose`]: the output clips the floor at the face's side and refuses it if
+    /// its end is not outside); without a known reach it is still refused.
+    #[test]
+    fn a_lone_end_proved_past_the_face_is_open_there() {
+        let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let mut f = floor([0.0, 0.25]);
+        let [_, end] = &mut f.ends;
+        end.reach = 1e-9;
+        let past = |e: &Extent2d| e.x_min() >= 0.25 - 1e-6 && e.x_max() <= 0.25 + 1e-6;
+        let out = chains(&ne, std::slice::from_ref(&f), |_| None, past).unwrap();
+        let [c] = &out[..] else {
+            panic!("{}", out.len())
+        };
+        assert!(matches!(c.ends, Some([Open::Rim, Open::Loose])));
+        // A node proved there is the end's, before the face's side.
+        let out = chains(&ne, std::slice::from_ref(&f), |_| Some(3), past).unwrap();
+        assert!(matches!(
+            out.first().map(|c| c.ends),
+            Some(Some([Open::Rim, Open::Node(3)]))
+        ));
+        let [_, end] = &mut f.ends;
+        end.reach = f64::INFINITY;
+        assert!(chains(&ne, &[f], |_| None, |_| true).is_none());
     }
 }

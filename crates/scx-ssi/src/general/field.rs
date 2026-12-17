@@ -5485,7 +5485,12 @@ pub(super) fn traced(
     let mut tangent = if floors.is_empty() {
         Some(Vec::new())
     } else {
-        valley::chains(ne, &floors, |e| node_join(e, &abouts, &chains, base))
+        valley::chains(
+            ne,
+            &floors,
+            |e| node_join(e, &abouts, &chains, base),
+            |e| out.apart_over(*e).is_some(),
+        )
     };
     // Floors refused: a fork on a knot line (row PF2444) is tried on them, else the refusal
     // stands.
@@ -5494,9 +5499,12 @@ pub(super) fn traced(
         && let Some(knot) = knot_fork(ns, &form, ne, &mut floors, &mut chains, base + abouts.len())
     {
         knot_id = Some(knot.id);
-        tangent = valley::chains(ne, &floors, |e| {
-            node_join(e, &abouts, &chains, base).or_else(|| knot.at(e))
-        });
+        tangent = valley::chains(
+            ne,
+            &floors,
+            |e| node_join(e, &abouts, &chains, base).or_else(|| knot.at(e)),
+            |e| out.apart_over(*e).is_some(),
+        );
     }
     let tangent = tangent.ok_or_else(|| {
         let at = floors
