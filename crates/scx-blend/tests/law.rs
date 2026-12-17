@@ -2421,12 +2421,14 @@ fn a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side() {
 /// constant rounds the app test asks first are these:
 ///
 /// - the plate against its wall (top narrowing from 20 to 2 along 40, both ends square):
-///   r 1 fits and takes off `40 (1 - pi / 4)` (the faces go on past both ends); r 3 runs
-///   under the wall's foot at the narrow end (x past 340 / 9) and is cut off by the wall carried
-///   on down through the top (the into-wall rule, rows `PF5313` and `PF5378`; the app test and
-///   the pin refuse it as too large): at `x` the section is the corner's 3 x 3 square less the
-///   ball's quarter disc, as far as `m = min(3, 20 - 0.45 x)` from the front, `3 m - (F(3) -
-///   F(3 - m))` with `F(t) = (t sqrt(9 - t^2) + 9 asin(t / 3)) / 2`, integrated along `x`;
+///   r 1 fits and takes off `40 (1 - pi / 4)` (the faces go on past both ends); r 3 does not
+///   fit at the narrow end, where it runs under the wall's foot `y = 20 - 0.45 x`: it is cut
+///   off by the wall carried on down (the into-wall rule, rows `PF5313`, `PF5377` and `PF5378`; SolidCraft's test
+///   expected it refused as too large). The section `{0 <= y <= 3, 12 <= z <= 15}` outside
+///   the circle about `(3, 12)` is whole up to `x0 = 17 / 0.45`, then clipped to `y < w(x)`:
+///   `x0 9 (1 - pi / 4) + (1 / 0.45) int_2^3 A(s) ds`, `A(s)` the section's area below `y = s`,
+///   integrated by parts with `u = 3 - y`: `int_0^2 h + int_0^1 (3 - sqrt(9 - u^2)) u du`,
+///   `h = 3 - sqrt(9 - u^2)`;
 /// - the free-standing wedge's r 16 runs over the top's far edge and the front's bottom edge
 ///   (cliffs) and is cut from the wedge: at `x` the section is the `w x 15` rectangle,
 ///   `w = 20 (1 - x / 40)`, less the part of the 16 x 16 square at the edge outside the
@@ -2451,20 +2453,12 @@ fn taper_follows_the_room_along_the_edge() {
         .body;
     let at = Point3::new(20.0, 0.0, 15.0);
     let e = edge_at(&ledge, at);
-    let section = |x: f64| {
-        let m = (20.0 - 0.45 * x).clamp(0.0, 3.0);
-        let big_f = |t: f64| 0.5 * (t * (9.0 - t * t).max(0.0).sqrt() + 9.0 * fmath::asin(t / 3.0));
-        3.0 * m - (big_f(3.0) - big_f(3.0 - m))
-    };
-    let n = 200_000;
-    let removed3: f64 = (0..n)
-        .map(|i| section(40.0 * (f64::from(i) + 0.5) / f64::from(n)))
-        .sum::<f64>()
-        * 40.0
-        / f64::from(n);
+    let big = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * fmath::asin(u / 3.0));
+    let lower = 6.0 - (big(3.0) - big(1.0)) + 1.5 - (27.0 - 8.0 * 8.0_f64.sqrt()) / 3.0;
+    let cut_off = 17.0 / 0.45 * 9.0 * CIRCLE + lower / 0.45;
     let got = run(&ledge, &[edge_ask(e, Size::Radius(mm(3.0)))]).unwrap();
     let out = solid(got.done.body);
-    removes(&ledge, &out, removed3);
+    removes(&ledge, &out, cut_off);
     let got = run(&ledge, &[edge_ask(e, Size::Radius(mm(1.0)))]).unwrap();
     let out = solid(got.done.body);
     removes(&ledge, &out, 40.0 * CIRCLE);

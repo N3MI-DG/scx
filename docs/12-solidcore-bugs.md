@@ -4580,3 +4580,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds every case Full clean at the truth within 1e-9 relative (`round_into_wall::plan` reads open runs and a pocket's sides by the face's loops' sense).
 - Row: `PF5378` (beyond the pin, the row's own cases).
 - Evidence: scx-blend `tests/rim_blend_tangent_wall.rs`; the peer's pin probe (SolidCraft peer, 12-17).
+
+### `rim-blend-under-a-wall-off-the-rim-refused`
+
+**solidcore refuses a chamfer or round of a hole's rim whose band runs under the foot of a wall standing just off the rim (a step's side, a pocket's side, a boss); scx builds the blend cut off by the wall carried on down into the plate.**
+
+- Input: SolidCraft's `box_tangent_circle` shape (row `PF5377`): the plate (0, 0, -10)-(40, 30, 0), a wall whose foot is the line y = 20 (a step (0, 20, 0)-(40, 30, 10), the side of a pocket (2, 2, 0)-(38, 20, 10) cut in a block (0, 0, 0)-(40, 30, 10), or a boss (10, 20, 0)-(30, 26, 10)), a hole of radius 5 about (20, 14), 5 deep; an equal chamfer of 3 or a round of 3 on the hole's top rim (1 mm off the foot).
+- Truth: the blend's section about the hole's axis outside the wall's plane y = 20 carried down (the rule of PF5313, the pin's own `blend_into_walls` for a boss's foot): chamfer `54 pi - 2 I`, `I = F(8) acos(3/4) - 6 [4 s - (r s / 2 + 18 ln(r + s)) / 3]_6^8`, `F = 4 r^2 - r^3 / 3`, `s = sqrt(r^2 - 36)`: 158.361129034; round 66.5631964 (the section integral). Step 11 faces, pocket and boss 14.
+- solidcore: refuses the chamfer as too large (largest 1.004, the peer's report on the row); its `blend_into_walls` plans only loops of feet alone (the step's foot is open; the pocket's sides hold the face).
+- scx (before PF5377): built the chamfer through the wall's foot, taking the whole ring (169.646003, Pappus) and leaving the wall's foot hanging over the chamfer (step 12 faces, pocket and boss 15); refused the round of 3 at the step and the pocket (fits 0.99). Now every case builds Full clean at the truth to 1e-7.
+- Row: none for the pin's refusal (scx right); scx's own wrong body was PF5377.
+- Evidence: scx-blend `tests/rim_blend_by_a_wall.rs`; the closed form above.
