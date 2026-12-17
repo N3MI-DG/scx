@@ -1940,6 +1940,31 @@ fn over_knot(
     Ok((joined.raw(need) <= 1.0).then_some(joined))
 }
 
+/// How many equal parameter segments the Sample arm's bisection ([`sampled::bisected`]) starts
+/// a NURBS `curve` over `[lo, hi]` from (PF5279): its tangent's turn there, bounded by the
+/// fans ([`Fans`]) of the Bezier spans it crosses, in quarter turns ([`QUARTER_TURN`]),
+/// rounded up; 1 where that is a quarter turn or less, or where a span's fan is unbounded
+/// (the pin's start then, as before). The pin's bisection keeps each segment to a quarter turn
+/// by the turn between its two half chords, which reads none where the segment spans whole
+/// turns: a helix 16 turns long has its quarter points and middle on the ruling through its
+/// ends, so its one chord, along the axis, is kept (SolidCraft's M3 thread, its edge four
+/// chords along the hole). The pin's bodies cut a helix at each turn's seam; scx's do not.
+/// Segments that each turn about a quarter at most cannot so line up.
+fn quarter_turns(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> u32 {
+    let turn: f64 = Fans::of(curve)
+        .spans
+        .iter()
+        .filter(|&&(a, b, _)| b > lo && a < hi)
+        .map(|s| s.2)
+        .sum();
+    let n = (turn / QUARTER_TURN).ceil();
+    if n.is_finite() && n > 1.0 {
+        n.min((SAMPLED_SEGMENTS - 1) as f64) as u32
+    } else {
+        1
+    }
+}
+
 /// The sampled arm of the edge chord's bound site (`BoundSite::SampledEdgeChord`, rows PF3519,
 /// PF3773 and PF4335).
 mod sampled {
@@ -2043,6 +2068,13 @@ mod sampled {
                 0 | 1 => 1,
                 2 => 2,
                 _ => 4,
+            };
+            // The pin's quarter-turn rule from the start (PF5279): a NURBS curve turning
+            // through more starts from as many equal segments as its spans' fans give it
+            // quarter turns ([`super::quarter_turns`]).
+            let initial = match curve {
+                Curve::Nurbs(n) => initial.max(super::quarter_turns(n, lo, hi)),
+                _ => initial,
             };
             let longest = need.sampled_len();
             // Segments are halved in the pin's parameter: a conic's rational one (each piece
@@ -3312,6 +3344,76 @@ mod tests {
         };
         let s = run(&curve, 0.0, 2.5, &proved).unwrap();
         assert_eq!((s.segments(), s.owed()), (1, None));
+    }
+
+    /// A helix of `turns` turns of radius `r` rising `pitch` a turn about the z axis, as one
+    /// NURBS curve of rational quadratic quarter arcs (each arc's middle control point at the
+    /// height between its ends), its parameter one a quarter.
+    fn helix(r: f64, pitch: f64, turns: usize) -> Curve {
+        let quarters = 4 * turns;
+        let mut k = vec![0.0; 3];
+        for i in 1..quarters {
+            k.extend([i as f64; 2]);
+        }
+        k.extend([quarters as f64; 3]);
+        let (mut p, mut w) = (Vec::new(), Vec::new());
+        for i in 0..quarters {
+            let (x, y) = [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)][i % 4];
+            let z = pitch * i as f64 / 4.0;
+            p.push([x, y, z]);
+            p.push([x - y, x + y, z + pitch / 8.0]);
+            w.extend([1.0, R2]);
+        }
+        p.push([r, 0.0, pitch * turns as f64]);
+        w.push(1.0);
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(2, k).unwrap(), p, Some(w)).unwrap(),
+        ))
+    }
+
+    /// PF5279 (SolidCraft's countersunk M3 hole with a modelled thread): an edge along a helix of
+    /// a whole number of turns times four is sampled within the chord on the Sample arm. The
+    /// pin's bisection reads the sag and the turn at a segment's quarter points and middle,
+    /// which on such a helix all lie on the ruling through its ends: it kept the thread's
+    /// 16-turn edge (r 1.5, pitch 0.5) as four chords along the axis, 3 mm off the curve at a
+    /// chord of 0.41 (the check plan's, SolidCraft's plate 34 x 20 x 12), and its faces no
+    /// longer meshed. Started at a quarter turn a segment, every point of the curve (read at
+    /// 64 a turn) lies within the chord of the polyline, each segment turns at most a quarter
+    /// about the axis, and the measured sag is within the chord. A helix of 3 turns, which the
+    /// pin's start already sampled, stays within it too.
+    #[test]
+    fn a_sampled_helix_of_whole_turns_is_held_to_the_chord() {
+        let (r, pitch, chord) = (1.5, 0.5, 0.41);
+        for turns in [16, 4, 3] {
+            let curve = helix(r, pitch, turns);
+            let hi = (4 * turns) as f64;
+            let s = run(&curve, 0.0, hi, &sampled_need(chord, 2)).unwrap();
+            assert!(s.chord().mm() <= chord, "{turns} turns: {:?}", s.chord());
+            let poly = polyline(&curve, 0.0, hi, &s);
+            for w in poly.windows(2) {
+                let turn = atan2(
+                    w[0].x * w[1].y - w[0].y * w[1].x,
+                    w[0].x * w[1].x + w[0].y * w[1].y,
+                );
+                assert!(
+                    turn.abs() <= HALF_PI * (1.0 + 1e-9),
+                    "{turns} turns: a segment turns {turn}"
+                );
+            }
+            let reads = 64 * turns;
+            let far = (0..=reads)
+                .map(|i| {
+                    let q = curve.point(hi * i as f64 / reads as f64);
+                    poly.windows(2)
+                        .map(|w| crate::cap::to_segment(q, w[0], w[1]))
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(0.0, f64::max);
+            assert!(
+                far <= chord,
+                "{turns} turns: a point of the curve {far} from the polyline"
+            );
+        }
     }
 
     /// The pin's `curve_points` test (`solidcore-tess` `curve.rs`), on the Sample arm: a
