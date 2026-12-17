@@ -608,7 +608,6 @@ fn issue_31839_sphere_nearly_tangent_to_cone_base_circle_step_nurb() {
 /// through the other's hole and they touch along two circles, sharing no volume. The
 /// intersection is nothing, in both orders, at scales 0.01, 1 and 1000 and four poses.
 #[test]
-#[ignore = "PF5216: A's seam meridian is the contact circle C_1; the imprint leaves the inner equator uncut across it (pcurve Winds)"]
 fn issue_32155_linked_tori_touching_along_two_circles_intersect_empty() {
     let mut wrong = Vec::new();
     for s in [0.01, 1.0, 1000.0] {

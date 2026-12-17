@@ -135756,3 +135756,30 @@ A line edge along a NURBS face's straight side, at the side's pole, left `Undeci
 - Pin functions: none ported. This is a routing decision local to scx. The pin has no meeting-ends test, and its end capping is the insert's.
 - Tests: scx-blend `full_round_on_floor` has three tests: U and A at 10 for both sections; continuity at 9.999 and `10 ± 1e-6`; and past the full round, a named size that builds. The free block's full round was already covered by `full_round_past`.
 - sampled: none. retries: none. slow-downs: one extra rail-point comparison per pair of run-out ends not proved apart. Not measured: the comparison costs nothing next to the blend.
+
+## PF5245 as built (12-17, area-tori-touch-2)
+
+- Case: SolidCraft #32155 in the test's own frames (scx-boolean `sc_d8_cases`
+  `issue_32155_linked_tori_touching_along_two_circles_intersect_empty`, un-ignored; pin: nothing). Torus
+  A's seam meridian is the contact circle `C_1`; stage 2 reads that seam lying on B's face whole, and the
+  other contact circle `C_2` (A's inner equator) crosses it at the branch point `o_A + r_B x`. Nothing cut
+  either there: the seam crosses no surface (stage 3 made no point), the closed section ends nowhere open
+  (`edge_end` made none), and `branches` skipped a branch point on a face's rim. `C_2` stayed one closed
+  loop round A's face across its seam: pcurve `Winds`, `Defect(Loops)`, in all 24 runs.
+- Built: `faceface::branches` makes a branch point on a boundary edge that stage 2 read lying on the
+  other face (a span of it there) a merged point on that edge (its certified foot, `rim_edges`) and on the
+  other face (its rim edges there, else inside it), and the next pass's seed, as an open end's point
+  (`edge_end`) is. One rule for every section crossing an edge that lies whole on the other face: the
+  seeded pass cuts the lying piece (`lying`, through `Index::along`), the section (through `near`) and the
+  operand edge (imprint `split`, through `On::Edge`) at the one point. A branch point on a rim edge not
+  lying there is left to stage 3 / `edge_end`, as before.
+- Pin route: the pin relates the seam's and the section's definitions of the one proto vertex and
+  combines their images into one vertex (`TopologyIntersector::combine_images_of_one_vertex`, p2.rs);
+  scx has no proto vertices, so the point is made once, on every entity it lies on, before the imprint
+  (the merged-points design, `points::merge`). Ledger note added for the key.
+- `imprint/doubled.rs` (handoff note): it skips tangent sections, so `C_1` (tangent) never reaches
+  `chain()`; the first-match pick (two arcs of one circle share both ends) does not bite here. Filed for a
+  row.
+- sampled: none. retries: none. slow-downs: one rim-edge foot per branch point per face (it was read
+  before too, to skip the point); a second stage-4 pass only where such a point is made (the seeded pass,
+  as for `edge_end`), here the #32155 cases alone.

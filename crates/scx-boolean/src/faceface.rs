@@ -6692,17 +6692,26 @@ fn pairs<'o>(
             continue;
         }
         let mut near = ix.through(fa, fb);
-        branches(
+        let on_lying = branches(
             ops,
             &ix,
             &of,
-            (&found_here.curves, &found_here.branches),
+            (&found_here.curves, &found_here.branches, &found.spans),
             (reach, worst),
             (&found.points, added),
             &mut near,
             budget,
             stop,
         )?;
+        // A branch point on an edge lying on the other face (PF5245): a merged point from
+        // here on, for this pair's curves, and the next pass's seed, as an open end's is.
+        for end in on_lying {
+            let i = found.points.len() + added.len();
+            ix.add(i, &end.point);
+            near.push(i);
+            added.push(end.point.clone());
+            made.push(end);
+        }
         // A weld's circle is cut at a pole of its faces only within the resolution's zone over
         // `sqrt 2` ([`weld_seams`], as `weld`'s `passes_pole` builds it); a circle passing
         // farther off has its pole points read as before PF3997.
@@ -7587,18 +7596,31 @@ fn pole_edge_along(
 /// it the sections cut each lobe at the node like any other. One on a face's boundary is a
 /// stage-3 point already (an edge touching the other face there) or is made where a section
 /// ends open there ([`edge_end`], PF2981); one outside a face ends no kept piece.
+///
+/// One on a boundary edge that stage 2 read lying on the other face (a span of it there) is
+/// neither: the edge crosses no surface there, so stage 3 made no point, and a closed section
+/// through it ends nowhere open. The section crosses the edge there all the same, so both are
+/// cut there: the point is returned, on that edge at its certified foot ([`rim_edges`]) and on
+/// the other face (its rim edges there, else inside it), for the caller to make a merged
+/// point and the next pass's seed, as an open end's point is (row PF5245, SolidCraft #32155:
+/// a torus whose seam meridian is one contact circle of a linked torus touching it along two,
+/// the other contact circle, its inner equator, crossing the seam at the branch point; left
+/// uncut, that circle closed round the torus's face across its seam, which no loop can
+/// bound). The pin relates the seam's and the section's definitions of the one proto vertex
+/// there and combines their images into one vertex (`combine_images_of_one_vertex`).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn branches(
     ops: Operands<'_>,
     ix: &Index,
     of: &[Of<'_>; 2],
-    (curves, points): (&[(IntersectionCurve, bool)], &[Point3]),
+    (curves, points, spans): (&[(IntersectionCurve, bool)], &[Point3], &[Span]),
     (reach, acc): (f64, Option<Accuracy>),
     (found, added): (&[Point], &mut Vec<Point>),
     near: &mut Vec<usize>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), BooleanError> {
+) -> Result<Vec<EdgeEnd>, BooleanError> {
+    let mut on_lying = Vec::new();
     'points: for &p in points {
         let ends = |(c, _): &(IntersectionCurve, bool)| {
             [c.span.min(), c.span.max()]
@@ -7621,14 +7643,33 @@ fn branches(
         // through the rim, whose sections then ran past it; left, it is made where a section
         // ends open on the rim ([`edge_end`]), on the rims of both faces and a seed of the
         // next pass, so every pair through them is cut there.
-        for o in of {
-            if !rim_edges(ops, ix, *o, p, acc, budget, stop)?.0.is_empty() {
+        let mut rims: [Vec<On>; 2] = Default::default();
+        let mut owed: Vec<(Side, EdgeId)> = Vec::new();
+        let mut gap = 0.0_f64;
+        for ((o, other), slot) in of.iter().zip(of.iter().rev()).zip(&mut rims) {
+            let (on, by, feet) = rim_edges(ops, ix, *o, p, acc, budget, stop)?;
+            if on.is_empty() {
+                continue;
+            }
+            let lies = on.iter().any(|x| {
+                matches!(*x, On::Edge { edge, .. } if spans.iter().any(|s| {
+                    s.side == o.side && s.edge == edge && s.face == other.face.id()
+                }))
+            });
+            if !lies {
                 continue 'points;
             }
+            gap = gap.max(by);
+            owed.extend(feet.into_iter().map(|e| (o.side, e)));
+            *slot = on;
         }
+        let rimmed = rims.iter().any(|r| !r.is_empty());
         let mut on: [Vec<On>; 2] = Default::default();
-        let mut gap = 0.0_f64;
-        for (o, slot) in of.iter().zip(&mut on) {
+        for ((o, rim), slot) in of.iter().zip(rims).zip(&mut on) {
+            if !rim.is_empty() {
+                *slot = rim;
+                continue;
+            }
             let foot = face_foot(o.face, o.side, p, budget, stop)?;
             if foot.side != Some(UvSide::Inside) {
                 break;
@@ -7642,8 +7683,7 @@ fn branches(
         if on.iter().any(Vec::is_empty) {
             continue;
         }
-        near.push(found.len() + added.len());
-        added.push(Point {
+        let point = Point {
             at: p,
             anchor: None,
             gap,
@@ -7651,9 +7691,23 @@ fn branches(
             tangent: false,
             banded: false,
             crossed: 0.0,
-        });
+        };
+        if rimmed {
+            ix.feet
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(owed);
+            on_lying.push(EdgeEnd {
+                point,
+                spans: Vec::new(),
+                faces: (*of).map(|o| o.face.id()),
+            });
+            continue;
+        }
+        near.push(found.len() + added.len());
+        added.push(point);
     }
-    Ok(())
+    Ok(on_lying)
 }
 
 /// What a curve called closed is when its ends are one place within the bar it was traced to.
