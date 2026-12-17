@@ -122,6 +122,7 @@ mod g2_corner_insert;
 mod g2_corner_truth;
 mod g2_hook;
 mod g2_turn_mitre;
+mod gable_rim_turn;
 mod geom;
 mod grazing;
 mod groove_overflow;

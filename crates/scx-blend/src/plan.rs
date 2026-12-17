@@ -4202,8 +4202,10 @@ fn wedge_chain(
 /// #13911). The rounds are mitred on their crossing, even where the side faces are tangent at
 /// the vertex itself (a ruled loft's side edge at its circular rim).
 ///
-/// With two or more other edges a face stands between the side faces, or none is shared: the
-/// shared section ends on a cliff ([`JoinKind::Cliff`]), which the pin builds by its overflow.
+/// Other edges smooth along their length are passed, as the pin passes them (row `PF5210`): one
+/// sharp edge among them is the side edge. With two or more sharp other edges a face stands
+/// between the side faces, or none is shared: the shared section ends on a cliff
+/// ([`JoinKind::Cliff`]), which the pin builds by its overflow.
 ///
 /// `pair` is the two blended edges with their asks (`None` where one has none: they turn).
 ///
@@ -4223,8 +4225,29 @@ fn side_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SideAt, PlanError> {
-    let &[o] = others else {
-        return Ok(SideAt::Smooth);
+    // the pin's `side_edges_tangent` passes every other edge tangent along its length (a
+    // seam of the support both rounds run along, or the smooth edge between two pieces of
+    // it: row PF5210, an elliptic post's side split where its rim crosses a gable's ridge);
+    // only a sharp one parts the rounds' balls, so one sharp edge among smooth ones is the
+    // side edge, as where it stands alone
+    let o = match others {
+        [o] => *o,
+        [_, _, ..] => {
+            let mut sharp = None;
+            for &o in others {
+                if character(body, o, size, budget, stop)? == Character::Smooth {
+                    continue;
+                }
+                if sharp.replace(o).is_some() {
+                    return Ok(SideAt::Smooth);
+                }
+            }
+            match sharp {
+                Some(o) => o,
+                None => return Ok(SideAt::Smooth),
+            }
+        }
+        [] => return Ok(SideAt::Smooth),
     };
     // the side edge read along its whole length, as `joins_across` and the Cliff test read
     // it, with the rounds' reach at `v` (a pair without both asks reads it as before): at `v`
