@@ -7,8 +7,8 @@
 //! at z = 10 - 2 sin t. Each slice takes the part of its disc with x, y >= 2: the disc less its
 //! two segments past x = 2 and y = 2 (each r^2 acos(h / r) - h sqrt(r^2 - h^2), h = c - 2), plus
 //! their overlap past the corner where the corner (2, 2) lies inside the disc:
-//! F(w) - F(h_x) - h_y (w - h_x), w = sqrt(r^2 - h_y^2), F(u) = (u sqrt(r^2 - u^2) +
-//! r^2 asin(u / r)) / 2. With the hole at (6.5, 6.5) its offset reaches past the block's inset
+//! `F(w) - F(h_x) - h_y (w - h_x)`, `w = sqrt(r^2 - h_y^2)`, `F(u) = (u sqrt(r^2 - u^2) +
+//! r^2 asin(u / r)) / 2`. With the hole at (6.5, 6.5) its offset reaches past the block's inset
 //! corner (r 7 > 4.5 sqrt 2): the pin's merge closed the lens between the corner's two inset
 //! walls and the hole's offset beyond it as a lump of its own (3.47 more, two solids). At
 //! (6.5, 15) only x = 2 is reached and the overlap is empty. The issue's figure: the body less
@@ -112,11 +112,9 @@ fn removed(cx: f64, cy: f64, r: f64) -> f64 {
 fn a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner() {
     for (cx, cy) in [(6.5, 6.5), (6.5, 15.0)] {
         let what = format!("({cx}, {cy})");
-        let blk = with_cx(|cx| {
-            scx_make::block(&Frame::WORLD, [40.0, 30.0, 20.0].map(mm), cx)
-        })
-        .unwrap()
-        .body;
+        let blk = with_cx(|cx| scx_make::block(&Frame::WORLD, [40.0, 30.0, 20.0].map(mm), cx))
+            .unwrap()
+            .body;
         let hole = with_cx(|c| {
             scx_make::cylinder(
                 &Frame::new(Point3::new(cx, cy, 10.0), Vec3::Z, Vec3::X).unwrap(),
@@ -142,14 +140,21 @@ fn a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner() {
         let want = 36.0 * 26.0 * 16.0 - 8.0 * removed(cx, cy, 7.0) - below;
         if cx == cy {
             let body = 24_000.0 - PI * 25.0 * 10.0;
-            assert!((body - want - 9_391.829_824_066).abs() < 1e-6, "{}", body - want);
+            assert!(
+                (body - want - 9_391.829_824_066).abs() < 1e-6,
+                "{}",
+                body - want
+            );
         }
         let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-2.0))).collect();
         let done = with_cx(|c| offset_faces(&b, &asks, Join::Round, c))
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .body;
         let got = vol(&done);
-        assert!((got - want).abs() <= 1e-9 * want, "{what}: V {got} vs {want}");
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{what}: V {got} vs {want}"
+        );
         assert_eq!(done.lumps().count(), 1, "{what}");
         let found = with_cx(|c| scx_check::check(&done, c, Scope::Full)).unwrap();
         assert!(found.is_clean(), "{what}: {found:?}");
