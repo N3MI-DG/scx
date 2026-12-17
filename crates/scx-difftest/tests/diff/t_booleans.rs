@@ -61,7 +61,7 @@ use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 
 #[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
@@ -797,6 +797,80 @@ fn scx_run(c: &Call) -> Land {
             })
         }
         Err(l) => l,
+    }
+}
+
+/// Row PF5119: pin_tests calls that built under Defer and were refused under
+/// `Proofs::Sample` (SolidCraft's default call), each with the pin's volume. CI runs the
+/// progress tests under Prove and Defer only, so these are run under Sample here.
+const SAMPLE_BUILDS: &[(&str, f64, &str)] = &[
+    // B: a pcurve span seen within the aim but twice that past it is proved, not raised
+    // (fit_pcurve's sampled arm); the #17595 imported corner joined
+    ("pt-2eec13b2d4d623ab", 799.132_093_158_151_3, "B"),
+    ("pt-b41d25ac9a4930bc", 799.132_093_159_993_2, "B"),
+    // A: a notch's wall 8.9e-6 beside a torus's seam meridian (pin #19261, d = 1e-6, both
+    // sides): the branch along the seam keeps the march's spans (`runs_along_seam`); the
+    // closed form is 12.7896771169
+    ("pt-5edef9bf415905eb", 12.789_677_116_915_492, "A"),
+    ("pt-e761295312c5a9d7", 12.789_677_116_915_492, "A"),
+];
+
+/// [`SAMPLE_BUILDS`]' calls under `Proofs::Sample`: each builds one body, clean or warned
+/// by SolidCraft's check, its volume the pin's within `1e-8` of it.
+#[test]
+fn pin_tests_refused_under_sample_build() {
+    let mut paths = Vec::new();
+    walk(&crate::pin_cases::pin_tests().join("booleans"), &mut paths);
+    paths.sort();
+    let cs = calls_in(paths, |n| SAMPLE_BUILDS.iter().any(|(k, ..)| *k == n));
+    assert_eq!(cs.len(), SAMPLE_BUILDS.len(), "a named case is missing");
+    let fails: Vec<String> = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn_scoped(s, || {
+                crate::proofs::under(Proofs::Sample, || {
+                    cs.iter().filter_map(sample_fails).collect()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// Why `c` fails [`pin_tests_refused_under_sample_build`], or `None`.
+fn sample_fails(c: &Call) -> Option<String> {
+    let (_, want, cause) = SAMPLE_BUILDS.iter().find(|(k, ..)| c.key.contains(k))?;
+    let Ok(srcs) = &c.operands else {
+        return Some(format!("{}: no operands", c.key));
+    };
+    let doc = Document::default();
+    let bodies = match srcs
+        .iter()
+        .map(|s| scx_build(s, &doc))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(b) => b,
+        Err(l) => return Some(format!("{} ({cause}): operand {}", c.key, l.why())),
+    };
+    let settings = crate::proofs::settings(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = match rig(&c.op, &kind_params(c.kind), &bodies, &mut cx) {
+        Ok(d) => d.body,
+        Err(l) => return Some(format!("{} ({cause}): {} {}", c.key, l.category(), l.why())),
+    };
+    if let scx_rig::check::Verdict::Fails(kinds) = super::checks::checked(&body, &doc) {
+        return Some(format!("{} ({cause}): fails the check {kinds:?}", c.key));
+    }
+    match scx_volume(&body) {
+        Ok(v) if rel(v, *want) <= 1e-8 => None,
+        v => Some(format!(
+            "{} ({cause}): volume {v:?}, the pin's {want}",
+            c.key
+        )),
     }
 }
 
