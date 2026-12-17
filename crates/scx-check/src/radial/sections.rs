@@ -719,9 +719,100 @@ pub(super) fn section(
 /// from it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Axis {
-    o: Point3,
-    a: Vec3,
-    rho: f64,
+    pub(super) o: Point3,
+    pub(super) a: Vec3,
+    pub(super) rho: f64,
+}
+
+impl Axis {
+    /// The axis of the circle `c`, read at its point `p`; `None` for a point on the axis.
+    pub(super) fn of_circle(c: &scx_curve::Circle, p: Point3) -> Option<(Self, Vec3)> {
+        let (o, a) = (c.frame().origin(), c.frame().z().as_vec());
+        let w = p - o;
+        let radial = w - a * a.dot(w);
+        let rho = radial.length();
+        let e1 = radial.normalized()?.as_vec();
+        Some((Self { o, a, rho }, e1))
+    }
+}
+
+/// How a surface of revolution stands off one turned about a circle edge's [`Axis`]
+/// ([`revolved_off`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stand {
+    /// The sine of the angle between the surface's axis and the edge's (`0` for a sphere,
+    /// turned about every line through its centre; a plane's normal for a plane).
+    pub(super) lean: f64,
+    /// How far the surface stands from the one turned about the edge's axis near the circle:
+    /// its axis's offset at its origin and its lean over the reach read.
+    pub(super) off: f64,
+    /// The largest coordinate of its definition, out to the circle.
+    pub(super) scale: f64,
+}
+
+/// How far `surface`, turned about its own axis (a plane square to the edge's axis, a
+/// cylinder, cone, sphere or torus whose axis leans off the edge's by at most
+/// [`AXIS_LEAN`]), stands from the one turned about the circle edge's `axis` near the circle
+/// through `p`. `None` for any other surface or a larger lean.
+pub(super) fn revolved_off(surface: &Surface, p: Point3, axis: Axis) -> Option<Stand> {
+    let Axis { o, a, rho } = axis;
+    // How far the surface turned about its own axis (through `os` along the unit `z`) stands
+    // off the one turned about the edge's, within `reach` of `os`: their lean over the reach,
+    // and the axes' offset at `os` (none for a plane, turned about every line along its
+    // normal).
+    let lean = |z: Vec3| -> Option<f64> {
+        let lean = z.cross(a).length();
+        (lean <= AXIS_LEAN).then_some(lean)
+    };
+    // The reach over which the surface is read: from its origin out to the circle and round
+    // it, at most the origin's distance from `p` and the circle's diameter.
+    let reach = |os: Point3| os.distance(p) + 2.0 * rho;
+    let offset = |os: Point3| (os - o).cross(a).length();
+    let (lean, off, scale) = match surface {
+        Surface::Plane(plane) => {
+            let frame = plane.frame();
+            let os = frame.origin();
+            let l = lean(frame.z().as_vec())?;
+            (l, l * reach(os), max_dimension(os))
+        }
+        Surface::Cylinder(cyl) => {
+            let frame = cyl.frame();
+            let os = frame.origin();
+            let r = cyl.radius().mm().abs();
+            let l = lean(frame.z().as_vec())?;
+            (l, offset(os) + l * (reach(os) + r), max_dimension(os) + r)
+        }
+        Surface::Cone(cone) => {
+            let frame = cone.frame();
+            let os = frame.origin();
+            let r = cone.radius().mm().abs();
+            let apex = cone.pole().point;
+            let l = lean(frame.z().as_vec())?;
+            (
+                l,
+                offset(os) + l * (reach(os).max(reach(apex)) + r),
+                max_dimension(os).max(max_dimension(apex)) + r,
+            )
+        }
+        Surface::Sphere(ball) => {
+            let os = ball.frame().origin();
+            let r = ball.radius().mm().abs();
+            (0.0, offset(os), max_dimension(os) + r)
+        }
+        Surface::Torus(ring) => {
+            let frame = ring.frame();
+            let os = frame.origin();
+            let (big, r) = (ring.major().mm().abs(), ring.minor().mm().abs());
+            let l = lean(frame.z().as_vec())?;
+            (
+                l,
+                offset(os) + l * (reach(os) + big + r),
+                max_dimension(os) + big + r,
+            )
+        }
+        _ => return None,
+    };
+    off.is_finite().then_some(Stand { lean, off, scale })
 }
 
 /// The section of `surface` by the plane through the circle edge's point `p` and its axis
@@ -731,8 +822,8 @@ pub(super) struct Axis {
 /// line or a circle, as a line edge's plane and cylinder sections are (so the tie is read as
 /// theirs is). The surface's own axis may lean off the edge's by [`AXIS_LEAN`] and stand off
 /// it; how far that moves the surface off the one revolved about the edge's axis, near the
-/// circle, is [`Cut::off`]. `None` for any other surface, or a leaving direction that does
-/// not lie along the section.
+/// circle, is [`Cut::off`] ([`revolved_off`]). `None` for any other surface, or a leaving
+/// direction that does not lie along the section.
 pub(super) fn revolved_section(
     surface: &Surface,
     p: Point3,
@@ -741,21 +832,8 @@ pub(super) fn revolved_section(
     leave: Vec3,
 ) -> Option<Cut> {
     let side = side_of(leave, e1, e2)?;
-    let Axis { o, a, rho } = axis;
-    // How far the surface turned about its own axis (through `os` along the unit `z`) stands
-    // off the one turned about the edge's, within `reach` of `os`: their lean over the reach,
-    // and the axes' offset at `os` (none for a plane, turned about every line along its
-    // normal).
-    let lean = |z: Vec3, reach: f64| -> Option<f64> {
-        let lean = z.cross(a).length();
-        (lean <= AXIS_LEAN).then_some(lean * reach)
-    };
-    let off = |os: Point3, z: Vec3, reach: f64| -> Option<f64> {
-        Some((os - o).cross(a).length() + lean(z, reach)?)
-    };
-    // The reach over which the surface is read: from its origin out to the circle and round
-    // it, at most the origin's distance from `p` and the circle's diameter.
-    let reach = |os: Point3| os.distance(p) + 2.0 * rho;
+    let Stand { off, scale, .. } = revolved_off(surface, p, axis)?;
+    let rho = axis.rho;
     // A point of the axis (or `radius` out from it, in the plane) in the frame.
     let at = |q: Point3, radius: f64| Vec2::new(radius - rho, e2.dot(q - p));
     let line = |through: Vec2, d: Vec2| -> Option<Section> {
@@ -769,58 +847,41 @@ pub(super) fn revolved_section(
             dir: side(d)? * d,
         })
     };
-    let (section, scale, off) = match surface {
+    let section = match surface {
         Surface::Plane(plane) => {
             let frame = plane.frame();
             let (n3, os) = (frame.z().as_vec(), frame.origin());
-            let off = lean(n3, reach(os))?;
             let n = Vec2::new(n3.dot(e1), n3.dot(e2));
-            let section = line(at(os, rho), Vec2::new(n.y, -n.x))?;
-            (section, max_dimension(os), off)
+            line(at(os, rho), Vec2::new(n.y, -n.x))?
         }
         Surface::Cylinder(cyl) => {
-            let frame = cyl.frame();
-            let (z, os) = (frame.z().as_vec(), frame.origin());
+            let os = cyl.frame().origin();
             let r = cyl.radius().mm().abs();
-            let off = off(os, z, reach(os) + r)?;
-            let section = line(at(os, r), Vec2::new(0.0, 1.0))?;
-            (section, max_dimension(os) + r, off)
+            line(at(os, r), Vec2::new(0.0, 1.0))?
         }
         Surface::Cone(cone) => {
-            let frame = cone.frame();
-            let (z, os) = (frame.z().as_vec(), frame.origin());
+            let os = cone.frame().origin();
             let r = cone.radius().mm().abs();
             let apex = cone.pole().point;
             if r.partial_cmp(&0.0) != Some(Ordering::Greater) {
                 return None;
             }
-            let off = off(os, z, reach(os).max(reach(apex)) + r)?;
             let (base, tip) = (at(os, r), at(apex, 0.0));
-            let section = line(tip, base - tip)?;
-            (section, max_dimension(os).max(max_dimension(apex)) + r, off)
+            line(tip, base - tip)?
         }
         Surface::Sphere(ball) => {
-            let frame = ball.frame();
-            let os = frame.origin();
+            let os = ball.frame().origin();
             let r = ball.radius().mm().abs();
-            // A sphere is turned about every line through its centre.
-            let off = (os - o).cross(a).length();
-            (circle(at(os, 0.0), r, side)?, max_dimension(os) + r, off)
+            circle(at(os, 0.0), r, side)?
         }
         Surface::Torus(ring) => {
-            let frame = ring.frame();
-            let (z, os) = (frame.z().as_vec(), frame.origin());
+            let os = ring.frame().origin();
             let (big, r) = (ring.major().mm().abs(), ring.minor().mm().abs());
-            let off = off(os, z, reach(os) + big + r)?;
-            (
-                circle(at(os, big), r, side)?,
-                max_dimension(os) + big + r,
-                off,
-            )
+            circle(at(os, big), r, side)?
         }
         _ => return None,
     };
-    off.is_finite().then_some(Cut {
+    Some(Cut {
         section,
         scale,
         curve: None,
@@ -1218,12 +1279,8 @@ pub(super) fn tie_angles(
         // A circle's faces are read in the plane through its axis, `e1` away from the axis
         // (PF3797, not the pin's: it reads these by WR-540's sampled directions).
         Curve::Circle(c) => {
-            let (o, a) = (c.frame().origin(), c.frame().z().as_vec());
-            let w = p - o;
-            let radial = w - a * a.dot(w);
-            let rho = radial.length();
-            let e1 = radial.normalized()?.as_vec();
-            (e1, Some(Axis { o, a, rho }))
+            let (axis, e1) = Axis::of_circle(c, p)?;
+            (e1, Some(axis))
         }
         _ => return None,
     };
