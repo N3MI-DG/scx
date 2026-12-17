@@ -103,7 +103,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
-    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, Section, Spine, StationError, Support,
+    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, RailError, Section, Spine, StationError,
+    Support,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -886,6 +887,17 @@ pub enum GeomError {
         /// The cause.
         cause: NetError,
     },
+    /// Row PF5338: the net runs over a valley's change-over its trace passed, the step there
+    /// over the tolerance on the far piece (`Run::valleys`): the ball's lune
+    /// between the two pieces' rounds is not built yet, so the net is refused as the pin's
+    /// Defect at a valley, over the parameters from the least such station to the greatest
+    /// ([`RailError::KnotLine`]).
+    Valley {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The cause.
+        cause: RailError,
+    },
     /// The net's procedural surface is refused.
     Surface {
         /// The traced edge.
@@ -970,6 +982,7 @@ impl GeomError {
             | Self::RailOff { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
             Self::RollOn { cause } => cause.kind(),
+            Self::Valley { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Foot(cause) => cause.kind(),
@@ -1011,6 +1024,7 @@ impl GeomError {
             Self::RailOff { .. } => "geom_rail_off",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::RollOn { cause } => cause.name(),
+            Self::Valley { cause, .. } => cause.name(),
             Self::Exhausted(_) => "geom_exhausted",
             Self::Stopped => "geom_stopped",
             Self::Foot(_) => "geom_foot",
@@ -1143,6 +1157,10 @@ impl fmt::Display for GeomError {
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { .. } => write!(f, "the rails along the edge span nothing"),
             Self::Net { cause, .. } => write!(f, "the net along the edge: {cause}"),
+            Self::Valley { cause, .. } => write!(
+                f,
+                "the round along the edge at a valley (its lune is not built): {cause}"
+            ),
             Self::Surface { cause, .. } => {
                 write!(f, "the blend surface along the edge: {cause}")
             }
@@ -6863,7 +6881,37 @@ impl Ctx<'_> {
     /// choice ([`Blend::to_nurbs_deferred`], research 99 §9.1a option (b), row PF2482):
     /// [`Basis::Deferred`] naming the span certificates skipped, unless the net built is an
     /// exact one (a revolved or walled round), which proves nothing by refinement.
+    ///
+    /// Row PF5338: a net over a valley's change-over its run passed ([`Run::valleys`]) is
+    /// refused ([`GeomError::Valley`]): here, where the net is built, so the chain's assembly
+    /// and its cap cuts have run first and a valley they cut off does not refuse it.
     fn closing_net(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(BlendNet, Option<Basis>), GeomError> {
+        let ts = self.run.valleys().iter().map(|v| v.t);
+        let (lo, hi) = ts
+            .filter(|t| along.min() <= *t && *t <= along.max())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+                (a.min(t), b.max(t))
+            });
+        if lo <= hi {
+            return Err(GeomError::Valley {
+                edge: self.edge(),
+                cause: RailError::KnotLine { t: [lo, hi] },
+            });
+        }
+        self.open_net(along, budget, stop)
+            .map_err(|cause| GeomError::Net {
+                edge: self.edge(),
+                cause,
+            })
+    }
+
+    /// [`Ctx::closing_net`]'s net, the run's valleys passed.
+    fn open_net(
         &self,
         along: Extent1d,
         budget: &mut Budget,
@@ -7074,12 +7122,7 @@ impl Ctx<'_> {
             return Err(refused);
         };
         let span = Extent1d::new(first.t()[0], last.t()[1]).ok_or(refused)?;
-        let (lnet, owed) = on
-            .closing_net(span, budget, stop)
-            .map_err(|cause| GeomError::Net {
-                edge: link.edge(),
-                cause,
-            })?;
+        let (lnet, owed) = on.closing_net(span, budget, stop)?;
         if owed.is_some() || lnet.sampled().is_some() {
             return Err(refused);
         }
@@ -7203,10 +7246,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<SharedNet, GeomError> {
-        let e = self.edge();
-        let (net, owed) = self
-            .closing_net(wide, budget, stop)
-            .map_err(|cause| GeomError::Net { edge: e, cause })?;
+        let (net, owed) = self.closing_net(wide, budget, stop)?;
         // where the march read the rails' exits by samples (the decision site ExitSamples,
         // row PF4301), the faces built from the run are Decided as its mark records
         let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {

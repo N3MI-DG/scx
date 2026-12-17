@@ -187,15 +187,24 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// on that body, every one inside the faces' trims: 12 at such a join's station (folds of
 /// the rounds of 130 and 132 at t 18.384 and 1.232, sharp trims, radii and inner poles on
 /// edges 147 to 153), the sharp trims of edges 156 and 157 and the speed of 156 near the
-/// joins at t 13.959 and 15.679. The join now refuses a step past the tolerance, the pin's
-/// Defect at a valley (`trace::joins_within`), until the valley station that splits the
-/// edge there is built (row PF5338).
+/// joins at t 13.959 and 15.679. A join past the tolerance is now a valley's change-over
+/// (`trace::joins_within`, `ValleyLune`), carried on the run until its lune is built (row
+/// PF5338), and the net over it is refused, the pin's Defect at a valley, where it is built:
+/// after the chain's assembly and cap cuts. The first net so refused is the round of 134's,
+/// its two valleys at t 13.95889 and 14.08752 both kept by the caps.
 #[test]
 fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
     match f21_under(&b, Proofs::Sample) {
         Ok(_) => panic!("F21 built"),
-        Err(e) => assert!(format!("{e:?}").contains("KnotLine"), "{e} {e:?}"),
+        Err(e) => {
+            let d = format!("{e:?}");
+            assert!(
+                d.contains("Valley { edge: EdgeId(134), cause: KnotLine { t: [13.95888")
+                    && d.contains(", 14.08751"),
+                "{e} {d}"
+            );
+        }
     }
 }
 
@@ -206,10 +215,11 @@ const E136_PICK: [f64; 3] = [-20.839, -7.843, 13.970];
 /// 29.4596 (one ball touching both pieces of D59's chamfer, its feet there 0.03415 apart) and
 /// five more at t 16.106 to 15.555 whose feet step 1.3e-5 to 2.8e-5, past the 5e-6 traced to.
 /// Each is a change-over to the ball's lune ([`scx_surface::blend::ValleyLune`]), so each leg
-/// goes on along the far piece instead of refusing at the first; the run, traced to both its
-/// ends, is refused over its lunes, t 15.555 to 29.460, until their faces are built.
+/// goes on along the far piece instead of refusing at the first. The lunes are refused where
+/// the net is built (s4b), so the plan first reads the run's stall past them at t 15.0130
+/// (row PF5363), which it refuses: no roll-on to an End settles it.
 #[test]
-fn e136_goes_on_past_its_valleys_lunes_and_is_refused_over_them() {
+fn e136_goes_on_past_its_valleys_lunes_to_its_stall() {
     let b = f20(&before_f20());
     let ask = BlendAsk {
         edges: vec![edge_near(&b, E136_PICK)],
@@ -226,7 +236,7 @@ fn e136_goes_on_past_its_valleys_lunes_and_is_refused_over_them() {
         Err(e) => {
             let d = format!("{e:?}");
             assert!(
-                d.contains("KnotLine { t: [15.5554") && d.contains(", 29.45962"),
+                d.contains("Stalled { edge: EdgeId(136), t: 15.01303"),
                 "{e} {d}"
             );
         }

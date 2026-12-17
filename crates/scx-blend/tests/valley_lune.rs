@@ -202,9 +202,11 @@ fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     }
 }
 
-/// The `t` of a refusal's one-point `KnotLine { t: [t, t] }`.
+/// The `t` of a refusal's one-point `KnotLine { t: [t, t] }`, refused where the net is built
+/// (`GeomError::Valley`), after the chain's assembly and cap cuts.
 fn refused_at(e: &scx_blend::InsertError) -> f64 {
     let d = format!("{e:?}");
+    assert!(d.contains("Valley { edge"), "{e} {d}");
     let t: f64 = d
         .split("KnotLine { t: [")
         .nth(1)
