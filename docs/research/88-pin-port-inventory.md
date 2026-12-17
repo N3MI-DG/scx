@@ -134379,3 +134379,37 @@ and, with "Certify geometry" off, sampling its trims (`topology::edgeuse::p3::sa
   under Sample only). sampled: `scx-offset/src/join.rs` pairs_asked, GateLiftSampled (65), prove+sample.
   pin-shape: none. solidcore bugs: none. forgone: none.
 - Left: Prove 47.0G (4.5x the pin) is the certified lift search; tier L row asked (prove-path-slow-ok).
+## PF5007 as built (12-17, area-screw-axis-1): a coil profile touching the axis at a vertex
+- Cases. SolidCraft's `coil_cuts_from_end_face_sectors_make_helical_flutes` (45 degree sectors
+  of a radius 5 shaft's end face, 2 turns at pitch 50) and
+  `coil_quarter_disk_on_the_top_end_with_a_picked_rim_cuts_and_reopens` (a quarter disk on
+  the top, 4 turns at pitch 8 about `-z`). The profile is square to the axis (a twisted
+  extrusion) and its centre vertex is on the axis. scx refused it in `across`'s exact
+  clearance ("segment 2 of the outer loop comes within the resolution of the axis"); the
+  ignores were not stale on main eb852295.
+- The pin. `sweep::screw::sweep` has no clearance check across the helix with no law: the
+  walls' nets carry a row of control points on the axis (`path` of a point on the axis is a
+  line) and the stitch closes the body. Volumes 981.7477042468 and 628.3185307180 (truth
+  `pi 25 / 8 * 100` and `200 pi`).
+- scx. `clearance` (with `ends`) lets a line or arc touch the axis at one end only (one end
+  within `zone / |k . n|` of the point where the axis meets the plane, the other farther);
+  the vertex is snapped onto that point and its wall starts on the axis, so the existing
+  axis run (`AxisRun`, the meridian route's) gives its path: one line edge up the axis the
+  two walls share. A pinch there is refused by name (`Region::unpinched`); a side through
+  the axis inside it, both ends on it or a circle still give `ScrewFault::Axis`. The sampled
+  route (not one way, or other curve kinds) still refuses any touch. `twists_exactly`
+  (the sweep's routing to the screw) is unchanged.
+- Results (release probe): sector 981.7477042468408, quarter 628.3185307177221, both Full
+  clean, no undecided pairs; the shaft less the quarter coil 7225.6631032568 (truth
+  `2300 pi`), one solid; the shaft less the four sector coils 3926.9908169871 (truth
+  `1250 pi`), four solids, Full clean.
+- Cost (instructions:u, one pinned core, best of 3, op only, release; probe minus load):
+  sector scx 0.2156G vs pin 0.1618G (1.33x); quarter scx 0.2667G vs pin 0.2918G (0.91x).
+  Refused cases elsewhere: the added work is one distance compare per segment already
+  within the zone, on the way to the refusal.
+- Tests: `scx-make` `screw_axis_vertex` (sector and quarter coils, the quarter cut, the
+  four flutes, a side through the axis still refused). The pin has no unit test of this case
+  (SolidCraft's engine tests above are its tests).
+- Pin functions: `sweep::screw::path`, `sweep::screw::sweep` (notes updated). Retries: none.
+  Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
+  Pin-shape: none.
