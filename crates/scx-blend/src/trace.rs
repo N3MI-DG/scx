@@ -4995,6 +4995,7 @@ fn run<R: Reach>(
                 reading.faces,
                 at.offsets,
                 tracer.scale,
+                tracer.sampled(),
                 budget,
                 stop,
             ) {

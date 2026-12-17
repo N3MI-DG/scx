@@ -14,9 +14,12 @@
 //!
 //! 1. [`plane_misses`]: the end's normal plane is proved to hold no centre at all: no point
 //!    of it lies on both offsets ([`Offset`], closed forms for planes, spheres and cylinders),
-//!    by rounded intervals over boxes of the plane inside the bounded offset (a sphere's).
-//!    Where neither offset is bounded, a support is of another kind, or the boxes do not
-//!    decide within [`MOST_BOXES`], nothing is proved and the route is unchanged.
+//!    by rounded intervals over boxes of the plane inside a box holding both offsets' meeting
+//!    (a sphere's, or for two cylinders on axes not parallel the box their tubes share, row
+//!    PF5143: SolidCraft's `issue_851` ball of 1.95 to 1.99 inside an r 2 round, against the
+//!    knife part's arc wall). Where no such box is known (two cylinders on parallel axes, a
+//!    plane with a cylinder), a support is of another kind, or the boxes do not decide within
+//!    [`MOST_BOXES`], nothing is proved and the route is unchanged.
 //! 2. [`seam_ball`]: the centre on the seam curve `q(s)` (the support face's smooth edge at
 //!    the end vertex), `c(s) = q(s) + o m(q(s))`, on the other support's offset: a regular
 //!    root of one unknown, proved by Krawczyk's test. The ball also touches the face beyond
@@ -206,6 +209,48 @@ impl Offset {
         }
     }
 
+    /// A box holding every point on both `offsets`: the sphere's ([`Offset::bounds`]), or
+    /// for two cylinders whose axes are not parallel (row PF5143: a ball nearly as wide as a
+    /// round, against a wall square to it) the one [`cylinder_pair_box`] proves. `None` for
+    /// any other pair, whose meeting is not bounded here, and for two cylinders where
+    /// `cylinders` is false (see [`ends`]).
+    fn pair_bounds(offsets: [Self; 2], cylinders: bool) -> Option<[[f64; 2]; 3]> {
+        let [a, b] = offsets;
+        if let Some(bx) = a.bounds().or_else(|| b.bounds()) {
+            return Some(bx);
+        }
+        if !cylinders {
+            return None;
+        }
+        let (
+            Self::Cylinder {
+                at: a1,
+                u: u1,
+                r: r1,
+                ..
+            },
+            Self::Cylinder {
+                at: a2,
+                u: u2,
+                r: r2,
+                ..
+            },
+        ) = (a, b)
+        else {
+            return None;
+        };
+        let one = cylinder_pair_box((a1, u1, r1), (a2, u2, r2))?;
+        let two = cylinder_pair_box((a2, u2, r2), (a1, u1, r1))?;
+        // both hold every common point, so their overlap does too (an empty overlap is left
+        // undecided, as no box to judge)
+        let mut bx = one;
+        for (slot, [l2, h2]) in bx.iter_mut().zip(two) {
+            let [l1, h1] = *slot;
+            *slot = [l1.max(l2), h1.min(h2)];
+        }
+        bx.iter().all(|[l, h]| l <= h).then_some(bx)
+    }
+
     /// The offset's unit normal at the point `x` on it (its implicit form's gradient).
     fn normal_at(self, x: Point3) -> Option<Vec3> {
         let g = match self {
@@ -220,17 +265,49 @@ impl Offset {
     }
 }
 
+/// A box holding every point within `r1` of the line through `a1` along unit `u1` and
+/// within `r2` of the line through `a2` along unit `u2`, the lines not parallel (row
+/// PF5143). The points `a1 + s u1` of the first line lie `d0^2 + (s - s*)^2 sin^2` from the
+/// second squared (`s*` the parameter of the lines' nearest approach, `sin` the sine of the
+/// angle between them), and a point within `r1` of the first line's point at `s` lies within
+/// `r2` of the second only where that line point lies within `r1 + r2` of it: so `|s - s*|
+/// <= (r1 + r2) / sin`, and each coordinate is the line point's within `r1`. Widened by a
+/// relative `1e-9` of its reach, past the rounding of its few operations: a larger box only
+/// costs boxes. `None` where the axes are parallel to within `1e-9` (no such bound).
+fn cylinder_pair_box(
+    (a1, u1, r1): (Point3, Vec3, f64),
+    (a2, u2, r2): (Point3, Vec3, f64),
+) -> Option<[[f64; 2]; 3]> {
+    let sin = u1.cross(u2).length();
+    if !(sin > 1e-9) {
+        return None;
+    }
+    let w0 = a1 - a2;
+    let (b, d, e) = (u1.dot(u2), u1.dot(w0), u2.dot(w0));
+    let near = a1 + u1 * ((b * e - d) / (sin * sin));
+    let half = (r1 + r2) / sin;
+    let mut bx = [[0.0; 2]; 3];
+    for ((slot, p), u) in bx.iter_mut().zip(near.to_array()).zip(u1.to_array()) {
+        let h = half * u.abs() + r1;
+        let reach = h + 1e-9 * (h + p.abs());
+        *slot = [p - reach, p + reach];
+    }
+    bx.iter().flatten().all(|x| x.is_finite()).then_some(bx)
+}
+
 /// Step 1 (module docs): whether the plane through `at` normal to `d` is proved to hold no
 /// point on both `offsets`. `false` where it is not proved (it may meet them, or the boxes
-/// did not decide), which keeps the edge's route.
+/// did not decide), which keeps the edge's route. Two cylinders are judged only where
+/// `cylinders` ([`Offset::pair_bounds`]).
 pub(super) fn plane_misses(
     offsets: [Offset; 2],
     at: Point3,
     d: Vec3,
+    cylinders: bool,
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
     let [a, b] = offsets;
-    let Some(bounds) = a.bounds().or_else(|| b.bounds()) else {
+    let Some(bounds) = Offset::pair_bounds(offsets, cylinders) else {
         return Ok(false);
     };
     // the plane over its two coordinates other than the normal's largest: the third from
@@ -482,6 +559,13 @@ pub(super) type SeamBallEnd = (Point3, Vec3, SeamCross);
 /// centre curve's tangent there, forward along the link (toward the other end's seam ball,
 /// or the edge's point there), with the rail's crossing of the seam there ([`SeamCross`]);
 /// `None` at every other end, which keeps the edge's plane.
+///
+/// Two cylinders' meeting is bounded (row PF5143) only for a `sampled` trace: the certified
+/// march from such a seam ball runs on over the round's still tail (the ball barely moving
+/// along the wall), and its net there, bisected to the floor, has spans whose wall rail moves
+/// under the curve check's pole zone (`InnerPoles` on `issue_851`'s knife at 1.99 and on
+/// `still_ball`'s hollow front at 1.99). A certified trace keeps the edge's plane there, as
+/// before PF5143.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ends(
     body: &Brep,
@@ -492,6 +576,7 @@ pub(super) fn ends(
     faces: [FaceId; 2],
     o: [f64; 2],
     scale: f64,
+    sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
@@ -507,7 +592,7 @@ pub(super) fn ends(
     let mut balls = [None, None];
     for ((jet, v), slot) in jets.iter().zip(vertices).zip(&mut balls) {
         let [d] = jet.d;
-        if plane_misses([a, b], jet.point, d, budget)? {
+        if plane_misses([a, b], jet.point, d, sampled, budget)? {
             *slot = seam_ball(body, e, v, supports, faces, o, scale, budget, stop)?;
         }
     }
@@ -562,7 +647,69 @@ mod tests {
         let p = Point3::new(0.0, 50.0 - 73.5_f64.sqrt(), 4.5);
         let to_sphere = p - Point3::new(2.5, 50.0, 0.0);
         let d = Vec3::new(1.0, 0.0, 0.0).cross(to_sphere);
-        assert!(plane_misses(b27(), p, d, &mut budget).unwrap());
+        assert!(plane_misses(b27(), p, d, true, &mut budget).unwrap());
+    }
+
+    /// SolidCraft's `issue_851` knife part (row PF5143): the r 2 round's cylinder about the
+    /// axis through (0, -19, 8) along x, holding a ball of 1.95 inside it (a tube of radius
+    /// 0.05), against the arc wall, the cylinder of radius 21 about the vertical axis through
+    /// (62 1/6, -21, 0), the ball outside it (offset radius 22.95).
+    fn knife() -> [Offset; 2] {
+        [
+            Offset::Cylinder {
+                at: Point3::new(0.0, -19.0, 8.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                r: 0.05,
+                base: 2.0,
+                out: 1.0,
+            },
+            Offset::Cylinder {
+                at: Point3::new(62.0 + 1.0 / 6.0, -21.0, 0.0),
+                u: Vec3::new(0.0, 0.0, 1.0),
+                r: 22.95,
+                base: 21.0,
+                out: 1.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_top_end_plane_of_the_knife_s_near_round_ball_is_proved_to_hold_no_centre() {
+        let mut budget = Budget::unlimited();
+        // the edge's top end, where the round meets the top face on the arc wall: x the
+        // wall's at y = -19; its tangent square to the round's normal (z) and the wall's
+        // radius there. The centres lie at x 39.30, within 0.05 of y = -19, which the plane
+        // passes about 0.18 off
+        let tip = 62.0 + 1.0 / 6.0;
+        let p = Point3::new(tip - (21.0_f64 * 21.0 - 4.0).sqrt(), -19.0, 10.0);
+        let radius = p - Point3::new(tip, -21.0, 10.0);
+        let d = Vec3::new(0.0, 0.0, 1.0).cross(radius);
+        assert!(Offset::pair_bounds(knife(), true).is_some());
+        assert!(
+            Offset::pair_bounds(knife(), false).is_none(),
+            "a certified trace keeps the plane"
+        );
+        assert!(plane_misses(knife(), p, d, true, &mut budget).unwrap());
+        // the plane z = 8.05 holds the centre above the round's axis
+        let c = Point3::new(tip - (22.95_f64 * 22.95 - 4.0).sqrt(), -19.0, 8.05);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        assert!(!plane_misses(knife(), c, up, true, &mut budget).unwrap());
+    }
+
+    #[test]
+    fn two_cylinders_on_parallel_axes_bound_nothing() {
+        let [tube, _] = knife();
+        let Offset::Cylinder { at, u, .. } = tube else {
+            panic!("{tube:?}")
+        };
+        let beside = Offset::Cylinder {
+            at: at + Vec3::new(0.0, 1.0, 0.0),
+            u: -u,
+            r: 3.0,
+            base: 2.0,
+            out: 1.0,
+        };
+        assert!(Offset::pair_bounds([tube, beside], true).is_none());
     }
 
     #[test]
@@ -572,7 +719,7 @@ mod tests {
         // offsets
         let s = 50.0 - 148.2499_f64.sqrt();
         let p = Point3::new(2.99, s, 4.5);
-        assert!(!plane_misses(b27(), p, Vec3::new(0.0, 1.0, 0.0), &mut budget).unwrap());
+        assert!(!plane_misses(b27(), p, Vec3::new(0.0, 1.0, 0.0), true, &mut budget).unwrap());
     }
 
     #[test]

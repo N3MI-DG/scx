@@ -54,9 +54,14 @@ pub fn p2(x: f64, y: f64) -> Point2 {
 
 /// Runs `f` with a fresh context on the default document.
 pub fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_settings(&Settings::new(), f)
+}
+
+/// Runs `f` with a fresh context on the default document under `settings`.
+pub fn with_settings<T>(settings: &Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 
@@ -253,6 +258,15 @@ pub fn blend(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
     with_cx(|cx| scx_blend::blend_with(b, asks, &BlendOptions::default(), cx)).map(|m| m.done.body)
 }
 
+/// [`blend`] under SolidCraft's default proofs, [`Proofs::Sample`](scx_num::cert::Proofs).
+pub fn blend_sampled(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+    with_settings(&settings, |cx| {
+        scx_blend::blend_with(b, asks, &BlendOptions::default(), cx)
+    })
+    .map(|m| m.done.body)
+}
+
 /// SolidCraft's `fillet(body, picks, r)`.
 pub fn fillet(b: &Brep, picks: &[Point3], r: f64) -> Result<Brep, InsertError> {
     blend(b, &[round_ask(edges_at(b, picks), r)])
@@ -293,6 +307,15 @@ pub fn vol(b: &Brep) -> f64 {
 /// The body is a solid and checks clean at [`Scope::Full`] (SolidCraft's `validity()` empty).
 pub fn full_clean(b: &Brep, what: &str) {
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{what}: {found:?}");
+    assert_eq!(found.class, Class::Solid, "{what}");
+}
+
+/// [`full_clean`] checked under SolidCraft's default proofs (`Proofs::Sample`), as a body
+/// built under them is.
+pub fn full_clean_sampled(b: &Brep, what: &str) {
+    let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+    let found = with_settings(&settings, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(found.is_clean(), "{what}: {found:?}");
     assert_eq!(found.class, Class::Solid, "{what}");
 }

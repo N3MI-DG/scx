@@ -4350,3 +4350,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx already right; landed from outside PR #81 by jyviko).
 - Evidence: scx-make `tests/loft_ends.rs` (`a_square_start_s_wall_is_smooth_across_its_knots`, `a_square_start_s_length_does_not_depend_on_the_seam`), `tests/loft.rs` (`drafted_ends_have_the_pin_s_volumes`).
 - Seen: pin 0c0da31e54.
+
+### `ball-near-round-radius-refused-continuing-into-the-upright`
+
+**solidcore refuses a ball of 1.999 rolled between an r 2 round and a wall square to it as running on into the wall's upright edge, though it builds the same round at every radius up to 1.99.**
+
+- Input: SolidCraft's issue_851 knife part (a 41⅙ × 21 plate plus the corner a circle of radius 21 leaves, 10 tall), its front top edge rounded r 2, then the edge between that round and the arc wall rounded at 1.999.
+- Truth: the ball's centre lies within 0.001 of the round's axis; its round runs from the End on the front (z = 8) to the seam where its rail reaches the top face, and rolls on over the top face to the End there, as at 1.95 to 1.99. The volume taken grows smoothly with the radius: solidcore's own 1.892797608, 1.909532543 (scx), 1.926314569 (scx), 1.943143357, 1.960018580 at 1.95 to 1.99 (1.674 to 1.687 per mm, growing).
+- solidcore (pin 0c0da31e54): refuses `ContinuesInto`, the round continuing tangentially into the front's upright at the arc (41.167, -21, 4).
+- scx: builds it clean under `Proofs::Sample` (SolidCraft's; Full check; under Prove it refuses as on main), 11 faces, taking off 1.975246649, on that trend (1.960018580 + 0.009 × 1.692).
+- Row: none (scx already right; built with PF5143).
+- Evidence: scx-blend `sc::b5::knife::a_ball_nearly_as_wide_as_the_round_it_rolls_on_builds_and_at_the_round_is_refused`; research 88, "PF5143 as built (12-17)".
+- Seen: pin 0c0da31e54.
