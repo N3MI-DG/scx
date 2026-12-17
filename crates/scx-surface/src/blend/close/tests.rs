@@ -418,8 +418,8 @@ fn a_wedge_closes_on_its_straight_rails() {
 
 /// The tee's net run on over its closing piece (research 80 `BL52d`): the piece's spans
 /// carry the backward bound, not a forward one; the net reaches the tangent point, where
-/// every section stands at the cylinders' common point; and each rail runs on straight to
-/// the end's feet.
+/// every section stands at the cylinders' common point; and each rail runs on to the end's
+/// feet.
 #[test]
 fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
     use scx_num::budget::{Budget, Stop};

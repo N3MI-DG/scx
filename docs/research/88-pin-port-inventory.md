@@ -136303,3 +136303,40 @@ whichever surface; analytic faces are unchanged.
 - Result: r 1/2/5 build, Full clean, at the derivation within the recorded reach (+3.8e-5, +7.3e-5,
   +1.27e-4; pin = derivation to 1e-6). test: end_seam `a_round_on_the_lobe_rim_ends_across_its_closed_walls_seam`.
 - sampled: none. retries: none. slow-downs: none (one more edge read per end vertex).
+
+## PF5223 as built (12-17, area-chamfer-tip-1): a tangent end's closing piece on the knot's parabola
+- Case: `14283-chamfer-tangent-bore-edges#3` (the pin's #20026, chamfer 1 on a bore's arch whose
+  faces turn tangent at both ends). The straight closing piece (`Blend::tangent_close`) certified
+  only from a station whose section was under the check's 1e-6 pole zone, so both chamfer halves
+  failed `SurfaceFlaw:InternalPole` (listed in `checks::KNOWN` under PF5162). Ruled (b): a
+  curved closing piece, exact to the tip.
+- Pin route: the pin closes no piece; its trace starts at the regular end and marches the offset
+  surfaces' intersection, sampled, to the tangent tip (`fillet_solver::p4::c3_trace_start`,
+  #20026). Its volume there is 740832.7255 against the truth 741088.0509 (count line
+  `differs=1e-3`, unchanged).
+- As built: each rail of the closing piece is the parabola in its support's parameters from the
+  knot's feet, leaving them along the knot's derivative of the feet (`RailKnot::velocity`), to
+  the end's feet: the feet's second-order closure toward the tangent end. The certificate is the
+  same backward one (the station system's centred form along the piece, cells cut to `CUTS`),
+  now with the parabola's enclosure over each cell (cut to its controls' hull, so a piece ending
+  on a seam reads on its home piece) and its derivative `c1 + 2 s c2`. `TangentClose` stores the
+  quadratic controls; `rail_curve_closed` raises them to the cubic span (`TangentClose::cubic`);
+  `closing_on_faces` reads each cell's hull from the sub-piece's controls.
+- On 14283#3 the piece now certifies from t 86.2746, 0.86 short of the tip (gap 4.96e-6 against
+  the trace's 5e-6), where it certified only from t 87.0912 before: Prove and Sample both Full
+  clean, volumes 741088.050905 / 741088.050899 (truth 741088.0509). On the tee of
+  `close/tests.rs` it certifies from t0 = 1e-2, where the chord of the feet is out by 1.5e-5 to
+  3.6e-5 against 1e-6 (the chord held only from 1e-3).
+- The mitre seam's close (`closed::mitre::close`) placed its knot from the chord's error
+  `max|u''| dt^2 / 8`; the parabola's second derivative is the rail's at some point of the run,
+  so its error is at most twice that: `dt = sqrt(4 room / most)`, gap `most dt^2 / 4`, plus
+  `dt / 4` times the knot's derivative enclosure's radius (the parabola leans on the stored
+  derivative, not the rail's own).
+- Tests: `close::tests::closes_an_equal_tee_from_a_knot_its_chord_does_not_reach` (four tees,
+  t0 = 1e-2: certified within 1e-6, the closed-form offset gap within the bound at 65 samples,
+  the chord out by more than 1e-5, the piece leaving along the knot's derivative); the KNOWN
+  entry removed (`checks.rs`), so the difftest check now holds 14283#3 Full clean in both modes.
+- sampled: none. retries: none. slow-downs: not measured with pin-cost (time box); each closing
+  attempt evaluates the parabola's enclosure instead of the chord's (a few interval operations
+  per cell); the slow-tier test `a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds`
+  ran 101 s against 105 s before (test profile, one run each, different hosts).
