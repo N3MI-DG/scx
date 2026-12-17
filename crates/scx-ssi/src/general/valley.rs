@@ -1967,9 +1967,10 @@ pub(super) fn chains(
         if let Some(j) = partner.get(i).copied().flatten()
             && partner.get(j).copied().flatten() != Some(i)
         {
-            // An end along the rim whose one partner meets several there (the fan above)
-            // ends at the rim with them; anywhere else the floors are refused.
-            if !ends.get(i).is_some_and(|(_, _, a)| along_rim(a)) {
+            // An end whose one partner meets several floors at the rim (the fan above) ends
+            // at the rim with them, within that partner's slack and span as any join; any
+            // other mismatch is refused.
+            if !rim.get(j).copied()? {
                 return None;
             }
             *partner.get_mut(i)? = None;
