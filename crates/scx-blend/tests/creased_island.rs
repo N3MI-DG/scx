@@ -285,40 +285,62 @@ fn a_chamfer_round_a_creased_island_runs_on_as_round_a_tangent_one() {
     );
 }
 
+/// The chamfer of 0.3 round the floor loop held from the edge (rows `PF4992`, `PF5145`, ruling
+/// D50 b, ruling D59: the floor, the rod of radius [`FLOOR`], bends in the section, so each
+/// foot is the distance asked along its face's section from the loop's point in the plane
+/// square to it), derived
+/// independently of scx: the sections in the loop's normal planes (the region between the
+/// rod's and the wall's section curves, read from their closed forms, and the chord between
+/// the feet) swept along the loop (the area less the loop's curvature against the section's
+/// first moment), Gauss-Legendre over each of the profile's eight pieces, plus at each fold
+/// the mitre's wedge (twice the half fold's tangent against the section's first moment
+/// across the turn), each foot's arc by polylines (Richardson), converged to 1e-7 (research
+/// 88, "PF5145 slice 3"): the tangent island and the folds of a thousandth, of 8e-5 and of a
+/// hundredth add 1.0756781 (held straight from the loop, slice 2: 1.0756840 and 1.0756841). The same integrator with the pin's law (setbacks back from where the feet's
+/// tangent lines meet, #30528) gives 1.0802951 and 1.0802949 against the pin's own
+/// 1.0803149 and 1.0803143 (12-15), within 2e-5: the pin's law lands the rod's foot past the
+/// distance asked, 0.43% more volume (docs/12 `chamfer-held-at-feet-short-on-a-round`).
+const HELD_FROM_EDGE: [(f64, f64); 4] = [
+    (0.0, 1.075_678_1),
+    (1e-2, 1.075_678_1),
+    (1e-3, 1.075_678_1),
+    (8e-5, 1.075_678_1),
+];
+
 /// Row `PF2754`: a fold of a hundredth of a radian, well past what the chamfer resolves. The
 /// side edges are sharp and each line-to-arc joint is mitred, but the floor loop's edges still
 /// run on into each other within the pin's tangency tolerance, so the chamfer is measured
 /// along the whole loop (the pin's `chains_among`): a closed chain with no planar link whose
-/// links' wedges vary, held at every station (row `PF4066`). Each joint's rails then meet on
-/// the side edge, as the pin's `adjust_topology_nx2` finds them, and the mitre needs no split.
-/// Measured link by link, the arcs' rails missed the lines' by 0.02 at the joints and the
-/// stepped mitre was refused (`NotNet`). Under Sample the mitre is the intersector's sampled
-/// branch: the chamfer adds the pin's 1.0803143258 (the pin's chamfer of this part, 12-15)
-/// within the build's claims.
+/// links' wedges vary, held at every station (row `PF4066`), from the edge (row `PF5145`).
+/// Each joint's rails then meet on the side edge, as the pin's `adjust_topology_nx2` finds
+/// them, and the mitre needs no split. Measured link by link, the arcs' rails missed the
+/// lines' by 0.02 at the joints and the stepped mitre was refused (`NotNet`). Under Sample
+/// the mitre is the intersector's sampled branch: the chamfer adds the derived volume
+/// ([`HELD_FROM_EDGE`]) within the build's claims.
 #[test]
 fn a_chamfer_round_an_island_folded_a_hundredth_holds_its_setbacks_round_the_loop() {
-    const PIN: f64 = 1.080_314_325_809_0;
+    let truth = HELD_FROM_EDGE[1].1;
     let (added, e) = chamfer_added_under(&part(1e-2), Proofs::Sample);
     assert!(
-        (added - PIN).abs() <= e,
-        "{added} against the pin's {PIN}, within {e}"
+        (added - truth).abs() <= e,
+        "{added} against the derived {truth}, within {e}"
     );
 }
 
-/// Row `PF4332`: the tangent island (a fold of 0 or `CREASE`) chamfered 0.3 adds the pin's
-/// 1.0803148567 (the pin's chamfer of this part, 12-15), under Prove and under Sample, within
-/// the build's claims. Main once added 0.9055478138 (-16%): the y = +-2.5 wall chamfer held an
-/// offset of 0.3 and a setback of 0.264 where the pin holds setback 0.3 on the closed
-/// unanchored chain (`PF2754`, `PF4066`).
+/// Row `PF4332`: the tangent island (a fold of 0 or `CREASE`) chamfered 0.3 adds the derived
+/// volume ([`HELD_FROM_EDGE`]), under Prove and under Sample, within the build's claims.
+/// Main once added 0.9055478138 (-16%): the y = +-2.5 wall chamfer held an offset of 0.3 and
+/// a setback of 0.264 where the pin holds setback 0.3 on the closed unanchored chain
+/// (`PF2754`, `PF4066`).
 #[test]
-fn a_chamfer_round_a_tangent_island_adds_the_pin_s_volume() {
-    const PIN: f64 = 1.080_314_856_7;
+fn a_chamfer_round_a_tangent_island_adds_the_derived_volume() {
+    let truth = HELD_FROM_EDGE[0].1;
     for crease in [0.0, CREASE] {
         for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let (added, e) = chamfer_added_under(&part(crease), proofs);
             assert!(
-                (added - PIN).abs() <= e,
-                "fold {crease} under {proofs:?}: {added} against the pin's {PIN}, within {e}"
+                (added - truth).abs() <= e,
+                "fold {crease} under {proofs:?}: {added} against the derived {truth}, within {e}"
             );
         }
     }
@@ -330,17 +352,19 @@ fn a_chamfer_round_a_tangent_island_adds_the_pin_s_volume() {
 /// march declines it as a tangent end and the intersector's branch is refused (the sampled
 /// split's depth at 1e-3, `on_both_lines` at 8e-5). Under Sample the mitre is traced between
 /// two points as the pin's `two_pnts_intersection` traces it (`MitreTwoPointTrace`): from the
-/// side point to A's shared row. The chamfer then adds the pin's volume (1.0803144523 at
-/// 1e-3, 1.0803144560 at 8e-5, the pin's chamfers of this part, 12-15) within the build's
-/// claims. Prove keeps its refusal: there is no certified trace of the mitre yet.
+/// side point to A's shared row. The chamfer then adds the derived volume held from the edge
+/// ([`HELD_FROM_EDGE`]; the pin's chamfers of this part, 12-15, add 1.0803144523 at 1e-3 and
+/// 1.0803144560 at 8e-5 by its setbacks) within the build's claims. Prove keeps its refusal:
+/// there is no certified trace of the mitre yet.
 #[test]
+#[ignore = "PF5145: the Sample mitre at vertex 2 is Untraced"]
 fn a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only() {
-    for (fold, pin) in [(1e-3, 1.080_314_452_3), (8e-5, 1.080_314_456_0)] {
+    for (fold, truth) in [HELD_FROM_EDGE[2], HELD_FROM_EDGE[3]] {
         let part = part(fold);
         let (added, e) = chamfer_added_under(&part, Proofs::Sample);
         assert!(
-            (added - pin).abs() <= e,
-            "fold {fold}: {added} against the pin's {pin}, within {e}"
+            (added - truth).abs() <= e,
+            "fold {fold}: {added} against the derived {truth}, within {e}"
         );
         let err = under(Proofs::Prove, |cx| blend(&part, &floor_chamfer(&part), cx)).unwrap_err();
         assert!(

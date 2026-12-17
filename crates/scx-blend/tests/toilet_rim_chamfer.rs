@@ -21,7 +21,7 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{block, cylinder};
@@ -150,13 +150,21 @@ fn off_edges(body: &Brep, p: Point3) -> f64 {
     least
 }
 
-/// The chamfer as asked (row `PF4992`, row `PF2094`'s definition): at every station, in the
-/// plane square to the rim, each foot lies 8 straight from the rim's point, and the chord
-/// runs between the feet. Truth: the block, less the round, the hole and the chamfer's ruled
-/// wedge, integrated independently, 21689.722394. At `y = 25` (the rim's point `(5, 25,
-/// 8.660)` on the round) the feet are `(5, 25, 0.660)` on the hole's wall and `(0.250, 25,
-/// 2.223)` on the round. The pin (and main before this row) held the 8 in the tangent planes
-/// at the feet: offsets 2.021 there, 21705.537. The two pieces on the top plane (one face),
+/// The chamfer as asked (rows `PF4992`, `PF5145`, Brett's ruling D59): at every station, in
+/// the plane square to the rim, each foot lies 8 along its face's section from the rim's
+/// point, and the chord runs between the feet. Truth: the block, less the round, the hole and
+/// the chamfer's ruled wedge, integrated independently (research 88, "PF5145 slice 3": the
+/// block less the round and the hole 23154.281738, the wedge 1455.3237 by sections in the
+/// rim's normal planes, Richardson over two section and station counts; the same integrator
+/// with each foot 8 straight from the rim gives 1464.5593 against that law's 21689.722394,
+/// 6e-5 off), 21698.958. At `y = 25` (the rim's point `(5, 25, 8.660)` on the round, angle
+/// `2 pi / 3` about its axis) the feet are `(5, 25, 0.660)` on the hole's wall and, 8 along the
+/// round's circle, at angle `2 pi / 3 + 0.8`: `(0.304, 25, 2.447)`. Held 8 straight from the
+/// rim (row `PF4992`) the round's foot was `(0.250, 25, 2.223)`, 8.24 along the round,
+/// 21689.722. The pin (and main before `PF4992`) held the 8 in the tangent planes at the
+/// feet: offsets 2.021 there, 21705.537. The runs are sampled (the rim's seam,
+/// `Owed::TraceAtSeam`; the section's length, `Owed::ChamferAlong`): only sampled warnings.
+/// The two pieces on the top plane (one face),
 /// held by the pin's law, are built and met as their net, which keeps its closed form, the 45
 /// degree cone about the hole's axis (rows `PF4993`, `PF5146`, the pin's `keep_circle_chord`).
 #[test]
@@ -171,7 +179,12 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
             section: Section::Chord,
         }],
     );
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|w| matches!(w.kind, WarningKind::Sampled { .. })),
+        "{warnings:?}"
+    );
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -181,26 +194,20 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
     let v = vol(&made);
     // the one netted (fitted) chamfer face is within the resolution 1e-5 of the asked surface
     // over its area (under 700), which bounds the volume's error by 7e-3; held tighter here
-    assert!((v - 21_689.722_394).abs() < 1e-3, "{v}");
+    assert!((v - 21_698.958).abs() < 1e-3, "{v}");
     let z_rim = 75.0_f64.sqrt();
     let wall = Point3::new(5.0, 25.0, z_rim - 8.0);
-    // the round's foot: 8 from the rim's point on the circle `(x - 10)^2 + z^2 = 100`
+    // the round's foot: 8 along the circle `(x - 10)^2 + z^2 = 100` from the rim's point
     let round = {
-        let (mut lo, mut hi) = (0.0_f64, 5.0_f64);
-        let on = |x: f64| Point3::new(x, 25.0, (100.0 - (x - 10.0) * (x - 10.0)).sqrt());
-        let rim = Point3::new(5.0, 25.0, z_rim);
-        for _ in 0..200 {
-            let m = 0.5 * (lo + hi);
-            if (on(m) - rim).length() > 8.0 {
-                lo = m;
-            } else {
-                hi = m;
-            }
-        }
-        on(0.5 * (lo + hi))
+        let a = 2.0 * std::f64::consts::FRAC_PI_3 + 0.8;
+        Point3::new(
+            10.0 + 10.0 * scx_num::fmath::cos(a),
+            25.0,
+            10.0 * scx_num::fmath::sin(a),
+        )
     };
     assert!(
-        (round.x - 0.250).abs() < 1e-3 && (round.z - 2.223).abs() < 1e-3,
+        (round.x - 0.304).abs() < 1e-3 && (round.z - 2.447).abs() < 1e-3,
         "{round:?}"
     );
     for foot in [wall, round] {

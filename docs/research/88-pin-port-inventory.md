@@ -136036,6 +136036,113 @@ pin's is not layered beside it; that port stays unmapped (ledger).
 - slow-downs: a Gⁿ net's tangent and crossing facts are proved once more before the Boolean
   (`proved_alone`: one hull pass over the net's rows and one partial enclosure per fact); the
   pairs they cover are no longer traced. Not measured with pin-cost (the pin refuses the case).
+## PF5145 slice 1 (12-17, area-chamfer-blend-1): a held chamfer is held from the edge on every bending chain; the joint step is bridged by one section at the crossing (WIP)
+
+Design (ruling D50 option b, Brett 12-17). Every held chamfer (equal setbacks held at every
+station: a conflicting or varying chain, pin #30528) on a chain where some link's face bends
+in the plane square to its edge at the link's middle is held from the edge (`Size::Chords`:
+each foot d in a straight line from the spine's point) on every link of the chain. A link
+between planes holds the same feet under either law, so keeping `Size::Setbacks` on a chain
+with no bend is a performance special case only (its closed forms), not a second behaviour.
+No d/r threshold (`HELD_FROM_EDGE_REACH` removed).
+
+The step at a G1, not G2, joint (plane into a round) crossed obliquely by the chain's edge is
+k d^2/2 between the two links' feet in the joint's station plane (roll_on lean 1.5, d 1:
+3.7e-3 mm). It cannot be bridged by a size law on either link: in the station plane through
+the joint vertex the plane's trace and the round's are tangent there and meet nowhere else,
+so two feet each d along its own link's support (extended past the joint) coincide only at
+d = 0, whatever d(t) is chosen. The true chamfer has no step: its rail crosses the seam
+between the plane and the round at a station off the vertex (about d cot of the crossing
+angle away), and between that station and the vertex the foot lies on the neighbour's face.
+That is the pin's own route for a rolled rail at a smooth joint (Join, `join::rolled_sides`,
+rows PF1006/PF1017): the link that rolls runs to its rail's crossing, and the link across
+holds the section through the crossing, one section both reach. What was missing for a
+held-from-edge chamfer is that the section the link across holds past its edge's end was
+read on its own curve run on, which is not the edge there, so the chord feet (measured from
+the spine's point) stood off by the step. Now:
+
+- `trace.rs` (PF1017 joins): for a `Chords` link across a smooth joint the section is read
+  on the spine run on along the crossing link's edge (`spine_past`, any curve, not only
+  NURBS), the edge the chamfer is held from; the link is traced on that joined spine
+  (`spined`). Both links then hold the crossing's section exactly: G0 there, and G1 since the
+  spine is G1 at the joint and the supports are G1 across the seam. The blend across the joint
+  is the stretch from the crossing to the vertex, length about d / tan(angle between the seam
+  and the edge); a square crossing (the toilet) has none.
+- `chain.rs` (`Measured::chain_bend`, `ChainBend`): read once per chain from the links'
+  middle readings. In a held chain with a bend every link is held (a plane link too), and a
+  link is held from the edge (`Chords`) where its own faces bend or where it is run on past its
+  end along the next link's edge (the negative-lean roll_on case: the round's rail crosses
+  onto the top plane and the plane link holds the section past the join). A link whose faces
+  are straight in the section on its own edge keeps `Setbacks` (same feet; perf: its closed
+  forms, the toilet's one cone face).
+- Kept from area-chamfer-true-1: no ball judged for a `Chords` link (trace.rs
+  `ball_regular`, roll_on first-station TooTight).
+
+Status (CI census 908de22b + local reruns): roll_on leaning (all six leans) and
+cut_bar slanted now build; still failing: roll_on smooth crossing (plan reads a smooth leave
+on link 0, [1,0,0]), hell_rim_chamfer f20 x2 + f21 and hell_chamfer (Rail
+NoBox at the first station's rail knot over a span of 4e-13 on edge 125/27, not traced yet),
+creased_island mitre under Sample (Mitre Untraced), and expected value changes not yet derived:
+closed_tangent_rim chamfers (r 1 x0 1.66: removed 0.141594 vs pin 0.149039) and creased_island
+(1.0756840 vs pin 1.0803143, -0.43%). Handoff: coord notes area-chamfer-blend-1-handoff.
+
+## PF5145 slice 2 (area-chamfer-blend-2, 12-17): truths for the chamfer held from the edge
+
+The volumes the tests now hold for a chamfer held from the edge (`Size::Chords`, ruling D50 b)
+are derived independently of scx. Sections are taken in the edge's normal planes: each is the
+region between the two faces' section curves, read from the faces' closed forms (an
+inside/outside test of the analytic solid, bisected on circles round the edge point), and the
+chord between the feet, each foot the distance asked from the edge point. The volume is the
+normal-plane sweep `dV = (A - dT/ds . M1) ds` (`A` the section's area, `M1` its first moment
+about the edge point), by Gauss-Legendre between the edge curve's joints (the integrand jumps
+there with the curve's curvature), Richardson in the section sampling; at a fold of the edge
+the mitre's wedge `2 tan(a/2) M1 . k_out` is added. Run with the pin's own law (setbacks back
+from where the feet's tangent lines meet, #30528) the same integrator gives the pin's probe
+volumes to 0.03% (rim) and 0.002% (island), which checks the geometry and the sweep.
+
+| case | pin | integrator, pin's law | held from the edge | scx |
+|---|---|---|---|---|
+| closed_tangent_rim r 1, x0 1.66, d 0.2 | 0.149038635 | 0.149088 | 0.14159440 | 0.14159440 (Prove) |
+| closed_tangent_rim r 1.5, x0 1.66, d 0.2 | 0.217224697 | 0.217229 | 0.20952666 | within 2e-6 |
+| closed_tangent_rim r 2, x0 1.9, d 0.3 | 0.651668002 | 0.651495 | 0.62424320 | within 2e-6 |
+| creased_island tangent, d 0.3 | 1.0803149 | 1.0802951 | 1.0756840 | 1.0756840 |
+| creased_island fold 1e-2 | 1.0803143 | 1.0802949 | 1.0756841 | 1.0756841 |
+| creased_island folds 1e-3, 8e-5 | 1.0803145 | - | 1.0756840 | mitre refused under Sample (open) |
+
+The pin's law lands its feet off the distance asked where a face bends in the section (0.19745
+and 0.20298 for 0.2 on the rim's round; 0.29968 and 0.30230 for 0.3 on the rod): 5% more
+volume on the rim, 0.43% on the island (docs/12 `chamfer-held-at-feet-short-on-a-round`).
+
+Open: on the hell rim at d 5 the foot held from the edge on the plane the link rolls onto
+reaches tangency (the circle of radius 5 round the edge point touches the plane's section line
+at t 25.578 on edge 125, the chord shrunk to 0.15): the law has no continuation there. A ruling
+is asked (refuse there, or measure along the face's section curve on bending faces).
+
+## PF5145 slice 3 (12-17, area-chamfer-blend-3): a held chamfer measured along its face's section (ruling D59)
+
+Design (Brett's ruling D59, 12-17). A chamfer held from the edge (`Size::Chords`, slices 1-2)
+holds each foot the asked distance ALONG its face's section in the station's plane, the arc
+length from the spine's point; on a flat face that is the chord, so the straight links and the
+exact cone class are unchanged.
+- Station (`scx_surface::blend::station`): `section_arc` reads the section's length to a foot
+  by eight-node Gauss-Legendre over the section as a graph on its chord (each node's point by
+  Newton on `(P - c) . d = 0`, `(P - from) . e = tau |e|^2`; speed from the same Jacobian); a
+  plane's section is its chord (perf: no solve). `held_at` turns each length into the straight
+  distance from the spine's point the chord system holds, `d_k - (L_k - |F_k - c|)`, read at
+  the feet in `f64` (Newton's iterate; a box's or a series' middle in the proof and net
+  paths), so at a root `L_k = d_k`.
+- Seams (`RolledOff`, `Support::led_by`): a roll-on piece's support on the face rolled onto
+  (`roll_on::march_piece`) is led from the face rolled off and their seam edge: the length runs
+  over the face rolled off from the spine's point to the seam's point in the station's plane
+  and on over the support. This is the hell rim's case: no point of the run-on plane F2 is 5
+  straight from the edge at t 25.578, but 5 along the section always is.
+- Sampled: the length has no enclosure, so a run of such a chamfer on a face that is no plane
+  is traced sampled in every mode, owing `ChamferAlong` (67, pending; Prove arm owed, tier L).
+- Truths (coord/notes/pf5145-truth, along law; feet's arcs by polylines of 64/128 chords,
+  Richardson; stations and sections refined to 80/512): closed tangent rim r 1 x0 1.66 d .2
+  0.141549810, r 1.5 0.209492367, r 2 x0 1.9 d .3 0.624084420; creased island d .3 (tangent,
+  folds 1e-3, 8e-5, 1e-2) 1.0756781; toilet d 8 body 21698.958 (wedge 1455.3237; the same
+  integrator's chord law reproduces 21689.722394 within 6e-5).
 
 ## PF5269 as built (2026-12-17, area-extend-curve-3)
 - The pin's `trim_extend::curved::trimmed`, curved neighbours: a neighbour that is not straight, or whose carried piece is not (a circle round a cylinder, an ellipse, a NURBS curve), is kept and its carried piece added as an edge from its end to the corner, followed by the moved edge's carried end where the corner needs it. `Added` carries `legs` (each added edge's far end, curve, interval and run) in place of one optional curve; `build` adds them one after the other. Was `ExtendUnsupported::Neighbour`.

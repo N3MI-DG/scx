@@ -1758,7 +1758,14 @@ fn trace_links(
             // along the crossing link, the pin's one spine of the smooth sequence
             // (`create_smooth_edge_sequence`) that holds its one Join section
             // (`join::rolled_sides`)
-            let own_held = if turned {
+            // row PF5145: a chamfer held from the edge measures its feet from the spine's point,
+            // so past its edge's end its own curve run on is not the edge there: the section that
+            // holds the crossing is read on the spine run on along the crossing link, the edge
+            // the chamfer is held from (one section both links reach: the joint's step bridged)
+            let chords = [to, from]
+                .iter()
+                .any(|r| matches!(r.blend().size(), scx_surface::blend::Size::Chords(_)));
+            let own_held = if turned || chords {
                 None
             } else {
                 Some(closed::still::held(body, to, te, c)?)
@@ -1774,6 +1781,7 @@ fn trace_links(
                     te,
                     from.edge(),
                     to.blend().size().length().mm(),
+                    chords && !turned,
                 )?
             } else {
                 None
@@ -3853,6 +3861,68 @@ impl<'a> Own<'a> {
     }
 }
 
+/// Row `PF5145` (ruling D59): the faces a chamfer held from the edge on link `e` (on
+/// `faces`, its edge over `[ta, tb]`) rolls off past each end its spine runs on along the next
+/// link's edge (`ran_on`): there the section from the spine's point starts on the next link's
+/// face beside `faces[k]` (the next edge's face that `e` does not share) and reaches
+/// `faces[k]` across their seam. `None` for a side whose face the two links share, or whose
+/// faces meet on no edge.
+fn held_past_end(
+    body: &Brep,
+    e: EdgeId,
+    [ta, tb]: [f64; 2],
+    ran_on: [Option<EdgeId>; 2],
+    faces: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<scx_surface::blend::RolledOff>; 2], TraceError> {
+    let mut leads = [None, None];
+    for (end, n) in ran_on.into_iter().enumerate() {
+        let Some(n) = n else {
+            continue;
+        };
+        let next = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
+        let fins: Vec<FaceId> = next.fins().map(|f| f.face).collect();
+        let [na, nb] =
+            <[FaceId; 2]>::try_from(fins).map_err(|_| TraceError::NotTwoFaces { edge: n })?;
+        let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        let v = if end == 0 { edge.start() } else { edge.end() };
+        for (k, &own) in faces.iter().enumerate() {
+            if own == na || own == nb {
+                continue;
+            }
+            // the next link's face on this side: the one this link does not hold
+            let beside = if faces.contains(&na) { nb } else { na };
+            let Some(seam) = crate::corner::shared_edge(body, own, beside) else {
+                continue;
+            };
+            let (curve, span) = curve_of(body, seam)?;
+            let face = body.face(beside).ok_or(TraceError::NoFoot {
+                edge: e,
+                face: beside,
+            })?;
+            budget.charge(1)?;
+            let inv = face
+                .surface()
+                .invert(v.point(), None, None, budget, stop)
+                .map_err(|_| TraceError::NoFoot {
+                    edge: e,
+                    face: beside,
+                })?;
+            if let Some(slot) = leads.get_mut(k) {
+                *slot = Some(scx_surface::blend::RolledOff {
+                    surface: Arc::new(face.surface().clone()),
+                    seam: curve.clone(),
+                    span,
+                    seed: inv.foot().at,
+                    past: Some(if end == 0 { (ta, false) } else { (tb, true) }),
+                });
+            }
+        }
+    }
+    Ok(leads)
+}
+
 /// The spine of link `e`, `own` (its NURBS curve over the edge's interval `[ta, tb]`, or
 /// that curve already run on past its other end), run on past its joined end `end` (0 its
 /// start) along `next`, the link across that join (rows `PF2333`, `PF2406`): the pin's one
@@ -3862,7 +3932,9 @@ impl<'a> Own<'a> {
 /// read through the pin's C1 rescale, its speed at the joint the link's ([`Spine::joined`],
 /// within the two edges' accuracies). The link's own parameters are kept, so its edge's
 /// interval reads the spine as before; past the end the spine is the next edge's curve.
-/// `None` where `own` is not a NURBS curve (a line or circle runs on as itself), or the two
+/// `None` where `own` is not a NURBS curve (a line or circle runs on as itself) and
+/// `any_curve` is not set (row `PF5145`: a chamfer held from the edge, whose feet are measured
+/// from the spine's point, runs on along the next edge whatever its own curve), or the two
 /// do not join at the vertex within those accuracies, or turn there by #16627's first-order
 /// angle for a blend of `size` (mm) or more (no smooth sequence there: the link keeps its
 /// own spine, decided before anything is traced on it).
@@ -3874,8 +3946,9 @@ fn spine_past(
     end: usize,
     next: EdgeId,
     size: f64,
+    any_curve: bool,
 ) -> Result<Option<Spine>, TraceError> {
-    if !matches!(own.own(), Curve::Nurbs(_)) {
+    if !any_curve && !matches!(own.own(), Curve::Nurbs(_)) {
         return Ok(None);
     }
     let joint = if end == 0 { ta } else { tb };
@@ -4081,12 +4154,18 @@ fn run<R: Reach>(
     // on the two spines joined (rows `PF1006`, `PF2333`): the spine runs on along the next
     // link's edge there, the pin's one spine of the smooth sequence ([`spine_past`])
     let mut joined: Option<Spine> = None;
+    // the next link's edge each end runs on along, where it does
+    let mut ran_on: [Option<EdgeId>; 2] = [None; 2];
     for (end, (((o, j), n), s)) in on.iter().zip(joins).zip(beside).zip(spined).enumerate() {
         let past = s && o.is_some_and(|o| if end == 0 { o < ta } else { o > tb });
         if let (true, Some(_), Some(n)) = (past, j, n) {
+            if let Some(slot) = ran_on.get_mut(end) {
+                *slot = Some(n);
+            }
             let from = joined.take().unwrap_or_else(|| Spine::from(curve.clone()));
             let size = asked.scale().mm();
-            joined = Some(spine_past(body, e, &from, [ta, tb], end, n, size)?.unwrap_or(from));
+            joined =
+                Some(spine_past(body, e, &from, [ta, tb], end, n, size, true)?.unwrap_or(from));
         }
     }
     // the blend's spine; `curve` stays the link's own, which the closed forms and the centre
@@ -4404,7 +4483,7 @@ fn run<R: Reach>(
             *uv = seed;
         }
     }
-    let [s0, s1] =
+    let [mut s0, mut s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
     let mut size = at.size;
     let mut seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
@@ -4426,21 +4505,51 @@ fn run<R: Reach>(
     // too (`stationwise = varying_chain && equal_chamfer && !planes(&index)`): its neighbours'
     // held rails meet it at the joints only where it is held as well (a creased island's line
     // wall beside its arcs: one closed form's offsets set it back 0.2978 against 0.3)
+    // row PF5145: a held chain with a bending face is held from the edge on every link, its
+    // links between planes too, so its links meet in one law at a smooth joint
+    let held_chain = match m.chain_bend {
+        crate::chain::ChainBend::BendsConflicting => true,
+        crate::chain::ChainBend::Bends => m.varies,
+        crate::chain::ChainBend::Straight => false,
+    };
     if cusp.is_none()
         && curved.is_none()
         && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
-        && (seed_blend.exact().is_none() || m.varies)
-        && (m.conflicting || m.varies)
+        && (seed_blend.exact().is_none() || m.varies || held_chain)
+        && (m.conflicting || m.varies || held_chain)
         && first == second
     {
-        // where a face bends far enough in the section (d/r >= 1/2, ruling D50) the setbacks
-        // are held from the edge, not from where the feet's tangent planes meet (row PF4992,
-        // an up-front choice by the faces' bend at the link's middle)
-        size = if crate::chamfer_section::held_from_edge(body, e, &reading, held.map(Length::mm))? {
+        // where a face of the chain bends in the section the setbacks are held from the edge,
+        // not from where the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an
+        // up-front choice by the faces' bend at the links' middles), on every link of the
+        // chain. perf: a link whose faces are straight in the section on its own edge holds
+        // the same feet by its setbacks, and keeps their closed forms (the toilet's cone); a
+        // link run on past its end along the next link's edge (PF1017) is held from that edge
+        let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
+            && (spined.iter().any(|s| *s)
+                || crate::chamfer_section::held_from_edge(body, e, &reading)?);
+        size = if from_edge {
             DefSize::Chords(held)
         } else {
             DefSize::Setbacks(held)
         };
+        // row PF5145 (ruling D59): past its end, along the next link's edge, the section from
+        // the spine's point starts on the next link's face on each side the two links do not
+        // share, and reaches this link's own face across their seam: the foot's distance runs
+        // over both ([`scx_surface::blend::RolledOff::past`]), so the two links' feet meet on
+        // the seam at the one section they both reach
+        let leads = if from_edge {
+            held_past_end(body, e, [ta, tb], ran_on, reading.faces, budget, stop)?
+        } else {
+            [None, None]
+        };
+        let [l0, l1] = leads;
+        if let Some(l) = l0 {
+            s0 = s0.led_by(l);
+        }
+        if let Some(l) = l1 {
+            s1 = s1.led_by(l);
+        }
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
     }
@@ -4620,8 +4729,9 @@ fn run<R: Reach>(
         }
     }
     // the ball judged along the edge before any run (row `PF1292`, the pin's
-    // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`)
-    if R::JUDGES {
+    // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`); a chamfer held from
+    // the edge has no ball (its offset point is the spine's, row PF5145), so none is judged
+    if R::JUDGES && !matches!(tracer.blend.size(), DefSize::Chords(_)) {
         match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
             None => {}
             Some(ball_regular::Irregular::NotEnclosed {

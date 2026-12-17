@@ -117,6 +117,40 @@ pub struct Support {
     side: Side,
     rail: Curve2,
     analytic: Option<Arc<Surface>>,
+    lead: Option<Arc<RolledOff>>,
+}
+
+/// Row `PF5145` (Brett's ruling D59): where a chamfer held from the edge rolls on past a smooth
+/// seam onto another face, the face it rolled off: its foot's distance along the section runs
+/// from the spine's point over `surface` to the `seam` and on over the support's own surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RolledOff {
+    /// The surface rolled off, the spine's point on it.
+    pub surface: Arc<Surface>,
+    /// The seam's curve between it and the support's face.
+    pub seam: scx_curve::Curve,
+    /// The seam's parameter interval.
+    pub span: [f64; 2],
+    /// A `uv` on `surface` near the seam where the piece starts (a Newton seed).
+    pub seed: Point2,
+    /// Where set, `(joint, after)`: the face is rolled off only at spine parameters past
+    /// `joint` (above it where `after`, else below), a link's spine run on past its end along
+    /// the next link's edge (row `PF5145`), whose section starts on the next link's face and
+    /// reaches the link's own face across their seam; on the link's own edge its section
+    /// starts on its own face. `None` on a roll-on piece, rolled off at every station.
+    pub past: Option<(f64, bool)>,
+}
+
+impl RolledOff {
+    /// Whether the face is rolled off at spine parameter `t` ([`RolledOff::past`]).
+    #[must_use]
+    pub fn holds(&self, t: f64) -> bool {
+        match self.past {
+            None => true,
+            Some((joint, true)) => t > joint,
+            Some((joint, false)) => t < joint,
+        }
+    }
 }
 
 impl Support {
@@ -129,6 +163,7 @@ impl Support {
             side,
             rail,
             analytic: None,
+            lead: None,
         }
     }
 
@@ -148,6 +183,7 @@ impl Support {
             side,
             rail,
             analytic: Some(analytic),
+            lead: None,
         }
     }
 
@@ -160,7 +196,22 @@ impl Support {
             side: self.side,
             rail,
             analytic: self.analytic.clone(),
+            lead: self.lead.clone(),
         }
+    }
+
+    /// The same support led from the face rolled off by `lead` (row `PF5145`).
+    #[must_use]
+    pub fn led_by(mut self, lead: RolledOff) -> Self {
+        self.lead = Some(Arc::new(lead));
+        self
+    }
+
+    /// The face rolled off before this support, where a chamfer held from the edge rolled on
+    /// ([`Support::led_by`]).
+    #[must_use]
+    pub fn lead(&self) -> Option<&RolledOff> {
+        self.lead.as_deref()
     }
 
     /// The analytic surface this support's surface stands for, where one was given
@@ -906,6 +957,16 @@ pub enum StationError {
         /// Which support, 0 or 1.
         support: usize,
     },
+    /// A chamfer held from the edge has no length along support `support`'s section from the
+    /// spine to the foot at Newton's iterate (row `PF5145`): the section's solve failed, or a
+    /// rolled-off face's seam has no point in the station's plane. Refused, never read as the
+    /// chord.
+    NoSection {
+        /// The spine parameter.
+        t: f64,
+        /// Which support, 0 or 1.
+        support: usize,
+    },
     /// Newton settled, but a support's point and partials are not enclosed over a box about
     /// its foot, so the root cannot be proved there (a surface kind with no enclosure, or a
     /// value not finite over the box).
@@ -932,9 +993,10 @@ impl StationError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::ParamNotFinite { .. } => ErrorKind::Refused,
-            Self::NoFoot { .. } | Self::NotEnclosed { .. } | Self::Undecided { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NoFoot { .. }
+            | Self::NoSection { .. }
+            | Self::NotEnclosed { .. }
+            | Self::Undecided { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -944,6 +1006,7 @@ impl StationError {
         match self {
             Self::ParamNotFinite { .. } => "station_param_not_finite",
             Self::NoFoot { .. } => "station_no_foot",
+            Self::NoSection { .. } => "station_no_section",
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
         }
@@ -957,6 +1020,10 @@ impl fmt::Display for StationError {
             Self::NoFoot { t, support } => {
                 write!(f, "support {support} has no normal at its foot at t = {t}")
             }
+            Self::NoSection { t, support } => write!(
+                f,
+                "support {support} has no section length to its foot at t = {t}"
+            ),
             Self::NotEnclosed { t, support } => write!(
                 f,
                 "the station at t = {t} is not proved: support {support} is not enclosed about its foot"

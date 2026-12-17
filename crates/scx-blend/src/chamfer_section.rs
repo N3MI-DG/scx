@@ -800,45 +800,25 @@ fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceE
     Ok(Some(([m0, m1], bends)))
 }
 
-/// How far a held chamfer's setback reaches toward the centre of a bending face's section, as
-/// a share of its radius, at and past which the chamfer is held from the edge (row `PF4992`,
-/// Brett's ruling D50 option a, 12-17): the offset passes half the bend radius, d/r >= 1/2.
-/// A chosen constant, not derived: it sits in the gap between the pin's own chamfers on
-/// bending faces that scx matches (d/r up to 0.24: a hell rim chamfer, d 5) and the
-/// SolidCraft toilet rim (d/r 0.8: d 8 on a round of r 10), where the pin's law lands a foot
-/// 39% short of the distance asked.
-pub(crate) const HELD_FROM_EDGE_REACH: f64 = 0.5;
-
-/// Whether a chamfer held at every station on edge `e` is held from the edge (row `PF4992`,
-/// [`scx_surface::blend::Size::Chords`]) rather than by the pin's station-wise law
+/// Whether a chamfer held at every station on edge `e` is held from the edge (rows `PF4992`,
+/// `PF5145`, [`scx_surface::blend::Size::Chords`]) rather than by the pin's station-wise law
 /// ([`scx_surface::blend::Size::Setbacks`], #30528), chosen up front from the faces' bend in
 /// the plane square to the edge at its reading `r` (the link's middle).
 ///
-/// The pin's law measures the setbacks `held` (in the reading's face order) in the tangent
-/// planes at its feet, back from where those planes meet. Where both faces are straight in the
-/// section that is the edge, and the two laws are one chamfer. Where a face bends the planes
-/// meet away from the edge and the feet land off the distance asked, more the further the
-/// setback reaches round the bend (8 asked, 4.87 and 5.45 built on a hole through a round of
-/// radius 10). The chamfer is held from the edge, each foot the distance asked from it as row
-/// `PF2094` measures a link whose section is exact, only where a face's setback times its
-/// bend (d/r) is at least [`HELD_FROM_EDGE_REACH`]; below it the pin's law is kept, so the
-/// pin's chamfers on gently bending faces (a creased island, a cut rounded bar, a hell rim)
-/// are its own.
+/// The pin's law measures the setbacks in the tangent planes at its feet, back from where those
+/// planes meet. Where both faces are straight in the section that is the edge, and the two laws
+/// are one chamfer, so the pin's is kept. Where a face bends the planes meet away from the edge
+/// and the pin's feet land off the distance asked, more the further the setback reaches round
+/// the bend (8 asked, 4.87 and 5.45 built on a hole through a round of radius 10; -6.4%..+12%
+/// of a 5 on a hell rim): docs/12 `chamfer-held-at-feet-short-on-a-round`. There the chamfer is
+/// held from the edge at every distance, each foot the distance asked from it, as row `PF2094`
+/// measures a link whose section is exact (Brett's ruling D50 option b, 12-17).
 ///
 /// # Errors
 ///
 /// As [`bends_at`].
-pub(crate) fn held_from_edge(
-    body: &Brep,
-    e: EdgeId,
-    r: &Reading,
-    held: [f64; 2],
-) -> Result<bool, TraceError> {
-    Ok(bends_at(body, e, r)?.is_some_and(|(_, k)| {
-        k.iter()
-            .zip(held)
-            .any(|(k, d)| k.abs() * d >= HELD_FROM_EDGE_REACH)
-    }))
+pub(crate) fn held_from_edge(body: &Brep, e: EdgeId, r: &Reading) -> Result<bool, TraceError> {
+    Ok(bends_at(body, e, r)?.is_some_and(|(_, k)| k.iter().any(|x| x.abs() > STRAIGHT)))
 }
 
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
