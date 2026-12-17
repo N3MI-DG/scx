@@ -221,6 +221,11 @@ fn a_form_cutter_with_spline_walls_in_the_wall_planes_conserves_volume() {
         .unwrap_or_else(|e| panic!("the Form cutter: {e:?}"))
         .body;
     sound(&cutter, "the Form cutter");
+    let splines = cutter
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .count();
+    assert_eq!(splines, 5, "the walls and the floor are spline patches");
     let held = 4.0 + 0.5;
     assert!(
         (vol(&cutter) - held).abs() < 1e-9 * held,
