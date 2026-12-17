@@ -9402,7 +9402,9 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
 /// the crease trim would build the round as if the wall were not there and leave the wall's
 /// foot hanging over it. The pin refuses it (naming the fit where one bounds it, which
 /// [`blend_turned`] adds), as here. A concave chain's overflow adds material and is the crease
-/// trim's (row `BL36d`); a chord (the pin's linear generator) is not judged so, as in the pin.
+/// trim's (row `BL36d`). A chord (the pin's linear generator) is judged so too (row `PF5377`):
+/// the pin refuses it as too large where its rail leaves the face that way, and the crease trim
+/// left the wall's foot hanging over the chamfer as over a round.
 /// The convexity is read at the crossing's edge parameter with no tangent band (the pin's zero
 /// angular tolerance); an edge it does not decide there is not judged into the material.
 fn into_material(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Result<(), InsertError> {
@@ -9416,12 +9418,7 @@ fn into_material(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Result<(), Inse
         let Some(planned) = plan.chains().get(chain) else {
             continue;
         };
-        if planned.bend() != Bend::Convex
-            || asks
-                .get(planned.ask())
-                .is_none_or(|a| a.section == scx_surface::blend::Section::Chord)
-            || leave.smooth()
-        {
+        if planned.bend() != Bend::Convex || asks.get(planned.ask()).is_none() || leave.smooth() {
             continue;
         }
         let Some(r) = planned.trace().and_then(|t| t.runs().get(run)) else {
