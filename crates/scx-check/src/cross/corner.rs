@@ -307,22 +307,36 @@
 //! counter-clockwise about `n` where `S_u x S_v` points along `n` and clockwise otherwise,
 //! the two cones included.
 //!
-//! **A face passing twice** (row `PF5356`: a rim round dying out where an elliptic boss's wall
-//! touches the rim). A face may touch itself at `V`: the round's torus, cut off on both sides
-//! of the touch by the wall's two halves carried on through the disc, comes to `V` from both
-//! sides. Its loop passes `V` twice, plainly ([`passes`]): in along one half's joint and out
-//! along one arc of the rim circle, and in along the other arc and out along the other
-//! half's joint. The face within the ball lies in the two passes' sectors,
-//! each read as above (each pass has the face on its left, and each of its four edges leaves
-//! the ball once). The ball is proved on one pass of each face (the first two sharing an
-//! edge, else each face's first) as for a face passing once, its gap piece read on that pass
-//! ([`jump_of`]), and only where every other pass's sector shares no bin with the other
-//! face's whole sector (all its passes): no point of both faces past the inner disc then lies
-//! in another pass's sector, so the points the proof must hold are the main passes' alone.
-//! Where another pass's sector meets the other face's, the corner is open as before. Without
-//! it the torus against the wall's quarter left no ball, and a traced piece of their joint
-//! `2e-8` from `V`, claiming `1.1e-4` where the two are tangent, held the pair at the
-//! allowance.
+//! **A face passing twice** (row `PF5356`: a rim round dying out where an elliptic boss's
+//! wall touches the rim). A face may touch itself at `V`: the round's torus, cut off on
+//! both sides of the touch by the wall's two halves carried on through the disc, comes to
+//! `V` from both sides. Its loop passes `V` twice, plainly ([`passes`]): in along one
+//! half's joint and out along one arc of the rim circle, and in along the other arc and out
+//! along the other half's joint. The face within the ball lies in the two passes' sectors,
+//! each read as above (each pass has the face on its left, and each of its four edges
+//! leaves the ball once). The ball is proved on one pass of each face (the first two
+//! sharing an edge, else each face's first) as for a face passing once, its gap piece read
+//! on that pass ([`jump_of`]), and only where every other pass's sector shares no bin with
+//! the other face's whole sector (all its passes): no point of both faces past the inner
+//! disc then lies in another pass's sector, so the points the proof must hold are the main
+//! passes' alone. Where another pass's sector meets the other face's, the corner is open as
+//! before. Without it the torus against the wall's quarter left no ball, and a traced piece
+//! of their joint `2e-8` from `V`, claiming `1.1e-4` where the two are tangent, held the
+//! pair at the allowance.
+//!
+//! **One chart for both passes**. All of this holds only on one chart (row `PF5395`, review
+//! of `PF5356`): the plane, the face's graph, its slope and curvature bounds and its
+//! orientation `ccw` are read about one foot, so every pass must lie on that foot's sheet
+//! with that orientation. A face passing twice is read only where both passes' ends at `V`
+//! ([`pass_ends`]), each moved at most a period across a seam toward the foot (the torus
+//! here meets `V` at `u = 0` and `u = 1`, its box then run on a period past each end as at
+//! a seam vertex), lie in the box the chart is proved over: the face's points there are one
+//! graph over the plane, so one sheet, one orientation, and each pass's gap piece lies
+//! between its ends. A face read by a pole factor or charted afresh, or two feet that are
+//! separate preimages of `V` (a sheet folded back through `V`, opposite normals there),
+//! leave the corner open: reading the second pass by the first foot's chart can lose a true
+//! crossing (the review's witness, a cubic ruled sheet through `V` at `(0, 0)` and `(1,
+//! 0)`, falsely proved with one pass first).
 //!
 //! **A pass-through vertex** (row `PF2890`). A joint's curve may be split at vertices that
 //! are no corner of it: a closed spring edge cut where the round's seam meets it and again
@@ -465,6 +479,8 @@ use super::{Bound, box_lower, line_apart};
 use crate::gaps::{allowance, trim_bound};
 
 mod half_space;
+#[cfg(test)]
+mod two_pass_tests;
 
 /// The least angle, in degrees, at which a branch leaving the vertex is taken to part from a
 /// face's rim (module doc, "The ball"): past the ball such a branch lies outside the face by
@@ -3079,7 +3095,7 @@ pub(super) fn local(
         let zone = body.resolution().zone().mm();
         return half_space::local([a, b], [sa, sb], k, vertex, v, gap, allowed, r, zone);
     }
-    let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
+    let Some(mut at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;
     };
     // Each face's passes through the vertex: one, or two where the face touches itself there
@@ -3087,6 +3103,35 @@ pub(super) fn local(
     let (Some(ways_a), Some(ways_b)) = (passes(a, vertex), passes(b, vertex)) else {
         return Local::Open;
     };
+    // A face passing twice, each pass's ends at the vertex on the foot's one chart (module
+    // doc, "A face passing twice", row `PF5395`): its own surface (no pole factor, no chart
+    // afresh), each end moved at most a period to the foot's side of a seam, the face's box
+    // then run on a period past each end as at a seam vertex ([`across_seam`]). The ends must
+    // lie in the box the chart is proved over (checked there); otherwise open.
+    let mut chart_ends: [Vec<Extent2d>; 2] = [Vec::new(), Vec::new()];
+    for (k, (s, ways)) in [(sa, &ways_a), (sb, &ways_b)].into_iter().enumerate() {
+        if ways.len() < 2 {
+            continue;
+        }
+        if at.poles.get(k).is_none_or(Option::is_some)
+            || at.charts.get(k).is_none_or(Option::is_some)
+        {
+            return Local::Open;
+        }
+        let Some((ends, moved)) = at
+            .feet
+            .get(k)
+            .and_then(|&foot| pass_ends(s, ways, vertex, foot))
+        else {
+            return Local::Open;
+        };
+        if moved && let Some(o) = at.own.get_mut(k) {
+            *o = [a, b].get(k).and_then(|f| period_past(s, f.uv_box()));
+        }
+        if let Some(x) = chart_ends.get_mut(k) {
+            *x = ends;
+        }
+    }
     // The pass of each face the ball is proved on: the first two sharing an edge, else each
     // face's first. Another pass is read only to show its sector clear of the other face's.
     let ids = |(w, u): &(scx_brep::Use<'_>, scx_brep::Use<'_>)| [w.edge().id(), u.edge().id()];
@@ -3303,6 +3348,16 @@ pub(super) fn local(
         let Some(wide) = chart_box(s, o, foot, past) else {
             return Local::Open;
         };
+        // A face passing twice: every pass's ends within the chart's box (row `PF5395`).
+        let held = |e: &Extent2d| {
+            e.x_min() >= wide.x_min()
+                && e.x_max() <= wide.x_max()
+                && e.y_min() >= wide.y_min()
+                && e.y_max() <= wide.y_max()
+        };
+        if !chart_ends.get(k).is_some_and(|x| x.iter().all(held)) {
+            return Local::Open;
+        }
         // `K` read coarse first, then fine where no graph is proved over the coarse one.
         // perf: a ball proved over the coarse `K` reads its face's trim to 5 halvings, not 7.
         let read_cells =
@@ -3954,6 +4009,12 @@ fn across_seam(
     if !seamed_at(f, vertex) {
         return Some(own);
     }
+    period_past(s, Some(own))
+}
+
+/// `own` run on a period past each end along each closed direction of `s` ([`across_seam`]).
+fn period_past(s: &Surface, own: Option<Extent2d>) -> Option<Extent2d> {
+    let own = own?;
     let d = s.domain();
     let [pu, pv] = [d.u.period(), d.v.period()].map(|p| p.unwrap_or(0.0));
     Extent2d::from_bounds(
@@ -3962,6 +4023,45 @@ fn across_seam(
         own.x_max() + pu,
         own.y_max() + pv,
     )
+}
+
+/// The ends at `vertex` of each of face's passes `ways` ([`passes`]): each pass's out use's
+/// start and in use's end, on surface `s`'s parameters, each moved by a period along a closed
+/// direction where that puts it nearer `foot` ([`period_moved`], its sides rounded outward),
+/// with whether any was moved (row `PF5395`). `None` where a use has no pcurve or an end lies
+/// more than a period from the foot.
+fn pass_ends(
+    s: &Surface,
+    ways: &[(scx_brep::Use<'_>, scx_brep::Use<'_>)],
+    vertex: VertexId,
+    foot: Point2,
+) -> Option<(Vec<Extent2d>, bool)> {
+    let d = s.domain();
+    let periods = [d.u.period(), d.v.period()];
+    let mut moved = false;
+    let mut out = Vec::new();
+    for &(w, u) in ways {
+        for e in [use_end(w, vertex, true)?, use_end(u, vertex, false)?] {
+            let mut b = Extent2d::from_point(e)?;
+            for (k, (p, (x, f))) in periods
+                .iter()
+                .zip([(e.x, foot.x), (e.y, foot.y)])
+                .enumerate()
+            {
+                let Some(p) = *p else { continue };
+                let m = ((f - x) / p).round();
+                if m.abs() > 1.0 {
+                    return None;
+                }
+                if m != 0.0 {
+                    b = period_moved(b, k, m * p)?;
+                    moved = true;
+                }
+            }
+            out.push(b);
+        }
+    }
+    Some((out, moved))
 }
 
 /// Whether face `f`'s seam runs into `vertex` ([`across_seam`], row `PF2850`).
