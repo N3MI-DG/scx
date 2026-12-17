@@ -2461,8 +2461,12 @@ mod tests {
             out.first().map(|c| c.ends),
             Some(Some([Open::Rim, Open::Node(3)]))
         ));
+        // Without a known reach the floor still leaves its square through the end's edge,
+        // which the caller's test then reads.
         let [_, end] = &mut f.ends;
         end.reach = f64::INFINITY;
-        assert!(chains(&ne, &[f], |_| None, |_| true).is_none());
+        let edge = |e: &Extent2d| e.y_min() <= 0.0 && e.y_max() >= 0.003_906_25;
+        assert!(chains(&ne, std::slice::from_ref(&f), |_| None, edge).is_some());
+        assert!(chains(&ne, &[f], |_| None, |_| false).is_none());
     }
 }
