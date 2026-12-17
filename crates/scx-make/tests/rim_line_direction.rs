@@ -1,11 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! A straight rim of an extrusion runs as its profile segment was given (PF4602, SolidCraft
-//! sc-911 [139]). The pin's sweep makes each given curve its edge's curve
-//! (`create_repeated_linear_sweep`), so a projection of a cap edge reads the segment's own
-//! direction. scx made every straight edge from its lower vertex id to its higher, which turned
-//! the line that closes a loop (its end is the loop's first vertex) against its segment: a
-//! shelled cap's bottom line reopened as the other way round, and a saved offset of it flipped
-//! its source's side.
+//! A straight rim of an extrusion runs along its loop as the region runs it, counter-clockwise
+//! round the outer loop, as the pin's does (PF4602, SolidCraft sc-911 [139]; PF4826). scx
+//! made every straight edge from its lower vertex id to its higher, which turned the line
+//! that closes a loop (its end is the loop's first vertex) against its segment: a shelled
+//! cap's bottom line reopened as the other way round, and a saved offset of it flipped its
+//! source's side. The pin orients the region before it sweeps (`build::extrusion_plans`), so a
+//! profile drawn clockwise has its rims counter-clockwise too: a pin probe of
+//! `kernel::extrude` on this section either way round gives the bottom rims
+//! (-12, 0) -> (12, 0) -> (20, 18) -> (-20, 18) -> (-12, 0).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -32,10 +34,11 @@ fn lines(corners: &[[f64; 2]]) -> Vec<Segment> {
         .collect()
 }
 
-/// Each segment's rim at both heights is a line edge from the segment's start to its end,
-/// whichever way round the region runs the loop.
+/// Each segment's rim at both heights is a line edge along the loop as the region runs it:
+/// from the segment's start to its end as drawn counter-clockwise, from its end to its start
+/// as drawn clockwise.
 #[test]
-fn a_straight_rim_runs_as_its_segment_was_given() {
+fn a_straight_rim_runs_along_the_region_loop() {
     let d = Document::default();
     let frame = Frame::new(
         Point3::ORIGIN,
@@ -45,7 +48,11 @@ fn a_straight_rim_runs_as_its_segment_was_given() {
     .unwrap();
     let mut other_way = CORNERS;
     other_way.reverse();
-    for (way, corners) in [("as drawn", CORNERS), ("the other way round", other_way)] {
+    // As drawn the section runs clockwise; the other way round, counter-clockwise.
+    for (way, corners, clockwise) in [
+        ("as drawn", CORNERS, true),
+        ("the other way round", other_way, false),
+    ] {
         let given = lines(&corners);
         let r = Region::new(given.clone(), vec![], d.resolution()).unwrap();
         let m = extrude(
@@ -58,7 +65,11 @@ fn a_straight_rim_runs_as_its_segment_was_given() {
         let mut rims = 0;
         for z in [0.0, 30.0] {
             for s in &given {
-                let (a, b) = (s.start(), s.end());
+                let (a, b) = if clockwise {
+                    (s.end(), s.start())
+                } else {
+                    (s.start(), s.end())
+                };
                 let lift = |p: Point2| Point3::new(p.x, p.y, z);
                 let (pa, pb) = (lift(a), lift(b));
                 let e = m
