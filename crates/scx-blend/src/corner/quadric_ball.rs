@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A ball corner beside curved faces (row `PF898`; the pin's `blend_corner/ball.rs`,
-//! `classify_ball`, `ball_centre` and `place_ball_contacts`): three rounds of one radius `r`
+//! `classify_ball`, `ball_centre` and `place_ball_contacts`): three (or, between spheres,
+//! more: row `PF5326`) rounds of one radius `r`
 //! and one convexity, along every edge of a vertex of three faces, each a plane, a cylinder,
 //! a cone or a sphere, or (row `PF1144`) a torus; one of the three may be any other surface, a
 //! NURBS or a procedural one (row `PF1933`).
@@ -37,6 +38,14 @@
 //! **Among three free faces**: the unknowns are all three feet's parameters, six in all, and
 //! the second's and the third's centres have to reach the first's (six equations), proved
 //! alike over the three surfaces' jets.
+//!
+//! **Four or more spheres** (row `PF5326`, the pin's `classify_ball` with
+//! `spherical_offsets_meet`): every edge at the vertex rounded alike, between as many faces,
+//! all spheres wider than the ball. The first three offsets' root is proved in a box by
+//! Krawczyk's test, and every further sphere's offset has to hold the whole box within the
+//! approximation tolerance (the pin's `sphere_offset_contains_root`); else no one ball
+//! touches them all, and the corner is not this module's. The corner is the sphere between
+//! all the rounds' arcs.
 //!
 //! **What holds it to the rounds.** Each foot is looked for on the rails of the two rounds that
 //! touch its face, within their runs, and has to be within the corner's reach of both. A rail's
@@ -102,6 +111,13 @@ struct Faces {
     by: f64,
     /// The free faces, by their place in `on`.
     free: Vec<(usize, Free)>,
+    /// Four or more supports (row `PF5326`): the faces past the first three, all spheres
+    /// like them, with their spheres about the vertex; the ball's centre, found from the
+    /// first three, has to lie on each one's offset too.
+    more: Vec<(FaceId, Quadric)>,
+    /// The approximation tolerance, within which a further sphere's offset has to hold the
+    /// centre (the pin's `tol`).
+    tol: f64,
 }
 
 /// A face that is neither a quadric nor a torus (module docs, row `PF1933`).
@@ -243,30 +259,40 @@ impl Faces {
         let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
             return None;
         };
-        let edges: &[EdgeId; 3] = corner.blended().try_into().ok()?;
-        if !corner.others().is_empty()
+        let edges: &[EdgeId] = corner.blended();
+        if edges.len() < 3
+            || !corner.others().is_empty()
             || !equal_sizes(plan, asks, edges)
             || plane_rounds(body, corner)
         {
             return None;
         }
-        let r = size_of(plan, asks, edges[0])?.mm();
+        let r = size_of(plan, asks, *edges.first()?)?.mm();
         let tol = body.resolution().approx().mm();
         if !(r > tol) {
             return None;
         }
-        // three faces, each beside two of the edges
-        let mut beside: Vec<FaceId> = Vec::with_capacity(6);
+        // as many faces as edges, each beside two of the edges, all distinct
+        let mut beside: Vec<FaceId> = Vec::with_capacity(2 * edges.len());
         for &e in edges {
             beside.extend(body.edge(e)?.fins().map(|f| f.face));
         }
         beside.sort_unstable();
-        let &[a, a2, b, b2, c, c2] = beside.as_slice() else {
-            return None;
-        };
-        if a != a2 || b != b2 || c != c2 || a == b || b == c {
+        if beside.len() != 2 * edges.len() {
             return None;
         }
+        let faces: Vec<FaceId> = beside
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[f, g]| (f == g).then_some(f))
+            .collect::<Option<_>>()?;
+        if !faces.windows(2).all(|w| w.first() < w.get(1)) {
+            return None;
+        }
+        let &[a, b, c, ..] = faces.as_slice() else {
+            return None;
+        };
         let on = [a, b, c];
         let at = body.vertex(corner.vertex())?.point();
         let mut free: Vec<(usize, Free)> = Vec::with_capacity(3);
@@ -305,47 +331,90 @@ impl Faces {
             }))
         };
         let kinds = [of(0, a)?, of(1, b)?, of(2, c)?];
+        // four or more (the pin's `classify_ball`, row `PF5326`): all spheres; four or more
+        // planes are `super::ball`'s own (BL29b)
+        let mut more = Vec::with_capacity(faces.len().saturating_sub(3));
+        for (i, &f) in faces.iter().enumerate().skip(3) {
+            match of(i, f)? {
+                Support::Quadric(q @ Quadric::Sphere { .. }) => more.push((f, q)),
+                _ => return None,
+            }
+        }
+        let sphere = |k: &Support| matches!(k, Support::Quadric(Quadric::Sphere { .. }));
+        if !more.is_empty() && (!free.is_empty() || !kinds.iter().all(sphere)) {
+            return None;
+        }
         let by = match bend {
             Bend::Convex => -r,
             Bend::Concave => r,
         };
-        if !kinds.iter().all(|k| k.holds(r, by, tol)) {
+        let further = more.iter().map(|(_, q)| Support::Quadric(*q));
+        if !kinds
+            .iter()
+            .copied()
+            .chain(further)
+            .all(|k| k.holds(r, by, tol))
+        {
             return None;
         }
         let [n0, n1, n2] = kinds.map(|k| k.normal(Vec3::new(0.0, 0.0, 0.0)));
         if !(n0?.dot(n1?.cross(n2?)).abs() > INDEPENDENT) {
             return None;
         }
-        Some(Self {
+        let found = Self {
             on,
             kinds,
             by,
             free,
-        })
+            more,
+            tol,
+        };
+        // the pin's `spherical_offsets_meet`: the further offsets hold the centre the first
+        // three's proves, else no ball (a setback)
+        if !found.more.is_empty() && found.ball().is_none() {
+            return None;
+        }
+        Some(found)
     }
 
-    /// The ball's centre and its feet on the three faces, about the vertex.
-    fn ball(&self) -> Option<(Vec3, [Vec3; 3])> {
-        match self.free.as_slice() {
-            [] => {}
-            [(i, free)] => return self.ball_beside(*i, free),
-            [(i, a), (k, b)] => return self.ball_between([*i, *k], [a, b]),
-            [(_, a), (_, b), (_, c)] => return self.ball_among([a, b, c]),
+    /// The ball's centre and its feet on the faces, `on`'s and then `more`'s, about the
+    /// vertex.
+    fn ball(&self) -> Option<(Vec3, Vec<Vec3>)> {
+        let three = match self.free.as_slice() {
+            [] => None,
+            [(i, free)] => Some(self.ball_beside(*i, free)),
+            [(i, a), (k, b)] => Some(self.ball_between([*i, *k], [a, b])),
+            [(_, a), (_, b), (_, c)] => Some(self.ball_among([a, b, c])),
             _ => return None,
+        };
+        if let Some(three) = three {
+            return three.map(|(c, feet)| (c, feet.to_vec()));
         }
         let off = self.kinds.map(|k| k.offset(self.by));
         let c = match off {
+            // four or more spheres (row `PF5326`, the pin's `spherical_offsets_meet`): the
+            // first three offsets' root, proved in a box, which every further sphere's
+            // offset has to hold within the tolerance
+            _ if !self.more.is_empty() => {
+                let (c, held) = proved(&off)?;
+                let meets = self
+                    .more
+                    .iter()
+                    .all(|(_, q)| holds_root(&q.offset(self.by), held, self.tol));
+                meets.then_some(c)?
+            }
             [
                 Support::Quadric(a),
                 Support::Quadric(b),
                 Support::Quadric(c),
             ] => centre(&[a, b, c])?,
-            _ => proved(&off)?,
+            _ => proved(&off)?.0,
         };
         // the offset's normal at the centre is the face's at the foot
-        let [n0, n1, n2] = off.map(|k| k.normal(c));
-        let foot = |n: Vec3| c - n * self.by;
-        Some((c, [foot(n0?), foot(n1?), foot(n2?)]))
+        let further = self.more.iter().map(|(_, q)| Support::Quadric(*q));
+        let foot = |k: Support| Some(c - k.offset(self.by).normal(c)? * self.by);
+        let feet = self.kinds.iter().copied().chain(further).map(foot);
+        Some((c, feet.collect::<Option<_>>()?))
     }
 }
 
@@ -799,7 +868,7 @@ fn centre(of: &[Quadric; 3]) -> Option<Vec3> {
     });
     let planes: Vec<(Vec3, f64)> = planes.collect();
     let &[(n0, h0), (n1, h1), ..] = planes.as_slice() else {
-        return proved(&of.map(Support::Quadric));
+        return proved(&of.map(Support::Quadric)).map(|(c, _)| c);
     };
     // the two planes' line, from its point nearest the origin
     let d = n0.cross(n1).normalized()?.as_vec();
@@ -839,8 +908,9 @@ fn centre(of: &[Quadric; 3]) -> Option<Vec3> {
     t.is_finite().then(|| p + d * t)
 }
 
-/// [`centre`] by Newton's method from the origin, where Krawczyk's test proves the root.
-fn proved(of: &[Support; 3]) -> Option<Vec3> {
+/// [`centre`] by Newton's method from the origin, where Krawczyk's test proves the root, and
+/// the box the test proves it in.
+fn proved(of: &[Support; 3]) -> Option<(Vec3, [Ivl; 3])> {
     // the three values, and the columns of their gradients' matrix
     fn system<T: Ring>(of: &[Support; 3], x: [T; 3]) -> ([T; 3], [[T; 3]; 3]) {
         let [(f0, g0), (f1, g1), (f2, g2)] = [of[0].form(x), of[1].form(x), of[2].form(x)];
@@ -862,7 +932,23 @@ fn proved(of: &[Support; 3]) -> Option<Vec3> {
         |y: [Ivl; 3]| Ok::<_, Infallible>(Some(system(of, y).0)),
         |y| Ok(Some(system(of, y).1)),
     );
-    held.map(|_| Vec3::new(x[0], x[1], x[2]))
+    held.map(|h| (Vec3::new(x[0], x[1], x[2]), h.root))
+}
+
+/// Whether the sphere `of` (an offset, about the vertex) holds every point of `root` within
+/// `tol`: the distance from its centre less its radius, over the box, in `[-tol, tol]` (the
+/// pin's `sphere_offset_contains_root`; about the vertex, so a part far from the origin does
+/// not widen the box before the centre is taken off). Not a sphere: `false`.
+fn holds_root(of: &Quadric, root: [Ivl; 3], tol: f64) -> bool {
+    let Quadric::Sphere { o, r, .. } = *of else {
+        return false;
+    };
+    // the squares of an interval, `[0, mag²]` where it holds 0
+    let square = |x: Ivl| Ivl::new(x.mig() * x.mig(), x.mag() * x.mag());
+    let [x, y, z] = root;
+    let d = |x: Ivl, o: f64| square(x - Ivl::from(o));
+    let gap = (d(x, o.x) + d(y, o.y) + d(z, o.z)).sqrt() - Ivl::from(r);
+    gap.lo >= -tol && gap.hi <= tol
 }
 
 /// Solves the corner at `v` where it is this module's: trims each round's rails at the ball's
@@ -893,16 +979,17 @@ pub(super) fn solve(
     let point = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let (c, feet) = found.ball().ok_or(CornerError::NoBall)?;
     let (centre, r) = (point + c, found.by.abs());
+    let faces = found.on.iter().chain(found.more.iter().map(|(f, _)| f));
     let foot = |f: FaceId| {
-        found
-            .on
-            .iter()
-            .zip(feet)
-            .find_map(|(g, p)| (*g == f).then_some(point + p))
+        faces
+            .clone()
+            .zip(&feet)
+            .find_map(|(g, p)| (*g == f).then_some(point + *p))
             .ok_or(CornerError::Faces)
     };
-    let sphere = sphere_on(centre, r, &feet.map(|p| p - c))?;
-    let mut ribs = Vec::with_capacity(3);
+    let dirs: Vec<Vec3> = feet.iter().map(|p| *p - c).collect();
+    let sphere = sphere_on(centre, r, &dirs)?;
+    let mut ribs = Vec::with_capacity(at.len());
     for (slot, &x) in at.iter().enumerate() {
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
