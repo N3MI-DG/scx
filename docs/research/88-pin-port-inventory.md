@@ -136717,3 +136717,18 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
   both orders and the bosses alone: closed-form volume and area, the riser's `2 s` resolved to a tenth).
   sampled: none. retries: none. slow-downs: none (tests and docs only). pin-shape: none. forgone: none.
   splits: none added.
+
+## PF5333 as built (12-17, area-split-offset-1)
+SolidCraft's `copies_of_an_offset_face_on_one_body_keep_the_pieces_of_split_faces_apart` and its saved-by-0.61.0 twin,
+reduced to plain values: a 40 x 40 x 10 block, its four sides split at z = 5, the upper piece of each side offset 1 out
+in turn. Truth (closed form) 16200, 16405, 16610, 16820; faces 11 to 14. The pin (8bab5bcad1, solidcore-ops
+`offset_faces`, the general offset executive with its step walls) builds all four with those volumes and face counts.
+scx built copy 0 and refused copy 1 (TopologyChanges): at the split edge's end (40, 40, 5) the four-edge step end
+(`scx_local::replace::step::four_edge_end`, the up-front port of `step_gaps::split_edges_at_step_corners`) wanted its two
+side pieces on one plane, but one of them is the ledge copy 0 left, in the new wall's plane z = 5. Now a side piece in a
+plane wall's plane takes the corners on the other piece's line with the wall (the fourth edge's line), and the edge up
+the end runs between the ledge and the wall, where the pin closes the ledge's loop gap with a segment
+(`step_gaps::close_loop_gap`). The general offset builds all four; the planar winding route is not reached and is
+unchanged. Test: scx-offset `offset_split_sides` (volumes, face counts, Full check).
+- sampled: none. retries: none. slow-downs: none known (whole-probe instructions:u, copies 0-3 incl. split and
+  volume: scx 25.5M debug-optimized build, pin 2.07G release); not measured op-only (no difftest case).
