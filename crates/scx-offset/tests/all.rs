@@ -137,6 +137,7 @@ mod sc_repin_c12_inset;
 mod sc_two_sweeps_shell;
 mod screw_flank;
 mod shell_barrel_open_rim;
+mod shell_by_shell;
 mod shell_cavity_certs;
 mod shell_chamfer_corner;
 mod shell_corner_lobes;
