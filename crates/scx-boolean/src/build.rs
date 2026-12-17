@@ -355,10 +355,59 @@ pub(crate) fn build(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Built, BooleanError> {
+    let settled = kept_apart(ops, cls, rule, labels)?;
+    let cls = settled.as_ref().unwrap_or(cls);
     selected(
         ops, m, ff, cls, rule, labels, cells, across, doc, budget, stop,
     )
     .map_err(|e| ff.after_feet(e))
+}
+
+/// PF5222: `cls` with each same-side plane strip pair whose pieces the selection would both
+/// keep ([`Classes::apart`]) read as one place, a strip ([`Classes::strips`], each piece
+/// [`Class::On`] the other with the materials on one side); `None` where there is none.
+///
+/// Each strip takes its witness's class, so the selection keeps both only where one piece
+/// is out of the other operand and the other in it, and the operation keeps the first's
+/// outside and the second's inside (`a - b` where `a`'s strip stands over `b`'s): then the
+/// two bound, between them, a lump of the first operand that their edges close, every point
+/// of it within the zone of both planes (each strip's vertices lie within the intersection
+/// tolerance of the other's plane). Kept, the pieces meet their neighbours four to an edge;
+/// as a strip it is gone with its record ([`crate::removed::strip_copies`]), as any lump
+/// thinner than the zone (12-12). In every other selection one piece or none is kept and
+/// the witnesses' classes stand.
+fn kept_apart(
+    ops: Operands<'_>,
+    cls: &Classes,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+) -> Result<Option<Classes>, BooleanError> {
+    let defect = || BooleanError::Defect(BooleanDefect::Build);
+    let mut out: Option<Classes> = None;
+    for &([pa, pb], i) in &cls.apart {
+        let mut kept = true;
+        for p in [pa, pb] {
+            let &(side, of) = cls.owner.get(&p).ok_or_else(defect)?;
+            let c = cls.class.get(&p).copied().ok_or_else(defect)?;
+            let back = material_back(ops.of(side), of)?;
+            kept &= labels
+                .sides(ops, side, of, c, back)?
+                .and_then(|sides| pick(rule, sides, back))
+                .is_some();
+        }
+        if !kept {
+            continue;
+        }
+        let settled = out.get_or_insert_with(|| cls.clone());
+        if !settled.strips.contains(&[pa, pb]) {
+            settled.strips.push([pa, pb]);
+        }
+        settled.strip_edges.insert(i);
+        for p in [pa, pb] {
+            settled.class.insert(p, Class::On { same: true });
+        }
+    }
+    Ok(out)
 }
 
 /// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other

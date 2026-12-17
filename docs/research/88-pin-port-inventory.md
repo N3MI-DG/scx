@@ -135756,3 +135756,55 @@ A line edge along a NURBS face's straight side, at the side's pole, left `Undeci
 - Pin functions: none ported. This is a routing decision local to scx. The pin has no meeting-ends test, and its end capping is the insert's.
 - Tests: scx-blend `full_round_on_floor` has three tests: U and A at 10 for both sections; continuity at 9.999 and `10 ± 1e-6`; and past the full round, a named size that builds. The free block's full round was already covered by `full_round_past`.
 - sampled: none. retries: none. slow-downs: one extra rail-point comparison per pair of run-out ends not proved apart. Not measured: the comparison costs nothing next to the blend.
+
+## PF5222 as built (12-17, taper-sliver-1)
+
+A block drafted until its top edge stops `g` inside a box's walls (D8, the pin's
+`a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside`): under the zone, scx's
+`classify::strips` read the side's strip and the wall's strip as one place, so the union lost
+the wedge between them and the intersection kept it (1.8e-10 at k 0.01, 1.8e-8 at k 1), each
+with FeatureRemoved warnings. The pin keeps both strips and classifies each by a witness
+(`wall_strips::plane_strip_witness`, #32349/#32502). Ported as `scx_boolean::plane_strip`
+(`plane_strip_class`, `witness`, `outward`): read for every piece before the sections' seeds,
+and `strips` no longer reads two planes whose outward normals agree as one place (facing pairs,
+the WR-614 strip cube, stay one place). All three operations now give the closed form at k 0.01,
+1 and 1000, at the origin and far, with nothing removed.
+
+- tests: `a_drafted_block_whose_top_stops_under_the_resolution_inside_a_box_keeps_both_strips`
+  (scx-taper `sc_d8_drafted`), the two D8 tests stay ignored for what is left.
+- left (PF5222): the union at g 1e-5 refuses Defect(Build) in `pinch::link` (an edge with four
+  fins whose sectors disagree: the four faces at the crossing); the notched tool's case refuses
+  Defect(Trace) in `imprint` (`walked_cycles` finds no cycles on the block's notched side).
+- sampled: none. retries: none.
+- slow-downs: every plane piece's vertices are read against each plane of the other operand
+  that crosses its plane on the same side (`// perf:` at the site); not measured with pin-cost.
+
+## PF5222 as built, slice 2 (12-17, taper-sliver-2)
+
+- Crossing choice (`plane_strip::witness`): the crossing is the edge nearest the other plane
+  past the rounding, then the longest. A strip thinner than the contact tolerance has every
+  edge within it; the pin's longest-within-contact pick took the far edge of the rim_turn
+  wedge's top strips (4.9e-6 under the box's top, the far edge longer by the slope), from
+  which no line across meets the piece, so neither strip was proved and the sections read the
+  box's top into the intersection (0.065 against the closed form 0.06499998415625). The pin
+  gives the same wrong intersection (+1.58e-8), refuses `b - a` (not a closed solid) and
+  removes the lump in `a - b`.
+- A pair both kept (`build::kept_apart`): with both strips witnessed, `a - b` keeps the box's
+  top strip (out of the prism) and the prism's (in the box), which close a lump under the
+  zone between them alone; kept, they met their neighbours four to an edge (NonManifold).
+  Where the selection keeps both pieces of a witnessed same-side pair, the pair is read as a
+  strip (`Class::On`, materials on one side) and goes by `removed::strip_copies`: gone with
+  its record, as any lump thinner than the zone. Every other selection keeps one or none and
+  the witnesses' classes stand.
+- Test change: PF5222. `rim_turn::a_wedge_top_running_into_a_box_side_under_the_zone_keeps_the_rim`
+  also asserts the intersection, both ways round, at the closed form to 1e-12 with nothing
+  removed (derivation: the overlap is x 5..10, y 0..L under the prism's top, 5 (10 L - s L^2 / 2);
+  the box's top strip lies above the prism's top, out of the prism).
+- Witness read at the same-side pairs only (narrowed form kept): read at every piece (the pin's
+  form), the box's `x = 20 - w` strip of `merge_reach` at w 1.0001e-5 is proved along the
+  prism's slanted face, but its witness, 2e-3 off the strip, passes the prism's `y = 20` face
+  w away and lands outside the prism: the strip is dropped, Defect(Build) (the pin drops it
+  too, 5 faces, up to 1.4e-5). The witness's step is not proved to stay in the other
+  operand's material past the strip; until it is, the read stays at the pairs `strips` sets
+  apart.
+- sampled: none. retries: none. slow-downs: one keep reading per witnessed pair per build.
