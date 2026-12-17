@@ -135756,3 +135756,25 @@ A line edge along a NURBS face's straight side, at the side's pole, left `Undeci
 - Pin functions: none ported. This is a routing decision local to scx. The pin has no meeting-ends test, and its end capping is the insert's.
 - Tests: scx-blend `full_round_on_floor` has three tests: U and A at 10 for both sections; continuity at 9.999 and `10 ± 1e-6`; and past the full round, a named size that builds. The free block's full round was already covered by `full_round_past`.
 - sampled: none. retries: none. slow-downs: one extra rail-point comparison per pair of run-out ends not proved apart. Not measured: the comparison costs nothing next to the blend.
+
+## PF5222 as built (12-17, taper-sliver-1)
+
+A block drafted until its top edge stops `g` inside a box's walls (D8, the pin's
+`a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside`): under the zone, scx's
+`classify::strips` read the side's strip and the wall's strip as one place, so the union lost
+the wedge between them and the intersection kept it (1.8e-10 at k 0.01, 1.8e-8 at k 1), each
+with FeatureRemoved warnings. The pin keeps both strips and classifies each by a witness
+(`wall_strips::plane_strip_witness`, #32349/#32502). Ported as `scx_boolean::plane_strip`
+(`plane_strip_class`, `witness`, `outward`): read for every piece before the sections' seeds,
+and `strips` no longer reads two planes whose outward normals agree as one place (facing pairs,
+the WR-614 strip cube, stay one place). All three operations now give the closed form at k 0.01,
+1 and 1000, at the origin and far, with nothing removed.
+
+- tests: `a_drafted_block_whose_top_stops_under_the_resolution_inside_a_box_keeps_both_strips`
+  (scx-taper `sc_d8_drafted`), the two D8 tests stay ignored for what is left.
+- left (PF5222): the union at g 1e-5 refuses Defect(Build) in `pinch::link` (an edge with four
+  fins whose sectors disagree: the four faces at the crossing); the notched tool's case refuses
+  Defect(Trace) in `imprint` (`walked_cycles` finds no cycles on the block's notched side).
+- sampled: none. retries: none.
+- slow-downs: every plane piece's vertices are read against each plane of the other operand
+  that crosses its plane on the same side (`// perf:` at the site); not measured with pin-cost.
