@@ -209,7 +209,8 @@ pub use gap::{
     sampled_curve_surface_gap, seam_angle, vertex_curve_gap,
 };
 pub use geodesic_offset::{
-    GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
+    EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
+    geodesic_end, geodesic_from, geodesic_offset,
 };
 pub use health::{
     Flaw, Health, SECTION_TOL, crease, creased_at, flat_corners, internal_pole_of, net_turns_back,

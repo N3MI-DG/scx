@@ -7,6 +7,9 @@
 //! though its direction in space runs against the source's (PF1641); a geodesic leaving the
 //! seam reads the pieces across it; one winding too often round a cylinder, an offset leaving
 //! the surface and bad inputs are refused; every result is Sampled, owing `GeodesicOffset`.
+//! [`geodesic_from`] on a cylinder is the helix and stops at the box's top (slivers and a side
+//! before a break included); [`geodesic_end`] is a ruling's end with the circle's tangent
+//! carried, and on SolidCraft's slanted half cylinder the closed-form end of the unrolled cut.
 
 #![allow(
     missing_docs,
@@ -19,7 +22,7 @@
     clippy::assign_op_pattern
 )]
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
@@ -29,7 +32,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{End, interpolate};
 use scx_surface::{
-    Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Side, Sphere, Surface, geodesic_offset,
+    Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Side, Sphere, Surface, geodesic_end,
+    geodesic_from, geodesic_offset,
 };
 
 fn mm(x: f64) -> Length {
@@ -361,5 +365,266 @@ fn an_offset_winding_too_often_round_a_cylinder_is_refused() {
     assert_eq!(
         offset(&s, &dom, &up, over, 1e20, Side::Left, 1e-5).unwrap_err(),
         GeodesicOffsetError::Winds
+    );
+}
+
+/// The wall of the cylinder of radius 5 about z, 10 high, and its parameter box (the pin's
+/// `wall`).
+fn wall() -> (Surface, Extent2d) {
+    let cyl = Cylinder::new(world(), mm(5.0), Sense::Forward).unwrap();
+    let period = cyl.domain().u.period().unwrap();
+    (
+        Surface::Cylinder(cyl),
+        Extent2d::from_bounds(0.0, 0.0, period, 10.0).unwrap(),
+    )
+}
+
+fn from(
+    s: &Surface,
+    dom: &Extent2d,
+    p: [f64; 3],
+    d: [f64; 3],
+    length: f64,
+    tol: f64,
+) -> Result<GeodesicOffset, GeodesicOffsetError> {
+    geodesic_from(
+        s,
+        dom,
+        Point3::new(p[0], p[1], p[2]),
+        Vec3::new(d[0], d[1], d[2]),
+        mm(length),
+        mm(tol),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+fn span(c: &Curve) -> (f64, f64) {
+    let Curve::Nurbs(n) = c else {
+        panic!("not a B-spline: {c:?}");
+    };
+    let k = n.knots();
+    (k[0], k[k.len() - 1])
+}
+
+/// Pin `a_geodesic_from_a_point_is_the_helix_and_stops_at_the_box`: on the cylinder of radius
+/// 5 the geodesic from (5, 0, 1) leaving at 30 degrees to the circle round it is the helix
+/// `(5 cos(s cos a / 5), 5 sin(s cos a / 5), 1 + s sin a)` on its arc length `s` (unrolled, a
+/// straight line), across the seam. Straight up it is the ruling, and it stops where it meets
+/// the wall's top (z = 10): 9 long, not the 20 asked. Sampled, owing `GeodesicOffset`.
+#[test]
+fn a_geodesic_from_a_point_is_the_helix_and_stops_at_the_box() {
+    let (s, dom) = wall();
+    let a = std::f64::consts::FRAC_PI_6;
+    let (ca, sa) = (a.cos(), a.sin());
+    let g = from(&s, &dom, [5.0, 0.0, 1.0], [0.0, ca, sa], 8.0, 1e-7).unwrap();
+    sampled(&g);
+    assert!(g.worst.mm() <= 1e-7, "{:?}", g.worst);
+    let (lo, hi) = span(&g.curve);
+    assert!(lo.abs() <= 1e-12 && (hi - 8.0).abs() <= 1e-12, "{lo} {hi}");
+    for i in 0..=64 {
+        let at = 8.0 * f64::from(i) / 64.0;
+        let p = g.curve.point(at);
+        let th = at * ca / 5.0;
+        let want = Point3::new(5.0 * th.cos(), 5.0 * th.sin(), 1.0 + at * sa);
+        assert!(p.distance(want) <= 1e-6, "{at}: {p:?} vs {want:?}");
+    }
+    let up = from(&s, &dom, [5.0, 0.0, 1.0], [0.0, 0.0, 1.0], 20.0, 1e-7).unwrap();
+    let (_, hi) = span(&up.curve);
+    assert!((hi - 9.0).abs() <= 1e-6, "{hi}");
+    let end = up.curve.point(hi);
+    assert!(end.distance(Point3::new(5.0, 0.0, 10.0)) <= 1e-6, "{end:?}");
+}
+
+/// Pin `a_geodesic_end_is_the_ruling_end_and_carries_the_tangent`: the circle at z = 5 round
+/// the cylinder of radius 5: the geodesic 2 across it at its point at angle `th` ends at
+/// `(5 cos th, 5 sin th, 5 ± 2)` (a ruling), and the circle's tangent carried there is still
+/// `(-sin th, cos th, 0)`, the offset circle's own direction.
+#[test]
+fn a_geodesic_end_is_the_ruling_end_and_carries_the_tangent() {
+    let (s, dom) = wall();
+    let round = Curve::Circle(Circle::new(at_height(5.0), mm(5.0), Sense::Forward).unwrap());
+    let mut zs = Vec::new();
+    for side in [Side::Left, Side::Right] {
+        for f in [0.1, 0.25, 0.7] {
+            let t = std::f64::consts::TAU * f;
+            let on = round.point(t);
+            let th = on.y.atan2(on.x);
+            let (p, carried) = geodesic_end(
+                &s,
+                &dom,
+                &round,
+                t,
+                mm(2.0),
+                side,
+                mm(1e-7),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!((p.x - on.x).hypot(p.y - on.y) <= 1e-7, "{p:?}");
+            assert!(((p.z - 5.0).abs() - 2.0).abs() <= 1e-7, "{p:?}");
+            let want = Vec3::new(-th.sin(), th.cos(), 0.0);
+            assert!((carried - want).length() <= 1e-7, "{carried:?} vs {want:?}");
+            zs.push(p.z);
+        }
+    }
+    assert!(zs.iter().any(|z| *z > 6.0) && zs.iter().any(|z| *z < 4.0));
+}
+
+/// SolidCraft's slanted half cylinder (`extend_a_trimmed_edge_of_a_half_cylinder`, PF5254):
+/// the cylinder of radius 10 cut by the plane through (0, 0, 15) with normal (0, 0.5, 1), the
+/// ellipse `(10 cos t, 10 sin t, 15 − 5 sin t)`. Unrolled (`s = 10 t`) it is
+/// `z = 15 − 5 sin(s / 10)`, its slope −1/2 at `t = 0`, so the geodesic 5 up across it there
+/// is the straight line along `(1/2, 1)/√(5/4)`: it ends at `s = √5`, `z = 15 + 2√5`, and the
+/// ellipse's tangent carried there is the unrolled `(1, −1/2)/√(5/4)` (the offset's own
+/// direction: on a developable surface a geodesic carries a direction unturned).
+#[test]
+fn a_slanted_cut_s_end_moves_up_its_cylinder_square_to_it() {
+    let cyl = Cylinder::new(world(), mm(10.0), Sense::Forward).unwrap();
+    let period = cyl.domain().u.period().unwrap();
+    let s = Surface::Cylinder(cyl);
+    let dom = Extent2d::from_bounds(0.0, 0.0, period, 40.0).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 15.0),
+        Vec3::new(0.0, 0.5, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cut = Curve::Ellipse(
+        Ellipse::new(frame, mm(10.0), mm(10.0 * 1.25f64.sqrt()), Sense::Forward).unwrap(),
+    );
+    assert!(
+        cut.point(0.5 * std::f64::consts::FRAC_PI_2)
+            .distance(Point3::new(
+                10.0 * (std::f64::consts::FRAC_PI_4).cos(),
+                10.0 * (std::f64::consts::FRAC_PI_4).sin(),
+                15.0 - 5.0 * (std::f64::consts::FRAC_PI_4).sin()
+            ))
+            <= 1e-12
+    );
+    let th = 5f64.sqrt() / 10.0;
+    let want = Point3::new(10.0 * th.cos(), 10.0 * th.sin(), 15.0 + 2.0 * 5f64.sqrt());
+    let k = 1.25f64.sqrt();
+    let dir = (Vec3::new(-th.sin(), th.cos(), 0.0) - Vec3::new(0.0, 0.0, 0.5)) * (1.0 / k);
+    let mut found = 0;
+    for side in [Side::Left, Side::Right] {
+        let (p, carried) = geodesic_end(
+            &s,
+            &dom,
+            &cut,
+            0.0,
+            mm(5.0),
+            side,
+            mm(1e-7),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        if p.z > 15.0 {
+            found += 1;
+            assert!(p.distance(want) <= 1e-6, "{p:?} vs {want:?}");
+            assert!((carried - dir).length() <= 1e-6, "{carried:?} vs {dir:?}");
+        }
+    }
+    assert_eq!(found, 1);
+}
+
+/// Pin `a_geodesic_shorter_than_its_settling_runs_its_length`: a geodesic shorter than the
+/// settling of its ends (a thousandth up the ruling from the wall's middle, at a tolerance of
+/// 0.02) runs all its length inside the box: that piece of the ruling, not refused as leaving
+/// the box at its start.
+#[test]
+fn a_geodesic_shorter_than_its_settling_runs_its_length() {
+    let (s, dom) = wall();
+    let g = from(&s, &dom, [5.0, 0.0, 5.0], [0.0, 0.0, 1.0], 0.001, 0.02).unwrap();
+    let (_, hi) = span(&g.curve);
+    assert!((hi - 0.001).abs() <= 1e-12, "{hi}");
+    let end = g.curve.point(hi);
+    assert!(
+        end.distance(Point3::new(5.0, 0.0, 5.001)) <= 1e-9,
+        "{end:?}"
+    );
+}
+
+/// Pin `a_geodesic_a_sliver_from_the_box_stops_at_its_side`: from a millionth below the
+/// wall's top, straight up, asked 100 000 long at a tolerance of 1e-7: its first steps cross
+/// the top nearer than the breaks' margin; it still stops there, a millionth long.
+#[test]
+fn a_geodesic_a_sliver_from_the_box_stops_at_its_side() {
+    let (s, dom) = wall();
+    let g = from(
+        &s,
+        &dom,
+        [5.0, 0.0, 10.0 - 1e-6],
+        [0.0, 0.0, 1.0],
+        100_000.0,
+        1e-7,
+    )
+    .unwrap();
+    let (_, hi) = span(&g.curve);
+    assert!((hi - 1e-6).abs() <= 1e-8, "{hi}");
+    let end = g.curve.point(hi);
+    assert!(end.distance(Point3::new(5.0, 0.0, 10.0)) <= 1e-8, "{end:?}");
+}
+
+/// Pin `a_side_within_the_margin_comes_before_a_knot_beyond_it`: the same sliver below the
+/// top, a thousandth of a radian short of the wall's quarter break (at 90 degrees) and leaving
+/// at 45 degrees round and up: the step is cut at the top, the nearer, and the geodesic stops
+/// there, √2 millionths long (unrolled, a straight line at 45 degrees).
+#[test]
+fn a_side_within_the_margin_comes_before_a_break_beyond_it() {
+    let (s, dom) = wall();
+    let phi = std::f64::consts::FRAC_PI_2 - 1e-3;
+    let (c, sn) = (phi.cos(), phi.sin());
+    let g = from(
+        &s,
+        &dom,
+        [5.0 * c, 5.0 * sn, 10.0 - 1e-6],
+        [-sn, c, 1.0],
+        100_000.0,
+        1e-7,
+    )
+    .unwrap();
+    let (_, hi) = span(&g.curve);
+    let run = 2f64.sqrt() * 1e-6;
+    assert!((hi - run).abs() <= 1e-8, "{hi}");
+    let end = g.curve.point(hi);
+    let th = phi + 1e-6 / 5.0;
+    let want = Point3::new(5.0 * th.cos(), 5.0 * th.sin(), 10.0);
+    assert!(end.distance(want) <= 1e-8, "{end:?} vs {want:?}");
+}
+
+/// A start off the surface's box, a direction square to the surface and a set stop are
+/// refused (the pin's `InvalidInput` and cancellation).
+#[test]
+fn a_geodesic_from_a_point_refuses_bad_inputs() {
+    let (s, dom) = wall();
+    assert!(matches!(
+        from(&s, &dom, [5.0, 0.0, 1.0], [1.0, 0.0, 0.0], 8.0, 1e-7),
+        Err(GeodesicOffsetError::NoTangent)
+    ));
+    assert!(matches!(
+        from(&s, &dom, [5.0, 0.0, 1.0], [0.0, 0.0, 1.0], -1.0, 1e-7),
+        Err(GeodesicOffsetError::Distance)
+    ));
+    assert!(matches!(
+        from(&s, &dom, [5.0, 0.0, 0.0], [0.0, 0.0, -1.0], 8.0, 1e-7),
+        Err(GeodesicOffsetError::LeavesSurface)
+    ));
+    let stop = Stop::new();
+    stop.set();
+    assert!(
+        geodesic_from(
+            &s,
+            &dom,
+            Point3::new(5.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            mm(8.0),
+            mm(1e-7),
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .is_err()
     );
 }
