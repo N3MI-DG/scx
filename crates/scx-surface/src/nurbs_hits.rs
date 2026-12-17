@@ -579,11 +579,20 @@ fn intersect_in(
             from = t.max();
         }
     }
-    // A hit of a piece that reaches a stretch is the same touch as the stretch.
-    let within = |t: f64| along.iter().any(|a| a.min() <= t && t <= a.max());
+    // A hit of a piece that reaches a stretch is the same touch as the stretch, as is a point
+    // within `tol` of its end (PF5192: the end of a piece a rounding short of the stretch, the
+    // same place, as `dedup` reads two points).
+    let within = |t: f64, p: Point3| {
+        along.iter().any(|a| {
+            (a.min() <= t && t <= a.max())
+                || [a.min(), a.max()]
+                    .into_iter()
+                    .any(|e| c.point(e).distance(p) <= tol)
+        })
+    };
     let mut runs = along.clone();
     hits.retain(|h| match h {
-        CurveSurfaceHit::Point { t, .. } => !within(*t),
+        CurveSurfaceHit::Point { t, point, .. } => !within(*t, *point),
         CurveSurfaceHit::Overlap { t } => {
             if let Some(r) = runs
                 .iter_mut()
