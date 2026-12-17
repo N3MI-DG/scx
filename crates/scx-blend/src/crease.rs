@@ -187,7 +187,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{
-    Blend, ExactRound, Law, LawRound, Measure, NetError, Section, Support, linear,
+    Blend, ExactRound, Law, LawRound, Measure, NetError, Section, SmoothOrder, Support, linear,
 };
 use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
 
@@ -1620,12 +1620,15 @@ fn prepare(
 /// supports, on each face of `at` on that plane. The supports are planes the round was
 /// built tangent to, its rails on them (`crease_net::law_rail`); the Boolean proves each.
 ///
-/// Only a circle section is stated: the ball's arc is tangent to its supports to the first
+/// A circle section is stated: the ball's arc is tangent to its supports to the first
 /// order, the contact the Boolean proves (the net's rows past the rim's two off the plane).
-/// A Gⁿ section meets them to a higher order (row PF1753), which that proof does not take
-/// (its third row lies on the plane too, read as no tangent contact), and a chord crosses
-/// them; a conic's net is not known to keep its third row off. None of those is stated, and
-/// their pairs are traced as before.
+/// A Gⁿ section meets them to the nth order, the (n + 1)th between two planes (row PF1753:
+/// its rim row and the n, or n + 1, next lie on the plane), which the Boolean proves as such
+/// (row PF5204); each such fact is stated only
+/// where that proof holds before the Boolean runs ([`Fact::proved_alone`]), so a contact it
+/// does not prove is traced as before, never refused. A chord crosses its supports, and a
+/// conic's net is not known to keep its third row off: neither is stated, and their pairs
+/// are traced as before.
 fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> Incidences {
     let Some(face) = w.face(round) else {
         return Incidences::NONE;
@@ -1636,9 +1639,33 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
     let Definition::Blend(b) = p.definition() else {
         return Incidences::NONE;
     };
-    if b.base().blend().section() != Section::Circle {
-        return Incidences::NONE;
-    }
+    // the order of contact, and whether each fact is proved before it is stated (a Gⁿ net's):
+    // a Gⁿ section strays from a support by `h^(n+1)`, and by `h^(n+2)` between two planes
+    // (scx-surface's `smooth_section_meets_its_supports_with_contact_of_order_n_plus_1`),
+    // so its net's rim row and the n (n + 1) next lie on the plane
+    let planes = r.faces.iter().all(|&f| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    });
+    let smooth = |n: u8| (if planes { n + 1 } else { n }, true);
+    let (order, checked) = match b.base().blend().section() {
+        Section::Circle => (1, false),
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            ..
+        } => smooth(2),
+        Section::Smooth {
+            order: SmoothOrder::G3,
+            ..
+        } => smooth(3),
+        Section::Smooth {
+            order: SmoothOrder::G4,
+            ..
+        } => smooth(4),
+        // a chord crosses its supports; a conic's third row is not known off them
+        _ => return Incidences::NONE,
+    };
+    let stated = |fact: Fact| !checked || fact.proved_alone(w, at);
     let zone = at.resolution().zone().mm();
     let mut facts = Vec::new();
     for support in r.faces {
@@ -1677,19 +1704,26 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
                 .collect();
             for f in at.faces() {
                 if f.surface() == &s {
-                    facts.push(Fact::TangentAlong {
+                    let tangent = Fact::TangentAlong {
                         operand: Operand::from_raw(1),
                         edge: edge.id(),
                         own: round,
                         face: f.id(),
-                    });
+                        order,
+                    };
+                    if stated(tangent) {
+                        facts.push(tangent);
+                    }
                     for &own in &sides {
-                        facts.push(Fact::CrossesAlong {
+                        let crossing = Fact::CrossesAlong {
                             operand: Operand::from_raw(1),
                             edge: edge.id(),
                             own,
                             face: f.id(),
-                        });
+                        };
+                        if stated(crossing) {
+                            facts.push(crossing);
+                        }
                     }
                 }
             }

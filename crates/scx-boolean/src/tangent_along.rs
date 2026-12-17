@@ -54,17 +54,26 @@ use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane}
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Contact {
-    /// Tangent along the rim: the rim row and the next in the plane (degree 2 or more across).
-    Tangent,
+    /// Tangent along the rim to `order`: the rim row and the `order` next in the plane
+    /// (degree `order + 1` or more across). A circular section's net touches to the first
+    /// order; a G2 (G3) section's, curvature (third-order) continuous with the plane, to the
+    /// second (third): its rim row and the two (three) next lie in it (row PF5204).
+    Tangent {
+        /// The order of contact, 1 or more.
+        order: u8,
+    },
     /// Crossing the plane along the rim: the rim row alone in it (degree 1 or more across).
     Crossing,
 }
 
 impl Contact {
+    /// First-order tangency: a circular section's.
+    pub(crate) const TANGENT: Self = Self::Tangent { order: 1 };
+
     /// The rows from the rim that lie in the plane.
     const fn rows(self) -> usize {
         match self {
-            Self::Tangent => 2,
+            Self::Tangent { order } => order as usize + 1,
             Self::Crossing => 1,
         }
     }
@@ -97,7 +106,7 @@ pub(crate) enum Tangent {
 /// only along it, to within a quarter of `reach` (module docs).
 #[cfg(test)]
 pub(crate) fn tangent_along(plane: &Surface, net: &Surface, uv: &Extent2d, reach: f64) -> Tangent {
-    meets_along(plane, net, uv, reach, Contact::Tangent)
+    meets_along(plane, net, uv, reach, Contact::TANGENT)
 }
 
 /// Whether `plane` and `net` (the net face's box `uv`), standing on each other as `contact`
@@ -175,6 +184,8 @@ fn side(
         + Ivl::from(z.z) * Ivl::from(z.z))
     .sqrt();
     let (mut e, mut m, mut sign) = (0.0_f64, f64::INFINITY, 0.0_f64);
+    // the farthest row off the plane, for the band's height (row PF5204)
+    let mut far = 0.0_f64;
     let (mut wlo, mut whi) = (f64::INFINITY, 0.0_f64);
     for c in 0..n_across {
         // Rows counted from the rim.
@@ -214,6 +225,7 @@ fn side(
             }
             sign = s;
             m = m.min(mag);
+            far = far.max(d.mag());
         }
     }
     if !(sign != 0.0 && m > 0.0 && m.is_finite() && e.is_finite() && wlo > 0.0) {
@@ -222,15 +234,19 @@ fn side(
     // The weights' share, a lower bound: the rational basis off the rim rows is at least
     // `ratio` times the polynomial one.
     let ratio = (Ivl::from(wlo) / Ivl::from(whi)).lo;
-    // Tangent: `x^2 <= e / (m ratio)`; crossing: `x <= e / (m ratio)`.
+    // With `k` rows in the plane, `W >= ratio P(X >= k) >= ratio x^k` (`X ~ Bin(p, x)`, `p >= k`:
+    // every one of `k` trials a success): `x^k <= e / (m ratio)`; crossing, `k = 1`.
     // A common point has `s h <= past` (zero on the plane): `m W <= e + past`.
     let Some(past) = beyond(sign).filter(|p| p.is_finite() && *p >= 0.0) else {
         return Tangent::NoProof;
     };
     let bound = (Ivl::from(e) + Ivl::from(past)) / (Ivl::from(m) * Ivl::from(ratio));
-    let rho = match contact {
-        Contact::Tangent => bound.sqrt().hi,
-        Contact::Crossing => bound.hi,
+    // `x^k <= bound` for `k` rows in the plane: `x <= bound^(1/k)`, its root proved an upper
+    // bound by raising it back in `Ivl`.
+    let rho = match contact.rows() {
+        1 => bound.hi,
+        2 => bound.sqrt().hi,
+        k => root_above(bound.hi, k),
     };
     if !(rho.is_finite() && rho < 1.0) {
         return Tangent::NoProof;
@@ -296,11 +312,42 @@ fn side(
     if !delta.is_finite() {
         return Tangent::NoProof;
     }
-    if delta <= 0.25 * reach {
+    // the band: only against the plane itself (nothing past it), whose coincidence it shows
+    let band =
+        past <= 0.0 && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| b <= 0.25 * reach);
+    if delta <= 0.25 * reach || band {
         Tangent::Proved { delta }
     } else {
         Tangent::NoProof
     }
+}
+
+/// How far from the plane the net may stand over the strip `x <= rho` next to its rim, where
+/// every common point lies (row PF5204): `|h| <= e + far W` there, and the share of the rows
+/// off the plane `W <= P(X >= k) / ratio <= C(p, k) x^k / ratio` (`k` the rows in the plane;
+/// `P(X >= k)` at most the union of the `C(p, k)` ways `k` trials succeed). Every common point
+/// then lies in a band of the net within that height of the plane: where it is under the
+/// bar, the pair meets along the rim up to the coincidence, as a circular net's band within
+/// the reach of its plane does, though the points themselves are not placed within the reach
+/// of the rim. A contact of high order needs it: with `h ~ x^(k)` and rows rounded `e` off
+/// the plane the surfaces may truly cross `(e / m)^(1/k)` of the span from the rim (about
+/// `3e-4` at `k = 4`), a distance no bound narrows, while the band there is under `1e-11`.
+/// `None` where it does not bound.
+fn band_height(e: f64, far: f64, p: usize, k: usize, rho: f64, ratio: f64) -> Option<f64> {
+    let mut choose = Ivl::from(1.0);
+    for i in 0..k {
+        // C(p, k) = prod (p - i) / (i + 1)
+        let (Ok(a), Ok(b)) = (u32::try_from(p.checked_sub(i)?), u32::try_from(i + 1)) else {
+            return None;
+        };
+        choose = choose * Ivl::from(f64::from(a)) / Ivl::from(f64::from(b));
+    }
+    let mut xk = Ivl::from(1.0);
+    for _ in 0..k {
+        xk = xk * Ivl::from(rho);
+    }
+    let h = (Ivl::from(e) + Ivl::from(far) * choose * xk / Ivl::from(ratio)).hi;
+    (h.is_finite() && ratio > 0.0).then_some(h)
 }
 
 /// The bound `delta` in space on a common point's distance from a rim of `net` (a NURBS
@@ -370,7 +417,7 @@ pub(crate) fn stands_clear(
                     None => by_boxes,
                 })
             };
-            for contact in [Contact::Crossing, Contact::Tangent] {
+            for contact in [Contact::Crossing, Contact::TANGENT] {
                 if let Tangent::Proved { delta } =
                     side((o, z), n, uv, axis, high, reach, contact, &beyond)
                 {
@@ -380,6 +427,24 @@ pub(crate) fn stands_clear(
         }
     }
     None
+}
+
+/// An upper bound of `b^(1/k)` (`b >= 0`, `k >= 1`), proved by raising it to the `k`th
+/// power in [`Ivl`]; infinity where the rounded root is not one.
+fn root_above(b: f64, k: usize) -> f64 {
+    let Ok(n) = i32::try_from(k) else {
+        return f64::INFINITY;
+    };
+    if !(b.is_finite() && b >= 0.0) || n < 1 {
+        return f64::INFINITY;
+    }
+    // one part in 1e12 over the rounded root covers its few ulps
+    let r = scx_num::fmath::powf(b, 1.0 / f64::from(n)) * (1.0 + 1e-12);
+    let mut up = Ivl::from(1.0);
+    for _ in 0..k {
+        up = up * Ivl::from(r);
+    }
+    if up.lo >= b { r } else { f64::INFINITY }
 }
 
 /// The end span across at the rim (its parameter range), when it is a Bézier piece: its
@@ -525,6 +590,125 @@ mod tests {
         assert!(dw >= delta, "the ratio widens the strip: {dw} < {delta}");
     }
 
+    /// A net touching the plane to the second order along its rim (row PF5204: a G2
+    /// section's net on its support, its rim row and the two next in the plane, the others
+    /// above) meets it only there, proved with the contact's order: `x^3 <= e / m`, so rows
+    /// `1e-20` off give a strip `cbrt(1e-20)` (about `2.2e-7`) of the span wide, times the
+    /// speed across (at most `p`, the rows a unit apart), under the bar. Read as a first-order
+    /// contact, its third row on the plane is no proof; nor is a degree across under three.
+    #[test]
+    fn a_net_tangent_to_the_second_order_meets_the_plane_only_along_its_rim() {
+        let second = Contact::Tangent { order: 2 };
+        let up = |j: usize| [0.0, 0.0, 0.0, 1.0, 3.0][j];
+        for p in [3, 4] {
+            assert!(nil(meets_along(
+                &plane(0.0),
+                &net(p, up, None),
+                &whole(),
+                REACH,
+                second
+            )));
+            assert_eq!(
+                meets_along(
+                    &plane(0.0),
+                    &net(p, up, None),
+                    &whole(),
+                    REACH,
+                    Contact::TANGENT
+                ),
+                Tangent::NoProof
+            );
+        }
+        assert_eq!(
+            meets_along(&plane(0.0), &net(2, up, None), &whole(), REACH, second),
+            Tangent::NoProof
+        );
+        let off = |j: usize| if j < 3 { 1e-20 } else { up(j) };
+        let Tangent::Proved { delta } =
+            meets_along(&plane(0.0), &net(4, off, None), &whole(), REACH, second)
+        else {
+            panic!("not proved");
+        };
+        let rho = scx_num::fmath::cbrt(1e-20);
+        assert!(
+            delta >= rho && delta <= 4.01 * rho && delta <= 0.25 * REACH,
+            "delta {delta}"
+        );
+        // Third order (G3): rows 0..3 in the plane, degree 4.
+        let g3 = |j: usize| [0.0, 0.0, 0.0, 0.0, 2.0][j];
+        assert!(nil(meets_along(
+            &plane(0.0),
+            &net(4, g3, None),
+            &whole(),
+            REACH,
+            Contact::Tangent { order: 3 }
+        )));
+    }
+
+    /// A G2 net between two planes (row PF5204): degree 7 across, its rim row and the three
+    /// next on the plane (contact of order 3, `h^(n+2)` for n = 2), each rounded 1e-15 off it,
+    /// the rows past at 0.1 to 1.6. The surfaces may truly cross `(1e-14)^(1/4)`, about
+    /// `3.2e-4`, of the span from the rim, so the strip bound `delta` is past a quarter of the
+    /// reach; but over that strip the net stands within `e + 1.6 C(7, 4) 1e-14`, about
+    /// `5.6e-13`, of the plane: a band under the bar, proved by it. Read to the second order,
+    /// row 3 on the plane is no proof.
+    #[test]
+    fn a_g2_net_between_planes_is_proved_by_its_band_not_its_strip() {
+        let heights = [0.0, 0.0, 0.0, 0.0, 0.1, 0.4, 0.9, 1.6];
+        let z = |j: usize| if j < 4 { 1e-15 } else { heights[j] };
+        let n = net(7, z, None);
+        let Tangent::Proved { delta } = meets_along(
+            &plane(0.0),
+            &n,
+            &whole(),
+            REACH,
+            Contact::Tangent { order: 3 },
+        ) else {
+            panic!("not proved");
+        };
+        assert!(delta > 0.25 * REACH, "proved by the strip: {delta}");
+        let rho = root_above(1e-15 / 0.1, 4);
+        let band = band_height(1e-15, 1.6, 7, 4, rho, 1.0).unwrap();
+        assert!(band > 1e-15 && band < 1e-12, "band {band}");
+        assert_eq!(
+            meets_along(
+                &plane(0.0),
+                &n,
+                &whole(),
+                REACH,
+                Contact::Tangent { order: 2 }
+            ),
+            Tangent::NoProof
+        );
+        // A row past the plane's other side within the strip is no proof, band or not.
+        let dip = |j: usize| if j == 4 { -0.1 } else { z(j) };
+        assert_eq!(
+            meets_along(
+                &plane(0.0),
+                &net(7, dip, None),
+                &whole(),
+                REACH,
+                Contact::Tangent { order: 3 }
+            ),
+            Tangent::NoProof
+        );
+    }
+
+    /// The root bound is above the root and within a few parts in 1e12 of it.
+    #[test]
+    fn root_above_bounds_the_root() {
+        for (b, k) in [(8.0, 3), (1e-20, 3), (16.0, 4), (0.0, 3), (2.0, 5)] {
+            let r = root_above(b, k);
+            let exact = scx_num::fmath::powf(b, 1.0 / k as f64);
+            assert!(
+                r >= exact && r <= exact * (1.0 + 1e-11) + 1e-300,
+                "{b} {k} {r}"
+            );
+        }
+        assert_eq!(root_above(f64::NAN, 3), f64::INFINITY);
+        assert_eq!(root_above(-1.0, 3), f64::INFINITY);
+    }
+
     /// A net standing on the plane along its rim, crossing it (its rim row on the plane, the
     /// others on one side: a blend region's ruled side face on its support, SD7), meets it
     /// only there, degree 1 to 3 across; rows a rounding off it give a strip of `e / m`. Its
@@ -558,7 +742,7 @@ mod tests {
             &net(3, flat, None),
             &whole(),
             REACH,
-            Contact::Tangent
+            Contact::TANGENT
         )));
         let both = |j: usize| [0.0, 1.0, -1.0, 6.0][j];
         assert_eq!(cross(&net(3, both, None), 0.0), Tangent::NoProof);
@@ -569,7 +753,7 @@ mod tests {
                 &net(1, up, None),
                 &whole(),
                 REACH,
-                Contact::Tangent
+                Contact::TANGENT
             ),
             Tangent::NoProof
         );
@@ -946,7 +1130,7 @@ mod tests {
             let h = s.point([0.5, v], a).unwrap()[2];
             assert!(h > 0.0, "the surface reaches the plane at v = {v}: {h}");
         }
-        for contact in [Contact::Tangent, Contact::Crossing] {
+        for contact in [Contact::TANGENT, Contact::Crossing] {
             assert_eq!(
                 meets_along(&plane(0.0), &n, &whole(), REACH, contact),
                 Tangent::NoProof,

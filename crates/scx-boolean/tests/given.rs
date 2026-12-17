@@ -397,6 +397,7 @@ fn tangent(operand: Operand, edge: EdgeId, own: FaceId, face: FaceId) -> Fact {
         edge,
         own,
         face,
+        order: 1,
     }
 }
 
