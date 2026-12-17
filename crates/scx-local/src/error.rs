@@ -877,6 +877,8 @@ impl fmt::Display for ExtendUnsupported {
             Self::Surface(_) => "a procedural face, or a NURBS face with holes, beside faces other than planes or with several picks, has no distance across it built",
             Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
             Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
+            Self::Kinked(_) => "the picked edge turns at a corner within it: its offsets either side do not meet",
+            Self::OffSurface(_) => "a moved edge is proved farther than the body's tolerance from the surface",
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
             Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
