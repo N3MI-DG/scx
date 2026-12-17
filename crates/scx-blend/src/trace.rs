@@ -4469,6 +4469,13 @@ fn run<R: Reach>(
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
     }
+    // row PF5145 (ruling D59): a chamfer held from the edge on a face that is no plane holds
+    // its feet along the face's sections, lengths read by quadrature with no enclosure: the
+    // run is the sampled one in every mode (`Owed::ChamferAlong`, pending)
+    let along = matches!(size, DefSize::Chords(_))
+        && [&s0, &s1]
+            .iter()
+            .any(|s| !matches!(s.surface(), Surface::Plane(_)));
     // a spine end with no speed (row `PF1246`) is traced by its direction `D` only where its
     // curvature is proved finite there; where it is proved infinite the stations' planes fold
     // at the end, and where neither is proved the station there is undecided
@@ -4510,6 +4517,8 @@ fn run<R: Reach>(
         // round is the pin's sampled one (row `PF80`)
         sampled: if on_round {
             Some(Owed::TraceOnRound)
+        } else if along {
+            Some(Owed::ChamferAlong)
         } else {
             (unrolled
                 .iter()

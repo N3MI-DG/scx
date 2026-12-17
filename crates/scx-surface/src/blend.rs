@@ -117,6 +117,22 @@ pub struct Support {
     side: Side,
     rail: Curve2,
     analytic: Option<Arc<Surface>>,
+    lead: Option<Arc<RolledOff>>,
+}
+
+/// Row `PF5145` (Brett's ruling D59): where a chamfer held from the edge rolls on past a smooth
+/// seam onto another face, the face it rolled off: its foot's distance along the section runs
+/// from the spine's point over `surface` to the `seam` and on over the support's own surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RolledOff {
+    /// The surface rolled off, the spine's point on it.
+    pub surface: Arc<Surface>,
+    /// The seam's curve between it and the support's face.
+    pub seam: scx_curve::Curve,
+    /// The seam's parameter interval.
+    pub span: [f64; 2],
+    /// A `uv` on `surface` near the seam where the piece starts (a Newton seed).
+    pub seed: Point2,
 }
 
 impl Support {
@@ -129,6 +145,7 @@ impl Support {
             side,
             rail,
             analytic: None,
+            lead: None,
         }
     }
 
@@ -148,6 +165,7 @@ impl Support {
             side,
             rail,
             analytic: Some(analytic),
+            lead: None,
         }
     }
 
@@ -160,7 +178,22 @@ impl Support {
             side: self.side,
             rail,
             analytic: self.analytic.clone(),
+            lead: self.lead.clone(),
         }
+    }
+
+    /// The same support led from the face rolled off by `lead` (row `PF5145`).
+    #[must_use]
+    pub fn led_by(mut self, lead: RolledOff) -> Self {
+        self.lead = Some(Arc::new(lead));
+        self
+    }
+
+    /// The face rolled off before this support, where a chamfer held from the edge rolled on
+    /// ([`Support::led_by`]).
+    #[must_use]
+    pub fn lead(&self) -> Option<&RolledOff> {
+        self.lead.as_deref()
     }
 
     /// The analytic surface this support's surface stands for, where one was given

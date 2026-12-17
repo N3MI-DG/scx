@@ -504,6 +504,24 @@ fn march_piece(
         side,
         placeholder(*pick(&seeds, swap))?,
     );
+    // row PF5145 (ruling D59): a chamfer held from the edge measures its foot on the face
+    // rolled onto along the section from the spine's point, over the face it rolled off to
+    // their seam and on
+    let round_s = match (size, pick(&run.faces(), swap)) {
+        (Size::Chords(_), &off) => match crate::corner::shared_edge(body, off, at.onto) {
+            Some(seam) => {
+                let (curve, span) = curve_of(body, seam)?;
+                round_s.led_by(scx_surface::blend::RolledOff {
+                    surface: pick(own.supports(), swap).shared().clone(),
+                    seam: curve.clone(),
+                    span,
+                    seed: *pick(&before.uv(), swap),
+                })
+            }
+            None => round_s,
+        },
+        _ => round_s,
+    };
     let kept_s = Support::new(
         kept_s.shared().clone(),
         kept_s.side(),

@@ -185,4 +185,5 @@ owed_kinds! {
     CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
     GateLiftSampled = 65, "gate_lift_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", decision;
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
+    ChamferAlong = 67, "chamfer_along", "none", pending;
 }

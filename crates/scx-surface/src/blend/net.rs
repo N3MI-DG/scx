@@ -1470,11 +1470,22 @@ fn system_series(
     );
     // a chamfer held by its feet's distances from the spine reads only the feet: its system
     // is theirs ([`station`]'s `chords`), its point the spine's
-    let held = match station::size_at(blend.size(), t) {
+    // row PF5145: a chamfer held from the edge read at the series' middle
+    let mid = |x: &Ser| x.at(0).mid();
+    let at = station::held_near(
+        blend,
+        station::size_at(blend.size(), t),
+        mid(&t),
+        [
+            Point2::new(mid(&u1), mid(&v1)),
+            Point2::new(mid(&u2), mid(&v2)),
+        ],
+    );
+    let held = match at {
         SizeAt::Chords(d1, d2) => Some((d1, d2)),
         _ => None,
     };
-    let (r, r2) = match station::size_at(blend.size(), t) {
+    let (r, r2) = match at {
         SizeAt::Chords(d1, d2) => (d1, d2),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
