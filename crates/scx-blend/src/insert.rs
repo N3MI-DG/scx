@@ -12851,6 +12851,81 @@ impl Insert<'_> {
         }
         Ok(())
     }
+    /// The stand-off of the rail `r`, written as `written`, from its support's `surface`
+    /// over its run, as its edges' accuracy (row PF5231): `None` where its use's bound
+    /// already holds it within the zone (a pcurve's lift lies on the surface, so the curve
+    /// is no farther from it than from the lift), else the largest distance, as the pin
+    /// records an edge's tolerance (`calc_max_edge_face_gap`). The rail is the row of its
+    /// round's net, on the round's face by its iso-line there, so the stand-off is the
+    /// wall's. A fork of two arms: under Prove the distance certified, enclosed past the
+    /// zone to [`scx_surface::NEAR`] of it; under Sample (and Defer) the pin's sampled
+    /// stand-off ([`scx_surface::sampled_curve_surface_gap`], the ends and centre of every
+    /// knot span), owing [`Owed::EdgeFaceGap`]. A distance neither arm reads is left
+    /// unrecorded: the check then reads the edge against the zone, as before.
+    // perf: one curve-surface gap search per rail whose use is bounded past the zone (Prove),
+    // or a foot per knot span half (Sample), row PF5231
+    fn rail_stands(
+        &self,
+        r: &FaceRail,
+        written: &Curve,
+        surface: &Surface,
+        budget: &mut Budget,
+    ) -> Result<Option<Arc<Recorded>>, InsertError> {
+        let zone = self.res.zone().mm();
+        if r.bound().is_none_or(|b| b <= zone) {
+            return Ok(None);
+        }
+        let over = r.over();
+        let gap = if matches!(self.proofs, Proofs::Prove) {
+            let carry = |b: scx_surface::Bracket| b.exceeds(zone) != Some(false);
+            let then = Aim::Width(scx_surface::NEAR * zone);
+            match scx_surface::curve_surface_gap_then(
+                written,
+                &over,
+                surface,
+                Aim::near(zone),
+                then,
+                carry,
+                budget,
+                self.stop,
+            ) {
+                Ok((_, Some(b))) if b.upper().is_finite() => Some((
+                    b.upper(),
+                    Basis::Certified(Cert {
+                        claim: Claim::CurveOnSurfaces,
+                        bound: Length::from_mm(b.upper()),
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    }),
+                )),
+                Err(GapError::Undecided {
+                    why: Short::Exhausted(e),
+                    ..
+                }) => return Err(InsertError::Exhausted(e)),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(InsertError::Stopped),
+                _ => None,
+            }
+        } else {
+            match scx_surface::sampled_curve_surface_gap(written, &over, surface, budget, self.stop)
+            {
+                Ok(Some(g)) if g.mm() > zone => Some((
+                    g.mm(),
+                    Basis::Sampled {
+                        owed: Owed::EdgeFaceGap,
+                    },
+                )),
+                Err(SurfaceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                _ => None,
+            }
+        };
+        Ok(gap.and_then(|(g, basis)| {
+            Accuracy::new(Length::from_mm(g)).map(|acc| Arc::new(Recorded { acc, basis }))
+        }))
+    }
 
     /// Each face's rails as edges, and each support's use of the edge replaced by its rail's.
     /// A closed edge's rail is split where it crosses each other edge of its support at the
@@ -13036,19 +13111,24 @@ impl Insert<'_> {
                         });
                     }
                 };
+                // the rail's own stand-off from its support, where its use does not prove it
+                // within the zone (row PF5231)
+                let stands = self.rail_stands(r, &written, &home_surface, budget)?;
                 for w in knots.windows(2) {
                     let &[(a, v0), (b, v1)] = w else { continue };
                     let piece = Extent1d::new(a, b).ok_or_else(|| InsertError::Trim {
                         edge: f.edge(),
                         vertex: ends[0],
                     })?;
-                    let id = self.draft.add_edge(EdgeGeom::new(
+                    let mut geom = EdgeGeom::new(
                         EdgeShape::Curve {
                             curve: written.clone(),
                             interval: piece,
                         },
                         [v0, v1],
-                    ))?;
+                    );
+                    geom.accuracy.clone_from(&stands);
+                    let id = self.draft.add_edge(geom)?;
                     // a rail lies on its support, not on the edge it is made along: it names the
                     // support, so it is no piece of the blended edge (`Origin::Edge`, row PF1702)
                     self.draft.derive(id, Origin::Face(r.face()))?;
