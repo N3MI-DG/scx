@@ -1728,7 +1728,13 @@ impl Read {
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
                     let surface = body.face(f).ok_or_else(defect)?.surface();
                     let start = curve.point(interval.min());
-                    let moved = start + self.up(a, f)? * h;
+                    // The up side at the curve's own start, not at its vertex: an edge curve
+                    // held within its accuracy of the vertex (a traced rim) starts off it, and
+                    // the vertex's normal then names an image the surface's offset does not
+                    // take the start to (row `PF5015`, a spot mark cut by a column).
+                    // the face's up side, read at the start
+                    let (n, up) = (normal_at(surface, start, budget, stop)?, self.up(a, f)?);
+                    let moved = start + if n.dot(up) < 0.0 { -n } else { n } * h;
                     let (c, iv) = certified_image(surface, curve, *interval, moved)
                         .map_err(|_| sheet(SheetWhy::Edge { edge: id }))?;
                     if !(points.contains_key(&a) && points.contains_key(&b)) {

@@ -134058,6 +134058,27 @@ Follows PF4894. `scx_planar::crossings_under(proofs, ...)` gives `crossings` a m
   Ranges taken (Prove): halves 185 → 97, cup/steep 361 → 89; the other cases are unchanged. The Sample arm's own cost over `meetings_under` is 1-13%. What stays over 2x the pin under Sample (cup/cap 2.5x, wave/half 2.3x, cup/steep 3.9x, cap/flat 3.1x) is `meetings_under(Sample)` itself, not this site.
 - Meets: the Sample arm gives the pin's meets on all seven cases (same points and multiplicities as Prove). On wave/half, `meetings_under(Sample)` hands back the shared stretch as two touching pieces, a [0, 0.375] x [0, 0.75] and [0.375, 0.5] x [0.75, 1]. The pin gives one, [0, 0.5] x [0, 1]: its `merge_split_solutions` adds the parts through `add_sorted_solution(.., combine_contiguous_ranges = true)`, which joins touching ranges and takes in points inside them. scx's `Search::merged` only concatenates. Same cover, different pieces; follow-up row.
 - Tests (tests/cubic_pairs.rs): `the_pins_route_gives_the_same_meets_under_sample` (both orders of all seven pairs: Sample owes `CrossPairSeeded`, Prove owes nothing, same meets and multiplicities, stretches compared joined; this is the L6 twin); `the_pairs_at_a_tangent_end_stop_short_of_the_resolution` (cup/steep and halves, one meet, at most 150 ranges). None removed.
+## PF5054 as built (12-17, area-meetings-perf-1 slice 1): the pin's local solve and pseudo-box pair test under Sample
+
+Follows PF4960. Under Sample, `meetings_under` (the seeded arm, `scx_curve::meetings::seeded`) was 2.3-3.7x the pin's `global_curve_intersect` on four of the seven one-span cubic pairs. Two causes, both measured against the pin with callgrind and side-channel counters (no repo counters):
+- **Local solve**: scx polished every guess to the nearest approach by damped Gauss-Newton (`Search::polished`, up to 100 steps; cup/steep 1346 steps over 50 polishes, 85% of the call). The pin runs `local_curve_intersect`: Newton through `LocalSolveNd` on `CcIntersectEnfo`, to `SM_EFF_ZERO / 10`. Ported as `seeded::newton` (`Search::intersected`, `crossing`, `tangent`, `unit_tangent`, the guess test `GapConverged`) on `scx_algo::local_solve_nd::LocalSolveNd<2>`: the re-solve from a moved result, the nearest approach (`Search::polished`, the pin's `Minimize`) where still not within `SM_EFF_ZERO`, and the tangent equations where the tangents are within 2 degrees.
+- **Pairs**: scx solved every leaf pair whose axis boxes met. The pin's `SmCCIGlobalSolver::LocalSolve` first drops a pair whose pseudo boxes (boxes along the leaf, `CalculateBoundingBox`) are disjoint, and its intersection-test pass counts only the pairs left. On cap/flat the pin solves 1 pair, scx solved 6. Ported as `seeded::pseudo_box` and `apart`. Differences from the pin: the leaf's own control points are boxed (the pin splits a quadratic or cubic polygon at the middle and boxes a line by its ends), so scx's box holds the pin's and never drops a pair the pin keeps. The local solve reads jets as they are (the pin's `nonZeroTangent` is not taken), and its tangent solve does not wrap closed curves.
+- Cost (instructions:u per call, release, P-core pinned, best of 3, (100 calls - 0 calls)/100, fresh curves per call for the pin so its cache memo is paid every call):
+
+| case | Sample before | Sample after | pin | after / pin | Prove before | Prove after |
+|---|---|---|---|---|---|---|
+| cup/cap | 777k | 564k | 305k | 1.85x | 7.50M | 7.76M |
+| wave/mirror | 2.84M | 2.95M | 2.70M | 1.09x | 11.1M | 11.5M |
+| wave/half | 2.77M | 2.88M | 1.25M | 2.30x | 77.4M | 77.6M |
+| halves | 870k | 914k | 454k | 2.01x | 2.73M | 2.65M |
+| cup/steep | 5.71M | 1.53M | 1.54M | 0.99x | 16.0M | 16.0M |
+| s1/s2 | 1.59M | 1.32M | 1.17M | 1.13x | 464M | 463M |
+| cap/flat | 588k | 342k | 204k | 1.67x | 5.94M | 5.94M |
+
+  Prove does not run this code; its columns move by noise only. Local solves per call (before -> after): cup/cap 3 -> 1, cup/steep 10 -> 2, s1/s2 9 -> 3, cap/flat 6 -> 1; coincidence checks on cup/cap and cap/flat 1 -> 0 (the one-pair exit now answers, as the pin's does).
+- Still over 2x: wave/half (2.3x) and halves (2.0x). On wave/half, building the leaves is 40% (interval blossoms per leaf, `piece_points`) and the coincidence check is 42% (`sampled_curve_curve_gap` through `nurbs_invert`). The pin builds its leaves by f64 de Casteljau splits (`CurveCache::tessellate`). Follow-up row.
+- Meets: the same on all seven cases; s1/s2's points move by about 1e-15 in parameter (gaps 1e-14 to 1e-16, the pin's accuracy).
+- Tests: `newton::tests::crossing_and_tangent_equations_have_their_jacobians`, `seeded::tests::leaves_whose_boxes_along_them_lie_apart_are_no_pair`; the cubic_pairs suite (`the_pins_route_gives_the_same_meets_under_sample`, tangent ends) checks the answers. None removed.
 ## PF4970 as built (12-16, area-chorded-bool-2 slice 1): a line's foreign vertex moves onto it
 
 The three 128 x 120 / 0.003 cases left by PF4874: at 8 places a chord line of one drawing straddles the other's joint of
@@ -134539,3 +134560,44 @@ An analytic net side is read past the angle only: read past a plane's or a cylin
 affine foot parameters too, `kinked_wall_past_arc::a_wall_kinked_in_runs_on` (eps -0.001, r
 0.3) built an edge with a Kink (CI on the first tip), so that reading stays NURBS-only.
 No pin function, so no ledger change.
+## PF5004 as built (12-17, area-join-trim-1)
+
+SolidCraft's ignored `nudge_slivers::a_round_far_from_the_joined_loft_works` (#1488) and
+`pleat_regressions::pleat_built_at_the_far_end_joins_the_finished_case` (#1669): a pleat lofted between an
+18-point zig-zag and a flat band 3 deep, joined into a wall, failed scx's Full check with `TrimShape` `Slow`, so
+every later round on the body was refused.
+
+- **Cause.** At a 3 mm wall the band's top is flush with both wall faces. The loft's top rim is one degree-1 curve
+  round the band with one edge per side (edges share it over intervals), and the boolean keeps each edge's pcurve on
+  the wall's face `y = 3` as the whole rim's image. The band's two cross sides run along `y`, so on that face they
+  map to a point: spans of zero speed, outside every edge that uses the face. `scx_check::trims` read the whole trim
+  (6 edges on the face failed test 11 at the first span, speed 0). The 3.5 mm wall is not flush and was clean.
+- **Fix.** Tests 11 and 13 read each use's trim on the smallest run of its own spans holding the use's interval
+  (`trims::piece`, through `curves::spans_over`, now generic over the dimension), as PF1882's curve check already
+  reads an edge's shared curve. The pin reads each use's own trim; it holds no shared curves, so this is the same
+  reading. A trim whose domain does not hold the interval is read whole, as before (the gaps check reports it).
+- **Tolerances stay the recorded trim's** (12-17, area-join-trim-2). The piece only says where to read; test 11's
+  and 13's tolerances and the metric are still taken from the whole recorded trim (its box, parameter length and
+  middle). Reading the piece's own box moved corpus case `fillets/24512-round-end-misses-tangency-by-1e-4-rad#5` to
+  `TrimShape:Sharp`: a fillet's round-end trim over [0, 4.638] whose edge uses [0.5585, 3.7837] ends in spans of
+  4.5e-5; at t = 3.783705 the mapped radius is 9.81e-5 against the piece's tolerance 9.97e-5 (box 3.22, length
+  3.23, metric at the piece's middle); under the whole trim's metric and tolerance (8.20e-5: box 3.80, length 4.64)
+  no reading falls below, as on main. A use read whole answers exactly as
+  on main. The memo key holds the recorded trim's record and the piece's ends.
+- **Pin** (22d4cd3e4c, `kernel-solidcore` probe of box, cut, loft, union): both widths build clean (validity empty,
+  no crossed faces), 19 faces at 3 mm (volume 38075.740823877) and 22 at 3.5 mm (41598.94889455818). scx after the
+  fix: the same face counts, 38075.74082387701 and 41598.948894558285, clean under Prove and Sample. The R1 round on
+  the end edge at x = -60 then builds in scx and takes off `(1 - pi/4) r^2 w` to 6e-12.
+- **Tests:** `scx-blend` `sc_pleat_join::a_round_far_from_the_joined_loft_works` (both widths: sound join, volume
+  = slab + pleat - common, round sound, one face more, closed-form removal).
+- **SolidCraft:** the nudge test's case is this one; the pleat test's failure (`TrimShape face 7, edge 194, Slow, at
+  1.0, value 0.0` on the far-end loft joined into the 3 mm case) has the same signature (zero speed in the rim's
+  first span, the cross side) and is expected to clear too; peer to confirm.
+
+- **Cost** (instructions:u, one pinned core, best of 3; scx `dev` profile (optimized, debug assertions on), the Full
+  check of the joined body alone, Sample): 3 mm main 4.83G (fails) -> 4.48G (clean); 3.5 mm 7.77G -> 7.75G. The
+  pin's `validity()` of the same bodies (release): 0.21G and 0.32G. The check reads fewer readings now; the gap to the
+  pin's check is not this row's (existing Full check cost).
+
+retries: none. slow-downs: none (the check is cheaper on both cases). sampled: none (the trim readings stay under
+`Owed::TrimShape`, as before). solidcore bugs: none. pin-shape: none. forgone: none.

@@ -1150,7 +1150,8 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 /// position to `unsigned long` (undefined; the reference build wraps it to a huge index) and
 /// puts the point in the last voxel of that axis; the true voxel is the first. The box runs
 /// between the origin and `scale` on each axis, and a kind-4 record starts its numbers with the point, so the check
-/// holds scx to index 0 on every axis where the point is below the box.
+/// holds scx to index 0 on every axis where the point is below the box. The pin puts such a
+/// point in the first voxel from 0c0da31e54 (#33810), so only older pins disagree here.
 /// `bug:point-before-voxel-grid-goes-to-last-cell`.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {

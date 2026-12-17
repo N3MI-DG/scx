@@ -247,6 +247,7 @@ dependencies = [
 name = "scx-bodyq"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-brep",
  "scx-curve",
  "scx-forms",
@@ -332,6 +333,19 @@ dependencies = [
  "scx-algo",
  "scx-num",
  "scx-nurbs",
+]
+
+[[package]]
+name = "scx-deform"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-brep",
+ "scx-curve",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
 ]
 
 [[package]]
@@ -679,6 +693,7 @@ dependencies = [
  "scx-algo",
  "scx-brep",
  "scx-curve",
+ "scx-deform",
  "scx-make",
  "scx-num",
  "scx-nurbs",

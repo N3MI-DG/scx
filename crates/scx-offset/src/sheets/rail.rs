@@ -244,6 +244,16 @@ fn cut_breaks(
     stop: &Stop,
 ) -> Result<Vec<f64>, Rail> {
     let mut out = Vec::new();
+    // A line that holds one parameter still never crosses that direction's breaks, even one
+    // it runs along (a revolve's seam at the sweep's start, row `PF5015`): its enclosure,
+    // rounded outwards, would hold the break at every width, halving every piece to the last
+    // bits of the parameter.
+    let (still_u, still_v) = match moved {
+        Curve2::Line(l) => (l.direction().x == 0.0, l.direction().y == 0.0),
+        _ => (false, false),
+    };
+    let [au, av] = arcs;
+    let arcs = [au.filter(|_| !still_u), av.filter(|_| !still_v)];
     if arcs == [None, None] {
         return Ok(out);
     }

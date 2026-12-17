@@ -7,9 +7,11 @@
 //! - **Leaves** (the pin's curve cache, `make_curve_cache`): each curve over its range is cut
 //!   at its hull breaks ([`hull_breaks`]: a NURBS curve's knots, a conic's quarter turns), and
 //!   a piece is halved while it turns more than [`LEAF_TURN_DEG`], down to [`MIN_RATIO`] of
-//!   the range. A leaf's box is the hull of its control points ([`piece_points`]).
+//!   the range. A leaf's box is the hull of its control points ([`piece_points`]), and so is
+//!   its box along the leaf ([`pseudo_box`], the pin's pseudo box).
 //! - **Pairs** (`SM_SO_INTERSECTION_TEST`): a leaf of each curve whose boxes, one grown by the
-//!   reach, meet.
+//!   reach, meet, and whose boxes along them, one grown by the reach, are not apart
+//!   ([`apart`]: the pin's tight check in `SmCCIGlobalSolver::LocalSolve`, row PF5054).
 //! - **One pair** (the pin's easy exit): where one pair is all, and its leaves are not both
 //!   whole ranges (`[B162]`), its local solve is the answer when it finds no meeting, or one
 //!   that is tight (within a thousandth of the reach) or crossing at more than
@@ -30,8 +32,9 @@
 //!   lies past them are a meeting there; each end of a curve is dropped on the other leaf
 //!   ([`steer_foot`], the pin's `local_point_solve`); and the meetings are polished from the
 //!   pin's guesses (the chords' crossing where one is possible, else the middles and the four
-//!   pairs of ends) to the curves' nearest approach ([`Search::polished`], the pin's
-//!   `local_curve_intersect`), kept within the reach and by the pin's `filter_solution`.
+//!   pairs of ends) by the pin's `local_curve_intersect` ([`newton`], row PF5054: Newton's
+//!   method on the crossing equations, then the nearest approach where that is not tight),
+//!   kept within the reach and by the pin's `filter_solution`.
 //! - **Combining** ([`combine`]): the pin's phases after its solve, over the points and
 //!   overlaps found, sorted by their first parameter. Where the one-leaf exit or the
 //!   coincidence check answers, the pin returns at once and so does this route.
@@ -44,9 +47,11 @@
 //! meetings are given once; the parts are joined as the pin joins them), and the passes [`combine`] leaves out.
 
 mod combine;
+mod newton;
 
 use scx_algo::geom::line::line_line_closest_point;
 use scx_algo::global_solve::{Accumulator, Join as Joined, Operation, SolveOptions};
+use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
 use scx_algo::solution::{Solution, SolutionEnd, SolutionKind, SortKey};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -92,12 +97,13 @@ enum Join {
     Smooth,
 }
 
-/// A leaf of a curve: its interval, the box of its control points, how far it turns, in
-/// degrees, and how its ends join on.
+/// A leaf of a curve: its interval, the box of its control points and their box along the
+/// leaf ([`pseudo_box`]), how far it turns, in degrees, and how its ends join on.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Leaf {
     over: Extent1d,
     bx: Extent3d,
+    pseudo: Option<PseudoBox>,
     turn: f64,
     joins: [Join; 2],
 }
@@ -133,7 +139,7 @@ pub(super) fn route(
         for (j, y) in b.iter().enumerate() {
             search.stop.check()?;
             search.budget.charge(1)?;
-            if grown.intersect(y.bx).is_some() {
+            if grown.intersect(y.bx).is_some() && !apart(x, y, reach) {
                 pairs.push((i, j));
             }
         }
@@ -229,11 +235,13 @@ fn leaves(c: &Ranged<'_>) -> Option<Vec<Leaf>> {
                 continue;
             }
             let (points, rounding) = piece_points(c.curve, x, y)?;
-            let bx = Extent3d::hull(points)?.expanded(rounding)?;
+            let bx = Extent3d::hull(points.iter().copied())?.expanded(rounding)?;
+            let pseudo = pseudo_box(&points, rounding);
             let over = Extent1d::new(x, y)?;
             out.push(Leaf {
                 over,
                 bx,
+                pseudo,
                 turn,
                 joins: [Join::Smooth; 2],
             });
@@ -266,6 +274,69 @@ fn leaves(c: &Ranged<'_>) -> Option<Vec<Leaf>> {
         }
     }
     Some(out)
+}
+
+/// The pin's box of a leaf along it (`SmBSplineCurve::CalculateBoundingBox` with a pseudo
+/// box, row PF5054): its basis from the control points' triangle of largest area (of up to
+/// seven spread over them; the first and last where there are two), the longer of its sides
+/// from the first point the first axis and the triangle's plane the first two; its extent
+/// the control points', grown by their `rounding`. `None` where the box cannot be built.
+///
+/// The pin first splits a quadratic or cubic Bezier leaf's polygon at the middle and drops
+/// the middle point, and boxes a leaf that is a line by its ends; here the leaf's own control
+/// points are boxed, a box holding the pin's, so a pair the pin keeps is never set apart.
+fn pseudo_box(points: &[Point3], rounding: f64) -> Option<PseudoBox> {
+    let n = points.len();
+    let (i, j, k) = match n {
+        0 | 1 => return None,
+        2 => (0, 0, 1),
+        3 => (0, 1, 2),
+        _ => {
+            let count = n.min(7);
+            let step = n / count;
+            let mut best = (0, 1, 2);
+            let mut most = 0.0;
+            for i in 0..count - 2 {
+                for j in i + 1..count - 1 {
+                    for k in j + 1..count {
+                        let [p, q, r] = [i, j, k].map(|x| points.get(x * step).copied());
+                        let (Some(p), Some(q), Some(r)) = (p, q, r) else {
+                            continue;
+                        };
+                        let area = (q - p).cross(r - p).length_squared();
+                        if area > most {
+                            most = area;
+                            best = (i, j, k);
+                        }
+                    }
+                }
+            }
+            let (i, j, k) = best;
+            (i * step, j * step, k * step)
+        }
+    };
+    let (p, q, r) = (*points.get(i)?, *points.get(j)?, *points.get(k)?);
+    let (mut v0, mut v1) = (q - p, r - p);
+    if v1.length_squared() > v0.length_squared() {
+        core::mem::swap(&mut v0, &mut v1);
+    }
+    let basis = if v0.length_squared() < EFF_ZERO_SQ {
+        BoxBasis::AXES
+    } else {
+        let [x, y, z] = v0.make_unit_ortho_vectors(Some(v1)).ok()?;
+        BoxBasis::new(*x, *y, *z)?
+    };
+    PseudoBox::bounding(basis, points.iter().copied())?.expanded(rounding)
+}
+
+/// Whether the leaves' boxes along them ([`pseudo_box`]), the first grown by the reach, lie
+/// apart (the pin's `SmCCIGlobalSolver::LocalSolve`, "tight bounding check on PseudoBoxes"):
+/// such a pair is no pair. Never where either box is missing.
+fn apart(x: &Leaf, y: &Leaf, reach: f64) -> bool {
+    match (x.pseudo.and_then(|b| b.expanded(reach)), y.pseudo) {
+        (Some(a), Some(b)) => a.are_disjoint(&b),
+        _ => false,
+    }
 }
 
 /// The angle between two directions, in degrees; zero where either has no length.
@@ -439,11 +510,9 @@ impl Search<'_, '_> {
         for t in guesses {
             self.stop.check()?;
             self.budget.charge(1)?;
-            let from = Pair {
-                t,
-                gap: self.gap(t),
+            let Some(m) = self.intersected(t, at) else {
+                continue;
             };
-            let m = self.polished(from, at);
             if m.gap >= reach || m.gap.is_nan() {
                 continue;
             }
@@ -958,9 +1027,11 @@ mod tests {
 
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent3d::Extent3d;
+    use scx_num::vector3d::Point3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{Coincidence, Pair, trimmed};
+    use super::{Coincidence, Join, Leaf, Pair, apart, pseudo_box, trimmed};
     use crate::Curve;
     use crate::meetings::{Ranged, Search};
 
@@ -1051,5 +1122,36 @@ mod tests {
         assert_eq!(split.points.len(), 1, "{split:?}");
         assert_eq!(split.points[0].t, [0.5, 0.5]);
         assert!(split.more);
+    }
+
+    /// A leaf over its control points, as `leaves` builds one.
+    fn leaf(points: &[Point3]) -> Leaf {
+        Leaf {
+            over: e(0.0, 1.0),
+            bx: Extent3d::hull(points.iter().copied()).unwrap(),
+            pseudo: pseudo_box(points, 0.0),
+            turn: 0.0,
+            joins: [Join::Gap; 2],
+        }
+    }
+
+    /// Row PF5054: a pair of leaves whose boxes meet is no pair where their boxes along them
+    /// lie apart (the pin's pseudo-box check): a diagonal line past the end of a cap's leaf
+    /// boxes as a square that meets the leaf's box, but runs clear of the leaf. Within the
+    /// reach it is a pair again, and a leaf's box along it holds its control points.
+    #[test]
+    fn leaves_whose_boxes_along_them_lie_apart_are_no_pair() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let line = leaf(&[p(0.0, 0.0), p(2.0, 2.0)]);
+        let cap = leaf(&[p(1.5, 0.0), p(1.75, 0.5), p(2.0, 0.6), p(2.0, 1.0)]);
+        assert!(line.bx.intersect(cap.bx).is_some());
+        assert!(apart(&line, &cap, 1e-6));
+        assert!(apart(&cap, &line, 1e-6));
+        // the corner (2, 1) is 1/sqrt 2 from the line
+        assert!(!apart(&line, &cap, 0.75));
+        let b = cap.pseudo.unwrap();
+        for q in [p(1.5, 0.0), p(1.75, 0.5), p(2.0, 0.6), p(2.0, 1.0)] {
+            assert!(b.contains_point(q, 1e-12), "{q:?}");
+        }
     }
 }
