@@ -136876,3 +136876,27 @@ SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the 
 - `coincident.rs::contact_on_wall` -> not needed: scx's boolean reads a spline face lying in a wall's plane against the plane without a representation change.
 - `coincident.rs::difference`, `sewn` -> not needed (SMLib 2D boolean and batched sewing: the single 3D boolean replaces both).
 - Tests (scx-local `tests/sc_b11_matched_face.rs`, in program `all`): `a_frustum_standing_on_the_floor_cuts_a_hole_in_it` (the pin's display_plan frustum: 10/3, the floor holed, two loops), `a_form_cutter_with_spline_walls_in_the_wall_planes_conserves_volume` (the pin's forms_prototype matched cut, kernel half: four bilinear spline walls in the box's wall planes and a bicubic floor sagging 1/2; cut 7/2, cut + cutter = 8 exactly, six faces). The existing half-height box case (4, six faces) covers the regularization_protection cut. None removed.
+## PF5190 slice 1 as built (12-17): the rolling-ball corner's exact geometry
+
+- Brett D62 (12-17): build the corner option now, the setback corner (PF5177) the default, the rolling ball beside
+  it. Beyond the pin: it refuses the corner (`CornerUnsupported`, docs/12 `setback-corner-sharp-edges-refused`).
+  Nothing is ported; this slice is the geometry, the build and the option are the next slices.
+- `scx-blend/src/rolling_corner.rs`, `RollingCorner`: where three concave rounds of one radius `r` meet at a square
+  saddle vertex with the three convex edges left sharp (`three_square`). In closed form: the corner ball's centre `V`
+  (`r/sqrt2` along each edge), its touch on each convex edge (`r/sqrt2` from the vertex: the sharp edge ends there),
+  each round's ridge ellipse `R(tau) = (a, a, tau)` from the round's axis end to `V`, and the pipe about it. The
+  cylinder's cut on each ruling (`trim`) is the least lower end of the balls along the ellipse, found by bisection on
+  `g'`'s sign: by the sphere between the triple angle `theta* = 0.58526` and `pi/2 - theta*`, by the pipe outside.
+- The exact faces (corrects the corner-ball-1 handoff's "pipe slivers between cylinder and sphere"): 3 cylinders, the
+  sphere, and 6 pipe sheets, each a curved triangle with a sharp edge along the convex edge from the rail end (`r`) to
+  the sphere's touch (`r/sqrt2`), a crease with the cylinder (from the rail end to the triple point), and the corner
+  ball's characteristic circle, along which it runs tangent into the sphere. The sphere meets each cylinder in a
+  crease between the triple points: on the mid-line at `t = r (1/sqrt2 - sqrt(1 - 2 (sqrt2 - 1)^2)) = -0.10338 r`,
+  normals `acos(2 - sqrt2)` = 54.10 degrees apart. The ellipse's curvature `sqrt2/r` at the round's end folds the pipe
+  back on the material's side, so the cylinder's own balls cover it except in the sheets.
+- tests (`rolling_corner/tests.rs`, unit): bad frames and radii refused; the touches and the ridges' ends; the
+  mid-line crease and its angle in closed form; the cut against a dense scan of `g` on 39 rulings to 1e-9 r and against
+  an independent distance to the fitting set `C` (written from the definition: the point below the cut at `r`, above
+  it inside a ball); the pipe sheets outermost between the cylinder crease and the edge, covered past the crease,
+  ending on the edge and on the sphere. Two frames (three_square's and a turned one), r = 1, 2, 2.5, 3.
+- sampled: none (no op reads it yet). retries: none. slow-downs: none (not called by any op). splits: none.
