@@ -266,6 +266,19 @@
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
 //!
+//! **Runs the corner covers** (row `PF5267`). At a crease the faces part at first order, and
+//! a dropped run's asks find them apart only once they have parted by more than the
+//! allowance; a run reaching far past the corner's ball leaves the asks to meet the faces
+//! along the joint near the vertex, where the intersector may refuse them (the bottom loop of
+//! a two-circle loft rounded at 0.05: its round's tubes against the bevel's wall, proved at 16
+//! pieces once both depths are read at once, "Both sides at once", dropped 4.3e-3 at a vertex
+//! whose ball is cut to 1.24e-4 by a near edge, and the ask 1.2e-3 from it was refused). So a
+//! crease's proved band is taken only where each run lies within half the widest ball its
+//! end can read (`corner::widest`, the bar grading brings a smooth joint's run under, row
+//! `PF2945`); otherwise finer counts are tried, up to [`MAX_FINER`], and the finest proved is
+//! taken where none brings every run within. Where the ball cannot be read the band is taken
+//! as before. Sizing chosen from the geometry before anything is asked, not after a refusal.
+//!
 //! **Failing ends** (row `PF2297`). Where an edge ends at a point where a face's chart is
 //! singular (a round's end ball, a sphere, whose meridian edge runs to its pole, where it
 //! touches a cone), the pieces near that end have uv boxes stretched across the whole
@@ -1681,11 +1694,28 @@ fn band_of(
                             .zip(&balls)
                             .any(|(&d, b)| b.is_some_and(|b| d > b))
                     });
-                    if !short && !past {
+                    // A crease's run past what its corner covers (module doc, "Runs the corner
+                    // covers", row `PF5267`): half the widest ball readable at its end.
+                    // perf: row PF5267: `corner::widest` read at each end a crease's proved band
+                    // drops a run at, and finer counts up to MAX_FINER where a run reaches past
+                    // half of it.
+                    let [(_, ra, _, _), (_, rb, _, _)] = &tubes;
+                    let beyond = !smooth
+                        && [edge.start().id(), edge.end().id()]
+                            .into_iter()
+                            .zip(ra.iter().zip(rb).map(|(a, b)| a.max(*b)))
+                            .any(|(v, d)| {
+                                d > 0.0
+                                    && super::corner::widest(
+                                        body, faces, surfaces, bounds, v, allowed, d,
+                                    )
+                                    .is_some_and(|w| d > 0.5 * w.r)
+                            });
+                    if !short && !past && !beyond {
                         taken = Some((n, tubes, stretches));
                         break;
                     }
-                    if balls.iter().any(Option::is_some) {
+                    if balls.iter().any(Option::is_some) || beyond {
                         first = Some((n, tubes, stretches));
                     } else {
                         first.get_or_insert((n, tubes, stretches));

@@ -137117,3 +137117,11 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   faces_cross_shared), `a_smooth_joint_s_sides_tie_the_two_depths_together` (unit, band).
 - sampled: none. retries: none. slow-downs: not measured (a tie test per unsettled pair of pieces; bands
   proved where pairs were asked whole before). pin-shape: none.
+
+## PF5267 (corner-check-3) as built (12-17)
+
+- scx-check `cross/band.rs`: a crease's proved band is taken only where each dropped tube run lies within half the widest ball its end can read (`corner::widest`, the bar grading uses at a smooth joint, row PF2945); otherwise finer counts are tried up to MAX_FINER and the finest proved is taken (module doc, "Runs the corner covers"). Where the ball cannot be read the band is taken as before. Smooth joints keep grading.
+- Cause: reading both depths at once ("Both sides at once") proves crease bands at coarser counts, whose tube end runs are longer; at a corner whose ball is short (capped by a near edge) the asks then met the faces along the joint near the vertex and were refused. Loft bottom loop r 0.05: E10/E11 proved at 16 pieces dropped 4.3e-3 against a ball of 1.24e-4 (now 2048 pieces, 6.7e-5); dual ellipse mitre r 9: E36 at 16 dropped 2.17 against a ball of 2.30 (now 32, 1.09); curved wall turn: E35/E36 now 32 where 8 was taken.
+- Tests: loft_bottom_loop_bevel, dual_ellipse_mitre r 9 and curved_wall_turn Prove turn green (red on 0ed6b61d5c).
+- sampled: none. retries: none. slow-downs: `corner::widest` read at each end of a crease's proved band that drops a run, and finer counts where a run is past the bar (loft bottom loop test 20.5 s -> 27.1 s in a debug-print build; instruction counts not measured). solidcore bugs: none.
+- Open: rig_1207_together_corner_rims_are_decided stays red for a separate cause: F7's rest beside its tube against F10's side-band strip along smooth joint E21 (V12 to F10's pole), refused Unresolved about 0.10 from the pole, past the pole-end run (0.042) and so not a corner ball's job.
