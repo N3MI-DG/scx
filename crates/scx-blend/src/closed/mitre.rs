@@ -322,9 +322,19 @@ pub(super) fn close(
         Ivl::new(tip, tip + 0.5 * run)
     };
     let mut most = 0.0_f64;
+    // the third derivative's bound, while every rail is an ellipse (`None` past one that is
+    // not), with each support's arcs to read the run's breaks on
+    let mut most3 = Some(0.0_f64);
+    let mut arcs_of = [None; 2];
     // `|S_u|` per unit `u`, per support
     let mut per_us = [0.0_f64; 2];
-    for ((s, rail), per_u_k) in blend.supports().iter().zip(rails).zip(&mut per_us) {
+    for (((s, rail), per_u_k), arcs_k) in blend
+        .supports()
+        .iter()
+        .zip(rails)
+        .zip(&mut per_us)
+        .zip(&mut arcs_of)
+    {
         let (Surface::Cylinder(c), Rail3::Curve(rail)) = (s.surface(), rail) else {
             return Ok(None);
         };
@@ -334,9 +344,9 @@ pub(super) fn close(
         *per_u_k = per_u;
         match (rail, s.rail()) {
             (Curve::Ellipse(e), _) => {
-                // `|u''(phi)|` over one arc (the turn's arcs are copies)
-                let (_, [_, d2]) =
-                    arcs.parameter_jet::<Ivl, 2>(Ivl::new(0.0, FRAC_PI_2), Approach::Above);
+                // `|u''(phi)|` and `|u'''(phi)|` over one arc (the turn's arcs are copies)
+                let (_, [_, d2, d3]) =
+                    arcs.parameter_jet::<Ivl, 3>(Ivl::new(0.0, FRAC_PI_2), Approach::Above);
                 let z = c.frame().z().as_vec();
                 let f = e.frame();
                 let amp = fmath::hypot(
@@ -344,11 +354,15 @@ pub(super) fn close(
                     f.y().as_vec().dot(z) * e.semi_y().mm(),
                 );
                 most = most.max(per_u * d2.mag() + amp);
+                // `phi` runs at unit rate and `h` is a sinusoid of amplitude `A`, so `A`
+                // bounds `|h'''|` as it does `|h''|`
+                most3 = most3.map(|m| m.max(per_u * d3.mag() + amp));
+                *arcs_k = Some(arcs);
             }
             // a NURBS spine's rail (row `PF2221`): its pcurve through the cylinder's chart,
             // whose second derivative is enclosed over the near half of the run through the
             // rail's control hulls ([`Curve::enclose_derivs_over`])
-            (Curve::Nurbs(_), Curve2::OnChart(pc)) => {
+            (Curve::Nurbs(n), Curve2::OnChart(pc)) => {
                 let j = pc.jet_through::<Ivl, 2>(near, Approach::Above, |t| {
                     rail.enclose_derivs_over::<2>(t)
                 });
@@ -358,19 +372,58 @@ pub(super) fn close(
                     return Ok(None);
                 }
                 most = most.max(bend);
+                // the third derivative's, where the rail is `C^2` over the near half (no knot
+                // there of multiplicity above its degree less two)
+                let c2 = n.knots().iter().all(|&k| {
+                    !(near.lo < k && k < near.hi)
+                        || n.knot_vector().multiplicity(k) + 2 <= n.degree()
+                });
+                let j3 = c2.then(|| {
+                    pc.jet_through::<Ivl, 3>(near, Approach::Above, |t| {
+                        rail.enclose_derivs_over::<3>(t)
+                    })
+                });
+                most3 = match (most3, j3) {
+                    (Some(m), Some(j)) => {
+                        let [_, _, d3] = j.d;
+                        let bend3 = per_u * d3.x.mag() + d3.y.mag();
+                        bend3.is_finite().then(|| m.max(bend3))
+                    }
+                    _ => None,
+                };
+                *arcs_k = Some(arcs);
             }
             _ => return Ok(None),
         }
     }
-    // the parabola parts from the rail by at most `2 most dt^2 / 8`
-    let dt = (4.0 * room / most).sqrt().min(0.5 * run);
+    let [s0, s1] = blend.supports();
+    let at = |t: f64| [s0.rail().point(t), s1.rail().point(t)];
+    // the parabola parts from the rail by at most `2 most dt^2 / 8` (the second derivative's
+    // bound, through the arcs' breaks, where `u` is `C^1`)
+    let dt2 = (4.0 * room / most).sqrt().min(0.5 * run);
+    // and by at most `2 most3 dt^3 / 81` (the Hermite-Birkhoff remainder, `|e(x)| <=
+    // most3 / 6 x^2 (dt - x)`, largest at `x = 2 dt / 3`), where no break of the arcs lies in
+    // the run, `u` there `C^3`
+    let dt3 = most3.and_then(|m3| {
+        let dt = fmath::cbrt(40.5 * room / m3).min(0.5 * run);
+        let t = if tip > far { tip - dt } else { tip + dt };
+        let smooth = arcs_of
+            .iter()
+            .zip(at(t).iter().zip(at(tip)))
+            .all(|(a, (p, q))| {
+                a.and_then(|a| a.breaks(p.x.min(q.x), p.x.max(q.x)))
+                    .is_some_and(|b| b.is_empty())
+            });
+        (smooth && dt > 0.0).then_some((dt, up(2.0 * m3 * dt * dt * dt / 81.0)))
+    });
+    let (dt, gap) = match dt3 {
+        Some((dt, gap)) if dt > dt2 => (dt, gap),
+        _ => (dt2, up(most * dt2 * dt2 / 4.0)),
+    };
     if !(dt > 0.0) {
         return Ok(None);
     }
-    let gap = up(most * dt * dt / 4.0);
     let t = if tip > far { tip - dt } else { tip + dt };
-    let [s0, s1] = blend.supports();
-    let at = |t: f64| [s0.rail().point(t), s1.rail().point(t)];
     let st = blend
         .station_from(t, at(t))
         .map_err(|cause| TraceError::Station { edge, cause })?;

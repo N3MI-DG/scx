@@ -108,6 +108,32 @@ impl TangentClose {
         ]
     }
 
+    /// The feet's parameters `[u1, v1, u2, v2]` enclosed over the piece's parameters `s`
+    /// (within `[0, 1]`), cut to the controls' hull, and their derivatives along the spine
+    /// parameter `t` there (row PF5223: the closing net's certificate).
+    #[must_use]
+    pub fn over(&self, s: Ivl) -> ([Ivl; 4], [Ivl; 4]) {
+        let [t0, t1] = self.t;
+        let dt = Ivl::from(t1) - Ivl::from(t0);
+        let coords = |p: Point2| [p.x, p.y];
+        let mut x = [Ivl::from(0.0); 4];
+        let mut d = [Ivl::from(0.0); 4];
+        for (k, [a, m, b]) in self.rails.iter().enumerate() {
+            for i in 0..2 {
+                let (p, q, r) = (at2(coords(*a), i), at2(coords(*m), i), at2(coords(*b), i));
+                let c1 = Ivl::from(2.0) * (Ivl::from(q) - Ivl::from(p));
+                let c2 = Ivl::from(p) - Ivl::from(2.0) * Ivl::from(q) + Ivl::from(r);
+                let v = Ivl::from(p) + s * (c1 + s * c2);
+                let (lo, hi) = (p.min(q).min(r), p.max(q).max(r));
+                if let (Some(xs), Some(ds)) = (x.get_mut(2 * k + i), d.get_mut(2 * k + i)) {
+                    *xs = Ivl::new(v.lo.max(lo), v.hi.min(hi));
+                    *ds = (c1 + Ivl::from(2.0) * s * c2) / dt;
+                }
+            }
+        }
+        (x, d)
+    }
+
     /// Each rail as one cubic Bezier over the whole piece (the parabola raised a degree).
     #[must_use]
     pub fn cubic(&self) -> [[Point2; 4]; 2] {
@@ -223,6 +249,10 @@ impl Blend {
 }
 
 fn at(v: [f64; 4], i: usize) -> f64 {
+    v.get(i).copied().unwrap_or(f64::NAN)
+}
+
+fn at2(v: [f64; 2], i: usize) -> f64 {
     v.get(i).copied().unwrap_or(f64::NAN)
 }
 

@@ -136340,3 +136340,21 @@ whichever surface; analytic faces are unchanged.
   attempt evaluates the parabola's enclosure instead of the chord's (a few interval operations
   per cell); the slow-tier test `a_chamfer_of_a_bore_s_arch_whose_faces_turn_tangent_at_both_ends_builds`
   ran 101 s against 105 s before (test profile, one run each, different hosts).
+
+## PF5223 slice 2 as built (12-17, area-chamfer-tip-2): the closing net's own certificate
+- The closing piece's net is now certified against the piece's sections, not only by the
+  offset points' gap: `net::held` halves a closing span while `closing_bound` (the rows'
+  difference in centred form over cells of the span, the sections' derivative along `t` from
+  the feet as series, `station::feet_over_run`) is over the tolerance less half the gap;
+  refused where no room is left, a halving would store a point-sized row, or past 64 knots.
+- The closing knots' row derivatives come from the same series at the knot (were central or
+  one-sided differences with a step of a sixteenth of the piece): 14283#3's last span was
+  8.4e-6 off its sections at the samples (the forward check read 1.69e-5); now 3.1e-10 over
+  three spans, forward check clean, volumes 741088.050905 (Prove) / 741088.050899 (Sample),
+  truth 741088.0509.
+- Mitre close (`closed::mitre::close`): the knot's `dt` also by the Hermite-Birkhoff remainder
+  `2 M3 dt^3 / 81` where the run is `C^3` (no break of the cylinder's arcs, a NURBS rail with
+  no knot of multiplicity above its degree less two in the near half); the larger of that
+  `dt` and the second-derivative one's.
+- sampled: none. retries: none. slow-downs: one series bound per closing span (cells cut
+  while over, at most 2^8) and one series per closing knot; not measured.

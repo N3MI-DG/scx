@@ -473,6 +473,59 @@ fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
     }
 }
 
+/// Row PF5223: the net over a long closing piece (from `t = 0.01`, where the straight chord
+/// did not certify) stands within the tolerance of the piece's own sections, not only its
+/// balls within the gap of tangent: each sampled point of the closing spans lies on the ball
+/// about the middle of the piece's offset points (the cylinders' closed-form normals at the
+/// parabola's feet), to within the tolerance and the gap.
+#[test]
+fn a_long_closing_piece_s_net_stands_within_the_tolerance_of_its_sections() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::{NetFit, SpanProof};
+
+    let t0 = 0.01;
+    for tee in &TEES {
+        let b = tee.blend();
+        let cyls = tee.cylinders();
+        let end = tee.uv(&cyls, tee.centre(0.0));
+        let open = b
+            .to_nurbs(
+                Extent1d::new(t0, 0.2).unwrap(),
+                1e-6,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+        let close = b
+            .tangent_close(&b.rail_knot(&s, Approach::Above).unwrap(), 0.0, end, 1e-6)
+            .unwrap();
+        let net = open.closed(&[close]).unwrap();
+        let d = net.net().domain();
+        let mut most = 0.0_f64;
+        for span in net.spans() {
+            if !matches!(span.proof(), SpanProof::Closing { .. }) {
+                continue;
+            }
+            let a = span.along();
+            for i in 0..=8 {
+                let t = a.min() + a.length() * f64::from(i) / 8.0;
+                let [c1, c2] = tee.offsets(&cyls, close.at(t));
+                let c = c1 + (c2 - c1) * 0.5;
+                for j in 0..=8 {
+                    let v = d.y_interval().min() + d.y_interval().length() * f64::from(j) / 8.0;
+                    let [x, y, z] = net.net().point_over([t, v], ABOVE);
+                    most = most.max((Point3::new(x, y, z).distance(c) - tee.r).abs());
+                }
+            }
+        }
+        assert!(most <= 1e-6 + close.gap(), "{most:e} {:e}", close.gap());
+    }
+}
+
 /// A closing piece so near the tangent point that its even cuts' sections would each be one
 /// point within the surface check's net tolerance (row PF2141): the net is cut into fewer
 /// spans, so it has no internal pole (`HasInternalPole`), and still reaches the end's point.
