@@ -134563,3 +134563,81 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
   test runs out by budget rather than by the crevice.
 - Retries: none. Slow-downs: none (one closed form per circle edge piece, only where the box
   bound fails). Sampled: none. Solidcore bugs: none. Pin-shape: none.
+## PF5062 as built (12-17, area-qp-shell-cost-1, slice 1)
+
+- The pin's `qp::scan_rows` (pin #28608, the QP half): the dual steps' scan of the held rows sums four rows side by
+  side (`scx_num::qp::scan`), each row in the same order with the same operations as `violation`, so every step picks
+  the same row and every answer is the same bits. Test: `qp::tests::the_four_row_scan_is_each_rows_violation_to_the_bit`.
+- Measured solo on one host, test profile, wall (instructions:u barely move: the gain is overlapped add chains):
+  fill `asked_setbacks_too_short_beside_a_cylinder..` 165 -> 127 s; rail_reach `rule_growth..` 130 -> 103 s,
+  `asked_growth_held..` 90 -> 68 s, `asked_growth_within..` 44 -> 34 s, `asked_growth_uncertified..` 50 -> 40 s.
+- The pin, release, same host (its `issue_2343_curved_setback.rs`): `auto_growth_bounded_by_rail_reach` 208 s
+  (4.23T instructions:u; scx `rule_growth` 2.95T before), `asked_growth_bounded_by_arc_rail_reach` (both scx halves)
+  377 s (7.40T; scx 2.48T), `asked_growth_uncertified..` 46 s (1.08T; scx 0.79T). scx was already under the pin on
+  every one, so SD89 is not a >2x parity gap.
+- Why the work: every programme on these corners is infeasible (degrees 4-9, n = 38..154 unknowns over 0.39-1.04M
+  sector-row slots); the degree-9 one holds 22-46k rows and takes 5.8-8.2k dual steps before it is shown infeasible,
+  each step reading every held row. The pin runs the same programmes (same route, same degrees).
+- Left: the sector-row half of pin #28608 (`Drift`, `every_direction`, the per-entry `seen` bounds in
+  `SectorRows::violated`): rows proved met since their last scan are skipped.
+- retries: none. slow-downs: none (a speed-up). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
+## PF5059 as built (12-17, area-tori-order-1): a field square past a torus's angle is dropped
+
+`creased_side_edges::a_chain_of_short_walls_shares_the_bound_along_it` (r 0.3, n 3, s 1e-4,
+k 0.3, alt, R 5, concave) was left with a Full-check crossing `Unresolved` between two
+neighbouring tori when drawn back: the check asks the pair lower id first, so the operand order
+follows the face order, and the field path then took the torus whose face ends about 5e-5 mm
+short of the square. Its partner boxes reach that far (they hold more than the face), and
+`past_side` read only affine feet (a plane's u and v, a cylinder's height), so nothing dropped
+the square and it stayed undecided at the resolution. Now `past_side` also reads, for any net
+side (an analytic one's rounding `gamma(16)` of the box size, as `past_end`), the angle about the axis of a
+cylinder, a cone (radius not negative over the face) or a ring torus whose face sweeps under
+half a turn (`Surface::past_sector`, crates/scx-surface/src/sector.rs): such a sector lies on
+one side of the plane through the axis at each of its ends, and a point at angle `d` outside it
+and `rho` from the axis is `rho sin d` from that plane, so at least as far from the face. Pin:
+no face-face crossing search in its validator, so no pin route; scx design on an scx-only path.
+An analytic net side is read past the angle only: read past a plane's or a cylinder's
+affine foot parameters too, `kinked_wall_past_arc::a_wall_kinked_in_runs_on` (eps -0.001, r
+0.3) built an edge with a Kink (CI on the first tip), so that reading stays NURBS-only.
+No pin function, so no ledger change.
+## PF5004 as built (12-17, area-join-trim-1)
+
+SolidCraft's ignored `nudge_slivers::a_round_far_from_the_joined_loft_works` (#1488) and
+`pleat_regressions::pleat_built_at_the_far_end_joins_the_finished_case` (#1669): a pleat lofted between an
+18-point zig-zag and a flat band 3 deep, joined into a wall, failed scx's Full check with `TrimShape` `Slow`, so
+every later round on the body was refused.
+
+- **Cause.** At a 3 mm wall the band's top is flush with both wall faces. The loft's top rim is one degree-1 curve
+  round the band with one edge per side (edges share it over intervals), and the boolean keeps each edge's pcurve on
+  the wall's face `y = 3` as the whole rim's image. The band's two cross sides run along `y`, so on that face they
+  map to a point: spans of zero speed, outside every edge that uses the face. `scx_check::trims` read the whole trim
+  (6 edges on the face failed test 11 at the first span, speed 0). The 3.5 mm wall is not flush and was clean.
+- **Fix.** Tests 11 and 13 read each use's trim on the smallest run of its own spans holding the use's interval
+  (`trims::piece`, through `curves::spans_over`, now generic over the dimension), as PF1882's curve check already
+  reads an edge's shared curve. The pin reads each use's own trim; it holds no shared curves, so this is the same
+  reading. A trim whose domain does not hold the interval is read whole, as before (the gaps check reports it).
+- **Tolerances stay the recorded trim's** (12-17, area-join-trim-2). The piece only says where to read; test 11's
+  and 13's tolerances and the metric are still taken from the whole recorded trim (its box, parameter length and
+  middle). Reading the piece's own box moved corpus case `fillets/24512-round-end-misses-tangency-by-1e-4-rad#5` to
+  `TrimShape:Sharp`: a fillet's round-end trim over [0, 4.638] whose edge uses [0.5585, 3.7837] ends in spans of
+  4.5e-5; at t = 3.783705 the mapped radius is 9.81e-5 against the piece's tolerance 9.97e-5 (box 3.22, length
+  3.23, metric at the piece's middle); under the whole trim's metric and tolerance (8.20e-5: box 3.80, length 4.64)
+  no reading falls below, as on main. A use read whole answers exactly as
+  on main. The memo key holds the recorded trim's record and the piece's ends.
+- **Pin** (22d4cd3e4c, `kernel-solidcore` probe of box, cut, loft, union): both widths build clean (validity empty,
+  no crossed faces), 19 faces at 3 mm (volume 38075.740823877) and 22 at 3.5 mm (41598.94889455818). scx after the
+  fix: the same face counts, 38075.74082387701 and 41598.948894558285, clean under Prove and Sample. The R1 round on
+  the end edge at x = -60 then builds in scx and takes off `(1 - pi/4) r^2 w` to 6e-12.
+- **Tests:** `scx-blend` `sc_pleat_join::a_round_far_from_the_joined_loft_works` (both widths: sound join, volume
+  = slab + pleat - common, round sound, one face more, closed-form removal).
+- **SolidCraft:** the nudge test's case is this one; the pleat test's failure (`TrimShape face 7, edge 194, Slow, at
+  1.0, value 0.0` on the far-end loft joined into the 3 mm case) has the same signature (zero speed in the rim's
+  first span, the cross side) and is expected to clear too; peer to confirm.
+
+- **Cost** (instructions:u, one pinned core, best of 3; scx `dev` profile (optimized, debug assertions on), the Full
+  check of the joined body alone, Sample): 3 mm main 4.83G (fails) -> 4.48G (clean); 3.5 mm 7.77G -> 7.75G. The
+  pin's `validity()` of the same bodies (release): 0.21G and 0.32G. The check reads fewer readings now; the gap to the
+  pin's check is not this row's (existing Full check cost).
+
+retries: none. slow-downs: none (the check is cheaper on both cases). sampled: none (the trim readings stay under
+`Owed::TrimShape`, as before). solidcore bugs: none. pin-shape: none. forgone: none.

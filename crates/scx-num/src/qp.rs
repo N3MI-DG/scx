@@ -139,6 +139,51 @@ fn violation(row: &[f64], b: f64, y: &[f64]) -> f64 {
     s + (y.len() + 1) as f64 * f64::EPSILON * size
 }
 
+/// The rows a scan sums side by side ([`scan`]).
+const LANES: usize = 4;
+
+/// [`violation`] of rows `i .. i + lanes` of the row-major `C` with `n` columns
+/// (`lanes <= LANES`), each row summed in the same order with the same operations as
+/// [`violation`] sums it, so the values are the same bits. Only the rows' sums are
+/// interleaved, so the processor overlaps four dependent chains of additions instead of
+/// waiting on one (the pin's `scan_rows`).
+fn scan(
+    cm: &[f64],
+    b: &[f64],
+    y: &[f64],
+    i: usize,
+    lanes: usize,
+    n: usize,
+) -> Result<[f64; LANES]> {
+    let mut out = [0.0; LANES];
+    if lanes != LANES {
+        for (j, o) in out.iter_mut().enumerate().take(lanes) {
+            *o = violation(row_of(cm, i + j, n)?, at(b, i + j)?, y);
+        }
+        return Ok(out);
+    }
+    let (r0, r1, r2, r3) = (
+        row_of(cm, i, n)?,
+        row_of(cm, i + 1, n)?,
+        row_of(cm, i + 2, n)?,
+        row_of(cm, i + 3, n)?,
+    );
+    let bs = [at(b, i)?, at(b, i + 1)?, at(b, i + 2)?, at(b, i + 3)?];
+    let mut s = bs.map(|v| -v);
+    let mut size = bs.map(f64::abs);
+    for ((((&c0, &c1), &c2), &c3), &yk) in r0.iter().zip(r1).zip(r2).zip(r3).zip(y) {
+        let t = [c0 * yk, c1 * yk, c2 * yk, c3 * yk];
+        for ((sj, zj), tj) in s.iter_mut().zip(size.iter_mut()).zip(t) {
+            *sj += tj;
+            *zj += tj.abs();
+        }
+    }
+    for ((o, sj), zj) in out.iter_mut().zip(s).zip(size) {
+        *o = sj + (y.len() + 1) as f64 * f64::EPSILON * zj;
+    }
+    Ok(out)
+}
+
 /// The rows of a programme, addressed by stable slots, some of which hold no row. A slot's
 /// coefficients and right-hand side do not change between a scan and its joining the working
 /// set.
@@ -318,16 +363,22 @@ impl State {
         let max_steps = 50 * (m + n) + 1000;
         for _ in 0..max_steps {
             *steps = steps.saturating_add(1);
-            // perf: SD89, every held row is read again at each step: memory-bound on large
-            // degenerate programmes (thousands of steps over thousands of rows)
+            // perf: SD89, every held row is read again at each step (thousands of steps over
+            // thousands of rows on large degenerate programmes); the rows are summed four
+            // side by side ([`scan`]), as the pin's `scan_rows`
             let mut p = m;
             let mut worst = -tol;
-            for i in 0..m {
-                let s = violation(row_of(cm, i, n)?, at(b, i)?, y);
-                if s < worst {
-                    worst = s;
-                    p = i;
+            let mut i = 0;
+            while i < m {
+                let lanes = LANES.min(m - i);
+                let values = scan(cm, b, y, i, lanes, n)?;
+                for (j, &s) in values.iter().take(lanes).enumerate() {
+                    if s < worst {
+                        worst = s;
+                        p = i + j;
+                    }
                 }
+                i += lanes;
             }
             if p == m {
                 return Ok(QpOutcome::Solved(y.clone()));
