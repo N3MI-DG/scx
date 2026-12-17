@@ -276,6 +276,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
+- [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
 
 **Suspected**
 
@@ -2580,6 +2581,19 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
   - Equal G2 rounds do the same (row `PF5202`, 12-17, the coordinator's reading of rule B for every section): the free 20 x 20 x 20 block's two uprights at `(20, 0)` and `(20, 20)`, `Fullness::EqualArea`, past 10 build `A ∩ B` (10.5: 7053.607765, less than the circles' 7053.685293, the G2 lens past the middle being thinner); main refused them `TooLarge` naming 10, as the pin does (`BandsOverlap`, 10.000000000000114). Each single G2 round takes the circle's area exactly. Under Prove, between 10 and about 10.1 the intersection of the two nets is refused `ThinWall` or slow (their sliver lies below the resolution); under Sample it builds (scx-blend `tests/full_round_past.rs`).
   - Only where the two bands' other faces face apart (parallel): where they meet at an angle, one corner round tangent to both is what is meant. The 1e-4 flat across a block's corner, both its edges at 1, keeps main's `Interacts` refusal; building that corner round is row `PF3962`.
   - Unequal rounds where the smaller has no room beside the larger (the coordinator's 12-14 reading of rule B; research 88, "rule B fix round as built"): the smaller ball, resting on its own other face, must reach the larger round's cylinder from inside, which between parallel faces `H` apart means `2r < H`. Where it can, the larger goes first and the smaller rounds what it leaves (row `PF3281`, the pin's one-after-the-other body). Where it cannot, no one-after-the-other body exists and the pair builds `A ∩ B`. On the wall, 1.5 with 1.2 gives 576.565479046 and 1.5 with 1.5001 gives 571.874853866 (scx-blend `tests/x`, `crossing_corners_unequal`). Main refused both `BandsCross`. The volume jumps at `2r = H` (r = 1 on the wall: 557.39 just below, 579.20 at and past it), a known limit of rule B.
+
+### `setback-corner-sharp-edges-refused`
+
+**solidcore refuses three rounds meeting at a vertex with a sharp edge between each two (a saddle: three concave rounds, three convex edges left sharp); scx builds a G1 setback corner in which each sharp edge fades out to a point.**
+
+- Input: SolidCraft's three_square (boxes [0,25]x[0,25]x[0,20], [25,50]x[0,25]x[0,40] and [25,50]x[25,50]x[0,20] united, 50000), the three concave edges at the saddle vertex (25, 25, 20) rounded at r = 1, 2 or 3, the convex edges between them not selected.
+- Truth: the corner has no closed form; a user rounding three edges at a vertex expects a smooth corner with no crease (Brett D61, 12-17, option (a)). The rounds' straight part is (1 - pi/4) r^2 (70 - 4.5 r) off the 50000, and the corner term scales as r^3 (every point of the construction is the vertex plus r times a fixed vector), which the three radii confirm.
+- solidcore (pin 0c0da31e54): refuses `CornerUnsupported`; its setback corner (`classify_setback`) takes only vertices whose every edge is blended.
+- scx: builds 24 faces, V 50014.798043 / 50058.295834 / 50129.148860 (corner 0.741623 r^3), Full clean. Each round stops at its setback max(1.5 r, least + r/4) = 1.5 r; each sharp edge ends at its point C*, 1.5 r from the vertex, and the spring across it is two quadratic halves tangent to the edge at C*, so the fill is G1 to every face (sampled) and has a flat corner at each C*, which the check accepts there only (a sharp edge fading out into the face).
+- Row: PF5177 (scx builds it; the exact rolling-ball closing is the option in PF5190).
+- Also: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2` and `...-three-convex-...` (the same vertex), pin refused, scx 256101.216201 / 255898.783799.
+- Evidence: scx-blend `setback_saddle::three_concave_rounds_meet_in_a_smooth_setback_corner`; scx-check `surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`; research 88, "PF5177 as built (12-17)"; coord picture PF5177/setback-options.
+- Seen: pin 0c0da31e54.
 
 ## Suspected
 
