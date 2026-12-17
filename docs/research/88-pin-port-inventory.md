@@ -134700,3 +134700,11 @@ residue picks the other edge. PF4847 closes as not portable; the difference is r
 
 Evidence: the trace patch, probe, per-profile traces and comparison scripts are kept with the coordinator's notes for
 this row; the probe's order equals the pin probe's (`kernel::extrude`) on all 20 profiles.
+
+## PF5125 (12-17, area-extrude-arc-order-1): not built, same cause as PF4847
+
+PF5125 asked to extend `scx_make::extrude::pin_order` to arc- and circle-only profiles. That is the PF4847 ask again:
+the pin orders those walls by the 1e-15 drop-distance residue in its stitch keep choice (section above), and Brett
+confirmed D28 (A) on 12-16: scx keeps PF4826s deterministic order, the pins behaviour stays docs/12
+`extrude-curved-wall-numbering-follows-rounding`, row PF4873 (X). At pin 0c0da31e54 the as-drawn dump is identical to
+the one PF4847 traced (PF4826 slice 4), so the finding holds at the current pin. No code change; no tests change.
