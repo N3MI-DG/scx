@@ -22,6 +22,7 @@ mod draft_notch;
 mod draft_passed;
 mod draft_rim;
 mod draft_rounded_rim;
+mod draft_shelled_walls;
 mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
