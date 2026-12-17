@@ -134868,3 +134868,24 @@ vertex (SsiRefused on two face pairs whose extents hold `P*` only on a rim, Radi
 edge ends) and reports VertexNotManifold (the two pieces touch at `P*`, the 12-15 pinch rule), so
 the test stays ignored. scx-step `sc_d6_curve_warnings`: a separate cause (the imported part's
 own Full check is undecided), not touched. Pin: both pin tests pass at 0c0da31e54.
+
+## PF5124 tacnode slice 2 as built (12-17)
+
+The cut of the torus touching the cylinder's top line now checks Full-clean save the one pinch at
+`P*` (12-15 pinch rule), on both seams; new test `sc_d6_cuts::the_cut_at_a_torus_s_top_circle_is_two_pieces_pinched_at_the_contact`.
+- scx-ssi `general::traced`'s unresolved route: a face pair whose extents hold the tacnode's contact
+  only on a rim (`off_rims`, the test the march's unreached-node refusal already used, factored out)
+  and whose march finds no branch is answered as the touch at `P*`, not refused as a crossing node
+  whose branches were lost (the half-branches leave across the rims into the neighbouring faces).
+- scx-check `radial`: a piece whose stretch from the nearer end of the edge lies within the edge's
+  reach of the vertex (`at_vertex`) is the vertex's, as at a pole: at the tacnode the two faces'
+  angle grows as the square of the distance from the vertex, which `tie_stretch`'s first-order
+  certificate cannot show. The pin reads the order at one inner point (`assert_valid/edge.rs::radial_order`).
+- Left: the pin test `a_torus_touching_a_cylinder_s_top_line_cuts_it_in_two` stays ignored for the
+  common part: FacesCross AtAllowance (cylinder face vs torus face) on a branch piece about 1.9e-3
+  from `P*`, inside the branch's node ball (`Away`, radius 4.4e-3, claim 2.4e-5 > allowance 1e-5);
+  the boolean records no node run on the vertex at `P*` (scx-local's replace does, PF2491), so the
+  check's "piece within a shared vertex's recorded accuracy" rule cannot apply.
+retries: none. slow-downs: radial `at_vertex` evaluates one curve-derivative enclosure per piece
+that fails every other test (before halving), not measured (no corpus case reaches it but this one).
+sampled: none new. pin-shape: none. forgone: none. solidcore bugs: none.
