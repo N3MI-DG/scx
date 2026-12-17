@@ -105,6 +105,13 @@ fn dot(a: V3, b: V3) -> Ivl {
     a0 * b0 + a1 * b1 + a2 * b2
 }
 
+/// The cross product `a x b`.
+fn cross(a: V3, b: V3) -> V3 {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]
+}
+
 /// `a` less its part along unit `u`.
 fn across(a: V3, u: V3) -> V3 {
     sub(a, scale(u, dot(a, u)))
@@ -265,33 +272,44 @@ impl Offset {
     }
 }
 
-/// A box holding every point within `r1` of the line through `a1` along unit `u1` and
-/// within `r2` of the line through `a2` along unit `u2`, the lines not parallel (row
-/// PF5143). The points `a1 + s u1` of the first line lie `d0^2 + (s - s*)^2 sin^2` from the
-/// second squared (`s*` the parameter of the lines' nearest approach, `sin` the sine of the
-/// angle between them), and a point within `r1` of the first line's point at `s` lies within
-/// `r2` of the second only where that line point lies within `r1 + r2` of it: so `|s - s*|
-/// <= (r1 + r2) / sin`, and each coordinate is the line point's within `r1`. Widened by a
-/// relative `1e-9` of its reach, past the rounding of its few operations: a larger box only
-/// costs boxes. `None` where the axes are parallel to within `1e-9` (no such bound).
+/// A box holding every point within `r1` of the line through `a1` along `u1` and within
+/// `r2` of the line through `a2` along `u2`, the lines not parallel (row PF5143). A point
+/// within `r1` of the first line's point `f = a1 + s u1` and within `r2` of the second line
+/// has `f` within `r1 + r2` of the second line (a distance to a line moves no faster than
+/// its point). The first line's points lie `d0^2 + (s - s*)^2 |n|^2 / |u2|^2` from the second
+/// squared, `n = u1 x u2` and `s* = ((a2 - a1) x u2) . n / |n|^2` the parameter of the
+/// lines' nearest approach: so `|s - s*| <= (r1 + r2) |u2| / |n|`, and each coordinate is
+/// `f`'s within `r1`. All of it in outward-rounded intervals (row PF5344: the form
+/// `(b e - d) / sin^2` in floats lost the transverse term to cancellation far from the
+/// origin, and the box excluded a real centre), so the box holds every such point of the
+/// two lines as given. `None` where the axes are parallel to within `1e-9` (no useful bound;
+/// a box that long is not judged within [`MOST_BOXES`]) or the bound is not finite.
 fn cylinder_pair_box(
     (a1, u1, r1): (Point3, Vec3, f64),
     (a2, u2, r2): (Point3, Vec3, f64),
 ) -> Option<[[f64; 2]; 3]> {
-    let sin = u1.cross(u2).length();
-    if !(sin > 1e-9) {
+    if !(u1.cross(u2).length() > 1e-9) {
         return None;
     }
-    let w0 = a1 - a2;
-    let (b, d, e) = (u1.dot(u2), u1.dot(w0), u2.dot(w0));
-    let near = a1 + u1 * ((b * e - d) / (sin * sin));
-    let half = (r1 + r2) / sin;
-    let mut bx = [[0.0; 2]; 3];
-    for ((slot, p), u) in bx.iter_mut().zip(near.to_array()).zip(u1.to_array()) {
-        let h = half * u.abs() + r1;
-        let reach = h + 1e-9 * (h + p.abs());
-        *slot = [p - reach, p + reach];
+    let (a1, u1, a2, u2) = (
+        iv(a1.to_array()),
+        iv(u1.to_array()),
+        iv(a2.to_array()),
+        iv(u2.to_array()),
+    );
+    let n = cross(u1, u2);
+    let nn = dot(n, n);
+    if !(nn.lo > 0.0) {
+        return None;
     }
+    let near = dot(cross(sub(a2, a1), u2), n) / nn;
+    let half = (Ivl::from(r1) + Ivl::from(r2)) * dot(u2, u2).sqrt() / nn.sqrt();
+    let s = near + Ivl::new(-half.hi, half.hi);
+    let foot = add(a1, scale(u1, s));
+    let bx = foot.map(|c| {
+        let x = c + Ivl::new(-r1, r1);
+        [x.lo, x.hi]
+    });
     bx.iter().flatten().all(|x| x.is_finite()).then_some(bx)
 }
 
@@ -710,6 +728,38 @@ mod tests {
             out: 1.0,
         };
         assert!(Offset::pair_bounds([tube, beside], true).is_none());
+    }
+
+    /// Row PF5344 (reviewer's BF3 case): two tubes of radius 1 mm, one along x through
+    /// (shift, -r, r), the other through the origin along x tilted by 1e-8 toward y. Both
+    /// hold p = (0, 0, r) (each axis passes r from it), on the plane x = 0,
+    /// wherever the first axis's origin sits along that axis: the plane is never proved to
+    /// miss, in either order. At shift 300000 the float form of the nearest approach lost
+    /// the transverse term and the box began at x 99999.9985.
+    #[test]
+    fn cylinder_origin_shift_preserves_a_known_centre() {
+        let r = 0.001;
+        let p = Point3::new(0.0, 0.0, r);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let tilt = Vec3::new(1.0, 1e-8, 0.0).normalized().unwrap().as_vec();
+        let tube = |at, u| Offset::Cylinder {
+            at,
+            u,
+            r,
+            base: 2.0 * r,
+            out: 1.0,
+        };
+        let b = tube(Point3::new(0.0, 0.0, 0.0), tilt);
+        for shift in [0.0, 300_000.0, -300_000.0, 1e9] {
+            let a = tube(Point3::new(shift, -r, r), x);
+            for pair in [[a, b], [b, a]] {
+                let bx = Offset::pair_bounds(pair, true).expect("not parallel");
+                for (c, [lo, hi]) in p.to_array().into_iter().zip(bx) {
+                    assert!(lo <= c && c <= hi, "shift {shift}: {bx:?}");
+                }
+                assert!(!plane_misses(pair, p, x, true, &mut Budget::unlimited()).unwrap());
+            }
+        }
     }
 
     #[test]
