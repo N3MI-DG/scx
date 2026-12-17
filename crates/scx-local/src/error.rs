@@ -24,12 +24,13 @@ use crate::delete::{DeleteRefusal, DeleteUnsupported};
 use crate::dome::{DomeDefect, DomeRefusal, DomeUnsupported};
 use crate::draft::{DraftRefusal, DraftUnsupported};
 use crate::edge_edit::EdgeEditRefusal;
-use crate::extend::{ExtendRefusal, ExtendUnsupported};
+use crate::extend::{ExtendRefusal, ExtendUnsupported, MeetRefusal, MeetUnsupported};
 use crate::fans::{FanRefusal, FanUnsupported};
 use crate::motion::{MoveRefusal, MoveUnsupported};
 use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
 use scx_boolean::BooleanError;
+use scx_stitch::StitchError;
 
 /// Why a local operation did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +47,9 @@ pub enum LocalError {
     /// A Boolean the operation runs did not finish, its own cause as it is (a cancelled one
     /// is [`LocalError::Stopped`]).
     Boolean(BooleanError),
+    /// A gather or sew the operation runs did not finish, its own cause as it is (a cancelled
+    /// one is [`LocalError::Stopped`]).
+    Stitch(StitchError),
 }
 
 /// Why the input was refused. Each is checkable before the call.
@@ -81,6 +85,8 @@ pub enum LocalRefusal {
     Delete(DeleteRefusal),
     /// Edges, a distance or a shape a sheet cannot be grown by.
     Extend(ExtendRefusal),
+    /// Two faces that cannot be extended at each other ([`crate::extend_each_other`]).
+    Meet(MeetRefusal),
     /// Faces or a draft the face draft cannot take.
     Draft(DraftRefusal),
     /// A motion or faces a move cannot take.
@@ -131,6 +137,9 @@ pub enum LocalCause {
     Delete(DeleteUnsupported),
     /// An extension this build does not make.
     Extend(ExtendUnsupported),
+    /// Two faces extended at each other this build does not make
+    /// ([`crate::extend_each_other`]).
+    Meet(MeetUnsupported),
     /// Faces the face draft does not handle yet.
     Draft(DraftUnsupported),
     /// A move this build does not make.
@@ -175,6 +184,8 @@ pub enum LocalDefect {
     Reverse(ReverseError),
     /// An analytic face's exact form was not made for a face it takes (PF2961).
     Editable(EditableError),
+    /// A side's corner could not be read on a valid body ([`scx_bodyq::past_corner`]).
+    Corner(BodyqError),
 }
 
 impl LocalError {
@@ -188,6 +199,7 @@ impl LocalError {
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),
+            Self::Stitch(e) => e.kind(),
         }
     }
 }
@@ -294,6 +306,18 @@ impl From<ExtendRefusal> for LocalError {
     }
 }
 
+impl From<MeetRefusal> for LocalError {
+    fn from(r: MeetRefusal) -> Self {
+        Self::Refused(LocalRefusal::Meet(r))
+    }
+}
+
+impl From<MeetUnsupported> for LocalError {
+    fn from(u: MeetUnsupported) -> Self {
+        Self::Unsupported(LocalCause::Meet(u))
+    }
+}
+
 impl From<ExtendUnsupported> for LocalError {
     fn from(u: ExtendUnsupported) -> Self {
         Self::Unsupported(LocalCause::Extend(u))
@@ -379,6 +403,7 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Replace(r)) => write!(f, "replace refused: {r}"),
             Self::Refused(LocalRefusal::Delete(r)) => write!(f, "delete refused: {r}"),
             Self::Refused(LocalRefusal::Extend(r)) => write!(f, "extend refused: {r}"),
+            Self::Refused(LocalRefusal::Meet(r)) => write!(f, "extend at each other refused: {r}"),
             Self::Refused(LocalRefusal::Draft(r)) => write!(f, "draft refused: {r}"),
             Self::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend { .. })) => f.write_str(
                 "the move would tear faces tangent to the curved faces: remove the \
@@ -419,9 +444,13 @@ impl fmt::Display for LocalError {
             Self::Unsupported(LocalCause::Draft(u)) => write!(f, "draft not supported: {u}"),
             Self::Unsupported(LocalCause::Delete(u)) => write!(f, "delete not supported: {u}"),
             Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u}"),
+            Self::Unsupported(LocalCause::Meet(u)) => {
+                write!(f, "extend at each other not supported: {u}")
+            }
             Self::Defect(d) => write!(f, "defect: {d}"),
             Self::Stopped => f.write_str("stopped"),
             Self::Boolean(e) => write!(f, "boolean: {e}"),
+            Self::Stitch(e) => write!(f, "stitch: {e}"),
         }
     }
 }
@@ -445,6 +474,7 @@ impl fmt::Display for LocalDefect {
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
             Self::Editable(e) => write!(f, "the face's exact form: {e}"),
+            Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
         }
     }
@@ -675,6 +705,112 @@ impl fmt::Display for DraftUnsupported {
             Self::RimRebuilt { .. } => f.write_str(
                 "the round bar rebuilt for a flat drafted past its rim failed its check",
             ),
+        }
+    }
+}
+
+impl fmt::Display for MeetRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TwoEdges => f.write_str(
+                "extending at each other takes two edges: the end edge of each of two faces at \
+                 the corner they share",
+            ),
+            Self::NotOnFace { edge, face } => {
+                write!(f, "edge {edge} is not on face {face}'s outer loop")
+            }
+            Self::OneFace(_) => f.write_str(
+                "the two edges are on one face: pick the end edge of each of two faces at the \
+                 corner they share",
+            ),
+            Self::NoCorner => f.write_str(
+                "the two edges don't meet at a corner: pick the end edges of two faces where \
+                 they leave one corner",
+            ),
+            Self::AlreadyMeet(_) => f.write_str("the two faces already meet at that corner"),
+            Self::ReEntrant { edge, side } => write!(
+                f,
+                "extending past edge {edge} would run its side {side} on across a face next to \
+                 it, which turns a re-entrant corner there or goes on past it"
+            ),
+            Self::Behind(_) => f.write_str(
+                "the other face's surface cuts into this face itself: the two faces meet behind \
+                 their end edges, not past them",
+            ),
+            Self::Apart { within } => write!(
+                f,
+                "the two faces don't meet within {within:.6} mm past their end edges"
+            ),
+            Self::InPart(_) => f.write_str(
+                "the other face's surface meets this face's extension only in part: it doesn't \
+                 run right across it",
+            ),
+            Self::Farther { within, farther } => write!(
+                f,
+                "the two faces don't meet right across each other within {within:.6} mm past \
+                 their end edges, and can't be continued farther as the mode says ({farther})"
+            ),
+            Self::Crosses(face) => {
+                write!(
+                    f,
+                    "the extended face would cross face {face} of the surface"
+                )
+            }
+            Self::MoreFaces => f.write_str(
+                "the faces extended at each other come apart into more faces than they were",
+            ),
+            Self::Parts => {
+                f.write_str("the faces extended at each other part from a face they were sewn to")
+            }
+            Self::SewnTo(face) => write!(
+                f,
+                "the faces extended at each other would be sewn to face {face} of the surface, \
+                 which they didn't meet before"
+            ),
+            Self::NotClosed { new, from_corner } => write!(
+                f,
+                "the two faces' extensions don't close the corner: they meet along {new} new \
+                 edges, {from_corner} of them from the corner, not one"
+            ),
+            Self::TooLarge { reach } => write!(
+                f,
+                "the two faces are too large to extend at each other: they would be continued \
+                 {reach:.0} mm, past 1000000 mm"
+            ),
+        }
+    }
+}
+
+impl fmt::Display for MeetUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GrowsWith {
+                edge,
+                side,
+                goes_on,
+            } => write!(
+                f,
+                "extending at each other past edge {edge}, whose side {side} is shared with a \
+                 face whose edge {goes_on} goes on past that end: that face would have to grow \
+                 with it"
+            ),
+            Self::Tangent { edge, side } => write!(
+                f,
+                "extending at each other past edge {edge}, whose face runs on tangent into the \
+                 face next to it along edge {side}"
+            ),
+            Self::Along { edge, side } => write!(
+                f,
+                "extending past edge {edge}, whose side {side} would run on along an edge of a \
+                 face next to it"
+            ),
+            Self::OnlySide(side) => write!(
+                f,
+                "extending along edge {side}, the only side of the face next to it"
+            ),
+            Self::NoRest => {
+                f.write_str("extending at each other two faces with no other face joined to them")
+            }
         }
     }
 }

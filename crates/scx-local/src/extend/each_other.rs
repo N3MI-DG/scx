@@ -1,0 +1,997 @@
+// Written for solidcorex. Apache-2.0.
+//! [`extend_each_other`]: two faces of a sheet continued past their end edges at a corner they
+//! share until they meet right across each other, each cut where it runs into the other and
+//! the two sewn along the line they meet on (the pin's `kernel-solidcore::surface_extend::
+//! each_other`, SolidCraft #31078).
+//!
+//! The pin's route, step for step:
+//!
+//! - Each face's sides at both ends of its picked edge must run on free: a side shared with a
+//!   face whose outer boundary goes on past that end along a free edge, or one the face meets
+//!   tangent across, is not built (that face would have to grow with it); a side that would
+//!   run into a face round its end is refused, and one along an edge there is not built
+//!   ([`scx_bodyq::past_corner`] at half a degree).
+//! - The reaches tried go by the two faces' size (their vertices' box diagonal):
+//!   `size x [1/16, 1/8, ..., 4]`, nearest first, each at most 1e6 mm. A reach a face can't be
+//!   continued to ([`extend_sheet`] refuses it) halves the gap back to the last reach that fell
+//!   short, four times at most.
+//! - At a reach, each face alone is continued past its edge as `how` says; the other face's
+//!   continuation, continued naturally past its far side too, is the tool the first is cut by
+//!   (the tool's face exactly as it is: the continuation imprinted by it, the piece holding the
+//!   face kept, the steps of the pin's stop). Where the tool meets the face alone, they meet
+//!   behind their end edges (refused); where the continuation is not met, or the kept piece
+//!   still holds part of its far end, they don't meet right across each other (short: a
+//!   farther reach may).
+//! - Each cut face must cross no other face of the sheet: a neighbour off the edges they share
+//!   (a meeting edge along a shared line edge is read exactly; any other meeting counts as a
+//!   crossing), any other face anywhere.
+//! - The faces joined to the two by edges are sewn with the cuts within ten times the zone; a
+//!   part of the sheet apart from them is added back unsewn.
+//! - The result must close the corner: as many faces as before, every two faces that met
+//!   still meeting, no new meeting but the two's, and exactly one edge more between them, from
+//!   the corner.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
+use scx_boolean::{BooleanError, Imprint, imprint};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
+};
+use scx_curve::Curve;
+use scx_num::error::ErrorKind;
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_stitch::{Want, gather, sew_within};
+
+use super::{Continuation, Extended, extend_sheet};
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::remove::remove_faces;
+
+/// The angle, radians, within which a side runs along a face's edge or two faces join smooth
+/// (the pin's `smooth_edges::ANGLE`, half a degree).
+const STRAIGHT: f64 = 0.5 * core::f64::consts::PI / 180.0;
+
+/// The reaches tried, as multiples of the two faces' size, nearest first (the pin's
+/// `MEET_REACHES`).
+const MEET_REACHES: [f64; 7] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
+
+/// How many times the reaches between a short one and one a face can't be continued to are
+/// halved (the pin's `MEET_HALVINGS`).
+const MEET_HALVINGS: usize = 4;
+
+/// The farthest a face is continued, mm (the pin's `MAX_DISTANCE`).
+const MAX_DISTANCE: f64 = 1e6;
+
+/// The gap the cut faces are sewn within, in zones (the pin's `10 x tolerance`).
+const SEW_ZONES: f64 = 10.0;
+
+/// Why extending two faces at each other is refused.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum MeetRefusal {
+    /// Other than two picks.
+    TwoEdges,
+    /// A picked edge is not on its face's outer loop.
+    NotOnFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// Both picks are on one face.
+    OneFace(FaceId),
+    /// The two edges share no end.
+    NoCorner,
+    /// The two faces already meet at the corner.
+    AlreadyMeet(VertexId),
+    /// Continued past `edge`, the face's side `side` would run on across a face next to it,
+    /// which turns a re-entrant corner there or goes on past it.
+    ReEntrant {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The side.
+        side: EdgeId,
+    },
+    /// The other face's surface cuts into this face itself: the two meet behind their end
+    /// edges, not past them.
+    Behind(FaceId),
+    /// The two don't meet within `within` mm past their end edges.
+    Apart {
+        /// The reach, mm.
+        within: f64,
+    },
+    /// The other face's surface meets this face's continuation only in part: it doesn't run
+    /// right across it.
+    InPart(FaceId),
+    /// The two don't meet right across each other within `within` mm, and can't be continued
+    /// farther as the continuation asks (`farther` says why).
+    Farther {
+        /// The last reach that fell short, mm.
+        within: f64,
+        /// Why the next could not be built.
+        farther: Box<LocalError>,
+    },
+    /// A continued face would cross this face of the sheet.
+    Crosses(FaceId),
+    /// The result has more faces than the sheet: a continued face came apart.
+    MoreFaces,
+    /// A continued face parts from a face it was sewn to.
+    Parts,
+    /// A continued face would be sewn to this face, which it did not meet before.
+    SewnTo(FaceId),
+    /// The two continuations don't close the corner: they meet along `new` new edges,
+    /// `from_corner` of them from the corner, not one.
+    NotClosed {
+        /// The new edges between the two.
+        new: usize,
+        /// Those of them from the corner.
+        from_corner: usize,
+    },
+    /// The faces are too large: the nearest reach is past 1e6 mm.
+    TooLarge {
+        /// The nearest reach, mm.
+        reach: f64,
+    },
+}
+
+/// What extending two faces at each other does not build yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeetUnsupported {
+    /// The picked edge's side `side` is shared with a face whose edge `goes_on` goes on past
+    /// that end along the sheet's boundary: that face would have to grow with it.
+    GrowsWith {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The side.
+        side: EdgeId,
+        /// The neighbour's edge past the end.
+        goes_on: EdgeId,
+    },
+    /// The face runs on tangent into the face next to it along `side`.
+    Tangent {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The side.
+        side: EdgeId,
+    },
+    /// The side would run on along an edge of a face next to it.
+    Along {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The side.
+        side: EdgeId,
+    },
+    /// `side` is the only side of the face next to it: nothing continues it there.
+    OnlySide(EdgeId),
+    /// The two faces are the sheet's only faces joined to them: there is no rest to sew the
+    /// cuts into (the pin sews the two alone).
+    NoRest,
+}
+
+/// Faces `picks[0].1` and `picks[1].1` of `sheet`, each continued past its edge
+/// `picks[i].0` as `how` says, until the two meet right across each other at the corner the
+/// two edges share (module docs). The two cut faces are each the face it was (a face of the
+/// rest joined to them is kept; one apart from them comes back made from itself).
+///
+/// The work in the report is every step's.
+///
+/// # Errors
+///
+/// [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoEdge`], [`LocalRefusal::NoFace`] and
+/// [`MeetRefusal`] for picks that cannot meet; [`MeetUnsupported`] for those not built yet;
+/// an extension's own error where a single reach fails for that cause; a Boolean or stitch
+/// error as it is ([`LocalError::Boolean`], [`LocalError::Stitch`]); [`LocalError::Stopped`].
+pub fn extend_each_other(
+    sheet: &Brep,
+    picks: &[(EdgeId, FaceId)],
+    how: Continuation,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
+    if sheet.resolution() != cx.doc.resolution() {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    let &[(e1, f1), (e2, f2)] = picks else {
+        return Err(MeetRefusal::TwoEdges.into());
+    };
+    for (e, f) in [(e1, f1), (e2, f2)] {
+        sheet.edge(e).ok_or(LocalRefusal::NoEdge(e))?;
+        sheet.face(f).ok_or(LocalRefusal::NoFace(f))?;
+    }
+    if f1 == f2 {
+        return Err(MeetRefusal::OneFace(f1).into());
+    }
+    let corner = shared_end(sheet, e1, e2).ok_or(MeetRefusal::NoCorner)?;
+    if sheet
+        .edges()
+        .any(|e| meets(&e, f1, f2) && e.ends().contains(&corner))
+    {
+        return Err(MeetRefusal::AlreadyMeet(corner).into());
+    }
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    for (e, f) in [(e1, f1), (e2, f2)] {
+        ends_run_free(sheet, e, f, cx)?;
+    }
+    let size = size_of(sheet, &[f1, f2]).max(1e-6);
+    let mut m = Meet {
+        sheet,
+        picks: [(e1, f1), (e2, f2)],
+        corner,
+        how,
+        alone: BTreeMap::new(),
+        report: Report::empty(0),
+    };
+    let mut ladder = MEET_REACHES
+        .into_iter()
+        .map(|k| size * k)
+        .filter(|d| *d <= MAX_DISTANCE);
+    let mut short: Option<(f64, LocalError)> = None;
+    let mut unbuilt: Option<(f64, LocalError)> = None;
+    let mut halvings = 0;
+    let mut next = ladder.next();
+    while let Some(reach) = next {
+        match m.met_at(reach, cx)? {
+            Tried::Met(out) => return Ok(*out),
+            Tried::Short(e) => short = Some((reach, e)),
+            Tried::Unbuilt(e) => unbuilt = Some((reach, e)),
+        }
+        next = match (&short, &unbuilt) {
+            (Some((lo, _)), Some((hi, _))) if halvings < MEET_HALVINGS => {
+                halvings += 1;
+                Some(0.5 * (lo + hi))
+            }
+            (_, Some(_)) => None,
+            (_, None) => ladder.next(),
+        };
+    }
+    Err(match (short, unbuilt) {
+        (Some((within, _)), Some((_, e))) => MeetRefusal::Farther {
+            within,
+            farther: Box::new(e),
+        }
+        .into(),
+        (Some((_, e)), None) | (None, Some((_, e))) => e,
+        (None, None) => MeetRefusal::TooLarge {
+            reach: size * MEET_REACHES[0],
+        }
+        .into(),
+    })
+}
+
+/// What one try at a reach came to.
+enum Tried {
+    /// The two met and closed the corner.
+    Met(Box<Done<Extended>>),
+    /// They don't meet right across each other this far out.
+    Short(LocalError),
+    /// A face (or the surface it is cut by) can't be continued this far.
+    Unbuilt(LocalError),
+}
+
+/// What a cut came to.
+enum Met {
+    Cut(Brep),
+    Short(LocalError),
+}
+
+/// One call's state: the sheet, its picks and corner, each face alone (made once), the
+/// report of every step taken.
+struct Meet<'b> {
+    sheet: &'b Brep,
+    picks: [(EdgeId, FaceId); 2],
+    corner: VertexId,
+    how: Continuation,
+    alone: BTreeMap<FaceId, Brep>,
+    report: Report<Extended>,
+}
+
+impl Meet<'_> {
+    /// Face `f` of the sheet alone, its ids kept.
+    fn alone(&mut self, f: FaceId, cx: &mut Cx<'_>) -> Result<Brep, LocalError> {
+        if let Some(b) = self.alone.get(&f) {
+            return Ok(b.clone());
+        }
+        let others: Vec<FaceId> = self
+            .sheet
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|g| *g != f)
+            .collect();
+        let b = if others.is_empty() {
+            self.sheet.clone()
+        } else {
+            let r = remove_faces(self.sheet, &others, cx)?;
+            self.add(r.done.report);
+            r.done.body
+        };
+        self.alone.insert(f, b.clone());
+        Ok(b)
+    }
+
+    fn add<C>(&mut self, r: Report<C>) {
+        self.report
+            .extend(Report::new(r.warnings, Vec::new(), r.raised, r.work));
+    }
+
+    /// `body` continued `reach` past `edge` as `how` says; `Err(Ok(e))` where the extension
+    /// refuses or does not build it.
+    fn continued(
+        &mut self,
+        body: &Brep,
+        edge: EdgeId,
+        reach: f64,
+        how: Continuation,
+        cx: &mut Cx<'_>,
+    ) -> Result<Result<Brep, LocalError>, LocalError> {
+        match extend_sheet(body, &[edge], Length::from_mm(reach), how, cx) {
+            Ok(done) => {
+                self.add(done.report);
+                Ok(Ok(done.body))
+            }
+            Err(e @ (LocalError::Refused(_) | LocalError::Unsupported(_))) => Ok(Err(e)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The pin's `met_at`.
+    fn met_at(&mut self, reach: f64, cx: &mut Cx<'_>) -> Result<Tried, LocalError> {
+        let [(e1, f1), (e2, f2)] = self.picks;
+        let mut longs = Vec::with_capacity(2);
+        let mut tools = Vec::with_capacity(2);
+        for (e, f) in [(e1, f1), (e2, f2)] {
+            let alone = self.alone(f, cx)?;
+            let long = match self.continued(&alone, e, reach, self.how, cx)? {
+                Ok(b) => b,
+                Err(why) => return Ok(Tried::Unbuilt(why)),
+            };
+            let tool = match next_to(self.sheet, f, e)?
+                .into_iter()
+                .find(|(_, at)| *at != self.corner)
+            {
+                None => long.clone(),
+                Some((far, _)) => {
+                    match self.continued(&long, far, reach, Continuation::Natural, cx)? {
+                        Ok(b) => b,
+                        Err(why) => return Ok(Tried::Unbuilt(why)),
+                    }
+                }
+            };
+            longs.push(long);
+            tools.push(tool);
+        }
+        let (Some(long1), Some(long2), Some(tool1), Some(tool2)) =
+            (longs.first(), longs.get(1), tools.first(), tools.get(1))
+        else {
+            return Err(LocalDefect::Boundary.into());
+        };
+        let cut1 = match self.cut_where_met(f1, long1, tool2, reach, cx)? {
+            Met::Cut(b) => b,
+            Met::Short(e) => return Ok(Tried::Short(e)),
+        };
+        let cut2 = match self.cut_where_met(f2, long2, tool1, reach, cx)? {
+            Met::Cut(b) => b,
+            Met::Short(e) => return Ok(Tried::Short(e)),
+        };
+        self.crosses_nothing(f1, &cut1, f2, cx)?;
+        self.crosses_nothing(f2, &cut2, f1, cx)?;
+        let (out, changes) = self.sewn_at_corner([(f1, &cut1), (f2, &cut2)], cx)?;
+        closes_corner(self.sheet, &out, &changes, [f1, f2], self.corner, cx)?;
+        let report = core::mem::replace(&mut self.report, Report::empty(0));
+        Ok(Tried::Met(Box::new(Done::new(out, changes, report))))
+    }
+
+    /// The pin's `cut_where_met`: `long` (face `f` continued) cut where it first runs into
+    /// `tool`, keeping the piece face `f` lies in.
+    ///
+    /// The pin's stop keeps the pieces joined to the original face; `extend_sheet` grows the
+    /// face itself (one face, no seam at the old edge), so [`scx_boolean::stop::stop_extension`]
+    /// would read every piece as the original's. The stop's steps are taken here instead:
+    /// `long` imprinted by `tool`, the one piece holding the original face's vertices (those the
+    /// extension leaves where they are) kept, refused where the tool cuts the original, short
+    /// where the kept piece still holds a piece of the far end (the tool does not run right
+    /// across it).
+    fn cut_where_met(
+        &mut self,
+        f: FaceId,
+        long: &Brep,
+        tool: &Brep,
+        reach: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<Met, LocalError> {
+        let alone = self.alone(f, cx)?;
+        if meeting(&alone, tool, cx)? {
+            return Err(MeetRefusal::Behind(f).into());
+        }
+        let far: BTreeSet<EdgeId> = far_edges(long, &alone).into_iter().collect();
+        let short = |cut: bool| -> LocalError {
+            if cut {
+                MeetRefusal::InPart(f).into()
+            } else {
+                MeetRefusal::Apart { within: reach }.into()
+            }
+        };
+        let done = imprint(long, tool, Imprint::Edges, cx).map_err(boolean)?;
+        if done.changes.is_empty() {
+            return Ok(Met::Short(short(meeting(long, tool, cx)?)));
+        }
+        self.add(done.report);
+        let (cut, changes) = (done.body, done.changes);
+        let unmoved = |v: VertexId| {
+            alone
+                .vertex(v)
+                .zip(cut.vertex(v))
+                .is_some_and(|(a, b)| a.point() == b.point())
+        };
+        let kept: Vec<FaceId> = cut
+            .faces()
+            .filter(|g| {
+                g.loops()
+                    .flat_map(|lp| lp.uses().map(|u| u.start().id()).collect::<Vec<_>>())
+                    .any(unmoved)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        let [keep] = kept.as_slice() else {
+            return Ok(Met::Short(short(meeting(long, tool, cx)?)));
+        };
+        let of_far = |e: EdgeId| match changes.edges.origins(e) {
+            None => far.contains(&e),
+            Some(o) => o
+                .as_slice()
+                .iter()
+                .any(|x| matches!(x, Origin::Edge(g) if far.contains(g))),
+        };
+        let holds_far = cut.face(*keep).is_some_and(|g| {
+            g.loops()
+                .flat_map(|lp| lp.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                .any(of_far)
+        });
+        if holds_far {
+            return Ok(Met::Short(short(meeting(long, tool, cx)?)));
+        }
+        let off: Vec<FaceId> = cut
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|g| g != keep)
+            .collect();
+        if off.is_empty() {
+            return Ok(Met::Cut(cut));
+        }
+        let r = remove_faces(&cut, &off, cx)?;
+        self.add(r.done.report);
+        Ok(Met::Cut(r.done.body))
+    }
+
+    /// The pin's `crosses_nothing`: refuses `piece` (face `f` cut) where it crosses another
+    /// face of the sheet but `skip`.
+    fn crosses_nothing(
+        &mut self,
+        f: FaceId,
+        piece: &Brep,
+        skip: FaceId,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), LocalError> {
+        let faces: Vec<FaceId> = self.sheet.faces().map(scx_brep::Face::id).collect();
+        for h in faces {
+            if h == f || h == skip {
+                continue;
+            }
+            let other = self.alone(h, cx)?;
+            let shared = shared_edges(self.sheet, f, h);
+            let crosses = if shared.is_empty() {
+                meeting(piece, &other, cx)?
+            } else {
+                meets_off_shared(self.sheet, piece, &other, &shared, cx)?
+            };
+            if crosses {
+                return Err(MeetRefusal::Crosses(h).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The pin's `sewn_at_corner`: the faces joined by edges to the two, less the two, sewn
+    /// with the cuts; a part of the sheet apart from them added back unsewn. The result and
+    /// its history over the sheet.
+    fn sewn_at_corner(
+        &mut self,
+        cuts: [(FaceId, &Brep); 2],
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, Changes), LocalError> {
+        let is_cut = |f: &FaceId| cuts.iter().any(|(c, _)| c == f);
+        let groups = connected_faces(self.sheet);
+        let (near, apart): (Vec<Vec<FaceId>>, Vec<Vec<FaceId>>) =
+            groups.into_iter().partition(|g| g.iter().any(is_cut));
+        let rest: BTreeSet<FaceId> = near.into_iter().flatten().filter(|f| !is_cut(f)).collect();
+        if rest.is_empty() {
+            return Err(MeetUnsupported::NoRest.into());
+        }
+        let off: Vec<FaceId> = self
+            .sheet
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|g| !rest.contains(g))
+            .collect();
+        let near_rest = remove_faces(self.sheet, &off, cx)?.done;
+        self.add(near_rest.report);
+        let [(fa, ca), (fb, cb)] = cuts;
+        let g = gather(&[&near_rest.body, ca, cb], cx).map_err(stitch)?;
+        self.add(g.report);
+        let from_cut = |k: u32| if k == 1 { fa } else { fb };
+        let g_changes = retag(g.changes, |op, _| vec![Origin::Face(from_cut(op.raw()))]);
+        let mut changes = near_rest.changes.then(g_changes, &g.body, |o| o);
+        let gap = Length::from_mm(SEW_ZONES * cx.doc.resolution().zone().mm());
+        let sewn = sew_within(&g.body, gap, Want::Sheets, cx).map_err(stitch)?;
+        self.add(sewn.done.report);
+        changes = changes.then(
+            retag(sewn.done.changes, |_, e| vec![plain(e)]),
+            &sewn.done.body,
+            |o| o,
+        );
+        let mut out = sewn.done.body;
+        let apart: Vec<FaceId> = apart.into_iter().flatten().collect();
+        if !apart.is_empty() {
+            let keep: BTreeSet<FaceId> = apart.iter().copied().collect();
+            let off: Vec<FaceId> = self
+                .sheet
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|g| !keep.contains(g))
+                .collect();
+            let part = remove_faces(self.sheet, &off, cx)?.done;
+            self.add(part.report);
+            let d = gather(&[&out, &part.body], cx).map_err(stitch)?;
+            self.add(d.report);
+            changes = changes.then(retag(d.changes, |_, e| vec![plain(e)]), &d.body, |o| o);
+            out = d.body;
+        }
+        Ok((out, changes))
+    }
+}
+
+/// A Boolean's error as the operation's.
+fn boolean(e: BooleanError) -> LocalError {
+    if e.kind() == ErrorKind::Cancelled {
+        LocalError::Stopped
+    } else {
+        LocalError::Boolean(e)
+    }
+}
+
+/// A stitch error as the operation's.
+fn stitch(e: scx_stitch::StitchError) -> LocalError {
+    if e.kind() == ErrorKind::Cancelled {
+        LocalError::Stopped
+    } else {
+        LocalError::Stitch(e)
+    }
+}
+
+/// An entity as the origin naming it in the body edited.
+const fn plain(e: Entity) -> Origin {
+    match e {
+        Entity::Face(f) => Origin::Face(f),
+        Entity::Edge(x) => Origin::Edge(x),
+        Entity::Vertex(v) => Origin::Vertex(v),
+        _ => Origin::Free,
+    }
+}
+
+/// `c` with each origin naming another operand's entity replaced by what `of` says it stands
+/// for in the sheet, and the operands' coincidences dropped: an edit of the body it edited.
+fn retag(mut c: Changes, of: impl Fn(Operand, Entity) -> Vec<Origin>) -> Changes {
+    let map = |os: &[Origin]| -> Vec<Origin> {
+        let mut out: Vec<Origin> = os
+            .iter()
+            .flat_map(|o| match *o {
+                Origin::Operand(op, e) => of(op, e),
+                o => vec![o],
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        if out.len() > 1 {
+            out.retain(|o| *o != Origin::Free);
+        }
+        out
+    };
+    for (_, os) in &mut c.faces.created {
+        *os = Origins::new(map(os.as_slice()));
+    }
+    for (_, os) in &mut c.edges.created {
+        *os = Origins::new(map(os.as_slice()));
+    }
+    for (_, os) in &mut c.vertices.created {
+        *os = Origins::new(map(os.as_slice()));
+    }
+    for m in &mut c.faces.merged {
+        m.taken = map(&m.taken);
+    }
+    for m in &mut c.edges.merged {
+        m.taken = map(&m.taken);
+    }
+    for m in &mut c.vertices.merged {
+        m.taken = map(&m.taken);
+    }
+    c.faces.coincident.clear();
+    c.edges.coincident.clear();
+    c.vertices.coincident.clear();
+    c
+}
+
+/// The vertex edges `a` and `b` both end at, if any.
+fn shared_end(body: &Brep, a: EdgeId, b: EdgeId) -> Option<VertexId> {
+    let av = body.edge(a)?.ends();
+    let bv = body.edge(b)?.ends();
+    av.into_iter().find(|v| bv.contains(v))
+}
+
+/// Whether edge `e` is used by both faces `f` and `g` (two different faces).
+fn meets(e: &scx_brep::Edge<'_>, f: FaceId, g: FaceId) -> bool {
+    f != g && e.fins().any(|x| x.face == f) && e.fins().any(|x| x.face == g)
+}
+
+/// The edges faces `f` and `g` both use.
+fn shared_edges(body: &Brep, f: FaceId, g: FaceId) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| meets(e, f, g))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The faces of `body` in groups joined by edges, each ascending, the groups by their least.
+fn connected_faces(body: &Brep) -> Vec<Vec<FaceId>> {
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let mut group: BTreeMap<FaceId, usize> =
+        faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
+    let find = |group: &BTreeMap<FaceId, usize>, f: FaceId| group.get(&f).copied();
+    for e in body.edges() {
+        let fs: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+        let Some(&first) = fs.first() else { continue };
+        for &other in &fs {
+            if let (Some(a), Some(b)) = (find(&group, first), find(&group, other))
+                && a != b
+            {
+                let (lo, hi) = (a.min(b), a.max(b));
+                for v in group.values_mut() {
+                    if *v == hi {
+                        *v = lo;
+                    }
+                }
+            }
+        }
+    }
+    let mut out: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+    for (f, g) in group {
+        out.entry(g).or_default().push(f);
+    }
+    out.into_values().collect()
+}
+
+/// The diagonal of the box of faces `faces`' vertices (the pin's `taken(..).size()`), 1 for
+/// none or a point.
+fn size_of(body: &Brep, faces: &[FaceId]) -> f64 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &f in faces {
+        let Some(face) = body.face(f) else { continue };
+        for lp in face.loops() {
+            for u in lp.uses() {
+                let p = u.start().point();
+                for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
+                        *l = l.min(c);
+                        *h = h.max(c);
+                    }
+                }
+            }
+        }
+    }
+    let d = lo
+        .iter()
+        .zip(hi)
+        .map(|(l, h)| (h - l) * (h - l))
+        .sum::<f64>()
+        .sqrt();
+    if d.is_finite() && d > 0.0 { d } else { 1.0 }
+}
+
+/// The uses of face `f`'s outer loop and where edge `e` is in it.
+fn in_outer_loop(
+    body: &Brep,
+    f: FaceId,
+    e: EdgeId,
+) -> Result<(Vec<scx_brep::Use<'_>>, usize), LocalError> {
+    let not_on = || MeetRefusal::NotOnFace { edge: e, face: f };
+    let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+    let lp = face.loops().next().ok_or_else(not_on)?;
+    let uses: Vec<scx_brep::Use<'_>> = lp.uses().collect();
+    let i = uses
+        .iter()
+        .position(|u| u.edge().id() == e)
+        .ok_or_else(not_on)?;
+    Ok((uses, i))
+}
+
+/// The sides of face `f` next to its edge `e` round its outer loop, each with the vertex it
+/// shares with `e` (the pin's `next_to`).
+fn next_to(body: &Brep, f: FaceId, e: EdgeId) -> Result<Vec<(EdgeId, VertexId)>, LocalError> {
+    let (uses, i) = in_outer_loop(body, f, e)?;
+    let n = uses.len();
+    let (Some(prev), Some(this), Some(next)) = (
+        uses.get((i + n - 1) % n),
+        uses.get(i),
+        uses.get((i + 1) % n),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let (from, to) = (this.start().id(), this.end().id());
+    let mut out: Vec<(EdgeId, VertexId)> = Vec::with_capacity(2);
+    for (u, v) in [(prev, from), (next, to)] {
+        let s = u.edge().id();
+        if s != e && !out.iter().any(|(x, _)| *x == s) {
+            out.push((s, v));
+        }
+    }
+    Ok(out)
+}
+
+/// The edge of face `g`'s outer loop that meets its side `side` at vertex `at` (the pin's
+/// `continuing`).
+fn continuing(body: &Brep, g: FaceId, side: EdgeId, at: VertexId) -> Result<EdgeId, LocalError> {
+    let (uses, i) = in_outer_loop(body, g, side)?;
+    let n = uses.len();
+    let this = uses.get(i).ok_or(LocalDefect::Boundary)?;
+    let k = if this.start().id() == at {
+        (i + n - 1) % n
+    } else if this.end().id() == at {
+        (i + 1) % n
+    } else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    match uses.get(k) {
+        Some(u) if u.edge().id() != side => Ok(u.edge().id()),
+        _ => Err(MeetUnsupported::OnlySide(side).into()),
+    }
+}
+
+/// The pin's `ends_run_free`: refuses face `f` continued past its edge `e` where a side at
+/// either end can't run on free there.
+fn ends_run_free(body: &Brep, e: EdgeId, f: FaceId, cx: &mut Cx<'_>) -> Result<(), LocalError> {
+    let mut budget = cx.budget();
+    for (side, at) in next_to(body, f, e)? {
+        let edge = body.edge(side).ok_or(LocalRefusal::NoEdge(side))?;
+        if let Some(g) = edge.fins().map(|x| x.face).find(|g| *g != f) {
+            let goes_on = continuing(body, g, side, at)?;
+            let c = body.edge(goes_on).ok_or(LocalRefusal::NoEdge(goes_on))?;
+            let uses: Vec<scx_brep::Use<'_>> = c.uses().collect();
+            if let [only] = uses.as_slice()
+                && only.lp().index() == 0
+            {
+                return Err(MeetUnsupported::GrowsWith {
+                    edge: e,
+                    side,
+                    goes_on,
+                }
+                .into());
+            }
+            match tangent_all_along(body, side, STRAIGHT, &mut budget, cx.stop) {
+                Ok(Tangency::Tangent { .. }) => {
+                    return Err(MeetUnsupported::Tangent { edge: e, side }.into());
+                }
+                Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                // Refuted, undecided, or not read: not taken as smooth, as the pin's.
+                Ok(_) | Err(_) => {}
+            }
+        }
+        match past_corner(body, side, f, at, STRAIGHT).map_err(LocalDefect::Corner)? {
+            PastCorner::Leaves => {}
+            PastCorner::Enters => return Err(MeetRefusal::ReEntrant { edge: e, side }.into()),
+            PastCorner::Along => return Err(MeetUnsupported::Along { edge: e, side }.into()),
+        }
+    }
+    Ok(())
+}
+
+/// The boundary edges of `long` with neither end on `original`: an end on it is a vertex
+/// `original` has at the same point (the extension moves only the vertices it carries off).
+fn far_edges(long: &Brep, original: &Brep) -> Vec<EdgeId> {
+    let on = |v: VertexId| {
+        let (Some(a), Some(b)) = (long.vertex(v), original.vertex(v)) else {
+            return false;
+        };
+        a.point() == b.point()
+    };
+    long.edges()
+        .filter(|e| e.fins().len() == 1 && matches!(e.shape(), EdgeShape::Curve { .. }))
+        .filter(|e| !e.ends().into_iter().any(on))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The meeting edges of `a` and `b` (scx's intersection), less those that are an edge of both
+/// (where they are sewn already) or lie on a line edge of each (the pin's imprint each way
+/// makes no new edge in either there): what the pin's imprint each way finds anew in either.
+fn meeting_edges(
+    a: &Brep,
+    b: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(Curve, [f64; 2])>, LocalError> {
+    let tol = cx.doc.resolution().zone().mm();
+    let done = scx_boolean::intersect(a, b, cx).map_err(boolean)?;
+    let (on_a, on_b) = (
+        line_edges(a, a.edges().map(scx_brep::Edge::id)),
+        line_edges(b, b.edges().map(scx_brep::Edge::id)),
+    );
+    let mut out = Vec::new();
+    for e in done.body.edges() {
+        let origins: Vec<Origin> = done
+            .changes
+            .edges
+            .origins(e.id())
+            .map_or_else(Vec::new, |o| o.iter().copied().collect());
+        let of_a = origins.iter().any(|o| matches!(o, Origin::Edge(_)));
+        let of_b = origins
+            .iter()
+            .any(|o| matches!(o, Origin::Operand(_, Entity::Edge(_))));
+        if of_a && of_b {
+            continue;
+        }
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            if let Curve::Line(l) = curve {
+                let ends = (l.point(interval.min()), l.point(interval.max()));
+                if lies_on(ends, &on_a, tol) && lies_on(ends, &on_b, tol) {
+                    continue;
+                }
+            }
+            out.push((curve.clone(), [interval.min(), interval.max()]));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `a` and `b` meet anywhere they are not sewn already ([`meeting_edges`]).
+fn meeting(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
+    Ok(!meeting_edges(a, b, cx)?.is_empty())
+}
+
+/// The pin's `meets_off_shared`: whether `piece` meets `other` (a face it is sewn to along
+/// `sheet`'s edges `shared`) anywhere but along those edges. A meeting line segment with both
+/// ends on one shared line edge lies on it (a segment is the hull of its ends); any other
+/// meeting edge is a crossing.
+fn meets_off_shared(
+    sheet: &Brep,
+    piece: &Brep,
+    other: &Brep,
+    shared: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let tol = cx.doc.resolution().zone().mm();
+    let segments = line_edges(sheet, shared.iter().copied());
+    for (curve, [t0, t1]) in meeting_edges(piece, other, cx)? {
+        let Curve::Line(l) = &curve else {
+            return Ok(true);
+        };
+        if !lies_on((l.point(t0), l.point(t1)), &segments, tol) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The line edges among `edges` of `body`, as their end points.
+fn line_edges(body: &Brep, edges: impl Iterator<Item = EdgeId>) -> Vec<(Point3, Point3)> {
+    edges
+        .filter_map(|e| match body.edge(e)?.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(l),
+                interval,
+            } => Some((l.point(interval.min()), l.point(interval.max()))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the segment `p`-`q` lies on one of `segments`: both its ends within `tol` of it (a
+/// segment is the hull of its ends).
+fn lies_on((p, q): (Point3, Point3), segments: &[(Point3, Point3)], tol: f64) -> bool {
+    segments
+        .iter()
+        .any(|(a, b)| to_segment(p, *a, *b) <= tol && to_segment(q, *a, *b) <= tol)
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let t = if len2 > 0.0 {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    p.distance(a + ab * t)
+}
+
+/// The pin's `closes_corner`: refuses `out` (with `changes` over `sheet`) unless it closes the
+/// corner.
+fn closes_corner(
+    sheet: &Brep,
+    out: &Brep,
+    changes: &Changes,
+    faces: [FaceId; 2],
+    corner: VertexId,
+    cx: &Cx<'_>,
+) -> Result<(), LocalError> {
+    let mut now: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    for g in out.faces() {
+        let id = g.id();
+        match changes.faces.origins(id).map(Origins::as_slice) {
+            Some([Origin::Face(f)]) => {
+                now.insert(*f, id);
+            }
+            None if sheet.face(id).is_some() => {
+                now.insert(id, id);
+            }
+            Some(_) | None => {}
+        }
+    }
+    if out.faces().len() != sheet.faces().len() || now.len() != sheet.faces().len() {
+        return Err(MeetRefusal::MoreFaces.into());
+    }
+    let pair = |e: &scx_brep::Edge<'_>| -> Option<[FaceId; 2]> {
+        let fs: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+        match fs.as_slice() {
+            [a, b] => Some([*a, *b]),
+            _ => None,
+        }
+    };
+    for e in sheet.edges() {
+        let Some([a, b]) = pair(&e) else { continue };
+        let (Some(&a), Some(&b)) = (now.get(&a), now.get(&b)) else {
+            continue;
+        };
+        if a != b && !out.edges().any(|x| meets(&x, a, b)) {
+            return Err(MeetRefusal::Parts.into());
+        }
+    }
+    let [f1, f2] = faces;
+    let (Some(&a), Some(&b)) = (now.get(&f1), now.get(&f2)) else {
+        return Err(MeetRefusal::MoreFaces.into());
+    };
+    let was: BTreeMap<FaceId, FaceId> = now.iter().map(|(f, i)| (*i, *f)).collect();
+    for e in out.edges() {
+        let Some([x, y]) = pair(&e) else { continue };
+        let (Some(&fx), Some(&fy)) = (was.get(&x), was.get(&y)) else {
+            continue;
+        };
+        let touches = faces.contains(&fx) || faces.contains(&fy);
+        let the_two = [fx, fy].contains(&f1) && [fx, fy].contains(&f2);
+        if fx != fy && touches && !the_two && !sheet.edges().any(|s| meets(&s, fx, fy)) {
+            let other = if faces.contains(&fx) { fy } else { fx };
+            return Err(MeetRefusal::SewnTo(other).into());
+        }
+    }
+    let before = sheet.edges().filter(|e| meets(e, f1, f2)).count();
+    let v = sheet.vertex(corner).ok_or(LocalDefect::Boundary)?;
+    let zone = cx.doc.resolution().zone().mm();
+    let reach =
+        |r: Option<&scx_num::cert::Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let at_corner = |e: &scx_brep::Edge<'_>| {
+        e.ends()
+            .into_iter()
+            .filter_map(|w| out.vertex(w))
+            .any(|w| w.point().distance(v.point()) <= reach(v.accuracy()).max(reach(w.accuracy())))
+    };
+    let joints: Vec<scx_brep::Edge<'_>> = out.edges().filter(|e| meets(e, a, b)).collect();
+    let from_corner = joints.iter().filter(|e| at_corner(e)).count();
+    if joints.len() != before + 1 || from_corner != 1 {
+        return Err(MeetRefusal::NotClosed {
+            new: joints.len().saturating_sub(before),
+            from_corner,
+        }
+        .into());
+    }
+    Ok(())
+}
