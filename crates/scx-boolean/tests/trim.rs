@@ -483,13 +483,30 @@ fn a_pick_on_or_level_with_the_cut_is_ambiguous() {
     assert_eq!(n, 1);
 }
 
-/// Sheets that only touch do not cut: a wall standing on the square along y = 3, a square
-/// tilted to touch it at one corner, the tube's rim resting on it, a sheet far off, and a wall
-/// that ends inside the square (a slit).
+/// A sheet standing on the target, its edge lying across it, cuts it there, as the pin's
+/// imprint lists that edge among its common edges (PF5167; pin 0c0da31e54 `trim_sheet` keeps
+/// 30 and 100 - pi here). A wall at y = 3 standing across the square [0, 10]^2: the pick at
+/// (2, 1) keeps the 10 x 3 strip below it. A tube of radius 2 about the z axis standing on
+/// the square's corner: its rim cuts a quarter disc of area pi off, and the pick keeps the
+/// rest.
+#[test]
+fn a_wall_or_a_rim_standing_on_a_sheet_cuts_it() {
+    let target = square(0.0, 10.0, 0.0);
+    let standing = wall_y(3.0, [-5.0, 15.0], [0.0, 5.0]);
+    let rim = tube(2.0, 0.0, 4.0);
+    for (name, tool, want) in [("standing", &standing, 30.0), ("rim", &rim, 100.0 - PI)] {
+        let (got, faces) = kept(&target, tool, &[[2.0, 1.0, 0.0]]);
+        close(got, want, name);
+        assert_eq!(faces, 1, "{name}");
+    }
+}
+
+/// Sheets that only touch or miss do not cut: a square tilted to touch it along a stretch
+/// ending inside it, one touching it at a point, a sheet far off, and a wall that ends
+/// inside the square (a slit).
 #[test]
 fn sheets_that_only_touch_or_miss_do_not_cut() {
     let target = square(0.0, 10.0, 0.0);
-    let standing = wall_y(3.0, [-5.0, 15.0], [0.0, 5.0]);
     let corner = polygons(&[(
         &[
             [5.0, 5.0, 0.0],
@@ -508,14 +525,11 @@ fn sheets_that_only_touch_or_miss_do_not_cut() {
         ],
         [-2.0, -2.0, 3.0],
     )]);
-    let rim = tube(2.0, 0.0, 4.0);
     let far = square(0.0, 10.0, 20.0);
     let slit = wall_y(3.0, [-5.0, 5.0], [-5.0, 5.0]);
     for (name, tool) in [
-        ("standing", &standing),
         ("corner edge", &corner),
         ("point", &point),
-        ("rim", &rim),
         ("far", &far),
         ("slit", &slit),
     ] {
