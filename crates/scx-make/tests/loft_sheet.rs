@@ -1228,8 +1228,11 @@ fn whole_circle(x: f64, z: f64, r: f64, nurbs: bool) -> Vec<PatchSide> {
 // has no sheet test of them): the sheet is the drafted solid's skin without its caps. Between
 // the flaring squares drafted 5 degrees out at the start and 3 in at the end, each order's sheet
 // area plus the caps is the solid's area, and is the pin's sheet area; between circles of radius
-// 10 and 5 (off by 2, 20 up) drafted -5 and 8 degrees, the pin's sheet areas, the circles given
-// as circles or as their rational NURBS forms (read as the arcs they are, proved, not fitted).
+// 10 and 5 (off by 2, 20 up) drafted -5 and 8 degrees, the circles given as circles or as their
+// rational NURBS forms (read as the arcs they are, proved, not fitted), each order's sheet area
+// plus the two discs is the drafted solid's area (the pin's sheet areas counted the seam's point
+// twice in the section's one length, so moved with the seam; the solid's volumes are pinned in
+// `loft::drafted_ends_have_the_pin_s_volumes`).
 #[test]
 fn a_loft_sheet_with_drafted_ends_is_the_drafted_loft_s_skin() {
     let flare = [
@@ -1258,18 +1261,35 @@ fn a_loft_sheet_with_drafted_ends_is_the_drafted_loft_s_skin() {
         );
         near(sheet, pin, 1e-9);
     }
+    // the drafted solid between the same circles (sections in their planes' frames)
+    let disc = |x: f64, z: f64, r: f64| {
+        let frame = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Section::new(
+            frame,
+            vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+        )
+    };
+    let solid = [disc(0.0, 0.0, 10.0), disc(2.0, 20.0, 5.0)];
     for nurbs in [false, true] {
         let cone = [
             whole_circle(0.0, 0.0, 10.0, nurbs),
             whole_circle(2.0, 20.0, 5.0, nurbs),
         ];
-        for ((o0, o1), pin) in [
-            ((1, 1), 987.363_246_038_976_9),
-            ((2, 3), 977.670_758_600_985_9),
-            ((3, 2), 1_013.545_603_283_037_4),
-        ] {
-            let m = with_ends(&cone, [drafted(-5.0, o0), drafted(8.0, o1)]);
-            near(area_of(&m.body), pin, 1e-9);
+        for (o0, o1) in [(1, 1), (2, 3), (3, 2)] {
+            let ends = [drafted(-5.0, o0), drafted(8.0, o1)];
+            let sheet = area_of(&with_ends(&cone, ends).body);
+            let body = loft(
+                &solid,
+                &Loft::new().with_ends(ends[0], ends[1]),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap();
+            // the solid's caps are the two discs
+            near(
+                sheet + PI * (10.0 * 10.0 + 5.0 * 5.0),
+                area_of(&body.body),
+                1e-9,
+            );
         }
     }
 }
@@ -1321,11 +1341,11 @@ fn a_drafted_sheet_end_is_refused_where_it_is_not_exact() {
 /// circle of radius 10 at height 10, leaving it square, to a circle of radius 5 at 30, as one
 /// face around (the loft's four walls joined into one net, as the app's sheet came), stitches to
 /// the circle's extrusion from 0 to 10 along their common circle. The net closes across its seam
-/// but records no period (the rows beside the cut are not shown smooth there), so its seam edge
-/// has a use at either end of the domain in `u`. The stitch writes the face's pcurves again for
-/// the kept circle, and each seam use takes the copy where the loop stands, as it would by a
-/// whole period. It was refused, `Defect(Pcurve { face 1, LoopOpen { lp 0, at 1, gap 1.0 } })`:
-/// the seam was left to the fit, which put both of its uses on one copy.
+/// and is smooth there (the square start leaves every point at the section's one length), so it
+/// records its period, and its seam edge has a use at either end of the domain in `u`. The
+/// stitch writes the face's pcurves again for the kept circle, and each seam use takes the copy
+/// where the loop stands, by a whole period. Leaving the seam to the fit put both of its uses
+/// on one copy (`Defect(Pcurve { face 1, LoopOpen { lp 0, at 1, gap 1.0 } })`).
 #[test]
 fn a_loft_sheet_round_its_seam_stitches_to_the_extrusion_of_its_section() {
     let doc = Document::default();
@@ -1360,7 +1380,7 @@ fn a_loft_sheet_round_its_seam_stitches_to_the_extrusion_of_its_section() {
     let Some(Surface::Nurbs(net)) = loft.faces().next().map(|f| f.surface().clone()) else {
         panic!("the sheet is not one NURBS face");
     };
-    assert!(net.period(u).is_none(), "{net:?}");
+    assert!(net.period(u).is_some(), "{net:?}");
     let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let circle = vec![Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward)];
     let wall = scx_make::extrude_sheet(

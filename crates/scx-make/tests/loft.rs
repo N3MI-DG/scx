@@ -1232,10 +1232,15 @@ fn a_flare_with_square_ends_of_each_order_has_its_own_volume() {
     assert_near(volumes[2], 2_917.989_047_520_021, 1e-9, "order 3");
 }
 
-// The pin's drafted ends (#27691) on two lofts, against its volumes (ba1011fe0d,
-// `loft_with_ends` with these ends, volume at 1e-12): the flare above drafted 5 degrees out
-// at the start and 3 in at the end, each order a valid solid; and a circle of radius 10 to
-// one of radius 5 two aside and 20 up, drafted 5 in at the start and 8 out at the end.
+// Drafted ends (#27691) on two lofts: the flare above drafted 5 degrees out at the start and 3
+// in at the end, each order a valid solid, against the pin's volumes (ba1011fe0d,
+// `loft_with_ends` with these ends, volume at 1e-12; its squares' corners all lie one chord
+// apart, so the section's one length is the pin's); and a circle of radius 10 to one of radius 5
+// two aside and 20 up, drafted 5 in at the start and 8 out at the end. The pin counts a closed
+// section's seam point twice in the section's one length, so its cone volumes move with the seam
+// (3785.1457, 3785.4062, 3785.6603 for order 1 with the seams a quarter turn apart); with each
+// point once, the volume is the same whichever quarter the seams start at, and is pinned here
+// (scx's, measured at 1e-12).
 #[test]
 fn drafted_ends_have_the_pin_s_volumes() {
     let drafted = |a: f64, o: usize| LoftEnd::Drafted {
@@ -1270,25 +1275,40 @@ fn drafted_ends_have_the_pin_s_volumes() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let cone = [
-        Section::new(level(0.0), circle(10.0)),
-        Section::new(off, circle(5.0)),
-    ];
-    for (o0, o1, pin) in [
-        (1, 1, 3_785.145_719_364_129),
-        (2, 3, 3_698.262_071_253_766),
-        (3, 2, 3_970.819_543_798_647),
+    // each circle seamed `k` quarter turns round from its frame's x axis
+    let seamed = |r: f64, k: u32| {
+        let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * PI / 2.0);
+        vec![
+            Segment::circle_seamed_at(
+                Point2::new(0.0, 0.0),
+                r,
+                Point2::new(r * c, r * s),
+                Sense::Forward,
+            )
+            .unwrap(),
+        ]
+    };
+    for (o0, o1, want) in [
+        (1, 1, 3_785.562_477_311_293),
+        (2, 3, 3_698.188_909_638_528),
+        (3, 2, 3_971.884_307_749_394),
     ] {
-        let m = made(
-            &cone,
-            &Loft::new().with_ends(drafted(-5.0, o0), drafted(8.0, o1)),
-        );
-        assert_valid(&m.body);
-        assert_near(
-            measure(&m.body).volume,
-            pin,
-            1e-9,
-            &format!("cone {o0}{o1}"),
-        );
+        for k in 0..4 {
+            let cone = [
+                Section::new(level(0.0), seamed(10.0, k)),
+                Section::new(off, seamed(5.0, k)),
+            ];
+            let m = made(
+                &cone,
+                &Loft::new().with_ends(drafted(-5.0, o0), drafted(8.0, o1)),
+            );
+            assert_valid(&m.body);
+            assert_near(
+                measure(&m.body).volume,
+                want,
+                1e-9,
+                &format!("cone {o0}{o1}, seams {k} quarters round"),
+            );
+        }
     }
 }

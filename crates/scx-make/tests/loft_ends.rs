@@ -1,13 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! A loft's square ends ([`LoftEnd::Square`]), judged against the rule written in the
 //! loft's module docs: each control point leaves its section along the plane's normal with
-//! the derivative `weight |Q - P| / dv`, `Q` its neighbour on the next section and `dv` the
-//! chord-length parameter step. So the speed at a corner is that corner's own chord, a
+//! the derivative `weight L / dv`, `L` the mean over the row of `|Q - P|`, `Q` the point's
+//! neighbour on the next section and `dv` the chord-length parameter step. So every point
+//! leaves at the section's one speed, the wall is smooth across the section's knots, a
 //! rational row leaves along the normal at every `u`, the parameters are the chord lengths,
 //! and a weight that would overflow the derivative never gives a body.
 //!
-//! Ported from the pin's sweep `tests/skin_ends.rs` (research 81 §31); every expected value
-//! is the closed form of that rule, not the pin's output.
+//! Ported from the pin's sweep `tests/skin_ends.rs` (research 81 §31), whose rule took each
+//! point's own `|Q - P|` and creased a curved wall at its knots; every expected value is the
+//! closed form of the rule here.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -107,9 +109,9 @@ fn assert_along_z(sv: Vec3, what: &str) {
 }
 
 #[test]
-fn each_point_takes_its_own_length() {
+fn every_point_takes_the_section_s_one_length() {
     // Two squares whose corners are different distances apart: the speed leaving each corner
-    // is the weight times that corner's own chord (over the parameter range, 1 step).
+    // is the weight times the mean of the corners' chords (over the parameter range, 1 step).
     let sections = [
         Section::new(level(0.0), square(5.0, 0.0, 0.0)),
         Section::new(level(10.0), square(10.0, 5.0, 0.0)),
@@ -118,6 +120,7 @@ fn each_point_takes_its_own_length() {
         let m = run(&sections, w).unwrap();
         assert_eq!(m.faces.walls.len(), 4);
         let mut chords = Vec::new();
+        let mut speeds = Vec::new();
         // The wall from x = -5 to x = -5 is flat, so its plane (WR-782); the others bend.
         for &f in &m.faces.walls {
             let Some(s) = skin_of(&m.body, f) else {
@@ -128,23 +131,23 @@ fn each_point_takes_its_own_length() {
             for u in [d.x_min(), d.x_max()] {
                 let (p, sv) = point_and_sv(&s, u, v0);
                 let (q, _) = point_and_sv(&s, u, v1);
-                let chord = (q - p).length();
                 assert_along_z(sv, "start");
-                let want = w * chord / (v1 - v0);
-                assert!(
-                    (sv.length() - want).abs() <= 1e-9 * want,
-                    "w {w}: |S_v| {} vs {want}",
-                    sv.length()
-                );
-                chords.push(chord);
+                chords.push((q - p).length());
+                speeds.push(sv.length() * (v1 - v0));
             }
         }
-        // The corners are not all alike (chords 125^0.5 and 15), so the check tells a
-        // per-point length from one shared length.
+        // The corners are not all alike (chords 125^0.5 and 15), so the check tells one
+        // shared length from a per-point one. Each corner is read on both walls it bounds.
         let (lo, hi) = chords
             .iter()
             .fold((f64::INFINITY, 0.0_f64), |(a, b), &c| (a.min(c), b.max(c)));
         assert!(hi - lo > 1.0, "{chords:?}");
+        // the mean over the four corners (the closed row's first point again at its end counts
+        // once)
+        let want = w * (2.0 * 125.0_f64.sqrt() + 2.0 * 15.0) / 4.0;
+        for s in speeds {
+            assert!((s - want).abs() <= 1e-9 * want, "w {w}: {s} vs {want}");
+        }
     }
 }
 
@@ -209,6 +212,117 @@ fn rational_sections_leave_along_the_direction_everywhere() {
             let (_, se) = point_and_sv(&s, u, d.y_max());
             assert_along_z(se, &format!("end at u {u}"));
         }
+    }
+}
+
+/// A square start between circles of different radii, coaxial and with the end on a tilted
+/// plane, turns its normal by nothing across the wall's interior knots: each
+/// point leaves at the section's one speed (each point's own `|Q - P|` turned it by up to
+/// 6e-3 between the rims).
+#[test]
+fn a_square_start_s_wall_is_smooth_across_its_knots() {
+    let tilted = Frame::new(
+        Point3::new(-6.282, 0.0, 37.709),
+        Vec3::new(-0.342_020_143_325_668_7, 0.0, 0.939_692_620_785_908_4),
+        Vec3::new(0.939_692_620_785_908_4, 0.0, 0.342_020_143_325_668_7),
+    )
+    .unwrap();
+    let cases = [
+        [
+            Section::new(level(0.0), circle(5.0)),
+            Section::new(level(7.0), circle(3.0)),
+        ],
+        [
+            Section::new(level(5.8), circle(17.0)),
+            Section::new(tilted, circle(11.0)),
+        ],
+    ];
+    for sections in cases {
+        let m = loft(
+            &sections,
+            &Loft::new().with_ends(square_of(1.0, 1), LoftEnd::Free),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        let mut read = 0;
+        for &f in &m.faces.walls {
+            let s = nurbs_of(&m.body, f);
+            let d = s.domain();
+            let normal = |u: f64, v: f64, from: Approach| {
+                let j = s.jet::<1>([u, v], [from, Approach::Above]).unwrap();
+                let su = Vec3::from_array(j.get(1, 0).unwrap());
+                let sv = Vec3::from_array(j.get(0, 1).unwrap());
+                let n = su.cross(sv);
+                n * (1.0 / n.length())
+            };
+            let mut inside: Vec<f64> = s
+                .knots(scx_nurbs_surface::ParamAxis::U)
+                .iter()
+                .copied()
+                .filter(|&u| u > d.x_min() && u < d.x_max())
+                .collect();
+            inside.dedup();
+            for u in inside {
+                for i in 1..10 {
+                    let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(i) / 10.0;
+                    let turn = normal(u, v, Approach::Below)
+                        .cross(normal(u, v, Approach::Above))
+                        .length();
+                    // rounding of unit normals
+                    assert!(
+                        turn <= 1e3 * f64::EPSILON,
+                        "u {u} v {v}: the normal turns by {turn:e}"
+                    );
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 0);
+    }
+}
+
+/// A square start's speed is one length for the section whatever its seam: the same circles,
+/// the second off the first's axis, seamed a quarter, a half and three quarters round leave at
+/// the same speed, the mean of the distinct points' chords over the step (counting the seam's
+/// point twice made it depend on where the seam is). Seams a quarter apart put the rows'
+/// control points on the same places.
+#[test]
+fn a_square_start_s_length_does_not_depend_on_the_seam() {
+    let seamed = |cx: f64, r: f64, a: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(a);
+        vec![
+            Segment::circle_seamed_at(
+                Point2::new(cx, 0.0),
+                r,
+                Point2::new(cx + r * c, r * s),
+                Sense::Forward,
+            )
+            .unwrap(),
+        ]
+    };
+    let speed = |a: f64| {
+        let sections = [
+            Section::new(level(0.0), seamed(0.0, 5.0, a)),
+            Section::new(level(7.0), seamed(2.0, 3.0, a)),
+        ];
+        let m = loft(
+            &sections,
+            &Loft::new().with_ends(square_of(1.0, 1), LoftEnd::Free),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        let s = nurbs_of(&m.body, m.faces.walls[0]);
+        let d = s.domain();
+        let (_, sv) = point_and_sv(&s, d.mid().x, d.y_min());
+        sv.length() * (d.y_max() - d.y_min())
+    };
+    let first = speed(0.0);
+    for a in [0.5, 1.0, 1.5].map(|k| k * core::f64::consts::PI) {
+        let other = speed(a);
+        assert!(
+            (other - first).abs() <= 1e3 * f64::EPSILON * first,
+            "seam {a}: {other} vs {first}"
+        );
     }
 }
 
