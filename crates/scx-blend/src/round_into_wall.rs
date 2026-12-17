@@ -583,7 +583,7 @@ fn plan(
             let (origin, up) = (plane.point, plane.outward);
             // a forward use has its face on the left seen from the side the plane's own normal
             // points to: seen from the outward side, on the right where that is the inside
-            let Some(Surface::Plane(natural)) = body.face(f).map(|x| x.surface()) else {
+            let Some(Surface::Plane(natural)) = body.face(f).map(scx_brep::Face::surface) else {
                 continue;
             };
             let against = natural.frame().z().as_vec().dot(up) < 0.0;
