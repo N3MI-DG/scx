@@ -36,8 +36,10 @@
 //! must lie in the piece and its foot in the other face, against their loops, or the piece is
 //! classified as before.
 //!
-//! Deviations from the pin: the piece's own draft face is read (the pin reads the operand's
-//! face after imprinting, the same face); the tolerances are the document's zone (the pin's
+//! Deviations from the pin: the crossing is the edge nearest the plane, then the longest
+//! (the pin takes the longest within the contact tolerance, which in a strip thinner than
+//! that tolerance can be its far side); the piece's own draft face is read (the pin reads
+//! the operand's face after imprinting, the same face); the tolerances are the document's zone (the pin's
 //! contact tolerance) and twice it (its intersection tolerance), each widened by the
 //! coordinates' rounding as [`crate::classify`]'s flat strips read it (the pin's
 //! `within_contact_tol`).
@@ -211,12 +213,26 @@ fn witness(
         if !vertices.iter().all(|p| within(p, reach)) {
             continue;
         }
-        // an edge on the plane: the crossing (the longest, where the piece has more)
+        // an edge on the plane: the crossing, the nearest to it past the rounding (the
+        // longest, where the piece has more as near). A strip thinner than the contact
+        // tolerance has every edge within it of the plane; its longest may be the far side
+        // (PF5222: a wedge's top 4.9e-6 under a box's top, the far edge longer by the slope),
+        // from which no line across meets the piece. The pin takes the longest within the
+        // contact tolerance.
+        let off_plane = |&(s, z): &(Point3, Point3)| {
+            (offset(&s).abs() - rounding(&s))
+                .max(offset(&z).abs() - rounding(&z))
+                .max(0.0)
+        };
         let Some((crossing, &(start, end))) = lines
             .iter()
             .enumerate()
             .filter(|(_, (s, z))| within(s, contact) && within(z, contact))
-            .max_by(|(_, a), (_, b)| a.0.distance(a.1).total_cmp(&b.0.distance(b.1)))
+            .min_by(|(_, a), (_, b)| {
+                off_plane(a)
+                    .total_cmp(&off_plane(b))
+                    .then_with(|| b.0.distance(b.1).total_cmp(&a.0.distance(a.1)))
+            })
         else {
             continue;
         };

@@ -150,6 +150,28 @@ fn a_wedge_top_running_into_a_box_side_under_the_zone_keeps_the_rim() {
             doc,
         );
         all_ops(&a, &b, [va + vb - vi, va - vi, vb - vi, vi], "wedge");
+        // PF5222: the two top strips over x 5..10, y 0..L (the box's at z 10, the prism's
+        // 4.9e-6 under it at y = L) are two places, each of the class of the material just
+        // past it: the intersection keeps the prism's (the closed form, the box's top strip
+        // over it is no part of the prism), with nothing removed; read as one place it kept
+        // the box's and removed the lump between them, 1.58e-8 over.
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let done = boolean(x, y, BooleanOp::Intersect, &mut PlainCx::new().cx(&doc)).unwrap();
+            assert!(done.body.removed().is_empty(), "{:?}", done.body.removed());
+            let v = scx_mass::volume(
+                &done.body,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut scx_brep::op::Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!(
+                (v - vi).abs() <= 1e-12,
+                "wedge intersection {v} against {vi}"
+            );
+        }
     }
 }
 
