@@ -135308,3 +135308,30 @@ Tests: scx-blend `apex_round_under_two_faces` (3 tests, minimal bodies from plai
 - solidcore bugs: `apex-round-past-round-tangent-refused-too-large`.
 - Open: the chamfer d 1.5 at the triangle's apex is refused `Concave` (a lip: the crease region runs on to a plane end at z 10 over R1's cylinder); the pin refuses it as too large (fit 1.01975). Beyond the pin.
 
+
+## PF4577 as built (12-17)
+
+Pin #31193 (`round_past_opening`, solidcore-blend `blend/past_opening.rs` + solidcore-ops
+`blend/past_opening.rs`): a concave round whose end on an opening's wall overflows the side edge fills
+the pocket, rounds the filled part and cuts the pocket again. scx main refused the pin's test inputs:
+circle 2.5 with `Geom` `OverflowsSideEdge`, circle 2.75 with `Unrolled` `Leaves` onto the outer wall.
+
+- Route: `scx_blend::past_opening::round_past_opening`, tried in `insert` after `crossing_in_turns`
+  and before `full_round_in_turns`, as in the pin's `blend.rs`. It is tried only for a refusal that
+  `past_opening::answers` accepts: `OverflowsSideEdge`, and also `Leaves`, because scx gives that
+  refusal where the pin gives the side-edge one. It needs one circular radius, no setbacks and no
+  edge turns. Each made face owes `Owed::PinRetry`.
+- Plan: the pin's `plan`/`plan_at`. The floor profile comes from `fill_past_rim::faces_profile`, which
+  reads the walls' exact own kinds through `Ruling::of`. The pin recognises B-spline standard
+  structures, but scx keeps exact kinds. The supports are a prism behind a plane and a revolve for a
+  cone or cylinder. Lids are found on the profile, and the run-on edges are joined by `Draft`.
+- Pin shape: the pin follows made faces by attribute. scx follows them by `Changes` through the fill,
+  the round and the cut (`kept`).
+- Fixes made on the way: `faces_profile`'s `meet` takes two sides on one circle (a wall parted at its
+  seam) as the foot on that circle. A cone's height axis is its frame z times its sense.
+- Tests: `scx-blend/tests/round_past_opening.rs` ports 5 of the pin tests to the pin's volumes (1e-6).
+  - `judged_once` is not portable, because scx has no judge option.
+  - `stopped_as_it_finishes` is not portable, because Breps are immutable: there is no
+    ChangedMeanwhile, and a stop surfaces as `Stopped`.
+  - The R0.3 case of `rounds_either_side_…` is ignored. scx refuses its second span (`RibTrace`
+    `Unresolved`), apart from this route.

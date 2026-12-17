@@ -270,6 +270,7 @@ mod round_end_wall_in_two_faces;
 mod round_fades;
 mod round_on_earlier_round;
 mod round_on_spring_line_wall;
+mod round_past_opening;
 mod round_tangency;
 mod rounded_foot_volume;
 mod rounds_off_a_seam_or_knot;

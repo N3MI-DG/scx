@@ -255,7 +255,7 @@ fn wall_outward(body: &Brep, f: FaceId, at: Point3) -> Option<Vec3> {
 }
 
 /// The unit normal of an analytic face `f` away from the material at the foot of `at`.
-fn outward_at(body: &Brep, f: FaceId, at: Point3) -> Option<Vec3> {
+pub(crate) fn outward_at(body: &Brep, f: FaceId, at: Point3) -> Option<Vec3> {
     let face = body.face(f)?;
     let s = face.surface();
     let uv = match s {

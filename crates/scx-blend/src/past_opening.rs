@@ -1,0 +1,1139 @@
+// Written for solidcorex. Apache-2.0.
+//! A concave round whose end lies on the wall of an opening cut beside it, carried on across
+//! the opening as if the opening were cut after the round (row `PF4577`, the pin's
+//! `blend::past_opening` and solidcore-ops `past_opening::round_past_opening`,
+//! tangency-labs/solidcraft #20515, pin #31193).
+//!
+//! A concave round along the edge where two faces meet ends where that edge meets a third
+//! face, the end face. Where the end face is the wall of an opening (a pocket or a slot cut
+//! down into the part past the edge's end), the round's two faces fall away into the opening
+//! there and the blend refuses the End (the rail overflows the side edge,
+//! [`crate::GeomError::OverflowsSideEdge`], or leaves its face there). The round the part is
+//! drawn for is the one on the part before the opening was cut, the opening then cut through
+//! it. [`plan`] decides where that applies and measures it; [`round_past_opening`] then:
+//!
+//! 1. builds the opening's column: the floor's outline seen along the walls' direction
+//!    ([`crate::fill_past_rim::faces_profile`]) extruded along it from below the floor to
+//!    above the end face. Its sides are the opening's walls' own surfaces, so it lies within
+//!    the part's own outline wherever the walls do;
+//! 2. fills the column with the material of the round's two faces carried on ([`Support`]:
+//!    what lies behind a plane, or within or outside a cylinder or cone), below the faces the
+//!    walls rise to over the floor (the lids, the part's top the opening was cut down from),
+//!    and joins again the part's curves the fill parted at the column's sides;
+//! 3. rounds the picked edges and their run-on inside the column on that body;
+//! 4. cuts the opening again: the column less the part as it was.
+//!
+//! The faces' kinds that decide and build it (the round's two faces, the walls, the floor and
+//! the lids) are read only from surfaces that are exactly a plane, cylinder or cone (the pin's
+//! `exact_implicit_of`, #31193): a B-spline face does not decide it, and the refusal stands.
+//! Every step that gives nothing (no plan, a Boolean, a prism, the round on the filled part)
+//! leaves the blend's own refusal standing; only a stop or the budget ends the route with its
+//! own cause. Tried after the blend's refusal, where the pin tries it (after the rounds in
+//! turns, before the full round): the pin's own retry, each face it makes owing
+//! [`Owed::PinRetry`].
+//!
+//! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
+//! here they are followed through the composed [`Changes`].
+
+use scx_bodyq::{PointClass, classify_point, closest_to_point, face_contains, tight_box};
+use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_brep::op::{Cx, Done, Report, settle};
+use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
+use scx_make::{Span, Turn};
+use scx_num::cert::Owed;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Place, Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+use crate::carry_on::{own, stopped, stops};
+use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
+use crate::insert::{Blended, InsertError, MadeFace};
+use crate::plan::{Character, character};
+use crate::{Bend, BlendAsk, BlendOptions, Size};
+
+/// How far the column reaches past the floor below and the end face above, and the support
+/// solids past the column, in radii of the round (the pin's `MARGIN`).
+const MARGIN: f64 = 4.0;
+
+/// How near the picked edges' middles lie to the filled part's edges that carry them, and the
+/// walls' top edges to the floor's outline, in sizes of the part (the pin's `FIND`).
+const FIND: f64 = 1e-6;
+
+/// The pin's `TURN_OVER_ANGLE`, 2 degrees: the tangent chain's join angle for the run-on.
+const TURN_OVER_ANGLE: f64 = 0.034_906_585_039_886_59;
+
+/// A plane, or a cone about a line (a cylinder where `tan` is 0): `radius + tan h` from the
+/// axis at height `h` along `axis` from `origin` (the pin's `Implicit` of those kinds).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Quadric {
+    Plane {
+        origin: Point3,
+        normal: Vec3,
+    },
+    Cone {
+        origin: Point3,
+        axis: Vec3,
+        radius: f64,
+        tan: f64,
+    },
+}
+
+impl Quadric {
+    /// The face's surface, exactly a plane, cylinder or cone (the pin's
+    /// `exact_implicit_of`); `None` for another kind.
+    fn of(body: &Brep, f: FaceId) -> Option<Self> {
+        Some(match body.face(f)?.surface() {
+            Surface::Plane(p) => Self::Plane {
+                origin: p.frame().origin(),
+                normal: p.frame().z().into(),
+            },
+            Surface::Cylinder(c) => Self::Cone {
+                origin: c.frame().origin(),
+                axis: c.frame().z().into(),
+                radius: c.radius().mm(),
+                tan: 0.0,
+            },
+            // the height runs along the frame's z axis in the surface's sense
+            Surface::Cone(c) => Self::Cone {
+                origin: c.frame().origin(),
+                axis: Vec3::from(c.frame().z()) * c.sense().sign(),
+                radius: c.radius().mm(),
+                tan: c.slope(),
+            },
+            _ => return None,
+        })
+    }
+
+    /// Whether `self` and `q` are one surface within `tol` in length and `tol / size` in
+    /// angle (the pin's `same_implicit`).
+    fn same(&self, q: &Self, tol: f64, size: f64) -> bool {
+        let turn = tol / size;
+        match (*self, *q) {
+            (
+                Self::Plane { origin, normal },
+                Self::Plane {
+                    origin: o2,
+                    normal: n2,
+                },
+            ) => normal.cross(n2).length() <= turn && (o2 - origin).dot(normal).abs() <= tol,
+            (
+                Self::Cone {
+                    origin,
+                    axis,
+                    radius,
+                    tan,
+                },
+                Self::Cone {
+                    origin: o2,
+                    axis: a2,
+                    radius: r2,
+                    tan: t2,
+                },
+            ) => {
+                let flip = if axis.dot(a2) < 0.0 { -1.0 } else { 1.0 };
+                let along = (o2 - origin).dot(axis);
+                let off = (o2 - origin) - axis * along;
+                axis.cross(a2).length() <= turn
+                    && (tan - flip * t2).abs() <= turn
+                    && off.length() <= tol
+                    && (radius + tan * along - r2).abs() <= tol
+            }
+            _ => false,
+        }
+    }
+
+    /// Where the line through `p` along the unit `d` meets the surface, as a distance along
+    /// `d`: a plane not parallel to `d`, or a cone (not a cylinder) about a line along `d`
+    /// within the angle `turn` (the pin's `level_under`).
+    fn level_under(&self, p: Point3, d: Vec3, turn: f64) -> Option<f64> {
+        let s = match *self {
+            Self::Plane { origin, normal } => {
+                let across = d.dot(normal);
+                if across.abs() <= turn {
+                    return None;
+                }
+                (origin - p).dot(normal) / across
+            }
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                tan,
+            } => {
+                if axis.cross(d).length() > turn || tan == 0.0 {
+                    return None;
+                }
+                let q = p - origin;
+                let along = q.dot(axis);
+                let from_axis = (q - axis * along).length();
+                let at = (from_axis - radius) / tan;
+                (at - along) * axis.dot(d).signum()
+            }
+        };
+        s.is_finite().then_some(s)
+    }
+}
+
+/// The material of one of the round's faces carried on across the opening, as a solid
+/// reaching past the column every way (the pin's `Support`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Support {
+    /// What lies behind a plane: the prism of the square of half-width `half` about
+    /// `origin` in (`x`, `y`), `x × y` the plane's outward normal, from `from` to `to` along
+    /// it.
+    Behind {
+        origin: Point3,
+        x: Vec3,
+        y: Vec3,
+        half: f64,
+        from: f64,
+        to: f64,
+    },
+    /// The solid of the profile (`axis_from`, `rim_from`, `rim_to`, `axis_to`) turned once
+    /// about the unit `axis` through `axis_from`; the material is that solid (`inside`) or
+    /// what lies outside it.
+    Turned {
+        axis_from: Point3,
+        rim_from: Point3,
+        rim_to: Point3,
+        axis_to: Point3,
+        axis: Vec3,
+        inside: bool,
+    },
+}
+
+/// Where a concave round's end on an opening's wall is carried on across the opening (the
+/// pin's `PastOpening`).
+#[derive(Debug, Clone)]
+struct PastOpening {
+    /// The profile's frame, its z axis the walls' direction up out of the opening.
+    frame: Frame,
+    /// The floor's outline seen along the direction.
+    profile: Region,
+    /// The column's extent along the direction from the frame's origin.
+    levels: [f64; 2],
+    /// The material of the round's two faces at its end, carried on.
+    supports: [Support; 2],
+    /// The material of the faces the walls rise to over the floor.
+    lids: Vec<Support>,
+    /// A point on the edge's line just past its end, inside the opening.
+    beyond: Point3,
+    /// The part's tolerance for finding the edges again.
+    tolerance: f64,
+}
+
+/// A step's answer: `None` where it gives nothing (the refusal stands).
+type Step<T> = Result<Option<T>, InsertError>;
+
+/// Whether the blend's refusal `e` is the one this route answers: the End's rail overflowing
+/// its side edge on the end face (the pin's `EndOverflowsSideEdge`), or, where scx reads the
+/// same End as a rail leaving its face there, that leave.
+pub(crate) fn answers(e: &InsertError) -> bool {
+    match e {
+        InsertError::Geom { cause, .. } => {
+            matches!(cause, crate::GeomError::OverflowsSideEdge { .. })
+        }
+        InsertError::Unrolled { overflow, .. } => {
+            matches!(**overflow, crate::plan::Overflow::Leaves { .. })
+        }
+        _ => false,
+    }
+}
+
+/// The asked rounds' one radius, where every ask is a circular round of it and no setback or
+/// turn rule is asked (the pin's `kind == Round`, `Corners::Filled`, `edge_turns` empty).
+fn one_radius(asks: &[BlendAsk], opts: &BlendOptions) -> Option<f64> {
+    if !opts.setbacks.is_empty() || !opts.edge_turns.is_empty() {
+        return None;
+    }
+    let mut radius = None;
+    for a in asks {
+        let Size::Radius(r) = &a.size else {
+            return None;
+        };
+        if a.section != Section::Circle || radius.is_some_and(|x: f64| x != r.mm()) {
+            return None;
+        }
+        let r = r.mm();
+        radius = Some(r);
+    }
+    radius.filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// The faces of edge `e`.
+fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    if let Some(edge) = body.edge(e) {
+        for f in edge.fins() {
+            if !out.contains(&f.face) {
+                out.push(f.face);
+            }
+        }
+    }
+    out
+}
+
+/// The faces around vertex `v`.
+fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    if let Some(vx) = body.vertex(v) {
+        for e in vx.edges() {
+            for f in faces_of(body, e.id()) {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The faces across the boundary edges of the faces `group`, none of them in it.
+fn neighbours_of(body: &Brep, group: &[FaceId]) -> Vec<FaceId> {
+    let mut out = Vec::new();
+    for &f in group {
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            for g in faces_of(body, u.edge().id()) {
+                if !group.contains(&g) && !out.contains(&g) {
+                    out.push(g);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The floor and the faces of its surface joined to it across edges (the pin's
+/// `floor_faces`): one floor to the opening.
+fn floor_faces(body: &Brep, floor: FaceId, tol: f64, size: f64) -> Vec<FaceId> {
+    let mut group = vec![floor];
+    let Some(own) = Quadric::of(body, floor) else {
+        return group;
+    };
+    let mut i = 0;
+    while let Some(&f) = group.get(i) {
+        i += 1;
+        for g in neighbours_of(body, &[f]) {
+            if !group.contains(&g) && Quadric::of(body, g).is_some_and(|q| own.same(&q, tol, size))
+            {
+                group.push(g);
+            }
+        }
+    }
+    group
+}
+
+/// The least and greatest levels of the face's box's corners along `d` from `origin`.
+fn face_levels(body: &Brep, f: FaceId, origin: Point3, d: Vec3, cx: &mut Cx<'_>) -> Step<[f64; 2]> {
+    let ext = match tight_box(body, Entity::Face(f), cx) {
+        Ok(b) => b,
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(None),
+    };
+    let (lo, hi) = (ext.min(), ext.max());
+    let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..8 {
+        let c = Point3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        );
+        let h = (c - origin).dot(d);
+        a = a.min(h);
+        b = b.max(h);
+    }
+    Ok(Some([a, b]))
+}
+
+/// The material of face `f` beside its edge at the point `p` (outward normal `n` there), as
+/// a solid reaching past the box of `corners` (the pin's `support`); `None` for a face not
+/// exactly on a plane, cylinder or cone.
+fn support(body: &Brep, f: FaceId, p: Point3, corners: &[Point3], reach: f64) -> Option<Support> {
+    let n = crate::cliff::outward_at(body, f, p)?;
+    Some(match Quadric::of(body, f)? {
+        Quadric::Plane { normal, .. } => {
+            let normal = if normal.dot(n) < 0.0 { -normal } else { normal };
+            let x = crate::fill_past_rim::any_square_to(normal)?;
+            let y = normal.cross(x);
+            let mut centre = Vec3::ZERO;
+            for c in corners {
+                centre += c.to_vec();
+            }
+            centre *= 1.0 / f64::from(u32::try_from(corners.len().max(1)).ok()?);
+            let centre = Point3::ORIGIN + centre;
+            let at = centre - normal * (centre - p).dot(normal);
+            Support::Behind {
+                origin: at,
+                x,
+                y,
+                half: reach,
+                from: -2.0 * reach,
+                to: 0.0,
+            }
+        }
+        Quadric::Cone {
+            origin,
+            axis,
+            radius,
+            tan,
+        } => {
+            let height = |q: Point3| (q - origin).dot(axis);
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for c in corners {
+                lo = lo.min(height(*c));
+                hi = hi.max(height(*c));
+            }
+            if !(lo.is_finite() && hi.is_finite()) {
+                return None;
+            }
+            // a cone's apex among the corners ends the turned profile there
+            if tan != 0.0 {
+                let apex = -radius / tan;
+                if radius + tan * lo < 0.0 {
+                    lo = apex;
+                }
+                if radius + tan * hi < 0.0 {
+                    hi = apex;
+                }
+            }
+            let (r0, r1) = ((radius + tan * lo).max(0.0), (radius + tan * hi).max(0.0));
+            if !(hi > lo && (r0 > 0.0 || r1 > 0.0)) {
+                return None;
+            }
+            let v = p - origin;
+            let radial = v - axis * v.dot(axis);
+            let out: Vec3 = radial.normalized()?.into();
+            // the material within the surface where the outward normal leans away from the
+            // axis
+            let inside = radial.dot(n) > 0.0;
+            let (a0, a1) = (origin + axis * lo, origin + axis * hi);
+            // the profile on the far side of the axis from the end: the turned solid's seam
+            // stays out of the opening
+            let back = -out;
+            Support::Turned {
+                axis_from: a0,
+                rim_from: if r0 > 0.0 { a0 + back * r0 } else { a0 },
+                rim_to: if r1 > 0.0 { a1 + back * r1 } else { a1 },
+                axis_to: a1,
+                axis,
+                inside,
+            }
+        }
+    })
+}
+
+/// The plan at the chain's end vertex `v` on its edge `e` (the pin's `plan_at`); `None`
+/// where it does not apply.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn plan_at(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    radius: f64,
+    tol: f64,
+    near: f64,
+    size: f64,
+    cx: &mut Cx<'_>,
+) -> Step<PastOpening> {
+    let [s0, s1] = faces_of(body, e)[..] else {
+        return Ok(None);
+    };
+    let others: Vec<FaceId> = faces_at(body, v)
+        .into_iter()
+        .filter(|f| *f != s0 && *f != s1)
+        .collect();
+    let [wall] = others[..] else {
+        return Ok(None);
+    };
+    let Some(wall_ruling) = body.face(wall).and_then(|w| Ruling::of(w.surface())) else {
+        return Ok(None);
+    };
+    let (Some(edge), Some(vx)) = (body.edge(e), body.vertex(v)) else {
+        return Ok(None);
+    };
+    let end = vx.point();
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let (p_lo, p_hi) = (curve.point(interval.min()), curve.point(interval.max()));
+    let (t_end, t_back) = if p_lo.distance(end) <= p_hi.distance(end) {
+        (interval.min(), interval.evaluate(0.01))
+    } else {
+        (interval.max(), interval.evaluate(0.99))
+    };
+    let Some(onward) = (end - curve.point(t_back)).normalized() else {
+        return Ok(None);
+    };
+    let onward: Vec3 = onward.into();
+    let p_end = curve.point(t_end);
+    let mut found: Option<PastOpening> = None;
+    let mut met: Vec<FaceId> = Vec::new();
+    for floor in neighbours_of(body, &[wall]) {
+        if floor == s0 || floor == s1 || met.contains(&floor) {
+            continue;
+        }
+        let floors = floor_faces(body, floor, near, size);
+        met.extend(floors.iter().copied());
+        if floors.contains(&s0) || floors.contains(&s1) {
+            continue;
+        }
+        // the faces beside the floor's boundary, all ruled along one direction with the wall
+        let mut rulings = Vec::new();
+        let mut ruled = true;
+        for g in neighbours_of(body, &floors) {
+            let Some(r) = body.face(g).and_then(|g| Ruling::of(g.surface())) else {
+                ruled = false;
+                break;
+            };
+            rulings.push(r);
+        }
+        if !ruled {
+            continue;
+        }
+        let Some(mut d) = walls_direction(&rulings, onward) else {
+            continue;
+        };
+        if !wall_ruling.holds(d) {
+            continue;
+        }
+        // up out of the opening: the floor's material faces down the direction
+        let Some(fe) = body
+            .face(floor)
+            .and_then(|f| f.loops().flat_map(scx_brep::Loop::uses).next())
+            .map(scx_brep::Use::edge)
+        else {
+            continue;
+        };
+        let scx_brep::EdgeShape::Curve {
+            curve: fc,
+            interval: fi,
+        } = fe.shape()
+        else {
+            continue;
+        };
+        let Some(floor_out) = crate::cliff::outward_at(body, floor, fc.point(fi.evaluate(0.5)))
+        else {
+            continue;
+        };
+        let lean = floor_out.dot(d);
+        if lean.abs() <= SQUARE {
+            continue;
+        }
+        if lean < 0.0 {
+            d = -d;
+        }
+        let Some(frame) = frame_square_to(end, d) else {
+            continue;
+        };
+        let (mut floor_lo, mut floor_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &f in &floors {
+            let Some([lo, hi]) = face_levels(body, f, end, d, cx)? else {
+                return Ok(None);
+            };
+            floor_lo = floor_lo.min(lo);
+            floor_hi = floor_hi.max(hi);
+        }
+        let Some([_, wall_hi]) = face_levels(body, wall, end, d, cx)? else {
+            return Ok(None);
+        };
+        // the end stands above the floor
+        let under = Quadric::of(body, floor).and_then(|q| q.level_under(end, d, near / size));
+        if under.unwrap_or(floor_hi) >= -tol {
+            continue;
+        }
+        let Some(profile) = faces_profile(body, &floors, &frame) else {
+            continue;
+        };
+        let Some(bx) = profile_box(&profile) else {
+            continue;
+        };
+        let margin = MARGIN * radius;
+        let levels = [floor_lo - margin, wall_hi.max(0.0) + margin];
+        let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
+        let corners: Vec<Point3> = (0..8)
+            .map(|i| {
+                let px = if i & 1 == 0 { bx[0][0] } else { bx[1][0] };
+                let py = if i & 2 == 0 { bx[0][1] } else { bx[1][1] };
+                let h = if i & 4 == 0 { levels[0] } else { levels[1] };
+                o + x * px + y * py + d * h
+            })
+            .collect();
+        let (Some(&first), Some(&last)) = (corners.first(), corners.last()) else {
+            return Ok(None);
+        };
+        let reach = first.distance(last) + margin;
+        let (Some(a), Some(c)) = (
+            support(body, s0, p_end, &corners, reach),
+            support(body, s1, p_end, &corners, reach),
+        ) else {
+            return Ok(None);
+        };
+        // the faces the walls rise to over the floor's outline: across a wall's edge whose
+        // middle, seen along the direction, lies on the outline, and neither the floor, a
+        // wall, nor on the surface of one of the round's two faces
+        let walls = neighbours_of(body, &floors);
+        let own: Vec<Quadric> = [s0, s1]
+            .into_iter()
+            .filter_map(|f| Quadric::of(body, f))
+            .collect();
+        let mut lid_faces: Vec<FaceId> = Vec::new();
+        let mut lids = Vec::new();
+        for &g in &walls {
+            let Some(gf) = body.face(g) else {
+                continue;
+            };
+            for u in gf.loops().flat_map(scx_brep::Loop::uses) {
+                let ge = u.edge();
+                for h in faces_of(body, ge.id()) {
+                    if h == g
+                        || floors.contains(&h)
+                        || h == s0
+                        || h == s1
+                        || walls.contains(&h)
+                        || lid_faces.contains(&h)
+                    {
+                        continue;
+                    }
+                    if Quadric::of(body, h)
+                        .is_some_and(|i| own.iter().any(|o| o.same(&i, near, size)))
+                    {
+                        continue;
+                    }
+                    let scx_brep::EdgeShape::Curve {
+                        curve: gc,
+                        interval: gi,
+                    } = ge.shape()
+                    else {
+                        return Ok(None);
+                    };
+                    let mid = gc.point(gi.evaluate(0.5));
+                    if profile.classify(seen(&frame, mid)) != Ok(Place::Boundary) {
+                        continue;
+                    }
+                    let Some(sp) = support(body, h, mid, &corners, reach) else {
+                        return Ok(None);
+                    };
+                    lids.push(sp);
+                    lid_faces.push(h);
+                }
+            }
+        }
+        // a step past the end along the edge, inside the opening
+        let beyond = end + onward * (0.25 * radius);
+        let plan = PastOpening {
+            frame,
+            profile,
+            levels,
+            supports: [a, c],
+            lids,
+            beyond,
+            tolerance: near,
+        };
+        if found.is_some() {
+            // two floors: which opening the round runs into is not decided
+            return Ok(None);
+        }
+        found = Some(plan);
+    }
+    Ok(found)
+}
+
+/// The profile's box in its plane: each segment's ends, and an arc's whole circle.
+fn profile_box(profile: &Region) -> Option<[[f64; 2]; 2]> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let mut take = |p: Point2| {
+        lo = [lo[0].min(p.x), lo[1].min(p.y)];
+        hi = [hi[0].max(p.x), hi[1].max(p.y)];
+    };
+    let loops = std::iter::once(profile.outer()).chain(profile.holes());
+    for s in loops.flat_map(scx_planar::Loop::segments) {
+        take(s.start());
+        take(s.end());
+        if let Segment::Arc { centre, start, .. } = *s {
+            let r = centre.distance(start);
+            take(Point2::new(centre.x - r, centre.y - r));
+            take(Point2::new(centre.x + r, centre.y + r));
+        }
+    }
+    lo.iter()
+        .chain(&hi)
+        .all(|x| x.is_finite())
+        .then_some([lo, hi])
+}
+
+/// Where a concave round of `radius` along the chain `edges` ends on an opening's wall and
+/// is carried on across the opening, one plan per such end (the pin's `plan`); `None` where
+/// no end does, or the chain is not a run of concave edges.
+fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec<PastOpening>> {
+    let Some(ext) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let size = ext.min().distance(ext.max());
+    if !(size > 0.0 && size.is_finite()) {
+        return Ok(None);
+    }
+    let tol = (size * SQUARE).max(1e-9);
+    let mut budget = cx.budget();
+    let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
+    for &e in edges {
+        match character(body, e, radius, &mut budget, cx.stop) {
+            Ok(Character::Sharp(Bend::Concave)) => {}
+            Err(cause) if stops(cause.kind()) => {
+                cx.scratch.note_charged(budget.used());
+                return Err(InsertError::Plan(cause));
+            }
+            Ok(_) | Err(_) => {
+                cx.scratch.note_charged(budget.used());
+                return Ok(None);
+            }
+        }
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        for v in edge.ends() {
+            match seen_at.iter_mut().find(|(w, _, _)| *w == v) {
+                Some((_, n, _)) => *n += 1,
+                None => seen_at.push((v, 1, e)),
+            }
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    let mut plans = Vec::new();
+    for (v, n, e) in seen_at {
+        if n != 1 {
+            continue;
+        }
+        if let Some(p) = plan_at(body, e, v, radius, tol, size * FIND, size, cx)? {
+            plans.push(p);
+        }
+    }
+    Ok((!plans.is_empty()).then_some(plans))
+}
+
+/// `a` with `b` by `how`: `None` where the Boolean refuses.
+fn op(a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>) -> Step<Done<NoItems>> {
+    match boolean(a, b, how, cx) {
+        Ok(done) => Ok(Some(done)),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The prism of `outer` (holes `holes`) in `frame`'s plane from `span[0]` to `span[1]`
+/// along its z axis.
+fn prism(
+    frame: &Frame,
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    span: [f64; 2],
+    cx: &mut Cx<'_>,
+) -> Step<Brep> {
+    let Ok(region) = Region::new(outer, holes, cx.doc.resolution()) else {
+        return Ok(None);
+    };
+    let span = Span::new(Length::from_mm(span[0]), Length::from_mm(span[1]));
+    match scx_make::extrude(&region, frame, span, cx) {
+        Ok(made) => Ok(Some(made.body)),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The opening's column: its floor's outline extruded along the walls' direction.
+fn column(p: &PastOpening, cx: &mut Cx<'_>) -> Step<Brep> {
+    let outer = p.profile.outer().segments().to_vec();
+    let holes = p
+        .profile
+        .holes()
+        .iter()
+        .map(|h| h.segments().to_vec())
+        .collect();
+    prism(&p.frame, outer, holes, p.levels, cx)
+}
+
+/// The material of `s` within `within`: `None` where a step gives nothing.
+fn within(within: &Brep, s: Support, cx: &mut Cx<'_>) -> Step<Brep> {
+    let (tool, how) = match s {
+        Support::Behind {
+            origin,
+            x,
+            y,
+            half,
+            from,
+            to,
+        } => {
+            let Some(frame) = Frame::new(origin, x.cross(y), x) else {
+                return Ok(None);
+            };
+            let corners = [[-half, -half], [half, -half], [half, half], [-half, half]];
+            let outer = corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+                .collect();
+            let Some(tool) = prism(&frame, outer, Vec::new(), [from, to], cx)? else {
+                return Ok(None);
+            };
+            (tool, BooleanOp::Intersect)
+        }
+        Support::Turned {
+            axis_from,
+            rim_from,
+            rim_to,
+            axis_to,
+            axis,
+            inside,
+        } => {
+            // the profile in the plane of the axis and the rims, the axis the frame's y
+            let off = |p: Point3| p - axis_from - axis * (p - axis_from).dot(axis);
+            let Some(x) = off(rim_from)
+                .normalized()
+                .or_else(|| off(rim_to).normalized())
+            else {
+                return Ok(None);
+            };
+            let x: Vec3 = x.into();
+            let Some(frame) = Frame::new(axis_from, x.cross(axis), x) else {
+                return Ok(None);
+            };
+            let at = |p: Point3| {
+                let v = p - axis_from;
+                Point2::new(v.dot(x), v.dot(axis))
+            };
+            let mut points: Vec<Point2> = Vec::with_capacity(4);
+            for p in [axis_from, rim_from, rim_to, axis_to] {
+                let q = at(p);
+                if points.last().is_none_or(|l| *l != q) {
+                    points.push(q);
+                }
+            }
+            let n = points.len();
+            let outer: Vec<Segment> = (0..n)
+                .filter_map(|i| {
+                    let (a, b) = (*points.get(i)?, *points.get((i + 1) % n)?);
+                    (a != b).then(|| Segment::line(a, b))
+                })
+                .collect();
+            let Ok(region) = Region::new(outer, Vec::new(), cx.doc.resolution()) else {
+                return Ok(None);
+            };
+            let tool = match scx_make::revolve(&region, &frame, Turn::Full, cx) {
+                Ok(made) => made.body,
+                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+                Err(_) => return Ok(None),
+            };
+            let how = if inside {
+                BooleanOp::Intersect
+            } else {
+                BooleanOp::Subtract
+            };
+            (tool, how)
+        }
+    };
+    Ok(op(within, &tool, how, cx)?.map(|d| d.body))
+}
+
+/// Where `p` lies against `body`: outside, inside, or on its boundary.
+fn class(body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
+    let mut budget = cx.budget();
+    let c = classify_point(body, p, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    match c {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    }
+}
+
+const OUTSIDE: PointClass = PointClass::In(RegionId::OUTSIDE);
+
+/// The vertices `at` of `body` taken out where the fill parted one curve of the part (the
+/// pin's `join_run_on`): a vertex of two edges between the same two faces, the two edges
+/// joined into one. A vertex that joins anything else, or whose join is refused, stays.
+fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let mut draft = body.edit();
+    let none = std::collections::BTreeSet::new();
+    let mut any = false;
+    for &v in at {
+        if faces_at(&body, v).len() != 2 || body.vertex(v).is_none_or(|x| x.edges().count() != 2) {
+            continue;
+        }
+        // a join the two curves refuse leaves the vertex (the pin's rollback)
+        if draft.join_edges_at(v, &none).is_ok() || draft.join_curves_at(v, cx.doc).is_ok() {
+            any = true;
+        }
+    }
+    if !any {
+        return Some((body, Changes::default()));
+    }
+    draft.finish(cx.doc).ok()
+}
+
+/// The edges of `body` through `p`: on each of the edge's faces and within `tol` of the
+/// edge itself (the pin's `edges_through`): of two spans of one curve between the same two
+/// faces, only the span holding `p`.
+fn edges_through(body: &Brep, p: Point3, tol: f64, cx: &mut Cx<'_>) -> Step<Vec<EdgeId>> {
+    let mut budget = cx.budget();
+    let mut out = Vec::new();
+    let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    for e in ids {
+        let faces = faces_of(body, e);
+        if faces.is_empty() {
+            continue;
+        }
+        let mut on = true;
+        for f in faces {
+            match face_contains(body, f, p, &mut budget, cx.stop) {
+                Ok(true) => {}
+                Err(e) if stops(e.kind()) => {
+                    cx.scratch.note_charged(budget.used());
+                    return Err(stopped(e.kind(), cx));
+                }
+                Ok(false) | Err(_) => {
+                    on = false;
+                    break;
+                }
+            }
+        }
+        if !on {
+            continue;
+        }
+        match closest_to_point(body, &[], &[e], p, &mut budget, cx.stop) {
+            Ok(Some(n)) if n.distance.mm() <= tol => out.push(e),
+            Err(e) if stops(e.kind()) => {
+                cx.scratch.note_charged(budget.used());
+                return Err(stopped(e.kind(), cx));
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    Ok(Some(out))
+}
+
+/// The middle point of edge `e`.
+fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    Some(curve.point(interval.evaluate(0.5)))
+}
+
+/// `c` then `next`.
+fn then(c: Option<Changes>, next: Changes, body: &Brep) -> Changes {
+    match c {
+        None => next,
+        Some(c) => c.then(next, body, |o| o),
+    }
+}
+
+/// The concave rounds `asks` of one radius, refused as overflowing their end on an opening's
+/// wall, built as the module says (the pin's `round_past_opening`). `None`, the refusal
+/// standing, where no end is planned, a step gives nothing, the edges are not found again on
+/// the filled part, or the round there is refused.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn round_past_opening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
+    let Some(radius) = one_radius(asks, opts) else {
+        return Ok(None);
+    };
+    let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    if picked.is_empty() {
+        return Ok(None);
+    }
+    let Some(plans) = plan(body, &picked, radius, cx)? else {
+        return Ok(None);
+    };
+    let mut mids = Vec::with_capacity(picked.len());
+    for &e in &picked {
+        let Some(m) = edge_middle(body, e) else {
+            return Ok(None);
+        };
+        mids.push((e, m));
+    }
+    // the part filled within each column with its round's two faces' material, and the
+    // column less the part (what the opening took), cut away again at the end
+    let mut filled = body.clone();
+    let mut changes: Option<Changes> = None;
+    let mut columns = Vec::with_capacity(plans.len());
+    let mut tools = Vec::with_capacity(plans.len());
+    for p in &plans {
+        let Some(col) = column(p, cx)? else {
+            return Ok(None);
+        };
+        // the end lies on the opening's wall: a step past it is in the opening
+        if class(body, p.beyond, cx)? != Some(OUTSIDE)
+            || !matches!(class(&col, p.beyond, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE)
+        {
+            return Ok(None);
+        }
+        for s in p.supports {
+            let Some(mut fill) = within(&col, s, cx)? else {
+                return Ok(None);
+            };
+            // below the part's top over the opening
+            for &lid in &p.lids {
+                let Some(under) = within(&fill, lid, cx)? else {
+                    return Ok(None);
+                };
+                fill = under;
+            }
+            let Some(joined) = op(&filled, &fill, BooleanOp::Union, cx)? else {
+                return Ok(None);
+            };
+            changes = Some(then(changes, joined.changes, &joined.body));
+            filled = joined.body;
+        }
+        let Some(tool) = op(&col, body, BooleanOp::Subtract, cx)? else {
+            return Ok(None);
+        };
+        columns.push(col);
+        tools.push(tool.body);
+    }
+    // the part's curves the fill cut at the columns' sides, joined again
+    let mut on_column = Vec::new();
+    let vertices: Vec<(VertexId, Point3)> =
+        filled.vertices().map(|v| (v.id(), v.point())).collect();
+    for (v, q) in vertices {
+        for col in &columns {
+            if class(col, q, cx)?.is_some_and(|c| c != OUTSIDE) {
+                on_column.push(v);
+                break;
+            }
+        }
+    }
+    let Some((joined, join_changes)) = join_run_on(filled, &on_column, cx) else {
+        return Ok(None);
+    };
+    let filled = joined;
+    let before = then(changes, join_changes, &filled);
+    // the picked edges on the filled part, and their run-on within the columns
+    let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
+    let mut at: Vec<EdgeId> = Vec::new();
+    for &(_, m) in &mids {
+        let Some(through) = edges_through(&filled, m, tolerance, cx)? else {
+            return Ok(None);
+        };
+        if through.is_empty() {
+            return Ok(None);
+        }
+        for e in through {
+            if !at.contains(&e) {
+                at.push(e);
+            }
+        }
+    }
+    let angles = scx_bodyq::ChainAngles {
+        join: TURN_OVER_ANGLE,
+        smooth: TURN_OVER_ANGLE,
+        stop_where_creases_close: false,
+    };
+    let mut budget = cx.budget();
+    let chain = scx_bodyq::tangent_edge_chain(&filled, &at, &[], angles, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let chain = match chain {
+        Ok(c) => c.edges,
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(None),
+    };
+    for e in chain {
+        if at.contains(&e) {
+            continue;
+        }
+        let Some(mid) = edge_middle(&filled, e) else {
+            continue;
+        };
+        let mut inside = false;
+        for col in &columns {
+            if matches!(class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE) {
+                inside = true;
+                break;
+            }
+        }
+        if inside {
+            at.push(e);
+        }
+    }
+    let ask = BlendAsk {
+        edges: at,
+        size: Size::Radius(Length::from_mm(radius)),
+        section: Section::Circle,
+    };
+    let rounded = match crate::insert::blend_seams(&filled, &[ask], opts, cx) {
+        Ok(done) => done,
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let Blended { done, made, .. } = rounded;
+    let mut changes = before.clone().then(done.changes, &done.body, |o| o);
+    let mut work = done.report.work;
+    // the openings cut again
+    let mut out = done.body;
+    let mut cuts: Option<Changes> = None;
+    for tool in &tools {
+        let Some(cut) = op(&out, tool, BooleanOp::Subtract, cx)? else {
+            return Ok(None);
+        };
+        cuts = Some(then(cuts, cut.changes, &cut.body));
+        work += cut.report.work;
+        out = cut.body;
+    }
+    let cuts = cuts.unwrap_or_default();
+    // the made faces as they are after the cuts, each named by the asked edge it runs on
+    // (a run-on edge by its ask's first edge)
+    let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
+    let mut faces = Vec::new();
+    for m in made {
+        let original = picked
+            .iter()
+            .copied()
+            .find(|&p| before.edges.kept(p).contains(&m.edge))
+            .or_else(|| asks.first().and_then(|a| a.edges.first().copied()));
+        let Some(original) = original else {
+            continue;
+        };
+        for f in cuts.faces.kept(m.face) {
+            if out.face(f).is_some() {
+                faces.push(MadeFace {
+                    face: f,
+                    edge: original,
+                    chain: m.chain,
+                    ask: ask_of(original),
+                    blend: m.blend.clone(),
+                });
+            }
+        }
+    }
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    changes = changes.then(cuts, &out, |o| o);
+    let changes = own(changes, &faces);
+    // the pin's round past an opening, tried after the blend's refusal (PF4577)
+    for m in &faces {
+        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    }
+    let warnings = settle(&mut out, cx.scratch, mark);
+    let report = Report::new(warnings, Vec::new(), Vec::new(), work);
+    Ok(Some(Blended::new(
+        Done::new(out, changes, report),
+        faces,
+        Vec::new(),
+    )))
+}
