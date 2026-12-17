@@ -135470,6 +135470,15 @@ adapter); D58 was asked on that premise, so the pairs now differ from the pin on
 - sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
   routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
   polyhedron and a Boolean union (not measured against the pin, which refuses).
+## PF5198 as built (2026-12-17)
+
+A round of the bottom face of two crossed extruded ellipses (A 20 x 40 high 40, B 40 x 20 high 20, joined) met at its four reflex corners in a section mitre (two circle-section rounds of one radius on the bottom plane, the pin's `section_mitre_curve`, #23151). From 9.9 up (the walls' tightest radius is 10, at the tips) the mitre was refused "not proved": the rib's stations agreed to 4e-10, but its pcurve on B's round jumped. The round's net had been continued past its ends and rails (`beyond`, `widen`) before the route was chosen, and near a wall's tightest radius the continued end piece runs wild, so the continued net's control box was millions of mm across, the certified foot only good to a relative gap of that size (about 5e-6 mm), and a point near the rails' crossing found a foot on the runaway piece instead of on the round. The same continuation failed outright at 9.99 on quarter walls ("the face of the edge is not a net"). The pin holds its section mitre's trims in each round's own domain (`held_in_domain`) and continues nothing; `turn::net_mitre` now chooses the route (`section_pair`) first and reads a section pair on the two rounds' own nets, continuing the nets only for the intersector routes (leaning and other pairs, unchanged).
+
+Volumes (the union of the two ellipses' inner parallel regions at `d(z) = r - sqrt(r^2 - (r - z)^2)`, integrated; the pin to its printed 1e-3): r 9 117098.6617, 9.6 116559.2868, 9.7 116466.2795, 9.9 116277.6125, 9.99 116191.5612. scx builds all, both modes, joined or quarter walls, within 1.1e-3 (Sample) and 6e-4 (Prove). Over 10 every case now names the size that builds (9.99, row PF5199): the fit is built to be named and the mitres built at it.
+
+- tests: scx-blend `dual_ellipse_mitre` (minimal test M2 from plain values; 6 tests): closed form against the base volume and the pin's figures; r 9, 9.6, 9.9 Full clean at the closed form; r 9.99 at the closed form (not yet Full clean, below); r 10 refused naming a fit in (9.98, 10) and an edge through a tip.
+- Open: at 9.99 the wall rails of runs that pass a tip inside them (not at a seam) stand off their wall up to 1.6% past the bound recorded for them (Prove 7.12e-4 against 7.00e-4; Sample's station-read bound likewise), and their edges past the zone: a rail cause apart from the mitre; a single ellipse's closed run is clean at 9.99.
+- retries: none. slow-downs: not measured; the section pair no longer continues two nets (less work). sampled: none. pin-shape: none. forgone: none. splits: none. solidcore bugs: none.
 
 
 ## PF5177 design (12-17, area-setback-corner-1): setback corner where 3+ selected rounds meet across sharp edges; ruling needed
