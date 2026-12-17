@@ -18,6 +18,9 @@
 //! the sections do not overlap, so the volume is the closed form exactly. The pin's: U 12 faces
 //! 46283.185307 and A 9 faces 23141.592654 at 10, both sections (its probe, 12-17). The free
 //! block's full round (no floor) is `full_round_past::both_sections_build_the_full_round_at_half_the_width`.
+//!
+//! Just short of the full round (row `PF5241`) the strip left of the inner face is consumed
+//! for both sections alike.
 
 #![allow(
     clippy::unwrap_used,
@@ -234,4 +237,36 @@ fn past_the_full_round_on_the_floor_names_a_size_that_builds() {
     let got = round(Shape::A, fits, Section::Circle).unwrap_or_else(|e| panic!("{fits}: {e:?}"));
     let v = sound_volume(&got);
     assert!((v - Shape::A.want(fits)).abs() < 1e-8, "{v}");
+}
+
+/// Row `PF5241`: just short of the full round the inner face is a strip narrower than the
+/// insert's reach (`2 (10 - r)`: 2e-5 at 9.99999, 1e-5 at 9.999995), which is consumed, the
+/// two rounds' rails made one edge. A G2 round's sheet ends at its own rail, so the kept rail
+/// stands off the other round by the strip's width; G2 refused there (`Loop`) where the circle,
+/// whose cylinder runs on past its rail, built. Both sections build the pin's counts (A 9
+/// faces, U 12) at the closed form (the pin's A at 9.99999: 23141.594370).
+#[test]
+fn a_strip_narrower_than_the_reach_is_consumed_for_both_sections() {
+    assert!((Shape::A.want(9.999_99) - 23_141.594_370).abs() < 1e-6);
+    for (shape, faces) in [(Shape::A, 9), (Shape::U, 12)] {
+        for r in [9.999_99, 9.999_995] {
+            for s in [Section::Circle, G2] {
+                let got =
+                    round(shape, r, s).unwrap_or_else(|e| panic!("{shape:?} {r} {s:?}: {e:?}"));
+                assert_eq!(got.done.body.faces().count(), faces, "{shape:?} {r} {s:?}");
+                let v = sound_volume(&got);
+                // the mass's relative accuracy, and each consumed strip's region (one per
+                // pillar): at most its width square over its length, as the rounds leave the
+                // plane by w^2 / 2r there
+                let want = shape.want(r);
+                let w = 2.0 * (10.0 - r);
+                let strips = match shape {
+                    Shape::U => 2.0,
+                    Shape::A => 1.0,
+                };
+                let tol = 1e-12 * want + strips * T * w * w;
+                assert!((v - want).abs() < tol, "{shape:?} {r} {s:?}: {v} vs {want}");
+            }
+        }
+    }
 }

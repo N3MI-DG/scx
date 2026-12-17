@@ -136826,3 +136826,44 @@ unchanged. Test: scx-offset `offset_split_sides` (volumes, face counts, Full che
   noise of the plane's box judging). solidcore bugs: none (scx-only bound).
 - Not in this row: the reviewer's second BF3 point (Prove runs with internal sampling take the
   seamed `NoCrossing` route in `plan.rs` without a caller-mode guard) is left for its own row.
+## PR90 as reviewed (12-17, area-pr90-land-1): outside PR #90 by @jyviko, a connector's cut of one drawn segment
+
+The PR made `tangent::smooth_joints` leave a joint alone where a connector cut one drawn segment (`RunSection::cuts`, `Run::cut`), so that two squares drawn each side apart with a connector inside a side build flat walls, and the egg-to-square loft with its square drawn apart builds as with its joins left out. Landed: the PR's test `loft_connectors::a_connector_inside_a_side_drawn_apart_keeps_the_walls_flat` (its commit by @jyviko). Not landed: the change to the joints.
+
+- On current main the PR's test already passes: the flat route (`flat::flat`, CO33) reads the walls from the sections' corners, whatever the runs' parameters are. The egg-to-square loft already builds one volume drawn apart and with its joins left out (10392.970083981112 both).
+- The change removes the tangency across a connector's cut. The walls either side of the connector edge are two faces; each section is smooth there, so they meet tangent only if every section's speed ratio at the cut is brought to one (the matching). Without it: the egg-to-square loft creases by up to 0.059 degrees along the connector edge (volume 10393.134898, +1.6e-5); two squares drawn apart with the top one turned 0.5 rad (skew sides), connector at 0.3 / 0.6 of a side, crease by up to 12.0 degrees (volume 248663.385 against 248252.449). Main: rounding only (below 2e-13 degrees) in both.
+- Pin (8bab5bcad1): `loft_runs` with tangent joints on matches the same joint (the run before the cut rises to degree 2), as main does, on both the aligned and the turned squares.
+- New guard test (ours): `loft_runs::walls_either_side_of_a_connector_inside_skew_sides_meet_tangent`.
+- CodeRabbit's finding (the joint at a cut becomes `Free`, leaving the seam unconstrained) is the same defect seen from the code.
+- Seen, not changed: with no joins given at all, the turned squares crease 12.0 degrees at the connector (volume 248663.385); with joins given they are tangent. Two behaviours for one drawing, depending on whether the app says which segments are one curve.
+- Cost: tests only, no code change. retries: none. slow-downs: none. sampled: none. pin-shape: none. splits: none added. solidcore bugs: none.
+## PF4578 as built (2026-12-17, area-draft-shell-1): a shelled block's sides drafted past its inner walls
+- Case: the pin's #32349 test `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down`, ported as
+  `scx-offset draft_shelled_walls`: a 60 x 40 x 25 block (scales 0.01, 1, 1000; at the origin and at
+  (100000, -200000, 50000)) shelled to walls 3 with its top open, the four sides drafted about the bottom so they reach
+  `w` short of the inner walls at the top (`w` 0, -0.0001, -0.01, -3). Main refused all twenty (`w` 0: BreaksThrough;
+  past: `NoUvBox` on the closed-off top). The pin builds all twenty (probed at 8bab5bcad1: 10 faces, 20 edges, 12
+  vertices, the closed form to 1e-9, 1e-8 moved far); scx now builds all twenty to the same bounds, 10 faces, Solid.
+- Pin route: `OffsetFacesExecutive::move_draft_onto` drafts; where that refuses and `closed_pockets` finds a plain
+  pocket opening on a plane face beside a drafted face (`pocket_from`, `is_wall`, `clear_above`), it drafts again with
+  the pocket filled (`defeature_and_rebuild` ExtendSurface), then cuts the floor loop's prism (`prism`) back out
+  (`draft_without_pockets`, `fill_draft_cut`); a failure keeps the first refusal.
+- scx: `scx_offset::pockets` (the pin's functions, one each) and `draft::pocketed` around `drafted`: the fill is
+  `scx_local::passes::deleted` (delete_once, the pin's ExtendSurface rebuild), the prism the floor's edge curves read
+  by `scx_planar::regions_in_frame` and extruded by `scx_make::extrude_joined`, the cut `scx_boolean::boolean`.
+- Cost (instructions:u, op only, one core; scx test build opt with debug assertions off, pin probe release; scale 1 at
+  the origin): `w` 0 scx 14.5M (first try refused + pocket route) vs pin 1168M; `w` -3 scx 9.3M vs pin 613M; `w` 0.5
+  (built by the plain draft, no pocket route) scx 2.1M vs pin 547M. Main refused `w` 0 and -3; its refusal cost was not
+  measured.
+- tests: `a_shelled_blocks_sides_drafted_past_its_walls_cut_them_down` (the pin's 20 rows, closed-form volume, Solid,
+  10 faces, owes PinRetry); `a_shelled_blocks_sides_drafted_short_of_its_walls_keep_their_tops` (`w` 0.5: the plain
+  draft, 11 faces, no retry, the pin's 13566.333333333).
+- sampled: none. retries: `scx-offset/src/draft.rs` `pocketed`: the pin's own retry (`move_draft_onto`, #32349), the
+  draft made again with the pockets filled after the first draft refuses (any error but Stopped), owing
+  `Owed::PinRetry`; RD row to be assigned. slow-downs: every draft with a drafted face beside a plane face now walks
+  that face's neighbours for plain pockets (`closed_pockets`: topology and face boxes, no geometry), not measured on main;
+  a refused draft with a pocket pays the pocket route after its refusal. pin-shape: the pin's retry kept (the alternative,
+  choosing the pocket route up front from whether a drafted surface reaches the pocket's mouth, would skip the failing
+  first draft); the pin's two volume checks of the cut are not ported (ops do not check their own results); cylinder
+  walls only as analytic cylinders (the pin's `holes::cylinder_of` also reads NURBS); the prism's faces carry the
+  Boolean's operand lineage, not the old walls' (as the pin's). forgone: none built. splits: none added.
