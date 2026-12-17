@@ -744,3 +744,25 @@ fn a_drum_screwed_across_a_ring_sector() {
         "volume {v} (pin {pv}), area {a} (pin {pa})"
     );
 }
+
+/// The pin's `a_box_screwed_inside_a_rod` and `a_tunnel_inside_the_stock_is_cut_by_the_whole_swept_volume`
+/// (brep-bench `swept/box-screwed-inside-a-rod`): a unit box at radius 2.5 to 3.5, z 2 to 3,
+/// screwed two turns (pitch 4) wholly inside a rod of radius 5, height 20: a sealed helical
+/// cavity. The rod less the swept volume has the bench's volume, 1522.316218895 (cad-kernel's
+/// and OCCT's agreement, the pin's value), and is a valid solid.
+#[test]
+fn a_box_screwed_wholly_inside_a_rod_leaves_the_benchs_volume() {
+    let body = boxed([2.5, 3.5], [-0.5, 0.5], [2.0, 3.0]);
+    let s = sweep(&body, screw(2.0 * TAU, 4.0)).unwrap();
+    let cavity = boolean_of(&rod(0.0, 5.0, 20.0), &s.body, BooleanOp::Subtract);
+    let (v, want) = (volume(&cavity), 1_522.316_218_895);
+    assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
+    let d = doc();
+    let report = scx_check::check(
+        &cavity,
+        &mut PlainCx::new().cx(&d),
+        scx_check::Scope::Import,
+    )
+    .unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+}

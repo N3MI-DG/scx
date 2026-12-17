@@ -135857,3 +135857,84 @@ the WR-614 strip cube, stay one place). All three operations now give the closed
 - Left for slice 1b: `extend_trim_on_surface`'s `trimmed`, `corner`, `offset_by_pieces` and
   `geodesic_offset_between` on scx's one-face sheet, which needs a curve-curve crossing for two
   curves on one surface (the pin's `intersect_curves` in `first_crossing`): scx has none yet.
+## PF5210 slice 2 as built (2026-12-17, area-cliff-join-2)
+
+The user's elliptic post (semi-axes 24 and 16, its side two arcs split at `(+-24, 0)` where the
+rim meets the gable's ridge) and a round post split alike now build both ridge-end turns.
+
+- Corner (`plan::corner_at`): the smooth edge between the two rounds' side faces (`split_support`)
+  joins the Turn's seams (`Corner::turn_seams`), as the shared support's own seam does (PF4882);
+  the ridge stays the side edge.
+- Plan (`plan::split_turn`): a rail's smooth leave across that split at the turn's vertex, onto
+  the face another chain's asked edge runs along, is cut there: the turn's mitre ends the rail on
+  the split, so nothing rolls on (before: `TraceError::RollOn`, BL47b; with the partition alone a
+  two-arc circle's rail read `NoCrossing`, BL16). A link of the run's own chain (a join) rolls on
+  as before.
+- Mitre (`corner::mitre`, `turn::pair_at` -> `turn::split_pair`, `turn::split_shared`): the two
+  rails on the split's two faces are the turn's shared-support pair, so two nets take
+  `turn::net_mitre` (not the stepped mitre of supports shared by none).
+- Pin route: the pin's supports are its surfaces; `blend_corner::classify` -> `side_edges_tangent`
+  passes the split (tangent along it and at the vertex), the Nx2 turn
+  (`calc_nx2_vert_fillet_x_fillet`) crosses the rails on the split support and the global merge
+  cuts the faces there. The result keeps the split (pin probe, quarter arcs: 11 faces; scx two
+  arcs: 7 faces).
+- Results (Sample; truth = opening integral, `tests/gable_rim_turn.rs` `truth_of`): ellipse
+  r 6.1 / r 3 at 0.3, 0.535, 0.9, 1.5 deg and r 3 at 3 deg build Full clean, within 1e-4 of
+  truth (0.535 r 6.1: 29152.754236 vs truth 29152.754147, pin 29152.75417; r 3: 29849.614892 vs
+  29849.614889, pin 29849.61489). Two-arc circle 0.3-1.5 deg both radii, as the seamed circle.
+  Still refused (`InsertError::Rib`, "a rib at the vertex ends at no rail's end"): ellipse
+  3 deg r 6.1, two-arc circle 3 deg r 6.1 and r 3 (pin builds: 28866.06331, 43218.42086,
+  44010.43980). Follow-up row asked.
+- Tests: `gable_rim_turn.rs` `a_split_post_rim_turns_at_both_ridge_ends`,
+  `a_split_post_rim_round_is_mitred_across_the_split`; the truth generalized to the ellipse
+  (`truth_of`, the circle's at a = b).
+- sampled: no new site (the net mitre's existing Sample two-point trace; Prove stalls, PF5243).
+  retries: none. slow-downs: one face/edge scan per smooth leave at a run's end vertex
+  (`split_turn`); not measured.
+
+## PF5210 slice 2b as built (2026-12-17, area-cliff-join-3)
+
+Slice 2's partition moved every smooth split at a Turn into the turn's seams, so the stepped
+turns of #23831's part (the cove split at the step, rows PF528/PF962/PF1192) went to the net
+mitre and refused (`Corner { kind: Turn }`, 8 `stepped_chamfers` tests, fillets 23831#9).
+
+- Corner (`plan::corner_at`, new `plan::rails_cross_once`): the split joins the turn's seams only
+  where the two rounds' traced rails leave across it, at their runs' ends at the vertex, at one
+  point (on-edge points within the approximation tolerance plus both crossings' gaps). Apart, or
+  a round with no leave across it there, the split stays a side edge (`others`) and the turn is
+  the stepped mitre as before. Decided up front from the geometry, per turn; no route is tried.
+- Pin route: `FilletCorner::adjust_topology_nx2_with` (solidcore-blend fillet_corner/p3.rs): the
+  rails' `RailXEdgeuse` points on the side edge closer than `approx_tol_3d` need no adjustment
+  (the mitre); farther apart the pin splits the vertex (the stepped shape).
+- `turn::split_pair` / `split_shared` read `turn_seams`, so they follow the same decision.
+  `plan::split_turn` (slice 2's cut of the smooth leave across the split) is unchanged: it runs
+  in the chain loop before the other chain is traced; on #23831's part it changes no result.
+- Tests: the 8 `stepped_chamfers` tests back to green; `gable_rim_turn` split-post tests at
+  truth as in slice 2. sampled: none. retries: none. slow-downs: one scan of the planned
+  chains' leaves per smooth split at a Turn; not measured.
+## PF5237 as built (12-17)
+
+- Cause: the D8 notched cases (`sc_d8_drafted`, `g` 5e-6 and 1e-5) refused `Defect(Trace)` on
+  the block's drafted side. The side meets the notched wall at 6.8 degrees. Its section at
+  `z*` passes under each notch side with two points cut obliquely at one parameter: the
+  notch's corner (1.25e-5 off the curve at `f` 0.3) and where the notch's edge leaves the
+  side's top (4.2e-5 off). The cuts were ordered by index, so the pieces on either side ended
+  at different points. One section edge then ran between two vertices its curve does not
+  reach, and the walk reused a half-edge.
+- Pin route: an interval's end joins the closest proto vertex holding it
+  (`ProtoTopologyManager::find_proto_vertex_within`, proto_topology/p1/proto.rs). Ported as one
+  rule in `faceface::sections`: oblique cuts within the reach of each other along the
+  section are one crossing, and the curve ends at the point nearest it (then the lower
+  index). The other point stays a vertex, joined by the edges through it (here the notch
+  edge's stretch lying on the side). Same rule for every section, no new constant.
+- Route evaluation: no scx route existed for two oblique cuts at one place (index order was an
+  artefact), so there was nothing to choose between.
+- Results (own probe, debug build): 130 of the 144 notched cases (3 k x 2 poses x 4 g x 2 f x 3
+  ops) build Full clean at the closed form with no warning, including `g` 5e-6 `f` 0.45,
+  which the pin refuses (docs/12 `notched-drafted-strip-floor-refused`). Still open: the
+  union at `g` 1e-5, 12 cases (`pinch::link` Defect(Build), PF5236), and the cut at k 0.01
+  `g` 1.9e-5 `f` 0.45, 2 poses (`FeatureRemoved{Collapsed}`, 1.2e-9 relative; needs a row).
+- Test: `a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped` is no longer ignored. It
+  skips the open cases named above.
+- sampled: none. retries: none. slow-downs: one pass over each section's oblique cut pairs
+  (a few points); not measured.

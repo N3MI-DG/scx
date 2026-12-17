@@ -917,6 +917,48 @@ fn chained_seams(
     seams
 }
 
+/// Row `PF5210`: whether the smooth leave `l` of `run` at its end's vertex `v` crosses the
+/// split of the support it shares with another asked edge's round there, a link of another
+/// chain (the two turn at `v`; a link of `runs`' own chain joins there and rolls on as
+/// before): `l`'s seam ends at `v` between `run`'s face on the leaving
+/// rail and `l.onto()`, which that edge runs along and `run` does not. The pin's supports are
+/// its surfaces: its turn (`calc_nx2_vert_fillet_x_fillet`) crosses the two rails on the
+/// split support, and its global merge cuts the faces there, so the rail ends at the split
+/// where the turn's mitre takes it, and no piece rolls on past it.
+fn split_turn(
+    body: &Brep,
+    asks: &[BlendAsk],
+    runs: &[Run],
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+) -> bool {
+    let Some(&from) = run.faces().get(l.rail()) else {
+        return false;
+    };
+    let onto = l.onto();
+    let faces = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let on_seam = faces(l.edge());
+    if from == onto
+        || run.faces().contains(&onto)
+        || !(on_seam.contains(&from) && on_seam.contains(&onto))
+        || !body.edge(l.edge()).is_some_and(|x| x.ends().contains(&v))
+    {
+        return false;
+    }
+    asks.iter().flat_map(|a| a.edges.iter()).any(|&e| {
+        let f = faces(e);
+        e != run.edge()
+            && !runs.iter().any(|r| r.edge() == e)
+            && f.contains(&onto)
+            && !f.contains(&from)
+            && body.edge(e).is_some_and(|x| x.ends().contains(&v))
+    })
+}
+
 /// Row `PF2402` (ruled 12-09, option (a)): the smooth leave `l` of run `k` of `t`, whose
 /// piece `piece` was traced on to the run's free end ([`onto_ends`]), as a crossing of a
 /// split of one surface: the face the rail leaves and `l.onto()` hold equal stored surface
@@ -3351,7 +3393,8 @@ fn plan_body(
                         let cut = cut_at_seam(body, &ls, l, tolerance, budget, stop)?
                             || match ev.get(l.end()) {
                                 Some(&v) => {
-                                    capped_at_end(body, t.runs(), run, v, l, budget, stop)?
+                                    split_turn(body, asks, t.runs(), run, l, v)
+                                        || capped_at_end(body, t.runs(), run, v, l, budget, stop)?
                                         || section_end(
                                             body,
                                             run,
@@ -3668,6 +3711,7 @@ fn plan_body(
                         asks,
                         ask_of: &ask_of,
                         earlier,
+                        tolerance: tolerance.mm(),
                     },
                     &mut spans,
                     budget,
@@ -3797,6 +3841,8 @@ struct Ctx<'a> {
     ask_of: &'a BTreeMap<EdgeId, usize>,
     /// The faces an earlier pass of the same blend made ([`plan_after`]).
     earlier: &'a [FaceId],
+    /// The approximation tolerance, mm.
+    tolerance: f64,
 }
 
 fn corner_at(
@@ -3924,9 +3970,26 @@ fn corner_at(
     // a Turn's shared support's own seam (row PF4882): no side edge between its faces, where
     // another side edge stays for the mitre. A seam that is the Turn's only other edge is the
     // crease the mitre runs across (a teardrop prism's tip, where its wall closes on itself).
-    let (turn_seams, others): (Vec<EdgeId>, Vec<EdgeId>) = others
-        .into_iter()
-        .partition(|&o| kind == CornerKind::Turn && shared_seam(body, o, &blended));
+    // So is the smooth edge between the two pieces of that support, one under each round
+    // (row PF5210: a post's side split where its rim meets a gable's ridge), which the pin's
+    // `side_edges_tangent` passes as it passes the seam, where the two rounds' rails cross it
+    // at one point (the pin's `adjust_topology_nx2`: no adjustment, the mitre); where they
+    // cross it apart, or one does not reach it, the split stays a side edge and the turn is
+    // stepped there (rows PF528, PF962, PF1192: the pin splits the vertex).
+    let (mut turn_seams, mut rest) = (Vec::new(), Vec::with_capacity(others.len()));
+    for o in others {
+        if kind == CornerKind::Turn
+            && (shared_seam(body, o, &blended)
+                || (split_support(body, o, &blended)
+                    && rails_cross_once(body, v, o, &blended, ctx)?
+                    && character(body, o, size, budget, stop)? == Character::Smooth))
+        {
+            turn_seams.push(o);
+        } else {
+            rest.push(o);
+        }
+    }
+    let others = rest;
     let (turn_seams, others) = if others.is_empty() {
         (Vec::new(), turn_seams)
     } else {
@@ -4864,6 +4927,68 @@ fn shared_seam(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
             body.edge(e)
                 .is_some_and(|x| x.fins().any(|fin| fin.face == f))
         })
+}
+
+/// Whether `o` stands between two faces each of which one of the two `blended` edges runs
+/// along, the other on the other (row `PF5210`): the two pieces of the support both rounds
+/// share, where it is split.
+fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
+    let faces = |e: EdgeId| -> Option<Vec<FaceId>> {
+        body.edge(e).map(|x| x.fins().map(|f| f.face).collect())
+    };
+    let &[a, b] = blended else {
+        return false;
+    };
+    let (Some(of_o), Some(on_a), Some(on_b)) = (faces(o), faces(a), faces(b)) else {
+        return false;
+    };
+    let [f, g] = of_o[..] else {
+        return false;
+    };
+    f != g && ((on_a.contains(&f) && on_b.contains(&g)) || (on_a.contains(&g) && on_b.contains(&f)))
+}
+
+/// Whether the two rounds of `blended` at `v` cross the split `o` of the support they share
+/// ([`split_support`]) at one point, within the approximation tolerance and the crossings'
+/// bounds (row `PF5210`, the pin's `adjust_topology_nx2`: rails hitting the side edge at one
+/// point need no adjustment, the turn's mitre takes them there; apart, the pin splits the
+/// vertex, a stepped turn). Each round's crossing is its traced rail's leave across `o` at
+/// its run's end at `v`; a round with none there does not cross it.
+fn rails_cross_once(
+    body: &Brep,
+    v: VertexId,
+    o: EdgeId,
+    blended: &[EdgeId],
+    ctx: &Ctx<'_>,
+) -> Result<bool, PlanError> {
+    let &[a, b] = blended else {
+        return Ok(false);
+    };
+    let crossing = |e: EdgeId| -> Result<Option<Leave>, PlanError> {
+        for planned in ctx.chains {
+            let Some(trace) = planned.trace() else {
+                continue;
+            };
+            for (run, ls) in trace.runs().iter().zip(planned.leaves()) {
+                if run.edge() != e {
+                    continue;
+                }
+                let ev = ends(body, e)?;
+                if let Some(l) = ls
+                    .iter()
+                    .find(|l| l.edge() == o && ev.get(l.end()) == Some(&v))
+                {
+                    return Ok(Some(*l));
+                }
+            }
+        }
+        Ok(None)
+    };
+    let (Some(la), Some(lb)) = (crossing(a)?, crossing(b)?) else {
+        return Ok(false);
+    };
+    let apart = (la.on_edge() - lb.on_edge()).length();
+    Ok(apart <= ctx.tolerance + la.gap() + lb.gap())
 }
 
 fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {
