@@ -976,7 +976,7 @@ place leaves that table in the change that does.
 
 - Proof owed: an enclosure of the section's length over a box of feet and spine parameters (the section's arc as a certified integral, or a closed form per surface class), tier L.
 - Pin method: none (no pin twin)
-- Sites: 1: `scx-blend/src/trace.rs (run)`
+- Sites: 1: `scx-blend/src/geom.rs (sampled_net)`
 - Cases: none
 
 ## Deferred proofs and sample sites (research 99, 105)
