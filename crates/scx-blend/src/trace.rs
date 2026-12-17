@@ -9284,8 +9284,23 @@ impl<'a> Tracer<'a> {
         Ok(None)
     }
 
+    /// Whether rail `j` is measured over the face its piece rolled off (row `PF5212`): a
+    /// chamfer held from the edge ([`DefSize::Chords`]) on a roll-on piece, its foot's section
+    /// read across their seam at every station ([`scx_surface::blend::RolledOff::past`]
+    /// `None`).
+    fn led_off(&self, j: usize) -> bool {
+        matches!(self.blend.size(), DefSize::Chords(_))
+            && self
+                .blend
+                .supports()
+                .get(j)
+                .and_then(Support::lead)
+                .is_some_and(|l| l.past.is_none())
+    }
+
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
-    /// faces.
+    /// faces, or until a rail measured over the face it rolled off leaves its face
+    /// ([`Tracer::led_off`]).
     fn march(
         &self,
         k0: &RailKnot,
@@ -9836,6 +9851,13 @@ impl<'a> Tracer<'a> {
                         *x = Some(bracket_i);
                         *o = false;
                     }
+                }
+                // row PF5212: a rail measured over the face it rolled off (a roll-on piece of a
+                // chamfer held from the edge) has no section past its exit: the leg ends there,
+                // as the pin splits its trace at each tangent crossing and retraces the part
+                // past it (`ProcessRollOver`)
+                if here.led_off(j) {
+                    open = [false, false];
                 }
                 leg.spans.push(cut);
                 cur = kout;

@@ -102,28 +102,23 @@ fn f20(b: &Brep) -> Brep {
         .body
 }
 
-/// The pin's F20 (solidcore 1dd23931a8, on this record read from STEP): volume
-/// 106418.001814141, 46 faces, 105 edges and 59 vertices (from 40/92/52: six faces, 13 edges
-/// and seven vertices added). The older pin ba1011fe0d removed 351 mm^3 less (106769.219587612,
-/// three faces): its chamfer was undersized (docs/12 `closed-chamfer-varying-wedge-undersized`).
-const PIN_F20_VOLUME: f64 = 106_418.001_814_141;
-
-/// The independent F20 volume: setbacks along each face and sections in the rim's normal
-/// planes (research 88, "PF4306 + PF4066 as built"), 955.97 removed. The integrator reads the
-/// pin's own body's rails as 968.87 removed against its 976.67, so its model is only good to
-/// about 1%: the bar is 2.5% of the removed volume (the old pin's 625.45 is 35% short).
-const TRUTH_F20_VOLUME: f64 = 106_438.7;
+/// F20's truth under ruling D59 (each foot 5 along its face's section in the rim's normal
+/// plane): 955.912465 removed from 107394.667560208 (`coord/notes/pf5145-truth/hell_truth.py`
+/// at 48/96 stations, which reads 955.9134 at 24/64: good to about 1e-3), the bound below.
+/// The pin (solidcore 1dd23931a8) removes 976.666 (106418.001814141, 46 faces, 105 edges,
+/// 59 vertices): its setbacks law, not D59's; the older ba1011fe0d removed 625.45
+/// (docs/12 `closed-chamfer-varying-wedge-undersized`).
+const TRUTH_F20_VOLUME: f64 = 106_438.755_095;
 
 /// Rows PF4066 and PF4306: the three links of the closed equal chamfer each take their own
 /// wedge, so their setbacks are held stationwise (the pin's #30839, `offsets_vary`). The
 /// link on F6 (edge 125) then rolls off F6 over the smooth seam E12 onto the plane F2 part
 /// way along and back onto F6 before its join at V78: chained roll-on pieces, as the pin's
 /// `ProcessRollOver` splits the fillet at each tangent crossing. The c1 link at V78 joins at
-/// its crossing against the piece back on F6; F6 is split in two. The pin's counts and
-/// volume, Full clean.
+/// its crossing against the piece back on F6; F6 is split in two. The pin's counts, ruling
+/// D59's volume ([`TRUTH_F20_VOLUME`]), Full clean.
 #[test]
-#[ignore = "PF5145: held along the face, support 0 has no section length to its foot at t 19.52 (NoSection)"]
-fn f20_chamfers_the_rim_as_the_pin() {
+fn f20_chamfers_the_rim_with_the_pins_counts_and_the_along_volume() {
     let b = before_f20();
     let (f0, e0, v0) = counts(&b);
     let body = f20(&b);
@@ -131,9 +126,7 @@ fn f20_chamfers_the_rim_as_the_pin() {
     let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.is_clean(), "{found:?}");
     let v = vol(&body);
-    assert!((v - PIN_F20_VOLUME).abs() <= 1e-9 * PIN_F20_VOLUME, "{v}");
-    let removed = vol(&b) - v;
-    assert!((v - TRUTH_F20_VOLUME).abs() <= 0.025 * removed, "{v}");
+    assert!((v - TRUTH_F20_VOLUME).abs() <= 2e-3, "{v}");
 }
 
 /// F21's picks, SolidCraft's saved points.
@@ -198,7 +191,7 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// kind) the marks name. Under `Proofs::Prove` the op still refuses, first at E134's knot
 /// line (`rail_joint`, row PF4461).
 #[test]
-#[ignore = "PF5145: held along the face, support 0 has no section length to its foot at t 19.52 (NoSection)"]
+#[ignore = "PF5212: on ruling D59's F20 the round's rail over E134 is empty at t 13.959 (Rail Order); the counts and removal here are on the pin's F20"]
 fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     let b = f20(&before_f20());
     assert!(f21_under(&b, Proofs::Prove).is_err());
@@ -234,7 +227,7 @@ fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
 /// Row PF4461's target: F21 on the new F20 under `Proofs::Prove`, the pin's counts and the
 /// Sample body's removal. Prove refuses at E134's knot line (`rail_joint`).
 #[test]
-#[ignore = "row PF4461: Prove refuses F21 on the new F20 at E134's knot line"]
+#[ignore = "row PF4461: Prove refuses F21 on the new F20 at E134's knot line; on ruling D59's F20 (PF5212) the rail over E134 is empty at t 13.954 (Rail Order)"]
 fn f21_under_prove_builds_the_sample_body() {
     let b = f20(&before_f20());
     let body = f21_under(&b, Proofs::Prove).unwrap_or_else(|e| panic!("{e} {e:?}"));
@@ -252,9 +245,8 @@ fn f21_under_prove_builds_the_sample_body() {
 /// central difference across that knot, no span across it met the tolerance, and the
 /// march crept to a stall (`trace_stalled` at t 29.6411343) where Prove builds. The sampled
 /// knot now reads its own piece and the sampled march ends a span at such a knot, so Sample
-/// builds Prove's body: the pin's counts and volume, Full clean.
+/// builds Prove's body: the pin's counts, ruling D59's volume, Full clean.
 #[test]
-#[ignore = "PF5145: held along the face, support 0 has no section length to its foot at t 19.52 (NoSection)"]
 fn f20_under_sample_chamfers_the_rim_as_prove() {
     let b = before_f20();
     let (f0, e0, v0) = counts(&b);
@@ -277,14 +269,6 @@ fn f20_under_sample_chamfers_the_rim_as_prove() {
         let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
         assert_eq!(counts(&body), (f0 + 6, e0 + 13, v0 + 7), "{proofs:?}");
         assert!(found.is_clean(), "{proofs:?}: {found:?}");
-        assert!(
-            (v - PIN_F20_VOLUME).abs() <= 1e-9 * PIN_F20_VOLUME,
-            "{proofs:?}: {v}"
-        );
-        let removed = vol(&b) - v;
-        assert!(
-            (v - TRUTH_F20_VOLUME).abs() <= 0.025 * removed,
-            "{proofs:?}: {v}"
-        );
+        assert!((v - TRUTH_F20_VOLUME).abs() <= 2e-3, "{proofs:?}: {v}");
     }
 }
