@@ -615,11 +615,11 @@ impl Brep {
         // raise of the construction's (`LooseEdge`, row PF5119)
         let made = |e: EdgeId| {
             owes_none(e)
-                && self
-                    .t
-                    .edges
-                    .get(e)
-                    .is_some_and(|g| !g.accuracy.as_ref().is_some_and(|r| matches!(r.basis, Basis::Stated)))
+                && self.t.edges.get(e).is_some_and(|g| {
+                    !g.accuracy
+                        .as_ref()
+                        .is_some_and(|r| matches!(r.basis, Basis::Stated))
+                })
         };
         let edge = match note {
             Basis::Decided { .. } => edges

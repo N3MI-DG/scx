@@ -343,7 +343,12 @@ fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
         let e = draft.edge(id)?;
         let r = e.accuracy().map(|r| r.basis);
         let stated = matches!(r, Some(Basis::Stated));
-        Some((id, r.and_then(|b| b.owes()), r.and_then(|b| b.decided()), stated))
+        Some((
+            id,
+            r.and_then(|b| b.owes()),
+            r.and_then(|b| b.decided()),
+            stated,
+        ))
     };
     let near: Vec<_> = edges.iter().copied().filter_map(of).collect();
     if near
