@@ -20,7 +20,9 @@ use scx_nurbs::Approach;
 use scx_surface::{Generator, Procedural, Surface};
 
 use super::Intersection;
-use super::screw::{Asked, MIN_SINE, On, Root, clear_of, crossings, helices, straight_spans};
+use super::screw::{
+    Asked, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings, straight_spans,
+};
 
 /// Samples per knot span of the profile inside the window.
 const SAMPLES: usize = 16;
@@ -34,7 +36,7 @@ const MAX_ROOTS: usize = 8;
 /// The net of the wall `wall` over `we` cut by the cylinder `c` over `ce`, within `tol` mm,
 /// each curve the net's row ([`On::Net`]) along `n_first x n_second` (the wall first when
 /// `wall_first`), as [`super::screw::screw_cylinder`] answers, with a profile of straight
-/// spans read in closed form and any other by [`sampled_roots`]. `None` for the general way.
+/// spans or a rational quadratic one read in closed form and any other by [`sampled_roots`]. `None` for the general way.
 ///
 /// # Errors
 ///
@@ -61,6 +63,8 @@ pub(super) fn screw_cylinder(
                 (!roots.is_empty() || clear_of(&spans, at.o, at.k, at.radius, at.window, at.clear))
                     .then_some(roots)
             }
+            // A rational quadratic profile: the closed form in every mode (row PF5320).
+            None if at.quadratic.is_some() => quadratic_crossings(at, tol),
             None => sampled_roots(licence, g, at, tol),
         },
     );

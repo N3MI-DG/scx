@@ -1627,6 +1627,13 @@ impl Sweep {
         self.profile.generator()
     }
 
+    /// The generator over its range as a NURBS curve, exactly, as
+    /// [`Revolution::generator_nurbs`] gives it.
+    #[must_use]
+    pub fn generator_nurbs(&self) -> Option<NurbsCurve<3>> {
+        self.profile.nurbs()
+    }
+
     /// A path sweep placed by a map ([`Procedural::transformed`]): the same sweep with no
     /// placement, and the placement (the identity for one never moved). `None` for a screw
     /// sweep. The records of a moved or patterned path sweep hold the two, and
