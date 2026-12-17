@@ -73,6 +73,7 @@ mod thick_section;
 mod thicken;
 mod thin;
 mod thread_separator;
+pub mod under;
 mod unsplit;
 
 pub use draft::draft_faces;
@@ -90,3 +91,4 @@ pub use sheets::{
 pub use shell::{Shelled, offset_sheet, shell};
 pub use surface::{Route, SurfaceOffset, offset_surface};
 pub use thicken::{Thicken, Thickened, thicken};
+pub use under::{NoCroppedSlab, SlabUnderError, slab_under};
