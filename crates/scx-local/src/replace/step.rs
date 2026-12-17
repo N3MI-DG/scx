@@ -28,11 +28,16 @@
 //!   front. The fourth edge now ends at whichever corner is nearer its far end, and the new
 //!   edge up the end runs from there to the other corner, against the side piece that
 //!   reaches it. A fourth edge whose far end lies between the corners is not this case.
-//!   One side piece may instead be a round (a cylinder) tangent to the other, a plane,
-//!   along the fourth edge, both moved and still tangent along the wall's line with the
-//!   plane (a shell open at a face whose round runs into a rounded corner: the top front
-//!   round of a plate meets the front right round there, PF3062); the fourth edge, the
-//!   round's tangent ruling, is that line after as before.
+//!   One side piece may lie in the wall's plane instead (a split block whose sides are
+//!   stepped out one after the other: the ledge the first step left meets the next side's
+//!   split edge at its corner, row PF5333); the corners are then on the other piece's line
+//!   with the wall, the fourth edge's, and the edge up the end runs between two pieces of one
+//!   plane, the ledge and the wall, as the pin closes the ledge's loop gap with a segment
+//!   there (`step_gaps::close_loop_gap`). Or one side piece may be a round (a cylinder)
+//!   tangent to the other, a plane, along the fourth edge, both moved and still tangent
+//!   along the wall's line with the plane (a shell open at a face whose round runs into a
+//!   rounded corner: the top front round of a plate meets the front right round there,
+//!   PF3062); the fourth edge, the round's tangent ruling, is that line after as before.
 //!
 //! - Or an end is a mitre: two steps from one face meet there (a plane under rounds moved in,
 //!   the rounds mitred at the corner, a shell open at its bottom beside the rounds). The end
@@ -2369,14 +2374,22 @@ impl Work<'_, '_> {
         let line = match (plane(sa), plane(sb), sa, sb) {
             // The side pieces are one plane over the fourth edge, and the wall meets it along
             // that edge's line.
+            (Some(a), Some(b), _, _) if self.one_plane(a, b, run) => match wall {
+                Wall::Plane(w) => self.planes_line(a, w, at),
+                Wall::Band(axis, r) => self.wall_ruling(axis, r, a, planes, old),
+                Wall::Slid(axis) => self.slid_ruling(axis, a, planes, old),
+            },
+            // Or one side piece lies in a plane wall's plane over the fourth edge (the ledge
+            // an earlier step left beside the split, row PF5333): the wall meets the other
+            // piece along the fourth edge's line, which the corners are taken on.
             (Some(a), Some(b), _, _) => {
-                if !self.one_plane(a, b, run) {
+                let Wall::Plane(w) = wall else {
                     return Ok(None);
-                }
-                match wall {
-                    Wall::Plane(w) => self.planes_line(a, w, at),
-                    Wall::Band(axis, r) => self.wall_ruling(axis, r, a, planes, old),
-                    Wall::Slid(axis) => self.slid_ruling(axis, a, planes, old),
+                };
+                match (self.one_plane(a, w, run), self.one_plane(b, w, run)) {
+                    (true, false) => self.planes_line(b, w, at),
+                    (false, true) => self.planes_line(a, w, at),
+                    _ => return Ok(None),
                 }
             }
             // Or a plane and a cylinder tangent to it along the fourth edge (a round between
