@@ -844,7 +844,11 @@ impl Build<'_> {
                     // it, recording the members' spread, as a vertex made at a merged point
                     // records its gap. Each joined vertex stood within its own accuracy of
                     // its place, so the record also bounds each one's accuracy plus its
-                    // move (PF3617). Every other anchored point is at its vertex.
+                    // move (PF3617). Every other anchored point is at its vertex, which
+                    // still records the accuracy of each `b` vertex joined to it where that
+                    // is past its own coincidence (PF5141: a column's rim vertex recording `1.84e-5` met
+                    // exactly by a revolved tool's pole vertex: the edges kept from `b`
+                    // ending there carry that accuracy, loose at an exact vertex).
                     let accuracy =
                         |r: &VertexRecord| r.accuracy.as_ref().map_or(0.0, |a| a.acc.length().mm());
                     let joined_b = on_b.iter().filter_map(|on| match *on {
@@ -855,12 +859,20 @@ impl Build<'_> {
                         .map(|v| accuracy(v.record()) + v.record().point.distance(p.at))
                         .fold(0.0, f64::max);
                     if let Some(rec) = self.draft.vertex_mut(va)
-                        && rec.point != p.at
+                        && (rec.point != p.at
+                            || b_bound
+                                > self.ops.coincidence(
+                                    crate::geom::recorded(rec.accuracy.as_deref()),
+                                    None,
+                                ))
                     {
-                        let bound = p
-                            .gap
-                            .max(accuracy(rec) + rec.point.distance(p.at))
-                            .max(b_bound);
+                        let bound = if rec.point == p.at {
+                            b_bound
+                        } else {
+                            p.gap
+                                .max(accuracy(rec) + rec.point.distance(p.at))
+                                .max(b_bound)
+                        };
                         rec.point = p.at;
                         let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
                         // A NaN gap is recorded (refused), never left exact (PF1570).

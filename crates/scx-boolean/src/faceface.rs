@@ -4877,6 +4877,10 @@ fn stage(
     // answer does not hang on the pairs' order. Only such welds pay the second pass.
     let mut besides: Vec<crate::weld::Beside> = Vec::new();
     let mut besided = false;
+    // PF5141: the first pass's spreads, read again after a seeded pass.
+    let mut carried: Vec<Spreading> = Vec::new();
+    // Whether this pass is seeded (all its seeds may be points the spreads hold).
+    let mut seeded = false;
     let (mut out, added, spreads, moved) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
         let mut moved = Vec::new();
@@ -4904,6 +4908,7 @@ fn stage(
             besided = true;
             hold_on_beside_edges(ops, &mut found.points, &out.welds);
             seeds.clear();
+            seeded = false;
             continue;
         }
         if let Some(first) = joins.first() {
@@ -4916,6 +4921,7 @@ fn stage(
             pole_joined = pole_join::apply(&mut found.points, &joins)?;
             joined = true;
             seeds.clear();
+            seeded = false;
             continue;
         }
         let Some(first) = made.first() else {
@@ -4923,26 +4929,79 @@ fn stage(
         };
         // A seeded pass cuts every open end the first pass saw at its seed: one that makes
         // another point found an end the first did not, which no order explains.
-        if !seeds.is_empty() {
+        if seeded {
             return Err(BooleanError::Defect(BooleanDefect::LooseSection {
                 faces: first.faces,
             }));
         }
-        seeds.extend(made);
+        // PF5141: a tangent point a proved dip spreads to a piece's open end (`spread_end`)
+        // stands for that end's place, and so for a point made at another piece's open end
+        // within its spread: the section's two pieces either side of a dip under the rounding
+        // end there (a column's front rim tangent to a wall, its section with the wall split
+        // at the rim's extreme: one piece spread `1.84e-5` to the tangent point, the other,
+        // with no point at either end, ending at points of its own `1.84e-5` the other way).
+        // Kept apart, the rim's piece between the two is an edge inside its own end's
+        // record (VerticesWithinCoincidence at the next boolean). The seeded pass reads the
+        // point with its spread, as the vertex made there records it, and the point made
+        // within it is the point: one place.
+        // Only points that hold such a seed read their spread early; a seed at the spread
+        // piece's own end is that end's place, which another piece ends at too (PF3383's lens
+        // rim), and is kept.
+        let zone = ops.a.resolution().zone().mm();
+        let holder = |p: &Point| {
+            spreads.iter().find_map(|&(i, by, _, end)| {
+                let q = found.points.get(i)?;
+                (end.is_some_and(|e| e.distance(p.at) > zone)
+                    && exact_touch(ops, q)
+                    && q.at.distance(p.at) <= zone + q.gap.max(by))
+                .then_some((i, by))
+            })
+        };
+        let mut kept = Vec::with_capacity(made.len());
+        let mut raise = Vec::new();
+        for end in made {
+            match holder(&end.point) {
+                Some(h) => raise.push(h),
+                None => kept.push(end),
+            }
+        }
+        for &(i, by) in &raise {
+            if let Some(q) = found.points.get_mut(i) {
+                q.gap = q.gap.max(by);
+            }
+        }
+        seeds.extend(kept);
+        // The seeded pass reads those ends as the point, recording no spread: the lens each
+        // stood for is still removed there (`DipLens` below).
+        carried.extend(
+            spreads
+                .into_iter()
+                .filter(|s| raise.iter().any(|&(i, _)| i == s.0)),
+        );
+        seeded = true;
     };
+    let mut spreads = spreads;
+    for s in carried {
+        if !spreads
+            .iter()
+            .any(|&(i, _, gone, _)| i == s.0 && gone == s.2)
+        {
+            spreads.push(s);
+        }
+    }
     crate::weld::apart(&out.welds, ops.a.resolution().zone().mm())?;
     found.points.extend(added);
     move_to_ends(&mut found.points, &moved)?;
     // A tangent point a proved dip ends a piece at records the spread to the piece's end
     // (`spread_end`), as the vertex made there records its gap.
-    for &(i, by, _) in &spreads {
+    for &(i, by, _, _) in &spreads {
         if let Some(q) = found.points.get_mut(i) {
             q.gap = q.gap.max(by);
         }
     }
     // PF3435: each lens under the resolution a tangent point stands for, once per point and
     // pair, at the point with its final gap.
-    for (i, _, gone) in spreads {
+    for (i, _, gone, _) in spreads {
         let (Some(faces), Some(q)) = (gone, found.points.get(i)) else {
             continue;
         };
@@ -5645,6 +5704,39 @@ fn edge_dips(
         }
     }
     Ok(dips)
+}
+
+/// PF5141: whether the tangent point `q` is a circle's touch its plane supports on the other
+/// side's face ([`supported_dip`] within the operands' own accuracies, PF4072's reading): the
+/// touch is exact, so a section's ends within its spread are the touch's rounding.
+fn exact_touch(ops: Operands<'_>, q: &Point) -> bool {
+    let capture = ops.capture();
+    Side::BOTH.into_iter().any(|side| {
+        let (mine, theirs) = match side {
+            Side::A => (&q.on[0], &q.on[1]),
+            Side::B => (&q.on[1], &q.on[0]),
+        };
+        let [On::Face { face, .. }] = mine.as_slice() else {
+            return false;
+        };
+        let Some(fc) = ops.of(side).face(*face) else {
+            return false;
+        };
+        theirs.iter().any(|o| {
+            let On::Edge { edge, .. } = *o else {
+                return false;
+            };
+            let Some(ed) = ops.of(side.other()).edge(edge) else {
+                return false;
+            };
+            let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
+                return false;
+            };
+            supported_dip(fc, e, q.at, capture).is_some_and(|b| {
+                b <= crate::points::own_accuracies(ops, side.other(), ed, None, fc, q.at, capture)
+            })
+        })
+    })
 }
 
 /// PF4072: how far, at most, the circle `e` reaches into the solid of `face` (a cylinder or a
@@ -8296,7 +8388,11 @@ fn sections(
                         *r = Some((i, by));
                     }
                 }
-                spreads.extend(read.into_iter().flatten().map(|(i, by)| (i, by, None)));
+                spreads.extend(
+                    read.into_iter()
+                        .flatten()
+                        .map(|(i, by)| (i, by, None, None)),
+                );
                 // A piece from that vertex back to it is the sliver the touch's record
                 // removes, dropped only where it lies wholly within the spread just recorded
                 // (or the point's gap, where wider): a longer one is kept (aj-review-1 F2).
@@ -8346,16 +8442,17 @@ fn sections(
                         Some(Spread {
                             point,
                             by,
+                            end,
                             proved: true,
                             rim,
                             depth,
                         }) => match (ends, (depth == Some(Dip::Under)).then_some(faces)) {
                             ([Some(i), None], gone) if i != point => {
-                                spreads.push((point, by, gone));
+                                spreads.push((point, by, gone, Some(end)));
                                 Some([i, point])
                             }
                             ([None, Some(j)], gone) if j != point => {
-                                spreads.push((point, by, gone));
+                                spreads.push((point, by, gone, Some(end)));
                                 Some([point, j])
                             }
                             // The piece runs from the tangent point itself into the proved
@@ -8376,7 +8473,7 @@ fn sections(
                                 if i == point
                                     && (rim || matches!(depth, Some(Dip::Exact | Dip::Under))) =>
                             {
-                                spreads.push((point, by, gone));
+                                spreads.push((point, by, gone, Some(end)));
                                 continue;
                             }
                             _ => {
@@ -9085,7 +9182,8 @@ pub(crate) struct DipLens {
 
 /// A tangent merged point that records a spread to a piece's end it stands for, by how far,
 /// and the pair's faces where that collapses a lens under the resolution ([`Dip::Under`]).
-type Spreading = (usize, f64, Option<[FaceId; 2]>);
+/// The piece's open end the spread reaches, where read by [`spread_end`] (PF5141).
+type Spreading = (usize, f64, Option<[FaceId; 2]>, Option<Point3>);
 
 /// A merged point a section's open end stands for ([`missed_end`]): the point moves to the
 /// end, `to`, as the pin's vertex is the section's end there (PF3942).
@@ -9121,6 +9219,8 @@ struct Spread {
     point: usize,
     /// The distance from the point to the piece's open end.
     by: f64,
+    /// The piece's open end.
+    end: Point3,
     /// Whether the edge's whole stretch from the point to the foot of the open end is proved
     /// within the coincidence (and the point's gap) of the other side's surface: the dip is
     /// then a touch (the depth rule), and the point stands for it.
@@ -9450,6 +9550,7 @@ fn spread_end(
                 return Ok(Some(Spread {
                     point: i,
                     by: off,
+                    end: p,
                     proved,
                     rim,
                     depth,
@@ -9900,7 +10001,7 @@ fn hook_cut(
                 faces,
             }));
         }
-        spreads.push((i, by, None));
+        spreads.push((i, by, None, None));
         kept = match if end == 0 {
             Extent1d::new(cut, kept.max())
         } else {
@@ -10024,7 +10125,7 @@ fn turn_cut(
             continue;
         };
         let zone = ops.a.resolution().zone().mm();
-        spreads.push((i, by, (by > zone).then_some(faces)));
+        spreads.push((i, by, (by > zone).then_some(faces), None));
         kept = k;
     }
     Ok(kept)
