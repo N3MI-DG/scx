@@ -81,8 +81,8 @@ fn sine(a: Vec3, b: Vec3) -> f64 {
     a.cross(b).length()
 }
 
-/// The faces across each edge of face `f` (not `f` itself), each edge once, with whether the
-/// edge has `f` alone (a cylinder wall's own seam).
+/// The faces across each edge of face `f` (not `f` itself), each edge once: none for an edge
+/// `f` has alone (a cylinder wall's own seam).
 fn across(body: &Brep, f: FaceId) -> Vec<Vec<FaceId>> {
     let Some(face) = body.face(f) else {
         return Vec::new();
