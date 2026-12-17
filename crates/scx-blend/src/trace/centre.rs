@@ -232,6 +232,28 @@ pub(super) fn crossing_ball(
     stop: &Stop,
 ) -> Result<Option<(f64, Point3)>, TraceError> {
     let joined = |e: Option<&TraceEnd>| matches!(e, Some(TraceEnd::Join { .. }));
+    // row PF5195: a run that ends at a seam ball (row PF2076) has its rail's crossing of the
+    // seam there proved with the ball ([`super::SeamCross`]): where the face across is the one
+    // `next` runs on, that ball is the crossing's (`still_ball`'s hollow front at 1.999: the
+    // front round's rail reaches the top face at the seam ball, the arc's round runs on it)
+    if let Some(x) = run.seam_cross(i) {
+        let reaches = next.ends().iter().all(|e| joined(e.get(j)));
+        let Some(t) = run.rails().get(x.rail).and_then(|r| r.get(i)).copied() else {
+            return Ok(None);
+        };
+        if !reaches || !next.faces().contains(&x.onto) {
+            return Ok(None);
+        }
+        let blend = run.blend();
+        budget.charge(1)?;
+        return blend
+            .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
+            .map(|st| Some((t, st.centre())))
+            .map_err(|cause| TraceError::Station {
+                edge: run.edge(),
+                cause,
+            });
+    }
     let ends = run.ends().map(|e| e.get(i).copied());
     let (k, bracket) = match ends {
         [Some(TraceEnd::Boundary { bracket }), b] if joined(b.as_ref()) => (0, bracket),
