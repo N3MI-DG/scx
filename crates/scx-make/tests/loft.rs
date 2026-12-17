@@ -23,7 +23,7 @@ use scx_brep::{Brep, Document};
 use scx_make::MakeError;
 use scx_make::loft::{
     Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, MAX_WIRES, RailNode, Section, Wire,
-    WireAt, loft, loft_guided,
+    WireAt, loft, loft_guided, loft_piecewise,
 };
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -1049,11 +1049,17 @@ fn a_plane_through_a_lofts_nurbs_wall_cuts_its_circle() {
 /// up), a flat slot (arc centres at y = -50 and 50, width 70) and a small upright ellipse (10
 /// across, 30 up), each ellipse as four conic quarters. The pin's net turned back on itself
 /// along the sections and SMLib refused it (`Bad NonMonotonic CPts`); here, as in the pin, the
-/// net is refined across the sections and the walls are cut where the skin creases: a valid
-/// closed solid of the pin's 8 faces, 18 edges and 12 vertices, its volume between the frusta
-/// of the sections' areas' bounds.
-#[test]
-fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
+/// net is refined across the sections. The sections' segments are each drawn on their own (no
+/// joins given, so all `false`, PF5353): the slot's arcs and lines meet tangent and the
+/// ellipses' quarters too, so the joints are made tangent across the sections and the skin does
+/// not crease there: a valid closed solid of 6 faces, 12 edges and 8 vertices, as the pin's app
+/// builds it (`loft_with_rails_joined`, joins all `false`, 8bab5bcad1), its volume between the
+/// frusta of the sections' areas' bounds (2,122,842.24; the pin's app's 2,114,158.19 differs by
+/// 0.4%, a gap of the runs' route of its own). The pin's piece-by-piece loft (no joins) creases
+/// there and cuts the walls over the slot's half circles at their middles: 8 faces, 18 edges,
+/// 12 vertices, 2,119,419.21.
+/// #24630's sections: a circle, upright ellipses, a flat slot and a small ellipse.
+fn circle_ellipses_slot() -> [Section; 4] {
     let v = Point2::new;
     let plane = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
     let ellipse = |up: f64, across: f64| {
@@ -1082,24 +1088,24 @@ fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
             Sense::Forward,
         ),
     ];
-    let sections = [
+    [
         Section::new(plane(0.0), circle(40.0)),
         Section::new(plane(100.0), ellipse(80.0, 25.0)),
         Section::new(plane(200.0), slot),
         Section::new(plane(300.0), ellipse(30.0, 10.0)),
-    ];
-    let m = made(&sections, &Loft::new());
-    assert_valid(&m.body);
+    ]
+}
+
+/// A valid closed solid whose volume lies between the frusta of
+/// [`circle_ellipses_slot`]'s areas' bounds.
+fn assert_circle_ellipses_slot_body(body: &Brep) {
+    assert_valid(body);
     let d = Document::default();
-    let report = scx_check::check(
-        &m.body,
-        &mut PlainCx::new().cx(&d),
-        scx_check::Scope::Import,
-    )
-    .unwrap();
+    let report =
+        scx_check::check(body, &mut PlainCx::new().cx(&d), scx_check::Scope::Import).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(report.class, scx_check::Class::Solid);
-    let got = measure(&m.body).volume;
+    let got = measure(body).volume;
     // each section's area: pi 40^2, pi 25 80, 100 70 + pi 35^2, pi 10 30; the skin lies
     // between the least and the greatest over the 300 long span
     let areas = [PI * 1600.0, PI * 2000.0, 7000.0 + PI * 1225.0, PI * 300.0];
@@ -1107,8 +1113,36 @@ fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
         .iter()
         .fold((f64::MAX, 0.0_f64), |(l, h), &a| (l.min(a), h.max(a)));
     assert!(got > 300.0 * lo && got < 300.0 * hi, "volume {got}");
-    // the pin's counts: the walls over the slot's half circles are cut at their middles, where
-    // the skin creases (the slot's conic joint against the ellipses' smooth quarters)
+}
+
+#[test]
+fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
+    let m = made(&circle_ellipses_slot(), &Loft::new());
+    assert_circle_ellipses_slot_body(&m.body);
+    assert_eq!(
+        [
+            m.body.faces().len(),
+            m.body.edges().len(),
+            m.body.vertices().len()
+        ],
+        [6, 12, 8]
+    );
+    assert_eq!(m.faces.walls.len(), 4);
+    assert!(m.faces.sources.iter().all(|s| s.len() == 4));
+}
+
+/// #24630 by solidcore's piece-by-piece skin ([`loft_piecewise`], the pin's
+/// `smlib_sweeps::loft`): each piece skinned at its own parameter, so the skin creases where
+/// the slot's conic joints meet the ellipses' smooth quarters and the walls over the slot's
+/// half circles are cut at their middles: the pin's 8 faces, 18 edges and 12 vertices.
+#[test]
+fn a_piecewise_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_creases() {
+    let m = loft_piecewise(
+        &circle_ellipses_slot(),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    assert_circle_ellipses_slot_body(&m.body);
     assert_eq!(
         [
             m.body.faces().len(),

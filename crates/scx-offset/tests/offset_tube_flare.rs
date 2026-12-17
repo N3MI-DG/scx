@@ -29,7 +29,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section};
+use scx_make::loft::Section;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -111,12 +111,19 @@ fn rounded([x0, x1, z0, z1]: [f64; 4]) -> Vec<Segment> {
 const TUBE: [f64; 4] = [0.0, 100.0, 0.0, 100.0];
 const FLARE: [f64; 4] = [-28.0, 100.0, 0.0, 128.0];
 
+/// The rounded tube's section lofted to the flare's piece by piece ([`loft_piecewise`], the pin
+/// kernel's own `loft`, on which #21215 and these tests' figures were made): each segment
+/// skinned at its own parameter, the rounds' joints creasing. The extension and crossings
+/// below are this body's. The ordinary loft (joins all `false`, walls tangent at the joints)
+/// of the same sections is another body; its shells are PF5396's.
+///
+/// [`loft_piecewise`]: scx_make::loft::loft_piecewise
 fn flare() -> Brep {
     let sections = [
         Section::new(at_y(-80.0), rounded(TUBE)),
         Section::new(at_y(-150.0), rounded(FLARE)),
     ];
-    with_cx(|cx| scx_make::loft::loft(&sections, &Loft::new(), cx))
+    with_cx(|cx| scx_make::loft::loft_piecewise(&sections, cx))
         .unwrap()
         .body
 }

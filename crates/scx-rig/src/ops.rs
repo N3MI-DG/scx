@@ -1094,7 +1094,8 @@ fn shell(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land>
 
 /// `loft` (sections, degree, cap), the pin's two routes (its skin primitive's
 /// `has_nonplanar_wire`): with every section a closed loop in a plane and capped,
-/// `scx_make::loft::loft` through them, free at both ends, its skin of degree one less than
+/// `scx_make::loft::loft_piecewise` through them (the pin's skin of each piece on its own
+/// parameter, PF5353), free at both ends, its skin of degree one less than
 /// the sections' count, at most cubic (a traced degree other than that is not mapped yet);
 /// with a section in no plane, the sections given curve by curve,
 /// `scx_make::loft::loft_capped` at the traced degree (its end sections must lie in planes,
@@ -1162,7 +1163,7 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         _ => None,
     };
     if let Some(out) = planar {
-        return made(scx_make::loft::loft(&out, &scx_make::loft::Loft::new(), cx));
+        return made(scx_make::loft::loft_piecewise(&out, cx));
     }
     let loops = looped?;
     if !one_loop {

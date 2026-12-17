@@ -96,6 +96,7 @@ pub fn loft_end_frames(
         rails: &[],
         way: Way::Step,
         within: 0.0,
+        piecewise: false,
     };
     let mut budget = cx.budget();
     let plan = Plan::build(

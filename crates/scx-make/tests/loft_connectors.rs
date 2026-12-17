@@ -249,8 +249,9 @@ fn a_connector_from_the_middle_of_a_side_cuts_it() {
         && near(p[1], [diagonal, -diagonal])));
     let (with, without) = (made(&given, &connectors), made(&given, &[]));
     let (with, without) = (volume_of(&with.body), volume_of(&without.body));
-    // solidcore's.
-    same(with, 443_560.998_896_790_1, 1e-12);
+    // the pin's app at 8bab5bcad1 (`loft_with_rails_shaped`, joins all `false`: the pin's only route
+    // taking connectors), as a section without joins is here (PF5353).
+    same(with, 443_623.201_615_990_1, 1e-12);
     same(without, 485_443.914_022_748_1, 1e-12);
 }
 
@@ -272,10 +273,13 @@ fn a_circle_at_a_right_angle_splits_at_the_carried_directions() {
     ];
     let edges = shown(&given, &[]);
     assert_eq!(edges.len(), 8);
-    // solidcore's. The directions seen in the circle's own plane gave 92,941.02.
+    // The pin's app at 8bab5bcad1 (`loft_with_rails_joined`, joins all `false`), as a section
+    // without joins is here (PF5353); the pin's piece-by-piece loft (no joins) gives
+    // 91,139.31, creased where the rounded square's arcs meet its lines. The directions seen in
+    // the circle's own plane gave 92,941.02.
     same(
         volume_of(&made(&given, &[]).body),
-        91_139.312_584_023_18,
+        91_118.660_269_843_24,
         1e-12,
     );
     let corner = fmath::atan2(50.0, 37.0) - fmath::atan2(37.0, 50.0);
@@ -342,7 +346,8 @@ fn crossing_connectors_are_refused() {
 
 /// A straight rail from the middle of the rounded square's bottom line to the circle's point 20
 /// degrees on from where the match puts that middle turns every break of the circle by 20 degrees
-/// and cuts nothing. Without runs it turns none.
+/// and cuts nothing, the same with no joins given (PF5353; the pin's piece-by-piece loft turns
+/// none).
 #[test]
 fn a_rail_turns_a_circles_breaks_without_cutting() {
     let to = 290f64.to_radians();
@@ -388,7 +393,8 @@ fn a_rail_turns_a_circles_breaks_without_cutting() {
             .zip(b.iter().flatten())
             .all(|(a, b)| near(*a, *b))
     };
-    assert!(close(&was, &edges(&given(false), rails)));
+    // A section without joins is one with them all `false` (PF5353): the rails turn it alike.
+    assert!(close(&now, &edges(&given(false), rails)));
     let m = loft_rails(
         &given(true),
         &Loft::new(),
@@ -526,8 +532,9 @@ fn two_connectors_on_a_circle_drawn_the_other_way() {
         assert!(apart(angle(p[1]), f64::to_radians(degrees)) < 1e-9, "{p:?}");
     }
     let m = made(&given, &connectors);
-    // solidcore's.
-    same(volume_of(&m.body), 235_877.916_242_922_77, 1e-12);
+    // the pin's app at 8bab5bcad1 (`loft_with_rails_shaped`, joins all `false`: the pin's only route
+    // taking connectors), as a section without joins is here (PF5353).
+    same(volume_of(&m.body), 235_913.828_409_202_63, 1e-12);
 }
 
 /// Circles alone are turned by a connector, and split by two, the frustum twisted.
@@ -704,8 +711,9 @@ fn a_connector_runs_through_three_sections() {
     ];
     let m = made(&given, &[vec![on(0, 0.5), on(0, 0.7), on(0, 0.4)]]);
     assert_eq!(m.faces.walls.len(), 5);
-    // solidcore's.
-    same(volume_of(&m.body), 399_503.641_398_937_73, 1e-12);
+    // the pin's app at 8bab5bcad1 (`loft_with_rails_shaped`, joins all `false`: the pin's only route
+    // taking connectors), as a section without joins is here (PF5353).
+    same(volume_of(&m.body), 399_996.475_465_186_5, 1e-12);
 }
 
 /// A section drawn the other way round, or in a plane that faces back, has its points where it was

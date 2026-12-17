@@ -67,6 +67,7 @@ mod loft_no_length;
 mod loft_on_rim;
 mod loft_open_space;
 mod loft_periodic_cap_mesh;
+mod loft_piecewise;
 mod loft_rails;
 mod loft_rails_space;
 mod loft_runs;

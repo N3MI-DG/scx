@@ -94,6 +94,7 @@ pub fn loft_connectors(
         rails: &crossed(rails),
         way: Way::Step,
         within: 0.0,
+        piecewise: false,
     };
     let zone = cx.doc.resolution().zone().mm();
     let mut budget = cx.budget();

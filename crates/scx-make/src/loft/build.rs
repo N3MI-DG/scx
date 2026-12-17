@@ -367,22 +367,62 @@ pub fn loft(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mut budget = cx.budget();
-    let made = loft_within(sections, how, cx, &mut budget);
+    let made = loft_within(sections, how, false, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     made
 }
 
-/// [`loft`] under the caller's `budget`.
+/// The loft through `sections` piece by piece: solidcore's own skinning of matched pieces (the
+/// pin's `smlib_sweeps::loft`, against its `loft_joined`), a construction of its own and not a
+/// mode of [`loft`].
+///
+/// Correspondence: the sections are matched as for [`loft`] (re-split to one count of pieces,
+/// piece `j` of each between the same walls), and then each piece is skinned **at its own
+/// parameter**: wall `j` is the skin through piece `j` of every section, each piece's curve as
+/// matched, its ends kept as the wall's boundaries. Nothing is reparameterized and no run of
+/// pieces is joined, so where pieces meet tangent in every section the walls may still crease
+/// (for two lines, points at equal fractions of each are joined). [`loft`] instead joins the
+/// pieces of one drawn curve and makes walls tangent where the sections are
+/// ([`Section::with_joins`]); on sections whose every joint is a corner both give one body.
+///
+/// Admissible input: closed planar sections ([`Section::new`]) with free ends and nothing else
+/// asked of the skin. It takes no [`Loft`]: no connectors, shaped ends or corners (those are
+/// [`loft`]'s). A section that says which of its segments are one curve is refused, not
+/// ignored ([`LoftRefusal::JoinsOnPiecewise`]). Nothing reaches it from [`loft`], not even on a
+/// refusal; it is for callers that ask for this correspondence by name (region lofts that
+/// keep solidcore's skin, replays of solidcore's skin primitive).
+///
+/// # Errors
+///
+/// [`LoftRefusal::JoinsOnPiecewise`] for a section with joins; otherwise as [`loft`].
+pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
+    if let Some(section) = sections.iter().position(|s| s.joins.is_some()) {
+        return Err(LoftError::Refused(LoftRefusal::JoinsOnPiecewise { section }).into());
+    }
+    let mut budget = cx.budget();
+    let made = loft_within(sections, &Loft::new(), true, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft`] under the caller's `budget`, or [`loft_piecewise`] where `piecewise`.
 #[allow(clippy::too_many_arguments)]
 fn loft_within(
     sections: &[Section],
     how: &Loft,
+    piecewise: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let mut plan = Plan::new(sections, how, *doc, budget, stop)?;
+    let to = Holds {
+        connectors: &how.connectors,
+        corners: &how.corners,
+        piecewise,
+        ..Holds::default()
+    };
+    let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
         stop.check()?;
@@ -404,6 +444,7 @@ fn loft_within(
                 connectors: &how.connectors,
                 corners: &how.corners,
                 way: Way::Back,
+                piecewise,
                 ..Holds::default()
             };
             let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;

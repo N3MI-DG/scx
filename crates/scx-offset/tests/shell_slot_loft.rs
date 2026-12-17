@@ -27,7 +27,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, Section, loft, loft_piecewise};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -75,18 +75,30 @@ fn level(z: f64) -> Frame {
 
 /// The pin's sketches: the slot from (-20, 0) to (20, 0), 20 wide, on XY, and the circle of
 /// radius 8 on the plane 20 above.
+///
+/// Lofted piece by piece ([`loft_piecewise`], the pin kernel's own `loft`, which these
+/// tests' pin figures were made on): each segment skinned at its own parameter, so the walls
+/// crease along the corner rulings (11843.941).
 fn slot_to_circle() -> Brep {
-    slot_to_circle_as(false)
+    slot_to_circle_as(Some(false))
 }
 
 /// [`slot_to_circle`] lofted as the pin's engine (and SolidCraft) lofts the sketches: each
 /// segment a curve drawn on its own ([`Section::with_joins`]), so the walls meet tangentially
 /// all along the corner rulings, where the sections do (11808.963, the pin engine's loft).
 fn slot_to_circle_joined() -> Brep {
-    slot_to_circle_as(true)
+    slot_to_circle_as(Some(true))
 }
 
-fn slot_to_circle_as(joined: bool) -> Brep {
+/// [`slot_to_circle`] by the ordinary loft with no joins given (PF5353): the same loft as
+/// [`slot_to_circle_joined`], the joins taken as all `false`.
+fn slot_to_circle_ordinary() -> Brep {
+    slot_to_circle_as(None)
+}
+
+/// The sketches lofted: piece by piece (`Some(false)`), by the ordinary loft with joins all
+/// `false` (`Some(true)`), or by the ordinary loft with none given (`None`).
+fn slot_to_circle_as(joined: Option<bool>) -> Brep {
     let pt = Point2::new;
     let slot = vec![
         Segment::line(pt(-20.0, -10.0), pt(20.0, -10.0)),
@@ -109,13 +121,19 @@ fn slot_to_circle_as(joined: bool) -> Brep {
         Section::new(level(0.0), slot),
         Section::new(level(20.0), circle),
     );
-    if joined {
+    if joined == Some(true) {
         bottom = bottom.with_joins(vec![false; 4]);
         top = top.with_joins(vec![false]);
     }
-    with_cx(|cx| loft(&[bottom, top], &Loft::new(), cx))
-        .unwrap()
-        .body
+    with_cx(|cx| {
+        if joined == Some(false) {
+            loft_piecewise(&[bottom, top], cx)
+        } else {
+            loft(&[bottom, top], &Loft::new(), cx)
+        }
+    })
+    .unwrap()
+    .body
 }
 
 /// The flat face at height `z`.
@@ -534,6 +552,26 @@ fn the_joined_loft_cavity_integrates_to_the_pin_engine_volumes() {
             (cup - pin).abs() <= 2e-6 * pin,
             "t {t}: {cup} against {pin}"
         );
+    }
+}
+
+/// The ordinary loft with no joins given is the joined one (PF5353), and shelled open at its
+/// bottom it builds the joined cavity's volumes, the pin engine's (#26579) at 2, 1 and 0.5,
+/// within the integration's 2e-6: no refusal at 0.5, where the piece-by-piece loft's shell
+/// refuses ([`a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_corner_ends`]).
+#[test]
+fn the_ordinary_loft_with_no_joins_shells_to_the_joined_cavity_volumes() {
+    let b = slot_to_circle_ordinary();
+    let joined = vol(&slot_to_circle_joined());
+    let whole = vol(&b);
+    assert!(
+        (whole - joined).abs() <= 1e-9 * joined,
+        "{whole} against the joined loft's {joined}"
+    );
+    let bottom = cap(&b, 0.0);
+    for (t, pin) in [(2.0, 4182.252655), (1.0, 2226.593454), (0.5, 1148.229002)] {
+        let v = vol(&shelled(&b, &[bottom], t));
+        assert!((v - pin).abs() <= 2e-6 * pin, "t {t}: {v} against {pin}");
     }
 }
 
