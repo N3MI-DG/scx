@@ -333,26 +333,39 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
 /// [`record_pair`] and `Brep::owe` place a note: on the first of `edges` that owes nothing, else
 /// the draft's first edge that owes nothing, so a debt already recorded keeps its name and the
 /// decision sits beside it (PF3627 D); only where every edge owes one does the decision join
-/// over the first of `edges` (or of the draft), as a decision is never dropped.
+/// over the first of `edges` (or of the draft), as a decision is never dropped. Among the
+/// edges that owe nothing, one whose record is not an importer's statement goes first
+/// ([`scx_brep::Brep::owe`] alike, row PF5119): joined over a `Stated` record the mark would
+/// erase it, and the check would read the import's own record as a raise of the
+/// construction's (`LooseEdge`).
 fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
     let of = |id: EdgeId| {
         let e = draft.edge(id)?;
         let r = e.accuracy().map(|r| r.basis);
-        Some((id, r.and_then(|b| b.owes()), r.and_then(|b| b.decided())))
+        let stated = matches!(r, Some(Basis::Stated));
+        Some((
+            id,
+            r.and_then(|b| b.owes()),
+            r.and_then(|b| b.decided()),
+            stated,
+        ))
     };
     let near: Vec<_> = edges.iter().copied().filter_map(of).collect();
     if near
         .iter()
-        .any(|&(_, _, d)| d.is_some() && d == basis.decided())
+        .any(|&(_, _, d, _)| d.is_some() && d == basis.decided())
     {
         return;
     }
     let all = || draft.edges().filter_map(|e| of(e.id()));
-    let free = |o: &(EdgeId, Option<Owed>, Option<Owed>)| o.1.is_none();
-    let Some((id, _, _)) = near
+    let free = |o: &(EdgeId, Option<Owed>, Option<Owed>, bool)| o.1.is_none();
+    let made = |o: &(EdgeId, Option<Owed>, Option<Owed>, bool)| o.1.is_none() && !o.3;
+    let Some((id, ..)) = near
         .iter()
         .copied()
-        .find(free)
+        .find(made)
+        .or_else(|| all().find(made))
+        .or_else(|| near.iter().copied().find(free))
         .or_else(|| all().find(free))
         .or_else(|| near.first().copied())
         .or_else(|| all().next())
