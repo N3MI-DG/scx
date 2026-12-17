@@ -136469,3 +136469,41 @@ whichever surface; analytic faces are unchanged.
   across), only for faces vanishing at a shared vertex; chamfer_loft_seam full scope 39.7 s
   locally (dev profile, one test; main's CI shows 81.5 s on a loaded runner). Not compared with
   the pin (the pin runs no such test).
+## PF5302 as built (12-17, area-corner-mixed-1)
+
+Sheets of faces of mixed kinds grown face by face, with the corner solve over the faces grown
+alone. Route chosen up front (`face_wise`): a sheet of several faces where a picked edge's face
+grows its trim within its surface (`curved::trims_within`: an ellipse or spline edge on a
+cylinder, cone, sphere or torus; a NURBS face trimmed within it), or where a NURBS face is
+trimmed within its surface whatever is picked (`curved::off_box`, which no surface-extension
+route grows), goes to `Grow::face_by_face`, as do sheets of NURBS faces that are not the pieces of
+one surface (as before). `face_by_face` is now SolidCraft's `continued` over `one_face` for every
+face kind: the closure (`grown`, creases refused as `PickAcross`), each grown face taken alone
+(`remove_faces`, ids kept) and grown by its own kind's route (`Grow::by_kind`, the one dispatch
+a one-face sheet takes: `curved_trim`, `nurbs`, or the wall route `plan`), the plans merged
+(vertices agree within the tolerance, a seam two faces run on must lie on the second's surface,
+else `Parts`; added edges and fitted faces kept). Where two grown faces' picks end at one seam's
+vertex and one of them trims, the pin's `trim_extend::corner::corner_distances` is run over the
+plans (`Grow::corner_distances`, `corner_on`, `Grow::reach_corner`): the short face moves on, a
+plane's straight edge by its exact distance (`through_distance`; its grown corner then checked on
+the target), any other by the secant rule re-growing it alone (`Grow::secant`, whose step is now a
+closure shared with the wall route's `meet_corners`).
+- Pin functions: `corner_distances`, `corners_of`, `grow`, `corner_on`, `reach` (both arms) ported
+  for faces grown alone; `pick_of`, `grown_of`, `kept_within` not needed; `pick_at`, `shared_end`
+  replaced by `next_to`; ops `extend_distances_at_corners` ported, `grows_its_trim` partial (every
+  plane counts as trimming).
+- Sampled: no new site; curved-trim faces owe `Owed::GeodesicOffset` as before (pending), only the
+  final grown plan's owings recorded (not each secant step's).
+- Retries: none. Slow-downs: each grown face of a face-by-face sheet is a copy of the sheet less
+  its other faces (`remove_faces`), also for the NURBS sheets that took the route before (`// perf:`
+  at the site); the secant re-grows the short face alone per step (the pin's route); the
+  geodesic offset's fit (`scx_surface::geodesic_offset::fitted`) now reads each span's quarter
+  points as well as its middle while it doubles, three shots a span where the pin shoots one (a
+  pin bug: the pin stops on the middles, then refuses the offset at the quarters; docs/12
+  `geodesic-offset-quarters-unread`, which refused the spline wall's step at 5.2185).
+- Tests: `a_level_wall_moves_on_to_meet_a_slanted_cylinder` (the pin's corner test: wall moves
+  2.5√5, cylinder 5, total 538.6268884 + 300 + 50√5, corner (10, 0, 15 + 2.5√5), Full clean, every
+  continuation); `both_trimmed_tops_of_a_three_face_corner_meet` (PF5242 (b), SolidCraft's
+  `extend_both_trimmed_tops_of_a_three_face_corner` from plain values: A 100 + 20 · 5√1.09, floor
+  400 - 100/3 + 141/4 (its edge along the wall's cubic foot), the input Full clean, corner (0, 0, 8 + 5√1.09) past the spline wall's surface top, one pick refused as
+  `PickAcross`).

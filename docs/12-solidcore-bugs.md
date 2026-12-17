@@ -4463,3 +4463,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). The finding at r 5 is PF5229's, folded into PF5293.
 - Evidence: rim-setback-1's probes (research 88, "PF5293 as built").
 - Seen: pin 5f720d856c.
+
+
+### `geodesic-offset-quarters-unread`
+
+**A pin bug (the trim grown within its surface): the geodesic offset stops refining when its fit is within the tolerance at the span middles, then the trim extension refuses it because it is past that tolerance at the span quarter points. A valid extension is refused with no remedy.**
+
+- Input: PF5242 (b)'s three-face corner (scx-local `tests/extend.rs`, `both_trimmed_tops_of_a_three_face_corner_meet`). The spline wall B's top, a trim within its NURBS surface, is grown alone by 5.2185, the secant rule's step that makes it meet the plane wall's corner.
+- Truth: the offset exists. Doubling the stations brings it within the tolerance at the quarter points too: the worst gap drops from 2.0013e-6 to 1.2e-7, against a bound of 2e-6.
+- solidcore (pin 5f720d856c, by reading): `curve::geodesic_offset::fitted` measures only the span middles. `trim_extend::curved::offset_by_pieces` then reads the quarter points (`geodesic_offset_between`) against the same `0.1 * tol` and returns `NotConverged`. The pin was not run on the case.
+- scx: before the fix, the trim extension refused with `ExtendUnsupported::Offset` (middles 1.99e-6, quarters 2.0013e-6). `fitted` now measures the quarter points as well as the middles while it doubles, so it stops only when the check it feeds will pass. It shoots three geodesics a span where the pin shoots one.
+- Row: PF5302.
+- Evidence: scx-surface `src/geodesic_offset.rs` (`fitted`); scx-local `tests/extend.rs` (`both_trimmed_tops_of_a_three_face_corner_meet`).
+- Seen: pin 5f720d856c (source, `fitted` and `gap_at_quarters`).

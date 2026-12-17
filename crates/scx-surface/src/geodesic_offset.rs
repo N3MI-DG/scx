@@ -27,14 +27,15 @@
 //!   geodesics to them (the offset's own direction there), the offset folds over itself and is
 //!   refused ([`GeodesicOffsetError::Folds`], PF1641).
 //! - The offset is the cubic B-spline interpolating the geodesics' end points at the stations'
-//!   own parameters. It is measured at the middle of every span (the geodesic shot from the
-//!   curve there against the spline's point there); while the worst is past the tolerance the
-//!   stations double (from 17, at most [`MAX_STATIONS`]).
+//!   own parameters. It is measured at the middle and the quarter points of every span (the
+//!   geodesic shot from the curve there against the spline's point there; the pin reads only
+//!   the middles); while the worst is past the tolerance the stations double (from 17, at
+//!   most [`MAX_STATIONS`]).
 //!
 //! What holds: at every station the offset passes through the geodesic's end (to the
 //! integration's settling); between stations its distance from the shot ends is measured at
-//! the span middles and returned ([`GeodesicOffset::worst`]). Measured, not proved: the result
-//! is [`Basis::Sampled`] owing [`Owed::GeodesicOffset`].
+//! the span middles and quarter points and returned ([`GeodesicOffset::worst`]). Measured,
+//! not proved: the result is [`Basis::Sampled`] owing [`Owed::GeodesicOffset`].
 //!
 //! [`geodesic_end`] gives one station's geodesic end and the curve's tangent carried to it (the
 //! offset's own point and direction there), as the construction shoots them; [`geodesic_from`]
@@ -97,8 +98,8 @@ pub enum Side {
 pub struct GeodesicOffset {
     /// The offset, a cubic B-spline on the curve's own parameters.
     pub curve: Curve,
-    /// The largest distance found, at the middle of each span, between the offset and the end
-    /// of the geodesic shot from the curve there.
+    /// The largest distance found, at the middle and quarter points of each span, between the
+    /// offset and the end of the geodesic shot from the curve there.
     pub worst: Length,
     /// The stations the offset was built through.
     pub stations: usize,
@@ -264,11 +265,11 @@ pub fn geodesic_end(
 }
 
 /// The farthest `offset` (built by [`geodesic_offset`] for `curve` over `interval`) lies from
-/// the ends of the geodesics shot at the quarter points of its spans between stations, not
-/// only at their middles, where the fit was measured (the pin's
-/// `curve::geodesic_offset::geodesic_offset_between`, `gap_at_quarters` and
+/// the ends of the geodesics shot at the quarter points of its spans between stations (the
+/// pin's `curve::geodesic_offset::geodesic_offset_between`, `gap_at_quarters` and
 /// `station_params`): an interpolating cubic can pass through the middles and still stray
-/// between them. Measured, not proved.
+/// between them. [`geodesic_offset`] now reads the quarters too while it fits (the pin reads
+/// only the middles), so this re-reads what it measured. Measured, not proved.
 ///
 /// # Errors
 ///
@@ -452,7 +453,7 @@ fn checked(distance: Length, tolerance: Length) -> Result<(f64, f64), GeodesicOf
 }
 
 /// The cubic B-spline through the points `stations(count)` gives at its parameters, measured
-/// at the middle of every span against `truth` there, the stations doubled from
+/// at the middle and quarter points of every span against `truth` there, the stations doubled from
 /// [`FIRST_STATIONS`] while the worst is past `tolerance` (at most [`MAX_STATIONS`]): the one
 /// fit [`geodesic_offset`] and [`geodesic_from`] make (the pin's `fitted`).
 fn fitted<'a>(
@@ -473,10 +474,16 @@ fn fitted<'a>(
             .into_curve()
             .map_err(GeodesicOffsetError::Nurbs)?;
         let fit = Curve::Nurbs(Arc::new(fit));
+        // read at each span's quarter points as well as its middle: where the offset is
+        // checked (`geodesic_offset_between`), so a fit stopped here is not refused there (the
+        // pin reads only the middles, a pin bug: docs/12 `geodesic-offset-quarters-unread`)
+        // perf: three shots a span where the pin shoots one
         let mut worst = 0.0_f64;
         for (a, b) in params.iter().zip(params.iter().skip(1)) {
-            let mid = 0.5 * (a + b);
-            worst = worst.max(fit.point(mid).distance(truth(shoot, mid)?));
+            for f in [0.25, 0.5, 0.75] {
+                let t = a + f * (b - a);
+                worst = worst.max(fit.point(t).distance(truth(shoot, t)?));
+            }
         }
         if worst <= tolerance || count >= MAX_STATIONS {
             return Ok(GeodesicOffset {
