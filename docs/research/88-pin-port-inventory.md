@@ -136117,3 +136117,29 @@ Open: on the hell rim at d 5 the foot held from the edge on the plane the link r
 reaches tangency (the circle of radius 5 round the edge point touches the plane's section line
 at t 25.578 on edge 125, the chord shrunk to 0.15): the law has no continuation there. A ruling
 is asked (refuse there, or measure along the face's section curve on bending faces).
+
+## PF5145 slice 3 (12-17, area-chamfer-blend-3): a held chamfer measured along its face's section (ruling D59)
+
+Design (Brett's ruling D59, 12-17). A chamfer held from the edge (`Size::Chords`, slices 1-2)
+holds each foot the asked distance ALONG its face's section in the station's plane, the arc
+length from the spine's point; on a flat face that is the chord, so the straight links and the
+exact cone class are unchanged.
+- Station (`scx_surface::blend::station`): `section_arc` reads the section's length to a foot
+  by eight-node Gauss-Legendre over the section as a graph on its chord (each node's point by
+  Newton on `(P - c) . d = 0`, `(P - from) . e = tau |e|^2`; speed from the same Jacobian); a
+  plane's section is its chord (perf: no solve). `held_at` turns each length into the straight
+  distance from the spine's point the chord system holds, `d_k - (L_k - |F_k - c|)`, read at
+  the feet in `f64` (Newton's iterate; a box's or a series' middle in the proof and net
+  paths), so at a root `L_k = d_k`.
+- Seams (`RolledOff`, `Support::led_by`): a roll-on piece's support on the face rolled onto
+  (`roll_on::march_piece`) is led from the face rolled off and their seam edge: the length runs
+  over the face rolled off from the spine's point to the seam's point in the station's plane
+  and on over the support. This is the hell rim's case: no point of the run-on plane F2 is 5
+  straight from the edge at t 25.578, but 5 along the section always is.
+- Sampled: the length has no enclosure, so a run of such a chamfer on a face that is no plane
+  is traced sampled in every mode, owing `ChamferAlong` (67, pending; Prove arm owed, tier L).
+- Truths (coord/notes/pf5145-truth, along law; feet's arcs by polylines of 64/128 chords,
+  Richardson; stations and sections refined to 80/512): closed tangent rim r 1 x0 1.66 d .2
+  0.141549810, r 1.5 0.209492367, r 2 x0 1.9 d .3 0.624084420; creased island d .3 (tangent,
+  folds 1e-3, 8e-5, 1e-2) 1.0756781; toilet d 8 body 21698.958 (wedge 1455.3237; the same
+  integrator's chord law reproduces 21689.722394 within 6e-5).

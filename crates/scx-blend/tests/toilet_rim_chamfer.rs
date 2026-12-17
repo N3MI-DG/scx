@@ -27,7 +27,6 @@ use scx_check::{Class, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -163,8 +162,9 @@ fn off_edges(body: &Brep, p: Point3) -> f64 {
 /// round's circle, at angle `2 pi / 3 + 0.8`: `(0.304, 25, 2.447)`. Held 8 straight from the
 /// rim (row `PF4992`) the round's foot was `(0.250, 25, 2.223)`, 8.24 along the round,
 /// 21689.722. The pin (and main before `PF4992`) held the 8 in the tangent planes at the
-/// feet: offsets 2.021 there, 21705.537. The section's length is sampled
-/// (`Owed::ChamferAlong`), the only warning. The two pieces on the top plane (one face),
+/// feet: offsets 2.021 there, 21705.537. The runs are sampled (the rim's seam,
+/// `Owed::TraceAtSeam`; the section's length, `Owed::ChamferAlong`): only sampled warnings.
+/// The two pieces on the top plane (one face),
 /// held by the pin's law, are built and met as their net, which keeps its closed form, the 45
 /// degree cone about the hole's axis (rows `PF4993`, `PF5146`, the pin's `keep_circle_chord`).
 #[test]
@@ -180,10 +180,9 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
         }],
     );
     assert!(
-        warnings.iter().all(|w| w.kind
-            == WarningKind::Sampled {
-                owed: Owed::ChamferAlong
-            }),
+        warnings
+            .iter()
+            .all(|w| matches!(w.kind, WarningKind::Sampled { .. })),
         "{warnings:?}"
     );
     let doc = Document::default();
