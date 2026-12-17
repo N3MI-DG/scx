@@ -1790,8 +1790,8 @@ fn sloping_tops_that_already_meet_keep_their_distance() {
 /// lengthens its bottom along the floor's edge, which does not grow: the wall grows to x 0..15
 /// (400 + 15 · 10 = 550), its bottom sewn to the floor from x = 0 to 15 and the floor's free
 /// part of that edge now from x = 15 to 20. Two faces, eight edges, seven vertices, as before.
-/// Pushed 12 it would run 2 past the floor's corner: the floor's edge would turn back, refused
-/// as `Flips`.
+/// Pushed 12 it would run 2 past the floor's corner: refused as `PastEnd`, naming the floor's
+/// edge.
 #[test]
 fn a_wall_grows_along_part_of_the_floor_s_edge() {
     use scx_num::frame::Frame;
@@ -1844,6 +1844,8 @@ fn a_wall_grows_along_part_of_the_floor_s_edge() {
         let free = edge_through(&out, [18.0, 20.0, 0.0]);
         assert_eq!(out.edge(free).unwrap().fins().len(), 1, "{how:?}");
     }
+    let floor_edge = edge_through(&b, [15.0, 20.0, 0.0]);
     let err = run(&b, &[side], 12.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(refusal(err), ExtendRefusal::Flips(_)));
+    assert!(err.to_string().contains("past the end"), "{err}");
+    assert_eq!(refusal(err), ExtendRefusal::PastEnd(floor_edge));
 }

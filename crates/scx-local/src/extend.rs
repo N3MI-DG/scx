@@ -249,6 +249,9 @@ pub enum ExtendRefusal {
     /// A face grown with a side running on free past a corner would cross this face of the
     /// sheet, or end on it (the pin's `crosses_nothing_now`).
     CrossesFace(FaceId),
+    /// A side lengthened along the edge of a face that does not grow would run to this edge's
+    /// far end or past it (SolidCraft's `sewn_along`, "runs past the end").
+    PastEnd(EdgeId),
 }
 
 /// What an extension does not do yet.
@@ -1295,13 +1298,22 @@ impl Grow<'_, '_> {
             }
             // A side run on along an edge of the face beside it (the pin's `Along`): the vertex
             // moves along the side, the edge beside it shortened to the new vertex.
-            (&[e], &[s], &[_]) if self.along.contains(&v) => {
+            (&[e], &[s], &[c]) if self.along.contains(&v) => {
                 let (k, out) = self.carried(s, v)?;
                 let wall = wall_of(e)?.wall.clone();
                 let on = self.filter(wall_of(e)?)?;
                 let p = self
                     .reach(&k, old, out, &wall, on.as_ref(), None)?
                     .ok_or(ExtendRefusal::NeverMeets(s))?;
+                // at or past the edge's far end the edge would vanish or turn back
+                let ce = body.edge(c).ok_or_else(|| absent(c.into()))?;
+                let [c0, c1] = ce.ends();
+                let w = if c0 == v { c1 } else { c0 };
+                let far = body.vertex(w).ok_or_else(|| absent(w.into()))?.point();
+                let tol = self.work.tol;
+                if old.distance(p) >= old.distance(far) - tol || (far - p).dot(out) <= tol {
+                    return Err(ExtendRefusal::PastEnd(c).into());
+                }
                 Ok(End::Moves(p))
             }
             _ => Err(ExtendUnsupported::Vertex(v).into()),
@@ -1314,8 +1326,8 @@ impl Grow<'_, '_> {
     /// side at `v` lies on the side's own curve, so the two run on as one edge. The side is
     /// then lengthened along that edge, which is shortened to the new corner, and `g` does not
     /// grow; the face `g` and the edge going on, else `None` (the closure picks `g`'s edge, as
-    /// for a smooth seam). Past the edge's far end the edge's ends cross:
-    /// [`ExtendRefusal::Flips`].
+    /// for a smooth seam). At or past the edge's far end:
+    /// [`ExtendRefusal::PastEnd`].
     fn along_at(
         &mut self,
         v: VertexId,

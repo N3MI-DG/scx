@@ -852,6 +852,7 @@ impl fmt::Display for ExtendRefusal {
                 "two faces grow past the corner where a side runs on free: their extensions would cross there (extend them at each other)"
             }
             Self::CrossesFace(_) => "the extended face would cross another face of the sheet",
+            Self::PastEnd(_) => "the extension runs past the end of the face next to it: the lengthened side would run on to the end of that face's edge or past it",
         })
     }
 }
