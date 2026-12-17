@@ -134540,3 +134540,26 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
 - Pin functions: `sweep::screw::path`, `sweep::screw::sweep` (notes updated). Retries: none.
   Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
   Pin-shape: none.
+
+### PF2921 as built (12-17, area-cyl-cross-2)
+
+- Scx-only (the pin's validator asks no face pair): the seated screw's union 1.9e-5 off its
+  hole left `FacesCross`/`Exhausted` items, and its Full check spent 8.5 s, all on ONE pair:
+  the plate's bottom plane against the shank cylinder, not two cylinders. The shank's section
+  circle on the plane lies 0..d inside the hole's rim (an edge of the plane); the plane bound
+  (`Pair::outside_plane`, PF1931) read a circular edge only by box distance, 0 all along the
+  rim, so pieces were decided only by `beside` (gap within the allowance) or the Lipschitz
+  bound at ~2e-5 long: 65536 pieces, then `Exhausted`.
+- `scx_curve::circle_gap::arc_apart`: `arc_gap`'s closed forms read from below, a lower bound
+  on the distance of a circle's piece from another circle (least `|h|`, least `|rho - rb|`
+  from the `rho^2 - rb^2` range, same rounding bound). `outside_plane` takes
+  `max(box bound, arc_apart)` for a `Curve::Circle` edge where the box bound is at or under
+  the need. Unit tests: soundness against dense sampling over coplanar inside/outside/
+  crossing, parallel and tilted circles; tightness (1e-3) on the crevice.
+- Probe (test profile): Full check at 1.9e-5 8.53 s Open Exhausted -> 0.04 s
+  Clean; at 1.5e-5 8.85 s Clean -> 0.03 s Clean. Pin: no counterpart (no crossing search).
+- Tests: interference.rs crevice tests now assert nothing undecided at every `d`; the PF4322
+  Sample-owed test runs on budgets 1/40..39/40 of the whole check's work, so the crossing
+  test runs out by budget rather than by the crevice.
+- Retries: none. Slow-downs: none (one closed form per circle edge piece, only where the box
+  bound fails). Sampled: none. Solidcore bugs: none. Pin-shape: none.
