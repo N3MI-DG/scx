@@ -135029,3 +135029,22 @@ The D6 curve-warnings part (scx-step `sc_d6_curve_warnings`): under `Proofs::Sam
 - Tests: `scx-surface fit_pcurve_tests::a_fit_under_sample_of_a_curve_seen_off_its_surface_past_half_the_aim_is_proved` (a plane, an edge lifted by a cosine bump of height `g`, aim between `g` and `2 g`: Sample states a certified bound within the aim and at least `g`, not deferred); `scx-step sc_d6_curve_warnings::an_imported_part_failing_only_curve_warnings_is_cut_on_every_side` un-ignored and run under Sample (import, part check, the six cuts and their checks), SolidCraft's default.
 - Cost: the six cuts, test profile, Sample: 0.36 s before (three refused) vs 0.21 s after (all built), one run each, wall time from the probe, not instructions:u. The pin's op not measured.
 - sampled: none new (a Sample site now proves for these curves). retries: none. slow-downs: a curve seen past half the aim now pays Prove's fit under Sample (not measured beyond the above). solidcore bugs: none. pin-shape: none. forgone: none.
+## PF5142 as built (12-17)
+
+- Case: SolidCraft `three_d_sketch_curves`, the line (-10, 0)-(10, 0) on a sketch at z = 50 dropped
+  onto the sphere of 20. scx gave 20 pieces (ten a side, not meeting), so SolidCraft joined them
+  into 9 wires; the pin gives one wire over the top. Not an scx change between gates 988 and 1007:
+  gate 988's tree gives the same 20 pieces (the SolidCraft test was ignored before, for NoFace).
+- Cause: `scx_bodyq::project`'s fitter keeps its Hermite spans within `fit_within` (a millionth of
+  the body's size, 6.9e-5 here) of the sphere, their middles 1.5e-5 inside it, but its sampled
+  trim (`sampled_cuts`, `keep`) took a point as on the face only within the face's accuracy
+  (coincidence), so every span's middle read as off the face.
+- Pin route: `face::create_curves_by_trimming` allows the 3D curves a distance of
+  `max(face tolerance, curve_tolerance)`, the projection's `approx_tol_3d`. Ported as that
+  tolerance: `fit` judges its images on the face within `max(coincidence, fit_within)`; exact
+  images keep the face's accuracy. The pin trims in uv by the pcurves; scx keeps its foot + loop
+  test (ledger: replaced).
+- Test: scx-paths `project::a_line_dropped_onto_a_sphere_is_one_run_a_side` (two runs, each
+  from x = -10 to 10 on one side, ends joined within the fit tolerance; 4 pieces, was 20).
+- sampled: no new site (Owed::ProjectFit unchanged). retries: none. slow-downs: none (no added
+  reads; fewer runs).
