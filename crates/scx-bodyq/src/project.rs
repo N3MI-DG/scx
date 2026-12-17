@@ -167,6 +167,10 @@ pub fn project_curve_onto_body(
             }
             Err(_) => return Err(BodyqError::Defect(BodyqDefect::Surface { face: id })),
         };
+        // An exact image lies on the face's surface: the face's own accuracy, as a cut at its
+        // boundary is placed by the pcurves, whose bounds it holds; an edge's or vertex's own
+        // record does not loosen it (research 98, PF2329 S3).
+        let near = coincidence(body, face.accuracy());
         for piece in pieces {
             stop.check()?;
             let back = piece.kept.map(|k| move |t: f64| t * k.stretch() - k.by());
@@ -183,14 +187,14 @@ pub fn project_curve_onto_body(
                         }),
                     ),
                     None => (
-                        sampled_cuts(body, face, &piece.curve, piece.extent, budget, stop)?,
+                        sampled_cuts(near, face, &piece.curve, piece.extent, budget, stop)?,
                         Basis::Sampled {
                             owed: Owed::ProjectTrim,
                         },
                     ),
                 };
             keep(
-                body,
+                near,
                 face,
                 &piece.curve,
                 &cuts,
@@ -228,19 +232,16 @@ fn on(
 }
 
 /// The sampled cuts of `curve` over `extent` by `face`: the ends and each change of side
-/// among [`STEPS`] even steps, bisected to coincidence.
+/// among [`STEPS`] even steps, bisected to `near`, the distance from the face's surface
+/// within which the image counts as on it ([`project_curve_onto_body`] and [`fit`] say why).
 fn sampled_cuts(
-    body: &Brep,
+    near: f64,
     face: Face<'_>,
     curve: &Curve,
     extent: Extent1d,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<f64>, BodyqError> {
-    // The face's own accuracy: the image lies on the face's surface, and a cut at its
-    // boundary is placed by the pcurves, whose bounds it holds; an edge's or vertex's own
-    // record does not loosen the bisection (research 98, PF2329 S3).
-    let near = coincidence(body, face.accuracy());
     let (lo, hi) = (extent.min(), extent.max());
     #[allow(clippy::cast_precision_loss)] // STEPS is 20.
     let at = |i: usize| -> f64 {
@@ -276,12 +277,13 @@ fn sampled_cuts(
     Ok(cuts)
 }
 
-/// The runs between `cuts` (sorted, the ends included) whose middle is on `face`, merged
-/// where they meet and pushed to `out`; a degenerate run (ends and middle within
-/// coincidence: a closed image's ends meet, so its middle is read too) is skipped.
+/// The runs between `cuts` (sorted, the ends included) whose middle is on `face` (within
+/// `near` of its surface, as [`sampled_cuts`]), merged where they meet and pushed to `out`; a
+/// degenerate run (ends and middle within `near`: a closed image's ends meet, so its middle
+/// is read too) is skipped.
 #[allow(clippy::too_many_arguments)]
 fn keep(
-    body: &Brep,
+    near: f64,
     face: Face<'_>,
     curve: &Curve,
     cuts: &[f64],
@@ -291,8 +293,6 @@ fn keep(
     stop: &Stop,
     out: &mut Vec<OnFace>,
 ) -> Result<(), BodyqError> {
-    // The face's own accuracy, as [`sampled_cuts`] (research 98, PF2329 S3).
-    let near = coincidence(body, face.accuracy());
     let mut runs: Vec<(f64, f64)> = Vec::new();
     for w in cuts.windows(2) {
         let &[a, b] = w else { continue };
@@ -643,6 +643,14 @@ fn fit(
         SsiError::Stopped => BodyqError::Cancelled,
         e => fail(e.name()),
     })?;
+    // A fitted image keeps within `fit_within` of the face's surface, not within its
+    // accuracy: it is on the face to the larger of the two, as the pin's trimming of its
+    // projected curves reads them (`face::create_curves_by_trimming`, the 3D distance allowed
+    // is the face's tolerance or the curves' approximation tolerance, whichever is larger).
+    // Judged at the face's accuracy alone, a line dropped onto a sphere (its spans' middles
+    // 1.5e-5 inside the sphere of 20, within the 6.9e-5 fit) was cut into a piece per span
+    // (PF5142).
+    let near = coincidence(body, face.accuracy()).max(fit_within.mm());
     let start = out.len();
     for branch in traced.branches {
         stop.check()?;
@@ -679,7 +687,7 @@ fn fit(
         };
         let image = Curve::Nurbs(curve.clone());
         let extent = curve.domain();
-        let cuts = sampled_cuts(body, face, &image, extent, budget, stop)?;
+        let cuts = sampled_cuts(near, face, &image, extent, budget, stop)?;
         let on_sweep = &pcurves[1];
         let back = |t: f64| {
             let u = on_sweep.point(t).x;
@@ -688,7 +696,7 @@ fn fit(
         let basis = Basis::Sampled {
             owed: Owed::ProjectFit,
         };
-        keep(body, face, &image, &cuts, &back, basis, budget, stop, out)?;
+        keep(near, face, &image, &cuts, &back, basis, budget, stop, out)?;
     }
     // the tracing's own retry (PF1216), owed by every run cut from its branches
     for run in out.iter_mut().skip(start) {

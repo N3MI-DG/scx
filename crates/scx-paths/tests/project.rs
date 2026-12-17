@@ -383,6 +383,76 @@ fn a_line_dropped_onto_a_sphere_is_a_path_of_few_spans() {
     lands_on_ball(&r, [0.0; 3], 20.0, |q| q.y, [-10.0, 10.0]);
 }
 
+/// PF5142 (SolidCraft `three_d_sketch_curves`): the line from (-10, 0) to (10, 0) on a sketch at
+/// z = 50 dropped onto the sphere of 20 is one connected run over each side, the arc of the
+/// great circle in y = 0 from x = -10 to 10 (z = +-sqrt(400 - x^2)). The fitter's spans keep
+/// within its tolerance of the sphere, not within the face's accuracy (their middles sit
+/// 1.5e-5 inside), and are on the face to that tolerance, as the pin trims its projected
+/// curves: before, each span's middle read as off the face, and the image came in a piece
+/// per span, ten to a side, that did not meet.
+#[test]
+fn a_line_dropped_onto_a_sphere_is_one_run_a_side() {
+    let sketch = frame([0.0, 0.0, 50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let segs = [Segment::line(
+        Point2::new(-10.0, 0.0),
+        Point2::new(10.0, 0.0),
+    )];
+    let r = project_onto_face(
+        &ball([0.0; 3], 20.0),
+        Point3::new(0.0, 0.0, 20.0),
+        &sketch,
+        &segs,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    // the fitter's tolerance: a millionth of the body's size, its box's diagonal 40 sqrt 3
+    let tol = 40.0 * 3f64.sqrt() * 1e-6;
+    let ends: Vec<[Point3; 2]> = r
+        .pieces
+        .iter()
+        .map(|p| [p.curve.point(p.extent.min()), p.curve.point(p.extent.max())])
+        .collect();
+    // the pieces that meet end to end (within the tolerance) as runs, each its two free ends
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for i in 0..ends.len() {
+        let meets = |j: usize| {
+            ends[i]
+                .iter()
+                .any(|a| ends[j].iter().any(|b| a.distance(*b) <= tol))
+        };
+        let joined: Vec<usize> = (0..runs.len())
+            .filter(|&k| runs[k].iter().any(|&j| meets(j)))
+            .collect();
+        let mut run = vec![i];
+        for &k in joined.iter().rev() {
+            run.extend(runs.remove(k));
+        }
+        runs.push(run);
+    }
+    assert_eq!(
+        runs.len(),
+        2,
+        "{} pieces in {} runs",
+        ends.len(),
+        runs.len()
+    );
+    let top = 300f64.sqrt();
+    for run in &runs {
+        // a run's x reaches -10 and 10 at the line's ends, on one side of the sphere
+        let all: Vec<Point3> = run.iter().flat_map(|&i| ends[i]).collect();
+        let side = all[0].z.signum();
+        assert!(all.iter().all(|q| q.z.signum() == side), "{all:?}");
+        for x in [-10.0, 10.0] {
+            assert!(
+                all.iter()
+                    .any(|q| (q.x - x).abs() <= tol && (q.z.abs() - top).abs() <= tol),
+                "no end at x = {x}: {all:?}"
+            );
+        }
+    }
+    lands_on_ball(&r, [0.0; 3], 20.0, |q| q.y, [-10.0, 10.0]);
+}
+
 /// PF2723, the second shape: cubic pieces across the pole of a sphere off the origin, picked at
 /// that pole. Each piece's image lies above its own sketch curve: checked through the cubic's
 /// y at the image's x (its x runs one way along each piece).
