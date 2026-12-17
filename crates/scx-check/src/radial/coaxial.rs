@@ -161,13 +161,15 @@ mod tests {
 
     use super::frame_rounding;
 
-    /// An axis-aligned frame is orthonormal exactly; one turned about a skew axis is so to a
-    /// few roundings of one, which the symmetry's bound carries.
+    /// An axis-aligned frame and one turned about a skew axis are both orthonormal to a few
+    /// roundings of one (the enclosure rounds outward), which the symmetry's bound carries.
     #[test]
     fn a_circles_frame_is_orthonormal_to_its_rounding() {
         let o = Point3::new(0.0, 0.0, 0.0);
         let square = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-        assert_eq!(frame_rounding(&square), 0.0);
+        // enclosed, so a few outward roundings of one even where the axes are exact
+        let exact = frame_rounding(&square);
+        assert!(exact < 1e-14, "{exact}");
         let z = Vec3::new(1.0, 2.0, 2.0).normalized().unwrap().as_vec();
         let x = Vec3::new(2.0, -2.0, 1.0).normalized().unwrap().as_vec();
         let turned = Frame::new(o, z, x).unwrap();
