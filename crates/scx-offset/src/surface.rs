@@ -33,9 +33,9 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
 use scx_surface::{
-    BlendSurface, Collapse, Cone, Definition, FaceRegion, Offset, OffsetError, Procedural,
-    ProceduralError, RevolvedError, ScrewedError, Surface, Torus, UvMap, WholeBox, offset_revolved,
-    offset_screwed,
+    BlendSurface, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
+    Procedural, ProceduralError, RevolvedError, ScrewedError, Surface, Torus, UvMap, WholeBox,
+    offset_revolved, offset_screwed,
 };
 
 use crate::error::{OffsetSurfaceError, Part};
@@ -502,9 +502,16 @@ fn defined(
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
     // A procedural revolution's route is decided by its kind: [`Surface::offset`] makes it
-    // the revolution of its offset meridian, over the whole surface (no box needed).
+    // the revolution of its offset meridian, over the whole generator but for a pole the
+    // face's box (`over`'s `v`) stops short of ([`generator_span`], row PF5319).
     if surface.offsets_as_revolution() {
-        // `over` is not read on this route: the domain stands in for it.
+        let spanned = match over.and_then(|b| clamped(b, &surface.domain())) {
+            Some(b) => generator_span(surface, b.y_interval()).map_err(|e| {
+                from_surface(OffsetError::Revolved(RevolvedError::Built(e)), d.mm())
+            })?,
+            None => None,
+        };
+        let surface = spanned.as_ref().unwrap_or(surface);
         let whole = surface.domain().working(Clamp::Sample, Clamp::Sample);
         let (made, map) = surface
             .offset(d, whole, aim, budget, stop)
@@ -531,6 +538,64 @@ fn defined(
         .offset_regular_on(d, [over, regular], region, (aim, proofs), budget, stop)
         .map_err(|e| from_surface(e, d.mm()))?;
     Ok(SurfaceOffset::new(made, map, Route::Defined))
+}
+
+/// The procedural revolution `surface` with each pole of its generator (an end on the axis,
+/// [`Revolution::poles`](scx_surface::Revolution::poles)) that the face's span `v` stops
+/// short of cut off at the span, on the same `uv`: `None` where the span reaches every pole
+/// (the surface as it is), or `surface` is no procedural revolution. The offset of a face
+/// that stops short of an apex is then the revolution of the offset of its part of the
+/// meridian, so the apex's offset (which may leave the axis, a ball's cap no meridian's
+/// revolution makes, or cross it) is never built for a face that does not reach it (row
+/// PF5319; the pin offsets a revolution over its whole generator, the offset's end off the
+/// axis where an apex's offset leaves it, `SurfOfRevolution::create_offset_surface`). An end
+/// off the axis is kept whole, so a join can still reach past the face toward it.
+///
+/// # Errors
+///
+/// [`ProceduralError::Range`] where a NURBS generator cannot be cut to the span;
+/// [`Revolution::from_generator`](scx_surface::Revolution::from_generator)'s and
+/// [`Procedural::new`]'s refusals of the cut revolution.
+fn generator_span(surface: &Surface, v: Extent1d) -> Result<Option<Surface>, ProceduralError> {
+    let Surface::Procedural(p) = surface else {
+        return Ok(None);
+    };
+    let Definition::Revolution(r) = p.definition() else {
+        return Ok(None);
+    };
+    let range = r.range();
+    let poles = r.poles();
+    let pole_at = |end: f64| poles.iter().any(|q| q.v == end);
+    let lo = if pole_at(range.min()) && v.min() > range.min() {
+        v.min()
+    } else {
+        range.min()
+    };
+    let hi = if pole_at(range.max()) && v.max() < range.max() {
+        v.max()
+    } else {
+        range.max()
+    };
+    if lo <= range.min() && hi >= range.max() {
+        return Ok(None);
+    }
+    let Some(span) = Extent1d::new(lo, hi) else {
+        return Ok(None);
+    };
+    // a NURBS generator's range is its domain: the curve itself is cut to the span, on the
+    // same parameter; a line's or a conic's takes the span as its range
+    let generator = match r.generator() {
+        Generator::Nurbs(n) => Generator::Nurbs(Arc::new(n.trimmed(span).map_err(|_| {
+            ProceduralError::Range {
+                min: span.min(),
+                max: span.max(),
+            }
+        })?)),
+        g => g,
+    };
+    let cut = scx_surface::Revolution::from_generator(&generator, span, r.origin(), r.axis())?;
+    let made = Procedural::new(Definition::Revolution(cut))?;
+    Ok(Some(Surface::Procedural(Arc::new(made))))
 }
 
 /// A revolution's offset as its offset meridian's revolution, whose normal at a pole is the
