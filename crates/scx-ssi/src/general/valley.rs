@@ -1963,11 +1963,17 @@ pub(super) fn chains(
             _ => return None,
         }
     }
-    for (i, p) in partner.iter().enumerate() {
-        if let Some(j) = p
-            && partner.get(*j).copied().flatten() != Some(i)
+    for i in 0..partner.len() {
+        if let Some(j) = partner.get(i).copied().flatten()
+            && partner.get(j).copied().flatten() != Some(i)
         {
-            return None;
+            // An end along the rim whose one partner meets several there (the fan above)
+            // ends at the rim with them; anywhere else the floors are refused.
+            if !ends.get(i).is_some_and(|(_, _, a)| along_rim(a)) {
+                return None;
+            }
+            *partner.get_mut(i)? = None;
+            *rim.get_mut(i)? = true;
         }
     }
     let index = |f: usize, e: usize| 2 * f + e;
