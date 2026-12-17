@@ -1650,3 +1650,202 @@ fn a_one_face_blend_grows_along_its_spine() {
         total_area(&out)
     );
 }
+
+/// The one-face plane sheet of the polygon `pts` in `frame`'s x, y plane.
+fn polygon_in(frame: &scx_num::frame::Frame, pts: &[[f64; 2]]) -> Brep {
+    let r = Region::new(polygon(pts), vec![], doc().resolution()).unwrap();
+    sheet(&[r], frame, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// PF5242 (c), SolidCraft's `two_walls`: wall A on x = 0 (its plane's (u, v) is (0, u, v)) and
+/// wall B on y = 0 (its (u, v) is (u, 0, v)), each the outline (0, 0) (20, 0) `top[0]` `top[1]`
+/// with `top[1]` on the z axis, stitched along the edge from the origin up the z axis: one
+/// sheet of two faces.
+fn two_walls(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> Brep {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let fa = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let fb = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wa = polygon_in(&fa, &[[0.0, 0.0], [20.0, 0.0], a[0], a[1]]);
+    let wb = polygon_in(&fb, &[[0.0, 0.0], [20.0, 0.0], b[0], b[1]]);
+    let out = with_cx(|cx| scx_stitch::stitch(&[&wa, &wb], scx_stitch::Want::Sheets, cx).unwrap())
+        .done
+        .body;
+    assert_eq!(out.faces().count(), 2);
+    out
+}
+
+/// PF5242 (c), SolidCraft's `extend_both_sloping_tops_of_two_whole_box_flat_walls` (the pin's
+/// corner solve, `trim_extend::corner::corner_distances`): wall A's top falls from (0, 0, 8) to
+/// (0, 20, 2) (0.3 a unit), B's from (0, 0, 8) to (20, 0, 4) (0.2 a unit). Each top moved 5
+/// across its plane carries the seam (the z axis) up by 5 times the secant of its slope's angle:
+/// A to 8 + 5√1.09, B to 8 + 5√1.04. The farther wins: A moves 5, B moves on through
+/// (0, 0, 8 + 5√1.09), its distance that rise over √1.04. Each wall gains its width (20) times
+/// the rise, so the sheet's area goes from 100 + 120 to 220 + 40 · 5√1.09; A's far end rises to
+/// 2 + 5√1.09 and B's to 4 + 5√1.09. Two faces, the same edges and vertices, in every
+/// continuation (a plane's is itself).
+#[test]
+fn sloping_tops_of_two_walls_meet_at_the_farther_corner() {
+    let rise = 5.0 * 1.09f64.sqrt();
+    let b = two_walls([[20.0, 2.0], [0.0, 8.0]], [[20.0, 4.0], [0.0, 8.0]]);
+    assert!((total_area(&b) - 220.0).abs() < 1e-9, "{}", total_area(&b));
+    let tops = [
+        edge_through(&b, [0.0, 10.0, 5.0]),
+        edge_through(&b, [10.0, 0.0, 6.0]),
+    ];
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = run(&b, &tops, 5.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        assert_eq!(counts(&out), (2, 7, 6), "{how:?}");
+        let want = 220.0 + 40.0 * rise;
+        assert!(
+            (total_area(&out) - want).abs() < 1e-9 * want,
+            "{how:?}: {} vs {want}",
+            total_area(&out)
+        );
+        for p in [
+            [0.0, 0.0, 8.0 + rise],
+            [0.0, 20.0, 2.0 + rise],
+            [20.0, 0.0, 4.0 + rise],
+        ] {
+            assert!(has_vertex(&out, p), "{how:?}: no vertex at {p:?}");
+        }
+        assert!((vbox(&out)[5] - (8.0 + rise)).abs() < 1e-9, "{how:?}");
+    }
+}
+
+/// PF5242 (c), SolidCraft's `extend_refuses_a_face_that_must_move_on_with_a_second_pick`: the
+/// walls above with B's far end (x = 20, z 0 to 4) picked too. B must move on to meet A's
+/// corner, and it grows once past both its edges, so its far end would move on with it:
+/// refused as the pin's corner solve refuses it (`TWO`), naming B.
+#[test]
+fn a_face_that_must_move_on_with_a_second_pick_is_refused() {
+    let b = two_walls([[20.0, 2.0], [0.0, 8.0]], [[20.0, 4.0], [0.0, 8.0]]);
+    let edges = [
+        edge_through(&b, [0.0, 10.0, 5.0]),
+        edge_through(&b, [10.0, 0.0, 6.0]),
+        edge_through(&b, [20.0, 0.0, 2.0]),
+    ];
+    let err = run(&b, &edges, 5.0, Continuation::Natural).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::CornerSecondPick(_)))
+        ),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string().contains("can't meet at their corner"),
+        "{err}"
+    );
+}
+
+/// PF5242 (c), SolidCraft's `extend_both_tops_and_a_far_end_of_two_walls_that_meet`: both tops
+/// fall 0.2 a unit, so each moved 5 carries the seam to 8 + 5√1.04: the corner already meets,
+/// no face moves on, and B grows past its top and its far end by 5 (its far end to x = 25).
+/// A gains 20 · 5√1.04; B, a trapezoid from x = 0 to 25 whose top runs from 8 + 5√1.04 at x = 0
+/// down 0.2 a unit, is 25 · (8 + 5√1.04 − 2.5) .
+#[test]
+fn sloping_tops_that_already_meet_keep_their_distance() {
+    let rise = 5.0 * 1.04f64.sqrt();
+    let b = two_walls([[20.0, 4.0], [0.0, 8.0]], [[20.0, 4.0], [0.0, 8.0]]);
+    let edges = [
+        edge_through(&b, [0.0, 10.0, 6.0]),
+        edge_through(&b, [10.0, 0.0, 6.0]),
+        edge_through(&b, [20.0, 0.0, 2.0]),
+    ];
+    let out = run(&b, &edges, 5.0, Continuation::Natural)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .body;
+    assert_eq!(counts(&out), (2, 7, 6));
+    assert!(has_vertex(&out, [0.0, 0.0, 8.0 + rise]));
+    let want = 120.0 + 20.0 * rise + 25.0 * (8.0 + rise - 2.5);
+    assert!(
+        (total_area(&out) - want).abs() < 1e-9 * want,
+        "{} vs {want}",
+        total_area(&out)
+    );
+}
+
+/// PF5242 (d), SolidCraft's `extend_a_wall_along_part_of_the_floor_s_edge` (#30988; the pin's
+/// `Along`): the floor 0..20 × 0..20 in z = 0 and a wall 10 tall standing on its back edge over
+/// x 0..10 (the plane y = 20), stitched into one sheet. The wall's free side x = 10 pushed 5
+/// lengthens its bottom along the floor's edge, which does not grow: the wall grows to x 0..15
+/// (400 + 15 · 10 = 550), its bottom sewn to the floor from x = 0 to 15 and the floor's free
+/// part of that edge now from x = 15 to 20. Two faces, eight edges, seven vertices, as before.
+/// Pushed 12 it would run 2 past the floor's corner: refused as `PastEnd`, naming the floor's
+/// edge.
+#[test]
+fn a_wall_grows_along_part_of_the_floor_s_edge() {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let floor = plate(
+        polygon(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [10.0, 20.0],
+            [0.0, 20.0],
+        ]),
+        vec![],
+    );
+    let fw = Frame::new(
+        Point3::new(0.0, 20.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wall = polygon_in(&fw, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+    let b =
+        with_cx(|cx| scx_stitch::stitch(&[&floor, &wall], scx_stitch::Want::Sheets, cx).unwrap())
+            .done
+            .body;
+    assert_eq!(counts(&b), (2, 8, 7));
+    assert!((total_area(&b) - 500.0).abs() < 1e-9);
+    let side = edge_through(&b, [10.0, 20.0, 5.0]);
+    for how in [Continuation::Natural, Continuation::Tangent] {
+        let out = run(&b, &[side], 5.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        assert_eq!(counts(&out), (2, 8, 7), "{how:?}");
+        assert!(
+            (total_area(&out) - 550.0).abs() < 1e-9,
+            "{how:?}: {}",
+            total_area(&out)
+        );
+        let shared = edge_through(&out, [12.0, 20.0, 0.0]);
+        let e = out.edge(shared).unwrap();
+        assert_eq!(
+            e.fins().len(),
+            2,
+            "{how:?}: the wall's bottom is sewn to the floor to x = 15"
+        );
+        assert!(
+            has_vertex(&out, [15.0, 20.0, 0.0]) && has_vertex(&out, [15.0, 20.0, 10.0]),
+            "{how:?}"
+        );
+        let free = edge_through(&out, [18.0, 20.0, 0.0]);
+        assert_eq!(out.edge(free).unwrap().fins().len(), 1, "{how:?}");
+    }
+    let floor_edge = edge_through(&b, [15.0, 20.0, 0.0]);
+    let err = run(&b, &[side], 12.0, Continuation::Natural).unwrap_err();
+    assert!(err.to_string().contains("past the end"), "{err}");
+    assert_eq!(refusal(err), ExtendRefusal::PastEnd(floor_edge));
+}
