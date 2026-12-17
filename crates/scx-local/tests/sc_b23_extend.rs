@@ -550,9 +550,9 @@ fn full_clean(b: &Brep) {
 
 /// SolidCraft's `a_crease_grows_only_when_both_edges_are_picked` (`surface_extend.rs`): an L of
 /// two planes (x 0..10 on y = 0, then y 0..10 on x = 10, 20 tall), both top edges grown 5: 25
-/// x 20 = 500, the counts kept. SolidCraft refuses one top edge alone ("it would run past the
-/// other wall"); scx raises the whole top from either edge, the seam running on (its design,
-/// `extend.rs`'s `an_l_of_walls_rises_whole`), the same 500.
+/// x 20 = 500, the counts kept. One top edge alone would run its wall up past the other's
+/// top along the crease: refused, as SolidCraft's `grown` refuses it, naming the other wall's
+/// top edge to pick too (PF5287, the rule of the spline walls above).
 #[test]
 fn a_crease_grows_only_when_both_edges_are_picked() {
     let s = walls(
@@ -571,9 +571,14 @@ fn a_crease_grows_only_when_both_edges_are_picked() {
         total_area(&both)
     );
     assert_eq!(counts(&both), counts(&s));
-    let one = natural(&s, &[[5.0, 0.0, 20.0]], 5.0);
-    assert!(rel(total_area(&one), 500.0) < 1e-12, "{}", total_area(&one));
-    assert_eq!(counts(&one), counts(&s));
+    let first = edge_through(&s, [5.0, 0.0, 20.0]);
+    let second = edge_through(&s, [10.0, 5.0, 20.0]);
+    for (pick, across) in [(first, second), (second, first)] {
+        match refusal(run(&s, &[pick], 5.0).unwrap_err()) {
+            ExtendRefusal::PickAcross(e) => assert_eq!(e, across),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// The walls of `points` (a chain in z = 0) from z -5 to 5.
