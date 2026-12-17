@@ -753,6 +753,15 @@ fn between_ends(what: &str, sections: &[Section], ends: [f64; 2]) -> f64 {
         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(found.is_clean(), "{what}: {found:?}");
+    // the skin ends on the first and last sections' planes (SolidCraft's test at 22d4cd3e4c)
+    let xs = m.body.vertices().map(|v| v.point().x);
+    let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+        (lo.min(x), hi.max(x))
+    });
+    assert!(
+        (lo - ends[0]).abs() < 1e-9 && (hi - ends[1]).abs() < 1e-9,
+        "{what}: vertices from x {lo} to {hi}"
+    );
     for f in m.body.faces() {
         let Surface::Nurbs(n) = f.surface() else {
             continue;
@@ -784,8 +793,10 @@ fn between_ends(what: &str, sections: &[Section], ends: [f64; 2]) -> f64 {
 /// chord-length skin dips behind its plane, and the skin at the planes' heights swings out
 /// past every section; so the first end leaves toward the second section (the pin's chord end),
 /// and the loft stays between its end planes and inside the sections' box, its volume within a
-/// hundredth of the centred loft's. Listed the other way round, the last end leaves, and the
-/// loft is the same to rounding.
+/// hundredth of the centred loft's, its vertices from x -30 to 0 (ending on the first and last
+/// sections' planes; SolidCraft's test at 22d4cd3e4c builds every centre, where before it let
+/// centre 17 refuse). Listed the other way round, the last end leaves, and the loft is the same
+/// to rounding.
 #[test]
 fn a_small_end_section_moved_off_centre_stays_between_its_end_planes() {
     let want = between_ends("centred", &off_centre(20.0, false), [-30.0, 0.0]);

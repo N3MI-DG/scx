@@ -117,8 +117,10 @@ use scx_brep::{
 use scx_curve::{Curve, CurveError};
 use scx_make::Bound as Trim;
 use scx_num::budget::Exhausted;
+use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -194,10 +196,13 @@ struct Trimmed {
 /// Steps 1 to 4 of the module docs over cycle `c`, read along each bound's face (its `face`,
 /// the ring's): `None` where the cycle is not one the rings take; refused as the pin's open
 /// piece where a kept piece runs on.
+/// The rings grow by `asked` where it is given (the pin's `set_base_ext_dist`), else by the
+/// automatic distance ([`extension`]).
 fn trimmed(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     c: &[Bound],
+    asked: Option<f64>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Trimmed>, LocalError> {
     let body = work.body;
@@ -266,7 +271,10 @@ fn trimmed(
     // The gap edges (the pin's loop curves) and the extension distance: twice the largest
     // side of their box (`extension_distance` with no distance asked).
     let gap = bound_curves(body, c)?;
-    let ext = extension(body, c)?;
+    let ext = match asked {
+        Some(d) => d,
+        None => extension(body, c)?,
+    };
     let mut gap_edges = BTreeSet::new();
     for b in c {
         gap_edges.insert(bound_use(body, b)?.edge);
@@ -488,6 +496,78 @@ fn trimmed(
     }))
 }
 
+/// [`trimmed`] at the automatic distance, and where that is refused and a neighbour of the cycle
+/// is curved, again at a quarter, a sixteenth and a sixty-fourth of the body's size (the
+/// diagonal of its tight box), the first that closes taken: the pin's own retry
+/// (`solidcore_ops::trim::remove_extending_neighbours_retrying` with
+/// `blend::feature_executive::shorter_ext_dists`, which SolidCraft's Delete Face runs where a
+/// curved neighbour stops its planar healer, `heal_extending_curved`). A long loop round a
+/// small corner (a round chain ending in a later round's corner patch, row PF4899) grows its
+/// curved neighbours so far that they cross the others again and leave the patch open; a
+/// distance near the corner's size closes it. A closure a shorter try builds owes
+/// [`Owed::PinRetry`] (row RD100). A try refused or not supported is passed over as the pin
+/// passes over its failures; a stop, an exhaustion or a defect is returned as it is, and where
+/// no try closes, the first refusal stands. The pin's last tries, capping a neighbour that runs
+/// a picked round on past its end (`remove_extending_neighbours_capping_round_ends`,
+/// `round_end_caps`), are not ported (ledger: partial; row PF4908).
+///
+/// Only for a deletion that asks for it ([`super::Distances::Shorter`]: [`crate::delete_faces`],
+/// the pin's Delete Face; a defeature takes the automatic distance alone, as the pin's), and only
+/// where a neighbour of the cycle is curved: the pin's dispatch (`curved_neighbour`) sends a gap
+/// of planes to its planar healer, which has no such retry.
+///
+/// perf: a cycle the automatic distance does not close and a neighbour is curved pays the
+/// body's tight box and up to three more ring builds and cuts before its refusal.
+fn trimmed_retrying(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Trimmed>, LocalError> {
+    let first = match trimmed(work, faces, c, None, cx) {
+        Err(e) if passed_over(&e) => e,
+        done => return done,
+    };
+    if work.distances == super::Distances::Automatic {
+        return Err(first);
+    }
+    let curved = c.iter().any(|b| {
+        work.body
+            .face(b.face)
+            .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
+    });
+    if !curved {
+        return Err(first);
+    }
+    let size = match scx_bodyq::tight_body_box(work.body, cx) {
+        Ok(b) => b.min().distance(b.max()),
+        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(LocalError::Stopped),
+        Err(_) => return Err(first),
+    };
+    // the pin's `shorter_ext_dists`: its floor of 1e-9 on the size, longest first
+    let size = size.max(1e-9);
+    for d in [size / 4.0, size / 16.0, size / 64.0] {
+        match trimmed(work, faces, c, Some(d), cx) {
+            Err(e) if passed_over(&e) => {}
+            Ok(Some(t)) => {
+                // the pin's shorter extension distance closed the loop (RD100)
+                work.owed.push(Owed::PinRetry);
+                return Ok(Some(t));
+            }
+            Ok(None) => return Err(first),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(first)
+}
+
+/// Whether a try of the extended closure that ended in `e` is passed over for the next
+/// distance: a refusal or an unsupported case, as the pin passes over its failures; a stop, an
+/// exhaustion or a defect is not.
+fn passed_over(e: &LocalError) -> bool {
+    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+}
+
 /// Plans the closure of cycle `c` by its neighbours extended (module docs); the patch's reach,
 /// its kept pieces' boxes one by one (the gate's zones, each piece with the deleted faces it
 /// meets), or `None` where the cycle is not one this closure takes.
@@ -509,7 +589,7 @@ pub(super) fn close(
         piece_faces,
         across,
         parts,
-    }) = trimmed(work, faces, c, cx)?
+    }) = trimmed_retrying(work, faces, c, cx)?
     else {
         return Ok(None);
     };
@@ -712,7 +792,7 @@ pub(super) fn feature_patch(
 ) -> Result<Option<Extent3d>, LocalError> {
     let body = work.body;
     let tol = work.tol;
-    let Some(t) = trimmed(work, faces, along, cx)? else {
+    let Some(t) = trimmed(work, faces, along, None, cx)? else {
         return Ok(None);
     };
     let point = |v: VertexId| -> Result<Point3, LocalError> {
@@ -956,6 +1036,23 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     Ok(uv)
 }
 
+/// Whether region `uv` of a cylinder, cone, sphere or torus leaves less than `gap` of a turn
+/// open about its axis ([`arc_left`]), or a torus's region goes round its tube's whole turn
+/// less `gap` (an arc of the tube). Never for a plane.
+fn whole_turn(surface: &Surface, uv: Extent2d, gap: f64) -> bool {
+    if arc_left(surface, uv) <= gap {
+        return true;
+    }
+    match surface {
+        Surface::Torus(t) => {
+            let lo = t.to_step(Point2::new(uv.x_min(), uv.y_min())).y;
+            let hi = t.to_step(Point2::new(uv.x_max(), uv.y_max())).y;
+            (core::f64::consts::TAU - (hi - lo)) * t.minor().mm() <= gap
+        }
+        _ => false,
+    }
+}
+
 /// The arc (a length) of the turn about its axis that region `uv` of a cylinder, cone,
 /// sphere or torus leaves open, at the region's widest parallel: the angle left, read through
 /// the kind's own uv, times the largest radius over the region. Infinite for other kinds.
@@ -1150,10 +1247,31 @@ fn ring(
     }
     // An analytic surface grows by `ext` across each side, capped as the pin's
     // `analytic_extended_sides` (`grown`): round its axis no more than a quarter of the turn
-    // the face leaves open, never past an apex or a pole.
+    // the face leaves open, never past an apex or a pole. It grows from where its faces were
+    // made on it as well as from their regions (PF4971): the pin grows the surface's own
+    // domain, the face it was created for (a block's side before its edges were rounded),
+    // `extended_sides` over every side in `ext_surface_rebuild`; scx keeps that box on the
+    // face ([`scx_brep::FaceRecord::made_box`]). A disc is its loop alone, as before.
+    let from = if disc.is_none() {
+        let mut from = uv;
+        for &g in fs {
+            let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+            if let Some(m) = face.record().made_box() {
+                from = from.union(m);
+            }
+        }
+        // Never round a whole turn: a face made round it and since cut grows from its region.
+        if whole_turn(&surface, from, body.resolution().xsect().mm()) {
+            uv
+        } else {
+            from
+        }
+    } else {
+        uv
+    };
     let grown = match whole {
         Some(to) => to,
-        None => match grown(&surface, uv, ext, false) {
+        None => match grown(&surface, from, ext, false) {
             Some(g) => g,
             None => return Ok(None),
         },

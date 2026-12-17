@@ -567,7 +567,7 @@ fn own_closed(
         &reach,
         strict,
         (rebuild, &[]),
-        Facing::Either,
+        (Facing::Either, crate::delete::Distances::Automatic),
         cx,
     )?;
     Ok(if turned {

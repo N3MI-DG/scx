@@ -1411,9 +1411,11 @@ fn unsupported_face_is_left_out_and_reported() {
 
 /// SolidCraft `kernel-solidcore/src/step_in/tests.rs::knot_multiplicities_are_checked_before_they_are_expanded`:
 /// the cube's first edge on a degree-1 spline between its two corners, with knots as the
-/// case says: 1,000,000 knots of multiplicity 64, or of 2 (their sum far past the four a
-/// degree-1 curve of two points takes), or two of 3 (past degree + 1), are refused without
-/// expanding them; two of 2 and four of 1 read as the cube.
+/// case says: 1,000,000 knots of multiplicity 64, or of 2 (a list longer than the four a
+/// degree-1 curve of two points takes, refused before any multiplicity is read: the pin's
+/// #32001/#32070), two of 64 or two of 3 (past degree + 1), or three of 2 (2 + 2 + 2 is 6, not
+/// 4) are refused without expanding them; two of 2 and four of 1 read as the cube. (The
+/// reader's causes for each: `scx-p21`'s `part42_read.rs` knot rows.)
 #[test]
 fn knot_multiplicities_are_checked_before_they_are_expanded() {
     let file = |n: usize, mult: usize| {
@@ -1437,7 +1439,7 @@ fn knot_multiplicities_are_checked_before_they_are_expanded() {
         let b = the_solid(&imp, "spline edge");
         assert!(rel(vol(&b.body), 1.0) < 1e-12, "{n} x {mult}");
     }
-    for (n, mult) in [(1_000_000, 64), (1_000_000, 2), (2, 3)] {
+    for (n, mult) in [(1_000_000, 64), (1_000_000, 2), (2, 64), (2, 3), (3, 2)] {
         let text = file(n, mult);
         let ex = exchange(&text);
         let refused = run(|cx| import(&ex, &ReadOptions::default(), cx));

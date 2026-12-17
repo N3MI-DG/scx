@@ -37,9 +37,10 @@
 //! body the timeline had before it (`with_earlier`, `undo_near`, `past_later_neighbour`, the
 //! bounded-cut guard). It needs the application's timeline; scx's blend refuses the pin's own
 //! cases for it today (`PF4890`). Where the later round does not come off by its neighbours,
-//! or the selection does not come off once it is gone, this refuses. scx's `delete_faces`
-//! does not yet take off a later round chain ending in its corner patch (row `PF4899`), so the
-//! pin's block and pocket cases refuse at the first step today.
+//! or the selection does not come off once it is gone, this refuses. A later round chain
+//! ending in its corner patch comes off at the pin's shorter extension distance (rows `PF4899`,
+//! `PF4971`: the rings grow from where their faces were made, as the pin's from its surfaces'
+//! domains), as in the pin's block and pocket cases.
 //!
 //! **Differences from the pin**: the pin's result check (`passes`, a full validity check) is
 //! not run: an operation does not check itself, its caller does (ruling 12-08). Free-form faces
@@ -315,8 +316,7 @@ fn through_later_round(
     let unrounded = match delete_faces(body, &whole, cx) {
         Ok(d) => d,
         Err(LocalError::Stopped) => return Err(LocalError::Stopped),
-        // (the pin then undoes the round by the body before it: PF4891; a later round chain
-        // ending in its corner patch is refused here where the pin takes it off: PF4899)
+        // (the pin then undoes the round by the body before it: PF4891)
         Err(_) => return Ok(None),
     };
     // 2. The selection off.
