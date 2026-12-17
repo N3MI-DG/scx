@@ -134536,6 +134536,14 @@ every later round on the body was refused.
   (`trims::piece`, through `curves::spans_over`, now generic over the dimension), as PF1882's curve check already
   reads an edge's shared curve. The pin reads each use's own trim; it holds no shared curves, so this is the same
   reading. A trim whose domain does not hold the interval is read whole, as before (the gaps check reports it).
+- **Tolerances stay the recorded trim's** (12-17, area-join-trim-2). The piece only says where to read; test 11's
+  and 13's tolerances and the metric are still taken from the whole recorded trim (its box, parameter length and
+  middle). Reading the piece's own box moved corpus case `fillets/24512-round-end-misses-tangency-by-1e-4-rad#5` to
+  `TrimShape:Sharp`: a fillet's round-end trim over [0, 4.638] whose edge uses [0.5585, 3.7837] ends in spans of
+  4.5e-5; at t = 3.783705 the mapped radius is 9.81e-5 against the piece's tolerance 9.97e-5 (box 3.22, length
+  3.23, metric at the piece's middle); under the whole trim's metric and tolerance (8.20e-5: box 3.80, length 4.64)
+  no reading falls below, as on main. A use read whole answers exactly as
+  on main. The memo key holds the recorded trim's record and the piece's ends.
 - **Pin** (22d4cd3e4c, `kernel-solidcore` probe of box, cut, loft, union): both widths build clean (validity empty,
   no crossed faces), 19 faces at 3 mm (volume 38075.740823877) and 22 at 3.5 mm (41598.94889455818). scx after the
   fix: the same face counts, 38075.74082387701 and 41598.948894558285, clean under Prove and Sample. The R1 round on
