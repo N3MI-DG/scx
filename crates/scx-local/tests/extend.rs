@@ -1783,3 +1783,67 @@ fn sloping_tops_that_already_meet_keep_their_distance() {
         total_area(&out)
     );
 }
+
+/// PF5242 (d), SolidCraft's `extend_a_wall_along_part_of_the_floor_s_edge` (#30988; the pin's
+/// `Along`): the floor 0..20 × 0..20 in z = 0 and a wall 10 tall standing on its back edge over
+/// x 0..10 (the plane y = 20), stitched into one sheet. The wall's free side x = 10 pushed 5
+/// lengthens its bottom along the floor's edge, which does not grow: the wall grows to x 0..15
+/// (400 + 15 · 10 = 550), its bottom sewn to the floor from x = 0 to 15 and the floor's free
+/// part of that edge now from x = 15 to 20. Two faces, eight edges, seven vertices, as before.
+/// Pushed 12 it would run 2 past the floor's corner: the floor's edge would turn back, refused
+/// as `Flips`.
+#[test]
+fn a_wall_grows_along_part_of_the_floor_s_edge() {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let floor = plate(
+        polygon(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [10.0, 20.0],
+            [0.0, 20.0],
+        ]),
+        vec![],
+    );
+    let fw = Frame::new(
+        Point3::new(0.0, 20.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wall = polygon_in(&fw, &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+    let b =
+        with_cx(|cx| scx_stitch::stitch(&[&floor, &wall], scx_stitch::Want::Sheets, cx).unwrap())
+            .done
+            .body;
+    assert_eq!(counts(&b), (2, 8, 7));
+    assert!((total_area(&b) - 500.0).abs() < 1e-9);
+    let side = edge_through(&b, [10.0, 20.0, 5.0]);
+    for how in [Continuation::Natural, Continuation::Tangent] {
+        let out = run(&b, &[side], 5.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e}"))
+            .body;
+        assert_eq!(counts(&out), (2, 8, 7), "{how:?}");
+        assert!(
+            (total_area(&out) - 550.0).abs() < 1e-9,
+            "{how:?}: {}",
+            total_area(&out)
+        );
+        let shared = edge_through(&out, [12.0, 20.0, 0.0]);
+        let e = out.edge(shared).unwrap();
+        assert_eq!(
+            e.fins().len(),
+            2,
+            "{how:?}: the wall's bottom is sewn to the floor to x = 15"
+        );
+        assert!(
+            has_vertex(&out, [15.0, 20.0, 0.0]) && has_vertex(&out, [15.0, 20.0, 10.0]),
+            "{how:?}"
+        );
+        let free = edge_through(&out, [18.0, 20.0, 0.0]);
+        assert_eq!(out.edge(free).unwrap().fins().len(), 1, "{how:?}");
+    }
+    let err = run(&b, &[side], 12.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Flips(_)));
+}
