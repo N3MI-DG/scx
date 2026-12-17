@@ -466,6 +466,57 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
     }
 }
 
+/// Row `PF5195`: the corner's front round first at 2, then its other two edges and its end
+/// curve at a radius just inside it, under `Proofs::Sample` (SolidCraft's). The end curve's
+/// normal plane at the top holds no ball on the front round and the wall: its run starts at
+/// the seam ball where the round's rail reaches the top face (row `PF2076`, the cylinder pair
+/// bounded, row `PF5143`), and the arc's round, which runs on the top face, takes that ball as
+/// their one Join section (the pin's `join::rolled_sides`), running on past its edge's end to
+/// it. The pin builds each (ten faces) and its removal is the check: within the resolution's
+/// approximation over the ball's surface and a rib's length (as `issue_851`'s knife). Under
+/// `Proofs::Prove` the end curve keeps its plane and the march refuses
+/// (`a_second_radius_off_the_first_is_no_still_ball`, row PF5194).
+#[test]
+fn a_chain_just_inside_the_first_round_takes_the_seam_ball_as_its_join_when_sampled() {
+    let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+    // the pin's removed volume (solidcore at 0c0da31e54, `fillet` of the three picks)
+    let cases = [
+        (Wall::Hollow, 1.999, 12.344_255_482),
+        (Wall::Hollow, 1.99, 12.240_195_288),
+        (Wall::Hollow, 1.98, 12.125_034_308),
+        (Wall::Crown, 1.999, 17.271_397_451),
+    ];
+    for (wall, r, pin) in cases {
+        let what = format!("{wall:?} {r}");
+        let one = round(&wall.part(), &[wall.edge(First::Front)], 2.0).unwrap();
+        let ask = BlendAsk {
+            edges: chain(wall, First::Front, 2.0)
+                .iter()
+                .map(|p| edge_at(&one, *p))
+                .collect(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = blend_with(&one, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let found = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert!(found.is_clean(), "{what}: {found:?}");
+        assert_eq!(found.class, Class::Solid, "{what}");
+        assert_eq!(made.faces().count(), 10, "{what}");
+        let tol = one.resolution().approx().mm() * (4.0 * PI * r * r + PI * r);
+        let removed = mass(&one) - mass(&made);
+        assert!(
+            (removed - pin).abs() < tol,
+            "{what}: removed {removed}, the pin {pin}"
+        );
+    }
+}
+
 /// A first round that is a NURBS surface is read as the cylinder or torus it is, while twice
 /// its distance from that and the radii's difference, summed, is within a thousandth of the
 /// part's approximation tolerance (`5e-9` at the default): each alone, and the two together.

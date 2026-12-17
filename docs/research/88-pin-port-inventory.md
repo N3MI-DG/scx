@@ -135316,3 +135316,36 @@ Tests: scx-blend `apex_round_under_two_faces` (3 tests, minimal bodies from plai
 - Fix: the narrow-end cap is taken for convex chains only (its module's stated domain); a concave chain's chamfer ends as its round does (`curved_cap` -> `fill_cap` -> PF5188's `slab_cap`): kept under the flat top before y 34 and the cylinder past it. No new constant, no retry, one rule for every corner angle (the pocket's 90-degree chamfer takes the same route and keeps the pin's +11.2151218559).
 - Tests: `scx-blend` `acute_apex_overflow` (triangle d 1, 1.2, 1.5, 2 and the pocket's d 1.5, closed forms to 1e-6, Full clean, the flat top reached).
 - Not built here: G2 R2 at the apex (a concave net fill: a one-size net's end on the curved end face reaches the union with the body, which stops "NURBS geometry is not intersected yet (imprint)" where the net's rim lies on the body's top faces; side branch acute-overflow-g2-side) and G2 R1 itself (row PF5187).
+
+## PF5195 as built (12-17)
+
+`still_ball`'s corner (hollow wall), front edge rounded r 2, then the arc edge, the front round's end
+curve on the wall and the upright in one call at r just under 2. The pin builds 1.999 (removed
+12.344255482), 1.99 (12.240195288), 1.98 (12.125034308), ten faces; scx refused 1.999 under Sample
+(`Rib`) and under Prove (`Station`).
+
+- Cause (Sample): the end curve's run starts at the seam ball (rows PF2076, PF5143: its top end's
+  plane holds no ball on the front round and the wall), where the round's rail crosses onto the top
+  face. The arc's round, the link joined there, runs on that top face, but the joint is smooth, so
+  `trace_links` read no crossing for it (`centre::crossing_ball` reads only a march's own rail
+  `Boundary`) and the arc kept its edge's end plane, 1.95 degrees from the seam ball's meridian: the
+  two faces' Join ribs were two balls 1e-3 apart and insert refused the rib.
+- Change (`centre::crossing_ball`): a run that ends at a seam ball whose crossing's face is the one
+  the joined link runs on (both its rails reaching the join) gives that seam ball as the crossing's
+  ball, as the pin's Join does for a rail rolled onto the other blend's face (`join::rolled_sides`):
+  the arc's round runs on to the seam ball's section and both faces share one rib. The seam ball's
+  crossing is already proved (Krawczyk root, PF2076), so no leave is read.
+- Results under Sample (removed; Full clean under Sample, ten faces): hollow 1.999 12.344256326,
+  1.99 12.240196114, 1.98 12.125035133 (pin +8.4e-7 each); crown 1.999 17.271399067 (pin
+  +1.6e-6; built on main too, unchanged).
+- Prove: unchanged, refuses (`Station`, the edge's plane): the cylinder-pair box stays Sample-only
+  (BF3). Probe with the box allowed under Prove: 1.999 builds clean (the pin's volume), 1.98 builds
+  clean in 5.8 s, 1.99 builds with `InnerPoles` on a rail (11.7 s): PF5194's still-tail net. Prove
+  parity waits on PF5194.
+- Pin route audit: no entry. Pin function: `join::rolled_sides` (already ported as
+  `crossing_ball`, PF1006/PF1017); the seam ball is scx's port of `c3_trace_start`'s offset trace.
+- Test: `still_ball::a_chain_just_inside_the_first_round_takes_the_seam_ball_as_its_join_when_sampled`
+  (hollow 1.999/1.99/1.98, crown 1.999; plain values, the pin's removal within the resolution's
+  approximation over the ball).
+- sampled: none new (the seam ball and its crossing are proved; the run is sampled only where its
+  trace is). retries: none. slow-downs: none known (one station solve per seam-ball joint).
