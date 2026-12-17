@@ -192,17 +192,38 @@ fn taken_by_ellipse(section: impl Fn(f64) -> (f64, f64, f64)) -> f64 {
     sum / f64::from(n)
 }
 
-/// T-6921's shape: the boss's wall a spline (an extruded ellipse) touching the rim.
-#[test]
-#[ignore = "row to come (PF5313 split): the extruded ellipse's wall is planned (one column), but a step \
-          after the plan gives nothing and the corner refusal stands"]
-fn a_rim_round_into_an_elliptic_boss_touching_the_rim_dies_out_at_the_touch() {
+/// The round of the disc with the elliptic boss: what it takes off, against
+/// [`taken_by_ellipse`].
+fn elliptic_round() -> Brep {
     let b = elliptic_boss_under_disc();
     let before = vol(&b);
     let rim = edge_at(&b, [-DISC, 0.0, 0.0]);
     let made = round(&b, &[rim], 1.0).unwrap_or_else(|e| panic!("{e:?}"));
-    sound("elliptic", &made);
     let got = before - vol(&made);
     let expect = taken_by_ellipse(round_section(1.0));
     assert!(rel(got, expect) < 1e-7, "took {got}, expected {expect}");
+    made
+}
+
+/// T-6921's shape: the boss's wall a spline (an extruded ellipse) touching the rim. The round
+/// is cut off by the boss's wall carried on into the disc and keeps its size: what it takes is
+/// the section's integral outside the wall (row `PF5330`: the rim circle touches the wall's
+/// quarter at its end, and the touch was placed five zones inside the quarter, so the join of
+/// the column's material found no loops on the round's face; `scx-surface`
+/// `touch_at_side.rs`).
+#[test]
+fn a_rim_round_into_an_elliptic_boss_touching_the_rim_takes_the_round_outside_its_wall() {
+    // the nine faces the pin's body has
+    assert_eq!(elliptic_round().faces().count(), 9);
+}
+
+/// [`a_rim_round_into_an_elliptic_boss_touching_the_rim_takes_the_round_outside_its_wall`]'s
+/// body under the full check, as the pin's test asks.
+#[test]
+#[ignore = "row to come (PF5330 split): built, volume to 3e-12 of the integral, but the full \
+          check leaves the round's face and the wall's quarter undecided (FacesCross, \
+          AtAllowance) at the touch, where the two are tangent: a traced piece 1e-6 from \
+          their shared vertex claims 1.1e-4"]
+fn a_rim_round_into_an_elliptic_boss_touching_the_rim_dies_out_at_the_touch() {
+    sound("elliptic", &elliptic_round());
 }

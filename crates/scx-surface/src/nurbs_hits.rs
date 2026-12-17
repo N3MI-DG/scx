@@ -3898,7 +3898,16 @@ impl<'a> Search<'a> {
     }
 
     /// The tangent of a run at its nearest possible turning point: `delta'` bisected by sign
-    /// over the stretch where its ends' signs differ, else the stretch's middle.
+    /// over the stretch where its ends' signs differ; else, where an end's foot is clamped to a
+    /// side of the extent, the stretch's point nearest its foot ([`Self::nearest_in`]); else
+    /// the stretch's middle.
+    ///
+    /// `delta'` keeps one sign over a turning stretch where the curve's nearest approach is at
+    /// a side of the extent: past the side the foot is clamped there and `delta'` reads the
+    /// clamped foot's normal, not a turn (row PF5330: a disc's rim circle touching an elliptic
+    /// wall at the end of its quarter, the stretch from 9.6e-6 past the side to 1.1e-4 inside
+    /// it; its middle, 5e-5 inside, 5 zones from the touch, put a second vertex beside the
+    /// touch on the rim and the section's loops did not close).
     fn tangent(
         &self,
         best: &Stretch,
@@ -3938,9 +3947,76 @@ impl<'a> Search<'a> {
                 }
             }
             t = 0.5 * (a + b);
+        } else if (self.clamped_at(lo, start) || self.clamped_at(hi, start))
+            && let Some((tn, un)) = self.nearest_in(lo, hi, start, budget)?
+        {
+            t = tn;
+            uv = un;
         }
         let foot = self.float_foot(t, uv).unwrap_or(uv);
         Ok(self.point_hit(t, Point2::new(foot[0], foot[1]), Contact::Tangent))
+    }
+
+    /// Whether the foot of the curve's point at `t` lies on a side of the extent: the foot
+    /// search clamped it there ([`Self::float_foot`]).
+    ///
+    /// Only there is the nearest approach a touch's place: where the feet lie inside, a stretch
+    /// whose `delta'` keeps one sign is a run of the curve within the tolerance of the surface
+    /// all along (a sliver 1e-9 thick, `scx-make` `sc_weld_tack`), its gap flat to the
+    /// rounding, and its least is noise.
+    fn clamped_at(&self, t: f64, uv: [f64; 2]) -> bool {
+        let [cu, cv] = self.clip;
+        self.float_foot(t, uv)
+            .is_some_and(|[u, v]| u == cu.lo || u == cu.hi || v == cv.lo || v == cv.hi)
+    }
+
+    /// The `t` of `[lo, hi]` whose point stands nearest its foot on the extent (the foot
+    /// clamped to it, [`Self::float_foot`]), with that foot: the least of the distance by
+    /// golden section, in floating point, to where the steps no longer shrink the bracket or
+    /// [`BISECTIONS`] of them. `None` where a foot is not found.
+    // perf: only where `delta'` keeps one sign over a turning stretch and an end's foot is
+    // clamped to the extent's side: two feet for that test, then up to `BISECTIONS` feet,
+    // each a few Newton steps (PF5330).
+    fn nearest_in(
+        &self,
+        lo: f64,
+        hi: f64,
+        uv: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<(f64, [f64; 2])>, Halt> {
+        let gap = |t: f64, uv: [f64; 2]| -> Option<(f64, [f64; 2])> {
+            let foot = self.float_foot(t, uv)?;
+            let q = self.n.point(foot, [Approach::Above; 2]).ok()?;
+            Some(((self.c.point(t) - Point3::from(q)).length(), foot))
+        };
+        // 1 / golden ratio
+        let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+        let (mut a, mut b) = (lo, hi);
+        let (mut x, mut y) = (b - g * (b - a), a + g * (b - a));
+        let Some((mut fx, mut ux)) = gap(x, uv) else {
+            return Ok(None);
+        };
+        let Some((mut fy, mut uy)) = gap(y, uv) else {
+            return Ok(None);
+        };
+        for _ in 0..BISECTIONS {
+            if !(a < x && x < y && y < b) {
+                break;
+            }
+            self.tick(budget)?;
+            if fx <= fy {
+                (b, y, fy, uy) = (y, x, fx, ux);
+                x = b - g * (b - a);
+                let Some((f, u)) = gap(x, ux) else { break };
+                (fx, ux) = (f, u);
+            } else {
+                (a, x, fx, ux) = (x, y, fy, uy);
+                y = a + g * (b - a);
+                let Some((f, u)) = gap(y, uy) else { break };
+                (fy, uy) = (f, u);
+            }
+        }
+        Ok(Some(if fx <= fy { (x, ux) } else { (y, uy) }))
     }
 
     /// The surface's normal (unnormalised, then unit) at `uv`, in floating point.

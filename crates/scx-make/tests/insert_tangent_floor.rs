@@ -195,7 +195,7 @@ fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
 /// The join of `insert_flush_with_a_wall(ym)` into `pocketed_bin`: the bin and the insert less
 /// what they share, the insert's corners inside the walls outside the two rounds, its full
 /// section there, of height the top's.
-fn joins_its_bin(ym: f64) {
+fn joins_its_bin(ym: f64, faces_edges_vertices: [usize; 3]) {
     let r = 1.15_f64;
     let width = |dy: f64| 4.0 - (r * r - dy * dy).max(0.0).sqrt() - 2.85;
     let shared_over = |ya: f64, yb: f64, centre: f64| {
@@ -215,11 +215,8 @@ fn joins_its_bin(ym: f64) {
     let want = volume(&bin) + volume(&insert) - shared;
     let joined = run(&bin, &insert, BooleanOp::Union);
     let v = volume(&joined);
-    // The bin's 15 faces with the insert's top and slanted side. One edge and one vertex
-    // more than the pin's [17, 41, 27]: the insert's own subtraction ends the curve where its
-    // top meets its slanted side 0.004 short of the floor's corner, within 2e-8 of the floor
-    // (that vertex's recorded accuracy), and an edge along the floor runs on to the corner.
-    assert_eq!(counts(&joined), [17, 42, 28]);
+    // The bin's 15 faces with the insert's top and slanted side.
+    assert_eq!(counts(&joined), faces_edges_vertices);
     assert!(
         (v - want).abs() <= 1e-9 * want,
         "volume {v}, closed form {want}"
@@ -232,12 +229,20 @@ fn joins_its_bin(ym: f64) {
 /// there. The join holds that run as the one contact at the round's end vertex.
 #[test]
 fn an_insert_whose_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin() {
-    joins_its_bin(200.0);
+    // One edge and one vertex more than the pin's [17, 41, 27]: the insert's own subtraction
+    // ends the curve where its top meets its slanted side 0.004 short of the floor's corner,
+    // within 2e-8 of the floor (that vertex's recorded accuracy), and an edge along the floor
+    // runs on to the corner.
+    joins_its_bin(200.0, [17, 42, 28]);
 }
 
 /// The same insert with its top's control point at y = 100: ten times flatter where it meets
 /// the floor, so the crossing curve stays near the round's floor edge for longer.
 #[test]
 fn an_insert_whose_flatter_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin() {
-    joins_its_bin(100.0);
+    // As the pin's: the curve ends at the floor's corner, its touch on the floor where the
+    // top's foot is clamped to its extent's side placed at the nearest approach (row PF5330;
+    // it was placed inside the stretch, and an edge along the floor ran on to the corner, one
+    // edge and one vertex more).
+    joins_its_bin(100.0, [17, 41, 27]);
 }
