@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_local::LocalError;
 use scx_num::budget::Budget;
