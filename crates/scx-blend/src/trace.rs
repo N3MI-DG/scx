@@ -10001,13 +10001,14 @@ impl<'a> Tracer<'a> {
         let Some(joint) = self.blend.rail_joint_sampled(line, cur, t1).map_err(rail)? else {
             return Ok(Sampled::Uncrossed);
         };
-        if joint.t == cur.t() {
-            // A valley: the far piece's foot is past the line at `cur` already, so the contact
-            // passes to the far piece at `cur` itself, with no span on the near piece. The pin
-            // raises a Defect here (its bracket misses); scx joins only where the join is
-            // within the tolerance traced to ([`valley_gap`], PF1718), else the pin's Defect,
-            // typed.
-            let (a, b) = (cur.near(), joint.far_knot.near());
+        // The near piece's station at the joint and the far piece's, where they are two
+        // balls: in a valley (the far piece's foot past the line at `cur` already) and at a
+        // ridge (the near piece's foot on the line before the far piece's, row PF5308) the
+        // contact passes from one piece to the other at one station. The pin raises a Defect
+        // in a valley (its bracket misses); scx joins only where the join is within the
+        // tolerance traced to ([`valley_gap`], PF1718), else the pin's Defect, typed.
+        let (a, b) = (joint.near_knot.near(), joint.far_knot.near());
+        if a != b {
             let (s, [fa, fb]) = (line.support, [a.feet, b.feet]);
             let (Some(pa), Some(pb), Some(qa), Some(qb)) =
                 (fa.get(s), fb.get(s), fa.get(s ^ 1), fb.get(s ^ 1))
@@ -10022,7 +10023,9 @@ impl<'a> Tracer<'a> {
                     t: [joint.t, joint.t],
                 }));
             }
-        } else {
+        }
+        if joint.t != cur.t() {
+            // the near piece's span to the joint (none in a valley, which joins at `cur`)
             let near = self.on(joint.near.clone(), joint.near_end);
             budget.charge(2)?;
             let span = near.span(cur, &joint.near_knot).map_err(rail)?;
@@ -11129,7 +11132,11 @@ fn same_turn(
 /// ball's strip between the two arcs, within the sag of their chord. The same holds on the
 /// other support through its feet. The far foot past the line while the near foot is short
 /// of it happens only in a valley: at a ridge the far piece's foot reaches the line only after
-/// the near one has (for two planes, at `t > r |sin(theta)|` against `t < 0`).
+/// the near one has (for two planes, at `t > r |sin(theta)|` against `t < 0`). There (row
+/// PF5308) the join is where the near foot meets the line, and the same bound holds with the
+/// pieces' roles swapped: between the two crossings the true ball pivots on the line, and the
+/// far piece's ball the trace keeps stands from it by at most their distance at the join,
+/// the two drawing together towards the far foot's crossing.
 fn valley_gap(
     centres: [Point3; 2],
     line_feet: [Point3; 2],

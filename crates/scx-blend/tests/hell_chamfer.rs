@@ -15,7 +15,8 @@
 //! with the other features suppressed, run on the pin). Since pin #30528 (row PF4066) the
 //! chamfer holds its setbacks at every station, and the wall link's rail then rolls off the
 //! wall over its smooth seam with the bar's side and back on it (row PF4306): five faces, the
-//! pin 22ba5d37ce's count and volume.
+//! pin 22ba5d37ce's count. That case's test is `chamfer_g1_seam.rs` (row PF5212), at ruling
+//! D59's truth volume, not the pin's setbacks law's (row PF5308 removed the copy here).
 //!
 //! **PF2647, PF2702.** A bar `|y| <= 10` ending in a half disc of radius 10, its other end's
 //! corners cut 3 at 45 degrees onto a boss `|y| <= 7` (Chamfer2 and Extrude2), `0 <= z <= 20`.
@@ -47,17 +48,16 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, Size, blend_with};
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
 use scx_check::Scope;
-use scx_make::{Span, extrude, extrude_joined};
+use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -101,125 +101,6 @@ fn chamfered(body: &Brep, edges: Vec<EdgeId>, d: f64) -> Blended {
 fn full_clean(b: &Brep) {
     let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(report.list.is_empty(), "{report:?}");
-}
-
-// PF2646 -------------------------------------------------------------------
-
-const R: f64 = 24.207_436_873_820_41;
-const W: f64 = 9.690_418_405_122;
-const RF: f64 = 21.0;
-const X_END: f64 = -62.825_262_008_612_23;
-
-/// Extrude1 and Fillet1: a disc of radius `R` and a bar `|y| <= W` out to `x = -62.8`, the bar's
-/// sides joined to the disc by arcs of radius `RF`, `0 <= z <= 44`.
-fn disc_bar() -> Brep {
-    let doc = Document::default();
-    let cy = W + RF;
-    let cx = -((R + RF) * (R + RF) - cy * cy).sqrt();
-    let k = R / (R + RF);
-    let (t1, t2) = (at(cx * k, -cy * k), at(cx * k, cy * k));
-    let segs = vec![
-        Segment::arc(at(0.0, 0.0), t1, t2, Sense::Forward),
-        Segment::arc(at(cx, cy), t2, at(cx, W), Sense::Reversed),
-        Segment::line(at(cx, W), at(X_END, W)),
-        Segment::line(at(X_END, W), at(X_END, -W)),
-        Segment::line(at(X_END, -W), at(cx, -W)),
-        Segment::arc(at(cx, -cy), at(cx, -W), t1, Sense::Reversed),
-    ];
-    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    extrude(
-        &region,
-        &Frame::WORLD,
-        Span::new(mm(0.0), mm(44.0)),
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body
-}
-
-const EA: f64 = 12.8;
-const EB: f64 = 5.216_713_687_266_656;
-
-/// Extrude3: the elliptic hole along y, centre `(x, z) = (-16, 18.8)`, its wall one face with
-/// its seam at `x = -3.2`.
-fn holed() -> Brep {
-    let doc = Document::default();
-    let frame = Frame::new(
-        Point3::new(0.0, -32.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(1.0, 0.0, 0.0),
-    )
-    .unwrap();
-    // local (u, v) is world (u, -v)
-    let c = at(-16.0, -18.8);
-    let (p, q) = (at(-16.0 + EA, -18.8), at(-16.0 - EA, -18.8));
-    let segs = vec![
-        Segment::ellipse(c, Vec2::new(EA, 0.0), EB / EA, [p, q], Sense::Forward),
-        Segment::ellipse(c, Vec2::new(EA, 0.0), EB / EA, [q, p], Sense::Forward),
-    ];
-    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let tool = extrude_joined(
-        &region,
-        &[vec![true, true]],
-        &frame,
-        Span::new(mm(0.0), mm(64.0)),
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body;
-    with_cx(|cx| boolean(&disc_bar(), &tool, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body
-}
-
-/// The hole's rim on the `-y` side.
-fn rim_minus_y(b: &Brep) -> Vec<EdgeId> {
-    b.edges()
-        .filter(|e| {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            (0..=8).all(|i| {
-                let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
-                let (u, w) = ((p.x + 16.0) / EA, (p.z - 18.8) / EB);
-                p.y < -1.0 && (u * u + w * w - 1.0).abs() < 1e-6
-            })
-        })
-        .map(scx_brep::Edge::id)
-        .collect()
-}
-
-/// The pin's volumes for Extrude1, Fillet1 and Extrude3 (pin 303f928276), and after Chamfer4
-/// (pin 22ba5d37ce on this body, its #30528 held setbacks; 303f928276's 107842.485 was
-/// undersized, docs/12 `closed-chamfer-varying-wedge-undersized`).
-const PIN_HOLED: f64 = 108_467.933_354_975_82;
-const PIN_CHAMFERED: f64 = 107_491.267_608_907;
-
-#[test]
-#[ignore = "PF5212: builds; its pin volume is the setbacks law's, not ruling D59's (chamfer_g1_seam holds the truth)"]
-fn a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam() {
-    let body = holed();
-    assert!((vol(&body) - PIN_HOLED).abs() <= 1e-9 * PIN_HOLED);
-    let rim = rim_minus_y(&body);
-    assert_eq!(rim.len(), 3);
-    let done = chamfered(&body, rim.clone(), 5.0);
-    let b = &done.done.body;
-    full_clean(b);
-    // the wall link's rail leaves the wall over its smooth seam with the bar's side and comes
-    // back on it before the join (row PF4306, the pin's TangentRollover split): five faces, as
-    // the pin's (9/27 faces/edges to 15/40); the chamfer at the asked 5 all round (row PF4066,
-    // the pin's #30528 setbacks held at every station)
-    let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
-    faces.sort_unstable();
-    faces.dedup();
-    assert_eq!(faces.len(), 5);
-    assert_eq!(b.faces().count(), body.faces().count() + 6);
-    assert_eq!(b.edges().count(), body.edges().count() + 13);
-    let got = vol(b);
-    assert!(
-        (got - PIN_CHAMFERED).abs() <= 1e-9 * PIN_CHAMFERED,
-        "{got} vs {PIN_CHAMFERED}"
-    );
 }
 
 // PF2647, PF2702 ---------------------------------------------------------------
