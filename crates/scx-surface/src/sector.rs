@@ -54,11 +54,11 @@ impl Surface {
             .map(|(_, bit)| bit)
     }
 
-    /// Whether some point within `widen` of `b` may lie past a side of `over`'s sector by
-    /// more than `margin` (row `PF5311`): the box reaches past a side's half-plane, where
-    /// [`Self::past_sector`] would read a part of it past that side, though not all of it.
-    /// For a kind and extent [`Self::past_sector`] reads (`false` elsewhere); a choice of
-    /// where to split, never a proof.
+    /// The sides of `over`'s sector some point within `widen` of `b` may lie past by more
+    /// than `margin` (row `PF5311`), as [`Self::past_sector`]'s bits, 0 for none: the box
+    /// reaches past a side's half-plane, where [`Self::past_sector`] would read a part of it
+    /// past that side, though not all of it. For a kind and extent [`Self::past_sector`]
+    /// reads (0 elsewhere); a choice of where to split, never a proof.
     #[must_use]
     pub fn reaches_past_sector(
         &self,
@@ -66,9 +66,14 @@ impl Surface {
         widen: f64,
         over: &Extent2d,
         margin: f64,
-    ) -> bool {
+    ) -> u8 {
         self.sector_sides(b, widen, over, margin)
-            .is_some_and(|(sides, bar)| sides.iter().any(|(d, _)| d.lo < -bar))
+            .map_or(0, |(sides, bar)| {
+                sides
+                    .iter()
+                    .filter(|(d, _)| d.lo < -bar)
+                    .fold(0, |bits, (_, bit)| bits | bit)
+            })
     }
 
     /// Each side's half-plane offset of `b` (widened by `widen`) with its bit, and the bar
