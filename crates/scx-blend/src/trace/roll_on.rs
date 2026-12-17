@@ -1198,8 +1198,8 @@ enum EndPlane {
     /// The rail first reaches the plane at this spine parameter: the edge's end where it is
     /// on the plane there to the tolerance or past it already.
     At(f64),
-    /// The rail is read short of the plane at every sample to its reach: it stops short of
-    /// the cap, and the piece runs to the edge's end.
+    /// The rail is short of the plane at its reach: it stops short of the cap (or crosses
+    /// it and comes back short), and the piece runs to the edge's end.
     Short,
 }
 
@@ -1214,7 +1214,7 @@ enum EndPlane {
 ///
 /// Row PF5347 keeps the two misses apart: `None` where the plane or the rail is not read
 /// (no vertex, no edge direction or a refused foot for the held cap, no support), and
-/// [`EndPlane::Short`] where every point read lies short of the plane.
+/// [`EndPlane::Short`] where the rail is short of the plane at its reach.
 fn kept_to_end_plane(
     body: &Brep,
     run: &Run,
@@ -1237,14 +1237,18 @@ fn kept_to_end_plane(
 }
 
 /// Row PF5347: the first point of `t_v..reach` where `side` (a rail's signed distance past
-/// a plane, positive past it) is no longer negative. `side` is read at the pin's
-/// `NEAREST_APPROACH_SAMPLES` points from `t_v` toward `reach` (the samples its End cap
-/// search starts from, `blend_corner::end`, [`crate::corner::NEAREST_APPROACH_SAMPLES`]),
-/// and the first bracket of a sign change is halved its `END_FACE_SOLVE_STEPS` times: a sign
-/// bracket over the whole span alone could settle on a later crossing of a rail that
-/// crosses the plane and comes back. [`EndPlane::At`] `t_v` where `side(t_v)` is within
-/// `tol` of the plane or past it; [`EndPlane::Short`] where no sample reaches the plane;
-/// `None` where a reading is not a number.
+/// a plane, positive past it) is no longer negative, where the rail is past the plane at
+/// `reach`. `side` is read at the pin's `NEAREST_APPROACH_SAMPLES` points from `t_v` toward
+/// `reach` (the samples its End cap search starts from, `blend_corner::end`,
+/// [`crate::corner::NEAREST_APPROACH_SAMPLES`]), and the first bracket of a sign change is
+/// halved its `END_FACE_SOLVE_STEPS` times: the bracket `[t_v, reach]` alone could settle on
+/// a later crossing of a rail that crosses the plane and comes back. [`EndPlane::At`] `t_v`
+/// where `side(t_v)` is within `tol` of the plane or past it; [`EndPlane::Short`] where the
+/// rail is short of the plane at `reach`, as before row PF5347 (a rail that crosses and comes
+/// back short by its reach included: `end_rail_rollover`'s middle edge at r 1.9 crosses its
+/// End's plane 0.006 past the edge's end and returns, and its round builds to the pin's
+/// closed forms with the piece run to the edge's end; cut at that crossing, its cap falls
+/// short); `None` where a reading is not a number.
 fn first_exit(side: impl Fn(f64) -> f64, [t_v, reach]: [f64; 2], tol: f64) -> Option<EndPlane> {
     let read = |t: f64| {
         let d = side(t);
@@ -1252,6 +1256,9 @@ fn first_exit(side: impl Fn(f64) -> f64, [t_v, reach]: [f64; 2], tol: f64) -> Op
     };
     if read(t_v)? >= -tol {
         return Some(EndPlane::At(t_v));
+    }
+    if read(reach)? < 0.0 {
+        return Some(EndPlane::Short);
     }
     let n = crate::corner::NEAREST_APPROACH_SAMPLES;
     let mut short = t_v;
@@ -1334,14 +1341,17 @@ mod tests {
         );
     }
 
-    /// Row PF5347: a rail known to stop short (read before the plane at every sample to its
-    /// reach) is told apart from a plane not read (a reading that is not a number).
+    /// Row PF5347: a rail known to stop short (short of the plane at its reach, whether it
+    /// never reaches it or crosses it at t 1 and comes back at t 2) is told apart from a plane
+    /// not read (a reading that is not a number).
     #[test]
     fn a_rail_short_of_the_plane_is_not_a_missing_read() {
         assert_eq!(
             first_exit(|t| t - 5.0, [0.0, 4.0], 1e-9),
             Some(EndPlane::Short)
         );
+        let back = |t: f64| -(t - 1.0) * (t - 2.0);
+        assert_eq!(first_exit(back, [0.0, 4.0], 1e-9), Some(EndPlane::Short));
         assert_eq!(first_exit(|_| f64::NAN, [0.0, 4.0], 1e-9), None);
     }
 }
