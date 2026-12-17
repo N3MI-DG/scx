@@ -525,17 +525,10 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
     }
 }
 
-/// Row PF5308: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = -s |x|`
-/// (a degree-1 B-spline in `u = x`, its knot line `u = 0` a ridge to the ball). On the piece
-/// `x < 0` the foot stands `s / sqrt(1 + s^2)` ahead of the centre's section, on `x > 0` as far
-/// behind it, so the near piece's foot meets the line at `t_n = -s / sqrt(1 + s^2)` and the
-/// far piece's only at `-t_n`; between them the true ball pivots on the line. The sampled
-/// trace's joint is at `t_n`: the near piece's station there, its foot on the line, and the far
-/// piece's at the same `t`, its foot `2 s / sqrt(1 + s^2)` short of the line and its centre
-/// `2 s^2 / sqrt(1 + s^2)` below the near one's (each centre `1` from its own piece's plane).
-#[test]
-fn a_ridge_joint_is_where_the_near_foot_meets_the_line() {
-    let s = 1e-3;
+/// Row PF5308's ridge ([`a_ridge_joint_is_where_the_near_foot_meets_the_line`]): the sampled
+/// joint of a round of radius 1 along `x` between the plane `y = 0` and the wall `z = -s |x|`,
+/// marched from `-0.01` to `0.01`.
+fn ridge_joint(s: f64) -> RailJoint {
     let points = [(-2.0, -2.0 * s), (0.0, 0.0), (2.0, -2.0 * s)]
         .into_iter()
         .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
@@ -570,7 +563,21 @@ fn a_ridge_joint_is_where_the_near_foot_meets_the_line() {
         [Point2::new(t0, 0.4), Point2::new(t0, -1.0)],
         Approach::Above,
     );
-    let j = b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap();
+    b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap()
+}
+
+/// Row PF5308: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = -s |x|`
+/// (a degree-1 B-spline in `u = x`, its knot line `u = 0` a ridge to the ball). On the piece
+/// `x < 0` the foot stands `s / sqrt(1 + s^2)` ahead of the centre's section, on `x > 0` as far
+/// behind it, so the near piece's foot meets the line at `t_n = -s / sqrt(1 + s^2)` and the
+/// far piece's only at `-t_n`; between them the true ball pivots on the line. The sampled
+/// trace's joint is at `t_n`: the near piece's station there, its foot on the line, and the far
+/// piece's at the same `t`, its foot `2 s / sqrt(1 + s^2)` short of the line and its centre
+/// `2 s^2 / sqrt(1 + s^2)` below the near one's (each centre `1` from its own piece's plane).
+#[test]
+fn a_ridge_joint_is_where_the_near_foot_meets_the_line() {
+    let s = 1e-3;
+    let j = ridge_joint(s);
     let root = (1.0 + s * s).sqrt();
     let t_n = -s / root;
     assert!((j.t - t_n).abs() <= 1e-12, "{} vs {t_n}", j.t);
@@ -586,17 +593,10 @@ fn a_ridge_joint_is_where_the_near_foot_meets_the_line() {
     assert!((gap - 2.0 * s * s / root).abs() <= 1e-12, "{gap}");
 }
 
-/// Row PF5338: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = s |x|`
-/// (a degree-1 B-spline in `u = x`, its knot line `u = 0` a valley to the ball). With
-/// `q = sqrt(1 + s^2)`, the ball's centre stands at `z = q - s t` on the piece `x < 0` and at
-/// `z = q + s t` on `x > 0`, and each foot `s / q` from its centre's section, behind it on
-/// `x < 0` and ahead of it on `x > 0`. From `t0` in `(-s / q, 0)` the far piece's foot is
-/// past the line already. The two balls are one at `t = 0`, which touches the plane and both
-/// pieces: the joint is there, the near foot `s / q` short of the line, the far one as far
-/// past it, and the two centres one point.
-#[test]
-fn a_valley_joint_is_the_station_where_one_ball_touches_both_pieces() {
-    let s = 1e-3;
+/// Row PF5338's valley ([`a_valley_joint_is_the_station_where_one_ball_touches_both_pieces`]):
+/// the sampled joint of a round of radius 1 along `x` between the plane `y = 0` and the wall
+/// `z = s |x|`, marched from `t0 = -s / (2 q)` to `0.01`; and `q = sqrt(1 + s^2)`.
+fn valley_joint(s: f64) -> (RailJoint, f64) {
     let points = [(-2.0, 2.0 * s), (0.0, 0.0), (2.0, 2.0 * s)]
         .into_iter()
         .flat_map(|(x, z)| [-1.0, 4.0].map(|y| [x, y, z]))
@@ -632,7 +632,24 @@ fn a_valley_joint_is_the_station_where_one_ball_touches_both_pieces() {
         [Point2::new(t0, 0.4), Point2::new(t0, -1.0)],
         Approach::Above,
     );
-    let j = b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap();
+    (
+        b.rail_joint_sampled(line, &from, 0.01).unwrap().unwrap(),
+        root,
+    )
+}
+
+/// Row PF5338: a round of radius 1 along `x` between the plane `y = 0` and a wall `z = s |x|`
+/// (a degree-1 B-spline in `u = x`, its knot line `u = 0` a valley to the ball). With
+/// `q = sqrt(1 + s^2)`, the ball's centre stands at `z = q - s t` on the piece `x < 0` and at
+/// `z = q + s t` on `x > 0`, and each foot `s / q` from its centre's section, behind it on
+/// `x < 0` and ahead of it on `x > 0`. From `t0` in `(-s / q, 0)` the far piece's foot is
+/// past the line already. The two balls are one at `t = 0`, which touches the plane and both
+/// pieces: the joint is there, the near foot `s / q` short of the line, the far one as far
+/// past it, and the two centres one point.
+#[test]
+fn a_valley_joint_is_the_station_where_one_ball_touches_both_pieces() {
+    let s = 1e-3;
+    let (j, root) = valley_joint(s);
     assert!(j.t.abs() <= 1e-12, "{}", j.t);
     let (near, far) = (j.near_knot.near(), j.far_knot.near());
     assert_eq!((near.t, far.t), (j.t, j.t));
@@ -647,4 +664,60 @@ fn a_valley_joint_is_the_station_where_one_ball_touches_both_pieces() {
         near.feet
     );
     assert!((far.feet[0].x - s / root).abs() <= 1e-12, "{:?}", far.feet);
+}
+
+/// Row PF5338: the valley's lune ([`super::ValleyLune`]). At the change-over the ball's centre
+/// is `(0, 1, q)`, `q = sqrt(1 + s^2)`: its foot on the plane, the lune's apex, `(0, 0, q)`,
+/// and its feet on the pieces `(-+s / q, 1, q - 1 / q)`, so the arcs to them part by the
+/// fold's turn `2 atan(s)` about the axis `-y` and the arc from foot to foot lies in the plane
+/// `y = 1`. The fold's line (`x = z = 0`) is `q` from the centre: the ball misses it by
+/// `q - 1 = sec(theta / 2) - 1` for the turn `theta`, the feet `2 tan(theta / 2) / q` apart.
+/// No ball of the round touches the line: the miss is the geometry, not a station's error.
+#[test]
+fn a_valley_lune_is_the_ball_between_its_feet_and_misses_the_fold_by_the_secant() {
+    for s in [1e-3, 3.2e-3, 2e-2] {
+        let (j, root) = valley_joint(s);
+        let lune = super::ValleyLune::of(&j, 1e-9).unwrap();
+        assert!(
+            lune.centre.distance(Point3::new(0.0, 1.0, root)) <= 1e-12,
+            "{lune:?}"
+        );
+        assert_eq!(lune.radius, 1.0);
+        assert!(
+            lune.other.distance(Point3::new(0.0, 0.0, root)) <= 1e-12,
+            "{lune:?}"
+        );
+        for (f, x) in lune.feet.iter().zip([-s / root, s / root]) {
+            assert!(
+                f.distance(Point3::new(x, 1.0, root - 1.0 / root)) <= 1e-12,
+                "{lune:?}"
+            );
+        }
+        let turn = lune.turn().unwrap();
+        assert!(
+            (turn - 2.0 * scx_num::fmath::atan(s)).abs() <= 1e-12,
+            "{turn}"
+        );
+        let n = lune.side_normal().unwrap();
+        assert!(
+            (n.dot(Vec3::new(0.0, 1.0, 0.0)).abs() - 1.0).abs() <= 1e-12,
+            "{n:?}"
+        );
+        let miss = lune.off(Point3::new(0.0, 1.0, 0.0));
+        assert!((miss - (root - 1.0)).abs() <= 1e-12, "{miss}");
+        let half = 0.5 * turn;
+        assert!(
+            (miss - (1.0 / scx_num::fmath::cos(half) - 1.0)).abs() <= 1e-12,
+            "{miss}"
+        );
+        assert!(miss > 0.0);
+    }
+}
+
+/// Row PF5338: a ridge's joint is two balls, so it has no lune
+/// ([`a_ridge_joint_is_where_the_near_foot_meets_the_line`]).
+#[test]
+fn a_ridge_joint_has_no_lune() {
+    let j = ridge_joint(1e-3);
+    assert_eq!(super::ValleyLune::of(&j, 1e-9), None);
 }

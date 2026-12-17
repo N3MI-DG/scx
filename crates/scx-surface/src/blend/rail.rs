@@ -1990,5 +1990,8 @@ pub fn rail_curve_closed(
     Some(Curve2::Nurbs(Arc::new(curve)))
 }
 
+mod lune;
+pub use lune::ValleyLune;
+
 #[cfg(test)]
 mod tests;
