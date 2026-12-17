@@ -1344,10 +1344,10 @@ fn a_ring_joins_a_domed_floor_with_holes_tangent_to_the_bore() {
 /// two crossings one and kept one, leaving the curve through the other open). The cylinder
 /// holds all of the torus on its side of the plane and the plane passes through the centre,
 /// where `p -> -p` maps each side onto the other: half the torus is left,
-/// `pi^2 R r^2 = 28424460769885.555`, one Full clean solid with a vertex at each crossing.
-#[test]
-#[ignore = "PF5215: the Full check ends (about 9 min) but leaves the torus/cylinder FacesCross AtAllowance"]
-fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
+/// `pi^2 R r^2 = 28424460769885.555`, one Full clean solid with a vertex at each crossing,
+/// its Full check run under `proofs` (the mode is fixed by the caller; never switched on a
+/// failure).
+fn torus_cut_half(proofs: Proofs) {
     let pl = places()[0];
     let ring = torus(&pl.frame(O, Z, X), mm(20000.0), mm(12000.00002), &doc())
         .unwrap()
@@ -1365,7 +1365,11 @@ fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
     let mut wrong = Vec::new();
     match run(&ring, &tool, BooleanOp::Subtract) {
         Ok(d) => {
-            note(&mut wrong, "cut", judge(&d, 1, want, 1e-9));
+            note(
+                &mut wrong,
+                "cut",
+                judge_under(&d, proofs, Some(1), want, 1e-9),
+            );
             // h = sqrt(12000.00002^2 - 12000^2) = 0.69282032331622605 either side of the plane's
             // foot (12800, 0, -9600) along (0.8, 0, -0.6)
             for p in [
@@ -1382,6 +1386,25 @@ fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
         Err(e) => wrong.push(format!("cut: {e}")),
     }
     no_fails(&wrong);
+}
+
+/// PF5337: the torus cut with its Full check under `Proofs::Sample` (the pin samples its
+/// check of the plane/torus traces beside the seam's crossings; the march's sampled span
+/// test): one solid, Full clean, half the torus, a vertex at each crossing.
+#[test]
+fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
+    torus_cut_half(Proofs::Sample);
+}
+
+/// The torus cut with its Full check under `Proofs::Prove`. The six plane/torus check traces
+/// are proved (bounds 8.0e-6..9.7e-6) but their claims (2.4e-5..2.9e-5) exceed the 1e-5
+/// allowance, and beside the two crossing vertices (5.8e-5 rad graze) the traces part from
+/// the shared edges by up to 1.4e-6, so the shared-edge follow cannot take them: the pair is
+/// held `FacesCross` `AtAllowance` (upper 5.31e-5), after about 9 min.
+#[test]
+#[ignore = "L row pending (PF5337 hand-back): the Prove check holds the torus/plane pair FacesCross AtAllowance beside the seam crossings"]
+fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half_proved() {
+    torus_cut_half(Proofs::Prove);
 }
 
 /// PF5304: the cut of `a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half`, whose
