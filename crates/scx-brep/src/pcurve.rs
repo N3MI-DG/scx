@@ -3228,6 +3228,12 @@ fn joint(
     if gap <= allowed || crate::check::joint_off_pole(surface, end, start, budget) {
         return Ok(());
     }
+    // Beside a pole the turn parameter of the two ends is read only to within its rounding:
+    // what is left once that is taken out is the joint's gap.
+    let rounded = turn_rounded(surface, end, start);
+    if rounded != start && (end.x - rounded.x).abs().max((end.y - rounded.y).abs()) <= allowed {
+        return Ok(());
+    }
     let p = surface.point(end);
     // A net's collapsed line is a pole too (PF2813): the joint jumps along it.
     let at_pole = poles(surface)
@@ -3367,6 +3373,36 @@ fn turn_rounding(surface: &Surface, ends: [Point2; 2], step: Vec2) -> f64 {
         }
     }
     tol
+}
+
+/// `start` with each periodic parameter that stands within the rounding of the turn of
+/// `end` and `start` ([`turn_rounding`], one period along that parameter) taken as `end`'s.
+/// Two ends of one vertex a hair off a pole are read at one angle only to within that
+/// rounding: a seam's end on the turn's zero and a traced curve's end lifted from its
+/// place differ there by rounding alone, not by a turn of the loop about the pole (a ball
+/// of radius `1e4` less a cylinder passing `2e-5` from its poles: the curve's end stands
+/// `3.7e-9` of a turn from the seam's, within the `2.1e-7` its place rounds to, PF5274). A
+/// parameter whose difference is past the rounding is left as it is, so a turn about the
+/// pole still needs its collapsed edge ([`PcurveWriteError::PoleNeedsEdge`]).
+///
+/// perf: [`turn_rounding`]'s four surface points and two curvature jets per periodic
+/// parameter, only for a joint the larger speed has already refused.
+pub(crate) fn turn_rounded(surface: &Surface, end: Point2, start: Point2) -> Point2 {
+    let dom = surface.domain();
+    let mut out = start;
+    if let Some(period) = dom.u.period() {
+        let tol = turn_rounding(surface, [end, start], Vec2::new(period, 0.0));
+        if (end.x - start.x).abs() <= tol {
+            out.x = end.x;
+        }
+    }
+    if let Some(period) = dom.v.period() {
+        let tol = turn_rounding(surface, [end, start], Vec2::new(0.0, period));
+        if (end.y - start.y).abs() <= tol {
+            out.y = end.y;
+        }
+    }
+    out
 }
 
 /// A use as [`place_items`] places it: its image in uv and its two ends, once placed.
