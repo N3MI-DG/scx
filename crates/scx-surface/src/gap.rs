@@ -3698,19 +3698,12 @@ struct CurveCurve<'a> {
     a: &'a Curve,
     b: &'a Curve,
     b_range: (f64, f64),
-    b_knots: Vec<f64>,
     width: f64,
     /// A piece bound at or under this is never cut: the aim is met below it.
     fine: f64,
 }
 
 impl CurveCurve<'_> {
-    /// Whether `b` has a knot strictly between `s0` and `s1` (knots ascend).
-    fn knot_between(&self, s0: f64, s1: f64) -> bool {
-        let next = self.b_knots.partition_point(|&k| k <= s0);
-        self.b_knots.get(next).is_some_and(|&k| k < s1)
-    }
-
     fn gap(&self, t: f64, s: f64) -> Ivl {
         norm(sub3(
             ivl3(self.a.point_over(Ivl::from(t))),
@@ -3771,8 +3764,10 @@ impl CurveCurve<'_> {
     /// [`Field::over`]'s bound, which does no work to charge.
     fn piece(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> f64 {
         let h = tb - ta;
-        let aj = self.a.jet_over::<Ivl, 2>(Ivl::new(ta, tb), Approach::Above);
-        let a = jets3(aj.point, aj.d[0], aj.d[1]);
+        let Some((ap, a1, a2)) = jet2_over(self.a, ta, tb) else {
+            return f64::INFINITY;
+        };
+        let a = jets3(ap, a1, a2);
         let minus = |b: [Jet2; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let ends = (self.gap(ta, sa), self.gap(tb, sb));
         let held = |s: f64, end: (Ivl, Ivl)| {
@@ -3783,11 +3778,10 @@ impl CurveCurve<'_> {
         let mut best =
             held(sa, (ends.0, self.gap(tb, sa))).min(held(sb, (self.gap(ta, sb), ends.1)));
         let (s0, s1) = (sa.min(sb), sa.max(sb));
-        if !self.knot_between(s0, s1) {
-            let bj = self.b.jet_over::<Ivl, 2>(Ivl::new(s0, s1), Approach::Above);
+        if let Some((bp, b1, b2)) = jet2_over(self.b, s0, s1) {
             let k = (Ivl::from(sb) - Ivl::from(sa)) / (Ivl::from(tb) - Ivl::from(ta));
             let k2 = sq(k);
-            let b = jets3(bj.point, bj.d[0], bj.d[1]).map(|j| Jet2::new(j.f, j.d1 * k, j.d2 * k2));
+            let b = jets3(bp, b1, b2).map(|j| Jet2::new(j.f, j.d1 * k, j.d2 * k2));
             best = best.min(vector_bound(minus(b), ends, h));
         }
         // Where the piece may still be cut (its bound above `fine`) and the chord term,
@@ -3801,8 +3795,128 @@ impl CurveCurve<'_> {
         {
             best = best.min(vector_bound(minus(b), ends, h));
         }
+        // Where the piece may still be cut: the bound from `a`'s hull, which reads only
+        // where `a` lies, not how fast its parameter runs (row PF5215).
+        if best > self.fine {
+            best = best.min(self.hull_bound((ta, sa), (tb, sb)));
+        }
         best
     }
+}
+
+impl CurveCurve<'_> {
+    /// A bound over the piece `[ta, tb]` of a NURBS `a` from its hull ([`Curve::hull_points`],
+    /// the control points of the piece's own spans): with `Q` the chord of `b` from `b(s0)`
+    /// to `b(s1)` (the ends' nearest parameters in order), every point `q` of `Q` lies within
+    /// `(s1 - s0)^2 / 8 sup |b''|` of `b` over `[s0, s1]` (the chord bound), and `|p - Q|`,
+    /// convex in `p`, is greatest over the hull at a control point; so each point of the
+    /// piece lies within the largest control point's distance from `Q`, plus that, of `b`.
+    /// A control point's distance is read to the point of `Q` at the share its float
+    /// projection gives, in intervals with the hull's rounding: any point of `Q` bounds it.
+    /// Unlike the jets' bound, nothing here reads how fast `a`'s parameter runs: a traced
+    /// curve whose speed swings within a span (a check's branch beside its edge, its second
+    /// derivative 140 over spans of 2e-4, row PF5215) is bounded by where it lies, and its
+    /// pieces are not cut far below the span to tame that speed. `INFINITY` for another
+    /// kind of `a`, a piece over more than [`HULL_SPANS`] knots (its hull is wide, and its
+    /// cuts are read first), or where a bound cannot be had.
+    fn hull_bound(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> f64 {
+        let Curve::Nurbs(n) = self.a else {
+            return f64::INFINITY;
+        };
+        let ks = n.knots();
+        let inside = ks
+            .partition_point(|&k| k < tb)
+            .saturating_sub(ks.partition_point(|&k| k <= ta));
+        if inside > HULL_SPANS {
+            return f64::INFINITY;
+        }
+        let Some((pts, e)) = self.a.hull_points(ta, tb) else {
+            return f64::INFINITY;
+        };
+        let (s0, s1) = (sa.min(sb), sa.max(sb));
+        let (b0, b1) = (
+            ivl3(self.b.point_over(Ivl::from(s0))),
+            ivl3(self.b.point_over(Ivl::from(s1))),
+        );
+        let Some(dev) = self.chord_off(s0, s1, b0, b1) else {
+            return f64::INFINITY;
+        };
+        let pad = Ivl::new(-e, e);
+        let mut worst = 0.0_f64;
+        for p in pts {
+            let pi = [p.x, p.y, p.z].map(|c| Ivl::from(c) + pad);
+            worst = worst.max(to_chord(pi, b0, b1));
+        }
+        let out = (Ivl::from(worst) + Ivl::from(dev)).hi;
+        if out.is_finite() { out } else { f64::INFINITY }
+    }
+
+    /// How far a point of the chord of `b` from `b0 = b(s0)` to `b1 = b(s1)` may lie from
+    /// `b` over `[s0, s1]`, rounded up: `(s1 - s0)^2 / 8 sup |b''|` where the second
+    /// derivative is had ([`jet2_over`]); across one knot `k` where it is not (a rational
+    /// edge's joint), the chord's distance from `b(k)` plus the larger of the two halves'
+    /// bounds, as each point `A + l (C - A)` of a chord `AC` lies within `|B - P|` of the
+    /// path `A B C`, `P = A + m (C - A)` for any `m` in `[0, 1]` (the point at share `l / m`
+    /// of `AB`, or at `(l - m) / (1 - m)` of `BC`, is `P - B` scaled by at most 1 away).
+    /// `None` across more knots, or where a bound cannot be had: the piece is cut.
+    fn chord_off(&self, s0: f64, s1: f64, b0: [Ivl; 3], b1: [Ivl; 3]) -> Option<f64> {
+        let plain = |lo: f64, hi: f64| -> Option<f64> {
+            if hi <= lo {
+                return Some(0.0);
+            }
+            let (_, _, d2) = jet2_over(self.b, lo, hi)?;
+            let m = norm([d2.x, d2.y, d2.z].map(|c| Ivl::from(c.mag())));
+            Some((sq(Ivl::from(hi) - Ivl::from(lo)) * m / Ivl::from(8.0)).hi)
+        };
+        if let Some(d) = plain(s0, s1) {
+            return Some(d);
+        }
+        let Curve::Nurbs(n) = self.b else {
+            return None;
+        };
+        let ks = n.knots();
+        let (i, j) = (
+            ks.partition_point(|&k| k <= s0),
+            ks.partition_point(|&k| k < s1),
+        );
+        let inner = ks.get(i..j)?;
+        let k = *inner.first()?;
+        if inner.iter().any(|&x| x != k) {
+            return None;
+        }
+        let bk = ivl3(self.b.point_over(Ivl::from(k)));
+        let halves = plain(s0, k)?.max(plain(k, s1)?);
+        let out = (Ivl::from(to_chord(bk, b0, b1)) + Ivl::from(halves)).hi;
+        out.is_finite().then_some(out)
+    }
+}
+
+/// The distance from `p` to the point of the chord from `b0` to `b1` at the share `p`'s
+/// float projection gives (clamped to the chord), rounded up: a bound on `p`'s distance
+/// from the chord, as any point of it bounds that.
+fn to_chord(p: [Ivl; 3], b0: [Ivl; 3], b1: [Ivl; 3]) -> f64 {
+    let [x0, y0, z0] = b0;
+    let [x1, y1, z1] = b1;
+    let [px, py, pz] = p;
+    let d = Vec3::new(
+        x1.mid() - x0.mid(),
+        y1.mid() - y0.mid(),
+        z1.mid() - z0.mid(),
+    );
+    let len2 = d.dot(d);
+    let lam = if len2 > 0.0 {
+        let v = Vec3::new(
+            px.mid() - x0.mid(),
+            py.mid() - y0.mid(),
+            pz.mid() - z0.mid(),
+        );
+        (v.dot(d) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let l = Ivl::from(if lam.is_finite() { lam } else { 0.0 });
+    let q = [x0 + (x1 - x0) * l, y0 + (y1 - y0) * l, z0 + (z1 - z0) * l];
+    norm(sub3(p, q)).hi
 }
 
 impl CurveCurve<'_> {
@@ -3857,12 +3971,11 @@ impl CurveCurve<'_> {
         if !(f.is_finite() && d1.is_finite() && d2.is_finite())
             || f.lo < self.b_range.0
             || f.hi > self.b_range.1
-            || self.knot_between(f.lo, f.hi)
         {
             return None;
         }
-        let bj = self.b.jet_over::<Ivl, 2>(f, Approach::Above);
-        let (p, b1, b2) = (ivl3(bj.point), ivl3v(bj.d[0]), ivl3v(bj.d[1]));
+        let (bp, bd1, bd2) = jet2_over(self.b, f.lo, f.hi)?;
+        let (p, b1, b2) = (ivl3(bp), ivl3v(bd1), ivl3v(bd2));
         let d1s = sq(d1);
         let jet = |p, b1, b2| Jet2::new(p, b1 * d1, b2 * d1s + b1 * d2);
         let ([p0, p1, p2], [u0, u1, u2], [v0, v1, v2]) = (p, b1, b2);
@@ -3966,17 +4079,79 @@ pub fn curve_curve_gap(
         a,
         b,
         b_range,
-        b_knots: knots3(b),
         width: aim.inner(scale),
         fine: aim.fine(),
     };
-    distance(search(
-        &field,
-        &cuts_of(lo, hi, &knots3(a)),
-        aim,
-        budget,
-        stop,
-    ))
+    distance(search(&field, &curve_cuts(a, lo, hi), aim, budget, stop))
+}
+
+/// The most knots a piece of [`curve_curve_gap`]'s `a` may hold inside for its hull bound
+/// (`CurveCurve::hull_bound`) to be read: a wider piece's hull is wide, and is cut first.
+const HULL_SPANS: usize = MANY;
+
+/// Where [`curve_curve_gap`]'s search starts on `a` over `[lo, hi]`: each knot span in
+/// [`FIRST`] parts; but where a polynomial NURBS curve has [`MANY`] knots or more inside
+/// (a traced curve: a check's branch of 147644 knots beside its edge, row PF5215), only its
+/// breaks where it is not C1 ([`nurbs::breaks_c1`]), each part one piece. Across its other
+/// knots a piece's second derivative is the second hodograph's hull ([`jet2_over`]), so
+/// the chord bound holds over the piece; the search cuts it further wherever its bound needs
+/// it, rather than reading a nearest point at four places in every span first. Which cuts
+/// start the search is a choice of method only: the bracket meets the aim either way.
+fn curve_cuts(a: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+    let knots = knots3(a);
+    let inside = knots.iter().filter(|&&k| k > lo && k < hi).count();
+    match (nurbs::breaks_c1(a), a) {
+        (Some(breaks), Curve::Nurbs(n)) if inside >= MANY => {
+            cuts_in(lo, hi, &thin_breaks(n.knots(), &breaks), |_, _| 1)
+        }
+        _ => cuts_of(lo, hi, &knots),
+    }
+}
+
+/// The breaks of [`curve_cuts`] kept: a break is dropped where the piece it would end and
+/// the next one together hold no more than [`HULL_SPANS`] knots, so a curve C0 at every
+/// knot (a traced torus branch of 931637 knots, row PF5215) starts in pieces of a few
+/// spans each bounded by their hull, not one nearest point per span.
+fn thin_breaks(knots: &[f64], breaks: &[f64]) -> Vec<f64> {
+    let count = |a: f64, b: f64| {
+        knots
+            .partition_point(|&k| k < b)
+            .saturating_sub(knots.partition_point(|&k| k <= a))
+    };
+    let mut out = Vec::new();
+    let mut last = f64::NEG_INFINITY;
+    for (i, &b) in breaks.iter().enumerate() {
+        let next = breaks.get(i + 1).copied().unwrap_or(f64::INFINITY);
+        if count(last, next) > HULL_SPANS {
+            out.push(b);
+            last = b;
+        }
+    }
+    out
+}
+
+/// `c`'s point and first two derivatives enclosed over `[lo, hi]`: where a polynomial NURBS
+/// curve has knots inside, the second derivative is the hull of its second hodograph over
+/// those spans ([`nurbs::second_over_run`]; it may jump at a knot where the curve is C1, and
+/// the chord bound needs it only bounded), the point and first derivative the curve's own
+/// enclosure, which holds both sides' values at a knot. `None` where a knot lies inside and
+/// no hull is had (a rational curve, or a knot where the first derivative breaks): a piece
+/// across it is cut.
+fn jet2_over(c: &Curve, lo: f64, hi: f64) -> Option<(Point3<Ivl>, Vec3<Ivl>, Vec3<Ivl>)> {
+    let i = Ivl::new(lo, hi);
+    if let Some(d2) = nurbs::second_over_run(c, lo, hi) {
+        let j = c.jet_over::<Ivl, 1>(i, Approach::Above);
+        return Some((j.point, j.d[0], d2));
+    }
+    if let Curve::Nurbs(n) = c {
+        let ks = n.knots();
+        let next = ks.partition_point(|&k| k <= lo);
+        if ks.get(next).is_some_and(|&k| k < hi) {
+            return None;
+        }
+    }
+    let j = c.jet_over::<Ivl, 2>(i, Approach::Above);
+    Some((j.point, j.d[0], j.d[1]))
 }
 
 /// A certified upper bound on the one-sided gap of `a` over `[lo, hi]` from `b` over

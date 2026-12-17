@@ -4554,3 +4554,50 @@ fn a_pcurve_a_rounding_past_an_in_volume_box_is_bounded_by_its_definition() {
         }
     }
 }
+
+/// Row PF5215: a traced curve of many simple knots beside the edge it follows, its gap a
+/// small share of the allowance, is decided from pieces across its C1 knots (the second
+/// hodograph's hull), not from four nearest points in every span first: a cubic on 20000
+/// spans whose control points lie on a circle of radius 35, about 6e-7 inside it, against
+/// that circle, asked as the check asks a piece beside its edge.
+#[test]
+fn a_traced_curve_of_many_knots_is_decided_beside_its_edge_in_few_points() {
+    let f = tilted();
+    let spans = 20_000_u32;
+    let r = 35.0;
+    let traced = Curve::Nurbs(Arc::new(many_knots(spans, false, |s| {
+        let p = at(&f, r * fmath::cos(TAU * s), r * fmath::sin(TAU * s), 0.0);
+        [p.x, p.y, p.z]
+    })));
+    let edge = circle(&f, (0.0, 0.0, 0.0), r);
+    let allowance = 1e-5;
+    let mut budget = Budget::unlimited();
+    let got = curve_curve_gap(
+        &traced,
+        &over(0.0, 1.0),
+        &edge,
+        &over(0.0, TAU),
+        Aim::Decide {
+            allowance,
+            width: NEAR * allowance * 0.25,
+        },
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    // The distance from the circle at samples, in the circle's own frame: a lower bound.
+    let o = f.origin();
+    let seen = (0..=4000)
+        .map(|i| {
+            let d = traced.point(f64::from(i) / 4000.0) - o;
+            let (x, y, z) = (d.dot(*f.x()), d.dot(*f.y()), d.dot(*f.z()));
+            fmath::hypot((x * x + y * y).sqrt() - r, z)
+        })
+        .fold(0.0, f64::max);
+    assert!(seen > 1e-7, "{seen}");
+    assert!(seen <= got.upper, "{got:?} against {seen}");
+    assert_eq!(got.exceeds(allowance), Some(false), "{got:?}");
+    // 12840284 units before (four nearest points in every span first, then pieces cut to
+    // tame the jets' second derivative), 20916 now.
+    assert!(budget.used() < 100_000, "{} units", budget.used());
+}

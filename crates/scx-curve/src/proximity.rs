@@ -230,7 +230,13 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
             }
         }
         Curve::Nurbs(n) => {
-            for &u in n.knots() {
+            // Only the knots inside, found by halving: a traced curve holds a million
+            // knots, and a piece of it a few (row PF5215).
+            let ks = n.knots();
+            let inside = ks
+                .get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))
+                .unwrap_or_default();
+            for &u in inside {
                 if a < u && u < b && cuts.last() != Some(&u) {
                     cuts.push(u);
                 }
