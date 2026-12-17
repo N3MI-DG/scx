@@ -567,7 +567,7 @@ fn sphere_minus_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
 /// sphere's polar axis: one solid of the closed-form volume, the poles `g` (above the
 /// zone) from the cylinder, at four sizes and poses.
 #[test]
-#[ignore = "PF5303: R10000 g 1e-4 and g 2e-5 turned+far leave the sphere/cylinder FacesCross AtAllowance (2.9e-5, 4.4e-4); turned+far also RadialOrder Exhausted on edge 13 (R10000 g 2e-5 is Full clean: viviani_r10000_seam_vertex_beside_the_pole_joins)"]
+#[ignore = "PF5303: R10000 g 2e-5 turned+far leaves the sphere/cylinder FacesCross AtAllowance (4.4e-4) and RadialOrder Exhausted on edge 13 (R10000 g 2e-5 and g 1e-4 are Full clean: viviani_r10000_seam_vertex_beside_the_pole_joins, viviani_r10000_a_gap_of_1e4_proves_its_dense_run)"]
 fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
     let seam = 0.6131_f64;
     let cases = [
@@ -666,6 +666,26 @@ fn viviani_r10000_seam_vertex_beside_the_pole_joins() {
         &res,
         1,
         sphere_minus_cylinder(10_000.0, 5_000.0, 2e-5),
+        1e-6,
+    )
+    .unwrap();
+}
+
+/// PF5322: at a gap of `1e-4` the check's trace of the sphere/cylinder pair has a 313 mm run
+/// of 51,381 traced points beside the grazing contact. The march kept 1,302 of them, and
+/// their spans, loose there, each split six times before keeping their looser bound: about
+/// 190 units a span, where the proof's share was two units a traced point. It ran out one
+/// unit short, and the dense cubic wrote the run `1.86e-5` off, holding `FacesCross` at
+/// `2.86e-5`. The share now adds each kept span's refinement to the certifier's depth: the
+/// run is proved (`1.85e-6`, within its rounding floor) and the Full check is clean, with the
+/// closed-form volume.
+#[test]
+fn viviani_r10000_a_gap_of_1e4_proves_its_dense_run() {
+    let res = viviani(10_000.0, 1e-4, 0).unwrap();
+    judge(
+        &res,
+        1,
+        sphere_minus_cylinder(10_000.0, 5_000.0, 1e-4),
         1e-6,
     )
     .unwrap();
