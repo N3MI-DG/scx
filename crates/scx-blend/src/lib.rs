@@ -150,6 +150,7 @@ mod rib_march;
 mod rim_cone;
 mod rims;
 mod rolled_end;
+pub mod rolling_corner;
 mod rollover;
 mod room;
 mod round_into_wall;
