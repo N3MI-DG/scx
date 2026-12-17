@@ -4130,37 +4130,28 @@ mod tests {
         );
     }
 
-    /// Row PF5267 (module doc, "Runs the corner covers"): the crease between a half-cylinder
-    /// wall (R10, a D-shaped profile extruded 10 mm) and its start cap, banded by a tube (on
-    /// the cap, the cylinder's side a side band), which drops a run at each end where the
-    /// profile's flat sides come in.
-    /// `h` is the height of the flat sides: a near edge cuts the corner's ball to about `h`.
-    fn d_crease(h: f64, budget: &mut Budget) -> (Option<[Strip; 2]>, f64) {
-        use scx_num::frame::Sense;
+    /// Row PF5267 (module doc, "Runs the corner covers"): a frustum from radius 10 at its base
+    /// to `10 - h` at height `h` (its wall 45 degrees off the base). The crease is the base
+    /// rim, between the wall and the bottom cap, whose tube on the cap drops a run at each end
+    /// where the seam ruling comes in at the rim's vertex; the top rim, about `h` away, cuts
+    /// the corner's ball to about `h`.
+    fn frustum_crease(h: f64, budget: &mut Budget) -> (Option<[Strip; 2]>, f64) {
         use scx_num::units::Length;
-        use scx_num::vector2d::Point2;
-        use scx_planar::{Region, Segment};
         use scx_testkit::bodies::made;
         let doc = scx_brep::Document::default();
-        let p = Point2::new;
-        let profile = vec![
-            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
-            Segment::line(p(-10.0, 0.0), p(-10.0, -h)),
-            Segment::line(p(-10.0, -h), p(10.0, -h)),
-            Segment::line(p(10.0, -h), p(10.0, 0.0)),
-        ];
-        let region =
-            Region::new(profile, vec![], doc.resolution()).unwrap_or_else(|_| unreachable!());
-        let made = made::extrude(
-            &region,
+        let made = made::cone(
             &scx_num::frame::Frame::WORLD,
-            made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            [Length::from_mm(10.0), Length::from_mm(10.0 - h)],
+            Length::from_mm(h),
             &doc,
         )
         .unwrap_or_else(|_| unreachable!());
         let body = &made.body;
-        let faces = [made.faces.walls[0][0], made.faces.start]
-            .map(|f| body.face(f).unwrap_or_else(|| unreachable!()));
+        let faces = [
+            made.faces.wall,
+            made.faces.bottom.unwrap_or_else(|| unreachable!()),
+        ]
+        .map(|f| body.face(f).unwrap_or_else(|| unreachable!()));
         let surfaces = faces.map(Face::surface);
         let boxes = faces.map(|f| f.uv_box().unwrap_or_else(|| unreachable!()));
         let shared: Vec<EdgeId> = faces[0]
@@ -4224,16 +4215,16 @@ mod tests {
     }
 
     /// Row PF5267: a crease's tubes whose corner balls reach far are taken at the first count
-    /// that brings every dropped run within half the ball (flat sides 5 mm high, the ball
-    /// about as wide); where a near edge cuts the ball to about 0.01 mm, no count up to
+    /// that brings every dropped run within half the ball (a frustum 5 mm high, the ball
+    /// about as wide); where the top rim cuts the ball to about 0.01 mm, no count up to
     /// `MAX_PIECES` brings the runs within, and the finer counts searched for one spend only
     /// the edge's share: with three quarters of what the whole search spends, the band is
     /// still proved, at a coarser count, and the budget does not run out.
     #[test]
     fn a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share() {
         let mut wide = Budget::unlimited();
-        let (band, bar) = d_crease(5.0, &mut wide);
-        let band = band.unwrap_or_else(|| panic!("the wide crease is banded"));
+        let (band, bar) = frustum_crease(5.0, &mut wide);
+        let band = band.unwrap_or_else(|| panic!("the 5 mm frustum's rim is banded"));
         assert!(
             band.iter().any(|s| matches!(s, Strip::Tube(..))),
             "{band:?}"
@@ -4246,12 +4237,12 @@ mod tests {
         );
 
         let mut whole = Budget::unlimited();
-        let (band, bar) = d_crease(0.01, &mut whole);
-        let band = band.unwrap_or_else(|| panic!("the narrow crease is banded"));
+        let (band, bar) = frustum_crease(0.01, &mut whole);
+        let band = band.unwrap_or_else(|| panic!("the 0.01 mm frustum's rim is banded"));
         let finest = longest_run(&band);
         assert!(bar < 0.05 && finest > bar, "{finest} within {bar}");
         let mut part = Budget::new(whole.used() * 3 / 4);
-        let (coarse, _) = d_crease(0.01, &mut part);
+        let (coarse, _) = frustum_crease(0.01, &mut part);
         let coarse = coarse.unwrap_or_else(|| panic!("banded on the edge's share"));
         assert!(
             part.used() <= part.limit(),
