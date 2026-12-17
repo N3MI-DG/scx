@@ -73,6 +73,7 @@ mod nary;
 mod pairs;
 mod pinch;
 mod planar;
+mod plane_strip;
 mod planes;
 mod points;
 mod pole_join;

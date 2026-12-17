@@ -137,8 +137,72 @@ fn run(a: &Brep, b: &Brep, how: BooleanOp) -> Result<Brep, String> {
     })
 }
 
+/// PF5222: the first test's block with its top edge `g` = 5e-6 inside the box's walls, under
+/// the zone: the side's strip above the crossing and the wall's strip beside it are two
+/// places, not one. The wedge between them, `g` thick and `g / s` tall along the tool's
+/// section's perimeter `P`, of volume `W = P g (g / s) / 2`, is the block's material outside
+/// the box: in the cut's leftover nowhere (the side above the crossing is inside the box),
+/// in the union, in the intersection nowhere. Read as one place, the union lost `W` and the
+/// intersection kept it, each with a `FeatureRemoved` warning for a removal there was no need
+/// for (1.8e-10 at k 0.01, 1.8e-8 at k 1). Each result is one Full clean solid of the closed
+/// form within `W / 10`, with nothing removed: far from the origin the coordinates' rounding
+/// (`1e5 * 2^-52` over 1.3 mm² of faces, 3e-11) stays under it at k 0.01.
 #[test]
-#[ignore = "PF5222: at k 0.01 the sliver under the resolution is dropped; Defect(Build)"]
+fn a_drafted_block_whose_top_stops_under_the_resolution_inside_a_box_keeps_both_strips() {
+    let g = 5e-6;
+    let mut wrong = Vec::new();
+    for (k, at) in [
+        (0.01, [0.0; 3]),
+        (0.01, [100_000.0, -200_000.0, 50_000.0]),
+        (1.0, [0.0; 3]),
+    ] {
+        let (a, b, c, t) = (60.0 * k, 40.0 * k, 25.0 * k, 3.0 * k);
+        let s = (t + g) / c;
+        let block = drafted(at, [a, b, c], s);
+        let tool = cuboid(
+            [at[0] + t, at[1] + t, at[2] + t],
+            [a - 2.0 * t, b - 2.0 * t, c],
+        );
+        let section = |p: f64, q: f64| {
+            a * b * (q - p) - (a + b) * s * (q * q - p * p)
+                + 4.0 / 3.0 * s * s * (q * q * q - p * p * p)
+        };
+        let z = t / s;
+        let inside = (a - 2.0 * t) * (b - 2.0 * t) * (z - t) + section(z, c);
+        let whole = section(0.0, c);
+        let wedge = 2.0 * ((a - 2.0 * t) + (b - 2.0 * t)) * g * (g / s) / 2.0;
+        for (what, op, want) in [
+            ("cut", BooleanOp::Subtract, whole - inside),
+            (
+                "union",
+                BooleanOp::Union,
+                whole + (a - 2.0 * t) * (b - 2.0 * t) * c - inside,
+            ),
+            ("intersection", BooleanOp::Intersect, inside),
+        ] {
+            let done = with_cx(|cx| boolean(&block, &tool, op, cx));
+            let r = match done {
+                Ok(d) if !d.report.warnings.is_empty() => {
+                    Err(format!("warned {:?}", d.report.warnings))
+                }
+                Ok(d) => judge(&d.body, 1, want, 0.1 * wedge / want),
+                Err(e) => Err(format!("{e:?}")),
+            };
+            if let Err(e) = r {
+                wrong.push(format!("k {k} at {at:?} {what}: {e}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+#[ignore = "PF5222: the union at g 1e-5 refuses Defect(Build): four faces at the crossing (pinch::link)"]
 fn a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside() {
     let mut wrong = Vec::new();
     for k in [0.01, 1.0, 1000.0] {
@@ -186,7 +250,7 @@ fn a_drafted_block_less_a_box_whose_walls_its_top_stops_a_hair_inside() {
 }
 
 #[test]
-#[ignore = "PF5222: at k 0.01 Defect(Trace) and the sliver dropped"]
+#[ignore = "PF5222: the block's notched side strip does not walk into loops: Defect(Trace)"]
 fn a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped() {
     let mut wrong = Vec::new();
     for k in [0.01, 1.0, 1000.0] {

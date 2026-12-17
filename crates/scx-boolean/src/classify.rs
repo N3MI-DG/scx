@@ -63,6 +63,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::imprint::Imprint;
+use crate::plane_strip::plane_strip_class;
 
 #[cfg(test)]
 mod tests;
@@ -98,6 +99,11 @@ pub(crate) struct Classes {
     /// The pieces [`strips`] read as one place, `a`'s then `b`'s: each pair a strip's
     /// faces, [`Class::On`] each other (PF2783 asks whether the selection drops them).
     pub(crate) strips: Vec<[FaceId; 2]>,
+    /// The same-side plane strip pairs [`strips`] set apart whose pieces both took their
+    /// witnesses' classes (PF5222), `a`'s then `b`'s, each with its index in
+    /// [`FaceFace::lying`]: where the selection keeps both, the lump between them, thinner
+    /// than the zone, is gone as a one-place strip's is ([`crate::build`]).
+    pub(crate) apart: Vec<([FaceId; 2], usize)>,
 }
 
 /// How many edges' middles the fallback tries before a point inside the face.
@@ -253,7 +259,7 @@ fn classify_pieces(
             }
         }
     }
-    let (strip_pairs, strip_edges) = strips(ops, ff, m, &owner)?;
+    let (strip_pairs, strip_edges, apart) = strips(ops, ff, m, &owner)?;
     let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
         on.entry(pa).or_insert(Class::On { same });
@@ -323,6 +329,32 @@ fn classify_pieces(
     for &(root, c) in &welded {
         put(&mut answer, &owner, &mut set, root, c)?;
     }
+    // PF5222: each plane strip of a same-side pair `strips` set apart takes the class of the
+    // material just past it (the pin's `plane_strip_witness`, read at a common edge before
+    // the radial sector): the sections' sides beside it read past the strip, within the
+    // tolerance of both planes. A piece whose witness is not proved is seeded as any other.
+    let mut witnessed = BTreeSet::new();
+    let mut apart_pairs = Vec::new();
+    for &(pair, i) in &apart {
+        let mut both = true;
+        for p in pair {
+            let Some(&(side, _)) = owner.get(&p) else {
+                both = false;
+                continue;
+            };
+            stop.check()?;
+            match plane_strip_class(ops, m, side, p, read, budget, stop)? {
+                Some(c) => {
+                    put(&mut answer, &owner, &mut set, p, c)?;
+                    witnessed.insert(set.root(p));
+                }
+                None => both = false,
+            }
+        }
+        if both {
+            apart_pairs.push((pair, i));
+        }
+    }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
@@ -344,7 +376,11 @@ fn classify_pieces(
             };
             let mine_fins: Vec<_> = fins
                 .iter()
-                .filter(|f| side_of(f.face) == Some(side) && !on.contains_key(&f.face))
+                .filter(|f| {
+                    side_of(f.face) == Some(side)
+                        && !on.contains_key(&f.face)
+                        && !witnessed.contains(&set.root(f.face))
+                })
                 .collect();
             if mine_fins.is_empty() {
                 continue;
@@ -399,6 +435,11 @@ fn classify_pieces(
         // sure of a side: their class is the weld's, put before every seed, so a section's
         // seed that disagrees is already a defect of the seeds ([`put`]).
         if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
+            continue;
+        }
+        // A strip's witness is its proof: the strip lies within the tolerance of the other
+        // operand's plane, where a point on its edges is sure of no side (PF5222).
+        if witnessed.contains(&set.root(root)) {
             continue;
         }
         if matches!(seed, Class::On { .. }) {
@@ -458,6 +499,7 @@ fn classify_pieces(
         lying,
         strip_edges,
         strips: strip_faces,
+        apart: apart_pairs,
     })
 }
 
@@ -1766,7 +1808,9 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// The pieces of `a` and of `b` that are one strip, each pair with whether the operands'
 /// materials lie on one side of it: both bounded by the same edges, and every point of one
 /// within coincidence of the other's surface ([`strip_gap`]); and the indices in
-/// [`FaceFace::lying`] of the lying pieces that bound one.
+/// [`FaceFace::lying`] of the lying pieces that bound one; and the plane pieces of pairs
+/// whose bodies run on into each other past them (outward normals agreeing), which are two
+/// places, each classified by its witness ([`crate::plane_strip`], PF5222).
 ///
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
 /// either side of the crossing. Where an edge of an operand lies in that while, it and the
@@ -1777,9 +1821,10 @@ fn strips(
     ff: &FaceFace,
     m: &Imprint,
     owner: &BTreeMap<FaceId, (Side, FaceId)>,
-) -> Result<(StripPairs, BTreeSet<usize>), BooleanError> {
+) -> Result<(StripPairs, BTreeSet<usize>, ApartPairs), BooleanError> {
     let mut out = BTreeSet::new();
     let mut bounding = BTreeSet::new();
+    let mut apart = BTreeSet::new();
     let edges = |f: FaceId| {
         m.draft.face(f).map(|f| {
             f.uses()
@@ -1841,20 +1886,38 @@ fn strips(
                 let Some((gap, with)) = gap else {
                     continue;
                 };
+                let flat = matches!(
+                    (sa.surface(), sb.surface()),
+                    (Surface::Plane(_), Surface::Plane(_))
+                );
                 if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
                     let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
-                    out.insert((pa, pb, with == (backs[0] == backs[1])));
+                    let same = with == (backs[0] == backs[1]);
+                    // PF5222: two planes bounding their bodies on one side (outward normals
+                    // agreeing) cross with each body running on into the other past the
+                    // strip; the wedge between the two strips is one operand's material, so
+                    // they are not one place: each takes its witness's class
+                    // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
+                    if same && flat {
+                        apart.insert(([pa, pb], i));
+                        continue;
+                    }
+                    out.insert((pa, pb, same));
                     bounding.insert(i);
                 }
             }
         }
     }
-    Ok((out, bounding))
+    Ok((out, bounding, apart))
 }
 
 /// Pieces of `a` and of `b` that are one strip, each with whether the operands' materials lie
 /// on one side of it.
 type StripPairs = BTreeSet<(FaceId, FaceId, bool)>;
+
+/// Same-side plane strip pairs, `a`'s piece then `b`'s, each with its index in
+/// [`FaceFace::lying`] ([`strips`], PF5222).
+type ApartPairs = BTreeSet<([FaceId; 2], usize)>;
 
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
 /// cylinder, or a plane's piece against a plane.

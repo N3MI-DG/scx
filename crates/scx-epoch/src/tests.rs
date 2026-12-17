@@ -156,3 +156,17 @@ fn a_missing_source_is_an_error() {
     let w = source::collect(&empty).unwrap_err();
     assert!(w.contains("cannot read Cargo.lock"), "{w}");
 }
+
+/// Every path the build script watches is there: cargo reruns a build script on every build
+/// while a path it watches is missing, which rebuilt every crate after `scx-epoch` on each
+/// test run.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn every_watched_path_exists() {
+    let root = root();
+    let missing: Vec<_> = source::watched(&root)
+        .into_iter()
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(missing.is_empty(), "watched but missing: {missing:?}");
+}

@@ -8034,10 +8034,10 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                 }
                 continue;
             }
-            // unequal rounds (chamfers tie only, row PF3953), both on their faces; the
-            // larger's cylinder is read ([`follows`]), so circles only (a Gⁿ pair: row PF5202's
-            // hand-back)
-            if !(a.round && a.section == scx_surface::blend::Section::Circle && a.on && b.on) {
+            // unequal rounds (chamfers tie only, row PF3953), both on their faces, of one
+            // section: [`follows`] reads the larger's ball, whose strip is a Gⁿ round's as
+            // the circle's (row PF5226, one rule past the full round for every section)
+            if !(a.round && a.on && b.on) {
                 continue;
             }
             let (big, small) = if a.size > b.size { (a, b) } else { (b, a) };
@@ -8090,7 +8090,9 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
 /// round 19.9 with the top round 5 (`H` 20) goes one after the other; the 2-wide wall's top
 /// rounds 1.5 and 1.2 have no such body (`A ∩ B`), nor do 1.5 and 1 (`2r = H`: the ball's
 /// foot on the cylinder would be the larger round's far rail). An other face that is not a plane is read as
-/// before (one after the other). Closed form: two dot products.
+/// before (one after the other). Closed form: two dot products. A Gⁿ round is read by its
+/// ball (row `PF5226`, as row `PF5202` read its band): its rails are the circle's, so the
+/// pair takes the circles' choice, one rule past the full round for every section.
 /// `axis` is a point of `big`'s axis and `big` its radius; `faces`, `at` (a point of its edge)
 /// and `small` are the smaller round's.
 fn follows(
