@@ -42,6 +42,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -135,9 +136,22 @@ fn volume(b: &Brep) -> f64 {
 /// `b` is Full clean, a solid, of `solids` solid shells (any number for `None`) and of volume
 /// `want` within the relative `rel`; or what is wrong with it.
 fn judge_of(b: &Brep, solids: Option<usize>, want: f64, rel: f64) -> Result<(), String> {
+    judge_under(b, Proofs::Prove, solids, want, rel)
+}
+
+/// [`judge_of`] with the Full check run under `proofs`.
+fn judge_under(
+    b: &Brep,
+    proofs: Proofs,
+    solids: Option<usize>,
+    want: f64,
+    rel: f64,
+) -> Result<(), String> {
     let doc = Document::default();
-    let report = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full)
-        .map_err(|e| format!("check: {e:?}"))?;
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Full).map_err(|e| format!("check: {e:?}"))?;
     if !report.list.is_empty() || !report.undecided.is_empty() || report.class != Class::Solid {
         return Err(format!("not Full clean: {report:?}"));
     }
@@ -563,50 +577,71 @@ fn sphere_minus_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
     (4.0 / 3.0) * PI * r_sph * r_sph * r_sph - (cap + total * h / 3.0)
 }
 
+/// The cases of `issue_31831`: name, sphere radius `R`, gap `g`, pose.
+type Viviani = (&'static str, f64, f64, usize);
+
+/// The six cases of the pin's `issue_31831` matrix.
+const VIVIANI_CASES: [Viviani; 6] = [
+    ("R10 g=2e-5", 10.0, 2e-5, 0),
+    ("R10 g=2e-5 turned", 10.0, 2e-5, 1),
+    ("R10 g=2e-5 turned+far", 10.0, 2e-5, 3),
+    ("R10000 g=2e-5", 10_000.0, 2e-5, 0),
+    ("R10000 g=1e-4", 10_000.0, 1e-4, 0),
+    ("R10000 g=2e-5 turned+far", 10_000.0, 2e-5, 3),
+];
+
 /// A sphere of radius `R` less the cylinder of radius `R/2` whose wall lies `g` past the
 /// sphere's polar axis: one solid of the closed-form volume, the poles `g` (above the
-/// zone) from the cylinder, at four sizes and poses.
-#[test]
-#[ignore = "PF5303: R10000 g 2e-5 turned+far leaves the sphere/cylinder FacesCross AtAllowance (4.4e-4) and RadialOrder Exhausted on edge 13 (R10000 g 2e-5 and g 1e-4 are Full clean: viviani_r10000_seam_vertex_beside_the_pole_joins, viviani_r10000_a_gap_of_1e4_proves_its_dense_run)"]
-fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
-    let seam = 0.6131_f64;
-    let cases = [
-        ("R10 g=2e-5", 10.0, 2e-5, 0),
-        ("R10 g=2e-5 turned", 10.0, 2e-5, 1),
-        ("R10 g=2e-5 turned+far", 10.0, 2e-5, 3),
-        ("R10000 g=2e-5", 10_000.0, 2e-5, 0),
-        ("R10000 g=1e-4", 10_000.0, 1e-4, 0),
-        ("R10000 g=2e-5 turned+far", 10_000.0, 2e-5, 3),
-    ];
+/// zone) from the cylinder, for each of `cases`, its Full check run under `proofs` (the
+/// mode is fixed by the caller; never switched on a failure).
+fn viviani_cases(proofs: Proofs, cases: &[Viviani]) {
     let mut wrong = Vec::new();
-    for (what, r_sph, g, place) in cases {
-        let pl = places()[place];
-        let r_cyl = r_sph * 0.5;
-        let ball = sphere(&pl.frame(O, Z, X), mm(r_sph), &doc()).unwrap().body;
-        // far poses move both by `to` (the pin's pose moves its far case by 100 / -200 / 50
-        // of its own sizes; the placement is the same one for both operands)
-        let rod = cylinder(
-            &pl.frame(
-                [r_cyl + g, 0.0, -1.5 * r_sph],
-                Z,
-                [seam.cos(), seam.sin(), 0.0],
-            ),
-            mm(r_cyl),
-            mm(3.0 * r_sph),
-            &doc(),
-        )
-        .unwrap()
-        .body;
-        match run(&ball, &rod, BooleanOp::Subtract) {
+    for &(what, r_sph, g, place) in cases {
+        // far poses move both operands by `to` (the pin's pose moves its far case by 100 /
+        // -200 / 50 of its own sizes; the placement is the same one for both operands)
+        match viviani(r_sph, g, place) {
             Ok(res) => note(
                 &mut wrong,
                 what,
-                judge(&res, 1, sphere_minus_cylinder(r_sph, r_cyl, g), 1e-6),
+                judge_under(
+                    &res,
+                    proofs,
+                    Some(1),
+                    sphere_minus_cylinder(r_sph, r_sph * 0.5, g),
+                    1e-6,
+                ),
             ),
             Err(e) => wrong.push(format!("{what}: {e}")),
         }
     }
     no_fails(&wrong);
+}
+
+/// PF5336: the whole six-case matrix with the Full check under `Proofs::Sample` (the pin
+/// samples its check of the cut beside the poles; the march's sampled span test): every case
+/// one solid, Full clean, of the closed-form volume.
+#[test]
+fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
+    viviani_cases(Proofs::Sample, &VIVIANI_CASES);
+}
+
+/// PF5336: the five cases whose Full check is clean under `Proofs::Prove` today, checked
+/// under Prove. The sixth, R10000 g=2e-5 turned+far, is
+/// `issue_31831_viviani_r10000_turned_far_proved`.
+#[test]
+fn issue_31831_viviani_cylinder_breakout_near_sphere_pole_proved() {
+    viviani_cases(Proofs::Prove, &VIVIANI_CASES[..5]);
+}
+
+/// R10000 g=2e-5 turned+far with the Full check under `Proofs::Prove`. The sphere/cylinder
+/// pair's run reaches the seam nodes `2e-5` from the pole, where the sphere's `u` sweeps
+/// about a quarter turn over `1e-4` mm and the Krawczyk test in the sphere's own chart does
+/// not contract: the span is `Uncertified` and the pair is held `FacesCross` `AtAllowance`
+/// (4.39e-4).
+#[test]
+#[ignore = "PF5343: the Prove arm cannot certify the R10000 g=2e-5 turned+far span beside the sphere pole in the sphere's own chart (FacesCross AtAllowance 4.39e-4)"]
+fn issue_31831_viviani_r10000_turned_far_proved() {
+    viviani_cases(Proofs::Prove, &VIVIANI_CASES[5..]);
 }
 
 /// The ball less the cylinder of `issue_31831_viviani_cylinder_breakout_near_sphere_pole`
