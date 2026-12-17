@@ -1944,11 +1944,10 @@ pub(super) fn chains(
             .collect();
         match found.as_slice() {
             [j] => *partner.get_mut(i)? = Some(*j),
-            [] if along_rim(a) => *rim.get_mut(i)? = true,
-            // Row PF5311: floors meeting at one point along the net side's rim (rig 1207's
-            // corner fill, whose floors fan out from its pole row) have no one partner there;
-            // each ends at the rim, as a lone end along it does.
-            [_, _, ..] if along_rim(a) => *rim.get_mut(i)? = true,
+            // A lone end along the rim; or (row PF5311) floors meeting at one point along the
+            // net side's rim (rig 1207's corner fill, whose floors fan out from its pole row),
+            // with no one partner there: each ends at the rim, as a lone end along it does.
+            [] | [_, _, ..] if along_rim(a) => *rim.get_mut(i)? = true,
             [] => {
                 // Row PF5311 (rig 1207's corner fill along its pole row): a floor running
                 // off the face past its side, where the net beyond its line is proved apart
