@@ -1778,8 +1778,10 @@ fn beads_on_a_ball_and_a_cone_are_their_sections_turned() {
 
 /// On a torus lying in the plate (major radius 15, minor 4, its centre 2 above the top, so
 /// the outer joint is the circle of radius `15 + sqrt 12`) the pin refuses each bead of
-/// legs 2: the flat one is not certified (4 halvings, 8 stations), and an arc is not proved
-/// off the torus, whose sections are not convex. scx refuses each the same way.
+/// legs 2: the flat one is not certified, and an arc is not proved off the torus, whose
+/// sections are not convex. scx refuses each the same way. The refusal's halvings and
+/// stations count the search's work (4 and 8 at pin 0c0da31e54), which #33999's longer first
+/// pieces and extra halving change, so only the refusal is held.
 #[test]
 fn beads_on_a_torus_are_refused_as_the_pin_refuses() {
     let doc = Document::default();
@@ -1793,10 +1795,7 @@ fn beads_on_a_torus_are_refused_as_the_pin_refuses() {
     assert!(
         matches!(
             flat,
-            Err(BeadError::Unsupported(BeadUnsupported::NotCertified {
-                halvings: 4,
-                stations: 8
-            }))
+            Err(BeadError::Unsupported(BeadUnsupported::NotCertified { .. }))
         ),
         "{flat:?}"
     );

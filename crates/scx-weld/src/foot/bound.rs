@@ -35,9 +35,13 @@ const BOUND_SHARE: f64 = 1e-4;
 /// The most times a part of a span is halved (the pin's `BOUND_HALVINGS`).
 pub(super) const BOUND_HALVINGS: usize = 12;
 
-/// The most parts per proved part a span is enclosed over before the halving stops (the
-/// pin's `BOUND_PARTS`).
-const BOUND_PARTS: usize = 16;
+/// The most parts per proved part a span is enclosed over before the halving stops: the
+/// pin's `BOUND_PARTS` (16) for each eighth of the leg along the joint. Proved parts start at a
+/// quarter of the leg since #33999, half as many as before, and the pin's Taylor models still
+/// close on the least bound within that limit; these plain-interval enclosures took 16 parts an
+/// eighth, so 32 a quarter keeps them the parts they had per length of joint (with 16 the fit
+/// named past a rod's sagitta bound fell 5e-4 below it).
+const BOUND_PARTS: usize = 32;
 
 /// Which bound a toe gives (the pin's `ArcBound`): a concave arc, `(c / 2) tan(β / 2)`, or
 /// a convex arc's overhang bound, `(c / 2) tan((π / 2 − β) / 2)`.

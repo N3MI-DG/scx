@@ -61,11 +61,17 @@ pub(super) use series::{FEET_SERIES_ORDER, FootSeries, JointDerivs, ivl_norm};
 use strip::StripCover;
 pub(super) use strip::{Rims, Strip, strip_margin};
 
-/// The times a piece not proved is halved before the side is not certified.
-pub(super) const PROOF_HALVINGS: usize = 4;
+/// The times a piece not proved is halved before the side is not certified: five take a piece
+/// of [`PIECE_OF_LEG`] to a 128th of the leg, the finest piece proved when pieces started at an
+/// eighth of the leg, halved four times (the pin's `PROOF_HALVINGS`, #33999).
+pub(super) const PROOF_HALVINGS: usize = 5;
 /// The longest piece, as a share of the smaller leg: over a piece the toe moves along the
-/// joint as the root does, and the box encloses the two apart.
-const PIECE_OF_LEG: f64 = 0.125;
+/// joint as the root does, and the box encloses the two apart. A piece not proved is halved
+/// ([`PROOF_HALVINGS`]), so a longer first piece proves no less, only in fewer boxes where the
+/// toe runs along the joint as smoothly as the root (the pin's `PIECE_OF_LEG`, a quarter since
+/// #33999: a bead round a 30 mm rod proved its feet in 512 chains from an eighth and in 264
+/// from a quarter; half a leg stopped converging near a face's end).
+const PIECE_OF_LEG: f64 = 0.25;
 /// The most pieces between two of a side's stations.
 const MAX_PIECES: f64 = 1024.0;
 /// The times a piece of the rise not decided is halved.
@@ -75,7 +81,7 @@ const RISE_HALVINGS: usize = 10;
 const PROOF_LEG_SHARE: f64 = 0.25;
 
 /// The first of [`Joint::prove_chain`]'s steps up the leg ends at this share of it: one
-/// eighth, as a piece is of the leg along the joint (the pin's `CHAIN_FIRST`).
+/// eighth of the leg (the pin's `CHAIN_FIRST`).
 const CHAIN_FIRST: f64 = 0.125;
 
 /// Each of [`Joint::prove_chain`]'s further steps ends this many times as far from the root

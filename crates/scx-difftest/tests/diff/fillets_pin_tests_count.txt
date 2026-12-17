@@ -5,7 +5,7 @@ pt-00927897da02a1ad#0 built - pin=built -
 pt-009540615f8725b1#0 built sampled pin=built owed=RibTangentEnd
 pt-00d896bac967b809#0 built - pin=built -
 pt-00f22040f090ad83#0 built - pin=built -
-pt-00f46baa24a6ffc1#0 refused - pin=refused blend_too_large
+pt-00f46baa24a6ffc1#0 refused - pin=built blend_too_large
 pt-013a0a0f3d764773#0 built - pin=built -
 pt-0157961e8bbe9232#0 built sampled pin=built owed=RibTrace
 pt-01a99365b71ed8b2#0 built - pin=built -
