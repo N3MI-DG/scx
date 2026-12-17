@@ -32,7 +32,7 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
     SurfaceError, Torus, continuation_for, extend, extend_by_distance, extend_by_distance_at,
     extend_by_margin, extend_by_side_margins, extend_offset_by_distance, extend_sides,
-    extend_sides_over,
+    extend_sides_over, extend_sides_over_by,
 };
 
 fn frame() -> Frame {
@@ -2110,4 +2110,165 @@ fn a_form_its_certificate_does_not_prove_continues_as_asked() {
         &Stop::default(),
     );
     assert_eq!(how.unwrap(), ContinueAs::Ruled);
+}
+
+/// A degree 1 by 1 sheet from rows along u of two points along v (`[x, y, z, w]`, Euclidean
+/// points and their weights), on `u` knots `u` and `v` in `[0, 1]`.
+fn straight_sheet(rows: &[[[f64; 4]; 2]], u: &[f64]) -> Surface {
+    let points = rows
+        .iter()
+        .flatten()
+        .map(|&[x, y, z, _]| [x, y, z])
+        .collect();
+    let weights = rows.iter().flatten().map(|p| p[3]).collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, u.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(rows.len(), 2, points).unwrap(),
+        Some(Net::new(rows.len(), 2, weights).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The unit square in `x, z`, straight along u, its weights growing towards `x = 1` by `even`
+/// on the edge `z = 0` and by `uneven` on `z = 1` (the pin's `growing_weight(1)` for 2 and 2,
+/// and its sheets of 2 and 4, 1.5 and 3).
+fn growing_straight(even: f64, uneven: f64) -> Surface {
+    straight_sheet(
+        &[
+            [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+            [[1.0, 0.0, 0.0, even], [1.0, 0.0, 1.0, uneven]],
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+    )
+}
+
+/// Ported from the pin (`a_straight_side_extends_past_the_limit_of_its_growing_weights`,
+/// #30942): a straight side has no end where its weights' growth would hold a mirror's length
+/// back. At every `v` a Tangent extension by any `d` stays on the source's line there, past its
+/// end; in the middle, where the distance is measured, it is `d` long. The uneven sheet's rows
+/// have different weight ratios, as a chamfer's face beside a cone has.
+#[test]
+fn a_straight_side_extends_past_the_limit_of_its_growing_weights() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    for (name, s) in [
+        ("even", growing_straight(2.0, 2.0)),
+        ("uneven", growing_straight(2.0, 4.0)),
+    ] {
+        for d in [0.1, 1.0, 2.0, 100.0] {
+            let e = extend_by_distance(&s, dom, Boundary::UMax, d, ContinueAs::Tangent)
+                .unwrap_or_else(|e| panic!("{name} {d}: {e:?}"));
+            let g = &e.extended.surface;
+            let end = e.to.x_interval().max();
+            for v in [0.0, 0.25, 0.5, 1.0] {
+                let at = |s: &Surface, u: f64| s.point(Point2::new(u, v));
+                let (from, joint, to) = (at(&s, 0.0), at(&s, 1.0), at(g, end));
+                let (line, run) = (joint - from, to - joint);
+                let off = line.cross(run).length() / line.length();
+                assert!(off < 1e-9 * d, "{name} {d} {v}: {off} off the line");
+                assert!(line.dot(run) > 0.0, "{name} {d} {v}: {to:?}");
+                if v == 0.5 {
+                    assert!((run.length() - d).abs() < 1e-6 * d, "{name} {d}: {to:?}");
+                }
+            }
+            assert!(e.source < 1e-12, "{name} {d}: {}", e.source);
+        }
+    }
+}
+
+/// Ported from the pin (`both_ends_of_a_straight_side_extend_past_the_limit_of_its_growing_weights`,
+/// #30942): both ends of a straight direction extended, one after the other. The second is as
+/// straight as the first, though its rows have the first's leg by then: read on the source.
+#[test]
+fn both_ends_of_a_straight_side_extend_past_the_limit_of_its_growing_weights() {
+    let s = growing_straight(1.5, 3.0);
+    for d in [0.1, 0.5, 2.0, 5.0] {
+        let e = extend_sides_over_by(
+            &s,
+            boxed(0.0, 0.0, 1.0, 1.0),
+            ContinueAs::Tangent,
+            [Some(d), Some(d), None, None],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        for side in e.sides.iter().take(2) {
+            assert_eq!(*side, SideGrown::Extended, "{d}");
+        }
+        let x = e.to.x_interval();
+        assert!(x.min() < 0.0 && x.max() > 1.0, "{d}: {x:?}");
+    }
+}
+
+/// Ported from the pin (`a_straight_sheet_extended_before_extends_on_its_other_side_too`,
+/// #30942): a sheet extended on one side, then on the other in a second call, as Extend Sheet
+/// does to a surface an earlier feature already grew. The second call has no source to read,
+/// and its rows are two legs on one line by then: they are straight, so the second side runs on
+/// along the sheet's line by `d`, both ways round.
+#[test]
+fn a_straight_sheet_extended_before_extends_on_its_other_side_too() {
+    let s = growing_straight(1.5, 3.0);
+    let mid = |x: &Surface, u: f64| x.point(Point2::new(u, 0.5));
+    let along = mid(&s, 1.0) - mid(&s, 0.0);
+    for (first, second) in [
+        (Boundary::UMin, Boundary::UMax),
+        (Boundary::UMax, Boundary::UMin),
+    ] {
+        for d in [0.1, 0.5, 2.0] {
+            let once =
+                extend_by_distance(&s, boxed(0.0, 0.0, 1.0, 1.0), first, d, ContinueAs::Tangent)
+                    .unwrap_or_else(|e| panic!("{first:?} {d}: {e:?}"));
+            let grown = &once.extended.surface;
+            let lo = once.to;
+            let twice = extend_by_distance(grown, lo, second, d, ContinueAs::Tangent)
+                .unwrap_or_else(|e| panic!("{first:?} then {second:?} {d}: {e:?}"));
+            let hi = twice.to;
+            let (edge, end) = if second == Boundary::UMax {
+                (
+                    mid(grown, lo.x_interval().max()),
+                    mid(&twice.extended.surface, hi.x_interval().max()),
+                )
+            } else {
+                (
+                    mid(grown, lo.x_interval().min()),
+                    mid(&twice.extended.surface, hi.x_interval().min()),
+                )
+            };
+            let run = end - edge;
+            assert!(
+                along.cross(run).length() < 1e-9 * d * along.length(),
+                "{d}: {end:?}"
+            );
+            assert!(
+                (run.length() - d).abs() < 1e-6 * d,
+                "{first:?} {d}: {end:?}"
+            );
+        }
+    }
+}
+
+/// Ported from the pin (`a_bent_side_of_straight_legs_is_mirrored_not_continued_along_its_last_leg`,
+/// #30942): a degree 1 side of two legs that bend, from `(0, 0)` by `(1, 0)` to `(1, 1)`. A
+/// Tangent extension mirrors the bend too, so one of 2 runs by `(1, 2)` back to `(0, 2)`; it is
+/// not the last leg's line, as Ruled's is, which ends at `(1, 3)`.
+#[test]
+fn a_bent_side_of_straight_legs_is_mirrored_not_continued_along_its_last_leg() {
+    let row = |x: f64, y: f64| [[x, y, 0.0, 1.0], [x, y, 1.0, 1.0]];
+    let s = straight_sheet(
+        &[row(0.0, 0.0), row(1.0, 0.0), row(1.0, 1.0)],
+        &[0.0, 0.0, 1.0, 2.0, 2.0],
+    );
+    for (how, to) in [
+        (ContinueAs::Tangent, Point3::new(0.0, 2.0, 0.5)),
+        (ContinueAs::Ruled, Point3::new(1.0, 3.0, 0.5)),
+    ] {
+        let e = extend_by_distance(&s, boxed(0.0, 0.0, 2.0, 1.0), Boundary::UMax, 2.0, how)
+            .unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+        let p = e
+            .extended
+            .surface
+            .point(Point2::new(e.to.x_interval().max(), 0.5));
+        assert!((p - to).length() < 1e-6, "{how:?}: {p:?}");
+    }
 }

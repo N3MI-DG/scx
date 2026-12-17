@@ -439,15 +439,22 @@ pub(super) fn by_distance(
     distance: f64,
     how: ContinueAs,
 ) -> Result<ByDistance> {
+    let axis = across_axis(side);
+    let high = is_high(side);
+    let rows = SideRows::of(n, side)?;
+    // straight rows: the mirror and Ruled are the same lines, and Ruled's form of them is not
+    // held back by growing weights (the pin's switch in `extended_by_distance_from`, #30942)
+    let how = if how == ContinueAs::Tangent && rows.is_straight() {
+        ContinueAs::Ruled
+    } else {
+        how
+    };
     let construction = match how {
         ContinueAs::Natural => ExactContinuity::Natural,
         ContinueAs::Tangent => ExactContinuity::Tangent,
         ContinueAs::Curvature => ExactContinuity::Curvature,
         ContinueAs::Ruled => ExactContinuity::Ruled,
     };
-    let axis = across_axis(side);
-    let high = is_high(side);
-    let rows = SideRows::of(n, side)?;
     let end = rows.end()?;
     let span = match axis {
         ParamAxis::U => dom.x_interval(),

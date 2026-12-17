@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! Row PF4955 (unclear-probe-1, slice 1): the pin's own case of #30942 (solidcraft chamfer
-//! beside a cone wall): a flat wall's top-edge chamfer ends on an earlier concave chamfer
-//! between that wall and a hollow cone, up to chamfer 1 (it built to 0.5; the earlier
-//! chamfer's face extended along rows whose weights grow too fast). The test sits with the
-//! shell tests only for their block helpers.
+//! Rows PF4955 (unclear-probe-1, slice 1) and PF4972: the pin's own case of #30942
+//! (solidcraft chamfer beside a cone wall): a flat wall's top-edge chamfer ends on an earlier
+//! concave chamfer between that wall and a hollow cone, up to chamfer 1. The new chamfer's
+//! rib at that end runs past the earlier chamfer's section, whose face is continued across
+//! its foot, as the pin extends its end face. The test sits with the shell tests only for
+//! their block helpers.
 
 #![allow(
     clippy::unwrap_used,
@@ -61,12 +62,13 @@ fn cone_notch() -> Brep {
 /// flat wall's top edge chamfered `d` (0.1, 0.25, 0.5 and, new with the PR, 1) ends on the
 /// concave chamfer's face, continued along its straight rows. The prism it takes has the
 /// section d^2 / 2 and runs from that face to the block's side at x = 14, so its mean length
-/// is 12.9 - d to 13 + d; one face is added; the full check finds nothing.
+/// is 12.9 - d to 13 + d, and the pin's to 1e-3 (MEASURED, pin 22d4cd3e4c: 12.911571,
+/// 12.876088, 12.816946, 12.698649); one face is added; the full check finds nothing.
 #[test]
-#[ignore = "PF4972 scx refuses the second chamfer (Finish OutsideDomain); the pin builds it"]
 fn a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer_beside_a_cone() {
     let mut misses = Vec::new();
-    for d in [0.1, 0.25, 0.5, 1.0] {
+    let pin = [12.911_571, 12.876_088, 12.816_946, 12.698_649];
+    for (d, pin) in [0.1, 0.25, 0.5, 1.0].into_iter().zip(pin) {
         let b = cone_notch();
         let (before, faces) = (vol(&b), b.faces().count());
         let e = edge_at(&b, [6.0, 0.0, 0.0]);
@@ -79,6 +81,10 @@ fn a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer_beside_a_cone() {
         };
         let length = (before - vol(&made)) / (0.5 * d * d);
         assert!((12.9 - d..=13.0 + d).contains(&length), "{d}: {length}");
+        assert!(
+            (length - pin).abs() <= 1e-3,
+            "{d}: {length} against the pin's {pin}"
+        );
         assert_eq!(made.faces().count(), faces + 1, "{d}");
         sound(&format!("{d}"), &made);
     }
