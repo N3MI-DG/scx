@@ -9472,7 +9472,8 @@ mod tests {
     /// Row `PF5286`: a vanishing run's pieces are proved near a support from their control
     /// points. A flat square of side `2 h` touching a cylinder of radius 10 along its line
     /// `x = 10, y = 0` lies at most `sqrt(100 + h^2) - 10` (about `h^2 / 20`) from it: the
-    /// bound holds that and is within twice it; on a plane through it the bound is the
+    /// bound holds that and is within four times it (the linear lower bound on the distance from
+    /// the axis gives up about `h^2 / 10`); on a plane through it the bound is the
     /// distance (0, then the plane's offset); a cone has no bound read.
     #[test]
     fn a_pieces_distance_to_a_plane_or_a_cylinder_support_is_bounded() {
@@ -9516,7 +9517,7 @@ mod tests {
         let truth = (100.0 + h * h).sqrt() - 10.0;
         let got = support_distance(&Surface::Cylinder(cyl), &hull);
         assert!(
-            got.is_some_and(|d| d >= truth && d <= 2.0 * truth + 1e-12),
+            got.is_some_and(|d| d >= truth && d <= 4.0 * truth + 1e-12),
             "{got:?} {truth:e}"
         );
         for (x, want) in [(10.0, 0.0), (10.001, 0.001)] {
