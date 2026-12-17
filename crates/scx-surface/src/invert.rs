@@ -154,16 +154,24 @@ pub(crate) fn invert(
         ),
         Closest::Every { .. } => (foot_at(start), true, true),
     };
+    // A foot outside the domain is put on the period nearer it (row PF5165): wrapped from the
+    // domain's start alone, a foot a rounding below the start lands a whole period above
+    // the end (a torus/cylinder contact on the corner of a face's extent read a period off,
+    // and the spans from it crossed the whole torus in uv).
+    let nearer = |t: f64, ivl: Option<Extent1d>, period: Option<f64>| match (ivl, period) {
+        (Some(e), Some(p)) if t > e.max() && e.min() - (t - p) < t - e.max() => t - p,
+        _ => t,
+    };
     let at = Point2::new(
         if u_free {
             f.at.x
         } else {
-            wrap(f.at.x, start.x, pu)
+            nearer(wrap(f.at.x, start.x, pu), du, pu)
         },
         if v_free {
             f.at.y
         } else {
-            wrap(f.at.y, start.y, pv)
+            nearer(wrap(f.at.y, start.y, pv), dv, pv)
         },
     );
     // A wrapped parameter is a new point to evaluate: `point` stays the kind's `point(at)`.
