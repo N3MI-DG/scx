@@ -2625,7 +2625,7 @@ Evidence: research 88, "ledger-taper-1 slice 2 as built". Current pin, by readin
 
 ### `tray-fillet-volume-low`
 
-**A filleted tray may lose 1.4e-4 of its volume.** In `1008-fillet-tray-floor-and-three-of-four-corners#3` solidcore gives 145524.7077 and the case states 145545.2817, which scx meets. The stated value is only good to 2e-4. Needed: a closer truth. Evidence: the case's own file. Current pin.
+**Resolved: the case's stated volume was wrong, not solidcore's.** In `1008-fillet-tray-floor-and-three-of-four-corners#3` solidcore gives 145524.7077 and the case stated 145545.2817; both are within the case's 1e-3, which scx meets. The case's derivation shrank the pulled-in outline by `2 pi t`, as for a convex outline with every corner rounded; with one corner sharp it shrinks by `(3 pi / 2 + 2) t`, and the volume is 145524.7077157, solidcore's answer. Fixed in the case at #33651 (pin 5f720d856c). scx is held to the corrected closed form at 1e-9 by scx-offset `sc_repin_c11.rs` `a_tray_rounded_on_its_floor_and_three_corners_holds_the_corrected_volume`. Seen: pin 0c0da31e54 and earlier (the case file).
 
 ### `rotating-sweep-silhouette`
 
