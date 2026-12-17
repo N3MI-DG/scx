@@ -171,6 +171,7 @@ pub(super) fn along(
     let mut least = f64::INFINITY;
     let mut near = ask.seeds.get(k).copied();
     let mut middle = None;
+    let mut read = Vec::new();
     for i in 0..=STATIONS {
         let t = a + (b - a) * f64::from(i) / f64::from(STATIONS);
         let Some((uv, _)) = foot_on(s, curve.point(t), near, budget, stop)? else {
@@ -178,15 +179,16 @@ pub(super) fn along(
         };
         near = Some(uv);
         // (solidcraft #23594) where the ball touches the face, else the edge's point
-        let at_contact = contact_uv(contacts, i, k)
-            .and_then(|at| bending(s, at, toward))
-            .or_else(|| bending(s, uv, toward));
-        let rho = match at_contact {
-            Some(b) if b.k_max > 0.0 => 1.0 / b.k_max,
-            _ => f64::INFINITY,
-        };
+        let contact = contact_uv(contacts, i, k);
+        let rho = radius_at(s, contact, uv, toward);
+        read.push(Station {
+            t,
+            uv,
+            contact,
+            rho,
+        });
         if i == STATIONS / 2 {
-            middle = Some((contact_uv(contacts, i, k), uv));
+            middle = Some((contact, uv));
         }
         least = least.min(rho);
         if (rho - r).abs() <= ask.tol {
@@ -199,6 +201,16 @@ pub(super) fn along(
             crosses = true;
         }
         side = here;
+    }
+    // (row `PF5199`) every station reads the face wider than the ball, but its least radius
+    // may lie between two, as an ellipse wall's tip does: read at its least about the least
+    // station, a face as wide as the ball there is as wide along part of the edge
+    if !all && !some && !crosses && side > 0.0 {
+        let dip = least_between(s, curve, &read, toward, ask.tol, budget, stop)?;
+        if dip <= r + ask.tol {
+            least = least.min(dip);
+            some = true;
+        }
     }
     Ok(if all {
         let Some((contact, uv)) = middle else {
@@ -224,6 +236,112 @@ pub(super) fn along(
     } else {
         Match::None
     })
+}
+
+/// The face's larger radius of curvature toward the ball (infinite where it bends away or
+/// is not read), read where the ball touches the face, else at the edge's point `uv` (the
+/// pin's `contact_uv`, solidcraft #23594).
+fn radius_at(s: &Surface, contact: Option<Point2>, uv: Point2, toward: f64) -> f64 {
+    match contact
+        .and_then(|at| bending(s, at, toward))
+        .or_else(|| bending(s, uv, toward))
+    {
+        Some(b) if b.k_max > 0.0 => 1.0 / b.k_max,
+        _ => f64::INFINITY,
+    }
+}
+
+/// One of [`along`]'s stations: the edge's parameter, its foot on the face, the ball's
+/// contact there (if solved) and the face's radius read there ([`radius_at`]).
+#[derive(Debug, Clone, Copy)]
+struct Station {
+    t: f64,
+    uv: Point2,
+    contact: Option<Point2>,
+    rho: f64,
+}
+
+/// The face's least radius toward the ball between the two stations beside the least of
+/// `read` (row `PF5199`): golden-section search on the edge's parameter, each point read as
+/// its station is (where both stations beside it had the ball's contact, at the contact
+/// interpolated between theirs, else at the edge's point dropped on the face), until the
+/// bracket spans no more than `tol` along the edge or its readings lie within `tol` of one
+/// another. Sampled as the stations are ([`Owed::FocalSampled`]): the search assumes one
+/// least between the stations beside the least one.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn least_between(
+    s: &Surface,
+    curve: &scx_curve::Curve,
+    read: &[Station],
+    toward: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let Some((i, at)) = read
+        .iter()
+        .enumerate()
+        .min_by(|x, y| x.1.rho.total_cmp(&y.1.rho))
+    else {
+        return Ok(f64::INFINITY);
+    };
+    let (Some(lo), Some(hi)) = (read.get(i.saturating_sub(1)), read.get(i + 1).or(Some(at))) else {
+        return Ok(f64::INFINITY);
+    };
+    // the radius at `t`: the contact interpolated between the stations bracketing `t`
+    let radius = |t: f64, budget: &mut Budget| -> Result<f64, TraceError> {
+        stop.check()?;
+        let (p, q) = if t <= at.t { (lo, at) } else { (at, hi) };
+        let Some((uv, _)) = foot_on(s, curve.point(t), Some(p.uv), budget, stop)? else {
+            return Ok(f64::INFINITY);
+        };
+        let contact = match (p.contact, q.contact) {
+            (Some(c0), Some(c1)) if q.t > p.t => {
+                let w = (t - p.t) / (q.t - p.t);
+                Some(Point2::new(
+                    c0.x + (c1.x - c0.x) * w,
+                    c0.y + (c1.y - c0.y) * w,
+                ))
+            }
+            _ => None,
+        };
+        Ok(radius_at(s, contact, uv, toward))
+    };
+    let golden = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let (mut x0, mut x3) = (lo.t, hi.t);
+    let (mut r0, mut r3) = (lo.rho, hi.rho);
+    let mut x1 = x3 - golden * (x3 - x0);
+    let mut x2 = x0 + golden * (x3 - x0);
+    let (mut r1, mut r2) = (radius(x1, budget)?, radius(x2, budget)?);
+    let mut least = at.rho.min(r1).min(r2);
+    loop {
+        let span = (curve.point(x3) - curve.point(x0)).length();
+        let reads = [r0, r1, r2, r3];
+        let (lowest, highest) = reads
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &x| {
+                (l.min(x), h.max(x))
+            });
+        if span <= tol || highest - lowest <= tol || !(x0 < x1 && x1 < x2 && x2 < x3) {
+            return Ok(least);
+        }
+        if r1 <= r2 {
+            (x3, r3) = (x2, r2);
+            (x2, r2) = (x1, r1);
+            x1 = x3 - golden * (x3 - x0);
+            r1 = radius(x1, budget)?;
+            least = least.min(r1);
+        } else {
+            (x0, r0) = (x1, r1);
+            (x1, r1) = (x2, r2);
+            x2 = x0 + golden * (x3 - x0);
+            r2 = radius(x2, budget)?;
+            least = least.min(r2);
+        }
+    }
 }
 
 /// The ball's feet on its two supports at each of [`along`]'s stations (`None` at a station

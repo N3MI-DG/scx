@@ -398,3 +398,184 @@ fn crossed_ellipses_round_over_the_wall_radius_names_the_size_that_builds() {
         }
     }
 }
+
+/// The point at angle `t` of the ellipse about the origin of semi-axis vectors `u` and `v`.
+fn on(u: [f64; 2], v: [f64; 2], t: f64) -> Point2 {
+    let (c, s) = (fmath::cos(t), fmath::sin(t));
+    Point2::new(u[0] * c + v[0] * s, u[1] * c + v[1] * s)
+}
+
+/// The arc of that ellipse from angle `t0` to `t1` (under half a turn apart) as one conic:
+/// its middle weight `cos(Δ/2)` and its apex the middle point pushed out by `1 / w`.
+fn arc(u: [f64; 2], v: [f64; 2], t0: f64, t1: f64) -> Segment {
+    let w = fmath::cos(0.5 * (t1 - t0));
+    let m = on(u, v, 0.5 * (t0 + t1));
+    Segment::conic(on(u, v, t0), Point2::new(m.x / w, m.y / w), on(u, v, t1), w).unwrap()
+}
+
+/// The turned ellipse `e2` of the user's design (row `PF5199`): semi-axes 40 and 20, its
+/// 20 mm axis pointing at `(0.465, 19.995)`; its major and minor semi-axis vectors.
+fn e2_axes() -> ([f64; 2], [f64; 2]) {
+    let n = fmath::hypot(0.465, 19.995);
+    let (vx, vy) = (0.465 / n, 19.995 / n);
+    ([SEMI_Y * vy, -SEMI_Y * vx], [SEMI_X * vx, SEMI_X * vy])
+}
+
+/// Where `e2`'s implicit form reads `p`: negative inside, positive outside.
+fn e2_level(p: Point2) -> f64 {
+    let (u, v) = e2_axes();
+    let a = (p.x * u[0] + p.y * u[1]) / (SEMI_Y * SEMI_Y);
+    let b = (p.x * v[0] + p.y * v[1]) / (SEMI_X * SEMI_X);
+    a * a + b * b - 1.0
+}
+
+/// `e2`'s angle at a point on it.
+fn e2_angle(p: Point2) -> f64 {
+    let (u, v) = e2_axes();
+    let a = (p.x * u[0] + p.y * u[1]) / (SEMI_Y * SEMI_Y);
+    let b = (p.x * v[0] + p.y * v[1]) / (SEMI_X * SEMI_X);
+    fmath::atan2(b, a).rem_euclid(2.0 * PI)
+}
+
+/// The angles on `e1` (semi-axes 20 along x, 40 along y) where it crosses `e2`, one per
+/// quadrant, by bisection on `e2`'s implicit form.
+fn e1_crossings() -> [f64; 4] {
+    let (u, v) = ([SEMI_X, 0.0], [0.0, SEMI_Y]);
+    core::array::from_fn(|q| {
+        let mut lo = FRAC_PI_2 * q as f64;
+        let mut hi = lo + FRAC_PI_2;
+        let below = e2_level(on(u, v, lo)) < 0.0;
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if (e2_level(on(u, v, mid)) < 0.0) == below {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    })
+}
+
+/// The user's design (row `PF5199`) from plain values: `e1` (20 x 40) extruded whole to 40
+/// as drawn in a sketch holding both ellipses (its arcs cut where `e2` crosses it and at its
+/// axes, one wall from `(20, 0)`), and only `e2`'s lobe outside `e1` on the `-x` side
+/// extruded 20 and joined.
+fn turned_lobe() -> Brep {
+    let res = Document::default().resolution();
+    let (u1, v1) = ([SEMI_X, 0.0], [0.0, SEMI_Y]);
+    let x = e1_crossings();
+    let stops = [
+        0.0,
+        x[0],
+        FRAC_PI_2,
+        x[1],
+        PI,
+        x[2],
+        3.0 * FRAC_PI_2,
+        x[3],
+        2.0 * PI,
+    ];
+    let walls: Vec<Segment> = stops.windows(2).map(|w| arc(u1, v1, w[0], w[1])).collect();
+    let (u2, v2) = e2_axes();
+    let (s2, s3) = (e2_angle(on(u1, v1, x[1])), e2_angle(on(u1, v1, x[2])));
+    let lobe = vec![
+        arc(u2, v2, s2, PI),
+        arc(u2, v2, PI, s3),
+        arc(u1, v1, x[2], PI),
+        arc(u1, v1, PI, x[1]),
+    ];
+    let a = with_cx(|cx| {
+        extrude_joined(
+            &Region::new(walls, vec![], res).unwrap(),
+            &[vec![true; 8]],
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(HEIGHT_A)),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| {
+        extrude_joined(
+            &Region::new(lobe, vec![], res).unwrap(),
+            &[vec![false, true, false, true]],
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(HEIGHT_B)),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    with_cx(|cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The user's design as drawn (row `PF5199`): `e1` whole to 40 and `e2`'s turned lobe to
+/// 20 have the volume of their closed form. A conic arc sweeps from the centre the area
+/// `|u x v| / 2` per unit of its angle, so the lobe is `e2`'s sector between the crossings
+/// less `e1`'s, each `400` times its angle.
+#[test]
+fn the_turned_lobe_is_its_closed_form() {
+    let body = turned_lobe();
+    assert_eq!((body.faces().count(), body.edges().count()), (5, 9));
+    let x = e1_crossings();
+    let (u1, v1) = ([SEMI_X, 0.0], [0.0, SEMI_Y]);
+    let (s2, s3) = (e2_angle(on(u1, v1, x[1])), e2_angle(on(u1, v1, x[2])));
+    let lobe = 0.5 * SEMI_X * SEMI_Y * ((s3 - s2) - (x[2] - x[1]));
+    let want = PI * SEMI_X * SEMI_Y * HEIGHT_A + lobe * HEIGHT_B;
+    let got = vol(&body);
+    assert!((got - want).abs() < 1e-9 * want, "{got} vs {want}");
+    assert_eq!(bottom_edges(&body).len(), 3);
+}
+
+/// At the walls' tightest radius 10 the round of the turned lobe's bottom loop is refused
+/// naming the largest radius that builds, just under 10, on an edge through a tip (row
+/// `PF5199`; SolidCraft's user design refused it with no size: a station at `e1`'s tip
+/// `(0, -40)` has no Newton root). No station of the pin's 17 along that edge lands on the
+/// tip, where the wall's radius is the ball's: the face's least radius is read between them.
+/// Under Prove the fit is not named: the round at it is refused (the size is named only where
+/// it builds).
+#[test]
+fn turned_lobe_round_at_the_wall_radius_names_the_size_that_builds() {
+    let body = turned_lobe();
+    let edges = bottom_edges(&body);
+    let (u2, _) = e2_axes();
+    let tips = [[0.0, SEMI_Y], [0.0, -SEMI_Y], [-u2[0], -u2[1]]];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(Length::from_mm(10.0)),
+            section: Section::Circle,
+        };
+        let Err(err) = in_mode(proofs, |cx| blend(&body, &[ask], cx)) else {
+            panic!("{proofs:?}: a ball as wide as the wall's tightest radius built");
+        };
+        let InsertError::Plan(PlanError::Trace {
+            cause: TraceError::OffsetCollapses { edge, fits, .. },
+            ..
+        }) = err
+        else {
+            panic!("{proofs:?}: {err}");
+        };
+        if proofs == Proofs::Sample {
+            assert!(9.98 < fits && fits < 10.0, "{proofs:?}: {fits}");
+        } else {
+            assert!(
+                fits == 0.0 || (9.98 < fits && fits < 10.0),
+                "{proofs:?}: {fits}"
+            );
+        }
+        let e = body.edge(edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("{proofs:?}: {edge:?} has no curve");
+        };
+        let through = (0..=64).any(|i| {
+            let p = curve.point(interval.min() + interval.length() * f64::from(i) / 64.0);
+            tips.iter()
+                .any(|t| fmath::hypot(p.x - t[0], p.y - t[1]) < 1.0)
+        });
+        assert!(through, "{proofs:?}: {edge:?} does not run through a tip");
+    }
+}
