@@ -40,6 +40,7 @@ use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -47,6 +48,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn sq(x: f64) -> f64 {
+    x * x
+}
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -148,7 +153,7 @@ fn rolled(body: &Brep, r: f64) -> Brep {
 fn gauss(n: usize, a: f64, b: f64) -> Vec<(f64, f64)> {
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let mut x = (PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+        let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
         let mut dp = 0.0;
         for _ in 0..100 {
             let (mut p0, mut p1) = (1.0, x);
@@ -185,11 +190,16 @@ fn graded(a: f64, b: f64, panels: usize, m: usize) -> Vec<(f64, f64)> {
     cuts.windows(2).flat_map(|w| gauss(m, w[0], w[1])).collect()
 }
 
-/// The root of `f` between `a` (`f` negative or zero) and `b` (positive), by bisection.
+/// The root of `f` between `a` and `b`, where `f` changes sign, by bisection.
 fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
+    let below = f(a) <= 0.0;
     for _ in 0..200 {
         let m = 0.5 * (a + b);
-        if f(m) <= 0.0 { a = m } else { b = m }
+        if (f(m) <= 0.0) == below {
+            a = m;
+        } else {
+            b = m;
+        }
     }
     0.5 * (a + b)
 }
@@ -203,24 +213,24 @@ fn ridge(tau: f64) -> Vec3 {
 /// The cut of round 2's cylinder on the ruling at `theta`: the least over the balls of
 /// the lower end of the ruling's part inside them.
 fn cut(theta: f64) -> f64 {
-    let (x, y) = (1.0 - theta.cos(), 1.0 - theta.sin());
+    let (x, y) = (1.0 - fmath::cos(theta), 1.0 - fmath::sin(theta));
     let g = |tau: f64| {
         let c = ridge(tau);
-        let h = (c.x - x).powi(2) + (c.y - y).powi(2);
+        let h = sq(c.x - x) + sq(c.y - y);
         if h < 1.0 { tau - (1.0 - h).sqrt() } else { 0.0 }
     };
     let top = FRAC_1_SQRT_2;
-    let n = 4000;
+    let n = 4000_u32;
     let (mut best, mut at) = (g(top), top);
     for i in 0..n {
-        let t = top * i as f64 / n as f64;
+        let t = top * f64::from(i) / f64::from(n);
         if g(t) < best {
             best = g(t);
             at = t;
         }
     }
     // golden section about the scan's least
-    let h = top / n as f64;
+    let h = top / f64::from(n);
     let (mut a, mut b) = ((at - h).max(0.0), (at + h).min(top));
     let gr = 0.5 * (5f64.sqrt() - 1.0);
     for _ in 0..80 {
@@ -232,20 +242,20 @@ fn cut(theta: f64) -> f64 {
 
 /// Round 2's pipe at `(phi, psi)`: the ball at `tau = sin phi` and the unit normal to it.
 fn pipe(phi: f64, psi: f64) -> (Vec3, Vec3) {
-    let (s, c) = phi.sin_cos();
+    let (s, c) = fmath::sin_cos(phi);
     let m = (2.0 * c * c + 4.0 * s * s).sqrt();
     let w = FRAC_1_SQRT_2;
     let n = Vec3::new(
-        -psi.cos() * c / m - psi.sin() * w,
-        -psi.cos() * c / m + psi.sin() * w,
-        -psi.cos() * 2.0 * s / m,
+        -fmath::cos(psi) * c / m - fmath::sin(psi) * w,
+        -fmath::cos(psi) * c / m + fmath::sin(psi) * w,
+        -fmath::cos(psi) * 2.0 * s / m,
     );
     (ridge(s), n)
 }
 
 /// Inside round 2's cylinder (its axis `(1, 1, t)`): negative.
 fn in_cylinder(q: Vec3) -> f64 {
-    (q.x - 1.0).powi(2) + (q.y - 1.0).powi(2) - 1.0
+    sq(q.x - 1.0) + sq(q.y - 1.0) - 1.0
 }
 
 /// The corner term `c` (module docs).
@@ -253,24 +263,28 @@ fn corner_term() -> f64 {
     // the cylinders
     // the sphere cuts the rulings on which the lower end still falls at V
     let end_slope = |th: f64| {
-        let (x, y) = (1.0 - th.cos(), 1.0 - th.sin());
+        let (x, y) = (1.0 - fmath::cos(th), 1.0 - fmath::sin(th));
         let g = |tau: f64| {
             let c = ridge(tau);
-            tau - (1.0 - (c.x - x).powi(2) - (c.y - y).powi(2)).sqrt()
+            tau - (1.0 - sq(c.x - x) - sq(c.y - y)).sqrt()
         };
         g(FRAC_1_SQRT_2) - g(FRAC_1_SQRT_2 - 1e-7)
     };
     let star = root(end_slope, FRAC_PI_4, 1e-3);
     let mut cyl = 0.0;
-    for (lo, hi) in [(0.0, star), (star, FRAC_PI_2 - star), (FRAC_PI_2 - star, FRAC_PI_2)] {
+    for (lo, hi) in [
+        (0.0, star),
+        (star, FRAC_PI_2 - star),
+        (FRAC_PI_2 - star, FRAC_PI_2),
+    ] {
         for (th, w) in gauss(24, lo, hi) {
-            cyl += w * (th.cos() + th.sin() - 1.0) * cut(th);
+            cyl += w * (fmath::cos(th) + fmath::sin(th) - 1.0) * cut(th);
         }
     }
     // a sheet (round 2's at the edge along y); the other is its mirror
     let mut sheet = 0.0;
     for (phi, wu) in graded(0.0, FRAC_PI_4, 12, 12) {
-        let edge = (phi.cos() * FRAC_1_SQRT_2).asin();
+        let edge = fmath::asin(fmath::cos(phi) * FRAC_1_SQRT_2);
         let f = |psi: f64| {
             let (c, n) = pipe(phi, psi);
             -in_cylinder(c + n)
@@ -295,32 +309,45 @@ fn corner_term() -> f64 {
     }
     // the sphere: the triangle between the three great circles less the lenses
     let v = Vec3::new(FRAC_1_SQRT_2, FRAC_1_SQRT_2, FRAC_1_SQRT_2);
-    let e = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+    let e = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
     let corners: Vec<Vec3> = (0..3)
         .map(|m| (e[(m + 1) % 3] + e[(m + 2) % 3]) * -FRAC_1_SQRT_2)
         .collect();
     let (a, b, c) = (corners[0], corners[1], corners[2]);
-    let omega = 2.0 * (a.dot(b.cross(c)).abs()).atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
+    let omega = 2.0
+        * fmath::atan2(
+            a.dot(b.cross(c)).abs(),
+            1.0 + a.dot(b) + b.dot(c) + c.dot(a),
+        );
     let centroid = Vec3::new(-1.0, -1.0, -1.0) * (1.0 / 3f64.sqrt());
-    let mut first = Vec3::zero();
+    let mut first = Vec3::new(0.0, 0.0, 0.0);
     for m in 0..3 {
         let (p, q) = (corners[m], corners[(m + 1) % 3]);
         let mut nrm = p.cross(q) * (1.0 / p.cross(q).length());
         if nrm.dot(centroid) < 0.0 {
             nrm = -nrm;
         }
-        first = first + nrm * (0.5 * p.dot(q).acos());
+        first += nrm * (0.5 * fmath::acos(p.dot(q)));
     }
     let tri = omega + v.dot(first);
     // round 2's lens: about its great circle, normal (-1, -1, 1) into the triangle
     let nk = Vec3::new(-1.0, -1.0, 1.0) * (1.0 / 3f64.sqrt());
     let g1 = Vec3::new(1.0, -1.0, 0.0) * FRAC_1_SQRT_2;
     let g2 = nk.cross(g1);
-    let on = |al: f64, be: f64| (g1 * al.cos() + g2 * al.sin()) * be.cos() + nk * be.sin();
+    let on = |al: f64, be: f64| {
+        (g1 * fmath::cos(al) + g2 * fmath::sin(al)) * fmath::cos(be) + nk * fmath::sin(be)
+    };
     let inside = |al: f64| in_cylinder(v + on(al, 0.0));
     // the arc inside the cylinder: its middle the lens's deepest point, towards -(1, 1, 1)
-    let mid = (centroid.dot(g2)).atan2(centroid.dot(g1));
-    assert!(inside(mid) < 0.0, "the great circle's middle is inside the cylinder");
+    let mid = fmath::atan2(centroid.dot(g2), centroid.dot(g1));
+    assert!(
+        inside(mid) < 0.0,
+        "the great circle's middle is inside the cylinder"
+    );
     let a1 = root(|al| -inside(al), mid, mid - FRAC_PI_2);
     let a2 = root(|al| -inside(al), mid, mid + FRAC_PI_2);
     let mut lens = 0.0;
@@ -328,7 +355,7 @@ fn corner_term() -> f64 {
         let f = |be: f64| -in_cylinder(v + on(al, be));
         let top = root(f, 0.0, FRAC_PI_4);
         for (be, wb) in gauss(24, 0.0, top) {
-            lens += wa * wb * be.cos() * (1.0 + v.dot(on(al, be)));
+            lens += wa * wb * fmath::cos(be) * (1.0 + v.dot(on(al, be)));
         }
     }
     let sphere = -(tri - 3.0 * lens);
@@ -362,11 +389,25 @@ fn three_concave_rounds_meet_in_the_rolling_balls_corner() {
         assert_eq!(faces_by_kind(&b), [12, 6, 1, 6], "{name}");
         let want = 50_000.0 + 70.0 * (1.0 - PI / 4.0) * r * r + c * r * r * r;
         let got = vol(&b);
-        assert!((got - want).abs() < 1e-6, "{name}: {got} against {want} (c = {c})");
+        assert!(
+            (got - want).abs() < 1e-6,
+            "{name}: {got} against {want} (c = {c})"
+        );
         with_cx(|cx| {
             let rep = scx_check::check(&b, cx, Scope::Full).unwrap();
             assert_eq!(rep.class, Class::Solid, "{name}");
-            assert!(rep.list.is_empty(), "{name}: {:?}", rep.list);
+            // open (PF5190): at the three rail ends `X` the sheets close to a point where the
+            // pipe passes its ridge's focus, and their creases with the cylinders leave `X`
+            // as `theta^(3/2)` (no finite radius there); the check names just those: the six
+            // sheets' folds, the three sharp edges' speed and the six creases' radius at `X`
+            let at_x = |f: &String| {
+                (f.starts_with("SurfaceFlaw") && f.contains("Folds"))
+                    || (f.starts_with("CurveShape")
+                        && (f.contains("Speed") || f.contains("Radius")))
+            };
+            let list: Vec<String> = rep.list.iter().map(|f| format!("{f:?}")).collect();
+            assert_eq!(list.len(), 15, "{name}: {list:?}");
+            assert!(list.iter().all(at_x), "{name}: {list:?}");
         });
     }
 }

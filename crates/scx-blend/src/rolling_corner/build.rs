@@ -12,7 +12,7 @@
 //! **The fill** is ten faces, one piece: per round the rest of its cylinder, from the section
 //! up to its cut ([`RollingCorner::trim`]); the six pipe sheets; and the corner sphere. The
 //! edges are the three sections and six rails (the hole's sides), the pipe creases with the
-//! cylinders and the sphere's creases with them (curves through `trim`'s points, fitted until
+//! cylinders (leaving the rails' ends as `theta^(3/2)`, so fitted on `sqrt theta`) and the sphere's creases with them (curves through `trim`'s points, fitted until
 //! the fit's middles are within the face tolerance's [`NEAR`] of the points), the sheets' ends
 //! on the sphere (arcs of the great circles normal to the ellipses at `V`), and the sharp
 //! edges' last pieces, from `X` to the sphere's touch, between the two sheets there.
@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_curve::{Circle, Curve, Line};
-use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, spline_body};
+use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, SplinePcurve, spline_body};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -43,12 +43,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::gap::NEAR;
-use scx_surface::{
-    Cylinder, Sphere, Surface, SurfaceAim, SurfaceFn, approximate, approximate::Ended,
-};
+use scx_surface::{Cylinder, Ended, NEAR, Sphere, Surface, SurfaceAim, SurfaceFn, approximate};
 
 use super::{QUARTER, RollingCorner};
 use crate::corner::BlendOptions;
@@ -111,6 +109,79 @@ impl fmt::Display for RollingBallWhy {
 /// Most spans of a crease's fitted curve: past this many, the fit is refused.
 const MOST_SPANS: usize = 1024;
 
+/// The cubic through `f` over `[lo, hi]` (its ends `pin` where given), its spans doubled until
+/// its middles between its points are within `aim` of `f`'s: a crease's curve, or a pcurve.
+fn fit<const N: usize>(
+    f: impl Fn(f64) -> [f64; N],
+    [lo, hi]: [f64; 2],
+    pin: Option<[[f64; N]; 2]>,
+    aim: f64,
+) -> Result<NurbsCurve<N>, RollingBallWhy> {
+    let gap = |a: [f64; N], b: [f64; N]| {
+        a.iter()
+            .zip(&b)
+            .map(|(x, y)| (x - y) * (x - y))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let mut n = 8_u32;
+    while n as usize <= MOST_SPANS {
+        let t: Vec<f64> = (0..=n)
+            .map(|i| lo + (hi - lo) * f64::from(i) / f64::from(n))
+            .collect();
+        let mut data: Vec<[f64; N]> = t.iter().map(|&s| f(s)).collect();
+        if let (Some([a, b]), Some(first)) = (pin, data.first_mut()) {
+            *first = a;
+            if let Some(last) = data.last_mut() {
+                *last = b;
+            }
+        }
+        let curve = interpolate(&data, &t, 3, &End::Point, &End::Point)
+            .ok()
+            .and_then(|s| s.into_curve().ok())
+            .ok_or(RollingBallWhy::Crease)?;
+        let within = t.windows(2).all(|w| {
+            let [a, b] = w else { return false };
+            let m = 0.5 * (a + b);
+            curve
+                .point(m, scx_nurbs::Approach::Above)
+                .is_ok_and(|p| gap(p, f(m)) <= aim)
+        });
+        if within {
+            return Ok(curve);
+        }
+        n *= 2;
+    }
+    Err(RollingBallWhy::Crease)
+}
+
+/// The sheet's `(phi, psi)` (`psi` unsigned, on side `side`) at `p`, by Gauss-Newton from
+/// `start`.
+fn foot(rc: &RollingCorner, k: usize, side: f64, p: Point3, start: [f64; 2]) -> [f64; 2] {
+    let r = rc.r;
+    let at = |[phi, psi]: [f64; 2]| rc.pipe_point(k, r * fmath::sin_cos(phi).0, side * psi);
+    let mut x = start;
+    for _ in 0..30 {
+        let q = at(x);
+        let h = 1e-7;
+        let du = (at([x[0] + h, x[1]]) - at([x[0] - h, x[1]])) / (2.0 * h);
+        let dv = (at([x[0], x[1] + h]) - at([x[0], x[1] - h])) / (2.0 * h);
+        let e = p - q;
+        let (a, b, c) = (du.dot(du), du.dot(dv), dv.dot(dv));
+        let (g0, g1) = (du.dot(e), dv.dot(e));
+        let det = a * c - b * b;
+        if det.abs() < 1e-300 {
+            break;
+        }
+        let step = [(c * g0 - b * g1) / det, (a * g1 - b * g0) / det];
+        x = [x[0] + step[0], x[1] + step[1]];
+        if step[0].abs() + step[1].abs() < 1e-15 {
+            break;
+        }
+    }
+    x
+}
+
 /// The rolling ball's fill at `corner` ([`crate::fill::corner_fill`] when it is asked).
 ///
 /// # Errors
@@ -129,7 +200,8 @@ pub(crate) fn rolling_fill(
     let vertex = hole.vertex;
     let refuse = |why| FillError::RollingBall { vertex, why };
     let tol = body.resolution().approx().mm();
-    let (rc, d) = corner_of(body, corner, &hole, tol).ok_or(refuse(RollingBallWhy::Shape))?;
+    let (rc, d) =
+        corner_of(body, corner, &hole, tol).ok_or_else(|| refuse(RollingBallWhy::Shape))?;
     let doc = Document::with_resolution(body.resolution());
     let lay = lay_out(&rc, &d, tol, budget, stop).map_err(refuse)?;
     let made = PlainCx::metered(budget, &doc, stop, |cx| spline_body(&lay.body, cx))
@@ -150,14 +222,13 @@ pub(crate) fn rolling_fill(
             .map(scx_brep::Edge::id)
     };
     let mut rims = Vec::with_capacity(6);
-    for k in 0..3 {
+    for (&sec, &[a, b]) in lay.sections.iter().zip(&lay.springs) {
         rims.push(vec![
-            id_of(lay.sections[k]).ok_or(refuse(RollingBallWhy::Faces))?,
+            id_of(sec).ok_or_else(|| refuse(RollingBallWhy::Faces))?,
         ]);
-        let [a, b] = lay.springs[k];
         rims.push(vec![
-            id_of(a).ok_or(refuse(RollingBallWhy::Faces))?,
-            id_of(b).ok_or(refuse(RollingBallWhy::Faces))?,
+            id_of(a).ok_or_else(|| refuse(RollingBallWhy::Faces))?,
+            id_of(b).ok_or_else(|| refuse(RollingBallWhy::Faces))?,
         ]);
     }
     let springs = hole
@@ -166,7 +237,7 @@ pub(crate) fn rolling_fill(
         .enumerate()
         .map(|(k, s)| rail_spring(s, rc.rail_end(k + 2)))
         .collect::<Option<Vec<_>>>()
-        .ok_or(refuse(RollingBallWhy::Shape))?;
+        .ok_or_else(|| refuse(RollingBallWhy::Shape))?;
     Ok(CornerFill {
         hole: SetbackHole { springs, ..hole },
         sheet,
@@ -227,7 +298,7 @@ fn corner_of(
     let [s0, s1, s2] = hole.sections.as_slice() else {
         return None;
     };
-    let mut axes = [Vec3::zero(); 3];
+    let mut axes = [Vec3::new(0.0, 0.0, 0.0); 3];
     let mut r = None;
     for (k, s) in [s0, s1, s2].into_iter().enumerate() {
         let SectionForm::Arc { radius, .. } = s.form else {
@@ -289,9 +360,10 @@ fn corner_of(
     }
     // each spring from round k's rail to round k+1's at the sharp edge they share
     for (k, s) in hole.springs.iter().enumerate() {
+        let at_d = |m: usize| d.get(m % 3).copied().unwrap_or_default();
         let want = [
-            rc.point(k, [0.0, r, -d[k]]),
-            rc.point(k + 1, [r, 0.0, -d[(k + 1) % 3]]),
+            rc.point(k, [0.0, r, -at_d(k)]),
+            rc.point(k + 1, [r, 0.0, -at_d(k + 1)]),
         ];
         if !((s.ends[0] - want[0]).length() <= tol && (s.ends[1] - want[1]).length() <= tol) {
             return None;
@@ -376,38 +448,14 @@ impl Lay {
     fn fitted(
         &mut self,
         f: impl Fn(f64) -> Point3,
-        [lo, hi]: [f64; 2],
+        over: [f64; 2],
         ends: [usize; 2],
         aim: f64,
     ) -> Result<usize, RollingBallWhy> {
-        let mut n = 8;
-        while n <= MOST_SPANS {
-            let t: Vec<f64> = (0..=n)
-                .map(|i| lo + (hi - lo) * (i as f64) / (n as f64))
-                .collect();
-            let mut data: Vec<[f64; 3]> = t.iter().map(|&s| f(s).to_array()).collect();
-            // the ends exactly the laid-out points
-            if let (Some(a), Some(b)) = (data.first_mut(), self.points.get(ends[0])) {
-                *a = b.to_array();
-            }
-            if let (Some(a), Some(b)) = (data.last_mut(), self.points.get(ends[1])) {
-                *a = b.to_array();
-            }
-            let curve = interpolate(&data, &t, 3, &End::Point, &End::Point)
-                .ok()
-                .and_then(|s| s.into_curve().ok())
-                .ok_or(RollingBallWhy::Crease)?;
-            let within = t.windows(2).all(|w| {
-                let m = 0.5 * (w[0] + w[1]);
-                (Point3::from_array(curve.point(m)) - f(m)).length() <= aim
-            });
-            if within {
-                let over = Extent1d::new(lo, hi).ok_or(RollingBallWhy::Crease)?;
-                return Ok(self.edge(Curve::Nurbs(Arc::new(curve)), over, ends));
-            }
-            n *= 2;
-        }
-        Err(RollingBallWhy::Crease)
+        let pin = [self.at(ends[0]).to_array(), self.at(ends[1]).to_array()];
+        let curve = fit(|t| f(t).to_array(), over, Some(pin), aim)?;
+        let over = Extent1d::new(over[0], over[1]).ok_or(RollingBallWhy::Crease)?;
+        Ok(self.edge(Curve::Nurbs(Arc::new(curve)), over, ends))
     }
 
     /// Points along edge `k` in sense `fwd`, its start first, its end left out.
@@ -427,11 +475,14 @@ impl Lay {
         for &(k, fwd) in ring {
             self.trace(k, fwd, &mut pts);
         }
-        let c = pts.iter().fold(Vec3::zero(), |s, p| s + p.as_vec()) * (1.0 / pts.len() as f64);
-        let mut area = Vec3::zero();
+        let c = pts
+            .iter()
+            .fold(Vec3::new(0.0, 0.0, 0.0), |s, p| s + p.to_vec())
+            * (1.0 / pts.len() as f64);
+        let mut area = Vec3::new(0.0, 0.0, 0.0);
         for (i, p) in pts.iter().enumerate() {
             let q = pts.get((i + 1) % pts.len()).copied().unwrap_or(*p);
-            area = area + (p.as_vec() - c).cross(q.as_vec() - c);
+            area += (p.to_vec() - c).cross(q.to_vec() - c);
         }
         let ccw = area.dot(normal) > 0.0;
         let sense = |f: bool| if f { Sense::Forward } else { Sense::Reversed };
@@ -454,14 +505,11 @@ struct Pipe {
     side: f64,
     lo: f64,
     back: bool,
+    domain: Extent2d,
     none: Vec<f64>,
 }
 
 impl Pipe {
-    fn psi(&self, v: f64) -> f64 {
-        if self.back { self.lo + QUARTER - v } else { v }
-    }
-
     fn at_f64(&self, u: f64, v: f64) -> Point3 {
         let [x, y, z] = SurfaceFn::eval(self, u, v);
         Point3::new(x, y, z)
@@ -470,7 +518,7 @@ impl Pipe {
 
 impl SurfaceFn<3> for Pipe {
     fn domain(&self) -> Extent2d {
-        Extent2d::from_bounds(0.0, self.lo, QUARTER, QUARTER).unwrap_or_else(Extent2d::unit)
+        self.domain
     }
 
     fn breaks(&self, _axis: ParamAxis) -> &[f64] {
@@ -486,24 +534,20 @@ impl SurfaceFn<3> for Pipe {
         };
         let (s, c) = u.sin_cos();
         let (sp, cp) = (psi * k(self.side)).sin_cos();
-        let m = (k(2.0) * c.clone() * c.clone() + k(4.0) * s.clone() * s.clone()).sqrt();
+        let m = (k(2.0) * c * c + k(4.0) * s * s).sqrt();
         let w = k(core::f64::consts::FRAC_1_SQRT_2);
         let along = cp / m;
         let n = [
-            -(along.clone() * c.clone()) - sp.clone() * w.clone(),
-            -(along.clone() * c.clone()) + sp * w,
-            -(along * k(2.0) * s.clone()),
+            -(along * c) - sp * w,
+            -(along * c) + sp * w,
+            -(along * k(2.0) * s),
         ];
         let r = k(self.r);
         let [n0, n1, n2] = n;
-        let local = [
-            r.clone() * c.clone() + r.clone() * n0,
-            r.clone() * c + r.clone() * n1,
-            r.clone() * s + r * n2,
-        ];
+        let local = [r * c + r * n0, r * c + r * n1, r * s + r * n2];
         let (ei, ej, ek) = self.frame;
         let g = |a: usize| -> T {
-            let [l0, l1, l2] = local.clone();
+            let [l0, l1, l2] = local;
             let comp = |v: Vec3| match a {
                 0 => v.x,
                 1 => v.y,
@@ -538,8 +582,19 @@ fn lay_out(
     let touch: Vec<usize> = (0..3).map(|m| lay.point(rc.touch(m))).collect();
     let idx = |v: &[usize], m: usize| v.get(m % 3).copied().unwrap_or_default();
     // the sharp edges' last pieces, X_m to the touch
+    // on `phi`, the sheets' own parameter there (each touches the edge at `r cos phi` from the
+    // vertex): a line in space, the same curve in either sheet's plane, and smooth where the
+    // sheets close to their point at `X` (on its length the pcurve would go as its root)
     let sharp: Vec<usize> = (0..3)
-        .map(|m| lay.line(idx(&x, m), idx(&touch, m)))
+        .map(|m| {
+            let (_, _, em) = rc.frame(m);
+            lay.fitted(
+                |phi| rc.at + em * (r * fmath::sin_cos(phi).1),
+                [0.0, QUARTER],
+                [idx(&x, m), idx(&touch, m)],
+                aim,
+            )
+        })
         .collect::<Result<_, _>>()?;
     let mut faces = Vec::with_capacity(10);
     let mut sheets = Vec::with_capacity(6);
@@ -560,7 +615,10 @@ fn lay_out(
         let rail0 = lay.line(p0, xj)?;
         let rail1 = lay.line(p1, xi)?;
         let trim_at = |th: f64| rc.trim(k, th).point;
-        let crease_p = lay.fitted(trim_at, [0.0, star], [xj, lo_end], aim)?;
+        // the pipe's creases leave the rails' ends as `theta^(3/2)`: fitted on `s`,
+        // `theta = s^2` from the end, along which they are smooth
+        let root_star = star.sqrt();
+        let crease_p = lay.fitted(|s: f64| trim_at(s * s), [0.0, root_star], [xj, lo_end], aim)?;
         let on_sphere = lay.fitted(
             trim_at,
             [star, core::f64::consts::FRAC_PI_2 - star],
@@ -568,11 +626,8 @@ fn lay_out(
             aim,
         )?;
         let crease_m = lay.fitted(
-            trim_at,
-            [
-                core::f64::consts::FRAC_PI_2 - star,
-                core::f64::consts::FRAC_PI_2,
-            ],
+            |s: f64| trim_at(core::f64::consts::FRAC_PI_2 - s * s),
+            [-root_star, 0.0],
             [hi_end, xi],
             aim,
         )?;
@@ -580,8 +635,10 @@ fn lay_out(
         let normal = ek - ei - ej;
         let end_p = lay.arc(v, normal, lo_end, idx(&touch, k + 2))?;
         let end_m = lay.arc(v, normal, hi_end, idx(&touch, k + 1))?;
-        sections[k] = sec;
-        rails[k] = [rail0, rail1];
+        if let (Some(s), Some(rl)) = (sections.get_mut(k), rails.get_mut(k)) {
+            *s = sec;
+            *rl = [rail0, rail1];
+        }
         // the cylinder's piece, its natural normal out from its axis
         let axis_at = rc.point(k, [r, r, 0.0]);
         let out = -(ei + ej) * core::f64::consts::FRAC_1_SQRT_2;
@@ -633,6 +690,8 @@ fn lay_out(
                 side,
                 lo,
                 back: false,
+                domain: Extent2d::from_bounds(0.0, lo, QUARTER, QUARTER)
+                    .ok_or(RollingBallWhy::Sheet)?,
                 none: Vec::new(),
             };
             // into the material at the sheet's edge, halfway along it
@@ -645,7 +704,7 @@ fn lay_out(
             let sv = pipe.at_f64(u, vv + h) - pipe.at_f64(u, vv - h);
             let into = pipe.at_f64(u, vv) - ridge(r * fmath::sin_cos(u).0);
             pipe.back = su.cross(sv).dot(into) < 0.0;
-            let fit = approximate(
+            let net = approximate(
                 &pipe,
                 &SurfaceAim {
                     within: aim,
@@ -655,7 +714,7 @@ fn lay_out(
                 stop,
             )
             .map_err(|_| RollingBallWhy::Sheet)?;
-            if !(fit.ended == Ended::Within && fit.bound.is_certified() && fit.bound.value() <= aim)
+            if !(net.ended == Ended::Within && net.bound.is_certified() && net.bound.value() <= aim)
             {
                 return Err(RollingBallWhy::Sheet);
             }
@@ -665,22 +724,82 @@ fn lay_out(
             } else {
                 lay.ring(&[(crease, true), (edge, true), (end, false)], into)
             };
+            // the pcurves of the edges that meet at X, where the sheet closes to its point
+            // and no fit by the point's foot holds: in the sheet's own parameters
+            let to_v = |psi: f64| if pipe.back { lo + QUARTER - psi } else { psi };
+            let theta_of = |s: f64| {
+                if side > 0.0 {
+                    s * s
+                } else {
+                    core::f64::consts::FRAC_PI_2 - s * s
+                }
+            };
+            let c_over = if side > 0.0 {
+                [0.0, root_star]
+            } else {
+                [-root_star, 0.0]
+            };
+            let crease_uv = fit(
+                |s| {
+                    if s == 0.0 {
+                        return [0.0, to_v(QUARTER)];
+                    }
+                    let t = rc.trim(k, theta_of(s));
+                    let tau = match t.by {
+                        super::TrimBy::Pipe { tau } => tau,
+                        super::TrimBy::Sphere => r * core::f64::consts::FRAC_1_SQRT_2,
+                    };
+                    // the trim's `tau` is a flat minimum's: its point is sharp, its `tau`
+                    // not; the sheet's parameters by Newton from it onto the point
+                    let start = [fmath::asin(tau / r), side * rc.pipe_angle(k, tau, t.point)];
+                    let [phi, psi] = foot(rc, k, side, t.point, start);
+                    [phi, to_v(psi)]
+                },
+                c_over,
+                None,
+                aim,
+            )?;
+            let edge_uv = fit(
+                |phi| [phi, to_v(rc.edge_angle(r * fmath::sin_cos(phi).0))],
+                [0.0, QUARTER],
+                None,
+                aim,
+            )?;
+            let sense_of = |e: usize| {
+                ring.iter()
+                    .find(|u| u.0 == e)
+                    .map_or(Sense::Forward, |u| u.1)
+            };
+            let pcurves = vec![
+                SplinePcurve {
+                    edge: crease,
+                    sense: sense_of(crease),
+                    pcurve: Curve2::Nurbs(Arc::new(crease_uv)),
+                    interval: Extent1d::new(c_over[0], c_over[1]).ok_or(RollingBallWhy::Crease)?,
+                },
+                SplinePcurve {
+                    edge,
+                    sense: sense_of(edge),
+                    pcurve: Curve2::Nurbs(Arc::new(edge_uv)),
+                    interval: Extent1d::new(0.0, QUARTER).ok_or(RollingBallWhy::Crease)?,
+                },
+            ];
             sheets.push(SplineFace {
-                surface: Surface::Nurbs(Arc::new(fit.surface)),
+                surface: Surface::Nurbs(Arc::new(net.surface)),
                 front: Sense::Forward,
                 loops: vec![ring],
-                pcurves: Vec::new(),
+                pcurves,
             });
         }
         sphere_ring.push((end_m, true));
         sphere_ring.push((on_sphere, false));
         sphere_ring.push((end_p, false));
     }
-    for k in 0..3 {
+    for (k, s) in springs.iter_mut().enumerate() {
         // spring k: round k's rail to X_{k+2}, then round k+1's from there
-        let a = rails.get(k).map_or(0, |r| r[0]);
-        let b = rails.get((k + 1) % 3).map_or(0, |r| r[1]);
-        springs[k] = [a, b];
+        let [a, _] = rails.get(k).copied().unwrap_or_default();
+        let [_, b] = rails.get((k + 1) % 3).copied().unwrap_or_default();
+        *s = [a, b];
     }
     // the sphere about V, its seam and poles away from the patch
     let c = (rc.at - v) * (1.0 / (rc.at - v).length());
