@@ -126,7 +126,8 @@ pub enum StopCause {
     /// The kept pieces did not finish as a body.
     Build,
     /// [`stop_extension`]: a seed face that is no face of the extension, or a far edge that is
-    /// no edge of it.
+    /// no edge of it; [`faces_met_first`]: a point inside that is not finite, on no piece of
+    /// the extension, or on a section between two.
     NotOfExtension,
     /// [`stop_extension`]: the original surface's nearest point to a sample of this cut edge
     /// was not found (a face the inversion does not take).
@@ -764,6 +765,33 @@ fn imprinted_kept(
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
+    let Some((cur, changes)) = imprinted(long, body, budget, cx)? else {
+        return Ok(None);
+    };
+    let seeded: BTreeSet<FaceId> = seeds.iter().copied().collect();
+    let starts: Vec<FaceId> = cur
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&id| match changes.faces.origins(id) {
+            None => seeded.contains(&id),
+            Some(o) => o
+                .as_slice()
+                .iter()
+                .any(|x| matches!(x, Origin::Face(g) if seeded.contains(g))),
+        })
+        .collect();
+    let kept = joined_to(&cur, &changes, starts);
+    Ok(Some(Imprinted { cur, changes, kept }))
+}
+
+/// `long` imprinted by `body` (sections only), with the imprint's changes; `None` where it
+/// changes nothing.
+fn imprinted(
+    long: &Brep,
+    body: &Brep,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, Error> {
     let done = imprint(long, body, Imprint::Edges, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     budget
@@ -772,25 +800,15 @@ fn imprinted_kept(
     if done.changes.is_empty() {
         return Ok(None);
     }
-    let (cur, changes) = (done.body, done.changes);
-    let seeded: BTreeSet<FaceId> = seeds.iter().copied().collect();
+    Ok(Some((done.body, done.changes)))
+}
+
+/// The faces of `cur` (`long` imprinted, `changes`) joined to the faces `starts` across
+/// `long`'s own edges, never across a section (the pin's `regions_at`).
+fn joined_to(cur: &Brep, changes: &Changes, mut stack: Vec<FaceId>) -> BTreeSet<FaceId> {
     let mut joined: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    let mut stack: Vec<FaceId> = Vec::new();
-    for f in cur.faces() {
-        let id = f.id();
-        let seed = match changes.faces.origins(id) {
-            None => seeded.contains(&id),
-            Some(o) => o
-                .as_slice()
-                .iter()
-                .any(|x| matches!(x, Origin::Face(g) if seeded.contains(g))),
-        };
-        if seed {
-            stack.push(id);
-        }
-    }
     for edge in cur.edges() {
-        if of_long(&changes, edge.id()) {
+        if of_long(changes, edge.id()) {
             let faces: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
             for &a in &faces {
                 for &b in &faces {
@@ -807,7 +825,7 @@ fn imprinted_kept(
             stack.extend(joined.get(&f).into_iter().flatten().copied());
         }
     }
-    Ok(Some(Imprinted { cur, changes, kept }))
+    kept
 }
 
 /// A face of a body that an extension meets first ([`faces_met_first`]).
@@ -832,7 +850,9 @@ pub struct MetFirsts {
 
 /// The faces of `body` that `long`, the extension of the sheet `original`, first meets (the
 /// pin's ops `stop::faces_met_first`, SolidCraft #31077): `body` imprinted on `long` as
-/// [`stop_extension`] imprints it, the pieces joined to the faces `seeds` kept, and of the
+/// [`stop_extension`] imprints it, the pieces joined to those the points `inside` (inside
+/// `original`'s faces) lie on kept (the pin's `regions_at`: a piece of a face a section split
+/// holds the point or not), and of the
 /// sections that bound a kept piece, those the piece lies before somewhere: at one of
 /// [`SIDE_SAMPLES`] along the section, the direction into the piece square to it
 /// (`sense (N x T)`, unit) leads back toward `original`'s nearest point by more than
@@ -854,32 +874,35 @@ pub struct MetFirsts {
 /// # Errors
 ///
 /// [`StopError`] with a [`StopCause`]: [`StopCause::NoStart`] for no seed,
-/// [`StopCause::NotOfExtension`] for a seed `long` lacks; the imprint's errors;
+/// [`StopCause::NotOfExtension`] for a point inside that is not finite, on no piece of the
+/// imprinted extension or between two; the imprint's errors;
 /// [`StopCause::CutsOriginal`] where a section between two pieces runs on `original` itself;
 /// [`StopCause::NoFoot`] where the nearest point is not found; the budget.
 pub fn faces_met_first(
     long: &Brep,
     original: &Brep,
-    seeds: &[FaceId],
+    inside: &[Point3],
     body: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<MetFirsts, Error> {
-    if seeds.is_empty() {
+    if inside.is_empty() {
         return Err(fail(Phase::Params, StopCause::NoStart));
     }
-    if seeds.iter().any(|&f| long.face(f).is_none()) {
+    if !inside
+        .iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+    {
         return Err(fail(Phase::Params, StopCause::NotOfExtension));
     }
     let mut budget = cx.budget();
-    let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
+    let units = u64::try_from(1 + inside.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
-    let Some(Imprinted { cur, changes, kept }) =
-        imprinted_kept(long, body, seeds, &mut budget, cx)?
-    else {
-        return Ok(MetFirsts {
-            faces: Vec::new(),
-            owed: None,
-        });
+    let none = MetFirsts {
+        faces: Vec::new(),
+        owed: None,
+    };
+    let Some((cur, changes)) = imprinted(long, body, &mut budget, cx)? else {
+        return Ok(none);
     };
     let accept = |a: Option<&scx_num::cert::Recorded>| {
         coincident(
@@ -889,6 +912,30 @@ pub fn faces_met_first(
         )
         .mm()
     };
+    // The pieces the points inside lie on (the pin's `regions_at`): a section splits one face
+    // of `long` into pieces, and only those holding a point inside are the extension's start.
+    let pieces: Vec<FaceId> = cur.faces().map(scx_brep::Face::id).collect();
+    let mut starts: Vec<FaceId> = Vec::with_capacity(inside.len());
+    for &p in inside {
+        let at = scx_bodyq::closest_to_point(&cur, &pieces, &[], p, &mut budget, cx.stop).map_err(
+            |e| match e {
+                scx_bodyq::BodyqError::Exhausted { .. } => {
+                    fail(Phase::Params, StopCause::Exhausted)
+                }
+                scx_bodyq::BodyqError::Cancelled => fail(Phase::Params, StopCause::Cancelled),
+                _ => fail(Phase::Params, StopCause::NotOfExtension),
+            },
+        )?;
+        // A point on no piece, or on a section between two (equally near both), starts none.
+        match at {
+            Some(at) if at.distance.mm() <= accept(None) => match at.member {
+                scx_brep::Entity::Face(f) => starts.push(f),
+                _ => return Err(fail(Phase::Params, StopCause::NotOfExtension)),
+            },
+            _ => return Err(fail(Phase::Params, StopCause::NotOfExtension)),
+        }
+    }
+    let kept = joined_to(&cur, &changes, starts);
     let faces: Vec<FaceId> = original.faces().map(scx_brep::Face::id).collect();
     let targets: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     let no_foot = |id: EdgeId| {
