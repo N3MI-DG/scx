@@ -4426,3 +4426,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx right). PF5237 made the notched cases build.
 - Evidence: scx-taper `tests/sc_d8_drafted.rs` (`a_drafted_block_less_a_notched_box_whose_strip_is_u_shaped`).
 - Seen: pin 5f720d856c.
+
+### `g2-band-over-hole-refused-near-the-wall`
+
+**solidcore refuses a block's top back edge rounded G2 when the band only just reaches a through hole: r 5.2 over a triangular hole, r 5.05 to 5.2 over a pocket. scx builds them at the closed form.**
+
+- Input: user case `sharp_corner_in_fillet` (row PF5187): a 30 x 40 x 10 block from the origin with a through hole, the triangle (9, 5) (21, 5) (15, 35) or the pocket x 10..20, y 10..35; its top back edge (y 40, z 10) rounded G2 (curvature, equal-area) of setback r, the band on the top from y = 40 - r, just over the hole's apex (5) or the pocket's back wall (5).
+- Truth: V = V0 - 30 (1 - pi/4) r² + the term over the hole, between 0 and the hole's area over the band times (r - 5) (the test's bracket); one face more; Full clean.
+- solidcore (pin 5f720d856c, `blend` with `Blend::Curvature`): triangle r 5.2 refuses `NotSolidBecause(PointersInvalid)`; pocket r 5.05 and 5.1 refuse `BlendFailed` ("a body edge moved onto a blend's crease leaves geometry the trim does not take off"), r 5.2 `NotSolidBecause(PointersInvalid)`. It builds every other radius 5.05 to 7 tried.
+- scx: builds both bodies at every radius tried, 5.05 to 7 under Sample and 5.1 to 7 under Prove, Full clean, in the bracket (triangle r 5.2: 10025.914990; pocket r 5.1: 9332.546188), the pin's volume within 1e-9 wherever the pin builds.
+- Row: none (scx right). PF5187 made the Sample radii build.
+- Evidence: scx-blend `tests/g2_band_over_hole.rs` (the `_sampled` tests).
+- Seen: pin 5f720d856c.
