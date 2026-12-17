@@ -73,7 +73,10 @@ use crate::tag::{SlotKind, Tag};
 /// - 19: adds a net's canal (`canal`, row PF4452): after a NURBS surface's knots, the canal
 ///   a pin record's exact round was proved on (its spine, map and radius), proved again on
 ///   read (dropped, the net kept, where the proof refuses). Earlier versions wrote none (no net carried one), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 19;
+/// - 20: adds the blend size tag 6, `chords` (row PF4992: a chamfer held by its feet's
+///   straight distances from the spine, `Size::Chords`). Earlier versions wrote none (no
+///   such size existed), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 20;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

@@ -920,6 +920,24 @@ fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
         {
             l.values().first().map(|&r| [r; 2])
         }
+        // Held setbacks (research 80 BL17c) take their offsets from the angle between the
+        // normals at the feet: no class here, the net's (row PF4993 would read them on two
+        // lines at the lines' own wedge, as the pin's `fillet_exact` `circle_chord` does; held
+        // back: it moved a creased island's Sample mitre to a refusal). A chamfer held by its
+        // feet's distances from the spine (row PF4992) is, on two lines, the chamfer whose
+        // sections meet at the spine.
+        Size::Chords([d0, d1]) => {
+            let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
+                return None;
+            };
+            let [s0, s1] = sides;
+            // each normal towards the ball, as the station's `q = m_1 . m_2`
+            let q = (n * s0.sign()).dot(m * s1.sign());
+            let s = (1.0 - q * q).sqrt();
+            let (d0, d1) = (d0.mm(), d1.mm());
+            let r = [(d1 + d0 * q) / s, (d0 + d1 * q) / s];
+            (s > ROUNDING && r.iter().all(|x| x.is_finite() && *x > 0.0)).then_some(r)
+        }
         Size::Law(_) | Size::Setbacks(_) => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {

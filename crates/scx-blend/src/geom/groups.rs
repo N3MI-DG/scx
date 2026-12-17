@@ -640,7 +640,9 @@ fn planar(
 fn scale_of(size: &BlendSize) -> Option<f64> {
     match size {
         BlendSize::Constant(l) | BlendSize::ChordWidth(l) => Some(l.mm()),
-        BlendSize::Offsets([a, b]) | BlendSize::Setbacks([a, b]) => Some(a.mm().max(b.mm())),
+        BlendSize::Offsets([a, b]) | BlendSize::Setbacks([a, b]) | BlendSize::Chords([a, b]) => {
+            Some(a.mm().max(b.mm()))
+        }
         _ => None,
     }
 }

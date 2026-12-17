@@ -4433,7 +4433,14 @@ fn run<R: Reach>(
         && (m.conflicting || m.varies)
         && first == second
     {
-        size = DefSize::Setbacks(held);
+        // where a face bends far enough in the section (d/r >= 1/2, ruling D50) the setbacks
+        // are held from the edge, not from where the feet's tangent planes meet (row PF4992,
+        // an up-front choice by the faces' bend at the link's middle)
+        size = if crate::chamfer_section::held_from_edge(body, e, &reading, held.map(Length::mm))? {
+            DefSize::Chords(held)
+        } else {
+            DefSize::Setbacks(held)
+        };
         seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
     }
@@ -6445,7 +6452,13 @@ fn first_reads(
     stop: &Stop,
 ) -> Result<(), TraceError> {
     let e = tracer.edge;
+    // a chamfer held from the edge has no point standing off its faces (row PF4992): its feet
+    // are solved alone, and no offset can be tighter than a face
+    let held_from_edge = matches!(tracer.blend.size(), DefSize::Chords(_));
     for (k, face) in reading.faces.iter().enumerate() {
+        if held_from_edge {
+            break;
+        }
         let surface = tracer.face(k)?.surface();
         let uv = first.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
         let foot = first.feet.get(k).copied().unwrap_or(reading.p);
@@ -10229,7 +10242,7 @@ impl<'a> Tracer<'a> {
         .map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
-        if matches!(self.blend.size(), DefSize::Setbacks(_)) {
+        if matches!(self.blend.size(), DefSize::Setbacks(_) | DefSize::Chords(_)) {
             budget.charge(2)?;
             self.in_wedge(&span)?;
         }

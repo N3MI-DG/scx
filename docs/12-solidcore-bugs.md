@@ -39,6 +39,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
+- [`chamfer-held-at-feet-short-on-a-round`](#chamfer-held-at-feet-short-on-a-round): an equal chamfer on a closed rim that crosses onto a round is built much smaller than asked on the round.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
@@ -523,6 +524,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Case: SolidCraft's sphere-ended pin (a cylinder of radius 2 meeting a sphere of radius 3), its rim chamfered along the sphere 0.3 at 5 degrees, 1 at 5 and 1 at 15: SolidCraft's test expects the straight section's chamfer, and scx and the pin both take off its closed form (`crates/scx-blend/tests/sc_curved_chamfers.rs`, `a_shallow_angle_on_the_sphere_that_folds_on_its_curve_keeps_the_straight_section`).
 - Evidence: the unit test above; the t_fillets cases that part are listed in its DIFFERS block under `PF2094` once the re-pin to ba1011fe0d lands.
 - Seen: pin ba1011fe0d, 45f4a1dfd5.
+
+### `chamfer-held-at-feet-short-on-a-round`
+
+**An equal chamfer on a closed rim that crosses onto a round is built much smaller than asked on the round.**
+
+- Input: a block `[0, 50] x [0, 50] x [0, 10]`, its top edge at `x = 0` rounded r 10, a through hole r 5 about the vertical axis at `(10, 25)`, and an equal chamfer 8 on the hole's whole top rim: a closed tangent chain of two arcs on the top plane and one on the round (SolidCraft user case `the_toilet`, row `PF4992`; `crates/scx-blend/tests/toilet_rim_chamfer.rs`).
+- Truth: each foot 8 in a straight line from the edge in the plane square to it, the chamfer ruled between the feet (row `PF2094`'s definition, which the pin itself uses where the section is exact): at `y = 25` the feet are `(5, 25, 0.660)` and `(0.250, 25, 2.223)`, and the body's volume is 21689.722394 (divergence theorem).
+- solidcore (pin 22d4cd3e4c): 10 faces, V 21705.5368. The chain is closed, has no link between two planes, and its links' own wedges give different offsets, so the pin holds the setback at every station (#30528, `two_offsets.rs` `stationwise`, `ChamferDefinition::at_every_station`: "the same setback in the tangent planes at every pair of support feet"). The offsets follow the angle between the normals at the feet, `r = d (1 + q) / sqrt(1 - q^2)` with `q = m_1 . m_2`. On the round, the tangent at the foot turns away from the edge, so the 8 is measured back from a point far from the edge: at `y = 25`, `q = -0.88`, `r = 2.021`, and the feet are 4.870 and 5.453 from the edge. The pin says nothing about it.
+- scx: on main up to fb46ef54, the same law (9 faces, V 21705.537). From row `PF4992`, where a face bends in the plane square to the edge with setback over bend radius d/r >= 1/2 (ruling D50; the toilet's round: 8/10), a held link is held from the edge (`Size::Chords`, the feet solved alone) and builds the asked chamfer; below that scx keeps the pin's law and carries its miss (up to -6.4%..+12% of d on gently bending faces, e.g. a hell rim chamfer d 5 at d/r 0.24); where both faces are straight the two laws are one chamfer.
+- Row: `PF4992` (scx builds the truth).
+- Evidence: research 88, "PF4992 as built"; coord pictures `PF4992/toilet-y25.png`.
+- Seen: pin 22d4cd3e4c.
 
 ### `shell-notch-wall-ends-at-step`
 

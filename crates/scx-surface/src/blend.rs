@@ -221,6 +221,13 @@ pub enum Size {
     /// setbacks back from the edge, as [`Size::Offsets`] converted at the planes' wedge.
     /// Only a [`Section::Chord`] takes it.
     Setbacks([Length; 2]),
+    /// A chamfer's setbacks measured from the spine (row `PF4992`, row `PF2094`'s definition
+    /// on sections that change along the spine): each foot is the straight distance from the
+    /// spine's point, in the station's plane, along support 1 and support 2, and the chord
+    /// runs between the feet. No point stands off both supports: on a support that bends in
+    /// the section the offsets that would hold these feet can fold or change sign, so the
+    /// feet are solved alone. Only a [`Section::Chord`] takes it.
+    Chords([Length; 2]),
 }
 
 impl Size {
@@ -230,12 +237,8 @@ impl Size {
     pub fn length(self) -> Length {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => l,
-            Self::Offsets([a, b]) | Self::Setbacks([a, b]) => {
-                if a.mm() >= b.mm() {
-                    a
-                } else {
-                    b
-                }
+            Self::Offsets([a, b]) | Self::Setbacks([a, b]) | Self::Chords([a, b]) => {
+                if a.mm() >= b.mm() { a } else { b }
             }
             Self::Law(law) => Length::from_mm(law.largest()),
         }
@@ -246,7 +249,7 @@ impl Size {
     pub fn lengths(self) -> [Length; 2] {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => [l, l],
-            Self::Offsets(o) | Self::Setbacks(o) => o,
+            Self::Offsets(o) | Self::Setbacks(o) | Self::Chords(o) => o,
             Self::Law(law) => [Length::from_mm(law.largest()); 2],
         }
     }
@@ -408,7 +411,7 @@ impl Blend {
         // chord alone (the pin builds the conic only where the wedge is the same all along)
         let takes = match size {
             Size::Offsets(_) => matches!(section, Section::Chord | Section::Conic(_)),
-            Size::Setbacks(_) => section == Section::Chord,
+            Size::Setbacks(_) | Size::Chords(_) => section == Section::Chord,
             _ => true,
         };
         if !takes {
