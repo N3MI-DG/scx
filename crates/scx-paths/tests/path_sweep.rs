@@ -3085,6 +3085,61 @@ fn an_l_chain_a_hair_off_holding_the_tangent_is_refused() {
     }
 }
 
+/// The pin's #34115 `a_sheet_sweep_with_a_leg_along_its_path_is_refused` (docs/12
+/// `sheet-sweep-drops-leg-along-path`): the L chain (-1, 0)-(0, 0)-(0, -1) in the plane through
+/// the origin with x = X whose y runs along the path, exactly or 1e-10 off, swept open along a
+/// straight free-form span of length 10. The leg along the path sweeps a wall with no width:
+/// both are refused (the pin returned the first leg's band alone). The first leg alone is
+/// still its band, of area 1 x 10.
+#[test]
+fn a_sheet_sweep_with_a_leg_along_its_path_is_refused_hair_off_or_exact() {
+    let chain = |pts: &[(f64, f64)]| {
+        scx_planar::Polycurve::new(
+            pts.windows(2)
+                .map(|w| Segment::line(Point2::new(w[0].0, w[0].1), Point2::new(w[1].0, w[1].1)))
+                .collect(),
+            doc().resolution(),
+        )
+        .unwrap()
+    };
+    let ell = chain(&[(-1.0, 0.0), (0.0, 0.0), (0.0, -1.0)]);
+    let leg = chain(&[(-1.0, 0.0), (0.0, 0.0)]);
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 10.0 / 3.0),
+            p3(0.0, 0.0, 20.0 / 3.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    for off in [1e-10, 0.0] {
+        let plane = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, off), Vec3::X).unwrap();
+        let got = run(|cx| {
+            sweep_point_path_open(
+                &ell,
+                &plane,
+                &straight,
+                &PathFrame::Shaped(Shape::PLAIN),
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|_| ())
+        });
+        assert!(
+            matches!(got, Err(PathSweepCause::Make(MakeError::Refused(_)))),
+            "off {off}: {got:?}"
+        );
+        let (.., area) = sheet_of(&leg, &plane, &straight);
+        near(
+            area,
+            10.0,
+            1e-9,
+            &format!("off {off}: the first leg's band"),
+        );
+    }
+}
+
 /// PF3350: along lines and arcs `sweep_point_path` is `scx_make::sweep`, and what that sweep
 /// says of its result reaches the caller. A circle of radius 1 a half turn about an axis it
 /// falls short of by `5e-6` (under the zone) snaps to the horn torus, the sliver left out

@@ -325,6 +325,8 @@ mod sc_loft_rounds;
 mod sc_past_rim;
 mod sc_pleat_join;
 mod sc_repin_c10_notch;
+mod sc_repin_c12_rim_round;
+mod sc_repin_c12_valleys;
 mod sc_round_fit;
 mod sc_sides;
 mod sc_size;

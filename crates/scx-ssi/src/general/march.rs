@@ -41,7 +41,8 @@
 //!
 //! The march is bounded as the pin bounds its traces, whatever the budget: a walk takes at
 //! most [`MAX_WALK_STEPS`] steps (the pin's `MAX_TRACE_POINTS`) and the march tries at most
-//! [`MAX_MARCH_TRIES`] steps over all its walks (the pin's `MAX_START_LOOP_TRACE_STEPS`);
+//! [`MAX_MARCH_TRIES`] steps over all its walks for each started 50 seeds (the pin's
+//! `MAX_START_LOOP_TRACE_STEPS`, grown with the start points since pin #32816);
 //! past either it is `Stalled` where it got to. A walk moved across a seam that leaves by
 //! the same seam again at once, short of a quarter step, has run into a pole on the seam
 //! (the tangent's uv velocity points out of the extent on both sides): it is `Stalled`
@@ -322,6 +323,21 @@ const MAX_WALK_STEPS: usize = 5000;
 /// start-point loop together (`MAX_START_LOOP_TRACE_STEPS`, HANG-52: 95 times the most it
 /// measured over its SSI corpus). A march past it is [`SsiError::Stalled`] where it got to.
 const MAX_MARCH_TRIES: u64 = 50_000;
+
+/// The seeds one [`MAX_MARCH_TRIES`] is for, as the pin's `START_POINTS_PER_TRACE_BUDGET`
+/// (#32635, pin #32816): a march from more seeds has the bound once more for each further
+/// group of this many, 1000 steps a seed. A coil of 120 turns cut from a cylinder has hundreds
+/// of seeds whose walks are short and sound, and the fixed bound stopped it; the marches the
+/// bound was measured on (40-odd seeds) keep it as it was.
+const SEEDS_PER_MARCH_BOUND: u64 = 50;
+
+/// The most steps a march from `seeds` seeds tries over all its walks: [`MAX_MARCH_TRIES`] once
+/// for each started [`SEEDS_PER_MARCH_BOUND`] seeds, and at least once (the pin's
+/// `set_trace_budget`).
+fn march_tries_bound(seeds: usize) -> u64 {
+    let seeds = u64::try_from(seeds).unwrap_or(u64::MAX);
+    MAX_MARCH_TRIES.saturating_mul(seeds.div_ceil(SEEDS_PER_MARCH_BOUND).max(1))
+}
 
 /// The march's answer: branches and the nodes their ends name.
 pub(crate) struct Marched {
@@ -922,7 +938,7 @@ struct March<'a, 'b> {
     sampled_owed: Vec<Owed>,
     budget: &'b mut Budget,
     stop: &'b Stop,
-    /// The steps tried so far, against [`MAX_MARCH_TRIES`].
+    /// The steps tried so far, against [`march_tries_bound`].
     tries: u64,
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
     /// is an end of the spans either side of it, at every depth they are split to.
@@ -3173,7 +3189,7 @@ impl March<'_, '_> {
                     self.budget.charge(1)?;
                     self.stop.check()?;
                     self.tries += 1;
-                    if self.tries > MAX_MARCH_TRIES {
+                    if self.tries > march_tries_bound(self.seeds.len()) {
                         return Err(stalled(st.p, h));
                     }
                     if h.partial_cmp(&self.res)
@@ -4402,6 +4418,20 @@ mod seam_close_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tries_bound_tests {
+    use super::*;
+
+    /// The pin's #32816 `trace_steps_are_bounded_by_the_start_point_loop_budget`: the bound
+    /// grows with the seeds, once more for each further 50 (no seeds: once).
+    #[test]
+    fn the_march_bound_grows_once_for_each_started_fifty_seeds() {
+        for (seeds, times) in [(0, 1), (1, 1), (50, 1), (51, 2), (100, 2), (480, 10)] {
+            assert_eq!(march_tries_bound(seeds), MAX_MARCH_TRIES * times, "{seeds}");
         }
     }
 }

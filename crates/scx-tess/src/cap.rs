@@ -393,12 +393,16 @@ fn cap_ring(
 /// segments fanned from different points, the run's points between are fanned to the ring point
 /// the segments share (a triangle with no area in space where they are one pole). The pin fans
 /// the run's points by even shares of the ring instead: it reads its fans in space alone. `None`
-/// where a triangle has no area in `uv` or turns against the cap's polygon (the fan would
-/// overlap itself).
+/// where a triangle other than a step between two copies of one point (`one` of the two) has no
+/// area in `uv` or turns against the cap's polygon (the fan would overlap itself). A step between
+/// two copies of one point has no area in space and is left out of the face's triangles (the
+/// pin's #33995): which way it turns in `uv` is not asked, the two copies a step apart along the
+/// collapsed direction and free to lie against the ring's side.
 pub(crate) fn cap_fan(
     copies: &[u32],
     ring: &[u32],
     uv: impl Fn(u32) -> Option<Point2>,
+    one: impl Fn(u32, u32) -> bool,
 ) -> Option<Vec<[u32; 3]>> {
     let (a, b) = (uv(*ring.first()?)?, uv(*ring.last()?)?);
     let d = b - a;
@@ -449,7 +453,9 @@ pub(crate) fn cap_fan(
         .map(|[a, b, c]| {
             let (qa, qb, qc) = (uv(a)?, uv(b)?, uv(c)?);
             let area = (qb.x - qa.x) * (qc.y - qa.y) - (qb.y - qa.y) * (qc.x - qa.x);
-            if (area * whole).is_nan() || area * whole <= 0.0 {
+            // a step between two copies of one point: no area in space, its turn not asked
+            let step = one(a, b) || one(b, c) || one(c, a);
+            if !step && ((area * whole).is_nan() || area * whole <= 0.0) {
                 return None;
             }
             Some(if area > 0.0 { [a, b, c] } else { [a, c, b] })
@@ -514,7 +520,7 @@ pub(crate) fn fan_poles(
         let mesh = |i: u32| s.mesh.get(i as usize).copied().flatten();
         let pair =
             |i: u32, j: u32| pole_at(i) && pole_at(j) && mesh(i).is_some() && mesh(i) == mesh(j);
-        let fan = cap_fan(&cap.copies, &ids, uv)
+        let fan = cap_fan(&cap.copies, &ids, uv, pair)
             .map(|fan| {
                 fan.into_iter()
                     .filter(|&[a, b, c]| !(pair(a, b) || pair(b, c) || pair(c, a)))
@@ -594,7 +600,7 @@ mod tests {
     }
 
     fn fan(copies: &[u32], ring: &[u32], uv: &[Point2]) -> Option<Vec<[u32; 3]>> {
-        cap_fan(copies, ring, |i| uv.get(i as usize).copied())
+        cap_fan(copies, ring, |i| uv.get(i as usize).copied(), |_, _| false)
     }
 
     /// The pin's `assert_fan_covers`: every ring segment in exactly one triangle, every
@@ -701,6 +707,37 @@ mod tests {
             assert!(
                 ((uv[apex as usize].x - mid).abs() - near).abs() < 1e-12,
                 "segment {k} fanned from {apex}"
+            );
+        }
+    }
+
+    /// The pin's #33995: two copies of one point a step apart along the collapsed direction,
+    /// the later above the earlier, so the step between them on the ring's start turns against
+    /// the cap's polygon. Fanned when the two are one point (the step has no area in space and
+    /// is left out), refused when they are two.
+    #[test]
+    fn a_step_between_two_copies_of_one_point_is_not_turn_checked() {
+        let uv = cap_case(&[[0.5, 1.0], [0.5, 1.1]]);
+        let ring = [0, 1, 2, 3, 4, 5];
+        assert!(fan(&[10, 11], &ring, &uv).is_none(), "two points");
+        let one = |a: u32, b: u32| a.min(b) == 10 && a.max(b) == 11;
+        let tris = cap_fan(&[10, 11], &ring, |i| uv.get(i as usize).copied(), one).unwrap();
+        let (steps, rest): (Vec<_>, Vec<_>) = tris
+            .into_iter()
+            .partition(|t| t.contains(&10) && t.contains(&11));
+        assert_eq!(steps, vec![[11, 0, 10]], "the step, its turn kept");
+        for w in ring.windows(2) {
+            let uses = rest
+                .iter()
+                .filter(|t| t.contains(&w[0]) && t.contains(&w[1]))
+                .count();
+            assert_eq!(uses, 1, "ring segment {w:?}: {rest:?}");
+        }
+        for t in &rest {
+            let [a, b, c] = t.map(|i| uv[i as usize]);
+            assert!(
+                (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0.0,
+                "{t:?}"
             );
         }
     }

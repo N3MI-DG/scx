@@ -151,3 +151,36 @@ fn degenerate_projections_are_refused() {
         Err(ProjectionError::NormalZero)
     );
 }
+
+/// The pin's #34011 `perspective_derivatives_are_the_projected_curves` (docs/12
+/// `perspective-derivatives-wrong`): the line P(t) = (t, 0, 1 + t) seen from the origin on the
+/// plane z = 1 is Q(t) = (t / (1 + t), 0, 1), so at t = 0.5 Q = (1/3, 0, 1),
+/// Q' = (1 / (1 + t)^2, 0, 0) = (4/9, 0, 0) and Q'' = (-2 / (1 + t)^3, 0, 0) = (-16/27, 0, 0).
+#[test]
+fn a_line_seen_from_the_origin_has_the_quotients_derivatives() {
+    let pr = Projection::perspective(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::ORIGIN,
+    )
+    .unwrap();
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0)).unwrap());
+    let c = ProjectedCurve::new(line, pr);
+    assert!(close(
+        c.point(0.5).unwrap() - Point3::ORIGIN,
+        Vec3::new(1.0 / 3.0, 0.0, 1.0),
+        1e-15
+    ));
+    let j = c.jet::<2>(0.5, Approach::Above).unwrap();
+    assert!(
+        close(j.d[0], Vec3::new(4.0 / 9.0, 0.0, 0.0), 1e-14),
+        "{:?}",
+        j.d[0]
+    );
+    assert!(
+        close(j.d[1], Vec3::new(-16.0 / 27.0, 0.0, 0.0), 1e-14),
+        "{:?}",
+        j.d[1]
+    );
+}

@@ -1785,43 +1785,6 @@ pub fn nurbs_bezier_split() -> PinDefect<(At,), Pieces> {
     }
 }
 
-/// `global_solve::solve` of `ProjectedMaximize` started with no best answer
-/// (`t_gsolve::gsolve_projected_maximize`).
-///
-/// The pin resets "no best yet" (`SM_BIG_DOUBLE`, 1e20) to 0 for `Maximize` and
-/// `DirectedMaximize` only, so a `ProjectedMaximize` starts with a best of 1e20 squared: every
-/// solution is "far from the best" and the pin returns none. The true answer is the largest
-/// projected distance over the leaf pairs (brute force over every pair); scx starts the
-/// maximising operations at 0 and returns it first, with its square as the best.
-/// `bug:global-solver-reads-wrong-objects`.
-pub fn gsolve_projected_maximize() -> PinDefect<(u64, u64), crate::t_gsolve::Res> {
-    use crate::t_gsolve::{Case, holds_the_best, scenario};
-    PinDefect {
-        reason: "the pin starts ProjectedMaximize at the 1e20 sentinel",
-        applies: Applies::Disagreeing,
-        check: |&(a, b), r| holds_the_best(&scenario(a, b, false), Case::ProjectedMaximize, r),
-    }
-}
-
-/// `global_solve::solve` of `Rayfire` (`t_gsolve::gsolve_rayfire`).
-///
-/// The pin's `FindBestSubdivisionNode` orders the halves of the node it splits by reading
-/// the children of the second tree's node, whatever tree it splits. Splitting the ray tree
-/// (the first) once the second is down to a leaf, that is a null child and the pin fails.
-/// scx reads the children of the tree it splits. The scenario's ray tree has every leaf at
-/// the ray's start, so the true answer is the smallest ray parameter of the pieces the ray
-/// passes within the radius of (brute force over every pair), or no solution when it
-/// passes none.
-/// `bug:global-solver-reads-wrong-objects`.
-pub fn gsolve_rayfire() -> PinDefect<(u64, u64), crate::t_gsolve::Res> {
-    use crate::t_gsolve::{Case, holds_the_best, scenario};
-    PinDefect {
-        reason: "the pin reads tree 1's children for the rayfire order",
-        applies: Applies::Disagreeing,
-        check: |&(a, b), r| holds_the_best(&scenario(a, b, true), Case::Rayfire, r),
-    }
-}
-
 // ---- scx-algo's pseudo box against solidcore's `SmPseudoBox` (`t_pbox`) --------------------
 
 use crate::t_pbox::{BoxR, ProjR};

@@ -604,3 +604,69 @@ fn identical_solutions_prefer_the_larger_value_when_maximising() {
     }
     assert!(!Operation::Minimize.maximizes());
 }
+
+/// The pin's #34117 `every_maximising_operation_resets_a_big_best_answer` (docs/12
+/// `global-solver-reads-wrong-objects`): every maximising search with no incumbent starts at 0,
+/// so a solve of two split trees finds its pairs, whichever of the three maximising operations
+/// it is (the pin kept `ProjectedMaximize` at its "none" sentinel and found nothing).
+#[test]
+fn every_maximising_operation_starts_at_zero_and_finds_its_pairs() {
+    let (a, b) = (pair(0.0), pair(5.0));
+    let along = Vec3::Z;
+    for op in [
+        Operation::Maximize,
+        Operation::DirectedMaximize {
+            normal: along,
+            direction: Vec3::X,
+        },
+        Operation::ProjectedMaximize { normal: along },
+    ] {
+        assert_eq!(
+            Accumulator::<Obj>::new(SolveOptions::new(op, 1e-9)).best_sq(),
+            0.0
+        );
+        let mut hooks = Visits { order: Vec::new() };
+        let found = solve(
+            [&a, &b],
+            Accumulator::new(SolveOptions::new(op, 1e-9)),
+            &mut hooks,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(!found.solutions().is_empty(), "{op:?}: no solution");
+    }
+}
+
+/// The pin's #34117 `a_rayfire_split_reads_the_split_trees_children`: a ray solve whose ray tree
+/// (tree 0) has children and whose target is one lone leaf splits tree 0 by its own children
+/// (the pin read tree 1's missing children and failed). The ray along x from the pair's boxes
+/// reaches the leaf at x = 3..4.
+#[test]
+fn a_rayfire_split_reads_the_split_trees_children() {
+    let ray = pair(0.0);
+    let mut target = SplitTree::new();
+    target
+        .leaf(boxed([3.0, 0.0, 0.0], [4.0, 1.0, 1.0]), 0)
+        .unwrap();
+    let mut hooks = Visits { order: Vec::new() };
+    let found = solve(
+        [&ray, &target],
+        Accumulator::new(SolveOptions::new(
+            Operation::Rayfire { direction: Vec3::X },
+            1e-9,
+        )),
+        &mut hooks,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!hooks.order.is_empty());
+    assert!(
+        hooks
+            .order
+            .iter()
+            .all(|ids| ray.get(ids[0]).unwrap().is_leaf())
+    );
+    assert!(!found.solutions().is_empty());
+}

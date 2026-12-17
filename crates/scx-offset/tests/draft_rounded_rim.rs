@@ -312,3 +312,47 @@ fn a_radial_hole_in_the_round_is_never_lost() {
         );
     }
 }
+
+/// The pin's #34006 `a_side_drafted_out_under_a_boss_over_its_round_joins_the_boss`
+/// (solidcraft#33728): the cylinder R 20 x 60 rounded 2 at its top rim, and a boss r 2.4, 4.8
+/// high, standing on z = 60 about (21, 0): over the round, which falls away below z = 60 past
+/// rho 18, so the union keeps it a lump of its own. The side drafted 3 degrees out carries the
+/// rim out to rho 20 + 60 tan 3 and the top flat out past rho 21: the boss then stands on it,
+/// one solid with the body. The boss lies above z = 60 and the body below, so the volumes add:
+/// [`truth`] and pi 2.4^2 4.8. Drafted 3 degrees in, the rim moves away from the boss, which
+/// stays a lump apart: two lumps.
+#[test]
+fn a_side_drafted_out_under_a_boss_over_its_round_joins_the_boss() {
+    let doc = Document::default();
+    let boss = PI * 2.4 * 2.4 * 4.8;
+    let t = tan(3.0 * DEG);
+    for (angle, rim, lumps) in [(-3.0 * DEG, truth(-t), 1), (3.0 * DEG, truth(t), 2)] {
+        let pad = scx_make::cylinder(
+            &Frame::new(Point3::new(21.0, 0.0, 60.0), Vec3::Z, Vec3::X).unwrap(),
+            mm(2.4),
+            mm(4.8),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let b = with_cx(|cx| boolean(&rounded(R), &pad, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        assert_eq!(b.lumps().count(), 2, "{angle}: two lumps before");
+        let s = b
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - R).abs() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        let floor = Plane::new(Frame::WORLD);
+        let out = with_cx(|cx| draft_faces(&b, &[s], &floor, UnitVec3::Z, angle, cx))
+            .unwrap_or_else(|e| panic!("{angle}: {e:?}"))
+            .body;
+        close(vol(&out), rim + boss);
+        assert_eq!(out.lumps().count(), lumps, "{angle}");
+        let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{angle}: {found:?}");
+    }
+}
