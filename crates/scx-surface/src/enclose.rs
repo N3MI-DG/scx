@@ -1535,7 +1535,8 @@ fn definition_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
 /// ([`Procedural::placed`]) read in [`D1`] over [`Ivl`], the generator's point carrying its
 /// derivative. (Not the definition's own evaluation in [`D1`]: a NURBS generator over several
 /// spans and a screw's turn are enclosed from their ends or control points, which pass no
-/// partials.) `None` for a drafted conic, an in-volume surface, a blend and an offset.
+/// partials.) An offset's are [`Offset::slopes_over`](crate::procedural::Offset)'s (PF5291).
+/// `None` for a drafted conic, an in-volume surface and a blend.
 fn definition_slopes(
     p: &Procedural,
     ui: Ivl,
@@ -1543,6 +1544,9 @@ fn definition_slopes(
     near: Point2,
 ) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
     let zero = Ivl::from(0.0);
+    if let Definition::Offset(o) = p.definition() {
+        return o.slopes_over(Extent2d::from_bounds(ui.lo, vi.lo, ui.hi, vi.hi)?);
+    }
     if let Definition::DraftWall(w) = p.definition() {
         let (g, g1, g2) = match w.generator() {
             Generator::Line { origin, direction } => {

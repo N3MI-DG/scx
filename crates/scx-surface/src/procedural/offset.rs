@@ -768,6 +768,52 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
+    /// `S_u` and `S_v` over every `(u, v)` in `uv`, certified: the definition's first partials
+    /// in a box jet (the base's second, through its normal) on each part of `uv` cut at the
+    /// base's breaks (as [`Offset::defining_jet`] cuts it), the hull of the parts; `None`
+    /// where a part's is not finite (the base's normal not proved clear of zero). A search for
+    /// an interior extreme reads them to prove a cell monotone ([`crate::Surface::along`]):
+    /// without them its range stops at the net's bound and every cell near the extreme is
+    /// halved to the depth cap (PF5291).
+    pub(crate) fn slopes_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
+        let src = Source::new(self.def(), uv);
+        let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
+            let mut c = vec![lo];
+            c.extend(
+                src.breaks(axis)
+                    .iter()
+                    .copied()
+                    .filter(|&k| lo < k && k < hi),
+            );
+            c.push(hi);
+            c
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        let (cu, cv) = (
+            cuts(ParamAxis::U, lo.x, hi.x),
+            cuts(ParamAxis::V, lo.y, hi.y),
+        );
+        let def = self.def();
+        let mut out: Option<(Vec3<Ivl>, Vec3<Ivl>)> = None;
+        for u in cu.windows(2) {
+            for v in cv.windows(2) {
+                let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                    continue;
+                };
+                let j: SurfaceJet<[Ivl; 3], 1> =
+                    BoxJet::partials(&def.jet::<3, 3, 2>(Ivl::new(u0, u1), Ivl::new(v0, v1)));
+                let at = |i, k| j.get(i, k).map(|[x, y, z]| Vec3::new(x, y, z));
+                let (su, sv) = (at(1, 0)?, at(0, 1)?);
+                let finite = |w: Vec3<Ivl>| w.x.is_finite() && w.y.is_finite() && w.z.is_finite();
+                if !(finite(su) && finite(sv)) {
+                    return None;
+                }
+                out = Some(out.map_or((su, sv), |(a, b)| (a.hull(su), b.hull(sv))));
+            }
+        }
+        out
+    }
+
     /// A net of the definition over `over` alone (a box of this surface's uv inside
     /// [`Offset::over`]) fitted within `within`, its certified bound and why the search
     /// stopped: the same fit as [`Offset::new`]'s, the base's breaks, joints and kinks inside
