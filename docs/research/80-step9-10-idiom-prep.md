@@ -18258,3 +18258,12 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 17,722 to 17,730.
 
 **Rows.** PF5086-PF5088 (repin-c10).
+
+### repin-c10 slice 4 (12-17)
+
+The rest of the range's tests, ported to scx's calls; no kernel change was needed.
+
+- #32904 (a fillet rail across a notch past one end): SolidCraft's `two_spline_edges_cut_short_by_a_wide_notch_are_rounded` is `scx-blend` `sc_repin_c10_notch`. The plate's opening is two control-point spline halves (scx-planar's `uniform_spline`, the clamped uniform cubic). scx builds all four notch/kink cases, and notch-then-round and round-then-notch agree to 1e-6. scx traces each rail over its edge's span only, so a rail never runs on past an end and across the notch, and `rails_fit.rs`'s 25-line test is not needed.
+- #29747 (a section vertex turning under half a degree stays a wall split): `scx-make` `sc_repin_c10_loft`. With the small turn the loft has five walls and two caps, and V = 200.06545 to 2e-5 as in the pin. For the elliptic fitted sections scx makes one closed wall: no wall at the 12 fitted joints, which is what the pin's test guards. The pin makes two walls, because its ordinary continuity rule splits its own skin fit at one interior knot that is only G1. That knot is in the pin's fit, not in the geometry. PF5088 is not needed.
+- #32868 (a large patch trimmed just past its sides thickens): `scx-offset` `sc_repin_c10_patch_thicken`. A 20000 square sheet, trimmed by a cylinder of radius 10000.00002 and thickened by 2000, gives the disc-with-flats closed form to 1e-9.
+- #32534 (a short arc's box): `scx-curve` `sc_repin_c10_arc_box`. scx's `Curve::enclose_over` of a circle already gives each short arc its own box, so the pin's speed fix has no scx counterpart.
