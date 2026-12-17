@@ -1005,4 +1005,144 @@ mod tests {
         let reach = Ivl::new(1.0, f64::MAX);
         assert_eq!(reach.add_ulp(reach), whole);
     }
+
+    /// `2^n` for a normal power.
+    fn pow2(n: i64) -> f64 {
+        f64::from_bits(((1023 + n) as u64) << 52)
+    }
+
+    // The two tests below are SolidCraft's `solidcore/crates/solidcore/src/rounded.rs`
+    // tests of the same names (batch D5 of the test delta, PF5057).
+
+    /// The inverse of an odd `m` modulo `2^64` (Newton's iteration, each step doubling the
+    /// bits that are right, from 3).
+    fn inverse_odd(m: u64) -> u64 {
+        let mut x = m;
+        for _ in 0..6 {
+            x = x.wrapping_mul(2_u64.wrapping_sub(m.wrapping_mul(x)));
+        }
+        x
+    }
+
+    fn xorshift(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    /// The widening is the expression bit for bit where its rounding is hardest: products
+    /// `a WIDEN_REL` that lie on a half unit of the subnormal grid, or a few units of their
+    /// last place beside one, and subnormal products whose sum with `WIDEN_ABS` lies on a
+    /// half unit of its last place, or beside one.
+    #[test]
+    fn the_widening_rounds_its_ties_as_the_expression_does() {
+        let expr = |x: f64| x * WIDEN_REL + WIDEN_ABS;
+        let mut seed = 0x51f1_5eed_0bad_cafe_u64;
+        let (mc, ec) = significand_exponent(WIDEN_REL);
+        let twos = mc.trailing_zeros();
+        let inv = inverse_odd(mc >> twos);
+        let mut met = 0;
+        // first rounding: a ma mc 2^(ea + ec - 1076) units, a tie where the last
+        // sh = 1076 - ea - ec bits of ma mc are 1 then 0s (ma below 2^53 reaches sh <= 52)
+        for ea in 1_u64..60 {
+            let Some(sh) = 1076_u64
+                .checked_sub(ea + ec)
+                .filter(|&s| s > u64::from(twos) + 1 && s <= 52)
+            else {
+                continue;
+            };
+            let sh_odd = sh - u64::from(twos);
+            for delta in [-2_i64, -1, 0, 1, 2] {
+                for _ in 0..200 {
+                    let half = 1_u64 << (sh - 1);
+                    let want = half.wrapping_add_signed(delta << twos) >> twos;
+                    let low = want.wrapping_mul(inv) & ((1 << sh_odd) - 1);
+                    let high = xorshift(&mut seed) & ((1 << 52) - 1) & !((1 << sh_odd) - 1);
+                    let ma = (1 << 52) | high | low;
+                    let a = f64::from_bits((ea << 52) | (ma & ((1 << 52) - 1)));
+                    if (u128::from(ma) * u128::from(mc)) & ((1 << sh) - 1) == u128::from(half) {
+                        met += 1;
+                    }
+                    let (w, e) = (widening(a), expr(a));
+                    assert_eq!(w.to_bits(), e.to_bits(), "{a:e}: {w:e} against {e:e}");
+                }
+            }
+        }
+        assert!(met > 0, "no product met a tie of the first rounding");
+        // second rounding: n units of 2^-1074 against WIDEN_ABS's last place, 2^(ef - 1075),
+        // a tie where the last ef - 1 bits of n are 1 then 0s
+        let (_, ef) = significand_exponent(WIDEN_ABS);
+        let sh2 = ef - 1;
+        let mut met = 0;
+        for delta in [-1_i64, 0, 1] {
+            for _ in 0..2_000 {
+                let above = xorshift(&mut seed) % (1 << (51 - sh2));
+                let n = ((above << sh2) | (1 << (sh2 - 1))).wrapping_add_signed(delta);
+                // a with a WIDEN_REL closest to n units, worked out on scaled numbers
+                #[allow(clippy::cast_precision_loss)]
+                let a = (n as f64 * pow2(-474) / WIDEN_REL) * pow2(-600);
+                for a in [
+                    a,
+                    f64::from_bits(a.to_bits() + 1),
+                    f64::from_bits(a.to_bits() - 1),
+                ] {
+                    if (a * WIDEN_REL).to_bits() & ((1 << sh2) - 1) == 1 << (sh2 - 1) {
+                        met += 1;
+                    }
+                    let (w, e) = (widening(a), expr(a));
+                    assert_eq!(w.to_bits(), e.to_bits(), "{a:e}: {w:e} against {e:e}");
+                }
+            }
+        }
+        assert!(met > 0, "no product met a tie of the second rounding");
+    }
+
+    /// The product is the floating one bit for bit where its rounding to the subnormal grid
+    /// is hardest: exact products on a half unit of the grid, and the nearest products on
+    /// either side of one that the factors' significands can make, with every sign.
+    #[test]
+    fn the_product_rounds_its_ties_as_the_floating_one_does() {
+        let mut seed = 0x7e57_ab1e_d00d_f00d_u64;
+        let mut met = 0;
+        // ma mb 2^(ea + eb - 1076) units of 2^-1074: sh = 1076 - ea - eb from 53 (ea + eb =
+        // 1023) up; ma = 2^v oa with v = sh - 50 so that mb's last 50 bits are solved for
+        for sh in 53_u64..=101 {
+            let v = sh - 50;
+            for delta in [-1_i64, 0, 1] {
+                for _ in 0..100 {
+                    let above_v = xorshift(&mut seed) & ((1 << 52) - 1) & !((1 << (v + 1)) - 1);
+                    let ma = (1 << 52) | above_v | (1 << v);
+                    let oa = ma >> v;
+                    let half = 1_u128 << (sh - 1);
+                    let want = (half as i128 + i128::from(delta) * (1_i128 << v)) as u128;
+                    let want = u64::try_from((want >> v) & ((1 << 50) - 1)).unwrap_or(0);
+                    let low = want.wrapping_mul(inverse_odd(oa)) & ((1 << 50) - 1);
+                    let high = xorshift(&mut seed) & ((1 << 52) - 1) & !((1 << 50) - 1);
+                    let mb = (1 << 52) | high | low;
+                    if (u128::from(ma) * u128::from(mb)) & ((1 << sh) - 1) == half {
+                        met += 1;
+                    }
+                    let sum = 1076 - sh;
+                    let ea = 1 + xorshift(&mut seed) % (sum - 1);
+                    let eb = sum - ea;
+                    for signs in 0..4_u64 {
+                        let a = f64::from_bits(
+                            ((signs & 1) << 63) | (ea << 52) | (ma & ((1 << 52) - 1)),
+                        );
+                        let b = f64::from_bits(
+                            ((signs >> 1) << 63) | (eb << 52) | (mb & ((1 << 52) - 1)),
+                        );
+                        let (p, e) = (product(a, b), a * b);
+                        assert_eq!(
+                            p.to_bits(),
+                            e.to_bits(),
+                            "{a:e} * {b:e}: {p:e} against {e:e}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(met > 0, "no product met a tie");
+    }
 }
