@@ -169,15 +169,23 @@ pub fn offset_faces(
     // A solid with cavities asked whole at one distance is offset shell by shell (PF1901,
     // `crate::by_shell`); any other body face by face.
     let made = crate::by_shell::offset_faces_by_shell(body, asks, join, cx);
-    // The whole body moved in by one wall (the pin's solid inset) where the join cannot
-    // follow the change of topology is the feature split's cavity (row `PF5321`, the PF1277
-    // route the inward shell takes at the same refusal, `crate::features`); where the split
-    // declines the refusal stands.
+    // The whole body moved in by one wall (the pin's solid inset) with its edges rounded,
+    // where the join cannot follow the change of topology, is the feature split's cavity (row
+    // `PF5321`, the PF1277 route the inward shell takes at the same refusal,
+    // `crate::features`); where the split declines the refusal stands.
+    // Owed::ScxRetry (PF5346, until PF5339 chooses the split up front from the geometry or
+    // PF1491 ports the pin's merge): the join's move runs first and the split only on its
+    // `TopologyChanges` refusal, a fallback the pin does not have (its merge selects the
+    // regions directly), so a result the split built owes ScxRetry.
+    let mut split = false;
     let made = match made {
         Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
-            match whole_inset(body, asks) {
+            match whole_inset(body, asks, join) {
                 Some(wall) => match crate::features::inset_by_features(body, wall, join, cx)? {
-                    Some(done) => Ok(done),
+                    Some(done) => {
+                        split = true;
+                        Ok(done)
+                    }
                     None => Err(e),
                 },
                 None => Err(e),
@@ -236,17 +244,25 @@ pub fn offset_faces(
         if retried {
             cx.scratch.owe(Owed::PinRetry, None);
         }
+        if split {
+            cx.scratch.owe(Owed::ScxRetry, None);
+        }
         done.settle(cx.scratch, mark);
         done
     })
 }
 
-/// The wall where `asks` moves every face of `body` in by one distance, each once (the
-/// pin's solid inset); `None` otherwise.
-fn whole_inset(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Length> {
+/// The wall where `asks` moves every face of `body` in by one distance, each once, with
+/// its edges rounded (the pin's solid inset); `None` otherwise. Only [`Join::Round`]: its
+/// inward move is the body eroded by a ball, and the erosion of the body less its pockets is
+/// the eroded body less the pockets grown by the same ball, the split's cavity exactly
+/// (`crate::features`). An extended join is no erosion (a concave edge's offsets meet in a
+/// sharp crease, a pocket's convex edges grow sharp), so the split is not its result.
+fn whole_inset(body: &Brep, asks: &[(FaceId, Length)], join: Join) -> Option<Length> {
     let &(_, wall) = asks.first()?;
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    (wall.mm() < 0.0
+    (join == Join::Round
+        && wall.mm() < 0.0
         && asks
             .iter()
             .all(|&(_, d)| d.mm().to_bits() == wall.mm().to_bits())
@@ -2040,5 +2056,39 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    /// Row PF5346: the feature split stands in for the join only for the pin's solid inset
+    /// with rounded edges, every face of the body asked once at one inward distance. An
+    /// extended join, a face left out, a face asked at another distance or twice, and an
+    /// outward move are not it.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn only_a_whole_rounded_inset_at_one_wall_takes_the_split() {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let body = scx_make::block(&Frame::WORLD, [40.0, 30.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let whole_inset =
+            |asks: &[(FaceId, Length)], join| whole_inset(&body, asks, join).map(Length::mm);
+        let all: Vec<(FaceId, Length)> = body.faces().map(|f| (f.id(), mm(-2.0))).collect();
+        assert_eq!(whole_inset(&all, Join::Round), Some(-2.0));
+        assert_eq!(whole_inset(&all, Join::Extend), None, "extended");
+        assert_eq!(whole_inset(&all[1..], Join::Round), None, "a face left out");
+        let mut unequal = all.clone();
+        unequal[0].1 = mm(-3.0);
+        assert_eq!(whole_inset(&unequal, Join::Round), None, "unequal walls");
+        let mut twice = all.clone();
+        twice.push(all[0]);
+        assert_eq!(whole_inset(&twice, Join::Round), None, "a face asked twice");
+        let out: Vec<(FaceId, Length)> = all.iter().map(|&(f, _)| (f, mm(2.0))).collect();
+        assert_eq!(whole_inset(&out, Join::Round), None, "outward");
+        assert_eq!(whole_inset(&[], Join::Round), None, "no asks");
     }
 }
