@@ -136036,6 +136036,13 @@ pin's is not layered beside it; that port stays unmapped (ledger).
 - slow-downs: a Gⁿ net's tangent and crossing facts are proved once more before the Boolean
   (`proved_alone`: one hull pass over the net's rows and one partial enclosure per fact); the
   pairs they cover are no longer traced. Not measured with pin-cost (the pin refuses the case).
+
+## PF5269 as built (2026-12-17, area-extend-curve-3)
+- The pin's `trim_extend::curved::trimmed`, curved neighbours: a neighbour that is not straight, or whose carried piece is not (a circle round a cylinder, an ellipse, a NURBS curve), is kept and its carried piece added as an edge from its end to the corner, followed by the moved edge's carried end where the corner needs it. `Added` carries `legs` (each added edge's far end, curve, interval and run) in place of one optional curve; `build` adds them one after the other. Was `ExtendUnsupported::Neighbour`.
+- The pin's `offset_by_pieces`: a NURBS edge is cut at its knots where it is at most once differentiable (none within the tolerance of an end), each piece offset on its own and the offsets joined (`NurbsCurve::joined`, within the tolerance); pieces whose offsets do not meet are `ExtendUnsupported::Kinked` (the pin's "corner within it"). Was `ExtendUnsupported::Offset`.
+- The pin's `moved_edge_gap`, Prove arm: under Prove each offset piece's distance from the surface is bounded (`curve_surface_gap`, `Aim::Decide` at the tolerance, width the pin's `GAP_BOUND_FLOOR` hundredth); proved past it, `ExtendUnsupported::OffSurface`; undecided or not enclosed, taken on the measured gaps (the pin's `None`). Sample skips it, as the pin's uncertified kernel does.
+- Tests (scx-local sc_b23_extend.rs): the capped slanted half cylinder's ellipse between two arcs extended 1 (346.9169399, unrolled closed form by quadrature; 1 face, 8 edges; every continuation; Full clean); a quarter cylinder cut by z = 6 + y, its ellipse meeting the top arc at an acute corner, extended 1 adds the arc's carried piece and the moved end's after it (28.4826075, 1 face, 6 edges); the slanted top as two rational quarters (double knot) extended 5 grows as the ellipse (538.6268884); a thousandth kink at the joint is `Kinked`; the pin's shallow neighbour (z = 25 - 2y, d = 2) is `NeverMeets`.
+- sampled: the offset and geodesics still owe GeodesicOffset (44, pending); the Prove arm proves only the moved edge's distance from the surface. retries: none. slow-downs: Prove adds one gap search per offset piece (not measured).
 ## PF4576 as built, slice 2 (12-17, face-rebuild-2)
 
 `scx_local::edit_faces` gains the pin's followed-edge proof and continuity guard

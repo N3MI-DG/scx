@@ -18,30 +18,35 @@
 //!   edge from the moved end to the corner (on a cylinder a helix). The crossings are
 //!   [`Curve::meetings_under`] (scx's `global_curve_intersect`, the pin's `intersect_curves`).
 //! - A straight neighbour whose carried piece is straight too (a ruling) is lengthened to the
-//!   corner. A curved neighbour (kept, its carried piece added as an edge of its own in the
-//!   pin) is [`ExtendUnsupported::Neighbour`] here.
+//!   corner; any other (a circle round a cylinder, an ellipse, a NURBS curve) is kept and its
+//!   carried piece added as an edge of its own from its end to the corner.
 //! - A grown trim crossing its own outline is [`ExtendRefusal::Crosses`]; an offset that folds
 //!   over itself (the distance past the edge's radius of curvature on the surface) is
 //!   [`ExtendRefusal::Folds`].
 //!
+//! - An edge with joints where it is at most once differentiable is offset piece by piece and
+//!   the pieces joined; pieces whose offsets do not meet (a corner within the edge) are
+//!   [`ExtendUnsupported::Kinked`].
+//!
 //! Sampled: the offset and the geodesics are measured, not proved (owing
 //! [`Owed::GeodesicOffset`], pending), and so are crossings of the meetings' sampled arm under
-//! [`Proofs::Sample`].
+//! [`Proofs::Sample`]. Under [`Proofs::Prove`] the moved edge's distance from the surface is
+//! bounded all along (the pin's `moved_edge_gap`, the Prove arm of that check): proved past
+//! the tolerance, [`ExtendUnsupported::OffSurface`].
 //!
 //! Differences from the pin, in scx idiom: the outward side is read from the face's use of the
 //! edge (the face lies to the left of its uses, as [`Grow::outward`] reads it) where the pin
 //! reads the loop's winding (`winds_left`); the geodesics run within the work box's part of
 //! the surface ([`Work::extent`](crate::replace::Work)) where the pin grows the surface's box
 //! by `GROWTH` times the distance; the crossings use the body's intersection tolerance where
-//! the pin's `intersect_curves` uses its fixed `0.001`. The pin's proved bound on the moved
-//! edge's distance from the surface (`moved_edge_gap`) is the Prove arm still owed; an edge
-//! with joints where it is at most once differentiable (pieces the pin offsets apart and
-//! joins) is [`ExtendUnsupported::Offset`] until the join is ported.
+//! the pin's `intersect_curves` uses its fixed `0.001`. A conic is offset as one piece (the pin
+//! cuts it at its rational quarters' knots, where it is smooth). The pin's Level2 validity
+//! check after the build is not ported (scx's ops do not check themselves).
 
 use super::{
     Added, BTreeMap, BTreeSet, Basis, Curve, EdgeId, EdgeShape, Entity, ExtendRefusal,
-    ExtendUnsupported, Extent1d, FaceId, Grow, Length, Line, LocalDefect, LocalError, Owing, Plan,
-    Point3, Sense, Surface, Vec3, VertexId, absent, slot,
+    ExtendUnsupported, Extent1d, FaceId, Grow, Leg, Length, Line, LocalDefect, LocalError, Owing,
+    Plan, Point3, Sense, Surface, Vec3, VertexId, absent, slot,
 };
 use scx_num::cert::{Owed, Proofs};
 use scx_num::domain::ParamDomain;
@@ -49,8 +54,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
 use scx_surface::{
-    GeodesicOffsetError, Side, geodesic_end, geodesic_from, geodesic_offset,
-    geodesic_offset_between,
+    Aim, GapError, GeodesicOffsetError, Short, Side, curve_surface_gap, geodesic_end,
+    geodesic_from, geodesic_offset, geodesic_offset_between,
 };
 
 /// How long, as a multiple of the distance, the geodesics are that a neighbour and the moved
@@ -58,6 +63,11 @@ use scx_surface::{
 /// neighbour meeting the moved edge at an angle `a` meets it `distance / sin a` from where it
 /// leaves the face, so 2 finds every corner whose neighbour meets it at 30 degrees or more.
 pub(super) const REACH: f64 = 2.0;
+
+/// The fraction of the tolerance below which the bound on a moved edge's distance from its
+/// surface stops tightening (the pin's `trim_extend::curved::GAP_BOUND_FLOOR`: the bound is
+/// held to the tolerance, so a hundredth of it is the scale asked).
+const GAP_BOUND_FLOOR: f64 = 1.0e-2;
 
 /// Whether `sheet`'s picked edge takes this route (module docs), chosen up front from the
 /// geometry: one face, on a cylinder, cone, sphere or torus, one edge picked, its curve neither
@@ -200,7 +210,7 @@ impl Grow<'_, '_> {
         } else {
             Side::Right
         };
-        let moved = self.offset_once(&s, &dom, &picked_run, d, side, tol)?;
+        let moved = self.offset_by_pieces(&s, &dom, &picked_run, d, side, tol, proofs)?;
         let ivl = picked_run.over;
         let forward = picked_run.sense == Sense::Forward;
         // The moved edge's parameters at the loop's start and end of it, and the loop's sense.
@@ -257,41 +267,63 @@ impl Grow<'_, '_> {
             surfaces: BTreeMap::new(),
             fitted: BTreeSet::from([face]),
         };
-        // The neighbours lengthened to the corners: straight, their carried pieces straight.
-        for (run, c, v, far) in [(&before, &c0, v0, before.from), (&after, &c1, v1, after.to)] {
-            if !(straight(&run.curve, run.over, tol) && straight(&c.carried.0, c.carried.1, tol)) {
-                return Err(ExtendUnsupported::Neighbour(run.edge).into());
-            }
-            let other = point(far)?;
-            // the edge keeps its curve's direction: from its first vertex to its second
-            let (p, q) = if run.from == far {
-                (other, c.point)
-            } else {
-                (c.point, other)
-            };
-            let (p, q) = if run.sense == Sense::Forward {
-                (p, q)
-            } else {
-                (q, p)
-            };
-            let line: Curve = Line::through(p, q)?.into();
-            let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
-            plan.edges.insert(run.edge, (line, unit));
-            plan.vertices.insert(v, c.point);
-        }
-        // The moved edge between the corners, and its carried ends added from the corners.
+        // Each neighbour lengthened to its corner where it and its carried piece are straight;
+        // any other kept, its carried piece added as an edge of its own from its end to the
+        // corner (the pin's `trimmed`). The moved edge's carried end is added from the corner.
         let mut fresh: Vec<(Curve, Extent1d)> = vec![(moved.clone(), piece)];
-        for (c, v, m, n_edge) in [(&c0, v0, m0, before.edge), (&c1, v1, m1, after.edge)] {
-            fresh.push(c.carried.clone());
+        let mut kept_neighbours: Vec<(Curve, Extent1d)> = Vec::new();
+        for (run, c, v, far, m) in [
+            (&before, &c0, v0, before.from, m0),
+            (&after, &c1, v1, after.to, m1),
+        ] {
+            let lengthened =
+                straight(&run.curve, run.over, tol) && straight(&c.carried.0, c.carried.1, tol);
+            let mut legs: Vec<Leg> = Vec::new();
+            if lengthened {
+                let other = point(far)?;
+                // the edge keeps its curve's direction: from its first vertex to its second
+                let (p, q) = if run.from == far {
+                    (other, c.point)
+                } else {
+                    (c.point, other)
+                };
+                let (p, q) = if run.sense == Sense::Forward {
+                    (p, q)
+                } else {
+                    (q, p)
+                };
+                let line: Curve = Line::through(p, q)?.into();
+                let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::NoBox)?;
+                plan.edges.insert(run.edge, (line, unit));
+                plan.vertices.insert(v, c.point);
+                fresh.push((Curve::Line(Line::through(other, c.point)?), unit));
+            } else {
+                kept_neighbours.push((run.curve.clone(), run.over));
+                fresh.push(c.carried.clone());
+                legs.push(Leg {
+                    end: c.point,
+                    curve: c.carried.0.clone(),
+                    over: c.carried.1,
+                    back: false,
+                });
+            }
             if let Some((curve, over)) = &c.added {
                 fresh.push((curve.clone(), *over));
+                legs.push(Leg {
+                    end: m,
+                    curve: curve.clone(),
+                    over: *over,
+                    back: true,
+                });
+            }
+            if !legs.is_empty() {
                 plan.added.push(Added {
                     at: v,
-                    to: m,
+                    to: legs.last().map_or(c.point, |l| l.end),
                     edge: e,
                     face,
-                    slot: slot(body, face, n_edge, e, v)?,
-                    curve: Some((curve.clone(), *over)),
+                    slot: slot(body, face, run.edge, e, v)?,
+                    legs,
                 });
             }
         }
@@ -301,6 +333,7 @@ impl Grow<'_, '_> {
             .iter()
             .filter(|r| r.edge != e && r.edge != before.edge && r.edge != after.edge)
             .map(|r| (r.curve.clone(), r.over))
+            .chain(kept_neighbours)
             .collect();
         self.crosses_itself(&fresh, &kept, face, proofs)?;
         self.owed.push(Owing {
@@ -313,10 +346,21 @@ impl Grow<'_, '_> {
         Ok(plan)
     }
 
-    /// The pin's `offset_by_pieces` for an edge with no joint where it is at most once
-    /// differentiable: its geodesic offset within a tenth of the tolerance, measured at the
-    /// stations' span middles and quarter points.
-    fn offset_once(
+    /// `run`'s curve over its interval offset `d` along `s` to `side` (the pin's
+    /// `offset_by_pieces`): within a tenth of the tolerance, measured at the stations' span
+    /// middles and quarter points ([`geodesic_offset_between`]); piece by piece between the
+    /// curve's knots where it is at most once differentiable (as many as its degree less one:
+    /// a rational circle's quarters, a cubic fit's joints; an interpolating cubic does not
+    /// converge across a jump in the curve's second derivative), a knot within the tolerance
+    /// of an end (along the curve) making no piece; each piece offset on its own (at a knot
+    /// where the curve turns, each piece's tangent there its own side's) and the offsets
+    /// joined end to end on the curve's own parameters. Two pieces' offsets that do not meet
+    /// within the tolerance (the curve turns at the knot, the offsets `2 d sin(a / 2)` apart
+    /// for a turn `a`) are [`ExtendUnsupported::Kinked`]. Under [`Proofs::Prove`] each piece's
+    /// distance from `s` is bounded ([`moved_edge_gap`]): proved past the tolerance, it is
+    /// [`ExtendUnsupported::OffSurface`].
+    #[allow(clippy::too_many_arguments)] // the pin's inputs, plus the mode
+    fn offset_by_pieces(
         &mut self,
         s: &Surface,
         dom: &Extent2d,
@@ -324,52 +368,140 @@ impl Grow<'_, '_> {
         d: f64,
         side: Side,
         tol: f64,
+        proofs: Proofs,
     ) -> Result<Curve, LocalError> {
         let e = run.edge;
-        if let Curve::Nurbs(c) = &run.curve {
-            // knots inside the interval where the curve is at most once differentiable
-            let degree = c.degree();
-            let knots = c.knots();
-            let joint = knots.iter().enumerate().any(|(i, &k)| {
-                let m = knots.iter().filter(|&&x| x == k).count();
-                let first = i == 0 || knots.get(i - 1) != Some(&k);
-                first && k > run.over.min() && k < run.over.max() && m + 1 >= degree
-            });
-            if joint {
+        let ivl = run.over;
+        // the curve's pieces between its joints, each with its interval
+        let parts: Vec<(Curve, Extent1d)> = match &run.curve {
+            Curve::Nurbs(c) => {
+                let degree = c.degree();
+                let knots = c.knots();
+                let mut breaks: Vec<f64> = Vec::new();
+                for (i, &k) in knots.iter().enumerate() {
+                    let first = i == 0 || knots.get(i - 1) != Some(&k);
+                    let m = knots.iter().filter(|&&x| x == k).count();
+                    if !(first && k > ivl.min() && k < ivl.max() && m + 1 >= degree) {
+                        continue;
+                    }
+                    // farther than the tolerance from either end along the curve (its speed
+                    // there times the parameter between): nearer, the piece would be no
+                    // longer than a point
+                    let speed = run.curve.jet::<1>(k, Approach::Above).d[0].length();
+                    if (k - ivl.min()) * speed > tol && (ivl.max() - k) * speed > tol {
+                        breaks.push(k);
+                    }
+                }
+                let mut parts = Vec::with_capacity(breaks.len() + 1);
+                let mut rest = (**c).clone();
+                let mut lo = ivl.min();
+                for &k in &breaks {
+                    let (left, right) = rest.split(k).map_err(nurbs_defect)?;
+                    let over = Extent1d::new(lo, k).ok_or(LocalDefect::NoBox)?;
+                    parts.push((Curve::Nurbs(left.into()), over));
+                    rest = right;
+                    lo = k;
+                }
+                let over = Extent1d::new(lo, ivl.max()).ok_or(LocalDefect::NoBox)?;
+                parts.push((Curve::Nurbs(rest.into()), over));
+                parts
+            }
+            other => vec![(other.clone(), ivl)],
+        };
+        let (dd, t10) = (Length::from_mm(d), Length::from_mm(0.1 * tol));
+        let mut pieces: Vec<Curve> = Vec::with_capacity(parts.len());
+        for (part, over) in &parts {
+            let off = geodesic_offset(
+                s,
+                dom,
+                part,
+                *over,
+                dd,
+                side,
+                t10,
+                self.work.budget,
+                self.work.stop,
+            )
+            .map_err(|err| offset_error(err, e))?;
+            // read at the spans' quarter points too, not only their middles
+            let between = geodesic_offset_between(
+                s,
+                dom,
+                part,
+                *over,
+                &off,
+                dd,
+                side,
+                t10,
+                self.work.budget,
+                self.work.stop,
+            )
+            .map_err(|err| offset_error(err, e))?;
+            #[allow(clippy::neg_cmp_op_on_partial_ord)] // refuses NaN too
+            if !(off.worst.mm().max(between.mm()) <= 0.1 * tol) {
                 return Err(ExtendUnsupported::Offset(e).into());
             }
+            // the face is built again from this curve: proved within the tolerance of the
+            // surface all along, not only where it was measured
+            if self.moved_edge_gap(s, &off.curve, *over, tol, proofs)? {
+                return Err(ExtendUnsupported::OffSurface(e).into());
+            }
+            pieces.push(off.curve);
         }
-        let (dd, t10) = (Length::from_mm(d), Length::from_mm(0.1 * tol));
-        let off = geodesic_offset(
-            s,
-            dom,
-            &run.curve,
-            run.over,
-            dd,
-            side,
-            t10,
-            self.work.budget,
-            self.work.stop,
-        )
-        .map_err(|err| offset_error(err, e))?;
-        let between = geodesic_offset_between(
-            s,
-            dom,
-            &run.curve,
-            run.over,
-            &off,
-            dd,
-            side,
-            t10,
-            self.work.budget,
-            self.work.stop,
-        )
-        .map_err(|err| offset_error(err, e))?;
-        #[allow(clippy::neg_cmp_op_on_partial_ord)] // refuses NaN too
-        if !(off.worst.mm().max(between.mm()) <= 0.1 * tol) {
-            return Err(ExtendUnsupported::Offset(e).into());
+        // consecutive pieces meet: each is within a tenth of the tolerance of the geodesics'
+        // ends, which meet where the curve is smooth
+        let mut joined: Option<scx_nurbs::NurbsCurve<3>> = None;
+        for piece in pieces {
+            let Curve::Nurbs(n) = piece else {
+                return Err(ExtendUnsupported::Offset(e).into());
+            };
+            joined = Some(match joined {
+                None => (*n).clone(),
+                Some(sofar) => sofar.joined(&n, tol).map_err(|err| match err {
+                    scx_nurbs::NurbsError::EndsApart { .. } => {
+                        LocalError::from(ExtendUnsupported::Kinked(e))
+                    }
+                    other => nurbs_defect(other),
+                })?,
+            });
         }
-        Ok(off.curve)
+        joined
+            .map(|n| Curve::Nurbs(n.into()))
+            .ok_or_else(|| ExtendUnsupported::Offset(e).into())
+    }
+
+    /// Whether the moved edge's piece `piece` over `over` is proved farther than `tol` from
+    /// `s` (the pin's `moved_edge_gap`): the Prove arm bounds its distance
+    /// ([`curve_surface_gap`], to the tolerance within the pin's hundredth of it); a bound the
+    /// search cannot close, or a surface it does not take, leaves the piece taken on the
+    /// gaps measured, as the pin does (its `None`). Under [`Proofs::Sample`] nothing is
+    /// bounded, nor under Defer (the pin's kernel that skips its proofs), and the piece is taken on the
+    /// measured gaps, owing [`Owed::GeodesicOffset`] as every offset does.
+    fn moved_edge_gap(
+        &mut self,
+        s: &Surface,
+        piece: &Curve,
+        over: Extent1d,
+        tol: f64,
+        proofs: Proofs,
+    ) -> Result<bool, LocalError> {
+        if proofs.defers() {
+            return Ok(false);
+        }
+        let aim = Aim::Decide {
+            allowance: tol,
+            width: GAP_BOUND_FLOOR * tol,
+        };
+        match curve_surface_gap(piece, &over, s, aim, self.work.budget, self.work.stop) {
+            Ok(b) => Ok(b.exceeds(tol) == Some(true)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(LocalError::Stopped),
+            Err(GapError::Undecided { reached, .. }) => Ok(reached.exceeds(tol) == Some(true)),
+            // not enclosed (the pin's `None`): taken on the measured gaps
+            Err(_) => Ok(false),
+        }
     }
 
     /// The moved edge's end at `t` and its direction there (the pin's `geodesic_end`).
@@ -598,4 +730,11 @@ fn offset_error(err: GeodesicOffsetError, e: EdgeId) -> LocalError {
         GeodesicOffsetError::Surface(s) => LocalError::from(s),
         _ => ExtendUnsupported::Offset(e).into(),
     }
+}
+
+/// A NURBS split's or join's failure inside the offset (none for a built curve split at an
+/// interior knot, or pieces of one offset).
+#[allow(clippy::needless_pass_by_value)] // taken from `map_err`
+fn nurbs_defect(err: scx_nurbs::NurbsError) -> LocalError {
+    LocalDefect::Curve(scx_curve::CurveError::Nurbs(err)).into()
 }
