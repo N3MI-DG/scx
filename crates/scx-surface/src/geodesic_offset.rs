@@ -263,6 +263,61 @@ pub fn geodesic_end(
     .end_at(t)
 }
 
+/// The farthest `offset` (built by [`geodesic_offset`] for `curve` over `interval`) lies from
+/// the ends of the geodesics shot at the quarter points of its spans between stations, not
+/// only at their middles, where the fit was measured (the pin's
+/// `curve::geodesic_offset::geodesic_offset_between`, `gap_at_quarters` and
+/// `station_params`): an interpolating cubic can pass through the middles and still stray
+/// between them. Measured, not proved.
+///
+/// # Errors
+///
+/// As [`geodesic_offset`]'s for one station; [`GeodesicOffsetError::Interval`] for an
+/// interval not finite and increasing.
+#[allow(clippy::too_many_arguments)] // the pin's inputs, plus the budget and the stop
+pub fn geodesic_offset_between(
+    surface: &Surface,
+    domain: &Extent2d,
+    curve: &Curve,
+    interval: Extent1d,
+    offset: &GeodesicOffset,
+    distance: Length,
+    side: Side,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Length, GeodesicOffsetError> {
+    let (distance, tolerance) = checked(distance, tolerance)?;
+    let ivl = interval;
+    if !(ivl.min().is_finite() && ivl.max().is_finite() && ivl.min() < ivl.max()) {
+        return Err(GeodesicOffsetError::Interval);
+    }
+    let mut shoot = Shoot::new(
+        surface,
+        domain,
+        Some(curve),
+        distance,
+        side,
+        tolerance,
+        budget,
+        stop,
+    );
+    // the stations' own parameters, as the fit was built through them (`station_params`)
+    let steps = offset.stations.max(2) - 1;
+    #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
+    let params: Vec<f64> = (0..=steps)
+        .map(|i| ivl.evaluate(i as f64 / steps as f64))
+        .collect();
+    let mut worst = 0.0_f64;
+    for (a, b) in params.iter().zip(params.iter().skip(1)) {
+        for f in [0.25, 0.75] {
+            let t = a + f * (b - a);
+            worst = worst.max(offset.curve.point(t).distance(shoot.end_at(t)?.0));
+        }
+    }
+    Ok(Length::from_mm(worst))
+}
+
 /// The geodesic of length `length` that leaves `from` (its foot on `surface` over `domain`)
 /// along `direction` (taken into the tangent plane there), as a cubic B-spline on its own arc
 /// length from 0, up to where it first meets a side of the parameter box that is not a

@@ -925,3 +925,80 @@ fn crossing_sheets_trim_each_other_into_an_l() {
         "{bb:?}"
     );
 }
+
+/// SolidCraft's half cylinder (`extend_a_trimmed_edge_of_a_half_cylinder`, #30989, PF5254):
+/// radius 10 about z, angles 0 to pi, 0..20 high, cut by the plane through (0, 0, 15) with
+/// normal (0, 0.5, 1), the part below kept. Its top is the ellipse z = 15 - y / 2.
+fn slanted_half_cylinder() -> Brep {
+    let arc = Segment::arc(p2(0.0, 0.0), p2(10.0, 0.0), p2(-10.0, 0.0), Sense::Forward);
+    let half = walls(vec![arc], 0.0, 20.0);
+    let cut = plane([0.0, 0.0, 15.0], [0.0, 0.5, 1.0]);
+    with_cx(|cx| {
+        scx_boolean::trim_by(
+            &half,
+            scx_boolean::Tool::Surface(&cut),
+            &[Point3::new(0.0, 10.0, 1.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// The slanted top extended 5 up its cylinder (SolidCraft's
+/// `extend_a_trimmed_edge_of_a_half_cylinder`, the pin's `trim_extend::curved`). Unrolled
+/// (s = 10 theta) the top is z = 15 - 5 sin(s / 10), the new top its parallel curve 5 above,
+/// carried on along its end tangents (slope -/+ 1/2) to the rulings, which are lengthened: the
+/// area is 150 pi - 100 + 5 L - 25 atan(1/2) + 12.5 (the strip 5 L less the turn of the
+/// tangent, 2 atan(1/2), times 5^2 / 2, plus the two corner triangles 5 by 2.5), L the old
+/// top's length, 10 times the integral over 0..pi of sqrt(1 + cos^2 t / 4) (Simpson's rule
+/// on 4096 spans, exact to far below the bound). One face of six edges (the arc, two rulings,
+/// the two carried ends, the new top), the same in every continuation, and Full clean.
+#[test]
+fn a_slanted_trimmed_top_of_a_half_cylinder_grows_up_its_cylinder() {
+    let cut = slanted_half_cylinder();
+    assert!(rel(total_area(&cut), 150.0 * PI - 100.0) < 1e-9);
+    let n = 4096;
+    let f = |t: f64| (1.0 + fmath::cos(t) * fmath::cos(t) / 4.0).sqrt();
+    let h = PI / f64::from(n);
+    let mut sum = f(0.0) + f(PI);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * f(h * f64::from(i));
+    }
+    let l = 10.0 * sum * h / 3.0;
+    assert!((l - 33.295_836_1).abs() < 1e-6, "{l}");
+    let want = 150.0 * PI - 100.0 + 5.0 * l - 25.0 * fmath::atan(0.5) + 12.5;
+    assert!((want - 538.626_888_4).abs() < 1e-6, "{want}");
+    let e = edge_through(&cut, [0.0, 10.0, 10.0]);
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let grown = with_cx(|cx| extend_sheet(&cut, &[e], mm(5.0), how, cx))
+            .unwrap_or_else(|err| panic!("{how:?}: {err}"))
+            .body;
+        let a = total_area(&grown);
+        assert!(rel(a, want) < 1e-6, "{how:?}: {a} vs {want}");
+        assert_eq!(counts(&grown), (1, 6), "{how:?}");
+        full_clean(&grown);
+    }
+}
+
+/// The slanted top extended 25: past 20, its radius of curvature on the cylinder (unrolled,
+/// z'' = sin(s / 10) / 20 at its lowest point, s = 5 pi), its offset folds over itself and the
+/// extension is refused as such (SolidCraft's "folds over itself"); 15, the most an extension
+/// up to z = 25 needs, builds.
+#[test]
+fn a_slanted_trimmed_top_extended_past_its_fold_is_refused() {
+    let cut = slanted_half_cylinder();
+    let e = edge_through(&cut, [0.0, 10.0, 10.0]);
+    assert!(matches!(
+        refusal(run(&cut, &[e], 25.0).unwrap_err()),
+        ExtendRefusal::Folds(x) if x == e
+    ));
+    let grown = run(&cut, &[e], 15.0).unwrap().body;
+    assert_eq!(counts(&grown).0, 1);
+    full_clean(&grown);
+}

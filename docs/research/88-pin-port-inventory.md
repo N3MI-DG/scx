@@ -135938,3 +135938,9 @@ mitre and refused (`Corner { kind: Turn }`, 8 `stepped_chamfers` tests, fillets 
   skips the open cases named above.
 - sampled: none. retries: none. slow-downs: one pass over each section's oblique cut pairs
   (a few points); not measured.
+
+## PF5254 slice 1b as built (2026-12-17)
+- The pin's `trim_extend::curved::extend_trim_on_surface` route for a one-face sheet on a cylinder, cone, sphere or torus whose one picked edge is an ellipse or a NURBS curve: `scx_local::extend::curved` (`Grow::curved_trim`), chosen up front (`takes_curved_trim`); lines and circles stay on `Grow::wall`'s closed forms. Ported: `trimmed` (straight neighbours), `corner`, `geodesic`, `crosses_itself`, `first_crossing`, `offset_by_pieces` (one piece), and `geodesic_offset_between` (`scx_surface`). The pin's `intersect_curves` is scx's `Curve::meetings_under` (the `global_curve_intersect` replacement already on main). Carried ends are added as curved edges (`Added.curve`); the face's pcurves are fitted.
+- Refusal: an offset that folds over itself is `ExtendRefusal::Folds` (the pin's "folds over itself").
+- Left: a curved neighbour (kept, its carried piece added), joints within the edge (piece join), NURBS faces (`grown`, `sides_crossed`), the proved moved-edge gap (Prove arm).
+- sampled: the offset and geodesics owe GeodesicOffset (44, pending); meetings under Sample owe as `Meetings::owed` says. retries: none.

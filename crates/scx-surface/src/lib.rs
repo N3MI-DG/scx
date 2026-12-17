@@ -210,7 +210,7 @@ pub use gap::{
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
-    geodesic_end, geodesic_from, geodesic_offset,
+    geodesic_end, geodesic_from, geodesic_offset, geodesic_offset_between,
 };
 pub use health::{
     Flaw, Health, SECTION_TOL, crease, creased_at, flat_corners, internal_pole_of, net_turns_back,
