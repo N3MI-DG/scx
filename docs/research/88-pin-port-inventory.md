@@ -134540,3 +134540,22 @@ The pin's case of #30942 (`a_flat_wall_s_top_chamfer_ends_on_the_concave_chamfer
 - Pin functions: `sweep::screw::path`, `sweep::screw::sweep` (notes updated). Retries: none.
   Slow-downs: none measured beyond the table. Sampled: none. Solidcore bugs: none.
   Pin-shape: none.
+
+## PF5062 as built (12-17, area-qp-shell-cost-1, slice 1)
+
+- The pin's `qp::scan_rows` (pin #28608, the QP half): the dual steps' scan of the held rows sums four rows side by
+  side (`scx_num::qp::scan`), each row in the same order with the same operations as `violation`, so every step picks
+  the same row and every answer is the same bits. Test: `qp::tests::the_four_row_scan_is_each_rows_violation_to_the_bit`.
+- Measured solo on one host, test profile, wall (instructions:u barely move: the gain is overlapped add chains):
+  fill `asked_setbacks_too_short_beside_a_cylinder..` 165 -> 127 s; rail_reach `rule_growth..` 130 -> 103 s,
+  `asked_growth_held..` 90 -> 68 s, `asked_growth_within..` 44 -> 34 s, `asked_growth_uncertified..` 50 -> 40 s.
+- The pin, release, same host (its `issue_2343_curved_setback.rs`): `auto_growth_bounded_by_rail_reach` 208 s
+  (4.23T instructions:u; scx `rule_growth` 2.95T before), `asked_growth_bounded_by_arc_rail_reach` (both scx halves)
+  377 s (7.40T; scx 2.48T), `asked_growth_uncertified..` 46 s (1.08T; scx 0.79T). scx was already under the pin on
+  every one, so SD89 is not a >2x parity gap.
+- Why the work: every programme on these corners is infeasible (degrees 4-9, n = 38..154 unknowns over 0.39-1.04M
+  sector-row slots); the degree-9 one holds 22-46k rows and takes 5.8-8.2k dual steps before it is shown infeasible,
+  each step reading every held row. The pin runs the same programmes (same route, same degrees).
+- Left: the sector-row half of pin #28608 (`Drift`, `every_direction`, the per-entry `seen` bounds in
+  `SectorRows::violated`): rows proved met since their last scan are skipped.
+- retries: none. slow-downs: none (a speed-up). sampled: none. pin-shape: none. solidcore bugs: none. forgone: none.
