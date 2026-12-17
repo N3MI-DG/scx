@@ -27,7 +27,7 @@
 //! |---|---|
 //! | `line_crossings` (roots of `\|a + d s\|^2 = R^2` per span, cancellation-free; tangent, grazing, end and count refusals) | [`crossings`], the same |
 //! | the net's iso curve at `w0` | [`Screw::path`](scx_surface::Screw::path) of `P(v0)`: the net's row through it, the same control data |
-//! | a circle or other conic profile (or any curved span) goes the general way | [`quadratic_crossings`]: a conic's exact arcs, or a degree-2 NURBS profile, cut in closed form per Bezier span (a quadratic in Bernstein form), the same grazing, end and count refusals, beyond the pin (row PF5320) |
+//! | a circle or other conic profile (or any curved span) goes the general way | [`quadratic_crossings`]: a conic's exact arcs, or a degree-2 NURBS profile, cut in closed form per Bezier span (a quadratic in Bernstein form), the same grazing, end and count refusals, and a span on the radius in the window (a band of contact) or near it uncrossed the general way per span (PF5345), beyond the pin (row PF5320) |
 //! | `on_cylinder` (each Bezier span an exact arc of radius `R`, to `ARC_SLACK`) | [`on_cylinder`], the same |
 //! | `clip`: 256 samples to check the height runs one way, bisection for the face's heights | [`clip`]: the control points' heights strictly monotone (with positive weights the curve's height then is, by variation diminishing), certified; bisection the same |
 //! | `seam_cuts`: the helix cut at the cylinder face's seam | not needed: the seam edge meets the wall at a point, and the boolean cuts each curve at its points |
@@ -388,6 +388,11 @@ pub(super) fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>
 /// the radius, on one side (the hull); `None` (the general way) for a profile off a
 /// half-plane, a grazing crossing ([`MIN_SINE`]), a near-root the hull does not part, or more
 /// than [`MAX_ROOTS`] crossings.
+///
+/// Applicability is decided per span, over the part of it inside the window (the hull of that
+/// part, by blossoming): a span lying within [`Asked::clear`] of the radius there (on the
+/// cylinder: a band of contact, not a helix) goes the general way, and so does a span near
+/// the radius with no crossing of its own, even where other spans cross (row PF5345).
 pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
     let n = at.quadratic.as_ref()?;
     let [lo, hi] = at.window;
@@ -426,7 +431,9 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
     let (p_lo, p_hi) = (point(lo)?, point(hi)?);
     // Each root: its parameter, point and the sign of the distance's slope there.
     let mut roots: Vec<(Root, f64)> = Vec::new();
-    let mut clear = true;
+    // Each span near the radius in the window with no crossing of its own: its ends.
+    let mut uncrossed: Vec<([f64; 2], f64)> = Vec::new();
+    let edge = 1e-12;
     for (span, w) in spans.iter().zip(breaks.windows(2)) {
         let (&[(q0, w0), (q1, w1), (q2, w2)], &[k0, k1]) = (span.as_slice(), w) else {
             return None;
@@ -436,9 +443,22 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
         }
         // The distance less the radius, times the weight, at each control point.
         let c = [(q0, w0), (q1, w1), (q2, w2)].map(|(q, w)| dot(&q) - w * (eo + at.radius));
-        let rho = [(q0, w0), (q1, w1), (q2, w2)].map(|(q, w)| dot(&q) / w - eo - at.radius);
+        // The hull of the span's part in the window: the blossom of its homogeneous
+        // distance and weight at the part's ends `[s0, s1]` (weights stay positive).
+        let [s0, s1] = [lo, hi].map(|t| ((t - k0) / (k1 - k0)).clamp(0.0, 1.0));
+        let blossom = |x: [f64; 3], u: f64, v: f64| {
+            (1.0 - u) * (1.0 - v) * x[0] + ((1.0 - u) * v + u * (1.0 - v)) * x[1] + u * v * x[2]
+        };
+        let (d, ws) = ([q0, q1, q2].map(|q| dot(&q)), [w0, w1, w2]);
+        let rho = [(s0, s0), (s0, s1), (s1, s1)]
+            .map(|(u, v)| blossom(d, u, v) / blossom(ws, u, v) - eo - at.radius);
+        // On the radius (to within the clearance) over the whole part: a band of contact,
+        // or one the tolerance cannot tell from it.
+        if rho.iter().all(|d| d.abs() <= at.clear) || rho.iter().any(|d| !d.is_finite()) {
+            return None;
+        }
         let near = rho.iter().all(|&d| d > at.clear) || rho.iter().all(|&d| d < -at.clear);
-        clear &= near;
+        let mut crossed = false;
         let (qa, qb, qc) = (c[0] - 2.0 * c[1] + c[2], 2.0 * (c[1] - c[0]), c[0]);
         let mut found: Vec<f64> = Vec::new();
         if qa == 0.0 {
@@ -461,7 +481,6 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
         }
         for s in found {
             // A root a rounding past the span is at its end.
-            let edge = 1e-12;
             if !(s >= -edge && s <= 1.0 + edge) {
                 continue;
             }
@@ -499,6 +518,7 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
                 if other.signum() != slope.signum() {
                     return None;
                 }
+                crossed = true;
                 continue;
             }
             let side = if v >= hi {
@@ -507,9 +527,28 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
                 Approach::Above
             };
             roots.push((Root { v, at: p, side }, slope));
+            crossed = true;
+        }
+        if !near && !crossed {
+            // The distance's sign inside the span, which has no root there.
+            let mid = 0.25 * (c[0] + 2.0 * c[1] + c[2]);
+            uncrossed.push(([k0, k1], mid));
         }
     }
-    if roots.is_empty() && !clear {
+    // A span near the radius with no crossing is the general way's, unless a crossing at
+    // its break (found from the span on the other side) is what brings it near: its other
+    // root is then real, and inside the span it would have been found. The crossing must go
+    // through, the distance on this span's side of the break having the crossing's sign
+    // after it and the opposite before (else a touch at a crease).
+    let through = |k: f64, after: f64| {
+        roots.iter().any(|(r, slope)| {
+            (r.v - k).abs() <= edge * (1.0 + k.abs()) && slope.signum() == after.signum()
+        })
+    };
+    if uncrossed
+        .iter()
+        .any(|&([k0, k1], mid)| mid == 0.0 || !(through(k0, mid) || through(k1, -mid)))
+    {
         return None;
     }
     if roots.len() > MAX_ROOTS {

@@ -492,6 +492,144 @@ fn a_profile_vertex_on_the_radius_crosses_through_or_goes_the_general_way() {
     assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
 }
 
+/// A screw (pitch 1, three turns about z) of a degree-2 NURBS profile on the knots
+/// `0, 0, 0, 1, 1, 2, 2, 2`, its face over the profile's `[v0, v1]`, and the whole cylinder
+/// of radius 2 about z over heights `[0, 6]` (row PF5345).
+fn quadratic_and_rod(profile: [[f64; 3]; 5], [v0, v1]: [f64; 2]) -> [(Surface, Extent2d); 2] {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let turn = Extent1d::new(0.0, 3.0 * TAU).unwrap();
+    let m = Screw::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        1.0,
+        turn,
+        None,
+        res,
+    )
+    .unwrap();
+    let knots =
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let net = scx_nurbs::NurbsCurve::new(knots, profile.to_vec(), None).unwrap();
+    let range = Extent1d::new(0.0, 2.0).unwrap();
+    let sweep = Sweep::new(&Curve::Nurbs(Arc::new(net)), range, m).unwrap();
+    let wall = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let we = Extent2d::from_bounds(0.0, v0, 3.0 * TAU, v1).unwrap();
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let ce = Extent2d::from_bounds(0.0, 0.0, TAU * 2.0, 6.0).unwrap();
+    [(wall, we), (Surface::Cylinder(c), ce)]
+}
+
+/// Both orders of a pair: the wall first, then the cylinder first.
+fn both_ways([(w, we), (c, ce)]: &[(Surface, Extent2d); 2]) -> [Closed<Intersection>; 2] {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    [
+        intersect(w, we, c, ce, coarse(), res),
+        intersect(c, ce, w, we, coarse(), res),
+    ]
+}
+
+/// One helix at radius 2 over the three turns, starting at height `z` (row PF5345).
+fn one_helix_at(x: &Closed<Intersection>, z: f64) {
+    let x = curves(x);
+    assert_eq!(x.len(), 1, "{x:?}");
+    assert!(
+        (x[0].span.length() - 3.0 * TAU).abs() < 1e-9,
+        "{:?}",
+        x[0].span
+    );
+    let ends = [x[0].span.min(), x[0].span.max()].map(|t| x[0].curve.point(t));
+    let mut zs = ends.map(|p| p.z);
+    zs.sort_by(f64::total_cmp);
+    assert!(
+        (zs[0] - z).abs() < 1e-9 && (zs[1] - z - 3.0).abs() < 1e-9,
+        "{zs:?}"
+    );
+    for i in 0..=16 {
+        let p = x[0]
+            .curve
+            .point(x[0].span.min() + x[0].span.length() * f64::from(i) / 16.0);
+        assert!((fmath::hypot(p.x, p.y) - 2.0).abs() < 1e-12, "{p:?}");
+    }
+}
+
+/// PF5345 (t2's reproducer on PF5320): a degree-2 profile whose first span lies on the
+/// radius (x = 2 for v in [0, 1]) and whose second span leaves it at v = 1. The wall meets the
+/// cylinder over a whole band, not along the helix at v = 1 only: the closed form declines in
+/// both orders and the pair is the general intersector's. Was one helix from z 0.5 to 3.5.
+#[test]
+fn a_quadratic_profile_with_a_span_on_the_radius_goes_the_general_way() {
+    let mixed = [
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.25],
+        [2.0, 0.0, 0.5],
+        [2.75, 0.0, 0.75],
+        [3.0, 0.0, 1.0],
+    ];
+    for x in both_ways(&quadratic_and_rod(mixed, [0.0, 2.0])) {
+        assert_eq!(x, Closed::General);
+    }
+    // The coincident span alone, wholly or in part: a band, the general way's too.
+    for window in [[0.0, 1.0], [0.0, 0.9], [0.2, 1.5]] {
+        for x in both_ways(&quadratic_and_rod(mixed, window)) {
+            assert_eq!(x, Closed::General, "{window:?}");
+        }
+    }
+    // A profile on the radius throughout: a band over the whole face.
+    let on = [
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.25],
+        [2.0, 0.0, 0.5],
+        [2.0, 0.0, 0.75],
+        [2.0, 0.0, 1.0],
+    ];
+    for x in both_ways(&quadratic_and_rod(on, [0.0, 2.0])) {
+        assert_eq!(x, Closed::General);
+    }
+}
+
+/// PF5345: windows of the same profile that exclude the band. Over v in [1.2, 2] the profile
+/// stands off the radius (x from 2.27 to 3, the hull of that part from 2.27): they meet
+/// nowhere. Over [1, 2] the face ends on the radius at v = 1: they meet along that side's
+/// helix (height 0.5 to 3.5).
+#[test]
+fn a_quadratic_profile_window_past_its_span_on_the_radius_is_closed_form() {
+    let mixed = [
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.25],
+        [2.0, 0.0, 0.5],
+        [2.75, 0.0, 0.75],
+        [3.0, 0.0, 1.0],
+    ];
+    for x in both_ways(&quadratic_and_rod(mixed, [1.2, 2.0])) {
+        assert_eq!(x, Closed::Solved(Intersection::Empty));
+    }
+    for x in both_ways(&quadratic_and_rod(mixed, [1.0, 2.0])) {
+        one_helix_at(&x, 0.5);
+    }
+}
+
+/// PF5345: a degree-2 profile crossing the radius through its break (x 1.5 to 2.5, at x = 2,
+/// z = 0.5 on v = 1, tangent continuous there) meets the cylinder along one helix, from both
+/// spans' sides alike, in both orders.
+#[test]
+fn a_quadratic_profile_crossing_at_its_break_meets_the_cylinder_along_one_helix() {
+    let through = [
+        [1.5, 0.0, 0.0],
+        [1.6, 0.0, 0.3],
+        [2.0, 0.0, 0.5],
+        [2.4, 0.0, 0.7],
+        [2.5, 0.0, 1.0],
+    ];
+    for x in both_ways(&quadratic_and_rod(through, [0.0, 2.0])) {
+        one_helix_at(&x, 0.5);
+    }
+}
+
 /// Two patches of one NURBS net (equal nets, not one object) are one surface over the
 /// rectangle of uv both extents reach, alike in both uv (row PF935, the pin's first test in
 /// `base_coincidence_check`). Patches that only touch, and patches of two nets, are left to
