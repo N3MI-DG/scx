@@ -134892,3 +134892,13 @@ angle), the second-face-at-the-corner refusal, and `crosses_nothing_now` after t
 - Tests: `extend_each_other::one_strip_alone_extends_past_the_corner` (685, counts, vertices),
   `a_side_run_free_past_the_corner_refused` (both ends at the corner, tangent strip, strip
   along the base's plane).
+- Further tests: `the_strip_grown_alone_owns_its_side_past_the_corner` (strip 125, base 400,
+  other strip 160, every continuation), `a_strip_between_two_others_extends_past_both_corners`
+  (820 + 50), and in `a_side_run_free_past_the_corner_refused` a face beyond the corner
+  (re-entrant), both end edges at the corner at once, and the 30 degree strip after the 15
+  degree one has grown (crosses its face). Each refusal checked against the pin's
+  `extend_surface` on the same sheets at 0c0da31e54: Enters (re-entrant) for the face beyond and
+  for the L's inner corner, the two-faces-at-the-corner refusal for both at once, the first
+  grown alone to 700, then "would cross face" for the second.
+- Cost (instructions:u, release, op minus load, one process each, best of 3): scx 3.72M
+  (Prove, the plane path has no sampled site), pin 28.1M; both give 3 faces, edges 10 -> 11.

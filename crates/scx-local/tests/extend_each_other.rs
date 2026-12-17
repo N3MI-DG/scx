@@ -637,9 +637,10 @@ fn the_strip_grown_alone_owns_its_side_past_the_corner() {
         assert!(rel(area(floor), 400.0) < 1e-12);
         let other = face_of_edge(&out, [0.0, 20.0 + 4.0 * fmath::cos(b), 4.0 * fmath::sin(b)]);
         assert!(rel(area(other), 160.0) < 1e-12);
-        let bb = out.bounding_box().unwrap();
+        // The box is padded by the resolution's zone on each side.
+        let (bb, zone) = (out.bounding_box().unwrap(), out.resolution().zone().mm());
         assert!(
-            bb.z_min().abs() < 1e-9 && (bb.z_max() - 2.5).abs() < 1e-9,
+            (bb.z_min() + zone).abs() < 1e-9 && (bb.z_max() - 2.5 - zone).abs() < 1e-9,
             "{bb:?}"
         );
     }
