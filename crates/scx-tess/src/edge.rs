@@ -1951,6 +1951,9 @@ fn over_knot(
 /// chords along the hole). The pin's bodies cut a helix at each turn's seam; scx's do not.
 /// Segments that each turn about a quarter at most cannot so line up.
 fn quarter_turns(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> u32 {
+    // perf: PF5279, the spans' fans are read for every sampled NURBS edge: SolidCraft's M5
+    // countersunk tapped plate's check plan takes 51.2M instructions for 44.1M (5.6M of it the
+    // fans); the M3 plate's 78.3M, for 3.37G refusing three faces before.
     let turn: f64 = Fans::of(curve)
         .spans
         .iter()
