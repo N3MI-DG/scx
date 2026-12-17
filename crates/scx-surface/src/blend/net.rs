@@ -1936,8 +1936,8 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
 }
 
 /// The station's system at the feet `x` (on `lines`, read on their sides) and `t`, the spine
-/// read from `approach`, as a box test's answer at the point: the root the point itself and
-/// the Jacobian there. The series about it is the series Newton's root reads (the pin's
+/// read from `approach`, as a box test's answer at the point: the root Newton's root of that
+/// system from `x` ([`station::point_root_on`]) and the Jacobian there. The series about it is the series Newton's root reads (the pin's
 /// sampled net's, `solve_before`), proved nothing: `None` where the system is not finite
 /// there.
 fn point_over(
@@ -1947,8 +1947,9 @@ fn point_over(
     x: [f64; 4],
     lines: Lines,
 ) -> Option<Over> {
-    let at = x.map(Ivl::from);
-    let columns = station::columns_at(blend, t, approach, x, lines)?;
+    let root = station::point_root_on(blend, t, approach, x, lines)?;
+    let at = root.map(Ivl::from);
+    let columns = station::columns_at(blend, t, approach, root, lines)?;
     Some(Over {
         root: at,
         region: at,

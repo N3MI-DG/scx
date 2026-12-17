@@ -272,7 +272,10 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
             let [sa, sz] = [a, z]
                 .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Sampled).unwrap());
             for (p, q) in [(&pa, &sa), (&pz, &sz)] {
-                assert_eq!((p.t, p.x, p.before.is_some()), (q.t, q.x, q.before.is_some()));
+                assert_eq!((p.t, p.before.is_some()), (q.t, q.before.is_some()));
+                for (a, b) in p.x.iter().zip(&q.x) {
+                    assert!((a - b).abs() <= 1e-12 * (1.0 + a.abs()), "{p:?} vs {q:?}");
+                }
                 let rows = [(&p.q, &q.q), (&p.after.dq, &q.after.dq)];
                 for (u, v) in rows {
                     for (hu, hv) in u.iter().zip(v) {
