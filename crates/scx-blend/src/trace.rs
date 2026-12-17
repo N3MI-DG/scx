@@ -4433,10 +4433,10 @@ fn run<R: Reach>(
         && (m.conflicting || m.varies)
         && first == second
     {
-        // where a face bends far enough in the section (d/r >= 1/2, ruling D50) the setbacks
-        // are held from the edge, not from where the feet's tangent planes meet (row PF4992,
-        // an up-front choice by the faces' bend at the link's middle)
-        size = if crate::chamfer_section::held_from_edge(body, e, &reading, held.map(Length::mm))? {
+        // where a face bends in the section the setbacks are held from the edge, not from where
+        // the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an up-front choice
+        // by the faces' bend at the link's middle)
+        size = if crate::chamfer_section::held_from_edge(body, e, &reading)? {
             DefSize::Chords(held)
         } else {
             DefSize::Setbacks(held)
