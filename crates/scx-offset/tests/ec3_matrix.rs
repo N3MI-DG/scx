@@ -307,7 +307,9 @@ const EXPECT: &[(&str, &str)] = &[
     ("tangent boolean intersect", "TRUTH"),
     ("tangent boolean subtract", "TRUTH"),
     ("tangent boolean union", "TRUTH"),
-    ("tangent blend chamfer", "REFUSED FaceClosesToPoint"),
+    // PF5313: the rim chamfer runs into the post's wall and is cut off by it (the pin's
+    // `round_into_wall`, #3466); its volume as ec1_probe derives it.
+    ("tangent blend chamfer", "TRUTH"),
     ("tangent shell", "TRUTH"),
     ("tangent offset", "TRUTH"),
     ("tangent sweep", "TRUTH"),
@@ -980,7 +982,7 @@ fn tangent_contact_at_one_point() {
     c.cell(
         "tangent blend chamfer",
         &chamfer(&both, rim, 0.5),
-        f64::NAN,
+        PI * (300.0 + 80.0) - 7.386_721_839_869_9,
         1e-9,
     );
     // shell: a boss tangent to the plate's edge
