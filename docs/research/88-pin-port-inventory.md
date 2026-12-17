@@ -136507,3 +136507,20 @@ closure shared with the wall route's `meet_corners`).
   `extend_both_trimmed_tops_of_a_three_face_corner` from plain values: A 100 + 20 · 5√1.09, floor
   400 - 100/3 + 141/4 (its edge along the wall's cubic foot), the input Full clean, corner (0, 0, 8 + 5√1.09) past the spline wall's surface top, one pick refused as
   `PickAcross`).
+
+## PF5307 / PF4953 as built (2026-12-17, area-swept-emboss-1): the slab under an emboss on a freeform face
+- Pin route: kernel-solidcore `emboss_slab_under` (#21347, #23360) crops the body to the profiles' boxes
+  (`emboss_patch::patch_outline`), keeps per box the piece of the face nearest the pick
+  (`emboss::pieces_of`, `joined_groups`, `emboss_patch::picked_pieces`), refuses a piece at a pole
+  (`emboss::reaches_pole`), offsets the pieces by `lo` and thickens them by `hi - lo`; only without that
+  slab does the emboss offset the whole face. Port: `scx_offset::slab_under` and its five helpers in
+  `scx_offset::under`, the same steps; the pin's four `emboss_patch` unit tests ported beside it.
+- Placement: scx-offset, not scx-plastic beside the emboss: family crates may not depend on each other in
+  any table, and the case's body is a sweep (scx-paths).
+- Pin shape: the profile heights read from the body's box corners, as the pin's exact bounds; one thicken
+  of the offset sheet, where the pin thickens each lump and joins them (one face here).
+- Result: the swept-wall emboss adds 12.402201 (pin 12.402194). The slab takes ~15 s on a dev-optimized
+  build (pin 1.5 s), each cropped piece's offset ~11.6 s in the rail fit of its many-knot pcurves; the
+  whole-wall offset it replaces ran past 300 s (the pin refuses it in 10.9 s). tests: scx-paths
+  `emboss_swept_wall`, scx-offset `slab_under_pole`, `under` unit tests.
+- sampled: none. retries: none. slow-downs: the cropped offset is ~8x the pin's (suggested Q row).
