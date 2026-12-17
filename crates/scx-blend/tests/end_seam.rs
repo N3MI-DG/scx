@@ -32,7 +32,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
-use scx_make::{Span, extrude};
+use scx_make::{Span, extrude, extrude_joined};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -283,23 +283,22 @@ fn reach(b: &Brep) -> f64 {
     acc * boundary
 }
 
-/// Rounds the edge near `at` at each radius: built, Full-clean, to `truth`.
-fn rounds(at: Point3, truth: fn(f64) -> f64) {
-    let body = body();
+/// Rounds the edge of `body` near `at` at each radius: built, Full-clean, to `truth`.
+fn rounds(body: &Brep, at: Point3, truth: fn(f64) -> f64) {
     assert!(
-        (vol(&body) - base()).abs() < 1e-6,
+        (vol(body) - base()).abs() < 1e-6,
         "base {} not {}",
-        vol(&body),
+        vol(body),
         base()
     );
-    let e = edge_near(&body, at);
+    let e = edge_near(body, at);
     for r in [1.0, 2.0, 5.0] {
         let ask = BlendAsk {
             edges: vec![e],
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         };
-        let b = with_cx(|cx| blend(&body, &[ask], cx))
+        let b = with_cx(|cx| blend(body, &[ask], cx))
             .unwrap_or_else(|err| panic!("r {r}: {err}"))
             .done
             .body;
@@ -331,12 +330,104 @@ fn the_derivation_meets_the_pins_figures() {
 /// The lobe's top rim, ending at each crossing on two pieces of A's wall across their seam.
 #[test]
 fn a_round_on_the_lobe_rim_ends_on_two_wall_pieces_across_their_seam() {
-    rounds(Point3::new(-40.0, 0.0, LOW), rim_truth);
+    rounds(&body(), Point3::new(-40.0, 0.0, LOW), rim_truth);
 }
 
 /// The concave edge where the lobe's top meets A's wall, ending on B's wall and the next
 /// piece of A's wall.
 #[test]
 fn a_round_on_the_concave_lobe_top_edge_ends_across_the_wall_seam() {
-    rounds(Point3::new(-20.0, 0.0, LOW), concave_truth);
+    rounds(&body(), Point3::new(-20.0, 0.0, LOW), concave_truth);
+}
+
+/// The arc of the ellipse `u cos φ + v sin φ` from `φ = a` to `b` (at most a quarter turn) as
+/// the conic SolidCraft draws it: ends at `a` and `b`, apex where their tangents cross, middle
+/// weight `cos((b - a) / 2)`.
+fn conic_arc(u: [f64; 2], v: [f64; 2], a: f64, b: f64) -> Segment {
+    let at = |t: f64, s: f64| {
+        Point2::new(
+            s * (u[0] * fmath::cos(t) + v[0] * fmath::sin(t)),
+            s * (u[1] * fmath::cos(t) + v[1] * fmath::sin(t)),
+        )
+    };
+    let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+    Segment::conic(
+        at(a, 1.0),
+        at(m, 1.0 / fmath::cos(h)),
+        at(b, 1.0),
+        fmath::cos(h),
+    )
+    .unwrap()
+}
+
+/// M5 as SolidCraft extrudes it (row PF5293): each ellipse drawn as four quarter conics from
+/// its major end, the pieces of one drawn curve joined into one wall. A's outline starts at
+/// the crossing `(-c, c)`, so A's wall is one closed wall whose seam runs up through the lobe
+/// top rim's end; B's wall is one closed wall seamed at `(40, 0)`.
+fn joined_body() -> Brep {
+    use core::f64::consts::FRAC_PI_2;
+    let res = Document::default().resolution();
+    let fx = fmath::atan2(c() / 20.0, c() / 40.0);
+    let cuts = [
+        fx,
+        FRAC_PI_2,
+        PI - fx,
+        PI,
+        PI + fx,
+        3.0 * FRAC_PI_2,
+        2.0 * PI - fx,
+        2.0 * PI,
+        2.0 * PI + fx,
+    ];
+    let a_sides: Vec<Segment> = cuts
+        .windows(2)
+        .map(|w| conic_arc([0.0, 40.0], [-20.0, 0.0], w[0], w[1]))
+        .collect();
+    let b_sides: Vec<Segment> = (0..4)
+        .map(|i| {
+            let a = f64::from(i) * FRAC_PI_2;
+            conic_arc([40.0, 0.0], [0.0, 20.0], a, a + FRAC_PI_2)
+        })
+        .collect();
+    let make = |sides: Vec<Segment>, h: f64| {
+        let joins = vec![vec![true; sides.len()]];
+        with_cx(|cx| {
+            extrude_joined(
+                &Region::new(sides, vec![], res).unwrap(),
+                &joins,
+                &Frame::WORLD,
+                Span::new(mm(0.0), mm(h)),
+                cx,
+            )
+        })
+        .unwrap()
+        .body
+    };
+    let (a, b) = (make(a_sides, TALL), make(b_sides, LOW));
+    with_cx(|cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// Row PF5293: the lobe's top rim on SolidCraft's M5, its end at `(-c, c, 20)` on A's one wall
+/// across that wall's own seam (seven faces: the seam's two sides are the two end faces). The
+/// pin builds it at the derivation (its figures, kernel-solidcore's extrusion with the pieces
+/// joined: 121110.136815, 121072.254546, 120819.015384); scx refused it (`blend_via_setback`,
+/// the vertex crowded).
+#[test]
+fn a_round_on_the_lobe_rim_ends_across_its_closed_walls_seam() {
+    let body = joined_body();
+    assert_eq!(body.faces().count(), 7);
+    for (r, pin) in [
+        (1.0, 121_110.136_814_892_51),
+        (2.0, 121_072.254_546_132_3),
+        (5.0, 120_819.015_384_494_34),
+    ] {
+        assert!(
+            (rim_truth(r) - pin).abs() < 1e-6,
+            "r {r}: {}, pin {pin}",
+            rim_truth(r)
+        );
+    }
+    rounds(&body, Point3::new(-40.0, 0.0, LOW), rim_truth);
 }
