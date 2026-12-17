@@ -134785,3 +134785,12 @@ the faces' loops, vertices through the edges' ends). A pin probe of SolidCraft's
   `is_nurb_surface_cylinder` (not this route); none ported.
 - Retries: none. Sampled: none (the gate proves by structure). Solidcore bugs: none.
   Pin-shape: none.
+- Cost (12-17, instructions:u, one P-core, release with debug assertions off, best of 3, the
+  read alone: `analytic_reading` minus a load-only run; the pin: `Cone::is_nurb_surface_cone`
+  then `Sphere::is_nurb_surface_sphere`, the first steps of its `recognise_analytic`, minus a
+  load-only run): ellipse sliver main 572k (read a cylinder, wrong), branch 17k (keeps the
+  net), pin 18k (keeps the net); full cylinder twin (r 7, four quarter spans) main 586k,
+  branch 613k (+4.7%), pin 307k (2.0x, the zone certificate already 1.9x on main); sphere
+  quarter twin main 8.15M, branch 8.28M (+1.6%), pin not measured (no matching net built in
+  the pin probe). CI census: no existing test changed its result; only this row's new tests
+  (one fixed: the octant's `u` is in turns).
