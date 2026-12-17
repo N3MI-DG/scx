@@ -589,7 +589,27 @@ pub fn extract(
         }
     }
     let knots = KnotVector::new(output_degree, output_knots).map_err(ParameterLineError::Curve)?;
-    let curve = if output.iter().all(|p| p[3] == 1.0) {
+    // A surface whose weights are all one value (or none) is polynomial, and so is its
+    // restriction: every output weight is that value times a partition of unity, which the
+    // sums above meet only to rounding (a rational curve with weights `1 1.0000000000000002 1`,
+    // PF5265). Its controls are the homogeneous ones over their own weight, the polynomial
+    // curve the rational one rounds; a stitch's two fits of one cell edge, extracted from its
+    // two ends, then pair span for span (scx-surface `segment_bound`) instead of a search.
+    let uniform = surface.weights().is_none_or(|w| {
+        let w = w.points();
+        w.first()
+            .is_some_and(|&first| w.iter().all(|&x| x == first))
+    });
+    let curve = if uniform {
+        NurbsCurve::new(
+            knots,
+            output
+                .iter()
+                .map(|p| [p[0] / p[3], p[1] / p[3], p[2] / p[3]])
+                .collect(),
+            None,
+        )
+    } else if output.iter().all(|p| p[3] == 1.0) {
         NurbsCurve::new(
             knots,
             output.iter().map(|p| [p[0], p[1], p[2]]).collect(),
@@ -769,5 +789,61 @@ mod tests {
         assert!(basis_bezier(&[0., 1., 2.], 0.5, 1.5).is_err());
         assert_eq!(split_basis(&[0., 1., 2.], 0.5), Some((0.5, 1.0)));
         assert_eq!(split_basis(&[0., 1., 2.], 3.0), None);
+    }
+
+    /// A surface stored rational with one weight throughout (SolidCraft's fitted form patch,
+    /// PF5265, weights all 1; here also all 2) is polynomial, and so is its restriction: the
+    /// line comes back with no weights, on the surface, and the same Bezier points from either
+    /// end, where the summed weights once left `1 1.0000000000000002 1` and a stitch searched.
+    #[test]
+    fn a_line_on_a_surface_of_one_weight_is_polynomial_from_either_end() {
+        let kv = KnotVector::new(2, vec![0., 0., 0., 0.5, 1., 1., 1.]).unwrap();
+        let points: Vec<[f64; 3]> = (0..4)
+            .flat_map(|i| {
+                (0..4).map(move |j| {
+                    let (x, y) = (f64::from(i), f64::from(j));
+                    let bump = if (1..3).contains(&i) && (1..3).contains(&j) {
+                        0.4
+                    } else {
+                        0.0
+                    };
+                    [x - 1.5, 1.5 * y - 2.25, bump + 0.01 * x * y]
+                })
+            })
+            .collect();
+        for weight in [1.0, 2.0] {
+            let s = NurbsSurface::new(
+                kv.clone(),
+                kv.clone(),
+                Net::new(4, 4, points.clone()).unwrap(),
+                Some(Net::new(4, 4, vec![weight; 16]).unwrap()),
+            )
+            .unwrap();
+            let (a, b) = ([0.9, 0.2], [0.3, 0.7]);
+            let line = extract(&s, a, b, &mut Budget::unlimited()).unwrap();
+            let back = extract(&s, b, a, &mut Budget::unlimited()).unwrap();
+            assert!(
+                line.weights().is_none() && back.weights().is_none(),
+                "{weight}"
+            );
+            // cut where it crosses u = 0.5 (t = 2/3) and v = 0.5 (t = 0.6)
+            let mut inner: Vec<f64> = line
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| 0.0 < k && k < 1.0)
+                .collect();
+            inner.dedup();
+            assert_eq!(inner.len(), 2, "{inner:?}");
+            for k in 0..=16 {
+                let t = f64::from(k) / 16.0;
+                let uv = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                let on = s.point(uv, [Approach::Above; 2]).unwrap();
+                let got = line.point(t, Approach::Above).unwrap();
+                let other = back.point(1.0 - t, Approach::Above).unwrap();
+                assert!(dist(on, got) < 1e-13, "{weight} {t}: {on:?} {got:?}");
+                assert!(dist(on, other) < 1e-13, "{weight} {t}: {on:?} {other:?}");
+            }
+        }
     }
 }

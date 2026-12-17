@@ -4051,6 +4051,14 @@ pub fn curve_curve_gap(
             return Ok(bracket);
         }
     }
+    // A line and a polynomial fit of it (PF5265): the same pairing, the line cut where the
+    // fit's spans end.
+    if let Some(upper) = line_segment_bound(a, (lo, hi), b, b_range) {
+        let bracket = Bracket { lower: 0.0, upper };
+        if aim.met(bracket) {
+            return Ok(bracket);
+        }
+    }
     // Two lines: the closed form, as narrow as the rounding allows, so what it does not
     // meet no search would.
     if let Some(bracket) = line_line_gap(a, (lo, hi), b, b_range) {
@@ -4391,6 +4399,78 @@ fn segment_bound(a: &Curve, (lo, hi): (f64, f64), b: &Curve, b_range: (f64, f64)
             if let Some(u) = bound {
                 best = Some(best.map_or(u, |x: f64| x.min(u)));
             }
+        }
+    }
+    best
+}
+
+/// [`segment_bound`] for a line against a polynomial NURBS curve (or one stored rational with
+/// one weight throughout): a straight edge of one sheet and the same edge fitted on its
+/// neighbour (a box's wall against a form patch's straight rim, PF5265). The line over its
+/// range is one degree-1 Bezier segment; cut where the curve's spans end, mapped affinely
+/// from the curve's range onto the line's (forwards or backwards), each piece is raised to
+/// the curve's degree and set against the curve's segment of that span, so the farthest
+/// corresponding pair bounds the gap either way, as [`segment_bound`]'s pairing does. The cut
+/// points are any parameters of the line (each piece is an exact piece of it, enclosed), so
+/// the bound is certified for any cut; it is tight where the curve runs along the line at
+/// the line's own pace. The lesser bound of the two directions; `None` where neither curve
+/// is a line or the other's segments are not read ([`segments`]).
+fn line_segment_bound(
+    a: &Curve,
+    a_range: (f64, f64),
+    b: &Curve,
+    b_range: (f64, f64),
+) -> Option<f64> {
+    let (line, (s0, s1), curve, (lo, hi)) = match (a, b) {
+        (Curve::Line(_), Curve::Nurbs(c)) => (a, a_range, c, b_range),
+        (Curve::Nurbs(c), Curve::Line(_)) => (b, b_range, c, a_range),
+        _ => return None,
+    };
+    let q = curve.degree();
+    let net = segments(curve, (lo, hi), q)?;
+    // the parameters where the curve's segments meet, as fractions of its range
+    let mut cuts = vec![0.0];
+    cuts.extend(
+        curve
+            .knots()
+            .iter()
+            .copied()
+            .filter(|&k| lo < k && k < hi)
+            .scan(lo, |last, k| {
+                let new = k > *last;
+                *last = k;
+                Some(new.then_some((k - lo) / (hi - lo)))
+            })
+            .flatten(),
+    );
+    cuts.push(1.0);
+    if cuts.len() != net.len() + 1 {
+        return None;
+    }
+    let mut best: Option<f64> = None;
+    for backwards in [false, true] {
+        let ends: Vec<[Ivl; 3]> = cuts
+            .iter()
+            .map(|&f| {
+                let s = if backwards {
+                    s1 - f * (s1 - s0)
+                } else {
+                    s0 + f * (s1 - s0)
+                };
+                ivl3(line.point_over(Ivl::from(s)))
+            })
+            .collect();
+        let pieces: Option<Vec<Vec<[Ivl; 3]>>> = ends
+            .windows(2)
+            .map(|w| elevated(1, q, w.to_vec()))
+            .collect();
+        let bound = farthest_pair(
+            net.iter()
+                .zip(pieces?.iter())
+                .flat_map(|(x, y)| x.iter().copied().zip(y.iter().copied())),
+        );
+        if let Some(u) = bound {
+            best = Some(best.map_or(u, |x: f64| x.min(u)));
         }
     }
     best

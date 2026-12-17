@@ -721,6 +721,46 @@ fn a_fit_of_one_edge_at_a_higher_degree_is_bounded_by_its_points() {
     assert!(free(&split, &high).is_err());
 }
 
+/// A straight rim fitted as a quadratic of two spans beside the line it runs along (PF5265: a
+/// form patch's rim against its box's wall edge): the line cut where the fit's spans end and
+/// raised to degree 2 bounds the gap from the Bezier points with no search (no budget), with
+/// the line either way round, over a piece of each. A fit of the same line at another pace
+/// does not pair point for point, so it searches.
+#[test]
+fn a_straight_fit_beside_its_line_is_bounded_by_its_points() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let fit = |xs: [f64; 4]| {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let pts = xs.iter().map(|&x| [x, -3.0, 0.0]).collect();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+    };
+    let (p, q) = (Point3::new(-2.0, -3.0, 0.0), Point3::new(2.0, -3.0, 0.0));
+    let ahead = Curve::Line(Line::through(p, q).unwrap());
+    let back = Curve::Line(Line::through(q, p).unwrap());
+    let free = |a: &Curve, ra: (f64, f64), b: &Curve, rb: (f64, f64)| {
+        curve_curve_gap(
+            a,
+            &over(ra.0, ra.1),
+            b,
+            &over(rb.0, rb.1),
+            Aim::Width(W),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    // the quadratic's Greville points are evenly spaced: it runs at the line's pace
+    let even = fit([-2.0, -1.0, 1.0, 2.0]);
+    // the middle third of the fit; the backward line's middle third is the same stretch
+    let piece = (1.0 / 3.0, 2.0 / 3.0);
+    for line in [&ahead, &back] {
+        holds(free(&even, piece, line, piece).unwrap(), 0.0);
+        holds(free(line, piece, &even, piece).unwrap(), 0.0);
+    }
+    // on the line but at another pace: no pairing, so a search (no budget here)
+    let uneven = fit([-2.0, -1.9, 1.9, 2.0]);
+    assert!(free(&uneven, (0.0, 1.0), &ahead, (0.0, 1.0)).is_err());
+}
+
 /// Two fits of one edge whose knots agree only to rounding (PF2623: a Forms sheet's edge
 /// run backwards beside its neighbour's, the reflected knots `1 - u` one step off the stored
 /// ones): span for span, the Bezier segments bound the gap with no search (no budget), at

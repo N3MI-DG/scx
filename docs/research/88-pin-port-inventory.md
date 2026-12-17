@@ -136193,6 +136193,26 @@ exact cone class are unchanged.
   edge of its faces for the reported angle, and under `keep` proves continuity before and
   after (the pin reads 33 stations each way); a followed edge on a non-planar neighbour is
   fitted where it was refused before. Not measured: no pin-cost case reaches `edit_faces`.
+## PF5265 as built (12-17, area-forms-gap-1)
+
+SolidCraft's form-cell partition (`Profile::fit` -> `partition::build`) stitches six cells of one fitted
+biquadratic, stored rational with every weight 1, cut by oblique uv lines, then stitches the result to its
+box's five walls. Both stitches spent Prove's `tightened` searching to 1e-9 on pairs whose gap is rounding:
+- `parameter_line::extract` summed each output weight as a partition of unity times the one weight, which
+  rounds (`1 1.0000000000000002 1`), so each cell edge came back rational with unequal weights and the
+  stitch's `segment_bound` (polynomial or one weight) did not read it. A surface of one weight (or none) now
+  gives the polynomial curve (controls over their own weight). Not a pin route: the pin returns homogeneous
+  controls and samples the gap; this is scx's own polynomial test, corrected.
+- `gap::line_segment_bound`: a line against a polynomial NURBS fit of it (the patch's straight rim beside a
+  wall's line), the line cut where the fit's spans end, raised and paired as `segment_bound` pairs.
+Cost (release, instructions:u, op only): 6-cell stitch Prove 112.4G -> 0.16G (Sample 0.20G; pin 0.31-0.33G);
+patch-to-walls stitch Prove 0.815 s -> 0.021 s wall (0.22G op; pin not run: its operand is scx's own stitched
+patch). SolidCraft test (opt-level 1 build, one run): 262 s -> 67 s after the extract change alone; the
+line bound removes the remaining ~65 s of patch-to-walls stitches (measured per call, not re-timed whole).
+Tests: scx-nurbs-surface `a_line_on_a_surface_of_one_weight_is_polynomial_from_either_end`, scx-surface
+`a_straight_fit_beside_its_line_is_bounded_by_its_points`, scx-make
+`form_cells_cut_by_oblique_lines_stitch_with_their_gaps_read_off_the_points` (fails on main: gap 9.35e-10).
+retries: none. sampled: none. slow-downs: none measured (one extra closed-form check per curved pair with a line).
 
 ## PF5269 slice 4 as built (12-17, area-extend-curve-4)
 

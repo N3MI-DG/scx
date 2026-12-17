@@ -22,8 +22,10 @@ use scx_check::{Class, Scope};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
 use scx_surface::Surface;
 use scx_tess::{TessSpec, display_plan};
@@ -208,4 +210,80 @@ fn sewn_pole_triangles_mesh() {
     )
     .unwrap();
     assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+}
+
+/// SolidCraft's form cells (PF5265, `Profile::fit`'s partition): one biquadratic stored
+/// rational with every weight 1 (a polynomial surface), cut into four cells by a 3 x 3 grid of
+/// uv guides whose middle one is moved off the grid, so the inner cell edges are oblique lines
+/// of the surface, each extracted once from either end by its two cells. Under `Proofs::Prove`
+/// each joined pair's gap is read off the two curves' Bezier points (both polynomial), at the
+/// rounding of the points, far below the 1e-9 a search runs to (9.4e-10 before PF5265): the
+/// two extractions of one line agree to rounding. The sheets sew into one sheet of four
+/// faces, clean.
+#[test]
+fn form_cells_cut_by_oblique_lines_stitch_with_their_gaps_read_off_the_points() {
+    let kv = KnotVector::new(2, vec![0., 0., 0., 0.5, 1., 1., 1.]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let (x, y) = (f64::from(i), f64::from(j));
+            let bump = if (1..3).contains(&i) && (1..3).contains(&j) {
+                0.4
+            } else {
+                0.0
+            };
+            pts.push([x - 1.5, 1.5 * y - 2.25, bump + 0.01 * x * y]);
+        }
+    }
+    let surface = NurbsSurface::new(
+        kv.clone(),
+        kv,
+        Net::new(4, 4, pts).unwrap(),
+        Some(Net::new(4, 4, vec![1.0; 16]).unwrap()),
+    )
+    .unwrap();
+    // the guides, row-major: the middle one moved off the grid as a sculpt moves it
+    let guide = |i: usize, j: usize| {
+        if (i, j) == (1, 1) {
+            Point2::new(0.53, 0.46)
+        } else {
+            Point2::new(0.5 * i as f64, 0.5 * j as f64)
+        }
+    };
+    let doc = Document::default();
+    let sheets: Vec<Brep> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+        .into_iter()
+        .map(|(i, j)| {
+            let corners = [
+                guide(i, j),
+                guide(i + 1, j),
+                guide(i + 1, j + 1),
+                guide(i, j + 1),
+            ];
+            let segments = (0..4)
+                .map(|k| Segment::Line {
+                    start: corners[k],
+                    end: corners[(k + 1) % 4],
+                })
+                .collect();
+            let region = Region::new(segments, vec![], doc.resolution()).unwrap();
+            scx_make::nurbs_sheet(
+                surface.clone(),
+                Some(&scx_make::Bound::Region(region)),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body
+        })
+        .collect();
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    let out = with_cx(|cx| stitch(&refs, Want::Sheets, cx).unwrap());
+    assert_eq!(out.done.body.faces().count(), 4);
+    assert_eq!(out.report.joined.len(), 4, "the four inner edges");
+    for j in &out.report.joined {
+        // rounding of the extracted points (degree 4, about 100 operations on coordinates
+        // under 3: 100 x 2.2e-16 x 3 = 7e-14), against the 1e-9 a search runs to
+        assert!(j.gap.mm() <= 1e-13, "{j:?}");
+    }
+    clean(&out.done.body);
 }
