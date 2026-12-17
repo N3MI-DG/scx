@@ -31,6 +31,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-forms-model",
     "scx-frames",
     "scx-gears",
+    "scx-gears-scx",
     "scx-hlr",
     "scx-iges",
     "scx-import-sc",

@@ -24,6 +24,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_gears::{Fit, Place, Seat, Spline, shaft_spline, spline_body};
+use scx_gears_scx::Scx;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -177,7 +178,7 @@ fn seat_z(radius: f64, start: f64, end: f64, pick: f64, from: Option<f64>) -> Se
 }
 
 fn cut(body: &Brep, n: &SplineNumbers, place: &Place) -> Brep {
-    let (f, fit) = run(|cx| shaft_spline(body, &Spline { numbers: *n }, *place, cx))
+    let (f, fit) = run(|cx| shaft_spline::<Scx>(body, &Spline { numbers: *n }, *place, cx))
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(matches!(fit, Fit::Exact | Fit::Adjusted { .. }), "{fit:?}");
     f.body.body().clone()
@@ -212,7 +213,7 @@ fn large_and_small_splines_are_closed_bodies_of_their_outline() {
         s.fit.side_clearance *= scale;
         s.fit.major_clearance *= scale;
         s.fit.minor_clearance *= scale;
-        let b = run(|cx| spline_body(&Spline { numbers: n }, cx)).unwrap();
+        let b = run(|cx| spline_body::<Scx>(&Spline { numbers: n }, cx)).unwrap();
         let shaft = b.shaft.unwrap();
         let body = shaft.body.body();
         close(
@@ -236,7 +237,7 @@ fn large_and_small_splines_are_closed_bodies_of_their_outline() {
 /// asin(w / (2 rho))`, so the shaft is `(pi r^2 + 6 (S(R) - S(r))) L`.
 #[test]
 fn a_new_straight_shaft_has_the_volume_worked_out_by_hand_from_its_teeth() {
-    let b = run(|cx| spline_body(&Spline { numbers: plain() }, cx)).unwrap();
+    let b = run(|cx| spline_body::<Scx>(&Spline { numbers: plain() }, cx)).unwrap();
     let (teeth, w, r, big_r, length) = (6.0, 6.0, 23.0 / 2.0, 28.0 / 2.0, 20.0);
     let strip = |rho: f64| {
         (w / 2.0) * (rho * rho - (w / 2.0) * (w / 2.0)).sqrt()

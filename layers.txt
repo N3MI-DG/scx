@@ -46,6 +46,9 @@ scx-cadir
 # Feature families (07 "Feature crates", research 89): each on core crates only.
 scx-prismatic
 scx-gears
+# scx as the kernel of scx-gears (its own Kernel trait, ruling D49): not a family; it links
+# the family to scx's kernel crates.
+scx-gears-scx
 scx-threads
 scx-plastic
 scx-surfacing

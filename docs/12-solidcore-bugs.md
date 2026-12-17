@@ -4520,7 +4520,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 5f720d856c, kernel-solidcore `fillet_removing` Mitre on the same body, its base volume equal to the closed form): 109689.264, 107973.129, 107239.003, 106760.899, 106511.410, 106435.217: over by 0.043, 0.293, 0.478, 0.625, 0.711, 0.738. On the crossed ellipses (the same walls untwisted, every reflex corner symmetric) it builds at the closed form to 1e-3; the cause is not traced (likely its mitre at a corner whose two walls are not mirror images).
 - scx: Sample r 9.99 106434.479548 (5.5e-4 from the truth, inside the zone's reach over the boundary); r 10 refuses naming 9.99 (PF5199). Prove r 9.99 refuses (`BL16`).
 - Row: none (scx right).
-- Evidence: scx-blend `tests/dual_ellipse_mitre.rs` (`the_turned_lobe_round_closed_form_holds`, `turned_lobe_round_at_9_99_records_its_rails`); picture coord PF5260 turned-lobe-volume.
+- Evidence: scx-blend `tests/dual_ellipse_mitre.rs` (`the_turned_lobe_round_closed_form_holds`, `turned_lobe_round_at_9_99_follows_its_tip_radius`); picture coord PF5260 turned-lobe-volume.
 - Seen: pin 5f720d856c.
 
 ### `emboss-slab-beside-a-dome-tip-thicken-refused`

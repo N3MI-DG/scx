@@ -1,0 +1,28 @@
+# Written for solidcorex.
+[package]
+name = "scx-gears-scx"
+description = "solidcorex: scx as the kernel of scx-gears (its Kernel trait over scx's bodies and operations; ruling D49)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
+scx-boolean = { path = "../scx-boolean" }
+scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
+scx-gears = { path = "../scx-gears" }
+scx-make = { path = "../scx-make" }
+scx-num = { path = "../scx-num" }
+scx-offset = { path = "../scx-offset" }
+scx-planar = { path = "../scx-planar" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+scx-mass = { path = "../scx-mass" }
+scx-teeth = { path = "../scx-teeth" }
+
+[lints]
+workspace = true

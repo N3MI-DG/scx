@@ -584,3 +584,36 @@ Steps:
   - Decision 5, for review: one new interface crate in scx, above `[base]`. Its name follows
     07 §10 rule 6, so no generic name; the coordinator picks it.
 
+
+### 9.9 As built: the gears pilot, slice 1 (PF5081, 12-17)
+
+Ruling D49 (12-17) replaced decision 5: there is no shared interface crate. Each feature crate
+defines its own trait, with only the operations it uses.
+
+- `scx_gears::Kernel` (`crates/scx-gears/src/kernel.rs`) is that trait. Its types are opaque:
+  `Body`, `Face`, `Done` (one operation's result), `Edit` (a feature's steps on one part),
+  `Featured` (a proved result) and the run context `Cx<'a>`. Its operations are:
+  - Construct: `extrude` and `revolve` of a planar region.
+  - Combine: `boolean`, and `edit_boolean` inside an edit.
+  - Face edits: `edit_offset`.
+  - Edit history: `edit`, `rejoin`, `prove_edit`.
+  - Prove: `prove_made` and `prove_edit`, the only makers of a `Featured`.
+  - Readings of a round face: `box_in`, `tight_box`, `is_empty`, `plane_frames`, `band_faces`
+    and `whole_band`.
+- Kernel errors keep their own types (`MakeError`, `BooleanError`, `OffsetError`,
+  `ContractError`). `classify` gives each one's `ErrorKind` and name. The feature's causes
+  are generic over the kernel (`ToothedCause<K>`, `SplineCause<K>`, `FeatureError<K, C>`).
+- `gear`, `toothed`, `spline_body` and `shaft_spline` are generic over `K: Kernel`. A caller
+  names the kernel, as in `gear::<Scx>(&g, cx)`.
+- `scx-gears-scx` implements the trait for scx (`Scx`). It forwards to scx-make, scx-boolean,
+  scx-offset, scx-bodyq and scx-check with the arguments and order the feature used before.
+  The bodies are bit-identical: 55 proved bodies over the 26 gear and spline tests have the
+  same content hash, changes and report as on main.
+- scx-gears no longer depends on scx-brep, scx-make, scx-boolean, scx-offset, scx-check or
+  scx-surface. Two dependencies are left:
+  - `scx-bodyq`: the round-face reading logic (`past_end`, `stands_over`, `beside_clear`,
+    `far_end`, `grow_block`) is plain-value logic over probes, but it lives in a kernel
+    crate together with its value types (`Extent`, `Near`, `Probe`, `Met`, `End`).
+  - `scx-record`: the parameter records. Its framing sits in the same crate as the B-rep
+    record.
+  Both need a split into a base crate before scx-gears is on base crates alone.

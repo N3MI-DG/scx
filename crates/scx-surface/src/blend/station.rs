@@ -1057,6 +1057,33 @@ pub(super) fn columns_at(
     value(x.map(Ivl::from)).ok()?.map(|v| v.columns)
 }
 
+/// Newton's root, from the feet's parameters `x`, of the station's system as [`columns_at`]
+/// reads it at a point (the supports' patches homed at `x`, `lines` read on their sides),
+/// settled at its residual ([`Settle::Residual`]): the point the series about a point is
+/// read at, a root of the same system the series solves (row PF5247). `None` where the
+/// system is not finite on the way or Newton does not settle.
+///
+/// A station found by [`feet_from`] is a root of the system read through the supports' own
+/// evaluation, which past a support's domain (a foot past the last knot of a closed loft's
+/// sections, as at the seam of a round on a bent tube's end circle) is not the patch's
+/// continued piece: there the two roots stood 3.6e-7 apart in `u` and the series read at
+/// the first was off by 2e-4 of its size.
+pub(super) fn point_root_on(
+    blend: &Blend,
+    t: f64,
+    side: Approach,
+    x: [f64; 4],
+    lines: Lines,
+) -> Option<[f64; 4]> {
+    let value = system_over_on(blend, Ivl::from(t), side, x, lines)?;
+    newton_until(x, Settle::Residual, |y| {
+        let v = value(y.map(Ivl::from)).ok().flatten();
+        Ok::<_, Infallible>(v.map(|v| (v.f.map(Ivl::mid), v.columns.map(|c| c.map(Ivl::mid)))))
+    })
+    .ok()
+    .flatten()
+}
+
 /// [`system_over`] with the feet on `lines` read on their sides ([`homes_on`]).
 fn system_over_on(
     blend: &Blend,

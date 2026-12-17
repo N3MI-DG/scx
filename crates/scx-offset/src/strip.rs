@@ -37,6 +37,16 @@
 //! cylinder has no inset either (a wall of the corner's radius or more, [`crate::drop`]): the
 //! sector is eliminated with it and the planes beside the cylinder meet in a sharp corner. A
 //! cone past the axis goes on above its new apex, and its sector is kept.
+//!
+//! **Beside a sphere** (the pin's #32485, solidcraft#32442; row `PF4329`). A sphere centred on
+//! the axis is the revolution of a circle, which the inset moves by `d`; a neighbour may be one
+//! ([`band_axis`]: the axis then runs through its centre along the plane's normal, or through
+//! two spheres' centres). The ridge is then one of two crossings of a line and a circle (or of
+//! two circles), followed from the unchamfered ridge to the inset ([`curved`]): a ball
+//! pocket's rim chamfer that ends on a side the ball breaks through is eliminated as the plane
+//! strips' sectors are. A whole band round a rim (two circles, no ends) is not this module's:
+//! the shell's join already leaves it out (row `PF4955`'s probe of the pin's #30700 and #32485
+//! cases).
 
 use std::collections::BTreeSet;
 
@@ -49,6 +59,10 @@ use scx_surface::Surface;
 
 use crate::closes::Meridian;
 use crate::extinct::{Halfspace, one_sided, plane_of};
+
+mod curved;
+
+use curved::{MeridianCurve, closed_curved_section};
 
 /// The pin's `gamma(64)` (Higham's `γ_n = n u / (1 - n u)`): the bound on the triple product of
 /// three unit normals parallel to one direction, rounding only.
@@ -228,28 +242,134 @@ fn crossing_radius(a: Halfspace, b: Halfspace, d: f64) -> Option<f64> {
     r.is_finite().then_some(r)
 }
 
+/// The axis of the band `faces[0]` between `faces[1]` and `faces[2]`: the first cylinder's or
+/// cone's of the three; else, beside a plane and a sphere, the line through the sphere's centre
+/// along the plane's normal; else, beside two spheres, the line through their centres (`None`
+/// where these are within `tol`). Whether the faces are coaxial about it is for their
+/// meridians to say ([`meridian_curve`]). The pin's `local_operation::band_axis` (#32485); its
+/// surface of revolution has no counterpart among scx's surfaces.
+fn band_axis(body: &Brep, faces: [FaceId; 3], tol: f64) -> Option<(Point3, Vec3)> {
+    let surfaces: Vec<&Surface> = faces
+        .iter()
+        .map(|&f| body.face(f).map(scx_brep::Face::surface))
+        .collect::<Option<_>>()?;
+    let turned = surfaces.iter().find_map(|s| match s {
+        Surface::Cylinder(c) => Some((c.frame().origin(), *c.frame().z())),
+        Surface::Cone(c) => Some((c.frame().origin(), *c.frame().z())),
+        _ => None,
+    });
+    if turned.is_some() {
+        return turned;
+    }
+    match (surfaces.get(1)?, surfaces.get(2)?) {
+        (Surface::Plane(p), Surface::Sphere(s)) | (Surface::Sphere(s), Surface::Plane(p)) => {
+            Some((s.frame().origin(), *p.frame().z()))
+        }
+        (Surface::Sphere(a), Surface::Sphere(b)) => {
+            let apart = b.frame().origin() - a.frame().origin();
+            let length = apart.length();
+            (length > tol && length.is_finite())
+                .then(|| (a.frame().origin(), apart * (1.0 / length)))
+        }
+        _ => None,
+    }
+}
+
+/// Face `f`'s meridian about the axis through `origin` along the unit `axis`: its line
+/// ([`meridian_plane`]), or the circle of a sphere centred on the axis within `tol` whose
+/// face's point at the middle of its uv box is on it within `tol`, its sense from the face's
+/// normal out of the material there (`None` where that normal is within 60 degrees of
+/// tangent to the sphere, which a face of it never is). The pin's
+/// `eliminated_strip::meridian_curve`.
+fn meridian_curve(
+    body: &Brep,
+    f: FaceId,
+    origin: Point3,
+    axis: Vec3,
+    tol: f64,
+) -> Option<MeridianCurve> {
+    if let Some(line) = meridian_plane(body, f, origin, axis, tol) {
+        return Some(MeridianCurve::Line(line));
+    }
+    let face = body.face(f)?;
+    let Surface::Sphere(s) = face.surface() else {
+        return None;
+    };
+    let (centre, radius) = (s.frame().origin(), s.radius().mm());
+    let from_origin = centre - origin;
+    let z_c = from_origin.dot(axis);
+    let off_axis = (from_origin - axis * z_c).length();
+    let near = off_axis <= tol && radius > tol && radius.is_finite();
+    if !near {
+        return None;
+    }
+    let uv = face.uv_box()?.mid();
+    let from_centre = face.surface().point(uv) - centre;
+    let dist = from_centre.length();
+    let on = dist > tol && (dist - radius).abs() <= tol;
+    if !on {
+        return None;
+    }
+    let normal = scx_bodyq::outward_normal(body, f, uv).ok()??;
+    let out = normal.dot(from_centre) / dist;
+    let across = out.abs() > 0.5;
+    if !across {
+        return None;
+    }
+    Some(MeridianCurve::Circle {
+        z_c,
+        radius,
+        outward: out.signum(),
+    })
+}
+
+/// The `(r, z)` meridian coordinates of a vertex of an edge face `p` shares with `other`
+/// (every edge of the body has two). The pin's `eliminated_strip::rail_meridian_point`.
+fn rail_meridian_point(
+    body: &Brep,
+    p: FaceId,
+    other: FaceId,
+    origin: Point3,
+    axis: Vec3,
+) -> Option<(f64, f64)> {
+    let face = body.face(p)?;
+    face.loops().flat_map(scx_brep::Loop::uses).find_map(|u| {
+        let edge = u.edge();
+        if !edge.fins().any(|n| n.face == other) {
+            return None;
+        }
+        let from = edge.start().point() - origin;
+        let z = from.dot(axis);
+        let r = (from - axis * z).length();
+        (r.is_finite() && z.is_finite()).then_some((r, z))
+    })
+}
+
 /// Where the first of `faces` is a surface of revolution between the other two, all three
-/// planes, cylinders or cones about one axis, and its inset by `d` is empty between theirs
-/// (module docs, "Sectors of a band"): the distance from the axis of the ridge of the
+/// planes, cylinders, cones or (the neighbours) spheres about one axis, the first a plane,
+/// cylinder or cone, and its inset by `d` is empty between theirs (module docs, "Sectors of a
+/// band", and [`curved`] beside a sphere): the distance from the axis of the ridge of the
 /// neighbours' insets, zero or less where it has passed the axis. `None` for any other faces.
 /// The pin's `eliminated_strip::closed_section`.
 fn closed_section(body: &Brep, faces: [FaceId; 3], d: f64, tol: f64) -> Option<f64> {
     let [p, f1, f2] = faces;
-    // the axis: the first cylinder's or cone's of the three
-    let (origin, axis) = faces.iter().find_map(|&f| match body.face(f)?.surface() {
-        Surface::Cylinder(c) => Some((c.frame().origin(), *c.frame().z())),
-        Surface::Cone(c) => Some((c.frame().origin(), *c.frame().z())),
-        _ => None,
-    })?;
-    let (Some(strip), Some(n1), Some(n2)) = (
+    let (origin, axis) = band_axis(body, faces, tol)?;
+    let (Some(strip), Some(c1), Some(c2)) = (
         meridian_plane(body, p, origin, axis, tol),
-        meridian_plane(body, f1, origin, axis, tol),
-        meridian_plane(body, f2, origin, axis, tol),
+        meridian_curve(body, f1, origin, axis, tol),
+        meridian_curve(body, f2, origin, axis, tol),
     ) else {
         return None;
     };
-    // N1' and N2' meet, and neither meets the face within the tangency angle
     let parallel = scx_num::fmath::sin(TANGENT_ANGLE);
+    let (MeridianCurve::Line(n1), MeridianCurve::Line(n2)) = (c1, c2) else {
+        let rails = [
+            rail_meridian_point(body, p, f1, origin, axis)?,
+            rail_meridian_point(body, p, f2, origin, axis)?,
+        ];
+        return closed_curved_section(strip, [c1, c2], rails, d, parallel, tol);
+    };
+    // N1' and N2' meet, and neither meets the face within the tangency angle
     if [(n1, n2), (strip, n1), (strip, n2)].iter().any(|(a, b)| {
         let sine = a.outward.cross(b.outward).length();
         sine.is_nan() || sine <= parallel

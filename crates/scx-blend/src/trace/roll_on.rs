@@ -419,14 +419,21 @@ fn march_piece(
         }
         // the run's rail on the kept face ran on past the vertex: the piece runs to the
         // End's plane through the vertex, where the cap cuts both: the edge's end, or past
-        // it as far as the run's kept rail crosses that plane where the round's sections
-        // lean from it (row PF5308, [`kept_to_end_plane`])
+        // it as far as the run's kept rail first crosses that plane where the round's
+        // sections lean from it (row PF5308, [`kept_to_end_plane`]). A rail read short of
+        // the plane all the way to its reach stops short: the piece runs to the edge's end.
+        // A plane or rail not read builds no piece (row PF5347): the edge's end is not a
+        // fallback for a cap that was never read.
         Toward::End if matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
             let edge_end = edge_t.get(at.end).copied();
             match (kept_end, edge_end) {
-                (Some(TraceEnd::RunsOut { t: reach }), Some(t_v)) => Some(
-                    kept_to_end_plane(body, run, keep, at.vertex, [t_v, reach], tol).unwrap_or(t_v),
-                ),
+                (Some(TraceEnd::RunsOut { t: reach }), Some(t_v)) => {
+                    match kept_to_end_plane(body, run, keep, at.vertex, [t_v, reach], tol) {
+                        Some(EndPlane::At(t)) => Some(t),
+                        Some(EndPlane::Short) => Some(t_v),
+                        None => return Ok(None),
+                    }
+                }
                 _ => edge_end,
             }
         }
@@ -1185,53 +1192,166 @@ pub(crate) fn joins_at_crossing_on(run: &Run, nx: &Run, at: Crossing, tol: f64) 
     (near(0, 0) && near(1, 1)) || (near(0, 1) && near(1, 0))
 }
 
+/// Where a kept rail meets the End's plane ([`kept_to_end_plane`], [`first_exit`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EndPlane {
+    /// The rail first reaches the plane at this spine parameter: the edge's end where it is
+    /// on the plane there to the tolerance or past it already.
+    At(f64),
+    /// The rail is short of the plane at its reach: it stops short of the cap (or crosses
+    /// it and comes back short), and the piece runs to the edge's end.
+    Short,
+}
+
 /// Row PF5308: where `run`'s rail on its kept face `keep`, run on past the vertex `v` to
-/// `reach`, crosses the End's plane there: the plane through `v` the End's cap lies on (the
-/// held plane, [`crate::corner::held_out`], else square to the edge), read on the rail's
-/// points from the edge's end `t_v` to `reach` by bisection on its side of the plane. The
-/// round's sections lean from that plane, so a rail meets it off the edge's end: F21's round
-/// of 134 on ruling D59's F20 at V89, whose hole-side rail meets the square cap 0.097 past
-/// the edge's end (the cap's spoke, [`crate::corner::missed_side_cap`]). `t_v` where the
-/// rail is on the plane at the edge's end to `tol` (the pin's #851 plate's rolled rail at
-/// its top End lies 1.9e-7 off it) or past it already; `None` where the plane or the
-/// rail is not read, or the rail does not reach the plane by `reach` (the piece then runs to
-/// the edge's end, as before).
+/// `reach`, first crosses the End's plane there: the plane through `v` the End's cap lies on
+/// (the held plane, [`crate::corner::held_out`], else square to the edge), read on the rail's
+/// points from the edge's end `t_v` toward `reach` ([`first_exit`]). The round's sections
+/// lean from that plane, so a rail meets it off the edge's end: F21's round of 134 on ruling
+/// D59's F20 at V89, whose hole-side rail meets the square cap 0.097 past the edge's end
+/// (the cap's spoke, [`crate::corner::missed_side_cap`]). The pin's #851 plate's rolled rail
+/// at its top End lies 1.9e-7 off the plane at the edge's end: on it, to `tol`.
+///
+/// Row PF5347 keeps the two misses apart: `None` where the plane or the rail is not read
+/// (no vertex, no edge direction or a refused foot for the held cap, no support), and
+/// [`EndPlane::Short`] where the rail is short of the plane at its reach.
 fn kept_to_end_plane(
     body: &Brep,
     run: &Run,
     keep: usize,
     v: VertexId,
-    [t_v, reach]: [f64; 2],
+    span: [f64; 2],
     tol: f64,
-) -> Option<f64> {
+) -> Option<EndPlane> {
     let point = body.vertex(v)?.point();
     let out = match crate::corner::held_out(body, run, v)? {
         Some(n) => n,
         None => -crate::runout::leaving(body, run.edge(), v)?,
     };
     let s = run.blend().supports().get(keep)?;
-    let side = |t: f64| (s.shared().point(s.rail().point(t)) - point).dot(out);
-    if side(t_v) >= -tol {
-        return Some(t_v);
+    first_exit(
+        |t| (s.shared().point(s.rail().point(t)) - point).dot(out),
+        span,
+        tol,
+    )
+}
+
+/// Row PF5347: the first point of `t_v..reach` where `side` (a rail's signed distance past
+/// a plane, positive past it) is no longer negative, where the rail is past the plane at
+/// `reach`. `side` is read at the pin's `NEAREST_APPROACH_SAMPLES` points from `t_v` toward
+/// `reach` (the samples its End cap search starts from, `blend_corner::end`,
+/// [`crate::corner::NEAREST_APPROACH_SAMPLES`]), and the first bracket of a sign change is
+/// halved its `END_FACE_SOLVE_STEPS` times: the bracket `[t_v, reach]` alone could settle on
+/// a later crossing of a rail that crosses the plane and comes back. [`EndPlane::At`] `t_v`
+/// where `side(t_v)` is within `tol` of the plane or past it; [`EndPlane::Short`] where the
+/// rail is short of the plane at `reach`, as before row PF5347 (a rail that crosses and comes
+/// back short by its reach included: `end_rail_rollover`'s middle edge at r 1.9 crosses its
+/// End's plane 0.006 past the edge's end and returns, and its round builds to the pin's
+/// closed forms with the piece run to the edge's end; cut at that crossing, its cap falls
+/// short); `None` where a reading is not a number.
+fn first_exit(side: impl Fn(f64) -> f64, [t_v, reach]: [f64; 2], tol: f64) -> Option<EndPlane> {
+    let read = |t: f64| {
+        let d = side(t);
+        (!d.is_nan()).then_some(d)
+    };
+    if read(t_v)? >= -tol {
+        return Some(EndPlane::At(t_v));
     }
-    if !(side(reach) >= 0.0) {
-        return None;
+    if read(reach)? < 0.0 {
+        return Some(EndPlane::Short);
     }
-    // the pin's END_FACE_SOLVE_STEPS halvings, as the cap's own spokes are read
-    let (mut short, mut past) = (t_v, reach);
-    for _ in 0..60 {
-        let mid = 0.5 * (short + past);
-        if side(mid) >= 0.0 {
-            past = mid;
-        } else {
-            short = mid;
+    let n = crate::corner::NEAREST_APPROACH_SAMPLES;
+    let mut short = t_v;
+    for i in 1..=n {
+        let t = t_v + (reach - t_v) * (i as f64 / n as f64);
+        if read(t)? < 0.0 {
+            short = t;
+            continue;
         }
+        let mut past = t;
+        for _ in 0..crate::corner::NEAREST_APPROACH_STEPS {
+            let mid = 0.5 * (short + past);
+            if read(mid)? >= 0.0 {
+                past = mid;
+            } else {
+                short = mid;
+            }
+        }
+        return Some(EndPlane::At(past));
     }
-    Some(past)
+    Some(EndPlane::Short)
 }
 
 /// Slot `j` of a pair: the first for 0, else the second.
 fn pick<T>(pair: &[T; 2], j: usize) -> &T {
     let [a, b] = pair;
     if j == 0 { a } else { b }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EndPlane, first_exit};
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// The signed distance past the plane through `o` with outward normal `out` of the rail
+    /// `rail`.
+    fn past(rail: impl Fn(f64) -> Point3, o: Point3, out: Vec3) -> impl Fn(f64) -> f64 {
+        move |t| (rail(t) - o).dot(out)
+    }
+
+    /// Row PF5347's first-exit control: a rail that crosses the End's plane at t 0.5, turns
+    /// back across it at t 1 and crosses it again at t 3 (its distance past the plane
+    /// `(t - 0.5)(t - 1)(t - 3)`, signs - + - +) meets the cap first at t 0.5. A sign bracket
+    /// over the whole span `[0, 4]` holds all three crossings, and halving it from its middle
+    /// (t 2, short of the plane) settles on the one at t 3. A rail that reaches the plane
+    /// only at t 3 (read short of it at every sample before) meets it there.
+    #[test]
+    fn the_first_crossing_of_a_returning_rail_is_its_end() {
+        let rail = |t: f64| Point3::new((t - 0.5) * (t - 1.0) * (t - 3.0), t, 0.0);
+        let side = past(rail, Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let Some(EndPlane::At(t)) = first_exit(&side, [0.0, 4.0], 1e-9) else {
+            panic!("no crossing");
+        };
+        assert!((t - 0.5).abs() <= 1e-12, "{t}");
+        let late = |t: f64| t - 3.0;
+        let Some(EndPlane::At(t)) = first_exit(late, [0.0, 4.0], 1e-9) else {
+            panic!("no crossing");
+        };
+        assert!((t - 3.0).abs() <= 1e-12, "{t}");
+    }
+
+    /// Row PF5347: a held cap. The rail `(t, 1, 0)` runs on past the edge's end at t 0 (the
+    /// edge along x, its End's square plane x = 0). The cap held by a crease leans from the
+    /// square plane about z, its outward normal `(3/5, -4/5, 0)`: the rail, one off the edge,
+    /// meets it where `3 t / 5 = 4 / 5`, at t 4/3, past the square plane's t 0. The square cap
+    /// reads the rail on its plane at the edge's end.
+    #[test]
+    fn a_held_cap_takes_the_rail_to_its_leaning_plane() {
+        let rail = |t: f64| Point3::new(t, 1.0, 0.0);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let held = past(rail, o, Vec3::new(0.6, -0.8, 0.0));
+        let Some(EndPlane::At(t)) = first_exit(held, [0.0, 2.0], 1e-9) else {
+            panic!("no crossing");
+        };
+        assert!((t - 4.0 / 3.0).abs() <= 1e-12, "{t}");
+        let square = past(rail, o, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(
+            first_exit(square, [0.0, 2.0], 1e-9),
+            Some(EndPlane::At(0.0))
+        );
+    }
+
+    /// Row PF5347: a rail known to stop short (short of the plane at its reach, whether it
+    /// never reaches it or crosses it at t 1 and comes back at t 2) is told apart from a plane
+    /// not read (a reading that is not a number).
+    #[test]
+    fn a_rail_short_of_the_plane_is_not_a_missing_read() {
+        assert_eq!(
+            first_exit(|t| t - 5.0, [0.0, 4.0], 1e-9),
+            Some(EndPlane::Short)
+        );
+        let back = |t: f64| -(t - 1.0) * (t - 2.0);
+        assert_eq!(first_exit(back, [0.0, 4.0], 1e-9), Some(EndPlane::Short));
+        assert_eq!(first_exit(|_| f64::NAN, [0.0, 4.0], 1e-9), None);
+    }
 }

@@ -14,20 +14,13 @@
 //! [`Unbuilt`]: a master spline, a cutter that ends the spaces, the spline's own chamfers, and
 //! involute teeth cut into a part. Every kind's body extrudes exactly: lines and arcs as
 //! planes and cylinders, the cubic spans of involute flanks as exact NURBS walls
-//! (`scx_make::extrude`); the subtraction of an involute tool from a round part is not yet
+//! ([`Kernel::extrude`]); the subtraction of an involute tool from a round part is not yet
 //! certified where the flank walls meet the round face at the tips.
 
 use scx_bodyq::End;
-use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, NoSkips, OwedMark, Report};
-use scx_brep::{Brep, Changes};
-use scx_check::Contacts;
-use scx_make::{MakeError, Span, Turn, extrude, revolve};
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces};
 use scx_planar::{Region, Segment};
 use scx_teeth::Outline;
 use scx_teeth::ViewError;
@@ -42,7 +35,8 @@ use scx_teeth::shaft_spline::{
 };
 
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit, exit_since};
+use crate::exit::exit;
+use crate::kernel::{Combine, Kernel, KernelError};
 use crate::params::Feature;
 use crate::round_end::{Reading, circle};
 use crate::spline_record::Spline;
@@ -97,10 +91,10 @@ pub enum Unbuilt {
     Cutter,
 }
 
-/// Why a spline feature gave no body.
+/// Why a spline feature gave no body, on the kernel `K`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub enum SplineCause {
+pub enum SplineCause<K: Kernel> {
     /// The numbers make no plan; [`PlanError::change`] names the number.
     Plan(PlanError),
     /// An outline did not become a profile.
@@ -114,7 +108,7 @@ pub enum SplineCause {
     },
     /// The shaft's round face was not moved out to the spline's major diameter, or a bore's
     /// in to the tips of the hub's teeth, with the offset's own cause.
-    Resize(OffsetError),
+    Resize(K::OffsetError),
     /// No face of the part lies on the picked round face's cylinder over its stretch, or
     /// the part's size about it could not be read. [`ErrorKind::Refused`].
     NoBand,
@@ -128,14 +122,14 @@ pub enum SplineCause {
     /// The seat's frame has no usable axes. [`ErrorKind::Refused`].
     Frame,
     /// The tool was not made, with the constructor's own cause.
-    Make(MakeError),
+    Make(K::MakeError),
     /// The Boolean subtraction failed, with its own cause.
-    Boolean(BooleanError),
+    Boolean(K::BooleanError),
     /// The tool does not meet the body: the cut would remove nothing. [`ErrorKind::Refused`].
     Misses,
 }
 
-impl Caused for SplineCause {
+impl<K: Kernel> Caused for SplineCause<K> {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::Plan(e) => e.kind(),
@@ -147,9 +141,9 @@ impl Caused for SplineCause {
             | Self::NoPart
             | Self::Frame
             | Self::Misses => ErrorKind::Refused,
-            Self::Make(e) => e.kind(),
-            Self::Boolean(e) => e.kind(),
-            Self::Resize(e) => e.kind(),
+            Self::Make(e) => K::classify(KernelError::Make(e)).0,
+            Self::Boolean(e) => K::classify(KernelError::Boolean(e)).0,
+            Self::Resize(e) => K::classify(KernelError::Offset(e)).0,
         }
     }
 
@@ -161,21 +155,24 @@ impl Caused for SplineCause {
             Self::Unbuilt(Unbuilt::Master) => "master",
             Self::Unbuilt(Unbuilt::Cutter) => "cutter",
             Self::TooLong { .. } => "too_long",
-            Self::Resize(e) => e.name(),
+            Self::Resize(e) => K::classify(KernelError::Offset(e)).1,
             Self::NoBand => "no_band",
             Self::Chamfer(_) => "chamfer",
             Self::NoPart => "no_part",
             Self::Frame => "frame",
-            Self::Make(e) => e.name(),
-            Self::Boolean(e) => e.name(),
+            Self::Make(e) => K::classify(KernelError::Make(e)).1,
+            Self::Boolean(e) => K::classify(KernelError::Boolean(e)).1,
             Self::Misses => "misses",
         }
     }
 }
 
-type Error = FeatureError<SplineCause>;
+/// A spline feature's failure on the kernel `K`.
+pub type SplineError<K> = FeatureError<K, SplineCause<K>>;
 
-fn fail(stage: Stage, cause: SplineCause) -> Error {
+type Error<K> = SplineError<K>;
+
+fn fail<K: Kernel>(stage: Stage, cause: SplineCause<K>) -> Error<K> {
     FeatureError::Op {
         step: StepName::new(Feature::ShaftSpline, stage),
         cause,
@@ -183,7 +180,7 @@ fn fail(stage: Stage, cause: SplineCause) -> Error {
 }
 
 /// What the feature builds, refused before any work.
-fn check_built(n: &SplineNumbers) -> Result<(), Error> {
+fn check_built<K: Kernel>(n: &SplineNumbers) -> Result<(), Error<K>> {
     let un = |u| Err(fail(Stage::Params, SplineCause::Unbuilt(u)));
     if n.master != SplineMaster::None {
         return un(Unbuilt::Master);
@@ -194,101 +191,71 @@ fn check_built(n: &SplineNumbers) -> Result<(), Error> {
     Ok(())
 }
 
-fn planned(n: &SplineNumbers, cx: &Cx<'_>) -> Result<SplinePlan, Error> {
-    let mut budget = cx.budget();
-    plan(n, &mut budget, cx.stop).map_err(|e| fail(Stage::Params, SplineCause::Plan(e)))
+fn planned<K: Kernel>(n: &SplineNumbers, cx: &K::Cx<'_>) -> Result<SplinePlan, Error<K>> {
+    let mut budget = K::budget(cx);
+    plan(n, &mut budget, K::stop(cx)).map_err(|e| fail(Stage::Params, SplineCause::Plan(e)))
 }
 
 /// The outline's closed loop as segments, counter-clockwise.
-fn loop_of(outline: &Outline, cx: &Cx<'_>) -> Result<Vec<Segment>, Error> {
-    let mut budget = cx.budget();
-    let within = cx.doc.resolution().approx().mm();
-    outline_loop(outline, 0.0, within, &mut budget, cx.stop)
+fn loop_of<K: Kernel>(outline: &Outline, cx: &K::Cx<'_>) -> Result<Vec<Segment>, Error<K>> {
+    let mut budget = K::budget(cx);
+    let within = K::resolution(cx).approx().mm();
+    outline_loop(outline, 0.0, within, &mut budget, K::stop(cx))
         .map(|l| l.segments)
         .map_err(|e| fail(Stage::Make, SplineCause::Outline(e)))
 }
 
-fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, cx: &Cx<'_>) -> Result<Region, Error> {
-    Region::new(outer, holes, cx.doc.resolution())
-        .map_err(|e| fail(Stage::Make, SplineCause::Make(MakeError::from(e))))
+fn region<K: Kernel>(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    cx: &K::Cx<'_>,
+) -> Result<Region, Error<K>> {
+    Region::new(outer, holes, K::resolution(cx))
+        .map_err(|e| fail(Stage::Make, SplineCause::Make(K::region_error(e))))
 }
 
-fn tool(
+fn tool<K: Kernel>(
     region: &Region,
     plane: &Frame,
-    [from, to]: [f64; 2],
-    cx: &mut Cx<'_>,
-) -> Result<Brep, Error> {
-    extrude(
-        region,
-        plane,
-        Span::new(Length::from_mm(from), Length::from_mm(to)),
-        cx,
-    )
-    .map(|m| m.body)
-    .map_err(|e| fail(Stage::Make, SplineCause::Make(e)))
+    span: [f64; 2],
+    cx: &mut K::Cx<'_>,
+) -> Result<K::Body, Error<K>> {
+    K::extrude(region, plane, span, cx).map_err(|e| fail(Stage::Make, SplineCause::Make(e)))
 }
 
-/// The steps of a cut, one after another, as one edit of the part.
-struct Steps {
-    body: Brep,
-    changes: Option<Changes>,
-    /// Every step's report, composed (row `PF3482`: what a step says reaches the result).
-    report: Report<NoItems>,
-    /// Where the cut's notes begin: those of the ends read and set aside, too, are the
-    /// result's (row PF3476).
-    mark: OwedMark,
+/// The edit's part `op` the tool, as the edit's next step. A tool that changes nothing is
+/// [`SplineCause::Misses`] where `must` says the step must change the part.
+fn combine<K: Kernel>(
+    steps: &mut K::Edit,
+    tool: &K::Body,
+    op: Combine,
+    must: bool,
+    cx: &mut K::Cx<'_>,
+) -> Result<(), Error<K>> {
+    let unchanged = K::edit_boolean(steps, tool, op, cx)
+        .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))?;
+    if must && unchanged {
+        return Err(fail(Stage::Boolean, SplineCause::Misses));
+    }
+    Ok(())
 }
 
-impl Steps {
-    fn new(body: &Brep, mark: OwedMark) -> Self {
-        Self {
-            body: body.clone(),
-            changes: None,
-            report: Report::empty(0),
-            mark,
-        }
-    }
-
-    fn push<C: NoSkips>(&mut self, done: Done<C>) {
-        self.report.extend(done.report.kind());
-        self.changes = Some(match self.changes.take() {
-            None => done.changes,
-            Some(c) => c.then(done.changes, &done.body, |o| o),
-        });
-        self.body = done.body;
-    }
-
-    /// The part `op` the tool. A tool that changes nothing is
-    /// [`SplineCause::Misses`] where `must` says the step must change the part.
-    fn boolean(
-        &mut self,
-        tool: &Brep,
-        op: BooleanOp,
-        must: bool,
-        cx: &mut Cx<'_>,
-    ) -> Result<(), Error> {
-        let done = boolean(&self.body, tool, op, cx)
-            .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))?;
-        if must && done.changes.is_empty() {
-            return Err(fail(Stage::Boolean, SplineCause::Misses));
-        }
-        self.push(done);
-        Ok(())
-    }
-
-    /// The contract on the whole edit of `base`.
-    fn exit(self, base: &Brep, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Error> {
-        let changes = self.changes.unwrap_or_else(|| Changes::made(&self.body));
-        let mut done = Done::new(self.body, changes, self.report);
-        done.settle(cx.scratch, self.mark);
-        exit_since(Feature::ShaftSpline, base, done, cx, Contacts::Refused)
-    }
+/// The contract on the whole edit of `base`.
+fn finish<K: Kernel>(
+    steps: K::Edit,
+    base: &K::Body,
+    cx: &mut K::Cx<'_>,
+) -> Result<K::Featured, Error<K>> {
+    exit(Feature::ShaftSpline, K::prove_edit(steps, base, cx))
 }
 
 /// A round region about the axis: the circle `outer`, with the circle `inner` as its hole.
-fn ring_region(outer: f64, inner: Option<f64>, cx: &Cx<'_>) -> Result<Region, Error> {
-    region(
+fn ring_region<K: Kernel>(
+    outer: f64,
+    inner: Option<f64>,
+    cx: &K::Cx<'_>,
+) -> Result<Region, Error<K>> {
+    region::<K>(
         vec![circle(outer)],
         inner.map_or_else(Vec::new, |r| vec![vec![circle(r)]]),
         cx,
@@ -312,12 +279,12 @@ fn span_of(seat: &SeatFrame, from: f64, to: f64) -> [f64; 2] {
 
 /// The tool of a chamfer at the end of `seat`: its section turned once about the axis from
 /// the angle `seam` (in a tooth space, so no tooth's chamfer is in two faces).
-fn chamfer_tool(
+fn chamfer_tool<K: Kernel>(
     seat: &SeatFrame,
     section: &ChamferSection,
     seam: f64,
-    cx: &mut Cx<'_>,
-) -> Result<Brep, Error> {
+    cx: &mut K::Cx<'_>,
+) -> Result<K::Body, Error<K>> {
     let sense = if seat.inward.sign() > 0.0 {
         Sense::Forward
     } else {
@@ -331,10 +298,8 @@ fn chamfer_tool(
         .zip(pts.iter().cycle().skip(1))
         .map(|(a, b)| Segment::line(*a, *b))
         .collect();
-    let r = region(segs, Vec::new(), cx)?;
-    revolve(&r, &plane, Turn::Full, cx)
-        .map(|m| m.body)
-        .map_err(|e| fail(Stage::Make, SplineCause::Make(e)))
+    let r = region::<K>(segs, Vec::new(), cx)?;
+    K::revolve(&r, &plane, cx).map_err(|e| fail(Stage::Make, SplineCause::Make(e)))
 }
 
 /// The spline's own chamfer of `size` on the end `e` of a round face that is now `radius`,
@@ -388,22 +353,22 @@ struct Ends {
 /// shut. An end that cannot be read is shut.
 // perf: each end costs an extent read and a few probe Booleans (ring against the part), the
 // pin's own reading; +0.1-0.2% instructions on a plain cut, +5.5% on a two-ended shaft.
-fn read_ends(
-    body: &Brep,
+fn read_ends<K: Kernel>(
+    body: &K::Body,
     seat: &SeatFrame,
     radius: f64,
     bore: bool,
     reach: f64,
     want_far: bool,
-    cx: &mut Cx<'_>,
+    cx: &mut K::Cx<'_>,
 ) -> Ends {
     let far_seat = far_seat(seat);
-    let near = Reading::new(body, seat, cx).map_or_else(
+    let near = Reading::<K>::new(body, seat, cx).map_or_else(
         || End::shut(radius),
         |r| r.past_end(radius, bore, reach, cx),
     );
     let far = if want_far {
-        Reading::new(body, &far_seat, cx).map_or_else(
+        Reading::<K>::new(body, &far_seat, cx).map_or_else(
             || End::shut(radius),
             |r| r.past_end(radius, bore, reach, cx),
         )
@@ -440,12 +405,12 @@ fn read_ends(
 /// [`SplineCause::Resize`]); a subtraction's at [`Stage::Boolean`], where a cut that removes
 /// nothing is [`SplineCause::Misses`]. [`FeatureError::Contract`] when the result fails the
 /// contract.
-pub fn shaft_spline(
-    body: &Brep,
+pub fn shaft_spline<K: Kernel>(
+    body: &K::Body,
     spline: &Spline,
     place: Place,
-    cx: &mut Cx<'_>,
-) -> Result<(Featured<NoItems>, Fit), Error> {
+    cx: &mut K::Cx<'_>,
+) -> Result<(K::Featured, Fit), SplineError<K>> {
     let numbers = spline.numbers;
     if matches!(numbers.form, SplineForm::Involute(_)) {
         return Err(fail(
@@ -453,7 +418,7 @@ pub fn shaft_spline(
             SplineCause::Unbuilt(Unbuilt::InvoluteWalls),
         ));
     }
-    check_built(&numbers)?;
+    check_built::<K>(&numbers)?;
     match place {
         Place::Shaft(seat) => {
             let radius = seat.face.radius();
@@ -466,19 +431,19 @@ pub fn shaft_spline(
                     used: radius,
                 }
             };
-            let p = planned(&fitted, cx)?;
-            let f = cut_shaft(body, &fitted, &p, &seat, cx)?;
+            let p = planned::<K>(&fitted, cx)?;
+            let f = cut_shaft::<K>(body, &fitted, &p, &seat, cx)?;
             Ok((f, fit))
         }
         Place::Bore(seat) => {
-            let p = planned(&numbers, cx)?;
-            let f = cut_bore(body, &numbers, &p, &seat, cx)?;
+            let p = planned::<K>(&numbers, cx)?;
+            let f = cut_bore::<K>(body, &numbers, &p, &seat, cx)?;
             Ok((f, Fit::Exact))
         }
     }
 }
 
-fn check_room(seat: &Seat, length: f64) -> Result<(), Error> {
+fn check_room<K: Kernel>(seat: &Seat, length: f64) -> Result<(), Error<K>> {
     let room = seat.frame.room;
     if length > room + same_size(seat.face.radius()) {
         return Err(fail(Stage::Params, SplineCause::TooLong { room }));
@@ -487,27 +452,29 @@ fn check_room(seat: &Seat, length: f64) -> Result<(), Error> {
 }
 
 /// The spline cut into a shaft (the pin's `cut_shaft`, without a cutter: refused before).
-fn cut_shaft(
-    body: &Brep,
+fn cut_shaft<K: Kernel>(
+    body: &K::Body,
     n: &SplineNumbers,
     p: &SplinePlan,
     seat: &Seat,
-    cx: &mut Cx<'_>,
-) -> Result<Featured<NoItems>, Error> {
-    let mark = cx.scratch.owed_mark();
+    cx: &mut K::Cx<'_>,
+) -> Result<K::Featured, Error<K>> {
+    // The edit starts here: the notes of the ends read and set aside, too, are the result's
+    // (row PF3476).
+    let mut steps = K::edit(body, cx);
     let (root, top) = (
         p.made.shaft_minor_diameter / 2.0,
         p.made.shaft_major_diameter / 2.0,
     );
     let length = n.length;
-    check_room(seat, length)?;
+    check_room::<K>(seat, length)?;
     let old = seat.face.radius();
     let tol = same_size(old);
     let depth = (top - root).max(0.0);
     let margin = tool_margin(depth);
     let resized = (top - old).abs() > tol;
     let teeth_end = length >= seat.frame.room - tol;
-    let ends = read_ends(
+    let ends = read_ends::<K>(
         body,
         &seat.frame,
         old,
@@ -518,7 +485,6 @@ fn cut_shaft(
     );
     let (near, far) = (ends.near, ends.far);
     let fs = ends.far_seat;
-    let mut steps = Steps::new(body, mark);
     if resized && top > old {
         // The round face moves out to the major diameter, every face next to it carried on
         // on its own surface: what opens in it stays open. A larger part standing next to an
@@ -528,12 +494,12 @@ fn cut_shaft(
             .into_iter()
             .any(|(e, at)| {
                 !e.open
-                    && Reading::new(body, at, cx)
+                    && Reading::<K>::new(body, at, cx)
                         .and_then(|r| r.stands_over(old, old, [-reach, 0.0], cx))
                         .is_some_and(|r| r > old + tol && r < top + tol)
             });
         if passes {
-            grow_stretch(
+            grow_stretch::<K>(
                 &mut steps,
                 seat,
                 top - old,
@@ -541,8 +507,8 @@ fn cut_shaft(
                 cx,
             )?;
         } else {
-            let base = steps.body.clone();
-            move_face(&mut steps, &base, &seat.frame, old, top - old, cx)?;
+            let base = K::edit_body(&steps).clone();
+            move_face::<K>(&mut steps, &base, &seat.frame, old, top - old, cx)?;
         }
         for (e, at) in [(&near, &seat.frame), (&far, &fs)] {
             // A plain chamfer on an end went with the moved face along its own cone: the end
@@ -552,21 +518,21 @@ fn cut_shaft(
             }
             let carried = e.carried(old, top);
             let inner = e.rim - margin;
-            let r = ring_region(top, (inner > 0.0).then_some(inner), cx)?;
-            let t = tool(&r, &at.plane, span_of(at, -e.end, carried), cx)?;
-            steps.boolean(&t, BooleanOp::Union, false, cx)?;
+            let r = ring_region::<K>(top, (inner > 0.0).then_some(inner), cx)?;
+            let t = tool::<K>(&r, &at.plane, span_of(at, -e.end, carried), cx)?;
+            combine::<K>(&mut steps, &t, Combine::Union, false, cx)?;
         }
     } else if resized {
         // Turned down: a plain ring over the whole face, on past an end the body ends at
         // and through what the shaft has on its end; at a shoulder or a neck it stops.
-        let r = ring_region(old + depth + margin, Some(top), cx)?;
+        let r = ring_region::<K>(old + depth + margin, Some(top), cx)?;
         let s = span_of(
             &seat.frame,
             -near.run_past(margin),
             seat.frame.room + far.run_past(margin),
         );
-        let t = tool(&r, &seat.frame.plane, s, cx)?;
-        steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+        let t = tool::<K>(&r, &seat.frame.plane, s, cx)?;
+        combine::<K>(&mut steps, &t, Combine::Subtract, false, cx)?;
     }
     let seam = p.shaft_seam;
     if resized {
@@ -585,8 +551,8 @@ fn cut_shaft(
             let Ok(section) = chamfer_section(&c, margin, true) else {
                 continue;
             };
-            let t = chamfer_tool(at, &section, seam, cx)?;
-            steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+            let t = chamfer_tool::<K>(at, &section, seam, cx)?;
+            combine::<K>(&mut steps, &t, Combine::Subtract, false, cx)?;
         }
     }
     // The spline's own chamfer on the ends of the teeth, cut on the round shaft before the
@@ -601,8 +567,8 @@ fn cut_shaft(
             };
             let section = chamfer_section(&c, margin, true)
                 .map_err(|r| fail(Stage::Params, SplineCause::Chamfer(r)))?;
-            let t = chamfer_tool(at, &section, seam, cx)?;
-            steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+            let t = chamfer_tool::<K>(at, &section, seam, cx)?;
+            combine::<K>(&mut steps, &t, Combine::Subtract, false, cx)?;
         }
     }
     // The spaces: from past the free end (from the face at a shoulder) for the length, out
@@ -617,108 +583,96 @@ fn cut_shaft(
     } else {
         length
     };
-    let segs = loop_of(&p.shaft, cx)?;
-    let r = region(vec![circle(top.max(old) + depth + margin)], vec![segs], cx)?;
-    let t = tool(
+    let segs = loop_of::<K>(&p.shaft, cx)?;
+    let r = region::<K>(vec![circle(top.max(old) + depth + margin)], vec![segs], cx)?;
+    let t = tool::<K>(
         &r,
         &seat.frame.plane,
         span_of(&seat.frame, before, stop),
         cx,
     )?;
-    steps.boolean(&t, BooleanOp::Subtract, true, cx)?;
-    steps.exit(body, cx)
+    combine::<K>(&mut steps, &t, Combine::Subtract, true, cx)?;
+    finish::<K>(steps, body, cx)
 }
 
 /// Moves the faces of the round face of `radius` on `seat` out by `by` on the current part
 /// (the pin's `move_round_face`, the kernel's face offset): every face next to it carried on
 /// or cut back on its own surface. `read` is the part the faces are found on.
-fn move_face(
-    steps: &mut Steps,
-    read: &Brep,
+fn move_face<K: Kernel>(
+    steps: &mut K::Edit,
+    read: &K::Body,
     seat: &SeatFrame,
     radius: f64,
     by: f64,
-    cx: &mut Cx<'_>,
-) -> Result<(), Error> {
-    let faces = Reading::new(read, seat, cx).map_or_else(Vec::new, |r| r.band_faces(radius));
+    cx: &mut K::Cx<'_>,
+) -> Result<(), Error<K>> {
+    let faces = Reading::<K>::new(read, seat, cx).map_or_else(Vec::new, |r| r.band_faces(radius));
     if faces.is_empty() {
         return Err(fail(Stage::Make, SplineCause::NoBand));
     }
-    let asks: Vec<_> = faces.iter().map(|f| (*f, Length::from_mm(by))).collect();
-    let done = offset_faces(&steps.body, &asks, Join::Extend, cx)
-        .map_err(|e| fail(Stage::Make, SplineCause::Resize(e)))?;
-    steps.push(done);
-    Ok(())
+    K::edit_offset(steps, &faces, by, cx).map_err(|e| fail(Stage::Make, SplineCause::Resize(e)))
 }
 
 /// Grows a shaft's round face by `by` on its own stretch of the part (the pin's
 /// `grow_stretch`): the stretch is taken out with a round block reaching `before` past the
 /// free end and `after` past the far end, its face moved, and joined on to what lies past.
-fn grow_stretch(
-    steps: &mut Steps,
+fn grow_stretch<K: Kernel>(
+    steps: &mut K::Edit,
     seat: &Seat,
     by: f64,
     [before, after]: [f64; 2],
-    cx: &mut Cx<'_>,
-) -> Result<(), Error> {
+    cx: &mut K::Cx<'_>,
+) -> Result<(), Error<K>> {
     let radius = seat.face.radius();
-    let input = steps.body.clone();
-    let extent = Reading::new(&input, &seat.frame, cx)
+    let input = K::edit_body(steps).clone();
+    let extent = Reading::<K>::new(&input, &seat.frame, cx)
         .map(|r| *r.extent())
         .ok_or_else(|| fail(Stage::Params, SplineCause::NoBand))?;
     let block = scx_bodyq::grow_block(&seat.frame, radius, &extent, by, before, after)
         .map_err(|_| fail(Stage::Params, SplineCause::NoBand))?;
-    let slab = ring_region(block.radius, None, cx)?;
-    let t = tool(&slab, &block.plane, [block.from, block.to], cx)?;
+    let slab = ring_region::<K>(block.radius, None, cx)?;
+    let t = tool::<K>(&slab, &block.plane, [block.from, block.to], cx)?;
     // The stretch alone, its face moved.
-    let mut part = Steps::new(&input, cx.scratch.owed_mark());
-    part.boolean(&t, BooleanOp::Intersect, true, cx)?;
-    let stretch = part.body.clone();
-    move_face(&mut part, &stretch, &seat.frame, radius, by, cx)?;
-    // What lies past the stretch, joined on again.
-    let rest = boolean(&input, &t, BooleanOp::Subtract, cx)
-        .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))?;
-    let joined = boolean(&rest.body, &part.body, BooleanOp::Union, cx)
-        .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))?;
-    // The step, as one edit of the input: what is past, then joined; the stretch's own
-    // history is that of the tool's operand.
-    let changes = rest.changes.then(joined.changes, &joined.body, |o| o);
-    let report = part.report.then(rest.report).then(joined.report);
-    steps.push(Done::<NoItems>::new(joined.body, changes, report));
-    Ok(())
+    let mut part = K::edit(&input, cx);
+    combine::<K>(&mut part, &t, Combine::Intersect, true, cx)?;
+    let stretch = K::edit_body(&part).clone();
+    move_face::<K>(&mut part, &stretch, &seat.frame, radius, by, cx)?;
+    // What lies past the stretch, joined on again, as one edit of the input.
+    K::rejoin(steps, &input, &t, part, cx)
+        .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))
 }
 
 /// The hub's opening cut into a bore (the pin's `cut_bore`): a bore wider than the tips of
 /// the hub's teeth filled in to them first, then one plug whose outline is the opening, cut
 /// from the bore's free end for the length.
-fn cut_bore(
-    body: &Brep,
+fn cut_bore<K: Kernel>(
+    body: &K::Body,
     n: &SplineNumbers,
     p: &SplinePlan,
     seat: &Seat,
-    cx: &mut Cx<'_>,
-) -> Result<Featured<NoItems>, Error> {
-    let mark = cx.scratch.owed_mark();
+    cx: &mut K::Cx<'_>,
+) -> Result<K::Featured, Error<K>> {
+    // The edit starts here: the notes of the ends read, too, are the result's (row PF3476).
+    let mut steps = K::edit(body, cx);
     let (minor, major) = (
         p.made.hub_minor_diameter / 2.0,
         p.made.hub_major_diameter / 2.0,
     );
     let length = n.length;
-    check_room(seat, length)?;
+    check_room::<K>(seat, length)?;
     let radius = seat.face.radius();
     let tol = same_size(radius);
     let margin = tool_margin(major - minor);
     let resized = (radius - minor).abs() > tol;
     let teeth_end = length >= seat.frame.room - tol;
-    let ends = read_ends(body, &seat.frame, radius, true, major, teeth_end, cx);
+    let ends = read_ends::<K>(body, &seat.frame, radius, true, major, teeth_end, cx);
     let (near, far) = (ends.near, ends.far);
     let fs = ends.far_seat;
-    let mut steps = Steps::new(body, mark);
     let seam = p.hub_seam;
     // The spline's numbers win (row PF3251): a bore wider than the tips of the hub's teeth is
     // first filled in to them.
     if radius > minor + tol {
-        fill_bore(
+        fill_bore::<K>(
             &mut steps,
             body,
             seat,
@@ -745,8 +699,8 @@ fn cut_bore(
             let Ok(section) = chamfer_section(&c, margin, false) else {
                 continue;
             };
-            let t = chamfer_tool(at, &section, seam, cx)?;
-            steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+            let t = chamfer_tool::<K>(at, &section, seam, cx)?;
+            combine::<K>(&mut steps, &t, Combine::Subtract, false, cx)?;
         }
     }
     if let Some(size) = p.entry_chamfer {
@@ -759,13 +713,15 @@ fn cut_bore(
             };
             // At a step into a counterbore, a chamfer wider than the ledge would cut in
             // under the wall.
-            if c.flush.is_some() && !beside_clear(&steps.body, at, minor, minor + size.radial, cx) {
+            if c.flush.is_some()
+                && !beside_clear::<K>(K::edit_body(&steps), at, minor, minor + size.radial, cx)
+            {
                 continue;
             }
             let section = chamfer_section(&c, margin, false)
                 .map_err(|r| fail(Stage::Params, SplineCause::Chamfer(r)))?;
-            let t = chamfer_tool(at, &section, seam, cx)?;
-            steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+            let t = chamfer_tool::<K>(at, &section, seam, cx)?;
+            combine::<K>(&mut steps, &t, Combine::Subtract, false, cx)?;
         }
     }
     // The plug: from past the free end (from the face at the bottom of a blind bore) for the
@@ -780,16 +736,16 @@ fn cut_bore(
     } else {
         length
     };
-    let segs = loop_of(&p.hub, cx)?;
-    let r = region(segs, Vec::new(), cx)?;
-    let t = tool(
+    let segs = loop_of::<K>(&p.hub, cx)?;
+    let r = region::<K>(segs, Vec::new(), cx)?;
+    let t = tool::<K>(
         &r,
         &seat.frame.plane,
         span_of(&seat.frame, before, stop),
         cx,
     )?;
-    steps.boolean(&t, BooleanOp::Subtract, true, cx)?;
-    steps.exit(body, cx)
+    combine::<K>(&mut steps, &t, Combine::Subtract, true, cx)?;
+    finish::<K>(steps, body, cx)
 }
 
 /// Fills a bore of radius `old` in to `minor`, the tips of the hub's teeth, over the teeth's
@@ -799,31 +755,31 @@ fn cut_bore(
 /// stays open, and where the teeth stop short of its far end it is cut back to its own size
 /// from there on. A plain chamfer at an entry is filled square to the body's end (a moved
 /// face took it along its own cone, further in), to be cut again at the new size.
-fn fill_bore(
-    steps: &mut Steps,
-    body: &Brep,
+fn fill_bore<K: Kernel>(
+    steps: &mut K::Edit,
+    body: &K::Body,
     seat: &Seat,
     [old, minor, major]: [f64; 3],
     [length, margin]: [f64; 2],
     ends: &Ends,
-    cx: &mut Cx<'_>,
-) -> Result<(), Error> {
+    cx: &mut K::Cx<'_>,
+) -> Result<(), Error<K>> {
     let frame = &seat.frame;
     let tol = same_size(old);
     let teeth_end = length >= frame.room - tol;
-    let moved = !Reading::new(body, frame, cx).is_some_and(|r| r.whole_band(old));
+    let moved = !Reading::<K>::new(body, frame, cx).is_some_and(|r| r.whole_band(old));
     // What lies past the bore's far end says how far the cut back may run.
     let rest = (moved && !teeth_end).then(|| {
-        Reading::new(body, &ends.far_seat, cx)
+        Reading::<K>::new(body, &ends.far_seat, cx)
             .map_or_else(|| End::shut(old), |r| r.past_end(old, true, major, cx))
     });
     if moved {
-        let base = steps.body.clone();
-        move_face(steps, &base, frame, old, old - minor, cx)?;
+        let base = K::edit_body(steps).clone();
+        move_face::<K>(steps, &base, frame, old, old - minor, cx)?;
     } else {
-        let sleeve = ring_region(old + margin, Some(minor), cx)?;
-        let t = tool(&sleeve, &frame.plane, span_of(frame, 0.0, length), cx)?;
-        steps.boolean(&t, BooleanOp::Union, false, cx)?;
+        let sleeve = ring_region::<K>(old + margin, Some(minor), cx)?;
+        let t = tool::<K>(&sleeve, &frame.plane, span_of(frame, 0.0, length), cx)?;
+        combine::<K>(steps, &t, Combine::Union, false, cx)?;
     }
     for (e, at) in [(&ends.near, frame), (&ends.far, &ends.far_seat)] {
         if !(e.end > 0.0 && e.cone) {
@@ -834,30 +790,36 @@ fn fill_bore(
         } else {
             0.0
         };
-        let ring = ring_region(e.rim + margin, Some(minor), cx)?;
-        let t = tool(&ring, &at.plane, span_of(at, -e.end, carried), cx)?;
-        steps.boolean(&t, BooleanOp::Union, false, cx)?;
+        let ring = ring_region::<K>(e.rim + margin, Some(minor), cx)?;
+        let t = tool::<K>(&ring, &at.plane, span_of(at, -e.end, carried), cx)?;
+        combine::<K>(steps, &t, Combine::Union, false, cx)?;
     }
     if let Some(e) = rest {
         // Past the teeth the bore keeps its own size: a round plug of its own radius cut out
         // again from the end of the teeth to its far end, a little past it where it opens.
         let past = if e.open { margin } else { 0.0 };
-        let plug = ring_region(old, None, cx)?;
-        let t = tool(
+        let plug = ring_region::<K>(old, None, cx)?;
+        let t = tool::<K>(
             &plug,
             &frame.plane,
             span_of(frame, length, frame.room + past),
             cx,
         )?;
-        steps.boolean(&t, BooleanOp::Subtract, false, cx)?;
+        combine::<K>(steps, &t, Combine::Subtract, false, cx)?;
     }
     Ok(())
 }
 
 /// Whether the part leaves the stretch just past the seat's end empty within `within` of
 /// the axis; false where it cannot be read (the pin's `beside_clear`).
-fn beside_clear(body: &Brep, seat: &SeatFrame, radius: f64, within: f64, cx: &mut Cx<'_>) -> bool {
-    let Some(r) = Reading::new(body, seat, cx) else {
+fn beside_clear<K: Kernel>(
+    body: &K::Body,
+    seat: &SeatFrame,
+    radius: f64,
+    within: f64,
+    cx: &mut K::Cx<'_>,
+) -> bool {
+    let Some(r) = Reading::<K>::new(body, seat, cx) else {
         return false;
     };
     r.beside_clear(radius, within, cx)
@@ -866,11 +828,11 @@ fn beside_clear(body: &Brep, seat: &SeatFrame, radius: f64, within: f64, cx: &mu
 /// The new parts a spline makes.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SplineBody {
+pub struct SplineBody<K: Kernel> {
     /// The splined shaft, where the numbers make one.
-    pub shaft: Option<Featured<NoItems>>,
+    pub shaft: Option<K::Featured>,
     /// The hub, where the numbers make one.
-    pub hub: Option<Featured<NoItems>>,
+    pub hub: Option<K::Featured>,
 }
 
 /// The new shaft and/or hub the numbers make, from `z = 0` to the length along `z`, at the
@@ -881,32 +843,29 @@ pub struct SplineBody {
 ///
 /// As [`shaft_spline`]; [`SplineCause::NoPart`] for `make` naming a hub whose diameter the
 /// plan does not give back.
-pub fn spline_body(spline: &Spline, cx: &mut Cx<'_>) -> Result<SplineBody, Error> {
+pub fn spline_body<K: Kernel>(
+    spline: &Spline,
+    cx: &mut K::Cx<'_>,
+) -> Result<SplineBody<K>, SplineError<K>> {
     let n = spline.numbers;
-    check_built(&n)?;
-    let p = planned(&n, cx)?;
+    check_built::<K>(&n)?;
+    let p = planned::<K>(&n, cx)?;
     let plane = Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .ok_or_else(|| fail(Stage::Params, SplineCause::Frame))?;
-    let within = cx.doc.resolution().approx().mm();
+    let within = K::resolution(cx).approx().mm();
     // The one toothed-solid builder (`toothed::solid`), shared with `gear`.
     let part =
-        |outline: &Outline, fill: Fill, cx: &mut Cx<'_>| -> Result<Featured<NoItems>, Error> {
-            let (body, _, _, work) =
-                solid(outline, fill, &plane, [n.length, within], cx).map_err(|e| match e {
+        |outline: &Outline, fill: Fill, cx: &mut K::Cx<'_>| -> Result<K::Featured, Error<K>> {
+            let (body, _, _, work) = solid::<K>(outline, fill, &plane, [n.length, within], cx)
+                .map_err(|e| match e {
                     SolidError::View(e) => fail(Stage::Make, SplineCause::Outline(e)),
                     SolidError::Make(e) => fail(Stage::Make, SplineCause::Make(e)),
                 })?;
-            let changes = Changes::made(&body);
-            exit(
-                Feature::ShaftSpline,
-                Done::new(body, changes, Report::empty(work)),
-                cx,
-                Contacts::Refused,
-            )
+            exit(Feature::ShaftSpline, K::prove_made(body, work, cx))
         };
     let shaft = if matches!(n.make, SplineMake::Shaft | SplineMake::Both { .. }) {
         Some(part(&p.shaft, Fill::Within { bore: None }, cx)?)

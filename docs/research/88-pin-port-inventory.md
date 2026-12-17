@@ -136868,6 +136868,32 @@ The PR made `tangent::smooth_joints` leave a joint alone where a connector cut o
   walls only as analytic cylinders (the pin's `holes::cylinder_of` also reads NURBS); the prism's faces carry the
   Boolean's operand lineage, not the old walls' (as the pin's). forgone: none built. splits: none added.
 
+## PF4329 as built (2026-12-17, area-strip-band-1): band sectors beside a coaxial sphere (pin #32485)
+- What: the pin's #32485 sphere arm of `eliminated_strip::closed_section` (`MeridianCurve`, `meridian_curve`,
+  `rail_meridian_point`, `closed_curved_section` with `line_circle_branch`, `circle_circle_meet`, `line_line_meet`,
+  `wedge_contains`) and `local_operation::band_axis`'s plane+sphere and sphere+sphere arms, ported into
+  `scx_offset::strip` (`strip/curved.rs`). The sectors of a band (PF4092's `rails` -> `closed_section`) are now decided
+  beside a sphere too: a ball pocket breaking through a side, its rim chamfered 0.5, shelled 1 open at the bottom, was
+  refused on main (`TopologyChanges`) and builds as the pin does (14 faces, Full clean, volume = the Boolean of the
+  plate's inset less the ball grown by 1 = the pin's 4600.649515328 and 4584.115806264 at x = 16 and 17).
+- Whole bands (the pin's `band`, `eliminate_closed_bands`, #29963/#30700 and #32485's
+  `issue_32442_shell_chamfered_ball_pocket_across_positions`): scx main already builds every pin case (the 22-position
+  grid, the 3 other radii, the 2 closed shells, the 0.9 control; volume to the pin test's 1e-5, faces, Full clean),
+  by its own shell join, before and after this slice; no second route added (ledger `band`: replaced).
+- Route evaluation: the sector site had no scx route beside a sphere (main refused), so the pin's logic is the only one.
+- Cost (instructions:u, one P-core, op only = run minus the run without the shell): (16, 0) t = 1: pin 10.22G
+  (release probe), scx 23.7M (dev test build, debug assertions on); main refused.
+- Not ported: `certified_meridian_plane` (and `band_axis`'s surface-of-revolution arm that only serves it): scx's chamfer
+  of a coaxial rim and revolve of a line give analytic cones, read by `meridian_plane`; a B-spline or procedural band
+  (an imported cone) is left for a follow-up row.
+- tests: pin `closed_curved_section_eliminates_ball_pocket_rim_chamfer_past_collapse`,
+  `closed_curved_section_handles_convex_ball_cap_and_rejects_invalid_cases`,
+  `closed_curved_section_handles_two_coaxial_spheres` ported (strip::curved::tests);
+  `issue_32442_shell_chamfered_ball_pocket_across_positions` ported (tests/ball_pocket_band.rs, two tests: the grid and
+  the 0.9 control); new `a_shell_past_a_rim_chamfer_sector_beside_a_ball_drops_it` (the sector case, Boolean volume and
+  the pin's recorded volume).
+- sampled: none. retries: none. slow-downs: `closed_section` reads two more surfaces' kinds for the axis (no geometry
+  beyond the sphere's centre); not measured separately. pin-shape: none. forgone: none. splits: none.
 ## KS-40 coincident Form walls (area-coincident-wall-1, 12-17): covered
 
 SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the cut branch of `replace_matched_face` when `replacement_contacts` finds skin faces on base walls) is app-adapter code, not solidcore: it rebuilds each contact skin face on its wall's plane, differences the wall sheet by it in 2D (SMLib `boolean2d`), drops the contact faces and sews. It exists to keep SMLib's 3D intersector off walls that coincide over whole regions. scx needs no new entry point: the skin and the opening's face sew into the cutter (`scx-stitch`, which the SolidCraft adapter already reaches), and `scx_boolean::boolean(base, cutter, Subtract)` decides the coincident regions itself, plane-plane and spline-in-plane alike. `scx_forms::surface_replace::replacement_contacts` (whole, Forms slice 5) still qualifies the input. The wiring (cutter, subtract, history over `[base, skin]`) is the adapter's: coord/swap-time-solidcraft.md "KS-40".
@@ -136900,3 +136926,16 @@ SolidCraft `kernel-solidcore/src/surface_replace/coincident.rs` (153 lines, the 
   it inside a ball); the pipe sheets outermost between the cylinder crease and the edge, covered past the crease,
   ending on the edge and on the sphere. Two frames (three_square's and a turned one), r = 1, 2, 2.5, 3.
 - sampled: none (no op reads it yet). retries: none. slow-downs: none (not called by any op). splits: none.
+## PF5247 as built (12-17, area-tip-rail-2)
+
+- **Case.** SolidCraft's `dual_ellipses` M2 at r 9.99 (the turned lobe; also the crossed ellipses): the round's rail on the floor at an ellipse's tip is the wall's inner parallel curve at 9.99, of true radius 0.01 there. Under Sample it bent between its knots to a radius of 3.7e-4 and the Full check found `TrimShape Sharp` and `CurveShape Radius` (the check is right about the rail as built).
+- **Cause** (area-tip-rail-1). The rail is the general Hermite net's row on a centre-curve spine. Its knots' positions were right; their `t`-derivatives, taken by `net::sampled_knot`'s central difference over `1e-5 max(|t|, 1)`, spanned the rail's turn at the tip and read about half of it. A smaller step (tip-rail-1, not merged) carried the one-step Newton error over a smaller divisor and broke two other tests.
+- **Pin route ported.** The pin's net reads every span end's derivative from the station's own solve, its Taylor series (`StationSystem::solve_after`, and `solve_before` for the side before a knot), in every mode; it never differences. `net::knot` now does the same in every mode: Prove about the box Krawczyk's test proves (as before), Sample and Defer about Newton's point (`series_side` with `proved = false`, `point_over`), at every knot, and at a spine knot on both sides whether or not a foot stands on a knot line. This removes PF4559's Sample gate (series only where a foot is on a line), which the 12-16 coordinator ruling accepted as a deviation because of `cov-fillet-exact-cylinders-touching-at-a-point-r1#3`; CI is the census for that case.
+- **Where the series is not reached** (a Gⁿ layout over a NURBS support, or a system not finite at the point), the knot keeps `sampled_knot` as on main. That fallback is main's own (Prove and Sample); it now sits behind the series in Sample everywhere, as it did in Prove.
+- **Results** (Sample unless stated, debug-assertions build). Turned lobe: main 2 findings + 1 undecided, now Full clean with nothing undecided; e11's least radius 4.05e-3 in-span (3.7e-4 between knots) -> 1.04e-2 (truth 0.01, pin 1.04e-2), the knots on the true curve (picture coord PF5247 turned-lobe-tip-rail-series); e11 697 -> 255 spans, e13 457 -> 253; volume 106434.47955 both (pin 106435.21685, docs/12 entry unchanged). Crossed ellipses joined and apart: Full clean, nothing undecided, in Sample and Prove (least 9.96e-3 Sample, 1.0e-2 Prove). One ellipse unchanged (46415.7595, clean).
+- **Cost** (instructions:u, op = probe with the blend minus without, best of 3, one core): turned lobe Sample 19.74G -> 7.33G; crossed joined Sample 64.99G -> 17.27G; crossed joined Prove 442.4G -> 424.9G. The pin's op on these designs not measured (the pin runs them only through SolidCraft; no difftest case).
+- **Tests.** `scx-blend dual_ellipse_mitre`: `turned_lobe_round_at_9_99_follows_its_tip_radius` (from tip-rail-1: Full clean, nothing undecided, the floor rail's least radius at both tips at least 0.9 of the closed form 0.01) and `crossed_ellipses_round_at_9_99` (now Full clean in both modes, joined and apart, and the same radius test at all four tips).
+- sampled: no new site (the Sample arm of `net::knot` reads the series Newton's point gives, the existing sampled net site). retries: none new; the `sampled_knot` fallback where the series is not reached is main's. slow-downs: none measured (the op is cheaper).
+- **The point series is read at the root of its own system** (`station::point_root_on`, Newton settled at its residual on the patches the series reads). A station from `feet_from` is a root of the system read through the supports' own evaluation; past a support's domain (a foot 4e-4 past the last knot of a closed loft's sections, at the seam of a round on a bent tube's end circle) the patch's continued piece differs, the two roots stood 3.6e-7 apart in `u`, and the series read at the first was off by 2e-4 of its size (spans halved to the floor, `Rib` refused: `sc_loft_rounds`, difftest 1213-round-end-circle-of-bent-tube#3). The proved series, read at Krawczyk's root, matched the differences there.
+- **A chamfer held from the edge** (`Size::Chords`, PF5145) keeps the differenced sampled knot (main's, with PF4559's series where a foot is on a knot line at a spine knot): the system's series holds the held distances at the feet, so its `t`-derivative leaves out how they move, 2.4e-3 of the knot's derivative on `hell_rim_chamfer` F20 (differences converge to 1e-9 over steps 1e-4..1e-7; the proved series reads the same wrong value, so Prove's net knots there carry it too). A choice from the system's form made up front; the series that carries the held distances' change is a follow-up row (asked for).
+- Before/after cost and probe figures above are from the first commit (before the root polish and the chamfer gate); neither touches the dual-ellipse rounds' path except the polish, a Newton step or two per knot.

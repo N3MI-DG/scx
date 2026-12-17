@@ -5105,7 +5105,7 @@ fn run<R: Reach>(
                 reading.faces,
                 at.offsets,
                 tracer.scale,
-                tracer.sampled(),
+                tracer.bounds_cylinder_pair(),
                 budget,
                 stop,
             ) {
@@ -8346,6 +8346,16 @@ impl<'a> Tracer<'a> {
         self.sampled.is_some()
     }
 
+    /// Whether a seam ball may bound two cylinders' meeting ([`seam_ball::ends`], row
+    /// PF5143): only on the trace the caller samples (row PF5355), the decision site
+    /// `SampledTrace`'s sampled arm under `Proofs::Sample` (`Owed::SampledTrace`), whose
+    /// sampled march from that ball the pin's is. A run sampled for its own reason (a seam
+    /// unrolled, a round's net, the contraction), which Prove takes too, keeps the edge's
+    /// plane there, as a certified one does.
+    fn bounds_cylinder_pair(&self) -> bool {
+        self.sampled == Some(Owed::SampledTrace)
+    }
+
     /// Whether the march solves its knots by Newton alone ([`Blend::rail_knot_sampled_from`],
     /// row PF3872): only the trace the caller samples (`Owed::SampledTrace`, made by the
     /// decision site's sampled arm under `Proofs::Sample`). The pin's other sampled traces
@@ -10007,7 +10017,8 @@ impl<'a> Tracer<'a> {
         // ridge (the near piece's foot on the line before the far piece's, row PF5308) the
         // contact passes from one piece to the other at one station. The pin raises a Defect
         // in a valley (its bracket misses); scx joins only where the join is within the
-        // tolerance traced to ([`valley_gap`], PF1718), else the pin's Defect, typed.
+        // tolerance traced to ([`joins_within`]: the envelope by [`valley_gap`], PF1718, and
+        // each rail's step across the join, PF5347), else the pin's Defect, typed.
         let (a, b) = (joint.near_knot.near(), joint.far_knot.near());
         if a != b {
             let (s, [fa, fb]) = (line.support, [a.feet, b.feet]);
@@ -10018,8 +10029,13 @@ impl<'a> Tracer<'a> {
                     t: [joint.t, joint.t],
                 }));
             };
-            let gap = valley_gap([a.centre, b.centre], [*pa, *pb], [*qa, *qb], a.offsets[0]);
-            if !(gap <= self.tol) {
+            if !joins_within(
+                [a.centre, b.centre],
+                [*pa, *pb],
+                [*qa, *qb],
+                a.offsets[0],
+                self.tol,
+            ) {
                 return Err(rail(RailError::KnotLine {
                     t: [joint.t, joint.t],
                 }));
@@ -11115,6 +11131,34 @@ fn same_turn(
     )
 }
 
+/// Rows PF1718 and PF5347: whether a sampled trace joins the near piece's ball to the far
+/// piece's at a support's knot line, their centres `centres`, their feet `line_feet` on the
+/// line's support and `other_feet` on the other: the envelope between them within `tol`
+/// ([`valley_gap`]) and each rail's step across the join within `tol` too.
+///
+/// The envelope's bound alone admits a step of the line's foot up to `sqrt(8 r tol)` (0.0156
+/// mm for F21's 6.1 ball at 5e-6): the true contact jumps across a valley there, and the
+/// strip between the two arcs lies within the chord's sag. But the rail is the face's edge,
+/// and one edge curve carries that step as a corner: forward, a radius of curvature of
+/// nothing (the pin's edge curve test 14 and trim test 13); backward, a cusp, its net
+/// doubling back (surface test 5). F21 on ruling D59's F20 (row PF5347) joins at 14 of its
+/// 192 joints with steps of 5.1e-6 to 2.35e-5 against 5e-6, envelopes 5e-12 to 1.3e-10:
+/// Full read 15 findings and 2 undecided on its Sample body, each at one of those joints.
+/// Where a step passes the tolerance the join is refused, the pin's Defect: the valley
+/// station whose contact splits the edge there (row PF5338) is not built.
+fn joins_within(
+    centres: [Point3; 2],
+    line_feet: [Point3; 2],
+    other_feet: [Point3; 2],
+    radius: f64,
+    tol: f64,
+) -> bool {
+    let step = |f: [Point3; 2]| f[0].distance(f[1]);
+    valley_gap(centres, line_feet, other_feet, radius) <= tol
+        && step(line_feet) <= tol
+        && step(other_feet) <= tol
+}
+
 /// How far a sampled trace joined at one station in a valley ([`Tracer::joint_sampled`],
 /// PF1718) may stand from the rolling ball's true envelope: the larger of the two stations'
 /// centres' distance, their feet's on the other support, and the sag `jump^2 / (8 r)` of
@@ -11247,6 +11291,39 @@ mod tests {
                 );
                 assert_eq!(gap <= tol, joins, "{theta} {f}: {gap}");
             }
+        }
+    }
+
+    /// Row `PF5347`: in [`a_valley_join_stands_from_the_true_ball_by_at_most_its_gap`]'s
+    /// valley (the ball under `z = 0`, the wall kinked into a valley by `theta` at `x = 0`), a
+    /// station a quarter of the way into `(-r sin theta, 0)` joins the near ball to the far
+    /// one with the line's foot stepping `r sin theta` along `x` (the far foot is the far
+    /// centre plus `r` along the far piece's normal). For F21's 6.1 ball and a turn of 1e-5
+    /// the envelope's bound is 7.6e-11, well within the 5e-6 traced to, but the rail steps
+    /// 6.1e-5: one edge curve would carry that step as a corner, so the join is refused. A
+    /// turn of 4e-7 steps 2.4e-6 and joins.
+    #[test]
+    fn a_valley_join_whose_rail_steps_past_the_tolerance_is_refused() {
+        let r = 6.1;
+        let tol = 5.0e-6;
+        for (theta, joins) in [(4.0e-7_f64, true), (1.0e-5_f64, false)] {
+            let (sn, cs) = fmath::sin_cos(theta);
+            let nf = Vec3::new(sn, cs, 0.0);
+            let t0 = -0.25 * r * sn;
+            let (cn, cf) = (
+                Point3::new(t0, -r, -r),
+                Point3::new(t0, (-r - t0 * sn) / cs, -r),
+            );
+            let line = [Point3::new(t0, 0.0, -r), cf + nf * r];
+            let other = [Point3::new(t0, -r, 0.0), Point3::new(t0, cf.y, 0.0)];
+            let step = line[0].distance(line[1]);
+            assert!((step - r * sn).abs() <= 1e-3 * r * sn, "{theta}: {step}");
+            assert!(valley_gap([cn, cf], line, other, r) <= tol, "{theta}");
+            assert_eq!(
+                joins_within([cn, cf], line, other, r, tol),
+                joins,
+                "{theta}: {step}"
+            );
         }
     }
 
@@ -11934,6 +12011,32 @@ mod tests {
             exit_past_end: None,
             proofs: Proofs::Prove,
         }
+    }
+
+    /// Row PF5355: a seam ball bounds two cylinders' meeting (row PF5143) only on the trace the
+    /// caller samples (`Owed::SampledTrace`). A Prove run sampled for its own reason (its rail
+    /// across a face's seam, on a round's net, held by the contraction) keeps the edge's plane
+    /// as a certified one does (its march from a seam ball would stall on the round's still
+    /// tail, PF5143's `InnerPoles`).
+    #[test]
+    fn only_a_trace_the_caller_samples_bounds_a_cylinder_pair() {
+        let (blend, _) = cornered(true);
+        let (body, face) = floor(&[[0.0, 0.0], [10.0, 0.0], [10.0, 2.0], [0.0, 2.0]]);
+        let internal = [
+            Owed::TraceAtSeam,
+            Owed::TraceOnRound,
+            Owed::TraceContraction,
+        ];
+        let mut t = bare(&body, face, blend);
+        assert_eq!(t.proofs, Proofs::Prove);
+        assert!(!t.bounds_cylinder_pair(), "certified");
+        for owed in internal {
+            t.sampled = Some(owed);
+            assert!(!t.bounds_cylinder_pair(), "{owed:?}");
+        }
+        // the mark only the decision site's sampled arm under `Proofs::Sample` makes
+        t.sampled = Some(Owed::SampledTrace);
+        assert!(t.bounds_cylinder_pair());
     }
 
     /// A ball of 0.1 in the corner of the floor and a wall, its foot on the floor the first
