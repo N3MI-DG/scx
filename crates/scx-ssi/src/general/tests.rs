@@ -874,6 +874,7 @@ mod shared;
 mod shoulder_off;
 mod slot_corner;
 mod tangent;
+mod through_share;
 mod tube_top;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.

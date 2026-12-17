@@ -156,7 +156,7 @@ fn a_torus_corner_s_centre_is_the_closed_form() {
     ];
     for r in [0.05, 0.09, 0.095] {
         let off = faces.map(|f| f.offset(-r));
-        let c = super::proved(&off).unwrap();
+        let c = super::proved(&off).unwrap().0;
         let d = (sq(0.6 - r) - sq(s2 * (1.0 - r) - 1.0)).sqrt();
         let want = v(1.0 - r, 1.0 - r, 0.5 - d) - at;
         assert!((c - want).length() < 1e-12, "r {r}: {c:?} against {want:?}");

@@ -4542,6 +4542,7 @@ fn division_grid(rules: &Rules, surface: &Surface, lo: Point2, hi: Point2, s: &m
     if lu.is_empty() || lv.is_empty() {
         return;
     }
+    let mut near = Vec::new();
     for &(y, gv) in &lv {
         let cv = CLEAR * gv;
         for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
@@ -4550,8 +4551,11 @@ fn division_grid(rules: &Rules, surface: &Surface, lo: Point2, hi: Point2, s: &m
             }
             crossings(s, yy, c);
         }
+        near_row(s, y - cv, y + cv, &mut near);
         for &(x, gu) in &lu {
-            if s.cross.iter().all(|xs| inside(xs, x, CLEAR * gu)) {
+            if s.cross.iter().all(|xs| inside(xs, x, CLEAR * gu))
+                && clear_of(&s.uv, &near, Point2::new(x, y), (CLEAR * gu, cv))
+            {
                 let uv = Point2::new(x, y);
                 s.push(uv, surface.point(uv), None, false);
             }
@@ -4670,6 +4674,7 @@ fn place(
     s: &mut Points,
 ) {
     let span_u = phi1 - phi0;
+    let mut near = Vec::new();
     for (r, &(y, dy, dphi)) in rows.iter().enumerate() {
         let dphi = if rules.ask.is_set() {
             rules.narrowed(surface, y, phi0, phi1, dphi)
@@ -4689,6 +4694,7 @@ fn place(
             }
             crossings(s, yy, c);
         }
+        near_row(s, y - cv, y + cv, &mut near);
         let shift = if r % 2 == 0 { 0.5 } else { 0.0 };
         let mut j = 0.0;
         while j <= n {
@@ -4698,7 +4704,9 @@ fn place(
                 break;
             }
             let x = rules.u.parameter(phi);
-            if s.cross.iter().all(|xs| inside(xs, x, cu)) {
+            if s.cross.iter().all(|xs| inside(xs, x, cu))
+                && clear_of(&s.uv, &near, Point2::new(x, y), (cu, cv))
+            {
                 let uv = Point2::new(x, y);
                 s.push(uv, surface.point(uv), None, false);
             }
@@ -4728,6 +4736,61 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
         .0
         .iter()
         .any(|&[a, b]| a + clear <= x && x <= b - clear)
+}
+
+/// The boundary segments of `s` whose `v` extent meets `[y0, y1]`, into `near` (cleared
+/// first): those [`clear_of`] reads for a row of lattice points `y1 - y0` tall.
+pub(crate) fn near_row(s: &Points, y0: f64, y1: f64, near: &mut Vec<[u32; 2]>) {
+    near.clear();
+    for &[a, b] in &s.segments {
+        let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
+            continue;
+        };
+        if p.y.max(q.y) >= y0 && p.y.min(q.y) <= y1 {
+            near.push([a, b]);
+        }
+    }
+}
+
+/// Whether no boundary segment of `near` (ends in `uv`) comes inside the open box about `c`
+/// whose half sides are `half` (in `u`, `v`): a lattice point clear of the boundary by
+/// [`CLEAR`] of its steps each way. With [`inside`] at the point's line, which says the point
+/// is in the face, this is the clearance the lattices promise. The crossings at three lines
+/// alone miss a segment lying on the point's own line (none crosses it) or between the lines
+/// (PF5276: a cylinder wall's hole 3 tall under a row 8 apart, its top edge on the row, put the
+/// row's point on the hole's middle node, and the triangulation refused the face, two points at
+/// one place).
+pub(crate) fn clear_of(uv: &[Point2], near: &[[u32; 2]], c: Point2, half: (f64, f64)) -> bool {
+    near.iter()
+        .all(|&[a, b]| match (uv.get(a as usize), uv.get(b as usize)) {
+            (Some(p), Some(q)) => !meets_box(*p, *q, c, half),
+            _ => true,
+        })
+}
+
+/// Whether the segment `pq` has a point inside the open box about `c` with half sides `half`:
+/// the part of `t` in `[0, 1]` where each coordinate is within its half side, clipped one
+/// coordinate at a time, is not empty.
+fn meets_box(p: Point2, q: Point2, c: Point2, (hu, hv): (f64, f64)) -> bool {
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (a, d, m, h) in [(p.x, q.x - p.x, c.x, hu), (p.y, q.y - p.y, c.y, hv)] {
+        // `lo < d t < hi`: the box's open interval about `m`, measured from `a`.
+        let (lo, hi) = (m - h - a, m + h - a);
+        if d == 0.0 {
+            if !(lo < 0.0 && 0.0 < hi) {
+                return false;
+            }
+        } else {
+            let (u0, u1) = if d > 0.0 {
+                (lo / d, hi / d)
+            } else {
+                (hi / d, lo / d)
+            };
+            t0 = t0.max(u0);
+            t1 = t1.min(u1);
+        }
+    }
+    t0 < t1
 }
 
 /// `read()` kept in `slot` the first time and its copy after; read every time with no slot.

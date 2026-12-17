@@ -136698,6 +136698,26 @@ SolidCraft's dual_ellipses M2 turned lobe (PF5199's body, `turned_lobe` in scx-b
 - tests: scx-offset `slab_under_pole::a_mark_beside_a_domes_tip_has_its_slab`. sampled: none.
   retries: none. slow-downs: none measured (main refused both cases). forgone: none. splits: none added.
 
+## PF5326 as built (2026-12-17, area-valleys-1): a ball corner of four or more rounds between spheres
+- Case: four square spherical caps (the ball R 30 about (x, y, -20), x, y in {0, 20}, cut to the
+  20 x 20 x 20 box above z = 0 about (x, y)) unioned; the valley edges rounded r 1. Main refused at the
+  crossing vertex (Fill SpringLeaves): `Faces::of` took three edges only, so a vertex of four went to
+  the setback fill.
+- Port (the pin's `classify_ball` for n > 3 spheres, #33593): `quadric_ball::Faces::of` takes as many
+  faces as edges, each beside two, all distinct; past three, all spheres wider than the ball (four or
+  more planes stay BL29b's). The first three offsets' root is proved by Krawczyk's test (`proved`, now
+  returning the proved box) and every further sphere's offset must hold the whole box within the
+  approximation tolerance (`holds_root`, the pin's `sphere_offset_contains_root`); else the corner is
+  not this module's (a setback, as the pin). `classify` routes four or more such edges to it before
+  BL29b; `solve` ends every round on its arc of the one sphere.
+- Pin route: `spherical_offsets_meet`, `sphere_offset_contains_root` ported; `ball_root_half` and
+  `ball_root_box` replaced by the Krawczyk test's own root box (pin-shape: none; the pin proves on a
+  fixed box of 1e-12 of the faces' size, scx on the box its test contracts to).
+- Result: built; added volume within 1e-4 of the pin's 1.0460956863 (base 14173.0404858732, pin
+  19 faces, two corner-ball triangles; scx's corner is one four-sided sphere face, as BL29b's).
+- tests: scx-blend `sc_repin_c12_valleys::a_round_builds_at_the_crossing_of_spherical_valleys`
+  un-ignored. sampled: none (the meet is proved in intervals). retries: none. slow-downs: not
+  measured (main refused the case). forgone: none. splits: none added.
 ## PF5309 as built (12-17, area-zone-apart-1)
 
 - Question: the pin joins two features 0.5 to 2 zones apart (the step of `zone_apart`: tops joined, [12, 27, 18]; the
@@ -136732,3 +136752,26 @@ the end runs between the ledge and the wall, where the pin closes the ledge's lo
 unchanged. Test: scx-offset `offset_split_sides` (volumes, face counts, Full check).
 - sampled: none. retries: none. slow-downs: none known (whole-probe instructions:u, copies 0-3 incl. split and
   volume: scx 25.5M debug-optimized build, pin 2.07G release); not measured op-only (no difftest case).
+## PF5321 as built (2026-12-17, area-inset-round-1): a rounded inset of a hole near a corner
+- Case: the pin's #33798 (solidcraft#33641), `scx-offset sc_repin_c12_inset::a_rounded_inset_of_a_hole_near_a_corner_keeps_no_lump_past_the_corner`:
+  a block 40 x 30 x 20 less a blind hole r 5 about (6.5, 6.5) from z = 10 up, every face offset -2 with `Join::Round`.
+  Main refused `TopologyChanges { faces: [7, 10] }`; the pin builds one solid of 13822.772012536085 (probed at
+  8bab5bcad1), the closed form in the test to 1e-9. The sibling at (6.5, 15) built on main and is unchanged.
+- Pin route: `OffsetExecutive::do_solid_offset` merges its raw offset (`piecewise_merge`) and now keeps only the
+  regions that are cavity (`inset_cavities`, the extended inset's WR-667 selection shared with the rounded one), so the
+  lens the merge closed past the corner is no longer a second solid.
+- scx: the merge is not ported (PF1491, L); the inward shell already builds this body's cavity by the feature split
+  (PF1277 ruling 12-06: chosen where the join refuses `TopologyChanges`, also for `Join::Round`). That cavity,
+  `erode(A) \ dilate(B)`, is the eroded body itself, so `offset_faces` now takes it where every face of the body moves
+  in by one wall and the join refuses the change of topology (`features::inset_by_features`; `shell_by_features` is the
+  body less the same `cavity`). The split has no merge region to select, so nothing past the corner can survive.
+  Ledger: `inset_cavities` replaced by `scx_offset::features::inset_by_features`.
+- Cost (instructions:u, op only, one core; scx dev build opt 2 with debug assertions, pin release): (6.5, 6.5) main
+  refused at 0.296G, now builds at 0.626G, the pin 3.106G (0.20x). (6.5, 15) unchanged route: scx 6.08G dev against
+  the pin's 2.32G (2.6x in the dev build, a main slow-down, not this row's).
+- docs/12 `round-offset-corner-tube-short`: fixed at the pin 8bab5bcad1.
+- tests: the ignored test un-ignored (closed-form volume to 1e-9, one lump, Full check clean, Solid).
+  sampled: none. retries: the split is taken on the join's `TopologyChanges` refusal, as the shell's own split is
+  (the PF1277 placement); no Owed tag, as the shell's has none. slow-downs: none on cases that built (the new route runs
+  only after a refusal); the refused case now builds at 0.626G. pin-shape: none. forgone: the pin's merge with
+  `inset_cavities` (PF1491 holds it). splits: none added.

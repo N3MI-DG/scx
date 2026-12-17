@@ -980,6 +980,13 @@ pub fn classify(
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
             chord_corner(body, plan, asks, corner, opts)
         }
+        // four or more equal rounds between spheres whose offsets meet in one point, and no
+        // other edge (row `PF5326`): the pin's `classify_ball` ([`quadric_ball`])
+        CornerKind::Meet { bend: Some(_) }
+            if blended.len() >= 4 && quadric_ball::takes(body, plan, asks, corner) =>
+        {
+            closed(CornerEvent::Ball, 0)
+        }
         // four or more equal plane rounds and no other edge (row BL29b): one ball where the
         // planes `r` inside the faces meet in one point; four whose planes meet on one short
         // ridge instead, two balls and a round along it (row BL29c); else the corner splits
