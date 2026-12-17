@@ -1383,7 +1383,9 @@ fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
         let den = bz[0] + bz[1] + bz[2];
         let want = Point3::new((bz[0] + 0.5 * bz[1]) / den, -bz[0] / den, bz[2] / den);
         let got = s.point(Point2::new(0.0, t));
-        assert!(got.distance(want) < 1e-9, "t {t}: {got:?} {want:?}");
+        // the patch's side is a cubic approximation of the arc, as the pin's (row PF5127), within
+        // half the approximation tolerance (5e-6 mm at the default resolution) at each parameter
+        assert!(got.distance(want) <= 2.5e-6, "t {t}: {got:?} {want:?}");
         for (side, slot) in worst.iter_mut().enumerate() {
             let uv = match side {
                 0 => [t, 0.0],
@@ -1404,11 +1406,9 @@ fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
             }
         }
     }
-    // convex seam, concave seam, wall line (degrees): inside the seam check's 0.5 with the
-    // patch refined as the pin refines, one knot at a time (PF3868; refined by Bezier
-    // splits, from a larger net, they read under 0.1, 0.07 and 0.12)
-    assert!(
-        worst[0] < 0.245 && worst[1] < 0.163 && worst[2] < 0.295,
-        "{worst:?}"
-    );
+    // convex seam, concave seam, wall line (degrees): inside the seam check's 0.5, which the
+    // pin's patch refines to meet (WR-547); the fill of the sides' approximations (row
+    // PF5127) reads 0.246, 0.243 and 0.320 (the exact sides' homogeneous fill read 0.245,
+    // 0.163 and 0.295)
+    assert!(worst.iter().all(|&a| a < 0.5), "{worst:?}");
 }

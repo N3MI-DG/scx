@@ -38,6 +38,11 @@ use scx_testkit::bodies::made;
 /// The pin's volume of the rounded body (its probe on the same inputs).
 const PIN_VOLUME: f64 = 18_492.343_250_507;
 
+/// How far a corner patch's side may lie from the exact rational side it approximates: half
+/// the blend's approximation tolerance (the default resolution's `approx()`, `5e-6` mm), the
+/// pin's `approx_tol / 2` (row `PF5127`).
+const SIDE_FIT: f64 = 2.5e-6;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -100,13 +105,40 @@ fn pocket_floor_corners_are_refined_one_knot_at_a_time() {
         let Surface::Nurbs(n) = f.surface() else {
             continue;
         };
-        let (du, dv) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
-        let (rows, cols) = (n.points().nrows(), n.points().ncols());
-        // four pieces each way, then at most 63 new knots each way, each inserted once
-        assert!(
-            rows <= 4 * du + 1 + 63 && cols <= 4 * dv + 1 + 63,
-            "a {du} x {dv} corner with a {rows} x {cols} net"
-        );
+        // the fill's Bezier pieces each way (their breaks held the degree times: the sides'
+        // breaks, the side approximations' knots among them, row PF5127), then at most 63 new
+        // knots each way, each inserted once: one row per new knot, not one per degree
+        for (axis, count) in [
+            (ParamAxis::U, n.points().nrows()),
+            (ParamAxis::V, n.points().ncols()),
+        ] {
+            let d = n.degree(axis);
+            let k = n.knots(axis);
+            let (lo, hi) = (k[d], k[k.len() - 1 - d]);
+            let (mut breaks, mut new) = (0, 0);
+            let mut i = d + 1;
+            while k[i] < hi {
+                let m = k[i..].iter().take_while(|&&x| x == k[i]).count();
+                assert!(
+                    k[i] > lo && (m == d || m == 1),
+                    "a knot {} held {m} times",
+                    k[i]
+                );
+                if m == d {
+                    breaks += 1;
+                } else {
+                    new += 1;
+                }
+                i += m;
+            }
+            assert!(new <= 63, "{new} new knots");
+            assert_eq!(
+                count,
+                d * (breaks + 1) + 1 + new,
+                "a degree {d} side of {} pieces and {new} new knots",
+                breaks + 1
+            );
+        }
         corners += 1;
     }
     assert_eq!(corners, 8);
@@ -135,7 +167,9 @@ fn pocket_floor_corners_are_refined_one_knot_at_a_time() {
 /// control points were carried along the axis, which bows the rib up to 3e-3 mm off the pin's
 /// and turned the patch's normal 0.97 rad within `2^-8` of the side. The pin's own rib point
 /// at `t = 0.25` (its corner at `x = 27.4`, `y > 0`, from its probe on the same inputs)
-/// checks the closed form.
+/// checks the closed form. The patch's side is a cubic approximation of the rib, as the pin's
+/// (`approximate_rational_curve`; certified here, row `PF5127`): within [`SIDE_FIT`] of it at
+/// each parameter, so the rib's checks hold to that, not to rounding.
 #[test]
 fn pocket_floor_corner_ribs_are_the_line_on_the_wall_round() {
     let out = rounded();
@@ -173,19 +207,19 @@ fn pocket_floor_corner_ribs_are_the_line_on_the_wall_round() {
             let (along, across) = split(p);
             let r = scx_num::fmath::hypot(across - foot, p.z - 6.5);
             assert!(
-                (r - 0.5).abs() < 1e-9,
+                (r - 0.5).abs() <= SIDE_FIT,
                 "rib off the round by {} at t {t}",
                 r - 0.5
             );
             let want = split(a).0 + t * (split(b).0 - split(a).0);
             assert!(
-                (along - want).abs() < 1e-9,
+                (along - want).abs() <= SIDE_FIT,
                 "rib's axis coordinate {along} at t {t}, the line's {want}"
             );
         }
         if b.x > 0.0 && b.y > 0.0 && along_y {
             let d = at(0.25).distance(pin_quarter);
-            assert!(d < 1e-9, "the rib is {d} from the pin's at t 0.25");
+            assert!(d <= SIDE_FIT, "the rib is {d} from the pin's at t 0.25");
             met_pin = true;
         }
         corners += 1;
