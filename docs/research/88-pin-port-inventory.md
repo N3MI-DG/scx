@@ -135636,7 +135636,7 @@ Brett ruled D61 (12-17): option (a), fully smooth. Built on the design above (ar
 ## PF5192 as built (12-17, part 1 of 2)
 
 A line edge along a NURBS face's straight side, at the side's pole, left `Undecided`
-(`scx_surface::nurbs_hits`). Two causes, both fixed here; the third (below) is not.
+(`scx_surface::nurbs_hits`). Three causes, all fixed here.
 
 - A curve that ends at the side's corner: `rim::along_straight_side` bounded each stretch inside the
   interval enclosures of the side ends' feet, so the few roundings between that bound and the curve's
@@ -135649,17 +135649,27 @@ A line edge along a NURBS face's straight side, at the side's pole, left `Undeci
   `intersect_in` kept it as a second hit (a `Crossing` at `t` = 1 in a turned frame, beside the
   overlap from 1 + 3e-14). Built: a point hit within `tol` of a stretch's end is that stretch's touch
   (the same reading `dedup` gives two points).
-- Not fixed (PF5151's pinned pipe): a side shorter than about `4 tol` along a steep pole (the pipe of a
-  pinned ride, `|q1 - q0| <= floor`, its radius many times its length) with the line running on past the
-  pole is still `Undecided` in a turned frame: the floor boxes before the pole (`u` 0.13..0.19, `v`
-  0.94..0.97) are within `tol` of the line on a fan whose feet sit on the clip's corner, and neither
-  `foot_boxes` nor `at_pole` (the box misses the pole's side) proves them. Searching only up to
-  `2 tol` short of the pole decides it; a margin of `1.2 tol` does not. Such a side is below the
-  resolution: the pipe should close with `q1 = q0` rather than run along the crease line.
+- PF5151's pinned pipe (the blocker): its sections all leave the pole along the crease line, so the
+  line touches the sheet at the pole to second order, and the feet of its points just past the pole
+  sit where the sheet's other partial vanishes: no floor box there proves a foot, and `at_pole` takes
+  no box short of the pole's side (`Undecided`, frame-dependent). Built: `Search::tangent_at_pole`.
+  Over the box out to the side, `S - P = h S_v(u, v0) + h^2 Q` with `Q` in half the enclosure of
+  `S_vv` (Taylor's integral remainder), so a meeting has `q H^2 - e H <= d + tol` square to the line
+  (`q` the least `|Q_perp|`, `e` the most `|S_v,perp|`, `d` the line's gap to `P`) and its `t` within
+  `(H |a.S_v| + H^2 |a.Q| + |a.(C(r) - P)| + tol) / |C'|` of the nearest parameter `r`: a touch,
+  kept as a turning stretch at the pole (one `Tangent`). `H` is read again over the box within `H` of
+  the side while it narrows. At the floor the stretch is the box's part of it; above the floor a box is
+  taken only where the touch is of second order (`e H <= d + tol`), else it splits, and a box past
+  `H` or missing the stretch holds nothing. Certified, not sampled.
 - No pin function ported (the pin's pipe never meets this: it cuts on the end plane).
 - Tests: scx-surface `nurbs_hits::a_line_along_the_straight_side_of_a_patch_from_its_pole_overlaps_it`
   (a degree-3 quarter cone, pole on the line, world and two turned frames; the line over exactly the
   side, and from before the pole: one overlap each). On main the side-only case is `Undecided` in all
   three frames and the other two give a `Crossing` beside the overlap in both turned frames.
+  `nurbs_hits::a_line_along_the_tangent_at_a_pole_of_every_section_touches_it_once` (a rational
+  quadratic fan of quarter circles tangent to the line at their common pole, two sizes, world and
+  turned frames, three ranges through and from the pole: one `Tangent` at the pole each). Before
+  `tangent_at_pole` the PF5151 pipe's net against its crease line was `Undecided` at the pole.
 - sampled: none. retries: none. slow-downs: one foot interval check per stretch end (two cross
-  products), and one curve point per point hit beside a stretch.
+  products), and one curve point per point hit beside a stretch; on a surface with a pole, one or a
+  few second-order enclosures of a box out to the pole's side where its feet are unproved (`// perf:`).

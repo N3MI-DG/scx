@@ -26,8 +26,8 @@ use super::{V3, clamped_at, cross, dot, sub};
 /// between `s(a)` and `s(b)`, and the line's point at each is within `tol` of `R` at a
 /// parameter in `clip`. The stretch is bounded inside the interval enclosures of `s(a)` and
 /// `s(b)` (`R` at the ends evaluated over intervals, [`NurbsSurface::point_over`]), so it is
-/// certified to its ends, no point rounded. Where an end of `ce` lies in an end's enclosure
-/// `[s0, s1]`, the stretch reaches its outer bound if the line over it is within `tol` of the
+/// certified to its ends, no point rounded. Where `ce`'s end on the same side lies in an end's
+/// enclosure `[s0, s1]`, the stretch reaches its outer bound if the line over it is within `tol` of the
 /// end point `R(e)` itself: with `f`
 /// the foot of `R(e)`, `|L(t) - R(e)|^2 = |L(f) - R(e)|^2 + (t - f)^2 |d|^2`, at most the
 /// squared distance of `R(e)` from the line plus `(s1 - s0)^2 |d|^2` (PF5192: else a sliver
@@ -141,19 +141,34 @@ pub(super) fn along_straight_side(
                 let q = dot(x, x) / dd + w * w * dd;
                 q.is_finite() && q.hi <= tol2
             };
-            // only where `ce` ends in it: else the search past it reads the side's end as before
-            let ends_in =
-                |s: Ivl| (s.lo..=s.hi).contains(&ce.min()) || (s.lo..=s.hi).contains(&ce.max());
-            let (hold_a, hold_b) = (ends_in(sa) && held(ra, sa), ends_in(sb) && held(rb, sb));
+            // only where `ce`'s own end on that side lies in it: else the search past it reads
+            // the side's end as before
+            let holds = |r: V3, s: Ivl, end: f64| (s.lo..=s.hi).contains(&end) && held(r, s);
             let (lo, hi) = if sa.hi < sb.lo {
                 (
-                    if hold_a { sa.lo } else { sa.hi },
-                    if hold_b { sb.hi } else { sb.lo },
+                    if holds(ra, sa, ce.min()) {
+                        sa.lo
+                    } else {
+                        sa.hi
+                    },
+                    if holds(rb, sb, ce.max()) {
+                        sb.hi
+                    } else {
+                        sb.lo
+                    },
                 )
             } else if sb.hi < sa.lo {
                 (
-                    if hold_b { sb.lo } else { sb.hi },
-                    if hold_a { sa.hi } else { sa.lo },
+                    if holds(rb, sb, ce.min()) {
+                        sb.lo
+                    } else {
+                        sb.hi
+                    },
+                    if holds(ra, sa, ce.max()) {
+                        sa.hi
+                    } else {
+                        sa.lo
+                    },
                 )
             } else {
                 return None;
