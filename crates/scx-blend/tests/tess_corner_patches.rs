@@ -278,12 +278,12 @@ fn solidcrafts_display_ladder_meshes_every_face_at_every_refinement() {
 
 /// PF4723: SolidCraft's finest display step of this body (Ultra, refined 4 times: a chord of
 /// 1e-4 of its size and 7 degrees, halved and over `sqrt 2` four times) through the sampled
-/// display plan: every face meshed, none lenient, and the corner patches' folds kept as the
-/// pin's display plan keeps them (`mesher::plan_face` reads no fold), named in
-/// `folds_held`. Mended, each mend took a patch's whole triangulation again (11 times each, 13k
-/// points), past SolidCraft's sampled time budget.
+/// display plan: every face meshed, none lenient. Its corner patches' folds were kept
+/// unmended, as the pin's display plan keeps them (mended, each mend took a patch's whole
+/// triangulation again, past SolidCraft's sampled time budget); since the patches are the
+/// pin's fill (PF5127: non-rational sides, blended in space) the mesh has no fold to keep.
 #[test]
-fn the_finest_display_step_keeps_its_folds_unmended() {
+fn the_finest_display_step_is_fold_free() {
     let body = rounded();
     // The body's size as SolidCraft measures it (as in the PF4768 ladder above).
     let size: f64 = 117.805_104_343_180_5;
@@ -306,5 +306,5 @@ fn the_finest_display_step_keeps_its_folds_unmended() {
         stats.unmeshed,
         stats.lenient
     );
-    assert!(!stats.folds_held.is_empty() && stats.folds_basis.is_some());
+    assert!(stats.folds_held.is_empty(), "{:?}", stats.folds_held);
 }
