@@ -135375,3 +135375,52 @@ curve on the wall and the upright in one call at r just under 2. The pin builds 
   approximation over the ball).
 - sampled: none new (the seam ball and its crossing are proved; the run is sampled only where its
   trace is). retries: none. slow-downs: none known (one station solve per seam-ball joint).
+
+## PF5183 / PF5184 as built (12-17)
+
+Two or all three concave chamfers at the 6-edge saddle vertex of three boxes (the union of
+`[0,25]x[0,25]x[0,20]`, `[25,50]x[0,25]x[0,40]`, `[25,50]x[25,50]x[0,20]`, `P = (25, 25, 20)`; concave
+V `x = y = 25`, Y `x = 25, z = 20`, X `y = 25, z = 20`). Ruling D58 (12-17): mitre, one rule for pairs
+and all three. Beyond the pin (docs/12 `chamfers-meeting-at-a-saddle-vertex-not-mitred`): the bare pin
+(0c0da31e54, a pin probe) refuses all three (`CornerUnsupported`) but builds every pair
+unmitred, the sum of the singles, as scx did before (the rows' "pin refuses" for pairs was SolidCraft's
+adapter); D58 was asked on that premise, so the pairs now differ from the pin on purpose.
+
+- Before: a pair ended apart on two flush free caps (`TurnKind::Apart`, row BL38b's route): 14 faces, the
+  sum of the singles, the corner at `P` left open with the caps pinching to `P` (the pin's answer). All three: `Corner`
+  refused (`chord_corner`: an Apex of three chamfers at a vertex with three sharp edges, row BL22b).
+- Rule (D58, the reviewer's 1217c reading): in `a = 25 - x, b = y - 25, c = z - 20` the empty corner is
+  `a, b, c >= 0`; each chamfer's face runs on past its flush cap over the part of the corner where its own
+  edge's distance back to `P` is the least of the three, up to the point `M` where the three concave
+  edges' chamfer planes meet (`(25 - d/2, 25 + d/2, 20 + d/2)`). Each chamfer adds the tetrahedron of
+  `P`, its cap's two feet and `M`, `d^3/12`. All three fill the corner up to the three planes: 15 faces,
+  `V = 50000 + 35 d^2 + d^3/4`. A pair leaves the third edge's tetrahedron out; its two faces against the
+  others' (through `P`, `M` and that edge's foot on each chamfer's cap: the planes `a = c` and `a = b` for
+  V+Y) close the corner; the third edge stays sharp up to `P`: 16 faces, the singles plus `d^3/6`.
+- Built (`scx-blend` `saddle_mitre`): the blend ends every such chamfer apart on its own flush free cap
+  (`free_cap::apart_caps`: the pair's `two_caps`, and for three the same conditions pairwise), then joins
+  the corner's piece, a polyhedron of those triangles (`scx_make::polyhedron`), by one Boolean union. The
+  piece's corners are `P`, the caps' three feet and `M`, `M` solved from the three chamfer planes (an
+  unchamfered edge's through its two feet on the chamfered caps, along its edge). Decided from the geometry
+  before the build (`saddle_mitre::mitred`): a vertex of six line edges between planes, two or three
+  concave chords or chamfers ending apart there whose caps share their feet pairwise, a third concave edge
+  for a pair, `M` beyond every cap, no other face in the piece's box. `corner::chord_corner` routes three
+  such to `Turn(Apart)` (their ends capped, `geom` reading a concave Meet's caps there), and `insert::once`
+  joins the pieces before the room check. Rounds and G2 rounds at the vertex are untouched (the piece
+  takes chords and chamfers only; D56/D57 keep theirs).
+- Outcomes (scx, Full clean, volumes equal to the closed form to 1e-9 relative): pairs V+Y and V+X
+  50022.6667 / 50091.3333 / 50207 at d = 1/2/3, Y+X 50025.1667 / 50101.3333 / 50229.5, counts
+  `[16, 37, 23]`; all three 50035.25 / 50142 / 50321.75, `[15, 36, 23]`, `P` gone, `M` a vertex.
+- Option rejected (adversarial review, coord/pictures/PF5183/pair-VY-d2.png): the pair's planes run on to
+  the whole line they meet in and closed on the plane `x = 25` (`d^3/3`, a square face). For: the planes
+  literally extended to their meeting, the closing face on a plane the body already has. Against: D58's
+  number (`d^3/6`) and the peer's rule ("each chamfer face carries over the empty octant where its axis
+  coordinate is smallest") give the other solid; the square fills the unchamfered edge's own region, so
+  that edge would no longer meet `P` sharp; and pair = three less the third edge's tetrahedron keeps one
+  rule for two and three.
+- Tests: scx-blend `saddle_flush_end` `chamfer_pairs_mitre` (9 builds), `chamfer_three_mitre_at_one_point`
+  (3 builds): closed-form volume, counts, Full check, `M` a vertex, the third edge kept to `P` (pairs), `P`
+  gone (three).
+- sampled: none (planes, closed-form corners, one exact Boolean). retries: none. slow-downs: every corner
+  routed `Turn(Apart)` now reads its caps once more after the build (no evaluation); a mitred corner pays a
+  polyhedron and a Boolean union (not measured against the pin, which refuses).

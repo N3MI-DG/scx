@@ -125,7 +125,7 @@ pt-14fbd37e81025621#0 built - pin=built - differs=1e-6
 pt-1510f1766c15e496#0 built - pin=built -
 pt-157531b852e6ad41#0 built - pin=built -
 pt-159ab54d6a4163d4#0 built - pin=built -
-pt-15a8aa1e97e57943#0 built - pin=built -
+pt-15a8aa1e97e57943#0 built - pin=built - differs=1e-3
 pt-15af069652e70032#0 built - pin=built -
 pt-15cfecd1fdcf3f27#0 built - pin=built -
 pt-16210d5394253355#0 built - pin=built -
@@ -487,7 +487,7 @@ pt-4ee544f3d2fb662c#0 built - pin=built -
 pt-4f1eaf9535cc671b#0 built - pin=built -
 pt-4f40478b61f3ce9a#0 built - pin=built -
 pt-4f770267ded9e4ca#0 built - pin=built -
-pt-4fa1cddab12f78d7#0 built - pin=built -
+pt-4fa1cddab12f78d7#0 built - pin=built - differs=1e-3
 pt-4fb114c9a10ba060#0 built - pin=built - differs=1e-5
 pt-4fbe772f0be0d5ca#0 built - pin=built -
 pt-4fc06ad3ae4bab05#0 built - pin=built -
@@ -553,7 +553,7 @@ pt-574db8d8cf2dcb4c#0 built - pin=built -
 pt-575e240b560a955f#0 built - pin=built -
 pt-576f3d5a6ae5140e#0 built sampled pin=built owed=RailMeetings
 pt-57855bbee1603f0e#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.34 folds over itself along the edge (its touch circles move back): a radius below 0.3177971272273044 fits)
-pt-57dded4cb4c24d7f#0 built - pin=built -
+pt-57dded4cb4c24d7f#0 built - pin=built - differs=1e-3
 pt-58063fb06ab1a8d4#0 built - pin=built -
 pt-580e872f8f129860#0 built - pin=built - differs=1e-3
 pt-581207ce409dcd87#0 built - pin=built -
@@ -774,7 +774,7 @@ pt-730ff9a6bd641e81#0 built - pin=built -
 pt-733b6ac776a73157#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-738080f8247eccaf#0 built sampled pin=built owed=RibTrace
 pt-73cb381eb5fc6490#0 built sampled pin=built owed=RailBand
-pt-7407d83beabd8334#0 built - pin=built -
+pt-7407d83beabd8334#0 built - pin=built - differs=1e-6
 pt-7438911b37def134#0 built - pin=built -
 pt-744e341c91cd7350#0 refused - pin=refused blend_too_large
 pt-74603f5d28a16da3#0 built - pin=refused -
@@ -1279,7 +1279,7 @@ pt-bd13874c68a9a696#0 built sampled pin=built owed=TraceContraction
 pt-bd29962e70db1ba1#0 built - pin=built -
 pt-bd2cb48e9e635f95#0 refused - pin=refused geom_passes_over_end_face fits 0.4900000
 pt-bd34913b6505b311#0 built - pin=built -
-pt-bd505c9071b39809#0 built - pin=built -
+pt-bd505c9071b39809#0 built - pin=built - differs=1e-2
 pt-bd5110dd43e75cc2#0 built - pin=built -
 pt-bda0ef1ec4af12ce#0 built - pin=built -
 pt-bdc4b7ffdec91ad1#0 built - pin=built -
@@ -1444,7 +1444,7 @@ pt-d490d2d2a975f2e7#0 refused - pin=refused blend_setback_fill
 pt-d493c21795ba0b64#0 built - pin=built -
 pt-d4ce197a8457781a#0 built - pin=built -
 pt-d4df68ce1e0e9009#0 built - pin=built -
-pt-d5d9932650037cde#0 built - pin=built -
+pt-d5d9932650037cde#0 built - pin=built - differs=1e-6
 pt-d5da46607a697618#0 built - pin=built -
 pt-d5fc488fc3d2d2ba#0 built - pin=built -
 pt-d64685953a8c0f13#0 built - pin=built -

@@ -9583,6 +9583,21 @@ fn once(
         },
         _ => e,
     })?;
+    // chamfers ended apart at a saddle vertex mitre over its corner (rows PF5183, PF5184):
+    // decided from the geometry, as the corner was routed
+    // perf: a read of the caps at each corner ended apart; where one mitres, a polyhedron
+    // and a Boolean union
+    let pieces: Vec<crate::saddle_mitre::Piece> = routes
+        .iter()
+        .filter(|(_, r)| *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)))
+        .filter_map(|(v, _)| crate::saddle_mitre::mitred(body, plan, *v))
+        .collect();
+    let made = if pieces.is_empty() {
+        made
+    } else {
+        budget.charge(1)?;
+        crate::saddle_mitre::join(&pieces, made, cx)?
+    };
     crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
     Ok(made)
 }
@@ -10151,10 +10166,11 @@ fn once_routed(
                     caps.push(cap);
                 }
             }
-            // two rounds ending apart, a free cap each (row BL38b)
+            // two rounds ending apart, a free cap each (row BL38b); or three chamfers at a
+            // saddle vertex (row PF5184)
             (CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)), _) => {
                 budget.charge(1)?;
-                caps.extend(crate::free_cap::two_caps(body, plan, *v).ok_or(refused)?);
+                caps.extend(crate::free_cap::apart_caps(body, plan, *v).ok_or(refused)?);
             }
             _ => {}
         }
