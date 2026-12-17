@@ -106,6 +106,8 @@ pub(crate) fn capped(m: &Imprint, cls: &Classes, ff: &FaceFace) -> Vec<Capped> {
 pub(crate) struct Copies {
     /// `a`'s piece, then `b`'s.
     pieces: [FaceId; 2],
+    /// `a`'s face, then `b`'s.
+    faces: [FaceId; 2],
     /// Whether each piece's outline reaches past the other's: a vertex of it farther than
     /// the zone from every vertex of the other.
     past: [bool; 2],
@@ -171,6 +173,7 @@ pub(crate) fn parted_copies(m: &Imprint, cls: &Classes, ff: &FaceFace, zone: f64
             .fold(0.0_f64, f64::max);
         out.push(Copies {
             pieces: [pa, pb],
+            faces: c.faces,
             past,
             area,
         });
@@ -179,6 +182,21 @@ pub(crate) fn parted_copies(m: &Imprint, cls: &Classes, ff: &FaceFace, zone: f64
 }
 
 impl Copies {
+    /// `b`'s piece and `a`'s, then `a`'s face, where `b`'s copy stands for the pair: where
+    /// `a`'s copy standing would leave out what `b`'s reaches past it or fill what its own
+    /// reaches past `b`'s ([`Self::removed`]) and `b`'s copy standing would do neither, so the
+    /// result is the exact one whichever operand comes first (PF5236, the 12-17 ruling: a cone
+    /// united with one a hair taller, one surface by their radii gap, is the taller cone either
+    /// way round; their intersection the lower). Else `None`: `a`'s copy stands, as for any
+    /// coincident pair. `solid` as for [`Self::removed`].
+    pub(crate) fn b_stands(&self, solid: [bool; 2]) -> Option<(FaceId, FaceId, FaceId)> {
+        let [pa, pb] = self.past;
+        let [sa, sb] = solid;
+        let a_drops = (pb && sb) || (pa && !sa);
+        let b_drops = (pa && sa) || (pb && !sb);
+        (a_drops && !b_drops).then_some((self.pieces[1], self.pieces[0], self.faces[0]))
+    }
+
     /// What the selection's choice of copy removed, with the copy it kept (named): `kept`
     /// says which pieces it kept, `solid` whether a region of one operand's material alone
     /// is solid in the result (`a`'s, then `b`'s). Where it kept one copy and dropped the

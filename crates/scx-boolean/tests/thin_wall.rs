@@ -385,38 +385,43 @@ fn a_shell_against_a_cone_a_radii_gap_past_the_resolution_out_from_its_inner_wal
 }
 
 #[test]
-fn a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops() {
+fn a_cone_and_one_a_hair_taller_unite_to_the_taller_and_meet_in_the_lower_either_way_round() {
     let doc = doc();
-    // PF3843 review FIX3: `O` and a cone on its base to an apex `dl` higher are one surface
-    // to the resolution where their radii gap, `dl / 2` at the taller apex (`tan a = 1/2`),
-    // is within it (PF5236, the pin's `coaxial_cones_agree`), so the union keeps `O`'s copy
-    // and drops the other's tip: past the zone, it is named and recorded (the pin drops it
-    // unnamed, its volume `O`'s). Taller first, its copy is kept: built to the closed form,
-    // nothing recorded. Under the zone (5e-6) the tip is within the resolution: nothing
-    // recorded.
+    // PF5236 (was PF3843 review FIX3; the 12-17 ruling): `O` and a cone on its base to an apex
+    // `dl` higher are one surface to the resolution where their radii gap, `dl / 2` at the
+    // taller apex (`tan a = 1/2`), is within it (the pin's `coaxial_cones_agree`), and their
+    // apexes part past the zone. The selection keeps one copy; the one that bounds the exact
+    // result stands, whichever operand comes first: the union is the taller cone and the
+    // intersection `O`, each to its closed form, nothing recorded. (The pin keeps the first
+    // operand's copy: low first, the union is `O`, its tip dropped unnamed; docs/12
+    // `cone-union-taller-apex-status`. Before, scx kept the first operand's copy too and
+    // recorded the dropped tip.) Under the zone (5e-6) the apexes are one vertex: nothing
+    // recorded either way.
     let low = cone_tall([5.0, 0.0], H, doc);
     for dl in [1.5e-5, 1.9e-5] {
-        let what = format!("dl {dl:e}");
         let high = cone_tall([5.0, 0.0], H + dl, doc);
         let tall = PI * (H + dl) * 25.0 / 3.0;
-        let got = run_done(&low, &high, BooleanOp::Union, doc)
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        crate::x::removal_recorded(&got, tall - frustum(5.0, 0.0), &what);
-        let got = made(&high, &low, BooleanOp::Union, doc);
-        assert!(
-            got.removed().is_empty(),
-            "{what} taller first: {:?}",
-            got.removed()
-        );
-        close(measure(&got).0, tall, 1e-9, &format!("{what} taller first"));
+        for (name, a, b) in [("low first", &low, &high), ("taller first", &high, &low)] {
+            for (op, want) in [
+                (BooleanOp::Union, tall),
+                (BooleanOp::Intersect, frustum(5.0, 0.0)),
+            ] {
+                let what = format!("dl {dl:e} {name} {op:?}");
+                let got = made(a, b, op, doc);
+                assert!(got.removed().is_empty(), "{what}: {:?}", got.removed());
+                close(measure(&got).0, want, 1e-9, &what);
+            }
+        }
     }
     let high = cone_tall([5.0, 0.0], H + 5e-6, doc);
-    let got = run_done(&low, &high, BooleanOp::Union, doc).unwrap();
-    assert!(
-        got.body.removed().is_empty(),
-        "5e-6: {:?}",
-        got.body.removed()
-    );
+    for (name, a, b) in [("low first", &low, &high), ("taller first", &high, &low)] {
+        let got = run_done(a, b, BooleanOp::Union, doc).unwrap();
+        assert!(
+            got.body.removed().is_empty(),
+            "5e-6 {name}: {:?}",
+            got.body.removed()
+        );
+    }
 }
 
 #[test]

@@ -136530,3 +136530,30 @@ closure shared with the wall route's `meet_corners`).
   `Status(1001)`). The opened-film witness case takes w 9e-6 (gone in both). `scx-ssi`
   `coaxial_cones_are_one_by_their_radii_gap` replaces the square-distance unit test.
 - sampled: none. retries: none. slow-downs: none added (one multiplication removed).
+
+## PF5236 as built (12-17, area-fin-sort-5): apex-only closed form, the exact copy of a parted pair
+
+- Takes area-fin-sort-4's four commits (rebased; fin-sort-2's general vertex sum stays dropped).
+- `scx_surface::intersect::off_cone_by_radii`, line arm: a crossing of a line in a plane through a
+  cone's axis is placed in closed form only where it is at an end of the line and at the cone's apex
+  (a ruling of a coaxial cone through the shared apex). Every other crossing, at an end on the rim
+  or wall too, goes to the general reading, which places it against the face's extent. The closed
+  form had read a line's end on the far nappe, past a flat cone's apex, as a crossing of the face (its
+  foot the apex, inside the extent), and lost end crossings on a face's rim corner a rounding outside
+  the extent; the union of a bend run's swept parts (scx-make
+  `sweep::a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them`, legs 6, bar 9, the bend's
+  inner cone slope -6) failed `CornerJoin(Defect(Trace))`. Caused by fin-sort-4's commit 2 (the line
+  arm), not pre-existing: main builds the case. Test: scx-surface
+  `intersect::a_line_through_a_cone_s_axis_is_placed_by_its_radii_only_at_the_apex`.
+- `scx_boolean::build::caps::Copies::b_stands` (12-17 ruling): of a parted coincident pair (one
+  same-facing piece a side, one reaching past the other by more than the zone), `b`'s copy stands
+  where `a`'s would leave out or fill the reach and `b`'s would not, through the strip copies'
+  `b_stands` path (`b`'s piece takes `a`'s piece's cells; lineage derived from `a`'s face). A cone
+  united with one a hair taller (one surface by their radii gap) is the taller cone either order and
+  their intersection the lower, nothing recorded. Pin: keeps the first operand's copy (docs/12
+  `cone-union-taller-apex-status`). Under the zone the apexes are one vertex and `a`'s copy stands
+  as before (the orders differ within the resolution, nothing recorded). Test: scx-boolean
+  `thin_wall::a_cone_and_one_a_hair_taller_unite_to_the_taller_and_meet_in_the_lower_either_way_round`
+  (replaces `a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops`).
+- sampled: none. retries: none. slow-downs: none measured (the closed form answers fewer lines; the
+  general reading takes the rest, as on main).
