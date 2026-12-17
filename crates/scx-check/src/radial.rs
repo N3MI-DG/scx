@@ -683,14 +683,26 @@ impl<'a> Edgewise<'a> {
     /// enclosed over the piece (the curve's jet to order 2, each pcurve's to order 1, each
     /// surface's to order 2 over the pcurve's box, [`Surface::swept_jet_over`]); `None`
     /// where one cannot be, two units of `budget` per call.
+    ///
+    /// The curve's jet is its control hulls' with `T'` centred on `T'''`
+    /// ([`Curve::enclose_jet2_hull_centred`]) and each pcurve's its hull's
+    /// ([`Curve2::enclose_jet_over`]), as the pieces' boxes read them ([`Edgewise::enclose`],
+    /// [`leg_normal`]); row PF5304. The interval evaluator's jet over a piece of a span
+    /// grows with the control points' size over the knot spacing, not with the curve's own
+    /// variation, and `N x T'` multiplies `T'`'s width by the chart normal's length: on a
+    /// traced edge of 407 spans 2.3e5 from the origin, where a ball and a cylinder part by
+    /// 6e-5 rad beside a grazing contact (its tangent turning 0.4 rad per mm there), the
+    /// slope over a piece 2.6e-4 long was `[-6.6e8, 6.6e8]` against `S = 1.65e5` at its
+    /// middle, so the centred form took pieces 5e-4 long and the edge ran past
+    /// [`MAX_PIECES`] ([`Why::Exhausted`]); the hulls' slope is `C'''`'s size times the
+    /// piece, and the whole edge is certified in 1,107 pieces (a torus cut's three traced
+    /// edges, past 12,289, 4,097 and 4,097 before, in 947, 375 and 375).
     fn slope(&self, p: Pair, a: f64, b: f64, budget: &mut Budget) -> Option<(Ivl, f64)> {
         budget.charge(2).ok()?;
-        let s = Ivl::new(a, b);
-        let jet = self.curve.jet_over::<Ivl, 2>(s, Approach::Above);
-        let [t, dt] = jet.d;
+        let [t, dt] = self.curve.enclose_jet2_hull_centred(Ivl::new(a, b)).d;
         let leave = |i: usize| -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
             let leg = self.legs.get(i)?;
-            let pj = leg.pc.jet_over::<Ivl, 1>(s, Approach::Above);
+            let pj = leg.pc.enclose_jet_over(a, b);
             let (uv, [duv]) = (pj.point, pj.d);
             let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
             let j = leg.surface.swept_jet_over(one_period(leg.surface, bx))?;

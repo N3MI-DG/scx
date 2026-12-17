@@ -156,6 +156,18 @@ fn judge(b: &Brep, solids: usize, want: f64, rel: f64) -> Result<(), String> {
     judge_of(b, Some(solids), want, rel)
 }
 
+/// `b` is clean under [`Scope::Import`] (structure, gaps, clearance and the radial order of
+/// every edge, without the face pairs), a solid of volume `want` within the relative `rel`.
+fn import_clean(b: &Brep, want: f64, rel: f64) {
+    let report = scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Import).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty() && report.class == Class::Solid,
+        "not Import clean: {report:?}"
+    );
+    let v = volume(b);
+    assert!((v - want).abs() <= rel * want, "{v} against {want}");
+}
+
 fn note(wrong: &mut Vec<String>, what: &str, r: Result<(), String>) {
     if let Err(e) = r {
         wrong.push(format!("{what}: {e}"));
@@ -517,7 +529,7 @@ fn sphere_minus_cylinder(r_sph: f64, r_cyl: f64, g: f64) -> f64 {
 /// sphere's polar axis: one solid of the closed-form volume, the poles `g` (above the
 /// zone) from the cylinder, at four sizes and poses.
 #[test]
-#[ignore = "PF5215: R10000 (g 2e-5, 1e-4, turned+far): the check's traced sphere/cylinder branch claims 5.6e-5 to 1.3e-3 near the grazing contact, past the 1e-5 allowance, so FacesCross stays AtAllowance; turned+far also RadialOrder Exhausted on edge 13"]
+#[ignore = "PF5215: R10000 (g 2e-5, 1e-4, turned+far): the check's traced sphere/cylinder branch claims 5.6e-5 to 1.3e-3 near the grazing contact, past the 1e-5 allowance, so FacesCross stays AtAllowance"]
 fn issue_31831_viviani_cylinder_breakout_near_sphere_pole() {
     let seam = 0.6131_f64;
     let cases = [
@@ -605,6 +617,19 @@ fn viviani_r10000_seam_vertex_beside_the_pole_joins() {
     let res = viviani(10_000.0, 2e-5, 0).unwrap();
     let (v, want) = (volume(&res), sphere_minus_cylinder(10_000.0, 5_000.0, 2e-5));
     assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
+}
+
+/// PF5304: turned and moved `2.3e5` from the origin, the cut's traced sphere/cylinder edge
+/// beside the grazing contact by `(R, 0, 0)` (407 spans; the faces part there by `6.3e-5`
+/// rad as the edge turns `0.4` rad per mm) has its radial order certified over the whole
+/// edge: the centred form's slope read from the curve's and pcurves' control hulls, not
+/// the interval evaluator's jet, whose width over a piece 2.6e-4 long was 4000 times the
+/// order's sine (`RadialOrder` `Exhausted` on that edge). Import clean (the face pairs are
+/// the `FacesCross` row's), one solid of the closed-form volume; the pin's check is clean.
+#[test]
+fn viviani_r10000_turned_far_certifies_the_order_beside_the_grazing_contact() {
+    let res = viviani(10_000.0, 2e-5, 3).unwrap();
+    import_clean(&res, sphere_minus_cylinder(10_000.0, 5_000.0, 2e-5), 1e-6);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1214,7 +1239,7 @@ fn a_ring_joins_a_domed_floor_with_holes_tangent_to_the_bore() {
 /// where `p -> -p` maps each side onto the other: half the torus is left,
 /// `pi^2 R r^2 = 28424460769885.555`, one Full clean solid with a vertex at each crossing.
 #[test]
-#[ignore = "PF5215: the Full check ends (about 9 min) but leaves the torus/cylinder FacesCross AtAllowance and RadialOrder Exhausted on three edges"]
+#[ignore = "PF5215: the Full check ends (about 9 min) but leaves the torus/cylinder FacesCross AtAllowance"]
 fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
     let pl = places()[0];
     let ring = torus(&pl.frame(O, Z, X), mm(20000.0), mm(12000.00002), &doc())
@@ -1250,4 +1275,29 @@ fn a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half() {
         Err(e) => wrong.push(format!("cut: {e}")),
     }
     no_fails(&wrong);
+}
+
+/// PF5304: the cut of `a_torus_cut_a_hair_inside_its_seams_tangency_keeps_its_half`, whose
+/// traced plane/torus edges (758 to 1,511 spans) leave their vertices at the seam's
+/// crossings with the faces `5.8e-5` rad apart, has the radial order of each certified over
+/// the whole edge (three were `RadialOrder` `Exhausted`, the centred form's slope taken from
+/// the interval evaluator's jet; see
+/// `viviani_r10000_turned_far_certifies_the_order_beside_the_grazing_contact`). Import
+/// clean, half the torus, `pi^2 R r^2`; the pin's check (All) is clean too.
+#[test]
+fn a_torus_cut_a_hair_inside_its_seams_tangency_certifies_its_radial_order() {
+    let pl = places()[0];
+    let ring = torus(&pl.frame(O, Z, X), mm(20000.0), mm(12000.00002), &doc())
+        .unwrap()
+        .body;
+    let tool = cylinder(
+        &pl.frame(O, [0.6, 0.0, 0.8], [0.8, 0.0, -0.6]),
+        mm(40000.0),
+        mm(40000.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let cut = run(&ring, &tool, BooleanOp::Subtract).unwrap();
+    import_clean(&cut, 28_424_460_769_885.555, 1e-9);
 }
