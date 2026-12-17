@@ -48,6 +48,7 @@ mod passes;
 mod past_opening;
 mod pinch;
 mod planar;
+mod pockets;
 mod reach;
 mod read_nets;
 mod regions;
