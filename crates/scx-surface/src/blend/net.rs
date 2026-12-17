@@ -1468,7 +1468,14 @@ fn system_series(
         d.map(|s| s.to_order(n)),
         t.to_order(n),
     );
+    // a chamfer held by its feet's distances from the spine reads only the feet: its system
+    // is theirs ([`station`]'s `chords`), its point the spine's
+    let held = match station::size_at(blend.size(), t) {
+        SizeAt::Chords(d1, d2) => Some((d1, d2)),
+        _ => None,
+    };
     let (r, r2) = match station::size_at(blend.size(), t) {
+        SizeAt::Chords(d1, d2) => (d1, d2),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
             let g = m1 - m2;
@@ -1481,10 +1488,23 @@ fn system_series(
             ((d2 + d1 * q) / s, (d1 + d2 * q) / s)
         }
     };
-    let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
-    let g = o1 - o2;
-    let f = [g.x, g.y, g.z, (o1 - c).dot(d)];
-    let c = (o1 + o2) * Ser::lift(0.5);
+    let (f, c) = if let Some((d1, d2)) = held {
+        let (e1, e2) = (p1 - c, p2 - c);
+        let half = Ser::lift(0.5);
+        (
+            [
+                e1.dot(d),
+                (e1.dot(e1) - d1 * d1) * half,
+                e2.dot(d),
+                (e2.dot(e2) - d2 * d2) * half,
+            ],
+            c,
+        )
+    } else {
+        let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
+        let g = o1 - o2;
+        ([g.x, g.y, g.z, (o1 - c).dot(d)], (o1 + o2) * Ser::lift(0.5))
+    };
     let feet = Feet {
         f: [p1, p2],
         c,

@@ -78,7 +78,8 @@ pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{
-    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, sampled_deviation, within_domains,
+    SPAN_SAMPLES, Taken, ends_at_touch, refit, refit_keeping, runs_along_seam, sampled_deviation,
+    within_domains,
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
@@ -1118,6 +1119,26 @@ fn traced_here(
                     stop,
                 )
             };
+            // A tacnode's contact on a rim of either face (a vertex of both; row PF5124): the
+            // face pair may hold none of the four half-branches, which then leave across the
+            // rims at once into the neighbouring faces, and the march, from the survey's seeds
+            // elsewhere on the pair, rightly finds no branch. The pair meets at the contact
+            // alone: answered as that touch, not as a crossing node whose branches were lost.
+            let rim = ends.first().filter(|t| {
+                tacnode.is_some_and(|c| c.star() == t.point) && !off_rims([a, b], [ae, be], t)
+            });
+            if let Some(&end) = rim {
+                let marched = marched.map(|mut traced| {
+                    if traced.branches.is_empty() && traced.touches.is_empty() {
+                        traced.touches.push(Touch {
+                            point: end.point,
+                            uv: end.uv,
+                        });
+                    }
+                    traced
+                });
+                return kept(false, marched, e);
+            }
             return kept(!ends.is_empty(), marched, e);
         }
         Err(e) => return Err(e),
@@ -1191,6 +1212,26 @@ fn leaves_marched(
         owed: sampled_seeds(m.owed, rule, false, found),
         strips: Vec::new(),
     })
+}
+
+/// Whether touch end `t` lies off every rim of both extents, by more than its reach
+/// (`march::NEAR` times its error) in space: strictly inside each in uv, and each side line
+/// through its uv farther than the reach from it.
+fn off_rims([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2], t: &TouchEnd) -> bool {
+    let reach = march::NEAR * t.err;
+    let off = |s: &Surface, e: &Extent2d, p: Point2| {
+        let strictly = p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max();
+        strictly
+            && [
+                Point2::new(e.x_min(), p.y),
+                Point2::new(e.x_max(), p.y),
+                Point2::new(p.x, e.y_min()),
+                Point2::new(p.x, e.y_max()),
+            ]
+            .iter()
+            .all(|q| (s.point(*q) - t.point).length() > reach)
+    };
+    off(a, ae, t.uv[0]) && off(b, be, t.uv[1])
 }
 
 /// The answer of the march run where the field path refused with `e`: a cut (stop or
@@ -1622,22 +1663,7 @@ fn settled(
     // keeps it for a given node, never an answer without the branches.
     // perf: SD48, where this fires the pair is surveyed again on the sampled route, and the
     // survey's interval enclosures of nearly tangent faces cost up to 2.8x the pin's op.
-    let inside = |t: &TouchEnd| {
-        let reach = march::NEAR * t.err;
-        let off = |s: &Surface, e: &Extent2d, p: Point2| {
-            let strictly = p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max();
-            strictly
-                && [
-                    Point2::new(e.x_min(), p.y),
-                    Point2::new(e.x_max(), p.y),
-                    Point2::new(p.x, e.y_min()),
-                    Point2::new(p.x, e.y_max()),
-                ]
-                .iter()
-                .all(|q| (s.point(*q) - t.point).length() > reach)
-        };
-        off(a, ae, t.uv[0]) && off(b, be, t.uv[1])
-    };
+    let inside = |t: &TouchEnd| off_rims([a, b], [ae, be], t);
     // A tacnode's contact on a rim of either face (a vertex of both, where the face pair
     // holds only some of its half-branches, which leave across the rims at once) is not
     // reached by the march: its branches there are the faces' sides (row PF5124).

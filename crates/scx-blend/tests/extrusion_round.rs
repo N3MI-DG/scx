@@ -15,6 +15,7 @@ use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -60,8 +61,8 @@ fn nurbs_at(body: &Brep, z: f64) -> Vec<Vec<[f64; 3]>> {
         .collect()
 }
 
-/// `part`'s top cubic edge rounded by `R`, checked solid.
-fn rounded(doc: Document, part: &Brep) -> Brep {
+/// `part`'s top cubic edge rounded by `R` under `proofs`, checked solid.
+fn rounded(doc: Document, part: &Brep, proofs: Proofs) -> Brep {
     let top = nurbs_at(part, H);
     assert_eq!(top.len(), 1, "{top:?}");
     let edge = part
@@ -77,7 +78,8 @@ fn rounded(doc: Document, part: &Brep) -> Brep {
         size: Size::Radius(Length::from_mm(R)),
         section: Section::Circle,
     }];
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = blend_with(part, &asks, &BlendOptions::default(), &mut cx)
         .unwrap()
@@ -91,7 +93,7 @@ fn rounded(doc: Document, part: &Brep) -> Brep {
 #[test]
 fn the_wall_rail_of_a_rounded_extruded_cubic_is_the_cubic_moved() {
     let doc = Document::default();
-    let body = rounded(doc, &part(doc, CUBIC));
+    let body = rounded(doc, &part(doc, CUBIC), Proofs::Prove);
     // the profile's control points, in either direction along the rail
     let want: Vec<[f64; 3]> = CUBIC.iter().map(|&[x, y]| [x, y, H - R]).collect();
     let back: Vec<[f64; 3]> = want.iter().rev().copied().collect();
@@ -114,7 +116,7 @@ fn the_wall_rail_of_a_rounded_extruded_cubic_is_the_cubic_moved() {
 #[test]
 fn the_round_of_an_extruded_cubic_needs_few_spans() {
     let doc = Document::default();
-    let body = rounded(doc, &part(doc, CUBIC));
+    let body = rounded(doc, &part(doc, CUBIC), Proofs::Prove);
     // per blend face: its spans over the cubic's own parameters, and all of them
     let spans: Vec<(usize, usize)> = body
         .faces()
@@ -172,9 +174,23 @@ fn bezier(c: [[f64; 2]; 4], t: f64) -> ([f64; 2], [f64; 2]) {
 /// with five Gauss points) and the cubic's length (Gauss over 256 pieces, to rounding).
 #[test]
 fn a_rounded_extruded_cubic_has_the_closed_form_volume() {
+    cubic_round_has_the_closed_form_volume(Proofs::Prove);
+}
+
+/// PF5132: the same under `Proofs::Sample`, the mode SolidCraft runs by default. Before the
+/// sampled fit took the walled net (PF4609), a sampled round between a plane and an extruded
+/// spline wall kept the Hermite net; SolidCraft's `fillets_on_fillets` sketches its next
+/// layers on those rounds' spring lines, which then strayed up to about 0.02 mm from the
+/// pin's, and the part read 2.13 mm3 above the pin after its three r6 rounds.
+#[test]
+fn a_sampled_rounded_extruded_cubic_has_the_closed_form_volume() {
+    cubic_round_has_the_closed_form_volume(Proofs::Sample);
+}
+
+fn cubic_round_has_the_closed_form_volume(proofs: Proofs) {
     let doc = Document::default();
     let cubic = SQUARE_ENDS;
-    let body = rounded(doc, &part(doc, cubic));
+    let body = rounded(doc, &part(doc, cubic), proofs);
     let [[ax, ay], _, _, [dx, dy]] = cubic;
     // x dy along the cubic, then the three lines (only the two upright ones carry dy)
     let on_cubic: f64 = GAUSS5
@@ -211,7 +227,7 @@ fn a_rounded_extruded_cubic_has_the_closed_form_volume() {
     // the round's net is within the 5e-6 fit allowance of the true round, over about
     // `length * pi * R / 2` of area
     let within = 5e-6 * length * core::f64::consts::PI * R;
-    assert!((got - truth).abs() <= within, "{got} {truth}");
+    assert!((got - truth).abs() <= within, "{proofs:?}: {got} {truth}");
 }
 
 /// PF1474: a line meets a round's procedural face (through its net within the zone, as the
@@ -225,7 +241,7 @@ fn a_line_meets_the_round_of_an_extruded_cubic_at_the_closed_form() {
     use scx_bodyq::face_line_hits;
     use scx_num::vector3d::{Point3, Vec3};
     let doc = Document::default();
-    let body = rounded(doc, &part(doc, CUBIC));
+    let body = rounded(doc, &part(doc, CUBIC), Proofs::Prove);
     let face = body
         .faces()
         .find(|f| matches!(f.surface(), Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_))))
@@ -318,6 +334,18 @@ fn blob_at(t: f64) -> (V2, V2) {
 /// through `2 pi`).
 #[test]
 fn the_round_of_an_extruded_closed_spline_takes_the_walled_net() {
+    closed_spline_round_takes_the_walled_net(Proofs::Prove);
+}
+
+/// PF5132: the same under `Proofs::Sample` (see
+/// [`a_sampled_rounded_extruded_cubic_has_the_closed_form_volume`]): the closed profile has
+/// no end walls, so the spandrel's closed form holds with nothing cut at the ends.
+#[test]
+fn a_sampled_round_of_an_extruded_closed_spline_takes_the_walled_net() {
+    closed_spline_round_takes_the_walled_net(Proofs::Sample);
+}
+
+fn closed_spline_round_takes_the_walled_net(proofs: Proofs) {
     let doc = Document::default();
     let p = |a: [f64; 2]| Point2::new(a[0], a[1]);
     // one quintic turns through too much for a segment: four pieces, joined tangent-continuously
@@ -353,14 +381,15 @@ fn the_round_of_an_extruded_closed_spline_takes_the_walled_net() {
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     }];
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = blend_with(&part, &asks, &BlendOptions::default(), &mut cx)
         .unwrap()
         .done
         .body;
     let report = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
-    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert_eq!(report.class, Class::Solid, "{proofs:?}: {report:?}");
     let degrees: Vec<usize> = body
         .faces()
         .filter_map(|f| match f.surface() {
@@ -410,7 +439,7 @@ fn the_round_of_an_extruded_closed_spline_takes_the_walled_net() {
     .unwrap()
     .value;
     let within = 5e-6 * length * pi * r;
-    assert!((got - truth).abs() <= within, "{got} {truth}");
+    assert!((got - truth).abs() <= within, "{proofs:?}: {got} {truth}");
 }
 
 /// PF4609 (SolidCraft's `filleted_spline_blob`): a closed spline fitted through seven points,
@@ -424,7 +453,6 @@ fn the_round_of_an_extruded_closed_spline_takes_the_walled_net() {
 /// the fit's share of the tolerance.
 #[test]
 fn a_rounded_fitted_closed_spline_has_its_rim_as_one_compact_spline() {
-    use scx_num::cert::Proofs;
     use scx_planar::spline::{Closure, fit_beziers};
     let doc = Document::default();
     let blob = [

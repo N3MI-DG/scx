@@ -28,7 +28,7 @@
 )]
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -67,12 +67,19 @@ fn volume(b: &Brep) -> f64 {
 
 /// `a op b`, its contract checked unless it is empty: the body, or why there is none.
 fn op(a: &Brep, b: &Brep, o: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
-    op_done(a, b, o, doc).map(|d| d.body)
+    op_done(a, b, o, doc, Proofs::Prove).map(|d| d.body)
 }
 
-/// As [`op`], with the report.
-fn op_done(a: &Brep, b: &Brep, o: BooleanOp, doc: Document) -> Result<Done<NoItems>, BooleanError> {
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+/// As [`op`] under `proofs`, with the report.
+fn op_done(
+    a: &Brep,
+    b: &Brep,
+    o: BooleanOp,
+    doc: Document,
+    proofs: Proofs,
+) -> Result<Done<NoItems>, BooleanError> {
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, o, &mut cx)?;
     if done.body.faces().count() > 0 {
@@ -114,7 +121,7 @@ fn plate_and_pin(off: f64) -> Result<Done<NoItems>, BooleanError> {
     )
     .unwrap()
     .body;
-    op_done(&holed, &pin, BooleanOp::Intersect, doc)
+    op_done(&holed, &pin, BooleanOp::Intersect, doc, Proofs::Prove)
 }
 
 #[test]
@@ -323,8 +330,8 @@ fn notch_in_a_torus_equator(ring: f64, tube: f64, r: f64) -> f64 {
 /// 2e-5 and 5e-5. The pin took the seam's nearest point to the wall for a point of the
 /// section and its check refused the result ("Face crosses Seam"). The notch is deeper than
 /// the tube under its whole footprint, so the cut is the torus less
-/// [`notch_in_a_torus_equator`] wherever it is: 12.789677117, three faces.
-fn notch_beside_a_torus_seam(ds: &[f64]) -> Vec<String> {
+/// [`notch_in_a_torus_equator`] wherever it is: 12.789677117, three faces, under `proofs`.
+fn notch_beside_a_torus_seam(ds: &[f64], proofs: Proofs) -> Vec<String> {
     let (ring, tube, r, depth) = (1.8, 0.6, 0.07, 0.3);
     let rim = ring + tube;
     let pi = core::f64::consts::PI;
@@ -355,7 +362,7 @@ fn notch_beside_a_torus_seam(ds: &[f64]) -> Vec<String> {
             )
             .unwrap()
             .body;
-            match op(&torus, &notch, BooleanOp::Subtract, doc) {
+            match op_done(&torus, &notch, BooleanOp::Subtract, doc, proofs).map(|d| d.body) {
                 Ok(b) => {
                     let v = volume(&b);
                     if solids(&b) != 1 || b.faces().count() != 3 || (v - want).abs() > 1e-8 * want {
@@ -376,7 +383,7 @@ fn notch_beside_a_torus_seam(ds: &[f64]) -> Vec<String> {
 /// #25023 where the notch passes the seam beyond the reach: the closed form.
 #[test]
 fn a_notch_whose_wall_passes_a_torus_seam_beyond_the_reach_is_cut() {
-    let failures = notch_beside_a_torus_seam(&[2e-5, 5e-5]);
+    let failures = notch_beside_a_torus_seam(&[2e-5, 5e-5], Proofs::Prove);
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
@@ -388,7 +395,7 @@ fn a_notch_whose_wall_passes_a_torus_seam_beyond_the_reach_is_cut() {
 /// by its own curvature, it lay on the other side and the loop wound round the torus.
 #[test]
 fn a_notch_whose_rim_meets_the_equator_beside_the_torus_vertex_is_cut() {
-    let failures = notch_beside_a_torus_seam(&[1e-5]);
+    let failures = notch_beside_a_torus_seam(&[1e-5], Proofs::Prove);
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
@@ -401,6 +408,16 @@ fn a_notch_whose_rim_meets_the_equator_beside_the_torus_vertex_is_cut() {
 /// resolution (PF1115).
 #[test]
 fn a_notch_whose_wall_crosses_a_torus_seam_within_the_reach_is_cut() {
-    let failures = notch_beside_a_torus_seam(&[1e-6, 5e-6]);
+    let failures = notch_beside_a_torus_seam(&[1e-6, 5e-6], Proofs::Prove);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// #25023 / pin #19261 under `Proofs::Sample` (PF5119 cause A), every `d` of the pin's test:
+/// the march's spans of a section running beside the seam meridian are kept as sampled
+/// (`scx-ssi` general `sampled`), where Sample once refused d = 1e-6 (the SolidCraft calls
+/// pt-5edef9bf / pt-e7612953). Plain values, the same closed form, three faces, one solid.
+#[test]
+fn a_notch_beside_a_torus_seam_is_cut_under_sample() {
+    let failures = notch_beside_a_torus_seam(&[1e-6, 5e-6, 1e-5, 2e-5, 5e-5], Proofs::Sample);
     assert!(failures.is_empty(), "{failures:#?}");
 }

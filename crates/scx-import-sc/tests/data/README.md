@@ -19,3 +19,14 @@ the way SolidCraft saves a body (`Body::to_record`, then `native::encode`): a cy
 (4.25, 0, 2), (5.5, 0, 1.28), (5.5, 0, 2.72) about the z axis at pitch 1.5. The first at
 SolidCraft's thread tolerance (pitch / 10^4), the second at 1e-6. Used by
 `tests/sweep_threads.rs`, against the pin's volumes of the read body and of three Booleans.
+
+## `cache_*.brep` (Apache-2.0)
+
+Eight body files (`SCBREP05`) from the model caches (`cache/bodies.bin`, one slice each) of
+designs older SolidCraft releases saved, SolidCraft's own test fixtures for opening such a
+design as saved (`crates/engine/src/tests/fixtures/<design>.sc`, SolidCraft at
+`0c0da31e547`): each name is `cache_<design>_<slice>`. Written by solidcore's writer in
+SolidCraft 0.62.0, 0.63.0 and 0.64.0. Chosen to cover every curve and surface kind in the
+131 cached bodies of those 40 designs (cylinder, plane, torus, spline and rational spline
+faces; line, circle, ellipse, spline and rational spline edges), sheets and solids. Used by
+`tests/old_designs.rs` (PF5137). Copied unchanged.

@@ -159,7 +159,8 @@ pub(crate) fn section(
     let offsets = match blend.size() {
         DefSize::Constant(r) => [r.mm(), r.mm()],
         DefSize::Offsets([r1, r2]) => [r1.mm(), r2.mm()],
-        DefSize::Setbacks([d1, d2]) => {
+        // on lines a chamfer held from the spine is held from where the lines meet, the same
+        DefSize::Setbacks([d1, d2]) | DefSize::Chords([d1, d2]) => {
             // the offsets across the wedge (`scx_surface::blend::Size::Setbacks`)
             let q = a.n[0] * b.n[0] + a.n[1] * b.n[1];
             let s = (1.0 - q * q).max(0.0).sqrt();

@@ -1,7 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! The sampled arms of scx-check's sites: each takes the fork's [`Licence`] (site lint L8).
 
-use scx_num::cert::{Licence, Unproved};
+use std::collections::BTreeSet;
+
+use scx_brep::Entity;
+use scx_num::cert::{Licence, Owed, Unproved};
+
+use crate::Undecided;
 
 use crate::findings::FeatureScope;
 use crate::radial::{Edgewise, Verdict};
@@ -67,3 +72,39 @@ pub(crate) fn radial_order_at_point(
     }
     Ok(lic.unproved(Verdict::Kept))
 }
+
+/// The sampled arm of `DecisionSite::OwnEdgeCross` (row PF5138): each NURBS edge whose search
+/// against itself ([`Undecided::LoopsCross`] with one edge as both `a` and `b`) a face's loop
+/// test could not settle is owed (its site's kind, `OwnEdgeCross`, listed in `Findings::unchecked`),
+/// not undecided; the items of `open` of any other kind stay undecided. The pin's loop test
+/// (`loop_crosses_itself`, its face test 38) pairs two different edges of a loop and never an
+/// edge with itself, so the pin asks nothing here; a proved crossing is a finding before this
+/// runs and stays one.
+///
+/// # Errors
+///
+/// None: the open items are filed, never refused.
+// the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
+#[allow(clippy::unnecessary_wraps)]
+// perf: none added; the edge is searched as under Prove, only its open answer is filed.
+pub(crate) fn owed_own_edges(
+    lic: &Licence<'_>,
+    open: Vec<Undecided>,
+) -> Result<Unproved<OwnEdges>, core::convert::Infallible> {
+    let mut edges = BTreeSet::new();
+    let mut rest = Vec::new();
+    for u in open {
+        match u {
+            Undecided::LoopsCross { a, b, .. } if a == b => {
+                edges.insert(a);
+            }
+            other => rest.push(other),
+        }
+    }
+    let kind = lic.site().owed();
+    let owed = edges.into_iter().map(|e| (Entity::Edge(e), kind)).collect();
+    Ok(lic.unproved((owed, rest)))
+}
+
+/// What the own-edge site gives: the edges owed, and the loop test's other open items.
+pub(crate) type OwnEdges = (Vec<(Entity, Owed)>, Vec<Undecided>);

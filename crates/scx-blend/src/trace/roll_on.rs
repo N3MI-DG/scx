@@ -134,7 +134,7 @@ pub(crate) fn piece(
     // equal setbacks held at every station (80 "BL54c as built") are held on the piece too: a
     // run between planes keeps them by its offsets, which the round's wedge does not
     let size = match next.blend().size() {
-        held @ Size::Setbacks(_) => held,
+        held @ (Size::Setbacks(_) | Size::Chords(_)) => held,
         _ => run.blend().size(),
     };
     let side = round.side();

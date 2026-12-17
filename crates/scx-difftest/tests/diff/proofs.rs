@@ -11,6 +11,8 @@
 //! a Defer cx takes a use recorded `Basis::Deferred` as stated and lists it in
 //! `Findings::unchecked` (row PF3242), so it would not prove what the Defer build skipped.
 
+use std::sync::Mutex;
+
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_import_sc::{Opened, Value};
@@ -47,7 +49,25 @@ pub fn op_only() -> Option<Proofs> {
     })
 }
 
-/// The proofs the drivers' operations run under ([`VAR`]).
+/// The proofs a test asked for ([`under`]), over [`VAR`]. One per process: nextest runs
+/// each test in a process of its own.
+static FORCED: Mutex<Option<Proofs>> = Mutex::new(None);
+
+/// `f`, its drivers' operations (and the records they open) under `proofs`, whatever
+/// [`VAR`] says: for a test of named calls under one mode (row PF5119: the pin_tests calls
+/// Sample refused while Defer built). The op-only mode ([`OP_ONLY`]) still wins.
+///
+/// # Panics
+///
+/// Where another thread panicked holding the override.
+pub fn under<R>(proofs: Proofs, f: impl FnOnce() -> R) -> R {
+    let was = FORCED.lock().unwrap().replace(proofs);
+    let out = f();
+    *FORCED.lock().unwrap() = was;
+    out
+}
+
+/// The proofs the drivers' operations run under ([`VAR`]), or [`under`]'s.
 ///
 /// # Panics
 ///
@@ -56,6 +76,9 @@ pub fn op_only() -> Option<Proofs> {
 #[must_use]
 pub fn proofs() -> Proofs {
     if let Some(p) = op_only() {
+        return p;
+    }
+    if let Some(p) = *FORCED.lock().unwrap() {
         return p;
     }
     let v = std::env::var_os(VAR);

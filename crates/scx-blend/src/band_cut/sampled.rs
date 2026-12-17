@@ -399,6 +399,7 @@ pub(super) fn keeps_at(
         DefSize::ChordWidth(l) => DefSize::ChordWidth(times(l)),
         DefSize::Offsets(o) => DefSize::Offsets(o.map(times)),
         DefSize::Setbacks(o) => DefSize::Setbacks(o.map(times)),
+        DefSize::Chords(o) => DefSize::Chords(o.map(times)),
         _ => return Ok(false),
     };
     let supports = blend.supports().clone();

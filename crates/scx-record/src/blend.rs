@@ -63,6 +63,7 @@ tags! {
         Law = 3, "law";
         Setbacks = 4, "setbacks";
         BallLaw = 5, "ball_law";
+        Chords = 6, "chords";
     }
 }
 
@@ -127,8 +128,8 @@ impl Record for Support {
     }
 }
 
-/// The size's tag and its length in millimetres (two for [`Size::Offsets`] and
-/// [`Size::Setbacks`]; for a
+/// The size's tag and its length in millimetres (two for [`Size::Offsets`],
+/// [`Size::Setbacks`] and [`Size::Chords`]; for a
 /// [`Size::Law`] its measure, origin, scale and values).
 impl Record for Size {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
@@ -148,6 +149,11 @@ impl Record for Size {
             }
             Self::Setbacks([a, b]) => {
                 w.tag(SizeTag::Setbacks);
+                w.f64(a.mm())?;
+                w.f64(b.mm())
+            }
+            Self::Chords([a, b]) => {
+                w.tag(SizeTag::Chords);
                 w.f64(a.mm())?;
                 w.f64(b.mm())
             }
@@ -186,6 +192,10 @@ impl Record for Size {
             SizeTag::Setbacks => {
                 let a = mm(r.f64()?);
                 Self::Setbacks([a, mm(r.f64()?)])
+            }
+            SizeTag::Chords => {
+                let a = mm(r.f64()?);
+                Self::Chords([a, mm(r.f64()?)])
             }
             SizeTag::Law => Self::Law(take_law(r, LawRound::CrossSection)?),
             SizeTag::BallLaw => Self::Law(take_law(r, LawRound::RollingBall)?),
