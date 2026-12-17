@@ -177,5 +177,6 @@ mod thicken_plane_rim;
 mod thicken_sculpted;
 mod thicken_sphere_rim;
 mod thicken_spline;
+mod thicken_spot_mark;
 mod torus_seam_arms;
 mod warnings_carried;
