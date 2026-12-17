@@ -271,6 +271,44 @@ fn nurbs_of(body: &Brep, e: EdgeId, reversed: bool, frame: &Frame) -> Option<Vec
     nurbs_segments(&flat).ok()
 }
 
+/// Whether the loop `chain` of wall feet, seen in `frame`, has a point of one of the edges
+/// `picked` inside it: the winding number about the point of the loop drawn through its edges'
+/// points at [`SAMPLES`] steps each, at the picked edges' points at as many. The chords of a
+/// boss's round foot lie within it, so a rim touching it from outside counts as outside.
+fn surrounds(body: &Brep, chain: &[(EdgeId, bool)], picked: &[EdgeId], frame: &Frame) -> bool {
+    let mut ring: Vec<Point2> = Vec::new();
+    for &(g, reversed) in chain {
+        for i in 0..SAMPLES {
+            let t = f64::from(i) / f64::from(SAMPLES);
+            let Some(p) = edge_point(body, g, if reversed { 1.0 - t } else { t }) else {
+                return false;
+            };
+            ring.push(seen(frame, p));
+        }
+    }
+    if ring.len() < 3 {
+        return false;
+    }
+    let inside = |q: Point2| {
+        let mut winding = 0_i32;
+        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let side = (b - a).cross(q - a);
+            if a.y <= q.y && b.y > q.y && side > 0.0 {
+                winding += 1;
+            } else if a.y > q.y && b.y <= q.y && side < 0.0 {
+                winding -= 1;
+            }
+        }
+        winding != 0
+    };
+    picked.iter().any(|&e| {
+        (0..=SAMPLES).any(|i| {
+            edge_point(body, e, f64::from(i) / f64::from(SAMPLES))
+                .is_some_and(|p| inside(seen(frame, p)))
+        })
+    })
+}
+
 /// A loop of wall feet: each edge, with whether the loop runs it from its end to its start.
 type Loop = Vec<(EdgeId, bool)>;
 
@@ -502,6 +540,13 @@ fn plan(
                     }
                 }
                 if near > REACH * size {
+                    continue;
+                }
+                // the wall's material within its loop, the picked edges outside it: a loop
+                // round a picked edge (a pocket's sides about a bore in its floor) holds the
+                // face's material, not a wall's, and its column would take the edge away (the
+                // pin's ops find no edge there; scx's might find another's, so it is read here)
+                if surrounds(body, &chain, &on_face, &frame) {
                     continue;
                 }
                 let mut pieces = Vec::with_capacity(chain.len());
