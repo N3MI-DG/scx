@@ -275,9 +275,16 @@
 //! whose ball is cut to 1.24e-4 by a near edge, and the ask 1.2e-3 from it was refused). So a
 //! crease's proved band is taken only where each run lies within half the widest ball its
 //! end can read (`corner::widest`, the bar grading brings a smooth joint's run under, row
-//! `PF2945`); otherwise finer counts are tried, up to [`MAX_FINER`], and the finest proved is
-//! taken where none brings every run within. Where the ball cannot be read the band is taken
-//! as before. Sizing chosen from the geometry before anything is asked, not after a refusal.
+//! `PF2945`); otherwise finer counts are tried, the search stopping at the first that brings
+//! every run within, and the finest proved is taken where none up to [`MAX_PIECES`] does. Those
+//! finer counts are charged to the edge's share of the pair's budget (what is left over the
+//! edges still to band and the asks after them), and the finest proved is taken once it runs
+//! out: a run the bar reaches only far past any count (a shelled disc's flat against its R5
+//! round, whose corner ball is cut to 2.7e-3 by a near edge, run 0.46 at 32 pieces and 0.014
+//! at 2048), searched to [`MAX_FINER`] with the pair's whole budget, left the asks after it
+//! too little (rig 26766, `FacesCross` `Exhausted`). Where the ball cannot be read the band is
+//! taken as before. Sizing chosen from the geometry before anything is asked, not after a
+//! refusal.
 //!
 //! **Failing ends** (row `PF2297`). Where an edge ends at a point where a face's chart is
 //! singular (a round's end ball, a sphere, whose meridian edge runs to its pole, where it
@@ -1101,7 +1108,13 @@ pub(super) fn banded(
     // Each edge's image link, kept for its narrowed search (below), whose sides read the same
     // images at the same accuracies (row PF4979).
     let mut links = KeptLinks::default();
-    for (e, l) in laid {
+    let count = laid.len();
+    for (i, (e, l)) in laid.into_iter().enumerate() {
+        // The units the finer counts a crease's run past its corner's ball asks for may spend
+        // at this edge (module doc, "Runs the corner covers"): an even share of what is left
+        // over the edges still to band and the asks after them, so no one edge's search
+        // spends what the pair's other edges and asks need.
+        let share = budget.remaining() / (count - i + 1) as u64;
         // Every laid edge's trims are measured, banded or not: each side's accuracy bounds its
         // pcurve's image's distance from the edge over its whole span whatever the band's
         // proof reads (module doc, "Measured edges"), and a corner ball at the edge's end
@@ -1109,7 +1122,7 @@ pub(super) fn banded(
         out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         if let Some(b) = band_of(
-            body, faces, surfaces, bounds, l, allowed, kept, &mut links, budget,
+            body, faces, surfaces, bounds, l, allowed, kept, &mut links, share, budget,
         ) {
             out.bands.push((e, b));
             continue;
@@ -1144,6 +1157,7 @@ pub(super) fn banded(
                 allowed,
                 kept,
                 &mut links,
+                share,
                 budget,
             )
         {
@@ -1501,6 +1515,7 @@ fn band_of(
     allowed: f64,
     kept: &mut KeptBoxes,
     links: &mut KeptLinks,
+    share: u64,
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
     let Laid {
@@ -1614,6 +1629,9 @@ fn band_of(
     } else {
         [None; 2]
     };
+    // What is left of the edge's share for the finer counts a run past its corner's ball asks
+    // for (module doc, "Runs the corner covers").
+    let mut finer_left = share;
     // The search over counts, at the tubes' width as `sides` lays them.
     let mut search =
         |sides: &[Side<'_>; 2],
@@ -1647,21 +1665,41 @@ fn band_of(
             // decide.
             let mut failing = None;
             let mut taken = None;
+            // The last proved count was passed over only for a run past its corner's ball
+            // (`beyond`, below): the finer counts go no further than [`MAX_PIECES`] and are
+            // charged to the edge's share, and the finest proved is kept once it runs out.
+            let mut for_ball = false;
             let mut n = FIRST_PIECES;
-            while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
-                let v = proved(
-                    curve,
-                    via,
-                    (t0, t1),
-                    closed,
-                    sides,
-                    Cut::even(n),
-                    allowed,
-                    smooth,
-                    plane,
-                    kept,
-                    budget,
-                )?;
+            while n <= MAX_PIECES || (first.is_some() && !for_ball && n <= MAX_FINER) {
+                let mut prove = |budget: &mut Budget| {
+                    proved(
+                        curve,
+                        via,
+                        (t0, t1),
+                        closed,
+                        sides,
+                        Cut::even(n),
+                        allowed,
+                        smooth,
+                        plane,
+                        kept,
+                        budget,
+                    )
+                };
+                let v = if for_ball {
+                    let mut sub = Budget::new(finer_left);
+                    let v = prove(&mut sub);
+                    // A share is at most what is left, so this charge fits.
+                    let spent = sub.used().min(finer_left);
+                    budget.record(spent);
+                    finer_left -= spent;
+                    match v {
+                        Some(v) => v,
+                        None => break,
+                    }
+                } else {
+                    prove(budget)?
+                };
                 // perf: a band proved only by dropping failing end pieces still tries every count
                 // for one proved without, and the dropped runs leave corner-ball asks; with the balls
                 // at sphere poles now proved (`corner` module doc, "Spheres") the full check of
@@ -1697,8 +1735,8 @@ fn band_of(
                     // A crease's run past what its corner covers (module doc, "Runs the corner
                     // covers", row `PF5267`): half the widest ball readable at its end.
                     // perf: row PF5267: `corner::widest` read at each end a crease's proved band
-                    // drops a run at, and finer counts up to MAX_FINER where a run reaches past
-                    // half of it.
+                    // drops a run at, and finer counts up to MAX_PIECES, charged to the edge's
+                    // share, where a run reaches past half of it.
                     let [(_, ra, _, _), (_, rb, _, _)] = &tubes;
                     let beyond = !smooth
                         && [edge.start().id(), edge.end().id()]
@@ -1715,6 +1753,7 @@ fn band_of(
                         taken = Some((n, tubes, stretches));
                         break;
                     }
+                    for_ball = !short && !past;
                     if balls.iter().any(Option::is_some) || beyond {
                         first = Some((n, tubes, stretches));
                     } else {
@@ -3819,6 +3858,7 @@ mod tests {
                 allowed,
                 &mut KeptBoxes::default(),
                 &mut KeptLinks::default(),
+                budget.remaining(),
                 &mut budget,
             );
             assert_eq!(got.is_some(), banded, "{apart:e}");
@@ -4087,6 +4127,138 @@ mod tests {
         assert!(
             matches!(strips[..], [(_, [Strip::Tube(..), Strip::Tube(..)])]),
             "{strips:?}"
+        );
+    }
+
+    /// Row PF5267 (module doc, "Runs the corner covers"): the crease between a half-cylinder
+    /// wall (R10, a D-shaped profile extruded 10 mm) and its start cap, banded by tubes on the
+    /// closed cylinder, which drop a run at each end where the profile's flat sides come in.
+    /// `h` is the height of the flat sides: a near edge cuts the corner's ball to about `h`.
+    fn d_crease(h: f64, budget: &mut Budget) -> (Option<[Strip; 2]>, f64) {
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made;
+        let doc = scx_brep::Document::default();
+        let p = Point2::new;
+        let profile = vec![
+            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+            Segment::line(p(-10.0, 0.0), p(-10.0, -h)),
+            Segment::line(p(-10.0, -h), p(10.0, -h)),
+            Segment::line(p(10.0, -h), p(10.0, 0.0)),
+        ];
+        let region =
+            Region::new(profile, vec![], doc.resolution()).unwrap_or_else(|_| unreachable!());
+        let made = made::extrude(
+            &region,
+            &scx_num::frame::Frame::WORLD,
+            made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            &doc,
+        )
+        .unwrap_or_else(|_| unreachable!());
+        let body = &made.body;
+        let faces = [made.faces.walls[0][0], made.faces.start]
+            .map(|f| body.face(f).unwrap_or_else(|| unreachable!()));
+        let surfaces = faces.map(Face::surface);
+        let boxes = faces.map(|f| f.uv_box().unwrap_or_else(|| unreachable!()));
+        let shared: Vec<EdgeId> = faces[0]
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(|u| u.edge().id())
+            .filter(|&e| {
+                faces[1]
+                    .loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.edge().id() == e)
+            })
+            .collect();
+        let [e] = shared[..] else { unreachable!() };
+        let bounds = faces.map(|f| super::super::bounds(f).unwrap_or_else(|| unreachable!()));
+        let allowed = 1e-5;
+        let band = banded(
+            body,
+            faces,
+            surfaces,
+            boxes,
+            [&[], &[]],
+            [&bounds[0], &bounds[1]],
+            &[e],
+            [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
+            [0.0, 0.0],
+            false,
+            allowed,
+            None,
+            &mut KeptBoxes::default(),
+            Lifts::SEARCHED,
+            budget,
+        )
+        .bands
+        .into_iter()
+        .next()
+        .map(|(_, b)| b);
+        // The farthest a run may reach at the edge's ends: half the widest ball there.
+        let edge = body.edge(e).unwrap_or_else(|| unreachable!());
+        let bar = [edge.start().id(), edge.end().id()]
+            .map(|v| {
+                super::super::corner::widest(
+                    body,
+                    faces,
+                    surfaces,
+                    [&bounds[0], &bounds[1]],
+                    v,
+                    allowed,
+                    1.0,
+                )
+                .map_or(f64::INFINITY, |w| 0.5 * w.r)
+            })
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        (band, bar)
+    }
+
+    /// The longest run a band drops at either end of its edge.
+    fn longest_run(band: &[Strip; 2]) -> f64 {
+        band.iter().flat_map(Strip::dropped).fold(0.0, f64::max)
+    }
+
+    /// Row PF5267: a crease's tubes whose corner balls reach far are taken at the first count
+    /// that brings every dropped run within half the ball (flat sides 5 mm high, the ball
+    /// about as wide); where a near edge cuts the ball to about 0.01 mm, no count up to
+    /// `MAX_PIECES` brings the runs within, and the finer counts searched for one spend only
+    /// the edge's share: with three quarters of what the whole search spends, the band is
+    /// still proved, at a coarser count, and the budget does not run out.
+    #[test]
+    fn a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share() {
+        let mut wide = Budget::unlimited();
+        let (band, bar) = d_crease(5.0, &mut wide);
+        let band = band.unwrap_or_else(|| panic!("the wide crease is banded"));
+        assert!(matches!(band[0], Strip::Tube(..)), "{band:?}");
+        assert!(bar.is_finite() && bar > 0.5, "{bar}");
+        assert!(
+            longest_run(&band) <= bar,
+            "{} past {bar}",
+            longest_run(&band)
+        );
+
+        let mut whole = Budget::unlimited();
+        let (band, bar) = d_crease(0.01, &mut whole);
+        let band = band.unwrap_or_else(|| panic!("the narrow crease is banded"));
+        let finest = longest_run(&band);
+        assert!(bar < 0.05 && finest > bar, "{finest} within {bar}");
+        let mut part = Budget::new(whole.used() * 3 / 4);
+        let (coarse, _) = d_crease(0.01, &mut part);
+        let coarse = coarse.unwrap_or_else(|| panic!("banded on the edge's share"));
+        assert!(
+            part.used() <= part.limit(),
+            "{} of {}",
+            part.used(),
+            part.limit()
+        );
+        assert!(
+            longest_run(&coarse) > finest,
+            "{} {finest}",
+            longest_run(&coarse)
         );
     }
 
