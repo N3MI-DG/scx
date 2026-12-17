@@ -4387,4 +4387,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds each, Full clean, at those volumes and counts (before this, the pairs as the pin).
 - Row: PF5183 (pairs), PF5184 (all three).
 - Evidence: research 88, "PF5183 / PF5184 as built (12-17)"; scx-blend `tests/saddle_flush_end.rs` (`chamfer_pairs_mitre`, `chamfer_three_mitre_at_one_point`).
+
+### `round-ending-on-g2-round-refused-one-way`
+
+**solidcore builds an r3 round ending against a G2 round in one direction and refuses its mirror image, and refuses both at the larger sizes scx builds.**
+
+- Input: a 40 × 20 × 20 block with a 20 × 20 × 20 pillar on one end; the pillar's inner vertical edges rounded G2 (curvature, equal-area) of setback r; then the bridge's front top edge (y 0, z 20) rounded r3. A: pillar on the edge's low-x end; M: on its high-x end (A mirrored). U (user case `two_pillars`): an 80 bridge with a pillar on each end.
+- Truth: M is A's mirror image, so V(M) = V(A); U is A and M joined at their open ends, so V(U) = 2 V(A). Each lies in the closed-form bracket [V0 - a (20 + r), V0 - 20 a], a = (1 - pi/4) r3² (V0 the rounded block).
+- solidcore (pin 0c0da31e54): r 9, r3 2: M builds 23282.182309, A refuses `NoRoom`, U refuses `NoRoom`; r3 3 at r 5, 8, 9, 9.99: A refuses `NotSolidBecause(Invalid)`, M and U `NoRoom`; r 9.99 r3 2: refuses all three.
+- scx: builds A, M and U alike at every r 5 to 9.99 and r3 0.5 to 3, V(A) = V(M) to 1e-9 and V(U) = 2 V(A), the pin's volume wherever the pin builds (r 9 r3 2: 23282.182309 both ways, U 46564.364618; r 9 r3 3: 23254.926258).
+- Row: PF5203 (the scx work that builds it).
+- Evidence: scx-blend `tests/two_pillars.rs`; research 88, "PF5203 as built (12-17)".
 - Seen: pin 0c0da31e54.
