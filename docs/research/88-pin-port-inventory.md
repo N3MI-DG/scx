@@ -137908,3 +137908,14 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - sampled: no new site (the bound is read at the scan's stations, under the existing
   `Owed::BallNotEnclosed`). retries: none. slow-downs: none added (no new work; a field
   carried). pin-shape: none. splits: none. forgone: none.
+
+## PF5566 slice 2 as built (2026-12-18, area-g2-bound-2)
+
+- Review 1218zz36: the partial-zone cap (#2652) put the margin-reduced fit into `below`
+  (quarter ellipse r 3.7: fits = below = 3.59 while 3.595 builds). As the pin
+  (`fillet_exact.rs` `CollapsedOffset::radius` raw, `p3.rs::refuse_irregular_balls` caps `works`
+  by it and keeps `works` as `fit_open_limit`, margin only on the size named): `closed::still::Open`
+  carries `radius` (unadjusted) beside `fits` (less the margin); the trace caps the limit by
+  `radius` and the fit by `fits`, so the limit stands where the fit goes to zero.
+- Test: `ball_regular::a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius`
+  now also asserts `below` = B^2/A = 3.6 at r 3.7, 4, 5 and builds 3.595.
