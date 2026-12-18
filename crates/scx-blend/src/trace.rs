@@ -4263,6 +4263,163 @@ fn middle_on_knot(spine: &Spine, tm: f64) -> f64 {
         .unwrap_or(tm)
 }
 
+/// What a ball's [`TraceError::TooTight`] refusal names its size from, kept by [`run`] once the
+/// link's blend is decided (rows PF5595, PF5624): the edge's supports, spine and asked size,
+/// and where the ball's zone is read ([`closed::Ask`]). Every `TooTight` refusal of the link names
+/// its size and open bound through [`TightZone::named`], as the pin's `refuse_irregular_balls`
+/// names every ball its enclosure check refuses (`p3.rs`), whichever site read the radius that
+/// works: the scan along the edge ([`ball_regular`]), the first station's focal test
+/// ([`first_reads`]) or a face wider than the ball where no station was found
+/// ([`wider_than_a_face`]).
+struct TightZone<'a, 'r> {
+    body: &'a Brep,
+    rims: &'a closed::Rims<'r>,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    lims: [f64; 2],
+    tm: f64,
+    from: Option<VertexId>,
+    joins: [Option<VertexId>; 2],
+    beside: [Option<EdgeId>; 2],
+    seeds: [Point2; 2],
+    supports: [&'a Support; 2],
+    spine: &'a Spine,
+    size: DefSize,
+    section: Section,
+    /// A rolling ball of varying radius (a law): it names the radius that works as read.
+    law: bool,
+    /// Whether the trace is a whole run ([`Reach::JUDGES`]), whose refusal names a size. A
+    /// reach that stops at its first station (a contact or section probe) reads a `TooTight`
+    /// as no section there, and names nothing (`// perf:` no zone read on its path).
+    names: bool,
+    tol: f64,
+}
+
+/// The size a [`TraceError::TooTight`] refusal names ([`TightZone::named`]).
+#[derive(Debug, Clone, Copy)]
+struct TightNamed {
+    /// The size named: the limit, less the fit margin where the zone is open there.
+    fits: f64,
+    /// The open geometric limit (the pin's `fit_open_limit`): no radius at or past it fits.
+    limit: f64,
+}
+
+impl TightZone<'_, '_> {
+    /// The blend of the edge's supports and spine at `size`.
+    fn blend(&self, size: DefSize) -> Result<Blend, TraceError> {
+        let [s0, s1] = self.supports;
+        Blend::new(
+            [s0.clone(), s1.clone()],
+            self.spine.clone(),
+            size,
+            self.section,
+        )
+        .map_err(|cause| TraceError::Blend { cause })
+    }
+
+    /// The size named for a ball a face does not enclose, `works` the radius that works there
+    /// (the pin's `refuse_irregular_balls`, `p3.rs`, #2652 and #2401), with `asked` the blend at
+    /// the asked size: a face as wide as the ball along part of the edge only (a partial open
+    /// zone, `closed::still::open_zone`) with a radius below `works` caps both, the size named
+    /// being that radius less the fit margin (`Open::fits`). Otherwise the zone is read at
+    /// `works`, where the ball may stand still in the face that did not enclose it (a notch's
+    /// floor rounded wider than the notch, row PF5595): open at an end there, that radius is
+    /// refused too, so the fit margin ([`crate::plan::FIT_MARGIN`] of the edge's accuracy)
+    /// comes off the size named; closed, it builds at that radius. The limit is `works`
+    /// unadjusted. A law, or no radius that works, names `works` as it is.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's.
+    fn named(
+        &self,
+        asked: &Blend,
+        works: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<TightNamed, TraceError> {
+        let mut named = TightNamed {
+            fits: works,
+            limit: works,
+        };
+        if self.law || !(works > 0.0) {
+            return Ok(named);
+        }
+        let ask = closed::Ask {
+            body: self.body,
+            rims: self.rims,
+            edge: self.edge,
+            faces: self.faces,
+            lims: self.lims,
+            tm: self.tm,
+            from: self.from,
+            joins: self.joins,
+            beside: self.beside,
+            seeds: self.seeds,
+            blend: asked,
+            tol: self.tol,
+        };
+        match closed::still::open_zone(&ask, budget, stop)? {
+            Some(open) if open.partial && open.radius < works => {
+                named.limit = open.radius;
+                named.fits = open.fits;
+            }
+            _ => {
+                if let Ok(at) = self.blend(DefSize::Constant(Length::from_mm(works)))
+                    && closed::still::open_zone(&closed::Ask { blend: &at, ..ask }, budget, stop)?
+                        .is_some()
+                {
+                    let margin = self.body.edge(self.edge).map_or(0.0, |edge| {
+                        crate::plan::FIT_MARGIN * accuracy(self.body, edge)
+                    });
+                    named.fits = (works - margin).max(0.0);
+                }
+            }
+        }
+        Ok(named)
+    }
+
+    /// `got` with a [`TraceError::TooTight`] refusal of this edge read at one station (the
+    /// first station's focal test, [`first_reads`], or a face wider than the ball,
+    /// [`wider_than_a_face`]: no open bound kept yet) named through [`Self::named`], its
+    /// size read there (`1 / k`, or the face's radius) the radius that works; the open bound
+    /// is that radius, capped as named (the pin's `fit_open_limit`). Any other answer is
+    /// `got` as it is. Not a retry: the refusal stands, only the size it names is read.
+    ///
+    /// # Errors
+    ///
+    /// `got`'s refusal, the budget's and the stop's.
+    fn name<T>(
+        &self,
+        got: Result<T, TraceError>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<T, TraceError> {
+        match got {
+            Err(TraceError::TooTight {
+                edge,
+                face,
+                offset,
+                fits,
+                below: None,
+                sampled,
+            }) if self.names && edge == self.edge => {
+                let asked = self.blend(self.size)?;
+                let named = self.named(&asked, fits, budget, stop)?;
+                Err(TraceError::TooTight {
+                    edge,
+                    face,
+                    offset,
+                    fits: named.fits,
+                    below: (named.limit > 0.0).then_some(named.limit),
+                    sampled,
+                })
+            }
+            other => other,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run<R: Reach>(
     body: &Brep,
@@ -4878,6 +5035,27 @@ fn run<R: Reach>(
     let from = [(ta, start_join), (tb, end_join)]
         .into_iter()
         .find_map(|(t, join)| join.filter(|_| first == Some(t)));
+    // where a ball's TooTight refusal names its size, whichever site reads it (rows PF5595,
+    // PF5624)
+    let tight = TightZone {
+        body,
+        rims,
+        edge: e,
+        faces: reading.faces,
+        lims,
+        tm,
+        from,
+        joins,
+        beside,
+        seeds,
+        supports: [&s0, &s1],
+        spine: &spine,
+        size,
+        section,
+        law: law.is_some(),
+        names: R::JUDGES,
+        tol,
+    };
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
     // row PF1495: a still ball has no station of the edge's; decided, as the pin's closed form
     // decides its round before it probes a rail past a face
@@ -4924,58 +5102,9 @@ fn run<R: Reach>(
                 // (#2652, the pin's `refuse_irregular_balls`) the station judged may lie off
                 // its plane, so its size bounds nothing alone: a face as wide as the ball along
                 // part of the edge only names its least radius toward the ball there, which
-                // caps it. The pin caps the radius that works by that radius unadjusted
-                // (`fillet_exact.rs`' `CollapsedOffset::radius`) and keeps it as the open
-                // limit (`fit_open_limit`); the fit margin comes off the size named only, so
-                // the limit stands where that size goes to zero
-                let mut limit = works;
-                let mut fits = works;
-                if law.is_none() && works > 0.0 {
-                    let ask = closed::Ask {
-                        body,
-                        rims,
-                        edge: e,
-                        faces: reading.faces,
-                        lims,
-                        tm,
-                        from,
-                        joins,
-                        beside,
-                        seeds,
-                        blend: &tracer.blend,
-                        tol,
-                    };
-                    match closed::still::open_zone(&ask, budget, stop)? {
-                        Some(open) if open.partial && open.radius < works => {
-                            limit = open.radius;
-                            fits = open.fits;
-                        }
-                        // (row PF5595, the pin's `p3.rs` size named) otherwise the zone is read
-                        // at the radius that works, where the ball may stand still in the face
-                        // that did not enclose it (a notch's floor rounded wider than the
-                        // notch): open at an end there, that radius is refused too, so the fit
-                        // margin comes off the size named; closed, it builds at that radius
-                        _ => {
-                            if let Ok(at) = Blend::new(
-                                tracer.blend.supports().clone(),
-                                tracer.blend.spine().clone(),
-                                DefSize::Constant(Length::from_mm(works)),
-                                tracer.blend.section(),
-                            ) && closed::still::open_zone(
-                                &closed::Ask { blend: &at, ..ask },
-                                budget,
-                                stop,
-                            )?
-                            .is_some()
-                            {
-                                let margin = body.edge(e).map_or(0.0, |edge| {
-                                    crate::plan::FIT_MARGIN * accuracy(body, edge)
-                                });
-                                fits = (works - margin).max(0.0);
-                            }
-                        }
-                    }
-                }
+                // caps it; the zone read at the radius that works takes the fit margin off
+                // the size named where it is open there ([`TightZone::named`])
+                let TightNamed { fits, limit } = tight.named(&tracer.blend, works, budget, stop)?;
                 // the pin's open bound (`refuse_irregular_balls`' `fit_open_limit`): the
                 // radius that works, unadjusted, else the face's least radius of curvature,
                 // for one ball
@@ -5233,7 +5362,7 @@ fn run<R: Reach>(
     let ring = beside.iter().all(|b| *b == Some(e));
     let marched_from =
         |tracer: &Tracer<'_>, from: f64, first: Station, lims: [f64; 2], budget: &mut Budget| {
-            march_run::<R>(
+            let got = march_run::<R>(
                 tracer,
                 &reading,
                 from,
@@ -5245,13 +5374,15 @@ fn run<R: Reach>(
                 section,
                 budget,
                 stop,
-            )
+            );
+            tight.name(got, budget, stop)
         };
     let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
         marched_from(tracer, tm, first, lims, budget)
     };
     let first_at = |tracer: &Tracer<'_>, budget: &mut Budget| {
-        first_station(tracer, &reading, tm, seeds, own_nears, &size, budget, stop)
+        let got = first_station(tracer, &reading, tm, seeds, own_nears, &size, budget, stop);
+        tight.name(got, budget, stop)
     };
     // the run on the centre curve's spine; `None` where no such spine is built. Started on it
     // (`lims` none, row `PF1087`), the spine is the centre curve marched on past each open end
@@ -5401,7 +5532,8 @@ fn run<R: Reach>(
             ..tracer
         };
         let first_at = |on: &Tracer<'_>, budget: &mut Budget| {
-            first_station(on, &reading, tm, spine_seeds, None, &size, budget, stop)
+            let got = first_station(on, &reading, tm, spine_seeds, None, &size, budget, stop);
+            tight.name(got, budget, stop)
         };
         // the middle station on the spine with a foot off its face: from an end's section
         // instead, where there is one (as below)
@@ -5477,8 +5609,10 @@ fn run<R: Reach>(
     // the section read without its proof ([`SectionAt`]): [`AtFirst`]'s route, whose first
     // station goes on to `march_run`'s reads before it is told against the faces
     let unproved = R::UNPROVED.then(|| {
-        let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop)?;
-        first_reads(&tracer, &reading, tm, &near, budget, stop)?;
+        let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop);
+        let near = tight.name(near, budget, stop)?;
+        let read = first_reads(&tracer, &reading, tm, &near, budget, stop);
+        tight.name(read, budget, stop)?;
         R::solved_near(reading.faces, near, &tracer.blend).ok_or(TraceError::Station {
             edge: e,
             cause: StationError::Undecided {
@@ -6882,7 +7016,9 @@ fn end_on_faces(
 }
 
 /// What the first station `first` at `tm` refuses before it is told against the faces: a
-/// face curving tighter toward the ball than its offset off it ([`TraceError::TooTight`]),
+/// face curving tighter toward the ball than its offset off it ([`TraceError::TooTight`],
+/// one over its curvature there the radius that works, the size named from it by [`run`]:
+/// [`TightZone::name`], row PF5624),
 /// and past the ball's regularity a rail on the far side of its arc's axis, no blend of the
 /// edge (the pin's `RailPastAxis`, #2546).
 fn first_reads(
@@ -8272,7 +8408,9 @@ fn worst(span: &RailSpan) -> f64 {
 /// toward the ball at the edge's point `on_edge` (the pin's `BallIsRegular` focal test, which
 /// its `refuse_irregular_balls` asks of every traced ball; here no ball was found, so the
 /// face is read where the station was asked): curving tighter than the ball by more than the
-/// focal margin there, it names one over that curvature. That is the face's limit at the
+/// focal margin there, it names one over that curvature. The size the refusal names is read
+/// from the radius given here by [`run`] ([`TightZone::name`], row PF5624), as for the scan's.
+/// That is the face's limit at the
 /// station only: a face curving tighter elsewhere along the edge refuses the named size again
 /// at its own stations ([`march_run`]'s focal test). `None` for any other size, for a ball on
 /// the outer side, and for one no wider than the face (as wide collapses its offset, judged

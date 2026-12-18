@@ -107,8 +107,10 @@ pub enum TraceError {
         face: FaceId,
         /// The centre's offset off the face, millimetres.
         offset: f64,
-        /// The largest offset the face takes there (`1 / k`), millimetres; 0 where none is
-        /// named: the blend was built at it and refused (`insert::blend_with`, the pin's
+        /// The largest offset the face takes there, millimetres: the radius that works
+        /// (`1 / k`, or the face's radius), less the fit margin where the ball's zone is open
+        /// at it (the pin's `refuse_irregular_balls`, rows `PF5595`, `PF5624`); 0 where none
+        /// is named: the blend was built at it and refused (`insert::blend_with`, the pin's
         /// #27797, row `PF3315`).
         fits: f64,
         /// The open geometric bound on the ball's radius, millimetres, where the scan judged a
