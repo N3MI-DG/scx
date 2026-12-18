@@ -1727,3 +1727,42 @@ pub fn boundary_join(target: &Brep, made: &Brep, cx: &mut Cx<'_>) -> Result<Brep
     }
     Ok(s.done.body)
 }
+
+impl scx_brep::Located for BridgeError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::FlatCorner { at, .. } | Self::Corner { at, .. } => at.loci(),
+            Self::Frames(c0) => c0.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::BoundaryCount(..)
+            | Self::Samples(..)
+            | Self::Crown(..)
+            | Self::StationCount { .. }
+            | Self::NotFinite { .. }
+            | Self::NoLeave { .. }
+            | Self::NoLength { .. }
+            | Self::LoopGap { .. }
+            | Self::BetweenStations(..)
+            | Self::AlignSeam
+            | Self::ClosedOpen
+            | Self::Coincide
+            | Self::GapPastZone { .. }
+            | Self::Curves { .. }
+            | Self::Points { .. }
+            | Self::NoSharedEdge
+            | Self::NoFace { .. }
+            | Self::InnerHeld { .. }
+            | Self::PointInside { .. }
+            | Self::StrengthUnheld { .. }
+            | Self::Miss { .. }
+            | Self::Region(..)
+            | Self::Unsupported(..)
+            | Self::Blend(..)
+            | Self::Gap(..)
+            | Self::Row(..)
+            | Self::Fit(..) => Vec::new(),
+        }
+    }
+}

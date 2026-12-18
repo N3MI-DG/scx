@@ -647,3 +647,31 @@ fn cut(
     done.note_all(overlap);
     prove(body, done, cx).map_err(|e| fail(Stage::Contract, FingerCause::Contract(plate, e)))
 }
+
+impl scx_brep::Located for FingerCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Area(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Contract(_, c1) => c1.loci(),
+            Self::Count
+            | Self::Clearance
+            | Self::Offset
+            | Self::Axis(..)
+            | Self::Parallel
+            | Self::Apart
+            | Self::Curved
+            | Self::Short
+            | Self::ClearanceWidth
+            | Self::Frame
+            | Self::Misses(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for FingerError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.cause.loci()
+    }
+}

@@ -191,3 +191,16 @@ pub fn fold_sew(
     let (joined, _) = compound(&refs, cx.doc).map_err(FoldError::Join)?;
     sew_within(&joined, Length::from_mm(tolerance), Want::Sheets, cx).map_err(FoldError::Sew)
 }
+
+impl scx_brep::Located for FoldError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Deform(c0) => c0.loci(),
+            Self::Piece { why, .. } => why.loci(),
+            Self::Join(c0) => c0.loci(),
+            Self::Sew(c0) => c0.loci(),
+            Self::NotFinite | Self::NoPieces | Self::Chart(..) | Self::Fold(..) => Vec::new(),
+        }
+    }
+}

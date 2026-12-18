@@ -1610,3 +1610,17 @@ pub fn open_scale(
         }
     })
 }
+
+impl scx_brep::Located for HoleError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Setback(c0) => c0.loci(),
+            Self::SharpEdge { edge }
+            | Self::NotCircle { edge }
+            | Self::NoCentre { edge }
+            | Self::Seam { edge } => edge.loci(),
+            Self::NoLoop { vertex } => vertex.loci(),
+            Self::Pinched { face } | Self::Spring { face, .. } => face.loci(),
+        }
+    }
+}

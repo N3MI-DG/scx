@@ -1353,3 +1353,25 @@ fn over(indices: &[usize], units: &[Unit]) -> Vec<usize> {
     joints.sort_unstable();
     joints
 }
+
+impl scx_brep::Located for BeadsError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::TwiceListed { edge, .. } => edge.loci(),
+            Self::Joints(c0) => c0.loci(),
+            Self::Corner { at, .. } => at.loci(),
+            Self::CornerBuild { at, cause, .. } => [at.loci(), cause.loci()].concat(),
+            Self::NoJoints | Self::NoPart { .. } | Self::Stopped => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for CornerBuild {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Block(c0) | Self::Wrap(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Frame | Self::Profile(..) => Vec::new(),
+        }
+    }
+}

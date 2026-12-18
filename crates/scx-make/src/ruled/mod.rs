@@ -40,6 +40,17 @@
 mod nurbs;
 mod planar;
 
+impl scx_brep::Located for RuledError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Refused(..) | Self::Compatible(..) | Self::Surface(..) | Self::Defect { .. } => {
+                Vec::new()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

@@ -718,3 +718,11 @@ fn block(
         .map(|(b, _)| b)
         .map_err(|_| BooleanError::Defect(BooleanDefect::Build))
 }
+
+impl scx_brep::Located for SectionRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace(c0) => c0.loci(),
+        }
+    }
+}

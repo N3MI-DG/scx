@@ -2312,3 +2312,57 @@ fn built(
     done.settle(cx.scratch, mark);
     Ok(Ruled { done, pieces, free })
 }
+
+impl scx_brep::Located for StripError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Body(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Ruled(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Nurbs(..) | Self::Check(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for StripRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotAnEdge(c0)
+            | Self::NoFace(c0)
+            | Self::NoNormal(c0)
+            | Self::FaceAlongEdge(c0)
+            | Self::ReferenceAlongEdge(c0)
+            | Self::RulingAlongEdge(c0)
+            | Self::NoTangent(c0) => c0.loci(),
+            Self::Branches(c0) => c0.loci(),
+            Self::FarEdgesApart(c0) | Self::StripsCross(c0) | Self::TurnBack(c0) => c0.loci(),
+            Self::Distance(..)
+            | Self::Angle(..)
+            | Self::NoDirection
+            | Self::Edges(..)
+            | Self::NotOneChain
+            | Self::HandlesForExact { .. }
+            | Self::Handles { .. }
+            | Self::TooManyFree(..)
+            | Self::Singular
+            | Self::CutAway { .. }
+            | Self::Tolerance(..)
+            | Self::HandlesForClose
+            | Self::FarStrays { .. }
+            | Self::Folds { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for StripUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Curve(c0) => c0.loci(),
+            Self::CutBackCurved(c0) => c0.loci(),
+            Self::BentSide { .. } => Vec::new(),
+        }
+    }
+}

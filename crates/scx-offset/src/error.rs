@@ -1048,3 +1048,123 @@ impl std::error::Error for OffsetError {
         }
     }
 }
+
+impl scx_brep::Located for BlendWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::RunsOn { edge } => edge.loci(),
+            Self::Distance
+            | Self::NotExact
+            | Self::Chain
+            | Self::Supports
+            | Self::Size
+            | Self::NoEdge
+            | Self::Standing
+            | Self::NoSection => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for OffsetDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Finish(c0) => c0.loci(),
+            Self::Pcurve(c0) => c0.loci(),
+            Self::Lineage(c0) => c0.loci(),
+            Self::Transform(c0) => c0.loci(),
+            Self::Table(..) | Self::Geometry | Self::NotFinite { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for OffsetError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Faces(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::FacesUndecided { a, b, why } => [a.loci(), b.loci(), why.loci()].concat(),
+            Self::Local(c0) => c0.loci(),
+            Self::WallTooThin { face, .. } => face.loci(),
+            Self::ContinuationUndefined { face, .. }
+            | Self::WallsTouch { face, .. }
+            | Self::WallsMeetAcross { face, .. }
+            | Self::BossInsetsPart { face, .. } => face.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Round(c0) | Self::Reblend(c0) => c0.loci(),
+            Self::TubeFolds { edge, .. } | Self::TubeNotCertified { edge } => edge.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Ceiling(c0) => c0.loci(),
+            Self::FaceCloses { face, beside, .. } => [face.loci(), beside.loci()].concat(),
+            Self::PastSide { face, side, .. } => [face.loci(), side.loci()].concat(),
+            Self::MissesWall {
+                face, wall, vertex, ..
+            } => [face.loci(), wall.loci(), vertex.loci()].concat(),
+            Self::VoidsTouch { face, at } => [face.loci(), at.loci()].concat(),
+            Self::TangentEndOutside { edge, at, cause } => {
+                [edge.loci(), at.loci(), cause.at().loci()].concat()
+            }
+            Self::NoFaces
+            | Self::OtherDocument
+            | Self::Collapses { .. }
+            | Self::NoSolid
+            | Self::Exhausted
+            | Self::Stopped
+            | Self::Thickness { .. }
+            | Self::NotSolid
+            | Self::NotSheet
+            | Self::SideOnPlane { .. }
+            | Self::AllOpen
+            | Self::NoRoom { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for OffsetFacesError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace { face }
+            | Self::Repeated { face }
+            | Self::Interior { face }
+            | Self::Face { face, .. } => face.loci(),
+            Self::Stopped => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for OffsetUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Join { edge, .. } => edge.loci(),
+            Self::Kind { face } | Self::Net { face, .. } | Self::Apex { face } => face.loci(),
+            Self::TopologyChanges { faces } => faces.loci(),
+            Self::Shell(c0) => c0.loci(),
+            Self::Sheet(c0) => c0.loci(),
+            Self::Blend { face, why } => [face.loci(), why.loci()].concat(),
+        }
+    }
+}
+
+impl scx_brep::Located for SheetWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotPlane { face } | Self::Net { face } => face.loci(),
+            Self::Edge { edge }
+            | Self::NotOrientable { edge }
+            | Self::Crease { edge }
+            | Self::Wall { edge } => edge.loci(),
+            Self::FacingApart { faces } => faces.loci(),
+            Self::Corner { vertex } => vertex.loci(),
+            Self::Faces { .. } | Self::Pieces { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for ShellWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::RimSplits { face } => face.loci(),
+            Self::OverhangsRound { vertex } => vertex.loci(),
+            Self::Shells | Self::NoCavity => Vec::new(),
+        }
+    }
+}

@@ -760,3 +760,69 @@ impl core::error::Error for Unfinished {
         Some(&self.cause)
     }
 }
+
+impl crate::Located for FinishCause {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::MissingCurve { edge } => edge.loci(),
+            Self::Structure(c0) => c0.loci(),
+            Self::Geometry(c0) => c0.loci(),
+            Self::Orientation(..) => Vec::new(),
+        }
+    }
+}
+
+impl crate::Located for GeometryCause {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::EdgeEndOffVertex { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
+            Self::EdgeTooShort { edge, .. } | Self::RadialOrder { edge, .. } => edge.loci(),
+            Self::OutsideDomain { face, edge, .. }
+            | Self::PcurveOffEdge { face, edge, .. }
+            | Self::PeriodJump { face, edge, .. }
+            | Self::DogLeg { face, edge, .. }
+            | Self::PoleNotVertex { face, edge, .. } => [face.loci(), edge.loci()].concat(),
+            Self::UseEndOffVertex {
+                face, edge, vertex, ..
+            } => [face.loci(), edge.loci(), vertex.loci()].concat(),
+            Self::LoopOpenInUv { face, .. }
+            | Self::LoopOrientation { face, .. }
+            | Self::FaceWraps { face, .. } => face.loci(),
+        }
+    }
+}
+
+impl crate::Located for StructureCause {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Dangling { from, to } => [from.loci(), to.loci()].concat(),
+            Self::FinWithoutUse { edge, fin } | Self::RepeatedFin { edge, fin } => {
+                [edge.loci(), fin.loci()].concat()
+            }
+            Self::WireWithFins { edge, .. }
+            | Self::CollapsedEnds { edge }
+            | Self::EdgeOutsideDomain { edge }
+            | Self::LooseEdge { edge } => edge.loci(),
+            Self::FaceWithoutLoop { face }
+            | Self::EmptyLoop { face, .. }
+            | Self::LoopNotConnected { face, .. } => face.loci(),
+            Self::RepeatedUse { face, edge, .. }
+            | Self::UseWithoutFin { face, edge, .. }
+            | Self::PointUseOfCurve { face, edge }
+            | Self::PcurveInterval { face, edge, .. } => [face.loci(), edge.loci()].concat(),
+            Self::VertexOnTwoLoops { face, vertex } => [face.loci(), vertex.loci()].concat(),
+            Self::SidesDisagree { edge, fins } => [edge.loci(), fins.loci()].concat(),
+            Self::LooseVertex { vertex } => vertex.loci(),
+            Self::Outside
+            | Self::EmptyShell { .. }
+            | Self::ShellNotConnected { .. }
+            | Self::RegionWithoutShell { .. } => Vec::new(),
+        }
+    }
+}
+
+impl crate::Located for Unfinished {
+    fn loci(&self) -> Vec<crate::Locus> {
+        self.cause.loci()
+    }
+}

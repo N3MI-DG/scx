@@ -206,3 +206,12 @@ pub fn decode<P: Parameters>(bytes: &[u8]) -> Result<P, ParamError> {
     r.finish().map_err(ParamError::Read)?;
     Ok(params)
 }
+
+impl scx_brep::Located for ParamError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Read(c0) => c0.loci(),
+            Self::Write(..) | Self::Kind { .. } => Vec::new(),
+        }
+    }
+}

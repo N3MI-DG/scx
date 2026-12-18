@@ -861,3 +861,25 @@ fn merged(
     }
     Ok((out, feet))
 }
+
+impl scx_brep::Located for CutRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace(c0) => c0.loci(),
+            Self::NoCurves
+            | Self::OffFace(..)
+            | Self::Misses(..)
+            | Self::Overlap(..)
+            | Self::Dangles(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for CutUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Surface(c0) => c0.loci(),
+            Self::Curve(..) | Self::Pcurve(..) | Self::Undecided(..) => Vec::new(),
+        }
+    }
+}

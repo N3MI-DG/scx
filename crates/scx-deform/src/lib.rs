@@ -1236,6 +1236,51 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
     Ok(Done::new(out, changes, Report::empty(budget.used())))
 }
 
+impl scx_brep::Located for DeformDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Pcurve { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::NoPoint { face } => face.loci(),
+            Self::Overflow { entity } => entity.loci(),
+            Self::Finish(c0) => c0.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for DeformError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for DeformRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::MeetsAxis { face, edge }
+            | Self::OnCut { face, edge }
+            | Self::OutsideDomain { face, edge } => [face.loci(), edge.loci()].concat(),
+        }
+    }
+}
+
+impl scx_brep::Located for DeformUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Surface { face } => face.loci(),
+            Self::Curve { face, edge } | Self::Carry { face, edge } => {
+                [face.loci(), edge.loci()].concat()
+            }
+            Self::Wire { edge } => edge.loci(),
+            Self::Pcurve { face, cause } => [face.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -347,5 +347,28 @@ fn off_side(g: &Bernstein2, scale: f64) -> Option<(Bernstein2, Option<usize>)> {
     Some((g.clone(), None))
 }
 
+impl scx_brep::Located for CurvedFillWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::SpringLeaves { face, .. }
+            | Self::GrownSpringLeaves { face, .. }
+            | Self::PieceHolds { face, .. }
+            | Self::GrownPieceHolds { face, .. } => face.loci(),
+            Self::NoAxis
+            | Self::SectionNotArc { .. }
+            | Self::SectionTooWide { .. }
+            | Self::RailTurnsBack { .. }
+            | Self::SectionAcrossAxis { .. }
+            | Self::CurvatureUnbounded { .. }
+            | Self::SpringUnmatched { .. }
+            | Self::SpringWeight { .. }
+            | Self::RailEndsCoincide
+            | Self::NoSpring { .. }
+            | Self::ConeApex { .. }
+            | Self::NoBallPath { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

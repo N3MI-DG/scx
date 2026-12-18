@@ -274,3 +274,27 @@ impl fmt::Display for CheckError {
 }
 
 impl std::error::Error for CheckError {}
+
+impl scx_brep::Located for Breach {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::FaceNotBounding { face } | Self::FaceUnbounded { face } => face.loci(),
+            Self::NonManifoldEdge { edge, .. } | Self::EdgeNotRadial { edge } => edge.loci(),
+            Self::LoneVertex { vertex } | Self::VertexNotManifold { vertex, .. } => vertex.loci(),
+            Self::Empty | Self::NotOutward { .. } | Self::NotNested { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for ContractError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Broken(c0) => c0.loci(),
+            Self::Undecided { face } => face.loci(),
+            Self::Mass(c0) => c0.loci(),
+            Self::EdgeUndecided { edge, why } => [edge.loci(), why.loci()].concat(),
+            Self::Nest(c0) => c0.loci(),
+            Self::NestUndecided { .. } => Vec::new(),
+        }
+    }
+}

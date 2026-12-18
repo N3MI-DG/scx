@@ -441,3 +441,39 @@ impl fmt::Display for WriteCause {
 }
 
 impl std::error::Error for WriteCause {}
+
+impl scx_brep::Located for ReadCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotCertified { face, .. } => face.loci(),
+            Self::Invalid(c0) => c0.loci(),
+            Self::Truncated
+            | Self::Trailing
+            | Self::BadMagic
+            | Self::BadVersion { .. }
+            | Self::BadTag { .. }
+            | Self::BadToken { .. }
+            | Self::NonFinite
+            | Self::BadRun
+            | Self::TooMany { .. }
+            | Self::Frame(..)
+            | Self::Curve(..)
+            | Self::Surface(..)
+            | Self::Blend(..)
+            | Self::Section(..)
+            | Self::Law(..)
+            | Self::NonCanonical { .. }
+            | Self::BadInterval
+            | Self::BadAccuracy
+            | Self::BadRemoved
+            | Self::BadReads { .. }
+            | Self::Path(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for ReadError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.cause.loci()
+    }
+}

@@ -1260,3 +1260,70 @@ impl Quadric {
         Frame::toward_first(at, normal, &[hint, Vec3::Y, Vec3::Z])
     }
 }
+
+impl scx_brep::Located for SweepSolidError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Rim(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Join(c0) => c0.loci(),
+            Self::Transform(c0) => c0.loci(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Planar(..) | Self::Defect { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for SweepSolidRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotSolid { face }
+            | Self::IntoBody { face, .. }
+            | Self::InItsPlane { face, .. } => face.loci(),
+            Self::NotInBody { entity } => entity.loci(),
+            Self::OntoBody { edge, .. } | Self::MeetsAxis { edge } => edge.loci(),
+            Self::OnAxis { vertex } | Self::TurnTooShort { vertex, .. } => vertex.loci(),
+            Self::Motion { .. }
+            | Self::Turn { .. }
+            | Self::Pinch { .. }
+            | Self::Screw { .. }
+            | Self::Composed
+            | Self::NoPieces
+            | Self::NothingSelected => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for SweepSolidUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Surface { face }
+            | Self::Lean { face }
+            | Self::Turned { face }
+            | Self::TorusSlide { face }
+            | Self::SkewAxes { face }
+            | Self::TurnCrosses { face }
+            | Self::ScrewFace { face }
+            | Self::ScrewCrosses { face }
+            | Self::Pipe { face }
+            | Self::OffMeridian { face }
+            | Self::CurvedSlide { face } => face.loci(),
+            Self::Quadrics { first, second } => [first.loci(), second.loci()].concat(),
+            Self::ObliqueArc { face, edge } | Self::Edge { face, edge } => {
+                [face.loci(), edge.loci()].concat()
+            }
+            Self::TurnedEdge { edge } | Self::SlidEdge { edge } => edge.loci(),
+            Self::AcrossAxis
+            | Self::Profile
+            | Self::Gap
+            | Self::Wrap
+            | Self::Planar
+            | Self::Spatial
+            | Self::SelectionMotion
+            | Self::Segment { .. } => Vec::new(),
+        }
+    }
+}

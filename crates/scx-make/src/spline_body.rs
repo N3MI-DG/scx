@@ -594,3 +594,16 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
         Err(un) => Err(refuse(SplineBodyFault::Unfinished(un.cause))),
     }
 }
+
+impl scx_brep::Located for SplineBodyFault {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Pcurve { cause, .. } => cause.loci(),
+            Self::Unfinished(c0) => c0.loci(),
+            Self::Radial { cause, .. } => cause.loci(),
+            Self::EdgePoint { .. } | Self::Loop { .. } | Self::NoFaces | Self::Cavity { .. } => {
+                Vec::new()
+            }
+        }
+    }
+}

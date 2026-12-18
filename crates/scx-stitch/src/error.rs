@@ -496,3 +496,51 @@ impl fmt::Display for StitchError {
 }
 
 impl std::error::Error for StitchError {}
+
+impl scx_brep::Located for StitchDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Query { at, .. } => at.loci(),
+            Self::Pcurve { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Draft => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for StitchError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for StitchRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::VerticesWithinCoincidence { vertices, .. } => vertices.loci(),
+            Self::NoSuchFace { face } => face.loci(),
+            Self::RegionsMeet { edges } => edges.loci(),
+            Self::NotSolid { at, .. } => at.loci(),
+            Self::GatheredBothSides { edge, .. } => edge.loci(),
+            Self::OtherDocument { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for StitchUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Chain { vertices, .. } => vertices.loci(),
+            Self::Edges { edge, .. } | Self::Undecided { edge, .. } => edge.loci(),
+            Self::Sign { face, .. } | Self::Turn { face, .. } => face.loci(),
+            Self::Nesting { at, .. } | Self::Loose { at } => at.loci(),
+            Self::Thin { faces } => faces.loci(),
+            Self::SolidOperand { .. } | Self::TooLarge => Vec::new(),
+        }
+    }
+}

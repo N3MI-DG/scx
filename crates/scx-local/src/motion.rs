@@ -717,3 +717,29 @@ pub(crate) fn beside_round(
         Some(Beside::Loose { gap })
     }
 }
+
+impl scx_brep::Located for MoveRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoMaterialSide { face }
+            | Self::OffsetCollapses { face, .. }
+            | Self::OffsetFolds { face, .. }
+            | Self::OffsetOverflow { face } => face.loci(),
+            Self::TouchesBlend { faces } => faces.loci(),
+            Self::LooseTangentEdge { edge, .. } => edge.loci(),
+            Self::NotFinite => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MoveUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NurbsOffset { face }
+            | Self::OffsetFit { face }
+            | Self::OffsetUnproven { face }
+            | Self::SpindleOffset { face } => face.loci(),
+            Self::TangencyUndecided { edge } => edge.loci(),
+        }
+    }
+}

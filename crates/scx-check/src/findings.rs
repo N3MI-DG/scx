@@ -2088,3 +2088,62 @@ fn checked(
         })
     })
 }
+
+impl scx_brep::Located for Finding {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::VertexNotManifold { vertex, .. } | Self::WideVertex { vertex, .. } => {
+                vertex.loci()
+            }
+            Self::EdgeOffFace { edge, face, .. } => [edge.loci(), face.loci()].concat(),
+            Self::PcurveOffEdge { edge, fin, .. } => [edge.loci(), fin.loci()].concat(),
+            Self::VertexOffEdge { vertex, edge, .. } => [vertex.loci(), edge.loci()].concat(),
+            Self::DegenerateEdge { edge, .. }
+            | Self::WideEdge { edge, .. }
+            | Self::LooseEdge { edge, .. }
+            | Self::CurveShape { edge, .. } => edge.loci(),
+            Self::VerticesWithinCoincidence { a, b, .. } => [a.loci(), b.loci()].concat(),
+            Self::EdgesWithinCoincidence { a, b, .. } => [a.loci(), b.loci()].concat(),
+            Self::EdgeAlongChain { edge, chain, .. } => [edge.loci(), chain.loci()].concat(),
+            Self::OddEuler { face, .. }
+            | Self::LoopNotNested { face, .. }
+            | Self::FaceFolds { face, .. }
+            | Self::SurfaceFlaw { face, .. } => face.loci(),
+            Self::TubeNotClear {
+                entity, reaches, ..
+            } => [entity.loci(), reaches.loci()].concat(),
+            Self::FacesCross { a, b, witness, .. } | Self::ShellsTouch { a, b, witness, .. } => {
+                [a.loci(), b.loci(), witness.loci()].concat()
+            }
+            Self::Slit { face, edge, .. } | Self::TrimShape { face, edge, .. } => {
+                [face.loci(), edge.loci()].concat()
+            }
+            Self::LoopsCross {
+                face,
+                a,
+                b,
+                witness,
+                ..
+            } => [face.loci(), a.loci(), b.loci(), witness.loci()].concat(),
+            Self::EdgesOverlap {
+                face, a, b, ends, ..
+            } => [face.loci(), a.loci(), b.loci(), ends.loci()].concat(),
+            Self::RadialOrder { edge, fins, .. } => [edge.loci(), fins.loci()].concat(),
+            Self::NotSolid { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for Why {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::TangentCorner { vertex } => vertex.loci(),
+            Self::Exhausted
+            | Self::Precision
+            | Self::AtAllowance
+            | Self::Enclosure
+            | Self::Tangent
+            | Self::Contact => Vec::new(),
+        }
+    }
+}

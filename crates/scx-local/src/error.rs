@@ -963,3 +963,81 @@ const fn order_name(order: Option<scx_bodyq::Order>) -> &'static str {
         Some(scx_bodyq::Order::G4) => "G4",
     }
 }
+
+impl scx_brep::Located for LocalCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Boundary(c0) => c0.loci(),
+            Self::NoUvBox(c0) => c0.loci(),
+            Self::SharedBoundary { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::Dome(c0) => c0.loci(),
+            Self::Replace(c0) => c0.loci(),
+            Self::Delete(c0) => c0.loci(),
+            Self::Extend(c0) => c0.loci(),
+            Self::Meet(c0) => c0.loci(),
+            Self::Draft(c0) => c0.loci(),
+            Self::Move(c0) => c0.loci(),
+            Self::Net(c0) => c0.loci(),
+            Self::WireOrVertex | Self::Fans(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for LocalDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Absent(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Pcurves(c0) => c0.loci(),
+            Self::Dome(c0) => c0.loci(),
+            Self::Tangency(c0) | Self::Corner(c0) => c0.loci(),
+            Self::Reverse(c0) => c0.loci(),
+            Self::Editable(c0) => c0.loci(),
+            Self::Full(..)
+            | Self::Boundary
+            | Self::Curve(..)
+            | Self::Surface(..)
+            | Self::NoBox
+            | Self::Offset(..)
+            | Self::NetEdit(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for LocalError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Stopped => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for LocalRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace(c0) | Self::NoOuterLoop(c0) | Self::NothingToUntrim(c0) => c0.loci(),
+            Self::NoEdge(c0) => c0.loci(),
+            Self::NotAHole { face, .. } => face.loci(),
+            Self::Replace(c0) => c0.loci(),
+            Self::Delete(c0) => c0.loci(),
+            Self::Extend(c0) => c0.loci(),
+            Self::Meet(c0) => c0.loci(),
+            Self::Draft(c0) => c0.loci(),
+            Self::Move(c0) => c0.loci(),
+            Self::Net(c0) => c0.loci(),
+            Self::PickTaken { pick, .. } => pick.loci(),
+            Self::OtherDocument
+            | Self::NoFaces
+            | Self::EveryFace
+            | Self::Dome(..)
+            | Self::Fans(..)
+            | Self::EdgeEdit(..) => Vec::new(),
+        }
+    }
+}

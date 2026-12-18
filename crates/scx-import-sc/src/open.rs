@@ -571,3 +571,19 @@ fn site(index: &Index, cause: &FinishCause) -> Option<Site> {
     };
     index.site_of(e)
 }
+
+impl scx_brep::Located for OpenCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Build(c0) => c0.loci(),
+            Self::Finish(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for OpenError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.cause.loci()
+    }
+}

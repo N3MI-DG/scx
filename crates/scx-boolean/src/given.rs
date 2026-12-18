@@ -474,3 +474,18 @@ fn lies_on(
         .map_err(|x| of_edge_face(x, side, e, curve, f))?;
     Ok(!matches!(on, OnSurface::Leaves(_)))
 }
+
+impl scx_brep::Located for Fact {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::FaceOnFace { a, b } => [a.loci(), b.loci()].concat(),
+            Self::EdgeOnFace { edge, face, .. } => [edge.loci(), face.loci()].concat(),
+            Self::TangentAlong {
+                edge, own, face, ..
+            }
+            | Self::CrossesAlong {
+                edge, own, face, ..
+            } => [edge.loci(), own.loci(), face.loci()].concat(),
+        }
+    }
+}

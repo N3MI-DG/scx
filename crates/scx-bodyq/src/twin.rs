@@ -180,6 +180,15 @@ fn periodic(s: &Surface, axis: ParamAxis) -> bool {
     matches!(a, ParamDomain::Periodic { .. })
 }
 
+impl scx_brep::Located for TwinError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Image { face, .. } => face.loci(),
+            Self::Finish(c0) => c0.loci(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]

@@ -80,6 +80,23 @@ mod n_sided;
 mod on_curved;
 mod weighted;
 
+impl scx_brep::Located for PatchError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Refused(..)
+            | Self::Unsupported(..)
+            | Self::Compatible(..)
+            | Self::Surface(..)
+            | Self::Fit(..)
+            | Self::Certificate(..)
+            | Self::Exhausted(..)
+            | Self::Stopped
+            | Self::Defect { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

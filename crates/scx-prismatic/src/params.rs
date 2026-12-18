@@ -213,3 +213,12 @@ impl Canonical {
         Ok(params)
     }
 }
+
+impl scx_brep::Located for ParamError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Read(c0) => c0.loci(),
+            Self::Write(..) | Self::Feature { .. } => Vec::new(),
+        }
+    }
+}

@@ -647,6 +647,32 @@ fn seeds_and_far(
     (seeds, far, ruling)
 }
 
+impl scx_brep::Located for LawError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Strip(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Trim(c0) => c0.loci(),
+            Self::Stop(c0) => c0.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for LawRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotBoundary(c0) | Self::HoleEdge(c0) => c0.loci(),
+            Self::Distance(..)
+            | Self::Angle(..)
+            | Self::NoEdges
+            | Self::NotSewn
+            | Self::Missed
+            | Self::FoldsBefore => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

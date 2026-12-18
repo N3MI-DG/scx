@@ -916,3 +916,50 @@ pub struct Import {
     /// The bodies read but not built, in the read's order.
     pub unbuilt: Vec<Unbuilt>,
 }
+
+impl scx_brep::Located for Apart {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Intersector(c0) => c0.at().loci(),
+            Self::VertexOff { .. }
+            | Self::NoBox { .. }
+            | Self::NoPiece
+            | Self::EitherWay
+            | Self::Off(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BuildError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Curveless { cause, .. } => cause.loci(),
+            Self::Pcurve { cause, .. } => cause.loci(),
+            Self::Unfinished(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Mass { cause, .. } => cause.loci(),
+            Self::Pending { .. }
+            | Self::Malformed(..)
+            | Self::Geometry { .. }
+            | Self::Degenerate { .. }
+            | Self::Undecided { .. }
+            | Self::Gap { .. }
+            | Self::GapPastBody { .. }
+            | Self::PastPatch { .. }
+            | Self::NotOrientable { .. }
+            | Self::Flat { .. }
+            | Self::Check(..)
+            | Self::TableFull(..)
+            | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for Curveless {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Apart { why, .. } => why.loci(),
+            Self::ClosesOnOneVertex | Self::Faces(..) => Vec::new(),
+        }
+    }
+}

@@ -657,3 +657,82 @@ impl From<scx_num::budget::Stopped> for BeadError {
         Self::Stopped
     }
 }
+
+impl scx_brep::Located for BeadDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Build(c0) => c0.loci(),
+            Self::Section(..) | Self::Frame | Self::Station | Self::Net | Self::FootOffProof => {
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl scx_brep::Located for BeadError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted(..) | Self::Stopped => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BeadRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEdge { edge } | Self::NotTwoFaces { edge } | Self::NotInsideCorner { edge } => {
+                edge.loci()
+            }
+            Self::AlongNotOnEdge { face }
+            | Self::LegPastFace { face, .. }
+            | Self::NoFace { face }
+            | Self::SameFace { face }
+            | Self::NoOuterSide { face }
+            | Self::JointOffFace { face } => face.loci(),
+            Self::FaceInCorner { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::NoToe { face, at, .. }
+            | Self::ToeOffFace { face, at, .. }
+            | Self::ToeFolds { face, at, .. } => [face.loci(), at.loci()].concat(),
+            Self::FacesNotInsideCorner { faces } => faces.loci(),
+            Self::EndCutsFace { at } => at.loci(),
+            Self::OtherDocument
+            | Self::Size { .. }
+            | Self::BelowResolution { .. }
+            | Self::Crown { .. }
+            | Self::BeadCutsFace { .. }
+            | Self::JointCurve
+            | Self::Span { .. }
+            | Self::NoSpan
+            | Self::SpansOverlap { .. }
+            | Self::SpanShort { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BeadUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::CurvedJoint { edge } => edge.loci(),
+            Self::CarriedAlongToes { edge } => edge.loci(),
+            Self::TrimKind { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::ArcOnSupport { face } | Self::FootNotConverged { face, .. } => face.loci(),
+            Self::FaceBeyondToe { face, at } | Self::StripNotProved { face, at } => {
+                [face.loci(), at.loci()].concat()
+            }
+            Self::FaceBeyondToeUnread { cause } => cause.loci(),
+            Self::FacesLegs
+            | Self::ObtuseToe { .. }
+            | Self::NetPastCap { .. }
+            | Self::NotCertified { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for JointFailure {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.error.loci()
+    }
+}

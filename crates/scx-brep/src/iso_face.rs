@@ -633,3 +633,19 @@ fn build(
     };
     Ok((body, face))
 }
+
+impl crate::Located for IsoFaceError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Finish(c0) => c0.loci(),
+            Self::UvBox { .. }
+            | Self::MeetsItself
+            | Self::Interval
+            | Self::Curve(..)
+            | Self::Surface(..)
+            | Self::Full(..)
+            | Self::Oblique(..)
+            | Self::PlaneCurve => Vec::new(),
+        }
+    }
+}

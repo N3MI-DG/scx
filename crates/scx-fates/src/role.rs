@@ -326,3 +326,13 @@ fn wall(piece: usize, lp: usize, segment: usize, part: Part) -> Result<Role, Rol
         part,
     })
 }
+
+impl scx_brep::Located for RoleError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::FaceTwice { face, .. } => face.loci(),
+            Self::RoleTwice { had, .. } => had.loci(),
+            Self::TooMany => Vec::new(),
+        }
+    }
+}

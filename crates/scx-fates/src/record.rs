@@ -619,3 +619,12 @@ fn take_step<R: Source>(r: &mut R) -> Result<Step, ReadError> {
     }
     Ok(step.with_roles(roles))
 }
+
+impl scx_brep::Located for LoadError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Read(c0) => c0.loci(),
+            Self::Fit(c0) => c0.loci(),
+        }
+    }
+}

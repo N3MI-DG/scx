@@ -668,3 +668,89 @@ impl fmt::Display for BodyqError {
 }
 
 impl core::error::Error for BodyqError {}
+
+impl scx_brep::Located for BodyqDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFaceBox { face }
+            | Self::NoUvSide { face }
+            | Self::NoUvBox { face }
+            | Self::Surface { face }
+            | Self::Overlay { face } => face.loci(),
+            Self::NoNormal { at } => at.loci(),
+            Self::NoEdgeBox { edge } | Self::Gap { edge } => edge.loci(),
+            Self::Ray
+            | Self::NoBoundary
+            | Self::Moved
+            | Self::Betti { .. }
+            | Self::Tolerance
+            | Self::Joint { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BodyqError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BodyqRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEntity { entity } => entity.loci(),
+            Self::OneSided { edge } | Self::Collapsed { edge } => edge.loci(),
+            Self::NoCut { edge, face }
+            | Self::NotOnFace { edge, face }
+            | Self::Seam { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::NotAnEnd { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::WrongSurface { face }
+            | Self::NoMaterialSide { face }
+            | Self::Singular { face }
+            | Self::OffFace { face }
+            | Self::IsoOutside { face }
+            | Self::NoExtent { face } => face.loci(),
+            Self::NotFinite
+            | Self::NoShell { .. }
+            | Self::EmptyBody
+            | Self::FrameTooFar
+            | Self::BadOption { .. }
+            | Self::Tolerance
+            | Self::NoDirection
+            | Self::NotPositive
+            | Self::OnAxis
+            | Self::OffPlane
+            | Self::Corners
+            | Self::Seat
+            | Self::NotPickable { .. }
+            | Self::Count
+            | Self::Items { .. }
+            | Self::OutOfRange
+            | Self::Joint { .. }
+            | Self::NotParallel { .. }
+            | Self::SharedCentre { .. }
+            | Self::PickNone { .. }
+            | Self::PickAmbiguous { .. }
+            | Self::IsoCount { .. }
+            | Self::WallQuery { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BodyqUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Nurbs { at } | Self::RayUndecided { at } | Self::NonManifold { at } => at.loci(),
+            Self::NoClearSide { face, other } => [face.loci(), other.loci()].concat(),
+            Self::NeedsFitter { face, .. }
+            | Self::Fitter { face, .. }
+            | Self::ExtentUndecided { face } => face.loci(),
+            Self::Probe | Self::ProbeCurve => Vec::new(),
+        }
+    }
+}

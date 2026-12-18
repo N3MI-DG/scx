@@ -148,3 +148,12 @@ impl<C: Caused> fmt::Display for FeatureError<C> {
 }
 
 impl<C: Caused + fmt::Debug> std::error::Error for FeatureError<C> {}
+
+impl<C: scx_brep::Located> scx_brep::Located for FeatureError<C> {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Op { cause, .. } => cause.loci(),
+            Self::Contract { cause, .. } => cause.loci(),
+        }
+    }
+}

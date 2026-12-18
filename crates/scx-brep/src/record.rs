@@ -346,6 +346,12 @@ impl VertexRecord {
     }
 }
 
+impl crate::Located for Fin {
+    fn loci(&self) -> Vec<crate::Locus> {
+        self.face.loci()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

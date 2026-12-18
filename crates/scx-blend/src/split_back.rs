@@ -345,3 +345,12 @@ pub(crate) fn blend_put_back(
     let report = reported(&body, budget.used());
     Ok(Blended::new(Done::new(body, changes, report), made, fills))
 }
+
+impl scx_brep::Located for BackError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Imprint(c0) => c0.loci(),
+            Self::Pieces(..) => Vec::new(),
+        }
+    }
+}

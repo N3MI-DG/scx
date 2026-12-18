@@ -721,3 +721,12 @@ fn append(d: &mut Draft, b: &Brep) -> Result<IdMap, TableFull> {
     }
     Ok(map)
 }
+
+impl crate::Located for PartError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Unfinished(c0) => c0.loci(),
+            Self::NotLump { .. } | Self::Uncontained { .. } | Self::TableFull(..) => Vec::new(),
+        }
+    }
+}

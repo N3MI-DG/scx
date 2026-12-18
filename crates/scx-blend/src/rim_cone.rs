@@ -1103,6 +1103,22 @@ fn definition(body: &Brep, cone: &RimCone, crest: EdgeId, cx: &Cx<'_>) -> Option
     .ok()
 }
 
+impl scx_brep::Located for RimConeError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::RunsIntoMaterial { at } => at.loci(),
+            Self::Tool(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Volume(c0) => c0.loci(),
+            Self::HoldsNone
+            | Self::LeavesNone
+            | Self::NoConeFace
+            | Self::Definition
+            | Self::NoSection => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

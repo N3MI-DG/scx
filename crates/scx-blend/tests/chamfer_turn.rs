@@ -15,7 +15,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI};
 use scx_blend::{BlendAsk, Chamfer, CornerError, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Locus};
 use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
@@ -833,6 +833,18 @@ fn a_mitre_stays_on_the_flat_ring_it_crosses() {
             "{off}: {:?}",
             ring.body
         );
+        // Row `PF5415`: the refusal carries its corner as data, the vertex then its point,
+        // for an app to mark it without reading the text.
+        if let Err(e @ InsertError::CornerSolve { vertex, at, .. }) = &ring.body {
+            let loci = scx_brep::Located::loci(e);
+            assert_eq!(
+                loci.first(),
+                Some(&Locus::Entity(Entity::Vertex(*vertex))),
+                "{off}"
+            );
+            let point = at.map(Locus::Point);
+            assert_eq!(loci.get(1), point.as_ref(), "{off}");
+        }
     }
 }
 

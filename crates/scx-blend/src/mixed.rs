@@ -1157,3 +1157,23 @@ fn ends_leaving(body: &Brep, e: EdgeId) -> Vec<(VertexId, Vec3)> {
     .filter_map(|(v, d)| Some((v, d?)))
     .collect()
 }
+
+impl scx_brep::Located for MixedError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotMixed { vertex } => vertex.loci(),
+            Self::NotClosedForm { edge }
+            | Self::SeamNotNormal { edge }
+            | Self::RailNotFlat { edge } => edge.loci(),
+            Self::ThreeTwo { step } => step.loci(),
+            Self::ConcaveNxN { step } => step.loci(),
+            Self::ConvexNxN { step } => step.loci(),
+            Self::NoPlaneTop
+            | Self::Crossing { .. }
+            | Self::SeamSides
+            | Self::NoRoom { .. }
+            | Self::InflectionTangentsMiss
+            | Self::Round { .. } => Vec::new(),
+        }
+    }
+}

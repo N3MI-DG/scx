@@ -601,3 +601,16 @@ fn fitted(
         }),
     }
 }
+
+impl scx_brep::Located for RechartError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Make(c0) => c0.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Tolerance | Self::Forms(..) | Self::Distance { .. } | Self::Unjoined => {
+                Vec::new()
+            }
+        }
+    }
+}

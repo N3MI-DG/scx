@@ -6765,6 +6765,41 @@ fn irregular_link(
     Ok(None)
 }
 
+impl scx_brep::Located for CornerKind {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::End(c0) => c0.loci(),
+            Self::Join(..) | Self::Turn | Self::Mixed | Self::Meet { .. } | Self::Bridge => {
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl scx_brep::Located for EndKind {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::AtSmooth { edge } => edge.loci(),
+            Self::OnRound { round } => round.loci(),
+            Self::OnEndFace | Self::RunsOut | Self::Vanishes | Self::Open => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for Overflow {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Leaves { leave, .. } => leave.loci(),
+            Self::Off { edge, face, .. } => [edge.loci(), face.loci()].concat(),
+            Self::Unsettled { cause, open, .. } => [cause.loci(), open.loci()].concat(),
+            Self::End {
+                vertex, face, met, ..
+            } => [vertex.loci(), face.loci(), met.loci()].concat(),
+            Self::Crosses { face, at, .. } => [face.loci(), at.loci()].concat(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BTreeMap, EdgeId, HIGHEST_ORDER, dropped, height_series, turn_of_two, within_cap};

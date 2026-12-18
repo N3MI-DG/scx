@@ -2620,6 +2620,30 @@ pub fn cut_across_holes(
     Ok(true)
 }
 
+impl crate::Located for SeamError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Absent { entity } => entity.loci(),
+            Self::Pending { edge } | Self::Curve { edge, .. } => edge.loci(),
+            Self::NotClosed { face }
+            | Self::ClosedBSpline { face }
+            | Self::NoAxis { face }
+            | Self::NoGap { face }
+            | Self::PoleInBand { face }
+            | Self::ApexInRegion { face }
+            | Self::Surface { face, .. }
+            | Self::Spline { face, .. } => face.loci(),
+            Self::Crossing { face, edge } | Self::SeamShape { face, edge } => {
+                [face.loci(), edge.loci()].concat()
+            }
+            Self::OffRuling { face, vertex } => [face.loci(), vertex.loci()].concat(),
+            Self::Pcurves { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Join { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Split { face, cause } => [face.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

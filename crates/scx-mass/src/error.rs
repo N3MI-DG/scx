@@ -253,3 +253,51 @@ impl fmt::Display for MassError {
 }
 
 impl std::error::Error for MassError {}
+
+impl scx_brep::Located for MassDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::StepControl { at } | Self::IntegrandNotFinite { at } => at.loci(),
+            Self::EstimateMissed { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MassError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MassRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::OpenBoundary { edge } => edge.loci(),
+            Self::NotFaceted { face } => face.loci(),
+            Self::BadAccuracy { .. }
+            | Self::BadDensity { .. }
+            | Self::BadReference
+            | Self::BadWidth { .. }
+            | Self::NoShell { .. }
+            | Self::NotOutward { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MassUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::VWrap { face }
+            | Self::NetWinding { face }
+            | Self::NoSeries { face }
+            | Self::ProceduralGap { face } => face.loci(),
+            Self::NoBox { at } => at.loci(),
+            Self::SignUndecided { .. } | Self::NoVolume { .. } => Vec::new(),
+        }
+    }
+}

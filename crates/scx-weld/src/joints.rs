@@ -871,6 +871,31 @@ pub(crate) fn check_parts(
     Ok(())
 }
 
+impl scx_brep::Located for JointError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoEdge { edge }
+            | Self::NoCurve { edge }
+            | Self::Seam { edge }
+            | Self::NoPair { edge }
+            | Self::NotInsideCorner { edge } => edge.loci(),
+            Self::NotOnEdge { face }
+            | Self::Unread { face }
+            | Self::NoFace { face }
+            | Self::SameFace { face } => face.loci(),
+            Self::FaceInCorner { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::OtherDocument
+            | Self::OverlapInPart
+            | Self::NotJoint
+            | Self::Search
+            | Self::NoLength
+            | Self::BadReach
+            | Self::Exhausted(..)
+            | Self::Stopped => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::kept_with_gaps;

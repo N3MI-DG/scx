@@ -584,6 +584,16 @@ fn conic(frame: &Frame2, [r, ry]: [f64; 2], lo: f64, hi: f64) -> Option<NurbsCur
     NurbsCurve::new(KnotVector::new(2, knots).ok()?, points, Some(weights)).ok()
 }
 
+impl scx_brep::Located for FlattenError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Repeated(c0) | Self::Missing(c0) => c0.loci(),
+            Self::At { face, .. } => face.loci(),
+            Self::NoFaces | Self::NotFinite => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

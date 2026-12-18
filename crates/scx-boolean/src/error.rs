@@ -1130,3 +1130,92 @@ impl fmt::Display for BooleanError {
 }
 
 impl core::error::Error for BooleanError {}
+
+impl scx_brep::Located for BooleanDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFaceBox { face, .. }
+            | Self::NoUvBox { face, .. }
+            | Self::Surface { face, .. }
+            | Self::UvUndecided { face, .. }
+            | Self::NearWithoutBoundary { face, .. }
+            | Self::UndecidedSpan { face, .. }
+            | Self::Trace { face, .. }
+            | Self::Loops { face, .. }
+            | Self::Seeds { face, .. }
+            | Self::Classify { face, .. } => face.loci(),
+            Self::LooseSection { faces } => faces.loci(),
+            Self::LooseSpan { edge, .. } | Self::NoEdge { edge, .. } | Self::Piece { edge, .. } => {
+                edge.loci()
+            }
+            Self::EmptyRefuted { at } => at.loci(),
+            Self::Query(c0) => c0.loci(),
+            Self::Draft | Self::NoVolume { .. } | Self::Build | Self::Interference => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BooleanError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Unsupported(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BooleanRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::VerticesWithinCoincidence { vertices, .. } => vertices.loci(),
+            Self::ChainCutTwice { at, .. } | Self::ChainContactUnplaced { at, .. } => at.loci(),
+            Self::SpreadPastCoincidence { at } => at.loci(),
+            Self::CollapsedPastResolution { faces } | Self::ThinnerThanResolution { faces } => {
+                faces.loci()
+            }
+            Self::NotCoplanarSheet { face, .. } | Self::BadProfile { face, .. } => face.loci(),
+            Self::ThinWall { face, against, .. } => [face.loci(), against.loci()].concat(),
+            Self::TouchUndecided { vertex, edge, .. } => [vertex.loci(), edge.loci()].concat(),
+            Self::FalseFact { fact } => fact.loci(),
+            Self::Cut(c0) => c0.loci(),
+            Self::Section(c0) => c0.loci(),
+            Self::Split(c0) => c0.loci(),
+            Self::OtherDocument { .. }
+            | Self::ShorterThanResolution
+            | Self::NoOperands
+            | Self::TooManyOperands { .. }
+            | Self::Interference(..)
+            | Self::Trim(..)
+            | Self::Dropped(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for BooleanUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::TangentFact { fact } => fact.loci(),
+            Self::Nurbs { at, .. } | Self::NonManifold { at } => at.loci(),
+            Self::SsiPair { a, b, cause, .. } => [a.loci(), b.loci(), cause.at().loci()].concat(),
+            Self::Pcurve { face, .. }
+            | Self::HornPole { face, .. }
+            | Self::LoopSense { face, .. } => face.loci(),
+            Self::PlanarEdge { edge, .. } | Self::PoleEdgeAlong { edge, .. } => edge.loci(),
+            Self::Cut(c0) => c0.loci(),
+            Self::Split(c0) => c0.loci(),
+            Self::Interference(c0) => c0.loci(),
+            Self::TouchSpread { faces }
+            | Self::SectionBesidePole { faces }
+            | Self::LoopNotClosed { faces } => faces.loci(),
+            Self::Mass(c0) => c0.loci(),
+            Self::Dropped(c0) => c0.loci(),
+            Self::WireInFaceShell { .. }
+            | Self::PlanarUndecided
+            | Self::Unbounded
+            | Self::Section(..)
+            | Self::Nesting => Vec::new(),
+        }
+    }
+}

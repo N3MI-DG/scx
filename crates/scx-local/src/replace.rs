@@ -109,6 +109,38 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+impl scx_brep::Located for ReplaceRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Repeated { face }
+            | Self::ConePastApex { face }
+            | Self::SeamOpens { face }
+            | Self::LoopsCross { face }
+            | Self::LoopCrossesItself { face }
+            | Self::LoopsUnchecked { face } => face.loci(),
+            Self::ClosesBand { faces } | Self::GapDoesNotClose { faces } => faces.loci(),
+            Self::SeamPassed { vertex } => vertex.loci(),
+            Self::EndsPassed { edge } => edge.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for ReplaceUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Procedural { face } | Self::Seam { face } | Self::Orientation { face } => {
+                face.loci()
+            }
+            Self::Section { edge, cause } => [edge.loci(), cause.at().loci()].concat(),
+            Self::Undecided { vertex } | Self::NodeRunPastLimit { vertex } => vertex.loci(),
+            Self::ClosedTraced { edge }
+            | Self::KeptEdgeUnproved { edge }
+            | Self::Collapsed { edge }
+            | Self::NonManifold { edge } => edge.loci(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod closure_tests;
 mod continued;

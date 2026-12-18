@@ -1430,3 +1430,151 @@ impl fmt::Display for RepairError {
 }
 
 impl std::error::Error for RepairError {}
+
+impl scx_brep::Located for CentreCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Limit { vertex, .. } | Self::NotFinite { vertex } => vertex.loci(),
+            Self::EndOff { vertex, edge, .. } => [vertex.loci(), edge.loci()].concat(),
+            Self::Finish { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
+impl scx_brep::Located for CuspCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotCertified { edge } | Self::StillFails { edge } | Self::TrimFails { edge } => {
+                edge.loci()
+            }
+            Self::Finish { edge, cause } => [edge.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
+impl scx_brep::Located for HealCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Spread { vertex, .. } | Self::NotClear { vertex, .. } => vertex.loci(),
+            Self::TooLong { edge, .. }
+            | Self::EndOffVertex { edge, .. }
+            | Self::NeighbourShort { edge, .. }
+            | Self::NeighbourKind { edge }
+            | Self::PiecesSpread { edge, .. }
+            | Self::Cut { edge } => edge.loci(),
+            Self::OffFace { edge, face, .. } => [edge.loci(), face.loci()].concat(),
+            Self::FaceKind { face }
+            | Self::Sliver { face }
+            | Self::LoopVanishes { face }
+            | Self::Pinch { face } => face.loci(),
+            Self::NotCoincident {
+                face, keep, gone, ..
+            } => [face.loci(), keep.loci(), gone.loci()].concat(),
+            Self::NotFinite { at } => at.loci(),
+        }
+    }
+}
+
+impl scx_brep::Located for HoldCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::TooFar { edge, .. }
+            | Self::Undecided { edge, .. }
+            | Self::Unmeasured { edge, .. }
+            | Self::Limit { edge, .. }
+            | Self::TooShort { edge, .. }
+            | Self::Collapsed { edge } => edge.loci(),
+            Self::NotClear { edge, finding } => [edge.loci(), finding.loci()].concat(),
+            Self::Finish { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::EndTooFar { vertex, edge, .. } | Self::EndKind { vertex, edge } => {
+                [vertex.loci(), edge.loci()].concat()
+            }
+            Self::EndPcurve {
+                vertex,
+                face,
+                cause,
+            } => [vertex.loci(), face.loci(), cause.loci()].concat(),
+            Self::NoEndOff { vertex } | Self::VertexLimit { vertex, .. } => vertex.loci(),
+            Self::VertexNotClear { vertex, finding } => [vertex.loci(), finding.loci()].concat(),
+            Self::VertexFinish { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
+impl scx_brep::Located for PatchCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotALoop { edges, vertex } => [edges.loci(), vertex.loci()].concat(),
+            Self::Patch { edges, cause } => [edges.loci(), cause.loci()].concat(),
+            Self::Pcurve { edges, cause } => [edges.loci(), cause.loci()].concat(),
+            Self::NotOpen { edge } => edge.loci(),
+            Self::NotOneLoop { edges } | Self::EnclosesNoVolume { edges } => edges.loci(),
+            Self::Neighbour { edges, face } => [edges.loci(), face.loci()].concat(),
+            Self::SupportFace { face } => face.loci(),
+            Self::OffSupport { edges, edge, .. } | Self::OffFill { edges, edge, .. } => {
+                [edges.loci(), edge.loci()].concat()
+            }
+            Self::NoEdges | Self::Within { .. } | Self::Crown { .. } | Self::CrownAtG0 { .. } => {
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl scx_brep::Located for RebuildCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Pcurve { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::EdgeOff { face, edge, .. } => [face.loci(), edge.loci()].concat(),
+            Self::Finish { face, cause } => [face.loci(), cause.loci()].concat(),
+        }
+    }
+}
+
+impl scx_brep::Located for RepairCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Heal(c0) => c0.loci(),
+            Self::Sew(c0) => c0.loci(),
+            Self::Rebuild(c0) => c0.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Centre(c0) => c0.loci(),
+            Self::Hold(c0) => c0.loci(),
+            Self::Cusps(c0) => c0.loci(),
+            Self::OtherDocument | Self::Gap { .. } | Self::Stitch(..) | Self::NothingToRepair => {
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl scx_brep::Located for RepairDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Finish(c0) => c0.loci(),
+            Self::Patch(c0) => c0.loci(),
+            Self::Draft | Self::Surface(..) | Self::Stitch(..) => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for RepairError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Cause(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Step { error, .. } => error.loci(),
+            Self::Items(..) | Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for SewCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::TooFar { edges, .. } => edges.loci(),
+            Self::Ambiguous { edge, partners } => [edge.loci(), partners.loci()].concat(),
+            Self::Undecided { edge, with, .. } => [edge.loci(), with.loci()].concat(),
+        }
+    }
+}

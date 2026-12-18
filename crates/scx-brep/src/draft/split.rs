@@ -315,3 +315,15 @@ impl Draft {
         Ok(ids)
     }
 }
+
+impl crate::Located for SplitError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Absent(c0) => c0.loci(),
+            Self::NoCurve { edge } | Self::NotInside { edge, .. } | Self::Piece { edge } => {
+                edge.loci()
+            }
+            Self::Full(..) => Vec::new(),
+        }
+    }
+}

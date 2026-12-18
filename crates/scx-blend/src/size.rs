@@ -1274,6 +1274,36 @@ impl std::error::Error for SizeError {
     }
 }
 
+impl scx_brep::Located for SizeError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoWedge { edge, .. }
+            | Self::AngleTooLarge { edge, .. }
+            | Self::Folds { edge, .. }
+            | Self::LawNotMapped { edge }
+            | Self::LawNotPositive { edge, .. }
+            | Self::LawEndsApart { edge, .. }
+            | Self::LawBreaks { edge }
+            | Self::LawChain { edge }
+            | Self::AngleNotHeld { edge }
+            | Self::ConicNotStraight { edge } => edge.loci(),
+            Self::NotAlong { edge, face }
+            | Self::ChamferThroughFace { edge, face }
+            | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),
+            Self::LawNotOnEdge { edge, from } => [edge.loci(), from.loci()].concat(),
+            Self::NotPositive { .. }
+            | Self::BelowResolution { .. }
+            | Self::AngleOutOfRange { .. }
+            | Self::ChamferNeedsChord { .. }
+            | Self::OffsetsNeedChord { .. }
+            | Self::Law { .. }
+            | Self::LawPinched { .. }
+            | Self::LawKnots { .. }
+            | Self::LawValues { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EdgeLaw, Size};

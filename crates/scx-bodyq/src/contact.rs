@@ -2279,6 +2279,33 @@ fn hull_reach(s: &NurbsSurface<3>, uv: Extent2d, n: Vec3) -> Option<f64> {
         .reduce(f64::max)
 }
 
+impl scx_brep::Located for BoundaryGap {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.witness.loci()
+    }
+}
+
+impl scx_brep::Located for Foot {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        [self.entity.loci(), self.point.loci()].concat()
+    }
+}
+
+impl scx_brep::Located for Witness {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        [self.a.loci(), self.b.loci()].concat()
+    }
+}
+
+impl<R: scx_brep::Located> scx_brep::Located for ContactError<R> {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Short { reached, .. } => reached.loci(),
+            Self::Query(c0) => c0.loci(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

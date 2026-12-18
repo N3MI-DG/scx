@@ -980,6 +980,29 @@ fn circle_image(surface: &Surface, c: &Circle, start: Point3, moved: Point3) -> 
     Circle::new(frame, Length::from_mm(radius2), c.sense()).ok()
 }
 
+impl scx_brep::Located for DefectCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Finish(c0) => c0.loci(),
+            Self::Full | Self::Absent | Self::FaceLost { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for OffsetSheetsError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Faces(c0) => c0.loci(),
+            Self::NeedsEdgeCurves { face, .. } => face.loci(),
+            Self::Edge { face, edge, .. } => [face.loci(), edge.loci()].concat(),
+            Self::Pcurves { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Stitch(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::NoFaces | Self::NotAim { .. } => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

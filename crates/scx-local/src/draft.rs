@@ -125,6 +125,63 @@ mod covered;
 mod rim;
 mod wall;
 
+impl scx_brep::Located for CutThrough {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        self.at.loci()
+    }
+}
+
+impl scx_brep::Located for DraftRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoMaterialSide { face }
+            | Self::NotPlaneOrCone { face }
+            | Self::PlaneAcrossPull { face }
+            | Self::PullInNeutralPlane { face }
+            | Self::PlaneParallelToNeutral { face }
+            | Self::HingeAlongPull { face }
+            | Self::AngleTooSteep { face, .. }
+            | Self::AxisNotAlongPull { face }
+            | Self::AxisInNeutralPlane { face }
+            | Self::NeutralPlanePastApex { face }
+            | Self::ConeCloses { face }
+            | Self::NotSweptAlongPull { face }
+            | Self::WallFolds { face }
+            | Self::WallNet { face, .. } => face.loci(),
+            Self::BreaksThrough {
+                face,
+                hole,
+                through,
+                ..
+            } => [face.loci(), hole.loci(), through.loci()].concat(),
+            Self::MissesWall {
+                face, wall, vertex, ..
+            } => [face.loci(), wall.loci(), vertex.loci()].concat(),
+            Self::AngleOutOfRange => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for DraftUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotAnalytic { face }
+            | Self::WallUndecided { face }
+            | Self::WallNotCertified { face }
+            | Self::WallNet { face, .. }
+            | Self::RimRebuilt { face } => face.loci(),
+            Self::Section { face, other, cause } => {
+                [face.loci(), other.loci(), cause.at().loci()].concat()
+            }
+            Self::EdgeCut { face, other, edge } => {
+                [face.loci(), other.loci(), edge.loci()].concat()
+            }
+            Self::Coincident { face, other } => [face.loci(), other.loci()].concat(),
+            Self::Roof { top } => top.loci(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

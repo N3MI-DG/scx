@@ -529,3 +529,11 @@ fn curve_box(curve: &Curve, extent: Extent1d, by: f64) -> Option<Extent3d> {
     let p = curve.enclose_over(extent.min(), extent.max());
     Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)?.expanded(by)
 }
+
+impl scx_brep::Located for DroppedUnsupported {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NeedsFitter { face, .. } | Self::Unproven { face, .. } => face.loci(),
+        }
+    }
+}

@@ -331,3 +331,42 @@ pub(super) const fn refused(r: SheetBlendRefusal) -> SheetBlendError {
 pub(super) const fn unsupported(u: SheetBlendUnsupported) -> SheetBlendError {
     SheetBlendError::Unsupported(u)
 }
+
+impl scx_brep::Located for SheetBlendError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Make(c0) => c0.loci(),
+            Self::Boolean(c0) => c0.loci(),
+            Self::Unsupported(..)
+            | Self::Blend(..)
+            | Self::Net(..)
+            | Self::Surface(..)
+            | Self::Motion { .. }
+            | Self::Defect { .. } => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for SheetBlendRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotEdge(c0) => c0.loci(),
+            Self::NoChain
+            | Self::NotChained { .. }
+            | Self::NoFace
+            | Self::NoSupport
+            | Self::Stations { .. }
+            | Self::NotFinite
+            | Self::NotSheet { .. }
+            | Self::OtherDocument { .. }
+            | Self::Size { .. }
+            | Self::NoSharedEdge
+            | Self::Angle { .. }
+            | Self::NotOneFace { .. }
+            | Self::NoCrossing
+            | Self::SharedEdges { .. }
+            | Self::Setback { .. } => Vec::new(),
+        }
+    }
+}

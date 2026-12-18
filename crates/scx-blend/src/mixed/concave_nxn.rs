@@ -2771,6 +2771,18 @@ fn in_params(p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Vec<[f64; 2]> {
     }
 }
 
+impl scx_brep::Located for ConcaveNxNStep {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotThree { vertex } => vertex.loci(),
+            Self::Crossing { edge } | Self::Mate { edge } => edge.loci(),
+            Self::Faces | Self::Roles | Self::NoRoom | Self::TFit | Self::Patch { .. } => {
+                Vec::new()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

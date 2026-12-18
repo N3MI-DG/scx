@@ -1707,3 +1707,44 @@ fn gap(s: &Surface, pc: &Curve2, c: &Curve, over: Extent1d) -> f64 {
         .map(|t| s.point(pc.point(t)).distance(c.point(t)))
         .fold(0.0, f64::max)
 }
+
+impl scx_brep::Located for MorphDefect {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Finish(c0) => c0.loci(),
+            Self::Search { .. } | Self::Fit | Self::Transform => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MorphError {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Refused(c0) => c0.loci(),
+            Self::Defect(c0) => c0.loci(),
+            Self::Exhausted { .. } | Self::Cancelled => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for MorphRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NoFace { face }
+            | Self::NoDomain { face }
+            | Self::NotOnBody { face }
+            | Self::FaceFit { face } => face.loci(),
+            Self::Tears { edge } | Self::EdgeFit { edge } => edge.loci(),
+            Self::Gap { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::DegenerateDomain
+            | Self::Scale
+            | Self::Within
+            | Self::Aim
+            | Self::NoFaces
+            | Self::NotFinite
+            | Self::NoNormal
+            | Self::Miss
+            | Self::Inverted { .. } => Vec::new(),
+        }
+    }
+}

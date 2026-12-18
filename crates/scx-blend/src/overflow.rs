@@ -2803,3 +2803,52 @@ fn seg_enters(
     let least = rho(foot).min(rho(s0)).min(rho(s1));
     most > lo + tol && least < hi - tol
 }
+
+impl scx_brep::Located for NoRoomWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::OverflowWithGlobalMerge { vertex } => vertex.loci(),
+            Self::ConcaveOverflow => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for RollWhy {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotPlane { face }
+            | Self::TracedWall { face }
+            | Self::NotStrip { face }
+            | Self::Blocked { face }
+            | Self::Folds { face }
+            | Self::OffFace { face } => face.loci(),
+            Self::ConeWall { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::NotLine { edge }
+            | Self::Short { edge }
+            | Self::Rollover { edge }
+            | Self::Loose { edge }
+            | Self::KeepsNothing { edge } => edge.loci(),
+            Self::Crowded { vertex }
+            | Self::Corner { vertex }
+            | Self::NotMirror { vertex }
+            | Self::Cap { vertex } => vertex.loci(),
+            Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
+            Self::Partway
+            | Self::Chain
+            | Self::Concave
+            | Self::NoCrossing
+            | Self::Interacts { .. }
+            | Self::NotExact
+            | Self::CornerApart
+            | Self::Section => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for WallCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Folds { centre, .. } => centre.loci(),
+        }
+    }
+}
