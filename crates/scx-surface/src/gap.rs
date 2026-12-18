@@ -287,19 +287,6 @@ impl Aim {
         }
     }
 
-    /// The lower end a bracket whose upper end is not finite must pass to meet the aim: the
-    /// allowance of [`Aim::Against`], [`Aim::Decide`] and [`Aim::Bound`], which such a
-    /// bracket meets only by exceeding it ([`Bracket::exceeds`]); `None` for [`Aim::Width`],
-    /// which it never meets.
-    const fn unbounded_meets_past(self) -> Option<f64> {
-        match self {
-            Self::Width(_) => None,
-            Self::Against(a)
-            | Self::Decide { allowance: a, .. }
-            | Self::Bound { allowance: a, .. } => Some(a),
-        }
-    }
-
     /// The gap a point's own search may leave (the NURBS nearest point search's
     /// certified gap, through which the point's bracket is padded by about twice it): an
     /// eighth of the width the search ends at, so the points' brackets keep three quarters of
@@ -872,24 +859,34 @@ impl<F: Field> Search<F> {
                 return Ok((now, lower.1));
             }
             let undecided = |why| GapError::Undecided { reached: now, why };
-            // A point whose bracket has no finite upper end, or a piece too narrow to cut
-            // that has none (a pcurve enclosed a rounding past a net's box, row PF5558),
-            // holds the bracket's upper end at infinity for good: no cut lowers either. The
-            // aim is then met only by a lower end past its allowance ([`Aim::met`]), and a
-            // lower end is a point's, at most the bound of the piece the point lies in. So
-            // where no piece left is bounded above the allowance, or the aim asks a width,
-            // nothing the search could still do meets it: it ends here, as it would on the
-            // budget, with the bracket it has. Exact: the answer is the same undecided gap
-            // (only its reached lower end, and the budget left for the questions after,
-            // may differ; SD157's rule, 12-07 (2)).
+            // `held`: an upper end no cut lowers, the largest bound of a piece too narrow
+            // to cut, or infinity once a point's bracket has no finite upper end (a pcurve
+            // enclosed a rounding past a net's box, row PF5558). Where no piece left is
+            // bounded above it, the bracket's upper end stays at it for good, and the aim is
+            // met, if at all, by the lower end rising. A lower end is a point's, at most the
+            // bound of the piece the point lies in, so at most the largest bound left; and
+            // [`Aim::met`] only grows as the lower end rises. So where even that lower end
+            // does not meet the aim, nothing the search could still do meets it: it ends
+            // here, as it would on the budget, with the bracket it has. Where it would, the
+            // pieces are cut on: a piece under a narrow one's bound can still hold a lower
+            // end past an allowance, or one closing a width (row PF5628, t2 1218zz97: the
+            // search ended once the top piece was under the narrow bound). Exact: the
+            // answer is the same undecided gap (only its reached lower end, and the budget
+            // left for the questions after, may differ; SD157's rule, 12-07 (2)).
             // perf: row PF5558 (a screw blade's round rail on its flank spent the check's
             // whole budget, 9.7M units, ~235 s, on one use before this).
-            if upper_pts.max(*stuck) == f64::INFINITY {
-                let futile = match aim.unbounded_meets_past() {
-                    None => true,
-                    Some(a) => heap.peek().is_none_or(|p| p.upper <= a),
+            let held = if *upper_pts == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                *stuck
+            };
+            let largest = heap.peek().map_or(f64::NEG_INFINITY, |p| p.upper);
+            if largest <= held {
+                let best = Bracket {
+                    lower: lower.0.max(largest),
+                    upper: top,
                 };
-                if futile {
+                if !aim.met(best) {
                     return Err(undecided(Short::Precision));
                 }
             }
@@ -906,9 +903,6 @@ impl<F: Field> Search<F> {
             let Some(p) = heap.pop() else {
                 return Err(undecided(Short::Precision));
             };
-            if p.upper <= *stuck {
-                return Err(undecided(Short::Precision));
-            }
             let (a, b) = (p.a.0, p.b.0);
             let m = a + (b - a) / 2.0;
             if !(m > a && m < b) {

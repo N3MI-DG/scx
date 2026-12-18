@@ -5025,3 +5025,112 @@ fn a_point_with_no_upper_end_still_lets_a_lower_end_pass_the_allowance() {
     assert_eq!(b.exceeds(0.05), Some(true), "{b:?}");
     assert!(budget.used() < 10, "{}", budget.used());
 }
+
+/// Two runs: on `[0, 1]`, `d(t) = peak (1 - |2t - 1|)`, a triangle with `peak` at the
+/// middle, each piece bounded by the largest value on it (exact); on `[2, next_up(2)]`, a
+/// piece too narrow to cut, `d = 0` at both ends and bounded by `narrow` (t2 1218zz97, row
+/// PF5628).
+struct TriangleAndNarrow {
+    peak: f64,
+    narrow: f64,
+}
+
+impl Field for TriangleAndNarrow {
+    type Mark = ();
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let d = if t <= 1.0 {
+            self.peak * (1.0 - (2.0 * t - 1.0).abs())
+        } else {
+            0.0
+        };
+        Ok((Bracket { lower: d, upper: d }, ()))
+    }
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        let (a, b) = (a.0, b.0);
+        if a >= 2.0 {
+            return Ok(self.narrow);
+        }
+        let d = |t: f64| self.peak * (1.0 - (2.0 * t - 1.0).abs());
+        Ok(if a <= 0.5 && b >= 0.5 {
+            self.peak
+        } else {
+            d(a).max(d(b))
+        })
+    }
+}
+
+/// A piece too narrow to cut holds the bracket's upper end at its bound, but a piece under
+/// that bound can still hold a lower end that meets the aim: the search cuts it rather than
+/// ending undecided (row PF5628, t2 1218zz97: before, the narrow piece's infinite bound
+/// ended the search at `[0, +inf]` before reading the triangle's middle, though the first
+/// run alone decides the gap past 0.5).
+#[test]
+fn a_piece_too_narrow_to_cut_leaves_the_pieces_under_it_to_meet_the_aim() {
+    let stop = Stop::new();
+    let narrow = [2.0, 2.0f64.next_up()];
+    // an infinite narrow bound: only a lower end past the allowance decides, at t = 0.5
+    let field = TriangleAndNarrow {
+        peak: 1.0,
+        narrow: f64::INFINITY,
+    };
+    for aim in [
+        Aim::Against(0.5),
+        Aim::Decide {
+            allowance: 0.5,
+            width: 1e-3,
+        },
+        Aim::Bound {
+            allowance: 0.5,
+            width: 1e-9,
+        },
+    ] {
+        let mut budget = Budget::new(10_000_000);
+        let (b, t) = search_from(
+            &field,
+            &[&[0.0, 1.0][..], &narrow[..]],
+            None,
+            aim,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{aim:?}: {e:?}"));
+        assert_eq!(b.exceeds(0.5), Some(true), "{aim:?}: {b:?}");
+        assert_eq!((b.lower, t), (1.0, 0.5), "{aim:?}");
+        // the four ends and the middle
+        assert_eq!(budget.used(), 5, "{aim:?}");
+    }
+    // a finite narrow bound of 1: the triangle's peak, 0.995, closes the bracket to
+    // [0.995, 1], within a width of 0.01
+    let field = TriangleAndNarrow {
+        peak: 0.995,
+        narrow: 1.0,
+    };
+    let mut budget = Budget::new(10_000_000);
+    let (b, t) = search_from(
+        &field,
+        &[&[0.0, 1.0][..], &narrow[..]],
+        None,
+        Aim::Width(0.01),
+        &mut budget,
+        &stop,
+    )
+    .expect("the triangle's middle closes the width");
+    assert_eq!((b.lower, b.upper, t), (0.995, 1.0, 0.5));
+    // a width no lower end under the narrow bound can close still ends at once
+    let mut budget = Budget::new(10_000_000);
+    let got = search_from(
+        &field,
+        &[&[0.0, 1.0][..], &narrow[..]],
+        None,
+        Aim::Width(1e-3),
+        &mut budget,
+        &stop,
+    );
+    let Err(GapError::Undecided { reached, why }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(why, Short::Precision);
+    assert_eq!((reached.lower, reached.upper), (0.0, 1.0));
+    assert_eq!(budget.used(), 4, "the four ends alone");
+}
