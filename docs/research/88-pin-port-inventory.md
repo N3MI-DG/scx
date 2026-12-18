@@ -137256,8 +137256,9 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   extent past an end), so a planar arc is unchanged. Beyond the pin (the pin refuses edge A at every radius, SMLib).
 - Cause 2 (edge B cut by the bore's seam near a cap, `geom_rail_past_end_face`): `rail_past_end_face` read the rail at
   the ending link's middle; a seam 0.56 (SolidCraft's bore) or 1.86 mm below the cap puts that middle by the cap, where
-  an oblique run-out carries the bore rail past it. It now reads the chain's link whose middle lies farthest from the
-  end face (a lone edge as before).
+  an oblique run-out carries the bore rail past it. It now reads, of the chain's links on the same two faces (the edge
+  split at the seam), the one whose middle lies farthest from the end face (a lone edge as before). Links on other
+  faces (the #10876 ledge's arc) are still judged at their own middle.
 - Built now (Sample): edge A r 0.1-1; edge B (seam on +x) r 0.1-1; the other blade's edges r 0.1-1; edge B with
   SolidCraft's seam r 0.1, 0.25. All Full clean, within 4e-5 of the truth.
 - Left (next slice): edge B with SolidCraft's seam at r 0.5 and 1, `blend_unrolled` "the edge is not a line": the top

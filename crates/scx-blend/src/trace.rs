@@ -13217,7 +13217,7 @@ mod tests {
         assert!((c.unwrap() - 1.0).abs() < 1e-12);
     }
 
-    /// Row PF5464: a helix of three quarters of a turn (unit radius, rising 1 per radian)
+    /// Row PF5464: a helix of three quarters of a turn (unit radius, rising 0.2 per radian)
     /// has its ends' tangent lines pass apart; within that distance of each other the two
     /// continuations may hold a point twice and stop at the nearest points, farther apart
     /// they do not and run on.
@@ -13225,7 +13225,7 @@ mod tests {
     fn a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass() {
         let on_helix = |a: f64| {
             let (s, c) = fmath::sin_cos(a);
-            (Point3::new(c, s, a), Vec3::new(-s, c, 1.0))
+            (Point3::new(c, s, 0.2 * a), Vec3::new(-s, c, 0.2))
         };
         let (low, high) = (on_helix(0.0), on_helix(1.5 * core::f64::consts::PI));
         // the tangents' nearest points, by the closed form, and their distance
@@ -13235,7 +13235,7 @@ mod tests {
         let w = pb - pa;
         let (s, t) = (w.cross(b).dot(n) / n.dot(n), w.cross(a).dot(n) / n.dot(n));
         let gap = ((pa + a * s) - (pb + b * t)).length();
-        assert!(gap > 1.0, "{gap}");
+        assert!(gap > 0.5, "{gap}");
         let met = closing_extension(low, high, gap * (1.0 + 1e-9)).unwrap();
         assert!((met - (s / da.length()).min(t / db.length())).abs() < 1e-12);
         assert_eq!(closing_extension(low, high, gap * (1.0 - 1e-9)), None);

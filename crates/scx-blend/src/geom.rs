@@ -9093,9 +9093,9 @@ fn passes_over_stopped(
 
 /// Row `PF2332`, scx's cause where the pin's trim leaks (`TrimLoopDoesNotSeparate`, the
 /// #10876 ledge's convex chain after its concave round): for a convex round, at each [`EndKind::OnEndFace`] end
-/// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the chain
-/// lies on (read at the middle of the chain's link, among `runs`, whose middle lies farthest
-/// from `E`; for a lone edge whose middle's feet are off their faces, at its first station,
+/// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the edge
+/// lies on (read at the middle of the link, among `runs`, whose middle lies farthest from
+/// `E` of those on the same two faces as `run`'s, the edge split at seams' vertices; for a lone edge whose middle's feet are off their faces, at its first station,
 /// `lone`, where they are on: row `PF2602`). The rail's stored point at the span end nearest
 /// that middle (or `lone`), more than the span's certified bound and `tol` on `E`'s far side,
 /// is a rail that runs past the end face before the cut ends it, where the span's uv cell on
@@ -9103,14 +9103,16 @@ fn passes_over_stopped(
 /// as in a roll-over or a lens past the end it is not): the region the rails bound on the
 /// support reaches past the end, and the round would cut into the faces beyond. Refused
 /// [`GeomError::RailPastEndFace`]; decided before any face is built, from the trace, not a
-/// retry. A chain within `tol` of `E` at every link's middle, or an end face that is not a
+/// retry. An edge within `tol` of `E` at every such middle, or an end face that is not a
 /// plane, is not judged.
 ///
-/// Read on the chain, not on the ending link alone (row PF5464): a link cut short by a seam's
-/// vertex near the end face (a screw blade's helical edge, split by the bore's seam 0.56 mm
+/// Read on the split edge, not on the ending link alone (row PF5464): a link cut short by a
+/// seam's vertex near the end face (a screw blade's helical edge, split by the bore's seam 0.56 mm
 /// below the cap) has its middle so near `E` that the rail an oblique run-out carries past
 /// `E` there, as every station near an oblique end has one, was read as the round running
-/// past its end face; the same edge with no seam on it, or the seam elsewhere, builds.
+/// past its end face; the same edge with no seam on it, or the seam elsewhere, builds. Links
+/// on other faces are not read for it (the #10876 ledge's arc link, whose rail lies wholly
+/// behind its end face, is judged at its own middle beside the line it runs on into).
 ///
 /// Work: per End on a plane, one point per link and two rail points, each with a plane
 /// distance.
@@ -9131,9 +9133,19 @@ fn rail_past_end_face(
     if crate::corner::bend_of(plan, e) != Some(crate::Bend::Convex) {
         return Ok(());
     }
-    // each link's middle (or `lone`): its run and spine parameter there, and the point
+    // each middle (or `lone`) of the links of one edge split on its own faces (the same two
+    // faces as `run`'s): its run and spine parameter there, and the point
+    let faces = |x: EdgeId| {
+        let mut f: Vec<FaceId> = body
+            .edge(x)
+            .map_or_default(|y| y.fins().map(|g| g.face).collect());
+        f.sort_unstable();
+        f
+    };
+    let own = faces(e);
     let middles: Vec<(&Run, f64, Point3)> = runs
         .iter()
+        .filter(|r| r.edge() == e || faces(r.edge()) == own)
         .filter_map(|r| {
             let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(r.edge())?.shape()
             else {
