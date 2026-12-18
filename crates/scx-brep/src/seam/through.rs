@@ -88,6 +88,42 @@ pub fn turn_seam_through_fitting(
     through(draft, face, to, join, *doc, Some((budget, stop)))
 }
 
+/// Whether [`turn_seam_through`] of `face`'s seam through `to` is proved to cross no edge
+/// (module docs), read from the draft alone, nothing written: the route a caller decides on
+/// up front from the geometry (row `PF5460`: a Boolean takes the seam through an existing
+/// vertex where one is proved clear). `Ok` does not promise the writers' success.
+///
+/// # Errors
+///
+/// As [`turn_seam_through`], but for the writers' refusals.
+pub fn seam_through_clear(
+    draft: &Draft,
+    face: FaceId,
+    to: VertexId,
+    doc: &Document,
+) -> Result<(), SeamError> {
+    plan(draft, face, to, *doc).map(|_| ())
+}
+
+/// What [`through`] writes, read from the draft before anything is written.
+enum Planned {
+    /// The seam already ends at `to`: a turn by 0.
+    Already(Box<Turned>),
+    /// The turn.
+    Turn(Box<Plan>),
+}
+
+/// A turn through a vertex, planned ([`plan`]).
+struct Plan {
+    read: FaceRead,
+    by: f64,
+    now: Surface,
+    moved_edges: Vec<(crate::id::EdgeId, EdgeShape, EdgeShape)>,
+    vertices: Vec<(VertexId, Point3, Point3)>,
+    neighbours: Vec<FaceId>,
+    ends: Ends,
+}
+
 /// [`turn_seam_through`], fitting where `fit` gives a budget.
 fn through(
     draft: &mut Draft,
@@ -97,6 +133,66 @@ fn through(
     doc: Document,
     fit: Option<(&mut Budget, &Stop)>,
 ) -> Result<Turned, SeamError> {
+    let off = || SeamError::OffRuling { face, vertex: to };
+    let plan = match plan(draft, face, to, doc)? {
+        Planned::Already(t) => return Ok(*t),
+        Planned::Turn(p) => *p,
+    };
+    let Plan {
+        read,
+        by,
+        now,
+        moved_edges,
+        vertices,
+        neighbours,
+        ends,
+    } = plan;
+    let left = ends.left;
+    let backup = draft.clone();
+    if move_end(draft, face, ends, to).is_none() {
+        *draft = backup;
+        return Err(off());
+    }
+    let shapes: Vec<_> = moved_edges
+        .iter()
+        .map(|(id, _, after)| (*id, after.clone()))
+        .collect();
+    let points: Vec<_> = vertices.iter().map(|&(id, _, after)| (id, after)).collect();
+    if let Err(err) = write_all_fitting(
+        draft,
+        doc,
+        (face, now.clone()),
+        &neighbours,
+        &shapes,
+        &points,
+        fit,
+    ) {
+        *draft = backup;
+        return Err(err);
+    }
+    let joins = if join {
+        chain::join_inner(draft, &[left], doc)
+    } else {
+        Vec::new()
+    };
+    Ok(Turned {
+        face,
+        by,
+        was: read.surface,
+        now,
+        edges: moved_edges,
+        vertices,
+        neighbours,
+        joins,
+        carried_whole: false,
+        slid: true,
+        lifted: None,
+        spline: None,
+    })
+}
+
+/// The turn [`through`] writes, read from the draft alone.
+fn plan(draft: &Draft, face: FaceId, to: VertexId, doc: Document) -> Result<Planned, SeamError> {
     let zone = doc.resolution().zone().mm();
     let read = read_draft(draft, face, zone)?;
     let off = || SeamError::OffRuling { face, vertex: to };
@@ -137,7 +233,7 @@ fn through(
         return Err(shape_err);
     };
     if e.ends.contains(&to) {
-        return Ok(Turned {
+        return Ok(Planned::Already(Box::new(Turned {
             face,
             by: 0.0,
             was: read.surface.clone(),
@@ -150,7 +246,7 @@ fn through(
             lifted: None,
             spline: None,
             slid: false,
-        });
+        })));
     }
     // The feature's end of the seam: the one end whose leaving makes the rest a layout the
     // turn carries (the other end on a closed rim about the axis).
@@ -241,53 +337,21 @@ fn through(
     lay.rest.retain(|i| !at_to.contains(i));
     let (moved_edges, vertices, neighbours) = moves(draft, &grown, &frame, &lay, &rot, by, face)?;
     let now = turned_surface(&read.surface, &frame, by, face)?;
-    let backup = draft.clone();
     let ends = Ends {
         seam: e.id,
         end,
         left,
         at: loop_of(draft, face, e.id).ok_or_else(off)?,
     };
-    if move_end(draft, face, ends, to).is_none() {
-        *draft = backup;
-        return Err(off());
-    }
-    let shapes: Vec<_> = moved_edges
-        .iter()
-        .map(|(id, _, after)| (*id, after.clone()))
-        .collect();
-    let points: Vec<_> = vertices.iter().map(|&(id, _, after)| (id, after)).collect();
-    if let Err(err) = write_all_fitting(
-        draft,
-        doc,
-        (face, now.clone()),
-        &neighbours,
-        &shapes,
-        &points,
-        fit,
-    ) {
-        *draft = backup;
-        return Err(err);
-    }
-    let joins = if join {
-        chain::join_inner(draft, &[left], doc)
-    } else {
-        Vec::new()
-    };
-    Ok(Turned {
-        face,
+    Ok(Planned::Turn(Box::new(Plan {
+        read,
         by,
-        was: read.surface,
         now,
-        edges: moved_edges,
+        moved_edges,
         vertices,
         neighbours,
-        joins,
-        carried_whole: false,
-        slid: true,
-        lifted: None,
-        spline: None,
-    })
+        ends,
+    })))
 }
 
 /// The loop of `face` holding `seam`.

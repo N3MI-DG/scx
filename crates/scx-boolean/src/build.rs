@@ -1829,9 +1829,6 @@ fn selected(
             }
         }
         warnings.extend(done.warnings);
-        // PF5460: a cylinder's seam ending on a smooth curve the cut left is turned through
-        // the curve's end, the curve one edge ([`seam_off`]).
-        seam_off::turn_off_curves(&mut m, doc, budget, stop);
         (done.raised, done.across)
     };
     // The tool's features left out on its way, and its sampled decisions and retries, are
@@ -1884,6 +1881,9 @@ fn selected(
     // regions.
     if !cellular {
         crate::lump::remove_thin(&mut m.draft, ops.a.resolution().zone().mm(), &mut warnings);
+        // PF5460: a cylinder's seam ending on a smooth section the cut left is taken off it,
+        // the section one edge ([`seam_off`]); last, once no stage reads the draft's ids.
+        seam_off::turn_off_curves(&mut m, doc, &warnings, &raised, budget, stop)?;
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this

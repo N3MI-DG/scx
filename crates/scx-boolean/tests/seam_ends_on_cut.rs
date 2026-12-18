@@ -1,21 +1,31 @@
 // Written for solidcorex. Apache-2.0.
 //! A post's seam ending on the smooth curve a cross cut leaves (row PF5460, a user's
-//! `cylinder_intersect`): a cylinder of radius 10 and height 20 on +z, its seam at +x, cut by
-//! a cylinder of radius 10 along +y through `(10, *, h)`. The two walls meet in one smooth
-//! curve from the top cap down through `(10, 0, h - 10)` (the cutter's lowest point, on the
-//! post's seam line) and back up to the top cap.
+//! `cylinder_intersect`): a cylinder of radius 10 and height 20 on +z, its seam made at an
+//! angle, cut by a cylinder of radius 10 along +y through `(10, *, h)`. The two walls meet in
+//! one smooth curve from the top cap down through `(10, 0, h - 10)` (the cutter's lowest
+//! point) and back up to the top cap. Wherever the post's seam was made, the curve is one
+//! edge (t2's ruling A, 12-18), the body Full clean under both proof settings, its volume the
+//! integral below whatever the seam.
 //!
 //! **A scoop** (`h` 25, the cutter's axis above the post): the curve's angle about the post's
-//! axis grows monotonically from the lowest point to the top, where the curve ends at
+//! axis grows monotonically from the lowest point to the top, where it ends at
 //! `+-acos(1 - sqrt(75) / 10)` (82.3 degrees). The ruling there runs from the bottom rim to
-//! the curve's end and meets nothing else, so the Boolean turns the seam through that end
-//! (an existing vertex) and the curve is one edge wherever the seam was made.
+//! the curve's end and meets nothing else, so the seam is turned through that end, an
+//! existing vertex.
 //!
 //! **The user's cut** (`h` 15, the cutter's axis inside the post): the curve's angle peaks at
 //! 90 degrees at `z = 15` and comes back to 82.3 degrees at the top, so the ruling through
-//! either end meets the curve again at `z = 10`. No vertex of the loop takes the seam: the
-//! split stays (row PF5460's review, t2 12-18: keep the valid split where relocation is
-//! impossible, and review that case separately).
+//! either end meets the curve again at `z = 10`: no vertex takes the seam. It goes on a
+//! ruling in the middle of the widest free gap of the curve's angles (90 to 270 degrees from
+//! a seam made at +x): at 180 degrees, from `(-10, 0, 0)` to `(-10, 0, 20)`, the top rim's
+//! arc split there. A seam made at 85 degrees crosses the curve twice (at `z` 10.916921 and
+//! 19.083079): the Boolean leaves the curve in three pieces, joined into one with the seam
+//! moved. At 90 degrees (`h` 20) the seam touches the curve's extremum.
+//!
+//! The volumes, `2000 pi` less the cut: for `x` in `[0, 10]`, the post's width
+//! `2 sqrt(100 - x^2)` times the length of `[h - s, h + s]` within `[0, 20]`,
+//! `s = sqrt(20 x - x^2)`, integrated (t2 12-18): 4379.621811887 (`h` 15), 5121.686078618
+//! (`h` 20) and 5863.750345348 mm3 (`h` 25).
 //!
 //! A real corner at the seam (a V notch whose two faces meet there) keeps its vertex.
 
@@ -23,8 +33,9 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -250,18 +261,152 @@ fn a_real_corner_at_the_seam_keeps_its_vertex() {
     }
 }
 
-/// The user's cut: no vertex of the loop takes the seam (module docs), so the curve stays
-/// in two pieces at the seam's end, the body Full clean under both proof settings.
+/// The seams made for the user's cut: those of [`SEAMS`], and at 85 degrees either way, and
+/// at 90 degrees the other way.
+fn user_seams() -> Vec<[f64; 3]> {
+    let (s, c) = (
+        scx_num::fmath::sin(85f64.to_radians()),
+        scx_num::fmath::cos(85f64.to_radians()),
+    );
+    let mut seams = SEAMS.to_vec();
+    seams.extend([[c, s, 0.0], [c, -s, 0.0], [0.0, -1.0, 0.0]]);
+    seams
+}
+
+/// The vertices of `body` within `1e-9` of `p`.
+fn has_vertex(body: &Brep, p: Point3) -> bool {
+    body.vertices().any(|v| (v.point() - p).length() < 1e-9)
+}
+
+/// The user's cut: the curve is one edge wherever the seam was made (no vertex at the
+/// curve's lowest point or where a seam made at 85 degrees crossed it), the body four faces,
+/// Full clean and of the integral's volume under both proof settings. Made at +x, the seam
+/// is the ruling at 180 degrees.
 #[test]
-fn the_users_cut_keeps_its_split_where_no_vertex_takes_the_seam() {
+fn the_users_cut_is_one_edge_wherever_the_seam_is() {
+    let (s, c) = (
+        scx_num::fmath::sin(85f64.to_radians()),
+        scx_num::fmath::cos(85f64.to_radians()),
+    );
     for proofs in PROOFS {
+        for seam in user_seams() {
+            let body = cut_post(seam, USER, proofs);
+            assert_eq!(cut_edges(&body).len(), 1, "seam {seam:?} {proofs:?}");
+            assert_eq!(body.faces().count(), 4, "seam {seam:?} {proofs:?}");
+            for p in [
+                Point3::new(10.0, 0.0, 5.0),
+                Point3::new(
+                    10.0 * c,
+                    10.0 * s,
+                    15.0 - (200.0 * c - 100.0 * c * c).sqrt(),
+                ),
+                Point3::new(
+                    10.0 * c,
+                    10.0 * s,
+                    15.0 + (200.0 * c - 100.0 * c * c).sqrt(),
+                ),
+            ] {
+                assert!(
+                    !has_vertex(&body, p),
+                    "seam {seam:?} {proofs:?}: a vertex at {p:?}"
+                );
+            }
+            full(&body, proofs);
+            let v = volume(&body);
+            assert!(
+                (v - 4_379.621_811_887).abs() <= 1e-9 * v,
+                "seam {seam:?} {proofs:?}: {v}"
+            );
+        }
         let body = cut_post([1.0, 0.0, 0.0], USER, proofs);
-        assert_eq!(cut_edges(&body).len(), 2, "{proofs:?}");
-        assert_eq!(
-            edges_at(&body, Point3::new(10.0, 0.0, 5.0)),
-            3,
-            "{proofs:?}"
-        );
-        full(&body, proofs);
+        for p in [Point3::new(-10.0, 0.0, 0.0), Point3::new(-10.0, 0.0, 20.0)] {
+            assert!(has_vertex(&body, p), "{proofs:?}: the seam's end {p:?}");
+        }
+        assert_eq!(body.vertices().count(), 4, "{proofs:?}");
+        assert_eq!(body.edges().count(), 6, "{proofs:?}");
+    }
+}
+
+/// The cut at the post's extremum (`h` 20) and the scoop (`h` 25) keep the integral's
+/// volumes wherever the seam was made, the curve one edge.
+#[test]
+fn the_extremum_and_scoop_cuts_keep_their_volumes() {
+    for proofs in PROOFS {
+        for (h, want) in [(20.0, 5_121.686_078_618), (SCOOP, 5_863.750_345_348)] {
+            for seam in SEAMS {
+                let body = cut_post(seam, h, proofs);
+                assert_eq!(cut_edges(&body).len(), 1, "h {h} seam {seam:?} {proofs:?}");
+                full(&body, proofs);
+                let v = volume(&body);
+                assert!((v - want).abs() <= 1e-9 * v, "h {h} seam {seam:?}: {v}");
+            }
+        }
+    }
+}
+
+/// The post's top rim, split where the user's cut moved the seam to, names the operand's rim
+/// as its pieces' origin; a union with the cutter, in either order, leaves no vertex at the
+/// curve's lowest point either.
+#[test]
+fn the_users_cut_records_the_rim_it_split() {
+    for proofs in PROOFS {
+        let done = with(proofs, |cx| {
+            let p = post([1.0, 0.0, 0.0], cx);
+            let c = cutter(USER, cx);
+            boolean(&p, &c, BooleanOp::Subtract, cx).unwrap()
+        });
+        let high = |b: &Brep, e: &scx_brep::Edge<'_>| {
+            e.ends()
+                .iter()
+                .all(|&v| b.vertex(v).unwrap().point().z > 19.0)
+        };
+        let made = with(proofs, |cx| post([1.0, 0.0, 0.0], cx));
+        let rim = made
+            .edges()
+            .find(|e| e.ends()[0] == e.ends()[1] && high(&made, e))
+            .map(scx_brep::Edge::id)
+            .unwrap();
+        let arcs: Vec<EdgeId> = done
+            .body
+            .edges()
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                ) && high(&done.body, e)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(arcs.len(), 2, "{proofs:?}: the top rim's two arcs");
+        for a in arcs {
+            let from_rim = a == rim
+                || done
+                    .changes
+                    .edges
+                    .created
+                    .iter()
+                    .any(|(e, o)| *e == a && o.as_slice().contains(&Origin::Edge(rim)));
+            assert!(from_rim, "{proofs:?}: arc {a:?} not of the rim {rim:?}");
+        }
+        let [ab, ba] = with(proofs, |cx| {
+            let p = post([1.0, 0.0, 0.0], cx);
+            let c = cutter(USER, cx);
+            [
+                op(&p, &c, BooleanOp::Union, cx),
+                op(&c, &p, BooleanOp::Union, cx),
+            ]
+        });
+        for (name, body) in [("post + cutter", &ab), ("cutter + post", &ba)] {
+            assert!(
+                !has_vertex(body, Point3::new(10.0, 0.0, 5.0)),
+                "{name} {proofs:?}"
+            );
+            full(body, proofs);
+        }
+        let (va, vb) = (volume(&ab), volume(&ba));
+        assert!((va - vb).abs() <= 1e-9 * va, "{va} {vb}");
     }
 }
