@@ -939,4 +939,42 @@ mod tests {
             }
         }
     }
+
+    /// Row PF4778: a box across a NURBS knot line (the sphere's NURBS form joins its quarter
+    /// arcs at `u = 0.5`) is read through both pieces: the hull holds the surface's point and
+    /// one-sided first partials at points either side of the line and on it from both sides.
+    #[test]
+    fn a_box_across_a_knot_line_holds_both_pieces() {
+        let r = Length::from_mm(2.0);
+        let sphere = Surface::Sphere(Sphere::new(frame(), r, Sense::Forward).unwrap());
+        let ex = Extent2d::from_bounds(0.3, 0.2, 0.9, 0.7).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(sphere.to_nurbs(&ex).unwrap()));
+        let (u, v) = (Ivl::new(0.45, 0.55), Ivl::new(0.3, 0.4));
+        let hull = Patch::jet1_over_pieces(&s, u, v).unwrap();
+        let holds = |b: Vec3<Ivl>, t: Vec3| {
+            let h = |i: Ivl, x: f64| i.lo - 1e-9 <= x && x <= i.hi + 1e-9;
+            h(b.x, t.x) && h(b.y, t.y) && h(b.z, t.z)
+        };
+        for (a, side) in [
+            (0.45, Approach::Above),
+            (0.5, Approach::Below),
+            (0.5, Approach::Above),
+            (0.55, Approach::Below),
+        ] {
+            for b in [0.3, 0.35, 0.4] {
+                let t = s.jet::<1>(Point2::new(a, b), [side, Approach::Above]);
+                let get = |i, j| t.get(i, j).unwrap();
+                assert!(holds(hull.p, get(0, 0)), "p at {a} {b}");
+                assert!(holds(hull.su, get(1, 0)), "su at {a} {b} {side:?}");
+                assert!(holds(hull.sv, get(0, 1)), "sv at {a} {b}");
+            }
+        }
+        // one piece's own box is that piece's jet
+        let one = Patch::jet1_over_pieces(&s, Ivl::new(0.35, 0.45), v).unwrap();
+        let home = Patch::at(&s, Point2::new(0.4, 0.35))
+            .unwrap()
+            .jet1(Ivl::new(0.35, 0.45), v)
+            .unwrap();
+        assert_eq!(format!("{one:?}"), format!("{home:?}"));
+    }
 }

@@ -189,8 +189,7 @@ impl Implicit {
     /// where the control points span no plane.
     ///
     /// Taken up front as the field side's form for a pair of NURBS patches
-    /// ([`field_side`](super::field::field_side), row PF2114), whose answer on it owes
-    /// nothing; and by a blend rail's crossing of a flat NURBS face across a boundary edge,
+    /// (the field path's `field_side`, row PF2114), whose answer on it owes nothing; and by a blend rail's crossing of a flat NURBS face across a boundary edge,
     /// and its fence there (row PF4778: a plane's NURBS twin is crossed as the plane is).
     #[must_use]
     pub fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
