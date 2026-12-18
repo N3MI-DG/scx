@@ -21,10 +21,11 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -139,6 +140,56 @@ fn built(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
         .unwrap_or_else(|e| panic!("{name}: {e:?}"))
         .done
         .body
+}
+
+/// `asks` blended on `body`, with its records: every made face is a face of the result, rounds
+/// an edge of its own ask and keeps one chain per ask (each ask here one edge, a chain of its
+/// own); a made cylinder stands along the edge it names (row `PF5591` review: the second pass
+/// carries the first pass's faces it keeps and names its own by the asked edges, the pin's
+/// `take_first_pass_faces` and `origin_pick`).
+fn blended(body: &Brep, asks: &[BlendAsk], name: &str) -> Brep {
+    let out = with_cx(|cx| blend(body, asks, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let result = &out.done.body;
+    let mut chain_of: Vec<Option<usize>> = vec![None; asks.len()];
+    for m in &out.made {
+        let face = result
+            .face(m.face())
+            .unwrap_or_else(|| panic!("{name}: made face {:?} is not in the body", m.face()));
+        assert!(
+            asks[m.ask()].edges.contains(&m.edge()),
+            "{name}: face {:?} names edge {:?} outside its ask {}",
+            m.face(),
+            m.edge(),
+            m.ask()
+        );
+        let seen = chain_of[m.ask()].get_or_insert_with(|| m.chain());
+        assert_eq!(*seen, m.chain(), "{name}: ask {} on two chains", m.ask());
+        if let Surface::Cylinder(cy) = face.surface() {
+            let Some(EdgeShape::Curve { curve, interval }) =
+                body.edge(m.edge()).map(scx_brep::Edge::shape)
+            else {
+                panic!("{name}: edge {:?} not in the operand", m.edge());
+            };
+            let along = curve.point(interval.max()) - curve.point(interval.min());
+            let axis: Vec3 = cy.frame().z().into();
+            assert!(
+                axis.cross(along).length() <= 1e-9 * along.length(),
+                "{name}: cylinder {:?} does not stand along its edge {:?}",
+                m.face(),
+                m.edge()
+            );
+        }
+    }
+    let chains: Vec<usize> = chain_of.iter().flatten().copied().collect();
+    let mut distinct = chains.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        chains.len(),
+        "{name}: two asks on one chain"
+    );
+    out.done.body
 }
 
 const L: f64 = 30.0;
@@ -403,12 +454,7 @@ fn d_shape(pocket: bool) -> (Brep, [EdgeId; 4]) {
     let (z0, z1) = if pocket { (-5.0, 5.0) } else { (-1.0, 10.0) };
     let c = with_cx(|cx| {
         scx_make::cylinder(
-            &Frame::new(
-                p(0.0, 0.0, z0),
-                scx_num::vector3d::Vec3::Z,
-                scx_num::vector3d::Vec3::X,
-            )
-            .unwrap(),
+            &Frame::new(p(0.0, 0.0, z0), Vec3::Z, Vec3::X).unwrap(),
             mm(RC),
             mm(z1 - z0),
             cx,
@@ -480,14 +526,7 @@ fn d_shape_corners_are_exact_tori() {
             let want = p(4.0 - big_r, yk.copysign(o.y), if pocket { -R } else { R });
             assert!((o - want).length() < 1e-9, "{name}: {o:?}");
             assert!((t.minor().mm() - R).abs() < 1e-12, "{name}");
-            assert!(
-                t.frame()
-                    .z()
-                    .as_vec()
-                    .cross(scx_num::vector3d::Vec3::Z)
-                    .length()
-                    < 1e-12
-            );
+            assert!(t.frame().z().as_vec().cross(Vec3::Z).length() < 1e-12);
         }
         assert!(rel(vol(&out), pin) < 1e-9, "{name}: {} vs {pin}", vol(&out));
     }
@@ -513,12 +552,14 @@ fn plate_corner(lx: f64, ly: f64, h: f64, r: f64) -> f64 {
 /// thickness`): the three edges at a top corner of a `10 x 10 x 3` block rounded `r` build
 /// below the thickness (one pass, the ball) and at it (two passes: the upright first, then the
 /// top pair and the arc it left, an eighth of a sphere), each Full clean to the closed form
-/// [`plate_corner`]; so do all four top and four upright edges at `r = 3`. The pin's `r = 3.5,
-/// 4, 5` (past the thickness, the sphere clipped at the floor) are refused by scx's second
-/// pass: follow-up row.
+/// [`plate_corner`]; so do all four top and four upright edges at `r = 3`. Just under the
+/// thickness (`2.999955`, within the odd edge's ten tolerances) the saddle passes are taken and
+/// a sliver of the upright's cylinder survives. Each made face is in the body and named by its
+/// own edge, ask and chain ([`blended`]). The pin's `r = 3.5, 4, 5` (past the thickness, the
+/// sphere clipped at the floor) are refused by scx's second pass: row `PF5630`.
 #[test]
 fn thin_block_corner_rounded_up_to_its_thickness() {
-    for r in [2.0_f64, 2.9, 3.0] {
+    for r in [2.0_f64, 2.9, 2.999_955, 3.0] {
         let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
         let e = [
             edge_at(&b, p(5.0, 0.0, 3.0)),
@@ -526,7 +567,7 @@ fn thin_block_corner_rounded_up_to_its_thickness() {
             edge_at(&b, p(0.0, 0.0, 1.5)),
         ];
         let name = format!("r {r}");
-        let out = built(&b, &[ask(e[0], r), ask(e[1], r), ask(e[2], r)], &name);
+        let out = blended(&b, &[ask(e[0], r), ask(e[1], r), ask(e[2], r)], &name);
         assert_clean(&out, &name);
         let want = plate_corner(10.0, 10.0, 3.0, r);
         assert!(
@@ -550,7 +591,7 @@ fn thin_block_corner_rounded_up_to_its_thickness() {
     .into_iter()
     .map(|q| ask(edge_at(&b, q), r))
     .collect();
-    let out = built(&b, &all, "all four corners");
+    let out = blended(&b, &all, "all four corners");
     assert_clean(&out, "all four corners");
     // the pin's closed form at a = r - h = 0
     let int_r = 0.5 * r * r * (PI / 2.0);
@@ -577,9 +618,32 @@ fn plate_corner_rounded_at_its_thickness() {
         ask(edge_at(&b, p(5.0, 24.0, 1.5)), r),
         ask(edge_at(&b, p(0.0, 12.0, 1.5)), r),
     ];
-    let out = built(&b, &asks, "20516 plate");
+    let out = blended(&b, &asks, "20516 plate");
     assert_clean(&out, "20516 plate");
     let want = plate_corner(10.0, 24.0, 1.5, r);
     assert!(rel(want, 343.423_667_764_616_25) < 1e-14);
     assert!(rel(vol(&out), want) < 1e-9, "{} vs {want}", vol(&out));
+}
+
+/// Row `PF5591` review: a saddle corner does not carry a crowded corner in the same selection.
+/// A `20 x 20 x 5` plate's corner at the origin rounded `5` at its three edges is a saddle
+/// corner (two passes); its far top corner, with its top edges rounded `3` and `4` and its
+/// upright `6`, past the `5` upright (three radii: no saddle), takes that upright whole. The
+/// pin refuses the selection (`NoRoom`; with the far corner alone too); so does scx, the
+/// saddle corner beside it exempting nothing.
+#[test]
+fn a_saddle_corner_does_not_carry_a_crowded_corner_beside_it() {
+    let b = boxed([0.0, 0.0, 0.0], [20.0, 20.0, 5.0]);
+    let saddle = [p(10.0, 0.0, 5.0), p(0.0, 10.0, 5.0), p(0.0, 0.0, 2.5)].map(|q| edge_at(&b, q));
+    let far = [p(10.0, 20.0, 5.0), p(20.0, 10.0, 5.0), p(20.0, 20.0, 2.5)].map(|q| edge_at(&b, q));
+    let far_asks = [ask(far[0], 3.0), ask(far[1], 4.0), ask(far[2], 6.0)];
+    let mut asks: Vec<BlendAsk> = saddle.iter().map(|&e| ask(e, 5.0)).collect();
+    asks.extend(far_asks.iter().cloned());
+    for (name, asks) in [("both", &asks[..]), ("far alone", &far_asks[..])] {
+        let e = with_cx(|cx| blend(&b, asks, cx)).err();
+        assert!(
+            e.as_ref().is_some_and(|e| e.kind() == ErrorKind::Refused),
+            "{name}: {e:?}"
+        );
+    }
 }

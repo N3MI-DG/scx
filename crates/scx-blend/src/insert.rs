@@ -8788,6 +8788,11 @@ fn saddle_first(
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
+    // each edge the second pass rounds, with the asked edge it is a piece of (or the pair
+    // edge the arc bridges from) and that edge's ask, so its faces are named by the asked
+    // edge, ask and chain, not by the chain the second pass joins it into (the pin's
+    // `origin_pick`)
+    let mut origin: Vec<(EdgeId, EdgeId, usize)> = Vec::new();
     for (a, &i) in rest.iter().zip(&rest_places) {
         let mut edges = Vec::new();
         for &e in &a.edges {
@@ -8805,6 +8810,7 @@ fn saddle_first(
                     .filter(|t| t.edge == e)
                     .flat_map(|t| pieces.iter().map(|&edge| EdgeTurn { edge, ..*t })),
             );
+            origin.extend(pieces.iter().map(|&piece| (piece, e, i)));
             edges.extend(pieces);
         }
         if !edges.is_empty() {
@@ -8862,6 +8868,7 @@ fn saddle_first(
                         }),
                 );
                 bridged.push((arc, c.pair[0]));
+                origin.push((arc, c.pair[0], places.get(ask).copied().unwrap_or(ask)));
             }
         }
     }
@@ -8885,11 +8892,28 @@ fn saddle_first(
             ..opts.clone()
         };
         let then = blend_once(&done.body, &second, &opts, cx)?;
+        // the first pass's faces as the second left them: the ones it took away dropped, the
+        // ones it split carried to their pieces (the pin's `take_first_pass_faces`)
+        crate::keep_features::carry_made(
+            &mut made,
+            &mut fills,
+            &then.done.changes,
+            &then.done.body,
+        );
         made.extend(then.made.into_iter().map(|mut m| {
-            if let Some(&(_, asked)) = bridged.iter().find(|(arc, _)| *arc == m.edge) {
-                m.edge = asked;
+            match origin.iter().find(|(piece, _, _)| *piece == m.edge) {
+                Some(&(_, asked, i)) => {
+                    m.edge = asked;
+                    m.ask = i;
+                    m.chain = plan
+                        .chains()
+                        .iter()
+                        .position(|c| c.chain().links().iter().any(|l| l.edge() == asked))
+                        .unwrap_or(m.chain);
+                    m
+                }
+                None => named(m, &places),
             }
-            named(m, &places)
         }));
         fills.extend(then.fills);
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);

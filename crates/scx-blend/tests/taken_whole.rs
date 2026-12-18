@@ -14,8 +14,8 @@
 //!   `corner_takes_per_radius`): the corner takes `r` of each edge, so the fit is 20 less the
 //!   margin, and builds there to the edges' fillet sections and the corner's ball octant;
 //! - the three edges at a 20 x 20 x 5 plate's corner rounded 5, its thickness, build in two
-//!   passes (row `PF5591`, the pin's #34256); rounded 6 they are refused naming a fit that
-//!   builds (the pin builds 6: follow-up row).
+//!   passes (row `PF5591`, the pin's #34256); rounded 6 they are refused naming 5 less the
+//!   margin, which builds (the pin builds 6: row `PF5630`).
 //!
 //! The pin's tests are `chamfers_taking_a_square_top_name_its_depth`,
 //! `chamfers_taking_a_square_top_build_at_the_named_size` and
@@ -239,7 +239,7 @@ fn rounds_whose_corner_takes_their_edges_fit_at_the_edge_length() {
 /// corner's ball takes the 5 upright whole and the pin since #34256 (row `PF5591`) builds it in
 /// two passes, the upright first and the top pair with the arc it left second, an eighth of a
 /// sphere; to the edges' fillet sections and the ball's octant. Past it (6) scx's second pass
-/// is refused naming its fit (the pin builds it; follow-up row), which builds; 4 builds.
+/// is refused naming 5 less the margin (the pin builds it; row `PF5630`), which builds.
 #[test]
 fn a_short_upright_its_corner_takes_builds_in_two_passes() {
     let plate = block([20.0, 20.0, 5.0]);
@@ -252,8 +252,7 @@ fn a_short_upright_its_corner_takes_builds_in_two_passes() {
         "{} vs {want}",
         vol(&five)
     );
-    let fit = fits(&es, &run(&plate, &[round(&es, 6.0)]).unwrap_err());
-    assert!(fit > 4.9 && fit <= 5.0, "{fit}");
+    let fit = assert_named(&plate, &es, &[round(&es, 6.0)], 5.0);
     let built = run(&plate, &[round(&es, fit)]).unwrap();
     let want = 2000.0 - corner_rounded_off([20.0, 20.0, 5.0], fit);
     assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));
