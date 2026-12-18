@@ -24,10 +24,12 @@
 //!    analytic path passes over a crossing whose foot misses its edge.
 //! 4. **Proof.** Krawczyk's test about the root ([`krawczyk_region`]): `F` at the root from
 //!    the station's proved box, `F'` over a box by the columns `x_j'(T)` (the rail's sweep
-//!    over `T` through the support's patch) and `-S_a`, `-S_b` over `A x B`. A box whose
-//!    `A x B` leaves the home span (other than past the surface's own domain, where the
-//!    span's polynomial continues the surface as an analytic kind's formula does) is not
-//!    tested. A box proved holds the only root of the region tested; none proved is
+//!    over `T` through the support's patch) and `-S_a`, `-S_b` over `A x B`, `F` and `S`
+//!    read through every knot span of the surface across that the box meets, hulled
+//!    ([`Patch::jet1_over_pieces`], row `PF4778`: a root on a knot line of a NURBS face
+//!    across, a twin's or a net's, is held in a box straddling it; past the surface's own
+//!    domain the end span's polynomial continues the surface as an analytic kind's formula
+//!    does). A box proved holds the only root of the region tested; none proved is
 //!    [`TraceError::Undecided`] at that edge, never the Newton point in its place.
 //!
 //! The proved root's window then takes the analytic path's last two steps (the point on the
@@ -191,25 +193,25 @@ pub(super) fn root(
     };
     // `F` at the middle, taken first: the test reads it there only, and `jacobian` holds
     // the budget
-    let f = value(lv, across, home, y.map(Ivl::from), budget)?;
+    let f = value(lv, across, y.map(Ivl::from), budget)?;
     let proved = krawczyk_region(
         y,
         inverse,
         |_| Ok::<_, TraceError>(f),
-        |x: [Ivl; 3]| jacobian(lv, across, home, x, budget).map(|j| j.map(|(cols, _)| cols)),
+        |x: [Ivl; 3]| jacobian(lv, across, x, budget).map(|j| j.map(|(cols, _)| cols)),
     )?;
     let Some(proved) = proved else {
         return Err(undecided);
     };
     let [t, ..] = proved.root;
     // the rail's sweep over the root's window, for the point's bound
-    let Some((_, sweep)) = jacobian(lv, across, home, proved.root, budget)? else {
+    let Some((_, sweep)) = jacobian(lv, across, proved.root, budget)? else {
         return Err(undecided);
     };
     let Some(station) = soft(lv.station(t.mid(), budget))? else {
         return Err(undecided);
     };
-    let (point, bound) = lv.reach(t, &station, &sweep)?;
+    let (point, bound) = lv.reach(t, &station, &sweep, budget)?;
     Ok(Some(Root { t, point, bound }))
 }
 
@@ -259,7 +261,6 @@ fn linearised(
 fn value(
     lv: &Leaver<'_, '_>,
     across: &Surface,
-    home: Point2,
     x: [Ivl; 3],
     budget: &mut Budget,
 ) -> Result<Option<[Ivl; 3]>, TraceError> {
@@ -273,10 +274,11 @@ fn value(
     let Some((u, v)) = lv.proved(&s) else {
         return Ok(None);
     };
-    let Some(foot) = lv.foot_over(u, v) else {
+    let Some(foot) = lv.foot_over(u, v, budget)? else {
         return Ok(None);
     };
-    let Some(jet) = Patch::at(across, home).and_then(|p| p.jet1(a, b)) else {
+    // the point's own piece: a NURBS point past the home's span is another span's
+    let Some(jet) = Patch::jet1_over_pieces(across, a, b, budget)? else {
         return Ok(None);
     };
     let f = [foot.x - jet.p.x, foot.y - jet.p.y, foot.z - jet.p.z];
@@ -284,27 +286,30 @@ fn value(
 }
 
 /// `F'` enclosed over the box `x` (by columns), with the rail's sweep over its window;
-/// `None` where `A x B` leaves the home span or a station, knot, sweep or patch fails.
+/// `None` where a station, knot, sweep or patch fails; `A x B` is read through every piece
+/// of the surface across it meets ([`Patch::jet1_over_pieces`], row `PF4778`).
 fn jacobian(
     lv: &Leaver<'_, '_>,
     across: &Surface,
-    home: Point2,
     x: [Ivl; 3],
     budget: &mut Budget,
 ) -> Result<Option<(Columns, RailSweep)>, TraceError> {
     let [t, a, b] = x;
-    if !in_home(across, home, a, b) || !(t.lo <= t.hi) {
+    if !(t.lo <= t.hi) {
         return Ok(None);
     }
     let Some(sweep) = sweep(lv, t, budget)? else {
         return Ok(None);
     };
     let ([u, v], [du, dv]) = (sweep.uv(), sweep.slope());
-    let Some(sj) = Patch::at(lv.surface, Point2::new(u.mid(), v.mid())).and_then(|p| p.jet1(u, v))
-    else {
+    // the support's pieces over the sweep's box too, as the face across's below (t2 1218y:
+    // one piece picked at the middle need not hold a box across a knot line)
+    let Some(sj) = Patch::jet1_over_pieces(lv.surface, u, v, budget)? else {
         return Ok(None);
     };
-    let Some(nj) = Patch::at(across, home).and_then(|p| p.jet1(a, b)) else {
+    // row PF4778: a box across a knot line of the surface across (a root on it) is read
+    // through both pieces, hulled
+    let Some(nj) = Patch::jet1_over_pieces(across, a, b, budget)? else {
         return Ok(None);
     };
     let dx = [
@@ -389,30 +394,4 @@ fn same_piece(s: &Surface, p: Point2, q: Point2) -> bool {
         }
         _ => true,
     }
-}
-
-/// Whether `a x b` lies in the knot span that holds `home`, each side of the span that is the
-/// domain's own end open past it (the span's polynomial is the surface's continuation
-/// there, as [`Patch`] continues it; past an inner knot it is another span's polynomial,
-/// not the surface). A procedural surface is one piece ([`same_piece`]).
-fn in_home(s: &Surface, home: Point2, a: Ivl, b: Ivl) -> bool {
-    let Surface::Nurbs(n) = s else {
-        return true;
-    };
-    let inside = |axis: ParamAxis, m: f64, x: Ivl| {
-        let kv = n.knot_vector(axis);
-        let Ok(span) = kv.span(m, Approach::Above) else {
-            return false;
-        };
-        let (k, d) = (kv.knots(), kv.domain());
-        match (k.get(span), k.get(span + 1)) {
-            (Some(&lo), Some(&hi)) => {
-                let lo = if lo <= d.min() { f64::NEG_INFINITY } else { lo };
-                let hi = if hi >= d.max() { f64::INFINITY } else { hi };
-                lo <= x.lo && x.hi <= hi
-            }
-            _ => false,
-        }
-    };
-    inside(ParamAxis::U, home.x, a) && inside(ParamAxis::V, home.y, b)
 }

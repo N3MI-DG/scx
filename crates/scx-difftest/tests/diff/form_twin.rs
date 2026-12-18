@@ -300,15 +300,20 @@ pub fn shard() -> (usize, usize) {
     (i, n)
 }
 
-/// The items of `keyed` in this run's [`shard`]: every n-th, from the i-th, in key order.
+/// The items of `keyed` in this run's [`shard`]: every n-th, from the i-th, in key order;
+/// only the keys `SCX_FORM_TWIN_KEYS` lists (comma-separated) where it is set, to read one
+/// call's line alone.
 pub fn in_shard<T>(mut keyed: Vec<(String, T)>) -> Vec<(String, T)> {
     let (i, n) = shard();
+    let only = std::env::var("SCX_FORM_TWIN_KEYS").ok();
+    let only: Option<Vec<&str>> = only.as_deref().map(|v| v.split(',').collect());
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     keyed
         .into_iter()
         .enumerate()
         .filter(|(j, _)| j % n == i)
         .map(|(_, x)| x)
+        .filter(|(k, _)| only.as_ref().is_none_or(|o| o.contains(&k.as_str())))
         .collect()
 }
 
@@ -399,7 +404,10 @@ pub fn gate(name: &str, rows: &BTreeMap<String, Line>, recorded: &str, file: &st
         }
     }
     if std::env::var(BLESS).is_ok() {
-        assert!(shard().1 == 1, "bless a whole pass, not a shard");
+        assert!(
+            shard().1 == 1 && std::env::var("SCX_FORM_TWIN_KEYS").is_err(),
+            "bless a whole pass, not a shard or chosen keys"
+        );
         std::fs::write(file, count_text(rows)).unwrap();
         return report;
     }
