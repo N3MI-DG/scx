@@ -1077,6 +1077,7 @@ fn replaced_on_nets(
     let mut images = crate::smooth::vertex_images(body, &alongs);
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
+    let moved: BTreeSet<EdgeId> = given.keys().copied().collect();
     given.extend(cap_rails);
     // An edge between two pieces of one screw flank goes to the flank's fixed meridian
     // (row `PF4481`, the pin's `extend_thread_separator`).
@@ -1115,7 +1116,14 @@ fn replaced_on_nets(
         given.insert(e, c);
         records.insert(e, r);
     }
-    crate::smooth::carried_end_images(body, (&given, &records), &new, &mut images, budget, stop);
+    crate::smooth::carried_end_images(
+        body,
+        (&given, &records, &moved),
+        &new,
+        &mut images,
+        budget,
+        stop,
+    );
     // A chord a lens collapse left off its curved face moves with its plane (row `PF2667`).
     crate::coincident::off_chords(
         body,
