@@ -281,48 +281,48 @@ fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
         c.sag = 1e-7;
         c
     };
+    // Chords 0.05 long: the last one from 0.95 to the rim end at 1.
     let floor = [line(21, 0.0, 0.0, 1.0, [Open::Loose, Open::Rim])];
     // The zone of a floor whose vertices are the tangent chain's.
     let zones = [(
-        Extent2d::from_bounds(0.0, -0.01, 0.5, 0.01).unwrap(),
+        Extent2d::from_bounds(0.9, -0.01, 1.0, 0.01).unwrap(),
         floor[0].verts.iter().map(|v| v.0).collect::<Vec<_>>(),
     )];
     let answered = |c: Chain| floor_answered(&ns, &[c], &floor, &zones, 1e-5)[0];
-    assert!(answered(line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim])));
+    assert!(answered(line(
+        40,
+        6e-6,
+        0.96,
+        1.0,
+        [Open::Loose, Open::Rim]
+    )));
     assert!(answered(line(
         40,
         -6e-6,
         1.0,
-        0.5,
+        0.96,
         [Open::Rim, Open::Loose]
     )));
     assert!(!answered(line(
         40,
         2e-5,
-        0.5,
+        0.96,
         1.0,
         [Open::Loose, Open::Rim]
     )));
     assert!(!answered(line(
         40,
         6e-6,
-        0.6,
-        1.0,
-        [Open::Loose, Open::Rim]
-    )));
-    assert!(!answered(line(
-        40,
-        6e-6,
-        0.5,
+        0.96,
         1.0,
         [Open::Loose, Open::Node(0)]
     )));
-    assert!(!answered(line(40, 6e-6, 0.5, 1.0, [Open::Rim, Open::Rim])));
+    assert!(!answered(line(40, 6e-6, 0.96, 1.0, [Open::Rim, Open::Rim])));
     // PF5444: the other end open too (its continuation unknown).
     assert!(!answered(line(
         40,
         6e-6,
-        0.5,
+        0.96,
         1.0,
         [Open::Loose, Open::Loose]
     )));
@@ -330,29 +330,104 @@ fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
     assert!(!answered(line(
         40,
         6e-6,
-        0.5,
-        0.9,
+        0.96,
+        0.99,
         [Open::Loose, Open::Rim]
     )));
-    // Folding back along the floor by more than the reach.
-    let mut fold = line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim]);
+    // PF5471: along more of the floor than its last chord (from 0.5, ten chords), within
+    // the reach all the way: a polyline is not matched in order here, so not answered.
+    assert!(!answered(line(
+        40,
+        6e-6,
+        0.5,
+        1.0,
+        [Open::Loose, Open::Rim]
+    )));
+    // Falling back along the chord, by any amount.
+    let mut fold = line(40, 6e-6, 0.96, 1.0, [Open::Loose, Open::Rim]);
     for (k, v) in fold.verts.iter_mut().enumerate().skip(10).take(10) {
         #[allow(clippy::cast_precision_loss)]
-        let back = 0.6 - 0.005 * k as f64;
+        let back = 0.975 - 0.0005 * k as f64;
         v.0.x = back;
     }
     assert!(!answered(fold));
     // The zone of another floor: the tangent chain does not hold that floor's vertices.
     let other = [(
-        Extent2d::from_bounds(0.0, -0.01, 0.5, 0.01).unwrap(),
+        Extent2d::from_bounds(0.9, -0.01, 1.0, 0.01).unwrap(),
         vec![Point2::new(0.25, 0.003)],
     )];
-    let c = line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim]);
+    let c = line(40, 6e-6, 0.96, 1.0, [Open::Loose, Open::Rim]);
     assert!(!floor_answered(&ns, &[c], &floor, &other, 1e-5)[0]);
     // The floor's own end open: no rim end for the crossing's to match.
     let loose = [line(21, 0.0, 0.0, 1.0, [Open::Loose, Open::Loose])];
-    let c = line(40, 6e-6, 0.5, 1.0, [Open::Loose, Open::Rim]);
+    let c = line(40, 6e-6, 0.96, 1.0, [Open::Loose, Open::Rim]);
     assert!(!floor_answered(&ns, &[c], &loose, &zones, 1e-5)[0]);
+}
+
+/// The floor kept answers a crossing only by its span as emitted (PF5471, `floor_kept`): a
+/// cubic branch whose last span is straight from (0.75, 0) to the rim end (1, 0) answers a
+/// crossing 6e-6 off it, at either end of the curve; the same span bowed 4.5e-6 the other way
+/// (its controls 6e-6 off), 1.05e-5 from the crossing, does not; a branch clipped short of the crossing's rim end, or
+/// one ending elsewhere, answers nothing.
+#[test]
+fn a_crossing_is_answered_by_the_floor_s_span_as_emitted() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let mut c = chain(611, 6e-6, 0.8, 1.0, Some([Open::Loose, Open::Rim]));
+    c.sag = 1e-7;
+    // Two Bezier spans, 0 to 0.75 and 0.75 to `end`, the last one's inner controls `y` off.
+    let curve = |end: f64, y: f64, rev: bool| {
+        let third = |a: f64, b: f64, k: f64| a + (b - a) * k / 3.0;
+        let mut pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.25, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.75, 0.0, 0.0],
+            [third(0.75, end, 1.0), y, 0.0],
+            [third(0.75, end, 2.0), y, 0.0],
+            [end, 0.0, 0.0],
+        ];
+        if rev {
+            pts.reverse();
+        }
+        let kv = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+        NurbsCurve::new(kv, pts, None).unwrap()
+    };
+    assert!(super::floor_kept(
+        &ns,
+        &c,
+        &curve(1.0, 0.0, false),
+        1e-7,
+        1e-5
+    ));
+    assert!(super::floor_kept(
+        &ns,
+        &c,
+        &curve(1.0, 0.0, true),
+        1e-7,
+        1e-5
+    ));
+    assert!(!super::floor_kept(
+        &ns,
+        &c,
+        &curve(1.0, -6e-6, false),
+        1e-7,
+        1e-5
+    ));
+    assert!(!super::floor_kept(
+        &ns,
+        &c,
+        &curve(1.0, -6e-6, true),
+        1e-7,
+        1e-5
+    ));
+    assert!(!super::floor_kept(
+        &ns,
+        &c,
+        &curve(0.9, 0.0, false),
+        1e-7,
+        1e-5
+    ));
 }
 
 /// Rig 1207's shape (PF5311, PF5444): the crossing's 611 vertices lie on the floor's last
@@ -391,5 +466,98 @@ fn review_crossing_skips_bow() {
     let path: Vec<_> = t.verts.iter().map(|(p, _)| ns.point(*p)).collect();
     let d = super::to_polyline(ns.point(Point2::new(0.75, -6e-6)), &path);
     assert!(d > 1e-4);
+    assert!(!floor_answered(&ns, &[c], &[t], &zones, 1e-5)[0]);
+}
+
+/// The reviewer's first probe (PF5471, verbatim): the answering floor clips away.
+#[test]
+#[allow(clippy::items_after_statements)] // Verbatim.
+fn review_floor_clipped() {
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let a = 3e-6_f64;
+    let h = 9.0 * a;
+    let ne = Extent2d::from_bounds(0., -h, 1., h).unwrap();
+    let z = |y: f64| 1e9 * (y + a) * (y + a) * (y - a);
+    let dz = |y: f64| 1e9 * (y + a) * (3.0 * y - a);
+    let mut pts = vec![];
+    for x in [0., 1.] {
+        pts.extend([
+            [x, -h, z(-h)],
+            [x, -h / 3., z(-h) + 2. * h * dz(-h) / 3.],
+            [x, h / 3., z(h) - 2. * h * dz(h) / 3.],
+            [x, h, z(h)],
+        ]);
+    }
+    let ns = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            KnotVector::new(3, vec![-h, -h, -h, -h, h, h, h, h]).unwrap(),
+            Net::new(2, 4, pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let fe = Extent2d::from_bounds(0., 0., 1., 0.01).unwrap();
+    let mut o = out(&ns, &ne, &fs, &fe);
+    o.floor = 1e-5;
+    o.bar = 2e-5;
+    let mut t = chain(21, -3e-6, 0., 1., Some([Open::Rim, Open::Rim]));
+    let mut c = chain(40, 3e-6, 0.5, 1., Some([Open::Loose, Open::Rim]));
+    t.sag = 1e-7;
+    c.sag = 1e-7;
+    for v in &mut t.verts {
+        v.1 = 1e-5;
+    }
+    let zones = [(
+        Extent2d::from_bounds(0., -h, 0.5, h).unwrap(),
+        t.verts.iter().take(11).map(|v| v.0).collect(),
+    )];
+    let mut b = Budget::new(u64::MAX / 4);
+    let s = Stop::new();
+    let run = |ch, b: &mut Budget| runs(&o, ch, None, &mut Vec::new(), &mut BTreeMap::new(), b, &s);
+    assert!(
+        o.place(c.verts[0].0, c.verts[0].1, &mut b, &s)
+            .unwrap()
+            .inside
+    );
+    let answered = floor_answered(
+        &ns,
+        std::slice::from_ref(&c),
+        std::slice::from_ref(&t),
+        &zones,
+        o.floor,
+    )[0];
+    assert!(run(&t, &mut b).unwrap().is_empty());
+    assert!(run(&c, &mut b).is_err());
+    assert!(!answered);
+}
+/// The reviewer's second probe (PF5471, verbatim): the floor runs backwards twice.
+#[test]
+fn review_floor_reverses() {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let mut t = chain(6, 0., 0., 1., Some([Open::Rim, Open::Rim]));
+    let mut c = chain(4, 0., 0., 1., Some([Open::Loose, Open::Rim]));
+    t.sag = 1e-7;
+    c.sag = 1e-7;
+    let xy = [
+        (0., 0.),
+        (0.25, 0.),
+        (0.01, 2e-6),
+        (0.99, 4e-6),
+        (0.75, 6e-6),
+        (1., 6e-6),
+    ];
+    for (v, (x, y)) in t.verts.iter_mut().zip(xy) {
+        v.0 = Point2::new(x, y);
+    }
+    for (v, i) in c.verts.iter_mut().zip([0, 1, 4, 5]) {
+        v.0 = t.verts[i].0;
+    }
+    let zones = [(
+        Extent2d::from_bounds(0., -0.01, 0.25, 0.01).unwrap(),
+        t.verts.iter().take(2).map(|v| v.0).collect(),
+    )];
     assert!(!floor_answered(&ns, &[c], &[t], &zones, 1e-5)[0]);
 }
