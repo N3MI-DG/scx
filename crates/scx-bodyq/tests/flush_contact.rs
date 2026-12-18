@@ -395,3 +395,62 @@ fn a_face_on_a_nurbs_surface_is_unsettled() {
         "{f:?}"
     );
 }
+
+/// Pin #33702 (`issue_33609_flush_contact_requires_face_overlap`): faces on one plane turned
+/// over each other are flush only over a positive area. On a 10 mm cube's top: boxes 10 and
+/// 100 to the side, one touching along an edge and one at a corner, a box standing in a
+/// plate's hole and two squares turned 45 degrees 0.2 apart (their axis boxes overlap) have
+/// none. Bars crossing over `[1, 3]^2` are flush over 4 though no centroid or vertex of either
+/// face is in the other; a post of radius 2 at `x = 11` over the cube's edge `x = 10` is
+/// flush over the circular segment `4 acos(1/2) - sqrt(3) = 4 pi / 3 - sqrt(3)`, and one at
+/// `x = 12`, tangent to the edge, is not.
+#[test]
+fn faces_on_one_plane_are_flush_only_over_a_positive_area() {
+    let a = boxed([0.0; 3], [10.0; 3]);
+    for o in [
+        [20.0, 0.0, 10.0],
+        [100.0, 0.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [10.0, 10.0, 10.0],
+    ] {
+        assert!(run(&a, &boxed(o, [10.0; 3])).flush.is_empty(), "{o:?}");
+    }
+    // a 1 x 1 box standing in the plate's hole of radius 1, on the plate's top plane
+    assert!(
+        run(&plate(), &boxed([1.5, 1.5, 1.0], [1.0; 3]))
+            .flush
+            .is_empty()
+    );
+    // squares 4 x 4 turned 45 degrees about z, [-2, 2]^2 and [2.2, 6.2] x [-2, 2] in the turn
+    let (c, s) = (
+        core::f64::consts::FRAC_1_SQRT_2,
+        core::f64::consts::FRAC_1_SQRT_2,
+    );
+    let turned = |x: f64, y: f64, z: f64| {
+        let f = Frame::new(
+            Point3::new(c * x - s * y, s * x + c * y, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, s, 0.0),
+        )
+        .unwrap();
+        block(&f, [4.0, 4.0, 10.0].map(mm), &doc()).unwrap().body
+    };
+    assert!(
+        run(&turned(-2.0, -2.0, 0.0), &turned(2.2, -2.0, 10.0))
+            .flush
+            .is_empty()
+    );
+    // bars crossing: [0, 10] x [1, 3] under [1, 3] x [0, 10]
+    one(
+        &run(
+            &boxed([0.0, 1.0, 0.0], [10.0, 2.0, 10.0]),
+            &boxed([1.0, 0.0, 10.0], [2.0, 10.0, 10.0]),
+        ),
+        4.0,
+    );
+    one(
+        &run(&a, &post([11.0, 5.0, 10.0], 2.0, 5.0)),
+        4.0 * PI / 3.0 - 3.0_f64.sqrt(),
+    );
+    assert!(run(&a, &post([12.0, 5.0, 10.0], 2.0, 5.0)).flush.is_empty());
+}

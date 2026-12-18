@@ -761,6 +761,35 @@ mod tests {
         }
     }
 
+    /// Pin #33579 (`bounding_box_of_a_quartic_through_evenly_spaced_points_covers_its_overshoot`,
+    /// issue 33569): the quartic Bezier x(t) = t - 27 t (t - 1/3)(t - 2/3)(t - 1), x control
+    /// values 0, 7/4, -2, 9/4, 1, is at 0, 1/3, 2/3, 1 at four evenly spaced points, which the
+    /// pin read as a line and boxed by its ends. It reaches about 1.2214 near t = 0.9024 and
+    /// -0.2214 near t = 0.0976 (x'(t) = 0 there; by symmetry x(1 - t) = 1 - x(t)). The hull
+    /// covers both, and a degree-4 line of evenly spaced points is boxed by its ends.
+    #[test]
+    fn the_hull_of_a_quartic_through_evenly_spaced_points_covers_its_overshoot() {
+        let bezier = |xs: [f64; 5]| {
+            let kv =
+                KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::<2>::new(kv, xs.map(|x| [x, 0.0]).to_vec(), None).unwrap()
+        };
+        let x = |t: f64| t - 27.0 * t * (t - 1.0 / 3.0) * (t - 2.0 / 3.0) * (t - 1.0);
+        let c = bezier([0.0, 1.75, -2.0, 2.25, 1.0]);
+        for t in [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 0.0976, 0.9024] {
+            let (pt, _) = c.jet::<1>(t, Approach::Above).unwrap();
+            assert!((pt[0] - x(t)).abs() < 1e-12, "{t} {pt:?}");
+        }
+        assert!((x(0.9024) - 1.2214).abs() < 1e-4);
+        let b = hull(&c, 0.0, 1.0).unwrap().point[0];
+        assert!(b.hi >= 1.2215 && b.lo <= -0.2215, "{b:?}");
+        let straight = bezier([0.0, 0.25, 0.5, 0.75, 1.0]);
+        let b = hull(&straight, 0.0, 1.0).unwrap().point[0];
+        // a straight quartic's hull is its segment, widened only by the outward rounding
+        assert!(b.lo <= 0.0 && b.hi >= 1.0, "{b:?}");
+        assert!(b.lo > -1e-12 && b.hi < 1.0 + 1e-12, "{b:?}");
+    }
+
     /// The points' box alone is the full hull's point box bit for bit, on a polynomial and a
     /// rational curve, over wide ranges, ranges across knots and runs of whole spans, and
     /// ranges narrower than a 1024th of their span (where the derivative takes the

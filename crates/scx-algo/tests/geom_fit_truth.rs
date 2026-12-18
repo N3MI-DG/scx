@@ -212,3 +212,58 @@ fn a_planar_rectangle_in_a_tilted_plane_gives_back_its_plane() {
     assert!(plane.max_plane_gap < 1e-12);
     assert!((plane.point.to_vec() - c).length() < 1e-12);
 }
+
+/// Pin #33700 (`issue_33608_best_fit_plane_counts_points_below_plane`): the largest distance
+/// from the fitted plane counts points on either side of it. A 5x5 grid `(i, j, 0)` plus one
+/// bump at `(2, 2, ±1)`: by symmetry about `(2, 2)` the scatter matrix is diagonal, the normal
+/// `±z` and the centroid `(2, 2, ±1/26)`, so the largest gap is exactly `1 - 1/26 = 25/26`
+/// on both sides, scattered at tolerance 0.5 and planar at 1. The same in a tilted frame.
+#[test]
+fn the_plane_gap_counts_a_bump_on_either_side() {
+    let want = 25.0 / 26.0;
+    let mut grid = Vec::with_capacity(26);
+    for i in 0..5 {
+        for j in 0..5 {
+            grid.push(Point3::new(f64::from(i), f64::from(j), 0.0));
+        }
+    }
+    for z in [-1.0, 1.0] {
+        let mut pts = grid.clone();
+        pts.push(Point3::new(2.0, 2.0, z));
+        let fit = best_fit_plane(&pts, 0.5).unwrap();
+        assert_eq!(fit.set_type, PointSetType::Scattered, "{z}");
+        assert!(
+            (fit.max_plane_gap - want).abs() < 1e-12,
+            "{z}: {}",
+            fit.max_plane_gap
+        );
+        let loose = best_fit_plane(&pts, 1.0).unwrap();
+        assert_eq!(loose.set_type, PointSetType::Planar, "{z}");
+        assert!(
+            (loose.max_plane_gap - want).abs() < 1e-12,
+            "{z}: {}",
+            loose.max_plane_gap
+        );
+    }
+    // a grid in the plane of normal (2, -1, 2)/3, the bump along -n or +n
+    let n = Vec3::new(2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0);
+    let u1 = Vec3::new(2.0 / 3.0, 2.0 / 3.0, -1.0 / 3.0);
+    let u2 = n.cross(u1);
+    let origin = Point3::new(10.0, -5.0, 3.0);
+    for sign in [-1.0, 1.0] {
+        let mut pts = Vec::with_capacity(26);
+        for i in -2..=2 {
+            for j in -2..=2 {
+                pts.push(origin + u1 * f64::from(i) + u2 * f64::from(j));
+            }
+        }
+        pts.push(origin + n * sign);
+        let fit = best_fit_plane(&pts, 0.5).unwrap();
+        assert_eq!(fit.set_type, PointSetType::Scattered, "tilted {sign}");
+        assert!(
+            (fit.max_plane_gap - want).abs() < 1e-12,
+            "tilted {sign}: {}",
+            fit.max_plane_gap
+        );
+    }
+}

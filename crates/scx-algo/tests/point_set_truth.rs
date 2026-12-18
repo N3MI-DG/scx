@@ -189,3 +189,21 @@ fn a_coordinate_that_is_not_finite_is_refused_or_carried_never_a_panic() {
     let nan = pt(f64::NAN, 0.0, 0.0);
     let _ = PointSet::new(vec![nan, pt(1.0, 2.0, 3.0), pt(4.0, 5.0, 6.0)], 1e-9);
 }
+
+/// Pin #33700 (`issue_33608_point_set_sees_negative_side_outlier`): a 5x5 grid with one
+/// outlier at `(2, 2, -1)`, below the plane, is scattered at tolerance 0.5 with the exact
+/// plane gap 25/26 (centroid `(2, 2, -1/26)`, normal `±z` by symmetry).
+#[test]
+fn a_point_set_sees_an_outlier_below_its_plane() {
+    let mut pts = Vec::with_capacity(26);
+    for i in 0..5 {
+        for j in 0..5 {
+            pts.push(pt(f64::from(i), f64::from(j), 0.0));
+        }
+    }
+    pts.push(pt(2.0, 2.0, -1.0));
+    let set = PointSet::new(pts, 0.5).unwrap();
+    assert_eq!(set.set_type(), PointSetType::Scattered);
+    let gap = set.deviations().unwrap().max_plane_gap;
+    assert!((gap - 25.0 / 26.0).abs() < 1e-12, "{gap}");
+}
