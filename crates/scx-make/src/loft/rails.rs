@@ -56,10 +56,11 @@
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
 use scx_brep::op::Cx;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
@@ -73,7 +74,7 @@ use super::build::LoftCertificate;
 use super::build::{Loft, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
-use super::guide::{Guides, RailNode, Wire, WireAt, check_tolerance, guided};
+use super::guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided};
 use super::section::{Holds, Piece, Placed, Section};
 use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
@@ -84,7 +85,11 @@ use crate::sweep::{RailFit, apply, rail_map};
 
 mod side_planes;
 
-use side_planes::{SidePlane, kept_map, side_planes};
+use side_planes::{SidePlane, carried, kept_map, side_planes};
+
+/// How finely [`Railed::keeps`] reads a span: every station the guide loop builds halving a
+/// span evenly to [`MAX_WIRES`] wires (its stations are dyadic fractions of their span).
+const KEPT_DEPTH: u32 = (MAX_WIRES - 1).ilog2();
 
 /// The most rails a loft takes (the pin's `MAX_RAILS`).
 pub const MAX_RAILS: usize = 16;
@@ -153,7 +158,9 @@ pub(super) fn loft_rails_within(
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
-    guided(&plan, &guides, tolerance, cx, budget)
+    let made = guided(&plan, &guides, tolerance, cx, budget)?;
+    guides.owe(cx);
+    Ok(made)
 }
 
 /// [`loft_rails`] on to the point `apex`: the loft from the one `section` to `apex` (the plain
@@ -228,7 +235,9 @@ fn loft_rails_to_point_within(
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
-    guided(&plan, &guides, tolerance, cx, budget)
+    let made = guided(&plan, &guides, tolerance, cx, budget)?;
+    guides.owe(cx);
+    Ok(made)
 }
 
 /// The rails as their crossings are found.
@@ -704,6 +713,12 @@ pub(super) struct Railed<'a> {
     /// For a closed loop, per span, how far each rail's `u` goes round it ([`Railed::ways`]),
     /// decided once before any station is built.
     ways: Vec<Vec<f64>>,
+    /// Per span, whether its stations keep the side planes and, if so, the rail they are
+    /// carried with ([`Railed::keeps`], PF5455): decided once before any station is built
+    /// and fixed through the loop's refinement.
+    keeps: Vec<Option<usize>>,
+    /// Whether a station was built on a kept span ([`Railed::owe`]).
+    kept_built: OnceLock<()>,
 }
 
 /// What a [`Railed`] is made of, past its anchors.
@@ -901,6 +916,8 @@ impl<'a> Railed<'a> {
             centred,
             sections,
             ways: Vec::new(),
+            keeps: Vec::new(),
+            kept_built: OnceLock::new(),
         };
         if railed.closed {
             let spans = railed.v.len().saturating_sub(1);
@@ -911,6 +928,8 @@ impl<'a> Railed<'a> {
                 railed.meetings(span)?;
             }
         }
+        let spans = railed.v.len().saturating_sub(1);
+        railed.keeps = (0..spans).map(|span| railed.keeps(span)).collect();
         Ok(railed)
     }
 
@@ -1024,6 +1043,127 @@ impl<'a> Railed<'a> {
     }
 
     /// The plain loft's row at `v`.
+    /// Whether `span`'s stations keep the side planes, and the rail they are carried with
+    /// (PF5455; [`side_planes`](self::side_planes) docs): decided once for the whole span from
+    /// the geometry, before any station is built, so a span is kept throughout or turned
+    /// throughout. The pin (#29456) decides per station, and a span switching part-way folds
+    /// its skin (two rails on a square, the turned rows Full clean).
+    ///
+    /// The span keeps when, at every station the check reads, the sizes the rails ask keep
+    /// every kept plane ([`kept_map`]) with one rail carrying throughout ([`carried`]). The
+    /// stations read are every station the guide loop builds when it halves the span evenly
+    /// to [`MAX_WIRES`] (`f = j / 2^KEPT_DEPTH`), coarse first, and each fraction where a
+    /// guided point crosses a wall boundary (a corner, where a chord's part can vanish).
+    /// Sampled (`Owed::KeptSpan`): the sizes are read at those stations, not bounded over the
+    /// span between them, so a pole of a size between two of them is missed; a station the
+    /// loop builds finer than that and cannot keep is refused by name
+    /// ([`LoftRefusal::KeptPlanesLost`]), never switched. A span whose stations cannot all be
+    /// placed (a rail missing a station's plane, which the loop refuses if it builds that
+    /// station) is turned: keeping needs every station.
+    // perf: up to 2^KEPT_DEPTH + 1 placings (a row and a crossing per rail) per kept span, before
+    // the loop; a turned span stops at its first station that cannot keep (PF5455, not
+    // measured on the corpus).
+    fn keeps(&self, span: usize) -> Option<usize> {
+        if self.planes.is_empty() || self.centred || !(1..=2).contains(&self.crossed.len()) {
+            return None;
+        }
+        let mut fs: Vec<f64> = Vec::new();
+        let steps = 1_u32 << KEPT_DEPTH;
+        // the span's ends: its sections, but not a loft to a point's apex (no chord to size)
+        fs.push(0.0);
+        if span + 1 < self.sections {
+            fs.push(1.0);
+        }
+        for depth in 1..=KEPT_DEPTH {
+            let step = steps >> depth;
+            fs.extend(
+                (0..=steps)
+                    .step_by(step as usize)
+                    .filter(|j| (j / step) % 2 == 1)
+                    .map(|j| f64::from(j) / f64::from(steps)),
+            );
+        }
+        fs.extend(self.wall_crossings(span)?);
+        // the plain loft's knots across the span (its rows change form there)
+        let (v0, v1) = (*self.v.get(span)?, *self.v.get(span + 1)?);
+        fs.extend(
+            self.plain
+                .knots(ParamAxis::V)
+                .iter()
+                .filter(|&&k| v0 < k && k < v1)
+                .map(|&k| (k - v0) / (v1 - v0)),
+        );
+        let mut stations = Vec::with_capacity(fs.len());
+        for f in fs {
+            let p = self.placing(span, f).ok()?;
+            let pairs: Vec<(Point3, Point3)> =
+                p.us.iter()
+                    .zip(&p.targets)
+                    .map(|(&u, &q)| point_at(&p.row, u).ok().map(|g| (g, q)))
+                    .collect::<Option<_>>()?;
+            let (middle, dir) = self.middle(&p.row, p.v, span).ok()?;
+            stations.push((pairs, middle, dir));
+        }
+        let targets: Vec<Vec<Point3>> = (0..self.crossed.len())
+            .map(|r| {
+                stations
+                    .iter()
+                    .filter_map(|s| s.0.get(r).map(|x| x.1))
+                    .collect()
+            })
+            .collect();
+        let carry = carried(&self.planes, &targets);
+        stations
+            .iter()
+            .all(|(pairs, middle, dir)| {
+                kept_map(
+                    pairs,
+                    &self.planes,
+                    *middle,
+                    *dir,
+                    self.fit,
+                    self.size,
+                    carry,
+                )
+                .is_some()
+            })
+            .then_some(carry)
+    }
+
+    /// The fractions of `span` where a rail's guided `u` crosses a wall boundary (a whole
+    /// number), strictly inside the span; `None` where the span's anchors are missing.
+    fn wall_crossings(&self, span: usize) -> Option<Vec<f64>> {
+        let mut out = Vec::new();
+        for (rail, anchors) in self.anchors.iter().enumerate() {
+            let u0 = anchors.get(span)?.u;
+            let d = if self.closed {
+                *self.ways.get(span)?.get(rail)?
+            } else {
+                anchors.get(span + 1)?.u - u0
+            };
+            if d == 0.0 || !d.is_finite() {
+                continue;
+            }
+            let (lo, hi) = (u0.min(u0 + d), u0.max(u0 + d));
+            let mut k = lo.floor() + 1.0;
+            while k < hi {
+                out.push((k - u0) / d);
+                k += 1.0;
+            }
+        }
+        Some(out)
+    }
+
+    /// Records [`Owed::KeptSpan`] on `cx` when a station was built kept on the sampled
+    /// decision ([`Railed::keeps`]); a skin the loop accepted with no station of a kept span
+    /// does not depend on it.
+    fn owe(&self, cx: &mut Cx<'_>) {
+        if self.kept_built.get().is_some() {
+            // Sampled: Owed::KeptSpan (the pin decides per station, side_planes::kept_map).
+            cx.scratch.owe(Owed::KeptSpan, None);
+        }
+    }
+
     fn row(&self, v: f64) -> Result<NurbsCurve<3>, LoftError> {
         Ok(self.plain.iso(ParamAxis::V, v)?)
     }
@@ -1214,7 +1354,22 @@ impl Guides for Railed<'_> {
                 to,
                 m: [Vec3::X, Vec3::Y, Vec3::Z],
             },
-            _ => station_map(&pairs, &self.planes, middle, dir, self.fit, self.size, span)?,
+            _ => match self.keeps.get(span).copied().flatten() {
+                Some(carry) => {
+                    self.kept_built.get_or_init(|| ());
+                    kept_map(
+                        &pairs,
+                        &self.planes,
+                        middle,
+                        dir,
+                        self.fit,
+                        self.size,
+                        carry,
+                    )
+                    .ok_or(LoftError::Refused(LoftRefusal::KeptPlanesLost { span }))?
+                }
+                None => turn_map(&pairs, middle, dir, self.fit, self.size, span)?,
+            },
         };
         let moved: Vec<Point3> = points_of(&p.row)
             .into_iter()
@@ -1541,28 +1696,6 @@ fn columns(curves: &CompatibleCurves<3>) -> Vec<Vec<Vec<Point3>>> {
                 .collect()
         })
         .collect()
-}
-
-/// The move putting a station's guided points on the rails (`pairs`: each guided point with
-/// its rail's point), one or two, the station's `middle`, the loft's unit direction there
-/// `dir`, `size` the loft's size ([module](self) docs). With `planes` (the planes the loft
-/// keeps, [`side_planes`]) the station is sized along and across them instead of turned where
-/// the geometry lets the sizes keep them ([`kept_map`], decided before it builds a move); else,
-/// and always first for its refusals, it is turned ([`turn_map`]). SolidCraft PR #29456, after
-/// the pin.
-fn station_map(
-    pairs: &[(Point3, Point3)],
-    planes: &[SidePlane],
-    middle: Point3,
-    dir: Vec3,
-    fit: RailFit,
-    size: f64,
-    span: usize,
-) -> Result<Affine, LoftError> {
-    let turn = turn_map(pairs, middle, dir, fit, size, span)?;
-    // perf: a kept station differs from the turned one, so the guided loop's certificate does
-    // different work: +10% on SolidCraft's half nose (PF3014, 88 "PF3014 as built").
-    Ok(kept_map(pairs, planes, middle, dir, fit, size).unwrap_or(turn))
 }
 
 /// The station turned about the loft's direction `dir` and sized about its `middle` (one rail)

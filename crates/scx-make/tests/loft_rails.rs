@@ -738,6 +738,10 @@ fn a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom() {
         );
         assert!(volume(&m.body) > 0.0);
     }
+    // PF5455: every span keeps its planes, decided once per span (sampled): the debt is
+    // recorded.
+    let (_, owed) = railed_owing(&sections, &rails, 1e-3);
+    assert!(owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
 }
 
 /// The half disc of radius `r` on the plane y = `y`, its flat side on x = 0: the half circle
@@ -1679,11 +1683,11 @@ fn square_from(h: f64, k: usize) -> Vec<Segment> {
 // continuous turned rows' (t2's integral: 15.58081258 from -1, 9.96676242 from -0.2; fitted
 // at 1e-3, 15.58399537 and 9.96755057, within 2.1e-4 of them).
 //
-// Ignored until PF5455: the kept side planes (PF3014) switch a station from kept to turned
-// part-way across the span, so the skin folds (not Full clean); PF5455 decides kept or turned
-// once per span and un-ignores this.
+// PF5455: the kept side planes (PF3014; x = 1 and y = -1, B's corner) cannot be kept across
+// the span (near its ends A's guided chord has no part along a side its rails' chord has), so
+// the span is turned throughout, decided once before any station is built; a station switching
+// from kept to turned part-way folded the skin.
 #[test]
-#[ignore = "PF5455: kept side planes switch part-way across a span (the skin folds)"]
 fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
     let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
     for (start, continuous) in [(-1.0, 15.580_812_58), (-0.2, 9.966_762_42)] {
@@ -1709,6 +1713,12 @@ fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
             if k > 0 {
                 continue;
             }
+            // turned throughout: nothing rests on the sampled kept decision
+            let (_, owed) = railed_owing(&sections, &[a.clone(), b.clone()], 1e-3);
+            assert!(
+                !owed.contains(&scx_num::cert::Owed::KeptSpan),
+                "{what}: {owed:?}"
+            );
             let v = volume_of(&ab.body);
             assert!(
                 (v - continuous).abs() <= 2.5e-4 * continuous,
@@ -1729,6 +1739,72 @@ fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
             }
         }
     }
+}
+
+/// The loft `railed` makes, Scale, at `tolerance`, with the kinds of debt it records.
+fn railed_owing(
+    sections: &[Section],
+    rails: &[NurbsCurve<3>],
+    tolerance: f64,
+) -> (Made<LoftFaces>, Vec<scx_num::cert::Owed>) {
+    let (doc, mut plain) = (fine(), PlainCx::new());
+    let mut cx = plain.cx(&doc);
+    let mark = cx.scratch.owed_mark();
+    let m = loft_rails(
+        sections,
+        &Loft::new(),
+        rails,
+        RailFit::Scale,
+        tol(tolerance),
+        &mut cx,
+    )
+    .unwrap();
+    let owed = cx
+        .scratch
+        .take_owed(mark)
+        .into_iter()
+        .map(|o| o.owed)
+        .collect();
+    (m, owed)
+}
+
+// PF5455: kept and turned spans meeting at a shared section. Three unit squares at z = 0, 10
+// and 20, B straight up the corner (1, -1) (so the sides x = 1 and y = -1 are kept planes), A a
+// polyline that stays on the side x = 1 across the first span, bowed off the plain loft's
+// guided point ((1, 0) -> (1, 0.6, 5) -> (1, 0.5, 10)), then leaves it for the top side at
+// (0, 1, 20) round the corner (1, 1). The first span keeps its planes throughout (A's chord to
+// B runs along y only, the rails' too, sizes 1.6 / 1.25 and the like, positive); the second
+// cannot (past the corner A's guided chord has no x part while the rails' has), so it is
+// turned throughout. Either order of the rails gives one Full-clean solid; a station of the
+// first span is built kept (the debt `kept_span` is recorded), and the first span's side
+// x = 1 stays in its plane at its middle.
+#[test]
+fn a_kept_span_and_a_turned_span_meet_at_a_section_in_either_order() {
+    let sections = [
+        Section::new(level(0.0), square(1.0)),
+        Section::new(level(10.0), square(1.0)),
+        Section::new(level(20.0), square(1.0)),
+    ];
+    let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 20.0]]);
+    let a = polyline(&[
+        [1.0, 0.0, 0.0],
+        [1.0, 0.6, 5.0],
+        [1.0, 0.5, 10.0],
+        [0.0, 1.0, 20.0],
+    ]);
+    let (ab, owed_ab) = railed_owing(&sections, &[a.clone(), b.clone()], 1e-3);
+    let (ba, owed_ba) = railed_owing(&sections, &[b, a], 1e-3);
+    same_solid(&ab.body, &ba.body, 20.0, "kept then turned");
+    for owed in [&owed_ab, &owed_ba] {
+        assert!(owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
+    }
+    let got = corners_at(&ab.body, 5.0);
+    assert_eq!(got.len(), 4, "{got:?}");
+    let on_side = got.iter().filter(|p| (p.x - 1.0).abs() <= 1e-9).count();
+    assert_eq!(
+        on_side, 2,
+        "the side x = 1 left its plane at z = 5: {got:?}"
+    );
 }
 
 /// The corners of the square loft turned to its two rails at height `10 f` (A leaving

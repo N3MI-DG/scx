@@ -345,6 +345,13 @@ pub enum LoftRefusal {
         /// Between which sections (`span` and `span + 1`).
         span: usize,
     },
+    /// A span decided to keep its side planes throughout (`PF5455`, a sampled decision) has a
+    /// station, finer than the decision read, where the sizes the rails ask cannot keep them:
+    /// the span is neither switched part-way (its skin would fold) nor built unchecked.
+    KeptPlanesLost {
+        /// Between which sections (`span` and `span + 1`).
+        span: usize,
+    },
     /// Two rails that swap places round a closed loft meet on it between sections, at one point
     /// of the station there, but ask for points farther apart than the loft's tolerance: no
     /// station passes through both (`PF5446`).
@@ -762,6 +769,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::RailsTooClose { .. }) => "loft_rails_too_close",
             Self::Refused(LoftRefusal::StationFolds { .. }) => "loft_station_folds",
             Self::Refused(LoftRefusal::TurnUndecided { .. }) => "loft_turn_undecided",
+            Self::Refused(LoftRefusal::KeptPlanesLost { .. }) => "loft_kept_planes_lost",
             Self::Refused(LoftRefusal::RailsMeetApart { .. }) => "loft_rails_meet_apart",
             Self::Refused(LoftRefusal::OffApex { .. }) => "loft_rail_off_apex",
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
@@ -1019,6 +1027,10 @@ impl fmt::Display for LoftError {
                     "the rails lie along one line at a station on span {span}"
                 )
             }
+            Self::Refused(LoftRefusal::KeptPlanesLost { span }) => write!(
+                f,
+                "the side planes span {span} keeps cannot be kept at a station between its checked ones"
+            ),
             Self::Refused(LoftRefusal::TurnUndecided { span }) => write!(
                 f,
                 "the rails on span {span} do not say which way round the sections turn: either way moves them equally"

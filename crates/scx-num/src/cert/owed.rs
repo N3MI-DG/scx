@@ -186,4 +186,5 @@ owed_kinds! {
     GateLiftSampled = 65, "gate_lift_sampled", "solidcore::topology::edgeuse::p3::sampled_trim_gap", decision;
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
+    KeptSpan = 240, "kept_span", "none", pending;
 }
