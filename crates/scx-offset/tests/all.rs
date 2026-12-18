@@ -172,6 +172,7 @@ mod shell_step_corners;
 mod shell_swept_tube_seam;
 mod shell_tangent_crease;
 mod shell_tight_corner;
+mod shell_turned_cup_open_top;
 mod shell_turning_crease;
 mod shell_under_g2_corner;
 mod slab_under_pole;

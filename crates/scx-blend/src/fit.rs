@@ -737,43 +737,74 @@ pub(crate) fn corner_leaves_face(
             Ok(x.zip(y)
                 .map(|(x, y)| (x.rho - y.rho, 0.5 * (x.rho + y.rho))))
         };
-        let mut previous: Option<(f64, f64)> = None;
-        for j in 0..=STEPS {
-            #[allow(clippy::cast_precision_loss)] // j <= STEPS, exact
-            let s = j as f64 / STEPS as f64;
-            let here = gap(s, budget)?.map(|(d, _)| (s, d));
-            if let (Some((s0, d0)), Some((s1, d1))) = (previous, here)
-                && (d0 == 0.0 || d0.signum() != d1.signum())
-            {
-                // bisect the change of sign: there the two balls are one
-                let (mut lo, mut hi, mut dlo) = (s0, s1, d0);
-                let mut rho = None;
-                for _ in 0..BISECTIONS {
-                    let mid = 0.5 * (lo + hi);
-                    let Some((d, mean)) = gap(mid, budget)? else {
-                        break;
-                    };
-                    rho = Some((mean, at(mid)));
-                    if d == 0.0 {
-                        break;
-                    }
-                    if d.signum() == dlo.signum() {
-                        lo = mid;
-                        dlo = d;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                if let Some((rho, q)) = rho
-                    && found.is_none_or(|(r, _)| rho < r)
-                {
-                    found = Some((rho, q));
-                }
-            }
-            previous = here;
+        if let Some((rho, s)) = least_meeting(|s| gap(s, budget))?
+            && found.is_none_or(|(r, _)| rho < r)
+        {
+            found = Some((rho, at(s)));
         }
     }
     Ok(found.map(|(rho, q)| (rho, FitSite { face, at: Some(q) })))
+}
+
+/// The least mean radius at which the two balls of [`corner_leaves_face`] are one along one
+/// boundary edge, and where (its parameter over `[0, 1]`): `gap(s)` reads the two radii's
+/// difference and mean at `s`, at [`STEPS`] stations; a station where the difference is zero
+/// is a meeting itself, and each change of sign between two others is bisected
+/// [`BISECTIONS`] times. `None` where no station's difference is zero or changes sign.
+fn least_meeting(
+    mut gap: impl FnMut(f64) -> Result<Option<(f64, f64)>, InsertError>,
+) -> Result<Option<(f64, f64)>, InsertError> {
+    let mut found: Option<(f64, f64)> = None;
+    let mut keep = |rho: f64, s: f64| {
+        if found.is_none_or(|(r, _)| rho < r) {
+            found = Some((rho, s));
+        }
+    };
+    let mut previous: Option<(f64, f64)> = None;
+    for j in 0..=STEPS {
+        #[allow(clippy::cast_precision_loss)] // j <= STEPS, exact
+        let s = j as f64 / STEPS as f64;
+        let here = gap(s)?;
+        // row PF5608 (as PF5563's `led_arc`): a station where the two balls are one is the
+        // meeting, a bracket of no width, and others bracket by their signs alone. Read by
+        // `signum` (`0.0`'s is `+`, `-0.0`'s `-`) the interval starting at a zero was
+        // bracketed too, and where the next station has the zero's sign its bisection ran to
+        // that station, where the two balls are not one, and kept its mean (the pin's
+        // `corner_leaves_face` alike, docs/12 `fit-corner-zero-station-bracket`)
+        if let Some((d, mean)) = here
+            && d == 0.0
+        {
+            keep(mean, s);
+        } else if let (Some((s0, d0)), Some((d1, _))) = (previous, here)
+            && d0 != 0.0
+            && (d0 < 0.0) != (d1 < 0.0)
+        {
+            // bisect the change of sign: there the two balls are one
+            let (mut lo, mut hi, mut dlo) = (s0, s, d0);
+            let mut rho = None;
+            for _ in 0..BISECTIONS {
+                let mid = 0.5 * (lo + hi);
+                let Some((d, mean)) = gap(mid)? else {
+                    break;
+                };
+                rho = Some((mean, mid));
+                if d == 0.0 {
+                    break;
+                }
+                if (d < 0.0) == (dlo < 0.0) {
+                    lo = mid;
+                    dlo = d;
+                } else {
+                    hi = mid;
+                }
+            }
+            if let Some((rho, s)) = rho {
+                keep(rho, s);
+            }
+        }
+        previous = here.map(|(d, _)| (s, d));
+    }
+    Ok(found)
 }
 
 /// Whether edge `e` is smooth at a ball of `radius` (the pin's

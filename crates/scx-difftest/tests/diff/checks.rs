@@ -72,14 +72,6 @@ const KNOWN: &[Known] = &[
     // Input defect: the operand's face 4 (the tab's end riser) already fails LoopsCross, its
     // wall arc crossing the earlier round's arc at the tab's far corner, the same witness and
     // edges; the round ends at the riser's other corner and leaves that crossing as it is.
-    // #33671's case (repin-c15): the round on the tangent chain after a round across a split
-    // face builds, and a curve of the result kinks (SolidCraft's check); the pin builds it.
-    Known {
-        case: "fillets:25836-round-tangent-chain-after-a-round-across-a-split-face#1",
-        kinds: "CurveShape:Kink",
-        row: "PF5592",
-        under: None,
-    },
     Known {
         case: "fillets:3662-round-mirror-set-r0-5#2",
         kinds: "LoopsCross",

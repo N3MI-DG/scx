@@ -625,3 +625,46 @@ fn a_t_split_top_moved_keeps_its_split() {
         assert_eq!(plane_ids(&m, 2, g_at).len(), 1, "{what}: g");
     }
 }
+
+/// SolidCraft's `issue_32441_shell_after_step_rounded_hole_and_boss`, reduced (row PF5101): a
+/// block 40 x 40 x 20 with a hole of radius 5 and depth 3 from its top, its rim rounded 3, so
+/// the round takes up the hole's side and its torus (major 8, minor 3, centre 17 up) meets the
+/// hole's floor square at its tube's end. Shelled inward by `t`, the torus's offset ends at
+/// the floor's height, `t` above the offset floor: it continues Ruled past its tube's end,
+/// straight down (the cylinder of radius `5 + t`), as the pin's does, the limit of a round a
+/// little smaller than the hole is deep. The cavity is the block less `t` all round with the
+/// same hole in it: radius `5 + t`, depth 3 from the cavity's top, its rim rounded `3 - t`
+/// (closed form: the rim round's removed ring by Pappus).
+#[test]
+fn a_hole_rim_round_taking_its_side_shells_straight_past_its_tube_end() {
+    let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
+    let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl = with_cx(|cx| {
+        scx_make::cylinder(&f, Length::from_mm(5.0), Length::from_mm(4.0), cx)
+            .unwrap()
+            .body
+    });
+    let holed = with_cx(|cx| boolean(&plate, &cyl, BooleanOp::Subtract, cx).unwrap().body);
+    let part = rounded(&holed, &[Point3::new(-5.0, 0.0, 20.0)], 3.0);
+    // the ring a rim round of `r` on a hole of radius `a` takes off the hole's mouth (Pappus):
+    // the square of side `r` by the mouth (centroid at `a + r / 2`) less the quarter disc
+    // about `a + r` (centroid at `a + r - 4 r / 3 pi`), turned round the axis:
+    // `2 pi (r^2 (a + r / 2) - (pi r^2 / 4)(a + r - 4 r / 3 pi))`
+    let rim = |a: f64, r: f64| PI * r * r * ((2.0 - PI / 2.0) * a + (5.0 / 3.0 - PI / 2.0) * r);
+    let outer = 40.0 * 40.0 * 20.0 - PI * 25.0 * 3.0 - rim(5.0, 3.0);
+    close(vol(&part), outer, "the rounded part");
+    for t in [0.5, 1.0, 1.4] {
+        let side = 40.0 - 2.0 * t;
+        let cavity = side * side * (20.0 - 2.0 * t)
+            - PI * (5.0 + t) * (5.0 + t) * 3.0
+            - rim(5.0 + t, 3.0 - t);
+        let shelled = with_cx(|cx| {
+            scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
+                .unwrap()
+                .body
+        });
+        close(vol(&shelled), outer - cavity, &format!("shelled {t}"));
+        let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "shelled {t}");
+    }
+}

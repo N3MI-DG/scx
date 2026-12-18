@@ -4918,7 +4918,7 @@ fn run<R: Reach>(
             Some(ball_regular::Irregular::NotEnclosed {
                 face,
                 offset,
-                mut fits,
+                fits: works,
                 bound,
             }) => {
                 // (#2652, the pin's `refuse_irregular_balls`) the station judged may lie off
@@ -4928,8 +4928,9 @@ fn run<R: Reach>(
                 // (`fillet_exact.rs`' `CollapsedOffset::radius`) and keeps it as the open
                 // limit (`fit_open_limit`); the fit margin comes off the size named only, so
                 // the limit stands where that size goes to zero
-                let mut limit = fits;
-                if law.is_none() && fits > 0.0 {
+                let mut limit = works;
+                let mut fits = works;
+                if law.is_none() && works > 0.0 {
                     let ask = closed::Ask {
                         body,
                         rims,
@@ -4944,11 +4945,35 @@ fn run<R: Reach>(
                         blend: &tracer.blend,
                         tol,
                     };
-                    if let Some(open) = closed::still::open_zone(&ask, budget, stop)?
-                        && open.partial
-                    {
-                        limit = limit.min(open.radius);
-                        fits = fits.min(open.fits);
+                    match closed::still::open_zone(&ask, budget, stop)? {
+                        Some(open) if open.partial && open.radius < works => {
+                            limit = open.radius;
+                            fits = open.fits;
+                        }
+                        // (row PF5595, the pin's `p3.rs` size named) otherwise the zone is read
+                        // at the radius that works, where the ball may stand still in the face
+                        // that did not enclose it (a notch's floor rounded wider than the
+                        // notch): open at an end there, that radius is refused too, so the fit
+                        // margin comes off the size named; closed, it builds at that radius
+                        _ => {
+                            if let Ok(at) = Blend::new(
+                                tracer.blend.supports().clone(),
+                                tracer.blend.spine().clone(),
+                                DefSize::Constant(Length::from_mm(works)),
+                                tracer.blend.section(),
+                            ) && closed::still::open_zone(
+                                &closed::Ask { blend: &at, ..ask },
+                                budget,
+                                stop,
+                            )?
+                            .is_some()
+                            {
+                                let margin = body.edge(e).map_or(0.0, |edge| {
+                                    crate::plan::FIT_MARGIN * accuracy(body, edge)
+                                });
+                                fits = (works - margin).max(0.0);
+                            }
+                        }
                     }
                 }
                 // the pin's open bound (`refuse_irregular_balls`' `fit_open_limit`): the

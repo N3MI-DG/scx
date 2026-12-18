@@ -936,7 +936,12 @@ impl Screw {
     /// # Errors
     ///
     /// As [`Screw::new`]; [`ProceduralError::Range`] for fewer than two stations, a station
-    /// not finite, or stations not ascending in spans of at most `pi / 4`.
+    /// not finite, or stations not ascending in spans of at most `pi / 4`;
+    /// [`ProceduralError::UnstationedBreak`] when an angle of the radial law lies strictly
+    /// inside the turn (between the first and last station) and no station equals it exactly
+    /// (numeric equality, so `-0.0` matches `0.0` and the adjacent floats do not). This holds
+    /// even where the left-out angle lies on a constant stretch of the law, so a list older
+    /// callers stored without that angle now fails here.
     pub fn stationed(
         origin: Point3,
         axis: UnitVec3,

@@ -1821,8 +1821,12 @@ fn take(
             return Err(refuse(RollWhy::KeepsNothing { edge: r.edge }));
         }
         let walls = walls_of.get(i).map_or(&[][..], Vec::as_slice);
+        // the strayed and run-past checks read the faces `done.changes` names on this step's
+        // input `at`, a face an earlier step split or made from one of `body`'s traced back
+        // to it through the steps so far (row PF5598, as [`crate::room::opened`])
         if r.turned.is_some()
-            && let Some(face) = strayed(body, plan, r, walls, &done.changes)
+            && let Some(face) =
+                strayed(body, (&at, changes.as_ref()), plan, r, walls, &done.changes)
         {
             return Err(refuse(RollWhy::Blocked { face }));
         }
@@ -1830,6 +1834,7 @@ fn take(
         if let Some(v) = ran_on
             && ran_past(
                 body,
+                (&at, changes.as_ref()),
                 plan,
                 r,
                 &pasts.map(|p| p.map(|(g, _)| g)),
@@ -1843,6 +1848,7 @@ fn take(
         // roll's refusal (row BL16-rest)
         if let Some(face) = ran_past(
             body,
+            (&at, changes.as_ref()),
             plan,
             r,
             &cliffs_of.get(i).copied().unwrap_or([None; 2]),
@@ -1870,6 +1876,8 @@ fn take(
         // a region capped on one end face alone beside a curved one, decided from that face's
         // tangent plane at the vertex: had the round met the curved face, the Boolean would
         // have changed it, and the end is crowded after all (row `LB54`)
+        // `g` is `body`'s, `done.changes` names faces of this step's input `at`: `g` is read
+        // there as what it went to through the steps so far (row PF5610, as [`changed_off`])
         for (g, v) in besides_of
             .get(i)
             .copied()
@@ -1877,14 +1885,7 @@ fn take(
             .into_iter()
             .flatten()
         {
-            let f = &done.changes.faces;
-            if f.replaced
-                .iter()
-                .map(|(id, _)| *id)
-                .chain(f.split.iter().map(|s| s.from))
-                .chain(f.removed.iter().copied())
-                .any(|id| id == g)
-            {
+            if changed_on((&at, changes.as_ref()), g, &done.changes) {
                 return Err(refuse(RollWhy::Crowded { vertex: v }));
             }
         }
@@ -5074,9 +5075,11 @@ fn section_reach(r: &Round, w: Vec3, x0: Vec3) -> [f64; 2] {
 /// on to), a face a rail leaves onto (the crease it is cut at), a wall of an opening the rail
 /// of a whole turn runs over ([`openings`]), or a face at one of the edge's ends. Its region turns through the material about
 /// the axis, so it may reach another feature there (a second hole, a boss), whose faces the
-/// trim does not certify.
+/// trim does not certify. `step` is the step's input and the edit to it from `body`, on which
+/// `changes` is read ([`changed_off`]); the face named is `body`'s.
 fn strayed(
     body: &Brep,
+    step: (&Brep, Option<&Changes>),
     plan: &Plan,
     r: &Round,
     walls: &[FillWall],
@@ -5112,13 +5115,7 @@ fn strayed(
     ok.extend(openings(body, plan, r));
     // the walls a concave round is kept behind, its region added up against them
     ok.extend(walls.iter().map(|w| w.face));
-    let f = &changes.faces;
-    f.replaced
-        .iter()
-        .map(|(id, _)| *id)
-        .chain(f.split.iter().map(|s| s.from))
-        .chain(f.removed.iter().copied())
-        .find(|id| body.face(*id).is_some() && !ok.contains(id))
+    changed_off(body, step, &ok, changes)
 }
 
 /// The walls of the openings a rail of the whole circle `r` runs over (row `PF676`): the
@@ -5177,9 +5174,10 @@ fn constant_circle(r: &Round) -> Option<f64> {
 /// (an [`Overflow::Off`] of its chain) or one across that face's edges (row `PF2007`). The
 /// run-on carries the round on through the end face to the creases beyond it, the pin's
 /// crease trim; a face farther off is another feature the prism reached, which the trim does
-/// not take.
+/// not take. Read on the step's input `step` as [`strayed`]; the face named is `body`'s.
 fn ran_past(
     body: &Brep,
+    step: (&Brep, Option<&Changes>),
     plan: &Plan,
     r: &Round,
     pasts: &[Option<FaceId>; 2],
@@ -5220,13 +5218,113 @@ fn ran_past(
             }
         }
     }
+    changed_off(body, step, &ok, changes)
+}
+
+/// The first face a step changed (`changes`: replaced, split or removed) that came from a
+/// face of `body` outside `ok` (faces of `body`), named by that face of `body`: [`strayed`]'s
+/// and [`ran_past`]'s reading. `changes` is the step's edit of its input `at`, and `so_far`
+/// the edit from `body` to `at` (`None`: `at` is `body`). After earlier steps (the crease's
+/// earlier rounds, its flattened faces) a face of `body` may stand in `at` as pieces or new
+/// faces with new ids: each is read as the face it came from (row PF5598, the lineage
+/// [`crate::room::opened`] reads). A face of `at` that came from several faces of `body` (a
+/// merge, a new face of several origins) is read as all of them: one outside `ok` names it,
+/// though the change may lie on an allowed one's part, since the edit does not say which part
+/// it changed (review 1218zz72: one allowed origin let a cut wholly on a forbidden one pass). A
+/// face with no face of `body` behind it (an earlier round's own faces, made by its region) is
+/// none of these checks' business, as before.
+fn changed_off(
+    body: &Brep,
+    step: (&Brep, Option<&Changes>),
+    ok: &[FaceId],
+    changes: &Changes,
+) -> Option<FaceId> {
+    let Some(so_far) = step.1 else {
+        return touched(changes).find(|g| !ok.contains(g) && body.face(*g).is_some());
+    };
+    let ok_now: BTreeSet<FaceId> = ok.iter().flat_map(|f| now_in(step, *f)).collect();
+    // a face of `at` some allowed face went to stands for it alone unless it may have come
+    // from several faces of `body`
+    let shared = |g: FaceId| {
+        so_far.faces.merged.iter().any(|m| m.survivor == g) || so_far.faces.origins(g).is_some()
+    };
+    // the faces of `body` each face of `at` came from, in `body`'s order: built once, when
+    // a changed face is not plainly an allowed one's
+    let mut from: Option<BTreeMap<FaceId, Vec<FaceId>>> = None;
+    for g in touched(changes) {
+        if ok_now.contains(&g) && !shared(g) {
+            continue;
+        }
+        let from = from.get_or_insert_with(|| {
+            let mut m: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+            for f in body.faces().map(scx_brep::Face::id) {
+                for n in now_in(step, f) {
+                    m.entry(n).or_default().push(f);
+                }
+            }
+            m
+        });
+        if let Some(f) = from
+            .get(&g)
+            .and_then(|fs| fs.iter().copied().find(|f| !ok.contains(f)))
+        {
+            return Some(f);
+        }
+    }
+    None
+}
+
+/// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
+/// piece or new face of `at` it went to through the steps so far (`so_far`; `None`: `at` is
+/// `body`): the `besides_of` reading in [`take`] (row PF5610, the lineage of [`changed_off`]).
+/// A changed face `g` merged into, or that a new face of several origins names, counts as `g`
+/// changed, as [`changed_off`] reads a face of several origins: the edit does not say which
+/// part changed.
+fn changed_on(step: (&Brep, Option<&Changes>), g: FaceId, changes: &Changes) -> bool {
+    let now = now_in(step, g);
+    touched(changes).any(|id| now.contains(&id))
+}
+
+/// What face `f` of `body` went to in a step's input `at`, through `so_far` (the edit from
+/// `body` to `at`; `None`: `at` is `body`): its pieces, the face it merged into and the new
+/// faces naming it as origin, and the survivors whose `taken` names it (a piece of `f` made
+/// within `so_far` and merged on into a survivor, `f`'s own id gone: review 1218zz82), those
+/// live in `at`, each once (row PF5598). Only `f` as a face of `body` counts in `taken`, not an
+/// operand's face of the same number.
+fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
+    let Some(c) = so_far else {
+        return if at.face(f).is_some() {
+            vec![f]
+        } else {
+            Vec::new()
+        };
+    };
+    let mut out: Vec<FaceId> = Vec::new();
+    let taken = c
+        .faces
+        .merged
+        .iter()
+        .filter(|m| m.taken.contains(&Origin::Face(f)))
+        .map(|m| m.survivor);
+    for g in c.faces.kept(f).into_iter().chain(taken) {
+        if at.face(g).is_some() && !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// The faces of a step's input that the step `changes` replaced, split, removed or merged
+/// into a survivor (`absorbed`, not listed as removed: losing a face to a merge changes it,
+/// review 1218zz82).
+fn touched(changes: &Changes) -> impl Iterator<Item = FaceId> + '_ {
     let f = &changes.faces;
     f.replaced
         .iter()
         .map(|(id, _)| *id)
         .chain(f.split.iter().map(|s| s.from))
         .chain(f.removed.iter().copied())
-        .find(|id| body.face(*id).is_some() && !ok.contains(id))
+        .chain(f.merged.iter().flat_map(|m| m.absorbed.iter().copied()))
 }
 
 /// Whether every edge at `v` other than `rounded` is convex, or smooth with neither face
@@ -7726,5 +7824,378 @@ mod tests {
         )
         .unwrap();
         assert_eq!(law_carry(&zero, 0.0, interval, 1.0, h, 0.0), None);
+    }
+
+    /// A block of `size` with its least corner at `lo`.
+    fn cuboid(lo: [f64; 3], size: [f64; 3]) -> Brep {
+        let frame = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+        scx_testkit::bodies::made::block(
+            &frame,
+            size.map(Length::from_mm),
+            &scx_brep::Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// `a` with `b` taken away, and the edit.
+    fn minus(a: &Brep, b: &Brep) -> (Brep, Changes) {
+        let doc = scx_brep::Document::default();
+        let done = boolean(
+            a,
+            b,
+            BooleanOp::Subtract,
+            &mut scx_brep::op::PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        (done.body, done.changes)
+    }
+
+    /// The face of `body` flat at `at` along `axis` (0, 1, 2 for x, y, z).
+    fn flat_at(body: &Brep, axis: usize, at: f64) -> FaceId {
+        let near = |v: f64| (v - at).abs() < 1e-2;
+        body.faces()
+            .find(|f| {
+                f.bounding_box().is_some_and(|b| {
+                    near(b.min().to_array()[axis]) && near(b.max().to_array()[axis])
+                })
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// A round of 1 on the straight edge of `body` through `p` along x, its feet `feet`, and
+    /// the plan for it.
+    fn round_through(body: &Brep, p: Point3, feet: [Vec3; 2]) -> (Round, Plan) {
+        let edge = body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - p).length() < 1e-6
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap();
+        let faces: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+        let r = Round {
+            chain: 0,
+            edge: edge.id(),
+            ask: 0,
+            start: edge.start().point(),
+            dir: Vec3::new(1.0, 0.0, 0.0),
+            feet,
+            circle: None,
+            ends: [edge.start().id(), edge.end().id()],
+            faces: [faces[0], faces[1]],
+            blend: None,
+            turned: None,
+            walls: [None; 2],
+            taper: None,
+            off: [false; 2],
+            note: None,
+        };
+        let asks = [BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        }];
+        let tol = scx_brep::Document::default().resolution().approx();
+        let plan =
+            crate::plan::plan(body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        (r, plan)
+    }
+
+    /// Row PF5598: two real steps, the earlier one splitting a face of `body` that the later
+    /// one changes. `body` is the block `40 x 30 x 15` with a pocket `15 <= x <= 25`, `10 <= y
+    /// <= 20` up to `z = 5` from its bottom; the round is on its top front edge (faces the top
+    /// and the front, ends at `x = 0` and `x = 40`). The earlier step cuts a groove `19.5 <= x
+    /// <= 20.5` up into the pocket's ceiling `z = 5`, splitting it in two: the piece with a new
+    /// id is not a face of `body`. The later step notches that piece. Returns `body`, the
+    /// round, the ceiling, the step's input `at` with the edit to it, and the later step's
+    /// edit of `at`.
+    fn split_then_notched() -> (Brep, Round, Plan, FaceId, (Brep, Changes), Changes) {
+        let body = minus(
+            &cuboid([0.0; 3], [40.0, 30.0, 15.0]),
+            &cuboid([15.0, 10.0, -1.0], [10.0, 10.0, 6.0]),
+        )
+        .0;
+        let ceiling = flat_at(&body, 2, 5.0);
+        let (r, plan) = round_through(
+            &body,
+            Point3::new(20.0, 0.0, 15.0),
+            [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0)],
+        );
+        let (at, so_far) = minus(&body, &cuboid([19.5, 9.0, 4.0], [1.0, 12.0, 2.0]));
+        let pieces: Vec<FaceId> = so_far
+            .faces
+            .kept(ceiling)
+            .into_iter()
+            .filter(|g| at.face(*g).is_some())
+            .collect();
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let piece = pieces
+            .iter()
+            .copied()
+            .find(|g| body.face(*g).is_none())
+            .unwrap();
+        let b = at.face(piece).unwrap().bounding_box().unwrap();
+        let c = b.min().to_vec() + (b.max() - b.min()) * 0.5;
+        let (_, step) = minus(&at, &cuboid([c.x - 1.0, c.y - 1.0, 4.0], [2.0, 2.0, 1.5]));
+        // the notch changed the new piece only, not the ceiling's old id
+        let changed: Vec<FaceId> = touched(&step).collect();
+        assert!(changed.contains(&piece), "{changed:?}");
+        assert!(!changed.contains(&ceiling), "{changed:?}");
+        (body, r, plan, ceiling, (at, so_far), step)
+    }
+
+    /// Row PF5598: a turned round's region that changed a piece an earlier step split off a
+    /// face it has no business with strays, the face named as `body`'s; read on `body` alone
+    /// (as before) the piece, not a face of `body`, was missed. A step that changes only the
+    /// round's own faces does not stray.
+    #[test]
+    fn a_stray_into_a_face_an_earlier_step_split_is_seen() {
+        let (body, r, plan, ceiling, (at, so_far), step) = split_then_notched();
+        assert_eq!(
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+            Some(ceiling)
+        );
+        assert_eq!(strayed(&body, (&body, None), &plan, &r, &[], &step), None);
+        // a notch in the top by the edge, after the same earlier step: the round's own face
+        let (_, own) = minus(&at, &cuboid([5.0, -1.0, 14.0], [2.0, 3.0, 2.0]));
+        assert_eq!(
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &own),
+            None
+        );
+    }
+
+    /// Row PF5598: a run-on past the end face `x = 40` that changed a piece an earlier step
+    /// split off a face farther off ran past, named as `body`'s face; read on `body` alone the
+    /// piece was missed. With no end face run through, nothing is read.
+    #[test]
+    fn a_run_on_past_into_a_face_an_earlier_step_split_is_seen() {
+        let (body, r, plan, ceiling, (at, so_far), step) = split_then_notched();
+        let pasts = [Some(flat_at(&body, 0, 40.0)), None];
+        assert_eq!(
+            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+            Some(ceiling)
+        );
+        assert_eq!(
+            ran_past(&body, (&body, None), &plan, &r, &pasts, &step),
+            None
+        );
+        assert_eq!(
+            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &[None; 2], &step),
+            None
+        );
+    }
+
+    /// Row PF5610: a region capped beside a curved end face `g` is crowded when the Boolean
+    /// changed `g`; after an earlier step split `g`, a change to its piece under a new id is a
+    /// change to `g`. Read on `body` alone (the old reading: `g`'s id among the step's changes)
+    /// the piece was missed. A step changing only the round's own face leaves `g` alone.
+    #[test]
+    fn a_change_to_a_piece_an_earlier_step_split_off_the_face_besides_is_seen() {
+        let (body, _, _, ceiling, (at, so_far), step) = split_then_notched();
+        assert!(changed_on((&at, Some(&so_far)), ceiling, &step));
+        assert!(!changed_on((&body, None), ceiling, &step));
+        let (_, own) = minus(&at, &cuboid([5.0, -1.0, 14.0], [2.0, 3.0, 2.0]));
+        assert!(!changed_on((&at, Some(&so_far)), ceiling, &own));
+        // the ceiling's old-id piece changed by a step on `body` itself: seen either way
+        let (_, direct) = minus(&body, &cuboid([16.0, 11.0, 4.0], [2.0, 2.0, 1.5]));
+        assert!(changed_on((&body, None), ceiling, &direct));
+    }
+
+    /// Review 1218zz72's merge: the block `30 x 20 x 15` (top `z = 0`, front `y = 0`) with
+    /// chamfers of leg 1 on its front top edge over `0 <= x <= 10` and `20 <= x <= 30`, cut
+    /// square: `body`, its left and right chamfer faces. The earlier step chamfers `10 <= x <=
+    /// 20`, joining both faces into one: `at`, the edit, the survivor and the absorbed face;
+    /// last, that step's wedge (the solid it subtracts).
+    #[allow(clippy::type_complexity)] // test fixture
+    fn chamfers_joined() -> (Brep, [FaceId; 2], (Brep, Changes), [FaceId; 2], Brep) {
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let wedge = |b: &Brep, x0: f64, cx: &mut Cx<'_>| {
+            let (r, cuts) = chamfer(b, x0, 0.0, 1.0);
+            region(&r, &cuts, &[], None, b, &mut Budget::unlimited(), cx)
+                .unwrap()
+                .unwrap()
+                .0
+        };
+        let block = cuboid([0.0, 0.0, -15.0], [30.0, 20.0, 15.0]);
+        let w = wedge(&block, 0.0, &mut cx);
+        let left = minus(&block, &w).0;
+        let w = wedge(&left, 20.0, &mut cx);
+        let body = minus(&left, &w).0;
+        // the chamfer face over `x0 <= x <= x0 + 10`
+        let slant = |b: &Brep, x0: f64| {
+            let near = |a: f64, v: f64| (a - v).abs() < 1e-2;
+            b.faces()
+                .find(|f| {
+                    f.bounding_box().is_some_and(|bx| {
+                        let (lo, hi) = (bx.min(), bx.max());
+                        near(lo.x, x0)
+                            && near(hi.x, x0 + 10.0)
+                            && near(lo.y, 0.0)
+                            && near(hi.y, 1.0)
+                            && near(lo.z, -1.0)
+                            && near(hi.z, 0.0)
+                    })
+                })
+                .unwrap()
+                .id()
+        };
+        let faces = [slant(&body, 0.0), slant(&body, 20.0)];
+        let w = wedge(&body, 10.0, &mut cx);
+        let (at, so_far) = minus(&body, &w);
+        let m = so_far
+            .faces
+            .merged
+            .iter()
+            .find(|m| faces.contains(&m.survivor))
+            .unwrap();
+        let joined = [m.survivor, m.absorbed[0]];
+        assert_eq!(m.absorbed.len(), 1, "{m:?}");
+        assert!(faces.contains(&joined[1]), "{m:?}");
+        assert!(at.face(joined[0]).is_some() && at.face(joined[1]).is_none());
+        (body, faces, (at, so_far), joined, w)
+    }
+
+    /// Review 1218zz72: after the earlier step joined the two chamfer faces, a notch into the
+    /// old left part of the joined face changes only the survivor; a round of the top edge of
+    /// the right chamfer, which may change the right face, must still name the left face it
+    /// strays into, as a notch on `body` itself does. Mirrored (the left chamfer's edge, the
+    /// notch on the right) the right face is named. The survivor is the forbidden face in one
+    /// orientation and the allowed one in the other.
+    #[test]
+    fn a_change_on_a_forbidden_part_of_a_joined_face_is_seen() {
+        let (body, [left, right], (at, so_far), [survivor, absorbed], _) = chamfers_joined();
+        let notch = |b: &Brep, x: f64| minus(b, &cuboid([x, 0.4, -0.6], [2.0, 0.2, 0.2])).1;
+        let feet = [
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(
+                0.0,
+                -std::f64::consts::FRAC_1_SQRT_2,
+                -std::f64::consts::FRAC_1_SQRT_2,
+            ),
+        ];
+        for (x_edge, x_notch, x_end, named) in [(25.0, 4.0, 30.0, left), (5.0, 24.0, 0.0, right)] {
+            let (r, plan) = round_through(&body, Point3::new(x_edge, 1.0, 0.0), feet);
+            let pasts = [Some(flat_at(&body, 0, x_end)), None];
+            let direct = notch(&body, x_notch);
+            assert_eq!(
+                strayed(&body, (&body, None), &plan, &r, &[], &direct),
+                Some(named)
+            );
+            assert_eq!(
+                ran_past(&body, (&body, None), &plan, &r, &pasts, &direct),
+                Some(named)
+            );
+            let step = notch(&at, x_notch);
+            // the notch changed the joined face, which stands for both
+            assert_eq!(touched(&step).collect::<Vec<_>>(), vec![survivor]);
+            assert_eq!(
+                strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+                Some(named),
+                "edge at x = {x_edge}"
+            );
+            assert_eq!(
+                ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+                Some(named),
+                "edge at x = {x_edge}"
+            );
+            // `besides_of`: the joined face changed is the named face changed
+            assert!(changed_on((&at, Some(&so_far)), named, &step));
+        }
+        // either survivor order: the survivor is named when forbidden, the absorbed face when
+        // the survivor is allowed
+        let step = notch(&at, 14.0);
+        assert_eq!(
+            changed_off(&body, (&at, Some(&so_far)), &[absorbed], &step),
+            Some(survivor)
+        );
+        assert_eq!(
+            changed_off(&body, (&at, Some(&so_far)), &[survivor], &step),
+            Some(absorbed)
+        );
+        // both faces allowed: the joined face's change is theirs
+        assert_eq!(
+            changed_off(&body, (&at, Some(&so_far)), &[left, right], &step),
+            None
+        );
+    }
+
+    /// Review 1218zz82: a piece an earlier step cut off the left chamfer face, merged by a
+    /// later step into the right one, the left face's own remnant then cut away: the joined
+    /// face holds the left face only through its merge's `taken` (no id of it is left, so no
+    /// split or absorbed entry names it). On `chamfers_joined`'s body: a box at `3 <= x <= 4`
+    /// splits the left face, the middle chamfer joins its piece `4 <= x <= 10` into the right
+    /// face, a box over `x <= 3.5` removes the remnant. A notch at `x = 7`, on the old left
+    /// face, changes only the survivor; a round of the right chamfer's top edge (run through
+    /// its end `x = 30`) must name the left face, and `besides_of` see it changed.
+    #[test]
+    fn a_change_on_a_piece_taken_into_a_joined_face_is_seen() {
+        let (body, [left, right], _, _, middle) = chamfers_joined();
+        let (b1, c1) = minus(&body, &cuboid([3.0, -1.0, -2.0], [1.0, 3.0, 3.0]));
+        let (b2, c2) = minus(&b1, &middle);
+        let (at, c3) = minus(&b2, &cuboid([-1.0, -1.0, -2.0], [4.5, 3.0, 3.0]));
+        let so_far = c1.then(c2, &b2, |o| o).then(c3, &at, |o| o);
+        // the left face is gone with no id left: only the merge's `taken` names it
+        assert!(
+            so_far.faces.kept(left).is_empty(),
+            "{:?}",
+            so_far.faces.kept(left)
+        );
+        let m = so_far
+            .faces
+            .merged
+            .iter()
+            .find(|m| m.taken.contains(&Origin::Face(left)))
+            .unwrap();
+        assert!(at.face(m.survivor).is_some(), "{m:?}");
+        assert_eq!(now_in((&at, Some(&so_far)), left), vec![m.survivor]);
+        assert!(now_in((&at, Some(&so_far)), right).contains(&m.survivor));
+        let step = minus(&at, &cuboid([7.0, 0.4, -0.6], [1.0, 0.2, 0.2])).1;
+        assert_eq!(touched(&step).collect::<Vec<_>>(), vec![m.survivor]);
+        let feet = [
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(
+                0.0,
+                -std::f64::consts::FRAC_1_SQRT_2,
+                -std::f64::consts::FRAC_1_SQRT_2,
+            ),
+        ];
+        let (r, plan) = round_through(&body, Point3::new(25.0, 1.0, 0.0), feet);
+        let pasts = [Some(flat_at(&body, 0, 30.0)), None];
+        assert_eq!(
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+            Some(left)
+        );
+        assert_eq!(
+            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+            Some(left)
+        );
+        assert!(changed_on((&at, Some(&so_far)), left, &step));
+    }
+
+    /// Review 1218zz82: a face lost to a merge in the step itself is changed, though a merge's
+    /// absorbed faces are not listed as removed. The middle chamfer on `chamfers_joined`'s body
+    /// as the step: with every face but the absorbed one allowed, the absorbed face is named,
+    /// and `besides_of` sees it changed.
+    #[test]
+    fn a_face_absorbed_by_the_step_itself_is_changed() {
+        let (body, _, (_, step), [_, absorbed], _) = chamfers_joined();
+        let ok: Vec<FaceId> = body
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| *f != absorbed)
+            .collect();
+        assert!(touched(&step).any(|f| f == absorbed));
+        assert_eq!(
+            changed_off(&body, (&body, None), &ok, &step),
+            Some(absorbed)
+        );
+        assert!(changed_on((&body, None), absorbed, &step));
     }
 }

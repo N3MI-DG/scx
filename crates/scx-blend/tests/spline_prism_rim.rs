@@ -368,3 +368,96 @@ fn a_spline_top_edge_rounded_4_beside_straight_rounds_of_1() {
     let pin = 2_543.628_649_201_212_7;
     assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
 }
+
+/// The spline prism 20 high, its top cut by the plane `z = 8 + x / 5` (an extruded side
+/// profile intersected with it), so its spline top edge runs from `(0, 10, 8)` up to
+/// `(20, 10, 12)`.
+fn tilted_spline_prism() -> Brep {
+    let p = Point2::new;
+    let doc = Document::default();
+    let prism = {
+        let segs = vec![
+            Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+            Segment::line(p(20.0, 0.0), p(20.0, 10.0)),
+            Segment::Cubic {
+                start: p(20.0, 10.0),
+                c1: p(15.0, 16.0),
+                c2: p(5.0, 16.0),
+                end: p(0.0, 10.0),
+            },
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let at = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::extrude(&region, &at, Span::new(mm(0.0), mm(20.0)), cx))
+            .unwrap()
+            .body
+    };
+    // the side profile in the plane y = 21, its local x along x and y along z, extruded along
+    // -y through the prism
+    let side = {
+        let segs = vec![
+            Segment::line(p(-1.0, -1.0), p(21.0, -1.0)),
+            Segment::line(p(21.0, -1.0), p(21.0, 12.2)),
+            Segment::line(p(21.0, 12.2), p(-1.0, 7.8)),
+            Segment::line(p(-1.0, 7.8), p(-1.0, -1.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let at = Frame::new(
+            Point3::new(0.0, 21.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(|cx| scx_make::extrude(&region, &at, Span::new(mm(0.0), mm(22.0)), cx))
+            .unwrap()
+            .body
+    };
+    with_cx(|cx| scx_boolean::boolean(&prism, &side, scx_boolean::BooleanOp::Intersect, cx))
+        .unwrap()
+        .body
+}
+
+/// Row PF5592 (#33671's case 25836, reduced): the tilted prism's spline top edge rounded by 4.
+/// As on the flat top, the round runs on past the edge's ends to the end walls on the spline
+/// wall's ruled extension; under the tilted top the wall rail climbs, and its climb depends on
+/// the wall's curvature, which stops at the wall's end: the traced rail turns at that knot line,
+/// the wall's edge onto the end wall. The rail's edge must end at the turn: its curve is
+/// smooth over the edge's spans, and the body passes the Full check with no finding (the rail
+/// had kept a hair of the turned run past the joint, a 16.7 degree kink in its last span, where
+/// its leave across the end wall's plane went unread and its end was put mid-bracket).
+#[test]
+fn a_tilted_spline_top_edge_rounded_4_ends_its_wall_rail_at_the_wall_s_end() {
+    let prism = tilted_spline_prism();
+    let spline = |b: &Brep, e: &scx_brep::Edge| {
+        e.ends().iter().all(|v| {
+            let q = b.vertex(*v).unwrap().point();
+            (q.y - 10.0).abs() < 1e-9 && (q.z - (8.0 + q.x / 5.0)).abs() < 1e-9
+        })
+    };
+    let ask = BlendAsk {
+        edges: prism
+            .edges()
+            .filter(|e| spline(&prism, e))
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    };
+    assert_eq!(ask.edges.len(), 1);
+    let got = with_cx(|cx| blend(&prism, &[ask], cx))
+        .map(|d| d.done.body)
+        .unwrap();
+    let found = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    // no closed form; the pin (ca90a33b45) builds the same call, valid at its level-2 check
+    let v = vol(&got);
+    let pin = 2_546.325_983_987;
+    assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
+}
