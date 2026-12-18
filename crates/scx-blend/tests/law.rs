@@ -48,8 +48,8 @@
 use core::f64::consts::{FRAC_PI_4, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, Blended, EdgeLaw, InsertError, PlanError, SetbackWhy, Size, SizeError, TraceError,
-    blend,
+    BlendAsk, BlendOptions, Blended, EdgeLaw, EdgeOverflow, InsertError, PlanError, SetbackWhy,
+    Size, SizeError, TraceError, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -2502,14 +2502,22 @@ fn taper_follows_the_room_along_the_edge() {
 /// round is built by the into-wall rule: the round on the part without the wall above the
 /// top, cut off by the wall carried on down through it. At `x` the section takes off the
 /// corner region outside the ball's circle, as far as `s = min(c, w)` from the front, `w = 20
-/// (1 - x / 40)` the top's width: `r s - (F(c) - F(c - s))`, `F(v) = (v sqrt(r^2 - v^2) + r^2
-/// asin(v / r)) / 2`, `c` the circle's centre from the front. Up to 15 (the front's height)
-/// the ball keeps both faces, `c = r`, and the result is the free wedge's round plus the
-/// wall: the pin's 40929.5573684677 (r 12) and 40392.1458676443 (r 15). Past 15 the pin
-/// refuses (`unsupported`, a blend past its faces on the body's boundary); scx rounds the
-/// part without the wall as it rounds a 15 high slab past its front, the circle through the
-/// front's foot, `c = sqrt(r^2 - (r - 15)^2)` (that law against the pin's cliff overflow
-/// for a slab is its own row).
+/// (1 - x / 40)` the top's width, `c` the circle's centre from the front, and never below
+/// the bottom (`z = 0`, 15 down): `15 min(s, y0) + r (s - y0) - (F(c - y0) - F(c - s))`
+/// past `y0`, `F(v) = (v sqrt(r^2 - v^2) + r^2 asin(v / r)) / 2`, `y0` where the circle
+/// crosses the bottom. Up to 15 (the front's height) the ball keeps both faces, `c = r`,
+/// `y0 = 0`, and the result is the free wedge's round plus the wall: the pin's
+/// 40929.5573684677 (r 12) and 40392.1458676443 (r 15). Past 15 the pin refuses
+/// (`unsupported`, a blend past its faces on the body's boundary) in both overflow modes;
+/// scx rounds the part without the wall as both kernels round a 15 high slab past its front
+/// (row PF5425; `keeps_far_edge.rs` for the law): keeping the front's bottom edge (the
+/// default, [`EdgeOverflow::KeepEdges`]) the circle passes through the front's foot, `c =
+/// sqrt(r^2 - (r - 15)^2)`, `y0 = 0`; rolling past ([`EdgeOverflow::RollPast`], SolidCraft's
+/// taper fit) the circle is the round's own, `c = r`, cut by the bottom, `y0 = r - sqrt(r^2 -
+/// (r - 15)^2)`, which is the free wedge's round plus the wall (the pin's free wedge r 16,
+/// 4195.578820867683 in both modes). The slab (0,0,0)-(40,30,15) r 16 is the same section
+/// along 40: the pin's 15821.662450735623 keeping the edge and 15802.894104338413 rolling
+/// past.
 #[test]
 fn a_wedge_against_its_wall_is_rounded_into_the_wall() {
     let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
@@ -2518,37 +2526,77 @@ fn a_wedge_against_its_wall_is_rounded_into_the_wall() {
         -15.0,
         30.0,
     );
+    let slab = prism(
+        &[[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]],
+        0.0,
+        15.0,
+    );
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let walled = boolean(&wedge, &wall, BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
-    let e = edge_at(&walled, Point3::new(20.0, 0.0, 15.0));
-    let removed = |r: f64| {
-        let c = if r <= 15.0 {
+    // the section's area taken at width `w`
+    let section = |r: f64, keep: bool, w: f64| {
+        let foot = if r <= 15.0 {
             r
         } else {
             (r * r - (r - 15.0) * (r - 15.0)).sqrt()
         };
+        let (c, y0) = if keep { (foot, 0.0) } else { (r, r - foot) };
         let f = |v: f64| {
             0.5 * (v * (r * r - v * v).max(0.0).sqrt()
                 + r * r * fmath::asin((v / r).clamp(-1.0, 1.0)))
         };
-        let section = |w: f64| {
-            let s = c.min(w);
-            r * s - (f(c) - f(c - s))
-        };
-        let n = 200_000;
+        let s = c.min(w);
+        if s <= y0 {
+            15.0 * s
+        } else {
+            15.0 * y0 + r * (s - y0) - (f(c - y0) - f(c - s))
+        }
+    };
+    let n = 200_000;
+    let wedge_removed = |r: f64, keep: bool| {
         (0..n)
-            .map(|i| section(20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
+            .map(|i| section(r, keep, 20.0 * (1.0 - (f64::from(i) + 0.5) / f64::from(n))))
             .sum::<f64>()
             * 40.0
             / f64::from(n)
     };
-    for r in [12.0, 15.0, 16.0] {
-        let got = run(&walled, &[edge_ask(e, Size::Radius(mm(r)))])
-            .unwrap_or_else(|e| panic!("r {r}: {e}"));
+    let cases = [
+        (&walled, 12.0, true, 42000.0 - wedge_removed(12.0, true)),
+        (&walled, 15.0, true, 42000.0 - wedge_removed(15.0, true)),
+        (&walled, 16.0, true, 42000.0 - wedge_removed(16.0, true)),
+        (&walled, 16.0, false, 42000.0 - wedge_removed(16.0, false)),
+        (
+            &slab,
+            16.0,
+            true,
+            18000.0 - 40.0 * section(16.0, true, 30.0),
+        ),
+        (
+            &slab,
+            16.0,
+            false,
+            18000.0 - 40.0 * section(16.0, false, 30.0),
+        ),
+    ];
+    for (body, r, keep, want) in cases {
+        let e = edge_at(body, Point3::new(20.0, 0.0, 15.0));
+        let opts = BlendOptions {
+            edge_overflow: if keep {
+                EdgeOverflow::KeepEdges
+            } else {
+                EdgeOverflow::RollPast
+            },
+            ..BlendOptions::default()
+        };
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = blend_with(body, &[edge_ask(e, Size::Radius(mm(r)))], &opts, &mut cx)
+            .unwrap_or_else(|e| panic!("r {r} keep {keep}: {e}"));
         let out = solid(got.done.body);
         let v = volume(
             &out,
@@ -2559,7 +2607,9 @@ fn a_wedge_against_its_wall_is_rounded_into_the_wall() {
         )
         .unwrap()
         .value;
-        let want = 42000.0 - removed(r);
-        assert!((v - want).abs() < 1e-6 * want, "r {r}: {v} vs {want}");
+        assert!(
+            (v - want).abs() < 1e-6 * want,
+            "r {r} keep {keep}: {v} vs {want}"
+        );
     }
 }
