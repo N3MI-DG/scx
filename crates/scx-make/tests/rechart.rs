@@ -28,7 +28,7 @@
     clippy::float_cmp
 )]
 
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope, Undecided};
 use scx_forms::fill::rechart::chart::singular_corner;
@@ -41,7 +41,6 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
-use scx_ssi::SsiError;
 use scx_stitch::Want;
 use scx_surface::Surface;
 
@@ -65,8 +64,15 @@ fn area_of(b: &Brep) -> f64 {
 /// Clean under the Full check, of class `class`.
 #[track_caller]
 fn full_clean(body: &Brep, class: Class) {
+    full_clean_under(body, class, Proofs::Prove);
+}
+
+/// [`full_clean`] under `proofs`.
+#[track_caller]
+fn full_clean_under(body: &Brep, class: Class, proofs: Proofs) {
     let doc = doc();
-    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
     assert!(
@@ -207,8 +213,9 @@ const DIAMOND: [[f64; 2]; 4] = [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]];
 /// are resolved (tangents half as long, opposite, or the rational corner whose corner cut
 /// would collapse a row, review 1218zv) the pin's cut, Full clean; where the pin's first row is
 /// one point (the pin's own patch, tangents parallel and of equal length) the cut through the
-/// corner, both poles at the corner, no finding and one undecided item at the pole
-/// ([`open_only_at_the_pole`]).
+/// corner, both poles at the corner, Full clean under both proof modes: the two charts cusped
+/// at the corner are decided there by the check's cusp proof (row PF5556), their cores alone and
+/// the transition out past the joint's dropped run on the sign of the first partials.
 #[test]
 fn a_singular_corner_takes_two_exact_pole_charts() {
     for (name, s, pin_cut) in [
@@ -243,40 +250,14 @@ fn a_singular_corner_takes_two_exact_pole_charts() {
             full_clean(&made.body, Class::Sheet);
         } else {
             assert_eq!(at_corner, 2, "{name}");
-            open_only_at_the_pole(&made.body, Point3::ORIGIN);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                full_clean_under(&made.body, Class::Sheet, proofs);
+            }
         }
     }
 }
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
-
-/// No finding under the Full check, a sheet; its only undecided item the two charts' meeting
-/// at the cusp `pole` (an unresolved face-pair search, `SsiRefused` `Unresolved`, whose region
-/// lies within 2e-5 of it). Both charts are collapsed to the cusp and share the diagonal into
-/// it, and the source's tangents there are parallel, so the charts lie within the
-/// coincidence of each other about it; the check's corner ball does not settle that pair
-/// (coord test gap (c), as the recorded patches' pole meetings in [`flawless`]). At most one
-/// such item: the one meeting. The pin's cut gives the same patch a `DegenerateRow` finding.
-#[track_caller]
-fn open_only_at_the_pole(body: &Brep, pole: Point3) {
-    let doc = doc();
-    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
-    assert!(found.list.is_empty(), "{found:?}");
-    assert!(found.undecided.len() <= 1, "{found:?}");
-    assert!(
-        found.undecided.iter().all(|u| matches!(
-            u,
-            Undecided::SsiRefused {
-                cause: SsiError::Unresolved { at, size },
-                ..
-            } if (*at - pole).length() + size.mm() <= 2e-5
-        )),
-        "{found:?}"
-    );
-    assert_eq!(found.class, Class::Sheet);
-}
 
 /// Every face of `body` is the source `source` itself: points across each face's domain have
 /// their certified foot on `source` within 1e-9, and where the source's normal there is
@@ -412,15 +393,17 @@ fn domain_box(s: &NurbsSurface<3>) -> [[f64; 2]; 4] {
 /// `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad` and
 /// `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`): each takes
 /// exact pole charts (no added error) on the source ([`on_source`]), its rim the source's own,
-/// with no finding; `count` of them are singular. Every singular corner of these fits has its
-/// two tangents parallel and of equal length; the pin's cut gave a dissolved-cube chart a
-/// point-sized first row (`DegenerateRow`), this cut gives none (row PF2551).
+/// with no finding (Full clean where `clean`); `count` of them are singular. Every singular
+/// corner of these fits has its two tangents parallel and of equal length; the pin's cut gave
+/// a dissolved-cube chart a point-sized first row (`DegenerateRow`), this cut gives none (row
+/// PF2551).
 #[track_caller]
 fn singular_patches_take_pole_charts(
     name: &str,
     tol: f64,
     range: core::ops::Range<usize>,
     count: usize,
+    clean: bool,
 ) {
     let (deviation, patches) = recorded(name);
     let mut singular = 0;
@@ -437,7 +420,11 @@ fn singular_patches_take_pole_charts(
         let made = run(p, &wire, tol - deviation).unwrap();
         assert_eq!(made.faces, Chart::Exact, "{name} {i}");
         assert!(made.body.faces().len() >= 2, "{name} {i}");
-        flawless(&made.body, Class::Sheet);
+        if clean {
+            full_clean(&made.body, Class::Sheet);
+        } else {
+            flawless(&made.body, Class::Sheet);
+        }
         on_source(p, &made.body);
         assert!(rim_kept(p, &made.body, &wire) >= 4, "{name} {i}");
     }
@@ -446,29 +433,29 @@ fn singular_patches_take_pole_charts(
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_2() {
-    singular_patches_take_pole_charts("sculpted2", 0.05, 0..usize::MAX, 4);
+    singular_patches_take_pole_charts("sculpted2", 0.05, 0..usize::MAX, 4, true);
 }
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_4() {
-    singular_patches_take_pole_charts("sculpted4", 0.05, 0..usize::MAX, 4);
+    singular_patches_take_pole_charts("sculpted4", 0.05, 0..usize::MAX, 4, true);
 }
 
 /// The dissolved cube's four singular patches (7, 13, 16, 19), two per test (each patch's
 /// Full check takes some 25 s).
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_a() {
-    singular_patches_take_pole_charts("dissolved", 0.05, 0..14, 2);
+    singular_patches_take_pole_charts("dissolved", 0.05, 0..14, 2, false);
 }
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_b() {
-    singular_patches_take_pole_charts("dissolved", 0.05, 14..usize::MAX, 2);
+    singular_patches_take_pole_charts("dissolved", 0.05, 14..usize::MAX, 2, false);
 }
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_thickened() {
-    singular_patches_take_pole_charts("thickened", 0.02, 0..usize::MAX, 8);
+    singular_patches_take_pole_charts("thickened", 0.02, 0..usize::MAX, 8, true);
 }
 
 /// The pin's `recharted_leaf_trims_keep_original_curves_and_exact_native_pcurves`: the first
@@ -486,7 +473,7 @@ fn leaf_trims_of_a_singular_patch_keep_its_curves() {
     for wire in halves.iter().chain([&DIAMOND]) {
         let made = run(source, wire, 0.04).unwrap();
         assert!(made.faces.distance() <= 0.04, "{wire:?}");
-        flawless(&made.body, Class::Sheet);
+        full_clean(&made.body, Class::Sheet);
         assert!(rim_kept(source, &made.body, wire) >= 4, "{wire:?}");
     }
 }
@@ -525,7 +512,7 @@ fn sculpted_subdivision_sheets_keep_their_rim_and_sew_as_the_pins() {
         let sewn = stitched(&sheets, Want::Sheets);
         assert_eq!(sewn.faces().len(), 20, "{name}");
         assert_eq!(sewn.edges().len() - collapsed(&sewn), 44, "{name}");
-        flawless(&sewn, Class::Sheet);
+        full_clean(&sewn, Class::Sheet);
     }
 }
 
@@ -558,7 +545,7 @@ fn a_sharp_thickened_subdivision_sheet_closes_with_its_height() {
     let (_, patches) = recorded("thickened");
     let sheets: Vec<Brep> = patches.iter().map(|p| fitted(p, None, 0.0).body).collect();
     let solid = stitched(&sheets, Want::Solid);
-    flawless(&solid, Class::Solid);
+    full_clean(&solid, Class::Solid);
     let zs = solid.vertices().map(|v| v.point().z);
     let (lo, hi) = zs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| {
         (a.min(z), b.max(z))

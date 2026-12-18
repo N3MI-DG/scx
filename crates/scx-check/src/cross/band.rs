@@ -1652,7 +1652,12 @@ fn band_of(
                             .zip(surfaces)
                             .map(|(f, s)| super::corner::pole_side_at(*f, s, v));
                         let (x, y) = (at.next() == Some(true), at.next() == Some(true));
-                        (smooth && (x || y)) || (x && y)
+                        // Both faces collapsed there with no pole factor (a cusp, row
+                        // `PF5556`): the run dropped is left to the cusp proof (`cusp`
+                        // module doc).
+                        let cusp =
+                            || smooth && faces.iter().all(|f| super::corner::collapsed_at(*f, v));
+                        (smooth && (x || y)) || (x && y) || cusp()
                     })
                 })
             };
