@@ -19,6 +19,10 @@
 //! | plane | spline in the plane | the spline swept along the plane's normal, a NURBS surface ([`swept`], row PF2631) |
 //! | any, across a smooth seam onto a plane | spline in the plane across | the same swept spline (row PF2639) |
 //!
+//! A plane above is any surface that lies in one: a plane, or a NURBS surface whose control
+//! points all lie in one plane to the edge's accuracy, its weights positive ([`plane_of`],
+//! row `PF4778`: a plane's NURBS twin gets the plane's fence, read from bounds on its net).
+//!
 //! The fence meets the support exactly in the edge's line or circle, so a certified
 //! crossing of the fence by the rail (which lies on the support) is a crossing of that line
 //! or circle; the analytic path's step 4 then proves it lies on the edge's own span, to
@@ -94,19 +98,14 @@ pub(super) fn fence(
     if let Surface::Cone(k) = support {
         return seams.then(|| cone_fence(k, c)).flatten();
     }
-    if let Surface::Nurbs(_) = support {
+    if let (Surface::Nurbs(_), Some(n)) = (support, ruling) {
         // the plane through the ruling holding the normal, as a plane support's line below
-        let n = ruling?;
         let (o, d) = straight(c)?;
         let f = Frame::new(o, d.cross(n), n)?;
         return Implicit::of(&Surface::Plane(Plane::new(f)));
     }
-    let Surface::Plane(p) = support else {
-        return None;
-    };
-    let frame = p.frame();
-    let n = frame.z().as_vec();
-    let o = frame.origin();
+    // a plane, or a net lying in one (row PF4778: a plane's NURBS twin)
+    let (o, n) = plane_of(support, c.accuracy)?;
     let off = |q: Point3| (q - o).dot(n).abs() <= c.accuracy;
     let surface = match c.curve {
         // a straight spline, as an import writes a line, is one (row PF898); so is a spline
@@ -149,11 +148,10 @@ pub(super) fn fence(
 /// or a spline that leaves the plane. The segment's length is the parameterisation only: a
 /// crossing's point and the root's `t` do not depend on it.
 pub(super) fn swept(plane: &Surface, c: &Candidate<'_>) -> Option<Surface> {
-    let (Surface::Plane(p), Curve::Nurbs(edge)) = (plane, c.curve) else {
+    let Curve::Nurbs(edge) = c.curve else {
         return None;
     };
-    let frame = p.frame();
-    let (o, n) = (frame.origin(), frame.z().as_vec());
+    let (o, n) = plane_of(plane, c.accuracy)?;
     let positive = edge.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0));
     let flat = edge
         .points()
@@ -170,6 +168,45 @@ pub(super) fn swept(plane: &Surface, c: &Candidate<'_>) -> Option<Surface> {
     .ok()?;
     let s = NurbsSurface::translational(edge, &along).ok()?;
     Some(Surface::Nurbs(Arc::new(s)))
+}
+
+/// The plane `support` lies in, a point of it and its unit normal: a plane's own, or that of
+/// a NURBS surface whose control points all lie within `tol` of one plane, its weights
+/// positive (row `PF4778`: a plane's NURBS twin, or a flat net). The surface lies in the
+/// convex hull of its control points, so within `tol` of that plane everywhere, as a fence's
+/// edge is held to its accuracy: the bound is read on the net itself, not on its kind. The
+/// net's plane is the one through its first control point square to the cross product of its
+/// diagonals; `None` for any other surface, or a net those do not span.
+fn plane_of(support: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
+    let net = match support {
+        Surface::Plane(p) => {
+            let f = p.frame();
+            return Some((f.origin(), f.z().as_vec()));
+        }
+        Surface::Nurbs(net) => net,
+        _ => return None,
+    };
+    let positive = net.weights().is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
+    let pts = net.points();
+    let (rows, cols) = (pts.nrows(), pts.ncols());
+    let at = |i: usize, j: usize| pts.get(i, j).map(|&[x, y, z]| Point3::new(x, y, z));
+    let (Some(a), Some(b), Some(c), Some(d)) = (
+        at(0, 0),
+        at(rows.checked_sub(1)?, 0),
+        at(rows.checked_sub(1)?, cols.checked_sub(1)?),
+        at(0, cols.checked_sub(1)?),
+    ) else {
+        return None;
+    };
+    let n = (c - a).cross(d - b).normalized()?.as_vec();
+    // each control point's height over the plane, rounded up: `|(P - a) . n|` within
+    // `4 eps` of its float (three products and two sums of terms each at most `|P - a|`)
+    let flat = pts.points().iter().all(|&[x, y, z]| {
+        let r = Point3::new(x, y, z) - a;
+        let h = r.dot(n).abs() + 4.0 * f64::EPSILON * r.length();
+        h <= tol
+    });
+    (positive && flat).then_some((a, n))
 }
 
 /// The fence of a torus support's circle about the torus's own axis (a parallel): the
