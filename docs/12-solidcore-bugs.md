@@ -4709,3 +4709,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 3c52d2d4a3, `blend_with`, 12-18 probe): tip 2, r 3 to 20 (both overflows) and r 22, 25 rolling past: `TooLarge { size: 2, why: RunsIntoMaterial }`; r 22, 25 keeping the edges: `NoRoom`; tip 0 r 16: `BlendFailed` (Unsupported). Its round into the wall (`blend_into_walls`) takes closed wall loops only; this wall's foot is an open run (scx row `PF5378`).
 - scx: builds every case above in Prove and Sample, Full clean, the wall whole, at the truth within 1e-7. Before `PF5527` scx built r >= 12 at tip 2 by the crease trim or the kept edge as if the wall were not there, cutting the wall (r 20 37408.437 below r 22's 37436.894).
 - Row: `PF5527` (scx's own case). Evidence: scx-blend `tests/plate_round_into_wall.rs`.
+
+### `seam-splits-a-smooth-cut-curve`
+
+**solidcore leaves a smooth intersection curve in two edges where a cut ends a cylinder's seam on it, so a pick names half the curve and a round along it is two faces; scx turns the seam through the curve's end where a vertex of the loop takes it, and keeps the split where none does.**
+
+- Input: Brett's `cylinder_intersect` (row `PF5460`): a post r 10, h 20 on +z, its seam at +x, cut by a cylinder r 10 along +y through (10, *, h). The seam's ruling ends at the cutter's lowest point (10, 0, h - 10).
+- Truth: the two walls meet in one smooth curve from the top cap to the top cap; its vertex at the seam holds only the seam and the curve's two pieces, which run on (the surface's parameterisation, #2864).
+- solidcore: the curve is two edges at (10, 0, h - 10) (26.5522 each at h 15); a fillet r 2 along it is two blend faces meeting across a 2.8067 cross edge (the peer's report).
+- scx: at h 25 (a scoop: the curve's angle about the post's axis monotone up to the top cap) the Boolean turns the seam through the curve's end at the top cap, the curve one edge wherever the seam was made, Full clean under Prove and Sample. At h 15 (the user's cut) the curve's angle peaks at 90 degrees at z 15 and comes back to 82.3 degrees at the top, so the ruling through either end meets the curve again at z 10: no vertex of the loop takes the seam, and scx keeps the pin's split (t2 review 12-18: keep the valid split where relocation is impossible). The user's case is open in row `PF5460`.
+- Row: `PF5460`. Evidence: scx-boolean `tests/seam_ends_on_cut.rs`.

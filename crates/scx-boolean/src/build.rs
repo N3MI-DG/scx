@@ -69,6 +69,7 @@ mod caps;
 mod handles;
 mod lens;
 mod run_on;
+mod seam_off;
 mod wafer;
 mod wedge;
 
@@ -1828,6 +1829,9 @@ fn selected(
             }
         }
         warnings.extend(done.warnings);
+        // PF5460: a cylinder's seam ending on a smooth curve the cut left is turned through
+        // the curve's end, the curve one edge ([`seam_off`]).
+        seam_off::turn_off_curves(&mut m, doc, budget, stop);
         (done.raised, done.across)
     };
     // The tool's features left out on its way, and its sampled decisions and retries, are

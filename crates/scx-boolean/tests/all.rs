@@ -133,6 +133,7 @@ mod sc_d8_cases;
 mod sc_sheet_cuts;
 mod scaled_trace;
 mod seam_drill;
+mod seam_ends_on_cut;
 mod seam_fins;
 mod seam_hair;
 mod seam_hole;
