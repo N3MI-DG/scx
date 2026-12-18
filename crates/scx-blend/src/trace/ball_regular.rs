@@ -62,7 +62,8 @@
 //!
 //! Where a face does not enclose the ball, the trace caps the size named by the open zone of a
 //! face as wide as the ball along part of the edge only (the pin's `refuse_irregular_balls`,
-//! #2652; `closed::still::open_zone`), its least radius there less the fit margin.
+//! #2652; `closed::still::open_zone`), its least radius there less the fit margin; that
+//! radius unadjusted caps the geometry's limit kept beside it (`TooTight::below`).
 
 use std::collections::BTreeMap;
 

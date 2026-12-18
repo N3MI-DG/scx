@@ -490,8 +490,12 @@ pub(crate) fn through(
 pub(crate) struct Open {
     /// The face as wide as the ball.
     pub(crate) face: FaceId,
-    /// The largest radius that fits.
+    /// The largest radius that fits: [`Open::radius`] less the fit margin.
     pub(crate) fits: f64,
+    /// The face's radius toward the ball, unadjusted (the pin's `CollapsedOffset::radius`):
+    /// the open geometric limit, no radius at or past it fits; the margin is taken off the
+    /// size named only ([`Open::fits`]).
+    pub(crate) radius: f64,
     /// Whether the face is as wide as the ball along part of the edge only (pin #2652):
     /// the radius named is the face's least there, and no lower size past an end is read.
     pub(crate) partial: bool,
@@ -599,6 +603,7 @@ fn zone(
             let open = Open {
                 face,
                 fits: (least - margin).max(0.0),
+                radius: least,
                 partial: true,
             };
             return Ok(Some((open, true)));
@@ -702,6 +707,7 @@ fn zone(
     let open = Open {
         face,
         fits: (named - margin).max(0.0),
+        radius: named,
         partial: false,
     };
     Ok(Some((open, focal)))

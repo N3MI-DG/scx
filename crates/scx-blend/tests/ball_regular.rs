@@ -115,6 +115,24 @@ fn too_tight(got: Result<Blended, InsertError>) -> (f64, f64) {
     }
 }
 
+/// [`too_tight`] with the geometry's limit kept beside the fit.
+fn too_tight_below(got: Result<Blended, InsertError>) -> (f64, f64, Option<f64>) {
+    match got {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::TooTight {
+                    offset,
+                    fits,
+                    below,
+                    ..
+                },
+            ..
+        })) => (offset, fits, below),
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("built"),
+    }
+}
+
 /// The pin's `a_ball_wider_than_its_pin_is_refused_naming_the_pin`: a round of 2 on the top
 /// rim of a pin of radius `R < 2`. The side curves toward the ball by `1 / R`: refused naming
 /// `R` (the pin's comment: "a radius below R fits", its fit R itself).
@@ -245,21 +263,29 @@ fn quarter() -> (Brep, EdgeId) {
 /// side's least radius of curvature, `B² / A`, less the fit margin: the side is a NURBS face as
 /// wide as the ball along part of the edge only, whose least radius there caps the size named
 /// (the pin's #2652 cap in `refuse_irregular_balls`; the pin names 3.59 at r 3.7, and
-/// 3.58999999999998 at r 4 and 5); one under it builds the pin's volume.
+/// 3.58999999999998 at r 4 and 5); one under it builds the pin's volume. The geometry's limit
+/// kept beside the fit (`below`, the pin's `fit_open_limit`) is that radius unadjusted, 3.6:
+/// the margin comes off the size named only, and a radius between the two builds (row
+/// `PF5566`).
 #[test]
 fn a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius() {
     let (body, e) = quarter();
     let least = B * B / A;
     for r in [3.7, 4.0, 5.0] {
-        let (offset, fits) = too_tight(round(&body, vec![e], r));
+        let (offset, fits, below) = too_tight_below(round(&body, vec![e], r));
         assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
         assert!(
             (fits - (least - FIT_MARGIN)).abs() <= 1e-6,
             "{r}: {fits} vs {least} less the fit margin"
         );
+        let below = below.unwrap_or_else(|| panic!("{r}: no limit named"));
+        assert!((below - least).abs() <= 1e-6, "{r}: {below} vs {least}");
     }
     let v = vol(&solid(round(&body, vec![e], 3.5)));
     assert!((v - 1_477.639_193_756_356).abs() <= 1e-7 * v, "{v}");
+    // between the size named and the limit: the limit is open, not the fit
+    let between = least - FIT_MARGIN / 2.0;
+    solid(round(&body, vec![e], between));
 }
 
 /// The pin's X-pin (#3459, `blend_seam_band.rs`): a 20 x 30 x 30 block at (-20, -15, -15), a
