@@ -1,0 +1,828 @@
+// Written for solidcorex. Apache-2.0.
+//! Walls between two faces of a body (pin row PF4587, slice 2): the pin's
+//! `surface::offset_wall_tests` cases for `medial_ball` and `analytic_thickness`, and its
+//! `query::offset_wall_tests` for `read_wall`, `wall_candidates`, `wall_holds` and
+//! `ball_clear_of`, on bodies made here: a plate, a wedge, a hemispherical bowl, a tube, a
+//! block with a void, a plate with a hole. Every expected value is the body's own size or a
+//! closed form; none is read from a run.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_bodyq::{
+    BodyqError, MAX_FIELD, Relation, Side, WallLimits, analytic_thickness, ball_clear_of,
+    medial_ball, offset_relation, offset_wall_holds, offset_walls, read_wall, wall_candidates,
+    wall_side,
+};
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, Draft, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_testkit::bodies::made::{Hole, Span, bowl, extrude, plate};
+use scx_testkit::bodies::{Kind, generate};
+
+const LIMITS: WallLimits = WallLimits {
+    min_thickness: 0.1,
+    max_thickness: 10.0,
+    max_draft_degrees: 10.0,
+    slack: 1e-6,
+    tolerance: 0.05,
+    tolerance_share: 0.01,
+};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame_at(o: Point3) -> Frame {
+    Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()
+}
+
+fn budget() -> Budget {
+    Budget::new(u64::MAX)
+}
+
+fn res() -> Resolution {
+    Document::default().resolution()
+}
+
+/// A `size` plate `thickness` thick on z = 0, with `holes`: (the plate, its top, its bottom).
+fn slab(size: [f64; 2], thickness: f64, holes: &[Hole]) -> (Brep, FaceId, FaceId) {
+    let doc = Document::default();
+    let m = plate(&frame_at(Point3::ORIGIN), size, mm(thickness), holes, &doc).unwrap();
+    (m.body, m.faces.end, m.faces.start)
+}
+
+fn side(b: &Brep, f: FaceId) -> Side<'_> {
+    wall_side(b, f).unwrap().unwrap()
+}
+
+/// The uv of `p` on `s`'s surface.
+fn uv_of(s: &Side<'_>, p: Point3) -> Point2 {
+    s.surface
+        .invert(p, None, None, &mut budget(), &Stop::new())
+        .unwrap()
+        .into_foot()
+        .at
+}
+
+fn read(b: &Brep, fa: FaceId, fb: FaceId, limits: &WallLimits) -> scx_bodyq::WallReading {
+    read_wall(b, fa, fb, limits, &mut budget(), &Stop::new())
+        .unwrap()
+        .unwrap()
+}
+
+/// A 10 × 10 plate 3 thick: the ball at any point of its bottom is 1.5, straight across.
+#[test]
+fn two_planes_straight_apart_give_a_ball_of_half_the_gap() {
+    let (b, top, bottom) = slab([10.0, 10.0], 3.0, &[]);
+    let (st, sb) = (side(&b, top), side(&b, bottom));
+    let uv = uv_of(&sb, Point3::new(2.5, 7.5, 0.0));
+    let stop = Stop::new();
+    let ball = medial_ball(
+        &sb,
+        uv,
+        &st,
+        st.domain.mid(),
+        10.0,
+        1e-9,
+        &mut budget(),
+        &stop,
+    )
+    .unwrap()
+    .unwrap();
+    assert!((ball.radius - 1.5).abs() <= 1e-12, "{ball:?}");
+    assert!((ball.centre - Point3::new(2.5, 7.5, 1.5)).length() <= 1e-12);
+    assert!((ball.opposed + 1.0).abs() <= 1e-12);
+    assert!(ball.square);
+    // too short a reach finds no face across
+    let short = medial_ball(
+        &sb,
+        uv,
+        &st,
+        st.domain.mid(),
+        1.0,
+        1e-9,
+        &mut budget(),
+        &stop,
+    );
+    assert!(short.unwrap().is_none());
+}
+
+/// A wedge: its floor at z = 0 and its roof rising with slope 0.2 from z = 3. At a point of
+/// the floor whose chord up to the roof is `L`, the ball tangent to both has
+/// `r = L cos θ / (1 + cos θ)`.
+#[test]
+fn a_tilted_plane_gives_the_bisectors_ball() {
+    let doc = Document::default();
+    // the profile in world (x, z), extruded along -y
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let at = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, 5.0), at(0.0, 3.0)];
+    let outer = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let m = extrude(&region, &frame, Span::new(mm(0.0), mm(10.0)), &doc).unwrap();
+    let (floor, roof) = (m.faces.walls[0][0], m.faces.walls[0][2]);
+    let (sf, sr) = (side(&m.body, floor), side(&m.body, roof));
+    let uv = uv_of(&sf, Point3::new(5.0, -5.0, 0.0));
+    let ball = medial_ball(
+        &sf,
+        uv,
+        &sr,
+        sr.domain.mid(),
+        10.0,
+        1e-9,
+        &mut budget(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let l = 3.0 + 0.2 * 5.0;
+    let cos = 1.0 / (1.0_f64 + 0.04).sqrt();
+    assert!(
+        (ball.radius - l * cos / (1.0 + cos)).abs() <= 1e-10,
+        "{ball:?}"
+    );
+    assert!((ball.opposed + cos).abs() <= 1e-12);
+}
+
+/// A hemispherical bowl, outside radius 20 and inside 18 about (1, 2, 3): every ball is 1, its
+/// centre on the sphere of radius 19; the closed form names the wall 2 thick, exactly.
+#[test]
+fn concentric_spheres_give_balls_on_the_mean_sphere() {
+    let doc = Document::default();
+    let centre = Point3::new(1.0, 2.0, 3.0);
+    let m = bowl(&frame_at(centre), mm(18.0), mm(20.0), &doc).unwrap();
+    let (so, si) = (side(&m.body, m.faces.outside), side(&m.body, m.faces.seat));
+    let d = so.domain;
+    for (s, t) in [(0.3, 0.5), (0.9, 0.2), (0.6, 0.8)] {
+        let uv = Point2::new(d.x_min() + s * d.x_length(), d.y_min() + t * d.y_length());
+        // the search on the seat is local (the pin's): seeded, as the pin's test seeds it, at
+        // the seat's point across from uv
+        let across = uv_of(&si, so.surface.point(uv));
+        let ball = medial_ball(&so, uv, &si, across, 5.0, 1e-9, &mut budget(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert!((ball.radius - 1.0).abs() <= 1e-10, "{ball:?}");
+        assert!(((ball.centre - centre).length() - 19.0).abs() <= 1e-10);
+    }
+    let zone = res().zone().mm();
+    let near = scx_bodyq::Near::new(mm(zone), mm(40.0)).unwrap();
+    assert_eq!(analytic_thickness(so.surface, si.surface, &near), Some(2.0));
+    assert_eq!(
+        offset_relation(&so, &si, 2.0, 0.1, zone).unwrap(),
+        Relation::Exact {
+            thickness: 2.0,
+            bound: 0.0
+        }
+    );
+    // off centre: not an offset of the other
+    let sphere =
+        |c: Point3| Surface::Sphere(Sphere::new(frame_at(c), mm(18.0), Sense::Reversed).unwrap());
+    let moved = sphere(Point3::new(1.5, 2.0, 3.0));
+    assert_eq!(analytic_thickness(so.surface, &moved, &near), None);
+    // 5e-6 off centre, within the coincidence: still the closed form, its bound the centres'
+    // distance
+    let nudged = sphere(Point3::new(1.0 + 5e-6, 2.0, 3.0));
+    let sn = Side {
+        surface: &nudged,
+        ..si
+    };
+    match offset_relation(&so, &sn, 2.0, 0.1, zone).unwrap() {
+        Relation::Exact { thickness, bound } => {
+            assert!((thickness - 2.0).abs() < 1e-12);
+            assert!((bound - 5e-6).abs() < 1e-9, "{bound}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Coaxial cones of one half-angle α, radii 10 and 12 at the origin, are `2 cos α` apart;
+/// another half-angle is not an offset. Tori of one centre, axis and major radius are
+/// `|r_a - r_b|` apart; another major radius is not.
+#[test]
+fn coaxial_cones_and_tori_of_one_ring_are_offsets_in_closed_form() {
+    let near = scx_bodyq::Near::new(mm(res().zone().mm()), mm(100.0)).unwrap();
+    let alpha = PI / 6.0;
+    let cone = |r: f64, half: f64| {
+        Surface::Cone(Cone::new(frame_at(Point3::ORIGIN), mm(r), half, Sense::Forward).unwrap())
+    };
+    let t = analytic_thickness(&cone(10.0, alpha), &cone(12.0, alpha), &near).unwrap();
+    assert!((t - 2.0 * alpha.cos()).abs() <= 1e-12, "{t}");
+    assert_eq!(
+        analytic_thickness(&cone(10.0, alpha), &cone(12.0, alpha + 0.1), &near),
+        None
+    );
+    let torus = |major: f64, minor: f64| {
+        Surface::Torus(
+            Torus::new(
+                frame_at(Point3::ORIGIN),
+                mm(major),
+                mm(minor),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    };
+    assert_eq!(
+        analytic_thickness(&torus(30.0, 8.0), &torus(30.0, 6.0), &near),
+        Some(2.0)
+    );
+    assert_eq!(
+        analytic_thickness(&torus(30.0, 8.0), &torus(31.0, 6.0), &near),
+        None
+    );
+}
+
+/// A 20 × 20 plate 2 thick is one wall, 2 thick everywhere, its balls' centres on z = 1, an
+/// offset wall in closed form.
+#[test]
+fn a_plate_is_one_wall_its_thickness_exact() {
+    let (b, top, bottom) = slab([20.0, 20.0], 2.0, &[]);
+    let r = read(&b, top, bottom, &LIMITS);
+    assert!(r.whole(), "{r:?}");
+    for t in r.thickness.unwrap() {
+        assert!((t - 2.0).abs() < 1e-9, "{t}");
+    }
+    assert_eq!(r.blocked, None);
+    assert_eq!(r.holes, [0, 0]);
+    assert!(!r.field.is_empty() && r.field.len() <= MAX_FIELD);
+    assert!(
+        r.field
+            .iter()
+            .all(|(c, t)| (c.z - 1.0).abs() < 1e-9 && (t - 2.0).abs() < 1e-9)
+    );
+    // the share: 1% of 2 is below the 0.05 cap
+    assert!((r.tolerance - 0.02).abs() < 1e-12, "{}", r.tolerance);
+    match r.relation {
+        Relation::Exact { thickness, bound } => {
+            assert!((thickness - 2.0).abs() < 1e-9 && bound <= 0.0);
+        }
+        other => panic!("{other:?}"),
+    }
+    let [a, c] = r.sides;
+    assert!(
+        a.interior > 0 && a.edges > 0 && c.interior > 0 && c.edges > 0,
+        "{r:?}"
+    );
+    assert_eq!(r.unproved_balls, 0);
+    assert!(matches!(
+        r.basis,
+        scx_num::cert::Basis::Sampled {
+            owed: scx_num::cert::Owed::WallReading
+        }
+    ));
+}
+
+/// A plate's top and one of its sides are square to each other: no wall.
+#[test]
+fn two_faces_square_to_each_other_are_no_wall() {
+    let doc = Document::default();
+    let m = plate(&frame_at(Point3::ORIGIN), [20.0, 20.0], mm(2.0), &[], &doc).unwrap();
+    let r = read(&m.body, m.faces.end, m.faces.walls[0][0], &LIMITS);
+    assert!(!r.whole());
+    assert_eq!(r.thickness, None);
+    assert_eq!(r.relation, Relation::Unproved);
+    assert_eq!(r.sides[0].met + r.sides[1].met, 0, "{r:?}");
+}
+
+/// A tube, outside radius 10 and bore 8, 20 long: one wall 2 thick between its cylinders,
+/// the balls' centres on the cylinder of radius 9.
+#[test]
+fn a_tube_is_one_wall_between_its_cylinders() {
+    let doc = Document::default();
+    let o = Point2::new(0.0, 0.0);
+    let region = Region::new(
+        vec![Segment::circle(o, 10.0, Sense::Forward)],
+        vec![vec![Segment::circle(o, 8.0, Sense::Reversed)]],
+        doc.resolution(),
+    )
+    .unwrap();
+    let m = extrude(
+        &region,
+        &frame_at(Point3::ORIGIN),
+        Span::new(mm(0.0), mm(20.0)),
+        &doc,
+    )
+    .unwrap();
+    let (outer, bore) = (m.faces.walls[0][0], m.faces.walls[1][0]);
+    let r = read(&m.body, outer, bore, &LIMITS);
+    let [mean, least, most] = r.thickness.unwrap();
+    for t in [mean, least, most] {
+        assert!((t - 2.0).abs() < 1e-6, "{r:?}");
+    }
+    assert_eq!(r.blocked, None);
+    assert!(
+        r.field
+            .iter()
+            .all(|(c, _)| ((c.x * c.x + c.y * c.y).sqrt() - 9.0).abs() < 1e-6)
+    );
+    assert!(r.whole(), "{r:?}");
+    assert!(
+        matches!(r.relation, Relation::Exact { thickness, .. } if (thickness - 2.0).abs() < 1e-9),
+        "{r:?}"
+    );
+}
+
+fn finish(d: Draft) -> Brep {
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// A block `[0, 3]^3` round a void `[1, 2]^3`: the void's faces lie between its top and its
+/// bottom, so their wall is blocked.
+#[test]
+fn a_void_inside_a_block_blocks_its_wall() {
+    let b = finish(generate(Kind::Cavity, 0, 1).unwrap().draft);
+    let flat = |z: f64| {
+        b.faces()
+            .find(|f| {
+                let e = f.bounding_box().unwrap();
+                (e.z_min() - z).abs() < 1e-4 && (e.z_max() - z).abs() < 1e-4
+            })
+            .unwrap()
+            .id()
+    };
+    let (top, bottom) = (flat(3.0), flat(0.0));
+    let r = read(&b, top, bottom, &LIMITS);
+    let (_, at) = r.blocked.unwrap();
+    assert!(
+        (1.0..=2.0).contains(&at.x) && (1.0..=2.0).contains(&at.y),
+        "{at:?}"
+    );
+    assert!(!r.whole());
+    assert_eq!(r.relation, Relation::Unproved);
+}
+
+/// A plate's top and bottom are candidates within a reach of 3; its sides, 20 apart, are not.
+#[test]
+fn a_plates_top_and_bottom_are_candidates_and_far_faces_are_not() {
+    let doc = Document::default();
+    let m = plate(&frame_at(Point3::ORIGIN), [20.0, 20.0], mm(2.0), &[], &doc).unwrap();
+    let faces: Vec<FaceId> = m.body.faces().map(|f| f.id()).collect();
+    let at = |f: FaceId| faces.iter().position(|g| *g == f).unwrap();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let pairs = wall_candidates(&m.body, &faces, 3.0, &mut cx).unwrap();
+    let (i, j) = (at(m.faces.end), at(m.faces.start));
+    assert!(pairs.contains(&[i.min(j), i.max(j)]), "{pairs:?}");
+    assert!(pairs.iter().all(|[p, q]| p < q));
+    let x_side = |x: f64| {
+        faces
+            .iter()
+            .position(|f| {
+                let e = m.body.face(*f).unwrap().bounding_box().unwrap();
+                (e.x_min() - x).abs() < 1e-4 && (e.x_max() - x).abs() < 1e-4
+            })
+            .unwrap()
+    };
+    let (l, r) = (x_side(0.0), x_side(20.0));
+    assert!(!pairs.contains(&[l.min(r), l.max(r)]), "{pairs:?}");
+    assert!(wall_candidates(&m.body, &faces, f64::NAN, &mut cx).is_err());
+    assert!(wall_candidates(&m.body, &faces, -1.0, &mut cx).is_err());
+}
+
+#[test]
+fn points_inside_a_plate_lie_in_its_wall_and_points_outside_do_not() {
+    let (b, top, bottom) = slab([20.0, 20.0], 2.0, &[]);
+    let faces = [top, bottom];
+    let holds = |t: f64, points: &[Point3], s: f64| {
+        offset_wall_holds(&b, faces, t, points, s, &mut budget(), &Stop::new())
+    };
+    let inside = [Point3::new(10.0, 10.0, 1.0), Point3::new(3.0, 17.0, 0.5)];
+    assert!(holds(2.0, &inside, 1e-6).unwrap());
+    let above = [Point3::new(10.0, 10.0, 1.0), Point3::new(10.0, 10.0, 5.0)];
+    assert!(!holds(2.0, &above, 1e-6).unwrap());
+    // beside the plate, between its planes: 5 past its side, more than a wall's thickness
+    assert!(!holds(2.0, &[Point3::new(25.0, 10.0, 1.0)], 1e-6).unwrap());
+    // on its side face, at the rim: in the wall
+    assert!(holds(2.0, &[Point3::new(20.0, 10.0, 1.0)], 1e-6).unwrap());
+    assert!(holds(2.0, &[], 1e-6).unwrap());
+    for (t, s) in [
+        (0.0, 1e-6),
+        (f64::NAN, 1e-6),
+        (2.0, 0.0),
+        (2.0, f64::INFINITY),
+    ] {
+        assert!(holds(t, &inside, s).is_err(), "{t} {s}");
+    }
+}
+
+/// A plate 2 thick with a hole 8 across: the hole's centre, halfway up, lies over the
+/// opening, 4 from the material, so not in the wall; the wall is whole, each face's hole
+/// across from the other's.
+#[test]
+fn a_point_over_an_opening_wider_than_the_wall_is_not_in_it() {
+    let hole = Hole {
+        centre: [10.0, 10.0],
+        radius: 4.0,
+    };
+    let (b, top, bottom) = slab([20.0, 20.0], 2.0, &[hole]);
+    let holds = |p: Point3| {
+        offset_wall_holds(
+            &b,
+            [top, bottom],
+            2.0,
+            &[p],
+            1e-6,
+            &mut budget(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert!(!holds(Point3::new(10.0, 10.0, 1.0)));
+    assert!(holds(Point3::new(2.0, 2.0, 1.0)));
+    let r = read(&b, top, bottom, &LIMITS);
+    assert_eq!(r.holes, [1, 1]);
+    assert!(r.whole(), "{r:?}");
+}
+
+#[test]
+fn hostile_limits_and_one_face_twice_are_refused() {
+    let (b, top, bottom) = slab([20.0, 20.0], 2.0, &[]);
+    let run = |fa: FaceId, fb: FaceId, l: &WallLimits| {
+        read_wall(&b, fa, fb, l, &mut budget(), &Stop::new())
+    };
+    assert!(matches!(
+        run(top, top, &LIMITS),
+        Err(BodyqError::Refused(_))
+    ));
+    let bad = [
+        WallLimits {
+            min_thickness: -1.0,
+            ..LIMITS
+        },
+        WallLimits {
+            max_thickness: 0.0,
+            ..LIMITS
+        },
+        WallLimits {
+            min_thickness: 20.0,
+            ..LIMITS
+        },
+        WallLimits {
+            max_draft_degrees: 90.0,
+            ..LIMITS
+        },
+        WallLimits {
+            slack: 0.0,
+            ..LIMITS
+        },
+        WallLimits {
+            tolerance: f64::NAN,
+            ..LIMITS
+        },
+        WallLimits {
+            tolerance_share: -0.1,
+            ..LIMITS
+        },
+    ];
+    for limits in bad {
+        assert!(run(top, bottom, &limits).is_err(), "{limits:?}");
+    }
+}
+
+/// The ball halfway through a plate is proved clear of the face across; the same centre with
+/// a radius past the gap is not.
+#[test]
+fn a_ball_in_a_plate_is_proved_clear_of_the_face_across() {
+    let (b, top, bottom) = slab([20.0, 20.0], 2.0, &[]);
+    let (st, sb) = (side(&b, top), side(&b, bottom));
+    let ball = medial_ball(
+        &st,
+        st.domain.mid(),
+        &sb,
+        sb.domain.min(),
+        10.0,
+        1e-9,
+        &mut budget(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!((ball.radius - 1.0).abs() < 1e-9 && ball.square, "{ball:?}");
+    assert!(ball_clear_of(&ball, &sb, 1e-6));
+    let too_big = scx_bodyq::Ball {
+        radius: 1.5,
+        ..ball
+    };
+    assert!(!ball_clear_of(&too_big, &sb, 1e-6));
+}
+
+/// The walls of a plate: its top and bottom read whole, every pair once with the lower index
+/// first; a face listed twice is refused.
+#[test]
+fn a_plates_walls_hold_its_top_and_bottom() {
+    let doc = Document::default();
+    let m = plate(&frame_at(Point3::ORIGIN), [20.0, 20.0], mm(2.0), &[], &doc).unwrap();
+    let faces: Vec<FaceId> = m.body.faces().map(|f| f.id()).collect();
+    let at = |f: FaceId| faces.iter().position(|g| *g == f).unwrap();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let walls = offset_walls(&m.body, &faces, &[m.faces.end], &LIMITS, &mut cx).unwrap();
+    let (i, j) = (at(m.faces.end), at(m.faces.start));
+    let pair = walls
+        .iter()
+        .find(|w| w.pair == [i.min(j), i.max(j)])
+        .unwrap();
+    let r = pair.reading.as_ref().unwrap();
+    assert!(r.whole(), "{r:?}");
+    // every pair holds the top
+    assert!(walls.iter().all(|w| w.pair.contains(&i)));
+    // the top's sides are square to it: none whole
+    assert_eq!(
+        walls
+            .iter()
+            .filter(|w| w.reading.as_ref().is_ok_and(scx_bodyq::WallReading::whole))
+            .count(),
+        1
+    );
+    let twice = [faces[0], faces[0]];
+    assert!(offset_walls(&m.body, &twice, &[], &LIMITS, &mut cx).is_err());
+}
+
+/// t2's wedge (review 1218zz10): the profile (0, 0), (11, 0), (10, 3), (0, 2) in (x, z),
+/// extruded 10 along -y, read floor against roof with the largest thickness 3. The floor's
+/// last grid column (x = 10.676...) lies past the roof's end (x = 10): its ball, searched
+/// within the roof's uv box, is held at the roof's edge, not square, and meets as a rim
+/// crossed at a slant (no thickness). The whole-surface foot touched the roof's plane square
+/// past its end with a ball 3.06 across and counted those 17 points too thick.
+#[test]
+fn a_floor_running_past_the_roofs_end_meets_it_at_the_rim() {
+    let doc = Document::default();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let at = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [at(0.0, 0.0), at(11.0, 0.0), at(10.0, 3.0), at(0.0, 2.0)];
+    let outer = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let m = extrude(&region, &frame, Span::new(mm(0.0), mm(10.0)), &doc).unwrap();
+    let (floor, roof) = (m.faces.walls[0][0], m.faces.walls[0][2]);
+    let limits = WallLimits {
+        max_thickness: 3.0,
+        ..LIMITS
+    };
+    let r = read(&m.body, floor, roof, &limits);
+    let f = r.sides[0];
+    assert_eq!((f.interior, f.met, f.too_thick), (289, 289, 0), "{f:?}");
+    assert!(r.whole(), "{r:?}");
+    // the held balls were searched again (the pin's retry), and say so
+    assert!(f.reseeded > 0);
+    assert_eq!(r.retried(), Some(scx_num::cert::Owed::PinRetry));
+}
+
+/// Two planes whose patches lie far from their frames' origins (t2's probe, review
+/// 1218zz10): the floor z = 0 and a roof through (0, 0, 2) leaning 1e-7 along x, both read
+/// over u in [100000, 100010]. The gap there is 2.0100005, not the 2 at the origin; the
+/// closed form is read over the patches, and every point of either lies within its bound of
+/// its thickness from the other. The same patches with their frames moved to them read alike.
+#[test]
+fn an_offset_bound_is_read_over_the_patches_not_at_the_origins() {
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let lean = Vec3::new(-1e-7, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let floor_at = |o: Point3| Surface::Plane(Plane::new(Frame::new(o, Vec3::Z, x).unwrap()));
+    let roof_at = |o: Point3| Surface::Plane(Plane::new(Frame::new(o, lean, x).unwrap()));
+    let roof_z = |x: f64| 2.0 + 1e-7 * x;
+    let box_of = |u0: f64| {
+        scx_num::extent2d::Extent2d::from_corners(
+            Point2::new(u0, 0.0),
+            Point2::new(u0 + 10.0, 10.0),
+        )
+        .unwrap()
+    };
+    let check = |floor: &Surface, roof: &Surface, u0: f64| {
+        let (sf, sr) = (
+            Side {
+                face: bottom,
+                surface: floor,
+                domain: box_of(u0),
+                outward: -1.0,
+            },
+            Side {
+                face: top,
+                surface: roof,
+                domain: box_of(u0),
+                outward: 1.0,
+            },
+        );
+        let Relation::Exact { thickness, bound } =
+            offset_relation(&sf, &sr, 2.0100004999999896, 0.04, 1e-5).unwrap()
+        else {
+            panic!("not exact");
+        };
+        assert!(bound < 1e-5, "{bound}");
+        // every corner of either patch: its distance from the other plane
+        let n = lean * (1.0 / lean.length());
+        for s in [0.0, 10.0] {
+            for t in [0.0, 10.0] {
+                let p = floor.point(Point2::new(u0 + s, t));
+                let q = roof.point(Point2::new(u0 + s, t));
+                let from_floor = (p - Point3::new(0.0, 0.0, 2.0)).dot(n).abs();
+                let from_roof = q.z;
+                for d in [from_floor, from_roof] {
+                    assert!((d - thickness).abs() <= bound, "{d} {thickness} {bound}");
+                }
+            }
+        }
+        thickness
+    };
+    let far = check(
+        &floor_at(Point3::ORIGIN),
+        &roof_at(Point3::new(0.0, 0.0, 2.0)),
+        100_000.0,
+    );
+    assert!((far - roof_z(100_005.0)).abs() <= 1e-6, "{far}");
+    // the same patches, their frames moved onto them
+    let moved = check(
+        &floor_at(Point3::new(100_000.0, 0.0, 0.0)),
+        &roof_at(Point3::new(100_000.0, 0.0, roof_z(100_000.0))),
+        0.0,
+    );
+    assert!((moved - far).abs() <= 1e-9, "{moved} {far}");
+}
+
+/// Two cylinders, radii 10 and 12, whose axes part by 1e-7 rad at the origin, read over
+/// heights [100000, 100010]: there the axes lie 0.01 apart, and the wall runs from 1.99 to
+/// 2.01 thick round the tube. No bound below that departure is claimed.
+#[test]
+fn a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean() {
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let cyl = |axis: Vec3, r: f64, sense: Sense| {
+        Surface::Cylinder(
+            Cylinder::new(Frame::new(Point3::ORIGIN, axis, x).unwrap(), mm(r), sense).unwrap(),
+        )
+    };
+    let (inner, outer) = (
+        cyl(Vec3::Z, 10.0, Sense::Reversed),
+        cyl(Vec3::new(1e-7, 0.0, 1.0), 12.0, Sense::Forward),
+    );
+    let domain = scx_num::extent2d::Extent2d::from_corners(
+        Point2::new(0.0, 100_000.0),
+        Point2::new(2.0 * PI, 100_010.0),
+    )
+    .unwrap();
+    let (si, so) = (
+        Side {
+            face: bottom,
+            surface: &inner,
+            domain,
+            outward: 1.0,
+        },
+        Side {
+            face: top,
+            surface: &outer,
+            domain,
+            outward: 1.0,
+        },
+    );
+    match offset_relation(&si, &so, 2.0, 0.04, 1e-5).unwrap() {
+        Relation::Unproved => {}
+        Relation::Exact { bound, .. } => assert!(bound >= 0.0099, "{bound}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two whole turns of cone, `outer` and `inner`, read over `v` spans, as the two sides of a
+/// wall (outward +1 and -1): the relation [`offset_relation`] gives at `thickness`.
+fn cone_relation(
+    outer: (&Surface, [f64; 2]),
+    inner: (&Surface, [f64; 2]),
+    thickness: f64,
+) -> Relation {
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let span = |v: [f64; 2]| {
+        scx_num::extent2d::Extent2d::from_corners(Point2::new(0.0, v[0]), Point2::new(1.0, v[1]))
+            .unwrap()
+    };
+    let (so, si) = (
+        Side {
+            face: top,
+            surface: outer.0,
+            domain: span(outer.1),
+            outward: 1.0,
+        },
+        Side {
+            face: bottom,
+            surface: inner.0,
+            domain: span(inner.1),
+            outward: -1.0,
+        },
+    );
+    offset_relation(&so, &si, thickness, 0.04, 1e-5).unwrap()
+}
+
+fn cone_on(frame_z: Vec3, r: f64, half: f64, sense: Sense) -> Surface {
+    let f = Frame::new(Point3::ORIGIN, frame_z, Vec3::X).unwrap();
+    Surface::Cone(Cone::new(f, mm(r), half, sense).unwrap())
+}
+
+/// t2's reversed cone (review 1218zz18): the outer cone 12 at z = 0 widening by `k` per mm
+/// up, the inner 10 there on a frame z up, reversed, its stored slope `k` too: physically it
+/// narrows going up, and the wall thickens by `2 k` per mm. Read along the frames' z the two
+/// looked parallel and gave Exact 2 with bound 0; along the physical axes they are not.
+/// The same inner cone on a frame z down is parallel to the outer, and is an offset wall.
+#[test]
+fn a_reversed_cone_is_read_along_its_physical_axis() {
+    let up = Vec3::Z;
+    for k in [0.001_f64, 0.002, 0.003] {
+        let outer = cone_on(up, 12.0, k.atan(), Sense::Forward);
+        let inner = cone_on(up, 10.0, k.atan(), Sense::Reversed);
+        assert_eq!(
+            cone_relation((&outer, [0.0, 10.0]), (&inner, [-10.0, 0.0]), 2.0),
+            Relation::Unproved,
+            "{k}"
+        );
+    }
+    // the parallel pair: the inner's frame z down, so its physical axis is up
+    let k: f64 = 0.1;
+    let outer = cone_on(up, 12.0, k.atan(), Sense::Forward);
+    let inner = cone_on(-up, 10.0, k.atan(), Sense::Reversed);
+    let truth = 2.0 / (1.0 + k * k).sqrt();
+    let Relation::Exact { thickness, bound } =
+        cone_relation((&outer, [0.0, 10.0]), (&inner, [0.0, 10.0]), truth)
+    else {
+        panic!("not exact");
+    };
+    assert!((thickness - truth).abs() <= 1e-12, "{thickness}");
+    assert!(bound <= 1e-12, "{bound}");
+}
+
+/// t2's apex control (review 1218zz18): two cones at 45° about z, 3 and 1 at z = 0, the wall
+/// between them √2 thick. Read with the outer from z = -2.5, below the inner's apex at
+/// z = -1: at (0.5, 0, -2.5) the outer's nearest point on the inner cone is the apex, √2.5
+/// away, so the relation is not Exact. From z = -1.5 every point of the outer has its foot
+/// on the inner's nappe (at z = -1.5 on radius 0.5, the foot is at radius 0.5 on the inner)
+/// and the wall is √2 throughout: Exact.
+#[test]
+fn a_cone_read_past_the_others_apex_is_not_an_offset_wall() {
+    let quarter = core::f64::consts::FRAC_PI_4;
+    let outer = cone_on(Vec3::Z, 3.0, quarter, Sense::Forward);
+    let inner = cone_on(Vec3::Z, 1.0, quarter, Sense::Forward);
+    let root2 = 2f64.sqrt();
+    assert_eq!(
+        cone_relation((&outer, [-2.5, 3.0]), (&inner, [-0.99, 3.0]), root2),
+        Relation::Unproved
+    );
+    let Relation::Exact { thickness, bound } =
+        cone_relation((&outer, [-1.5, 3.0]), (&inner, [-0.99, 3.0]), root2)
+    else {
+        panic!("not exact");
+    };
+    assert!((thickness - root2).abs() <= 1e-12, "{thickness}");
+    assert!(bound <= 1e-12, "{bound}");
+}
+
+/// The 18/20 bowl about the origin (t2's pole controls, review 1218zz10): a point of the
+/// wall under the pole lies in it; a point over the missing upper hemisphere does not, and
+/// asking is no error though the sphere faces' edges include a collapsed one at the pole.
+#[test]
+fn a_point_over_a_bowls_missing_half_is_not_in_its_wall() {
+    let doc = Document::default();
+    let m = bowl(&frame_at(Point3::ORIGIN), mm(18.0), mm(20.0), &doc).unwrap();
+    let faces = [m.faces.outside, m.faces.seat];
+    let holds =
+        |p: Point3| offset_wall_holds(&m.body, faces, 2.0, &[p], 1e-6, &mut budget(), &Stop::new());
+    assert_eq!(holds(Point3::new(0.0, 0.0, -19.0)), Ok(true));
+    assert_eq!(holds(Point3::new(0.0, 0.0, 19.0)), Ok(false));
+}
+
+/// A search that does not settle is its point's typed reason, never the budget's: it is
+/// Unsupported (`not_settled`), which [`offset_walls`] lists against its pair, not Exhausted,
+/// which stops the whole reading.
+#[test]
+fn a_search_that_does_not_settle_is_unsupported_not_exhausted() {
+    let (_, top, _) = slab([10.0, 10.0], 2.0, &[]);
+    let e = BodyqError::Unsupported(scx_bodyq::BodyqUnsupported::NotSettled { face: top });
+    assert_eq!(e.name(), "not_settled");
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
+}

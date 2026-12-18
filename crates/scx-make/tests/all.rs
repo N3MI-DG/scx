@@ -243,5 +243,6 @@ mod twisted_cut;
 mod twisted_square_cut;
 mod utah_teapot;
 mod vertex_on_spline_rim;
+mod wall_of_revolved_cones;
 mod wedge;
 mod weld_cap_round;

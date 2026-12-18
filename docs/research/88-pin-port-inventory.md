@@ -137754,3 +137754,69 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - Not done: a rail that comes onto a line mid-march and runs along it (the march's `knot_free` refusal still goes to the joint); the Prove arm (an invariant common section with matching contact geometry on both pieces, or the support enclosed across the knot).
 - hell.sc Fillet5 (5 picks, r 6.1, Sample): `runs_along` is never reached; the plan refuses `Order` at E128 t 9.40999968550189 (zero-width span) as before. This row does not decide it.
 - Tests: `station::tests::a_translated_or_compressed_crossing_is_still_crossed` (t2's plate: k 0.5 / 2e6, s 1 / 1e-6, not along, joint proved at 0.5), `a_rail_touching_a_knot_line_is_not_crossed_to_first_order` (a parabola knot line touching the rail, a = 0.1 departs at second order, a = 0 runs along; along, no joint, the departing foot's v closed form), the L-block twin (vol/area against the analytic block's round within 1e-9). retries: none. sampled: TraceAlongKnot (pending; Prove takes the sampled arm too). slow-downs: two stations and rail knots per piece where a first station is on a knot line (charged 4); an along run is sampled (cheaper than certified); not measured. pin-shape: the pin's sampled trace with its feet-on-knots reading, in place of a certified along route. forgone: the certified along run (Prove arm above). splits: none.
+
+
+## PF4587 slice 2 as built (12-18): the wall reading
+- New: `scx_bodyq::wall_read` (re-exported at the crate root): `Side`, `wall_side`, `Ball`, `medial_ball`, `Relation`,
+  `analytic_thickness`, `offset_relation` (closed form), `WallLimits`, `SideReading`, `WallReading`, `ball_clear_of`,
+  `boundary_edges`, `face_edge_points`, `on_face_within`, `wall_candidates`, `read_wall`, `offset_wall_holds`,
+  `OffsetWall`, `offset_walls`. `face_pair::material_sense` split out of `outward_of` (one reading of the outward sense).
+- Pin route kept: the pin's grid (17, coarse 3), edge points (8 an edge, cap 4096), clear balls (25), field (256),
+  `MAX_BALL_STEPS` 60, `SQUARE_SINE` 1e-6, the bracketed Newton ball search and every count of `read_points`.
+- Differences, by design: the ball's foot is the surface's own inversion (the whole-surface nearest; closed form on the
+  analytic kinds, certified on NURBS) where the pin's `fe::nearest` is a Newton search clamped to the uv box; so the
+  pin's `ball_at` re-seed (from the box's middle and the global nearest point) is not ported: with a global foot a
+  re-seed changes nothing. A point with no normal (a pole) has no ball, as the pin's swallowed `Degenerate` gave; any
+  other refusal inside a pair is the pair's (`offset_walls` lists it as its typed error), not a missed point. The
+  analytic gates read parallel and coincident lines as `Near` (body coincidence over the wall's span), as `face_pair`.
+  `point_on_face(.., tol)` (classification zone = tol) is `on_face_within`: the foot within tol, inside the loops or
+  within tol of one of the face's edges.
+- Relation: the closed form only (`Exact`); the definition and proof routes and `prove_kept_bound` are slice 3, so a
+  free-form wall reads `Unproved` until then.
+- sampled: `scx_bodyq::wall_read::read_wall` (every `WallReading`), `Owed::WallReading` (207), pending (no Prove arm;
+  the pin samples here too). The closed-form relation is proved.
+- retries: none (the pin's `ball_at` re-seed is not ported; `offset_walls` lists a refused pair, as the pin's ops do,
+  and returns Cancelled and Exhausted). slow-downs: new op, not measured against the pin (the pin recorder has no
+  offset_wall case). splits: none. solidcore bugs: none.
+- Tests: scx-bodyq `tests/wall_read.rs` (14) and the in-module `spread` test. Pin tests ported: the plane, tilted-plane,
+  concentric-sphere (a hemispherical bowl), cone/torus closed-form cases of `surface::offset_wall_tests`; every
+  `query::offset_wall_tests` case but `openings_that_do_not_lie_across_from_each_other_are_not_one_wall` (needs a
+  Boolean, not a scx-bodyq dev dependency: test gap). The void case is the testkit cavity block.
+
+### PF4587 slice 2, t2 hold 1218zz10 met (12-18, area-mid-wall-3)
+- The ball's foot is the pin's: `fe::nearest` ported whole as `Side::nearest_in_box` (Newton on the squared distance,
+  Gauss-Newton where the Hessian is not positive, the guess and every step clamped to the uv box, `MAX_NEAREST_STEPS`
+  64, the pin's settle test), and `ball_at` ported whole (`Run::ball_at`): a ball not square, or none, searched again
+  from the box's middle and from the whole surface's nearest point (`Surface::invert`); the first square ball, else the
+  first found. The re-seed is the pin's retry: `Owed::PinRetry`, counted in `SideReading::reseeded`, returned by
+  `WallReading::retried`. t2's wedge (0,0),(11,0),(10,3),(0,2), largest thickness 3: 289/289 met, whole (the whole-
+  surface foot gave 272/289, 17 too thick). This replaces the "differences, by design" foot paragraph above.
+- A search that does not settle (`MAX_BALL_STEPS`, `MAX_NEAREST_STEPS`, a singular metric, partials not finite) is
+  `BodyqUnsupported::NotSettled`, the point's: `ball_at` reads it as no ball (the pin's `Err(_) => None` for that
+  cause), never `Exhausted`, so it no longer stops `offset_walls`. The budget and cancelling stay global.
+- `offset_relation`'s closed form is read over the two patches (`analytic_wall` anchored at their certified box; the
+  bound derived per kind in its docs): the pin's origin-and-diameter bound certified a false `Exact` for patches far
+  from the frames' origins (docs/12 `offset-bound-at-origins`). The cone gate is the axes' distance at the anchor.
+  `analytic_thickness` keeps the pin's reading at `a`'s origin.
+- `on_face_within` / the rim tests read an edge's distance with `edge_distance` (a collapsed edge is its vertex): the
+  18/20 bowl's (0,0,19) is `Ok(false)`, not `Refused(Collapsed)`; (0,0,-19) stays true.
+- Tests (scx-bodyq `tests/wall_read.rs`): `a_floor_running_past_the_roofs_end_meets_it_at_the_rim`,
+  `an_offset_bound_is_read_over_the_patches_not_at_the_origins` (far trim and its reparameterisation),
+  `a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean`,
+  `a_point_over_a_bowls_missing_half_is_not_in_its_wall`, `a_search_that_does_not_settle_is_unsupported_not_exhausted`.
+- retries: the pin's `ball_at` re-seed, `Owed::PinRetry` (RD row asked for). sampled: unchanged (`Owed::WallReading`
+  207, pending). slow-downs: not measured (no pin recorder case). solidcore bugs: `offset-bound-at-origins`.
+
+## PF4587 slice 2 cone certificate as built (12-18, area-mid-wall-4, t2 1218zz18)
+- `kind_of` reads a cylinder's, cone's and torus's axis as the frame's z times its sense (the direction `v` runs, a
+  cone's radius `r + k v` along it). A reversed cone's stored slope has the other sign physically; along the frame's
+  z two cones of opposite physical slope looked parallel and t2's tapered wall gave `Exact 2, bound 0`.
+- `analytic_wall` with the patches' `v` spans gates the cone closed form on `on_nappes`: every point of both patches has
+  its foot on the other cone's generator on that cone's nappe (foot radius `(R(z) + k^2 rho) / (1 + k^2)`, linear in
+  `z` on a patch, so read at the span's ends), clearing `(|k| + k^2)` times the alignment motion; else `None`
+  (`Unproved`). `analytic_thickness` (the pin's point reading) is unchanged but for the physical axis.
+- pin: the same apex gap, a false bound (docs/12 `offset-bound-past-the-apex`, run in a pin probe). The pin has no
+  sense field on its cone record, so the axis fix is scx's own representation, not a pin bug.
+- tests: scx-bodyq `a_reversed_cone_is_read_along_its_physical_axis` (slopes 0.001-0.003 Unproved, the reversed-sense
+  parallel pair Exact), `a_cone_read_past_the_others_apex_is_not_an_offset_wall` (from z -2.5 Unproved, from -1.5
+  Exact); scx-make `tests/wall_of_revolved_cones.rs` (t2's tapered solids, the apex solid, a parallel revolved wall).
