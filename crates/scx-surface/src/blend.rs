@@ -144,6 +144,22 @@ pub struct RolledOff {
     /// reaches the link's own face across their seam; on the link's own edge its section
     /// starts on its own face. `None` on a roll-on piece, rolled off at every station.
     pub past: Option<(f64, bool)>,
+    /// Where set, the vertex the seam ends at that a station of the support passes through
+    /// (row `PF5629`): a roll-on piece's End plane at an open end on the seam's vertex, whose
+    /// section has nothing on the face rolled off. Recorded by the trace from the body's
+    /// topology, its positions checked there; `None` elsewhere.
+    pub vertex: Option<SeamVertex>,
+}
+
+/// The vertex a [`RolledOff`]'s seam ends at, met by the station at spine parameter `t`
+/// (row `PF5629`): the trace knows the station's plane passes through the edge's vertex and
+/// that the seam ends there, at `span[1]` where `at_end`, else at `span[0]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeamVertex {
+    /// The spine parameter of the station through the vertex.
+    pub t: f64,
+    /// Whether the seam ends at the vertex at its span's end (else its start).
+    pub at_end: bool,
 }
 
 impl RolledOff {

@@ -4292,6 +4292,7 @@ fn held_past_end(
                     span,
                     seed: inv.foot().at,
                     past: Some(if end == 0 { (ta, false) } else { (tb, true) }),
+                    vertex: None,
                 });
             }
         }

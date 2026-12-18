@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::super::{Blend, KnotLine, Section, Side, Size, Support};
+use super::super::{Blend, KnotLine, SeamVertex, Section, Side, Size, Support};
 use crate::patch::Patch;
 use crate::{Plane, Surface};
 
@@ -826,6 +826,139 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
                 ((f2 - c).length() - 0.5).abs() <= 1e-12,
                 "{sense:?} {axis:?} {th}: {f2:?}"
             );
+        }
+    }
+}
+
+/// Row PF5629: a chamfer held from the edge, on its roll-on piece at an open end where the
+/// edge's vertex lies on the round's seam (the tilted top's arc alone, `two_distance_rim`):
+/// the station through the vertex meets the seam at the spine's point itself, its end, one ulp
+/// off (the numbers are the ones read there). Told by the trace that this station passes
+/// through the seam's vertex ([`SeamVertex`]), the section is the wall's own from the spine's
+/// point, so the length to a foot 0.8 down the wall is 0.8. Without it the plane's residual
+/// at the span's end is rounding (8.9e-15), no sample changes sign, and the length is refused:
+/// nearness to the plane is never read as the vertex (t2 1218zzAA).
+#[test]
+fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
+    use scx_num::frame::Sense;
+    let axis = Frame::new(
+        Point3::new(15.0, 15.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = crate::Cylinder::new(axis, Length::from_mm(5.0), Sense::Forward).unwrap();
+    let seam =
+        Curve::Line(Line::new(Point3::new(20.0, 15.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap());
+    let top = 4.540_446_486_006_964;
+    let t = 1.5 * core::f64::consts::PI;
+    let unknown = super::super::RolledOff {
+        surface: Arc::new(Surface::Cylinder(round)),
+        seam,
+        span: [0.0, top],
+        seed: Point2::new(0.0, top),
+        past: None,
+        vertex: None,
+    };
+    let known = super::super::RolledOff {
+        vertex: Some(SeamVertex { t, at_end: true }),
+        ..unknown.clone()
+    };
+    let wall = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(20.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let c = Vec3::new(20.0, 14.999_999_999_999_998, top);
+    let d = Vec3::new(9.184_850_993_605_148e-16, 5.0, -1.819_851_171_331_012);
+    let uv = Point2::new(14.726_383_862_612_808, 3.788_692_399_949_492_4);
+    let f = wall.jet::<0>(uv, super::ABOVE).get(0, 0).unwrap();
+    let chord = (f - c).length();
+    assert!((chord - 0.8).abs() < 1e-8, "{chord}");
+    let l = super::led_arc(&known, &wall, t, c, d, uv).unwrap().0;
+    assert!((l - chord).abs() < 1e-12, "{l} vs {chord}");
+    // another station of the same lead reads the seam as before
+    assert_eq!(super::led_arc(&unknown, &wall, t, c, d, uv), None);
+    assert_eq!(super::led_arc(&known, &wall, t - 1e-3, c, d, uv), None);
+}
+
+/// Two coplanar faces at height `z` (the plane `z`, `uv = (x, y)`), a led support on the one
+/// with its face rolled off the other, across the line seam `seam`; the station through
+/// `c = (0, 0, z)` square to `y` (t2 1218zzAA's probes for PF5629).
+fn coplanar_lead(
+    z: f64,
+    seam: Line,
+    span: [f64; 2],
+    seed: Point2,
+) -> (super::super::RolledOff, Surface) {
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let lead = super::super::RolledOff {
+        surface: Arc::new(flat.clone()),
+        seam: Curve::Line(seam),
+        span,
+        seed,
+        past: None,
+        vertex: None,
+    };
+    (lead, flat)
+}
+
+/// t2's first probe (1218zzAA): a seam nearly square to the station's plane, `C(t) = (x,
+/// m (x - 1/8), z)`, `x = t - 5/4`, `m = 2^-43`, meets it once, at `x = 1/8`. The foot at
+/// `x = 3/16` lies `1/8 + 1/16` along the section at every height: a residual of the plane
+/// within rounding at a sample is not a crossing there (a scan that read it so took
+/// `x = -1/4` and gave `-3/16` at `z = 32`).
+#[test]
+fn a_seam_nearly_square_to_the_plane_is_crossed_where_its_sign_changes() {
+    let m = 1.0 / 8_796_093_022_208.0; // 2^-43
+    for z in [0.0, 32.0] {
+        let seam = Line::new(
+            Point3::new(-1.25, m * (-1.25 - 0.125), z),
+            Vec3::new(1.0, m, 0.0),
+        )
+        .unwrap();
+        let (lead, flat) = coplanar_lead(z, seam, [0.0, 16.0], Point2::new(0.125, 0.0));
+        let c = Vec3::new(0.0, 0.0, z);
+        let l = super::led_arc(
+            &lead,
+            &flat,
+            0.0,
+            c,
+            Vec3::new(0.0, 1.0, 0.0),
+            Point2::new(0.1875, 0.0),
+        )
+        .unwrap()
+        .0;
+        assert!((l - 0.1875).abs() < 1e-12, "z {z}: {l}");
+    }
+}
+
+/// t2's second probe (1218zzAA): the seam `C(t) = (2^-46, t, z)` meets the plane at `t = 0`,
+/// 2^-46 from the spine's point. A foot at `x = -3/16`, on the support read back past the
+/// seam, is short of it: its length is `-3/16` at every height (a nearness rule that read the
+/// seam's point as the spine's point gave `+3/16` at `z = 32`, and the foot at `x = +3/16`
+/// stays `+3/16`).
+#[test]
+fn a_seam_point_a_hair_from_the_spine_keeps_its_direction() {
+    let tiny = 1.0 / 70_368_744_177_664.0; // 2^-46
+    for z in [0.0, 32.0] {
+        let seam = Line::new(Point3::new(tiny, 0.0, z), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let (lead, flat) = coplanar_lead(z, seam, [-1.0, 1.0], Point2::new(tiny, 0.0));
+        let c = Vec3::new(0.0, 0.0, z);
+        let d = Vec3::new(0.0, 1.0, 0.0);
+        for (x, expect) in [(-0.1875, -0.1875), (0.1875, 0.1875)] {
+            let l = super::led_arc(&lead, &flat, 0.0, c, d, Point2::new(x, 0.0)).unwrap().0;
+            assert!((l - expect).abs() < 1e-12, "z {z}, x {x}: {l}");
         }
     }
 }

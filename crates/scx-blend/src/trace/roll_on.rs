@@ -781,6 +781,7 @@ fn march_piece(
                         span,
                         seed: *pick(&before.uv(), swap),
                         past: None,
+                        vertex: None,
                     })
                 }
                 None => round_s,
@@ -946,6 +947,12 @@ fn march_piece(
         }
     } else {
         own.spine().clone()
+    };
+    // row PF5629: a held piece to the End whose seam ends at the End's vertex: its station there
+    // passes through the seam's end, where nothing of its section lies on the face rolled off
+    let pair = match (at.to, edge_t.get(at.end)) {
+        (Toward::End, Some(&t_v)) => at_seam_vertex(body, pair, swap, at.vertex, &spine, t_v, tol),
+        _ => pair,
     };
     let blend = Blend::new(pair, spine, size, own.section())
         .map_err(|cause| TraceError::Blend { cause })?;
@@ -1728,6 +1735,52 @@ fn first_exit(side: impl Fn(f64) -> f64, [t_v, reach]: [f64; 2], tol: f64) -> Op
 }
 
 /// Slot `j` of a pair: the first for 0, else the second.
+/// `pair` with support `swap`'s lead told that its seam ends at `vertex`, met by the station at
+/// spine parameter `t_v` (row PF5629, [`scx_surface::blend::SeamVertex`]): where the support
+/// is led, its seam's edge (the faces' shared edge) has `vertex` for an end, and the spine's
+/// point at `t_v` and exactly one end of the seam's span lie within `tol` of the vertex's
+/// point. Known from the body's topology and checked on the evaluated positions, never read
+/// from how near a station's plane comes to the seam (t2 1218zzAA). `pair` unchanged
+/// elsewhere.
+fn at_seam_vertex(
+    body: &Brep,
+    pair: [Support; 2],
+    swap: usize,
+    vertex: VertexId,
+    spine: &Spine,
+    t_v: f64,
+    tol: f64,
+) -> [Support; 2] {
+    let Some(lead) = pick(&pair, swap).lead() else {
+        return pair;
+    };
+    let Some(v) = body.vertex(vertex) else {
+        return pair;
+    };
+    let p = v.point();
+    // the seam's edge: the one of `vertex`'s edges whose curve is the lead's seam
+    let on_seam = v.edges().any(|e| {
+        curve_of(body, e.id()).is_ok_and(|(curve, span)| *curve == lead.seam && span == lead.span)
+    });
+    if !on_seam || spine.jet::<1>(t_v, Approach::Above).point.distance(p) > tol {
+        return pair;
+    }
+    let [a, b] = lead.span.map(|s| lead.seam.point(s).distance(p) <= tol);
+    let at_end = match (a, b) {
+        (false, true) => true,
+        (true, false) => false,
+        _ => return pair,
+    };
+    let mut lead = lead.clone();
+    lead.vertex = Some(scx_surface::blend::SeamVertex { t: t_v, at_end });
+    let [s0, s1] = pair;
+    if swap == 0 {
+        [s0.led_by(lead), s1]
+    } else {
+        [s0, s1.led_by(lead)]
+    }
+}
+
 fn pick<T>(pair: &[T; 2], j: usize) -> &T {
     let [a, b] = pair;
     if j == 0 { a } else { b }

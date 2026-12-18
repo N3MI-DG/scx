@@ -296,7 +296,7 @@ fn held_lengths(
         let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
         let length = match s.lead_at(t) {
             None => section_arc(s.surface(), c, d, c, uv).zip(arc_slope(s.surface(), d, c, uv)),
-            Some(lead) => led_arc(lead, s.surface(), c, d, uv),
+            Some(lead) => led_arc(lead, s.surface(), t, c, d, uv),
         };
         length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
     };
@@ -337,13 +337,25 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 /// it, the second signed: negative for a foot on `s` read back short of the seam (away from `c`'s
 /// side of `X` along the chord `X - c`). `None` where no sample changes sign or is zero, or a solve
 /// fails.
+///
+/// Row PF5629: at the station through the vertex where the seam ends ([`super::SeamVertex`],
+/// the roll-on piece's End plane at an open end on the seam's vertex) the seam's point is the
+/// spine's point: nothing of the section lies on the face rolled off, and the length is the
+/// support's own section from the spine's point. Known from the vertex the trace recorded, never
+/// from how near the plane comes to the seam: read by its signs there the plane's residual at
+/// the span's end is rounding (8.9e-15 on the tilted top's arc), no sample changes sign, and the
+/// station refused `NoSection`.
 fn led_arc(
     lead: &super::RolledOff,
     s: &Surface,
+    t: f64,
     c: Vec3,
     d: Vec3,
     uv: Point2,
 ) -> Option<(f64, Vec3)> {
+    if lead.vertex.is_some_and(|v| v.t == t) {
+        return section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv));
+    }
     let g = |t: f64| {
         let j = lead.seam.jet::<1>(t, Approach::Above);
         (
