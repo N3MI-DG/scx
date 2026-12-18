@@ -510,8 +510,12 @@ fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
 #[test]
 fn a_bore_exiting_through_a_ball_adds_the_same_however_turned() {
     let quarter = Affine::rotation(Point3::ORIGIN, Vec3::X, FRAC_PI_4).unwrap();
-    let generic = Affine::rotation(Point3::new(10.0, -20.0, 30.0), Vec3::new(1.0, 2.0, 3.0), 0.7)
-        .unwrap();
+    let generic = Affine::rotation(
+        Point3::new(10.0, -20.0, 30.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        0.7,
+    )
+    .unwrap();
     bore_exiting_through_a_ball("pi/4 about x", Some(&quarter));
     bore_exiting_through_a_ball("0.7 about (1, 2, 3)", Some(&generic));
 }
