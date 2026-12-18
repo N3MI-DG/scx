@@ -214,8 +214,20 @@ fn tilted() -> (Brep, Vec<EdgeId>, FaceId) {
     (b, rim, top)
 }
 
-fn tilted_chamfered(d1: f64, d2: f64) -> Result<Brep, String> {
+/// The tilted top's rim chamfered `d1` on the top and `d2` on the sides; `all` the whole rim,
+/// else the smooth run alone (the lines along x = 20 and y = 20 and the arc between them).
+fn tilted_chamfered(d1: f64, d2: f64, all: bool) -> Result<Brep, String> {
     let (b, rim, top) = tilted();
+    let rim = rim
+        .into_iter()
+        .filter(|&e| {
+            let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+                return false;
+            };
+            let p = curve.point(interval.min() + 0.5 * interval.length());
+            all || (p.x.abs() > 1e-6 && p.y.abs() > 1e-6)
+        })
+        .collect();
     let ask = BlendAsk {
         edges: rim,
         size: Size::Chamfer(Chamfer::Distances {
@@ -233,26 +245,57 @@ fn tilted_chamfered(d1: f64, d2: f64) -> Result<Brep, String> {
 /// The tilted top's rim is a closed chain of five links whose wedges differ (the planar
 /// ones conflict), so pin #34313 holds both setbacks at every station: at 6ead6f50ca the
 /// chamfer 1 / 0.8 removes 30.217539025 (between the equal chamfers' 24.328720923 and
-/// 37.766452503), where the pin before it (0c0da31e54) refused it (`NoRoom`). scx now takes the
-/// held path for it as for equal chamfers, and refuses all three alike at the corner
-/// (20, 0, 10), where the rim's line along y = 0 meets the one along x = 20 (`CornerSolve`,
-/// `NotNet`): a corner gap the equal chamfers share, split off PF5512.
+/// 37.766452503), where the pin before it (0c0da31e54) refused it (`NoRoom`).
+///
+/// The run x = 20, arc, y = 20 is smooth and its round bends in the section, so scx holds it
+/// from the edge, its lines too (row PF5145, ruling D50 b): at the sharp corner (20, 0, 10) the
+/// line along x = 20 is a held chamfer's net and the line along y = 0 keeps its own plane, and
+/// their side rails reach the upright edge apart (z 8.936 and 9 at 1 / 1). That turn is the
+/// pin's `FilletXSideFace`, the deeper (the net) cut by the other's side face (row PF5596;
+/// refused `NotNet` before).
+///
+/// Derived: the lines along y = 0 and x = 0 and the three sharp corners lie between planes,
+/// where every chamfer is its plane of the asked setbacks, so the whole rim less the smooth run
+/// alone removes what the four chamfer planes cut from the same block with no round less what
+/// the planes at x = 20 and y = 20 alone cut (convex polytopes by their half-spaces):
+/// 15.256540890, 19.070676113 and 12.329140272. The pin matches these to 1e-9. The rest is the
+/// smooth run, which scx measures from the edge and the pin in the feet's tangent planes,
+/// short on the round (`chamfer-held-at-feet-short-on-a-round`): the pin's run alone removes
+/// 14.960998135, 18.695776390 and 11.999580650.
 #[test]
-#[ignore = "PF5512 split: a held chamfer's corner at (20, 0, 10) refused NotNet, equal chamfers too"]
 fn a_tilted_tops_rim_holds_two_distances_on_its_round() {
     let before = vol(&tilted().0);
     assert!((before - 2527.342072277).abs() < 1e-6, "{before}");
-    let removed = |d1, d2| {
-        let b = tilted_chamfered(d1, d2).unwrap_or_else(|e| panic!("{d1} / {d2}: {e}"));
+    let removed = |d1, d2, all| {
+        let b = tilted_chamfered(d1, d2, all).unwrap_or_else(|e| panic!("{d1} / {d2}: {e}"));
         assert!(solid(&b), "{d1} / {d2}");
         before - vol(&b)
     };
-    let (unequal, wide, narrow) = (removed(1.0, 0.8), removed(1.0, 1.0), removed(0.8, 0.8));
-    assert!((wide - 37.766452503).abs() < 1e-3, "{wide}");
-    assert!((narrow - 24.328720923).abs() < 1e-3, "{narrow}");
+    // (top, side, the planes' share in closed form, the pin's whole rim, the pin's run)
+    let cases = [
+        (1.0, 0.8, 15.256540890, 30.217539025, 14.960998135),
+        (1.0, 1.0, 19.070676113, 37.766452503, 18.695776390),
+        (0.8, 0.8, 12.329140272, 24.328720923, 11.999580650),
+    ];
+    let mut whole = Vec::new();
+    for (d1, d2, planes, pin_rim, pin_run) in cases {
+        let (rim, run) = (removed(d1, d2, true), removed(d1, d2, false));
+        assert!(
+            (rim - run - planes).abs() < 1e-6,
+            "{d1} / {d2}: {rim} {run}"
+        );
+        // the whole difference from the pin is the smooth run's
+        assert!(
+            ((rim - pin_rim) - (run - pin_run)).abs() < 1e-6,
+            "{d1} / {d2}: {rim} {run}"
+        );
+        whole.push(rim);
+    }
+    let [unequal, wide, narrow] = whole[..] else {
+        panic!("three cases")
+    };
     assert!(
         narrow < unequal && unequal < wide,
         "{narrow} {unequal} {wide}"
     );
-    assert!((unequal - 30.217539025).abs() < 1e-3, "{unequal}");
 }
