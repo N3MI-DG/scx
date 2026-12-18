@@ -1386,3 +1386,197 @@ fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     // 2 887 units at PF4820 (the 58 506 pieces bounded before it alone are 20 times that).
     assert!(cx.charged() <= 6_000, "{}", cx.charged());
 }
+
+// SolidCraft `loft_rails_tests.rs`
+// `a_fuselage_of_one_curve_a_section_along_four_rails_does_not_crease` (#25084, scx PF5416),
+// from plain values: the fuselage above, each section one drawn curve given as its pieces
+// joined (`Section::with_joins`), an ellipse of four quarter conics or a closed fit point
+// spline through 8, 12 and 16 of its points, along four rails each a fit point spline sampled
+// to a polyline within 1e-3 mm. Along all four rails the loft has as many walls as along the
+// top and bottom two, each rail is on the skin (certified per span and sampled), and it is a
+// clean solid. The splines' seams are matched apart (8, 12 and 16 spans), so the third section's
+// seam leaves a narrow second wall, and the side rail on the seams crosses it between the last
+// two sections: half the loop away in walls either way, it goes the way that passes no other
+// rail, not through them (scx PF5416; the pin goes that way by its rounding).
+fn fuselage_sections(splines: bool) -> Vec<Section> {
+    let shapes: [(f64, f64, f64, f64, u32); 3] = [
+        (30.0, 0.0, 22.0, 20.0, 8),
+        (150.0, 5.0, 40.0, 40.0, 12),
+        (380.0, 5.0, 10.0, 10.0, 16),
+    ];
+    shapes
+        .iter()
+        .map(|&(x, z, a, b, n)| {
+            let plane = Frame::new(
+                Point3::new(x, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap();
+            let segments: Vec<Segment> = if splines {
+                let side = fmath::asin(-z / b);
+                let pi = std::f64::consts::PI;
+                let marks = [side, 0.5 * pi, pi - side, 1.5 * pi, side + 2.0 * pi];
+                let m = n / 4;
+                let mut points: Vec<Point2> = marks
+                    .windows(2)
+                    .flat_map(|w| {
+                        (0..m).map(move |j| w[0] + (w[1] - w[0]) * f64::from(j) / f64::from(m))
+                    })
+                    .map(|t| Point2::new(a * fmath::cos(t), z + b * fmath::sin(t)))
+                    .collect();
+                points.push(points[0]);
+                scx_planar::spline::fit_beziers(&points, scx_planar::spline::Closure::Closed)
+                    .unwrap()
+                    .iter()
+                    .map(|&[a, b, c, d]| Segment::cubic(a, b, c, d))
+                    .collect()
+            } else {
+                let at = |sx: f64, sy: f64| Point2::new(sx * a, z + sy * b);
+                let w = std::f64::consts::FRAC_1_SQRT_2;
+                [
+                    ((1.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
+                    ((0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)),
+                    ((-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0)),
+                    ((0.0, -1.0), (1.0, -1.0), (1.0, 0.0)),
+                ]
+                .iter()
+                .map(|&(s, k, e)| {
+                    Segment::conic(at(s.0, s.1), at(k.0, k.1), at(e.0, e.1), w).unwrap()
+                })
+                .collect()
+            };
+            let joins = (0..segments.len()).map(|i| i > 0).collect();
+            Section::new(plane, segments).with_joins(joins)
+        })
+        .collect()
+}
+
+/// The open fit point spline through `points` in the plane y = 0 (`xz`) or z = 0, sampled to
+/// a polyline whose chords are within 1e-3 mm of it, its knots at the chord lengths.
+fn fuselage_rail(points: &[[f64; 2]], xz: bool) -> NurbsCurve<3> {
+    let p: Vec<Point2> = points.iter().map(|q| Point2::new(q[0], q[1])).collect();
+    let lift = |q: Point2| {
+        if xz {
+            Point3::new(q.x, 0.0, q.y)
+        } else {
+            Point3::new(q.x, q.y, 0.0)
+        }
+    };
+    let mut out = vec![lift(p[0]).to_array()];
+    for piece in scx_planar::spline::fit_beziers(&p, scx_planar::spline::Closure::Open).unwrap() {
+        let [a, b, c, d] = piece.map(|q| lift(q).to_array());
+        // The second difference of the control polygon bounds the chord error.
+        let second = |u: [f64; 3], v: [f64; 3], w: [f64; 3]| {
+            let e = [0, 1, 2].map(|k| u[k] - 2.0 * v[k] + w[k]);
+            (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+        };
+        let bend = second(a, b, c).max(second(b, c, d));
+        let n = (0.75 * 6.0 * bend / 1e-3)
+            .sqrt()
+            .ceil()
+            .clamp(1.0, 20_000.0) as usize;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            let s = 1.0 - t;
+            out.push([0, 1, 2].map(|k| {
+                a[k] * (s * s * s)
+                    + b[k] * (3.0 * s * s * t)
+                    + c[k] * (3.0 * s * t * t)
+                    + d[k] * (t * t * t)
+            }));
+        }
+    }
+    let out: Vec<Point3> = out.into_iter().map(Point3::from_array).collect();
+    let mut at = vec![0.0];
+    for w in out.windows(2) {
+        at.push(at.last().unwrap() + w[0].distance(w[1]));
+    }
+    let total = *at.last().unwrap();
+    let mut knots = vec![0.0];
+    knots.extend(at.iter().map(|t| t / total));
+    knots.push(1.0);
+    NurbsCurve::new(
+        KnotVector::new(1, knots).unwrap(),
+        out.iter().map(|q| q.to_array()).collect(),
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
+    let side = 1575f64.sqrt();
+    let stern = 75f64.sqrt();
+    let rails = [
+        fuselage_rail(
+            &[
+                [30.0, 20.0],
+                [80.0, 42.0],
+                [150.0, 45.0],
+                [260.0, 35.0],
+                [380.0, 15.0],
+            ],
+            true,
+        ),
+        fuselage_rail(
+            &[
+                [30.0, -20.0],
+                [90.0, -38.0],
+                [150.0, -35.0],
+                [270.0, -15.0],
+                [380.0, -5.0],
+            ],
+            true,
+        ),
+        fuselage_rail(
+            &[
+                [30.0, 22.0],
+                [90.0, 40.0],
+                [150.0, side],
+                [260.0, 26.0],
+                [380.0, stern],
+            ],
+            false,
+        ),
+        fuselage_rail(
+            &[
+                [30.0, -22.0],
+                [90.0, -40.0],
+                [150.0, -side],
+                [260.0, -26.0],
+                [380.0, -stern],
+            ],
+            false,
+        ),
+    ];
+    // SolidCraft's rail tolerance: 1e-4 of the diagonal of the sections' control points.
+    let tol = 1e-4 * (350.0f64 * 350.0 + 80.0 * 80.0 + 80.0 * 80.0).sqrt();
+    for splines in [false, true] {
+        let sections = fuselage_sections(splines);
+        let two = railed(&sections, &rails[..2], tol).unwrap();
+        let four =
+            railed(&sections, &rails, tol).unwrap_or_else(|e| panic!("splines {splines}: {e}"));
+        assert_eq!(
+            four.faces.walls.len(),
+            two.faces.walls.len(),
+            "splines {splines}"
+        );
+        assert_valid(&four.body);
+        // Each rail on the skin: certified per guided span, and sampled within the tolerance.
+        assert_certified(&four, 4, tol);
+        for rail in &rails {
+            let off = sampled_off(&four, rail, 50);
+            assert!(off <= tol, "splines {splines}: {off}");
+        }
+        let d = fine();
+        let report = scx_check::check(
+            &four.body,
+            &mut PlainCx::new().cx(&d),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert!(report.is_clean(), "splines {splines}: {report:?}");
+        assert_eq!(report.class, scx_check::Class::Solid);
+    }
+}

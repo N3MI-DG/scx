@@ -887,6 +887,41 @@ impl<'a> Railed<'a> {
         })
     }
 
+    /// How far each rail's `u` goes round the closed loop across `span`, signed: the shorter
+    /// way ([`around`], the pin's `interpolate_g`), unless that way passes another rail's `u`
+    /// and the other way round passes none, when it goes the other way (PF5416). A rail on a
+    /// section's narrow wall, as where the sections' seams are matched apart, is half the loop
+    /// away in walls either way; going through the other rails would fold every station between.
+    fn ways(&self, span: usize) -> Result<Vec<f64>, LoftError> {
+        let bad = LoftError::Refused(LoftRefusal::Guide { wire: span });
+        let n = self.pieces as f64;
+        let ends = self
+            .anchors
+            .iter()
+            .map(|a| Some((a.get(span)?.u, a.get(span + 1)?.u)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(bad)?;
+        let mut out: Vec<f64> = ends.iter().map(|&(u0, u1)| around(u0, u1, n)).collect();
+        // Each rail against the others' ways as decided so far, in rail order.
+        for (r, &(u0, _)) in ends.iter().enumerate() {
+            let Some(&d) = out.get(r) else { continue };
+            let passes = |d: f64| {
+                ends.iter()
+                    .zip(&out)
+                    .enumerate()
+                    .any(|(s, (&(v0, _), &e))| s != r && passes(u0 - v0, d - e, n))
+            };
+            let other = if d > 0.0 { d - n } else { d + n };
+            if passes(d)
+                && !passes(other)
+                && let Some(x) = out.get_mut(r)
+            {
+                *x = other;
+            }
+        }
+        Ok(out)
+    }
+
     /// The plain loft's row at `v`.
     fn row(&self, v: f64) -> Result<NurbsCurve<3>, LoftError> {
         Ok(self.plain.iso(ParamAxis::V, v)?)
@@ -909,6 +944,7 @@ impl<'a> Railed<'a> {
             .normalized()
             .ok_or(LoftError::Refused(LoftRefusal::Turning { span }))?;
         let count = self.crossed.len();
+        let ways = self.closed.then(|| self.ways(span)).transpose()?;
         let (mut us, mut ts, mut targets) = (
             Vec::with_capacity(count),
             Vec::with_capacity(count),
@@ -918,8 +954,9 @@ impl<'a> Railed<'a> {
             let (Some(a0), Some(a1)) = (anchors.get(span), anchors.get(span + 1)) else {
                 return Err(bad);
             };
-            let u = if self.closed {
-                around(a0.u, a1.u, f, self.pieces)
+            let u = if let Some(ways) = &ways {
+                let d = ways.get(rail).copied().ok_or(bad)?;
+                (a0.u + f * d).rem_euclid(self.pieces as f64)
             } else {
                 a0.u + f * (a1.u - a0.u)
             };
@@ -1082,17 +1119,26 @@ impl Guides for Railed<'_> {
     }
 }
 
-/// The `u` `f` of the way from `u0` to `u1` round a closed loop of `n` pieces, the shorter
-/// way (the pin's `interpolate_g`).
-fn around(u0: f64, u1: f64, f: f64, n: usize) -> f64 {
-    let n = n as f64;
+/// How far it is from `u0` to `u1` round a closed loop of `n` pieces, signed, the shorter way
+/// (the pin's `interpolate_g`).
+fn around(u0: f64, u1: f64, n: f64) -> f64 {
     let mut d = u1 - u0;
     if d > n / 2.0 {
         d -= n;
     } else if d < -n / 2.0 {
         d += n;
     }
-    (u0 + f * d).rem_euclid(n)
+    d
+}
+
+/// Whether two points going round a closed loop of `n` at once, `gap` apart at the start
+/// (first less second) and the first going `d` further than the second, meet strictly between
+/// the start and the end: `gap + f d` a whole number of loops for some `f` in `(0, 1)`.
+fn passes(gap: f64, d: f64, n: f64) -> bool {
+    let (a, b) = (gap.min(gap + d), gap.max(gap + d));
+    // The first multiple of `n` above `a`; meeting at an end is a fold the warp refuses.
+    let k = (a / n).floor() + 1.0;
+    k * n < b
 }
 
 /// The closest point of `placed`'s loop to `q`: its `u` on the loft's curve (piece `j` on
