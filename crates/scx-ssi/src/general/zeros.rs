@@ -787,6 +787,13 @@ fn quotient(g: &Bounded, k: usize) -> Option<(Vec<f64>, Bounded)> {
     Some((first.clone(), h))
 }
 
+/// Whether `g`'s row on its edge `k` is zero to its rounding: on a net pole, the pole lies on
+/// the field side (row PF5474), and the square's zeros beside it are decided on `g` itself
+/// before any quotient off the pole is traced (`field::traced`).
+pub(super) fn zero_edge(g: &Bounded, k: usize) -> bool {
+    quotient(g, k).is_some_and(|(first, _)| first.iter().all(|x| x.abs() <= g.err))
+}
+
 /// `g` divided by the distance from its edge `k`, where it is zero along that edge to its
 /// rounding: the edge is one point in space (a pole), and the quotient's zeros are the curves
 /// beside it. The flag says whether the quotient has a zero on the edge, where a curve runs to

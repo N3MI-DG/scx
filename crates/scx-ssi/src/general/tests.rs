@@ -857,6 +857,7 @@ mod knot_saddle;
 mod leave_found;
 mod node_join;
 mod plane;
+mod pole_floor;
 mod pole_limit;
 mod region;
 mod rim_corner;
