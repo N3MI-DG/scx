@@ -523,6 +523,41 @@ pub(crate) fn beyond(d: &Extent2d, k: f64) -> Option<Extent2d> {
     ))
 }
 
+/// Box `d` on `surface` held, in each periodic direction where it spans more than a period,
+/// to the one period about `at` (row `PF5457`), on the chart of the round's rails: `at` is
+/// its side rail's end at the corner, where the mitre starts. Where `d` is a face's box
+/// ([`face_box`]) widened by [`beyond`], a round run nearly a whole turn about its axis (a
+/// rim round on a drum cut by one flat) spans past the turn, so covers points of its
+/// surface twice: the certified intersector met the round continued past its far end where
+/// it crosses the other round again, on two turns at once, and refused the corner
+/// `Unresolved`. One period covers each point of the surface once. The mitre runs from the
+/// side point `at` to the shared rails' crossing at the same corner, so lies inside unless
+/// it runs half a turn from `at`; a branch cut at the window's edge reaches its two ends on
+/// no one branch, so is refused ([`traced_mitre`]), never misread. A direction a period or
+/// less is left as it is ([`crate::geom::padded_in_period`] leaves a raw box already a period
+/// or longer padded: here the limit is taken on the final box, after every widening).
+fn in_turn_about(surface: &Surface, d: &Extent2d, at: Point2) -> Option<Extent2d> {
+    let dm = surface.domain();
+    let hold = |period: Option<f64>, i: Extent1d, c: f64| match period {
+        Some(p) if i.length() > p => {
+            Extent1d::new(i.min().max(c - 0.5 * p), i.max().min(c + 0.5 * p))
+        }
+        _ => Some(i),
+    };
+    Some(Extent2d::from_intervals(
+        hold(dm.u.period(), d.x_interval(), at.x)?,
+        hold(dm.v.period(), d.y_interval(), at.y)?,
+    ))
+}
+
+/// The point on rail `r`'s pcurve at its end nearer `p` in space: the rail's end at the
+/// corner `p` is at ([`in_turn_about`]).
+fn corner_end(r: &FaceRail, p: Point3) -> Point2 {
+    let (lo, hi) = (r.over.min(), r.over.max());
+    let near_lo = (r.curve.point(lo) - p).length() <= (r.curve.point(hi) - p).length();
+    r.on_blend.point(if near_lo { lo } else { hi })
+}
+
 /// [`beyond`] held at the net's `u` ends `held` marks (`[min, max]`): an end where the face's
 /// run ran out at a limit point of its sections (a turn's run-on that stalled, row `PF3781`,
 /// [`held_ends`]) is not continued, its end pieces shrinking toward that point, whose
@@ -1149,7 +1184,9 @@ pub(crate) fn net_mitre(
         let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
         let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
         let (sb, db) = if fb.exact.is_some() {
-            let db = face_box(fb).and_then(|d| beyond(&d, 0.375));
+            let db = face_box(fb)
+                .and_then(|d| beyond(&d, 0.375))
+                .and_then(|d| in_turn_about(&fb.surface, &d, corner_end(b1, x)));
             (fb.surface.clone(), db.ok_or(CornerError::Shape)?)
         } else {
             let (sb, db) = net_of(fb)?;
@@ -1535,8 +1572,14 @@ pub(crate) fn net_side_turn(
             db,
         )
     } else {
+        let end = if b.2 == 0 {
+            b1.over.min()
+        } else {
+            b1.over.max()
+        };
         let db = face_box(fb)
             .and_then(|d| beyond(&d, 0.375))
+            .and_then(|d| in_turn_about(&fb.surface, &d, b1.on_blend.point(end)))
             .ok_or(CornerError::Shape)?;
         (fb.surface.clone(), db)
     };
@@ -6285,6 +6328,75 @@ mod turn_copy_tests {
         // with no box, any copy
         let free = nearest_turn(&t, Point2::new(3.1, 0.25), cross, None);
         assert!((free.x - 2.7986).abs() <= 1e-12, "{free:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod in_turn_tests {
+    //! Row `PF5457`: the flat nut groove's cylinder round at r 3, an exact torus run nearly
+    //! a whole turn about the nut's axis (`u` 0.074..0.926 on its side rail, its rail on the
+    //! groove run on to -0.006..1.006); its face box widened past the turn read the other
+    //! round's crossing at the flat's middle (`u = 0`) on two turns.
+
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface, Torus};
+
+    use super::in_turn_about;
+
+    fn torus() -> Surface {
+        let frame = Frame::new(Point3::new(0.0, 0.0, 7.4), Vec3::Z, Vec3::X).unwrap();
+        Surface::Torus(
+            Torus::new(
+                frame,
+                Length::from_mm(7.0),
+                Length::from_mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// The r 3 box (the face box of the rails above, widened): held to the one turn about
+    /// each corner, so each point of the torus once, the corner `0.5` turn from both of the
+    /// window's edges; the `v` span, under a turn, as it was.
+    #[test]
+    fn a_box_past_a_turn_is_held_to_the_turn_about_its_corner() {
+        let t = torus();
+        let wide = Extent2d::from_bounds(-0.607, -0.419, 1.607, 0.233).unwrap();
+        for corner in [0.074, 0.926] {
+            let got = in_turn_about(&t, &wide, Point2::new(corner, 0.0)).unwrap();
+            assert!((got.x_min() - (corner - 0.5)).abs() <= 1e-15, "{got:?}");
+            assert!((got.x_max() - (corner + 0.5)).abs() <= 1e-15, "{got:?}");
+            assert_eq!(got.y_interval(), wide.y_interval());
+        }
+        // a corner near the box's edge: the window cut to the box, never widened past it
+        let got = in_turn_about(&t, &wide, Point2::new(1.5, 0.0)).unwrap();
+        assert_eq!((got.x_min(), got.x_max()), (1.0, 1.607));
+    }
+
+    /// A box a turn or less in a periodic direction, and any box on a surface with no
+    /// period, are left as they are; a box past a turn in `v` too is held in both.
+    #[test]
+    fn a_box_within_a_turn_or_with_no_period_is_left() {
+        let t = torus();
+        let turn = Extent2d::from_bounds(-0.5, -0.2, 0.5, 0.3).unwrap();
+        assert_eq!(in_turn_about(&t, &turn, Point2::new(0.3, 0.0)), Some(turn));
+        let both = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let got = in_turn_about(&t, &both, Point2::new(0.25, 0.1)).unwrap();
+        assert_eq!(got.x_interval().length(), 1.0);
+        assert!((got.y_min() - (-0.4)).abs() <= 1e-15 && (got.y_max() - 0.6).abs() <= 1e-15);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let wide = Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap();
+        assert_eq!(
+            in_turn_about(&plane, &wide, Point2::new(0.0, 0.0)),
+            Some(wide)
+        );
     }
 }
 
