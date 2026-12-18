@@ -15,9 +15,10 @@
 //! tangents are parallel): a sheet on the same exact rim whose charts are regular.
 //!
 //! - **Rectangular trim, singular corner**: the pole atlas. The trim is cut at the net's knots
-//!   into Bézier cells ([`atlas_domains`]); a cell with a singular corner becomes two exact
-//!   Duffy triangles about it ([`triangle`]), each a face with its pole side collapsed, every
-//!   other cell its exact restriction. The surface is kept exactly ([`Chart::Exact`]).
+//!   into Bézier cells ([`atlas_domains`]); a cell with a singular corner is cut into two exact
+//!   Duffy triangles ([`triangle`]) on the pin's diagonal, or on the diagonal through the corner
+//!   where the pin's has a point-sized first control row and this one does not (`cut`, PF2551),
+//!   each a face with its pole side collapsed, every other cell its exact restriction. The surface is kept exactly ([`Chart::Exact`]).
 //! - **Rectangular trim, no singular corner** (a corner flagged by the caller's own test, a
 //!   pole): the trim in [`quarters`], each the exact restriction, or its pole atlas where its
 //!   corner is singular.
@@ -50,15 +51,18 @@ use scx_forms::fill::rechart::chart::{
 };
 use scx_forms::fill::rechart::triangle;
 use scx_num::cert::Basis;
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::parameter_line::homogeneous_net;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, parameter_line};
 use scx_planar::Segment;
 use scx_stitch::{StitchError, Want, stitch};
-use scx_surface::Surface;
+use scx_surface::{NET_TOL, Surface};
 
 use crate::error::MakeError;
 use crate::face::Bound;
@@ -361,7 +365,8 @@ fn quartered(
 }
 
 /// The pin's `pole_atlas`: `domain` cut at the net's knots into Bézier cells, each its exact
-/// restriction, or two exact Duffy triangles about its singular corner.
+/// restriction, or two exact Duffy triangles about its singular corner, cut as [`cut`] chooses
+/// from the cell (row PF2551). The surface is the exact restriction whichever cut is taken.
 fn pole_atlas(
     source: &NurbsSurface<3>,
     domain: [[f64; 2]; 2],
@@ -375,14 +380,132 @@ fn pole_atlas(
             sheets.push(nurbs_sheet(crop, None, cx)?.body);
             continue;
         };
-        for corners in [
-            [corner, (corner + 1) % 4, (corner + 3) % 4],
-            [(corner + 2) % 4, (corner + 3) % 4, (corner + 1) % 4],
-        ] {
-            sheets.push(nurbs_sheet(triangle(&crop, corners)?, None, cx)?.body);
+        let (_, triangles) = cut(&crop, corner)?;
+        for t in triangles {
+            sheets.push(nurbs_sheet(t, None, cx)?.body);
         }
     }
     stitched(&sheets, cx)
+}
+
+/// How a cell with a singular corner `a` is cut into two Duffy triangles (row PF2551).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// The pin's cut, `[a, a+1, a+3]` and `[a+2, a+3, a+1]`: both its first control rows are
+    /// resolved.
+    Pin,
+    /// Along the diagonal through the corner, `[a, a+1, a+2]` and `[a, a+2, a+3]`, both poles at
+    /// `a`: a first row of the pin's cut is point sized and both of these are resolved.
+    Corner,
+    /// Neither holds: a pin row lies within rounding of the tolerance, or a pin row is point
+    /// sized and a row of the corner cut is not resolved. The pin's cut is kept (the pin builds
+    /// it, and nothing here is shown better); the Full check then reads its rows as they are.
+    Undecided,
+}
+
+/// The first control row of a Duffy triangle (the row beside its collapsed pole side) read
+/// against the health check's net tolerance ([`scx_surface::NET_TOL`], the pin's
+/// `HasDegenerateControlPointRow`), allowing for the rounding of the composition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    /// Wider than the tolerance in some direction, beyond rounding.
+    Resolved,
+    /// Within the tolerance in every direction, beyond rounding.
+    PointSized,
+    /// Within rounding of the tolerance.
+    Unsure,
+}
+
+/// The cut of `cell` about its singular corner `corner` and its two triangles, decided before any
+/// sewing from the triangles' first control rows ([`first_row`]): the pin's cut where both its
+/// rows are resolved, the corner cut where the pin's has a point-sized row and both corner
+/// rows are resolved, else [`Cut::Undecided`] (the pin's cut). One rule for every cell; no cut
+/// is built, checked and then replaced.
+///
+/// Why: a Duffy triangle `a, b, c` has the homogeneous radial derivative
+/// `d/dr H(0, t) = A(b - a) + t A(c - b)` (`A` the homogeneous derivative along a parameter
+/// direction of the cell), and its first homogeneous row is the pole's plus that over the
+/// radial degree, so the row is one Euclidean point where its homogeneous controls are all
+/// multiples of one. For a polynomial cell that is `A(c - b) = 0`: for the pin's first triangle
+/// `c - b` is the difference of the two inward partials, so a corner whose tangents are parallel
+/// and of equal length collapses it (every corner of the subdivision fits), and the corner cut,
+/// whose `c - b` is a side direction, does not. Weights can collapse a corner-cut row instead
+/// (review 1218zv: a cusped corner with weight 2 on one control), and a nonzero row can be
+/// point sized under the check's tolerance, so the rows themselves decide, not the tangents.
+///
+/// # Errors
+///
+/// [`triangle`]'s errors.
+fn cut(cell: &NurbsSurface<3>, corner: usize) -> Result<(Cut, [NurbsSurface<3>; 2]), RechartError> {
+    let a = corner % 4;
+    let at = |k: usize| (a + k) % 4;
+    let pin = [
+        triangle(cell, [a, at(1), at(3)])?,
+        triangle(cell, [at(2), at(3), at(1)])?,
+    ];
+    let rows = [first_row(cell, &pin[0]), first_row(cell, &pin[1])];
+    if rows.iter().all(|r| *r == Row::Resolved) {
+        return Ok((Cut::Pin, pin));
+    }
+    if rows.contains(&Row::PointSized) {
+        let through = [
+            triangle(cell, [a, at(1), at(2)])?,
+            triangle(cell, [a, at(2), at(3)])?,
+        ];
+        if through.iter().all(|t| first_row(cell, t) == Row::Resolved) {
+            return Ok((Cut::Corner, through));
+        }
+    }
+    Ok((Cut::Undecided, pin))
+}
+
+/// The first control row (u index 1) of `triangle`, a Duffy triangle of `cell` ([`triangle`],
+/// pole side at u index 0), against [`scx_surface::NET_TOL`] as the health check reads it (the
+/// row's Euclidean box, per direction).
+///
+/// Rounding: each composed homogeneous control is a sum of products of the cell's homogeneous
+/// controls with nonnegative coefficients summing to one (the composition keeps the constant
+/// one), so a coordinate is off by at most `gamma(n) M` (`M` the cell's largest homogeneous
+/// coordinate) and the weight by `gamma(n) w_max`, with `n = 2 (p + q) + (p + 1)(q + 1) + 8`
+/// counting the factor products, the sum and the scalings generously. Divided by the weight (at
+/// least the cell's least `w_min`), a Euclidean coordinate is off by at most
+/// `gamma(n + 1) (M + |P| w_max) / w_min`; a direction's extent by twice the row's largest.
+fn first_row(cell: &NurbsSurface<3>, triangle: &NurbsSurface<3>) -> Row {
+    let homogeneous = homogeneous_net(cell);
+    let largest = homogeneous
+        .iter()
+        .flat_map(|h| h[..3].iter().map(|x| x.abs()))
+        .fold(0.0, f64::max);
+    let (w_min, w_max) = homogeneous
+        .iter()
+        .map(|h| h[3])
+        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), w| {
+            (lo.min(w), hi.max(w))
+        });
+    let p = cell.knot_vector(ParamAxis::U).degree();
+    let q = cell.knot_vector(ParamAxis::V).degree();
+    let n = 2 * (p + q) + (p + 1) * (q + 1) + 9;
+    let Some(row) = triangle.points().rows().nth(1) else {
+        return Row::Unsure;
+    };
+    let points = row.iter().copied().map(Point3::from_array);
+    let Some(extent) = Extent3d::hull(points.clone()) else {
+        return Row::Unsure;
+    };
+    if !w_min.is_finite() || w_min <= 0.0 {
+        return Row::Unsure;
+    }
+    let slack = 2.0
+        * points
+            .map(|p| gamma(n) * (largest + p.to_vec().length() * w_max) / w_min)
+            .fold(0.0, f64::max);
+    if !extent.is_point_sized(NET_TOL + slack) {
+        Row::Resolved
+    } else if extent.is_point_sized(NET_TOL - slack) {
+        Row::PointSized
+    } else {
+        Row::Unsure
+    }
 }
 
 /// The exact restriction of `source` to `domain`, keeping its parameters (the pin's
@@ -611,6 +734,84 @@ impl scx_brep::Located for RechartError {
             Self::Tolerance | Self::Forms(..) | Self::Distance { .. } | Self::Unjoined => {
                 Vec::new()
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::{Cut, Row, cut, first_row};
+
+    /// The integration tests' cusped bicubic (a 4 x 4 grid, its middle four raised 1) with the
+    /// controls `moved` set, weighted by `weights` where given.
+    fn cell(moved: &[(usize, [f64; 3])], weights: Option<Vec<f64>>) -> NurbsSurface<3> {
+        let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for i in 0..4_u8 {
+            for j in 0..4_u8 {
+                let z = if (1..3).contains(&i) && (1..3).contains(&j) {
+                    1.0
+                } else {
+                    0.0
+                };
+                points.push([f64::from(i), f64::from(j), z]);
+            }
+        }
+        for &(at, p) in moved {
+            points[at] = p;
+        }
+        let weights = weights.map(|w| Net::new(4, 4, w).unwrap());
+        NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), weights).unwrap()
+    }
+
+    /// The cut each corner's first control rows choose (row PF2551, review 1218zv): control
+    /// `(0, 1)` (net index 1) moved onto the `u` line makes corner `00` singular.
+    #[test]
+    fn the_first_rows_choose_the_cut() {
+        let mut rational = vec![1.0; 16];
+        rational[1] = 2.0;
+        for (name, surface, want) in [
+            // Tangents parallel, one half the other: the pin's rows resolved.
+            ("half", cell(&[(1, [0.5, 0.0, 0.0])], None), Cut::Pin),
+            // Tangents opposite: the pin's rows resolved.
+            ("opposite", cell(&[(1, [-1.0, 0.0, 0.0])], None), Cut::Pin),
+            // The pin's own patch, tangents equal: its first row one point, the corner cut's not.
+            ("equal", cell(&[(1, [1.0, 0.0, 0.0])], None), Cut::Corner),
+            // Weight 2 collapses the corner cut's first row; the pin's rows are resolved.
+            (
+                "rational",
+                cell(&[(1, [0.25, 0.0, 0.0])], Some(rational)),
+                Cut::Pin,
+            ),
+            // Equal tangents 3e-7 long: every first row within the tolerance, no cut shown
+            // better, so the pin's (explicitly undecided).
+            (
+                "tiny",
+                cell(&[(1, [1e-7, 0.0, 0.0]), (4, [1e-7, 0.0, 0.0])], None),
+                Cut::Undecided,
+            ),
+        ] {
+            assert_eq!(cut(&surface, 0).unwrap().0, want, "{name}");
+        }
+        // The rational corner's corner-cut row is one point, as derived.
+        let surface = cell(
+            &[(1, [0.25, 0.0, 0.0])],
+            Some({
+                let mut w = vec![1.0; 16];
+                w[1] = 2.0;
+                w
+            }),
+        );
+        let through = scx_forms::fill::rechart::triangle(&surface, [0, 1, 2]).unwrap();
+        assert_eq!(first_row(&surface, &through), Row::PointSized);
+        for p in through.points().rows().nth(1).unwrap() {
+            assert!(
+                (p[0] - 0.5).abs() <= 1e-15 && p[1] == 0.0 && p[2] == 0.0,
+                "{p:?}"
+            );
         }
     }
 }

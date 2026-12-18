@@ -11,9 +11,9 @@
 //!   refused by name;
 //! - the singular patches SolidCraft fits from its cages (recorded from the pin's
 //!   `fit_patches`, `tests/data/rechart`) take exact pole charts on their own rims, and one
-//!   patch's half and diamond trims keep its curves; no finding (a dissolved-cube patch's one
-//!   known `DegenerateRow`, accepted for parity, aside), though the Full check leaves the pole
-//!   charts' meetings with their neighbours undecided;
+//!   patch's half and diamond trims keep its curves; every chart on the source, with no
+//!   finding (the dissolved cube's equal-length corners too, row PF2551), though the Full check
+//!   leaves the pole charts' meetings with their neighbours undecided;
 //! - [`nurbs_sheet_recharted`] (SolidCraft's `fitted_nurbs_sheet`, `fitted_nurbs_region_sheet`):
 //!   the recorded patches' sheets sew and close as the pin's do (20 faces of the raised face,
 //!   a closed 38-face cube, a thickened face from z 0 to 2), a planar patch is a plane face,
@@ -30,7 +30,7 @@
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_check::{Class, Finding, Scope, Undecided};
+use scx_check::{Class, Scope, Undecided};
 use scx_forms::fill::rechart::chart::singular_corner;
 use scx_make::{Bound, Chart, RechartError, nurbs_sheet, nurbs_sheet_recharted, rechart};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -38,11 +38,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_stitch::Want;
-use scx_surface::{Flaw, Surface};
+use scx_surface::Surface;
 
 fn doc() -> Document {
     Document::default()
@@ -105,11 +106,10 @@ fn collapsed(b: &Brep) -> usize {
 
 /// The pin test's bicubic Bézier (`planar_support_never_flattens…`): a 4 x 4 grid, its middle
 /// four points raised 1, and the control beside corner `00` along `v` moved onto the line along
-/// `u`, so the corner's two tangents are parallel while the interior is not planar. The pin
-/// moves it onto the `u` control itself; the two tangents then match in length too, the Duffy
-/// chart's first row is point sized and the Full check flags it (`DegenerateRow`), so here it
-/// goes halfway (coord test gap).
-fn cusped() -> NurbsSurface<3> {
+/// `u`, to `(along, 0, 0)`, so the corner's two tangents are parallel while the interior is not
+/// planar. The pin moves it onto the `u` control itself (`along` 1): the two tangents then
+/// match in length too (row PF2551).
+fn cusped_by(along: f64) -> NurbsSurface<3> {
     let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     let mut points = Vec::new();
     for i in 0..4 {
@@ -123,9 +123,33 @@ fn cusped() -> NurbsSurface<3> {
         }
     }
     // Net order is u outer: (i, j) at 4 i + j. The pin's `points[4] = points[1]` (u fastest)
-    // is (0, 1) <- (1, 0); here (0, 1) <- (0.5, 0).
-    points[1] = [0.5, 0.0, 0.0];
+    // is (0, 1) <- (1, 0); here (0, 1) <- (along, 0).
+    points[1] = [along, 0.0, 0.0];
     NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+}
+
+/// [`cusped_by`] halfway: the corner's tangents parallel, one half the other's length.
+fn cusped() -> NurbsSurface<3> {
+    cusped_by(0.5)
+}
+
+/// [`cusped_by`]`(0.25)` made rational (review 1218zv): the moved control `(0, 1)` weighs 2,
+/// the other fifteen 1. Its homogeneous control `(0.5, 0, 0, 2)` makes the first row of the
+/// Duffy triangle `[00, 10, 11]` (the cut through the corner) exactly one point: with radial
+/// degree 6 its x numerator is `0.5 + 0.25 t` and its weight `1 + 0.5 t`, so all seven
+/// Euclidean controls are `(0.5, 0, 0)`. The pin's cut keeps its rows resolved (its first row
+/// runs from x 0.5 to 1/6).
+fn cusped_rational() -> NurbsSurface<3> {
+    let s = cusped_by(0.25);
+    let mut weights = vec![1.0; 16];
+    weights[1] = 2.0;
+    NurbsSurface::new(
+        s.knot_vector(ParamAxis::U).clone(),
+        s.knot_vector(ParamAxis::V).clone(),
+        s.points().clone(),
+        Some(Net::new(4, 4, weights).unwrap()),
+    )
+    .unwrap()
 }
 
 fn run(
@@ -178,20 +202,118 @@ fn rim_kept(source: &NurbsSurface<3>, body: &Brep, wire: &[[f64; 2]]) -> usize {
 const BOX: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 const DIAMOND: [[f64; 2]; 4] = [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]];
 
+/// A singular corner takes two exact Duffy charts, on the source and its rim, with its area.
+/// The cut is chosen from the corner's first control rows (row PF2551): where the pin's rows
+/// are resolved (tangents half as long, opposite, or the rational corner whose corner cut
+/// would collapse a row, review 1218zv) the pin's cut, Full clean; where the pin's first row is
+/// one point (the pin's own patch, tangents parallel and of equal length) the cut through the
+/// corner, both poles at the corner, no finding and one undecided item at the pole
+/// ([`open_only_at_the_pole`]).
 #[test]
 fn a_singular_corner_takes_two_exact_pole_charts() {
-    let s = cusped();
-    let made = run(&s, &BOX, 0.05).unwrap();
-    assert_eq!(made.faces, Chart::Exact);
-    assert_eq!(made.faces.distance(), 0.0);
-    assert_eq!(made.body.faces().len(), 2);
-    // Each Duffy chart's pole side is a collapsed edge.
-    assert_eq!(collapsed(&made.body), 2);
-    full_clean(&made.body, Class::Sheet);
-    assert_eq!(rim_kept(&s, &made.body, &BOX), 4);
-    let exact = nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc())).unwrap();
-    let (a, b) = (area_of(&made.body), area_of(&exact.body));
-    assert!((a - b).abs() <= 1e-9 * b, "{a} vs {b}");
+    for (name, s, pin_cut) in [
+        ("half", cusped_by(0.5), true),
+        ("opposite", cusped_by(-1.0), true),
+        ("rational", cusped_rational(), true),
+        ("equal", cusped_by(1.0), false),
+    ] {
+        let made = run(&s, &BOX, 0.05).unwrap();
+        assert_eq!(made.faces, Chart::Exact);
+        assert_eq!(made.faces.distance(), 0.0);
+        assert_eq!(made.body.faces().len(), 2);
+        // Each Duffy chart's pole side is a collapsed edge.
+        assert_eq!(collapsed(&made.body), 2);
+        assert_eq!(rim_kept(&s, &made.body, &BOX), 4, "{name}");
+        on_source(&s, &made.body);
+        let exact = nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc())).unwrap();
+        let (a, b) = (area_of(&made.body), area_of(&exact.body));
+        assert!((a - b).abs() <= 1e-9 * b, "{name}: {a} vs {b}");
+        let at_corner = made
+            .body
+            .edges()
+            .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+            .filter(|e| {
+                let p = e.start().point();
+                [p.x, p.y, p.z] == [0.0; 3]
+            })
+            .count();
+        if pin_cut {
+            // The pin's second triangle has its pole on the opposite corner.
+            assert_eq!(at_corner, 1, "{name}");
+            full_clean(&made.body, Class::Sheet);
+        } else {
+            assert_eq!(at_corner, 2, "{name}");
+            open_only_at_the_pole(&made.body, Point3::ORIGIN);
+        }
+    }
+}
+
+const ABOVE: [Approach; 2] = [Approach::Above; 2];
+
+/// No finding under the Full check, a sheet; its only undecided item the two charts' meeting
+/// at the cusp `pole` (an unresolved face-pair search, `SsiRefused` `Unresolved`, whose region
+/// lies within 2e-5 of it). Both charts are collapsed to the cusp and share the diagonal into
+/// it, and the source's tangents there are parallel, so the charts lie within the
+/// coincidence of each other about it; the check's corner ball does not settle that pair
+/// (coord test gap (c), as the recorded patches' pole meetings in [`flawless`]). At most one
+/// such item: the one meeting. The pin's cut gives the same patch a `DegenerateRow` finding.
+#[track_caller]
+fn open_only_at_the_pole(body: &Brep, pole: Point3) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.len() <= 1, "{found:?}");
+    assert!(
+        found.undecided.iter().all(|u| matches!(
+            u,
+            Undecided::SsiRefused {
+                cause: SsiError::Unresolved { at, size },
+                ..
+            } if (*at - pole).length() + size.mm() <= 2e-5
+        )),
+        "{found:?}"
+    );
+    assert_eq!(found.class, Class::Sheet);
+}
+
+/// Every face of `body` is the source `source` itself: points across each face's domain have
+/// their certified foot on `source` within 1e-9, and where the source's normal there is
+/// defined the face's normal is defined too and points the source's way (within 1e-7 of it),
+/// so faces meeting along an inner edge are tangent (G1) as the source is, and oriented alike.
+#[track_caller]
+fn on_source(source: &NurbsSurface<3>, body: &Brep) {
+    let surface = Surface::Nurbs(std::sync::Arc::new(source.clone()));
+    for f in body.faces() {
+        let Surface::Nurbs(chart) = f.surface() else {
+            panic!("{:?}", f.surface())
+        };
+        let (lo, hi) = (chart.domain().min(), chart.domain().max());
+        for i in 1..8 {
+            for j in 0..=8 {
+                let uv = Point2::new(
+                    lo.x + (hi.x - lo.x) * f64::from(i) / 8.0,
+                    lo.y + (hi.y - lo.y) * f64::from(j) / 8.0,
+                );
+                let p = f.surface().point(uv);
+                let foot = surface
+                    .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .into_foot();
+                assert!(foot.distance <= 1e-9, "{} off the source", foot.distance);
+                let Some(m) = surface.normal(foot.at, ABOVE) else {
+                    continue;
+                };
+                let n = f
+                    .surface()
+                    .normal(uv, ABOVE)
+                    .unwrap_or_else(|| panic!("no chart normal at {uv:?}, source {m:?}"));
+                let off = (n.as_vec() - m.as_vec()).length();
+                assert!(off <= 1e-7, "{off} at {uv:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -289,14 +411,15 @@ fn domain_box(s: &NurbsSurface<3>) -> [[f64; 2]; 4] {
 /// `sculpted_open_subdivision_charts_retain_their_rim_and_pass_native_checks`,
 /// `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad` and
 /// `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`): each takes
-/// exact pole charts (no added error), its rim the source's own, with no finding, or with only
-/// the known one where `known` (see [`known_degenerate_rows`]); `count` of them are singular.
+/// exact pole charts (no added error) on the source ([`on_source`]), its rim the source's own,
+/// with no finding; `count` of them are singular. Every singular corner of these fits has its
+/// two tangents parallel and of equal length; the pin's cut gave a dissolved-cube chart a
+/// point-sized first row (`DegenerateRow`), this cut gives none (row PF2551).
 #[track_caller]
 fn singular_patches_take_pole_charts(
     name: &str,
     tol: f64,
     range: core::ops::Range<usize>,
-    known: bool,
     count: usize,
 ) {
     let (deviation, patches) = recorded(name);
@@ -314,83 +437,38 @@ fn singular_patches_take_pole_charts(
         let made = run(p, &wire, tol - deviation).unwrap();
         assert_eq!(made.faces, Chart::Exact, "{name} {i}");
         assert!(made.body.faces().len() >= 2, "{name} {i}");
-        if known {
-            known_degenerate_rows(&made.body, Class::Sheet, 1);
-        } else {
-            flawless(&made.body, Class::Sheet);
-        }
+        flawless(&made.body, Class::Sheet);
+        on_source(p, &made.body);
         assert!(rim_kept(p, &made.body, &wire) >= 4, "{name} {i}");
     }
     assert_eq!(singular, count, "{name}");
 }
 
-/// The one known finding on a dissolved-cube patch's pole atlas, accepted for parity (ruling
-/// PF2543, 12-09): the corner's two tangents are parallel and of equal length, so the first
-/// Duffy chart (the body's face 0) has a point-sized first control row that is not its
-/// collapsed pole side; the Full check flags it (`DegenerateRow`, U row 1, Sampled
-/// `SurfaceHealth`), where the pin builds the same chart and its SMLib row test passes it only by
-/// position (`bug:degenerate-row-test-depends-on-position`). A regular chart for that corner
-/// is PF2551. The sculpted and thickened patches have the same equal-length corners but a
-/// tangent about fifteen times longer, and no finding. `rows` such findings (on face 0 for one
-/// patch's atlas), else as [`flawless`].
-#[track_caller]
-fn known_degenerate_rows(body: &Brep, class: Class, rows: usize) {
-    let doc = doc();
-    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
-    assert_eq!(found.list.len(), rows, "{found:?}");
-    assert!(
-        found.list.iter().all(|f| matches!(
-            f,
-            Finding::SurfaceFlaw {
-                face,
-                flaw: Flaw::DegenerateRow {
-                    axis: ParamAxis::U,
-                    index: 1
-                },
-                basis: Basis::Sampled {
-                    owed: Owed::SurfaceHealth
-                },
-            } if rows > 1 || face.index() == 0
-        )),
-        "{found:?}"
-    );
-    assert!(
-        found
-            .undecided
-            .iter()
-            .all(|u| matches!(u, Undecided::SsiRefused { .. })),
-        "{found:?}"
-    );
-    assert_eq!(found.class, class);
-}
-
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_2() {
-    singular_patches_take_pole_charts("sculpted2", 0.05, 0..usize::MAX, false, 4);
+    singular_patches_take_pole_charts("sculpted2", 0.05, 0..usize::MAX, 4);
 }
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_4() {
-    singular_patches_take_pole_charts("sculpted4", 0.05, 0..usize::MAX, false, 4);
+    singular_patches_take_pole_charts("sculpted4", 0.05, 0..usize::MAX, 4);
 }
 
 /// The dissolved cube's four singular patches (7, 13, 16, 19), two per test (each patch's
 /// Full check takes some 25 s).
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_a() {
-    singular_patches_take_pole_charts("dissolved", 0.05, 0..14, true, 2);
+    singular_patches_take_pole_charts("dissolved", 0.05, 0..14, 2);
 }
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_b() {
-    singular_patches_take_pole_charts("dissolved", 0.05, 14..usize::MAX, true, 2);
+    singular_patches_take_pole_charts("dissolved", 0.05, 14..usize::MAX, 2);
 }
 
 #[test]
 fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_thickened() {
-    singular_patches_take_pole_charts("thickened", 0.02, 0..usize::MAX, false, 8);
+    singular_patches_take_pole_charts("thickened", 0.02, 0..usize::MAX, 8);
 }
 
 /// The pin's `recharted_leaf_trims_keep_original_curves_and_exact_native_pcurves`: the first
@@ -453,10 +531,9 @@ fn sculpted_subdivision_sheets_keep_their_rim_and_sew_as_the_pins() {
 
 /// The pin's `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad`: a cube cage
 /// with one edge dissolved (a five-sided face), fitted to 0.05; every sheet exact, and the
-/// sheets close into one solid of 38 faces whose only findings are the four singular patches'
-/// known `DegenerateRow`s ([`known_degenerate_rows`]; each patch's own atlas is held by
-/// `singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_*`, so it is not
-/// checked again here).
+/// sheets close into one solid of 38 faces with no finding (the four singular patches' pole
+/// charts included, row PF2551; each patch's own atlas is held by
+/// `singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_*`).
 #[test]
 fn dissolved_cube_sheets_take_exact_pole_charts_and_close() {
     let (deviation, patches) = recorded("dissolved");
@@ -470,7 +547,7 @@ fn dissolved_cube_sheets_take_exact_pole_charts_and_close() {
         .collect();
     let solid = stitched(&sheets, Want::Solid);
     assert_eq!(solid.faces().len(), 38);
-    known_degenerate_rows(&solid, Class::Solid, 4);
+    flawless(&solid, Class::Solid);
 }
 
 /// The pin's `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`: a face
