@@ -4822,3 +4822,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5608): a station where the difference is zero is the meeting, a bracket of no width; others bracket by their signs alone. `0.5` at `1/2` (`1` at `0`).
 - Evidence: scx-blend `fit::tests::two_balls_one_at_a_station_meet_there` (failed before the fix with the pin's figure, passes after).
 - Seen: pin ca90a33b45.
+
+### `fit-corner-interrupted-bisection`
+
+**The pin's corner fit (`fit_size.rs` `corner_leaves_face`) bisects a change of sign of the two balls' radii difference between stations and keeps the last midpoint it read as the meeting; where a midpoint does not read (no ball through that boundary point), the bisection stops and the previous midpoint's mean is kept, though the two balls are not one there.** A station that does not read brackets nothing; a midpoint that does not read broke the bracket all the same, but its last reading was kept.
+- Input: the radii's difference `d(s) = s - 0.51` along the boundary edge, the mean `1 - s`, reading everywhere but `s = 0.5078125` (t2's synthetic, review 1218zz83).
+- Truth: the bracket `[1/2, 17/32]` is broken by a point that does not read, so it holds no decided meeting (as a station that does not read brackets nothing); no meeting on the edge.
+- Pin (ca90a33b45, by its source, lines 1167-1186: `let Some(..) = gap(..)? else { break; }` after `rho = Some(mean)` was set by the previous midpoint; scx's pre-PF5614 `least_meeting` step for step): mean `0.484375` at `s = 0.515625`, where the difference is `0.005625`.
+- scx (PF5614): a bisection meeting a point that does not read drops its bracket; `None`, and a clean bracket elsewhere on the edge stays the meeting.
+- Evidence: scx-blend `fit::tests::a_bisection_meeting_a_point_that_does_not_read_is_no_meeting`.
+- Seen: pin ca90a33b45.

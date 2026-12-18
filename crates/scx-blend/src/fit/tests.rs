@@ -325,3 +325,32 @@ fn two_balls_one_at_a_station_meet_there() {
     let found = least_meeting(|s| Ok(Some((s, 1.0 - s)))).unwrap();
     assert_eq!(found, Some((1.0, 0.0)));
 }
+
+/// Row PF5614 (t2's synthetic): a midpoint that does not read breaks its bracket, as a
+/// station that does not read brackets nothing. The difference `s - 0.51` changes sign
+/// between stations 16 and 17 of 32 (`0.5`, `0.53125`); the bisection reads `0.515625`
+/// (difference `0.005625`, not a meeting) and then `0.5078125`, which does not read. The
+/// last midpoint read, mean `0.484375` at `s = 0.515625`, was kept as the meeting.
+#[test]
+fn a_bisection_meeting_a_point_that_does_not_read_is_no_meeting() {
+    assert_eq!(STEPS, 32);
+    let holed = |s: f64| Ok((s != 0.507_812_5).then_some((s - 0.51, 1.0 - s)));
+    assert_eq!(least_meeting(holed).unwrap(), None);
+    // the same difference reading everywhere meets at `0.51`, mean `0.49`
+    let (mean, s) = least_meeting(|s| Ok(Some((s - 0.51, 1.0 - s))))
+        .unwrap()
+        .unwrap();
+    assert!(
+        (s - 0.51).abs() < 1e-12 && (mean - 0.49).abs() < 1e-12,
+        "{mean} {s}"
+    );
+    // a clean bracket elsewhere on the edge is still the meeting, and the broken one's
+    // midpoint no longer undercuts it: the difference `(s - 0.51)(s - 0.8)` changes sign
+    // again at `0.8`, mean `s` there `0.8` (the broken bracket's last midpoint `0.515625`)
+    let two = |s: f64| Ok((s != 0.507_812_5).then_some(((s - 0.51) * (s - 0.8), s)));
+    let (mean, s) = least_meeting(two).unwrap().unwrap();
+    assert!(
+        (s - 0.8).abs() < 1e-12 && (mean - 0.8).abs() < 1e-12,
+        "{mean} {s}"
+    );
+}
