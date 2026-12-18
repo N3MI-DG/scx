@@ -77,8 +77,10 @@
 //! cut filled (as the pin fills it) is the kept feature, a hole open to the outside. A cut
 //! that runs on through the body (its faces reach the support again, a hole through the
 //! floor) is not sealed: its walls, upright on a plane, run on through the fill, as
-//! `R0 \ (C \ B)` with `C` its footprint's prism through everything ([`Through`], row
-//! `PF2614`; the pin sections its sheet by a cut's walls whatever lies past them). A constant
+//! `R0 \ (C \ B)` with `C` its footprint's prism through the body and, on the fill's side,
+//! just past the fills of the rounds rolling on its support ([`Through`], row `PF2614`; the
+//! pin sections those rounds' sheets by a cut's walls whatever lies past them, and no other
+//! round's: a round across the air the hole opens into keeps its fill, row `PF5094`). A constant
 //! round's through cut astride its contact line, its near side inside the strip, is kept the
 //! same way (row `PF2660`): the walls section the sheet wherever they cross it, so the set is
 //! the round less its fill over the part of the footprint short of the contact line. Any other
@@ -96,9 +98,10 @@
 
 use std::collections::BTreeSet;
 
+use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin, Origins};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
@@ -129,7 +132,9 @@ pub enum KeepError {
     /// A Boolean did not finish.
     Boolean(BooleanError),
     /// A boss's column reaches the face of a round that does not roll on its face (pin
-    /// #22144): the column would put back what that round takes.
+    /// #22144): the column would put back what that round takes. Or a through cut's prism,
+    /// on the fill's side, reaches the fill of a round that does not roll on its support
+    /// (row PF5094): the prism would take that fill too.
     OtherRound {
         /// That round's face, in the blend of the body without the features.
         face: FaceId,
@@ -143,6 +148,15 @@ pub enum KeepError {
         /// The cut's faces (walls and floor).
         cut: Vec<FaceId>,
     },
+    /// A through cut's prism has no proved end on the fill's side (row PF5094): no round
+    /// rolls on its support, a made face or its edge has no box in the support's frame, the
+    /// body did not move into that frame, or the rounds stand on both sides of the support.
+    Unbounded {
+        /// The cut's support.
+        support: FaceId,
+        /// The box's or the move's failure, where one failed.
+        why: Option<BodyqError>,
+    },
 }
 
 impl KeepError {
@@ -155,6 +169,8 @@ impl KeepError {
             Self::Boolean(e) => e.kind(),
             Self::OtherRound { .. } => ErrorKind::Unsupported,
             Self::SealedCut { .. } => ErrorKind::Refused,
+            Self::Unbounded { why: Some(e), .. } => e.kind(),
+            Self::Unbounded { why: None, .. } => ErrorKind::Defect,
         }
     }
 }
@@ -167,13 +183,23 @@ impl core::fmt::Display for KeepError {
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
             Self::OtherRound { .. } => write!(
                 f,
-                "a boss's column reaches a round that does not roll on the boss's face"
+                "a boss's column or a through cut's prism reaches a round that does not roll on \
+                 its face"
             ),
             Self::SealedCut { cut, .. } => write!(
                 f,
                 "a cut of {} faces lies under the fill of a concave round, which would seal it",
                 cut.len()
             ),
+            Self::Unbounded { why: Some(e), .. } => {
+                write!(f, "a through cut's prism has no proved end: {e}")
+            }
+            Self::Unbounded { why: None, .. } => {
+                write!(
+                    f,
+                    "a through cut's prism has no proved end over its support"
+                )
+            }
         }
     }
 }
@@ -193,7 +219,8 @@ struct Feature {
 /// A cut in a concave round's band that runs on through the body (a hole whose faces, from
 /// its walls, reach the support again; PF2614): its walls, planes and cylinders along the
 /// support's normal, continued through the round's fill. The kept set is `R0 \ (C \ B)`,
-/// `C` the footprint's prism through everything: the round less its fill over the cut, the
+/// `C` the footprint's prism through the body and past the fills of the rounds rolling on the
+/// support (no further, row `PF5094`): the round less its fill over the cut, the
 /// pin's sheet sectioned by the cut's walls (`keep_features_in_bands` takes every inner loop
 /// of a cut, its walls alone).
 struct Through {
@@ -1958,9 +1985,21 @@ pub(crate) fn blend_kept(
             .map(|c| (c - o).dot(up).abs())
             .fold(0.0, f64::max)
             + whole.max_length();
+        // on the fill's side the prism ends past the fills of the rounds that roll on the
+        // support, not past the body: the pin sections only their sheets by the cut's walls,
+        // and a round on another face across the air the cut opens into keeps its fill
+        // (row PF5094: a hole through a window's floor under the floor corner's round, the
+        // ceiling corner above it rounded too). Heights are read in the support's frame
+        // ([`fill_heights`]), so the prism's end does not hang on how the part is turned.
+        let Heights { fill, sign } =
+            fill_heights(body, &at, &made, f, cx).map_err(|e| refuse(f.support)(e))?;
+        let span = if sign > 0.0 {
+            Span::new(Length::from_mm(-reach), Length::from_mm(fill))
+        } else {
+            Span::new(Length::from_mm(-fill), Length::from_mm(reach))
+        };
         let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
             .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
-        let span = Span::new(Length::from_mm(-reach), Length::from_mm(reach));
         let column = extrude(&region, frame, span, cx)
             .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
             .body;
@@ -1981,6 +2020,137 @@ pub(crate) fn blend_kept(
     }
     let report = reported(&at, work);
     Ok(Blended::new(Done::new(at, changes, report), made, fills))
+}
+
+/// How far the fills of the rounds rolling on a through cut's support reach along its normal
+/// (`fill`, from the support's plane), and which way that is (`sign`, `+1` along the frame's
+/// `z`): [`blend_kept`]'s prism ends there on the fill's side (row PF5094).
+struct Heights {
+    fill: f64,
+    sign: f64,
+}
+
+/// [`Heights`] of `f`'s through cut, read in its frame: the blended body `at` and the body
+/// `body` are moved into the frame (a rigid motion, kept exact) and the made faces and their
+/// edges boxed there ([`scx_bodyq::tight_box`], certified), so a part turned in space gets the
+/// same heights as unturned (a world box's corners, projected, reach up to its whole run
+/// further). A constant round's fill lies between its made face and the edge it replaced (the
+/// section's arc and the two tangents from the edge), so the hull of the two boxes holds it.
+/// The fill's side is the support's outside, read from the body (the region in front of the
+/// support's plane is not solid, the one behind it is): a round adding material there (a
+/// concave edge's) stands on that side, one removing it (a convex edge's, rolling on the same
+/// support) on the material's, and only the first holds fill the cut opens. The prism ends
+/// at the hull's furthest reach on the outside (row PF5094, t2's mixed floor and step: a
+/// round removing 18 beside one adding 16 must not turn the prism into the stock). Every
+/// other round's fill whose box meets the cut's footprint on that side must lie past that
+/// height, so one prism sections only the fills it is meant to; else
+/// [`KeepError::OtherRound`] (the pin sections only those rounds' sheets, which a prism
+/// cannot do there).
+///
+/// # Errors
+///
+/// [`KeepError::Unbounded`] where no round rolls on the support, a face or edge has no box,
+/// the move does not finish, the support's two sides are both solid or both not (no outside
+/// to read), or no round reaches past the support's plane on its outside; and
+/// [`KeepError::OtherRound`] as above.
+fn fill_heights(
+    body: &Brep,
+    at: &Brep,
+    made: &[MadeFace],
+    f: &Feature,
+    cx: &mut Cx<'_>,
+) -> Result<Heights, KeepError> {
+    let unbounded = |why: Option<BodyqError>| KeepError::Unbounded {
+        support: f.support,
+        why,
+    };
+    let Some(Through { frame, segs }) = &f.through else {
+        return Err(unbounded(None));
+    };
+    let into = frame
+        .to_affine()
+        .inverse()
+        .ok_or_else(|| unbounded(Some(BodyqError::Defect(BodyqDefect::Moved))))?;
+    let moved = |b: &Brep, cx: &mut Cx<'_>| -> Result<Brep, KeepError> {
+        let mut draft = b.edit();
+        draft
+            .transform(&into, cx.doc)
+            .map_err(|_| unbounded(Some(BodyqError::Defect(BodyqDefect::Moved))))?;
+        let (b, _) = draft
+            .finish(cx.doc)
+            .map_err(|_| unbounded(Some(BodyqError::Defect(BodyqDefect::Moved))))?;
+        Ok(b)
+    };
+    let (at_in, body_in) = (moved(at, cx)?, moved(body, cx)?);
+    // the hull of a round's made face and the edge it replaced, in the frame
+    let hull_of = |m: &MadeFace, cx: &mut Cx<'_>| -> Result<Extent3d, KeepError> {
+        let face = scx_bodyq::tight_box(&at_in, Entity::Face(m.face()), cx)
+            .map_err(|e| unbounded(Some(e)))?;
+        let edge = scx_bodyq::tight_box(&body_in, Entity::Edge(m.edge()), cx)
+            .map_err(|e| unbounded(Some(e)))?;
+        Ok(face.union(edge))
+    };
+    let rolls = |m: &MadeFace| {
+        body.edge(m.edge())
+            .is_some_and(|e| e.fins().any(|fin| fin.face == f.support))
+    };
+    let mut own: Option<Extent3d> = None;
+    for m in made.iter().filter(|m| rolls(m)) {
+        let b = hull_of(m, cx)?;
+        own = Some(own.map_or(b, |o| o.union(b)));
+    }
+    let own = own.ok_or_else(|| unbounded(None))?;
+    // the support's plane is the frame's z = 0, its normal the plane's own one way or the
+    // other; the outside is the side whose region is not solid
+    let support = body.face(f.support).ok_or_else(|| unbounded(None))?;
+    let Surface::Plane(plane) = support.surface() else {
+        return Err(unbounded(None));
+    };
+    let solid = |side: FaceSide| support.shell(side).region().is_solid();
+    let front_out = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => true,
+        (true, false) => false,
+        _ => return Err(unbounded(None)),
+    };
+    let along = Vec3::from(frame.z()).dot(Vec3::from(plane.frame().z()));
+    let sign = match (along > 0.0, front_out) {
+        (true, true) | (false, false) => 1.0,
+        _ => -1.0,
+    };
+    // the adding rounds' furthest reach on the outside: the boxes are certified, so this
+    // bounds their fill; a removing round's box reaches no further out than its growth
+    let fill = if sign > 0.0 {
+        own.max().z
+    } else {
+        -own.min().z
+    };
+    if !(fill.is_finite() && fill > 0.0) {
+        return Err(unbounded(None));
+    }
+    // every other round's fill over the footprint, on the fill's side, lies past the
+    // prism's end (the body's side runs through the body as before, row PF2614)
+    let mut foot = scx_num::extent2d::Hull2d::EMPTY;
+    for s in segs {
+        let b = s.bounds().ok_or_else(|| unbounded(None))?;
+        foot.add_extent(b);
+    }
+    let foot = foot.finish().ok_or_else(|| unbounded(None))?;
+    for m in made.iter().filter(|m| !rolls(m)) {
+        let b = hull_of(m, cx)?;
+        let over = b.min().x <= foot.x_max()
+            && b.max().x >= foot.x_min()
+            && b.min().y <= foot.y_max()
+            && b.max().y >= foot.y_min();
+        let (near, far) = if sign > 0.0 {
+            (b.min().z, b.max().z)
+        } else {
+            (-b.max().z, -b.min().z)
+        };
+        if over && far >= 0.0 && near <= fill {
+            return Err(KeepError::OtherRound { face: m.face() });
+        }
+    }
+    Ok(Heights { fill, sign })
 }
 
 /// The eight corners of a box.
@@ -2074,6 +2244,7 @@ impl scx_brep::Located for KeepError {
             Self::Boolean(c0) => c0.loci(),
             Self::OtherRound { face } => face.loci(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
+            Self::Unbounded { support, .. } => support.loci(),
         }
     }
 }
