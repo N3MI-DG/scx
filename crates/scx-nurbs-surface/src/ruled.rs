@@ -109,6 +109,7 @@ use std::sync::OnceLock;
 use scx_algo::krawczyk::{Invert, contraction, k_operator};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::interval::{Ivl, cmax, cmin};
+use scx_num::jet::norm;
 use scx_nurbs::{Approach, NurbsCurve, NurbsError};
 
 use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -1972,7 +1973,10 @@ fn triple_at(rails: &Rails, curve: &DoubleCurve, r: &[Ivl; 3]) -> Triple {
     let arcs = [a12, a13, a23];
     let [l1, l2, l3] = l;
     let point = add(j3.a[0], scale(l3, j3.d[0]));
-    let normal = |j: &Jet, l: Ivl| unit(cross(add(j.a[1], scale(l, j.d[1])), j.d[0]));
+    let normal = |j: &Jet, l: Ivl| {
+        let n = cross(add(j.a[1], scale(l, j.d[1])), j.d[0]);
+        div(n, norm(n))
+    };
     let normals = det(normal(&j1, l1), normal(&j2, l2), normal(&j3, l3));
     Triple::Point(TriplePoint {
         u: [u1, u2, u3],
@@ -2228,11 +2232,6 @@ fn dot(a: V3, b: V3) -> Ivl {
 
 fn det(a: V3, b: V3, c: V3) -> Ivl {
     dot(a, cross(b, c))
-}
-
-fn unit(a: V3) -> V3 {
-    let n = dot(a, a).sqrt();
-    div(a, n)
 }
 
 /// Columns to rows.
