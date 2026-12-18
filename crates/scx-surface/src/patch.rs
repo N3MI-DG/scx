@@ -555,6 +555,29 @@ struct Jet2 {
 const Z: Ivl = Ivl::new(0.0, 0.0);
 
 impl Jet2 {
+    fn has_zero_partials(&self) -> bool {
+        self.u == Z && self.v == Z && self.uu == Z && self.uv == Z && self.vv == Z
+    }
+
+    fn finite_first(&self) -> bool {
+        self.f.is_finite() && self.u.is_finite() && self.v.is_finite()
+    }
+
+    /// The full product rule, also used for unbounded inputs.
+    fn product(self, b: Self) -> Self {
+        let (a, c) = (self, b);
+        // Twice a product by a sum, not a second product: one rounding, not four.
+        let (uu, vv) = (a.u * c.u, a.v * c.v);
+        Self {
+            f: a.f * c.f,
+            u: a.u * c.f + a.f * c.u,
+            v: a.v * c.f + a.f * c.v,
+            uu: a.uu * c.f + (uu + uu) + a.f * c.uu,
+            uv: a.uv * c.f + a.u * c.v + a.v * c.u + a.f * c.uv,
+            vv: a.vv * c.f + (vv + vv) + a.f * c.vv,
+        }
+    }
+
     /// The variable `x` (`which` 0 for `u`, 1 for `v`) over its box.
     fn var(x: Ivl, which: usize) -> Self {
         let (du, dv) = if which == 0 {
@@ -621,16 +644,34 @@ impl Mul for Jet2 {
     type Output = Self;
     fn mul(self, b: Self) -> Self {
         let (a, c) = (self, b);
-        // Twice a product by a sum, not a second product: one rounding, not four.
-        let (uu, vv) = (a.u * c.u, a.v * c.v);
-        Self {
-            f: a.f * c.f,
-            u: a.u * c.f + a.f * c.u,
-            v: a.v * c.f + a.f * c.v,
-            uu: a.uu * c.f + (uu + uu) + a.f * c.uu,
-            uv: a.uv * c.f + a.u * c.v + a.v * c.u + a.f * c.uv,
-            vv: a.vv * c.f + (vv + vv) + a.f * c.vv,
+        // Multiplication by a lifted coefficient. Each finite interval
+        // times zero widens either sign of zero to the same bounds.
+        // Keep the addition order, which depends on the side of the lift.
+        if c.has_zero_partials() && a.finite_first() {
+            let z = Ivl::checked(0.0, 0.0);
+            let twice = z + z;
+            return Self {
+                f: a.f * c.f,
+                u: a.u * c.f + z,
+                v: a.v * c.f + z,
+                uu: a.uu * c.f + twice + z,
+                uv: a.uv * c.f + z + z + z,
+                vv: a.vv * c.f + twice + z,
+            };
         }
+        if a.has_zero_partials() && c.finite_first() {
+            let z = Ivl::checked(0.0, 0.0);
+            let twice = z + z;
+            return Self {
+                f: a.f * c.f,
+                u: z + a.f * c.u,
+                v: z + a.f * c.v,
+                uu: z + twice + a.f * c.uu,
+                uv: twice + z + a.f * c.uv,
+                vv: z + twice + a.f * c.vv,
+            };
+        }
+        a.product(c)
     }
 }
 
@@ -646,6 +687,11 @@ impl Div for Jet2 {
 }
 
 impl Ring for Jet2 {
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        let r = d.recip();
+        (self * r, other * r)
+    }
+
     fn lift(d: f64) -> Self {
         Self {
             f: Ivl::from(d),
@@ -743,6 +789,39 @@ mod tests {
     use crate::{Sphere, Torus};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+
+    #[test]
+    fn lifted_products_and_paired_quotients_keep_every_endpoint() {
+        fn bits(a: Jet2) -> [[u64; 2]; 6] {
+            [a.f, a.u, a.v, a.uu, a.uv, a.vv].map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+        }
+        let x = Ivl::new(-0.2, 0.3);
+        let y = Ivl::new(0.7, 1.1);
+        let a = Jet2::var(x, 0) * Jet2::var(y, 1);
+        let b = Jet2 { f: y, ..a };
+        for d in [a, b, Jet2::lift(1.0), Jet2::lift(0.0)] {
+            let (s, t) = a.div_pair(b, d);
+            assert_eq!(bits(s), bits(a / d));
+            assert_eq!(bits(t), bits(b / d));
+        }
+        for f in [x, Z, Ivl::from(-0.0), Ivl::from(1e-300), Ivl::whole()] {
+            for u in [y, Z, Ivl::whole()] {
+                let j = Jet2 {
+                    f,
+                    u,
+                    v: x,
+                    uu: y,
+                    uv: f,
+                    vv: u,
+                };
+                for k in [0.0, -0.0, 0.3, -1.0, f64::MAX] {
+                    let c = Jet2::lift(k);
+                    assert_eq!(bits(c * j), bits(c.product(j)));
+                    assert_eq!(bits(j * c), bits(j.product(c)));
+                }
+            }
+        }
+    }
 
     fn frame() -> Frame {
         Frame::new(
