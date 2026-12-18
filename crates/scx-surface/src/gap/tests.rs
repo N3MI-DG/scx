@@ -4679,6 +4679,144 @@ fn a_pcurve_a_rounding_past_a_path_sweeps_box_is_bounded_by_its_definition() {
     }
 }
 
+/// A circle of radius 0.75 carried along a line and then half a turn of a helix (rise 0.4,
+/// radius 3): the path has a joint inside, so the sweep is read through its net, and the
+/// circle's `v` is read on its quarter arcs (`TURN`, breaks at quarters of `1`).
+fn ring_along_a_coil() -> Arc<Procedural> {
+    use crate::frames::{Path, Piece, Stop as At, frames};
+    use crate::{PathMotion, Procedural, Sweep};
+    use scx_num::vector3d::UnitVec3;
+    let res = Resolution::new(mm(2e-2)).unwrap();
+    let (a, b) = (3.0, 0.4);
+    let start = Point3::new(a, 0.0, 0.0);
+    let t = Vec3::new(0.0, a, b) / fmath::hypot(a, b);
+    let pieces = [
+        Piece::Line {
+            from: start - t * 5.0,
+            to: start,
+        },
+        Piece::Helix {
+            centre: Point3::ORIGIN,
+            axis: UnitVec3::Z,
+            start,
+            angle: PI,
+            rise: b,
+        },
+    ];
+    let path = Path::new(&pieces, res).unwrap();
+    let s0 = frames(&path, &[At::At(0.0)]).unwrap()[0];
+    let f = Frame::new(s0.at, s0.tangent.as_vec(), Vec3::X).unwrap();
+    let ring = Curve::Circle(Circle::new(f, mm(0.75), Sense::Forward).unwrap());
+    let m = PathMotion::new(path, 0.0, 1.0, res).unwrap();
+    Arc::new(Procedural::new(Sweep::new(&ring, over(0.0, TAU), m).unwrap()).unwrap())
+}
+
+/// Row PF5625 (t2 1218zzA9): a pcurve past a path sweep's net box on a conic profile, its
+/// `v` crossing a quarter break of the circle (`0.18..0.30` across `0.25`) at `u` a little
+/// past the path's end, is bounded from the definition read on each quarter it crosses: the
+/// enclosure is cut at the break and each part read on its own arc's formula (one formula
+/// carried across the break is not the circle there, `PF1147`). The edge is the section
+/// itself, a polyline through 65 of its points, so the gap is the polyline's sagitta and
+/// spacing (under `1e-4` here); the bracket is decided within `1e-3` and holds the distance
+/// at every sample.
+#[test]
+fn a_pcurve_past_a_path_sweeps_box_across_a_quarter_break_is_read_on_each_arc() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let p = ring_along_a_coil();
+    assert!(!p.gap_by_definition() && p.one_piece_sweep_arcs().is_none());
+    let arcs = p.near_arcs()[1].expect("a circle's v is read on its quarters");
+    let (v0, v1) = (0.18, 0.30);
+    assert_eq!(arcs.breaks(v0, v1), Some(vec![0.25]));
+    let end = p.net().domain().max().x;
+    let s = Surface::Procedural(Arc::clone(&p));
+    let allowance = 1e-3;
+    let n = 64_u32;
+    for u1 in [end + 4e-14, end + 1e-9] {
+        let points: Vec<[f64; 3]> = (0..=n)
+            .map(|i| {
+                let q = p.point(Point2::new(
+                    u1,
+                    v0 + (v1 - v0) * f64::from(i) / f64::from(n),
+                ));
+                [q.x, q.y, q.z]
+            })
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(|i| f64::from(i) / f64::from(n)));
+        knots.push(1.0);
+        let c = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap(),
+        ));
+        let pc = Curve2::Line(Line2::through(Point2::new(u1, v0), Point2::new(u1, v1)).unwrap());
+        let mut budget = Budget::new(1_000_000);
+        let b = pcurve_edge_gap(
+            &s,
+            &pc,
+            &c,
+            &over(0.0, 1.0),
+            Aim::Decide {
+                allowance,
+                width: NEAR * allowance * 0.25,
+            },
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{u1}: {e:?}"));
+        assert_eq!(b.exceeds(allowance), Some(false), "{u1}: {b:?}");
+        for i in 0..=256 {
+            let t = f64::from(i) / 256.0;
+            let d = p
+                .point(Point2::new(u1, v0 + (v1 - v0) * t))
+                .distance(c.point(t));
+            assert!(d <= b.upper, "{u1} at {t}: {d} past {b:?}");
+        }
+    }
+}
+
+/// Row PF5625 (t2 1218zzA9): the definition's enclosure past the box over a uv box whose `v`
+/// straddles a quarter break by a few roundings (a point's enclosure on the break), and over
+/// one across it, holds the surface on both sides of the break: each part is read on its own
+/// quarter's formula. Past more breaks than a box is cut at, there is no enclosure.
+#[test]
+fn a_sweeps_definition_past_its_box_holds_both_quarters_of_a_break() {
+    use scx_num::interval::Ivl;
+    use scx_num::vector2d::Point2;
+    let p = ring_along_a_coil();
+    let u1 = p.net().domain().max().x + 1e-9;
+    let u = Ivl::from(u1);
+    let b = 0.25;
+    let ulps = 4.0 * f64::EPSILON * b;
+    for (lo, hi) in [(b - ulps, b + ulps), (0.18, 0.30)] {
+        let e = nurbs::definition_over(&p, Point2::new(u, Ivl::new(lo, hi)))
+            .unwrap_or_else(|| panic!("[{lo}, {hi}]: no enclosure"));
+        for i in 0..=64 {
+            let v = lo + (hi - lo) * f64::from(i) / 64.0;
+            let q = p.point(Point2::new(u1, v));
+            for (k, x) in [q.x, q.y, q.z].into_iter().enumerate() {
+                assert!(
+                    e[k].lo <= x && x <= e[k].hi,
+                    "[{lo}, {hi}] at {v}: {k} {x} not in {:?}",
+                    e[k]
+                );
+            }
+        }
+        // Tight: each coordinate's spread is the section's over the box, plus rounding.
+        let chord = p
+            .point(Point2::new(u1, lo))
+            .distance(p.point(Point2::new(u1, hi)));
+        for c in e {
+            assert!(
+                c.hi - c.lo <= 2.0 * chord + 1e-12,
+                "[{lo}, {hi}]: {c:?} vs {chord}"
+            );
+        }
+    }
+    // A box over a whole turn and more meets more breaks than it is cut at.
+    assert!(nurbs::definition_over(&p, Point2::new(u, Ivl::new(0.1, 1.6))).is_none());
+}
+
 /// Row PF5215: a traced curve of many simple knots beside the edge it follows, its gap a
 /// small share of the allowance, is decided from pieces across its C1 knots (the second
 /// hodograph's hull), not from four nearest points in every span first: a cubic on 20000

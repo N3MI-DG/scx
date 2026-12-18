@@ -612,21 +612,47 @@ impl PcurveOnNurbs<'_> {
     }
 
     /// `|S(p) - C(t)|` enclosed from the definition over the uv enclosure `p` of the pcurve
-    /// over `t` ([`PcurveOnNurbs::past`]): the direct enclosure, which narrows with the piece
-    /// only linearly, so it is read only where `p` leaves the net's box. Not finite (the
-    /// whole line) where there is no such definition or it is not finite there.
+    /// over `t` ([`PcurveOnNurbs::past`], [`definition_over`]): the direct enclosure, which
+    /// narrows with the piece only linearly, so it is read only where `p` leaves the net's
+    /// box. Not finite (the whole line) where there is no such definition or no finite
+    /// enclosure there.
     fn past_box(&self, p: Point2<Ivl>, t: Ivl) -> Ivl {
-        let Some(def) = self.past else {
+        let Some(s) = self.past.and_then(|def| definition_over(def, p)) else {
             return Ivl::whole();
         };
-        let s = def.eval(p.x, p.y, Point2::new(p.x.mid(), p.y.mid()));
-        let d = norm(sub3(ivl3(s), ivl3(self.curve.point_over(t))));
+        let d = norm(sub3(s, ivl3(self.curve.point_over(t))));
         if d.lo.is_finite() && d.hi.is_finite() {
             d
         } else {
             Ivl::whole()
         }
     }
+}
+
+/// `S` over the uv box `p` enclosed from `def`'s definition ([`crate::Procedural::eval`]):
+/// the box cut at the arcs whose formula the definition picks by its `near`
+/// ([`crate::Procedural::near_arcs`], a conic profile's quarters), each part read on its own
+/// arc and the parts hulled, as the formula route reads a point (row PF1147). `None` where a
+/// direction crosses more breaks than [`super::on_arcs`] cuts at or a part's enclosure is not
+/// finite (row PF5625).
+pub(super) fn definition_over(def: &crate::Procedural, p: Point2<Ivl>) -> Option<[Ivl; 3]> {
+    let [ua, va] = def.near_arcs();
+    let us = super::on_arcs(ua, p.x)?;
+    let vs = super::on_arcs(va, p.y)?;
+    let mut hull: Option<[Ivl; 3]> = None;
+    for &u in &us {
+        for &v in &vs {
+            let part = ivl3(def.eval(u, v, Point2::new(u.mid(), v.mid())));
+            if !part.iter().all(|c| c.is_finite()) {
+                return None;
+            }
+            hull = Some(match hull {
+                None => part,
+                Some(h) => [h[0].hull(part[0]), h[1].hull(part[1]), h[2].hull(part[2])],
+            });
+        }
+    }
+    hull
 }
 
 impl PcurveOnNurbs<'_> {
