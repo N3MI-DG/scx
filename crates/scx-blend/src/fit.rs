@@ -441,7 +441,7 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
     };
     // a direction along which the distance decreases refuses a foot and a moved candidate
     // alike
-    if !(side(end_u, fu) && side(end_v, fv)) || !least_along_free(&jet, gap, level) {
+    if !(side(end_u, fu) && side(end_v, fv) && least_along_free(&jet, gap, level)) {
         return Verdict::Refused;
     }
     if uv == guess {
