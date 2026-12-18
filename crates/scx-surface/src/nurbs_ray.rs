@@ -117,26 +117,41 @@ pub(crate) fn ray_hits_sampled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
-    let Some(within) = se.intersect(n.domain()) else {
-        return Ok(Vec::new());
-    };
     let Ok(line) = Line::new(o, d) else {
         return Ok(Vec::new());
     };
-    let ray = Ray {
-        surface: n,
-        line: Curve::Line(line),
-        o,
-        d,
-        len,
-        tol,
-        within,
-        stop,
-    };
+    // A face across a closed net's seam has a box from below the domain's start to above it:
+    // its points past an end are the net's near the other (PF3595, as the certified search
+    // reads them). Each part of the box taken by whole periods into the domain is walked, and
+    // each hit's parameters moved back into `se`; a crossing at the seam found from both
+    // parts is one (the run below).
+    // perf: one walk per part, only for a box across a closed net's seam.
+    let parts = crate::nurbs_hits::seam_parts(n, se);
     let tree = n.patch_tree();
     let mut hits: Vec<Hit> = Vec::new();
-    if !tree.nodes().is_empty() {
-        ray.walk(tree, &mut hits, budget)?;
+    for part in parts.as_deref().unwrap_or(core::slice::from_ref(se)) {
+        let Some(within) = part.intersect(n.domain()) else {
+            continue;
+        };
+        let ray = Ray {
+            surface: n,
+            line: Curve::Line(line.clone()),
+            o,
+            d,
+            len,
+            tol,
+            within,
+            stop,
+        };
+        let from = hits.len();
+        if !tree.nodes().is_empty() {
+            ray.walk(tree, &mut hits, budget)?;
+        }
+        if parts.is_some() {
+            for h in hits.iter_mut().skip(from) {
+                h.1 = crate::nurbs_hits::seam_home(n, se, h.1);
+            }
+        }
     }
     hits.sort_by(|a, b| {
         a.0.total_cmp(&b.0)
@@ -648,5 +663,91 @@ mod tests {
         for (a, b) in w.iter().zip(&g) {
             assert!((a - b).abs() < 1e-6, "{a} {b}");
         }
+    }
+
+    /// Row PF5467 (a SolidCraft user's blade, the twist-0 control): an elliptic cylinder held
+    /// as one closed net of four rational quadratic quarters (semi-axes 5 along x and 10 along
+    /// y, 10 high, `u` repeating every 4 from the seam at the major tip (0, 10)), and a face of
+    /// it across the seam, its box `u` in `[-0.74, 0.74]`. A ray from inside the blade leaves
+    /// through the wall once, just before the seam (`u` near -0.2, the net's 3.8). The ray fire
+    /// reads the face's box past the domain's start as the net's end (PF3595), as the
+    /// certified search does; before, it clipped the box to `[0, 0.74]`, found nothing, read
+    /// the round's band middle outside the part and refused an r1 round as too large.
+    #[test]
+    fn a_ray_leaves_an_elliptic_wall_near_its_seam() {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let u = KnotVector::new(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        )
+        .unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ring = [
+            ([0.0, 10.0], 1.0),
+            ([-5.0, 10.0], h),
+            ([-5.0, 0.0], 1.0),
+            ([-5.0, -10.0], h),
+            ([0.0, -10.0], 1.0),
+            ([5.0, -10.0], h),
+            ([5.0, 0.0], 1.0),
+            ([5.0, 10.0], h),
+            ([0.0, 10.0], 1.0),
+        ];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for ([x, y], w) in ring {
+            for z in [0.0, 10.0] {
+                points.push([x, y, z]);
+                weights.push(w);
+            }
+        }
+        let w = Some(Net::new(9, 2, weights).unwrap());
+        let n = NurbsSurface::new(u, v, Net::new(9, 2, points).unwrap(), w).unwrap();
+        let se = Extent2d::from_bounds(-0.74, 0.0, 0.74, 1.0).unwrap();
+        let s = Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()));
+        let o = Point3::new(3.448_954_170_530_929, 5.754_747_778_401_256, 0.156_25);
+        let d = Vec3::new(
+            -0.196_509_246_426_42,
+            0.447_889_599_890_425_3,
+            0.872_226_474_247_895_9,
+        );
+        let line = Curve::Line(Line::new(o, d).unwrap());
+        let ce = Extent1d::new(0.0, 30.0).unwrap();
+        let res = Resolution::DEFAULT;
+        let want = intersect_curve(
+            &line,
+            &ce,
+            &s,
+            &se,
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let got = sampled(&line, &ce, &s, &se, &mut Budget::unlimited());
+        let t = |h: &[CurveSurfaceHit]| -> Vec<f64> {
+            h.iter()
+                .filter_map(|h| match h {
+                    CurveSurfaceHit::Point { t, .. } => Some(*t),
+                    CurveSurfaceHit::Overlap { .. } => None,
+                })
+                .collect()
+        };
+        let (w, g) = (t(&want), t(&got));
+        assert_eq!(w.len(), 1, "{want:?}");
+        assert_eq!(g.len(), 1, "{got:?}");
+        assert!((w[0] - g[0]).abs() < 1e-6, "{w:?} {g:?}");
+        // the crossing in closed form: x^2 / 25 + y^2 / 100 = 1 along the ray
+        let (a, b, c) = (
+            d.x * d.x / 25.0 + d.y * d.y / 100.0,
+            2.0 * (o.x * d.x / 25.0 + o.y * d.y / 100.0),
+            o.x * o.x / 25.0 + o.y * o.y / 100.0 - 1.0,
+        );
+        let exact = (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+        assert!((g[0] - exact).abs() < 1e-6, "{g:?} {exact}");
+        // its parameter is the face's, below the seam
+        let CurveSurfaceHit::Point { uv, .. } = got[0] else {
+            panic!("{got:?}")
+        };
+        assert!(uv.x < 0.0 && uv.x > -0.74, "{uv:?}");
     }
 }

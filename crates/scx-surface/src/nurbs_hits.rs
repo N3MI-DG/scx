@@ -428,17 +428,7 @@ fn intersect_core(
     let Some(parts) = seam_parts(n, se) else {
         return intersect_in(c, ce, s, n, se, tol, fine, ranged, budget, stop);
     };
-    let periods = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
-    let back = |uv: Point2| {
-        let home = |x: f64, lo: f64, hi: f64, period: Option<f64>| match period {
-            Some(p) if p > 0.0 => x + p * ((0.5 * (lo + hi) - x) / p).round(),
-            _ => x,
-        };
-        Point2::new(
-            home(uv.x, se.min().x, se.max().x, periods[0]),
-            home(uv.y, se.min().y, se.max().y, periods[1]),
-        )
-    };
+    let back = |uv: Point2| seam_home(n, se, uv);
     let mut found: Vec<(usize, CurveSurfaceHit)> = Vec::new();
     let mut any_ranged = false;
     for (k, part) in parts.iter().enumerate() {
@@ -502,12 +492,27 @@ fn intersect_core(
     Ok((out, any_ranged))
 }
 
+/// `uv`, a parameter of one of [`seam_parts`]' parts of `se`, moved back into `se` by whole
+/// periods of `n` in each direction it repeats in (PF3595): the one parameter of that point
+/// nearest `se`'s middle.
+pub(crate) fn seam_home(n: &NurbsSurface<3>, se: &Extent2d, uv: Point2) -> Point2 {
+    let periods = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
+    let home = |x: f64, lo: f64, hi: f64, period: Option<f64>| match period {
+        Some(p) if p > 0.0 => x + p * ((0.5 * (lo + hi) - x) / p).round(),
+        _ => x,
+    };
+    Point2::new(
+        home(uv.x, se.min().x, se.max().x, periods[0]),
+        home(uv.y, se.min().y, se.max().y, periods[1]),
+    )
+}
+
 /// The parts of `se` taken by whole periods into `n`'s domain in each direction `n` repeats
 /// in, where `se` runs past the domain there; `None` where no direction needs it. An end past
 /// the cut by only a rounding is at the cut
 /// ([`up_to_cut`](scx_num::domain::ParamDomain::up_to_cut)): a box read off a whole closed net
 /// ends there, and a sliver part past it would read the net's other end again.
-fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d) -> Option<Vec<Extent2d>> {
+pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d) -> Option<Vec<Extent2d>> {
     let part = |axis: ParamAxis, lo: f64, hi: f64| {
         let d = n.param_domain(axis);
         let (lo, hi) = d.up_to_cut(lo, hi);
