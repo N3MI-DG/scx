@@ -3045,7 +3045,8 @@ fn blend_uncut(
             // PinRetry, PF5313)
             // perf: PF5313: on a corner refusal, the naming's tangent reads at its vertex; on
             // such a refusal only, a read of the picked edges' flat faces'
-            // concave edges and their walls; where a wall loop is planned, two prisms and three
+            // concave edges and their walls (PF5420: also on a roll refused at a crowded
+            // vertex); where a wall loop is planned, two prisms and three
             // Booleans per loop, the blend on the part without the walls and the joins back
             // scx refuses at a corner where the pin names the face closing to a point there:
             // named first (the naming the refusal gets on its way out, row NG8)
@@ -3100,13 +3101,19 @@ fn blend_uncut(
 /// keep its reason, so every `TooLarge` is taken, and the route's plan (a wall loop standing on
 /// a flat face beside an asked edge, within the blend's reach) decides, as the rail running
 /// into that wall's material does in the pin; [`InsertError::IntoMaterial`] where no fit
-/// names a size.
+/// names a size. Also scx's roll refused at a vertex of more than three edges
+/// ([`RollWhy::Crowded`]): a wall's foot meeting the picked edge where the face closes to a
+/// point (a wedge against its wall, row PF5420), where the plan decides as for the others.
 const fn into_wall_refusal(e: &InsertError) -> bool {
     matches!(
         e,
         InsertError::TooLarge { .. }
             | InsertError::IntoMaterial { .. }
             | InsertError::FaceClosesToPoint { .. }
+            | InsertError::Unrolled {
+                why: RollWhy::Crowded { .. },
+                ..
+            }
     )
 }
 
