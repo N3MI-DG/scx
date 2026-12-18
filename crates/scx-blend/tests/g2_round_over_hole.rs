@@ -31,9 +31,11 @@ use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath::{atan2, cos, hypot, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
 
 const G2: Section = Section::Smooth {
@@ -207,5 +209,222 @@ fn a_g2_rounds_hole_rim_chamfers_as_the_circular_rounds() {
             done.report.warnings
         );
         clean(&done.body);
+    }
+}
+
+/// The G2 round's section as `z(x)` with `dz/dx`, read from the round's net (a translation
+/// along `y`): the iso curve across it, solved for `x` by bisection on its parameter.
+struct Profile(scx_nurbs::NurbsCurve<3>);
+
+impl Profile {
+    fn of(body: &Brep) -> Self {
+        use scx_nurbs_surface::ParamAxis;
+        let s = body
+            .faces()
+            .find_map(|f| match f.surface() {
+                scx_surface::Surface::Nurbs(s) => Some(s.as_ref().clone()),
+                scx_surface::Surface::Procedural(p) => Some(p.net().clone()),
+                _ => None,
+            })
+            .unwrap();
+        let dom = s.domain();
+        let (um, vm) = (
+            0.5 * (dom.x_min() + dom.x_max()),
+            0.5 * (dom.y_min() + dom.y_max()),
+        );
+        let at = |u, v| s.point([u, v], [Approach::Above; 2]).unwrap();
+        // the axis along y is the one whose ends differ in y
+        let along_u = (at(dom.x_min(), vm)[1] - at(dom.x_max(), vm)[1]).abs() > 1.0;
+        Self(if along_u {
+            s.iso(ParamAxis::U, um).unwrap()
+        } else {
+            s.iso(ParamAxis::V, vm).unwrap()
+        })
+    }
+
+    fn at(&self, x: f64) -> (f64, f64) {
+        let d = self.0.domain();
+        let xs = |t: f64| self.0.point(t, Approach::Above).unwrap()[0];
+        let (mut lo, mut hi) = (d.min(), d.max());
+        let up = xs(hi) > xs(lo);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if (xs(mid) < x) == up {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (p, [d1]) = self.0.jet::<1>(0.5 * (lo + hi), Approach::Above).unwrap();
+        (p[2], d1[2] / d1[0])
+    }
+
+    /// The rim angle (degrees about the hole's axis) of the station whose normal plane holds
+    /// `q`: the root of `(q - C(p)) . C'(p)` near `q`'s own angle, by bisection.
+    fn station(&self, q: [f64; 3]) -> f64 {
+        let phi = |p: f64| {
+            let (s, c) = (sin(p), cos(p));
+            let (z, dz) = self.at(10.0 + 5.0 * c);
+            let cp = [10.0 + 5.0 * c, 25.0 + 5.0 * s, z];
+            let t = [-5.0 * s, 5.0 * c, -5.0 * s * dz];
+            (0..3).map(|i| (q[i] - cp[i]) * t[i]).sum::<f64>()
+        };
+        let p0 = atan2(q[1] - 25.0, q[0] - 10.0);
+        let (mut lo, mut hi) = (p0 - 0.5, p0 + 0.5);
+        let neg = phi(lo) < 0.0;
+        assert!(neg != (phi(hi) < 0.0), "no station about {q:?}");
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if (phi(mid) < 0.0) == neg {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (0.5 * (lo + hi)).to_degrees()
+    }
+}
+
+/// The equal chamfer `d` of the rim after the G2 round, its chord nets (degree 1 in `v`).
+fn chamfer_nets(body: &Brep, d: f64) -> Vec<scx_nurbs_surface::NurbsSurface<3>> {
+    use scx_nurbs_surface::ParamAxis;
+    let rim = edges(body, on_hole);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_with(
+        body,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        }],
+        &BlendOptions::default(),
+        &mut cx,
+    )
+    .unwrap()
+    .done;
+    done.body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            scx_surface::Surface::Nurbs(s) => Some(s.as_ref().clone()),
+            scx_surface::Surface::Procedural(p) => Some(p.net().clone()),
+            _ => None,
+        })
+        .filter(|s| s.degree(ParamAxis::V) == 1)
+        .collect()
+}
+
+/// The chamfer's sheet folds past d 7.5 (row PF5490): its double curve, certified by
+/// `scx_nurbs_surface::ruled::double_curve` on the D59 chord net (exactly ruled: degree 1 in
+/// `v`, every weight 1), matches t2's seeds (review 1218w, from the supplied profile tables,
+/// quoted to 1e-2 degrees and 1e-5 in the fraction): at d 8 the pinches (106.91°, 0.99952) and
+/// (114.59°, 0.99108) and the triple point (104.76656°, 109.97083°, 119.07919°), fractions
+/// (0.997746, 0.997690, 0.997498); at d 8.6 the triple point (101.30421°, 112.40507°,
+/// 121.20250°). Angles are the rim's about the hole's axis, fractions from the top foot (0)
+/// to the wall foot (1). The body is symmetric across the plane `y = 25`, so each pinch and
+/// triple point also comes at the opposite angle.
+#[test]
+fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
+    use scx_nurbs_surface::ParamAxis;
+    use scx_nurbs_surface::ruled::{Event, double_curve};
+    let body = rounded(G2, Proofs::Prove);
+    let profile = Profile::of(&body);
+    let seeds = [
+        (
+            8.0,
+            vec![(106.91, 0.99952), (114.59, 0.99108)],
+            (
+                [104.76656, 109.97083, 119.07919],
+                Some([0.997746, 0.997690, 0.997498]),
+            ),
+        ),
+        (8.6, vec![], ([101.30421, 112.40507, 121.20250], None)),
+    ];
+    for (d, pinch_seeds, triple_seed) in seeds {
+        let mut pinches = Vec::new();
+        let mut triples = Vec::new();
+        let nets = chamfer_nets(&body, d);
+        for s in nets {
+            assert!(
+                s.weights()
+                    .is_none_or(|w| w.points().iter().all(|&x| x == 1.0))
+            );
+            let dc = double_curve(&s, &mut Budget::new(20_000_000), &Stop::new()).unwrap();
+            assert!(dc.is_complete(), "{d}: {:?}", dc.unresolved);
+            let dom = s.domain();
+            let (v0, v1) = (dom.y_min(), dom.y_max());
+            let (r0, r1) = (
+                s.iso(ParamAxis::V, v0).unwrap(),
+                s.iso(ParamAxis::V, v1).unwrap(),
+            );
+            let um = 0.5 * (dom.x_min() + dom.x_max());
+            let q = r0.point(um, Approach::Above).unwrap();
+            let wall_first = (hypot(q[0] - 10.0, q[1] - 25.0) - 5.0).abs() < 1e-6;
+            let top = if wall_first { &r1 } else { &r0 };
+            let angle = |u: f64| profile.station(top.point(u, Approach::Above).unwrap());
+            let frac = |l: f64| if wall_first { 1.0 - l } else { l };
+            println!(
+                "d {d}: {} arcs, {} events, {} triples",
+                dc.arcs.len(),
+                dc.events.len(),
+                dc.triples.len()
+            );
+            for e in &dc.events {
+                match e {
+                    Event::Pinch { u, l, .. } => {
+                        println!("  pinch {:.5} l {:.6}", angle(u.mid()), frac(l.mid()));
+                        pinches.push((angle(u.mid()), frac(l.mid())));
+                    }
+                    Event::RailMeets { at, meets } => println!(
+                        "  rail meets {:.5} {:.5} {:?}",
+                        angle(at.u.mid()),
+                        angle(at.w.mid()),
+                        meets.iter().map(|m| m.bound).collect::<Vec<_>>()
+                    ),
+                    Event::StationEnd { at } => {
+                        println!(
+                            "  station end {:.5} {:.5}",
+                            angle(at.u.mid()),
+                            angle(at.w.mid())
+                        );
+                    }
+                }
+            }
+            for t in &dc.triples {
+                let mut a: Vec<(f64, f64)> =
+                    t.u.iter()
+                        .zip(&t.l)
+                        .map(|(u, l)| (angle(u.mid()), frac(l.mid())))
+                        .collect();
+                a.sort_by(|x, y| x.0.total_cmp(&y.0));
+                println!("  triple {a:?} normals {:?}", t.normals);
+                triples.push(a);
+            }
+        }
+        // the body is symmetric about the plane through the hole's axis across the round,
+        // so every event comes twice, at angles of opposite sign
+        for (p, l) in pinch_seeds {
+            for side in [-1.0, 1.0] {
+                assert!(
+                    pinches
+                        .iter()
+                        .any(|(q, m)| (q - side * p).abs() < 0.05 && (m - l).abs() < 1e-3),
+                    "{d}: pinch ({}, {l}) not in {pinches:?}",
+                    side * p
+                );
+            }
+        }
+        assert_eq!(triples.len(), 2, "{d}: {triples:?}");
+        for t in &triples {
+            let mut t: Vec<(f64, f64)> = t.iter().map(|(a, l)| (a.abs(), *l)).collect();
+            t.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (q, p) in t.iter().zip(triple_seed.0) {
+                assert!((q.0 - p).abs() < 0.05, "{d}: {t:?} vs {triple_seed:?}");
+            }
+            for (q, l) in t.iter().zip(triple_seed.1.into_iter().flatten()) {
+                assert!((q.1 - l).abs() < 1e-5, "{d}: {t:?} vs {triple_seed:?}");
+            }
+        }
     }
 }
