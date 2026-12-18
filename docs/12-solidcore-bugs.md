@@ -4591,3 +4591,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (before PF5377): built the chamfer through the wall's foot, taking the whole ring (169.646003, Pappus) and leaving the wall's foot hanging over the chamfer (step 12 faces, pocket and boss 15); refused the round of 3 at the step and the pocket (fits 0.99). Now every case builds Full clean at the truth to 1e-7.
 - Row: none for the pin's refusal (scx right); scx's own wrong body was PF5377.
 - Evidence: scx-blend `tests/rim_blend_by_a_wall.rs`; the closed form above.
+
+### `pin-normalize-jacobian`
+
+**solidcore's surface-surface normalize equations (`SsNormalizeEnfo::evaluate`, `surface/surface/p4.rs`, the undirected case) put `S_Bv`'s unit dotted with `S_Bv` where the derivative of the fourth equation along `u_B` needs `S_Bu`: a wrong Jacobian entry, so Newton converges more slowly or not at all from farther guesses (the solution itself is unchanged).**
+
+- Input: any call of `Surface::local_surface_solve` with `SolverOperation::Normalize` (e.g. `compute_point_values` step 7 beside a near-tangent crossing).
+- Truth: `d/du_B (gap . unit(S_Bv)) = gap . d unit(S_Bv)/du_B + unit(S_Bv) . S_Bu`.
+- solidcore: `jac(3, 2) = s2v_unit_u . gap + s2v_unit . s2v`.
+- scx: `scx_ssi::two_point::normalize` (PF5402) uses the derivative above.
+- Row: none (scx right). Evidence: the derivation above; the pin source line (p4.rs, the `else` branch's `jac.set_at(3, 2, ...)`).
