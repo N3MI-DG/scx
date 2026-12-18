@@ -88,6 +88,26 @@ fn holds(i: Ivl, lo: f64, hi: f64) -> bool {
     i.lo <= lo && hi <= i.hi
 }
 
+/// The centre on a flat span is (t, R, R). The interval must agree
+/// with an independent evaluation on the root box, on both sides of the knot.
+#[test]
+fn the_centre_over_a_span_uses_the_proved_root() {
+    let b = blend(0.0);
+    for t in [0.25, 0.75] {
+        let ts = Ivl::new(t - 0.01, t + 0.01);
+        let x = [t, (R + 1.0) / 3.0, t, -R];
+        let radius = [0.02; 4];
+        let (centre, region) = super::centre_over(&b, ts, x, radius).unwrap();
+        let ov = super::over_box(&b, ts, x, radius).unwrap();
+        let value = super::system_over(&b, ts, Approach::Above, x).unwrap();
+        let v = value(ov.root).unwrap().unwrap();
+        assert_eq!(region, ov.region);
+        assert_eq!(centre, v.centres[0]);
+        assert!(holds(centre.x, ts.lo, ts.hi));
+        assert!(holds(centre.y, R, R) && holds(centre.z, R, R));
+    }
+}
+
 #[test]
 fn a_smooth_knot_line_is_crossed_where_the_foot_meets_it() {
     let b = blend(0.0);

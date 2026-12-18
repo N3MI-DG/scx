@@ -1221,11 +1221,8 @@ pub(super) fn centre_over(
     x: [f64; 4],
     radius: [f64; 4],
 ) -> Option<(Vec3<Ivl>, [Ivl; 4])> {
-    let ov = over_box(blend, ts, x, radius)?;
-    let value = system_over(blend, ts, Approach::Above, x)?;
-    let v = value(ov.root).ok()??;
-    let [c, _] = v.centres;
-    Some((c, ov.region))
+    let (ov, centre) = box_and_centre(blend, ts, x, radius).ok()?;
+    Some((centre, ov.region))
 }
 
 /// [`over_box`], naming why it failed as [`over_met`] does.
@@ -1235,6 +1232,18 @@ pub(super) fn over_box_met(
     x: [f64; 4],
     radius: [f64; 4],
 ) -> Result<Over, Miss> {
+    box_and_centre(blend, ts, x, radius).map(|(ov, _)| ov)
+}
+
+/// The final system evaluation at the enclosed root gives both the
+/// Jacobian and the first support's offset point. Keep the point for
+/// [`centre_over`] so it need not build and evaluate the same system again.
+fn box_and_centre(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    radius: [f64; 4],
+) -> Result<(Over, Vec3<Ivl>), Miss> {
     let value = system_over(blend, ts, Approach::Above, x).ok_or(Miss::NoBox)?;
     let at_x = value(x.map(Ivl::from))?.ok_or(Miss::NoBox)?;
     let c_inv = point_columns(Some(&at_x))
@@ -1262,12 +1271,14 @@ pub(super) fn over_box_met(
                 (Some(a), Some(b)) => Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi)),
                 _ => Ivl::whole(),
             });
-            let columns = value(root)?.ok_or(Miss::NoBox)?.columns;
-            return Ok(Over {
+            let v = value(root)?.ok_or(Miss::NoBox)?;
+            let [centre, _] = v.centres;
+            let ov = Over {
                 root,
                 region: y,
-                columns,
-            });
+                columns: v.columns,
+            };
+            return Ok((ov, centre));
         }
         for (i, r) in radius.iter_mut().enumerate() {
             if out.get(i) == Some(&true) {
