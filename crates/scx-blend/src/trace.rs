@@ -7594,9 +7594,8 @@ fn centre_on(
                 // and only to the rounding of the support's own evaluation there, which
                 // cancels its frame's or control points' coordinates (an axis far from a
                 // foot near the origin, review 1218zz84): the box the kind's formula
-                // holds the foot's point in, in intervals, bounds it for every kind. The
-                // larger of the two is counted, not their sum: each bounds the foot's
-                // own error
+                // holds the foot's point in, in intervals, bounds it for every kind,
+                // measured from the evaluated foot (review 1218zz99)
                 let held_in = supports
                     .get(k)?
                     .surface()
@@ -7605,8 +7604,7 @@ fn centre_on(
                     held = false;
                     continue;
                 };
-                let slack = slack.max((held_in.max() - held_in.min()).length());
-                held &= ((f - x) + mk * *o.get(k)?).length() + slack <= aim;
+                held &= offset_foot_holds(f, held_in, x, mk, *o.get(k)?, slack, aim);
             }
             if held {
                 *uv = fresh;
@@ -7616,6 +7614,55 @@ fn centre_on(
         }
     }
     None
+}
+
+/// Whether a foot moved out by its offset `o` along its normal `m` lands within `aim` of
+/// the corner `x` at a rounding stop of [`centre_on`]: `|P + m o - x| <= aim` for every point `P` of `held_in`,
+/// the box the support's formula holds the foot's exact point in at its uv, where `f` is
+/// the float the support evaluated there. By the triangle inequality the gap is at most
+/// `|f + m o - x|` plus the distance from `f` to the farthest corner of `held_in` (row
+/// PF5535, review 1218zz99: `f` need not lie in the box, so the box's own diagonal does
+/// not bound `|P - f|`: a net's hull clips a constant coordinate to zero width while its
+/// tensor sums round off it), and at least `floor`, the coordinates' own rounding (the
+/// larger of the two, not their sum: each bounds the foot's own error). Both norms and the
+/// comparison are carried in intervals rounded outward, so a stop accepted here is
+/// established, not estimated.
+fn offset_foot_holds(
+    f: Point3,
+    held_in: Extent3d,
+    x: Point3,
+    m: Vec3,
+    o: f64,
+    floor: f64,
+    aim: f64,
+) -> bool {
+    // the largest Euclidean length of a box whose sides have the magnitudes `c`
+    let norm_up = |c: [f64; 3]| {
+        c.into_iter()
+            .fold(Ivl::from(0.0), |s, ci| {
+                let ci = Ivl::from(ci.abs());
+                s.add_ulp(ci.mul_ulp(ci))
+            })
+            .sqrt()
+            .hi
+    };
+    let (lo, hi) = (held_in.min().to_array(), held_in.max().to_array());
+    let mut far = [0.0; 3];
+    let mut gap = [0.0; 3];
+    let axes = (f.to_array().into_iter().zip(x.to_array()))
+        .zip(m.to_array().into_iter().zip(lo.into_iter().zip(hi)))
+        .zip(far.iter_mut().zip(&mut gap));
+    for (((fi, xi), (mi, (loi, hii))), (far, gap)) in axes {
+        let fi = Ivl::from(fi);
+        // the farthest the exact coordinate can be from `f`'s, either side
+        *far = (fi.sub_ulp(Ivl::from(loi)).hi)
+            .max(Ivl::from(hii).sub_ulp(fi).hi)
+            .max(0.0);
+        let off = Ivl::from(mi).mul_ulp(Ivl::from(o));
+        *gap = fi.sub_ulp(Ivl::from(xi)).add_ulp(off).mag();
+    }
+    let slack = norm_up(far).max(floor);
+    Ivl::from(norm_up(gap)).add_ulp(Ivl::from(slack)).hi <= aim
 }
 
 /// The centre of the ball of offsets `o` touching both supports at `p`, given the feet of
@@ -12825,6 +12872,64 @@ mod tests {
         assert!(
             got.is_none(),
             "{got:?}: a centre the coordinates cannot hold to {aim:e}"
+        );
+    }
+
+    /// The nonrational degree (5, 5) NURBS of [`offset_foot_holds`]'s tests: a 6x6 net,
+    /// control `(1e5 i, 1e5 j, z)` at `(i, j)`, on single Bezier knots over `[0, 1]`: the
+    /// plane at height `z`.
+    fn flat_quintic_net(z: f64) -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let knots = || KnotVector::new(5, [[0.0; 6], [1.0; 6]].concat()).unwrap();
+        let points = (0..6)
+            .flat_map(|i| (0..6).map(move |j| [1e5 * f64::from(i), 1e5 * f64::from(j), z]))
+            .collect();
+        let net = Net::new(6, 6, points).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// Row PF5535 (review 1218zz99): the rounding stop's test measures the support's box from
+    /// the evaluated foot, which may lie outside it. The quintic net flat at z = 1e10
+    /// (`flat_quintic_net`) at uv (2260/8001, 971/8001): its box is exact in z (the control
+    /// hull clips it to [1e10, 1e10]; diagonal ~5e-9), but the tensor sums evaluate the foot
+    /// about six spacings above it, 1.1e-5 off the plane. A corner set at that foot moved out
+    /// by 1 along +z read within its coordinates' rounding (8.9e-6) against an accuracy of
+    /// 1e-5 under the box's diagonal, but is off the true offset z = 1e10 + 1 by more than the
+    /// accuracy: refused. A control: the same net at z = 0, where the foot is in its box and
+    /// the coordinates are fine, holds.
+    #[test]
+    fn a_rounding_stop_measures_its_supports_box_from_the_evaluated_foot() {
+        let aim = 1e-5;
+        let at = Point2::new(2260.0 / 8001.0, 971.0 / 8001.0);
+        let read = |z: f64| {
+            let s = flat_quintic_net(z);
+            let f = s.point(at);
+            let m = s.normal(at, ABOVE).unwrap().as_vec() * Side::Front.sign();
+            let held_in = s.box_over(Extent2d::from_point(at).unwrap()).unwrap();
+            let x = f + m;
+            let floor = 4.0 * f64::EPSILON * (x - Point3::ORIGIN).length();
+            (f, m, held_in, x, floor)
+        };
+        let (f, m, held_in, x, floor) = read(1e10);
+        assert_eq!((held_in.z_min(), held_in.z_max()), (1e10, 1e10));
+        let diagonal = (held_in.max() - held_in.min()).length();
+        // the hole the box's own diagonal left: the old test accepted this corner
+        assert!(((f + m) - x).length() + floor.max(diagonal) <= aim, "{f:?}");
+        // exactly (both near 1e10, the difference of the floats is exact): the corner's
+        // miss of the true offset plane z = 1e10 + 1
+        let miss = (x.z - (1e10 + 1.0)).abs();
+        assert!(miss > aim, "{x:?}: the corner misses by {miss:e}");
+        assert!(
+            !offset_foot_holds(f, held_in, x, m, 1.0, floor, aim),
+            "{x:?}: accepted {miss:e} off at {aim:e}"
+        );
+        let (f, m, held_in, x, floor) = read(0.0);
+        assert!(
+            offset_foot_holds(f, held_in, x, m, 1.0, floor, aim),
+            "{f:?} in {held_in:?}: a fine corner refused"
         );
     }
 
