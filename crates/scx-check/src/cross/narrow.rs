@@ -199,8 +199,10 @@ fn tried(face: Face<'_>, uv: Extent2d) -> Vec<Try> {
                 let UseGeom::Pcurve { curve, interval } = u.geom() else {
                     continue;
                 };
-                // A seam's pcurve is no boundary in space, nor a collapsed edge's.
-                if u.edge().uses().all(|w| w.face().id() == face.id())
+                // A seam's pcurve is no boundary in space, nor a collapsed edge's. A sheet's
+                // free rim edge, used once, is a side (row PF5571): a seam is used more than
+                // once, by this face alone (the pin's `is_seam_edge`, `SmEdge::IsSeam`).
+                if super::seam(u.edge(), face)
                     || !matches!(u.edge().shape(), EdgeShape::Curve { .. })
                 {
                     continue;
@@ -408,5 +410,143 @@ mod tests {
         assert!(within(bx(0.95, -0.5, 1.0 + 4e-16, -0.4), (&[end], face)));
         assert!(!within(bx(0.85, -0.5, 0.95, -0.4), (&[end], face)));
         assert!(!within(bx(0.95, -0.5, 1.0, -0.4), (&[], face)));
+    }
+
+    /// The triangle `S(u, v) = ((1 - v) u W, v H, 0)` over the unit square, a bilinear NURBS
+    /// patch whose row `v = 1` is one point, as a sheet: its rails `u = 0` and `u = 1` and its
+    /// base `v = 0` are free edges (one use each), its apex a collapsed edge.
+    fn triangle_sheet(w: f64, h: f64) -> scx_brep::Brep {
+        use std::sync::Arc;
+
+        use scx_brep::{
+            Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+            VertexRecord,
+        };
+        use scx_curve::{Curve, Line, Line2};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Sense;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let (o, b, apex) = (
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(w, 0.0, 0.0),
+            Point3::new(0.0, h, 0.0),
+        );
+        let vo = d.add_vertex(VertexRecord::new(o)).unwrap();
+        let vb = d.add_vertex(VertexRecord::new(b)).unwrap();
+        let va = d.add_vertex(VertexRecord::new(apex)).unwrap();
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let mut line = |p: Point3, q: Point3, ends| {
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                interval: unit,
+            };
+            d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+        };
+        let base = line(o, b, [vo, vb]);
+        let right = line(b, apex, [vb, va]);
+        let left = line(o, apex, [vo, va]);
+        let pole = d
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [va, va]))
+            .unwrap();
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        // Net rows along u, columns along v: (u, v) = (0, 0), (0, 1), (1, 0), (1, 1).
+        let net = Net::new(
+            2,
+            2,
+            vec![[0.0, 0.0, 0.0], [0.0, h, 0.0], [w, 0.0, 0.0], [0.0, h, 0.0]],
+        )
+        .unwrap();
+        let patch = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+        let seg = |from: [f64; 2], to: [f64; 2]| UseGeom::Pcurve {
+            curve: Curve2::Line(
+                Line2::new(
+                    Point2::new(from[0], from[1]),
+                    Vec2::new(to[0] - from[0], to[1] - from[1]),
+                )
+                .unwrap(),
+            ),
+            interval: unit,
+        };
+        let (fw, rv) = (Sense::Forward, Sense::Reversed);
+        let uses = vec![
+            EdgeUse::new(base, fw, seg([0.0, 0.0], [1.0, 0.0])),
+            EdgeUse::new(right, fw, seg([1.0, 0.0], [1.0, 1.0])),
+            EdgeUse::new(pole, fw, seg([1.0, 1.0], [0.0, 1.0])),
+            // A use's pcurve runs as its edge does.
+            EdgeUse::new(left, rv, seg([0.0, 0.0], [0.0, 1.0])),
+        ];
+        d.add_face(FaceRecord::new(
+            patch,
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Row PF5571: a sheet's free rim edges (one use each) are sides, so the triangle's rails
+    /// give a proved narrow end at its apex. Its width across at `v` is `|S_u| = (1 - v) W`
+    /// (the speed exact for a bilinear patch, the rails' pcurves exactly `u = 0, 1`: no offset,
+    /// no gap), so the end `[a*, 1]` holds where `W (1 - a*) / 2 <= room`: `a* = 1 - 2 room / W`,
+    /// found by bisection to `2^-32` of the box. The collapsed apex supplies no side, so no end
+    /// is tried with the sides at `v = 0, 1`.
+    #[test]
+    fn a_sheets_free_rims_give_a_proved_narrow_end_and_its_pole_no_side() {
+        let (w, h, room) = (2.0, 5.0, 1e-2);
+        let body = triangle_sheet(w, h);
+        let face = body.faces().next().unwrap();
+        assert!(face.uses().all(|u| u.edge().fins().len() == 1));
+        let uv = face.uv_box().unwrap();
+        let tries = tried(face, uv);
+        assert!(
+            !tries.is_empty() && tries.iter().all(|t| t.k == 0),
+            "sides u = 0, 1 only"
+        );
+        let ends = ends(face, face.surface(), uv, room, &mut Budget::unlimited());
+        let [end] = ends.as_slice() else {
+            panic!("one end, at the apex: {ends:?}")
+        };
+        let at = 1.0 - 2.0 * room / w;
+        assert_eq!((end.x_min(), end.x_max(), end.y_max()), (0.0, 1.0, 1.0));
+        // Proved, so never past `a*` but by the rounding; within the bisection's last step.
+        assert!(
+            end.y_min() >= at - 1e-12 && end.y_min() - at <= 1e-9,
+            "{end:?} vs {at}"
+        );
+    }
+
+    /// A true seam (two uses, both on the face) parts no side from another, and a collapsed
+    /// edge supplies none: a cone's side, its seam along the axis and its apex a pole, tries
+    /// no end, though both seam pcurves run the box's sides to the apex.
+    #[test]
+    fn a_seam_and_a_pole_supply_no_side() {
+        use scx_brep::Document;
+        use scx_testkit::bodies::{Kind, generate};
+
+        let draft = generate(Kind::Cone, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cone is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        let seam = side
+            .uses()
+            .find(|u| super::super::seam(u.edge(), side))
+            .unwrap();
+        assert_eq!(seam.edge().fins().len(), 2);
+        assert!(
+            side.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        );
+        assert!(tried(side, side.uv_box().unwrap()).is_empty());
     }
 }
