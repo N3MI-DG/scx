@@ -19,18 +19,18 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Blended, InsertError, PlanError, Size, TraceError, blend};
+use scx_bodyq::nurbs_twin_of;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -114,8 +114,11 @@ fn plane_at(s: &Surface, n: Vec3, at: f64) -> bool {
 /// The body with face `f`'s surface replaced by its NURBS image over the face's box, with
 /// `knots` inserted (each along its axis): the same point set.
 fn as_nurbs(body: &Brep, f: FaceId, knots: &[(ParamAxis, f64)]) -> Brep {
-    let face = body.face(f).unwrap();
-    let mut image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let twin = nurbs_twin_of(body, &[f]).unwrap().body;
+    let Surface::Nurbs(image) = twin.face(f).unwrap().surface() else {
+        panic!("face {f:?} has no NURBS image");
+    };
+    let mut image = NurbsSurface::clone(image);
     for &(axis, k) in knots {
         image = image.insert_knot(axis, k, 1).unwrap();
     }
@@ -294,18 +297,8 @@ fn nurbs_drum(h: f64) -> (Brep, EdgeId, FaceId) {
         .unwrap()
         .body;
     let side = face_where(&body, |s| matches!(s, Surface::Cylinder(_)));
-    // the image over one whole turn: the face's box may pass the period by a rounding
-    let face = body.face(side).unwrap();
-    let turn = face.surface().domain().u.period().unwrap();
-    let over = Extent2d::from_bounds(0.0, 0.0, turn, h).unwrap();
-    let image = face.surface().to_nurbs(&over).unwrap();
-    let mut draft = body.clone().into_draft();
-    draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(image));
-    let body = draft
-        .finish(&Document::default())
-        .map_err(|u| u.cause)
-        .unwrap()
-        .0;
+    // the image over one whole turn (the face's box, within the kind's turn slack)
+    let body = nurbs_twin_of(&body, &[side]).unwrap().body;
     let rim = body
         .edges()
         .find(|e| {
@@ -394,7 +387,7 @@ fn a_rim_round_on_a_nurbs_side_open_by_an_ulp_is_refused_at_its_seam() {
     let last = pts.len() - 1;
     pts[last][0] = f64::from_bits(pts[last][0].to_bits() + 1);
     let (rows, cols) = (n.points().nrows(), n.points().ncols());
-    let open = scx_nurbs_surface::NurbsSurface::new(
+    let open = NurbsSurface::new(
         n.knot_vector(ParamAxis::U).clone(),
         n.knot_vector(ParamAxis::V).clone(),
         scx_nurbs_surface::Net::new(rows, cols, pts).unwrap(),

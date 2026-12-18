@@ -299,7 +299,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
-pub use twin::{Kept, Twin, TwinError, nurbs_twin};
+pub use twin::{Kept, Twin, TwinError, nurbs_twin, nurbs_twin_of};
 pub use wall_scan::{
     TAPER_COS, WALL_LINE_TOLERANCE, WALL_MAX_FACES, WALL_MAX_LINES, WALL_MAX_POINTS,
     WALL_MAX_REACH, WallQuery, WallRun, WallScan, WallVerdict, wall_scan,

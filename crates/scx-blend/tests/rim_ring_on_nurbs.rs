@@ -15,17 +15,14 @@
     clippy::panic
 )]
 
-use std::sync::Arc;
-
 use scx_blend::{BlendAsk, Size, blend};
-use scx_bodyq::pick_at;
+use scx_bodyq::{nurbs_twin_of, pick_at};
 use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::{MergeFaces, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -69,21 +66,12 @@ fn slanted(s: f64, seam: f64) -> Brep {
 
 /// The body with its wall replaced by the wall's NURBS image over one whole turn.
 fn on_nurbs(b: &Brep) -> Brep {
-    let mut draft = b.clone().into_draft();
     let wall = b
         .faces()
         .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap();
-    let turn = wall.surface().domain().u.period().unwrap();
-    let bx = wall.uv_box().unwrap();
-    let over = Extent2d::from_bounds(0.0, bx.min().y, turn, bx.max().y).unwrap();
-    let image = wall.surface().to_nurbs(&over).unwrap();
-    draft.face_mut(wall.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
-    draft
-        .finish(&Document::default())
-        .map_err(|u| u.cause)
         .unwrap()
-        .0
+        .id();
+    nurbs_twin_of(b, &[wall]).unwrap().body
 }
 
 /// The edge through `q`.

@@ -34,6 +34,8 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+# PF5451: the tests put faces on NURBS with scx-bodyq's twin.
+scx-bodyq = { path = "../scx-bodyq" }
 # The items are defects scx-check reports; the tests hold each heal to the check.
 scx-boolean = { path = "../scx-boolean" }
 scx-mass = { path = "../scx-mass" }
