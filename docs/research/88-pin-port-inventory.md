@@ -137465,3 +137465,16 @@ halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each)
   PinRetry of PF5313, now reached on these cases). slow-downs: on these cases the crease trim / kept edge is replaced by the
   round into the wall (two prisms and three Booleans); op cost not measured (the pin refuses every case, no pin figure).
   pin-shape: none. splits: none.
+
+## PF4583 as built (12-18): the thin-ring planar cut already builds; the pin's test ported
+- Pin #32309 (`a_planar_cut_moves_inward_along_a_thin_ring`): a ring (radii 25, 23, height 15) cut at x = 15, one end moved
+  in by 3.5, 4, 6 and 10. The pin needed `planar_climb_direction` and `plane_side_distance_lower_bound` because its room test
+  runs before every inward move. scx runs its room search only on a move already refused (`join::no_room`), and the move
+  itself builds on main: [6, 12, 8], Full clean, volume to 1e-9 of the closed form
+  `H (pi (R^2 - r^2) - (seg(15) + seg(15 - d)) / 2)` (3107.970396, 3090.983148, 3024.928278, 2899.257623; the pin's
+  volumes agree to 1e-14).
+- Tests: scx-offset `tests/probe3_c_offset_face_room.rs::probe3_planar_cut_moves_inward_along_a_thin_ring` (the pin's
+  test, the C made as the ring less a block past x = 15 rather than a split; the same faces).
+- The two pin functions stay unported here (no case reaches scx's room search with them); a port of both, with the pin's
+  plane-depth unit test, is on branch `area-ring-climb-1-port`.
+- sampled: none. retries: none. slow-downs: none (test only). splits: none. solidcore bugs: none.
