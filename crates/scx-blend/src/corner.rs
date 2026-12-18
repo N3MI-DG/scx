@@ -812,7 +812,13 @@ fn rolling_ball_route(
         }
         _ => {}
     }
-    if !equal_sizes(plan, asks, blended) && !suitcase_rolls(body, plan, asks, corner) {
+    // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
+    // sizes along the edges (t2 1218zz); laws ending on different balls are not
+    // (`law_coons` shares the Ball route and stays refused)
+    if !equal_sizes(plan, asks, blended)
+        && !crate::law_ball::takes(body, plan, asks, corner)
+        && !suitcase_rolls(body, plan, asks, corner)
+    {
         return refused(RollingBallWhy::UnequalRadii);
     }
     match route {
