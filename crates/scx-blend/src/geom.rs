@@ -3495,6 +3495,11 @@ pub enum ValleyCap {
     /// points span by span, is not proved to cross it once: another crossing is not ruled
     /// out (t2's torus).
     Crosses,
+    /// Row PF5338 s4e3c-2: a further valley inside the cap ([`NextValley`]) whose two cuts
+    /// lie within the resolution of each other, so the pieces share one foot there (D64,
+    /// [`SharedFoot`]): insert does not build the shared foot yet (item 3); every edge of the
+    /// chain matched its ends first.
+    SharedFoot,
 }
 
 impl fmt::Display for ValleyCap {
@@ -3507,6 +3512,7 @@ impl fmt::Display for ValleyCap {
             Self::Thin => "the cap cuts the valley's piece within the resolution of its corner",
             Self::Uninserted => "the cap cuts the valley's lune outside the family insert builds",
             Self::Crosses => "the cap's plane is not proved to cut the valley's piece once",
+            Self::SharedFoot => "a further valley's two cap cuts share one foot (not built yet)",
         })
     }
 }

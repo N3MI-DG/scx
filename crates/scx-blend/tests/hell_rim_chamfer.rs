@@ -468,15 +468,18 @@ fn e134_alone(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
 }
 
 /// Row PF5338 s4e3c-3: the round of 134 alone. V89's cap at end 0 cuts both sections of the
-/// lune at t 13.95889 from its apex `w` (the base gone, [`scx_blend::FarCut`]): insert now
-/// makes the far piece's end there on two ribs (its section from `w` to `b`, then the cap's
-/// cut of its net to its chamfer rail's end on the cap, a vertex at the cap), the cap-side
-/// piece's rail, section and cut, and the cap's arc from `a` to `b` (the sphere's triangle
-/// `w`, `a`, `b`, no sliver). The op is then refused at end 1, where the cap cuts the lunes
-/// at 15.67923 and 15.81116 as one chain (s4e3c-2's `NextValley`, not inserted yet), not at
-/// end 0.
+/// lune at t 13.95889 from its apex `w` (the base gone, [`scx_blend::FarCut`]): insert makes
+/// the far piece's end there on two ribs (its section from `w` to `b`, then the cap's cut of
+/// its net to its chamfer rail's end on the cap, a vertex at the cap), the cap-side piece's
+/// rail, section and cut, and the cap's arc from `a` to `b` (the sphere's triangle `w`, `a`,
+/// `b`, no sliver). At end 1 the cap cuts the lunes at 15.67923 and 15.81116 as one chain
+/// (s4e3c-2's `NextValley`): item 2 matches every edge of the chain (the middle piece's rail
+/// between the two apexes, its sections and its cut from 15.81116's `b` to 15.67923's `a`,
+/// the piece past 15.81116 to the cap) and then refuses at 15.81116, whose two cuts lie
+/// 3.9e-6 apart and share one foot (D64, item 3, not built: `ValleyCap::SharedFoot`), no
+/// longer at 15.67923.
 #[test]
-fn e134_alone_inserts_end_0_s_far_cut_and_refuses_end_1_s_chain() {
+fn e134_alone_inserts_end_0_s_far_cut_and_refuses_end_1_s_chain_at_its_shared_foot() {
     let b = f20(&before_f20());
     assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
     match e134_alone(&b) {
@@ -484,8 +487,8 @@ fn e134_alone_inserts_end_0_s_far_cut_and_refuses_end_1_s_chain() {
         Err(e) => {
             let d = format!("{e:?}");
             assert!(
-                d.contains("ValleyInCap { edge: EdgeId(134), t: 15.67923")
-                    && d.contains("end: 1, cause: Uninserted"),
+                d.contains("ValleyInCap { edge: EdgeId(134), t: 15.81115")
+                    && d.contains("end: 1, cause: SharedFoot"),
                 "{e} {d}"
             );
         }

@@ -14176,15 +14176,16 @@ impl Insert<'_> {
                         news,
                         ends: [first, last],
                     };
-                    // s4e3b: beside a lune a cap cuts in part, the cap-side piece's rail or
-                    // the line from the fold to the kept foot, at the cap's end of the run
+                    // s4e3b: beside a lune a cap cuts in part, the cap-side piece's rail (each
+                    // piece's of a chain of valleys inside the cap, s4e3c-2) or the line from
+                    // the fold to the kept foot, at the cap's end of the run
                     match self.valley_cap_use(chain, f, j, budget)? {
-                        Some((u, ends, before)) => {
+                        Some((news, ends, before)) => {
                             let cap = valley::HeldUses {
                                 support,
                                 old,
                                 against,
-                                news: vec![u],
+                                news,
                                 ends,
                             };
                             if before {
