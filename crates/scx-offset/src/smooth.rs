@@ -48,7 +48,7 @@
 //! turned down on one pass over its faces. Otherwise each face's closed-form offset (O(1)) and,
 //! per edge, `SAMPLES` points on its faces: a box's first sharp edge turns it down.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -457,37 +457,53 @@ pub(crate) fn moved_edges(
     (given, records)
 }
 
-/// The images of the ends of the near-tangent carried edges (row `PF2212`,
-/// [`carried_near_tangent`]) that [`vertex_images`] does not give: each end of a carried edge
+/// The carried edges [`carried_end_images`] reads: the curves given, the records of the
+/// near-tangent ones, and the lines and circles [`moved_edges`] carries.
+pub(crate) type CarriedEdges<'a> = (
+    &'a BTreeMap<EdgeId, Curve>,
+    &'a BTreeMap<EdgeId, Arc<Recorded>>,
+    &'a BTreeSet<EdgeId>,
+);
+
+/// The images of the ends of the carried edges that [`vertex_images`] does not give: the
+/// near-tangent ones recorded (row `PF2212`, [`carried_near_tangent`]) and the lines and
+/// circles [`moved_edges`] carries (`moved`, gap 0). Each end of a carried edge
 /// goes to that edge's moved end, where every carried edge there agrees on it to the zone and
 /// it lies on every face's new surface there (`new`, else the face's own) to the zone or the
 /// carried edges' recorded gap. Such an end is where a quadric meets a net nearly tangent: an
 /// edge of the quadric's crossing the net's offset there meets it at next to no angle, and
 /// the crossing slides along that edge by the offset's fit error over the angle (0.05 mm off
-/// the moved end at a 1.25 shell under a G2 corner fill), while the moved end is exact.
+/// the moved end at a 1.25 shell under a G2 corner fill), while the moved end is exact. So too
+/// a moved circle between a cone and a torus's net, creased by 2.7e-5 rad (row PF5531: a
+/// turned cup's bulge shelled 2 inward, its torus a net as it parts past its tube's other
+/// end): the crossing slid 2.9e-4 mm off the circle, and the cone's loop did not close.
 ///
 /// **Cost.** Per end of a carried edge, one point of its moved curve and one foot on each
 /// face's new surface at that vertex; only carried edges are read.
 pub(crate) fn carried_end_images(
     body: &Brep,
-    carried: (&BTreeMap<EdgeId, Curve>, &BTreeMap<EdgeId, Arc<Recorded>>),
+    carried: CarriedEdges<'_>,
     new: &BTreeMap<FaceId, &Surface>,
     images: &mut BTreeMap<VertexId, Point3>,
     budget: &mut Budget,
     stop: &Stop,
 ) {
-    let (given, records) = carried;
+    let (given, records, moved) = carried;
     let tol = body.resolution().zone().mm();
     let mut ends: BTreeMap<VertexId, (Point3, f64)> = BTreeMap::new();
     let mut split: Vec<VertexId> = Vec::new();
-    for (&e, record) in records {
-        let (Some(curve), Some(edge)) = (given.get(&e), body.edge(e)) else {
+    for (&e, curve) in given {
+        let record = records.get(&e);
+        if record.is_none() && !moved.contains(&e) {
+            continue;
+        }
+        let Some(edge) = body.edge(e) else {
             continue;
         };
         let EdgeShape::Curve { interval, .. } = edge.shape() else {
             continue;
         };
-        let gap = record.acc.length().mm();
+        let gap = record.map_or(0.0, |r| r.acc.length().mm());
         let [va, vb] = edge.ends();
         for (v, t) in [(va, interval.min()), (vb, interval.max())] {
             if images.contains_key(&v) {
