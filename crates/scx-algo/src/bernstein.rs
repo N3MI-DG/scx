@@ -1476,6 +1476,20 @@ impl Bounded {
         Self { f, err }
     }
 
+    /// Both halves in the first parameter, lower then upper, from one de Casteljau
+    /// split. As for [`Self::quarter`], each of the `du` levels carries the input
+    /// error unchanged and adds one rounding. No level is taken in the second parameter.
+    #[must_use]
+    pub fn halves_u(&self) -> [Self; 2] {
+        let (lo, hi) = self.f.split_u(0.5);
+        let err = self.halving_error(self.f.degrees().0);
+        [Self { f: lo, err }, Self { f: hi, err }]
+    }
+
+    fn halving_error(&self, levels: usize) -> f64 {
+        rounded_up(self.err + gamma(levels) * self.f.max_abs_coefficient())
+    }
+
     /// One quarter of the square, the half `u` of the first parameter by the half `v` of
     /// the second ([`Bernstein2::restrict`]): one de Casteljau split at 1/2 in each
     /// parameter, `du + dv` levels that each halve exactly and add with one rounding,
@@ -1485,7 +1499,7 @@ impl Bounded {
         let ((u0, u1), (v0, v1)) = (u.range(), v.range());
         let f = self.f.restrict(u0, u1, v0, v1);
         let (du, dv) = f.degrees();
-        let err = rounded_up(self.err + gamma(du + dv) * self.f.max_abs_coefficient());
+        let err = self.halving_error(du + dv);
         Self { f, err }
     }
 

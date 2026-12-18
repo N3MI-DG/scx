@@ -515,6 +515,48 @@ fn splits_are_the_levels_built_anew_bit_for_bit() {
     }
 }
 
+/// The one-parameter polynomials used for a traced span have degree zero in v.
+/// Their halves agree with the two quarters, including signed zeros and carried error.
+#[test]
+fn the_two_halves_of_a_univariate_form_match_its_quarters() {
+    use scx_algo::bernstein::{Bounded, Half};
+    let mut g = Lcg(197);
+    for p in [0, 1, 2, 3, 4, 6, 8, 34] {
+        for err in [0.0, 1e-12] {
+            let x = Bounded {
+                f: g.poly(p, 0),
+                err,
+            };
+            for (got, side) in x.halves_u().iter().zip([Half::Lower, Half::Upper]) {
+                let want = x.quarter(side, Half::Lower);
+                same_bits(&got.f, &want.f);
+                assert_eq!(got.err.to_bits(), want.err.to_bits());
+            }
+        }
+    }
+}
+
+/// Split each column along u. The added rounding allowance
+/// depends only on the levels along u and the largest input coefficient.
+#[test]
+fn the_halves_carry_all_columns_with_the_same_rounding_as_one() {
+    use scx_algo::bernstein::{Bounded, Half};
+    let mut g = Lcg(118);
+    for (p, q) in [(0, 3), (3, 5), (8, 2)] {
+        let f = g.poly(p, q);
+        let x = Bounded { f, err: 1e-10 };
+        let (lo, hi) = x.f.split_u(0.5);
+        let [a, b] = x.halves_u();
+        same_bits(&a.f, &lo);
+        same_bits(&b.f, &hi);
+        let one = Bernstein2::new(p, 0, vec![x.f.max_abs_coefficient(); p + 1]).unwrap();
+        let same_scale = Bounded { f: one, err: x.err };
+        let want = same_scale.quarter(Half::Lower, Half::Lower).err;
+        assert_eq!(a.err.to_bits(), want.to_bits());
+        assert_eq!(b.err.to_bits(), want.to_bits());
+    }
+}
+
 /// Pin #33577 (`a_bernstein_root_on_a_split_point_is_given_once`, issue 33570): a root on a
 /// point a piece is split at came back from each piece ending there; (s - 1/2)(s - 3/4) gave
 /// 0.5 three times and 0.75 twice. Each root is given once, in rising order, and so are roots
