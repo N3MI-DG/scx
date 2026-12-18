@@ -327,7 +327,7 @@ fn chamfer_nets(body: &Brep, d: f64) -> Vec<scx_nurbs_surface::NurbsSurface<3>> 
 #[test]
 fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
     use scx_nurbs_surface::ParamAxis;
-    use scx_nurbs_surface::ruled::{Event, double_curve};
+    use scx_nurbs_surface::ruled::{ArcEnd, Event, double_curve};
     let body = rounded(G2, Proofs::Prove);
     let profile = Profile::of(&body);
     let seeds = [
@@ -391,6 +391,31 @@ fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
                     }
                 }
             }
+            // each joint event ends one arc, holds two distinct bounds with their meets
+            // strictly inside its box, and has one physical exit on the finite sheet
+            let mut used = vec![0usize; dc.events.len()];
+            for arc in &dc.arcs {
+                for end in arc.ends.iter().flatten() {
+                    if let ArcEnd::Event(i) = end {
+                        used[*i] += 1;
+                    }
+                }
+            }
+            for (i, e) in dc.events.iter().enumerate() {
+                let Event::RailMeets { at, meets } = e else {
+                    continue;
+                };
+                assert_eq!(used[i], 1, "{d}: event {i} {e:?}");
+                assert_eq!(meets.len(), 2, "{d}: {e:?}");
+                assert_ne!(meets[0].bound, meets[1].bound, "{d}: {e:?}");
+                for m in meets {
+                    let strict = |a: scx_num::interval::Ivl, b: scx_num::interval::Ivl| {
+                        b.lo < a.lo && a.hi < b.hi
+                    };
+                    assert!(strict(m.at.u, at.u) && strict(m.at.w, at.w), "{d}: {e:?}");
+                }
+                assert!(e.exit().is_some(), "{d}: no certified exit {e:?}");
+            }
             for t in &dc.triples {
                 let mut a: Vec<(f64, f64)> =
                     t.u.iter()
@@ -416,6 +441,17 @@ fn the_g2_rim_chamfers_double_curve_matches_the_seeds() {
             }
         }
         assert_eq!(triples.len(), 2, "{d}: {triples:?}");
+        // one triple on each signed half of the symmetric body
+        for side in [-1.0, 1.0] {
+            assert_eq!(
+                triples
+                    .iter()
+                    .filter(|t| t.iter().all(|(a, _)| a * side > 0.0))
+                    .count(),
+                1,
+                "{d}: {triples:?}"
+            );
+        }
         for t in &triples {
             let mut t: Vec<(f64, f64)> = t.iter().map(|(a, l)| (a.abs(), *l)).collect();
             t.sort_by(|x, y| x.0.total_cmp(&y.0));
