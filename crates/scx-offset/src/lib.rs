@@ -81,7 +81,7 @@ mod unsplit;
 pub use draft::draft_faces;
 pub use error::{
     BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
-    OffsetUnsupported, Part, SheetWhy, ShellWhy, WallContact,
+    OffsetUnsupported, Part, SheetWhy, ShellWhy, WallContact, WallLimit,
 };
 pub use faces::{FaceOffset, offset_surfaces};
 pub use join::{Join, Offset, offset_faces};

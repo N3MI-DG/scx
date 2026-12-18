@@ -550,6 +550,18 @@ impl fmt::Display for OffsetDefect {
     }
 }
 
+/// What bounds an inward wall that does not fit ([`OffsetError::WallTooThin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WallLimit {
+    /// The body has no room for it: a face's size (a radius, a tube's) collapses at that
+    /// wall, or the faces' offsets miss each other as a whole (the reach).
+    Room,
+    /// A face's offset folds at that wall: past the face's least radius of curvature on
+    /// the side the wall moves to (the pin's `WallFolds`).
+    Fold,
+}
+
 /// Why faces of a body have no offset ([`crate::offset_faces`]).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -616,6 +628,9 @@ pub enum OffsetError {
         room: Length,
         /// The wall asked.
         asked: Length,
+        /// What bounds the wall: the body's room (a size collapsing, the reach) or a face's
+        /// fold.
+        limit: WallLimit,
     },
     /// The wall is short of the face's fold, but the offset's continuation past the face
     /// (the extension the meets with its neighbours need) is not defined at this wall: it
@@ -942,12 +957,18 @@ impl fmt::Display for OffsetError {
             ),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
             Self::Stopped => f.write_str("stopped"),
-            Self::WallTooThin { room, asked, .. } => write!(
+            Self::WallTooThin {
+                room, asked, limit, ..
+            } => write!(
                 f,
-                "a wall of {} does not fit on a face: a wall of {} or more folds or collapses \
-                 it (an upper bound on any wall that builds)",
+                "a wall of {} does not fit on a face: a wall of {} or more {} it (an upper \
+                 bound on any wall that builds)",
                 asked.mm(),
-                room.mm()
+                room.mm(),
+                match limit {
+                    WallLimit::Room => "collapses",
+                    WallLimit::Fold => "folds",
+                }
             ),
             Self::ContinuationUndefined { face, wall, .. } => write!(
                 f,

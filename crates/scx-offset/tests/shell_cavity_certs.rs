@@ -16,7 +16,7 @@ use scx_brep::op::{NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, WallLimit, shell};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -61,6 +61,7 @@ fn refused(
             face: f,
             room: r,
             asked,
+            limit: WallLimit::Room,
         }) => {
             assert_eq!(f, face, "{case}");
             assert_eq!(r.mm(), room, "{case}");

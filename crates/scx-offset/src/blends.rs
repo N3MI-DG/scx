@@ -1198,12 +1198,25 @@ pub(crate) fn rail_normal(
         .ok_or_else(no_section)
 }
 
-/// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a circle
-/// of a torus.
+/// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a
+/// parallel of a torus (a circle about the torus's axis, square to it). A meridian circle of a
+/// torus (the tube's section, in a plane through the axis: where a round of a revolved
+/// profile's edge ends on the profile's cap) crosses the round as a cylinder's end circle
+/// does and is no contact (row PF5384).
 pub(crate) fn rules(round: &Surface, edge: &EdgeShape) -> bool {
     match (round, edge) {
         (Surface::Cylinder(_), EdgeShape::Curve { curve, .. }) => matches!(curve, Curve::Line(_)),
-        (Surface::Torus(_), EdgeShape::Curve { curve, .. }) => matches!(curve, Curve::Circle(_)),
+        (
+            Surface::Torus(t),
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            },
+        ) => {
+            // the circle's normal along the axis, to the angle a tangent edge is read at
+            let (n, axis) = (c.frame().z().as_vec(), t.frame().z().as_vec());
+            n.cross(axis).length() <= scx_local::TANGENT_ANGLE
+        }
         _ => false,
     }
 }

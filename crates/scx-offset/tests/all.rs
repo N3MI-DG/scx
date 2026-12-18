@@ -160,6 +160,7 @@ mod shell_periodic_seam;
 mod shell_pin_cases;
 mod shell_railed_loft;
 mod shell_revolved_spline;
+mod shell_ring_round;
 mod shell_round_to_hole;
 mod shell_seam;
 mod shell_slot_loft;
