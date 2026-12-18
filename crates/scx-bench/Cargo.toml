@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 scx-num = { path = "../scx-num" }
 scx-algo = { path = "../scx-algo" }
-# The pinned solidcore (commit ca90a33b4567b24a9c5dea8242fe9ebd8146a310), as scx-difftest
+# The pinned solidcore (commit bbb1e5b47b32590da6314fed0638de20104cebe2), as scx-difftest
 # links it: a read-only worktree reached through the gitignored link `.scx-pin` at the repository root (`cargo xtask link-pin`).
 solidcore = { path = "../../.scx-pin/solidcore/crates/solidcore" }
 
