@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use super::neighbour::side_across;
-use super::{FOCAL, Run, TraceEnd, Tracer, curvature_toward, placeholder};
+use super::{FOCAL, Run, TraceEnd, Tracer, Valley, curvature_toward, placeholder};
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -749,9 +749,11 @@ fn march_piece(
     };
     let mut spans: Vec<RailSpan> = leg.spans;
     let mut joints = leg.joints;
+    let mut valleys: Vec<Valley> = leg.valleys.iter().map(|v| v.1).collect();
     if dir < 0.0 {
         spans.reverse();
         joints.reverse();
+        valleys.reverse();
     }
     let lo_hi = |stop_at: f64| {
         if dir > 0.0 {
@@ -833,6 +835,7 @@ fn march_piece(
             stations: Vec::new(),
             folds: None,
             seam_crosses: [None; 2],
+            valleys,
         },
         whole: free || gone.is_none(),
         left: gone,

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use super::{Run, Tracer, join_link, own_closes, placeholder};
+use super::{Run, Tracer, join_link, own_closes, placeholder, valleys_on};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -296,6 +296,7 @@ fn march_joined(
         sampled: tracer.sampled,
         // row PF2811: a run's stations are on its own spine, not the joined one
         stations: Vec::new(),
+        valleys: valleys_on(run, &leg, end),
         ..run.clone()
     };
     Ok(Some(out))

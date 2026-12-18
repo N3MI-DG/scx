@@ -17,7 +17,7 @@
 //!
 //! [`trace_past`]: super::trace_past
 
-use super::{Run, Tracer, own_closes, placeholder};
+use super::{Run, Tracer, own_closes, placeholder, valleys_on};
 use scx_brep::Brep;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -172,6 +172,7 @@ fn march_past(
         blend,
         spans,
         joints,
+        valleys: valleys_on(run, &leg, end),
         ..run.clone()
     }))
 }

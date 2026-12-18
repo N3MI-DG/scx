@@ -253,9 +253,33 @@ pub struct Run {
     /// Per end, where the run ends at a seam ball (row `PF2076`): its rail's crossing of the
     /// seam there, the plan's smooth leave without a crossing read ([`Run::seam_cross`]).
     seam_crosses: [Option<SeamCross>; 2],
+    /// Row PF5338: the valleys' change-overs its march passed, up the spine
+    /// ([`Run::valleys`]).
+    valleys: Vec<Valley>,
+}
+
+/// Row PF5338: a valley's change-over a march passed, its step over the tolerance on the far
+/// piece: the round there is the ball's lune between the near piece's round, which ends at
+/// the station, and the far piece's, which starts there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Valley {
+    /// The station's spine parameter.
+    pub(crate) t: f64,
+    /// The ball's lune there.
+    pub(crate) lune: ValleyLune,
 }
 
 impl Run {
+    /// Row PF5338: the valleys' change-overs its march passed, up the spine. The face is
+    /// split at each inside both its rails' spans, one per piece (`geom::build_face`, s4c),
+    /// whose lunes are not built yet (insert refuses them, `refuse_lunes`); a net over one
+    /// (inside an end's cap) is refused where it is built (`geom`'s `closing_net`), after
+    /// chain assembly and cap cuts.
+    #[must_use]
+    pub(crate) fn valleys(&self) -> &[Valley] {
+        &self.valleys
+    }
+
     /// Where end `end` is a seam ball (row `PF2076`, [`seam_ball`]): the rail's proved
     /// crossing of its support's smooth seam there.
     #[must_use]
@@ -3597,10 +3621,8 @@ struct Leg {
     /// proved ([`Tracer::exit_past_end`]).
     exit_past_end: bool,
     /// Row PF5338: the sampled joins at a valley's change-over whose step passes the
-    /// tolerance, each its joint's index in `joints` and its parameter: the round there is
-    /// the ball's lune ([`ValleyLune`]), so the leg's net ends at the station and the far
-    /// piece's starts there.
-    valleys: Vec<(usize, f64)>,
+    /// tolerance, each its joint's index in `joints` and the change-over ([`Valley`]).
+    valleys: Vec<(usize, Valley)>,
 }
 
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
@@ -4854,6 +4876,7 @@ fn run<R: Reach>(
                 stations: Vec::new(),
                 folds: None,
                 seam_crosses: [None; 2],
+                valleys: Vec::new(),
             }));
         }
         // a ball as wide as a face by its definition that the closed form did not build
@@ -6793,12 +6816,8 @@ fn march_run<R: Reach>(
                     (away, ended)
                 }
             } else {
-                // row PF5338: both legs are traced before either's lunes are refused, so
-                // a refusal of a leg past them (such as a stall, row PF5363) is reported
-                let fwd = tracer.march_leg(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?;
-                let bwd =
-                    tracer.march_leg(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?;
-                tracer.no_valleys(&[&fwd, &bwd])?;
+                let fwd = tracer.march(&k0, 1.0, lims[1], end_join, plain[1], budget, stop)?;
+                let bwd = tracer.march(&k0, -1.0, lims[0], start_join, plain[0], budget, stop)?;
                 (fwd, bwd)
             }
         }
@@ -6891,7 +6910,26 @@ fn march_run<R: Reach>(
         stations: Vec::new(),
         folds: None,
         seam_crosses: [None; 2],
+        valleys: bwd
+            .valleys
+            .iter()
+            .rev()
+            .chain(&fwd.valleys)
+            .map(|v| v.1)
+            .collect(),
     }))
+}
+
+/// Row PF5338: the valleys of `run` with those of `leg`, which runs on past its end `end`,
+/// up the spine.
+fn valleys_on(run: &Run, leg: &Leg, end: usize) -> Vec<Valley> {
+    let own = run.valleys.iter().copied();
+    let on = leg.valleys.iter().map(|v| v.1);
+    if end == 0 {
+        on.rev().chain(own).collect()
+    } else {
+        own.chain(on).collect()
+    }
 }
 
 /// How far a span from `a` to `b` reaches: the farthest either foot moves along it.
@@ -9326,44 +9364,10 @@ impl<'a> Tracer<'a> {
 
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces, or until a rail measured over the face it rolled off leaves its face
-    /// ([`Tracer::led_off`]).
-    fn march(
-        &self,
-        k0: &RailKnot,
-        dir: f64,
-        limit: f64,
-        join: Option<VertexId>,
-        plain: bool,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Leg, TraceError> {
-        let leg = self.march_leg(k0, dir, limit, join, plain, budget, stop)?;
-        self.no_valleys(&[&leg])?;
-        Ok(leg)
-    }
-
-    /// Row PF5338: `Err` where `legs` went on past a valley's change-over whose step passes
-    /// the tolerance on the far piece (`Leg::valleys`): the ball's lune between the two
-    /// pieces' rounds is not built yet, so the run is refused, after its legs are traced, as
-    /// the pin's Defect at a valley over the parameters from the least such station to the
-    /// greatest.
-    fn no_valleys(&self, legs: &[&Leg]) -> Result<(), TraceError> {
-        let ts = legs.iter().flat_map(|l| l.valleys.iter().map(|v| v.1));
-        let (lo, hi) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
-            (a.min(t), b.max(t))
-        });
-        if lo <= hi {
-            return Err(TraceError::Rail {
-                edge: self.edge,
-                cause: RailError::KnotLine { t: [lo, hi] },
-            });
-        }
-        Ok(())
-    }
-
-    /// [`Tracer::march`]'s leg, its valleys' lunes not yet refused.
+    /// ([`Tracer::led_off`]). The valleys' change-overs it passes are its leg's
+    /// (`Leg::valleys`, row PF5338).
     #[allow(clippy::too_many_arguments)]
-    fn march_leg(
+    fn march(
         &self,
         k0: &RailKnot,
         dir: f64,
@@ -10088,7 +10092,7 @@ impl<'a> Tracer<'a> {
         // tolerance traced to ([`joins_within`]: the envelope by [`valley_gap`], PF1718, and
         // each rail's step across the join, PF5347), else the pin's Defect, typed.
         let (a, b) = (joint.near_knot.near(), joint.far_knot.near());
-        let mut valley = false;
+        let mut valley = None;
         if a != b {
             let (s, [fa, fb]) = (line.support, [a.feet, b.feet]);
             let (Some(pa), Some(pb), Some(qa), Some(qb)) =
@@ -10108,12 +10112,12 @@ impl<'a> Tracer<'a> {
                 a.offsets[0],
                 self.tol,
             ) {
-                if ValleyLune::of(&joint, self.tol).is_none() {
+                let Some(lune) = ValleyLune::of(&joint, self.tol) else {
                     return Err(rail(RailError::KnotLine {
                         t: [joint.t, joint.t],
                     }));
-                }
-                valley = true;
+                };
+                valley = Some(lune);
             }
         }
         let behind = (joint.t - cur.t()) * dir < 0.0;
@@ -10164,8 +10168,9 @@ impl<'a> Tracer<'a> {
             });
         }
         leg.joints.push(joint.net);
-        if valley {
-            leg.valleys.push((leg.joints.len() - 1, joint.t));
+        if let Some(lune) = valley {
+            let at = Valley { t: joint.t, lune };
+            leg.valleys.push((leg.joints.len() - 1, at));
         }
         leg.reached = joint.t;
         *cur = joint.far_knot;

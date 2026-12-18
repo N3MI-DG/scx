@@ -10006,6 +10006,7 @@ fn once_routed(
     };
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
+    let mut lunes = None;
     for chain in 0..plan.chains().len() {
         let closed = rolls.roll(chain).and_then(|r| r.face().zip(r.blend()));
         let (got, blends) = match closed {
@@ -10023,20 +10024,31 @@ fn once_routed(
         {
             cx.scratch.note_deferred();
         }
-        refuse_ends(
-            body,
-            plan,
-            routes,
-            &fills,
-            &crowded_ends(body, plan, routes, &got),
-            chain,
-            &got,
-        )?;
+        // row PF5338 (s4c): a chain split at a valley's change-over is refused over its lunes
+        // once every chain's faces are built ([`refuse_lunes`]); its pieces' faces no longer
+        // stand one per run, which the ends' checks read
+        if lunes.is_none() {
+            lunes = refuse_lunes(chain, &got).err();
+        }
+        if lunes.is_none() {
+            refuse_ends(
+                body,
+                plan,
+                routes,
+                &fills,
+                &crowded_ends(body, plan, routes, &got),
+                chain,
+                &got,
+            )?;
+        }
         for owed in got.iter().filter_map(BlendFace::net_retried) {
             cx.scratch.owe(owed, None);
         }
         all.push(got);
         blends_of.push(blends);
+    }
+    if let Some(refused) = lunes {
+        return Err(refused);
     }
     crate::law_split::apart_at_zeros(body, plan, &all)?;
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
@@ -11021,7 +11033,8 @@ fn refuse_ends(
                 | FaceEnd::Mitred { .. }
                 | FaceEnd::SideCut { .. }
                 | FaceEnd::SideCuts { .. }
-                | FaceEnd::Lens { .. } => {}
+                | FaceEnd::Lens { .. }
+                | FaceEnd::Valley { .. } => {}
             }
         }
     }
@@ -12177,6 +12190,11 @@ impl Insert<'_> {
                                 vertex: *vertex,
                                 kind: CornerKind::End(EndKind::OnEndFace),
                             });
+                        }
+                        // refused before any face is inserted ([`refuse_lunes`])
+                        FaceEnd::Valley { t, .. } => {
+                            let cause = crate::geom::valley_refused(f.edge(), *t, *t);
+                            return Err(InsertError::Geom { chain: c, cause });
                         }
                     });
                 }
@@ -23537,4 +23555,32 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
     (a.frame().origin() - b.frame().origin()).length()
         + (a.radius().mm() - b.radius().mm()).abs()
         + b.radius().mm() * sin
+}
+
+/// Row PF5338 (s4c): a round split at a valley's change-over ends its pieces on the ball's
+/// lune ([`FaceEnd::Valley`]), which is not built yet (s4d): chain `chain`'s faces `got` are
+/// refused over the first such edge's change-overs (lowest and highest), the pin's Defect at
+/// a valley.
+fn refuse_lunes(chain: usize, got: &[BlendFace]) -> Result<(), InsertError> {
+    let lunes = |f: &BlendFace| -> Vec<f64> {
+        f.ends()
+            .iter()
+            .filter_map(|e| match e {
+                FaceEnd::Valley { t, .. } => Some(*t),
+                _ => None,
+            })
+            .collect()
+    };
+    let Some(edge) = got
+        .iter()
+        .find(|f| !lunes(f).is_empty())
+        .map(BlendFace::edge)
+    else {
+        return Ok(());
+    };
+    let ts = got.iter().filter(|f| f.edge() == edge).flat_map(lunes);
+    match crate::geom::valley_refusal(edge, ts) {
+        Some(cause) => Err(InsertError::Geom { chain, cause }),
+        None => Ok(()),
+    }
 }

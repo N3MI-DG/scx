@@ -103,7 +103,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
-    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, Section, Spine, StationError, Support,
+    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, RailError, Section, Spine, StationError,
+    Support, ValleyLune,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -648,6 +649,19 @@ pub enum FaceEnd {
         /// support's too (its curve there in the rib's `on_face`), shared with no chamfer.
         cuts: Vec<(usize, FaceId)>,
     },
+    /// Row PF5338: the run goes on past a valley's change-over its march passed: the face
+    /// is the piece of the run on one side of it, and ends on its section at the station,
+    /// from the ball's foot on the support that does not fold ([`ValleyLune::other`]) to its
+    /// foot on this piece ([`ValleyLune::feet`]). The ball's lune between this piece's
+    /// section and the next piece's is not built yet: insert refuses such an end.
+    Valley {
+        /// The ball's lune at the change-over.
+        lune: ValleyLune,
+        /// The station's spine parameter.
+        t: f64,
+        /// The section there, on this piece's net.
+        rib: Rib,
+    },
 }
 
 /// Why [`faces`] gives no geometry.
@@ -886,6 +900,17 @@ pub enum GeomError {
         /// The cause.
         cause: NetError,
     },
+    /// Row PF5338: the net runs over a valley's change-over its trace passed, the step there
+    /// over the tolerance on the far piece (`Run::valleys`): the ball's lune
+    /// between the two pieces' rounds is not built yet, so the net is refused as the pin's
+    /// Defect at a valley, over the parameters from the least such station to the greatest
+    /// ([`RailError::KnotLine`]).
+    Valley {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The cause.
+        cause: RailError,
+    },
     /// The net's procedural surface is refused.
     Surface {
         /// The traced edge.
@@ -970,6 +995,7 @@ impl GeomError {
             | Self::RailOff { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
             Self::RollOn { cause } => cause.kind(),
+            Self::Valley { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Foot(cause) => cause.kind(),
@@ -1011,6 +1037,7 @@ impl GeomError {
             Self::RailOff { .. } => "geom_rail_off",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::RollOn { cause } => cause.name(),
+            Self::Valley { cause, .. } => cause.name(),
             Self::Exhausted(_) => "geom_exhausted",
             Self::Stopped => "geom_stopped",
             Self::Foot(_) => "geom_foot",
@@ -1143,6 +1170,10 @@ impl fmt::Display for GeomError {
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { .. } => write!(f, "the rails along the edge span nothing"),
             Self::Net { cause, .. } => write!(f, "the net along the edge: {cause}"),
+            Self::Valley { cause, .. } => write!(
+                f,
+                "the round along the edge at a valley (its lune is not built): {cause}"
+            ),
             Self::Surface { cause, .. } => {
                 write!(f, "the blend surface along the edge: {cause}")
             }
@@ -1223,6 +1254,31 @@ pub fn faces(
         stop,
     )
     .map(|(faces, _)| faces)
+}
+
+/// [`faces`] with the nets under the caller's `proofs` (as [`crate::blend`] builds them, a
+/// run at a turn mitre aside): under [`Proofs::Sample`] the pin's sampled fit, on a plan
+/// traced under the same proofs ([`crate::plan_under`]).
+///
+/// # Errors
+///
+/// As [`faces`].
+#[allow(clippy::too_many_arguments)]
+pub fn faces_under(
+    body: &Brep,
+    plan: &Plan,
+    chain: usize,
+    tolerance: Length,
+    fit: NetFit,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<BlendFace>, GeomError> {
+    let nets = NetPlan {
+        turned: &[],
+        proofs,
+    };
+    chain_faces(body, plan, chain, tolerance, fit, nets, budget, stop).map(|(faces, _)| faces)
 }
 
 /// The pin's `end_passing_over_end_face` (SolidCraft #19454), asked only after chain `chain`
@@ -1487,17 +1543,21 @@ pub(crate) fn chain_faces(
             proofs,
             owes,
         } = item;
-        let face = if let Some(f) = slot.take() {
-            f
+        let faces = if let Some(f) = slot.take() {
+            vec![f]
         } else {
-            let mut face = build(body, &run, ready, tol, fit, net, proofs, res, budget, stop)?;
+            let mut faces = build(body, &run, ready, tol, fit, net, proofs, res, budget, stop)?;
             if owes {
-                groups::owe_leaves(&mut face, leaves, false, false);
+                for face in &mut faces {
+                    groups::owe_leaves(face, leaves, false, false);
+                }
             }
-            face
+            faces
         };
-        out.push(face);
-        blends.push(run.blend().clone());
+        for face in faces {
+            out.push(face);
+            blends.push(run.blend().clone());
+        }
     }
     Ok((out, blends))
 }
@@ -1710,6 +1770,10 @@ enum EndAt {
     /// The run before a link past the chain's end (row `PF997`): the join, the end face, and
     /// the link's run, its rails on their supports continued, with the chain's end vertex.
     Lens(VertexId, FaceId, Box<(Run, VertexId)>),
+    /// Row PF5338: a valley's change-over inside the run ([`crate::trace::Valley`]): the
+    /// face is one piece of the run, and this end its section at the station's `t`, which
+    /// meets the ball's lune there.
+    Valley(f64, ValleyLune),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2013,7 +2077,7 @@ pub(crate) fn square_ended(
         owed: [[None; 2]; 2],
         busy: Vec::new(),
     };
-    build(
+    let faces = build(
         body,
         run,
         r,
@@ -2024,7 +2088,8 @@ pub(crate) fn square_ended(
         res,
         budget,
         stop,
-    )
+    )?;
+    one_face(run, faces)
 }
 
 /// The spine parameter a rail's run ends at where it leaves its face in the certified window
@@ -3026,7 +3091,9 @@ impl scx_num::cert::MarkSampled for NetRefusal {
     }
 }
 
-/// A ready run's face built ([`build_face`]), with its turned-back ends.
+/// A ready run's faces built ([`build_face`]), with its turned-back ends: one face, or one
+/// per piece where valleys' change-overs split the run (row PF5338), the run's own ends on
+/// the first piece and the last.
 #[allow(clippy::too_many_arguments)]
 fn build(
     body: &Brep,
@@ -3039,18 +3106,59 @@ fn build(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BlendFace, GeomError> {
+) -> Result<Vec<BlendFace>, GeomError> {
     let (turned, owed) = (r.turned, r.owed);
-    let mut face = build_face(body, run, r, tol, fit, net, proofs, res, budget, stop)?;
-    face.turned = turned;
-    for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
-        for (slot, owed) in slots.iter_mut().zip(owed) {
-            if slot.is_none() {
-                *slot = owed.map(|o| (o, 0.0));
+    let mut faces = build_face(body, run, r, tol, fit, net, proofs, res, budget, stop)?;
+    let n = faces.len();
+    for (k, face) in faces.iter_mut().enumerate() {
+        let own = [k == 0, k + 1 == n];
+        for ((slot, t), own) in face.turned.iter_mut().zip(turned).zip(own) {
+            if own {
+                *slot = t;
+            }
+        }
+        for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
+            for ((slot, owed), own) in slots.iter_mut().zip(owed).zip(own) {
+                if slot.is_none() && own {
+                    *slot = owed.map(|o| (o, 0.0));
+                }
             }
         }
     }
-    Ok(face)
+    Ok(faces)
+}
+
+/// The one face [`build`] built where the caller keeps one: a run split at a valley's
+/// change-over (row PF5338) is refused there, as a net over it is.
+fn one_face(run: &Run, mut faces: Vec<BlendFace>) -> Result<BlendFace, GeomError> {
+    match (faces.pop(), faces.is_empty()) {
+        (Some(face), true) => Ok(face),
+        (Some(_), false) => Err(
+            match valley_refusal(run.edge(), run.valleys().iter().map(|v| v.t)) {
+                Some(refused) => refused,
+                None => GeomError::Empty { edge: run.edge() },
+            },
+        ),
+        (None, _) => Err(GeomError::Empty { edge: run.edge() }),
+    }
+}
+
+/// Row PF5338: the refusal over the valleys' change-overs at `ts` on `edge`'s round
+/// (`None` for none): the lowest and highest, as the pin's Defect at a valley.
+pub(crate) fn valley_refusal(edge: EdgeId, ts: impl Iterator<Item = f64>) -> Option<GeomError> {
+    let (lo, hi) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+        (a.min(t), b.max(t))
+    });
+    (lo <= hi).then(|| valley_refused(edge, lo, hi))
+}
+
+/// Row PF5338: the refusal over the valleys' change-overs from `lo` to `hi` on `edge`'s
+/// round.
+pub(crate) const fn valley_refused(edge: EdgeId, lo: f64, hi: f64) -> GeomError {
+    GeomError::Valley {
+        edge,
+        cause: RailError::KnotLine { t: [lo, hi] },
+    }
 }
 
 /// A ready run's face built: a pole's, an exact round's, else a net.
@@ -3066,7 +3174,7 @@ fn build_face(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BlendFace, GeomError> {
+) -> Result<Vec<BlendFace>, GeomError> {
     let Ready {
         ends,
         caps,
@@ -3094,14 +3202,16 @@ fn build_face(
         stop,
     };
     if let (Some(pole), Some(round)) = (run.closed().and_then(|c| c.pole), run.exact()) {
-        return ctx.on_pole(round, pole, overs, ends, budget);
+        return Ok(vec![ctx.on_pole(round, pole, overs, ends, budget)?]);
     }
     // a spindle band (row `PF1080b`) keeps its procedural blend face on the exact
     // revolution net (ruled 12-06, R1): its run is closed form, its face the net's
     if let Some((round, curves)) = exact
         && !matches!(round, ExactRound::Spindle(_))
     {
-        return ctx.on_round(round, &curves, overs, ends, caps, budget);
+        return Ok(vec![
+            ctx.on_round(round, &curves, overs, ends, caps, budget)?,
+        ]);
     }
     // the ends decided to run on past before the net (rows PF953, PF1008): the net is
     // built once, over the run as far as the pin's trace reaches
@@ -3137,7 +3247,46 @@ fn build_face(
         blend: run_ahead.blend(),
         ..ctx
     };
-    on.on_net(wide, keep, overs, ends, budget, stop)
+    // row PF5338: the valleys' change-overs inside the face and inside both rails (the caps
+    // cut off any past its ends) split it, one face per piece, each on its own net over the
+    // piece: the round is not one surface across a change-over, whose ball turns from one
+    // piece's foot to the other's ([`ValleyLune`]). One past a rail's end (inside an end's
+    // cap) stays inside the net, which refuses it ([`Ctx::closing_net`])
+    let inside = |t: f64, x: Extent1d| x.min() < t && t < x.max();
+    let valleys: Vec<_> = run_ahead
+        .valleys()
+        .iter()
+        .filter(|v| inside(v.t, keep) && overs.iter().all(|o| inside(v.t, *o)))
+        .copied()
+        .collect();
+    if valleys.is_empty() {
+        return Ok(vec![on.on_net(wide, keep, overs, ends, budget, stop)?]);
+    }
+    let [mut first, mut last] = ends.map(Some);
+    let n = valleys.len();
+    let mut out = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let below = k.checked_sub(1).and_then(|i| valleys.get(i));
+        let above = valleys.get(k);
+        let lo = |x: Extent1d| below.map_or_else(|| x.min(), |v| v.t);
+        let hi = |x: Extent1d| above.map_or_else(|| x.max(), |v| v.t);
+        let piece = |x: Extent1d| {
+            Extent1d::new(lo(x), hi(x)).ok_or_else(|| GeomError::Empty { edge: run.edge() })
+        };
+        let rails = overs.map(piece);
+        let [Ok(o0), Ok(o1)] = rails else {
+            return Err(GeomError::Empty { edge: run.edge() });
+        };
+        let at = |v: Option<&crate::trace::Valley>, end: &mut Option<EndAt>| match v {
+            Some(v) => Some(EndAt::Valley(v.t, v.lune)),
+            None => end.take(),
+        };
+        let (Some(e0), Some(e1)) = (at(below, &mut first), at(above, &mut last)) else {
+            return Err(GeomError::Empty { edge: run.edge() });
+        };
+        out.push(on.on_net(piece(wide)?, piece(keep)?, [o0, o1], [e0, e1], budget, stop)?);
+    }
+    Ok(out)
 }
 
 /// The certified bound of `net` (built over `wide`) over the part a face on it keeps: the
@@ -4451,6 +4600,8 @@ impl Ctx<'_> {
                         face: f,
                     });
                 }
+                // a run is split at a valley only on a net (row PF5338, `build_face`)
+                EndAt::Valley(t, _) => return Err(valley_refused(self.edge(), t, t)),
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t, wall) => FaceEnd::Capped {
                     vertex,
@@ -4622,6 +4773,7 @@ impl Ctx<'_> {
                 | EndAt::Lens(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
                 }
+                EndAt::Valley(t, _) => return Err(valley_refused(e, t, t)),
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
@@ -6863,7 +7015,32 @@ impl Ctx<'_> {
     /// choice ([`Blend::to_nurbs_deferred`], research 99 §9.1a option (b), row PF2482):
     /// [`Basis::Deferred`] naming the span certificates skipped, unless the net built is an
     /// exact one (a revolved or walled round), which proves nothing by refinement.
+    ///
+    /// Row PF5338: a net over a valley's change-over its run passed ([`Run::valleys`]) is
+    /// refused ([`GeomError::Valley`]): here, where the net is built, so the chain's assembly
+    /// and its cap cuts have run first and a valley they cut off does not refuse it. A face's
+    /// net is split at each ([`build_face`], s4c), so only a net across one is refused (one
+    /// that ends on one is a piece's).
     fn closing_net(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(BlendNet, Option<Basis>), GeomError> {
+        let ts = self.run.valleys().iter().map(|v| v.t);
+        let inside = ts.filter(|t| along.min() < *t && *t < along.max());
+        if let Some(refused) = valley_refusal(self.edge(), inside) {
+            return Err(refused);
+        }
+        self.open_net(along, budget, stop)
+            .map_err(|cause| GeomError::Net {
+                edge: self.edge(),
+                cause,
+            })
+    }
+
+    /// [`Ctx::closing_net`]'s net, the run's valleys passed.
+    fn open_net(
         &self,
         along: Extent1d,
         budget: &mut Budget,
@@ -7074,12 +7251,7 @@ impl Ctx<'_> {
             return Err(refused);
         };
         let span = Extent1d::new(first.t()[0], last.t()[1]).ok_or(refused)?;
-        let (lnet, owed) = on
-            .closing_net(span, budget, stop)
-            .map_err(|cause| GeomError::Net {
-                edge: link.edge(),
-                cause,
-            })?;
+        let (lnet, owed) = on.closing_net(span, budget, stop)?;
         if owed.is_some() || lnet.sampled().is_some() {
             return Err(refused);
         }
@@ -7203,10 +7375,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<SharedNet, GeomError> {
-        let e = self.edge();
-        let (net, owed) = self
-            .closing_net(wide, budget, stop)
-            .map_err(|cause| GeomError::Net { edge: e, cause })?;
+        let (net, owed) = self.closing_net(wide, budget, stop)?;
         // where the march read the rails' exits by samples (the decision site ExitSamples,
         // row PF4301), the faces built from the run are Decided as its mark records
         let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {
@@ -7475,6 +7644,11 @@ impl Ctx<'_> {
                 }
                 EndAt::Seam(vertex, t) => FaceEnd::Seam {
                     vertex,
+                    rib: section(t, budget)?,
+                },
+                EndAt::Valley(t, lune) => FaceEnd::Valley {
+                    lune,
+                    t,
                     rib: section(t, budget)?,
                 },
                 EndAt::Cut(vertex, f) => {
