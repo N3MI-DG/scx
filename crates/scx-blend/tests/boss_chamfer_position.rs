@@ -23,7 +23,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-use crate::sc::{block, chamfer, edge_at, rel, sound, union, vol};
+use crate::sc::{block, chamfer, edge_at, extrude_xy, polygon, rel, sound, union, vol};
 
 #[test]
 fn a_boss_astride_a_chamfer_s_contact_line_takes_one_volume_wherever_it_stands() {
@@ -40,5 +40,48 @@ fn a_boss_astride_a_chamfer_s_contact_line_takes_one_volume_wherever_it_stands()
         assert!(rel(v, truth) < 1e-12, "x {x}: volume {v} against {truth}");
         let flush = x == 0.0 || x == 36.0;
         assert_eq!(got.faces().count(), if flush { 12 } else { 13 }, "x {x}");
+    }
+    // the boss's front foot on the contact line (y 8..12), its corner at the edge's middle at
+    // x 16 and 20 (review 1218zz35): the same volume
+    for x in [14.0, 16.0, 18.0, 20.0] {
+        let boss = union(&top, &block([x, 8.0, 20.0], [4.0, 4.0, 5.0]));
+        let e = edge_at(&boss, [2.0, 0.0, 20.0]);
+        let got = chamfer(&boss, &[e], 8.0).unwrap_or_else(|err| panic!("x {x} y 8: {err:?}"));
+        sound(&format!("boss at {x}, 8"), &got);
+        let v = vol(&got);
+        assert!(
+            rel(v, truth) < 1e-12,
+            "x {x} y 8: volume {v} against {truth}"
+        );
+    }
+}
+
+/// Review 1218zz35 (row `PF5564`): the rail's first foot at a vertex of the top's boundary, off
+/// the axes. A four-sided boss (13 mm² in plan, 5 high) with its corner at (20, 8), the front
+/// top edge's middle on the contact line y = 8 of the chamfer of 8, its two sides from that
+/// corner running off at slants, so the rail starts through the corner into the boss. Both
+/// sides' crossings lie at the start, onto two walls, and which one the rail leaves onto is
+/// not decided there: the general trace takes the edge, so the answer does not depend on the
+/// order the boss's outline is listed in (both turns, every start). Under d7 (D69 A) the boss
+/// stands whole over the chamfer: `24000 - 40 * 8^2 / 2 + 13 * 5` = 22785.
+#[test]
+fn a_rail_starting_through_a_slanted_corner_takes_one_volume_whatever_the_outline_order() {
+    let truth = 40.0 * 30.0 * 20.0 - 40.0 * 8.0 * 8.0 / 2.0 + 13.0 * 5.0;
+    let top = block([0.0; 3], [40.0, 30.0, 20.0]);
+    let quad = [[20.0, 8.0], [23.0, 6.0], [25.0, 9.0], [22.0, 11.0]];
+    for turn in [false, true] {
+        for first in 0..4 {
+            let mut pts: Vec<[f64; 2]> = (0..4).map(|i| quad[(first + i) % 4]).collect();
+            if turn {
+                pts.reverse();
+            }
+            let what = format!("turn {turn} first {first}");
+            let boss = union(&top, &extrude_xy(polygon(&pts), vec![], 20.0, 25.0));
+            let e = edge_at(&boss, [2.0, 0.0, 20.0]);
+            let got = chamfer(&boss, &[e], 8.0).unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            sound(&what, &got);
+            let v = vol(&got);
+            assert!(rel(v, truth) < 1e-12, "{what}: volume {v} against {truth}");
+        }
     }
 }

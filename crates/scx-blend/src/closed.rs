@@ -771,7 +771,19 @@ pub(crate) fn run(
         else {
             return Ok(None);
         };
-        let at_start = hits.iter().find(|h| (h.t - ask.tm).abs() <= 2.0 * h.delta);
+        let mut starts = hits
+            .iter()
+            .filter(|h| (h.t - ask.tm).abs() <= 2.0 * h.delta);
+        let at_start = starts.next();
+        // crossings at the start onto two faces (through a vertex of the face's boundary):
+        // which one the rail leaves onto is not decided here, only by the order the face
+        // lists its edges in; the general trace takes the edge (review 1218zz35, row PF5564)
+        if let Some(s) = at_start {
+            let onto = |h: &Crossing| cands.get(h.k).map(|c| c.onto);
+            if starts.any(|h| onto(h) != onto(s)) {
+                return Ok(None);
+            }
+        }
         // the rail crosses an edge where it starts: at a join, which way it leaves is not
         // decided here; elsewhere it leaves there the way it is off its face past the
         // crossing ([`start_leaves`], row PF5564)
