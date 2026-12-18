@@ -41,7 +41,12 @@ fn a_plates_twin_rounded_at_its_thickness_is_the_plates_round() {
     let b = block([-20.0, -20.0, 0.0], [40.0, 40.0, 2.0]);
     let e = edges_at(
         &b,
-        &[[0.0, -20.0, 2.0], [20.0, 0.0, 2.0], [0.0, 20.0, 2.0], [-20.0, 0.0, 2.0]],
+        &[
+            [0.0, -20.0, 2.0],
+            [20.0, 0.0, 2.0],
+            [0.0, 20.0, 2.0],
+            [-20.0, 0.0, 2.0],
+        ],
     );
     let f = same_on_twin("plate", &b, &e, 2.0);
     let pi = core::f64::consts::PI;

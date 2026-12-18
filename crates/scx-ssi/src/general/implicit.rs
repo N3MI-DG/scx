@@ -283,7 +283,11 @@ impl Implicit {
             return None;
         };
         let (o, [.., z]) = (self.origin, self.rows);
-        Some((Point3::new(o[0], o[1], o[2]), Vec3::new(z[0], z[1], z[2]), self.shift(0.0)))
+        Some((
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(z[0], z[1], z[2]),
+            self.shift(0.0),
+        ))
     }
 
     /// The form `form` fitted to `s` over `e` (row PT600): its zero set lies
