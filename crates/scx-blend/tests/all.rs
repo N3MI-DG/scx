@@ -143,6 +143,7 @@ mod hole_rim_on_chamfer;
 mod hole_rims_far_apart;
 mod holed_block_round;
 mod hollow;
+mod hollow_roof;
 mod identify;
 mod insert;
 mod join_across_edges;

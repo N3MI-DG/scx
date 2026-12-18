@@ -162,7 +162,9 @@ impl BreaksThrough {
         self.at
     }
 
-    /// How far the crossing runs into both faces (the certified lower bound).
+    /// How far the crossing runs into both faces (the certified lower bound); zero where a
+    /// round built whole by a Boolean opened the hollow ([`opened`], row PF5554), which
+    /// measures no depth.
     #[must_use]
     pub const fn depth(&self) -> Length {
         self.depth
@@ -183,6 +185,170 @@ impl BreaksThrough {
     pub const fn fit(&self) -> Option<Length> {
         self.fit
     }
+}
+
+/// Row PF5554: the break-through of a convex round built whole by a Boolean (`B \\ W`: the
+/// crease trim, [`crate::crease`], and the kept outline, [`crate::outline`]) into a closed
+/// hollow. The Boolean takes everything in the region `W`, so where `W` reaches past a wall
+/// into a hollow sealed inside the part the result is built with the hollow opened, and the
+/// crossing test above finds nothing to cross (the region's faces are new). A round asked on
+/// faces that fit is refused there ([`room`]: its new face crosses the hollow's wall); one
+/// wider than a face beside it is refused alike here, as the pin refuses both
+/// (`section_breaks_through`). The hollow's faces are read off the Boolean: a face of `body`
+/// that `changes` changed (replaced, split or removed) and that bounds a void region other
+/// than the outside. `None` where none is. (A region that reaches an open pocket or a face
+/// at the edge's ends is the overflow rows' own matter and is not judged here.)
+///
+/// The refusal names the round of `edge` (ask `ask`) and a point of the opening (the vertex of
+/// an opened face's piece in `out` nearest the edge). For a circular round of constant radius
+/// `radius` along a line edge between two planes, the size at which the plain round's section
+/// reaches the faces opened ([`section_fit`]) is named where its feet at that size still lie
+/// on their faces (below it the round is the plain one, which keeps clear of them), less the
+/// pin's fit margin; otherwise no size is claimed. The Boolean proves the opening but measures
+/// no depth into the faces: none is claimed (zero).
+pub(crate) fn opened(
+    body: &Brep,
+    (edge, ask): (EdgeId, usize),
+    radius: Option<f64>,
+    out: &Brep,
+    changes: &Changes,
+) -> Option<InsertError> {
+    let e = body.edge(edge)?;
+    // a face of a closed hollow: one side bounds a void region other than the outside
+    let walls_a_hollow = |id: FaceId| {
+        body.face(id).is_some_and(|f| {
+            FaceSide::BOTH.into_iter().any(|side| {
+                let r = f.shell(side).region();
+                !r.is_solid() && !r.is_outside()
+            })
+        })
+    };
+    let f = &changes.faces;
+    let mut opened: Vec<FaceId> = f
+        .replaced
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(f.split.iter().map(|s| s.from))
+        .chain(f.removed.iter().copied())
+        .filter(|id| walls_a_hollow(*id))
+        .collect();
+    opened.sort_unstable();
+    opened.dedup();
+    if opened.is_empty() {
+        return None;
+    }
+    let (line, interval) = match e.shape() {
+        EdgeShape::Curve { curve, interval } => (curve, *interval),
+        EdgeShape::Collapsed => return None,
+    };
+    let mid = line.point(interval.mid());
+    // a point of the opening: the vertex of an opened face's piece nearest the edge
+    let pieces = out.faces().filter(|g| {
+        opened.contains(&g.id())
+            || changes.faces.origins(g.id()).is_some_and(|from| {
+                from.iter()
+                    .any(|o| matches!(o, scx_brep::Origin::Face(x) if opened.contains(x)))
+            })
+    });
+    let near_edge = |p: Point3| match line {
+        Curve::Line(l) => {
+            let d = l.direction();
+            let w = p - mid;
+            let n = d.length();
+            if n > 0.0 {
+                (w - d * (w.dot(d) / (n * n))).length()
+            } else {
+                w.length()
+            }
+        }
+        _ => (p - mid).length(),
+    };
+    let at = pieces
+        .flat_map(|g| g.uses().map(|u| u.start().point()).collect::<Vec<_>>())
+        .min_by(|a, b| near_edge(*a).total_cmp(&near_edge(*b)))
+        .unwrap_or(mid);
+    let fit = radius.and_then(|r| straight(body, edge, r)).and_then(|s| {
+        let x = section_fit(body, &s, &opened)?;
+        feet_on(body, edge, &s, x).then_some(x)
+    });
+    // the pin's `fit_margin`: a thousand of the rounded edge's tolerances
+    let margin = crate::chain::accuracy(body, e).max(body.resolution().zone().mm())
+        * crate::plan::FIT_MARGIN;
+    Some(InsertError::BreaksThrough(Box::new(BreaksThrough {
+        by: Breaker::Round { edge, ask },
+        at,
+        depth: Length::ZERO,
+        opens: fit.map(Length::from_mm),
+        fit: fit.map(|o| Length::from_mm((o - margin).max(0.0))),
+    })))
+}
+
+/// The plain round of radius `r` on the line edge `edge` of `body` between two planes, as
+/// [`section_fit`] reads it; `None` for any other edge.
+fn straight(body: &Brep, edge: EdgeId, r: f64) -> Option<Straight> {
+    let e = body.edge(edge)?;
+    let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    } = e.shape()
+    else {
+        return None;
+    };
+    let len = l.direction().length();
+    if len.is_nan() || len <= 0.0 {
+        return None;
+    }
+    let t = l.direction() * (1.0 / len);
+    let start = l.point(interval.min());
+    let mut into = Vec::with_capacity(2);
+    for fin in e.fins() {
+        let face = body.face(fin.face)?;
+        let Surface::Plane(p) = face.surface() else {
+            return None;
+        };
+        let n = p.normal(Point2::new(0.0, 0.0)).as_vec();
+        // toward the ball: into the material
+        let solid_front = face.shell(FaceSide::Front).region().is_solid();
+        into.push(if solid_front { n } else { n * -1.0 });
+    }
+    let [m0, m1] = <[Vec3; 2]>::try_from(into).ok()?;
+    let far = (l.point(interval.max()) - start).dot(t);
+    Some(Straight {
+        edge: start,
+        along: t,
+        into: [m0, m1],
+        radius: r,
+        run: [far.min(0.0), far.max(0.0)],
+    })
+}
+
+/// Whether the plain round of `s`'s section at size `x` has both feet on their faces of
+/// `edge` (proved inside each face's region), at the middle of the edge.
+fn feet_on(body: &Brep, edge: EdgeId, s: &Straight, x: f64) -> bool {
+    let Some(d) = toward_ball(s.into) else {
+        return false;
+    };
+    let Some(e) = body.edge(edge) else {
+        return false;
+    };
+    let mid = s.edge + s.along * (0.5 * (s.run[0] + s.run[1]));
+    let centre = mid + d * x;
+    e.fins().all(|fin| {
+        let Some(face) = body.face(fin.face) else {
+            return false;
+        };
+        let Surface::Plane(p) = face.surface() else {
+            return false;
+        };
+        let n = p.normal(Point2::new(0.0, 0.0)).as_vec();
+        let solid_front = face.shell(FaceSide::Front).region().is_solid();
+        let m = if solid_front { n } else { n * -1.0 };
+        let foot = centre - m * x;
+        let o = p.frame().origin();
+        let w = foot - o;
+        let uv = Point2::new(w.dot(p.frame().x().as_vec()), w.dot(p.frame().y().as_vec()));
+        face.contains_uv(uv) == Some(UvSide::Inside)
+    })
 }
 
 /// The most work the crossing test spends on one neighbour pair (row `BL28`, module docs).
@@ -629,7 +795,6 @@ fn normal_at_origin(s: &Surface) -> Option<Vec3> {
 /// The section's closed-form fit of a circular round between planes (module docs), against
 /// the faces it crosses.
 fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
-    const SQUARE: f64 = 1e-9;
     // a round between two planes only: the edge roll's ball rests on one face and an edge
     // ([`MadeBlend::OnEdge`]), which this closed form does not read
     let MadeBlend::Rolled(blend) = m.blend() else {
@@ -652,6 +817,48 @@ fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
         };
         *m = normal_at_origin(s.surface())? * s.side().sign();
     }
+    let d = toward_ball(ms)?;
+    let e = o - d * r;
+    // the face's run along the spine
+    let along: Vec<f64> = vertices(face)
+        .into_iter()
+        .filter_map(|v| out.vertex(v).map(|v| (v.point() - e).dot(t)))
+        .collect();
+    let lo = along.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    section_fit(
+        out,
+        &Straight {
+            edge: e,
+            along: t,
+            into: ms,
+            radius: r,
+            run: [lo, hi],
+        },
+        across,
+    )
+}
+
+/// The section of a circular round of constant radius between two planes along a line, as
+/// [`section_fit`] reads it.
+pub(crate) struct Straight {
+    /// A point of the edge the round rounds (the planes' line).
+    pub(crate) edge: Point3,
+    /// The edge's unit direction.
+    pub(crate) along: Vec3,
+    /// Each plane's unit normal toward the ball.
+    pub(crate) into: [Vec3; 2],
+    /// The round's radius.
+    pub(crate) radius: f64,
+    /// The round's run along the edge, `[low, high]` from `edge` along `along`.
+    pub(crate) run: [f64; 2],
+}
+
+/// The largest square to `t` of the planes' normals `ms` toward the ball (module docs):
+/// `d = (m0 + m1) / (1 + m0.m1)`, the ball's centre `E + r d`; `None` where the planes are
+/// nearly opposite or nearly one (no wedge to round).
+fn toward_ball(ms: [Vec3; 2]) -> Option<Vec3> {
+    const SQUARE: f64 = 1e-9;
     let [m0, m1] = ms;
     let c = m0.dot(m1);
     if !c.is_finite() || 1.0 + c <= SQUARE {
@@ -659,17 +866,20 @@ fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
     }
     let d = (m0 + m1) * (1.0 / (1.0 + c));
     let a = d.dot(d) - 1.0;
-    if !a.is_finite() || a <= SQUARE {
-        return None;
-    }
-    let e = o - d * r;
-    // the face's run along the spine
-    let along: Vec<f64> = vertices(face)
-        .into_iter()
-        .filter_map(|v| out.vertex(v).map(|v| (v.point() - o).dot(t)))
-        .collect();
-    let lo = along.iter().copied().fold(f64::INFINITY, f64::min);
-    let hi = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (a.is_finite() && a > SQUARE).then_some(d)
+}
+
+/// The closed-form fit of the round `s` (module docs) against the faces `across` of `body`:
+/// the least size under its radius at which its section reaches an obstacle of theirs, `None`
+/// where none is reached or a face is not one the closed form reads. The faces may be those
+/// of the blended body (the room check) or of the body before a region was taken away (the
+/// crease trim's break-through, row PF5554), whose obstacles are the same.
+pub(crate) fn section_fit(body: &Brep, s: &Straight, across: &[FaceId]) -> Option<f64> {
+    const SQUARE: f64 = 1e-9;
+    let (t, ms, r, e) = (s.along, s.into, s.radius, s.edge);
+    let [lo, hi] = s.run;
+    let d = toward_ball(ms)?;
+    let a = d.dot(d) - 1.0;
     let flat = |v: Vec3| v - t * v.dot(t);
     // the larger root of `a x^2 + 2 b x + k = 0`
     let root = |b: f64, k: f64| {
@@ -687,7 +897,7 @@ fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
         }
     };
     for &id in across {
-        let f = out.face(id)?;
+        let f = body.face(id)?;
         let n = normal_at_origin(f.surface())?;
         match f.surface() {
             Surface::Plane(_) if n.dot(t).abs() > 1.0 - SQUARE => continue,
@@ -722,7 +932,7 @@ fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
                 if flat(dir).length() > SQUARE * dir.length() {
                     continue;
                 }
-                let ends = [interval.min(), interval.max()].map(|s| (line.point(s) - o).dot(t));
+                let ends = [interval.min(), interval.max()].map(|s| (line.point(s) - e).dot(t));
                 if ends[0].max(ends[1]) <= lo || ends[0].min(ends[1]) >= hi {
                     continue;
                 }

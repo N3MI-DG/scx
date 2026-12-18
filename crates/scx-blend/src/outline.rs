@@ -554,6 +554,11 @@ pub(crate) fn keep(
         return Ok(None);
     };
     let (done, changes, rounds, round) = built;
+    // a region that opened a closed hollow: refused as the room check refuses a round built
+    // on its faces (row PF5554)
+    if let Some(refused) = crate::room::opened(body, (e, 0), Some(r), &done, &changes) {
+        return Err(refused);
+    }
     let (support, _) =
         crate::on_edge::kept_support(body, &t, def_res).ok_or(InsertError::KeptEdge {
             chain: 0,
