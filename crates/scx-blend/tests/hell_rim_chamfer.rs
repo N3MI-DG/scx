@@ -473,24 +473,47 @@ fn e134_alone(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
 /// its net to its chamfer rail's end on the cap, a vertex at the cap), the cap-side piece's
 /// rail, section and cut, and the cap's arc from `a` to `b` (the sphere's triangle `w`, `a`,
 /// `b`, no sliver). At end 1 the cap cuts the lunes at 15.67923 and 15.81116 as one chain
-/// (s4e3c-2's `NextValley`): item 2 matches every edge of the chain (the middle piece's rail
-/// between the two apexes, its sections and its cut from 15.81116's `b` to 15.67923's `a`,
-/// the piece past 15.81116 to the cap) and then refuses at 15.81116, whose two cuts lie
-/// 3.9e-6 apart and share one foot (D64, item 3, not built: `ValleyCap::SharedFoot`), no
-/// longer at 15.67923.
+/// (s4e3c-2's `NextValley`): the middle piece's rail between the two apexes, its section and
+/// its cut from 15.81116's foot to 15.67923's `a`, the piece past 15.81116 to the cap. Item 3
+/// (D64): at 15.81116 the two cuts lie 3.9e-6 apart, so the two pieces share one foot
+/// halfway and one section (no lune face, no cap arc there), the sphere left out recorded as
+/// one sub-resolution removal (`Collapsed`). The pieces between the chamfer's seams (14.117
+/// to 15.530) are spliced into their supports beside the valleys' pieces. The body removes
+/// the rolling ball's truth for 134's chain ([`TRUTH_E134_REMOVED`]) to 3.9e-6.
 #[test]
-fn e134_alone_inserts_end_0_s_far_cut_and_refuses_end_1_s_chain_at_its_shared_foot() {
+fn e134_alone_builds_its_far_cut_and_its_chain_to_a_shared_foot() {
     let b = f20(&before_f20());
     assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
-    match e134_alone(&b) {
-        Ok(_) => panic!("E134 built"),
-        Err(e) => {
-            let d = format!("{e:?}");
-            assert!(
-                d.contains("ValleyInCap { edge: EdgeId(134), t: 15.81115")
-                    && d.contains("end: 1, cause: SharedFoot"),
-                "{e} {d}"
-            );
-        }
-    }
+    let body = match e134_alone(&b) {
+        Ok(body) => body,
+        Err(e) => panic!("{e} {e:?}"),
+    };
+    let removed = vol(&b) - vol(&body);
+    assert!((removed - TRUTH_E134_REMOVED).abs() <= 1e-5, "{removed}");
+    // the shared foot's removal: its sphere's area bound (under half the gap times the
+    // section from `w`), times the resolution
+    let gone = body.removed();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    let g = gone[0];
+    assert_eq!(g.how, scx_brep::op::Removal::Collapsed);
+    assert!(g.area > 0.0 && g.area <= 0.5 * 3.9e-6 * 0.0619, "{g:?}");
+    assert!(g.bound <= g.area * 1e-5 * (1.0 + 1e-12), "{g:?}");
 }
+
+/// t2 1218zz79 (b) on the finished E134
+/// ([`e134_alone_builds_its_far_cut_and_its_chain_to_a_shared_foot`]): Full clean. Not yet:
+/// Full reads three edges over each cap arc's ends (`a` to `b`, about 2.2e-4 long) on the
+/// two caps' faces, and the feet of the lune at 14.08752 1.3794623e-5 apart against
+/// 1.3794624e-5 allowed.
+#[test]
+#[ignore = "PF5338: E134 builds but Full finds each cap's a-b edges overlapping and 14.08752's feet within coincidence"]
+fn e134_alone_is_full_clean() {
+    let b = f20(&before_f20());
+    let body = e134_alone(&b).unwrap();
+    let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{found:?}");
+}
+
+/// 134's chain's part of [`TRUTH_F21_REMOVED`] (`coord/notes/pf5308-truth/f21truth2.py`).
+const TRUTH_E134_REMOVED: f64 = 2.969_801_8;
