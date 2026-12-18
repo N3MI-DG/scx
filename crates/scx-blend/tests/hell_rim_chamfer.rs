@@ -468,51 +468,108 @@ fn e134_alone(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
 }
 
 /// Row PF5338 s4e3c-3: the round of 134 alone. V89's cap at end 0 cuts both sections of the
-/// lune at t 13.95889 from its apex `w` (the base gone, [`scx_blend::FarCut`]): insert makes
-/// the far piece's end there on two ribs (its section from `w` to `b`, then the cap's cut of
-/// its net to its chamfer rail's end on the cap, a vertex at the cap), the cap-side piece's
-/// rail, section and cut, and the cap's arc from `a` to `b` (the sphere's triangle `w`, `a`,
-/// `b`, no sliver). At end 1 the cap cuts the lunes at 15.67923 and 15.81116 as one chain
-/// (s4e3c-2's `NextValley`): the middle piece's rail between the two apexes, its section and
-/// its cut from 15.81116's foot to 15.67923's `a`, the piece past 15.81116 to the cap. Item 3
-/// (D64): at 15.81116 the two cuts lie 3.9e-6 apart, so the two pieces share one foot
-/// halfway and one section (no lune face, no cap arc there), the sphere left out recorded as
-/// one sub-resolution removal (`Collapsed`). The pieces between the chamfer's seams (14.117
-/// to 15.530) are spliced into their supports beside the valleys' pieces. The body removes
-/// the rolling ball's truth for 134's chain ([`TRUTH_E134_REMOVED`]) to 3.9e-6.
+/// lune at t 13.95889 from its apex `w` (the base gone, [`scx_blend::FarCut`]); at end 1 the
+/// cap cuts the lunes at 15.67923 and 15.81116 as one chain (s4e3c-2's `NextValley`, item 3's
+/// shared foot at 15.81116). t2 1218zzAB: at both caps the cut of each piece's net leaves its
+/// join with the cap's arc toward the arc's other end (the cut, the arc and the other piece's
+/// cut within 3e-11 of each other over the arc's 2.2e-4), so the pieces' trimmed faces cover
+/// the lune at the cap and the cap's boundary through the arc would double back (Full reads
+/// the two cuts overlapping on each cap's face). Refused by name at the first cap's lune until
+/// that boundary is settled, not built with a doubled-back cap.
 #[test]
-fn e134_alone_builds_its_far_cut_and_its_chain_to_a_shared_foot() {
+fn e134_alone_refuses_its_capped_lunes_whose_cuts_double_back() {
     let b = f20(&before_f20());
     assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
-    let body = match e134_alone(&b) {
-        Ok(body) => body,
-        Err(e) => panic!("{e} {e:?}"),
-    };
-    let removed = vol(&b) - vol(&body);
-    assert!((removed - TRUTH_E134_REMOVED).abs() <= 1e-5, "{removed}");
-    // the shared foot's removal: its sphere's area bound (under half the gap times the
-    // section from `w`), times the resolution
-    let gone = body.removed();
-    assert_eq!(gone.len(), 1, "{gone:?}");
-    let g = gone[0];
-    assert_eq!(g.how, scx_brep::op::Removal::Collapsed);
-    assert!(g.area > 0.0 && g.area <= 0.5 * 3.9e-6 * 0.0619, "{g:?}");
-    assert!(g.bound <= g.area * 1e-5 * (1.0 + 1e-12), "{g:?}");
+    match e134_alone(&b) {
+        Ok(_) => panic!("E134 built"),
+        Err(e) => {
+            let d = format!("{e:?}");
+            // whichever cap's chain is made first: end 0's lune, or end 1's first
+            assert!(
+                (d.contains("ValleyInCap { edge: EdgeId(134), t: 13.95888")
+                    || d.contains("ValleyInCap { edge: EdgeId(134), t: 15.67923"))
+                    && d.contains("cause: DoublesBack"),
+                "{e} {d}"
+            );
+        }
+    }
 }
 
-/// t2 1218zz79 (b) on the finished E134
-/// ([`e134_alone_builds_its_far_cut_and_its_chain_to_a_shared_foot`]): Full clean. Not yet:
-/// Full reads three edges over each cap arc's ends (`a` to `b`, about 2.2e-4 long) on the
-/// two caps' faces, and the feet of the lune at 14.08752 1.3794623e-5 apart against
-/// 1.3794624e-5 allowed.
+/// t2 1218zzAB: each piece of 134's round at a valley ends on its own foot, whichever way
+/// the march met the valley. The march runs down the spine to 14.08752 and 13.95889: before,
+/// their lunes kept the march's order, and at 14.08752 (no cap) the rail and section of each
+/// piece were given the other piece's foot, 1.38e-5 away (Full: the two feet within
+/// coincidence). Each face's section at a valley end runs from the apex to the lune's foot
+/// of its piece (the piece below the station's first), nearer it than the other foot by more
+/// than the trace's tolerance.
 #[test]
-#[ignore = "PF5338: E134 builds but Full finds each cap's a-b edges overlapping and 14.08752's feet within coincidence"]
+fn e134_s_pieces_end_on_their_own_feet_both_ways_up_the_spine() {
+    use scx_blend::{FaceEnd, faces_under, plan_under};
+    use scx_surface::blend::NetFit;
+    let b = f20(&before_f20());
+    let ask = BlendAsk {
+        edges: vec![EdgeId::from_raw(134)],
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let tol = Length::from_mm(5e-6);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let mut seen = Vec::new();
+    for c in 0..p.chains().len() {
+        let faces = faces_under(
+            &b,
+            &p,
+            c,
+            tol,
+            NetFit::Exact,
+            Proofs::Sample,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        for f in faces {
+            for (k, end) in f.ends().iter().enumerate() {
+                let FaceEnd::Valley { t, lune, rib, .. } = end else {
+                    continue;
+                };
+                let o = rib.over();
+                let [p0, p1] = [o.min(), o.max()].map(|s| rib.curve().point(s));
+                let foot = if p0.distance(lune.other) <= p1.distance(lune.other) {
+                    p1
+                } else {
+                    p0
+                };
+                let own = usize::from(k == 0);
+                let [d_own, d_other] = [own, 1 - own].map(|j| foot.distance(lune.feet[j]));
+                assert!(
+                    d_own + tol.mm() < d_other,
+                    "t {t} end {k}: own foot {d_own:e}, other {d_other:e}"
+                );
+                seen.push((*t * 1e5).round() / 1e5);
+            }
+        }
+    }
+    // both pieces at the two valleys no cap cuts (14.08752 met marching down the spine), the
+    // far piece at each cap's first lune (13.95889 met marching down); 15.81116 is inside
+    // the cap at end 1, past 15.67923
+    let count = |t: f64| seen.iter().filter(|x| **x == t).count();
+    let counts = [13.95889, 14.08752, 15.55569, 15.67923, 15.81116].map(count);
+    assert_eq!(counts, [1, 2, 2, 1, 0], "{seen:?}");
+}
+
+/// t2 1218zz79 (b) on a finished E134: Full clean. Not yet: E134 is refused at its caps
+/// ([`e134_alone_refuses_its_capped_lunes_whose_cuts_double_back`]).
+#[test]
+#[ignore = "PF5338: E134 refused (DoublesBack) until the retained cap boundary at its capped lunes is settled"]
 fn e134_alone_is_full_clean() {
     let b = f20(&before_f20());
     let body = e134_alone(&b).unwrap();
     let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{found:?}");
     assert!(found.undecided.is_empty(), "{found:?}");
+    let removed = vol(&b) - vol(&body);
+    assert!((removed - TRUTH_E134_REMOVED).abs() <= 1e-5, "{removed}");
 }
 
 /// 134's chain's part of [`TRUTH_F21_REMOVED`] (`coord/notes/pf5308-truth/f21truth2.py`).

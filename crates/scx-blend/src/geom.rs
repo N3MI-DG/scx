@@ -3495,6 +3495,12 @@ pub enum ValleyCap {
     /// points span by span, is not proved to cross it once: another crossing is not ruled
     /// out (t2's torus).
     Crosses,
+    /// t2 1218zzAB: the cap cuts both of the lune's sections, but where a piece's cut meets
+    /// the cap's arc on the lune it leaves the join toward the arc's other end: the pieces'
+    /// trimmed faces cover the lune at the cap, and the cap's boundary through the arc would
+    /// double back over it (E134's two caps on F21). Not built until the retained boundary
+    /// there is settled.
+    DoublesBack,
 }
 
 impl fmt::Display for ValleyCap {
@@ -3507,6 +3513,7 @@ impl fmt::Display for ValleyCap {
             Self::Thin => "the cap cuts the valley's piece within the resolution of its corner",
             Self::Uninserted => "the cap cuts the valley's lune outside the family insert builds",
             Self::Crosses => "the cap's plane is not proved to cut the valley's piece once",
+            Self::DoublesBack => "the cap's cuts of the valley's pieces cover its lune at the cap",
         })
     }
 }

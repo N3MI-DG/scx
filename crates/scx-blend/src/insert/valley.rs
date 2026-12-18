@@ -32,6 +32,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{LuneClip, LuneSide, ValleyLune};
 use scx_surface::{Plane, Sphere, Surface, SurfaceError, pcurve_of};
@@ -269,6 +270,27 @@ fn fold_at(lune: &ValleyLune, uv: [Point2; 2]) -> Option<Point2> {
     })
 }
 
+/// t2 1218zzAB: whether the cap's cut `cut` of a piece's net leaves the join `at`, where the
+/// piece's section from the lune's apex meets the cap, on the far side of that section's
+/// plane (through the ball's centre) from the lune's other cut `other`: the piece's face lies
+/// off the lune there, and the cap's boundary turns at the join from the cut onto the lune's
+/// arc and goes on. Where the cut leaves toward `other` instead, the piece's trimmed face
+/// covers the lune at the cap and the boundary through the arc doubles back over it (E134's
+/// two caps: the cut and the arc tangent at the join, the cut running on over the arc's
+/// other end 3e-11 from it). `None` where either reading lies in the section's plane.
+fn leaves_off_lune(lune: &ValleyLune, at: Point3, other: Point3, cut: &Rib) -> Option<bool> {
+    let n = (lune.other - lune.centre).cross(at - lune.centre);
+    let (c, o) = (cut.curve(), cut.over());
+    // the cut's direction away from the join, into its trim
+    let leaving = if c.point(o.min()).distance(at) <= c.point(o.max()).distance(at) {
+        c.tangent_dir(o.min(), Approach::Above)?.as_vec()
+    } else {
+        -c.tangent_dir(o.max(), Approach::Below)?.as_vec()
+    };
+    let (x, y) = (n.dot(leaving), n.dot(other - at));
+    (x != 0.0 && y != 0.0).then_some((x < 0.0) != (y < 0.0))
+}
+
 /// The vertex of `ids` whose point in `at` is nearest `p`.
 fn nearest(ids: &[(VertexId, Point3)], p: Point3) -> Option<VertexId> {
     ids.iter()
@@ -372,9 +394,10 @@ impl Insert<'_> {
             }
             return Ok(Some(w));
         }
-        // the near piece ends on the valley (its end 1), the far one starts there; where a
-        // cap cuts the lune, the one piece left keeps the foot the cap keeps, whichever
-        // way the march ran (t2's boundary for s4e3b: march and spine order can reverse)
+        // the near piece ends on the valley (its end 1), the far one starts there: the lune's
+        // feet are up the spine as the pieces are, whichever way the march ran (t2 1218zzAB,
+        // `trace::Valley::lune`: a backward march swapped the feet at 14.08752); where a cap
+        // cuts the lune, the one piece left keeps the foot the cap keeps
         let foot = match valley_cap(f, k).map(CapPiece::side) {
             Some(LuneSide::Near) => 1,
             Some(_) => 0,
@@ -511,21 +534,33 @@ impl Insert<'_> {
         let rail = f.rails().get(piece.support() ^ 1).ok_or_else(refuse)?;
         let e1p = rail.end_point(piece.end());
         let e1 = self.vertex_at(at, e1p, Some(rail.face()))?;
-        let pts = [(w, lune.other), (b_v, far.b()), (e1, e1p)];
+        // t2 1218zzAB (as zz96 for `far_cap`): each edge's intended pair, the section from
+        // `w` to `b` and the cut from `b` to `e1`, in the one orientation that fits its
+        // curve's ends; after `vertex_at` (`e1` may be a vertex already there) its two
+        // vertices again distinct and within the reach of those ends
+        let reach = self.reach;
         let mut ids = Vec::with_capacity(2);
-        for r in [far.section(), far.cut()] {
+        for (r, pair) in [
+            (far.section(), [(w, lune.other), (b_v, far.b())]),
+            (far.cut(), [(b_v, far.b()), (e1, e1p)]),
+        ] {
             let o = r.over();
-            let ends = [o.min(), o.max()].map(|x| {
-                let q = r.curve().point(x);
-                pts.iter()
-                    .min_by(|x, y| x.1.distance(q).total_cmp(&y.1.distance(q)))
-                    .filter(|n| n.1.distance(q) <= self.reach)
-                    .map(|n| n.0)
-            });
-            let [Some(p0), Some(p1)] = ends else {
-                return Err(refuse());
+            let [s0, s1] = [o.min(), o.max()].map(|x| r.curve().point(x));
+            let fits = |[(_, p), (_, q)]: [(VertexId, Point3); 2]| {
+                p.distance(s0) <= reach && q.distance(s1) <= reach
             };
-            if p0 == p1 {
+            let [x, y] = pair;
+            let (p0, p1) = match (fits([x, y]), fits([y, x])) {
+                (true, false) => (x.0, y.0),
+                (false, true) => (y.0, x.0),
+                _ => return Err(refuse()),
+            };
+            let at_end = |id: VertexId, q: Point3| {
+                self.draft
+                    .vertex(id)
+                    .is_some_and(|v| v.point().distance(q) <= reach)
+            };
+            if p0 == p1 || !at_end(p0, s0) || !at_end(p1, s1) {
                 return Err(refuse());
             }
             let id = self.draft.add_edge(EdgeGeom::new(
@@ -907,7 +942,9 @@ impl Insert<'_> {
                 // D64 (item 3): `b` and `a` mapped to one foot halfway between them, each
                 // moved by half their distance, within half the resolution (D64's bound, so
                 // the cuts' ends lie within the reach of the foot)
-                (Some(sf), _) => {
+                // the short-arc premise: the clip keeps no arc between the two cuts (t2
+                // 1218zzAB: `geom::cut_both` lets one arc through, which is refused here)
+                (Some(sf), None) => {
                     let area = shared_area(&x.lune, x.b(), p.a()).ok_or_else(refuse_x)?;
                     let moved = x.b().distance(sf.at()).max(p.a().distance(sf.at()));
                     if !same || moved > half_res {
@@ -916,11 +953,42 @@ impl Insert<'_> {
                     spans.push((k, None, Some(area)));
                     pts.extend([x.lune.other, sf.at()]);
                 }
-                (None, Some(arc)) if same => {
-                    spans.push((k, Some(arc), None));
-                    pts.extend([x.lune.other, x.b(), p.a()]);
-                }
+                // t2 1218zz96/1218zzAB: a further lune with its own cap arc (the five-edge
+                // variant) is reached by no case yet and held behind its name until an
+                // isolated two-resolved-lune fixture exercises its construction; only D64's
+                // shared foot is built
                 _ => return Err(refuse_x()),
+            }
+        }
+        // t2 1218zzAB: at each join of a cap's arc on a lune, the cut that ends there leaves
+        // it off the lune (its section's far side from the arc's other end); else the
+        // pieces' trimmed faces cover the lune at the cap and the cap's boundary through
+        // the arc doubles back, refused by name until that construction is settled
+        let head_far = piece.far().map(crate::FarCut::cut);
+        let mut joins = vec![
+            (t, lune, piece.a(), b, Some(piece.cut())),
+            (t, lune, b, piece.a(), head_far),
+        ];
+        for (j, x) in nexts.iter().enumerate() {
+            if spans.get(j).is_some_and(|s| s.1.is_some()) {
+                let before = pieces.get(j).map(|p| p.cut());
+                joins.push((x.t, x.lune, x.b(), x.piece().a(), before));
+                joins.push((x.t, x.lune, x.piece().a(), x.b(), Some(x.piece().cut())));
+            }
+        }
+        for (tx, l, at, other, cut) in joins {
+            budget.charge(1)?;
+            let cut = cut.ok_or_else(refuse)?;
+            if leaves_off_lune(&l, at, other, cut) != Some(true) {
+                return Err(InsertError::Geom {
+                    chain,
+                    cause: GeomError::ValleyInCap {
+                        edge,
+                        t: tx,
+                        end: piece.end(),
+                        cause: ValleyCap::DoublesBack,
+                    },
+                });
             }
         }
         // the points of further valley `j`: its `w`, `b` and the piece past it's `a`
@@ -1891,8 +1959,12 @@ mod tests {
         let (b, a) = (at(0.0), at(az));
         let got = triangle_area(c, r, [w, b, a]).unwrap();
         let d = a.distance(b);
+        // t2 1218zzAB: the reference excess's area, R^2 (2 pi (1 - cos phi) az / (2 pi) less
+        // the great-circle sector's), 9.97038945036e-6, a lower bound; the bound adds at
+        // most the segment's d^2/2 and the rounding's 8 eps R^2
+        let reference = 9.970_389_450_36e-6;
         assert!(
-            (9.970_3e-6..=9.970_5e-6 + 0.5 * d * d).contains(&got),
+            got >= reference && got <= reference + 0.5 * d * d + 16.0 * f64::EPSILON * r * r,
             "{got}"
         );
     }
