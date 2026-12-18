@@ -1409,3 +1409,66 @@ fn a_corner_flat_along_an_axis_is_no_foot() {
     assert!(foot.y.abs() < 1e-9, "{foot:?}");
     assert!(owes.retried);
 }
+
+/// A NURBS unit cylinder about Z, `u` its angle from +x over `[0, 2 pi]` made periodic (the
+/// pin's closed surface), `v` its height over `[0, 1]`.
+fn closed_cylinder() -> scx_surface::Surface {
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Sense;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::{Cylinder, Surface};
+    let c = Cylinder::new(
+        Frame::new(
+            Point3::ORIGIN,
+            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, std::f64::consts::TAU, 1.0).unwrap();
+    let n = Surface::Cylinder(c)
+        .to_nurbs(&over)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    Surface::Nurbs(std::sync::Arc::new(n))
+}
+
+/// The pin's choice among its global drop's answers (row PF5599, `drop_point_from`, pin
+/// `surface/surface/p5.rs:1338-1420`, with `check_seams`): the nearest point and its copies
+/// across a seam, the copy nearest the guess. `p = (2, 0, 1/2)` is nearest the cylinder on its
+/// seam, `u = 0` and `u = 2 pi` one point: from a guess at `u = 6` the drop answers `2 pi`,
+/// from `0.2` it answers `0`, each at distance 1; a foot `1e-5` short of the seam (within
+/// `0.001` of the diagonal, `0.0063`) is moved onto it, being no farther; a foot off the seam
+/// (`u = 1`, `p` on its normal) has no copy, whatever the guess. A bounded surface has none.
+#[test]
+fn a_global_foot_on_a_seam_is_the_copy_nearest_the_guess() {
+    use super::copy_nearest;
+    use std::f64::consts::TAU;
+    let s = closed_cylinder();
+    let p = Point3::new(2.0, 0.0, 0.5);
+    for (foot_u, guess_u, want) in [
+        (0.0, 6.0, TAU),
+        (TAU, 0.2, 0.0),
+        (0.0, 0.2, 0.0),
+        (TAU, 6.0, TAU),
+        (1e-5, 6.0, TAU),
+        (TAU - 1e-5, 0.2, 0.0),
+    ] {
+        let uv = copy_nearest(&s, p, Point2::new(foot_u, 0.5), Point2::new(guess_u, 0.5));
+        assert_eq!(uv, Point2::new(want, 0.5), "{foot_u} {guess_u}");
+        assert!((p.distance(s.point(uv)) - 1.0).abs() < 1e-12);
+    }
+    let (sin1, cos1) = scx_num::fmath::sin_cos(1.0);
+    let q = Point3::new(2.0 * cos1, 2.0 * sin1, 0.5);
+    for guess_u in [0.2, 6.0] {
+        let at = Point2::new(1.0, 0.5);
+        assert_eq!(copy_nearest(&s, q, at, Point2::new(guess_u, 0.5)), at);
+    }
+    let bounded = saddle_patch(1.0);
+    let at = Point2::new(0.0, 0.0);
+    assert_eq!(copy_nearest(&bounded, p, at, Point2::new(1.0, 1.0)), at);
+}
