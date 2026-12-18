@@ -428,20 +428,15 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
         }
     };
     let (du, dv) = (dirs(su, uv.x), dirs(sv, uv.y));
-    let above = surface.jet::<2>(uv, [Approach::Above, Approach::Above]);
-    // one piece about `uv` unless the jet read from below differs: then each feasible
-    // quadrant on its own piece
-    // perf: one more jet read per verdict (from below) to find a knot line; the up to four
-    // quadrant reads only there, the same result as reading every quadrant
-    let one = surface.jet::<2>(uv, [Approach::Below, Approach::Below]) == above;
+    // each feasible quadrant read on its own piece: two pieces agreeing (even the two
+    // diagonal ones) say nothing of the others where C0 knot lines cross (row PF5557, t2's
+    // review 1218zz86: a bilinear patch raised at one corner only)
+    // perf: up to four jet reads per verdict (two at a bounded end in one parameter, one at a
+    // corner of the domain), where the pin reads one
     let mut square = true;
     for &(sign_u, side_u) in du {
         for &(sign_v, side_v) in dv {
-            let jet = if one {
-                above
-            } else {
-                surface.jet::<2>(uv, [side_u, side_v])
-            };
+            let jet = surface.jet::<2>(uv, [side_u, side_v]);
             let (Some(ju), Some(jv)) = (jet.get(1, 0), jet.get(0, 1)) else {
                 return Verdict::Refused;
             };
@@ -455,7 +450,10 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
             // where it vanishes the second decides, at a bounded end too where moving inward
             // is feasible (t2's boundary saddles)
             let level = [fu.abs() <= tight, fv.abs() <= tight];
-            if !(rises(sign_u, fu) && rises(sign_v, fv) && least_along_free(&jet, gap, level)) {
+            if !(rises(sign_u, fu)
+                && rises(sign_v, fv)
+                && least_along_free(&jet, gap, level, sign_u * sign_v))
+            {
                 return Verdict::Refused;
             }
             square &= fu.abs() + fv.abs() < tight;
@@ -470,11 +468,21 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
 }
 
 /// Whether the distance from `p` (`gap = p - S`) is least at the surface's point along the
-/// parameters `free` (those its first derivative vanishes along, [`verdict`]): the Hessian of half the
-/// squared distance, `S_i . S_j - gap . S_ij`, not negative there (its diagonal, and its
-/// determinant where both are free) past `EFF_ZERO` of its scale. A jet without the second
-/// derivatives is taken as least (the pin's test alone).
-fn least_along_free(jet: &scx_num::jet::SurfaceJet<Vec3, 2>, gap: Vec3, free: [bool; 2]) -> bool {
+/// parameters `free` (those its first derivative vanishes along, [`verdict`]), moving into one
+/// quadrant (`cross` the product of its two directions' signs): the Hessian of half the squared
+/// distance, `S_i . S_j - gap . S_ij`, not negative there along each free parameter (its
+/// diagonal) and, where both are free, over the quadrant's directions `(a, b)`, `a, b >= 0`
+/// (`huu a^2 + 2 cross huv a b + hvv b^2`: least where `cross huv` is not negative or the
+/// determinant is not), past `EFF_ZERO` of its scale. Over the four quadrants of one smooth
+/// piece this is the Hessian not negative; on a quadrant alone, as where C0 knot lines cross
+/// (t2's review 1218zz86, row PF5557), its opposite quadrants' directions do not count. A jet
+/// without the second derivatives is taken as least (the pin's test alone).
+fn least_along_free(
+    jet: &scx_num::jet::SurfaceJet<Vec3, 2>,
+    gap: Vec3,
+    free: [bool; 2],
+    cross: f64,
+) -> bool {
     use scx_num::math::EFF_ZERO;
     let (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) = (
         jet.get(1, 0),
@@ -491,7 +499,9 @@ fn least_along_free(jet: &scx_num::jet::SurfaceJet<Vec3, 2>, gap: Vec3, free: [b
     let (uu, vv) = (su.dot(su), sv.dot(sv));
     let ok_u = !free[0] || huu >= -EFF_ZERO * uu;
     let ok_v = !free[1] || hvv >= -EFF_ZERO * vv;
-    let ok_both = !(free[0] && free[1]) || huu * hvv - huv * huv >= -EFF_ZERO * uu * vv;
+    let ok_both = !(free[0] && free[1])
+        || cross * huv >= -EFF_ZERO * (uu * vv).sqrt()
+        || huu * hvv - huv * huv >= -EFF_ZERO * uu * vv;
     ok_u && ok_v && ok_both
 }
 
@@ -548,7 +558,8 @@ fn toward(surface: &Surface, side: Side, uv: Point2) -> Option<(Point3, Vec3)> {
 /// offsets `rho` times `ratio` (both 1 for a ball), with the chord between its two feet;
 /// `None` where none does (`q` not on the ball's side of the other surface), or where its
 /// centre lies square to the blended edge past one of its ends; [`Touch::Lost`] where a drop
-/// finds no foot or no normal there, at `q` too (row PF5557).
+/// finds no foot or no normal there, at `q` too, and from radius 0 where the other surface has
+/// no normal at q's foot and `q` lies off it (row PF5557: q's side unknown).
 /// Its feet are found as `feet` says ([`Feet`]); the centres' drops after the first as
 /// [`DropRoute::of`] the other surface chooses before the search (row PF5557: from the last foot,
 /// [`foot_from`], on a NURBS or procedural surface), what they owe gathered on `ball`. The
@@ -611,16 +622,17 @@ pub(crate) fn ball_through(
     // is touched only by the empty ball, rho 0, never a blend's; the pin reads `h0 > 0`
     // exactly, so its rounding decides there (PF1922, docs/12
     // `fit-empty-ball-where-faces-meet-again`); scx decides it within the body's zone. Where
-    // the other surface has no normal at q's foot (its parameter lines meet there: t2's review
-    // 1218zz69, the back `(30 u, 2, 10 - 10 v^2)` at v = 0) the side is not read and only `q`
-    // off the surface is asked: a missing normal is no evidence that no ball touches, and a
-    // `q` past the surface reads `h` below 0 from the first step, its ball at a radius near 0
-    // lying about that depth off the surface, never shown to touch (`Touch::Unresolved`)
-    let off = match n_q {
-        Some(n_q) => (q - f_q).dot(n_q) > ball.zone,
-        None => q.distance(f_q) > ball.zone,
+    // the other surface has no normal at q's foot (its parameter lines meet there, as the back
+    // `(30 u, 2, 10 - 10 v^2)` at v = 0) q's side is unknown: a `q` on the surface is still
+    // touched only by the empty ball, but off it the ball is lost from radius 0 (row PF5557,
+    // t2's ruling A, review 1218zz86). A missing normal is no evidence that no ball touches,
+    // and a search from a `q` whose side is not read can find a later contact from the wrong
+    // side (t2's `z = -v|v|` wall with offsets in ratio 2 : 1, a ball at 0.488 where the same
+    // surface written regularly has none)
+    let Some(n_q) = n_q else {
+        return Ok((q.distance(f_q) > ball.zone).then_some(Touch::Lost(0.0)));
     };
-    if !off {
+    if (q - f_q).dot(n_q) <= ball.zone {
         return Ok(None);
     }
     let route = if ball.sheets {

@@ -859,16 +859,17 @@ fn a_ball_whose_centre_leaves_a_c1_knot_touches_where_nearest() {
     }
 }
 
-/// t2's degenerate back (review 1218zz69): the round 3 on the wall's top back edge, its back
-/// written as `(30 u, 2, 10 - 10 v^2)` over `[0, 1]^2` (degree two in v, z controls 10, 10,
-/// 0), the ball behind it. From `q = (15, 0, 10)` on the top, q's foot on the back is `(0.5,
-/// 0)`, where `S_v = (0, 0, -20 v)` vanishes and the back has no normal. That is no evidence
-/// that no ball touches: the ball of radius 2, centre `(15, 0, 8)`, touches the back at `(15,
-/// 2, 8)` (v = sqrt(1/5), regular), as on the back written linearly `(30 u, 2, 10 - 10 v)`.
-/// The search finds it on both (the side of q is not read at a foot with no normal, only that
-/// q lies off the surface).
+/// t2's degenerate back (reviews 1218zz69, 1218zz86): the round 3 on the wall's top back
+/// edge, its back written as `(30 u, 2, 10 - 10 v^2)` over `[0, 1]^2` (degree two in v, z
+/// controls 10, 10, 0), the ball behind it. From `q = (15, 0, 10)` on the top, q's foot on the
+/// back is `(0.5, 0)`, where `S_v = (0, 0, -20 v)` vanishes and the back has no normal: q's side
+/// of the back is not known, so the ball is lost from radius 0 (ruling A, 1218zz86; the
+/// `z = -v|v|` wall below shows a search from there can find a contact from the wrong side).
+/// The same back written regularly, linearly `(30 u, 2, 10 - 10 v)` or quadratically with z
+/// controls 10, 6, 0 (`S_v` = -8 at v = 0, -12 at v = 1), has its normal there: the ball of
+/// radius 2, centre `(15, 0, 8)`, touching the back at `(15, 2, 8)`.
 #[test]
-fn a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched() {
+fn a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_lost() {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::Surface;
@@ -901,12 +902,16 @@ fn a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched() 
         )
     };
     let bent = back(&[10.0, 10.0, 0.0]);
+    let quadratic = back(&[10.0, 6.0, 0.0]);
     let straight = back(&[10.0, 0.0]);
+    let at = Point2::new(0.5, 0.0);
+    assert!(bent.normal(at, [scx_nurbs::Approach::Above; 2]).is_none());
     assert!(
-        bent.normal(Point2::new(0.5, 0.0), [scx_nurbs::Approach::Above; 2])
-            .is_none()
+        quadratic
+            .normal(at, [scx_nurbs::Approach::Above; 2])
+            .is_some()
     );
-    for s in [&bent, &straight] {
+    for (s, regular) in [(&bent, false), (&quadratic, true), (&straight, true)] {
         let mut surfaces = plain.surfaces;
         surfaces[j] = s;
         let mut sides = plain.sides;
@@ -931,9 +936,284 @@ fn a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched() 
             &stop,
         )
         .unwrap();
+        if !regular {
+            assert!(
+                matches!(touch, Some(Touch::Lost(r)) if r == 0.0),
+                "{touch:?}"
+            );
+            continue;
+        }
         let Some(Touch::Ball(through)) = touch else {
             panic!("{touch:?}");
         };
         assert!((through.rho - 2.0).abs() < 1e-9, "{}", through.rho);
+    }
+}
+
+/// t2's `z = -v|v|` wall (review 1218zz86): a missing normal at q's foot leaves q's side
+/// unknown, and a search from there can find a later contact from the wrong side where the
+/// offsets differ (`FitKind::Scale`). Surface 0 the plane through `q = (15, -d, 0)`, `d =
+/// 1/1024`, with unit normal `(0, 0.8, -0.6)`; surface 1 `(30 u, z^2, z)`, its normal toward
+/// +y at z = 0, so q lies past it; both sides Front, offsets in ratio `[1, 0.5]`, limit 2; the
+/// spine the two surfaces' meeting line `(t, h^2, h)`, `h = 0.375 - sqrt(0.375^2 - d)`. Written
+/// regularly (`z = -v`, degree two) no ball touches from q's side: none. Written `z = -v|v|`
+/// (degree four, 0 a fourfold knot, `(y, z)` controls `(1, 1), (0, 1/2), (0, 1/6), (0, 0), (0,
+/// 0), (0, 0), (0, -1/6), (0, -1/2), (1, -1)`) the surface has no normal at q's foot `(0.5,
+/// 0)`, and the search past it found a ball at 0.4882099864744842: the centre `(15, 0.8 rho -
+/// d, -0.6 rho)` crosses to the surface's front side at rho 0.003268 and its gap, `(Y - z^2)
+/// sqrt(1 + 4 z^2) - rho / 2` at the nearest `z` (`2 z^3 + (1 - 2 Y) z - Z = 0`), comes back
+/// to 0 there. Lost from radius 0 instead (ruling A).
+#[test]
+fn a_ball_from_past_a_surface_with_no_normal_at_its_foot_is_lost() {
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::blend::Side;
+    use scx_surface::{Plane, Surface};
+    let d = 1.0 / 1024.0;
+    let q = Point3::new(15.0, -d, 0.0);
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(
+            q,
+            scx_num::vector3d::Vec3::new(0.0, 0.8, -0.6),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let wall_of = |degree: usize, knots: Vec<f64>, yz: &[[f64; 2]]| {
+        let n = yz.len();
+        let points = [0.0, 30.0]
+            .iter()
+            .flat_map(|&x| yz.iter().map(move |&[y, z]| [x, y, z]))
+            .collect();
+        Surface::Nurbs(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(degree, knots).unwrap(),
+                Net::new(2, n, points).unwrap(),
+                None,
+            )
+            .unwrap()
+            .into(),
+        )
+    };
+    let regular = wall_of(
+        2,
+        vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        &[[1.0, 1.0], [-1.0, 0.0], [1.0, -1.0]],
+    );
+    let mut knots = vec![-1.0; 5];
+    knots.extend([0.0; 4]);
+    knots.extend([1.0; 5]);
+    let (sixth, half) = (1.0 / 6.0, 0.5);
+    let pinched = wall_of(
+        4,
+        knots,
+        &[
+            [1.0, 1.0],
+            [0.0, half],
+            [0.0, sixth],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, -sixth],
+            [0.0, -half],
+            [1.0, -1.0],
+        ],
+    );
+    // the same surface: y = z^2, z = -v on one, -v|v| on the other
+    for v in [-0.75_f64, -0.25, 0.25, 0.75] {
+        let at = |s: &Surface, v: f64| s.point(Point2::new(0.5, v));
+        let (r, p) = (at(&regular, v * v.abs()), at(&pinched, v));
+        assert!((r - p).length() < 1e-12, "{v}: {r:?} {p:?}");
+    }
+    let at = Point2::new(0.5, 0.0);
+    assert!(
+        pinched
+            .normal(at, [scx_nurbs::Approach::Above; 2])
+            .is_none()
+    );
+    assert!(
+        regular
+            .normal(at, [scx_nurbs::Approach::Above; 2])
+            .is_some()
+    );
+    let h = 0.375 - (0.375_f64 * 0.375 - d).sqrt();
+    let spine = scx_curve::Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap(),
+            vec![[0.0, h * h, h], [30.0, h * h, h]],
+            None,
+        )
+        .unwrap(),
+    ));
+    // faces and zone of a body, unread but the zone
+    let w = wall();
+    let ids: Vec<_> = w.faces().map(scx_brep::Face::id).take(2).collect();
+    let stop = Stop::new();
+    for (other, pinch) in [(&regular, false), (&pinched, true)] {
+        for sheets in [true, false] {
+            let ball = super::Ball {
+                faces: [ids[0], ids[1]],
+                surfaces: [&plane, other],
+                sides: [Side::Front, Side::Front],
+                spine: (&spine, Extent1d::new(0.0, 30.0).unwrap(), false),
+                zone: w.resolution().zone().mm(),
+                owes: super::Owing::default(),
+                sheets,
+            };
+            let touch = super::ball_through(
+                Feet::Proved,
+                &ball,
+                0,
+                q,
+                2.0,
+                [1.0, 0.5],
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+            if pinch {
+                assert!(
+                    matches!(touch, Some(Touch::Lost(r)) if r == 0.0),
+                    "{sheets}: {touch:?}"
+                );
+            } else {
+                assert!(touch.is_none(), "{sheets}: {touch:?}");
+            }
+        }
+    }
+}
+
+/// t2's bilinear corner (review 1218zz86): `S(u, v) = (u, y, v)`, degree one each way on knots
+/// `[-1, -1, 0, 1, 1]`, its 3 x 3 controls at u, v in {-1, 0, 1} all at y = 0 but `(-1, 1)`
+/// (or, mirrored, `(1, -1)`) at y = 4. C0 knot lines cross at the origin, where the surface is
+/// continuous with one tangent plane; on the raised quadrant `y = -4 u v`. The two diagonal
+/// pieces' jets agree there (y and its derivatives 0) and the raised quadrant's does not
+/// (`S_uv = (0, -4, 0)`), so every feasible quadrant is read. From `p = (0, 1, 0)` the squared
+/// distance along `(-t, t)` is `1 - 6 t^2 + 16 t^4`: the origin is no foot (the nearest drop
+/// `(-sqrt3/4, sqrt3/4)`, squared distance `7/16`).
+fn corner_patch(mirror: f64) -> scx_surface::Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = || KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [-1.0, 0.0, 1.0]
+        .iter()
+        .flat_map(|&u: &f64| {
+            [-1.0, 0.0, 1.0].iter().map(move |&v: &f64| {
+                let raised = u == -mirror && v == mirror;
+                [u, if raised { 4.0 } else { 0.0 }, v]
+            })
+        })
+        .collect();
+    scx_surface::Surface::Nurbs(
+        NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None)
+            .unwrap()
+            .into(),
+    )
+}
+
+/// [`corner_patch`]'s verdict: `p = (0, 1, 0)` at the origin is square to every piece, least
+/// on three, and falls on the raised one (its Hessian `[[1, 4], [4, 1]]`, falling along `(-1,
+/// 1)`, into that quadrant): refused, not a foot. `p = (0, -1, 0)` there is nearest on every
+/// piece: a foot. On the raised piece its Hessian `[[1, -4], [-4, 1]]` is indefinite, but it
+/// falls only along `(1, 1)` and `(-1, -1)`, into other quadrants: over the raised quadrant's
+/// directions `(-a, b)` it is `a^2 + 8 a b + b^2`, rising (the squared distance
+/// `1 + a^2 + b^2 + 8 a b + 16 a^2 b^2`).
+#[test]
+fn a_square_point_where_c0_knot_lines_cross_is_read_on_every_quadrant() {
+    use super::{Verdict, verdict};
+    for mirror in [1.0, -1.0] {
+        let s = corner_patch(mirror);
+        let at = Point2::new(0.0, 0.0);
+        let raised = Point2::new(-0.5 * mirror, 0.5 * mirror);
+        assert!((s.point(raised).y - 1.0).abs() < 1e-12, "{mirror}");
+        assert_eq!(
+            verdict(&s, Point3::new(0.0, 1.0, 0.0), at, at),
+            Verdict::Refused,
+            "{mirror}"
+        );
+        assert_eq!(
+            verdict(&s, Point3::new(0.0, -1.0, 0.0), at, at),
+            Verdict::Foot,
+            "{mirror}"
+        );
+    }
+}
+
+/// [`corner_patch`]'s ball: surface 0 the plane `y = 0.2` through `q = (0, 0.2, 0)` (the ball
+/// in front, toward +y), surface 1 the patch (the ball behind it, toward +y), equal offsets,
+/// limit 0.9, the spine their meeting hyperbola `u v = -0.05` (t2's rational quadratic,
+/// controls `(-0.5, 0.2, 0.1), (-1/6, 0.2, 1/6), (-0.1, 0.2, 0.5)`, weights 0.1, 0.3, 0.5, on
+/// `[-1, 1]`; mirrored with the patch). The centre `(0, Y, 0)`, `Y = 0.2 + rho`: the flat
+/// pieces lie Y off, the raised one nearest at `u = -v = t`, `4 t^2 = Y - 1/4` (a least of
+/// `2 t^2 + (Y - 4 t^2)^2`), its squared distance `Y / 2 - 1/16`, so the ball touches where
+/// `rho^2 = (0.2 + rho) / 2 - 1/16`: `rho = 1/4 + sqrt(1/10) = 0.566227766016838`. Both drop
+/// routes find it; before every quadrant was read the drop from the last foot kept the origin
+/// as a foot (the diagonal jets agreeing) and found none.
+#[test]
+fn a_ball_whose_centre_leaves_where_c0_knot_lines_cross_touches_where_nearest() {
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::blend::Side;
+    use scx_surface::{Plane, Surface};
+    let truth = 0.25 + 0.1_f64.sqrt();
+    assert!((truth - 0.566_227_766_016_838).abs() < 1e-15);
+    let q = Point3::new(0.0, 0.2, 0.0);
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(
+            q,
+            scx_num::vector3d::Vec3::new(0.0, 1.0, 0.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    // faces and zone of a body, unread but the zone
+    let w = wall();
+    let ids: Vec<_> = w.faces().map(scx_brep::Face::id).take(2).collect();
+    let stop = Stop::new();
+    for mirror in [1.0, -1.0] {
+        let patch = corner_patch(mirror);
+        let spine = scx_curve::Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap(),
+                [(-0.5, 0.1), (-1.0 / 6.0, 1.0 / 6.0), (-0.1, 0.5)]
+                    .iter()
+                    .map(|&(x, z)| [mirror * x, 0.2, mirror * z])
+                    .collect(),
+                Some(vec![0.1, 0.3, 0.5]),
+            )
+            .unwrap(),
+        ));
+        for sheets in [true, false] {
+            let ball = super::Ball {
+                faces: [ids[0], ids[1]],
+                surfaces: [&plane, &patch],
+                sides: [Side::Front, Side::Back],
+                spine: (&spine, Extent1d::new(-1.0, 1.0).unwrap(), false),
+                zone: w.resolution().zone().mm(),
+                owes: super::Owing::default(),
+                sheets,
+            };
+            let touch = super::ball_through(
+                Feet::Proved,
+                &ball,
+                0,
+                q,
+                0.9,
+                [1.0, 1.0],
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+            let Some(Touch::Ball(through)) = touch else {
+                panic!("{mirror} {sheets}: {touch:?}");
+            };
+            assert!(
+                (through.rho - truth).abs() < 1e-9,
+                "{mirror} {sheets}: {}",
+                through.rho
+            );
+        }
     }
 }

@@ -138276,3 +138276,30 @@ t2 review 1218zz55 held three points; each is fixed here.
   `a_ball_whose_centre_leaves_a_c1_knot_touches_where_nearest` (both bends, both drop routes, limits 0.9 and 1.5:
   Ball 0.7316624790), `a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched` (quadratic and
   linear backs: Ball 2).
+
+## PF5557 slice 5 (runout-size-5, 12-18): t2 1218zz86 holds
+
+- Missing normal at q's foot on the other surface (ruling A): q's side is unknown, so a `q` off the surface (beyond
+  the zone) loses the ball from radius 0, `Touch::Lost(0.0)`; a `q` on it is still touched only by the empty ball
+  (none). Slice 4 searched instead; t2's `z = -v|v|` wall (offsets in ratio 2 : 1, `q` past the surface by 1/1024)
+  showed the search finding a later contact from the wrong side, a ball at 0.4882099864744842 where the same surface
+  written regularly has none. The quadratic back `(30 u, 2, 10 - 10 v^2)` is now lost; the same back written
+  regularly (quadratic z controls 10, 6, 0, and linear) is the Ball 2 control. A proved limiting normal could later
+  read the side there (no row asked: no case needs it).
+- Knot corners: `fit::verdict` reads every feasible quadrant's jet on its own piece (slice 4 read one jet where the
+  two diagonal jets agreed, which misses a bilinear patch raised at one corner: docs/12 `drop-verdict-takes-a-saddle`).
+  `// perf:` up to four jet reads per verdict inside the domain (slice 4: two off knot lines), where the pin reads one.
+  Each quadrant's second order is read over that quadrant's own directions (`least_along_free`: the cross term's sign
+  taken from the quadrant; least where it is not negative or the determinant is not). Over the four quadrants of a
+  smooth piece this is the Hessian test as before; on one quadrant alone it no longer refuses a true foot because the
+  piece's Hessian falls into the opposite quadrants (the bilinear corner's `p = (0, -1, 0)`, nearest on every piece).
+  At a bounded end in one parameter (two quadrants, a half-plane) it is the exact test where slice 4's full-Hessian
+  test could refuse a foot.
+- Kept as submitted: the `sure` tracking (earliest reliable bound before the first drop that followed a sheet).
+- Tests: `fit::tests::a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_lost` (was `..._is_searched`:
+  bent back Lost(0.0); regular quadratic and linear backs Ball 2), `a_ball_from_past_a_surface_with_no_normal_at_its_foot_is_lost`
+  (t2's wall: regular none, `z = -v|v|` Lost(0.0), both drop routes), `a_square_point_where_c0_knot_lines_cross_is_read_on_every_quadrant`,
+  `a_ball_whose_centre_leaves_where_c0_knot_lines_cross_touches_where_nearest` (Ball 1/4 + sqrt(1/10), both routes,
+  both mirrors).
+- sampled: unchanged (FitSheet 223 pending, FitFoot prove+sample). retries: none. slow-downs: the jet reads above,
+  not measured (helper-level). splits: none.
