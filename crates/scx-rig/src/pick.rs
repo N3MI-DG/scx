@@ -128,8 +128,10 @@ pub fn edges(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<EdgeId>, Lan
 /// One candidate (one edge or one run) is the pick. Where several join the two ends (a
 /// notch's arc on a cap and its wall's curve down into a cone, both from the arc's ends),
 /// the pick's point (`points[i]` for pick `i`, where there is one point per pick) chooses
-/// among those within the pick's aperture (`tolerance`): the strictly nearest. None within
-/// it, or two equally near, name several edges.
+/// among those within the pick's aperture (`tolerance`): the nearest, when the runner-up is
+/// farther by more than the two pieces' coincidence (the body's resolution, or a larger
+/// recorded accuracy). None within it, or two as near within that coincidence (a point on or
+/// a rounding off a vertex two runs share), name several edges.
 ///
 /// # Errors
 ///
@@ -223,8 +225,11 @@ fn runs(body: &Brep, a: Point3, b: Point3, zone: f64) -> Result<Vec<Vec<EdgeId>>
     Ok(out)
 }
 
-/// The candidate of `found` strictly nearest `p` among those within `aperture` of it; none
-/// within, or several equally near, name several edges.
+/// The candidate of `found` nearest `p` among those within `aperture` of it, when it is
+/// distinguishably nearest: its distance (that of its piece nearest `p`) short of the
+/// runner-up's by more than the two pieces' coincidence (`scx_bodyq::pick_apart`, the rule the
+/// point picker's ambiguous tie uses). None within, or a runner-up within the coincidence (a
+/// point on a vertex two runs share, or rounded off it), name several edges (review 1218zz8).
 fn nearest(
     body: &Brep,
     found: Vec<Vec<EdgeId>>,
@@ -232,23 +237,29 @@ fn nearest(
     aperture: f64,
     cx: &Cx<'_>,
 ) -> Result<Vec<EdgeId>, Land> {
-    let mut best: Vec<(f64, Vec<EdgeId>)> = Vec::new();
+    let mut best: Vec<(f64, EdgeId, Vec<EdgeId>)> = Vec::new();
     for run in found {
-        let mut d = f64::INFINITY;
+        let mut near: Option<(f64, EdgeId)> = None;
         for &e in &run {
             let x = scx_bodyq::edge_distance(body, e, p, &mut cx.budget(), cx.stop)
                 .map_err(|w| Land::Refused(format!("edge_distance: {w}")))?
                 .mm();
-            d = d.min(x);
+            if near.is_none_or(|(d, _)| x < d) {
+                near = Some((x, e));
+            }
         }
-        if d <= aperture {
-            best.push((d, run));
+        if let Some((d, e)) = near.filter(|&(d, _)| d <= aperture) {
+            best.push((d, e, run));
         }
     }
     best.sort_by(|x, y| x.0.total_cmp(&y.0));
     match best.as_slice() {
-        [(d0, run), (d1, _), ..] if d0 < d1 => Ok(run.clone()),
-        [(_, run)] => Ok(run.clone()),
+        [(_, _, run)] => Ok(run.clone()),
+        [(d0, e0, run), (d1, e1, _), ..]
+            if d1 - d0 > scx_bodyq::pick_apart(body, Entity::Edge(*e0), Entity::Edge(*e1)) =>
+        {
+            Ok(run.clone())
+        }
         _ => Err(Land::Input("several edges at its place".into())),
     }
 }

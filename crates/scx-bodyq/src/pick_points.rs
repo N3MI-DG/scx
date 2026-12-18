@@ -239,8 +239,11 @@ fn chosen(
     Ok(nearest.entity)
 }
 
-/// How far apart two entities' distances may be and still be one place: their coincidence.
-fn apart(body: &Brep, a: Entity, b: Entity) -> f64 {
+/// How far apart two entities' distances from a pick point may be and still be one place: their
+/// coincidence (the body's resolution, or the larger accuracy either records). A pick whose
+/// nearest and runner-up candidates lie within it names no distinguishable winner.
+#[must_use]
+pub fn apart(body: &Brep, a: Entity, b: Entity) -> f64 {
     coincident(body.resolution(), accuracy(body, a), accuracy(body, b)).mm()
 }
 

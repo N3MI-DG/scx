@@ -2444,6 +2444,40 @@ fn two_squares_a_hair_apart_translated_along_a_slant_finish() {
 /// `[7.4117001, 7.4141868]`.
 #[test]
 fn a_cones_rim_loop_picked_past_a_notch_beside_its_seam_rounds_the_top_s_arcs() {
+    let part = notched_cone_top();
+    let p = notched_cone_rim_pick([0.873_667_865_521_752_5, 0.105_440_658_786_516_58, 3.0]);
+    // every picked edge lies on the top (z = 3), the notch's arc as its two pieces
+    let doc = Document::default();
+    let sel = parse(&p).unwrap();
+    let runs = scx_rig::pick::edge_runs(
+        scx_rig::json::get(&sel, "edges"),
+        Operand::built(&part),
+        &PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2, 1]);
+    for e in runs.iter().flatten() {
+        let x = part.edge(*e).unwrap();
+        for v in x.ends() {
+            let z = part.vertex(v).unwrap().point().z;
+            assert!((z - 3.0).abs() < 1e-9, "{e:?} ends at z = {z}");
+        }
+    }
+    // the notch's arc, not the rim's arcs again: the middle run shares no edge with the others
+    assert!(
+        runs[1]
+            .iter()
+            .all(|e| !runs[0].contains(e) && !runs[2].contains(e)),
+        "{runs:?}"
+    );
+    let b = go("blend_dropping", &p, &[&part]).unwrap();
+    let v = volume(&b);
+    assert!((7.411_700_1..=7.414_186_8).contains(&v), "{v}");
+}
+
+/// The part of [`a_cones_rim_loop_picked_past_a_notch_beside_its_seam_rounds_the_top_s_arcs`]
+/// (SolidCraft #23648): the notched frustum's top half.
+fn notched_cone_top() -> Brep {
     let frustum = go(
         "revolve",
         r#"{"angle": 6.283185307179586, "cap": true, "direction": [-0.0, -0.0, -1.0],
@@ -2467,38 +2501,52 @@ fn a_cones_rim_loop_picked_past_a_notch_beside_its_seam_rounds_the_top_s_arcs() 
     let notched = go("boolean", r#"{"op": "subtract"}"#, &[&frustum, &notch]).unwrap();
     let h = 19.209_372_712_298_55;
     let upper = go("extrude", &extrude(&square(-h, 2.0 * h, 1.5), h), &[]).unwrap();
-    let part = go("boolean", r#"{"op": "intersect"}"#, &[&notched, &upper]).unwrap();
-    let p = r#"{"edges": {"kind": "edge", "picked": [
-        {"at": [[0.9999999999999998, 0.0, 3.0000000000000004],
-                [0.9712970478277266, 0.23786980657734255, 3.0000000000000004]], "index": 2},
-        {"at": [[0.9712970478277266, 0.23786980657734255, 3.0000000000000004],
-                [0.999999999611266, 2.7883109439826895e-05, 3.0000000000000004]], "index": 6},
-        {"at": [[0.999999999611266, 2.7883109439826895e-05, 3.0000000000000004],
-                [0.9999999999999998, 0.0, 3.0000000000000004]], "index": 5}],
+    go("boolean", r#"{"op": "intersect"}"#, &[&notched, &upper]).unwrap()
+}
+
+/// The R 0.1 round of [`notched_cone_top`]'s rim loop, picked by the pin's three edges, the
+/// notch's (second) pick read at the point `mid`.
+fn notched_cone_rim_pick(mid: [f64; 3]) -> String {
+    format!(
+        r#"{{"edges": {{"kind": "edge", "picked": [
+        {{"at": [[0.9999999999999998, 0.0, 3.0000000000000004],
+                [0.9712970478277266, 0.23786980657734255, 3.0000000000000004]], "index": 2}},
+        {{"at": [[0.9712970478277266, 0.23786980657734255, 3.0000000000000004],
+                [0.999999999611266, 2.7883109439826895e-05, 3.0000000000000004]], "index": 6}},
+        {{"at": [[0.999999999611266, 2.7883109439826895e-05, 3.0000000000000004],
+                [0.9999999999999998, 0.0, 3.0000000000000004]], "index": 5}}],
         "points": [[-0.9925787376556656, -0.11975141447473903, 3.0000000000000004],
-                   [0.8736678655217525, 0.10544065878651658, 3.0],
+                   [{:?}, {:?}, {:?}],
                    [0.9999999998056328, 1.3941554719913447e-05, 3.0000000000000004]],
-        "tolerance": 0.226}, "kind": "round", "sizes": [0.1, 0.1, 0.1], "turn": "auto"}"#;
-    // every picked edge lies on the top (z = 3), the notch's arc as its two pieces
+        "tolerance": 0.226}}, "kind": "round", "sizes": [0.1, 0.1, 0.1], "turn": "auto"}}"#,
+        mid[0], mid[1], mid[2]
+    )
+}
+
+/// t2's counterexample (review 1218zz8, row `PF5460`): the notch's pick read 4.4e-16 mm off
+/// the vertex where the notch's arc meets the rim's arc. The notch's run and the rim's run
+/// through the seam both end there, 2.2e-16 and 4.4e-16 mm from the point, within the body's
+/// 1e-5 mm resolution of each other: no distinguishable winner, so the pick names several
+/// edges and the round refuses it (the strictly nearest once took the rim's run, which the
+/// blend folded into the rim's own picks and rounded the wrong loop within the volume band).
+#[test]
+fn a_cones_rim_notch_picked_at_its_shared_vertex_names_several_edges() {
+    let part = notched_cone_top();
+    let p = notched_cone_rim_pick([0.971_297_047_827_727, 0.237_869_806_577_343_2, 3.0]);
     let doc = Document::default();
-    let sel = parse(p).unwrap();
+    let sel = parse(&p).unwrap();
     let runs = scx_rig::pick::edge_runs(
         scx_rig::json::get(&sel, "edges"),
         Operand::built(&part),
         &PlainCx::new().cx(&doc),
-    )
-    .unwrap();
-    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2, 1]);
-    for e in runs.iter().flatten() {
-        let x = part.edge(*e).unwrap();
-        for v in x.ends() {
-            let z = part.vertex(v).unwrap().point().z;
-            assert!((z - 3.0).abs() < 1e-9, "{e:?} ends at z = {z}");
-        }
-    }
-    let b = go("blend_dropping", p, &[&part]).unwrap();
-    let v = volume(&b);
-    assert!((7.411_700_1..=7.414_186_8).contains(&v), "{v}");
+    );
+    assert!(matches!(runs, Err(Land::Input(_))), "{runs:?}");
+    let b = go("blend_dropping", &p, &[&part]);
+    assert!(
+        matches!(b, Err(Land::Input(_))),
+        "{:?}",
+        b.map(|b| volume(&b))
+    );
 }
 
 /// The rectangle sheet `[0, 10] x [0, 6]` at `z = 2` (a ring's top face, its hole taken away
