@@ -88,8 +88,8 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
-    RegionId, UseGeom, UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, EntityChanges, Face, FaceId, FaceRecord, FaceSide,
+    LoopRecord, Region, RegionId, Tracked, UseGeom, UvSide, VertexId,
 };
 use scx_check::{CheckError, Finding};
 use scx_curve::Curve;
@@ -200,7 +200,8 @@ impl BreaksThrough {
 /// The round's own air is the non-solid region on the far side of the picked edge's faces
 /// (the outside for an outer edge, the cavity for an edge inside one): the air `W` is added
 /// to. The faces opened are read off the Boolean: a face of `at` that `changes` changed
-/// (replaced, split or removed) and that bounds a non-solid region other than the round's
+/// ([`touched`]: replaced, split, removed or merged into a survivor) and that bounds a
+/// non-solid region other than the round's
 /// own. Faces of the round's own air change as rounding needs (the support and end faces, a
 /// lip's wall inside its own cavity) and open nothing. `None` where no other region is
 /// reached.
@@ -211,7 +212,8 @@ impl BreaksThrough {
 /// is a wall all the same (review 1218zz33). `edge` is the picked edge of `body`, the body the
 /// round was asked on, and the refusal names it; `so_far` is the edit from `body` to `at`
 /// (`None`: `at` is `body`). The round's own air is read off what the picked edge and its two
-/// faces went to in `at`. Where none of them is left (the lineage does not resolve), it is read
+/// faces went to in `at` ([`went_to`]: a piece held only by a later merge's survivor among
+/// them, row PF5617). Where none of them is left (the lineage does not resolve), it is read
 /// off what the faces around the picked edge's air in `body` went to (that air is the
 /// outside, or a cavity no earlier step joined to other air, since such a step is refused
 /// here); where nothing at all is left, the outside.
@@ -237,13 +239,13 @@ pub(crate) fn opened(
     // what an entity of `body` went to in `at`
     let faces_now = |f: FaceId| -> Vec<FaceId> {
         so_far
-            .map_or_else(|| vec![f], |c| c.faces.kept(f))
+            .map_or_else(|| vec![f], |c| went_to(&c.faces, f))
             .into_iter()
             .filter(|g| at.face(*g).is_some())
             .collect()
     };
     let edges_now: Vec<EdgeId> = so_far
-        .map_or_else(|| vec![edge], |c| c.edges.kept(edge))
+        .map_or_else(|| vec![edge], |c| went_to(&c.edges, edge))
         .into_iter()
         .filter(|e| at.edge(*e).is_some())
         .collect();
@@ -311,15 +313,7 @@ pub(crate) fn opened(
             })
         })
     };
-    let f = &changes.faces;
-    let mut opened: Vec<FaceId> = f
-        .replaced
-        .iter()
-        .map(|(id, _)| *id)
-        .chain(f.split.iter().map(|s| s.from))
-        .chain(f.removed.iter().copied())
-        .filter(|id| walls_a_hollow(*id))
-        .collect();
+    let mut opened: Vec<FaceId> = touched(changes).filter(|id| walls_a_hollow(*id)).collect();
     opened.sort_unstable();
     opened.dedup();
     if opened.is_empty() {
@@ -377,6 +371,42 @@ pub(crate) fn opened(
         opens: fit.map(Length::from_mm),
         fit: fit.map(|o| Length::from_mm((o - margin).max(0.0))),
     })))
+}
+
+/// Every entity of an edit's result that `id`, an entity of the body the edit was given,
+/// went to, each once: what [`scx_brep::EntityChanges::kept`] names (`id` while live, the
+/// survivor it merged into, its pieces, the new entities naming it), and the survivors whose
+/// merge names it in `taken`: over a composed edit a piece of `id` made by one step and
+/// merged by a later one into a survivor is held there alone, `id`'s own id gone (review
+/// 1218zz82, row PF5617). Only `id` as an entity of the body counts in `taken`, not an
+/// operand's entity of the same number. The lineage [`opened`] and the crease's checks
+/// (`crease::now_in`) read.
+pub(crate) fn went_to<I: Tracked>(c: &EntityChanges<I>, id: I) -> Vec<I> {
+    let mut out = c.kept(id);
+    let taken = c
+        .merged
+        .iter()
+        .filter(|m| m.taken.contains(&id.origin()))
+        .map(|m| m.survivor);
+    for g in taken {
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// The faces of an edit's input that it replaced, split, removed or merged into a survivor
+/// (`absorbed`, not listed as removed: losing a face to a merge changes it, review 1218zz82):
+/// the faces a step changed, as [`opened`] and the crease's checks read them.
+pub(crate) fn touched(changes: &Changes) -> impl Iterator<Item = FaceId> + '_ {
+    let f = &changes.faces;
+    f.replaced
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(f.split.iter().map(|s| s.from))
+        .chain(f.removed.iter().copied())
+        .chain(f.merged.iter().flat_map(|m| m.absorbed.iter().copied()))
 }
 
 /// The plain round of radius `r` on the line edge `edge` of `body` between two planes, as
@@ -1237,6 +1267,86 @@ mod tests {
             } else {
                 assert!(got.is_none(), "{got:?}");
             }
+        }
+    }
+
+    /// Row PF5617 (review 1218zz88, on review 1218zz82's four steps): the block `30 x 30 x 15`
+    /// (top `z = 0`, front `y = 0`) rebated `1` deep and `3` down along its front top edge
+    /// over `x <= 10` and `x >= 20`, with a closed hollow `5 <= x <= 25`, `2 <= y <= 3.5`,
+    /// `-4 <= z <= -0.5` behind the rebates' walls `y = 1`; alone (the round's air the
+    /// outside) and as the ledge of a cavity sealed in a stock block (the round's air the
+    /// cavity). The picked edge is the right rebate's top edge (`y = 1`, `z = 0`). The steps
+    /// so far: a slot at `26 <= x <= 27` splits it and its wall (their ids stay on the
+    /// pieces past the slot), the middle rebate joins the pieces `20 <= x <= 26` into the left
+    /// rebate's edge and wall, and a box over `x >= 26.5` takes the remnants away: neither the
+    /// picked edge nor its wall has an id left in `at` ([`EntityChanges::kept`] finds nothing),
+    /// only the joined edge's and wall's merges name them (`taken`). The box `12 <= x <= 18`,
+    /// `y <= 2.5`, `z >= -1` then opens the hollow: refused, at a corner `y = 2`, `z = -0.5` of
+    /// the hollow's roof nearest the edge, and the plain round of R4 reaches that corner at
+    /// R2.5 (the closed form of [`an_opening_only_an_earlier_steps_walls_witness_is_refused`],
+    /// the same corner offsets), read on the joined edge the picked one went to. Read through
+    /// `kept` alone (main before the row) the refusal and its point were the same, from the
+    /// top face's witness, but no size was claimed.
+    #[test]
+    fn an_opening_past_a_picked_edge_taken_into_a_joined_edge_is_refused() {
+        let mut ledge = cuboid([0.0, 0.0, -15.0], [30.0, 30.0, 15.0]);
+        for cut in [
+            cuboid([-1.0, -1.0, -3.0], [11.0, 2.0, 4.0]),
+            cuboid([20.0, -1.0, -3.0], [11.0, 2.0, 4.0]),
+            cuboid([5.0, 2.0, -4.0], [20.0, 1.5, 3.5]),
+        ] {
+            ledge = minus(&ledge, &cut).0;
+        }
+        let stock = cuboid([-10.0, -10.0, -25.0], [50.0, 50.0, 35.0]);
+        let blank = cuboid([-5.0, -5.0, -20.0], [40.0, 30.0, 25.0]);
+        let sealed = minus(&stock, &minus(&blank, &ledge).0).0;
+        for body in [ledge, sealed] {
+            let edge = edge_near(&body, [25.0, 1.0, 0.0]);
+            let wall = body
+                .edge(edge)
+                .unwrap()
+                .uses()
+                .map(|u| u.face().id())
+                .find(|f| {
+                    body.face(*f).unwrap().bounding_box().is_some_and(|b| {
+                        (b.min().y - 1.0).abs() < 1e-2 && (b.max().y - 1.0).abs() < 1e-2
+                    })
+                })
+                .unwrap();
+            let (b1, c1) = minus(&body, &cuboid([26.0, -1.0, -4.0], [1.0, 3.0, 5.0]));
+            let (b2, c2) = minus(&b1, &cuboid([10.0, -1.0, -3.0], [10.0, 2.0, 4.0]));
+            let (at, c3) = minus(&b2, &cuboid([26.5, -1.0, -4.0], [4.5, 3.0, 5.0]));
+            let so_far = c1.then(c2, &b2, |o| o).then(c3, &at, |o| o);
+            // gone with no id left: only a merge's `taken` names them
+            assert!(so_far.edges.kept(edge).is_empty());
+            assert!(so_far.faces.kept(wall).is_empty());
+            let [joined] = went_to(&so_far.edges, edge)[..] else {
+                panic!("{:?}", so_far.edges.merged)
+            };
+            assert!(at.edge(joined).is_some());
+            assert!(
+                went_to(&so_far.faces, wall)
+                    .iter()
+                    .any(|f| at.face(*f).is_some())
+            );
+            let (out, step) = minus(&at, &cuboid([12.0, -1.0, -1.0], [6.0, 3.5, 2.0]));
+            let (p, opens) = refusal(
+                opened(
+                    &body,
+                    (&at, Some(&so_far)),
+                    (edge, 0),
+                    Some(4.0),
+                    &out,
+                    &step,
+                ),
+                edge,
+            );
+            assert!(
+                (p.y - 2.0).abs() < 1e-9 && (p.z + 0.5).abs() < 1e-9,
+                "{p:?}"
+            );
+            let opens = opens.unwrap();
+            assert!((opens - 2.5).abs() < 1e-12, "{opens}");
         }
     }
 
