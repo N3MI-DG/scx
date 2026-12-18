@@ -169,6 +169,7 @@ mod sc_loft_rounded_corner;
 mod sc_perforated;
 mod sc_repin_c10_loft;
 mod sc_repin_c12_coil;
+mod sc_repin_c15_swept;
 mod sc_revolve_shell;
 mod sc_round_pads;
 mod sc_section_blend;
