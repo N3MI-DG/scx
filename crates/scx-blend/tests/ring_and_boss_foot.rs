@@ -22,6 +22,7 @@
 
 use core::f64::consts::PI;
 
+use scx_blend::{InsertError, PlanError, SizeError, TraceError};
 use scx_brep::Brep;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -62,8 +63,23 @@ fn a_chamfer_short_of_a_ring_s_top_builds_to_its_feet_and_past_it_is_refused() {
         let (added, want) = (vol(&made) - before, ring_chamfer_adds(d));
         assert!(rel(added, want) < 1e-7, "{d}: {added} vs {want}");
     }
+    // Past the tube's top there is no chamfer on its curve: refused as one whose line runs
+    // through the tube, never as any other failure.
     for d in [4.243, 4.3, 5.0, 7.0] {
-        let _ = refused(chamfer(&body, &[e], d));
+        let err = refused(chamfer(&body, &[e], d));
+        assert!(
+            matches!(
+                &err,
+                InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::Size {
+                        cause: SizeError::ChamferThroughFace { .. },
+                        ..
+                    },
+                    ..
+                })
+            ),
+            "{d}: {err:?}"
+        );
     }
 }
 
