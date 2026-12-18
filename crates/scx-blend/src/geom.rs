@@ -1798,7 +1798,8 @@ pub(crate) fn chain_faces(
             r.lens(p, runs)?;
         }
         let (net, proofs) = nets.of(run.edge());
-        let stations = turn_stations(body, plan, run, budget)?;
+        let mut stations = turn_stations(body, plan, run, budget)?;
+        stations.extend(tangent_end_stations(leaves));
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
@@ -1925,6 +1926,25 @@ fn turn_stations(
         }
     }
     Ok(out)
+}
+
+/// Where a run's net takes exact stations at its rails' ends on a smooth seam (row PF5616,
+/// [`Run::stations`]): each of `leaves` across a seam the face across runs on tangent from
+/// (a smooth crossing, [`Leave::smooth`]), at the crossing's spine parameter (the middle of
+/// its window, where the face's rail ends, [`leaves_at`]). There the round and the face
+/// across touch, and the end rib is solved from that end outward on the net (row PF4272, the
+/// pin's `tangent_end_rib`), as the pin's net holds the station its trace ends on there (the
+/// rail's crossing of the side edge, an event of the pin's trace). Between knots a sampled
+/// net's row stands up to its allowance off the exact station, and at a touch that moves the
+/// rail's end along the seam, where the net no longer touches the face (row PF5616, case
+/// 25836 under `Proofs::Sample`: the rail's end 6.8e-5 along the seam from the station, the
+/// net's normal 1.9e-5 off the face's, past [`TOUCH`], and the rib from it declined). A
+/// station at a joint or a cut already there is that cut ([`Blend::to_nurbs_across`]).
+fn tangent_end_stations(leaves: &[Leave]) -> impl Iterator<Item = f64> + '_ {
+    leaves.iter().filter(|l| l.smooth()).map(|l| {
+        let [a, b] = l.t();
+        0.5 * (a + b)
+    })
 }
 
 /// The chain's link past its end ([`PastTheEnd`]), where the plan has one; the run before
