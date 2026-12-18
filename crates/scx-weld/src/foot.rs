@@ -3432,6 +3432,8 @@ fn legs_and_sagitta(legs: [Length; 2], crown: Crown, zone: Length) -> Result<f64
     }
     Ok(match crown {
         Crown::Flat => 0.0,
+        // pending: the toes' build of two halves (the pin's `split_halves` nets)
+        Crown::Halves(_) => return Err(BeadError::Unsupported(BeadUnsupported::HalvesAlongToes)),
         Crown::Convex(h) | Crown::Concave(h) => {
             if !(h.mm().is_finite() && h.mm() > zone.mm()) {
                 return Err(refused(BeadRefusal::Crown { sagitta: h }));

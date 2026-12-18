@@ -158,6 +158,25 @@
 //!   is the quotient's zero set and ends on the rim at the pole. Where none does, `P` is a
 //!   touch, and `g` is read as it is so that the touch is not lost. The quotient is at least `|g|`, the side's uv
 //!   length being 1, so what it proves within a margin `g` is too.
+//!   Such a piece is first decided on `g` itself, before any trace (row PF5474): the valley
+//!   proofs ([`valley::piece`]) read the field's depth against the coincidence on `g`, so a
+//!   convex column across the pole's direction holding the pole's zero and a second one
+//!   within the coincidence is a contact, answered by its floor, as any valley square's two
+//!   zeros are. The quotient alone would read that second zero as a crossing (rig 1207's
+//!   corner fill beside F10's pole). Where the proofs do not certify the piece, it is traced
+//!   by the quotient as above, its ends proved or refused; the route is chosen once, by the
+//!   proofs, never after a trace. Eligibility is [`zero_edge`], a conservative check of an
+//!   edge's row against the settled field's error, decided before tracing: the piece takes
+//!   this route only where its pole edges are the only edges zero to that error. A square
+//!   with another such edge (a net side's rim or meridian that may lie in the field side, as
+//!   a revolution cut by a plane through its axis along a meridian) is not eligible: a
+//!   collapsed pole row is one point in space, but such an edge may carry a curve of both
+//!   surfaces with length, which needs the ordinary boundary treatment and face clipping
+//!   (row PF1859); the valley proofs would read it as a strip along a rim, at the depth
+//!   limit, collapsed into the pole. The check does not prove that edge coincident, of
+//!   positive length or inside the other face: the square keeps the ordinary pole quotient
+//!   where it applies and then considers a rim quotient, so a second zero edge does not by
+//!   itself emit a rim curve.
 //!
 //! Every other square within the coincidence that is not a graph (the surfaces run tangent
 //! within it, or touch to a higher order) is [`SsiError::Unresolved`].
@@ -205,7 +224,7 @@ use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Near, Open, Remade, RimSpan, Rules,
     Screen, Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net,
-    diagonal, lerp, link, off_pole, off_rim, range, rim, strict_sign,
+    diagonal, lerp, link, off_pole, off_rim, range, rim, strict_sign, zero_edge,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -5441,6 +5460,14 @@ pub(super) fn traced(
         let g = flat.settle(id, g);
         // Settling a flat edge raises the bound by what it moved (`flat.rs`).
         let settled = g.err.to_bits() != err.to_bits();
+        // PF5474: a square on a net pole whose pole lies on the field side is classified on
+        // the undivided field first (module docs, "Net pole"), where the pole is the only
+        // edge of the square zero to g's error. `zero_edge` is a conservative eligibility
+        // check, not a proof of coincidence: a square with another such edge (one that may
+        // carry a curve of both surfaces with length) keeps the ordinary route, as before.
+        let undivided = (at_poles(&uv).any(|k| zero_edge(&g, k))
+            && (0..4).all(|k| at_poles(&uv).any(|p| p == k) || !zero_edge(&g, k)))
+        .then(|| g.clone());
         let pole_h = at_poles(&uv).find_map(|k| {
             let (h, runs) = off_pole(&g, k)?;
             (runs || run_to(k)).then_some(h)
@@ -5529,7 +5556,20 @@ pub(super) fn traced(
             partners: piece.partners.clone(),
             res: contact_res,
         };
-        let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
+        let first = match &undivided {
+            Some(g) => valley::piece(&uv, g, &wk, &margins(), None, budget, stop)
+                .map_err(|e| piece_error(Halt::Rule(e), ns, &uv))?
+                // A square the proofs find a crossing in (a floor vertex past the
+                // coincidence) is a proved crossing: the quotient off the pole traces it.
+                .filter(|f| f.crossings.is_empty())
+                .map(PieceOut::Floors),
+            None => None,
+        };
+        let out = match first {
+            Some(f) => Ok(f),
+            None => trace_or_floors(&cell, &wk, margins, budget, stop),
+        };
+        let o = match out {
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
                 // perf: PF2850 (SD351), a pair whose floors are proved off the face is now

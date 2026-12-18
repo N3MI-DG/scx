@@ -137416,3 +137416,20 @@ Branch area-toilet-overflow-2 on area-toilet-overflow-1 (bea64b6575, its CI's on
   not measured). pin-shape: none. solidcore bugs: `rim-chamfer-past-the-wall-foot-refused`.
 - Pictures: coord pictures `PF5366/toilet-d9.png`, `PF5366/toilet-d10.2.png` (top, zoom at the wall
   foot, side; red edges on the bottom, blue edges reaching it).
+## PF4929 slice 1 as built (12-18, blend-burndown-1)
+
+Two-half weld bead faces (pin #29353) on the planar section: `scx_weld::Crown::Halves([Length; 2])`
+(signed, positive convex; both 0 is the flat crown). `Section` carries the halves: its throat is the
+pin's `throat_of` (the triangle's height less a concave half's `concave_reach`, the one helper the
+single concave arc now shares), its area `section_area_of`, its check each half's open bound, the
+pin's `planar_half_bound` (the least of its own toe's law on the half-chord, the other face's
+`(1 + sqrt 2)^2 (l / 2) tan(gamma / 2)` and the one piece's `MIN_HALF_WEIGHT` 0.05 limit), refused
+as `BeadRefusal::HalfCutsFace { half, asked, fit }` (the pin's `SagittaFirstHalf` /
+`SagittaSecondHalf` fit). `Legs::for_throat` takes halves by the pin's `legs_for_throat`
+bisection. The straight joint between planes extrudes a section of two arcs (two crown faces).
+Pending (`BeadUnsupported::HalvesAlongToes`): the toes' build (curved joints, joints between faces,
+spans, shaped ends, corners), the pin's `split_halves` / `half_rows` nets through the foot blend,
+and `half_fit_at_throats` / ops `throat_fit` (the throat-sized retry). Tests: scx-weld bead.rs
+two_halves_build_each_arc_over_its_half_chord, a_concave_half_takes_the_throat_to_its_arc,
+halves_sized_by_their_throat_grow_the_legs_by_the_dip, a_half_past_its_bound_names_the_half_and_its_fit,
+halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each).

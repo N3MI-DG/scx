@@ -96,7 +96,7 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1127,9 +1127,12 @@ fn on_chart_image(
 /// (FU1, 63 §6.12 open question 2), for an edge whose parameter the map kept: then the image
 /// pcurve is `uv ∘ p`, exactly as for a line, and needs no `pcurve_of`.
 ///
-/// - A circle, an ellipse or a hyperbola's branch under a uniform scale `(k, k)`, `k > 0`
-///   (a plane under a similarity): the centre mapped, the semi-axes times `k`, the axes and
-///   sense kept.
+/// - A circle, an ellipse or a hyperbola's branch under a scale `(±k, ±k)`, `k > 0` (a plane
+///   under a similarity; a face turned over, `(1, -1)`, row PF5391): the centre mapped, the
+///   semi-axes times `k`, the x axis mapped and scaled back by `k`, and the sense flipped where
+///   the map mirrors (`p s < 0`). With `D` the map, `D y = k y'` for the image frame's y when
+///   the signs agree (`D = ±k I`) and `-k y'` when they differ, so the image of
+///   `c + a cos t x ± b sin t y` is `D c + k a cos t x' ± (∓) k b sin t y'` at the same `t`.
 /// - An angle line or an angle wave under a diagonal map (a cylinder's `(k, k)`, a cone's
 ///   `(1, k)`): the angle coordinate keeps its angle, on the new surface's arcs, when its
 ///   scale is the ratio of the new period to the old to [`SIMILAR`] and it has no offset; the
@@ -1148,23 +1151,36 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
         return None;
     }
     let [cu, cv] = uv.offset();
-    let uniform = p == s && p > 0.0;
+    // A scale by `k` in each direction, either mirrored: a conic keeps its kind and parameter.
+    let k = p.abs();
+    let conformal = k == s.abs() && k > 0.0;
+    let placed = |frame: &Frame2, sense: Sense| -> Option<(Frame2, Sense)> {
+        let x = frame.x().as_vec();
+        let x = Vec2::new(p.signum() * x.x, s.signum() * x.y);
+        let frame = Frame2::from_axis(uv.apply(frame.origin()), x).ok()?;
+        let sense = if p * s < 0.0 {
+            flip_sense(sense)
+        } else {
+            sense
+        };
+        Some((frame, sense))
+    };
     match curve {
-        Curve2::Circle(c) if uniform => {
-            let frame = c.frame().moved_to(uv.apply(c.frame().origin()))?;
-            Circle2::new(frame, c.radius() * p, c.sense())
+        Curve2::Circle(c) if conformal => {
+            let (frame, sense) = placed(c.frame(), c.sense())?;
+            Circle2::new(frame, c.radius() * k, sense)
                 .ok()
                 .map(Curve2::Circle)
         }
-        Curve2::Ellipse(e) if uniform => {
-            let frame = e.frame().moved_to(uv.apply(e.frame().origin()))?;
-            Ellipse2::new(frame, e.semi_x() * p, e.semi_y() * p, e.sense())
+        Curve2::Ellipse(e) if conformal => {
+            let (frame, sense) = placed(e.frame(), e.sense())?;
+            Ellipse2::new(frame, e.semi_x() * k, e.semi_y() * k, sense)
                 .ok()
                 .map(Curve2::Ellipse)
         }
-        Curve2::Hyperbola(h) if uniform => {
-            let frame = h.frame().moved_to(uv.apply(h.frame().origin()))?;
-            Hyperbola2::new(frame, h.semi_x() * p, h.semi_y() * p, h.sense())
+        Curve2::Hyperbola(h) if conformal => {
+            let (frame, sense) = placed(h.frame(), h.sense())?;
+            Hyperbola2::new(frame, h.semi_x() * k, h.semi_y() * k, sense)
                 .ok()
                 .map(Curve2::Hyperbola)
         }
@@ -1235,10 +1251,16 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
 
 /// The arcs of the new surface's angle direction, where the map scales that coordinate by
 /// `scale` with no offset, and that is the ratio of its new period to the old (a turn), or
-/// one (the sphere's half turn, which has no period).
+/// one (the coordinate kept).
 fn rescaled(arcs: Arcs, scale: f64, shift: f64, period: Option<f64>) -> Option<Arcs> {
     if shift != 0.0 {
         return None;
+    }
+    // The angle coordinate left as it is (a face turned over along its other direction, row
+    // PF5391, on a surface whose domain carries no period, as a procedural blend's): the
+    // same arcs.
+    if scale == 1.0 {
+        return Some(arcs);
     }
     if !arcs.is_turn() {
         return (scale == 1.0 && period.is_none()).then_some(arcs);
@@ -1496,5 +1518,87 @@ impl crate::Located for TransformError {
             Self::Overflow { entity } => entity.loci(),
             Self::MapNotFinite | Self::MapSingular => Vec::new(),
         }
+    }
+}
+
+/// The other sense.
+const fn flip_sense(s: Sense) -> Sense {
+    match s {
+        Sense::Forward => Sense::Reversed,
+        Sense::Reversed => Sense::Forward,
+    }
+}
+
+#[cfg(test)]
+mod turned_over {
+    use super::*;
+    use scx_num::frame::Frame;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Plane;
+
+    /// A face turned over along `v`: `(u, v) -> (u, -v)`, the map a reversed plane gives.
+    fn turned() -> UvMap {
+        Plane::new(Frame::WORLD).reversed(ParamAxis::V).1
+    }
+
+    /// `image` is `uv` of `curve` at each parameter, to the rounding of evaluating both.
+    fn carried(curve: &Curve2, image: &Curve2, uv: &UvMap) {
+        for i in 0..=16 {
+            let t = -3.0 + 0.4 * f64::from(i);
+            let (want, got) = (uv.apply(curve.point(t)), image.point(t));
+            assert!(want.distance(got) <= 1e-14, "t {t}: {want:?} {got:?}");
+        }
+    }
+
+    /// Row PF5391: a pattern's copy of a round is taken out and turned over, and the round's
+    /// rim on its procedural blend face has a circle in uv on one face and an angle line on
+    /// the blend. Under `(u, -v)` the circle is the mirrored circle (centre mapped, x axis
+    /// mirrored, the other sense), at the same parameter, and an angle line along `u` keeps
+    /// its arcs with `v` negated, on a domain with no period (a blend's). Neither is made again
+    /// by `pcurve_of`, which has no closed form of a circle on a procedural surface.
+    #[test]
+    fn a_turned_over_face_keeps_its_circles_and_angle_lines() {
+        let uv = turned();
+        let frame = Frame2::new(Point2::new(1.0, 2.0), Vec2::new(0.6, -0.8)).unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let circle = Curve2::Circle(Circle2::new(frame, Length::from_mm(1.5), sense).unwrap());
+            let image = mapped(
+                &circle,
+                &uv,
+                &UvDomain::new(ParamDomain::TURN, ParamDomain::TURN),
+            );
+            let Some(Curve2::Circle(c)) = &image else {
+                panic!("{image:?}")
+            };
+            assert_ne!(c.sense(), sense, "a mirror runs it the other way");
+            carried(&circle, image.as_ref().unwrap(), &uv);
+            let ellipse = Curve2::Ellipse(
+                Ellipse2::new(frame, Length::from_mm(2.5), Length::from_mm(0.5), sense).unwrap(),
+            );
+            let image = mapped(
+                &ellipse,
+                &uv,
+                &UvDomain::new(ParamDomain::TURN, ParamDomain::TURN),
+            );
+            carried(&ellipse, image.as_ref().unwrap(), &uv);
+        }
+        let blend = UvDomain::new(
+            ParamDomain::Bounded(Extent1d::new(0.0, 1.5).unwrap()),
+            ParamDomain::Bounded(Extent1d::new(-1.0, 1.0).unwrap()),
+        );
+        let rim = Curve2::AngleLine(
+            AngleLine2::new(
+                Arcs::turn(core::f64::consts::TAU),
+                AngleAxis::U,
+                0.0,
+                Sense::Forward,
+                0.25,
+                0.0,
+            )
+            .unwrap(),
+        );
+        let image = mapped(&rim, &uv, &blend);
+        assert!(matches!(image, Some(Curve2::AngleLine(_))), "{image:?}");
+        carried(&rim, image.as_ref().unwrap(), &uv);
     }
 }

@@ -15,6 +15,17 @@
 //!   `Θ / 2` reaches `π - β`, so `h < (c / 2) tan((π - max β) / 2)`. Both bounds are open;
 //! - the area is the triangle's `½ d1 d2 sin α`, plus the segment `½ R² (Θ - sin Θ)` for a
 //!   convex crown or minus it for a concave one.
+//!
+//! A crown of two halves ([`Crown::Halves`], the pin's `BeadFace::Halves`, #29353) is two
+//! arcs meeting on the chord's middle, each over its half-chord `l = c / 2` at its own
+//! sagitta (0 a straight half). Each half's open bound is the least of (the pin's
+//! `planar_half_bound`): its own toe's law on the half-chord, `(l / 2) tan(β / 2)` concave or
+//! `(l / 2) tan((π - β) / 2)` convex; the other face's, `(1 + √2)² (l / 2) tan(γ / 2)` with
+//! `γ` the other toe's angle (concave) or `π` less it (convex), where the circle through the
+//! half's ends first reaches the line from the root to the other foot; and its one piece's,
+//! `(l / 2) sqrt(0.95 / 1.05)`, a little under the half circle (the pin's
+//! `MIN_HALF_WEIGHT` 0.05). The throat is the triangle's height less how far a concave half
+//! comes nearer the root; the area the triangle plus or minus each half's segment.
 
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -65,6 +76,10 @@ impl Legs {
         let dip = match crown {
             Crown::Concave(h) => h.mm(),
             Crown::Flat | Crown::Convex(_) => 0.0,
+            Crown::Halves(halves) => {
+                let leg = halves_legs_for_throat(a, wedge, halves.map(Length::mm))?;
+                return Ok(Self::Distances([Length::from_mm(leg); 2]));
+            }
         };
         let leg = (a + dip) / fmath::cos(0.5 * wedge);
         if !(leg.is_finite() && leg > 0.0) {
@@ -83,6 +98,138 @@ pub enum Crown {
     Convex(Length),
     /// A cylinder through both toe lines bulging toward the edge by the sagitta.
     Concave(Length),
+    /// Two cylinders meeting on the chord's middle line, the first from the first toe line,
+    /// each over its half-chord at its own signed sagitta: positive bulging away from the
+    /// edge, negative toward it, 0 a plane (the pin's `BeadFace::Halves`, #29353). Both 0 is
+    /// [`Crown::Flat`].
+    Halves([Length; 2]),
+}
+
+/// The pin's `MIN_HALF_WEIGHT`: the least weight of a half's rational quadratic piece,
+/// `cos(turn / 2)`, which keeps its sagitta at most `sqrt(0.95 / 1.05)` of the half circle's
+/// (a numeric limit of the pin's net, ported so the same halves build).
+const MIN_HALF_WEIGHT: f64 = 0.05;
+
+/// `(1 + √2)²`, the factor of the other face's bound on a half ([`half_bound`]).
+const OTHER_FACE: f64 = 5.828_427_124_746_19;
+
+/// The open bound on half `i`'s signed sagitta `h` over the half-chord `l`, its own toe at
+/// `own` and the other foot's at `other` (radians): the least of its own toe's law, the other
+/// face's and its one piece's (the module docs; the pin's `half_bound` with
+/// `half_sagitta_bound`, `other_face_bound` and `half_circle_bound`).
+fn half_bound(l: f64, own: f64, other: f64, h: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    let (own, other) = if h < 0.0 {
+        (own, other)
+    } else {
+        (pi - own, pi - other)
+    };
+    let own = 0.5 * l * fmath::tan(0.5 * own);
+    let other = OTHER_FACE * 0.5 * l * fmath::tan(0.5 * other);
+    let piece = 0.5 * l * ((1.0 - MIN_HALF_WEIGHT) / (1.0 + MIN_HALF_WEIGHT)).sqrt();
+    own.min(other).min(piece)
+}
+
+/// The radius and turn of the arc of sagitta `h` (either sign) over `chord`; `None` for 0.
+pub(crate) fn radius_and_turn(chord: f64, h: f64) -> Option<(f64, f64)> {
+    if h == 0.0 {
+        return None;
+    }
+    let h = h.abs();
+    Some((
+        (0.25 * chord * chord + h * h) / (2.0 * h),
+        4.0 * fmath::atan(2.0 * h / chord),
+    ))
+}
+
+/// The area of the segment of the arc of sagitta `h` over `chord` (0 for none).
+fn segment(chord: f64, h: f64) -> f64 {
+    radius_and_turn(chord, h).map_or(0.0, |(r, turn)| 0.5 * r * r * (turn - fmath::sin(turn)))
+}
+
+/// The root's distance to the concave arc of sagitta `h` over `chord`, the chord along x with
+/// its middle at 0 and the root over it at `(p, height)` (the pin's `concave_reach`); `None`
+/// for no arc.
+fn concave_reach(chord: f64, h: f64, p: f64, height: f64) -> Option<f64> {
+    let (radius, _) = radius_and_turn(chord, h)?;
+    let h = h.abs();
+    // the circle's centre below the chord, `radius - h` from it
+    let below = radius - h;
+    let up = height + below;
+    let reach = fmath::hypot(p, up);
+    // the circle's nearest point to the root, `radius` from the centre toward it, lies on
+    // the arc (over the chord) unless the root lies past an end; then the arc's nearest
+    // point is the nearer end
+    if reach > 0.0 && -below + radius * up / reach < 0.0 {
+        let end = |x: f64| fmath::hypot(p - x, height);
+        return Some(end(-0.5 * chord).min(end(0.5 * chord)));
+    }
+    // `reach - radius` without taking two near-equal lengths apart (a shallow sagitta):
+    // `reach² - radius² = p² + (height - h) (height - h + 2 radius)`
+    Some((p * p + (height - h) * (height - h + 2.0 * radius)) / (reach + radius))
+}
+
+/// The chord, the triangle's height over it and the root's offset `p` along it from the
+/// chord's middle, for `legs` in a corner of `wedge`.
+fn triangle(legs: [f64; 2], wedge: f64) -> (f64, f64, f64) {
+    let [d1, d2] = legs;
+    let (sin, cos) = fmath::sin_cos(wedge);
+    let c = (d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * cos).max(0.0).sqrt();
+    let height = d1 * d2 * sin / c;
+    let b1 = fmath::atan2(d2 * sin, d1 - d2 * cos);
+    (c, height, -0.5 * c + d1 * fmath::cos(b1))
+}
+
+/// The throat of the section of `legs` at `wedge` with two halves `halves` (signed mm): the
+/// triangle's height, less how far a concave half comes nearer the root (the pin's
+/// `throat_of`). A convex half counts as its chord.
+fn halves_throat(legs: [f64; 2], wedge: f64, halves: [f64; 2]) -> f64 {
+    let (c, height, p) = triangle(legs, wedge);
+    let mut throat = height;
+    for (h, middle) in [(halves[0], -0.25 * c), (halves[1], 0.25 * c)] {
+        if h < 0.0
+            && let Some(reach) = concave_reach(0.5 * c, h, p - middle, height)
+        {
+            throat = throat.min(reach);
+        }
+    }
+    throat
+}
+
+/// The equal legs that give two halves `halves` the throat `throat` at `wedge` (the pin's
+/// `legs_for_throat`): by bisection (at most 100 steps) between the throat (a throat is at
+/// most its legs) and twice the legs whose triangle alone would be the throat plus the
+/// deepest concave half's dip.
+fn halves_legs_for_throat(throat: f64, wedge: f64, halves: [f64; 2]) -> Result<f64, BeadRefusal> {
+    if !halves.iter().all(|h| h.is_finite()) {
+        return Err(BeadRefusal::Crown {
+            sagitta: Length::from_mm(halves[0].min(halves[1])),
+        });
+    }
+    let at = |z: f64| halves_throat([z; 2], wedge, halves);
+    let dip = -halves[0].min(halves[1]).min(0.0);
+    let mut lo = throat;
+    let mut hi = 2.0 * (throat + dip) / fmath::cos(0.5 * wedge);
+    if !(at(lo) <= throat && at(hi) >= throat) {
+        return Err(BeadRefusal::Size { value: throat });
+    }
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if at(mid) < throat {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let leg = 0.5 * (lo + hi);
+    if leg.is_finite() && leg > 0.0 {
+        Ok(leg)
+    } else {
+        Err(BeadRefusal::Size { value: leg })
+    }
 }
 
 /// A checked section: its legs, wedge and signed sagitta (positive convex).
@@ -91,6 +238,8 @@ pub struct Section {
     legs: [f64; 2],
     wedge: f64,
     sagitta: f64,
+    /// Two halves' signed sagittas ([`Crown::Halves`]); `sagitta` is then 0.
+    halves: Option<[f64; 2]>,
 }
 
 impl Section {
@@ -103,7 +252,8 @@ impl Section {
     /// - [`BeadRefusal::BelowResolution`] for a leg or the chord not above `floor`;
     /// - [`BeadRefusal::Crown`] for a sagitta not finite and above `floor`;
     /// - [`BeadUnsupported::ObtuseToe`] for a toe angle not acute;
-    /// - [`BeadRefusal::BeadCutsFace`] for a sagitta at or past its bound.
+    /// - [`BeadRefusal::BeadCutsFace`] for a sagitta at or past its bound;
+    ///   [`BeadRefusal::HalfCutsFace`] for a half's.
     pub fn new(legs: Legs, wedge: f64, crown: Crown, floor: Length) -> Result<Self, BeadError> {
         let refused = |r| Err(BeadError::Refused(r));
         let size = |value: f64| BeadError::Refused(BeadRefusal::Size { value });
@@ -132,6 +282,7 @@ impl Section {
                 });
             }
         }
+        let mut halves = None;
         let sagitta = match crown {
             Crown::Flat => 0.0,
             Crown::Convex(h) | Crown::Concave(h) => {
@@ -144,11 +295,24 @@ impl Section {
                     -h.mm()
                 }
             }
+            Crown::Halves(hs) => {
+                // each half straight (0) or a sagitta above the zone
+                for h in hs {
+                    if !(h.mm() == 0.0 || (h.mm().is_finite() && h.mm().abs() > floor.mm())) {
+                        return refused(BeadRefusal::Crown { sagitta: h });
+                    }
+                }
+                if hs.iter().any(|h| h.mm() != 0.0) {
+                    halves = Some(hs.map(Length::mm));
+                }
+                0.0
+            }
         };
         let s = Self {
             legs: [d1, d2],
             wedge,
             sagitta,
+            halves,
         };
         let c = s.chord();
         if c <= floor.mm() {
@@ -164,6 +328,20 @@ impl Section {
             return Err(BeadError::Unsupported(BeadUnsupported::ObtuseToe {
                 toe_angles: s.toe_angles(),
             }));
+        }
+        if let Some(hs) = halves {
+            let l = 0.5 * c;
+            let [b1, b2] = s.toe_angles();
+            for (i, (h, own, other)) in [(hs[0], b1, b2), (hs[1], b2, b1)].into_iter().enumerate() {
+                let bound = half_bound(l, own, other, h);
+                if h != 0.0 && h.abs() >= bound {
+                    return refused(BeadRefusal::HalfCutsFace {
+                        half: if i == 0 { 1 } else { 2 },
+                        asked: Length::from_mm(h.abs()),
+                        fit: Length::from_mm(bound.next_down()),
+                    });
+                }
+            }
         }
         if sagitta != 0.0 {
             let bound = s.bound();
@@ -189,10 +367,18 @@ impl Section {
         self.wedge
     }
 
-    /// The signed sagitta, mm: positive convex, negative concave, 0 flat.
+    /// The signed sagitta, mm: positive convex, negative concave, 0 flat (and for two
+    /// halves, [`Self::halves`]).
     #[must_use]
     pub const fn sagitta(&self) -> f64 {
         self.sagitta
+    }
+
+    /// Two halves' signed sagittas, mm, the first from the first toe ([`Crown::Halves`]);
+    /// `None` for one crown.
+    #[must_use]
+    pub const fn halves(&self) -> Option<[f64; 2]> {
+        self.halves
     }
 
     /// The chord between the toes, mm.
@@ -231,15 +417,7 @@ impl Section {
     /// The crown's radius (mm) and turn (radians); `None` for a flat crown.
     #[must_use]
     pub fn arc(&self) -> Option<(f64, f64)> {
-        if self.sagitta == 0.0 {
-            return None;
-        }
-        let h = self.sagitta.abs();
-        let c = self.chord();
-        Some((
-            (0.25 * c * c + h * h) / (2.0 * h),
-            4.0 * fmath::atan(2.0 * h / c),
-        ))
+        radius_and_turn(self.chord(), self.sagitta)
     }
 
     /// The throat (ISO 2553's nominal throat, EN 1993-1-8's effective throat of a fillet
@@ -255,30 +433,16 @@ impl Section {
         let [d1, d2] = self.legs;
         let c = self.chord();
         let height = d1 * d2 * fmath::sin(self.wedge) / c;
+        if let Some(halves) = self.halves {
+            return halves_throat(self.legs, self.wedge, halves);
+        }
         if self.sagitta >= 0.0 {
             return height;
         }
-        let Some((radius, _)) = self.arc() else {
-            return height;
-        };
-        // the chord along x with its middle at 0, the root above it at (p, height), the
-        // circle's centre below it, `radius - h` from the chord
+        // the chord along x with its middle at 0, the root above it at (p, height)
         let [b1, _] = self.toe_angles();
         let p = -0.5 * c + d1 * fmath::cos(b1);
-        let h = self.sagitta.abs();
-        let below = radius - h;
-        let up = height + below;
-        let reach = fmath::hypot(p, up);
-        // the circle's nearest point to the root, `radius` from the centre toward it, lies on
-        // the arc (over the chord) unless the root lies past a toe; then the arc's nearest
-        // point is the nearer toe
-        if reach > 0.0 && -below + radius * up / reach < 0.0 {
-            let toe = |x: f64| fmath::hypot(p - x, height);
-            return toe(-0.5 * c).min(toe(0.5 * c));
-        }
-        // `reach - radius` without taking two near-equal lengths apart (a shallow sagitta):
-        // `reach² - radius² = p² + (height - h) (height - h + 2 radius)`
-        (p * p + (height - h) * (height - h + 2.0 * radius)) / (reach + radius)
+        concave_reach(c, self.sagitta, p, height).unwrap_or(height)
     }
 
     /// The section's area, mm².
@@ -286,6 +450,12 @@ impl Section {
     pub fn area(&self) -> f64 {
         let [d1, d2] = self.legs;
         let triangle = 0.5 * d1 * d2 * fmath::sin(self.wedge);
+        if let Some(halves) = self.halves {
+            let l = 0.5 * self.chord();
+            return halves
+                .iter()
+                .fold(triangle, |area, &h| area + h.signum() * segment(l, h));
+        }
         match self.arc() {
             None => triangle,
             Some((r, turn)) => {
