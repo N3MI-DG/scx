@@ -42,6 +42,7 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -188,12 +189,20 @@ pub(crate) fn flatness_reaching(
 
 /// Whether `s` is proved not within `acc` of any plane over `over`: of its points at a 3 x 3
 /// grid over `over` (corners, edge middles and the middle), four span a tetrahedron wider
-/// than `2 acc` and the points' rounding. A slab holding a tetrahedron is at least its width,
-/// the least of its four heights and its three opposite edges' line distances (the width of
-/// a polytope is reached at a face against a vertex or at two edges), each `6V` over a
-/// cross product's length (a face's normal, or two edges'), so the width is `6V` over the
+/// than `2 acc` and the points' evaluation error. A slab holding a tetrahedron is at least
+/// its width, the least of its four heights and its three opposite edges' line distances (the
+/// width of a polytope is reached at a face against a vertex or at two edges), each `6V` over
+/// a cross product's length (a face's normal, or two edges'), so the width is `6V` over the
 /// longest of the seven. A surface within `acc` of a plane lies in a slab `2 acc` wide.
-/// A curve between the grid's points is not seen: such a surface is not proved curved.
+///
+/// Row PF5487 (t2 1218zf): the test is a bound, not a floating estimate. Each evaluated point
+/// is within `e` ([`evaluation_error`]) of the surface's exact point, so the exact points lie
+/// in a slab `2 acc` wide only if the evaluated ones lie in one `2 acc + 2 e` wide. `6V` and
+/// the seven cross products are enclosed in outward-rounded intervals ([`Ivl`]) from the
+/// evaluated coordinates: the quartet is a witness only where the least `|6V|` in its
+/// enclosure is above the largest cross length times that slab, rounded up. A quartet whose
+/// test is inconclusive is passed over and the next one tried; none proved, the surface is
+/// not proved curved. A curve between the grid's points is not seen either.
 fn spans_beyond_a_plane(s: &Surface, over: &Extent2d, acc: Accuracy) -> bool {
     let ticks = |lo: f64, hi: f64| [lo, 0.5 * (lo + hi), hi];
     let mut pts: Vec<Point3> = Vec::with_capacity(9);
@@ -212,28 +221,38 @@ fn spans_beyond_a_plane(s: &Surface, over: &Extent2d, acc: Accuracy) -> bool {
         .iter()
         .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
         .fold(0.0_f64, f64::max);
-    // the slab's width and the points' rounding (each a few ulps of the body's size)
-    let slab = 2.0 * acc.length().mm() + 1024.0 * f64::EPSILON * size;
+    let e = Ivl::from(evaluation_error(size));
+    let two = Ivl::from(2.0);
+    let slab = two * Ivl::from(acc.length().mm()) + two * e;
+    if !slab.is_finite() {
+        return false;
+    }
+    let pts: Vec<[Ivl; 3]> = pts
+        .iter()
+        .map(|p| [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)])
+        .collect();
     for (i, &a) in pts.iter().enumerate() {
         for (j, &b) in pts.iter().enumerate().skip(i + 1) {
             for (k, &c) in pts.iter().enumerate().skip(j + 1) {
                 for &d in pts.iter().skip(k + 1) {
-                    let (ab, ac, ad) = (b - a, c - a, d - a);
-                    let (bc, bd, cd) = (c - b, d - b, d - c);
-                    let six_v = ab.cross(ac).dot(ad).abs();
+                    let (ab, ac, ad) = (minus(b, a), minus(c, a), minus(d, a));
+                    let (bc, bd, cd) = (minus(c, b), minus(d, b), minus(d, c));
+                    let six_v = dot(cross(ab, ac), ad).mig();
                     let longest = [
-                        ab.cross(ac),
-                        ab.cross(ad),
-                        ac.cross(ad),
-                        bc.cross(bd),
-                        ab.cross(cd),
-                        ac.cross(bd),
-                        ad.cross(bc),
+                        cross(ab, ac),
+                        cross(ab, ad),
+                        cross(ac, ad),
+                        cross(bc, bd),
+                        cross(ab, cd),
+                        cross(ac, bd),
+                        cross(ad, bc),
                     ]
                     .iter()
-                    .map(|x| x.length())
+                    .map(|&x| dot(x, x).sqrt().hi)
                     .fold(0.0_f64, f64::max);
-                    if six_v > slab * longest {
+                    let beyond = (slab * Ivl::from(longest)).hi;
+                    // NaN or an unbounded enclosure fails the test: inconclusive, try the next
+                    if six_v > beyond {
                         return true;
                     }
                 }
@@ -241,6 +260,35 @@ fn spans_beyond_a_plane(s: &Surface, over: &Extent2d, acc: Accuracy) -> bool {
         }
     }
     false
+}
+
+/// A bound on the error of a surface point evaluated in floating point whose coordinates are
+/// at most `size`: `gamma(256) (1 + size)`, about `5.7e-14 (1 + size)`, the chain of a
+/// frame's transform of a section's point (a few operations and a sine or cosine, each
+/// within an ulp or two), or of a NURBS point by de Boor's algorithm to degree 14 in each
+/// direction (`gamma(16 (p + q + 2))` of its size, as [`scx_nurbs::arc_length::point_rounding`]
+/// for a curve).
+fn evaluation_error(size: f64) -> f64 {
+    scx_num::certified::gamma(256) * (1.0 + size)
+}
+
+/// `a - b` enclosed.
+fn minus(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `a x b` enclosed.
+fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// `a . b` enclosed.
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Faces to put on planes, each with its plane.
@@ -771,5 +819,32 @@ mod tests {
             assert!(kept(lift, None, [0.0; 2]).is_some());
             assert!(kept(lift, Some(1e-5), [0.0; 2]).is_none());
         }
+    }
+
+    /// t2 1218zf (PF5487): a strip of a cylinder of radius 100, 1e-4 radians round and 1e4
+    /// long, far from the origin's axes, sags `100 (1 - cos 5e-5)`, about 1.25e-7, and the
+    /// grid's nine points lie in a slab about 4e-11 wide: well inside the `2e-5` of acc 1e-5.
+    /// A floating triple product read a quartet of them 2.2e-5 wide (a false Curved witness);
+    /// its bound does not. The same cylinder a radian round sags 12.2 and is proved curved.
+    #[test]
+    fn a_thin_strip_of_a_long_cylinder_is_not_proved_curved() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let cyl = scx_surface::Cylinder::new(
+            frame,
+            Length::from_mm(100.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let s = Surface::Cylinder(cyl);
+        let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+        let strip = Extent2d::from_bounds(0.0, 0.0, 1e-4, 1e4).unwrap();
+        assert!(!spans_beyond_a_plane(&s, &strip, acc));
+        let wide = Extent2d::from_bounds(0.0, 0.0, 1.0, 1e4).unwrap();
+        assert!(spans_beyond_a_plane(&s, &wide, acc));
     }
 }
