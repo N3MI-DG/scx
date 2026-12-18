@@ -137366,3 +137366,53 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - sampled: none new (the sheet's nets are certified). retries: none; the route is chosen from the crease's
   typed refusal and the plan, as BL63c's. slow-downs: nets of every sheet trim fitted to (zone - tol)/2
   (half the tolerance at the default resolution): more spans, not measured. pin-shape: none.
+
+## PF5366 slice 2 (toilet-overflow-2) as built (12-18)
+
+Branch area-toilet-overflow-2 on area-toilet-overflow-1 (bea64b6575, its CI's one failure folded in).
+
+- **The d 9 imprint refusal, at the root.** The rail on the round was laid 1.006e-5 off the round
+  cylinder (largest near the wall's foot leaving the wall, t 5.0 of the round link's 15.99) while
+  the piece's certified net claimed 2.1e-6, and the imprint refused it off the face. The station's
+  feet are exact (their uv on the supports, 0 off); the net's rows were not: for a chamfer held
+  along its faces' sections (`Size::Chords`, D59) the certified net's series holds the feet's
+  lengths still along the spine (net.rs `knot`, row PF5247's follow-up), so its knots' derivatives
+  and the span certificates are of a slightly different surface. A run's net of such a chamfer is
+  already the sampled fit in every mode (`Ctx::held_along`, `Owed::ChamferAlong`); the crease
+  sheet's `place` built the certified one. Now `geom::held_along(blend)` is shared and the sheet's
+  piece is `to_nurbs_sampled` where it holds; `sheet_trim` records every edge of the trim's faces
+  `Basis::Sampled { ChamferAlong }` at the larger of its accuracy and the net's sampled distance
+  (`recorded_sampled`). The round's rail lies within 6.4e-7 of the round (8.7: 5.5e-7, was 8.8e-6
+  under a claimed 1.9e-6, a false bound). Differencing the held knots in the certified net instead
+  (tried) leaves the span certificates on the held-still series: the round link's net no longer
+  certifies at all, and 8.7 refuses.
+- **Sizes** (Prove, default settings): 8.7 21392.036464 (truth .036492), 9 21250.603176 (truth
+  .603204, 11 faces), 9.5 21004.912416 (truth not computed), 9.99 20754.626499 (truth .626525),
+  10.01 20744.248918 (truth .248944), 10.2 20645.426380 (truth .426405, 9 faces: the crease all
+  round, the wall left under the round only), 10.6 refused `RunsOff` naming the wall (the hole
+  breaks out at 10.472: right). Truths by the slice 1 integrator (n 20/40, nr 32/64, Richardson).
+- **Still refused**: exactly 10: the wall's rail on the two plane links lies on the bottom circle
+  (wall 10 tall, foot 10 down) and leaves it tangent at `(10, 20, 0)` / `(10, 30, 0)` under the
+  round; `split_faces` refuses the circle against the round link's piece as `Undecided` (t
+  4.7123867 vs 3 pi / 2), `Unsupported(Nurbs { EdgeSurface })`. 9.8 and 9.9: the plan finds a
+  second `Leaves`, the round's rail at the round's bottom edge `(0, 39.7, 0)` at t 0.15 of the round
+  link, a wrong root of the held foot (the truth's foot there is `(9.99, 39.9, 10)`); the route's
+  gate (every leave off a face of every link) does not take it, so the crease's `NotLine` stays.
+- **#22150 (bt_fillets_progress, slice 1's CI failure)**: the slot rim in a bore beside a 0.5 strip
+  r1 now takes the route and is refused `RunsOff` (was `NotLine`): the chain's four links all lie on
+  the bore (FaceId 5, cylinder r 19), the plan's one overflow is `Off` on the slot's side by the
+  strip (EdgeId 16), so the face named is the face the R1 rail runs off. Count line blessed.
+- **Ring section and dropped pieces** (review 1218zc): a zero-length piece is dropped in
+  `sheet_of` before `written`, so the ring is written from the kept pieces; its first section is
+  the last kept piece's end, and the first kept piece's use of it is proved within the tolerance of
+  its own net (`geom::on_surfaces`) as every shared section is, so a gap left by a dropped piece at
+  the ring's seam refuses rather than leaving a hole.
+- tests: `the_toilet_rim_chamfer_of_9_past_the_wall_foot_is_built`,
+  `the_toilet_rim_chamfer_of_10_2_past_the_wall_height_is_built` (Full clean, truth within 1e-3,
+  faces, an edge recorded `ChamferAlong`), `the_toilet_rim_chamfer_past_the_break_out_names_the_wall`
+  (10.6; replaces slice 1's d 9 refusal test). sampled: crease_sheet.rs `place` (`ChamferAlong`,
+  pending, the same site class as `Ctx::held_along`; Prove runs the sampled net). retries: none.
+  slow-downs: held chamfers' sheet pieces use the sampled fit instead of the certified one (cost
+  not measured). pin-shape: none. solidcore bugs: `rim-chamfer-past-the-wall-foot-refused`.
+- Pictures: coord pictures `PF5366/toilet-d9.png`, `PF5366/toilet-d10.2.png` (top, zoom at the wall
+  foot, side; red edges on the bottom, blue edges reaching it).
