@@ -48,7 +48,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 const EPS: f64 = f64::EPSILON;
 
 /// The rounding a traced cut's end may stand past the trim, in units of the trim's own scale
-/// ([`within_trim`]): fixed by the trim, never by the cut tested (t2 1218zz6).
+/// ([`trace_band`]): fixed by the trim, never by the cut tested (t2 1218zz6), and admitted
+/// only where the plane's cut over the widened trim is proved one arc (t2 1218zz13).
 const END_ROUNDING: f64 = 64.0 * EPS;
 /// The most cells [`within_trim`] encloses, and the most halvings of one, before it gives up.
 const MAX_CELLS: u32 = 4096;
@@ -324,22 +325,54 @@ pub(crate) fn along_u(
         .then_some(Side::OneCut)
 }
 
-/// Whether `pcurve`'s first coordinate (the net's `u`) over `range` stays within the trim
-/// `u` that [`along_u`] proved, so a traced cut is the arc proved there (t2 1218zz6). The
-/// trim is the proof's and nothing of the cut widens it: an end past it by more than the
-/// rounding ([`END_ROUNDING`] of the trim's largest `|u|` or its width) fails, and so does
+/// The band of the net's `u` a traced cut may fill and still be the arc [`along_u`] proved
+/// on the trim `u` (t2 1218zz6, 1218zz13). The trim widened by the rounding a cut's ends
+/// carry ([`END_ROUNDING`] of its largest `|u|` or its width) and restricted to the net's
+/// domain, where [`along_u`] proves the plane's zeros over that widened trim one arc too:
+/// that arc holds the trim's (the zeros over the trim are a non-empty part of it), so a cut
+/// inside the band is on the same single component, never another branch. Else the trim
+/// itself: a neighbouring knot span the proof never read (t2: `u` knots `[0, 0, 1, b, b]`,
+/// `b` 32 eps past 1, the other branch wholly inside the rounding) is never admitted.
+/// Decided from the net and the trim alone, before any cut is tested. `None` where the trim
+/// is not inside the net's domain or a value is not finite.
+pub(crate) fn trace_band(
+    net: &NurbsSurface<3>,
+    u: Extent1d,
+    plane: (Point3, Vec3),
+    on: f64,
+) -> Option<Extent1d> {
+    let p = net.degree(ParamAxis::U);
+    let t = net.knots(ParamAxis::U);
+    let (lo_u, hi_u) = (*t.get(p)?, *t.get(net.points().nrows())?);
+    if !(u.min().is_finite() && u.max().is_finite() && u.min() >= lo_u && u.max() <= hi_u) {
+        return None;
+    }
+    let scale = u.min().abs().max(u.max().abs()).max(u.max() - u.min());
+    let allow = END_ROUNDING * scale;
+    let wide = Extent1d::new((u.min() - allow).max(lo_u), (u.max() + allow).min(hi_u))?;
+    if wide == u {
+        return Some(u);
+    }
+    Some(if along_u(net, wide, plane, on) == Some(Side::OneCut) {
+        wide
+    } else {
+        u
+    })
+}
+
+/// Whether `pcurve`'s first coordinate (the net's `u`) over `range` stays within `band`, the
+/// [`trace_band`] of the trim [`along_u`] proved, so a traced cut is the arc proved there
+/// (t2 1218zz6). Its ends and every point between: an end past the band fails, and so does
 /// any point between valid ends that leaves it (a branch of the plane's cut elsewhere on the
 /// net, whose ends happen to lie within reach of the boundary hits, fails at its ends).
 ///
 /// Certified on an outward enclosure, never on a point search's `tol`: a cell passes where
 /// its enclosure lies inside, or where its `u` derivative's enclosure excludes 0 and its two
-/// ends (each an outward point enclosure) lie inside; else it is halved. A cell left
-/// undecided after [`MAX_DEPTH`] halvings or [`MAX_CELLS`] cells fails (the caller refuses
-/// `Crosses`), as does anything not finite.
-pub(crate) fn within_trim(pcurve: &Curve2, range: Extent1d, u: Extent1d) -> bool {
-    let scale = u.min().abs().max(u.max().abs()).max(u.max() - u.min());
-    let allow = END_ROUNDING * scale;
-    let (lo, hi) = (u.min() - allow, u.max() + allow);
+/// ends (each an outward point enclosure) lie inside; else it is halved. A cell that cannot
+/// be placed inside after [`MAX_DEPTH`] halvings or [`MAX_CELLS`] cells fails (the caller
+/// refuses `Crosses`), as does anything not finite.
+pub(crate) fn within_trim(pcurve: &Curve2, range: Extent1d, band: Extent1d) -> bool {
+    let (lo, hi) = (band.min(), band.max());
     let inside = |x: Ivl| x.is_finite() && x.lo >= lo && x.hi <= hi;
     let at = |t: f64| inside(pcurve.point_over(Ivl::new(t, t)).x);
     let (a, b) = (range.min(), range.max());
@@ -552,6 +585,12 @@ mod tests {
     /// between) and `e` = 1e-6. Against `z = 0` its zeros are `u = v/2` on `[0, 1]` and
     /// `u = 2 - v/2` on `[1.5, 2]`, whose ends lie within a few `e` of the first's in 3-D.
     fn two_branches() -> NurbsSurface<3> {
+        two_branches_to(2.0)
+    }
+
+    /// [`two_branches`] with its last `u` knot at `b` (knots `[0, 0, 1, b, b]`): the same
+    /// points, so the second span holds the same geometry over `[1, b]`.
+    fn two_branches_to(b: f64) -> NurbsSurface<3> {
         let e = 1e-6;
         let (us, hs) = ([0.0, 1.0, 2.0], [0.0, 2.0, 0.0]);
         let (vs, bs) = ([0.0, 0.5, 1.0], [0.0, 0.5, 0.0]);
@@ -561,7 +600,7 @@ mod tests {
                 pts.push([u * (e + b), *v, h - v]);
             }
         }
-        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, b, b]).unwrap();
         let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         NurbsSurface::new(ku, kv, Net::new(3, 3, pts).unwrap(), None).unwrap()
     }
@@ -576,14 +615,62 @@ mod tests {
     /// `(t/2, t)` is.
     #[test]
     fn a_cut_on_the_nets_other_branch_is_not_the_trims() {
-        assert_eq!(
-            along_u(&two_branches(), unit(), up(), 1e-5),
-            Some(Side::OneCut)
-        );
+        let net = two_branches();
+        assert_eq!(along_u(&net, unit(), up(), 1e-5), Some(Side::OneCut));
+        // the rounding past `u = 1` reads the other branch's span: not proved, not admitted
+        let band = trace_band(&net, unit(), up(), 1e-5).unwrap();
+        assert_eq!(band, unit());
         let other = line([2.0, 0.0], [1.5, 1.0]);
-        assert!(!within_trim(&other, unit(), unit()));
+        assert!(!within_trim(&other, unit(), band));
         let own = line([0.0, 0.0], [0.5, 1.0]);
-        assert!(within_trim(&own, unit(), unit()));
+        assert!(within_trim(&own, unit(), band));
+    }
+
+    /// t2's reparameterised neighbour (review 1218zz13): [`two_branches`] with `u` knots
+    /// `[0, 0, 1, b, b]`, `b = 1 + 32 eps`. The second span holds the same geometry, its cut
+    /// now the line from `(b, 0)` to `(1 + d/2, 1)` (`d = 32 eps`), wholly inside the ends'
+    /// rounding past the trim `[0, 1]` (64 eps) and 0.375 mm from the trim's cut at `v =
+    /// 1/2`. `along_u` proves one cut on `[0, 1]` and none on `[0, b]`: the band stays the
+    /// trim, the neighbour's trace fails, the intended trace `(t/2, t)` passes.
+    #[test]
+    fn a_cut_on_a_neighbouring_span_inside_the_rounding_is_not_the_trims() {
+        let d = 32.0 * f64::EPSILON;
+        let b = 1.0 + d;
+        let net = two_branches_to(b);
+        assert_eq!(along_u(&net, unit(), up(), 1e-5), Some(Side::OneCut));
+        let past = Extent1d::new(0.0, b).unwrap();
+        assert_eq!(along_u(&net, past, up(), 1e-5), None);
+        let band = trace_band(&net, unit(), up(), 1e-5).unwrap();
+        assert_eq!(band, unit());
+        let neighbour = line([b, 0.0], [1.0 + 0.5 * d, 1.0]);
+        assert!(!within_trim(&neighbour, unit(), band));
+        let own = line([0.0, 0.0], [0.5, 1.0]);
+        assert!(within_trim(&own, unit(), band));
+    }
+
+    /// The band widens a trim inside one proved span by the ends' rounding: `z = 2u - 1`
+    /// on the trim `[1/4, 3/4]` is one cut, and so is it on the trim widened by 64 eps of
+    /// 3/4 at each end. A trace ending 1e-15 past the trim (inside the rounding) is within
+    /// it; one ending 1e-9 past is not. On the whole net `[0, 1]` the band is the trim (the
+    /// domain's ends bound it).
+    #[test]
+    fn a_trim_inside_a_proved_span_is_widened_by_the_rounding_only() {
+        let s = bilinear([-1.0, -1.0, 1.0, 1.0]);
+        let mid = Extent1d::new(0.25, 0.75).unwrap();
+        let band = trace_band(&s, mid, up(), 1e-5).unwrap();
+        let allow = 64.0 * f64::EPSILON * 0.75;
+        assert_eq!(band, Extent1d::new(0.25 - allow, 0.75 + allow).unwrap());
+        assert!(within_trim(
+            &line([0.5, 0.0], [0.75 + 1e-15, 1.0]),
+            unit(),
+            band
+        ));
+        assert!(!within_trim(
+            &line([0.5, 0.0], [0.75 + 1e-9, 1.0]),
+            unit(),
+            band
+        ));
+        assert_eq!(trace_band(&s, unit(), up(), 1e-5), Some(unit()));
     }
 
     /// A quadratic trace from `(0.5, 0)` to `(0.5, 1)` through the pole `(1.6, 0.5)`: both

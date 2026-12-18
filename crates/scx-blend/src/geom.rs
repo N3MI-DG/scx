@@ -6125,6 +6125,16 @@ impl Ctx<'_> {
         let crosses_once = |surface: &Surface, over: Extent1d| {
             crosses(surface, over) == Some(plane_side::Side::OneCut)
         };
+        // the band a piece's traced cut may fill: its trim, widened by the ends' rounding
+        // only where the cut over the widened trim is proved one arc too (t2 1218zz13)
+        let band = |surface: &Surface, over: Extent1d| {
+            exact_net(surface).and_then(|(net, _)| {
+                let Surface::Nurbs(n) = &net else {
+                    return None;
+                };
+                plane_side::trace_band(n, over, plane, on)
+            })
+        };
         let [lo, hi] = v.pieces;
         let near_over = if c.end == 0 {
             Extent1d::new(piece.rail.over.min(), lo)
@@ -6153,7 +6163,7 @@ impl Ctx<'_> {
         // trace runs over the whole net and takes any piece with ends in reach)
         let bound = std::iter::once((piece, near_over))
             .chain(pieces.iter().skip(1).map(|p| (*p, p.rail.over)))
-            .all(|(p, over)| bound_to_trim(&p.cut, over));
+            .all(|(p, over)| bound_to_trim(&p.cut, band(&p.surface, over)));
         if !(crosses_once(&piece.surface, near_over) && past && far_ok && bound) {
             return Err(refuse(ValleyCap::Crosses));
         }
@@ -6214,7 +6224,7 @@ impl Ctx<'_> {
         let (net, re) = exact_net(&face.surface).ok_or_else(|| refuse(ValleyCap::Partial))?;
         let cut =
             self.square_cut_between(&net, Some(re), [b, end_at_cap], (c.face, c.frame), budget)?;
-        if !bound_to_trim(&cut, far_over) {
+        if !bound_to_trim(&cut, band(&face.surface, far_over)) {
             return Err(refuse(ValleyCap::Crosses));
         }
         Ok(Some(FarCut {
@@ -10134,14 +10144,15 @@ pub(crate) fn facing(
     Ok(probe)
 }
 
-/// Row PF5338 s4e3c (t2 1218zu, 1218zz6): whether the traced cut `cut` on a piece's net is
-/// the arc [`plane_side::along_u`] proved on the trim `over` (the net's `u`): its pcurve's
-/// `u`, ends and every point between, stays within the trim
-/// ([`plane_side::within_trim`]). The trim is the proof's alone: a segment of the plane's
-/// cut elsewhere on the net, whose ends happen to lie within reach of the boundary hits, or
-/// a trace leaving the trim between valid ends, fails.
-fn bound_to_trim(cut: &Rib, over: Extent1d) -> bool {
-    plane_side::within_trim(&cut.on_blend, cut.over(), over)
+/// Row PF5338 s4e3c (t2 1218zu, 1218zz6, 1218zz13): whether the traced cut `cut` on a
+/// piece's net is the arc [`plane_side::along_u`] proved on its trim: its pcurve's `u`,
+/// ends and every point between, stays within the trim's band
+/// ([`plane_side::trace_band`], [`plane_side::within_trim`]), `None` (no band) failing. The
+/// band is the proof's alone: a segment of the plane's cut elsewhere on the net, whose ends
+/// happen to lie within reach of the boundary hits, a trace leaving the trim between valid
+/// ends, or one in a neighbouring span inside the ends' rounding, fails.
+fn bound_to_trim(cut: &Rib, band: Option<Extent1d>) -> bool {
+    band.is_some_and(|band| plane_side::within_trim(&cut.on_blend, cut.over(), band))
 }
 
 /// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
