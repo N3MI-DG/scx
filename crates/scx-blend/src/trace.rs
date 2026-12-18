@@ -7812,8 +7812,10 @@ fn centre_on(
 /// `|f + m o - x|` plus the distance from `f` to the farthest corner of `held_in` (row
 /// PF5535, review 1218zz99: `f` need not lie in the box, so the box's own diagonal does
 /// not bound `|P - f|`: a net's hull clips a constant coordinate to zero width while its
-/// tensor sums round off it), and at least `floor`, the coordinates' own rounding (the
-/// larger of the two, not their sum: each bounds the foot's own error). Both norms and the
+/// tensor sums round off it). That distance is raised to at least `floor`, the coordinates'
+/// own rounding (the larger of the two, not their sum: each bounds the foot's own error):
+/// `floor` is a minimum allowance added to the upper bound, not a lower bound on the gap,
+/// which can itself be zero. Both norms and the
 /// comparison are carried in intervals rounded outward, so a stop accepted here is
 /// established, not estimated.
 fn offset_foot_holds(
