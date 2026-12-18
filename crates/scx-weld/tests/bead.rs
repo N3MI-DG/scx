@@ -771,6 +771,7 @@ fn rod_bead_is_the_section_turned_about_the_axis() {
             Crown::Flat => 0.0,
             Crown::Convex(h) => h.mm(),
             Crown::Concave(h) => -h.mm(),
+            Crown::Halves(_) => unreachable!("one crown"),
         };
         // the net holds to 0.01 mm at samples; its volume is within 2e-4 here
         close(volume(&b.done.body), turned_volume(sagitta), 5e-4);
@@ -2581,4 +2582,165 @@ fn a_plate_with_a_cubic_side_takes_a_bead_beside_its_block() {
         }
         other => panic!("{:?}", other.map(|b| b.done.body.faces().len())),
     }
+}
+
+// PF4929: a face of two halves (the pin's `BeadFace::Halves`, #29353), each an arc over its
+// half-chord at its own sagitta, meeting on the chord's middle. In the square corner with legs
+// 6 the toes are (6, 0) and (0, 6), the chord's middle (3, 3), each half-chord `l = 3 sqrt 2`.
+
+/// The area of the segment of sagitta `h` (either sign) over `chord`.
+fn segment_over(chord: f64, h: f64) -> f64 {
+    if h == 0.0 {
+        return 0.0;
+    }
+    let (r, turn) = arc(chord, h.abs());
+    0.5 * r * r * (turn - fmath::sin(turn))
+}
+
+#[test]
+fn two_halves_build_each_arc_over_its_half_chord() {
+    let c = corner(FRAC_PI_2);
+    let l = 3.0 * f64::sqrt(2.0);
+    // a convex first half and a flat second: the triangle (18) plus the first half's segment
+    let b = built(&c, legs(6.0, 6.0), Crown::Halves([mm(1.0), mm(0.0)]));
+    assert_eq!(b.faces.crowns.len(), 2);
+    let area = 18.0 + segment_over(l, 1.0);
+    close(b.section.unwrap().area(), area, 1e-13);
+    close(volume(&b.done.body), area * LENGTH, 1e-9);
+    // the first half is the cylinder through (6, 0) and (3, 3), its apex 1 past (4.5, 1.5)
+    // along (1, 1) / sqrt 2: radius (l^2 / 4 + 1) / 2
+    let (r, _) = arc(l, 1.0);
+    let Surface::Cylinder(cyl) = b.done.body.face(b.faces.crowns[0]).unwrap().surface() else {
+        panic!("the first half is a cylinder")
+    };
+    close(cyl.radius().mm(), r, 1e-12);
+    for end in [Point3::new(6.0, 0.0, 0.0), Point3::new(3.0, 3.0, 0.0)] {
+        let d = end - cyl.frame().origin();
+        close(fmath::hypot(d.x, d.y), r, 1e-12);
+    }
+    on_plane(&b.done.body, b.faces.crowns[1], Point3::new(3.0, 3.0, 0.0));
+    on_plane(&b.done.body, b.faces.crowns[1], Point3::new(0.0, 6.0, 0.0));
+    // a concave half and a convex one of the same depth: their segments cancel
+    let b = built(&c, legs(6.0, 6.0), Crown::Halves([mm(-0.5), mm(0.5)]));
+    close(volume(&b.done.body), 18.0 * LENGTH, 1e-9);
+    // both halves straight: the flat bead, one crown
+    let b = built(&c, legs(6.0, 6.0), Crown::Halves([mm(0.0), mm(0.0)]));
+    assert_eq!(b.faces.crowns.len(), 1);
+    close(volume(&b.done.body), 18.0 * LENGTH, 1e-9);
+}
+
+#[test]
+fn a_concave_half_takes_the_throat_to_its_arc() {
+    let floor = mm(1e-6);
+    let at = |crown| Section::new(legs(6.0, 6.0), FRAC_PI_2, crown, floor).unwrap();
+    // a convex or a flat half leaves the triangle's height over the chord, twice its area 18
+    // over the chord 6 sqrt 2
+    let height = 36.0 / (6.0 * f64::sqrt(2.0));
+    close(
+        at(Crown::Halves([mm(1.0), mm(0.0)])).throat(),
+        height,
+        1e-14,
+    );
+    // a concave first half of 0.5: its circle (radius (4.5 + 0.25) / 1 = 4.75) has its centre
+    // 4.25 past the half's middle (4.5, 1.5) along (1, 1) / sqrt 2, away from the root; the
+    // root's nearest point on the circle lies between the half's ends (checked by angle), so
+    // the throat is the root's distance to the centre less the radius
+    let k = 4.25 / f64::sqrt(2.0);
+    let centre = Point2::new(4.5 + k, 1.5 + k);
+    let angle = |q: Point2| fmath::atan2(q.y - centre.y, q.x - centre.x);
+    let (a, b, root) = (
+        angle(Point2::new(6.0, 0.0)),
+        angle(Point2::new(3.0, 3.0)),
+        angle(Point2::new(0.0, 0.0)),
+    );
+    assert!(a.min(b) < root && root < a.max(b), "{a} {b} {root}");
+    let want = fmath::hypot(centre.x, centre.y) - 4.75;
+    let s = at(Crown::Halves([mm(-0.5), mm(0.0)]));
+    close(s.throat(), want, 1e-13);
+    assert!(s.throat() < height);
+    // the area less the concave half's segment
+    close(
+        s.area(),
+        18.0 - segment_over(3.0 * f64::sqrt(2.0), 0.5),
+        1e-13,
+    );
+}
+
+#[test]
+fn halves_sized_by_their_throat_grow_the_legs_by_the_dip() {
+    let floor = mm(1e-6);
+    let crown = Crown::Halves([mm(1.7), mm(-0.5)]);
+    let Legs::Distances([a, b]) = Legs::for_throat(mm(3.9), FRAC_PI_2, crown).unwrap() else {
+        panic!("equal distances")
+    };
+    assert_eq!(a, b);
+    // past the flat bead's legs for the throat (3.9 sqrt 2), less than with the whole dip
+    assert!(
+        a.mm() > 3.9 * f64::sqrt(2.0) && a.mm() < 4.4 * f64::sqrt(2.0),
+        "{a:?}"
+    );
+    let s = Section::new(Legs::Distances([a, b]), FRAC_PI_2, crown, floor).unwrap();
+    close(s.throat(), 3.9, 1e-12);
+    // convex and flat halves keep the flat legs
+    let Legs::Distances([a, _]) =
+        Legs::for_throat(mm(3.9), FRAC_PI_2, Crown::Halves([mm(1.0), mm(0.0)])).unwrap()
+    else {
+        panic!("equal distances")
+    };
+    close(a.mm(), 3.9 * f64::sqrt(2.0), 1e-12);
+}
+
+#[test]
+fn a_half_past_its_bound_names_the_half_and_its_fit() {
+    let c = corner(FRAC_PI_2);
+    // legs 5: half-chord l = 5 / sqrt 2, toes 45°. Concave: its own toe's law (l / 2)
+    // tan(22.5°) is the least (the other face's is (1 + sqrt 2)^2 times it, the piece's
+    // (l / 2) 0.951). Convex: the piece's (l / 2) sqrt(0.95 / 1.05), under its own toe's
+    // (l / 2) tan(67.5°).
+    let l = 5.0 / f64::sqrt(2.0);
+    let concave = 0.5 * l * fmath::tan(PI / 8.0);
+    let convex = 0.5 * l * f64::sqrt(0.95 / 1.05);
+    for (half, h, bound) in [(1_u8, -1.0, concave), (2, 1.0, convex)] {
+        let asked = h * (bound + 0.01);
+        let crown = if half == 1 {
+            Crown::Halves([mm(asked), mm(0.0)])
+        } else {
+            Crown::Halves([mm(0.0), mm(asked)])
+        };
+        let err = run(&c.body, joint(&c, legs(5.0, 5.0)), crown).unwrap_err();
+        let BeadError::Refused(BeadRefusal::HalfCutsFace {
+            half: got,
+            asked: a,
+            fit,
+        }) = err
+        else {
+            panic!("{err:?}")
+        };
+        assert_eq!(got, half);
+        close(a.mm(), bound + 0.01, 1e-15);
+        // the fit is the bound as the build computes it, an ulp under it, to rounding
+        close(fit.mm(), bound, 1e-14);
+        let inside = h * 0.99 * bound;
+        let crown = if half == 1 {
+            Crown::Halves([mm(inside), mm(0.0)])
+        } else {
+            Crown::Halves([mm(0.0), mm(inside)])
+        };
+        built(&c, legs(5.0, 5.0), crown);
+    }
+}
+
+#[test]
+fn halves_along_a_span_are_not_built_by_the_toes_yet() {
+    let c = corner(FRAC_PI_2);
+    let spans = BeadRun::new(&[(0.25, 0.75)], [BeadEnd::Square; 2]).unwrap();
+    let crown = Crown::Halves([mm(1.0), mm(0.0)]);
+    let err = run_along(&c.body, joint(&c, legs(6.0, 6.0)), crown, &spans).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BeadError::Unsupported(BeadUnsupported::HalvesAlongToes)
+        ),
+        "{err:?}"
+    );
 }

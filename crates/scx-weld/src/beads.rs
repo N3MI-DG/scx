@@ -641,8 +641,9 @@ fn built(
 ) -> Result<Vec<Weld>, BeadsError> {
     let approx = cx.doc.resolution().approx().mm();
     let corners = corners(parts, units, run)?;
+    // a corner's ends refuse two halves (`foot`'s HalvesAlongToes) before any plan
     let sagitta = match crown {
-        Crown::Flat => 0.0,
+        Crown::Flat | Crown::Halves(_) => 0.0,
         Crown::Convex(h) => h.mm(),
         Crown::Concave(h) => -h.mm(),
     };
