@@ -3940,8 +3940,9 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
 
 /// Whether every shared edge of the end faces' `chain` at end `end` lies wholly past the
 /// rails' ends along the spine (row `PF2359`): strictly ahead of the plane square to `spine`
-/// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a segment's ends, a NURBS
-/// curve's control points (its hull), else its box's corners over its own interval. The
+/// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a
+/// segment's ends, a NURBS curve's control points (its hull), else its box's corners over its
+/// own interval. The
 /// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
 /// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
 /// where an edge has no curve or the spine no direction at `t`.
