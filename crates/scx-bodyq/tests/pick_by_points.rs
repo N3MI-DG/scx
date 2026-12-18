@@ -266,6 +266,7 @@ fn a_blend_pick_takes_the_rim_over_the_seam_at_their_vertex() {
     let blend = PickRule {
         tie: Tie::First,
         smooth: Some(smooth),
+        splits: &[],
     };
     let rim = each(&ruled(body, &[at], e, 0.1, blend).unwrap())[0];
     assert_ne!(rim, Entity::Edge(seam.id()));
@@ -283,6 +284,7 @@ fn a_blend_pick_takes_the_rim_over_the_seam_at_their_vertex() {
     let first = PickRule {
         tie: Tie::First,
         smooth: None,
+        splits: &[],
     };
     let lower = each(&ruled(body, &[at], e, 0.1, first).unwrap())[0];
     assert!(lower <= Entity::Edge(seam.id()) && lower <= Entity::Edge(rim));
@@ -290,6 +292,7 @@ fn a_blend_pick_takes_the_rim_over_the_seam_at_their_vertex() {
     let bad = PickRule {
         tie: Tie::First,
         smooth: Some(f64::NAN),
+        splits: &[],
     };
     assert_eq!(
         ruled(body, &[at], e, 0.1, bad),
@@ -321,6 +324,7 @@ fn a_pick_at_a_cone_s_apex_takes_the_seam_not_the_collapsed_edge() {
     let blend = PickRule {
         tie: Tie::First,
         smooth: Some(0.5_f64.to_radians()),
+        splits: &[],
     };
     for rule in [PickRule::default(), blend] {
         let got = each(&ruled(body, &[apex], e, 0.1, rule).unwrap());

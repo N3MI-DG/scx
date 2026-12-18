@@ -312,6 +312,7 @@ pub fn faces(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<FaceId>, Lan
     let rule = scx_bodyq::PickRule {
         tie: scx_bodyq::Tie::First,
         smooth: None,
+        splits: &[],
     };
     let found = scx_bodyq::pick_by_points(
         o.body,
