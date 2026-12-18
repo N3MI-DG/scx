@@ -58,6 +58,8 @@
 //!   angles from its control net ([`NurbsSurface::net_constants`]) or a grid of evaluations;
 //! - [`NurbsSurface::length_across_side`]: how far a surface runs past one side of a box,
 //!   as a certified enclosure ([`across`], PT47).
+//! - [`ruled`]: the double curve of a net of degree 1 in `v` (a ruled sheet), certified
+//!   over the whole ordered parameter triangle, with its pinches and triple points (PF5490).
 //! - [`coincide`]: two nets certified one surface where both are, under an identity or
 //!   dihedral map of their parameters, in exact arithmetic (the pin's
 //!   `certify_nurbs_full_coincidence`, PF4463).
@@ -116,6 +118,7 @@ mod radial;
 pub mod rebuild;
 mod removal;
 pub mod rim_coincidence;
+pub mod ruled;
 pub mod seam_normals;
 mod seconds;
 pub mod skin;
