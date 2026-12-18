@@ -9523,6 +9523,7 @@ impl scx_brep::Located for GeomError {
             | Self::Surface { edge, .. }
             | Self::Orient { edge }
             | Self::Station { edge, .. }
+            | Self::Valley { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }
