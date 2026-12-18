@@ -137174,6 +137174,23 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - PF5469: `crease::line_cap` no longer takes a rail as ending on the end face when its crossing with the end face's plane lies at or past the edge's other end. At R20 the slant end face's plane met the top's rail at the far corner, so both caps cut the region to one point. Prove then built 21333.333 with a non-manifold edge (4 fins). Now the cap is refused as at R20.01 and the into-wall route builds 21375, as Sample already did.
 - Not covered: a curved picked edge or a non-planar face beside it is not read by `runs_past_part` (no fill). There, keeping the edges can still end on the part's own end of the face within a column (follow-up row requested).
 - Tests (scx-blend law.rs): `a_wedge_on_a_floor_kept_past_the_top_is_its_own_circle` (un-ignored; r 20.01 and 25, both modes, both proofs, +3600 at 6 thick), `a_wedge_on_a_floor_rounded_at_the_top_s_full_width` (19.99 and 20, both modes, both proofs, 6 thick at 20), `a_free_wedge_past_its_front_keeps_its_own_foot`.
+## PF5467 (twist-zero-1) as built (12-18)
+- Cause: the untwisted blade (ellipse 5 x 10 swept 10 up Z, less an r6 bore) reaches scx from SolidCraft with its elliptic
+  wall as one closed rational net (u period 4, seam at the major tip (0, 10)); the +y blade's face box is u in [-0.74, 0.74].
+  The Sample arm of point classification (PF3769, the pin's `SmBrep::RayFire`) clipped that box to the domain, so a ray
+  leaving through the wall just before the seam (u about -0.2) met nothing. The band-cut check (PF1258, sampled PointClass
+  arm) read the r1 round's middle outside the part at every station and refused edge A as TooLarge (fits 0); edge B's rays
+  left at u > 0 and built. Prove's certified search already wrapped the box (PF3595), so Prove built both.
+- Fix: `nurbs_ray::ray_hits_sampled` walks each of `nurbs_hits::seam_parts` (the certified search's parts) and moves each hit
+  back into the box (`nurbs_hits::seam_home`, factored out of `intersect_core`: one implementation of the wrap).
+- Result: on the SolidCraft body (scx-record dump of the adapter's input) A and B r1 build 256.238449 under Sample and
+  Prove (truth 256.238448, pin builds 256.238447); before, A Sample refused.
+- Tests: scx-surface `a_ray_leaves_an_elliptic_wall_near_its_seam` (fails before: no hit; after: the certified crossing,
+  the closed-form ellipse crossing, u below the seam); scx-blend `twist_zero_blade::both_straight_edges_round_to_the_closed_form`
+  (r0.5/r1 on both edges, Sample and Prove, closed form, Full solid). The scx makers give the wall as four faces, not one
+  closed net, so the blade test holds the volumes but does not reach the seam path; the ray test does.
+- sampled: no new site (the PointClass Sample arm, Owed::PointClass, reads more of what it was meant to). retries: none.
+  slow-downs: a second tree walk for a NURBS face box across a closed net's seam only (not measured). pin-shape: none.
 
 ## PF5466 (cap-arc-1) as built (12-18)
 
