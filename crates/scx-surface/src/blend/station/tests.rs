@@ -781,8 +781,14 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
     let lead_plane = Surface::Plane(Plane::new(Frame::new(a, x, y).unwrap()));
     let side = Surface::Plane(Plane::new(Frame::new(c, y, z).unwrap()));
     let spine = Curve::Line(Line::new(c, z).unwrap());
-    for sense in [Sense::Forward, Sense::Reverse] {
-        let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+    // the cylinder's normal either way, and its angle run either way about its axis
+    for (sense, axis) in [
+        (Sense::Forward, z),
+        (Sense::Reversed, z),
+        (Sense::Forward, -z),
+        (Sense::Reversed, -z),
+    ] {
+        let f = Frame::new(Point3::ORIGIN, axis, x).unwrap();
         let cyl = Cylinder::new(f, Length::from_mm(1.0), sense).unwrap();
         for th in [1.0, 1.56, 1.58] {
             let lead = RolledOff {
@@ -809,11 +815,11 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
             let sampled = b.feet_from(0.0, seed).unwrap();
             let proved = b
                 .station_from(0.0, seed)
-                .unwrap_or_else(|e| panic!("{sense:?} {th}: {e:?}"));
-            assert_eq!(proved.feet(), sampled.feet, "{sense:?} {th}");
+                .unwrap_or_else(|e| panic!("{sense:?} {axis:?} {th}: {e:?}"));
+            assert_eq!(proved.feet(), sampled.feet, "{sense:?} {axis:?} {th}");
             let [f1, f2] = sampled.feet;
-            assert!((f1 - want).length() <= 1e-6, "{sense:?} {th}: {f1:?}");
-            assert!(((f2 - c).length() - 0.5).abs() <= 1e-12, "{sense:?} {th}: {f2:?}");
+            assert!((f1 - want).length() <= 1e-6, "{sense:?} {axis:?} {th}: {f1:?}");
+            assert!(((f2 - c).length() - 0.5).abs() <= 1e-12, "{sense:?} {axis:?} {th}: {f2:?}");
         }
     }
 }
