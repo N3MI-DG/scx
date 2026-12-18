@@ -166,16 +166,16 @@ const TANGENT: f64 = 0.999_96;
 /// A straight edge between two flat faces and the directions into each face square to it
 /// (the pin's `StraightWedge`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Wedge {
-    edge: EdgeId,
-    start: Point3,
-    end: Point3,
-    along: Vec3,
-    into: [Vec3; 2],
-    normals: [Vec3; 2],
-    faces: [FaceId; 2],
-    vertices: [VertexId; 2],
-    concave: bool,
+pub(crate) struct Wedge {
+    pub(crate) edge: EdgeId,
+    pub(crate) start: Point3,
+    pub(crate) end: Point3,
+    pub(crate) along: Vec3,
+    pub(crate) into: [Vec3; 2],
+    pub(crate) normals: [Vec3; 2],
+    pub(crate) faces: [FaceId; 2],
+    pub(crate) vertices: [VertexId; 2],
+    pub(crate) concave: bool,
 }
 
 /// What stops the route with a cause of its own: the budget or the stop. Anything else a
@@ -213,7 +213,7 @@ pub(crate) fn asked(asks: &[BlendAsk], opts: &BlendOptions) -> Option<(Kind, Vec
 /// apply: an edge that is not a straight line between two vertices, a face of it that is not
 /// a plane holding the edge's line, or faces that meet (almost) tangentially. Another concave
 /// edge at an end, which the pin's wedge also refuses, is [`ends_convex`]'s to read.
-fn wedge(
+pub(crate) fn wedge(
     body: &Brep,
     e: EdgeId,
     size: f64,

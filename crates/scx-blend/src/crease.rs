@@ -3925,10 +3925,23 @@ fn line_cap(
     }
     let mut runs_on = false;
     let mut cliff = None;
+    // a rail meeting the end face's plane at or past the edge's other end has no run on its
+    // face before this end, so the end face caps none of it (the wedge on a floor rounded at
+    // the top's full width, row PF5469: the slant end face's plane meets the top's rail at
+    // the far end's corner, on that face's edge there, and the region cut at both ends to
+    // that one point left an edge of four faces)
+    let length = body
+        .edge(r.edge)
+        .map(|e| (e.end().point() - e.start().point()).length());
+    let across = |q: Point3| {
+        unit(d)
+            .zip(length)
+            .is_some_and(|(u, l)| (q - at).dot(u) >= l - tol)
+    };
     for k in 0..2 {
         let (o, rd) = r.rail(k);
         let q = o + rd * (n.dot(at - o) / n.dot(rd));
-        if on_end(body, r, es, q, tol)
+        if (on_end(body, r, es, q, tol) && !across(q))
             || left(plan, r, k, o, at, d, tol)
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
         {
