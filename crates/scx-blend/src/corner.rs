@@ -415,6 +415,10 @@ pub enum CornerRoute {
         /// The row that builds it.
         row: &'static str,
     },
+    /// The rolling ball's corner was asked ([`CornerChoice::RollingBall`]) where no rolling
+    /// ball builds it (rows `PF5508`, Brett D65, D66): refused as
+    /// [`FillError::RollingBall`](crate::FillError::RollingBall), naming the vertex and why.
+    RollingBallRefused(crate::rolling_corner::RollingBallWhy),
 }
 
 /// A setback asked along one round.
@@ -726,10 +730,11 @@ pub fn classify(
     opts: &BlendOptions,
 ) -> CornerRoute {
     let route = auto_route(body, plan, asks, corner, opts);
-    if opts.corner_style(corner.vertex()) != CornerChoice::Setback
-        || !setback_style_takes(plan, asks, corner, opts)
-    {
-        return route;
+    match opts.corner_style(corner.vertex()) {
+        CornerChoice::Auto => return route,
+        CornerChoice::RollingBall => return rolling_ball_route(plan, asks, corner, route),
+        CornerChoice::Setback if !setback_style_takes(plan, asks, corner, opts) => return route,
+        CornerChoice::Setback => {}
     }
     let event = match route {
         CornerRoute::Built(event) => event,
@@ -738,12 +743,64 @@ pub fn classify(
         CornerRoute::ViaSetback { .. }
         | CornerRoute::RailsCross { .. }
         | CornerRoute::TurnRefused(_)
-        | CornerRoute::Unsupported { .. } => return route,
+        | CornerRoute::Unsupported { .. }
+        | CornerRoute::RollingBallRefused(_) => return route,
     };
     CornerRoute::ViaSetback {
         event,
         why: SetbackWhy::SetbackStyle,
         fallback: None,
+    }
+}
+
+/// The rolling ball's route at `corner` (row `PF5508`, [`CornerChoice::RollingBall`]; Brett
+/// D65, D66 12-18), from the fixed table's `route`, decided before anything is built. Two or
+/// more rounds (not chords alone):
+/// - a turn the table sweeps (a side edge of the other convexity: the ball's horn torus) is
+///   built; any other turn is refused, [`RollingBallWhy::SharpEdge`]: a sharp edge of the
+///   rounds' convexity enters it, which the ball would carry on as a crease (the mitre stays
+///   under Auto);
+/// - rounds of one convexity meeting with a sharp edge among them (the concave saddle with
+///   its three convex edges, PF5190; three of four rounds at an apex) are refused the same;
+/// - rounds the table sets back because their radii differ, the suitcase aside (built
+///   before, its torus where `R >= 2 r`), are refused, [`RollingBallWhy::UnequalRadii`] (a
+///   variable ball is row `PF5525`);
+/// - anything else takes the table's route: the sphere, the suitcase, the ridge apex, the
+///   two passes of mixed rounds, and the fill's own refusal by name where the table sets the
+///   corner back for another cause.
+///
+/// [`RollingBallWhy::SharpEdge`]: crate::rolling_corner::RollingBallWhy::SharpEdge
+/// [`RollingBallWhy::UnequalRadii`]: crate::rolling_corner::RollingBallWhy::UnequalRadii
+fn rolling_ball_route(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    route: CornerRoute,
+) -> CornerRoute {
+    use crate::rolling_corner::RollingBallWhy;
+    let blended = corner.blended();
+    if blended.len() < 2 || all_chords(plan, asks, blended) {
+        return route;
+    }
+    match (corner.kind(), &route) {
+        (
+            CornerKind::Turn,
+            CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept))
+            | CornerRoute::TurnRefused(_)
+            | CornerRoute::Unsupported { .. },
+        ) => route,
+        (CornerKind::Turn, _) => CornerRoute::RollingBallRefused(RollingBallWhy::SharpEdge),
+        (CornerKind::Meet { bend: Some(_) }, _) if !corner.others().is_empty() => {
+            CornerRoute::RollingBallRefused(RollingBallWhy::SharpEdge)
+        }
+        (
+            _,
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::UnequalSizes | SetbackWhy::SpindleTorus,
+                ..
+            },
+        ) => CornerRoute::RollingBallRefused(RollingBallWhy::UnequalRadii),
+        _ => route,
     }
 }
 

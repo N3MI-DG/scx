@@ -10650,6 +10650,15 @@ fn refuse_corners(
                     why: *why,
                 });
             }
+            CornerRoute::RollingBallRefused(why) => {
+                return Err(InsertError::Fill {
+                    vertex: *vertex,
+                    cause: FillError::RollingBall {
+                        vertex: *vertex,
+                        why: *why,
+                    },
+                });
+            }
             CornerRoute::ViaSetback { .. }
                 if matches!(
                     c.kind(),

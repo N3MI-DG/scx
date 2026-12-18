@@ -22,9 +22,10 @@
 
 use core::f64::consts::PI;
 
+use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, CornerPickWhy, InsertError, SetBack,
-    Size, TurnChoice, blend_with,
+    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, CornerPickWhy, FillError, InsertError,
+    SetBack, Size, TurnChoice, blend_with,
 };
 use scx_bodyq::{ContinuityTolerances, Limit, Order, continuity, seam_stations};
 use scx_boolean::{BooleanOp, boolean};
@@ -268,6 +269,9 @@ fn outside_closed(r: &[f64], d: f64) -> f64 {
 // ---- Auto: the fixed table, replayed ----
 
 /// A case replayed: its name, body, rounds, options, and main's face count and volume.
+/// A rounded edge: its two ends and the radius.
+type Rounded = (Point3, Point3, f64);
+
 type Replay = (
     &'static str,
     Brep,
@@ -692,4 +696,124 @@ fn unresolved_picks_are_refused_by_name() {
         ..BlendOptions::default()
     };
     assert_eq!(refused(rolling), (v, CornerPickWhy::RollingBallSetback));
+}
+
+// ---- RollingBall: the ball's corners, refused by name where there is none (D65, D66) ----
+
+/// The rolling ball asked where Auto's corner is the ball's builds Auto's corner to the bit:
+/// the sphere octant, the suitcase's torus, the swept turn's horn torus about a concave
+/// upright, the rectangular apex's two spheres and ridge, and mixed rounds' two passes.
+#[test]
+fn the_rolling_ball_builds_the_balls_corners_as_auto() {
+    let l = prism(
+        &[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [10.0, 10.0],
+            [10.0, 20.0],
+            [0.0, 20.0],
+        ],
+        20.0,
+    );
+    let lc = p(10.0, 10.0, 20.0);
+    let rc = [
+        p(10.0, 6.0, 0.0),
+        p(-10.0, 6.0, 0.0),
+        p(-10.0, -6.0, 0.0),
+        p(10.0, -6.0, 0.0),
+        p(0.0, 0.0, 8.0),
+    ];
+    let rect = solid(
+        &rc,
+        &[
+            vec![3, 2, 1, 0],
+            vec![0, 1, 4],
+            vec![1, 2, 4],
+            vec![2, 3, 4],
+            vec![3, 0, 4],
+        ],
+    );
+    let st = block([0.0, -20.0, 0.0], [30.0, 0.0, 10.0]);
+    let top = block([0.0, -20.0, 10.0], [15.0, 0.0, 20.0]);
+    let st = with_cx(|cx| boolean(&st, &top, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let mc = p(15.0, 0.0, 10.0);
+    let cases: Vec<(&str, Brep, Vec<Rounded>)> = vec![
+        ("ball", cube(), three([4.0; 3])),
+        ("suitcase", cube(), three([2.0, 2.0, 5.0])),
+        (
+            "swept turn",
+            l,
+            vec![
+                (lc, p(20.0, 10.0, 20.0), 3.0),
+                (lc, p(10.0, 20.0, 20.0), 3.0),
+            ],
+        ),
+        (
+            "ridge apex",
+            rect,
+            (0..4).map(|i| (rc[4], rc[i], 1.5)).collect(),
+        ),
+        (
+            "mixed",
+            st,
+            vec![
+                (mc, p(15.0, -20.0, 10.0), 2.0),
+                (mc, p(30.0, 0.0, 10.0), 2.0),
+                (mc, p(15.0, 0.0, 20.0), 2.0),
+            ],
+        ),
+    ];
+    for (name, body, edges) in cases {
+        let auto = blended(&body, &edges, &BlendOptions::default()).unwrap();
+        let ball = blended(&body, &edges, &style(CornerChoice::RollingBall))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(ball.fills.is_empty(), "{name}");
+        let (a, b) = (&auto.done.body, &ball.done.body);
+        assert_eq!(a.faces().count(), b.faces().count(), "{name}");
+        assert_eq!(vol(a).to_bits(), vol(b).to_bits(), "{name}");
+    }
+}
+
+/// The vertex and why of a rolling ball's corner refused by name.
+fn rolling_refused(body: &Brep, edges: &[(Point3, Point3, f64)]) -> (Point3, RollingBallWhy) {
+    match blended(body, edges, &style(CornerChoice::RollingBall)) {
+        Err(InsertError::Fill {
+            vertex,
+            cause: FillError::RollingBall { why, .. },
+        }) => (body.vertex(vertex).unwrap().point(), why),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two top rounds turning about the upright left sharp (D65): the ball cannot round the
+/// upright, so its corner would carry the upright on as the mitre's crease (75.5 degrees
+/// halfway down, 90 at the upright): refused by name at the vertex, naming the setback
+/// corner. Auto keeps the mitre.
+#[test]
+fn the_rolling_ball_refuses_a_turn_about_a_sharp_edge() {
+    assert_eq!(
+        rolling_refused(&cube(), &three([4.0; 3])[..2]),
+        (C, RollingBallWhy::SharpEdge)
+    );
+    let auto = blended(&cube(), &three([4.0; 3])[..2], &BlendOptions::default()).unwrap();
+    assert_eq!(auto.done.body.faces().count(), 8);
+    assert!(RollingBallWhy::SharpEdge.to_string().contains("setback"));
+}
+
+/// Rounds of unequal radii with no single ball (D66): r 2, 3, 4 at a block corner, and the
+/// pair r 2 beside R 3 < 2 r (the spindle torus), refused by name; the suitcase (R 5 >= 2 r)
+/// builds (above). Auto builds both.
+#[test]
+fn the_rolling_ball_refuses_unequal_radii_but_the_suitcase() {
+    for r in [[2.0, 3.0, 4.0], [2.0, 2.0, 3.0]] {
+        assert_eq!(
+            rolling_refused(&cube(), &three(r)),
+            (C, RollingBallWhy::UnequalRadii),
+            "{r:?}"
+        );
+        blended(&cube(), &three(r), &BlendOptions::default()).unwrap();
+    }
 }
