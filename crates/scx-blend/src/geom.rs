@@ -2376,11 +2376,21 @@ pub(crate) fn square_ended(
 }
 
 /// The spine parameter a rail's run ends at where it leaves its face in the certified window
-/// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there,
-/// else the window's middle. A run that ended within rounding of the knot would put the knot
-/// in its net (row PF766); the pin's surface is skinned through the traced sections and has
-/// no knot of the spine's.
-fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2]) -> f64 {
+/// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there;
+/// else a joint of the rail's own (`turns`, the run's
+/// [`NetJoint`](scx_surface::blend::NetJoint)s on the rail's support)
+/// that the window holds; else the window's middle. A run that ended within rounding of the
+/// knot would put the knot in its net (row PF766); the pin's surface is skinned through the
+/// traced sections and has no knot of the spine's.
+///
+/// A rail turns at its joints: past a support's knot line its curve may run on at an angle
+/// (a NURBS face ruled past its rim, whose curvature stops there), and a face's rim is often
+/// that line, so the crossing out of the face and the joint are one point, both enclosed.
+/// Read at the window's middle the rail's edge kept a hair of the turned run past the joint,
+/// a kink in its curve's last span (row PF5592, #33671's case 25836: 7.9e-11 past the joint
+/// in a window of 1.3e-8); read at the joint, which the window holds as well, the edge ends
+/// where the curve turns, as the pin's rail curve is cut at its station there.
+fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2], turns: &[f64]) -> f64 {
     // a joined spine (row `PF2406`): its joints and pieces' knots, and its ends
     let knot = match spine.single() {
         Some(Curve::Nurbs(n)) => n.knots().contains(&own),
@@ -2410,8 +2420,11 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2]) -> f64 {
     // the knot, exact where the two are that close (Sterbenz), not by the bound moved by the
     // slack, which rounds back onto the knot
     let slack = UNIT * scale.max(own.abs());
+    let (lo, hi) = (a.min(b), a.max(b));
     if a - own <= slack && own - b <= slack && knot {
         own
+    } else if let Some(&turn) = turns.iter().find(|&&x| lo <= x && x <= hi) {
+        turn
     } else {
         0.5 * (a + b)
     }
@@ -2519,7 +2532,13 @@ fn ready(
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
         for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
             if let Some(l) = leave(j, end) {
-                *t = leaves_at(blend.spine(), own, l.t());
+                let turns: Vec<f64> = run
+                    .joints()
+                    .iter()
+                    .filter(|x| x.line().support == j)
+                    .map(scx_surface::blend::NetJoint::t)
+                    .collect();
+                *t = leaves_at(blend.spine(), own, l.t(), &turns);
             } else if let TraceEnd::Boundary { bracket: [a, b] } = at {
                 *t = 0.5 * (a + b);
             }
@@ -10921,14 +10940,20 @@ mod tests {
         let held = [16.389607926717684, 16.38960792672027];
         assert_ne!(0.5 * (held[0] + held[1]), end);
         assert_eq!(
-            leaves_at(&scx_surface::blend::Spine::from(spine.clone()), end, held),
+            leaves_at(
+                &scx_surface::blend::Spine::from(spine.clone()),
+                end,
+                held,
+                &[]
+            ),
             end
         );
         assert_eq!(
             leaves_at(
                 &scx_surface::blend::Spine::from(spine.clone()),
                 0.0,
-                [-1.2685e-12, 1.2643e-12]
+                [-1.2685e-12, 1.2643e-12],
+                &[]
             ),
             0.0
         );
@@ -10937,7 +10962,8 @@ mod tests {
             leaves_at(
                 &scx_surface::blend::Spine::from(spine.clone()),
                 end,
-                [end, end + 1e-12]
+                [end, end + 1e-12],
+                &[]
             ),
             end
         );
@@ -10951,14 +10977,43 @@ mod tests {
             (end, [5.0 - 1e-12, 5.0 + 3e-12]),
         ] {
             assert_eq!(
-                leaves_at(&scx_surface::blend::Spine::from(spine.clone()), own, w).to_bits(),
+                leaves_at(&scx_surface::blend::Spine::from(spine.clone()), own, w, &[]).to_bits(),
                 middle(w).to_bits()
             );
         }
         let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
         assert_eq!(
-            leaves_at(&scx_surface::blend::Spine::from(line.clone()), end, held).to_bits(),
+            leaves_at(
+                &scx_surface::blend::Spine::from(line.clone()),
+                end,
+                held,
+                &[]
+            )
+            .to_bits(),
             middle(held).to_bits()
+        );
+        // row PF5592: a window holding a joint of the rail's own is read at the joint, the
+        // rail's turn, not at its middle; a joint outside the window is not read
+        let at_turn = [8.803_485_505_978_463, 8.803_485_518_872_025];
+        let turn = 8.803_485_512_346_139;
+        assert_eq!(
+            leaves_at(
+                &scx_surface::blend::Spine::from(line.clone()),
+                end,
+                at_turn,
+                &[turn]
+            ),
+            turn
+        );
+        assert_eq!(
+            leaves_at(
+                &scx_surface::blend::Spine::from(line.clone()),
+                end,
+                at_turn,
+                &[9.0]
+            )
+            .to_bits(),
+            middle(at_turn).to_bits()
         );
     }
 
