@@ -302,9 +302,12 @@ impl Triangulation {
                 });
             }
         }
+        // Each insertion drains the stack of sides to legalize.
+        // Keep its allocation for the next point in this batch.
+        let mut todo = Vec::new();
         for &i in &order {
             budget.charge(1)?;
-            t.insert(i, budget)?;
+            t.insert(i, &mut todo, budget)?;
         }
         // Segments by their ends' places in the point order, so the order they come in, and
         // the indices the points have, change nothing.
@@ -399,9 +402,10 @@ impl Triangulation {
                 .get(n as usize..(n + k) as usize)
                 .ok_or(CdtError::Lost)?,
         );
+        let mut todo = Vec::new();
         for i in order {
             budget.charge(1)?;
-            self.t.insert(n + i, budget)?;
+            self.t.insert(n + i, &mut todo, budget)?;
         }
         debug_assert_eq!(self.t.n, n + k);
         Ok(())
@@ -809,8 +813,13 @@ impl Cdt {
         Err(CdtError::Lost)
     }
 
-    fn insert(&mut self, q: u32, budget: &mut Budget) -> Result<(), CdtError> {
-        let mut todo = Vec::new();
+    fn insert(
+        &mut self,
+        q: u32,
+        todo: &mut Vec<(u32, usize)>,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError> {
+        debug_assert!(todo.is_empty());
         match self.locate(q)? {
             Found::Inside(t) => {
                 let Tri {
@@ -947,7 +956,7 @@ impl Cdt {
     /// are new and Delaunay already.
     fn legalize(
         &mut self,
-        mut todo: Vec<(u32, usize)>,
+        todo: &mut Vec<(u32, usize)>,
         all: bool,
         budget: &mut Budget,
     ) -> Result<(), CdtError> {
@@ -974,14 +983,13 @@ impl Cdt {
 
     /// The triangles round `v`, counter-clockwise from the one `at` holds: a full turn for
     /// an inserted point.
-    fn fan(&self, v: u32) -> Result<Vec<Round>, CdtError> {
+    fn visit_fan(&self, v: u32, mut visit: impl FnMut(Round)) -> Result<(), CdtError> {
         let start = *self.at.get(v as usize).ok_or(CdtError::Lost)?;
-        let mut out = Vec::new();
         let mut t = start;
         for _ in 0..=self.tris.len() {
             let tri = self.tri(t)?;
             let i = tri.v.iter().position(|&x| x == v).ok_or(CdtError::Lost)?;
-            out.push(Round {
+            visit(Round {
                 t,
                 i,
                 v: turn(tri.v, i),
@@ -989,7 +997,7 @@ impl Cdt {
             // Across the side (v, tri.v[i + 2]): the next triangle counter-clockwise.
             t = nth(tri.n, i + 1);
             if t == start {
-                return Ok(out);
+                return Ok(());
             }
             if t == NONE {
                 return Err(CdtError::Lost);
@@ -998,21 +1006,33 @@ impl Cdt {
         Err(CdtError::Lost)
     }
 
+    fn fan(&self, v: u32) -> Result<Vec<Round>, CdtError> {
+        let mut out = Vec::new();
+        self.visit_fan(v, |r| out.push(r))?;
+        Ok(out)
+    }
+
     /// The triangle with the side from `x` to `y` counter-clockwise, and the corner opposite.
     /// A crossed side may end at the enclosing triangle's corner, whose fan is open, so
     /// that end is looked up from the other.
     fn side(&self, x: u32, y: u32) -> Result<Option<(u32, usize)>, CdtError> {
-        Ok(if x < self.n {
-            self.fan(x)?
-                .into_iter()
-                .find(|r| r.v[1] == y)
-                .map(|r| (r.t, (r.i + 2) % 3))
+        // A side needs only the first match. Walk the whole fan as
+        // before, including the check that the turn closes.
+        let mut side = None;
+        if x < self.n {
+            self.visit_fan(x, |r| {
+                if side.is_none() && r.v[1] == y {
+                    side = Some((r.t, (r.i + 2) % 3));
+                }
+            })?;
         } else {
-            self.fan(y)?
-                .into_iter()
-                .find(|r| r.v[2] == x)
-                .map(|r| (r.t, (r.i + 1) % 3))
-        })
+            self.visit_fan(y, |r| {
+                if side.is_none() && r.v[2] == x {
+                    side = Some((r.t, (r.i + 1) % 3));
+                }
+            })?;
+        }
+        Ok(side)
     }
 
     /// Whether `w`, collinear with `a` and `b`, lies on the ray from `a` through `b`.
@@ -1092,7 +1112,7 @@ impl Cdt {
                             again.push(s);
                         }
                     }
-                    self.legalize(again, true, budget)?;
+                    self.legalize(&mut again, true, budget)?;
                 }
             }
         }
@@ -2051,6 +2071,28 @@ mod tests {
             Err(CdtError::NotFinite { point: 4 })
         );
         assert_eq!(CdtError::Outside { point: 5 }.kind(), ErrorKind::Refused);
+    }
+
+    /// Each directed side identifies its triangle and opposite corner,
+    /// including a side looked up from its other end at the enclosure.
+    #[test]
+    fn every_directed_side_finds_its_triangle_after_a_batch_of_inserts() {
+        let mut rng = Rng::new(0x5ade);
+        let (points, segments) = rings(&[star(&mut rng, 40, p(3.0, -2.0), 6.0)]);
+        let mut budget = Budget::unlimited();
+        let mut live = Triangulation::new(&points, &segments, Lenient::No, &mut budget).unwrap();
+        for batch in inner_rounds(&mut rng, 3, 25) {
+            live.insert(&batch, &mut budget).unwrap();
+            let t = &live.t;
+            for (id, tri) in (0_u32..).zip(&t.tris) {
+                for k in 0..3 {
+                    let [_, x, y] = turn(tri.v, k);
+                    if x < t.n || y < t.n {
+                        assert_eq!(t.side(x, y).unwrap(), Some((id, k)));
+                    }
+                }
+            }
+        }
     }
 
     /// PF2823: an insert costs one unit a point and one a flip, not the points held.
