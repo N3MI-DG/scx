@@ -1850,6 +1850,23 @@ fn take(
         ) {
             return Err(refuse(RollWhy::Blocked { face }));
         }
+        // a convex region that opened other air (a closed hollow, or past a sealed cavity's
+        // walls): refused as the room check refuses a round built on its faces (row PF5554, [`crate::room::opened`]);
+        // read on this step's input `at`, whose faces `done.changes` names (earlier steps'
+        // faces among them), the picked edge resolved there through the steps so far
+        if !fill
+            && r.turned.is_none()
+            && let Some(refused) = crate::room::opened(
+                body,
+                (&at, changes.as_ref()),
+                (r.edge, r.ask),
+                constant_circle(r),
+                &done.body,
+                &done.changes,
+            )
+        {
+            return Err(refused);
+        }
         // a region capped on one end face alone beside a curved one, decided from that face's
         // tangent plane at the vertex: had the round met the curved face, the Boolean would
         // have changed it, and the end is crowded after all (row `LB54`)
@@ -5141,6 +5158,15 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
         }
     }
     out
+}
+
+/// The radius of `r` where it is a circle of constant size on its two planes along a line
+/// (no law, no wall, not turned): the round [`crate::room::opened`] reads in closed form.
+fn constant_circle(r: &Round) -> Option<f64> {
+    match (r.circle, r.taper, r.walls, r.turned) {
+        (Some((_, radius)), None, [None, None], None) => Some(radius),
+        _ => None,
+    }
 }
 
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
