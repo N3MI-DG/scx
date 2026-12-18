@@ -456,6 +456,22 @@ impl Insert<'_> {
         let Some(end) = (0..2).find(|&k| valley_cap(f, k).is_some()) else {
             return Ok(None);
         };
+        // t2 1218zz66: one face capped inside a lune at both its ends is not built here
+        // (this takes one end's cap); refused by name rather than leaving the other end's
+        // cap unmade
+        if let (Some(other), Some((t, _))) = (valley_cap(f, 1), valley_end(f, 1))
+            && end == 0
+        {
+            return Err(InsertError::Geom {
+                chain,
+                cause: GeomError::ValleyInCap {
+                    edge: f.edge(),
+                    t,
+                    end: other.end(),
+                    cause: ValleyCap::Uninserted,
+                },
+            });
+        }
         let i = self.valley_made(f, end)?;
         let v = self.valleys.get(i).ok_or(InsertError::Full)?;
         let Some((piece, None)) = &v.cap else {
