@@ -21,6 +21,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend, blen
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
@@ -210,21 +211,11 @@ fn added(body: &Brep, picks: &[[f64; 3]], r: f64, case: &str) -> f64 {
     vol(&out) - vol(body)
 }
 
-/// `crates/kernel-solidcore/src/fillet_hole_corner_tests.rs::rounds_picked_with_a_corner_over_a_hole_build_as_each_alone`:
-/// the window's floor corner over the bore, rounded 16, carries the bore up through its fill:
-/// it adds a whole round, `16^2 (1 - pi/4)` over the plate's 20, less the fill over the bore's
-/// disc (the fill's height `16 - sqrt(16^2 - (56 - x)^2)` at `x`, integrated over the disc).
-/// Picked with the window's other floor corner, with the ceiling corner above it (row PF5094:
-/// the bore's walls ran on across the window and cut that round's fill too) and with its other
-/// three corners, each adds what it adds alone: the others a whole round each.
-#[test]
-fn rounds_picked_with_a_corner_over_a_hole_build_as_each_alone() {
-    let body = plate_with_hole_by_a_corner();
-    let r = 16.0;
-    let by_hole = [40.0, 5.0, 25.0];
-    let whole = (1.0 - FRAC_PI_4) * r * r * 20.0;
-    // x = 45.54 + 3.4 sin(t): the chord 2 (3.4 cos t), dx = 3.4 cos t dt; Simpson's rule
-    // on the smooth integrand over -pi/2..pi/2
+/// The fill a round of radius `r` on the window's floor corner at x 40 holds over the bore of
+/// radius 3.4 at x 45.54: the fill's height `r - sqrt(r^2 - (40 + r - x)^2)` integrated over
+/// the disc, with x = 45.54 + 3.4 sin(t), the chord 2 (3.4 cos t), dx = 3.4 cos t dt;
+/// Simpson's rule on the smooth integrand over -pi/2..pi/2.
+fn fill_over_bore(r: f64) -> f64 {
     let (c, a) = (45.54, 3.4);
     let height = |x: f64| {
         let across = 40.0 + r - x;
@@ -232,7 +223,7 @@ fn rounds_picked_with_a_corner_over_a_hole_build_as_each_alone() {
     };
     let n = 2000;
     let step = PI / f64::from(n);
-    let over_bore = (0..=n)
+    (0..=n)
         .map(|i| {
             let t = -FRAC_PI_2 + step * f64::from(i);
             let w = if i == 0 || i == n {
@@ -247,7 +238,23 @@ fn rounds_picked_with_a_corner_over_a_hole_build_as_each_alone() {
         })
         .sum::<f64>()
         * step
-        / 3.0;
+        / 3.0
+}
+
+/// `crates/kernel-solidcore/src/fillet_hole_corner_tests.rs::rounds_picked_with_a_corner_over_a_hole_build_as_each_alone`:
+/// the window's floor corner over the bore, rounded 16, carries the bore up through its fill:
+/// it adds a whole round, `16^2 (1 - pi/4)` over the plate's 20, less the fill over the bore's
+/// disc (the fill's height `16 - sqrt(16^2 - (56 - x)^2)` at `x`, integrated over the disc).
+/// Picked with the window's other floor corner, with the ceiling corner above it (row PF5094:
+/// the bore's walls ran on across the window and cut that round's fill too) and with its other
+/// three corners, each adds what it adds alone: the others a whole round each.
+#[test]
+fn rounds_picked_with_a_corner_over_a_hole_build_as_each_alone() {
+    let body = plate_with_hole_by_a_corner();
+    let r = 16.0;
+    let by_hole = [40.0, 5.0, 25.0];
+    let whole = (1.0 - FRAC_PI_4) * r * r * 20.0;
+    let over_bore = fill_over_bore(r);
     let alone = added(&body, &[by_hole], r, "alone");
     assert!(
         (alone - (whole - over_bore)).abs() < 1e-6 * vol(&body),
@@ -266,6 +273,62 @@ fn rounds_picked_with_a_corner_over_a_hole_build_as_each_alone() {
         assert!(
             (got - want).abs() < 1e-6 * vol(&body),
             "{case}: added {got}, expected {want}"
+        );
+    }
+}
+
+/// `body` moved by `a` (a rigid motion).
+fn moved_by(body: &Brep, a: &Affine) -> Brep {
+    with_cx(|cx| {
+        let mut draft = body.edit();
+        draft.transform(a, cx.doc).unwrap();
+        draft.finish(cx.doc).unwrap().0
+    })
+}
+
+/// Row PF5094's control: a deeper plate (200 x 80 x 85, the window x 40 to 170, z 25 to 65
+/// right through it) with the bore of radius 3.4 up through its floor by the corner at
+/// (40, 25), as built and turned 45 degrees about x. The floor corner over the bore, rounded
+/// 16, adds a whole round less the fill over the bore's disc; the ceiling corner above it a
+/// whole round, `16^2 (1 - pi/4)` over the plate's 80; picked together, the sum. Turned, each
+/// adds the same: the prism through the bore ends at the floor round's fill in the support's
+/// own frame, not where a world box of the 80 long round, turned, reaches (40 further up,
+/// into the ceiling round's fill).
+#[test]
+fn a_corner_over_a_hole_and_the_corner_above_it_add_each_alone_however_turned() {
+    let plate = block([0.0; 3], [200.0, 80.0, 85.0]);
+    let framed = cut(&plate, &block([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]));
+    let body = cut(
+        &framed,
+        &cylinder([45.54, 40.0, -1.0], [0.0, 0.0, 1.0], 3.4, 27.0),
+    );
+    let r = 16.0;
+    let whole = (1.0 - FRAC_PI_4) * r * r * 80.0;
+    let floor_alone = whole - fill_over_bore(r);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::X, FRAC_PI_4).unwrap();
+    for (case, a) in [("as built", None), ("turned", Some(&turn))] {
+        let b = a.map_or_else(|| body.clone(), |a| moved_by(&body, a));
+        let at = |p: [f64; 3]| {
+            let q = Point3::new(p[0], p[1], p[2]);
+            let q = a.map_or(q, |a| a.apply(q));
+            [q.x, q.y, q.z]
+        };
+        let (floor, ceiling) = (at([40.0, 5.0, 25.0]), at([40.0, 5.0, 65.0]));
+        let tol = 1e-6 * vol(&b);
+        let f = added(&b, &[floor], r, &format!("{case}: floor"));
+        let c = added(&b, &[ceiling], r, &format!("{case}: ceiling"));
+        let both = added(&b, &[floor, ceiling], r, &format!("{case}: both"));
+        assert!(
+            (f - floor_alone).abs() < tol,
+            "{case}: floor {f}, expected {floor_alone}"
+        );
+        assert!(
+            (c - whole).abs() < tol,
+            "{case}: ceiling {c}, expected {whole}"
+        );
+        assert!(
+            (both - (f + c)).abs() < tol,
+            "{case}: both {both}, expected {f} + {c}"
         );
     }
 }
