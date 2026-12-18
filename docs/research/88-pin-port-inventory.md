@@ -137937,3 +137937,27 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - Offsets compared in the size's order: `wedge::first_offset` reads each link's offset on the face the size names first (the pin's `unanchored_chain_offsets_vary` reads `[r, _]` in requested order before the support swap), so links of reversed fin order do not read as varying.
 - Tests: `wedge::tests::the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive` (closed tangent rim of `closed_tangent_rim::holed(1.0, 1.66)`: 0.2/0.16 and 0.2/0.19 hold and vary; 0.2/0.02, a distance and angle and offsets keep one wedge), `wedge::tests::links_of_reversed_fins_compare_the_side_the_size_names_first`, `creased_island::a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station`.
 - sampled: none. retries: none. slow-downs: none added (one extra match per link in the gate).
+
+## PF5521 as built (12-18): a path-sweep face carried past its domain, its own net kept
+
+- Slice 1: `PathMotion::spanned_to` runs a path sweep's first and last legs on past its ends as its definition reads
+  them; the trace carries a procedural sweep support past its domain along the run-on (`defined_past`, the pin's
+  `reaching_extension`). The screw blade's edge A builds at r 1.5 / 2 / 2.4 / 2.42 at the closed form (237.787631,
+  212.453878, 185.603767, 184.026714); its bound is 2.443232 (r 2.5 refused `trace_station`, no size named: PF5557).
+- Slice 3, the CI failure (scx-blend `twisted_sweep` rim rounds refused `RailOff`, 132-200 s against 0.8 s): those
+  flanks are screw sweeps, carried past their turn since slice 1 (`Screw::turned_to`). The added spans were cut to the
+  ask's end, narrower than the screw's own, so the carried screw was no longer one smooth formula across its stations
+  (`smooth_across_stations`): a rail's gap was read through its net, a bracket never narrower than twice the net's bound
+  (6.19e-6 against the 5e-6 ask), undecided, and the projection's fit was refused. `turned_to` now adds spans of the
+  screw's own width (the turn may run past the ask by less than a span); the carried screw stays smooth.
+- Slice 3, set aside (side branch area-runout-oblique-4-strips): keeping a carried path sweep's own net and fitting
+  only the added strips, joined with the old boundary line kept. It cut edge A's round (r 1.5 16.49 s -> 10.04 s,
+  r 2 19.50 s -> 10.23 s, dev profile, the round alone; volumes equal to 1e-13), but the joint line's move was added
+  to the strips' bound (up to about three times the fit's), and scx-blend
+  `screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet` then checked an edge off the flank undecided
+  (1.27e-5 against 1e-5). Wants the moved strip's bound certified against the definition, not summed. Not the CI
+  failure's cause (a one-piece path sweep's gap is read by its formula, not its net).
+- Tests: scx-surface `a_screw_carried_past_its_turn_stays_smooth` (a 30-degree screw carried past both ends: its
+  stations kept, the added spans of its width, still smooth, the ask covered by less than a span).
+- sampled: none. retries: none. slow-downs: the path-sweep extension refits the whole net (r 1.5 round 16.5 s, where
+  main refuses in 1-3 s); the twisted rim rounds 1.3-15 s (were failing at ~190 s). pin-shape: none. splits: none.

@@ -1117,7 +1117,9 @@ impl Screw {
 
     /// The same screw over a turn that covers `to`: stations added past each end the turn does
     /// not reach, as far apart as its widest span (at most `pi / 4`), so its own stations, and
-    /// with them the parameter on its turn, are kept. `None` where the turn covers `to`.
+    /// with them the parameter on its turn, are kept, and a screw smooth across its stations
+    /// stays so; the turn may run past `to` by less than a span. `None` where the turn covers
+    /// `to`.
     ///
     /// # Errors
     ///
@@ -1146,20 +1148,26 @@ impl Screw {
             }
         };
         // perf: one span per `step` of the extension, under the screw's cap.
-        let (before, after) = (past(lo - to.min())?, past(to.max() - hi)?);
+        let (mut before, mut after) = (past(lo - to.min())?, past(to.max() - hi)?);
+        // `n` spans of `step` reach the end of `to`, whatever the quotient's rounding
+        if before > 0 && lo - step * before as f64 > to.min() {
+            before += 1;
+        }
+        if after > 0 && hi + step * (after as f64) < to.max() {
+            after += 1;
+        }
         if self.spans() + before + after > most {
             return Err(ProceduralError::TooFine {
                 spans: self.spans() + before + after,
             });
         }
-        let gap_lo = lo - to.min();
-        let gap_hi = to.max() - hi;
-        let mut stations: Vec<f64> = (1..=before)
-            .rev()
-            .map(|i| lo - gap_lo * i as f64 / before as f64)
-            .collect();
+        // Each added span is `step` wide (row PF5521): a screw of spans of one width is one
+        // smooth formula across its stations ([`Screw::smooth_across_stations`]), and so is
+        // it carried on; spans cut to the ask's end were narrower, and a twisted sweep's rail
+        // was then read through its net, its bracket never narrower than twice the net's bound.
+        let mut stations: Vec<f64> = (1..=before).rev().map(|i| lo - step * i as f64).collect();
         stations.extend_from_slice(&self.stations);
-        stations.extend((1..=after).map(|i| hi + gap_hi * i as f64 / after as f64));
+        stations.extend((1..=after).map(|i| hi + step * i as f64));
         Unstationed::unit(self.origin, self.axis, self.pitch, self.law.clone())?
             .stationed(stations)
             .map(Some)
@@ -1605,6 +1613,39 @@ mod tests {
                 "{half}: {bound} loose over {most}"
             );
         }
+    }
+
+    /// Row `PF5521`: a screw of spans of one width carried past both ends of its turn keeps
+    /// its stations and adds spans of that width, so it stays one smooth formula across them
+    /// (a twisted sweep's rail on it is read by its formula, not through its net) and covers
+    /// the ask, past it by less than a span.
+    #[test]
+    fn a_screw_carried_past_its_turn_stays_smooth() {
+        let even = Screw::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            2.0,
+            Extent1d::new(0.0, 0.523_598_775_598_298_8).unwrap(),
+            None,
+            Resolution::DEFAULT,
+        )
+        .unwrap();
+        assert!(even.smooth_across_stations());
+        let to = Extent1d::new(-0.142_517_479_801_569_37, 0.666_116_255_399_868_2).unwrap();
+        let x = even.turned_to(to).unwrap().unwrap();
+        assert!(x.smooth_across_stations());
+        let (old, new) = (even.stations(), x.stations());
+        let w = old[1] - old[0];
+        let at = new.iter().position(|&t| t == old[0]).unwrap();
+        assert_eq!(&new[at..at + old.len()], old);
+        let (lo, hi) = (new[0], new[new.len() - 1]);
+        assert!(lo <= to.min() && to.min() < lo + w, "{lo} {w}");
+        assert!(hi >= to.max() && to.max() > hi - w, "{hi} {w}");
+        assert!(
+            even.turned_to(Extent1d::new(0.1, 0.2).unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// The jump of `theta'` at a station (row PF1756): `2 sin(w / 2) / w` at either end of a
