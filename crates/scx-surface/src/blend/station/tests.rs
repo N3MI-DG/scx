@@ -428,6 +428,80 @@ fn a_translated_or_compressed_crossing_is_still_crossed() {
     }
 }
 
+/// The flat plate `z = 0`, `y` in `[-1, 2]`, degree two in `u` on knots `K, K + 1` and one
+/// in `v` (t2's 1218zz89 reproducer): with `s = u - K` the plate's `x` is `3s / 2` and its
+/// knot line `v = 1/2` the parabola `y = R + (1 - 3s)^2 / 32`, which the rail `y = R` touches
+/// at `x = 1/2` (`s = 1/3`) for every `K`. The middle rows' offsets from `R` are exact in
+/// binary64.
+fn translated_touch_plate(k: f64) -> Surface {
+    let mut pts = Vec::new();
+    for (x, mid) in [
+        (0.0, R + 1.0 / 32.0),
+        (0.75, R - 1.0 / 16.0),
+        (1.5, R + 1.0 / 8.0),
+    ] {
+        for y in [-1.0, mid, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let u = KnotVector::new(2, vec![k, k, k, k + 1.0, k + 1.0, k + 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 3, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A rail touching a knot line is not crossed to first order whatever the other parameter's
+/// translation (t2 1218zz89, row PF5562), as a translated crossing stays crossed: from the
+/// first station's feet (as `march_run` reads them), each piece's rate is enclosed over the
+/// station's proved box projected onto the piece's side of the line, so the touch's true
+/// zero rate stays in it. Read at the station's point in `f64`, the rates at `K >= 1000`
+/// excluded zero (at `K = 2e6`, `[1.32256, 1.32325] 1e-11` below and
+/// `[7.65688, 7.66093] 1e-12` above) and the rail was taken as crossing, where the joint is
+/// not provable.
+#[test]
+fn a_translated_touch_is_not_crossed_to_first_order() {
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::V,
+        knot: 0.5,
+    };
+    for k in [0.0, 1000.0, 10000.0, 100_000.0, 2.0e6] {
+        let b = blend_on(translated_touch_plate(k));
+        let seed = [Point2::new(k + 1.0 / 3.0, 0.5), Point2::new(0.5, -R)];
+        let first = b
+            .station_from(0.5, seed)
+            .unwrap_or_else(|e| panic!("K {k}: {e}"));
+        assert!(b.runs_along(line, 0.5, first.uv()), "K {k}: crossed");
+    }
+}
+
+/// The bilinear plate whose knot line `v = 1/2` is the straight `y = R - 1e-12`, just below
+/// the rail `y = R` and parallel to it (t2 1218zz89, row PF5562): the piece above reads the
+/// rail at constant `v`, and the piece below, its feet's `v` projected onto the line, holds
+/// no strict sign either (read past the line, its rate was about `-1.95e-13`). No joint is
+/// provable, so the run is the sampled trace's.
+#[test]
+fn a_rail_parallel_to_a_knot_line_takes_the_sampled_run() {
+    let mut pts = Vec::new();
+    for x in [0.0, 1.0] {
+        for y in [-1.0 - x, R - 1e-12, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(2, 3, pts).unwrap(), None).unwrap();
+    let b = blend_on(Surface::Nurbs(Arc::new(n)));
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::V,
+        knot: 0.5,
+    };
+    let seed = [Point2::new(0.5, 0.5), Point2::new(0.5, -R)];
+    let first = b.station_from(0.5, seed).unwrap();
+    assert!(b.runs_along(line, 0.5, first.uv()));
+}
+
 /// A rail read a little off its crossing, within the pin's on-knot margin of the line, so
 /// that one piece's station stands past the line on that piece's polynomial continued (row
 /// PF5562): at `t = 1/2 + d` the piece below has its foot at `k + s d`, past the line, and

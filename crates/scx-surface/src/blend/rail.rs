@@ -824,23 +824,26 @@ impl Blend {
     /// (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`, [`station::on_knot`]) and the crossed unknown's
     /// rate there, enclosed from the piece's jets, holds zero.
     ///
-    /// Each piece is read on its own side of the line only (row PF5562): a piece's station
-    /// may stand past the line on its polynomial continued, within the margin, and there the
-    /// rate is read with that foot on the line, the piece's own end, never past it (the
-    /// level set of the station's system through that point, [`station::at_point`]). Read
-    /// at the station instead, the rates differ by at most the margin times the rate's
-    /// derivative across the line, so only a rate that close to zero could read otherwise;
-    /// on the L block's twin and the plates of the tests the two readings agree to
-    /// `1e-13`.
+    /// Each piece is read on its own side of the line only (row PF5562), and over the station's
+    /// proved box, not at a point: the crossed unknown's interval is projected onto the
+    /// piece's half-line (both ends taken to the line where they stand past it: the piece's
+    /// polynomial continued past the line is not the support), the other three intervals are
+    /// kept, the patch is homed at the station's point so clamped, and the Jacobian and the
+    /// order-2 series are enclosed over that projected box ([`station::at_box`]), so the rate
+    /// read holds for every root the box allows. A box wholly past the piece's end is read on
+    /// the line. Reading the rate at the station's point in `f64` instead throws away the
+    /// other three enclosures: a margin times the rate's derivative accounts only for moving
+    /// the crossed coordinate, and on a translated parameter (knots near `2e6`) an exact
+    /// touch's rate read so excluded its true zero and the rail was taken as crossing.
     ///
     /// A crossing [`Blend::rail_joint`] proves has that rate of one strict sign on both
     /// pieces, whatever the line's knot or the parameter's scale: the test reads no speed
     /// against a distance, so a translated or compressed parameter leaves a transverse
-    /// crossing transverse. Where it says `true` no joint is provable at `t`: the pinned
-    /// system is singular in `t` (the rail does not leave the line to first order), and the
-    /// rail may stay on the line, leave it or cross it at a higher order. The caller then
-    /// traces the run as the pin does, its stations read across the line in `f64`
-    /// ([`Blend::rail_knot_sampled`]), and owes the proof.
+    /// crossing transverse. Where it says `true` the rate's sign is unresolved on some piece
+    /// (its enclosure holds zero): that does not prove the pinned system singular in `t`, but
+    /// no joint is provable from it, and the rail may stay on the line, leave it or cross it at
+    /// a higher order. The caller then traces the run as the pin does, its stations read
+    /// across the line in `f64` ([`Blend::rail_knot_sampled`]), and owes the proof.
     ///
     /// On a round's NURBS net whose `C0` knot lines are its sections (an L block's twin, its
     /// inner corner's round met by the floor's round), the floor round's rail runs along a
@@ -852,24 +855,22 @@ impl Blend {
         let along = |below: bool| -> Option<bool> {
             let piece = self.piece(line, below)?;
             let st = piece.station_from(t, seed).ok()?;
-            let mut x = station_x(&st);
-            let foot = at4(x, i);
+            let mut home = station_x(&st);
+            let foot = at4(home, i);
             if (foot - line.knot).abs() > margin {
                 return Some(false);
             }
-            // the rate on the piece's own side of the line: a foot the piece's station
-            // places past it (within the margin) is read on the line, the piece's end
-            let past = if below {
-                foot > line.knot
-            } else {
-                foot < line.knot
-            };
-            if past && let Some(slot) = x.get_mut(i) {
-                *slot = line.knot;
-            }
+            // the piece's own side of the line: the crossed interval's both ends, and the
+            // home point, projected onto the piece's half-line; the other three kept
+            let k = line.knot;
+            let side = |v: f64| if below { v.min(k) } else { v.max(k) };
+            let mut y = st.proved();
+            let slot = y.get_mut(i)?;
+            *slot = Ivl::new(side(slot.lo), side(slot.hi));
+            *home.get_mut(i)? = side(foot);
             let ts = Ivl::from(t);
-            let ov = station::at_point(&piece, ts, x)?;
-            let c = feet_coefficients(&piece, ts, x, &ov, Approach::Above, 2).ok()?;
+            let ov = station::at_box(&piece, ts, home, y)?;
+            let c = feet_coefficients(&piece, ts, home, &ov, Approach::Above, 2).ok()?;
             Some(c.get(i)?.get(1)?.mig() == 0.0)
         };
         along(true) == Some(true) && along(false) == Some(true)

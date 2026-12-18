@@ -1245,18 +1245,18 @@ pub(super) fn centre_over(
     Some((centre, ov.region))
 }
 
-/// The station's system at the point `x` over `ts`, as the box test's answer about a point
-/// that need not be its root: the box `x` itself and the Jacobian there, each support's
-/// patch homed at `x`. The series about it ([`super::net::feet_coefficients`]) reads the
-/// level set of the system through `x`, its feet's rates enclosed from the jets at `x`
-/// alone. `None` where the system has no finite value at `x` or `x` leaves a home piece.
-pub(super) fn at_point(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
-    let value = system_over(blend, ts, Approach::Above, x)?;
-    let at = x.map(Ivl::from);
-    let columns = value(at).ok()??.columns;
+/// The station's system over `ts` on the box `y`, each support's patch homed at `home` (a
+/// point of `y`), as the box test's answer about a box that need not be proved to hold a
+/// root: `y` itself and the Jacobian enclosed over it. The series about it
+/// ([`super::net::feet_coefficients`]) encloses the feet's rates at every point of `y` from
+/// the jets over `y` alone. `None` where the system has no finite value on `y` or `y` leaves
+/// a home piece.
+pub(super) fn at_box(blend: &Blend, ts: Ivl, home: [f64; 4], y: [Ivl; 4]) -> Option<Over> {
+    let value = system_over(blend, ts, Approach::Above, home)?;
+    let columns = value(y).ok()??.columns;
     Some(Over {
-        root: at,
-        region: at,
+        root: y,
+        region: y,
         columns,
     })
 }
