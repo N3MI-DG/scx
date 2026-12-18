@@ -18,7 +18,9 @@
 //!    definition (row `PF2016`: an L-step's rail crossing onto a drafted cubic wall). Its
 //!    edge where no crossing is proved is passed over only where the rail is proved clear of
 //!    it over the window ([`Leaver::clear`]), and is [`TraceError::Procedural`] where it is
-//!    not. A procedural support is traced as any other, its patches enclosed from its
+//!    not; a smooth seam's double root there is read as a NURBS face's is, across a fence or
+//!    as the support's iso line (row `PF5601`: a rail on one piece's draft wall reaching the
+//!    next piece's wall). A procedural support is traced as any other, its patches enclosed from its
 //!    definition (row `PF1739`).
 //! 2. **Window.** The bracket, widened back towards the face by its own width and then
 //!    doubled (at most [`WIDEN`] times) until some candidate's `g` has a proved sign at
@@ -398,6 +400,16 @@ enum Gauge<'f> {
     },
 }
 
+/// What [`Leaver::undecided`] made of a crossing the square system left undecided.
+enum Unsettled {
+    /// Read across a fence or an iso line: offered as a crossing where it is one.
+    Read,
+    /// Not read in this pass (a curved support's smooth seam where `seams` is off).
+    Passed,
+    /// No reading holds it: the crossing stays undecided.
+    Refused,
+}
+
 /// One candidate's certified crossing: its window, and the rail's point there with a bound
 /// on its distance to the exact foot at every `t` of the window ([`Leaver::reach`]).
 #[derive(Clone, Copy)]
@@ -699,81 +711,11 @@ fn leave_read(
                 // read across the edge's fence instead, where it has one ([`fence`]), or as
                 // the support's own iso line where the edge's pcurve is one ([`iso`])
                 Err(undecided @ TraceError::Undecided { .. }) => {
-                    let ruling = fence::ruling_normal(support.surface(), c, budget, stop)?;
-                    let form = fence::fence(support.surface(), c, seams, ruling);
-                    let iso = match form {
-                        Some(_) => None,
-                        None => iso::iso_or_still(body, face_id, support.surface(), c),
-                    };
-                    // a plane support's spline edge: its fence swept along the plane's normal,
-                    // crossed by the NURBS system (row PF2631)
-                    let swept = match (&form, iso) {
-                        (None, None) => match fence::swept(support.surface(), c) {
-                            Some(s) => Some(s),
-                            None => return Err(undecided),
-                        },
-                        _ => None,
-                    };
-                    // across a smooth seam, the double root the system cannot prove; or across
-                    // a seam whose faces meet at a kink too slight for the system to prove
-                    // its near-double root (a drafted wall's fit, only G0 across its knots, row
-                    // PF1602): read across the edge's fence or the support's iso line, which
-                    // hold whatever the angle there, wherever the trace runs, and not taken as
-                    // smooth
-                    let scale = lv.station(bracket[0], budget)?.offsets();
-                    let scale = scale[0].abs().max(scale[1].abs());
-                    let smooth = match crate::sides(body, c.edge, scale, budget, stop) {
-                        Err(TraceError::Smooth { .. }) => true,
-                        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                        Ok(_) => false,
-                        Err(_) => return Err(undecided),
-                    };
-                    let gauge = match (&form, iso) {
-                        (Some(form), _) => Gauge::Form(form),
-                        (None, Some((axis, at))) if seams || !smooth => Gauge::Iso { axis, at },
-                        // a curved support's smooth seam is read only where `seams` reads
-                        // them, as a cylinder's ruling and a torus's parallel are: this pass
-                        // finds no crossing there, as with an analytic face's double root
-                        (None, Some(_)) => continue,
-                        (None, None) => {
-                            let Some(swept) = &swept else {
-                                return Err(undecided);
-                            };
-                            if smooth {
-                                fenced.push(k);
-                            }
-                            let root = match patch::root(&lv, c, swept, bracket, budget, stop) {
-                                Ok(Some(root)) => root,
-                                Ok(None) | Err(TraceError::Undecided { .. }) => {
-                                    return Err(undecided);
-                                }
-                                Err(e) => return Err(e),
-                            };
-                            if !lv.offer(&mut best, k, c, root, end, budget, stop)? {
-                                return Err(undecided);
-                            }
-                            continue;
-                        }
-                    };
-                    if smooth {
-                        fenced.push(k);
-                    } else if matches!(gauge, Gauge::Iso { .. }) {
-                        kinked.push(k);
-                    }
-                    match lv.by_forms(
-                        &candidates,
-                        &[(k, gauge)],
-                        bracket,
-                        end,
-                        &mut best,
-                        budget,
-                        stop,
-                    ) {
-                        Ok(0) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {
-                            return Err(undecided);
-                        }
-                        Ok(_) => {}
-                        Err(e) => return Err(e),
+                    let lists = (&mut fenced, &mut kinked);
+                    let at = (seams, bracket, end);
+                    match lv.undecided(&candidates, (k, c), at, &mut best, lists, budget, stop)? {
+                        Unsettled::Read | Unsettled::Passed => {}
+                        Unsettled::Refused => return Err(undecided),
                     }
                 }
                 Err(e) => return Err(e),
@@ -995,6 +937,7 @@ fn leave_read(
             .map_or_else(|| Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)))
     };
     let mut crossed: Vec<usize> = Vec::new();
+    let mut passed: Vec<usize> = Vec::new();
     for (k, c) in candidates.iter().enumerate() {
         let Across::Procedural(across) = c.across else {
             continue;
@@ -1012,7 +955,19 @@ fn leave_read(
                 }
                 crossed.push(k);
             }
-            Ok(None) | Err(TraceError::Undecided { .. }) => return Err(procedural),
+            Ok(None) => return Err(procedural),
+            // row PF5601: a smooth seam's double root (a rail on a draft wall reaching the
+            // next piece's wall), read as a NURBS face's is
+            Err(TraceError::Undecided { .. }) => {
+                let lists = (&mut fenced, &mut kinked);
+                let at = (seams, bracket, end);
+                match lv.undecided(&candidates, (k, c), at, &mut best, lists, budget, stop)? {
+                    Unsettled::Read => crossed.push(k),
+                    // a smooth seam this pass does not read, as a NURBS face's is passed
+                    Unsettled::Passed => passed.push(k),
+                    Unsettled::Refused => return Err(procedural),
+                }
+            }
             Err(e) => return Err(e),
         }
     }
@@ -1021,6 +976,7 @@ fn leave_read(
         for (k, c) in candidates.iter().enumerate() {
             if matches!(c.across, Across::Procedural(_))
                 && !crossed.contains(&k)
+                && !passed.contains(&k)
                 && !lv.clear(c, met, budget)?
             {
                 return Err(TraceError::Procedural { face: c.onto });
@@ -1185,6 +1141,95 @@ pub(crate) fn near_vertex(c: &Candidate<'_>, point: Point3, reach: f64) -> Optio
 }
 
 impl<'l> Leaver<'_, 'l> {
+    /// Candidate `k`'s crossing (`c`) where the square system cannot prove it
+    /// ([`TraceError::Undecided`]: a smooth seam's double root, or a kink too slight for it):
+    /// read across the edge's fence ([`fence`]), as the support's own iso line where the
+    /// edge's pcurve is one ([`iso`]), or across a plane support's spline fence swept along
+    /// its normal. One reading for a NURBS face across and a procedural one (row PF5601: a
+    /// rail on a draft wall crossing the smooth seam onto the next piece's wall, read by its
+    /// foot's parameter crossing the seam's iso line, as the pin classifies its rail on the
+    /// face in `uv`, `curve_on_classify`).
+    #[allow(clippy::too_many_arguments)]
+    fn undecided(
+        &self,
+        candidates: &[Candidate<'_>],
+        (k, c): (usize, &Candidate<'_>),
+        (seams, bracket, end): (bool, [f64; 2], usize),
+        best: &mut Option<Best>,
+        (fenced, kinked): (&mut Vec<usize>, &mut Vec<usize>),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unsettled, TraceError> {
+        let ruling = fence::ruling_normal(self.surface, c, budget, stop)?;
+        let form = fence::fence(self.surface, c, seams, ruling);
+        let iso = match form {
+            Some(_) => None,
+            None => iso::iso_or_still(self.body, self.face, self.surface, c),
+        };
+        // a plane support's spline edge: its fence swept along the plane's normal,
+        // crossed by the NURBS system (row PF2631)
+        let swept = match (&form, iso) {
+            (None, None) => match fence::swept(self.surface, c) {
+                Some(s) => Some(s),
+                None => return Ok(Unsettled::Refused),
+            },
+            _ => None,
+        };
+        // across a smooth seam, the double root the system cannot prove; or across
+        // a seam whose faces meet at a kink too slight for the system to prove
+        // its near-double root (a drafted wall's fit, only G0 across its knots, row
+        // PF1602): read across the edge's fence or the support's iso line, which
+        // hold whatever the angle there, wherever the trace runs, and not taken as
+        // smooth
+        let scale = self.station(bracket[0], budget)?.offsets();
+        let scale = scale[0].abs().max(scale[1].abs());
+        let smooth = match crate::sides(self.body, c.edge, scale, budget, stop) {
+            Err(TraceError::Smooth { .. }) => true,
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Ok(_) => false,
+            Err(_) => return Ok(Unsettled::Refused),
+        };
+        let gauge = match (&form, iso) {
+            (Some(form), _) => Gauge::Form(form),
+            (None, Some((axis, at))) if seams || !smooth => Gauge::Iso { axis, at },
+            // a curved support's smooth seam is read only where `seams` reads
+            // them, as a cylinder's ruling and a torus's parallel are: this pass
+            // finds no crossing there, as with an analytic face's double root
+            (None, Some(_)) => return Ok(Unsettled::Passed),
+            (None, None) => {
+                let Some(swept) = &swept else {
+                    return Ok(Unsettled::Refused);
+                };
+                if smooth {
+                    fenced.push(k);
+                }
+                let root = match patch::root(self, c, swept, bracket, budget, stop) {
+                    Ok(Some(root)) => root,
+                    Ok(None) | Err(TraceError::Undecided { .. }) => {
+                        return Ok(Unsettled::Refused);
+                    }
+                    Err(e) => return Err(e),
+                };
+                if !self.offer(best, k, c, root, end, budget, stop)? {
+                    return Ok(Unsettled::Refused);
+                }
+                return Ok(Unsettled::Read);
+            }
+        };
+        if smooth {
+            fenced.push(k);
+        } else if matches!(gauge, Gauge::Iso { .. }) {
+            kinked.push(k);
+        }
+        match self.by_forms(candidates, &[(k, gauge)], bracket, end, best, budget, stop) {
+            Ok(0) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {
+                Ok(Unsettled::Refused)
+            }
+            Ok(_) => Ok(Unsettled::Read),
+            Err(e) => Err(e),
+        }
+    }
+
     fn blend(&self) -> &Blend {
         self.blend
     }

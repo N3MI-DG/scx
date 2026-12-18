@@ -41,7 +41,7 @@ use crate::sc::{frame, p2};
 const SMOOTH: f64 = 0.5 * core::f64::consts::PI / 180.0;
 
 /// `f` under an operation context with `proofs` (SolidCraft's Certify geometry off is Sample).
-fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+pub(crate) fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -52,8 +52,9 @@ fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// The test's profile as SolidCraft hands it to scx: the spline's four cubic pieces (each
 /// piece's inner control points a sixth of the chord to its neighbours' through points along,
 /// the spline's Catmull-Rom form), then the three lines, extruded 20 with a 0.3 degree taper.
-/// `third` is the third piece's second control point, (20, 10) in the test.
-fn tapered(third: [f64; 2]) -> Brep {
+/// `third` is the third piece's second control point, (20, 10) in the test; `corner` the
+/// taper's corner rule.
+fn profile(corner: scx_planar::Corner, third: [f64; 2]) -> Brep {
     let c = |q: [[f64; 2]; 4]| {
         Segment::cubic(
             p2(q[0][0], q[0][1]),
@@ -75,12 +76,20 @@ fn tapered(third: [f64; 2]) -> Brep {
         let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
         let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
         let span = Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
-        let t = scx_taper::Taper::new(-(0.3f64.to_radians()), CORNER);
+        let t = scx_taper::Taper::new(-(0.3f64.to_radians()), corner);
         scx_taper::extrude(&region, &f, span, t, cx).unwrap().body
     })
 }
 
-const CORNER: scx_planar::Corner = scx_planar::Corner::Round;
+/// The test's profile with the taper's corners `corner` (row PF5601's round).
+pub(crate) fn tapered_with(corner: scx_planar::Corner) -> Brep {
+    profile(corner, TEST)
+}
+
+/// The profile with the third piece's second control point `third`, corners rounded.
+fn tapered(third: [f64; 2]) -> Brep {
+    profile(scx_planar::Corner::Round, third)
+}
 
 fn procedural(b: &Brep, f: scx_brep::FaceId) -> bool {
     matches!(b.face(f).unwrap().surface(), Surface::Procedural(_))

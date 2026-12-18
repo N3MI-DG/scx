@@ -61,13 +61,13 @@ fn iso_read(
     c: &Candidate<'_>,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
-    let Surface::Nurbs(net) = support else {
-        return None;
-    };
     let f = body.face(face)?;
-    let same = match f.surface() {
-        Surface::Nurbs(own) => own == net,
-        Surface::Procedural(p) => p.exact_net().is_some_and(|n| n == &**net),
+    let same = match (support, f.surface()) {
+        (Surface::Nurbs(net), Surface::Nurbs(own)) => own == net,
+        (Surface::Nurbs(net), Surface::Procedural(p)) => p.exact_net().is_some_and(|n| n == &**net),
+        // row PF5601: a procedural support read on its own definition (a draft wall with no
+        // exact net), the face's own surface: its feet's parameters are the face's
+        (Surface::Procedural(s), Surface::Procedural(own)) => s == own,
         _ => false,
     };
     if !same {
