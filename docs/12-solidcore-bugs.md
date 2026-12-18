@@ -4674,6 +4674,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: refused from r 0.5 (the user case's survey on the pin).
 - scx: builds r 0.1 to 1.15 on the blade at -y at the truth (`screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet`, r 1.15 to 1e-9); r 1.5 and 2 are refused `geom_run_out` (the run-out's support is not carried past its domain, PF5464).
 - Row: none for the pin; scx's r 1.5 and 2 are PF5464's (C1). Evidence: the derivation above and the scx test.
+### `drop-verdict-takes-a-saddle`
+
+**solidcore's verdict on a local point drop (`drop_result_verdict`, `surface/surface/p7.rs:3376`) takes a point the local solve stopped at as the foot wherever the distance's gradient is within its tight tolerance, so a saddle or a farthest point of the distance is the drop's answer, with no global solve.**
+
+- Input: the NURBS patch S(u, v) = (u, u^2, v) over [-1, 1]^2 (quadratic in u, linear in v); p = (0, 1, 0) dropped from the guess (0, 0) (t2, review 1218zz30).
+- Truth: the nearest points are (+-sqrt(1/2), 0) at distance sqrt(3/4) = 0.866; at (0, 0) the distance is 1, and it falls along u either way (d^2 = 1 - u^2 + u^4).
+- solidcore: by its code, Newton from (0, 0) stays at the stationary point; the gradient there is 0, so the verdict is `Foot` and the drop answers (0, 0) at distance 1. Not run on the pin.
+- scx: `scx_blend::fit::verdict` takes a square point only where the distance's second derivatives along the free parameters are not negative (S_i . S_j - (p - S) . S_ij); the point is refused and the search answers. Test `fit::tests::a_square_point_is_a_foot_only_where_nearest`.
+- Row: none (scx right). Evidence: the closed form above and the scx test.
 ### `fit-unrolled-ball-not-confirmed`
 
 **solidcore's fit of a round on its faces (`largest_size_on_its_faces`) confirms the ball through a boundary point on the round's own section only where a rail rolled over (`rolls_through`, solidcore-native); an unrolled round's fit takes any ball that touches both faces' surfaces, including one the round never rolls, and can name a size below one that builds.**
