@@ -324,8 +324,9 @@ fn corner_section(
     };
     let mut uv = reading.uv;
     let scale = size.scale().mm().max(1.0);
-    let Some((c, _)) = super::centre_on(&supports, &mut uv, offsets, p, p, n, scale, budget, stop)
-    else {
+    let Some((c, _)) = super::centre_on(
+        &supports, &mut uv, offsets, p, p, n, scale, aim, budget, stop,
+    ) else {
         return Ok(None);
     };
     let k = tube.other;
