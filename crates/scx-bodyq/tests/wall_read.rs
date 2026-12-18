@@ -754,7 +754,7 @@ fn cone_on(frame_z: Vec3, r: f64, half: f64, sense: Sense) -> Surface {
 #[test]
 fn a_reversed_cone_is_read_along_its_physical_axis() {
     let up = Vec3::Z;
-    for k in [0.001, 0.002, 0.003] {
+    for k in [0.001_f64, 0.002, 0.003] {
         let outer = cone_on(up, 12.0, k.atan(), Sense::Forward);
         let inner = cone_on(up, 10.0, k.atan(), Sense::Reversed);
         assert_eq!(
