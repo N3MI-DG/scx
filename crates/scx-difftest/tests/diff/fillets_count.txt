@@ -39,7 +39,7 @@
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 refused truth pin=refused blend_face_closes_to_point
-14283-chamfer-tangent-bore-edges#3 built sampled pin=built owed=TraceContraction differs=1e-3
+14283-chamfer-tangent-bore-edges#3 built truth pin=built - differs=1e-3
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=TraceContraction
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
@@ -127,6 +127,7 @@
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
 25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built sampled pin=built owed=TraceAtSeam
+25836-round-tangent-chain-after-a-round-across-a-split-face#1 built - pin=built -
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
 2708-fillet-curvature-continuous-angled-ends#3 built truth pin=built -
 2719-chamfer-as-wide-as-corner-round#3 built truth pin=built -
@@ -201,6 +202,7 @@
 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built truth pin=built -
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 built truth pin=built -
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built truth pin=built -
+7053-fillet-boss-foot-touching-its-plate-rim#1 built truth pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 built - pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built truth pin=built -
 814-chamfer-hex-hole-corners#3 built truth pin=built -

@@ -4765,3 +4765,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds d 2 to 7 Full clean (row `PF5365`). From d 7.5 to 8.6 it builds the signed sweep (d 8: 21701.8056, d 8.6: 21440.695), whose chamfer face folds: Full reports `Folds` (Prove) or `Crease` (Sample) on the face and `LoopsCross` on the bore's foot edge. At d 8 the sweep's 21701.8056 and the estimate 21701.8115 differ by about 0.0059 mm3, far more than the two fold corrections (2 x 3.1e-6) and the estimate's +- 0.0015: the discrepancy is open, unexplained. The union's boundary (the chamfer face trimmed at its double curve) is future work in row `PF5490`; its double curve is certified by `scx_nurbs_surface::ruled::double_curve`, not yet wired into the chamfer.
 - Row: `PF5490` (scx's folded face); none for the pin's refusal.
 - Evidence: coord pictures `PF5490/wall-foot-d8.png`; coord/notes/area-toilet-crease-1-handoff.md.
+
+### `bore-ring-blend-keeps-material-under-pocket-sides`
+
+**Since pin ca90a33b45, solidcore builds a chamfer or round of a bore's floor edge whose ring runs past the floor under a square pocket's sides, but keeps the material under the sides, so the volume is short of the whole ring. scx's chamfer builds the whole ring; its round builds the pin's figure (row PF5590).**
+
+- Input: blend-track `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7 (d 2) and `20515-fillet-bore-edge-under-a-square-pocket-r2` #7 (r 2): a 40 x 40 x 6 plate, an 8 x 8 x 2 pocket about (20, 20), a bore r 2.5 through its floor (z = 4); the floor is a ring 1.5 wide where the pocket's sides come closest.
+- Truth (ruling d7, D69 A, and the cases' own figures): the blend takes the whole ring about the bore's axis, the pocket's sides standing whole over it. Chamfer `9472 - 25 pi - 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, R = 4.5: 9353.666676715. Round (Pappus, section `(1 - pi / 4) r^2` at 2.946736 from the axis): 9377.566889.
+- solidcore (pin ca90a33b45; pin 6ead6f50ca refused both "too large"): chamfer 9354.766111138 (1.0994 more: the ring past the pocket's half width 4, kept), round 9377.645482995 (0.0786 more). The d 1.501..1.505 chamfers (#22, #25, #28, #31) differ from the whole ring by that ring part only, 1.1e-5 and less.
+- scx: chamfers 9353.666676715 and the four small sizes to their truths (PF5564); the round builds 9377.645483, the pin's figure, through the PF5313 into-wall route (owed PinRetry, sampled): the pin's bug carried.
+- Row: PF5590 (pin bug carried by port: the round to the whole ring, 9377.566889, as the chamfer is). Evidence: scx-difftest `fillets_bt_pin.txt` (re-recorded at ca90a33b45), t_fillets truth table (`20515` lines).
+- Seen: pin ca90a33b45.

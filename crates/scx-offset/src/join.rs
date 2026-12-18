@@ -130,6 +130,18 @@ pub fn offset_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    // A whole torus (one face) moved out past its hole is the solid's offset, its section
+    // outside the axis turned, chosen by geometry before anything is built (the pin's
+    // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no
+    // join to choose, so the section's round join is the move; the face-by-face move keeps
+    // the tube crossing itself through the axis, and refuses.
+    if let [(f, d)] = asks
+        && past_its_hole(body, *f, *d)
+        && let Some(mut done) = crate::regions::by_section(body, asks, Join::Round, cx)?
+    {
+        done.settle(cx.scratch, mark);
+        return Ok(done);
+    }
     // A whole cylinder wall between two planes square to its axis moves by one Boolean with
     // the ring between its radii (the pin's `offset_complete_cylinder`, #27064, row PF3900:
     // `scx_local::ring`), chosen by geometry before anything is built.
@@ -473,6 +485,24 @@ fn offset_faces_as(
         },
         made => made,
     }
+}
+
+/// Whether `body` is one face on a torus whose tube, grown by `d`, passes the axis (the pin's
+/// `torus_grown_past_its_hole` test: `R > 0`, `r + d > R`, finite; a horn torus, `r + d = R`,
+/// is left to the general move as the pin leaves it).
+fn past_its_hole(body: &Brep, f: FaceId, d: Length) -> bool {
+    let mut faces = body.faces();
+    let (Some(only), None) = (faces.next(), faces.next()) else {
+        return false;
+    };
+    if only.id() != f {
+        return false;
+    }
+    let Surface::Torus(t) = only.surface() else {
+        return false;
+    };
+    let (big, tube) = (t.major().mm(), t.minor().mm() + d.mm());
+    big > 0.0 && tube > big && tube.is_finite()
 }
 
 /// The faces of `asks` offset one by one and joined by `join`.
