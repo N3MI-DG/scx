@@ -1665,6 +1665,28 @@ pub fn settle(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Vec<War
 /// a body with no edge could not record (empty otherwise). The Sampled and Decided notes
 /// nested operations settled since `mark` are added to the body's [`Brep::noted`].
 pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Option<Vec<Warning>> {
+    recorded(body, scratch, mark, false)
+}
+
+/// [`record_owed`] for a maker's result, a body made from nothing: a Sampled or Decided note
+/// that names no entity of it (none, a region or a shell: the whole body's) is kept at body
+/// level ([`Brep::noted`], warned of by [`marked`]) and recorded on no edge. An edge's record
+/// is read by the operations run on the body after (a fitted edge is one recording an
+/// accuracy), and a note of the whole body, recorded on whichever edge owes nothing, would
+/// change their route on that edge (row PF5491: a loft's `SurfaceHealth` on its bottom edge
+/// sent a round on it down a fit's route, which refused). A note on a face, edge or vertex,
+/// and a deferral, is recorded as [`record_owed`] records it.
+pub fn note_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Option<Vec<Warning>> {
+    recorded(body, scratch, mark, true)
+}
+
+/// [`record_owed`], or [`note_owed`] where `whole_on_body`.
+fn recorded(
+    body: &mut Brep,
+    scratch: &mut Scratch,
+    mark: OwedMark,
+    whole_on_body: bool,
+) -> Option<Vec<Warning>> {
     let notes = scratch.take_pending(mark);
     let nested = scratch.settled.get(mark.settled..).unwrap_or_default();
     if notes.is_empty() && nested.is_empty() {
@@ -1675,8 +1697,14 @@ pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Op
     }
     let mut out = Vec::new();
     for n in notes {
-        if matches!(n.basis, Basis::Sampled { .. } | Basis::Decided { .. }) {
+        let marks = matches!(n.basis, Basis::Sampled { .. } | Basis::Decided { .. });
+        if marks {
             scratch.settled.push(n.basis);
+        }
+        let whole = matches!(n.at, None | Some(Entity::Region(_) | Entity::Shell(_)));
+        if whole_on_body && whole && marks {
+            body.note(n.basis);
+            continue;
         }
         if !body.owe(n.at, n.basis) {
             out.push(Warning {

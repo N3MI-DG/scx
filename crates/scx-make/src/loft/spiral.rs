@@ -114,10 +114,11 @@ pub fn loft_spirals(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_spirals_within(sections, how, spirals, fit, tolerance, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_spirals`] under the caller's `budget`.

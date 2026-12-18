@@ -280,10 +280,11 @@ pub fn loft_centerline(
     centerline: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_centerline_within(sections, centerline, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// The open sheet [`loft_centerline`] closes into its solid: the same walls through `sections`
@@ -298,6 +299,7 @@ pub fn loft_centerline_sheet(
     centerline: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = skin_along(sections, centerline, cx, &mut budget).and_then(|s| {
         let (body, walls, cuts) = s.plan.sheet(*cx.doc, &s.surface)?;
@@ -318,7 +320,7 @@ pub fn loft_centerline_sheet(
         })
     });
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_centerline`] under the caller's `budget`.

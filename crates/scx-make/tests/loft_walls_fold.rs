@@ -119,17 +119,11 @@ fn self_crossings(p: &[Vec2]) -> usize {
 fn a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself() {
     let sections = [spline_section(0.0, &BLOB), spline_section(250.0, &FOLDED)];
     let (doc, mut plain) = (Document::default(), PlainCx::new());
-    let mut cx = plain.cx(&doc);
-    let mark = cx.scratch.owed_mark();
-    let m = loft(&sections, &Loft::new(), &mut cx).unwrap();
+    let m = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap();
     // The nearest start folds, so the start is moved (the pin's own fallback, RD79), and the
-    // walls were sampled.
-    let owed: Vec<Owed> = cx
-        .scratch
-        .take_owed(mark)
-        .into_iter()
-        .map(|o| o.owed)
-        .collect();
+    // walls were sampled: both are the returned body's debt (PF5491), read before anything
+    // settles the scratch.
+    let owed = crate::loft_owing::sampled_on(&m);
     assert!(
         owed.contains(&Owed::WallsFold) && owed.contains(&Owed::PinRetry),
         "{owed:?}"

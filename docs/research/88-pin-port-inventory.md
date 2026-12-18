@@ -137287,6 +137287,26 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   as `KernelError::TooLarge` naming the size.
 - Tests: scx-make `loft_open_space::a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out`.
 - sampled: none. retries: none. slow-downs: none (a retain over the section's curves when one is short). pin-shape: none.
+## PF5491 (kept-planes-3) as built (12-18)
+- The loft makers' sampled debts are the returned body's (as PF5455 for the rails' kept spans): `scx_make::owing` takes the
+  scratch's owed mark at each public loft entry (`loft`, `loft_piecewise`, `loft_to_point`, `loft_guided`,
+  `loft_centerline`, `loft_centerline_sheet`, `loft_to_point_tangent`, `loft_rails`, `loft_rails_to_point`, `loft_spirals`,
+  `loft_sheet_planar_g1`) and at `iso_fill`, and keeps every note made since on the made body (`scx_brep::op::note_owed`: a note of the whole body at body level, `Brep::noted`, on no edge; the rails' `owe_kept` too): the match's `Plan::owe`
+  (WallsFold, PinRetry, ...), the walls' knots read smooth (`Cuts::owed`, SurfaceHealth), scx's own back retry (ScxRetry),
+  the patch's test 4 (SurfaceHealth). Before, they were owed into the scratch alone, and a caller that drops its scratch
+  unsettled (SolidCraft's `with_cx`) got sampled results with no warning or `Basis::Sampled` note.
+- Not bodies, left in the scratch: `loft_end_frames`, `loft_connectors`, `matched_sections`, `loft_paired_points`
+  (their callers' operations settle them).
+- Tests: scx-make loft_owing (circle loft and dome carry SurfaceHealth, square loft owes nothing, Sample and Prove);
+  loft_walls_fold reads WallsFold + PinRetry off the result; loft_back's dish owes ScxRetry only when made the other way;
+  iso_fill's window owes SurfaceHealth.
+- Why on no edge: `record_owed` puts a whole-body note on the first edge owing nothing, giving an exact edge a record;
+  scx-blend's trace reads a NURBS edge with any record as a fit (PF1144 `fit_open_end`) and the round of the two-circle
+  loft's bottom loop (scx-blend loft_bottom_loop_bevel, r 0.05) refused Mitre Untraced. Reading a fit as accuracy > 0
+  instead loses the turned lobe's tip radius (dual_ellipse_mitre 9.99: 0.0069 against 0.0100, it rides the boolean's
+  note-only records), so the note stays off the edges; the trace's record-presence test is a follow-up.
+- sampled: no new site. retries: none new (ScxRetry now on the result). slow-downs: one `note_owed` per loft (not
+  measured; no work where nothing was owed). pin-shape: none.
 ## PF5520 (clear-point-1) as built (12-18)
 
 - Port of solidcore #33410 `query::api_queries::face_point_clear_of_edges` (and its ops wrapper
