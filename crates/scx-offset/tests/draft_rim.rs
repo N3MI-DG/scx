@@ -278,7 +278,8 @@ fn both_40_mm_cylinder_flats_draft_past_the_lower_rim() {
 
 /// After the pin's `a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet`: the old top
 /// chord (through (0, 11, 36)) and the top arc (through (12.3, -16.4, 36)) stay at the neutral
-/// plane, and a later fillet finds each whole through the draft's lineage and rounds it 0.25:
+/// plane, and a later fillet saved on either finds it whole through the draft's lineage and
+/// rounds it 0.25 (each piece of the arc also named and rounded on its own, to the same round):
 /// the chord is the one image of its old edge; the arc's images are its two pieces, parted
 /// where the wall's seam now ends past the lower rim ([`top_arc_pieces`]), one through
 /// (12.3, -16.4, 36).
@@ -312,9 +313,23 @@ fn a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet() {
                     .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 vol(&r.done.body)
             };
-            // the whole edge, and the one piece a pick at `p` names, which the round runs on
-            // from across the seam's vertex: the same round
-            let whole = round(output);
+            // the saved whole-edge round (every image), and each piece on its own: named by a
+            // pick at its middle, it alone, and rounded from there it runs on across the seam's
+            // vertex: the same round
+            let whole = round(output.clone());
+            for &piece in &output {
+                let EdgeShape::Curve { curve, interval } = done.body.edge(piece).unwrap().shape()
+                else {
+                    panic!("{what}: {piece:?}");
+                };
+                let mid = curve.point(0.5 * (interval.min() + interval.max()));
+                assert_eq!(edge_at(&done.body, mid), piece, "{what}");
+                let alone = round(vec![piece]);
+                assert!(
+                    (whole - alone).abs() < 1e-9 * whole,
+                    "{what}: {piece:?} {whole} vs {alone}"
+                );
+            }
             let picked = round(vec![edge_at(&done.body, p)]);
             assert!(
                 (whole - picked).abs() < 1e-9 * whole,

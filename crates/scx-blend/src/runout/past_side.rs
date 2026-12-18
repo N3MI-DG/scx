@@ -280,22 +280,23 @@ fn reaching(
                 budget,
             )?
         } else {
-            // the pieces as one span: `u` in `[k, k + 1]` reads piece `k` from its end nearer
-            // `v`, the pieces' shared ends meeting at the integers
-            let Ok(n) = u32::try_from(pieces.len()) else {
+            // the pieces as one span, each as wide as its own parameter run, so the samples
+            // fall along the chain as along the edge unsplit, wherever a seam parts it (a
+            // piece of 2.8e-5 takes 2.8e-5 of the span, not half of it)
+            let widths: Vec<f64> = pieces.iter().map(|(_, [s, t])| (t - s).abs()).collect();
+            let total: f64 = widths.iter().sum();
+            if total.is_nan() || total <= 0.0 {
                 return Ok(None);
-            };
+            }
             let point = |u: f64| {
-                let k = (0..n).rfind(|&i| f64::from(i) <= u).unwrap_or(0);
-                let w = u - f64::from(k);
-                usize::try_from(k)
-                    .ok()
-                    .and_then(|k| pieces.get(k))
+                let (k, w) = joined_at(&widths, u);
+                pieces
+                    .get(k)
                     .map(|(curve, [s, t])| curve.point(s + w * (t - s)))
             };
             most_over(
                 |u, budget| point(u).map_or(Ok(None), |p| ball_at(p, budget)),
-                [0.0, f64::from(n)],
+                [0.0, total],
                 budget,
             )?
         };
@@ -509,8 +510,28 @@ fn most_along(
     ball(0.5 * (a + b), budget)
 }
 
+/// Where `u` falls on pieces of parameter runs `widths` laid end to end from 0: the piece and
+/// the fraction of it (`u` past the end read at the last piece's end).
+fn joined_at(widths: &[f64], u: f64) -> (usize, f64) {
+    let mut from = 0.0;
+    for (k, &w) in widths.iter().enumerate() {
+        if u <= from + w || k + 1 == widths.len() {
+            let f = if w > 0.0 {
+                ((u - from) / w).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return (k, f);
+        }
+        from += w;
+    }
+    (0, 0.0)
+}
+
 /// The pin's `max_ball_over_side_edge` search: the largest `ball(t)` over `[a, b]`, from
-/// [`SIDE_EDGE_BALL_SAMPLES`] samples refined by golden section around the largest;
+/// [`SIDE_EDGE_BALL_SAMPLES`] samples refined by golden section around the largest. A
+/// measured maximum, not a proved one: a peak narrower than the samples' spacing can be
+/// missed, so the fit it names is the pin's reading, not a bound;
 /// `None` where any probe reaches the round's radius (`ball` is `None`) or none is
 /// positive.
 fn most_over(
@@ -568,6 +589,61 @@ fn most_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An edge parted very unevenly (a seam's vertex 2.8e-5 from one end, row `PF5460`) and
+    /// read through [`joined_at`] is sampled where the edge whole is: a narrow peak (0.063
+    /// wide on an edge of 6.04, the samples 0.126 apart) is found alike at any split. Read
+    /// with a unit of span per piece (the split before) half the samples fall on the short
+    /// piece, the long one's 0.252 apart, and the peak between two of them is missed.
+    #[test]
+    fn a_narrow_peak_past_an_uneven_split_is_found_as_on_the_whole_edge() {
+        let len = 6.043_041;
+        // at one of the whole edge's samples, halfway between two of the unit split's
+        let at31 = 31.0 * len / f64::from(SIDE_EDGE_BALL_SAMPLES);
+        let peak = |t: f64| 0.3 - 300.0 * (t - at31) * (t - at31);
+        let ball = |t: f64, _: &mut Budget| Ok(Some(peak(t).max(1e-6)));
+        let whole = most_over(ball, [0.0, len], &mut Budget::unlimited())
+            .ok()
+            .flatten()
+            .unwrap();
+        assert!((whole - 0.3).abs() < 1e-9, "{whole}");
+        for cut in [2.8e-5, 0.5, 3.0, len - 2.8e-5] {
+            let widths = [cut, len - cut];
+            let at = |u: f64| {
+                let (k, f) = joined_at(&widths, u);
+                if k == 0 {
+                    f * cut
+                } else {
+                    cut + f * (len - cut)
+                }
+            };
+            let joined = most_over(|u, b| ball(at(u), b), [0.0, len], &mut Budget::unlimited())
+                .ok()
+                .flatten()
+                .unwrap();
+            assert!(
+                (joined - whole).abs() < 1e-12,
+                "cut {cut}: {joined} vs {whole}"
+            );
+        }
+        // a unit of span per piece puts half the samples on the 2.8e-5 piece
+        let unit = |u: f64| {
+            if u <= 1.0 {
+                u * 2.8e-5
+            } else {
+                2.8e-5 + (u - 1.0) * (len - 2.8e-5)
+            }
+        };
+        let missed = most_over(
+            |u, b| ball(unit(u), b),
+            [0.0, 2.0],
+            &mut Budget::unlimited(),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or(0.0);
+        assert!(missed < 0.29, "{missed}");
+    }
 
     #[test]
     fn the_largest_ball_over_an_edge_is_its_peak() {

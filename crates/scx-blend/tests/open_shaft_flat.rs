@@ -242,7 +242,9 @@ fn the_round_at_the_pin_s_fit_builds() {
 const ROUND_FIT: f64 = 3.970_440_963_887_304;
 const ROUND_FIT_VOLUME: f64 = 2_248.518_916_113;
 
-/// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees. The pin names
+/// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees, as measured
+/// by the side edge's sampled search (`past_side::most_over`, the pin's), not a proved
+/// maximum of the ball over the edge. The pin names
 /// 0.9774 at the seam, read at the pieces' middles (row `PF2971`). Both distances roll the
 /// same ball, the round's fit, the one at the peak's wedge and the other at the middles', so
 /// this chamfer is the pin's body at its own fit: its volume is the pin's. (Within a budget
