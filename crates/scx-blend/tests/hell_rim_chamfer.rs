@@ -193,8 +193,10 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// after the chain's assembly and cap cuts. The first net so refused is the round of 134's,
 /// its two valleys at t 13.95889 and 14.08752 both kept by the caps. s4c splits a run at a
 /// valley inside both its rails' spans (14.08752), one face per piece; the one at 13.95889
-/// is inside the end's cap (rail 1 starts at 13.99280), so that piece's net is refused over
-/// it alone.
+/// is inside the end's cap (rail 1 starts at 13.99280). s4e2, the cap rule: V89's cap there
+/// cuts its lune in part (it keeps a sliver of sphere at `w`, the cap arc 2.2e-4 long between
+/// the two sections' cuts), whose clipped lune and cap chain are not built yet (s4e3), so it
+/// is refused by name at that end.
 #[test]
 fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
@@ -203,8 +205,8 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
         Err(e) => {
             let d = format!("{e:?}");
             assert!(
-                d.contains("Valley { edge: EdgeId(134), cause: KnotLine { t: [13.95888")
-                    && d.contains(", 13.95888"),
+                d.contains("ValleyInCap { edge: EdgeId(134), t: 13.95888")
+                    && d.contains("cause: Partial }"),
                 "{e} {d}"
             );
         }

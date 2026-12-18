@@ -185,14 +185,15 @@ fn one(b: &Brep, x: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError>
 /// had passed it (s4b: the last span is cut back to it), so `t` is the closed form's to
 /// rounding (both edges are 20 long, their parameters running from 0 to 1).
 ///
-/// s4c: a run is split at a valley inside both its rails' spans, so where the station is
-/// inside the cap at the fold's vertex it is refused as before: on the left edge rail 0
-/// starts at t 0.00123, past the station (0.00096). On the right edge the station (0.99904)
-/// is inside both rails (rail 0 ends at 0.99945), the run is split there, and the short far
-/// piece's end at the fold's vertex is refused first: its cut by the end face there (the
-/// folded NURBS top) has no closed form (row `BL7n`, the same cut the whole run's net met
-/// past its refused valley before s4c). Its station is the closed form's on the one-edge
-/// block (the split test below).
+/// s4e2, the cap rule (review-pf5338-capvalley-1218-response.md): each edge's station is
+/// inside the cap at the fold's vertex, the plane square to the edge there (`x = 20` on the
+/// left), which cuts its lune in part: on the left it keeps `w`, the left foot and part of
+/// the fallen piece's section and of the base (a four-sided patch), on the right the mirror
+/// (E7, though there the station 0.99904 is inside both rails, rail 0 ending at 0.99945).
+/// The clipped lune and the cap's chain through its cuts are not built yet (s4e3), so both
+/// are refused by name at their change-overs, at the fold's vertex's end (the left edge
+/// runs from it, the right edge to it). Before s4e2 the right edge's split far piece met
+/// `RibNeedsGeneral` at that end first.
 #[test]
 fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let theta = 0.36_f64.to_radians();
@@ -202,32 +203,30 @@ fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let far =
         (L - (XK + fmath::cos(theta) * (R * fmath::sin(theta) - a * fmath::cos(theta)))) / 20.0;
     let within = 1e-9;
-    let t = refused_at(&one(&b, 10.0, Proofs::Sample).map(|_| ()).unwrap_err());
-    assert!(
-        (t - near).abs() <= within,
-        "left: {t} for {near} within {within}"
-    );
-    let e = one(&b, 30.0, Proofs::Sample).map(|_| ()).unwrap_err();
-    let d = format!("{e:?}");
-    assert!(
-        d.contains("RibNeedsGeneral { edge"),
-        "{e} {d} (station {far})"
-    );
+    for (x, end, at) in [(10.0, 0, near), (30.0, 1, far)] {
+        let e = one(&b, x, Proofs::Sample).map(|_| ()).unwrap_err();
+        let t = in_cap_at(&e, end);
+        assert!(
+            (t - at).abs() <= within,
+            "x {x}: {t} for {at} within {within}"
+        );
+    }
 }
 
-/// The `t` of a refusal's one-point `KnotLine { t: [t, t] }`, refused where the net is built
-/// (`GeomError::Valley`), after the chain's assembly and cap cuts.
-fn refused_at(e: &scx_blend::InsertError) -> f64 {
+/// The `t` of a refusal of a valley whose lune the cap at `end` cuts in part
+/// (`GeomError::ValleyInCap`, s4e2).
+fn in_cap_at(e: &scx_blend::InsertError, end: usize) -> f64 {
     let d = format!("{e:?}");
-    assert!(d.contains("Valley { edge"), "{e} {d}");
-    let t: f64 = d
-        .split("KnotLine { t: [")
+    assert!(d.contains("ValleyInCap { edge"), "{e} {d}");
+    assert!(
+        d.contains(&format!(", end: {end}, cause: Partial }}")),
+        "{e} {d}"
+    );
+    d.split(", t: ")
         .nth(1)
         .and_then(|r| r.split(',').next())
         .and_then(|t| t.parse().ok())
-        .unwrap_or_else(|| panic!("{e} {d}"));
-    assert!(d.contains(&format!("[{t:?}, {t:?}]")), "{d}");
-    t
+        .unwrap_or_else(|| panic!("{e} {d}"))
 }
 
 /// Row PF5338 s4c: the one-edge block's round, planned and built alone under

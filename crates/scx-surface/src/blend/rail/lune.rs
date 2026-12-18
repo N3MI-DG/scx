@@ -359,6 +359,10 @@ impl ValleyLune {
         // each side's kept intervals, and whether any part of them stands off the plane
         let mut sides: [Vec<[f64; 2]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let mut strict = false;
+        // every point where a side meets the plane, kept or not: each root (a tangent double
+        // root once) and each corner on the plane, so the cap circle's events do not hang on
+        // which intervals are kept (an isolated touch at a corner keeps none)
+        let mut events: Vec<Point3> = Vec::new();
         for (kept, a) in sides.iter_mut().zip(&arcs) {
             let (p, q) = (n.dot(a.x), n.dot(a.y));
             let rho = scx_num::fmath::hypot(p, q);
@@ -378,6 +382,11 @@ impl ValleyLune {
             }
             cuts.sort_by(f64::total_cmp);
             cuts.dedup_by(|x, y| r * (*x - *y).abs() <= on);
+            events.extend(
+                cuts.iter()
+                    .map(|&u| point(a, u))
+                    .filter(|&p| h(p).abs() <= on),
+            );
             for w in cuts.windows(2) {
                 let &[lo, hi] = w else { continue };
                 let mid = h(point(a, 0.5 * (lo + hi)));
@@ -427,17 +436,7 @@ impl ValleyLune {
                 let d = p - k.centre;
                 scx_num::fmath::atan2(d.dot(k.y), d.dot(k.x)).rem_euclid(TAU)
             };
-            let mut vs: Vec<f64> = Vec::new();
-            for (kept, a) in sides.iter().zip(&arcs) {
-                for &[lo, hi] in kept {
-                    for u in [lo, hi] {
-                        let p = point(a, u);
-                        if h(p).abs() <= on {
-                            vs.push(angle(p));
-                        }
-                    }
-                }
-            }
+            let mut vs: Vec<f64> = events.iter().map(|&p| angle(p)).collect();
             vs.sort_by(f64::total_cmp);
             vs.dedup_by(|x, y| k.radius * (*x - *y).abs() <= on);
             if let (Some(&first), Some(&last)) = (vs.first(), vs.last())
@@ -447,7 +446,14 @@ impl ValleyLune {
                 vs.pop();
             }
             if vs.is_empty() {
-                if inside(k.at(0.0)) {
+                // no side meets the plane, so the circle is wholly inside the lune or wholly
+                // outside it: inside where its least signed distance from each side's plane,
+                // `m.(K - C) - rho hypot(m.x, m.y)`, is within `on` of it (one point's side
+                // decides nothing where it may be a corner, t2's 1218c apex touch)
+                let least = |m: &Vec3| {
+                    m.dot(k.centre - c) - k.radius * scx_num::fmath::hypot(m.dot(k.x), m.dot(k.y))
+                };
+                if walls.iter().all(|m| least(m) >= -on) {
                     cap.push([0.0, TAU]);
                 }
             } else {
@@ -625,6 +631,48 @@ mod tests {
             )
             .unwrap();
         assert!(thin.is_empty(), "{thin:?}");
+    }
+
+    /// t2's 1218c case: a plane through the apex `w` whose kept side holds no other point of
+    /// the lune (on the block `y + z <= 13.9`, the sector having `y >= 0` and `z >= 13.9`, both
+    /// equal only at `w`; on the octant `x >= 1 + y + z`) keeps nothing, not a whole cap
+    /// circle (radius 4.3134 on the block) whose angle zero sat on the corner.
+    #[test]
+    fn an_outside_cap_touching_only_the_apex_is_empty() {
+        let l = block();
+        assert!(
+            l.clip(l.other, Vec3::new(0., 1., 1.), ON)
+                .unwrap()
+                .is_empty()
+        );
+        let l = octant();
+        assert!(
+            l.clip(l.other, Vec3::new(-1., 1., 1.), ON)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// The same planes keeping the other side keep the whole lune; moved off the apex by
+    /// `1e-3` they keep nothing (past it) or a small corner at the apex, cut by one cap arc
+    /// between its two sides (short of it).
+    #[test]
+    fn an_apex_cap_kept_the_other_way_or_moved_either_side() {
+        for (l, n) in [
+            (block(), Vec3::new(0., 1., 1.)),
+            (octant(), Vec3::new(-1., 1., 1.)),
+        ] {
+            assert!(l.clip(l.other, -n, ON).unwrap().is_whole());
+            let u = n.normalized().unwrap().as_vec() * 1e-3;
+            assert!(l.clip(l.other - u, n, ON).unwrap().is_empty());
+            let k = l.clip(l.other + u, n, ON).unwrap();
+            assert!(!k.is_empty() && !k.is_whole());
+            assert_eq!(k.cap.len(), 1, "{k:?}");
+            assert!(k.sides[LuneSide::Base as usize].is_empty(), "{k:?}");
+            for s in [LuneSide::Near, LuneSide::Far] {
+                assert!(matches!(k.sides[s as usize][..], [[0.0, _]]), "{s:?} {k:?}");
+            }
+        }
     }
 
     /// A plane can take a disc from the lune's inside with no corner changing side: the
