@@ -55,7 +55,9 @@ pub(super) struct Flip {
 /// What the new ends of the changed edges reshape.
 #[derive(Default)]
 pub(super) struct Reshape {
-    /// Edges squeezed out: the edge, the vertex kept and the vertex merged into it.
+    /// Edges squeezed out, in order: the edge, the vertex kept and the vertex merged into it,
+    /// each as the squeezes before it left them (the same vertex twice where they already
+    /// merged its ends).
     pub(super) squeezed: Vec<(EdgeId, VertexId, VertexId)>,
     pub(super) flips: Vec<Flip>,
 }
@@ -182,6 +184,35 @@ impl Work<'_, '_> {
                 })
             })
         });
+        // Squeezes that share a vertex chain into one point (two short edges at a corner,
+        // each closing onto it): each merges the vertices its ends have become so far, as the
+        // pin's `squeeze_closed_edge` squeezes one edge after another on the body as it then
+        // is. An edge whose ends are one already goes with nothing more to merge (row PF5588).
+        let mut into: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+        let root = |into: &BTreeMap<VertexId, VertexId>, mut v: VertexId| {
+            while let Some(&w) = into.get(&v) {
+                v = w;
+            }
+            v
+        };
+        // The vertex the edges close onto stays where it is: of two ends, the one more
+        // squeezes share (a corner two short edges run into keeps its place, each far end
+        // merging into it), else the first as for a lone squeeze.
+        let mut shared: BTreeMap<VertexId, usize> = BTreeMap::new();
+        for v in out.squeezed.iter().flat_map(|s| [s.1, s.2]) {
+            *shared.entry(v).or_default() += 1;
+        }
+        let count = |v: VertexId| shared.get(&v).copied().unwrap_or(0);
+        for s in &mut out.squeezed {
+            let (mut keep, mut gone) = (root(&into, s.1), root(&into, s.2));
+            if count(gone) > count(keep) {
+                (keep, gone) = (gone, keep);
+            }
+            if keep != gone {
+                into.insert(gone, keep);
+            }
+            *s = (s.0, keep, gone);
+        }
         // An end shared by two flips, or by a flip and a squeeze, has more changes than one
         // edge: those stay as they are (and refuse as before).
         let mut uses: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -334,6 +365,9 @@ pub(super) fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Opt
 /// removed with their uses.
 pub(super) fn build(draft: &mut Draft, reshape: &Reshape) -> Result<(), LocalError> {
     for &(_, keep, gone) in &reshape.squeezed {
+        if keep == gone {
+            continue;
+        }
         rewire(draft, gone, keep, None)?;
         draft
             .merge_vertex(gone, keep)

@@ -56,7 +56,7 @@ use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
 use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
-use crate::error::{OffsetError, OffsetSurfaceError, Part};
+use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
 use crate::shell::{Shelled, by_boolean, decided, wall};
@@ -392,7 +392,8 @@ fn offset_source(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Local`] where the gap does not close; the offset's and the Boolean's.
+/// [`OffsetError::Local`] where the gap does not close; [`ShellWhy::OpeningLost`] where the
+/// deletion takes an opening ([`openings`]); the offset's and the Boolean's.
 pub(crate) fn hollow_dropped(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -402,10 +403,15 @@ pub(crate) fn hollow_dropped(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let source = delete(body, dropped, cx).map_err(|e| wall(e, thickness, body))?;
+    // Each opening must still be a face of the cavity's source, or the shell would seal it
+    // (the pin's check after `sharpen_inside_rounds`, #33441: a deletion that takes a round
+    // can take the ball where rounds meet with it).
+    let open = openings(&source, opened)?;
     // The cavity is the source's offset, so where the source is a rod or a ball its cavity is
     // decided up front as the body's would be (`cavity_gone`; a rod with rounded ends, PF3417).
     if let Some(answer) = decided(
         &source.body,
+        &open,
         body,
         opened,
         region,
@@ -415,9 +421,45 @@ pub(crate) fn hollow_dropped(
     ) {
         return answer;
     }
-    let (_, other) =
-        offset_source(source, opened, thickness, cx).map_err(|e| wall(e, thickness, body))?;
+    let (deleted, mut other) =
+        offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?;
+    // The offset's changes run from the cavity's source; composed after the deletion's they
+    // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
+    // `offset_dropped`; review 1218zz56).
+    other.changes = deleted.then(other.changes, &other.body, |o| o);
     by_boolean(body, &other, opened, thickness.mm(), Report::empty(0), cx)
+}
+
+/// The faces of the cavity's source that `opened`, faces of the body, went to through the
+/// deletion (its recorded descendants: the face itself where it kept its id, else what it
+/// was split into or merged with), so the offset leaves them open.
+///
+/// # Errors
+///
+/// [`ShellWhy::OpeningLost`] for the first opening with no face left in the source: the
+/// deletion took it (the pin's "sharpening the shell cavity removed a selected opening",
+/// `offset_faces::sharpen_inside_rounds`, #33441), so no cavity built from it is open there.
+fn openings(
+    source: &Done<scx_local::Deleted>,
+    opened: &BTreeSet<FaceId>,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut open = BTreeSet::new();
+    for &f in opened {
+        let went: Vec<FaceId> = source
+            .changes
+            .faces
+            .kept(f)
+            .into_iter()
+            .filter(|&g| source.body.face(g).is_some())
+            .collect();
+        if went.is_empty() {
+            return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                ShellWhy::OpeningLost { face: f },
+            )));
+        }
+        open.extend(went);
+    }
+    Ok(open)
 }
 
 #[cfg(test)]

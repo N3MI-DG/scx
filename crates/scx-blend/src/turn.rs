@@ -1500,6 +1500,30 @@ pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<b
     Ok((round(fa) && net(fb)) || (net(fa) && round(fb)))
 }
 
+/// Whether one of the faces at `a` and `b` is an analytic chamfer or chord (a plane or a cone)
+/// and the other a chord-section net (row `PF5596`): a chamfer whose setbacks are held at
+/// every station is built as its net ([`crate::kept`]), so at a sharp corner of a closed rim
+/// where one link is held (a smooth run bending past a round) and the next keeps its
+/// own plane, the two meet as an analytic face and a net. Where they share a plane support
+/// and their side rails reach the sharp edge apart, the pin's `FilletXSideFace`
+/// (`adjust_topology_nx2`, `blend/fillet_corner/p3.rs`) cuts the deeper by the other's side
+/// face, whatever the two faces are: [`net_side_turn`].
+pub(crate) fn chamfer_and_net(
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let analytic = |f: &BlendFace| f.exact.as_ref().is_some_and(chamfer);
+    let net = |f: &BlendFace| {
+        f.exact.is_none()
+            && matches!(&f.surface, Surface::Procedural(p) if matches!(
+                p.definition(),
+                Definition::Blend(b) if b.base().blend().section() == Section::Chord
+            ))
+    };
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    Ok((analytic(fa) && net(fb)) || (net(fa) && analytic(fb)))
+}
+
 /// Solves the turn at `v` of a cylinder or torus round and a circle-section net round on
 /// one plane support whose side rails reach the sharp edge apart (row `PF1144`; the pin's
 /// `FilletXSideFace`, `blend/fillet_corner/p2.rs`, its cut
