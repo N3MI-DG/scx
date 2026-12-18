@@ -94,3 +94,15 @@ fn a_flat_nut_groove_rounds_at_2_5_in_both_modes() {
 fn a_flat_nut_groove_rounds_at_3_under_sample() {
     check(3.0, Proofs::Sample, 5_165.879_343_01);
 }
+
+/// r 3.5 and r 4 under Sample (the pin: 5151.593097, 5136.839211). The mitre's trace ends
+/// on the rails' crossing X, where both rounds are tangent to the flat: the nets' fits read
+/// their normals 4.6e-6 and 9.2e-6 rad apart there, past the pin's tangent-point angle, and
+/// meet a little apart, so the trace passed X 2.4e-3 to the side and ran on along the
+/// rails' crossing branch (row PF5456). X is a tangent node by construction and the trace
+/// lands on it by the 3D tests.
+#[test]
+fn a_flat_nut_groove_rounds_at_3_5_and_4_under_sample() {
+    check(3.5, Proofs::Sample, 5_151.593_097);
+    check(4.0, Proofs::Sample, 5_136.839_211);
+}
