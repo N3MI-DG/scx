@@ -189,7 +189,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, SmoothOrder, Support, linear,
 };
-use scx_surface::{Definition, ProceduralError, Surface, pcurve_of};
+use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
@@ -2728,8 +2728,25 @@ fn section(
             .iter()
             .map(|f| t.radius + f.dot(x0))
             .fold(t.radius, f64::min);
-        if least <= tol {
+        if least < -tol {
             return Ok(Err(RollWhy::Section));
+        }
+        // row PF5630: a section reaching the axis (to the tolerance) is a round the radius of
+        // the coaxial wall it rolls inside, `R = r`, its ball's centre on the axis: the torus
+        // of no major radius, the sphere, as the pin's sheet is (#34105's corner rounded past
+        // its thickness, the second pass's arc). Its foot there, and the ball's centre, are
+        // put on the axis, so the region turns to a pole on the sphere.
+        if least <= tol {
+            let onto = |v: &mut Vec3| {
+                let d = t.radius + v.dot(x0);
+                if d.abs() <= tol {
+                    *v = *v - x0 * d;
+                }
+            };
+            feet.iter_mut().for_each(onto);
+            if let Some((c, _)) = circle.as_mut() {
+                onto(c);
+            }
         }
     }
     let blend = if off || law.is_some() || smooth {
@@ -2753,11 +2770,26 @@ fn section(
                 None => rail(curve, *interval, start, dir, *foot, reach, turned),
             })
             .collect();
+        // row PF5630: a foot on the axis (the round as wide as the coaxial wall it rolls
+        // inside, `R = r`; the ball's centre on the axis) rails at one point, the sphere's pole
+        // on the plane square to the axis; its rail circle has no radius
+        let pole = |foot: &Vec3| {
+            let t = turned?;
+            let x0 = unit(start - t.centre).unwrap_or(dir);
+            ((t.radius + foot.dot(x0)).abs() <= tol).then_some(start + *foot)
+        };
         let mut supports = Vec::with_capacity(2);
-        for ((s, rail), side) in on.iter().zip(rails).zip(sides) {
-            let pc = match rail {
-                Some((c, Some(over))) => pcurve_of(&c, s, over, cx.doc.resolution()).ok(),
-                _ => None,
+        for (((s, rail), side), foot) in on.iter().zip(rails).zip(sides).zip(&feet) {
+            let pc = match (pole(foot), s, rail) {
+                (Some(q), Surface::Plane(pl), _) => match pl.closest(q) {
+                    Closest::One(f) => crate::closed::constant2(f.at),
+                    _ => None,
+                },
+                (Some(_), ..) => None,
+                (None, _, Some((c, Some(over)))) => {
+                    pcurve_of(&c, s, over, cx.doc.resolution()).ok()
+                }
+                (None, ..) => None,
             };
             let Some(pc) = pc else {
                 return Ok(Err(RollWhy::NotExact));
