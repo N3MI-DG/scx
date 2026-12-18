@@ -2006,6 +2006,41 @@ pub(crate) fn blend_given(
         .map_err(|e| once.error_as_given(e))
 }
 
+/// The rolling ball's corners ([`crate::CornerChoice::RollingBall`], row `PF5508`, Brett D65,
+/// D66; t2 1218zq) decided on the corners of `plan` as planned on `body`, before any pass
+/// takes one apart (the rounds wider than their faces first, the saddle passes, mixed rounds'
+/// two passes): where a corner styled so is refused by [`classify`], the blend is, naming
+/// its vertex and why. A corner it does not refuse is built by its own route, the style kept
+/// at every pass after. Nothing is read where no vertex asks the rolling ball.
+///
+/// # Errors
+///
+/// [`InsertError::Fill`] with [`FillError::RollingBall`].
+fn rolling_ball_checked(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+) -> Result<(), InsertError> {
+    let rolling = crate::CornerChoice::RollingBall;
+    if opts.corner != rolling && !opts.corner_at.iter().any(|c| c.corner == rolling) {
+        return Ok(());
+    }
+    for c in plan.corners() {
+        let vertex = c.vertex();
+        if opts.corner_style(vertex) != rolling {
+            continue;
+        }
+        if let CornerRoute::RollingBallRefused(why) = classify(body, plan, asks, c, opts) {
+            return Err(InsertError::Fill {
+                vertex,
+                cause: FillError::RollingBall { vertex, why },
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Why a corner style asked at a vertex is refused ([`InsertError::CornerPick`], row
 /// `PF5508`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7214,6 +7249,9 @@ fn blend_metered(
         cx.settings.proofs,
     )?;
     let plan = swept_short(body, plan, asks, opts, budget)?;
+    // the rolling ball's corners decided on the corners as planned, before any pass below
+    // takes one apart (row PF5508)
+    rolling_ball_checked(body, &plan, asks, opts)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);

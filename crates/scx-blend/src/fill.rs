@@ -268,8 +268,9 @@ pub enum FillError {
         /// The corner's vertex.
         vertex: scx_brep::VertexId,
     },
-    /// The rolling ball's corner was asked ([`crate::CornerChoice::RollingBall`], row
-    /// `PF5190`) and is not built here ([`RollingBallWhy`]).
+    /// The rolling ball's corner was asked ([`crate::CornerChoice::RollingBall`], rows
+    /// `PF5190`, `PF5508`) where no rolling ball builds it ([`RollingBallWhy`]): refused by
+    /// name, never set back in its place.
     RollingBall {
         /// The corner's vertex.
         vertex: scx_brep::VertexId,
@@ -743,11 +744,14 @@ pub(crate) fn corner_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
-    // the rolling ball's corner where the caller asks it (row PF5190): its own faces, or refused
+    // the rolling ball's corner asked here (row PF5508): `classify` sends none of its corners
+    // to a fill, so one met here (a later pass's corner the table sets back) is refused as
+    // the rolling ball's, never filled as the setback's
     if opts.corner_style(corner.vertex()) == crate::CornerChoice::RollingBall {
-        return crate::rolling_corner::build::rolling_fill(
-            body, plan, asks, corner, opts, budget, stop,
-        );
+        return Err(FillError::RollingBall {
+            vertex: corner.vertex(),
+            why: crate::rolling_corner::RollingBallWhy::Shape,
+        });
     }
     // law rounds whose rails end apart on two or three faces (row `PF1244`): the pin's
     // n-sided patch on the asked laws

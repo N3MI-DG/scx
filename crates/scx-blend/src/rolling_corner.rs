@@ -3,8 +3,11 @@
 //! which refuses the corner as `CornerUnsupported`): where three concave rounds of one radius
 //! `r` meet at a square saddle vertex with the three convex edges between them left sharp
 //! (the user case `three_square`), the corner a ball of radius `r` leaves when it rolls
-//! everywhere it fits. It is the option beside the setback corner (PF5177, the default);
-//! this module is its geometry, the build is the next slice.
+//! everywhere it fits. This module is its geometry, evaluated in closed form and tested on its
+//! own. No blend builds it: the closing carries the three sharp edges on into the corner as
+//! creases, so [`crate::CornerChoice::RollingBall`] refuses the saddle by name (row `PF5508`,
+//! Brett D65 12-18, [`RollingBallWhy::SharpEdge`]) and the setback corner fills it; the
+//! evaluator stays as the truth for a creased option, should one be asked.
 //!
 //! **Frame.** `s_k = (p - at) · e_k`, the `e_k` unit and square, each along a convex edge into
 //! the open side. The solid near the vertex is "at most one `s_k` positive": the three
@@ -52,6 +55,9 @@
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::fmt;
+
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -313,9 +319,69 @@ impl RollingCorner {
     }
 }
 
-pub(crate) mod build;
+/// Why the rolling ball's corner is not built at a vertex ([`crate::FillError::RollingBall`],
+/// rows `PF5190`, `PF5508`; Brett D65, D66 12-18): decided before anything is built
+/// (`classify`), each naming the setback corner ([`crate::CornerChoice::Setback`]), which
+/// builds where the ball does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RollingBallWhy {
+    /// The corner's construction is not the ball's: the ball's corners are the sphere of
+    /// equal rounds, the suitcase's torus, the swept turn's horn torus and mixed rounds'
+    /// passes ([`crate::CornerChoice::RollingBall`]); here the rounds of one radius meet
+    /// where none of those builds (an apex the table sets back, a chord among them).
+    /// `Unsupported`.
+    Shape,
+    /// A sharp edge of the rounds' convexity enters the corner (a turn about it, or rounds
+    /// meeting beside it, the concave saddle among them): the ball cannot round it and would
+    /// carry it on into the corner as a crease (row `PF5508`, Brett D65 12-18).
+    /// `Unsupported`.
+    SharpEdge,
+    /// The rounds' radii differ where no single ball meets them all (not the suitcase: an
+    /// equal pair beside a round at least twice their radius and square to both, or of the
+    /// other convexity): row `PF5508`, Brett D66 12-18; a variable ball is row `PF5525`.
+    /// `Unsupported`.
+    UnequalRadii,
+}
 
-pub use build::RollingBallWhy;
+impl RollingBallWhy {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(self) -> ErrorKind {
+        match self {
+            Self::Shape | Self::SharpEdge | Self::UnequalRadii => ErrorKind::Unsupported,
+        }
+    }
+
+    /// The stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Shape => "rolling_ball_shape",
+            Self::SharpEdge => "rolling_ball_sharp_edge",
+            Self::UnequalRadii => "rolling_ball_unequal_radii",
+        }
+    }
+}
+
+impl fmt::Display for RollingBallWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Shape => {
+                "no rolling ball builds this corner (it builds the sphere of equal rounds, the \
+                 suitcase, the swept turn and mixed rounds); choose the setback corner"
+            }
+            Self::SharpEdge => {
+                "a sharp edge enters the corner, which the ball would carry on as a crease; \
+                 choose the setback corner"
+            }
+            Self::UnequalRadii => {
+                "the rounds' radii differ and no single ball meets them all; choose the setback \
+                 corner"
+            }
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests;
