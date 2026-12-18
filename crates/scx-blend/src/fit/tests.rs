@@ -728,3 +728,212 @@ fn a_ball_reaching_a_face_not_shown_to_touch_names_no_size() {
     assert!(at.y.abs() < 1e-6 && (at.z - 1.0).abs() < 1e-6, "{at:?}");
     assert!(reaching(&b).is_none());
 }
+
+/// t2's C1 knot (review 1218zz69): `S(u, v) = (u, y(u), v)` over `[-1, 1] x [-2, 2]`, `y = u^2`
+/// on the bent side of u = 0 and 0 on the other, written with the double knot at 0 (degree two
+/// in u, knots `[-1, -1, -1, 0, 0, 1, 1, 1]`, controls `(-1, 1), (-0.5, 0), (0, 0), (0.5, 0),
+/// (1, 0)` mirrored by `bend`, extruded linearly in v), and the curve `(u, y(u), 4 (y(u) -
+/// 0.2) / 3)` on the same knots, the plane's spine below.
+fn knot_patch(bend: f64) -> (scx_surface::Surface, scx_curve::Curve) {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut xy: Vec<[f64; 2]> = [(-1.0, 1.0), (-0.5, 0.0), (0.0, 0.0), (0.5, 0.0), (1.0, 0.0)]
+        .iter()
+        .map(|&(x, y)| [bend * x, y])
+        .collect();
+    if bend < 0.0 {
+        xy.reverse();
+    }
+    let v = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+    let points = xy
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, -2.0], [x, y, 2.0]])
+        .collect();
+    let s = scx_surface::Surface::Nurbs(
+        NurbsSurface::new(knots(), v, Net::new(5, 2, points).unwrap(), None)
+            .unwrap()
+            .into(),
+    );
+    let spine = xy
+        .iter()
+        .map(|&[x, y]| [x, y, 4.0 * (y - 0.2) / 3.0])
+        .collect();
+    let c = scx_curve::Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(knots(), spine, None).unwrap(),
+    ));
+    (s, c)
+}
+
+/// t2's C1 knot (review 1218zz69), the verdict: at `(0, 0)` on the knot, `p = (0, 1, 0)` is
+/// square to the surface and the distance is least on the flat side (second derivative 1)
+/// but falls on the bent side (`1 - u^2 + u^4`, second derivative `1 - 2 = -1`): no foot,
+/// for the search, whichever side the bend is on. `p = (0, -1, 0)` there is the nearest on
+/// both sides (`1 + 3 u^2 + u^4` on the bent one): a foot.
+#[test]
+fn a_square_point_on_a_c1_knot_is_a_foot_only_where_nearest_on_both_sides() {
+    use super::{Verdict, verdict};
+    for bend in [1.0, -1.0] {
+        let (s, _) = knot_patch(bend);
+        let at = Point2::new(0.0, 0.0);
+        assert!((s.point(at) - Point3::ORIGIN).length() < 1e-12);
+        assert_eq!(
+            verdict(&s, Point3::new(0.0, 1.0, 0.0), at, at),
+            Verdict::Refused,
+            "{bend}"
+        );
+        assert_eq!(
+            verdict(&s, Point3::new(0.0, -1.0, 0.0), at, at),
+            Verdict::Foot,
+            "{bend}"
+        );
+    }
+}
+
+/// t2's C1 knot (review 1218zz69), the ball: surface 0 the plane through `q = (0, 0.2, 0)`
+/// with unit normal `(0, 0.8, -0.6)` (the ball in front), surface 1 [`knot_patch`] (the ball
+/// behind, toward +y), the ball touching the plane at `q`. Its centre is `(0, 0.2 + 0.8 rho,
+/// -0.6 rho)`, `y_c = 0.2 + 0.8 rho`. The patch's nearest point to it: `(0, 0)` while `y_c <=
+/// 1/2`, at distance `y_c`; past that on the bent half at `u^2 = y_c - 1/2`, squared distance
+/// `u^2 + (y_c - u^2)^2 = y_c - 1/4`, below `y_c^2` by `(y_c - 1/2)^2`. `y_c = rho` would need
+/// rho 1, past `y_c = 1/2`, so the ball touches first where `rho^2 = 0.8 rho - 0.05`: `rho =
+/// 0.4 + sqrt(0.11) = 0.7316624790` (the other root, 0.068, has `y_c < 1/2`). At search
+/// limits 0.9 and 1.5, with the bend on either side and either drop route (from the last foot,
+/// or the nearest), the ball is that one, shown to touch. Before the fix the drop from the
+/// last foot kept the knot's saddle with the bend on the side read from below: no ball at
+/// 0.9, an unresolved one at 0.99999999 at 1.5, above the true contact.
+#[test]
+fn a_ball_whose_centre_leaves_a_c1_knot_touches_where_nearest() {
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::blend::Side;
+    use scx_surface::{Plane, Surface};
+    let truth = 0.4 + 0.11_f64.sqrt();
+    assert!((truth - 0.731_662_479_0).abs() < 1e-10);
+    let q = Point3::new(0.0, 0.2, 0.0);
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(
+            q,
+            scx_num::vector3d::Vec3::new(0.0, 0.8, -0.6),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    // faces and zone of a body, unread but the zone
+    let w = wall();
+    let ids: Vec<_> = w.faces().map(|f| f.id()).take(2).collect();
+    let stop = Stop::new();
+    for bend in [1.0, -1.0] {
+        let (patch, spine) = knot_patch(bend);
+        for sheets in [true, false] {
+            for max in [0.9, 1.5] {
+                let ball = super::Ball {
+                    faces: [ids[0], ids[1]],
+                    surfaces: [&plane, &patch],
+                    sides: [Side::Front, Side::Back],
+                    spine: (&spine, Extent1d::new(-1.0, 1.0).unwrap(), false),
+                    zone: w.resolution().zone().mm(),
+                    owes: super::Owing::default(),
+                    sheets,
+                };
+                let touch = super::ball_through(
+                    Feet::Proved,
+                    &ball,
+                    0,
+                    q,
+                    max,
+                    [1.0, 1.0],
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+                let Some(Touch::Ball(through)) = touch else {
+                    panic!("{bend} {sheets} {max}: {touch:?}");
+                };
+                assert!(
+                    (through.rho - truth).abs() < 1e-9,
+                    "{bend} {sheets} {max}: {}",
+                    through.rho
+                );
+            }
+        }
+    }
+}
+
+/// t2's degenerate back (review 1218zz69): the round 3 on the wall's top back edge, its back
+/// written as `(30 u, 2, 10 - 10 v^2)` over `[0, 1]^2` (degree two in v, z controls 10, 10,
+/// 0), the ball behind it. From `q = (15, 0, 10)` on the top, q's foot on the back is `(0.5,
+/// 0)`, where `S_v = (0, 0, -20 v)` vanishes and the back has no normal. That is no evidence
+/// that no ball touches: the ball of radius 2, centre `(15, 0, 8)`, touches the back at `(15,
+/// 2, 8)` (v = sqrt(1/5), regular), as on the back written linearly `(30 u, 2, 10 - 10 v)`.
+/// The search finds it on both (the side of q is not read at a foot with no normal, only that
+/// q lies off the surface).
+#[test]
+fn a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    use scx_surface::blend::Side;
+    let b = wall();
+    let e = edge_at(&b, Point3::new(15.0, 2.0, 10.0));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (plain, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
+        .unwrap()
+        .unwrap();
+    let q = Point3::new(15.0, 0.0, 10.0);
+    let (k, j) = rails_at(&plain, q);
+    let back = |z: &[f64]| {
+        let n = z.len();
+        let v = if n == 3 {
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+        } else {
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
+        }
+        .unwrap();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 30.0]
+            .iter()
+            .flat_map(|&x| z.iter().map(move |&z| [x, 2.0, z]))
+            .collect();
+        Surface::Nurbs(
+            NurbsSurface::new(u, v, Net::new(2, n, points).unwrap(), None)
+                .unwrap()
+                .into(),
+        )
+    };
+    let bent = back(&[10.0, 10.0, 0.0]);
+    let straight = back(&[10.0, 0.0]);
+    assert!(
+        bent.normal(Point2::new(0.5, 0.0), [scx_nurbs::Approach::Above; 2])
+            .is_none()
+    );
+    for s in [&bent, &straight] {
+        let mut surfaces = plain.surfaces;
+        surfaces[j] = s;
+        let mut sides = plain.sides;
+        sides[j] = Side::Back;
+        let ball = super::Ball {
+            faces: plain.faces,
+            surfaces,
+            sides,
+            spine: plain.spine,
+            zone: plain.zone,
+            owes: super::Owing::default(),
+            sheets: true,
+        };
+        let touch = super::ball_through(
+            Feet::Proved,
+            &ball,
+            k,
+            q,
+            3.0,
+            [1.0, 1.0],
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let Some(Touch::Ball(through)) = touch else {
+            panic!("{touch:?}");
+        };
+        assert!((through.rho - 2.0).abs() < 1e-9, "{}", through.rho);
+    }
+}

@@ -110,17 +110,20 @@ impl Ball<'_> {
 /// A ball through a point found by [`ball_through`]: one whose last drop confirms it touches
 /// the other face's surface, or one the search ended on that it does not (its bisection
 /// closed on a jump of the touching function, or the foot at a domain end lies off the ball):
-/// unresolved, its radius a lower bound of the ball's on the sheet followed (the touching
-/// function is above 0 there up to it); or none found because a drop failed (row PF5557: no
-/// evidence that no ball touches).
+/// unresolved; or none found because a drop failed (row PF5557: no evidence that no ball
+/// touches). An unknown carries the earliest reliable bound below any touching ball's
+/// radius: the touching function read above 0 with every drop the nearest point, before the
+/// first drop that followed a sheet from its last foot (t2's review 1218zz69: a foot followed
+/// on its sheet is a local nearest only, and the radius an unresolved search ends on can lie
+/// above the touching ball's).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Touch {
     /// A touching ball.
     Ball(Through),
-    /// Not shown to touch.
-    Unresolved(Through),
-    /// A drop failed (no foot, or none with a normal) before a ball was found: the radius up
-    /// to which the touching function was read above 0, a lower bound of any ball's.
+    /// Not shown to touch, and the earliest reliable bound below any touching ball's radius.
+    Unresolved(Through, f64),
+    /// A drop failed (no foot, or none with a normal) before a ball was found: the earliest
+    /// reliable bound below any touching ball's radius.
     Lost(f64),
 }
 
@@ -130,7 +133,7 @@ impl Touch {
     pub(crate) const fn shown(self) -> Option<Through> {
         match self {
             Self::Ball(t) => Some(t),
-            Self::Unresolved(_) | Self::Lost(_) => None,
+            Self::Unresolved(..) | Self::Lost(_) => None,
         }
     }
 }
@@ -387,7 +390,12 @@ enum Verdict {
 /// a saddle or a farthest point (on `S = (u, u^2, v)`, `p = (0, 1, 0)` from `(0, 0)` its
 /// foot is `(0, 0)` at distance 1, the nearest `(sqrt(1/2), 0)` at `sqrt(3/4)`; the same
 /// with u from 0, at the domain's end; and `p = (0, 1, 1.5)` from `(0, 1)`, held at the end
-/// v = 1 but free along u), which is refused here, for the search.
+/// v = 1 but free along u), which is refused here, for the search. On an internal knot line
+/// each feasible direction is read on its own piece, in both parameters (row PF5557, t2's
+/// review 1218zz69): across a knot where only the tangent is continuous the distance can rise
+/// one way and fall the other (`S = (u, y(u), v)`, `y = u^2` below 0 and 0 above, `p = (0, 1,
+/// 0)` at `(0, 0)`: least to the right, `1 - u^2 + u^4` to the left), and a direction along
+/// which it falls refuses the foot and the moved candidate alike.
 fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
     use scx_num::domain::ParamDomain;
     use scx_num::math::EFF_ZERO;
@@ -405,46 +413,53 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
     if far(su, uv.x - guess.x) || far(sv, uv.y - guess.y) {
         return Verdict::Refused;
     }
-    let jet = surface.jet::<2>(uv, [Approach::Above, Approach::Above]);
-    let (Some(du), Some(dv)) = (jet.get(1, 0), jet.get(0, 1)) else {
-        return Verdict::Refused;
-    };
-    let (Some(eu), Some(ev)) = (du.normalized(), dv.normalized()) else {
-        return Verdict::Refused;
-    };
     let gap = p - on;
-    let (fu, fv) = (gap.dot(eu.as_vec()), gap.dot(ev.as_vec()));
     let tight = EFF_ZERO * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
-    // where a parameter is at a bounded end of the domain: below (-1) or above (+1)
-    let end = |s: Option<(f64, f64)>, x: f64| match s {
-        Some((a, _)) if x < a + EFF_ZERO => -1,
-        Some((_, b)) if x > b - EFF_ZERO => 1,
-        _ => 0,
+    // the feasible directions along each parameter, with the piece each is read on: inward
+    // only at a bounded end of the domain (where the gap pointing out of it holds the point to
+    // first order), both ways inside, each on its own side of a knot line (row PF5557, t2's
+    // C1 knot: the tangent can be continuous across it while the second derivative jumps)
+    let dirs = |s: Option<(f64, f64)>, x: f64| -> &'static [(f64, Approach)] {
+        match s {
+            Some((a, _)) if x < a + EFF_ZERO => &[(1.0, Approach::Above)],
+            Some((_, b)) if x > b - EFF_ZERO => &[(-1.0, Approach::Below)],
+            _ => &[(1.0, Approach::Above), (-1.0, Approach::Below)],
+        }
     };
-    let (end_u, end_v) = (end(su, uv.x), end(sv, uv.y));
-    // the parameters along which the distance's first derivative vanishes: there the second
-    // decides, at a bounded end too, where moving inward is feasible (row PF5557, t2's
-    // boundary saddles); a parameter at an end whose gap points out of the domain is held
-    // there to first order
-    let level = [fu.abs() <= tight, fv.abs() <= tight];
-    if fu.abs() + fv.abs() < tight {
-        return if least_along_free(&jet, gap, level) {
-            Verdict::Foot
-        } else {
-            Verdict::Refused
-        };
+    let (du, dv) = (dirs(su, uv.x), dirs(sv, uv.y));
+    let above = surface.jet::<2>(uv, [Approach::Above, Approach::Above]);
+    // one piece about `uv` unless the jet read from below differs: then each feasible
+    // quadrant on its own piece (perf: the four reads only at a knot line)
+    let one = surface.jet::<2>(uv, [Approach::Below, Approach::Below]) == above;
+    let mut square = true;
+    for &(sign_u, side_u) in du {
+        for &(sign_v, side_v) in dv {
+            let jet = if one {
+                above
+            } else {
+                surface.jet::<2>(uv, [side_u, side_v])
+            };
+            let (Some(ju), Some(jv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                return Verdict::Refused;
+            };
+            let (Some(eu), Some(ev)) = (ju.normalized(), jv.normalized()) else {
+                return Verdict::Refused;
+            };
+            let (fu, fv) = (gap.dot(eu.as_vec()), gap.dot(ev.as_vec()));
+            // the distance's first derivative along the direction is `-sign f`: it may not
+            // fall past the tight tolerance
+            let rises = |sign: f64, f: f64| sign * f <= tight;
+            // where it vanishes the second decides, at a bounded end too where moving inward
+            // is feasible (t2's boundary saddles)
+            let level = [fu.abs() <= tight, fv.abs() <= tight];
+            if !(rises(sign_u, fu) && rises(sign_v, fv) && least_along_free(&jet, gap, level)) {
+                return Verdict::Refused;
+            }
+            square &= fu.abs() + fv.abs() < tight;
+        }
     }
-    let side = |at: i32, f: f64| match at {
-        -1 => f <= EFF_ZERO,
-        1 => f >= -EFF_ZERO,
-        _ => f.abs() <= tight,
-    };
-    // a direction along which the distance decreases refuses a foot and a moved candidate
-    // alike
-    if !(side(end_u, fu) && side(end_v, fv) && least_along_free(&jet, gap, level)) {
-        return Verdict::Refused;
-    }
-    if uv == guess {
+    // square to the surface on every piece: a foot; held at an end, a foot only at its guess
+    if square || uv == guess {
         Verdict::Foot
     } else {
         Verdict::Moved
@@ -528,8 +543,9 @@ fn toward(surface: &Surface, side: Side, uv: Point2) -> Option<(Point3, Vec3)> {
 /// The pin's `ball_through_at` (`sm_BallThrough`): the least radius `rho` in `(0, max]` of
 /// the ball that touches face `k`'s surface at `q` and the other face's surface, its
 /// offsets `rho` times `ratio` (both 1 for a ball), with the chord between its two feet;
-/// `None` where none does (`q` not on the ball's side of the other surface, a drop that
-/// finds no foot), or where its centre lies square to the blended edge past one of its ends.
+/// `None` where none does (`q` not on the ball's side of the other surface), or where its
+/// centre lies square to the blended edge past one of its ends; [`Touch::Lost`] where a drop
+/// finds no foot or no normal there, at `q` too (row PF5557).
 /// Its feet are found as `feet` says ([`Feet`]); the centres' drops after the first as
 /// [`DropRoute::of`] the other surface chooses before the search (row PF5557: from the last foot,
 /// [`foot_from`], on a NURBS or procedural surface), what they owe gathered on `ball`. The
@@ -571,9 +587,8 @@ pub(crate) fn ball_through(
     let Some(at_q) = foot_by(feet, sj, q, None, budget, stop)? else {
         return Ok(Some(Touch::Lost(0.0)));
     };
-    let Some((f_q, n_q)) = toward(sj, side_j, at_q) else {
-        return Ok(None);
-    };
+    let f_q = sj.point(at_q);
+    let n_q = toward(sj, side_j, at_q).map(|(_, n_q)| n_q);
     let reach = max * (ratio_k.abs() + ratio_j.abs());
     if q.distance(f_q) > 2.0 * reach + ball.zone {
         return Ok(None);
@@ -581,8 +596,10 @@ pub(crate) fn ball_through(
     let Some(uv) = foot_by(feet, sk, q, None, budget, stop)? else {
         return Ok(Some(Touch::Lost(0.0)));
     };
+    // no normal at q's own foot: no direction for the centre, and no evidence that no ball
+    // touches (t2's review 1218zz69)
     let Some((_, n)) = toward(sk, side_k, uv) else {
-        return Ok(None);
+        return Ok(Some(Touch::Lost(0.0)));
     };
     // h(rho) = <c - f, n'> - rho: `None` where the centre drops on no point of the other
     // surface; with the foot, the next drop's start (at rho 0, q's own foot above)
@@ -590,8 +607,16 @@ pub(crate) fn ball_through(
     // meet again, as a sliced cylinder's flat face meets its side at both of its long edges)
     // is touched only by the empty ball, rho 0, never a blend's; the pin reads `h0 > 0`
     // exactly, so its rounding decides there (PF1922, docs/12
-    // `fit-empty-ball-where-faces-meet-again`); scx decides it within the body's zone
-    let off = (q - f_q).dot(n_q) > ball.zone;
+    // `fit-empty-ball-where-faces-meet-again`); scx decides it within the body's zone. Where
+    // the other surface has no normal at q's foot (its parameter lines meet there: t2's review
+    // 1218zz69, the back `(30 u, 2, 10 - 10 v^2)` at v = 0) the side is not read and only `q`
+    // off the surface is asked: a missing normal is no evidence that no ball touches, and a
+    // `q` past the surface reads `h` below 0 from the first step, its ball at a radius near 0
+    // lying about that depth off the surface, never shown to touch (`Touch::Unresolved`)
+    let off = match n_q {
+        Some(n_q) => (q - f_q).dot(n_q) > ball.zone,
+        None => q.distance(f_q) > ball.zone,
+    };
     if !off {
         return Ok(None);
     }
@@ -622,10 +647,10 @@ pub(crate) fn ball_through(
     };
     let found = search(&mut h, &mut owes, max, budget);
     ball.owes.add(owes);
-    let (rho, f) = match found? {
-        Searched::Root(rho, f) => (rho, f),
+    let (rho, f, sure) = match found? {
+        Searched::Root(rho, f, sure) => (rho, f, sure),
         Searched::Above => return Ok(None),
-        Searched::Lost(below) => return Ok(Some(Touch::Lost(below))),
+        Searched::Lost(sure) => return Ok(Some(Touch::Lost(sure))),
     };
     // the ball's centre square to the blended edge within it, not past an end
     let (curve, interval, closed) = ball.spine;
@@ -634,7 +659,7 @@ pub(crate) fn ball_through(
     let t = match curve.invert_within(centre, Some(&interval), budget, stop) {
         Ok(found) => found.foot().at,
         // not read square to the edge: no evidence that the ball is past an end
-        Err(e) => return curve_stop(e).map_or(Ok(Some(Touch::Lost(rho))), Err),
+        Err(e) => return curve_stop(e).map_or(Ok(Some(Touch::Lost(sure))), Err),
     };
     let ends = AT_END * (1.0 + (interval.max() - interval.min()));
     let inside = closed || (t > interval.min() + ends && t < interval.max() - ends);
@@ -652,24 +677,28 @@ pub(crate) fn ball_through(
     Ok(Some(if touches {
         Touch::Ball(through)
     } else {
-        Touch::Unresolved(through)
+        Touch::Unresolved(through, sure)
     }))
 }
 
 /// What [`search`] found.
 #[derive(Debug, Clone, Copy)]
 enum Searched {
-    /// The least root: the radius and the last foot there.
-    Root(f64, Point3),
+    /// The least root: the radius, the last foot there, and the earliest reliable bound
+    /// ([`Touch`]).
+    Root(f64, Point3, f64),
     /// `h` above 0 at every step up to the search's end.
     Above,
-    /// A drop found no foot (`h` names nothing): the radius up to which `h` was read above 0.
-    /// A failed drop is no exclusion (row PF5557).
+    /// A drop found no foot (`h` names nothing): the earliest reliable bound ([`Touch`]). A
+    /// failed drop is no exclusion (row PF5557).
     Lost(f64),
 }
 
 /// [`ball_through`]'s search of its touching function `h` (the pin's steps and bisection,
-/// `ball_touching`) for its least root in `(0, max]` ([`Searched`]).
+/// `ball_touching`) for its least root in `(0, max]` ([`Searched`]). `sure` is the radius up
+/// to which `h` was read above 0 before any drop followed a sheet (`owes.sheet`, fresh at the
+/// start): past that a read above 0 shows no more than that the ball misses the sheet
+/// followed.
 ///
 /// # Errors
 ///
@@ -681,33 +710,39 @@ fn search(
     max: f64,
     budget: &mut Budget,
 ) -> Result<Searched, InsertError> {
-    let mut lo = 0.0;
+    let (mut lo, mut sure) = (0.0, 0.0);
     for i in 1..=STEPS {
         #[allow(clippy::cast_precision_loss)] // i <= STEPS, exact
         let hi = max * i as f64 / STEPS as f64;
         let Some((h_hi, _)) = h(hi, owes, budget)? else {
-            return Ok(Searched::Lost(lo));
+            return Ok(Searched::Lost(sure));
         };
         if h_hi > 0.0 {
             lo = hi;
+            if !owes.sheet {
+                sure = lo;
+            }
             continue;
         }
         let (mut a, mut b) = (lo, hi);
         for _ in 0..BISECTIONS {
             let mid = 0.5 * (a + b);
             let Some((h_mid, _)) = h(mid, owes, budget)? else {
-                return Ok(Searched::Lost(a));
+                return Ok(Searched::Lost(sure));
             };
             if h_mid > 0.0 {
                 a = mid;
+                if !owes.sheet {
+                    sure = a;
+                }
             } else {
                 b = mid;
             }
         }
         let rho = 0.5 * (a + b);
         return Ok(match h(rho, owes, budget)? {
-            Some((_, f)) => Searched::Root(rho, f),
-            None => Searched::Lost(a),
+            Some((_, f)) => Searched::Root(rho, f, sure),
+            None => Searched::Lost(sure),
         });
     }
     Ok(Searched::Above)
@@ -939,24 +974,26 @@ pub(crate) fn largest_size_on_its_faces(
                 else {
                     return Ok(f64::INFINITY);
                 };
-                let (through, mut shown) = match touch {
-                    Touch::Ball(t) => (t, true),
-                    Touch::Unresolved(t) => (t, false),
-                    // no ball read: a radius bounds it below, a chord nothing
-                    Touch::Lost(below) => {
+                let through = match touch {
+                    Touch::Ball(t) => t,
+                    // not shown: withheld from the earliest reliable bound (t2's review
+                    // 1218zz69: the radius an unresolved search ends on can lie above the
+                    // touching ball's); a radius bounds it below, a chord nothing
+                    Touch::Unresolved(_, below) | Touch::Lost(below) => {
                         let below = if kind == FitKind::Chord { 0.0 } else { below };
                         unresolved = unresolved.min(below);
                         return Ok(f64::INFINITY);
                     }
                 };
+                let mut shown = true;
                 if let (Some(r), Some(supports)) = (rolled, &supports) {
                     // a bound only where the blend's own ball of that size touches q, none
                     // where it does not; unresolved where its section is not found (the pin
-                    // takes that as a bound)
+                    // takes that as a bound): the touching ball's size bounds it below
                     match rolls_through(ball, supports, rail, q, through, r, budget, stop)? {
                         Some(true) => {}
-                        Some(false) if shown => return Ok(f64::INFINITY),
-                        Some(false) | None => shown = false,
+                        Some(false) => return Ok(f64::INFINITY),
+                        None => shown = false,
                     }
                 }
                 let size = if kind == FitKind::Chord {
@@ -1096,7 +1133,7 @@ pub(crate) fn largest_reaching_face(
             Ok(
                 match ball_through(feet, ball, rail, at(s), max, [1.0, 1.0], budget, stop)? {
                     Some(Touch::Ball(t)) => -t.rho,
-                    Some(Touch::Unresolved(_) | Touch::Lost(_)) => {
+                    Some(Touch::Unresolved(..) | Touch::Lost(_)) => {
                         unknown = true;
                         f64::INFINITY
                     }
@@ -1191,7 +1228,7 @@ pub(crate) fn corner_leaves_face(
             let q = at(s);
             let mut shown = |t: Option<Touch>| match t {
                 Some(Touch::Ball(t)) => Some(t),
-                Some(Touch::Unresolved(_) | Touch::Lost(_)) => {
+                Some(Touch::Unresolved(..) | Touch::Lost(_)) => {
                     unknown = true;
                     None
                 }
