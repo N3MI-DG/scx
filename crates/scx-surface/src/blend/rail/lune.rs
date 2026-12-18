@@ -20,8 +20,14 @@
 //! the fold's line 2.69e-5 off the ball: 2.7 times the default resolution.
 
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 
-use super::{KnotLine, RailJoint};
+use super::{KnotLine, RailError, RailJoint, secant};
+use crate::blend::Spine;
+
+/// The most doublings [`ValleyLune::stations`] takes to bracket a piece's station from the
+/// spine's kink.
+const BRACKET_ROUNDS: usize = 60;
 
 /// The ball's sphere between two pieces' rounds at a valley's change-over (the module docs):
 /// the spherical triangle `other`, `feet[0]`, `feet[1]` on the sphere about `centre`.
@@ -92,6 +98,80 @@ impl ValleyLune {
         };
         let (x, y) = (across(self.feet[0])?, across(self.feet[1])?);
         Some(scx_num::fmath::atan2(x.cross(y).length(), x.dot(y)))
+    }
+
+    /// Each piece's own station (row PF5338 s4d2): the spine parameter where that piece's
+    /// family of sections passes through the ball's centre, the near piece's (the march's
+    /// side, `dir` its sign along the spine) then the far piece's; the change-over `t`
+    /// for both where the spine turns smoothly there.
+    ///
+    /// Where the spine itself kinks at the fold (an edge lying on the folded support kinks
+    /// where it crosses the knot line), the sections jump there: the near side's plane at
+    /// the kink `k` has passed the centre already, the far side's has not reached it. Each
+    /// piece's section through the centre is then on its own side of `k`, and between them
+    /// the ball is the lune's alone: on hell.sc's folded block, the near (fallen) piece's
+    /// at 19.981, square to its own segment, the far piece's at 20.019, at `x = 19.98`.
+    /// Read past `k`, either piece's centres leave the ball and come back, and its round
+    /// folds over itself. A kink is one of the spine's breaks within `window`; at one that
+    /// does not fan over the centre so (a smooth or turning spine), both stations are `t`.
+    ///
+    /// `None` where more than one kink fans over the centre, or a piece's station is not
+    /// bracketed on its own side of the kink, or the secant's rounds run out.
+    #[must_use]
+    pub fn stations(&self, spine: &Spine, t: f64, dir: f64, window: [f64; 2]) -> Option<[f64; 2]> {
+        let [near_side, far_side] = if dir > 0.0 {
+            [Approach::Below, Approach::Above]
+        } else {
+            [Approach::Above, Approach::Below]
+        };
+        // how far the centre stands ahead (along the march) of the section's plane at `s`
+        let ahead = |s: f64, side: Approach| -> Option<f64> {
+            let d = spine.tangent_dir(s, side)?.as_vec();
+            let p = spine.jet::<0>(s, side).point;
+            let a = dir * (self.centre - p).dot(d);
+            a.is_finite().then_some(a)
+        };
+        let mut fans = Vec::new();
+        for k in spine.breaks(window[0], window[1]) {
+            if ahead(k, near_side)? < 0.0 && ahead(k, far_side)? > 0.0 {
+                fans.push(k);
+            }
+        }
+        let k = match fans[..] {
+            [] => return Some([t, t]),
+            [k] => k,
+            _ => return None,
+        };
+        // the piece's station on its side of `k`, `toward` the way from `k` into it
+        let station = |side: Approach, toward: f64| -> Option<f64> {
+            let at_k = ahead(k, side)?;
+            let speed = spine.jet::<1>(k, side).d.first()?.length();
+            let mut step = 2.0 * at_k.abs() / speed;
+            if !(step > 0.0 && step.is_finite()) {
+                return None;
+            }
+            let lead = |s: f64| -> Result<((), f64), RailError> {
+                // the secant's bracket is negative at `k`: the near piece's plane has passed
+                // the centre there and leads it further in, the far piece's has not
+                let g = ahead(s, side).ok_or(RailError::KnotLine { t: [k, k] })?;
+                Ok(((), if toward * dir < 0.0 { g } else { -g }))
+            };
+            for _ in 0..BRACKET_ROUNDS {
+                let s = k + toward * step;
+                if !spine.within(s) || !spine.breaks(k.min(s), k.max(s)).is_empty() {
+                    return None;
+                }
+                let ((), gs) = lead(s).ok()?;
+                if gs > 0.0 {
+                    let ((), gk) = lead(k).ok()?;
+                    let reach = 1.0e-12 * (1.0 + k.abs());
+                    return secant(&lead, [k, s], [gk, gs], reach).map(|(x, ())| x);
+                }
+                step *= 2.0;
+            }
+            None
+        };
+        Some([station(near_side, -dir)?, station(far_side, dir)?])
     }
 
     /// The unit normal of the plane through the centre and the two feet, which holds the

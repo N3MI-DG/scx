@@ -263,8 +263,13 @@ pub struct Run {
 /// the station, and the far piece's, which starts there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Valley {
-    /// The station's spine parameter.
+    /// The change-over's spine parameter: where the two pieces' balls are one.
     pub(crate) t: f64,
+    /// Each piece's own station, up the spine: where the piece below ends and where the
+    /// piece above starts, each where its own sections pass through the ball's centre
+    /// ([`ValleyLune::stations`]). Both `t` where the spine is smooth there; apart where it
+    /// kinks at the fold.
+    pub(crate) pieces: [f64; 2],
     /// The ball's lune there.
     pub(crate) lune: ValleyLune,
 }
@@ -10169,7 +10174,28 @@ impl<'a> Tracer<'a> {
         }
         leg.joints.push(joint.net);
         if let Some(lune) = valley {
-            let at = Valley { t: joint.t, lune };
+            // row PF5338 s4d2: each piece's own station, a kink looked for over the step and
+            // the last span, widened by their length each way (a march's knot may be at it)
+            let ts = [cur.t(), t1, joint.t]
+                .into_iter()
+                .chain(back.map(RailKnot::t));
+            let (lo, hi) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| {
+                (l.min(x), h.max(x))
+            });
+            let window = [lo - (hi - lo), hi + (hi - lo)];
+            let [near, far] = lune
+                .stations(self.blend.spine(), joint.t, dir, window)
+                .ok_or_else(|| {
+                    rail(RailError::KnotLine {
+                        t: [joint.t, joint.t],
+                    })
+                })?;
+            let pieces = if dir > 0.0 { [near, far] } else { [far, near] };
+            let at = Valley {
+                t: joint.t,
+                pieces,
+                lune,
+            };
             leg.valleys.push((leg.joints.len() - 1, at));
         }
         leg.reached = joint.t;
