@@ -1504,11 +1504,11 @@ fn fuselage_rail(points: &[[f64; 2]], xz: bool) -> NurbsCurve<3> {
     .unwrap()
 }
 
-#[test]
-fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
+/// SolidCraft's #25084 fuselage's four rails: top, bottom and the two sides.
+fn fuselage_rails() -> [NurbsCurve<3>; 4] {
     let side = 1575f64.sqrt();
     let stern = 75f64.sqrt();
-    let rails = [
+    [
         fuselage_rail(
             &[
                 [30.0, 20.0],
@@ -1549,7 +1549,12 @@ fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
             ],
             false,
         ),
-    ];
+    ]
+}
+
+#[test]
+fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
+    let rails = fuselage_rails();
     // SolidCraft's rail tolerance: 1e-4 of the diagonal of the sections' control points.
     let tol = 1e-4 * (350.0f64 * 350.0 + 80.0 * 80.0 + 80.0 * 80.0).sqrt();
     for splines in [false, true] {
@@ -1578,5 +1583,146 @@ fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
         .unwrap();
         assert!(report.is_clean(), "splines {splines}: {report:?}");
         assert_eq!(report.class, scx_check::Class::Solid);
+    }
+}
+
+/// The least and greatest `x`, `y` and `z` of the walls' control points and the other faces'
+/// corners.
+fn extent(b: &Brep) -> [[f64; 2]; 3] {
+    let mut out = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    let mut take = |p: [f64; 3]| {
+        for (o, x) in out.iter_mut().zip(p) {
+            *o = [o[0].min(x), o[1].max(x)];
+        }
+    };
+    for f in b.faces() {
+        match f.surface() {
+            Surface::Nurbs(s) => s.points().points().iter().for_each(|&p| take(p)),
+            _ => f.uses().for_each(|u| take(u.start().point().to_array())),
+        }
+    }
+    out
+}
+
+/// `a` and `b` are one solid: each valid and Full clean, with the same faces, volume and
+/// extent (to `size * 1e-9`).
+fn same_solid(a: &Brep, b: &Brep, size: f64, what: &str) {
+    let d = fine();
+    for body in [a, b] {
+        assert_valid(body);
+        let report =
+            scx_check::check(body, &mut PlainCx::new().cx(&d), scx_check::Scope::Import).unwrap();
+        assert!(report.is_clean(), "{what}: {report:?}");
+        assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+    }
+    assert_eq!(a.faces().count(), b.faces().count(), "{what}");
+    let (va, vb) = (volume(a), volume(b));
+    assert!((va - vb).abs() <= 1e-9 * va.abs(), "{what}: {va} vs {vb}");
+    for (x, y) in extent(a).iter().flatten().zip(extent(b).iter().flatten()) {
+        assert!(
+            (x - y).abs() <= 1e-9 * size,
+            "{what}: {:?} vs {:?}",
+            extent(a),
+            extent(b)
+        );
+    }
+}
+
+/// The square of half-side `h`, its seam `k` corners on counter-clockwise from the lowest.
+fn square_from(h: f64, k: usize) -> Vec<Segment> {
+    let mut s = square(h);
+    s.rotate_left(k % 4);
+    s
+}
+
+// PF5446 (the reviewer's objection to PF5416's greedy turns): two rails on a square loft, A
+// from (-1, -1, 0) to (1, 0, 10) and B straight up the corner (1, -1). A's shorter way round
+// passes B's corner; one order of the rails sent A the long way, the other sent B a whole
+// turn round (a different six-face solid, its middle reaching y = -1.4). All the rails' turns
+// are now chosen together: A goes the long way, B stays, in either order; the same with A
+// leaving (-0.2, -1), and with the far section's seam at each of its corners.
+#[test]
+fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
+    let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
+    for start in [-1.0, -0.2] {
+        let a = bezier(vec![[start, -1.0, 0.0], [1.0, 0.0, 10.0]]);
+        for k in 0..4 {
+            let sections = [
+                Section::new(level(0.0), square(1.0)),
+                Section::new(level(10.0), square_from(1.0, k)),
+            ];
+            let what = format!("A from x {start}, far seam {k}");
+            let ab = railed(&sections, &[a.clone(), b.clone()], 1e-3);
+            let ba = railed(&sections, &[b.clone(), a.clone()], 1e-3);
+            let (ab, ba) = match (ab, ba) {
+                (Ok(ab), Ok(ba)) => (ab, ba),
+                // A seam moved round twists the plain loft; refused, then alike.
+                (Err(x), Err(y)) if k > 0 => {
+                    assert_eq!(x.name(), y.name(), "{what}");
+                    continue;
+                }
+                (x, y) => panic!("{what}: {:?} vs {:?}", x.err(), y.err()),
+            };
+            same_solid(&ab.body, &ba.body, 10.0, &what);
+            if k > 0 {
+                continue;
+            }
+            // No turn round the loft: the solid stays within the sections' square.
+            let [x, y, _] = extent(&ab.body);
+            assert!(x[0] >= -1.0 - 1e-9 && x[1] <= 1.0 + 1e-9, "{what}: {x:?}");
+            assert!(y[0] >= -1.0 - 1e-9 && y[1] <= 1.0 + 1e-9, "{what}: {y:?}");
+        }
+    }
+}
+
+// PF5446: rails that swap places between the sections (the front wall's diagonals, crossing
+// on it) come round the far section in another order: each goes the shorter way, as the pin,
+// and the box they guide (volume 16000) is built whatever order the four rails are given in.
+#[test]
+fn rails_swapping_places_build_the_box_in_every_order() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let up = |x: f64, y: f64| bezier(vec![[10.0 * x, 10.0 * y, 0.0], [10.0 * x, 10.0 * y, 40.0]]);
+    let swap = |x: f64| bezier(vec![[10.0 * x, -10.0, 0.0], [-10.0 * x, -10.0, 40.0]]);
+    let rails = [swap(-1.0), swap(1.0), up(1.0, 1.0), up(-1.0, 1.0)];
+    for order in orders(4) {
+        let given: Vec<NurbsCurve<3>> = order.iter().map(|&r| rails[r].clone()).collect();
+        let m = railed(&sections, &given, 1e-3).unwrap_or_else(|e| panic!("{order:?}: {e}"));
+        assert_valid(&m.body);
+        let v = volume_of(&m.body);
+        assert!((v - 16000.0).abs() <= 1e-6 * 16000.0, "{order:?}: {v}");
+    }
+}
+
+/// Every order of `0..n`.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for o in orders(n - 1) {
+        for at in 0..=o.len() {
+            let mut p = o.clone();
+            p.insert(at, n - 1);
+            out.push(p);
+        }
+    }
+    out
+}
+
+// PF5446: SolidCraft's #25084 fuselage (PF5416) is one solid whatever order its four rails are
+// given in.
+#[test]
+fn a_fuselage_along_four_rails_is_one_solid_in_every_order_of_them() {
+    let rails = fuselage_rails();
+    let tol = 1e-4 * (350.0f64 * 350.0 + 80.0 * 80.0 + 80.0 * 80.0).sqrt();
+    let sections = fuselage_sections(true);
+    let given = railed(&sections, &rails, tol).unwrap();
+    for order in orders(4).into_iter().skip(1) {
+        let r: Vec<NurbsCurve<3>> = order.iter().map(|&k| rails[k].clone()).collect();
+        let m = railed(&sections, &r, tol).unwrap_or_else(|e| panic!("{order:?}: {e}"));
+        same_solid(&given.body, &m.body, 400.0, &format!("{order:?}"));
     }
 }
