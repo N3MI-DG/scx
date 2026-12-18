@@ -82,7 +82,7 @@ mod through;
 pub use across::crossings;
 pub use lift::LiftGone;
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
-pub use through::{seam_through_clear, turn_seam_through, turn_seam_through_fitting};
+pub use through::{turn_seam_through, turn_seam_through_fitting};
 
 /// How many times a piece of a curve is halved before its hull is taken as the whole turn.
 pub const SPLIT_DEPTH: u32 = 12;

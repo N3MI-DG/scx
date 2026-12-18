@@ -9,9 +9,9 @@
 //!
 //! **A scoop** (`h` 25, the cutter's axis above the post): the curve's angle about the post's
 //! axis grows monotonically from the lowest point to the top, where it ends at
-//! `+-acos(1 - sqrt(75) / 10)` (82.3 degrees). The ruling there runs from the bottom rim to
-//! the curve's end and meets nothing else, so the seam is turned through that end, an
-//! existing vertex.
+//! `+-acos(1 - sqrt(75) / 10)` (82.3 degrees). The seam goes on a ruling in the middle of the
+//! curve's free angles (180 degrees from +x), not through the curve's end: that end is the
+//! End of any round along the curve, which a seam there would crowd.
 //!
 //! **The user's cut** (`h` 15, the cutter's axis inside the post): the curve's angle peaks at
 //! 90 degrees at `z = 15` and comes back to 82.3 degrees at the top, so the ruling through

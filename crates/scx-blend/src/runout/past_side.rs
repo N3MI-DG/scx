@@ -187,7 +187,11 @@ struct Sides<'a> {
 
 /// [`fit`]'s search past side edge `ek` of `F` at vertex `v` (the pin's
 /// `radius_reaching_side_edge_end`), the round's radius read only once the far end is known
-/// (`None`: unread).
+/// (`None`: unread). The side edge is `ek` continued across seams' vertices
+/// ([`crate::chain::side_chain`], as [`overflow`] reads it): a seam is the surface's
+/// parameterisation, so its vertex on the side edge is no far end (row `PF5460`: a shaft's
+/// flat whose bottom rim the wall's seam splits behind it names the fit of the rim whole,
+/// wherever the seam is; the pin there names 0, the seam's vertex read as the far end).
 #[allow(clippy::too_many_arguments)]
 fn reaching(
     body: &Brep,
@@ -208,10 +212,31 @@ fn reaching(
     if far == v {
         return Ok(None);
     }
-    let Some(far_v) = body.vertex(far) else {
+    // each piece's curve with its parameters from its end nearer `v` to its far end
+    let steps = crate::chain::side_chain(body, ek.id(), v).unwrap_or_default();
+    let mut pieces = Vec::with_capacity(steps.len() + 1);
+    let mut from = v;
+    for x in core::iter::once(ek.id()).chain(steps.iter().map(|s| s.next)) {
+        let Some(edge) = body.edge(x) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let (near, to) = if edge.start().id() == from {
+            ([interval.min(), interval.max()], edge.end().id())
+        } else {
+            ([interval.max(), interval.min()], edge.start().id())
+        };
+        pieces.push((curve, near));
+        from = to;
+    }
+    // the chain's far end
+    let far = from;
+    if far == v {
         return Ok(None);
-    };
-    let EdgeShape::Curve { curve, interval } = ek.shape() else {
+    }
+    let Some(far_v) = body.vertex(far) else {
         return Ok(None);
     };
     let Some(radius) = radius() else {
@@ -243,13 +268,38 @@ fn reaching(
         b
     };
     if ball.on_g {
-        let over = |t: f64, budget: &mut Budget| -> Result<Option<f64>, Missed> {
+        let ball_at = |p: Point3, budget: &mut Budget| -> Result<Option<f64>, Missed> {
             Ok(pair
-                .ball(curve.point(t), budget, stop)?
+                .ball(p, budget, stop)?
                 .and_then(|b| (b.on_g || b.within).then_some(b.rho)))
         };
-        return most_over(over, [interval.min(), interval.max()], budget)
-            .map(|most| most.map(|m| (m - FIT_MARGIN * margin_tol).max(0.0)));
+        let most = if let [(curve, [s, t])] = pieces.as_slice() {
+            most_over(
+                |t, budget| ball_at(curve.point(t), budget),
+                [s.min(*t), s.max(*t)],
+                budget,
+            )?
+        } else {
+            // the pieces as one span: `u` in `[k, k + 1]` reads piece `k` from its end nearer
+            // `v`, the pieces' shared ends meeting at the integers
+            let Ok(n) = u32::try_from(pieces.len()) else {
+                return Ok(None);
+            };
+            let point = |u: f64| {
+                let k = (0..n).rfind(|&i| f64::from(i) <= u).unwrap_or(0);
+                let w = u - f64::from(k);
+                usize::try_from(k)
+                    .ok()
+                    .and_then(|k| pieces.get(k))
+                    .map(|(curve, [s, t])| curve.point(s + w * (t - s)))
+            };
+            most_over(
+                |u, budget| point(u).map_or(Ok(None), |p| ball_at(p, budget)),
+                [0.0, f64::from(n)],
+                budget,
+            )?
+        };
+        return Ok(most.map(|m| (m - FIT_MARGIN * margin_tol).max(0.0)));
     }
     Ok(ball.within.then_some(ball.rho))
 }

@@ -25,20 +25,21 @@
 //! wafer, film, bridge or reach repair), and no piece is a run along a boundary
 //! ([`Imprint::runs`]) or a bridged span.
 //!
-//! **The route, chosen up front from the geometry.** The seam is turned through an existing
-//! vertex where one is proved clear: the far end of either piece (the nearer in angle about
-//! the axis first, the lower id on a tie) whose ruling the turn proves crosses no other edge
-//! ([`seam_through_clear`]: every edge's hull of angles clear of the ruling, an edge ending
-//! there strictly monotone in angle next to it). Otherwise, the seam is put on a ruling in the
+//! **The route, chosen up front from the geometry.** The seam is put on a ruling in the
 //! middle third of the widest certified free gap of the face's features
 //! ([`seam_room_in_draft`]): its end leaves `v` along the ruling for the face's other rim, a
-//! plain circular arc, which is split there (the seam's new end vertex). Where neither holds,
-//! the face keeps its valid split.
+//! plain circular arc, which is split there (the seam's new end vertex). Where there is no
+//! such gap, the face keeps its valid split. The seam is never turned through the section's
+//! far ends, though they are existing vertices: each is where the section meets the cap, so
+//! each is the End of any round or chamfer along the section, and a seam there crowds that
+//! End (a fourth edge at it) and runs into the blend's band. The pin itself refuses the round
+//! there (`TrimLeaks`, row `PF5460`'s probe of the pin's open shaft with its seam through the
+//! flat's foot), where it builds it with the seam on a free ruling.
 //!
 //! **Atomic.** The turn and the join are one edit: it stands only where it did what the class
 //! asks (the section's pieces joined into one between its far ends, `v` and the vertices
-//! past it gone, the face's one seam running from its rim
-//! to the vertex chosen, a ruling's arc split into two circular arcs), else the draft is put
+//! past it gone, the face's one seam running from its rim to the arc's new vertex, the arc
+//! split into two circular arcs), else the draft is put
 //! back as it was. A budget or stop refusal is the Boolean's. The edit runs after every stage
 //! that reads the draft's edge ids (films, bridges, reaches, sampled records), just before the
 //! draft is finished, so no reference goes stale; the finish records the join and the split
@@ -47,10 +48,7 @@
 use scx_brep::op::{Raise, Warning};
 use std::collections::BTreeMap;
 
-use scx_brep::seam::{
-    SeamError, SeamRoom, Turned, lift_seam_fitting, seam_room_in_draft, seam_through_clear,
-    turn_seam_through_fitting,
-};
+use scx_brep::seam::{SeamError, SeamRoom, Turned, lift_seam_fitting, seam_room_in_draft};
 use scx_brep::{Document, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -75,17 +73,8 @@ struct Plan {
     inner: Vec<VertexId>,
     /// The section's pieces between its far ends.
     pieces: Vec<EdgeId>,
-    /// The section's far ends, the nearer in angle about the axis first.
+    /// The section's far ends.
     far: [VertexId; 2],
-}
-
-/// Where the seam goes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Route {
-    /// Through this existing vertex.
-    Through(VertexId),
-    /// Onto a ruling in a free gap.
-    Ruling(SeamRoom),
 }
 
 /// Turns, in `m`'s draft, each cylinder face's seam that ends on a smooth section (module
@@ -122,16 +111,11 @@ pub(super) fn turn_off_curves(
         let Some(p) = plan(m, f, &named) else {
             continue;
         };
-        let Some(route) = route(m, &p, doc) else {
+        let Some(room) = route(m, &p, doc) else {
             continue;
         };
         let backup = m.draft.clone();
-        let done = match route {
-            Route::Through(to) => {
-                turn_seam_through_fitting(&mut m.draft, f, to, false, &doc, budget, stop)
-            }
-            Route::Ruling(room) => lift_seam_fitting(&mut m.draft, f, &room, &doc, budget, stop),
-        };
+        let done = lift_seam_fitting(&mut m.draft, f, &room, &doc, budget, stop);
         // The section's pieces, traced curves, joined at `v` and the vertices past it into
         // one: the pin's `DeleteTopologicalVertex` for curves that are not coincident
         // ([`scx_brep::Draft::join_curves_at_kept`]). A refused join puts the draft back.
@@ -143,7 +127,7 @@ pub(super) fn turn_off_curves(
                     .is_ok()
             });
         match done {
-            Ok(t) if joined && holds(m, &p, route, &t) => turned.push(f),
+            Ok(t) if joined && holds(m, &p, &t) => turned.push(f),
             // Atomic (module docs): the edit did not do what the class asks.
             Ok(_) => m.draft = backup,
             Err(e) => {
@@ -341,19 +325,6 @@ fn plan(m: &Imprint, f: FaceId, named: &[Entity]) -> Option<Plan> {
     {
         return None;
     }
-    // The far ends, the nearer the seam's line in angle about the axis first.
-    let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
-    let angle = |w: VertexId| -> Option<f64> {
-        let u = d.vertex(w)?.point() - origin;
-        Some(fmath::atan2(u.dot(y), u.dot(x)).abs())
-    };
-    let [wp, wq] = far;
-    let (ap, aq) = (angle(wp)?, angle(wq)?);
-    let far = if ap < aq || (ap == aq && wp < wq) {
-        [wp, wq]
-    } else {
-        [wq, wp]
-    };
     Some(Plan {
         face: f,
         rim: rim_v,
@@ -364,22 +335,15 @@ fn plan(m: &Imprint, f: FaceId, named: &[Entity]) -> Option<Plan> {
 }
 
 /// The route for `p`, chosen from the geometry before anything is written (module docs).
-fn route(m: &Imprint, p: &Plan, doc: Document) -> Option<Route> {
-    if let Some(&to) = p
-        .far
-        .iter()
-        .find(|&&w| seam_through_clear(&m.draft, p.face, w, &doc).is_ok())
-    {
-        return Some(Route::Through(to));
-    }
+fn route(m: &Imprint, p: &Plan, doc: Document) -> Option<SeamRoom> {
     match seam_room_in_draft(&m.draft, p.face, &doc) {
-        Ok(room @ SeamRoom::Turn { .. }) => Some(Route::Ruling(room)),
+        Ok(room @ SeamRoom::Turn { .. }) => Some(room),
         _ => None,
     }
 }
 
 /// Whether turn `t` did what the class asks (module docs).
-fn holds(m: &Imprint, p: &Plan, route: Route, t: &Turned) -> bool {
+fn holds(m: &Imprint, p: &Plan, t: &Turned) -> bool {
     let d = &m.draft;
     // One piece left, running between the two far ends; the joined vertices gone.
     let live: Vec<EdgeId> = p
@@ -444,18 +408,13 @@ fn holds(m: &Imprint, p: &Plan, route: Route, t: &Turned) -> bool {
     if !ends.contains(&p.rim) || !rim(p.rim) {
         return false;
     }
-    match route {
-        Route::Through(to) => ends.contains(&to),
-        Route::Ruling(_) => {
-            let Some([arc, piece]) = t.split_arc() else {
-                return false;
-            };
-            let landed = d.edge(arc).map(scx_brep::Edge::ends).and_then(|[s, e]| {
-                d.edge(piece)
-                    .map(scx_brep::Edge::ends)
-                    .and_then(|ys| [s, e].into_iter().find(|w| ys.contains(w)))
-            });
-            circle(arc) && circle(piece) && landed.is_some_and(|w| ends.contains(&w))
-        }
-    }
+    let Some([arc, piece]) = t.split_arc() else {
+        return false;
+    };
+    let landed = d.edge(arc).map(scx_brep::Edge::ends).and_then(|[s, e]| {
+        d.edge(piece)
+            .map(scx_brep::Edge::ends)
+            .and_then(|ys| [s, e].into_iter().find(|w| ys.contains(w)))
+    });
+    circle(arc) && circle(piece) && landed.is_some_and(|w| ends.contains(&w))
 }

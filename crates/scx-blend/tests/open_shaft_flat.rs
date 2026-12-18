@@ -2,10 +2,16 @@
 //! The pin's `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits` (SolidCraft #21938,
 //! pin #2864): a shaft of radius 5 with a flat cut by the plane x = 3 + z tan 8 degrees. The
 //! flat's side edge, where the plane meets the cylinder, runs up from the bottom cap and back
-//! down to it; the cylinder's seam at x = 5 splits it in two at its top. One piece is asked,
-//! and the round (or chamfer) runs on across the seam's vertex into the other piece, as the
-//! pin's session runs it on (`runs_on_across_seams`): a seam is the surface's
-//! parameterisation, not a feature, so no round ends at one.
+//! down to it. In the pin's body the cylinder's seam at x = 5 splits it in two at its top; the
+//! pin's session runs a round of one piece on across the seam's vertex into the other
+//! (`runs_on_across_seams`): a seam is the surface's parameterisation, not a feature.
+//!
+//! scx's Boolean takes that seam off the smooth side edge (row `PF5460`, docs/12
+//! `seam-splits-a-smooth-cut-curve`): onto the ruling at 180 degrees, the bottom rim's arc
+//! split there, so the side edge is one edge. The body is the pin's with its cylinder turned
+//! 180 degrees before the cut. The rounds and fits below are the same wherever the shaft's
+//! seam was made (0, 90 or 180 degrees): the fit's search past the End's side edge (the
+//! bottom rim) follows it across the seam's vertex (row `PF5460`).
 //!
 //! The pin builds a round of 3, the named fit 3.9704 and the chamfer fit 0.9774, all valid,
 //! with 6 faces, 11 edges and 7 vertices; the volumes below are the pin's (pin 303f928276).
@@ -13,20 +19,15 @@
 //! its wedge at each piece's middle, where the faces' normals part by 27.7 degrees, which only
 //! the seam's vertex at the peak puts there. With the cylinder's seam turned off the edge
 //! (90 or 180 degrees about z, the same solid) the edge is one piece read at its middle, and
-//! the pin (22d4cd3e4c) then refuses every chamfer from 0.28 up (fits 0.209 at 90; 0.278 or 0
-//! at 180), as scx does. scx reads the split edge as one run at its middle, the peak, where
-//! the normals part by 8 degrees, so its chamfer is the seam-free one: the fit is the round's
-//! times tan 4 degrees, 0.27764, and that chamfer builds the same body with the seam at the
-//! peak or turned off it.
+//! the pin (3c52d2d4a3) then names 0.209 at 90 and 0.278 or 0 at 180, and refuses the round
+//! of 3.9 at both (fit 3.980). scx reads the edge at its middle, the peak, where the normals
+//! part by 8 degrees, so its chamfer is the seam-free one: the fit is the round's times tan 4
+//! degrees, 0.27764, wherever the seam was made.
 //! scx builds them with 5 faces, 9 edges and 6 vertices (row `PF2703`, beyond the pin, docs/12
-//! `seam-split-blend-face`): the pin splits the blend at the seam's vertex into two faces,
-//! where its surface runs on smoothly across it, and scx makes it one.
-//! scx runs the asked edge on across the seam before it plans, as the pin does (PF1515), so
-//! the round of 3 and both fits build from the one piece as from both. Larger sizes are
-//! refused by both. The pin names its fit (`TooLarge`) there; scx names the End's fit for
-//! the chamfer of 2 (at the run's wedge, below) and the round of 5.05 (rows `PF1682`,
-//! `PF1691`); the round of 4 and the chamfer of 1 it refuses by another name (coord
-//! test-gaps line).
+//! `seam-split-blend-face`): one blend face. Larger sizes are refused by both. The pin names
+//! its fit (`TooLarge`) there; scx names the End's fit for the chamfer of 2 (at the run's
+//! wedge, below) and the round of 5.05 (rows `PF1682`, `PF1691`); the round of 4 and the
+//! chamfer of 1 it refuses by another name (coord test-gaps line).
 
 #![allow(
     clippy::unwrap_used,
@@ -76,9 +77,11 @@ fn within<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// short of the leg's limit (SD46 slice 2); with the first stop alone the fits spent about
 /// 48,000 and 60,000 units, and marched to the 65,536-span cap at both ends about 550,000. The
 /// blend traced on as one face across the seam's vertex (row PF2703) costs more than its two
-/// pieces (SD310): the round fit builds in 51,768 units (47,374 as two faces) and the chamfer
-/// fit in 35,170 (30,289), each within 500; the budget is the round's cost and about 5%.
-const FIT_BUDGET: u64 = 54_500;
+/// pieces (SD310): the round fit built in 51,768 units (47,374 as two faces) and the chamfer
+/// fit in 35,170 (30,289), each within 500. On the side edge whole, the seam at 180 degrees
+/// (row `PF5460`), the round fit builds in 56,500 to 57,000 units; the budget is that and
+/// about 5%.
+const FIT_BUDGET: u64 = 59_500;
 fn vol(b: &Brep) -> f64 {
     volume(
         b,
@@ -102,6 +105,11 @@ fn counts(b: &Brep) -> [usize; 3] {
 /// The pin's shaft: a cylinder of radius 5, 30 long up z, its seam at x = 5, less the box
 /// [3, 20] x [-20, 40] x [-20, 80] turned 8 degrees about the y axis through (3, 0, 0).
 fn shaft() -> Brep {
+    shaft_seam(0.0)
+}
+
+/// [`shaft`] with the cylinder's seam made `deg` degrees about z from +x (the same solid).
+fn shaft_seam(deg: f64) -> Brep {
     let doc = Document::default();
     let region = Region::new(
         vec![Segment::circle(q(0.0, 0.0), 5.0, Sense::Forward)],
@@ -109,7 +117,14 @@ fn shaft() -> Brep {
         doc.resolution(),
     )
     .unwrap();
-    let c = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(30.0)), &doc)
+    let t = deg.to_radians();
+    let seam = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(t), fmath::sin(t), 0.0),
+    )
+    .unwrap();
+    let c = made::extrude(&region, &seam, Span::new(mm(0.0), mm(30.0)), &doc)
         .unwrap()
         .body;
     // the box's (x, z) section, turned about (3, 0)
@@ -141,15 +156,21 @@ fn shaft() -> Brep {
         .body
 }
 
-/// The pin's pick: the piece of the flat's side edge through (5 cos 30, 2.5, (5 cos 30 - 3) /
-/// tan 8), from the bottom cap at (3, 4, 0) up to the seam's vertex: the curved edge ending
-/// there.
-fn side_piece(b: &Brep) -> EdgeId {
-    piece_from(b, Point3::new(3.0, 4.0, 0.0))
+/// The pin's pick: the flat's side edge through (5 cos 30, 2.5, (5 cos 30 - 3) / tan 8), the
+/// curved edge from the bottom cap at (3, 4, 0). It is one edge, up over the peak and back to
+/// (3, -4, 0), wherever the shaft's seam was made (row `PF5460`).
+fn side_edge(b: &Brep) -> EdgeId {
+    let e = edge_from(b, Point3::new(3.0, 4.0, 0.0));
+    assert_eq!(
+        edge_from(b, Point3::new(3.0, -4.0, 0.0)),
+        e,
+        "one side edge"
+    );
+    e
 }
 
-/// The piece of the flat's side edge from the bottom cap at `foot` up to the seam's vertex.
-fn piece_from(b: &Brep, foot: Point3) -> EdgeId {
+/// The curved edge of the flat's side ending on the bottom cap at `foot`.
+fn edge_from(b: &Brep, foot: Point3) -> EdgeId {
     let picked: Vec<EdgeId> = b
         .edges()
         .filter(|e| match e.shape() {
@@ -181,21 +202,11 @@ fn ask(e: EdgeId, size: Size) -> BlendAsk {
     }
 }
 
-/// The asked size runs on across the seam's vertex, to the pin's volume, as one face.
-fn runs_on(size: &Size, pin: f64) {
-    built(size, pin, false);
-}
-
-/// `size` on the side piece, or on `both` pieces asked together, within [`FIT_BUDGET`], to
-/// the pin's volume, the blend one face across the seam's vertex.
-fn built(size: &Size, pin: f64, both: bool) {
-    let body = shaft();
-    let mut asked = ask(side_piece(&body), size.clone());
-    if both {
-        asked
-            .edges
-            .push(piece_from(&body, Point3::new(3.0, -4.0, 0.0)));
-    }
+/// `size` on the side edge of the shaft whose seam was made at `seam` degrees, within
+/// [`FIT_BUDGET`], to the pin's volume, the blend one face.
+fn built(size: &Size, pin: f64, seam: f64) {
+    let body = shaft_seam(seam);
+    let asked = ask(side_edge(&body), size.clone());
     let before = vol(&body);
     assert!(
         (before - 2_291.305_695_872).abs() <= 1e-8 * before,
@@ -204,26 +215,32 @@ fn built(size: &Size, pin: f64, both: bool) {
     let out = within(Settings::new().with_budget(FIT_BUDGET), |cx| {
         blend(&body, &[asked], cx)
     })
-    .unwrap_or_else(|err| panic!("{size:?}: {err:?}"))
+    .unwrap_or_else(|err| panic!("{size:?} seam {seam}: {err:?}"))
     .done
     .body;
     sound(&out);
     let v = vol(&out);
-    assert!((v - pin).abs() <= 1e-8 * pin, "{size:?}: {v} (pin {pin})");
-    assert_eq!(counts(&out), [5, 9, 6], "{size:?}");
+    assert!(
+        (v - pin).abs() <= 1e-8 * pin,
+        "{size:?} seam {seam}: {v} (pin {pin})"
+    );
+    assert_eq!(counts(&out), [5, 9, 6], "{size:?} seam {seam}");
 }
 
 #[test]
-fn a_round_of_the_flat_s_side_edge_runs_on_across_the_seam() {
-    runs_on(&Size::Radius(mm(3.0)), 2_281.199_318_723);
+fn a_round_of_the_flat_s_side_edge_is_one_face() {
+    built(&Size::Radius(mm(3.0)), 2_281.199_318_723, 0.0);
 }
 
-/// At the pin's fits, asked on the side piece alone: run on across the seam before the plan
-/// (PF1515), the pin's volumes.
+/// At the pin's fit: the pin's volume.
 #[test]
-fn the_round_at_the_pin_s_fit_runs_on_across_the_seam() {
-    runs_on(&Size::Radius(mm(3.970_440_963_887_304)), 2_248.518_916_113);
+fn the_round_at_the_pin_s_fit_builds() {
+    built(&Size::Radius(mm(ROUND_FIT)), ROUND_FIT_VOLUME, 0.0);
 }
+
+/// The pin's round fit and its volume.
+const ROUND_FIT: f64 = 3.970_440_963_887_304;
+const ROUND_FIT_VOLUME: f64 = 2_248.518_916_113;
 
 /// The seam-free chamfer fit (module doc): the round's fit times tan 4 degrees. The pin names
 /// 0.9774 at the seam, read at the pieces' middles (row `PF2971`). Both distances roll the
@@ -235,37 +252,35 @@ const CHAMFER_FIT: f64 = 0.277_640_278_613_715_1;
 const CHAMFER_FIT_VOLUME: f64 = 2_079.133_556_136;
 
 #[test]
-fn the_seam_free_chamfer_fit_runs_on_across_the_seam() {
-    runs_on(
-        &Size::Chamfer(Chamfer::Equal(mm(CHAMFER_FIT))),
-        CHAMFER_FIT_VOLUME,
-    );
-}
-
-/// At the pin's fits, asked on both pieces: the pin's volumes.
-#[test]
-fn the_round_at_the_pin_s_fit_on_both_pieces() {
-    built(
-        &Size::Radius(mm(3.970_440_963_887_304)),
-        2_248.518_916_113,
-        true,
-    );
-}
-
-#[test]
-fn the_seam_free_chamfer_fit_on_both_pieces() {
+fn the_seam_free_chamfer_fit_builds() {
     built(
         &Size::Chamfer(Chamfer::Equal(mm(CHAMFER_FIT))),
         CHAMFER_FIT_VOLUME,
-        true,
+        0.0,
     );
+}
+
+/// The shaft made with its seam at 90 degrees (where it splits the bottom rim, not the side
+/// edge) and at 180 (the body the Boolean makes from the seam at 0): the round and chamfer
+/// fits build to the same volumes (row `PF5460`: a seam's place does not change what a blend
+/// builds; the pin refuses the round of 3.9 at both).
+#[test]
+fn the_fits_build_wherever_the_seam_was_made() {
+    for seam in [90.0, 180.0] {
+        built(&Size::Radius(mm(ROUND_FIT)), ROUND_FIT_VOLUME, seam);
+        built(
+            &Size::Chamfer(Chamfer::Equal(mm(CHAMFER_FIT))),
+            CHAMFER_FIT_VOLUME,
+            seam,
+        );
+    }
 }
 
 /// Rounds of 4 and 5.05 and chamfers of 1 and 2 are refused, as the pin refuses them.
 #[test]
 fn sizes_past_the_interior_peak_are_refused() {
     let body = shaft();
-    let e = side_piece(&body);
+    let e = side_edge(&body);
     for size in [
         Size::Radius(mm(4.0)),
         Size::Radius(mm(5.05)),
@@ -286,11 +301,19 @@ fn sizes_past_the_interior_peak_are_refused() {
 /// radius `8 cos 8 / (1 + cos 8)` less the fit margin, and the chamfer's distance that rolls a
 /// ball of that radius at the run's wedge, the peak's (row `PF2971`: its normals part by 8
 /// degrees, so the distance is the radius times tan 4 degrees; the pin's 0.9774 is read at the
-/// pieces' middles, module doc).
+/// pieces' middles, module doc). The same wherever the shaft's seam was made: the search
+/// past the side edge reads the bottom rim whole across the seam's vertex (row `PF5460`; the
+/// pin names 0 with the seam at 180 degrees, 0.209 at 90).
 #[test]
 fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
-    let body = shaft();
-    let e = side_piece(&body);
+    for seam in [0.0, 90.0, 180.0] {
+        named_past_side_edge(seam);
+    }
+}
+
+fn named_past_side_edge(seam: f64) {
+    let body = shaft_seam(seam);
+    let e = side_edge(&body);
     for (size, pin) in [
         // scx's seam-free fit, not the pin's 0.977_416_890_967_431_2 (module doc)
         (
@@ -301,10 +324,13 @@ fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
     ] {
         match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
             Err(InsertError::TooLarge { fits, .. }) => {
-                assert!((fits - pin).abs() <= 1e-9, "{size:?}: {fits} (pin {pin})");
+                assert!(
+                    (fits - pin).abs() <= 1e-9,
+                    "{size:?} seam {seam}: {fits} (pin {pin})"
+                );
             }
-            Err(e) => panic!("{size:?}: {e:?}"),
-            Ok(_) => panic!("{size:?}: built"),
+            Err(e) => panic!("{size:?} seam {seam}: {e:?}"),
+            Ok(_) => panic!("{size:?} seam {seam}: built"),
         }
     }
 }
