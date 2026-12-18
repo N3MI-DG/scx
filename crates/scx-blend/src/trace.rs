@@ -7508,6 +7508,16 @@ const CENTRE_STEPS: f64 = 256.0;
 /// planes moved out by `o` and the plane, repeated until it stays (the corrector of a
 /// surface-intersection march, Patrikalakis-Maekawa section 5.8.2). Its unit tangent
 /// `m0 x m1` comes with it. None where a foot is not found or the planes have no corner.
+///
+/// It stays where a correction moves it by no more than `1e-13 * scale`: that corner is
+/// returned with the feet and tangent of the point it was corrected from. Row PF5535: far
+/// from the origin the floats are coarser than that, and the corner can cycle between
+/// neighbouring floats. Where a correction moves each coordinate by no more than
+/// `4 * EPSILON * |xi|` of it (between four and nearly eight of that coordinate's spacings),
+/// the corner is read again: its own feet and normals, each foot moved out by its offset
+/// within `aim` (the caller's accuracy) of it, and the corner within `aim` of the station
+/// plane. Then it is returned with those feet and the tangent of those normals; else it is
+/// corrected again. After 32 corrections it is refused.
 #[allow(clippy::too_many_arguments)]
 fn centre_on(
     supports: &[Support; 2],
@@ -7517,22 +7527,27 @@ fn centre_on(
     a: Point3,
     n: Vec3,
     scale: f64,
+    aim: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Point3, Vec3)> {
+    // a support's foot near `x` from the last one (row `PF1162`: the global search on a
+    // spline support, at every step of the march, took most of the cone and plane chamfer
+    // round's cost), its point and its normal toward the ball
+    let foot = |k: usize, x: Point3, near: Point2, budget: &mut Budget| {
+        let s = supports.get(k)?;
+        budget.charge(1).ok()?;
+        let foot = s.surface().foot_near(x, near, budget, stop).ok()?;
+        let m = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
+        Some((foot, s.surface().point(foot), m))
+    };
     for _ in 0..32 {
         let mut m = [Vec3::ZERO; 2];
         let mut d = [0.0; 3];
-        for (k, s) in supports.iter().enumerate() {
-            budget.charge(1).ok()?;
-            // each centre near the last: its feet by Newton from the last ones (row
-            // `PF1162`: the global search on a spline support, at every step of the march,
-            // took most of the cone and plane chamfer round's cost)
+        for k in 0..2 {
             let slot = uv.get_mut(k)?;
-            let foot = s.surface().foot_near(x, *slot, budget, stop).ok()?;
-            *slot = foot;
-            let mk = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
-            let f = s.surface().point(foot);
+            let (at, f, mk) = foot(k, x, *slot, budget)?;
+            *slot = at;
             *m.get_mut(k)? = mk;
             *d.get_mut(k)? = (f - Point3::ORIGIN).dot(mk) + o.get(k)?;
         }
@@ -7545,10 +7560,33 @@ fn centre_on(
             return None;
         }
         let next = Point3::ORIGIN + (m1.cross(n) * d0 + n.cross(m0) * d1 + t * d2) * (1.0 / det);
-        let moved = (next - x).length();
+        let step = next - x;
         x = next;
-        if moved <= 1e-13 * scale {
+        if step.length() <= 1e-13 * scale {
             return Some((x, t.normalized()?.as_vec()));
+        }
+        let rounding = step
+            .to_array()
+            .iter()
+            .zip(x.to_array())
+            .all(|(si, xi)| si.abs() <= 4.0 * f64::EPSILON * xi.abs());
+        if rounding {
+            // the corner read again, with its own feet and normals
+            let mut fresh = *uv;
+            let mut mx = [Vec3::ZERO; 2];
+            let mut held = ((x - a).dot(n) / n.length()).abs() <= aim;
+            for k in 0..2 {
+                let slot = fresh.get_mut(k)?;
+                let (at, f, mk) = foot(k, x, *slot, budget)?;
+                *slot = at;
+                *mx.get_mut(k)? = mk;
+                held &= (f + mk * *o.get(k)? - x).length() <= aim;
+            }
+            if held {
+                *uv = fresh;
+                let [m0, m1] = mx;
+                return Some((x, m0.cross(m1).normalized()?.as_vec()));
+            }
         }
     }
     None
@@ -7634,7 +7672,7 @@ fn centre_spine(
     let scale = n.max(1.0);
     let mut uv = uv_seed;
     let (x0, mut tan) = centre_on(
-        supports, &mut uv, offsets, mid.point, mid.point, mid.d[0], scale, budget, stop,
+        supports, &mut uv, offsets, mid.point, mid.point, mid.d[0], scale, aim, budget, stop,
     )
     .ok_or_else(|| refuse(ta))?;
     if tan.dot(mid.d[0]) < 0.0 {
@@ -7648,7 +7686,7 @@ fn centre_spine(
     loop {
         let pred = x + tan * h;
         let (y, t1) = centre_on(
-            supports, &mut uv, offsets, pred, pred, tan, scale, budget, stop,
+            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
         )
         .ok_or_else(|| refuse(ta))?;
         let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
@@ -7752,6 +7790,7 @@ fn open_centre_spine(
         start.point,
         start.d[0],
         scale,
+        aim,
         budget,
         stop,
     )?;
@@ -7785,7 +7824,8 @@ fn open_centre_spine(
         }
         if found && touching.is_none() {
             centre_on(
-                supports, &mut feet, offsets, end.point, end.point, end.d[0], scale, budget, stop,
+                supports, &mut feet, offsets, end.point, end.point, end.d[0], scale, aim, budget,
+                stop,
             )
             .map(|(c, _)| c)
         } else {
@@ -7827,7 +7867,7 @@ fn open_centre_spine(
                 s += (c - x).length();
                 path.push((s, c, end.d[0] * (1.0 / end.d[0].length())));
             } else if let Some((y, t1)) = centre_on(
-                supports, &mut uv, offsets, x, end.point, end.d[0], scale, budget, stop,
+                supports, &mut uv, offsets, x, end.point, end.d[0], scale, aim, budget, stop,
             ) {
                 let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
                 s += (y - x).length();
@@ -7841,7 +7881,7 @@ fn open_centre_spine(
             break;
         }
         let (y, t1) = centre_on(
-            supports, &mut uv, offsets, pred, pred, tan, scale, budget, stop,
+            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
         )?;
         let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
         s += (y - x).length();
@@ -7903,9 +7943,9 @@ fn open_centre_spine(
                     continue;
                 }
                 let pred = *x + *tan * h;
-                let Some((y, t1)) =
-                    centre_on(supports, uv, offsets, pred, pred, *tan, scale, budget, stop)
-                else {
+                let Some((y, t1)) = centre_on(
+                    supports, uv, offsets, pred, pred, *tan, scale, aim, budget, stop,
+                ) else {
                     *live = false;
                     continue;
                 };
@@ -12508,6 +12548,153 @@ mod tests {
         // the mark only the decision site's sampled arm under `Proofs::Sample` makes
         t.sampled = Some(Owed::SampledTrace);
         assert!(t.bounds_cylinder_pair());
+    }
+
+    /// A ball of offset `o` between a plane through `axis` normal to `normal` (in front) and
+    /// the outside of the cylinder of radius `r` along x through `axis`, solved by
+    /// [`centre_on`] from `start` in the plane through `start` normal to `station`, at scale 1
+    /// and aim 1e-9. Returns the centre, its unit tangent, and the largest gap between it
+    /// and a returned foot moved out by `o` along its normal, in any coordinate past four
+    /// spacings of the centre's.
+    fn plane_and_cylinder_centre(
+        axis: Point3,
+        normal: Vec3,
+        r: f64,
+        o: f64,
+        start: Point3,
+        station: Vec3,
+    ) -> (Point3, Vec3, f64) {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector2d::Vec2;
+        use scx_surface::{Cylinder, Plane};
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
+        };
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let across = if normal.dot(x).abs() > 0.5 { y } else { x };
+        let plane = Plane::new(Frame::new(axis, normal, across).unwrap());
+        let radius = Length::from_mm(r);
+        let cylinder = Cylinder::new(Frame::new(axis, x, y).unwrap(), radius, Sense::Forward);
+        let supports = [
+            on(Surface::Plane(plane)),
+            on(Surface::Cylinder(cylinder.unwrap())),
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut uv = [Point2::ORIGIN; 2];
+        for (s, slot) in supports.iter().zip(&mut uv) {
+            *slot = s
+                .surface()
+                .invert(start, None, None, &mut budget, &stop)
+                .unwrap()
+                .foot()
+                .at;
+        }
+        let (c, tan) = centre_on(
+            &supports,
+            &mut uv,
+            [o, o],
+            start,
+            start,
+            station,
+            1.0,
+            1e-9,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|| panic!("{axis:?}: no centre"));
+        // past each coordinate's own rounding (four spacings of it)
+        let gap = supports.iter().zip(uv).fold(0.0f64, |g, (s, foot)| {
+            let m = s.surface().normal(foot, ABOVE).unwrap().as_vec() * s.side().sign();
+            let off = (s.surface().point(foot) + m * o - c).to_array();
+            off.iter().zip(c.to_array()).fold(g, |g, (d, ci)| {
+                g.max(d.abs() - 4.0 * f64::EPSILON * ci.abs())
+            })
+        });
+        (c, tan, gap)
+    }
+
+    /// [`plane_and_cylinder_centre`] with the plane y = 0 through the axis and the station
+    /// normal to x: the centre (start.x, o, axis.z + sqrt((r + o)^2 - o^2)), its tangent x.
+    /// Returns the centre's miss and the feet's gap.
+    fn floor_and_cylinder_centre(axis: Point3, r: f64, o: f64, start: Point3) -> (f64, f64) {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let (c, tan, gap) = plane_and_cylinder_centre(axis, y, r, o, start, x);
+        assert!(tan.dot(x).abs() > 1.0 - 1e-12, "{axis:?}: {tan:?}");
+        let truth = Point3::new(start.x, o, axis.z + ((r + o) * (r + o) - o * o).sqrt());
+        ((c - truth).length(), gap)
+    }
+
+    /// Row PF5535: the centre corrector settles within its coordinates' rounding far from the
+    /// origin. A ball of 1 between the plane y = 0 and a cylinder r 5 along x at height `z0`:
+    /// centre (0, 1, z0 + sqrt 35). At z0 = 514 (an ulp 1.1e-13) the corrector used to cycle
+    /// between neighbouring floats over the 1e-13 step it asked for and refuse; the pin's
+    /// helix fillet (pt-859a93d35e74df8c) met that at z 284. The returned feet are the
+    /// centre's own: each, moved out by 1, lands on it.
+    #[test]
+    fn a_centre_far_from_the_origin_settles_within_its_rounding() {
+        for z0 in [0.0, 284.0, 514.0, 1e4] {
+            let axis = Point3::new(0.0, 0.0, z0);
+            let start = Point3::new(0.0, 1.1, z0 + 5.8);
+            let (miss, gap) = floor_and_cylinder_centre(axis, 5.0, 1.0, start);
+            assert!(miss < 1e-9, "z0 {z0}: centre off by {miss:e}");
+            assert!(gap < 1e-9, "z0 {z0}: feet {gap:e} from the centre");
+        }
+    }
+
+    /// Row PF5535: a coordinate the planes do not lean on gives the corrector no rounding to
+    /// stop at. The same plane and cylinder, radius and both offsets 0.0002, moved 2^38 along
+    /// the cylinder's axis: the centre (2^38, r, sqrt 3 r) varies only across the axis, where
+    /// the floats are fine, so it is found exactly (a floor of four ulps of the centre's
+    /// distance from the origin, 2.4e-4, accepted the first correction 1.9e-5 off).
+    #[test]
+    fn a_centre_far_along_an_axis_it_does_not_lean_on_is_exact() {
+        let (far, r) = (274_877_906_944.0, 0.0002); // 2^38
+        let axis = Point3::new(far, 0.0, 0.0);
+        let (miss, gap) = floor_and_cylinder_centre(axis, r, r, Point3::new(far, r, r));
+        assert!(miss < 1e-18, "centre off by {miss:e}");
+        assert!(gap < 1e-18, "feet {gap:e} from the centre");
+    }
+
+    /// Row PF5535 (review 1218zz44): a centre the corrector stops at by its coordinates'
+    /// rounding comes with its own feet. The plane y = 0 and a cylinder r 2 along x at
+    /// z = 2^38, both offsets 3, from four spacings of z (2^-14) above the centre
+    /// (0, 3, 2^38 + 4): the correction lands on it, and the feet returned are its own, not
+    /// those of the start (whose cylinder foot, moved out by 3, missed it by 1.2e-4).
+    #[test]
+    fn a_centre_stopped_at_its_rounding_has_its_own_feet() {
+        let z = 274_877_906_944.0; // 2^38
+        let start = Point3::new(0.0, 3.0, z + 4.0 + 4.0 / 16_384.0);
+        let (miss, gap) = floor_and_cylinder_centre(Point3::new(0.0, 0.0, z), 2.0, 3.0, start);
+        assert!(miss == 0.0, "centre off by {miss:e}");
+        assert!(gap <= 0.0, "feet {gap:e} from the centre");
+    }
+
+    /// Row PF5535 (review 1218zz44): and its tangent from its own normals. The plane x = 0
+    /// through a cylinder's axis along x at z = 2^36, the station plane normal to y; with
+    /// u = 1/1024, radius 2u and both offsets 3u, from four spacings of z (2^-16) above the
+    /// centre (3u, 3u, 2^36 + 4u). Its tangent is plane's normal x the cylinder's, (0, -0.8,
+    /// 0.6); the start's normals, steps of the coarse z away, tilted it by 0.43 degrees.
+    #[test]
+    fn a_centre_stopped_at_its_rounding_has_its_own_tangent() {
+        let (z, u) = (68_719_476_736.0, 1.0 / 1024.0); // 2^36
+        let start = Point3::new(3.0 * u, 3.0 * u, z + 4.0 * u + 4.0 / 65_536.0);
+        let (c, tan, gap) = plane_and_cylinder_centre(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(1.0, 0.0, 0.0),
+            2.0 * u,
+            3.0 * u,
+            start,
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let miss = (c - Point3::new(3.0 * u, 3.0 * u, z + 4.0 * u)).length();
+        assert!(miss == 0.0, "centre off by {miss:e}");
+        assert!(gap <= 0.0, "feet {gap:e} from the centre");
+        let off = (tan - Vec3::new(0.0, -0.8, 0.6)).length();
+        assert!(off < 1e-15, "tangent {tan:?} off by {off:e}");
     }
 
     /// A ball of 0.1 in the corner of the floor and a wall, its foot on the floor the first
