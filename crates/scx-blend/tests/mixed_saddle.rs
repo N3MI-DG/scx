@@ -492,3 +492,94 @@ fn d_shape_corners_are_exact_tori() {
         assert!(rel(vol(&out), pin) < 1e-9, "{name}: {} vs {pin}", vol(&out));
     }
 }
+
+/// The volume of an `lx x ly x h` plate whose corner at the origin's top has its two top edges
+/// and its upright rounded `r` (the pin's #34256 closed form, generalised to a rectangle): the
+/// rounds' rails clipped at the floor `z = 0` where `r > h`. Above `z = h - r` (or the floor)
+/// each level is the rectangle less the ball's offsets; below it, the rectangle less the
+/// upright's quarter-circle notch.
+fn plate_corner(lx: f64, ly: f64, h: f64, r: f64) -> f64 {
+    let a = (r - h).max(0.0);
+    let h_top = r - a;
+    let h_bot = (h - r).max(0.0);
+    let bot = h_bot * (lx * ly - (1.0 - PI / 4.0) * r * r);
+    let int_r =
+        0.5 * (r * r * (PI / 2.0 - scx_num::fmath::asin(a / r)) - a * (r * r - a * a).sqrt());
+    let int_r2 = r * r * h_top - (r * r * r - a * a * a) / 3.0;
+    bot + h_top * (lx - r) * (ly - r) + (lx - r + ly - r) * int_r + (PI / 4.0) * int_r2
+}
+
+/// Row `PF5591` (the pin's #34256, `issue_34105_three_edges_at_thin_block_corner_round_past_
+/// thickness`): the three edges at a top corner of a `10 x 10 x 3` block rounded `r` build
+/// below the thickness (one pass, the ball) and at it (two passes: the upright first, then the
+/// top pair and the arc it left, an eighth of a sphere), each Full clean to the closed form
+/// [`plate_corner`]; so do all four top and four upright edges at `r = 3`. The pin's `r = 3.5,
+/// 4, 5` (past the thickness, the sphere clipped at the floor) are refused by scx's second
+/// pass: follow-up row.
+#[test]
+fn thin_block_corner_rounded_up_to_its_thickness() {
+    for r in [2.0_f64, 2.9, 3.0] {
+        let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+        let e = [
+            edge_at(&b, p(5.0, 0.0, 3.0)),
+            edge_at(&b, p(0.0, 5.0, 3.0)),
+            edge_at(&b, p(0.0, 0.0, 1.5)),
+        ];
+        let name = format!("r {r}");
+        let out = built(&b, &[ask(e[0], r), ask(e[1], r), ask(e[2], r)], &name);
+        assert_clean(&out, &name);
+        let want = plate_corner(10.0, 10.0, 3.0, r);
+        assert!(
+            rel(vol(&out), want) < 1e-9,
+            "{name}: {} vs {want}",
+            vol(&out)
+        );
+    }
+    let r = 3.0_f64;
+    let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+    let all: Vec<BlendAsk> = [
+        p(5.0, 0.0, 3.0),
+        p(10.0, 5.0, 3.0),
+        p(5.0, 10.0, 3.0),
+        p(0.0, 5.0, 3.0),
+        p(0.0, 0.0, 1.5),
+        p(10.0, 0.0, 1.5),
+        p(10.0, 10.0, 1.5),
+        p(0.0, 10.0, 1.5),
+    ]
+    .into_iter()
+    .map(|q| ask(edge_at(&b, q), r))
+    .collect();
+    let out = built(&b, &all, "all four corners");
+    assert_clean(&out, "all four corners");
+    // the pin's closed form at a = r - h = 0
+    let int_r = 0.5 * r * r * (PI / 2.0);
+    let int_r2 = r * r * 3.0 - r * r * r / 3.0;
+    let side = 10.0 - 2.0 * r;
+    let want = 3.0 * side * side + 4.0 * side * int_r + PI * int_r2;
+    assert!(
+        rel(vol(&out), want) < 1e-9,
+        "all four: {} vs {want}",
+        vol(&out)
+    );
+}
+
+/// Row `PF5591`, SolidCraft #20516's plate (`10 x 24 x 1.5`) in its simplest form: the upright
+/// at `(0, 24)` and the two top edges meeting it rounded `1.5`, the thickness, in one call. The
+/// top rounds take the sides down to the bottom edges and the corner is an eighth of a sphere:
+/// `343.423667765` ([`plate_corner`]; the pin's figure and the case's own derivation).
+#[test]
+fn plate_corner_rounded_at_its_thickness() {
+    let b = boxed([0.0, 0.0, 0.0], [10.0, 24.0, 1.5]);
+    let r = 1.5;
+    let asks = [
+        ask(edge_at(&b, p(0.0, 24.0, 0.75)), r),
+        ask(edge_at(&b, p(5.0, 24.0, 1.5)), r),
+        ask(edge_at(&b, p(0.0, 12.0, 1.5)), r),
+    ];
+    let out = built(&b, &asks, "20516 plate");
+    assert_clean(&out, "20516 plate");
+    let want = plate_corner(10.0, 24.0, 1.5, r);
+    assert!(rel(want, 343.423_667_764_616_25) < 1e-14);
+    assert!(rel(vol(&out), want) < 1e-9, "{} vs {want}", vol(&out));
+}
