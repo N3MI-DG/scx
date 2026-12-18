@@ -60,6 +60,7 @@ mod round_end;
 mod rounded_seam;
 mod sampled;
 mod seams;
+mod sharpen;
 mod sheets;
 mod shell;
 mod smooth;

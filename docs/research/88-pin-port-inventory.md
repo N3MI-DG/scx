@@ -137920,6 +137920,67 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - Test: `ball_regular::a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius`
   now also asserts `below` = B^2/A = 3.6 at r 3.7, 4, 5 and builds 3.595.
 
+## PF5517 as built (12-18): a shell round a hair over the wall meets sharp inside (#33441)
+
+- The pin's `sharpen_inside_rounds` (#33441, issue #30027): in an inward shell with an
+  opening, a convex round of radius `r` whose walls move in by `t` leaves an inside round
+  `r - t`; above zero and below the smallest round the blend builds (eight zones, the pin's
+  `is_radius_supported`), the round is taken off the cavity's source and the walls meet sharp.
+  The outside keeps its round. scx kept the inside round of 1e-6 to 8e-5 mm, and refused the
+  crown (a loop of rounds over rounded uprights) at d = 1e-6, 2e-6, 5e-6 with
+  `TopologyChanges`, and built the tray at d = 5e-6 2.6e-3 mm^3 off its closed form.
+- Port: `scx_offset::sharpen` (`hair_rounds`, `hair_round`, `section_cosine`). The rounds go
+  into the shell's collapsed-face drop set (`crate::drop`, `hollow_dropped`): the cavity is the
+  offset of the body without them, one deletion with any collapsing round. Read up front from
+  the faces' closed forms; no retry. The smallest-round law is one function,
+  `scx_blend::radius_supported`, which the blend's `setback_below_resolution` now calls too.
+- Mapping: `offset_faces::sharpen_inside_rounds -> scx_offset::sharpen::hair_rounds` (whole:
+  the pin's gate, `grows_exactly` and the chain-join rule; the deletion is
+  `scx_local::delete_faces` through the drop); `small_inside_round -> sharpen::hair_round`
+  (whole for cylinder and torus rounds, read as fillets by `scx_local::blend::identify`);
+  `inside_round_turn_fits -> sharpen::section_cosine` (replaced: the cosine is the dot product
+  of the round's radial directions at its rails, not an interval read of its chart);
+  `round_generator_cosine` (not needed: scx's circle-spine rounds are analytic tori).
+- Tests (scx-offset `shell_hair_round`): the pin's three, ported:
+  `a_round_a_hair_over_the_wall_shells_to_its_closed_form`,
+  `the_outside_keeps_its_round_and_the_inside_sharpens_under_eight_zones`,
+  `corpus_parts_with_a_round_a_hair_over_the_wall_shell_to_their_closed_forms` (tray, cup,
+  cone cap, crown at 11 values of d, Full clean and within 1e-7 of the closed forms).
+- sampled: none. retries: none. slow-downs: every inward shell with an opening now reads each
+  face's kind once (cheap); a cylinder or torus within eight zones of the wall also runs
+  `identify` (its rails' tangency proofs). Not measured op-only: no corpus case reaches it.
+  pin-shape: the turn's cosine is read in floating point from the rails, not in intervals.
+  splits: the eight-zone line is the blend's own smallest-round law, not a new split.
+  forgone: none. solidcore bugs: none.
+
+## PF5517 slice 2 and PF5588 as built (12-18): openings survive the cavity's deletion; squeezes chain at a corner
+
+- t2's hold (1218zz37): rounding the three edges at a block corner (a ball where they meet) a hair over the wall sharpened
+  all three, and the cavity source's deletion took the ball too (`scx_local` `round_junction` / `ball_end`, the pin's
+  kernel rule). Asked open, the ball was sealed: Full-clean bodies with the only opening, or one of two, lost.
+- The pin's check after `sharpen_inside_rounds` (`offset_faces.rs:2052-2116`) is ported in `scx_offset::drop::openings`,
+  right after the deletion and before `decided`: each opening is followed through the deletion's recorded changes
+  (`Changes::faces.kept`, so a renamed, merged or split opening stays open) and one with nothing left refuses as
+  `ShellWhy::OpeningLost { face }` (the pin's defect, here a typed refusal). It applies to every dropped-face deletion
+  (one deletion route). `decided` takes the source's open faces apart from the body's.
+- The turn fit (`inside_round_turn_fits`) is enclosed as the pin's is: the radial directions and their dot product in
+  `Ivl` arithmetic, points and frames as exact data; `2 r cos(a)` must have its low end at or above `-zone`, else the
+  turn is left in place (round kept).
+- PF5588 (R3.00002, bottom open: `Absent(Vertex)`): the deleted source is the block with the rounds' end vertices left
+  on its straight edges, 2e-5 from the corner. The offset (`scx_local::replace::flip`) squeezes both short edges onto
+  the cavity corner; the second merge named the corner the first had merged away (the defect), and a corner merged
+  into a far end sat 2e-5 off its planes (undecided). Squeezes now chain: each merges the vertices its ends have become,
+  and the vertex more squeezes share (the corner) stays, as the pin's `squeeze_closed_edge` squeezes one edge after
+  another on the live body. Lone squeezes are unchanged.
+- Pin (6ead6f50ca, run in a pin probe): refuses all nine corner cases (R3.00002, R3.00005, R3.000079; ball, ball and
+  bottom, bottom) "a wall of 3 mm does not fit". scx: the two ball requests refuse `OpeningLost`; the bottom builds Full
+  clean to the closed form `60000 - (1 - pi/4) r^2 (125 - 3r) - (1 - pi/6) r^3 - 54 34 22` (19371.08502789 at
+  R3.00005). docs/12 `shell-corner-ball-hair-round-refused`.
+- Tests (scx-offset `tests/shell_hair_round.rs`): `an_opening_the_sharpening_deletes_is_refused_not_sealed` (ball, ball
+  and bottom at R3.00005 and R3.000079), `the_bottom_opens_under_three_rounds_meeting_in_a_ball` (R3.00002, R3.00005,
+  R3.000079, Full clean, closed form within 1e-7).
+- sampled: none. retries: none. slow-downs: the opening check is one `kept` lookup per opening after a dropped-face
+  deletion; the interval cosine replaces one float dot product; not measured.
 ## PF5512 as built (12-18, area-chamfer-two-dist-1): two setbacks held per station (pin #34313)
 
 - Gate: the pin's `equal_chamfer` (`two_offsets::prepare_sized_offsets`) now also passes two setbacks that differ when both offsets are positive at every on-chain link's own wedge. scx: `scx_blend::wedge::unfold` sets `Measured::holds` (equal, or `positive_at`), and the varying-offsets check and the trace's held selection (`trace.rs`, was `first == second`) read it. A held link keeps its own wedge (skipped by the unfold loop), as the pin resets a varying chain's wedge.
@@ -137945,3 +138006,33 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - scx 30.226890499, 37.785643956, 24.338747846; pin 30.217539025, 37.766452503, 24.328720923. The whole difference is the smooth run's (scx from the edge, the pin in the feet's tangent planes, short on the round: docs/12 `chamfer-held-at-feet-short-on-a-round`, line added), equal to 1e-9 between the rim and the run alone.
 - Test: `two_distance_rim::a_tilted_tops_rim_holds_two_distances_on_its_round` (un-ignored): rim less run equals the closed form to 1e-6, the difference from the pin equals the run's to 1e-6, Full clean, the unequal between the equal ones. Not reducible further: the corner needs a held link (a smooth run of conflicting planar wedges with a round bending in the section) beside a plane link.
 - sampled: no new site (the mitre and cut are `net_side_turn`'s: `traced_or_marched`, `Owed::SideFaceTurn` / `DecisionSite::SideCutTwoPoint`, as before). retries: none. slow-downs: none added to cases that built (the route was a refusal). pin-shape: none. splits: none.
+## PF5563 (held-bound-2) as built (12-18): a held chamfer's foot rolled off past its end, both arms
+
+- **Asked.** PF5550 slice 1 reported (leaning wall, lean +1.5 / +3 under Prove, the round link whose foot rolls off the
+  round onto the top past its end) a proved station (`station::solve`) putting the foot 0.038 / 0.13 further along than
+  the sampled one and the net (y 1.038 against 1.000 at t -1.60).
+- **Cause.** Not the proof: the two arms share Newton (`root_near`) and read the feet at its root (`value_at`), so at
+  one `t` and one seed they give the same feet, and they did (bit for bit, wrong alike). The foot was wrong at the
+  stations whose plane goes through one of `led_arc`'s sixteen samples of the seam's span (lean 1.5, t -1.6017: the
+  seam's sample at y 0.625 in the plane, `g = 0.0` exactly). The bracket was read by signs, and `0.0`'s sign is `+`:
+  the interval ending at the sample was missed, the one starting there taken, and its bisection read the zero at its
+  start as the far side's sign and ran to its other end, a seam point 0.094 off the plane. The section's length to the
+  foot came out 0.038 short, so the foot stood 1.038 along. Other stations (61 a run, rail and previous-station seeds)
+  were right to 2e-13 of the length measured independently, which is why the report looked like an arm difference:
+  it was one station of the grid the report read.
+- **Fix.** `led_arc` takes a sample where `(C(s) - c) . d` is zero as the crossing itself (an interval of no width)
+  and brackets the others by `g < 0` on each side. One behaviour (a crossing is a crossing wherever it falls); no
+  retry, no constant.
+- **Seen, not changed.** From a seed of the rails 0.02 or more further along the run (t0 + 0.02 at t0), Newton diverges
+  in both arms (residuals 1e1 .. 1e8, Krawczyk undecided): the held length is read at each iterate and left out of the
+  Jacobian. No caller seeds so far off (the trace and the nets seed at the rails or the previous station).
+- **Pin.** No such law in the pin (`Owed::ChamferAlong`: pin method none; its held chamfer measures setbacks in the
+  tangent planes at its feet), so no pin route to port.
+- **Test.** scx-blend `roll_on::a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_arms`:
+  leans 1.5 / 3, Prove and Sample bodies, 48 spine parameters on the rolled-off run (the 18th through the seam's
+  sample); the proved and the sampled feet are bit for bit the same, the foot lies on the round, and its length along
+  the section (straight to the seam at the closed-form `y_s`, Simpson's rule over the round's section on its angle) is
+  1 within the body's approximation tolerance. Failed before the fix (1.5: 1.0379 along; 3: the foot 2.9e-4 off the
+  round).
+- sampled: none new (`ChamferAlong` pending, unchanged). retries: none. slow-downs: none (a zero test per sample).
+  pin-shape: none. splits: none.

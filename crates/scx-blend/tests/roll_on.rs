@@ -746,3 +746,104 @@ fn a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead() {
         }
     }
 }
+
+/// Row `PF5563`: leaning inward (`lean` 1.5 and 3), the round link's held chamfer runs on past
+/// its end along the top's front edge, and its foot on the round rolls off the top across their
+/// seam: the section in the plane `x = X` through the spine's point `c = (X, 0, 10)` runs
+/// straight over the top to the seam, at `y_s = (20 - R sqrt(1 + s^2) - X) / s` (the round's
+/// tangent line `R = 3` in from the wall's top edge, `s = lean / 10`), and on over the round, an
+/// arc of its section by that plane. The foot stands `d = 1` along it. Both arms' stations (the
+/// proved one, [`scx_surface::blend::Blend::station_in`], and the sampled one, Newton from the
+/// rails as the sampled net seeds it, [`scx_surface::blend::Blend::feet_from`]) put the foot
+/// there, bit for bit the same, within the body's approximation tolerance of the length
+/// measured here independently (the round's section integrated by Simpson's rule on its angle).
+/// Where the station's plane went through one of the sixteen samples of the seam's span the
+/// seam's point was read at the next sample, off the plane, and the foot stood 0.038 (lean 1.5)
+/// past its length (`y_s = 0.625`, the 18th of the 48 stations here).
+#[test]
+fn a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_arms() {
+    use crate::toilet_rim_chamfer::held_nets;
+    use scx_num::fmath;
+    use scx_surface::blend::StationCache;
+    let (d, r) = (1.0_f64, 3.0_f64);
+    for lean in [1.5_f64, 3.0] {
+        let s = lean / 10.0;
+        let n = (1.0 + s * s).sqrt();
+        // the round's axis: along the wall's top edge, R below the top and R in from the wall
+        let w = Vec3::new(-s, 1.0, 0.0) * (1.0 / n);
+        let inward = Vec3::new(-w.y, w.x, 0.0);
+        let axis = Point3::new(20.0, 0.0, 10.0 - r) + inward * r;
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        // the round's point at angle `th` from the top towards the wall, in the plane x = X,
+        // and its derivative in `th`
+        let at = |x: f64, th: f64| {
+            let q = axis + (up * fmath::cos(th) - inward * fmath::sin(th)) * r;
+            q + w * ((x - q.x) / w.x)
+        };
+        let speed = |th: f64| {
+            let dq = (up * -fmath::sin(th) - inward * fmath::cos(th)) * r;
+            (dq - w * (dq.x / w.x)).length()
+        };
+        // the section's length from (X, 0, 10) to the round's point at angle `th`
+        let along = |x: f64, th: f64| {
+            let y_s = (20.0 - r * n - x) / s;
+            let m = 64;
+            let h = th / f64::from(m);
+            let simpson = (0..=m)
+                .map(|k| {
+                    let c = if k == 0 || k == m {
+                        1.0
+                    } else if k % 2 == 1 {
+                        4.0
+                    } else {
+                        2.0
+                    };
+                    c * speed(h * f64::from(k))
+                })
+                .sum::<f64>()
+                * h
+                / 3.0;
+            y_s + simpson
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = leaning(lean);
+            let tol = body.resolution().approx().mm();
+            let out = inserted_under(&body, &front(&body, &[0, 1, 2]), proofs).unwrap();
+            let nets = held_nets(&out);
+            assert_eq!(nets.len(), 1, "{lean} {proofs:?}");
+            let net = &nets[0];
+            let blend = net.blend();
+            let led = (blend.supports().iter())
+                .position(|sp| sp.lead().is_some())
+                .unwrap();
+            let Some((joint, false)) = blend.supports()[led].lead().and_then(|l| l.past) else {
+                panic!("{lean} {proofs:?}: no lead past the link's end");
+            };
+            let t0 = net.spans()[0].along().min();
+            assert!(t0 < joint, "{lean} {proofs:?}: {t0} {joint}");
+            for k in 0..48 {
+                // k = 18: the station's plane through a sample of the seam's span
+                let t = t0 + (joint - t0) * f64::from(k) / 48.0;
+                let c = blend.spine().point(t);
+                assert!(c.y.abs() <= tol && (c.z - 10.0).abs() <= tol, "{c:?}");
+                let proved = blend.station_in(t, &mut StationCache::new()).unwrap();
+                let [s1, s2] = blend.supports();
+                let rails = [s1.rail().point(t), s2.rail().point(t)];
+                let sampled = blend.feet_from(t, rails).unwrap();
+                assert_eq!(proved.feet(), sampled.feet, "{lean} {proofs:?} at {t}");
+                let f = proved.feet()[led];
+                let th = fmath::acos(((f.z - (10.0 - r)) / r).clamp(-1.0, 1.0));
+                let off = (at(c.x, th) - f).length();
+                assert!(
+                    off <= tol,
+                    "{lean} {proofs:?} at {t}: foot {off} off the round"
+                );
+                let len = along(c.x, th);
+                assert!(
+                    (len - d).abs() <= tol,
+                    "{lean} {proofs:?} at {t}: foot {f:?} {len} along, not {d}"
+                );
+            }
+        }
+    }
+}

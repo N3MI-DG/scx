@@ -292,14 +292,14 @@ fn held_at<T: Ring>(
     ))
 }
 
-/// The length along the section from the spine's point `c` over the face rolled off
-/// (`lead`) to its seam and on over `s` to the foot at `uv` (row `PF5145`): the seam's point
-/// `X` in the plane through `c` square to `d` (the sign change of `(C(s) - c) . d` among
-/// sixteen samples of the seam's span nearest the foot, then Newton), its `uv` on the
-/// surface rolled off (Newton from the lead's seed, no search), and [`section_arc`] on each
-/// side of it, the second signed: negative for a foot on `s` read back short of the seam
-/// (away from `c`'s side of `X` along the chord `X - c`). `None` where no sample changes
-/// sign or a solve fails.
+/// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
+/// seam and on over `s` to the foot at `uv` (row `PF5145`): the seam's point `X` in the plane
+/// through `c` square to `d` (the sign change of `(C(s) - c) . d` among sixteen samples of the
+/// seam's span nearest the foot, or a sample where it is zero, then Newton), its `uv` on the
+/// surface rolled off (Newton from the lead's seed, no search), and [`section_arc`] on each side of
+/// it, the second signed: negative for a foot on `s` read back short of the seam (away from `c`'s
+/// side of `X` along the chord `X - c`). `None` where no sample changes sign or is zero, or a solve
+/// fails.
 fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -> Option<f64> {
     let g = |t: f64| {
         let j = lead.seam.jet::<1>(t, Approach::Above);
@@ -317,7 +317,21 @@ fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -
     for k in 0..n {
         let (t0, t1) = (at(k), at(k + 1));
         let ((g0, _, p0), (g1, _, p1)) = (g(t0), g(t1));
-        if g0 == 0.0 || g0.signum() != g1.signum() {
+        // row PF5563: a sample in the plane is the crossing itself, an interval of no width.
+        // Read by signs alone (`0.0`'s is `+`) the interval ending there was missed and the
+        // one starting there taken, whose bisection read the zero at its start as the far
+        // side's sign and ran to its other end, a seam point off the plane (the leaning
+        // wall's round link at lean 1.5: its foot 0.038 past its length along)
+        let crossing = if g0 == 0.0 {
+            Some((t0, t0, p0, p0))
+        } else if g1 == 0.0 {
+            Some((t1, t1, p1, p1))
+        } else if (g0 < 0.0) != (g1 < 0.0) {
+            Some((t0, t1, p0, p1))
+        } else {
+            None
+        };
+        if let Some((t0, t1, p0, p1)) = crossing {
             // the crossing nearest the foot: the plane may meet the seam more than once
             let far = ((p0 - Point3::ORIGIN + (p1 - Point3::ORIGIN)) * 0.5 - f).length();
             if best.is_none_or(|(_, _, m)| far < m) {

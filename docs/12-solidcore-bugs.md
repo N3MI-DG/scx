@@ -4766,6 +4766,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6ead6f50ca, KeepEdges): 22800 with 13 faces at x 2 to 34; at x 0 and 36 refused, status 1001 "the end of a rail's run past a face's boundary lies on the lines of two of the face's side edges".
 - scx (since PF5564): 22800 at every x, Full clean (12 faces at 0 and 36).
 - Row: none (scx right). Evidence: scx-blend `tests/boss_chamfer_position.rs`; coord picture `PF5564/boss-chamfer-8.png`.
+
+### `shell-corner-ball-hair-round-refused`
+
+**solidcore refuses the inward shell of a block whose three corner edges are rounded a hair over the wall, open at the bottom, though the shell exists in closed form.**
+
+- Input (review 1218zz37, t2's reproducer): the 60 x 40 x 25 block, the three edges through (30, 0, 25), (0, 20, 25) and (0, 0, 12.5) rounded together at R3.00002, R3.00005 or R3.000079 (three cylinders meeting in a ball), shelled -3 with `Join::Extend`, the bottom (z = 0) open.
+- Truth (closed form): the outside less the 54 x 34 x 22 cavity, its corner sharp (the inside rounds of `r - 3` are under eight zones): `60000 - (1 - pi/4) r^2 (125 - 3r) - (1 - pi/6) r^3 - 40392`, 19371.08502789 mm^3 at R3.00005 (kept inside rounds would change it by under 1e-7).
+- solidcore (pin 6ead6f50ca, run in a pin probe through `kernel-solidcore` `fillet` and `shell`): "a wall of 3 mm does not fit: the kernel refuses the offset: a face's surface cannot be extended past its edges ..." at all three radii. With the ball asked open too (or alone) it also refuses ("not proved regular"); scx refuses those as `ShellWhy::OpeningLost` (the deletion takes the ball).
+- scx: Full clean, volume within 1e-7 of the closed form at all three radii.
+- Row: `PF5517` / `PF5588`. Evidence: scx-offset `tests/shell_hair_round.rs` `the_bottom_opens_under_three_rounds_meeting_in_a_ball`, `an_opening_the_sharpening_deletes_is_refused_not_sealed`.
 - Seen: pin 6ead6f50ca.
 
 ### `g2-round-rim-chamfer-refused`
