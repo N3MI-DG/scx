@@ -106,35 +106,141 @@ fn one<T: Copy>(found: &[T], what: &str) -> Result<T, Land> {
     }
 }
 
-/// The edges `sel` picks on `o`.
+/// The edges `sel` picks on `o`, each pick's run ([`edge_runs`]) in order.
 ///
 /// # Errors
 ///
-/// [`Land::Input`] for a pick that names no edge, or (by place) several.
-pub fn edges(sel: &Json, o: Operand<'_>) -> Result<Vec<EdgeId>, Land> {
+/// As [`edge_runs`].
+pub fn edges(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<EdgeId>, Land> {
+    Ok(edge_runs(sel, o, cx)?.into_iter().flatten().collect())
+}
+
+/// For each of `sel`'s picks the edges it names on `o`: on an opened body the one edge of its
+/// index; on a built body its run, the edges from one end of its place to the other.
+///
+/// A run is one edge between the two ends, or pieces of one edge: edges between the same two
+/// faces, met end to end at vertices away from the two ends (where scx parts what the pin
+/// keeps whole: a seam's end on it, row `PF5460`). Where several runs join the two ends (a
+/// notch's arc on a cap and its wall's curve down into a cone), the pick's point
+/// (`points[i]` for pick `i`, where there is one point per pick) chooses: the run nearest
+/// it, a run no nearer than another naming several.
+///
+/// # Errors
+///
+/// [`Land::Input`] for a pick that names no edge, or (by place) several; a distance the
+/// body's query refuses as [`Land::Refused`].
+pub fn edge_runs(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<Vec<EdgeId>>, Land> {
     if let Some(ix) = o.index {
-        return by_index(&ix.edges, &indices(sel)?, "edge");
+        return Ok(by_index(&ix.edges, &indices(sel)?, "edge")?
+            .into_iter()
+            .map(|e| vec![e])
+            .collect());
     }
     let zone = o.body.resolution().zone().mm();
-    let near = |a: Point3, b: Point3| (a - b).length() <= zone;
-    places(sel)?
-        .into_iter()
-        .map(|at| {
+    let at = places(sel)?;
+    let pts: Vec<Point3> = get(sel, "points")
+        .as_array()
+        .map_or_else(Vec::new, |a| a.iter().filter_map(point).collect());
+    at.iter()
+        .enumerate()
+        .map(|(i, at)| {
             let [a, b] = at.as_slice() else {
                 return Err(Land::Input("an edge's place is its two ends".into()));
             };
-            let found: Vec<EdgeId> = o
-                .body
-                .edges()
-                .filter(|e| {
-                    let (s, t) = (e.start().point(), e.end().point());
-                    (near(s, *a) && near(t, *b)) || (near(s, *b) && near(t, *a))
-                })
-                .map(scx_brep::Edge::id)
-                .collect();
-            one(&found, "edge")
+            let found = runs(o.body, *a, *b, zone);
+            match (found.as_slice(), pts.get(i)) {
+                ([one], _) => Ok(one.clone()),
+                ([], _) => Err(Land::Input("no edge at its place".into())),
+                (_, Some(&p)) if pts.len() == at_len(sel) => nearest(o.body, found, p, cx),
+                _ => Err(Land::Input("several edges at its place".into())),
+            }
         })
         .collect()
+}
+
+fn at_len(sel: &Json) -> usize {
+    get(sel, "picked").as_array().map_or(0, <[Json]>::len)
+}
+
+/// The runs of `body`'s edges from `a` to `b` (each within `zone`; [`edge_runs`]).
+fn runs(body: &Brep, a: Point3, b: Point3, zone: f64) -> Vec<Vec<EdgeId>> {
+    let near = |v: VertexId, p: Point3| {
+        body.vertex(v)
+            .is_some_and(|x| (x.point() - p).length() <= zone)
+    };
+    let faces = |e: EdgeId| -> Vec<FaceId> {
+        let mut f: Vec<FaceId> = body
+            .edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|fin| fin.face).collect());
+        f.sort_unstable();
+        f
+    };
+    let mut out: Vec<Vec<EdgeId>> = Vec::new();
+    for e in body.edges() {
+        let [s0, t0] = e.ends();
+        for (s, t) in [(s0, t0), (t0, s0)] {
+            if !near(s, a) {
+                continue;
+            }
+            // the edge's pieces between its two faces, followed on to `b`
+            let pair = faces(e.id());
+            let mut run = vec![e.id()];
+            let mut w = t;
+            while !near(w, b) && !near(w, a) {
+                let next: Vec<(EdgeId, VertexId)> = body.vertex(w).map_or_else(Vec::new, |x| {
+                    x.edges()
+                        .filter(|n| !run.contains(&n.id()) && faces(n.id()) == pair)
+                        .map(|n| {
+                            let [p, q] = n.ends();
+                            (n.id(), if p == w { q } else { p })
+                        })
+                        .collect()
+                });
+                let [(n, x)] = next.as_slice() else { break };
+                run.push(*n);
+                w = *x;
+            }
+            if near(w, b) {
+                let mut key = run.clone();
+                key.sort_unstable();
+                let seen = out.iter().any(|r| {
+                    let mut k = r.clone();
+                    k.sort_unstable();
+                    k == key
+                });
+                if !seen {
+                    out.push(run);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The run of `found` nearest `p`; several equally near name several edges.
+fn nearest(
+    body: &Brep,
+    found: Vec<Vec<EdgeId>>,
+    p: Point3,
+    cx: &Cx<'_>,
+) -> Result<Vec<EdgeId>, Land> {
+    let mut best: Vec<(f64, Vec<EdgeId>)> = Vec::new();
+    for run in found {
+        let mut d = f64::INFINITY;
+        for &e in &run {
+            let x = scx_bodyq::edge_distance(body, e, p, &mut cx.budget(), cx.stop)
+                .map_err(|w| Land::Refused(format!("edge_distance: {w}")))?
+                .mm();
+            d = d.min(x);
+        }
+        best.push((d, run));
+    }
+    best.sort_by(|x, y| x.0.total_cmp(&y.0));
+    match best.as_slice() {
+        [(d0, run), (d1, _), ..] if d0 < d1 => Ok(run.clone()),
+        [(_, run)] => Ok(run.clone()),
+        _ => Err(Land::Input("several edges at its place".into())),
+    }
 }
 
 /// The vertices `sel` picks on `o`.

@@ -882,7 +882,7 @@ fn merge_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
     let o = one("merge_faces", inputs)?;
     let sel = get(p, "keep");
     let keep = if get(sel, "picked").as_array().is_some_and(|a| !a.is_empty()) {
-        picked("merge_faces", crate::pick::edges(sel, o))?
+        picked("merge_faces", crate::pick::edges(sel, o, cx))?
     } else {
         Vec::new()
     };
@@ -899,7 +899,7 @@ fn merge_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
 fn extend_sheet(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     use scx_local::Continuation;
     let o = one("extend_sheet", inputs)?;
-    let edges = picked("extend_sheet", crate::pick::edges(get(p, "edge"), o))?;
+    let edges = picked("extend_sheet", crate::pick::edges(get(p, "edge"), o, cx))?;
     let d = num(get(p, "distance")).ok_or_else(|| input("extend_sheet", "distance"))?;
     let how = match get(p, "how").as_str() {
         Some("natural") => Continuation::Natural,

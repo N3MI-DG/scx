@@ -138,6 +138,72 @@ fn edge_at(b: &Brep, p: Point3) -> EdgeId {
     *one
 }
 
+/// Checks that `images` are the whole top arc of a bar of radius `r` with its flat at y =
+/// `flat_y` drafted `degrees` about the top chord: circular pieces on z = 36 from one end of
+/// the chord to the other. Short of the lower rim (`atan((r - flat_y) / 36)`) the wall is open
+/// and the arc one edge. Past it the drafted flat leaves the bottom rim whole, the wall closes
+/// round it and its seam runs from that rim up to the top's boundary: it ends on a free ruling
+/// of the wall (row `PF5460`), not on the drafted flat's curve (one smooth edge) or at a
+/// corner of the chord, and parts the arc in two there.
+fn top_arc_pieces(b: &Brep, images: &[EdgeId], r: f64, flat_y: f64, degrees: f64, what: &str) {
+    let closed = degrees.to_radians() > fmath::atan((r - flat_y) / 36.0);
+    assert_eq!(
+        images.len(),
+        if closed { 2 } else { 1 },
+        "{what}: {images:?}"
+    );
+    let x0 = (r * r - flat_y * flat_y).sqrt();
+    let mut ends = Vec::new();
+    for &e in images {
+        let edge = b.edge(e).unwrap();
+        assert!(
+            matches!(
+                edge.shape(),
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                }
+            ),
+            "{what}: {e:?} not an arc"
+        );
+        for v in edge.ends() {
+            let q = b.vertex(v).unwrap().point();
+            assert!(
+                (q.z - 36.0).abs() < 1e-9 && (fmath::hypot(q.x, q.y) - r).abs() < 1e-9,
+                "{what}: {q:?}"
+            );
+            ends.push((v, q));
+        }
+    }
+    let shared: Vec<_> = ends
+        .iter()
+        .filter(|(v, _)| ends.iter().filter(|(w, _)| w == v).count() == 2)
+        .collect();
+    if closed {
+        assert_eq!(shared.len(), 2, "{what}: the pieces meet at one vertex");
+        // the two pieces and the seam
+        assert_eq!(
+            b.edges()
+                .filter(|e| e.ends().contains(&shared[0].0))
+                .count(),
+            3,
+            "{what}"
+        );
+    }
+    for chord_end in [
+        Point3::new(x0, flat_y, 36.0),
+        Point3::new(-x0, flat_y, 36.0),
+    ] {
+        assert_eq!(
+            ends.iter()
+                .filter(|(_, q)| (*q - chord_end).length() < 1e-9)
+                .count(),
+            1,
+            "{what}: {chord_end:?}"
+        );
+    }
+}
+
 /// The flat `flat` of `b` drafted `degrees` about its trace on z = `neutral`, pulled along
 /// `pull`.
 fn drafted(
@@ -212,7 +278,10 @@ fn both_40_mm_cylinder_flats_draft_past_the_lower_rim() {
 
 /// After the pin's `a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet`: the old top
 /// chord (through (0, 11, 36)) and the top arc (through (12.3, -16.4, 36)) stay at the neutral
-/// plane; each is the one image of its old edge, and rounds 0.25.
+/// plane, and a later fillet finds each whole through the draft's lineage and rounds it 0.25:
+/// the chord is the one image of its old edge; the arc's images are its two pieces, parted
+/// where the wall's seam now ends past the lower rim ([`top_arc_pieces`]), one through
+/// (12.3, -16.4, 36).
 #[test]
 fn a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet() {
     for degrees in [14.78, 14.79, 20.0] {
@@ -225,19 +294,32 @@ fn a_drafted_cylinder_flat_keeps_the_top_edge_for_a_later_fillet() {
         let before = rim.map(|(_, p)| edge_at(&b, p));
         let done = drafted(&b, flat, degrees, 36.0, UnitVec3::Z).unwrap();
         for ((label, p), input) in rim.into_iter().zip(before) {
-            let output = edge_at(&done.body, p);
-            assert_eq!(
-                done.changes.edges.kept(input),
-                vec![output],
-                "{degrees} degrees, {label}"
-            );
-            let ask = BlendAsk {
-                edges: vec![output],
-                size: AskSize::Radius(mm(0.25)),
-                section: Section::Circle,
+            let what = format!("{degrees} degrees, {label}");
+            let output = done.changes.edges.kept(input);
+            assert!(output.contains(&edge_at(&done.body, p)), "{what}");
+            if label == "top arc" {
+                top_arc_pieces(&done.body, &output, 20.5, 11.0, degrees, &what);
+            } else {
+                assert_eq!(output.len(), 1, "{what}");
+            }
+            let round = |edges: Vec<EdgeId>| {
+                let ask = BlendAsk {
+                    edges,
+                    size: AskSize::Radius(mm(0.25)),
+                    section: Section::Circle,
+                };
+                let r = with_cx(|cx| blend(&done.body, &[ask], cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                vol(&r.done.body)
             };
-            with_cx(|cx| blend(&done.body, &[ask], cx))
-                .unwrap_or_else(|e| panic!("{degrees} degrees, {label}: {e:?}"));
+            // the whole edge, and the one piece a pick at `p` names, which the round runs on
+            // from across the seam's vertex: the same round
+            let whole = round(output);
+            let picked = round(vec![edge_at(&done.body, p)]);
+            assert!(
+                (whole - picked).abs() < 1e-9 * whole,
+                "{what}: {whole} vs {picked}"
+            );
         }
     }
 }
@@ -345,9 +427,10 @@ fn framed_d_bar(r: f64, flat: f64, seam: f64) -> Brep {
 /// After the pin's `app_framed_cylinder_flat_drafts_past_the_lower_rim`: the pin's four bars
 /// with the cylinder's seam started where the app starts it (0.6131 radians, just inside the
 /// part the flat takes off), along the flat's normal (+y, the middle of that part), and at
-/// 0 and 270 degrees. Each drafts to the closed-form volume with its flat, top chord and top
-/// arc kept, and no corner at the chord's ends carries the seam: each end of the top chord
-/// has three edges, so the top arc, the old chord and every edge of the cut round 1 mm (the
+/// 0 and 270 degrees. Each drafts to the closed-form volume with its flat and top chord kept,
+/// its top arc kept as the two pieces the wall's seam parts it into ([`top_arc_pieces`]), and
+/// no corner at the chord's ends carries the seam: each end of the top chord has three edges,
+/// so the top arc (both pieces), the old chord and every edge of the cut round 1 mm (the
 /// four-edge corner a seam left at a chord end refused those rounds, `ViaSetback`).
 #[test]
 fn a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts() {
@@ -366,6 +449,7 @@ fn a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts() {
             let flat = flat_at(&b, flat_y);
             let top = [Point3::new(0.0, flat_y, 36.0), Point3::new(0.0, -r, 36.0)];
             let before = top.map(|p| edge_at(&b, p));
+            let [chord_in, arc_in] = before;
             let done = drafted(&b, flat, degrees, 36.0, UnitVec3::Z)
                 .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             assert_eq!(class(&done.body), Class::Solid, "{what}");
@@ -374,14 +458,14 @@ fn a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts() {
             let [new] = done.changes.faces.kept(flat)[..] else {
                 panic!("{what}: the flat's images");
             };
-            for (p, input) in top.into_iter().zip(before) {
-                assert_eq!(
-                    done.changes.edges.kept(input),
-                    vec![edge_at(&done.body, p)],
-                    "{what}: {p:?}"
-                );
-            }
             let chord = edge_at(&done.body, top[0]);
+            assert_eq!(
+                done.changes.edges.kept(chord_in),
+                vec![chord],
+                "{what}: the chord"
+            );
+            let arc = done.changes.edges.kept(arc_in);
+            top_arc_pieces(&done.body, &arc, r, flat_y, degrees, &what);
             let ends = done.body.edge(chord).unwrap().ends();
             for v in ends {
                 let n = done.body.edges().filter(|e| e.ends().contains(&v)).count();
@@ -391,7 +475,7 @@ fn a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts() {
             if k > 1 || r < 20.5 {
                 continue;
             }
-            let mut round = vec![chord, edge_at(&done.body, top[1])];
+            let mut round = vec![vec![chord], arc];
             round.extend(
                 done.body
                     .face(new)
@@ -406,11 +490,11 @@ fn a_cylinder_flat_drafts_past_the_lower_rim_wherever_its_seam_starts() {
                             )
                         })
                     })
-                    .map(scx_brep::Edge::id),
+                    .map(|e| vec![e.id()]),
             );
             for e in round {
                 let ask = BlendAsk {
-                    edges: vec![e],
+                    edges: e.clone(),
                     size: AskSize::Radius(mm(1.0)),
                     section: Section::Circle,
                 };

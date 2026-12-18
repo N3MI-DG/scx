@@ -105,7 +105,15 @@ pub fn asks(
     } else {
         get(p, "edges")
     };
-    let edges = pick::edges(sel, o).map_err(named(op))?;
+    // each pick's run of edges (one edge, or the pieces scx parts it into), and the pick
+    // each edge came from, which names its size
+    let runs = pick::edge_runs(sel, o, cx).map_err(named(op))?;
+    let pick_of: Vec<usize> = runs
+        .iter()
+        .enumerate()
+        .flat_map(|(k, r)| r.iter().map(move |_| k))
+        .collect();
+    let edges: Vec<EdgeId> = runs.iter().flatten().copied().collect();
     let section = |kind: &str| match kind {
         "round" | "chord" => Ok(Section::Circle),
         "chamfer" => Ok(Section::Chord),
@@ -127,13 +135,13 @@ pub fn asks(
         // sizes neither one nor one per pick: the pin's `blend` refuses the call
         // (`Error::Argument`, its test `arguments_are_checked_before_the_kernel`), a refusal,
         // not bad replay data (row PF1674)
-        if !(one || sizes.len() == edges.len()) {
+        if !(one || sizes.len() == runs.len()) {
             return Err(Land::Refused(format!("{op}_sizes_not_one_per_edge")));
         }
         all_positive(sizes)?;
         let mut seen = Vec::new();
         let mut out: Vec<(f64, Vec<EdgeId>)> = Vec::new();
-        for (k, e) in edges.iter().enumerate() {
+        for (e, &k) in edges.iter().zip(&pick_of) {
             if seen.contains(e) {
                 continue;
             }
