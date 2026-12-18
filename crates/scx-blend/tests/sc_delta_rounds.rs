@@ -419,6 +419,76 @@ fn a_corner_over_a_hole_with_a_step_rounded_on_its_floor_adds_each_alone() {
     }
 }
 
+/// Row PF5607 (t2's two windows): the stepped plate of the test above made deeper (z -60 to
+/// 85) with a second window (x 40 to 170, z -40 to 0) right through it under the first, the
+/// bore of radius 3.4 through the shelf between them (z 0 to 25). The upper window's floor
+/// corner over the bore, rounded 16, adds a whole round `16^2 (1 - pi/4) 80` less the fill
+/// over the bore; the lower window's floor corner below it, 16, a whole round (the bore's exit
+/// at z 0 is 24 above its fill, across the lower window's air); picked together, the sum. The
+/// prism opening the bore through the upper round's fill runs from the round's fill down
+/// through the bore's exit, not on through the body: it must not cut the lower round's fill,
+/// which the bore never reaches.
+#[test]
+fn a_corner_over_a_hole_and_a_corner_below_its_exit_add_each_alone() {
+    let plate = block([0.0, 0.0, -60.0], [200.0, 80.0, 145.0]);
+    let upper = cut(&plate, &block([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]));
+    let lower = cut(&upper, &block([40.0, -1.0, -40.0], [130.0, 82.0, 40.0]));
+    let stepped = cut(&lower, &block([130.0, -1.0, 4.0], [30.0, 82.0, 35.0]));
+    let body = cut(
+        &stepped,
+        &cylinder([45.54, 40.0, -1.0], [0.0, 0.0, 1.0], 3.4, 27.0),
+    );
+    let whole = (1.0 - FRAC_PI_4) * 256.0 * 80.0;
+    let (top, bottom) = ([40.0, 5.0, 25.0], [40.0, 5.0, -40.0]);
+    let tol = 1e-6 * vol(&body);
+    let rounded = |picks: &[[f64; 3]], case: &str| -> Brep {
+        let edges: Vec<_> = picks.iter().map(|&p| edge_at(&body, p)).collect();
+        let out = round(&body, &edges, 16.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        sound(case, &out);
+        assert_eq!(out.lumps().count(), 1, "{case}");
+        out
+    };
+    let solid = |b: &Brep, p: [f64; 3]| {
+        let c = scx_bodyq::classify_point(
+            b,
+            Point3::new(p[0], p[1], p[2]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        matches!(c, scx_bodyq::PointClass::In(r) if r != scx_brep::RegionId::OUTSIDE)
+    };
+    // in the lower round's fill, under the bore (its fill's height there 3.89)
+    let below = [45.54, 40.0, -39.0];
+    let up = vol(&rounded(&[top], "upper")) - vol(&body);
+    let want_up = whole - fill_over_bore(16.0);
+    assert!(
+        (up - want_up).abs() < tol,
+        "upper: {up}, expected {want_up}"
+    );
+    let low = rounded(&[bottom], "lower");
+    let down = vol(&low) - vol(&body);
+    assert!(
+        (down - whole).abs() < tol,
+        "lower: {down}, expected {whole}"
+    );
+    assert!(solid(&low, below), "lower: {below:?} not filled");
+    let both = rounded(&[top, bottom], "both");
+    let got = vol(&both) - vol(&body);
+    assert!(
+        (got - (up + down)).abs() < tol,
+        "both: {got}, expected {up} + {down}"
+    );
+    assert!(
+        solid(&both, below),
+        "both: the lower round's fill cut at {below:?}"
+    );
+    // the bore through the shelf and the upper round's fill is open
+    for p in [[45.54, 40.0, 1.0], [45.54, 40.0, 20.0], [45.54, 40.0, 26.0]] {
+        assert!(!solid(&both, p), "both: {p:?} plugged");
+    }
+}
+
 /// `crates/kernel-solidcore/src/fillet_hole_corner_tests.rs::corner_over_hole_with_far_outer_edge_builds_as_each_alone`:
 /// the corner over the bore picked with a far outer edge of the plate (a convex edge: the
 /// whole round takes `16^2 (1 - pi/4) 20`) changes the volume by the sum of each alone.
