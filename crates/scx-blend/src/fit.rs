@@ -320,9 +320,10 @@ impl DropRoute {
 /// Retried ([`Owed::PinRetry`], [`FitOwes::retried`]): the search after a local drop not
 /// taken is the pin's own fall-back to its global solve in `drop_point_from` (row RD106), triggered as
 /// the pin's is (the local solve not converged, or its verdict not `Foot`). A stop or a
-/// spent budget of either solve is the answer. The pin's global solve returns every foot
-/// and takes the one nearest `guess` in parameters; scx's search returns the nearest only
-/// (a deviation, for review: there the ball can still change sheet).
+/// spent budget of either solve is the answer. The search's foot is the pin's global answer:
+/// the nearest point, of whose copies across a seam the one nearest `guess` is taken
+/// ([`copy_nearest`], row PF5599); like the pin's, it is the nearest point, so where the
+/// nearest lies on another sheet the ball changes sheet there.
 fn foot_from(
     feet: Feet<'_, '_>,
     surface: &Surface,
@@ -353,7 +354,8 @@ fn foot_from(
         Some((_, Verdict::Refused)) | None => None,
     };
     owes.retried = true;
-    let found = foot_by(feet, surface, p, Some(guess), budget, stop)?;
+    let found = foot_by(feet, surface, p, Some(guess), budget, stop)?
+        .map(|uv| copy_nearest(surface, p, uv, guess));
     let gap = |uv: Point2| p.distance(surface.point(uv));
     Ok(match (found, moved) {
         (Some(g), Some(m)) if gap(m) < gap(g) => {
@@ -366,6 +368,68 @@ fn foot_from(
         }
         (found, _) => found,
     })
+}
+
+/// The pin's choice among its global drop's answers (`drop_point_from`, pin ca90a33b45
+/// `surface/surface/p5.rs:1338-1420`: with a guess, the solution nearest it in parameters, the
+/// first of the nearest in the solve's order): the global solve answers a minimise with one
+/// foot, the nearest point, and its copies across each seam it lies on
+/// (`SurfPtGlobalSolver::check_seams`, `surface_point_solve/p2.rs:849`), so the choice is
+/// among the copies of the nearest point, never another foot. A closed direction is periodic
+/// here (the pin's `is_closed`, [`scx_nurbs_surface::NurbsSurface::with_period`]); along
+/// each, `uv` (taken into its base period) within `0.001` of the domain's diagonal of an end
+/// lies on the seam: it is moved onto that end where the distance there is no greater (the
+/// pin's "right on is better"), and the other end is a copy (the pin's error-norm test holds,
+/// the two ends being one curve). The copy nearest `guess` is the answer, the lower parameter
+/// on a tie (the solve's sorted order). A bounded direction has no copies.
+fn copy_nearest(surface: &Surface, p: Point3, uv: Point2, guess: Point2) -> Point2 {
+    use scx_num::domain::ParamDomain;
+    let domain = surface.domain();
+    let length = |d: &ParamDomain| match d {
+        ParamDomain::Periodic { period, .. } => *period,
+        ParamDomain::Bounded(e) => e.max() - e.min(),
+        // no length: the pin's domains are finite (a natural domain)
+        _ => 0.0,
+    };
+    let near_seam = 0.001 * scx_num::fmath::hypot(length(&domain.u), length(&domain.v));
+    let gap = |uv: Point2| p.distance(surface.point(uv));
+    // each direction's values: the foot's own (or moved onto the seam) and its copy across it
+    let copies = |d: &ParamDomain, x: f64, onto: &dyn Fn(f64) -> Point2| -> [f64; 2] {
+        let (&ParamDomain::Periodic { period, base, .. }, Some(k)) = (d, d.turns(x)) else {
+            return [x, x];
+        };
+        let x = x - k * period;
+        let (near, far) = if x < base + 0.5 * period {
+            (base, base + period)
+        } else {
+            (base + period, base)
+        };
+        if (x - near).abs() > near_seam {
+            return [x, x];
+        }
+        let x = if gap(onto(near)) <= gap(onto(x)) {
+            near
+        } else {
+            x
+        };
+        [x.min(far), x.max(far)]
+    };
+    let us = copies(&domain.u, uv.x, &|u| Point2::new(u, uv.y));
+    let mut best = uv;
+    let mut best_d = f64::INFINITY;
+    for u in us {
+        let vs = copies(&domain.v, uv.y, &|v| Point2::new(u, v));
+        for v in vs {
+            let c = Point2::new(u, v);
+            let (du, dv) = (c.x - guess.x, c.y - guess.y);
+            let d = du * du + dv * dv;
+            if d < best_d {
+                best = c;
+                best_d = d;
+            }
+        }
+    }
+    best
 }
 
 /// `uv` clamped into `surface`'s bounded parameter ranges: a foot Newton leaves past an end
