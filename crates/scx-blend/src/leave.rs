@@ -1233,12 +1233,12 @@ impl<'l> Leaver<'_, 'l> {
             .map_or(f64::INFINITY, |[a, b]| back * (0.5 * (a + b) - t_in));
         let room = if room > width { room } else { f64::INFINITY };
         let mut s_out = self.station(t_out, budget)?;
-        let mut g_out = self.signs(forms, &s_out);
+        let mut g_out = self.signs(forms, &s_out, budget)?;
         let mut reach = width;
         let mut s_in = self.station(t_in, budget)?;
         let mut crossing: Vec<usize> = Vec::new();
         for round in 0..=WIDEN {
-            let g_in = self.signs(forms, &s_in);
+            let g_in = self.signs(forms, &s_in, budget)?;
             crossing = (0..forms.len())
                 .filter(|&k| matches!((g_in.get(k), g_out.get(k)), (Some(Some(a)), Some(Some(b))) if a != b))
                 .collect();
@@ -1246,7 +1246,7 @@ impl<'l> Leaver<'_, 'l> {
                 break;
             }
             if round == 0 {
-                reach = reach.max(self.shallow(candidates, forms, &s_in, &s_out));
+                reach = reach.max(self.shallow(candidates, forms, &s_in, &s_out, budget)?);
             }
             s_in = self.station(t_in + back * reach.min(room), budget)?;
             // the outside end too, while a sign there is unproved: where the rail meets the
@@ -1254,7 +1254,7 @@ impl<'l> Leaver<'_, 'l> {
             // trace's outside parameter holds the crossing within its bound
             if g_out.iter().any(Option::is_none) {
                 s_out = self.station(t_out - back * reach, budget)?;
-                g_out = self.signs(forms, &s_out);
+                g_out = self.signs(forms, &s_out, budget)?;
             }
             reach *= 2.0;
         }
@@ -1313,14 +1313,17 @@ impl<'l> Leaver<'_, 'l> {
         forms: &[(usize, Gauge<'_>)],
         s_in: &Station,
         s_out: &Station,
-    ) -> f64 {
+        budget: &mut Budget,
+    ) -> Result<f64, TraceError> {
         let dt = (s_out.t() - s_in.t()).abs();
         let mut reach: f64 = 0.0;
         for &(k, gauge) in forms {
             let Gauge::Form(form) = gauge else { continue };
             let Some(c) = candidates.get(k) else { continue };
-            let (Some(g_in), Some(g_out)) = (self.value(gauge, s_in), self.value(gauge, s_out))
-            else {
+            let (Some(g_in), Some(g_out)) = (
+                self.value(gauge, s_in, budget)?,
+                self.value(gauge, s_out, budget)?,
+            ) else {
                 continue;
             };
             // a proved sign, one side at both ends, the rail nearer the surface inside
@@ -1329,7 +1332,10 @@ impl<'l> Leaver<'_, 'l> {
             if !same || !(near < far) || !(dt > 0.0) {
                 continue;
             }
-            let Some(x) = self.proved(s_in).and_then(|(u, v)| self.foot_over(u, v)) else {
+            let Some((u, v)) = self.proved(s_in) else {
+                continue;
+            };
+            let Some(x) = self.foot_over(u, v, budget)? else {
                 continue;
             };
             let grad = form.grad(x).norm().lo;
@@ -1342,7 +1348,7 @@ impl<'l> Leaver<'_, 'l> {
                 reach = reach.max(back);
             }
         }
-        reach
+        Ok(reach)
     }
 
     /// Takes the certified `root` of candidate `k` as the best so far where its point lies
@@ -1514,10 +1520,17 @@ impl<'l> Leaver<'_, 'l> {
             })
     }
 
-    /// The rail's foot over the parameters `u x v`, enclosed.
-    fn foot_over(&self, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
-        let jet = Patch::at(self.surface, Point2::new(u.mid(), v.mid()))?.jet1(u, v)?;
-        Some(jet.p)
+    /// The rail's foot over the parameters `u x v`, enclosed: the hull over every piece of the
+    /// support the box meets, charged to `budget` ([`Patch::jet1_over_pieces`], row `PF5536`,
+    /// t2 1218zf: one piece's formula chosen at the box's middle, which may round onto a knot,
+    /// enclosed only that piece, missing the foot where the box straddles the knot line).
+    fn foot_over(
+        &self,
+        u: Ivl,
+        v: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec3<Ivl>>, TraceError> {
+        Ok(Patch::jet1_over_pieces(self.surface, u, v, budget)?.map(|j| j.p))
     }
 
     /// The rail's parameters in the station's proved box.
@@ -1529,39 +1542,63 @@ impl<'l> Leaver<'_, 'l> {
     /// `g = f_N` at the station's exact foot, enclosed and widened by `|grad f_N|` times the
     /// form's shift over the foot's box: the exact surface's side is decided where this
     /// interval's sign is.
-    fn value(&self, gauge: Gauge<'_>, s: &Station) -> Option<Ivl> {
-        let (u, v) = self.proved(s)?;
+    fn value(
+        &self,
+        gauge: Gauge<'_>,
+        s: &Station,
+        budget: &mut Budget,
+    ) -> Result<Option<Ivl>, TraceError> {
+        let Some((u, v)) = self.proved(s) else {
+            return Ok(None);
+        };
         let form = match gauge {
             Gauge::Form(form) => form,
             // the proved box holds the exact foot's parameters
             Gauge::Iso { axis, at } => {
                 let w = if axis == 0 { u } else { v } - Ivl::from(at);
-                return w.is_finite().then_some(w);
+                return Ok(w.is_finite().then_some(w));
             }
         };
-        let x = self.foot_over(u, v)?;
+        let Some(x) = self.foot_over(u, v, budget)? else {
+            return Ok(None);
+        };
         let g = form.value(x);
-        let b = Extent3d::from_corners(
+        let Some(b) = Extent3d::from_corners(
             Point3::new(x.x.lo, x.y.lo, x.z.lo),
             Point3::new(x.x.hi, x.y.hi, x.z.hi),
-        )?;
+        ) else {
+            return Ok(None);
+        };
         let d = up(form.grad(x).norm().hi * form.shift(form.reach(&b)));
         let w = g + Ivl::new(-d, d);
-        w.is_finite().then_some(w)
+        Ok(w.is_finite().then_some(w))
     }
 
-    fn sign(&self, form: Gauge<'_>, s: &Station) -> Option<bool> {
-        match self.value(form, s) {
+    fn sign(
+        &self,
+        form: Gauge<'_>,
+        s: &Station,
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, TraceError> {
+        Ok(match self.value(form, s, budget)? {
             Some(g) if g.lo > 0.0 => Some(true),
             Some(g) if g.hi < 0.0 => Some(false),
             _ => None,
-        }
+        })
     }
 
     /// The proved sign of each analytic candidate's `g` at the station; `None` where
     /// undecided.
-    fn signs(&self, forms: &[(usize, Gauge<'_>)], s: &Station) -> Vec<Option<bool>> {
-        forms.iter().map(|(_, f)| self.sign(*f, s)).collect()
+    fn signs(
+        &self,
+        forms: &[(usize, Gauge<'_>)],
+        s: &Station,
+        budget: &mut Budget,
+    ) -> Result<Vec<Option<bool>>, TraceError> {
+        forms
+            .iter()
+            .map(|(_, f)| self.sign(*f, s, budget))
+            .collect()
     }
 
     /// `g'` over `sub` (inside the knots' span), enclosed, with the rail's sweep there;
@@ -1619,7 +1656,7 @@ impl<'l> Leaver<'_, 'l> {
             return Ok(false);
         };
         let [u, v] = sweep.uv();
-        let Some(rail) = self.foot_over(u, v) else {
+        let Some(rail) = self.foot_over(u, v, budget)? else {
             return Ok(false);
         };
         let off = self.run.tolerance() + c.accuracy;
@@ -1659,7 +1696,7 @@ impl<'l> Leaver<'_, 'l> {
             boundary: c.edge,
         };
         let (mut lo, mut hi) = (a, b);
-        let lo_sign = self.sign(form, &lo).ok_or(grazing)?;
+        let lo_sign = self.sign(form, &lo, budget)?.ok_or(grazing)?;
         let mut halvings = 0;
         let (slope, sweep) = loop {
             match self.window_slope(form, &lo, &hi, budget) {
@@ -1682,7 +1719,7 @@ impl<'l> Leaver<'_, 'l> {
             }
             halvings += 1;
             let sm = self.station(0.5 * (lo.t() + hi.t()), budget)?;
-            match self.sign(form, &sm) {
+            match self.sign(form, &sm, budget)? {
                 Some(s) if s == lo_sign => lo = sm,
                 Some(_) => hi = sm,
                 None => return Err(grazing),
@@ -1690,7 +1727,7 @@ impl<'l> Leaver<'_, 'l> {
         };
         let t = self.newton(form, Ivl::new(lo.t(), hi.t()), slope, budget)?;
         let station = self.station(t.mid(), budget)?;
-        let (point, bound) = self.reach(t, &station, &sweep)?;
+        let (point, bound) = self.reach(t, &station, &sweep, budget)?;
         Ok(Root { t, point, bound })
     }
 
@@ -1761,12 +1798,12 @@ impl<'l> Leaver<'_, 'l> {
         let read = |lv: &Leaver<'_, '_>, t: Ivl, d: Ivl, r: &RailSweep, budget: &mut Budget| {
             let t = lv.newton(form, t, d, budget)?;
             let station = lv.station(t.mid(), budget)?;
-            let (point, bound) = lv.reach(t, &station, r)?;
+            let (point, bound) = lv.reach(t, &station, r, budget)?;
             Ok::<_, TraceError>(Root { t, point, bound })
         };
         let near_part = Ivl::new(lo.t(), tj);
         let far_part = Ivl::new(tj, hi.t());
-        match near.sign(form, &sn) {
+        match near.sign(form, &sn, budget)? {
             Some(s) if s == lo_sign => read(&far, far_part, df, &rf, budget).map(Some),
             Some(_) => read(&near, near_part, dn, &rn, budget).map(Some),
             None => {
@@ -1799,7 +1836,7 @@ impl<'l> Leaver<'_, 'l> {
                 break;
             }
             let sm = self.station(m, budget)?;
-            let Some(g) = self.value(form, &sm) else {
+            let Some(g) = self.value(form, &sm, budget)? else {
                 break;
             };
             let n = Ivl::from(m) - g / slope;
@@ -1822,7 +1859,13 @@ impl<'l> Leaver<'_, 'l> {
     /// certified bound on its distance to the exact foot at every `t` of the window: there
     /// the foot's parameters lie in the station's proved box widened by the sweep's slope
     /// times the window's reach from the station, met with the sweep's box.
-    fn reach(&self, t: Ivl, s: &Station, sweep: &RailSweep) -> Result<(Point3, f64), TraceError> {
+    fn reach(
+        &self,
+        t: Ivl,
+        s: &Station,
+        sweep: &RailSweep,
+        budget: &mut Budget,
+    ) -> Result<(Point3, f64), TraceError> {
         let point = s
             .feet()
             .get(self.j)
@@ -1837,7 +1880,9 @@ impl<'l> Leaver<'_, 'l> {
         if !(uu.lo <= uu.hi && vv.lo <= vv.hi) {
             return Err(self.unproved());
         }
-        let x = self.foot_over(uu, vv).ok_or_else(|| self.unproved())?;
+        let x = self
+            .foot_over(uu, vv, budget)?
+            .ok_or_else(|| self.unproved())?;
         let d = Vec3::new(
             x.x - Ivl::from(point.x),
             x.y - Ivl::from(point.y),

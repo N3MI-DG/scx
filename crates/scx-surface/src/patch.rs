@@ -1086,6 +1086,13 @@ mod tests {
             .unwrap();
         let slope = 1.0 / (b - a); // 2^54, one ulp below 0.5
         assert!(j.su.z.lo <= slope && slope <= j.su.z.hi, "{:?}", j.su.z);
+        // t2 1218zf: the point over `[a, b] x {0.5}` holds both z(a) = 0 and z(b) = 1 (the
+        // blend leaver's foot reads it so, `PF5536`); one piece's formula picked at the box's
+        // middle, which rounds to `b`, gave z within 4e-15 of 1
+        let j = Patch::jet1_over_pieces(&s, Ivl::new(a, b), Ivl::from(0.5), &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!(j.p.z.lo <= 0.0 && 1.0 <= j.p.z.hi, "{:?}", j.p.z);
         // the box reaching from below `a` past `b` reads all three spans, charged two
         let used = budget.used();
         let j = Patch::jet1_over_pieces(&s, Ivl::new(0.25, 0.75), v, &mut budget)

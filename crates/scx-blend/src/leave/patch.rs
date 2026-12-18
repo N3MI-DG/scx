@@ -211,7 +211,7 @@ pub(super) fn root(
     let Some(station) = soft(lv.station(t.mid(), budget))? else {
         return Err(undecided);
     };
-    let (point, bound) = lv.reach(t, &station, &sweep)?;
+    let (point, bound) = lv.reach(t, &station, &sweep, budget)?;
     Ok(Some(Root { t, point, bound }))
 }
 
@@ -274,7 +274,7 @@ fn value(
     let Some((u, v)) = lv.proved(&s) else {
         return Ok(None);
     };
-    let Some(foot) = lv.foot_over(u, v) else {
+    let Some(foot) = lv.foot_over(u, v, budget)? else {
         return Ok(None);
     };
     // the point's own piece: a NURBS point past the home's span is another span's
