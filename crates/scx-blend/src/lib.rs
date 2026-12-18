@@ -187,9 +187,9 @@ pub use carried::{
 pub use chain::{Chain, Link, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
-    EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetbackError, NamedFit, Order2Fill,
-    SetBack, SetbackError, SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, classify,
+    BlendOptions, ChamferCorner, CornerChoice, CornerError, CornerEvent, CornerRoute, EdgeOverflow,
+    EdgeSetback, EdgeTurn, Fallback, LeastSetbackError, NamedFit, Order2Fill, SetBack,
+    SetbackError, SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, classify,
     least_setback, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
@@ -206,8 +206,8 @@ pub use geom::{
     ValleyCap, faces, faces_under,
 };
 pub use insert::{
-    Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    SwallowedWhy, blend, blend_with,
+    Blended, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems, SwallowedWhy,
+    blend, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;

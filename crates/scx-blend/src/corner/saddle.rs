@@ -84,29 +84,9 @@ struct Candidate {
     setback: f64,
 }
 
-/// Whether the rolling ball's corner ([`crate::CornerChoice::RollingBall`], row `PF5508`,
-/// Brett D66) is these passes' corner: rounds of both convexities (the ball rolls around the
-/// odd round's cylinder), or of one with the odd round at least twice the pair's (the
-/// suitcase's torus, the ball sweeping about the odd round's axis). One convexity with
-/// `R < 2 r` has no single ball, and the rolling ball's route refuses it by name.
-fn rolls(plan: &Plan, asks: &[BlendAsk], corner: &SaddleCorner) -> bool {
-    let [a, _] = corner.pair;
-    let mixed = super::bend_of(plan, corner.odd) != super::bend_of(plan, a);
-    mixed
-        || size_of(plan, asks, corner.odd)
-            .is_some_and(|big| big.mm() >= 2.0 * corner.radius * (1.0 - SAME_R))
-}
-
 /// The saddle passes of `asks` planned as `plan` on `body` (module docs); `None` where no
-/// corner is one. A corner whose style is the setback's ([`crate::CornerChoice::Setback`],
-/// row `PF5508`) is none: it is set back and filled in the one pass; so is the rolling
-/// ball's where it does not roll there ([`rolls`]).
-pub(crate) fn saddle(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    opts: &crate::BlendOptions,
-) -> Option<Saddle> {
+/// corner is one.
+pub(crate) fn saddle(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Saddle> {
     let tol = body.resolution().approx().mm();
     let asked = |e: EdgeId| {
         plan.chains()
@@ -117,14 +97,10 @@ pub(crate) fn saddle(
     for c in plan.corners() {
         if !matches!(c.kind(), CornerKind::Meet { .. } | CornerKind::Mixed)
             || !c.others().is_empty()
-            || opts.corner_style(c.vertex()) == crate::CornerChoice::Setback
         {
             continue;
         }
-        if let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol)
-            && (opts.corner_style(c.vertex()) != crate::CornerChoice::RollingBall
-                || rolls(plan, asks, &found.corner))
-        {
+        if let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol) {
             candidates.push(found);
         }
     }
@@ -382,7 +358,7 @@ mod tests {
             &Stop::new(),
         )
         .unwrap();
-        saddle(body, &plan, asks, &crate::BlendOptions::default())
+        saddle(body, &plan, asks)
     }
 
     /// The three edges at the block's corner at the origin.

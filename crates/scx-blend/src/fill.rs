@@ -744,7 +744,7 @@ pub(crate) fn corner_fill(
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
     // the rolling ball's corner where the caller asks it (row PF5190): its own faces, or refused
-    if opts.corner_style(corner.vertex()) == crate::CornerChoice::RollingBall {
+    if opts.corner == crate::CornerChoice::RollingBall {
         return crate::rolling_corner::build::rolling_fill(
             body, plan, asks, corner, opts, budget, stop,
         );
