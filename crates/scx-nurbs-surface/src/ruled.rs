@@ -1540,6 +1540,16 @@ impl Cover<'_> {
                 Proof::Unknown => return Err(Reason::Fractions),
             }
         }
+        // the parity below counts interior transverse roots only: a root on a side of the
+        // cell is not a toggle of the cell's arc, so prove both stations strictly inside it
+        // here rather than lean on how `krawczyk` encloses its contraction
+        let strict = |a: Ivl, b: Ivl| b.lo < a.lo && a.hi < b.hi;
+        if !meets
+            .iter()
+            .all(|m| strict(m.at.u, cell.u) && strict(m.at.w, cell.w))
+        {
+            return Err(Reason::Fractions);
+        }
         let odd = |first: bool| {
             meets
                 .iter()
