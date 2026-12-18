@@ -843,6 +843,25 @@ fn a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_
                     (len - d).abs() <= tol,
                     "{lean} {proofs:?} at {t}: foot {f:?} {len} along, not {d}"
                 );
+                // row PF5609: started from a station further along the run (the held
+                // distances' change in Newton's Jacobian), both arms settle at the same feet
+                for ahead in [2, 8, 16] {
+                    if k % 8 != 2 || k + ahead > 48 {
+                        continue;
+                    }
+                    let t_ahead = t0 + (joint - t0) * f64::from(k + ahead) / 48.0;
+                    let rails_ahead = [s1.rail().point(t_ahead), s2.rail().point(t_ahead)];
+                    let seed = blend.feet_from(t_ahead, rails_ahead).unwrap().uv;
+                    let from = blend.feet_from(t, seed).unwrap();
+                    let proved_from = blend.station_from(t, seed).unwrap();
+                    assert_eq!(proved_from.feet(), from.feet, "{lean} {proofs:?} at {t}");
+                    for (a, b) in from.feet.iter().zip(proved.feet()) {
+                        assert!(
+                            (*a - b).length() <= tol,
+                            "{lean} {proofs:?} at {t} from {t_ahead}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
             }
         }
     }

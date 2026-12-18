@@ -138368,3 +138368,33 @@ t2 review 1218zz55 held three points; each is fixed here.
   Unequal offsets that the scan refuses keep the radius reading (the pin names a scale factor there, `note_open_fit`).
 - sampled: none new (TooTight keeps `Owed::BallNotEnclosed`). retries: none. slow-downs: on a whole run's TooTight
   refusal from these sites, one Blend build and up to two zone reads (refusal path only). pin-shape: none. splits: none.
+## PF5609 as built (12-18, area-chord-newton-1): the held chamfer's Newton holds its held distances' change
+
+- **Cause.** A chamfer held from the edge (`Size::Chords`, PF5145) reads each held distance at Newton's iterate
+  (`held_at`: `h = d - (L - |F - c|)`, `L` the section's length to the foot) and solves `(|F - c|^2 - h^2) / 2 = 0`,
+  but the Jacobian (`chords`) held `h` fixed: its length row was `e . S_u` where the derivative is
+  `e . S_u + h (g - e / |e|) . S_u` (`g` the gradient of `L` in the foot's point). Checked against central
+  differences on a unit round (section turned 1 rad): the row read 0.882, the difference 1.007. The ratio grows with
+  the section's turn (`1 / cos` of half of it on a circle), so Newton ran at a linear rate and, past about 2 rad,
+  diverged or stopped unsettled: from a start 0.02 along the run, residuals 1e-6 (d 2) to 1.3 (d 2.5, start 0.2),
+  the proof `Undecided` from 0.05 on, both arms (they share `root_near`).
+- **Fix** (scx-surface `blend/station.rs`): `held_lengths` returns each support's `L - |F - c|` with `L`'s gradient
+  (`arc_slope`: `e / (e . t)`, `t` the section's unit tangent at the foot, `n x d`, forward along the chord
+  `e = F - from`; exact at the root, first order off it; a plane's `e / |e|`); `led_arc` returns the gradient of its
+  second leg, signed as its length. `root_near` adds `h (g - e / |e|) . S_u|v` to the length rows
+  (`held_columns`). After: the analytic column 1.00704 against the difference's 1.00704; every start (0.02 to 0.5
+  along the run, or along the round's section) settles at the root to 2e-16 in both arms. The pin has no held
+  law (docs/12 `chamfer-held-at-feet-short-on-a-round`), so there is no pin Jacobian to port. `held_at`, the proof's
+  frozen system and `point_root_on` are unchanged (their systems hold `h` fixed by design).
+- **Tests.** scx-surface `blend::station::tests::a_held_chamfer_on_a_round_settles_from_a_start_along_the_run`
+  (unit round and wall, d 1, 2, 2.5; starts 0.02..0.5 along the run and along the section; both arms settle at the
+  root reached from the rails, to 1e-12, the feet equal bit for bit; truth `(t, sin d, cos d - 1)` at 1 rad to 1e-9).
+  Failed before the fix (d 2, start 0.02: residual 1.07e-6). scx-blend `roll_on::a_held_chamfers_foot_rolled_off_...`
+  now also starts the led (rolled-off) stations from stations 2, 8 and 16 further along the run, both arms.
+- **Found, not fixed.** `section_arc`'s eight Gauss nodes over the chord hold a section turned 1 rad to 9e-11 but
+  one turned 2 rad only to 3.0e-5 (the foot 3e-5 off the truth on the unit round, d 2): a Q row is suggested.
+- sampled: none new (`ChamferAlong` pending, unchanged). retries: none. slow-downs: one first-order jet per support
+  per Newton iterate of a held chamfer (`arc_slope`), outweighed by fewer iterates: the two toilet-rim held chamfer
+  tests (`the_toilet_rim_chamfer_is_8_from_the_rim`, `a_held_chamfers_net_on_the_toilet_round_claims_no_bound`),
+  whole process, instructions:u on one core, best of 3, dev profile: main 3.3075e10, after 3.1233e10 (-5.6%). No pin
+  figure: the pin has no held law. pin-shape: none. splits: none.

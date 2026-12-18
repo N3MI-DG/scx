@@ -577,3 +577,90 @@ fn a_rail_touching_a_knot_line_is_not_crossed_to_first_order() {
         }
     }
 }
+
+/// A chamfer held from the edge ([`Size::Chords`], row `PF5145`) between the wall `y = 0` and
+/// the round top of the unit cylinder about `(x, 0, -1)`, meeting along the spine `(t, 0, 0)`:
+/// each foot stands its distance along its face's section by the plane `x = t`, so the foot on
+/// the round is at angle `d1` from the top, `(t, sin d1, cos d1 - 1)`, and the wall's `d2` below
+/// the edge, `(t, 0, -d2)`. Row `PF5609`: from a start `delta` along the run (each foot's root at
+/// `t + delta`, as a trace seeds from its last station), or along the round's section, Newton
+/// held the held distances fixed over each step and, on a section turned 2 rad or more, did not
+/// settle (residuals to 1.3, the proof `Undecided`); with their change in its Jacobian both arms
+/// settle at the root Newton reaches from the rails, to 1e-12.
+#[test]
+fn a_held_chamfer_on_a_round_settles_from_a_start_along_the_run() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+
+    let x = Vec3::new(-1.0, 0.0, 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, -1.0), x, Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let spine = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let t = 0.3;
+    for (d1, d2, held_true) in [(1.0, 0.5, true), (2.0, 0.5, false), (2.5, 1.0, false)] {
+        // the rails near the feet: the round's u runs from (x, -1, -1), the top a quarter turn
+        // on (u is not its angle, but near it), its v along -x; the wall's v runs down
+        let on_round = Point2::new(FRAC_PI_2 + d1, 0.0);
+        let rail_round = Curve2::Line(Line2::new(on_round, Vec2::new(0.0, -1.0)).unwrap());
+        let rail_wall =
+            Curve2::Line(Line2::new(Point2::new(0.0, d2), Vec2::new(1.0, 0.0)).unwrap());
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(round.clone()), Side::Front, rail_round),
+                Support::new(Arc::new(wall()), Side::Front, rail_wall),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(d1), Length::from_mm(d2)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let truth = [
+            Point3::new(t, sin(d1), cos(d1) - 1.0),
+            Point3::new(t, 0.0, -d2),
+        ];
+        let rails = [
+            b.supports()[0].rail().point(t),
+            b.supports()[1].rail().point(t),
+        ];
+        let from_rails = b.feet_from(t, rails).unwrap();
+        let root = from_rails.uv;
+        // the length's quadrature (eight Gauss nodes over the chord, `section_arc`) holds a
+        // section turned 1 rad to 1e-10, one turned 2 rad to 3e-5 only: the truth is asserted
+        // at 1 rad, the root reached from the rails at each
+        if held_true {
+            for (got, want) in from_rails.feet.iter().zip(&truth) {
+                assert!((*got - *want).length() <= 1e-9, "{got:?} vs {want:?}");
+            }
+        }
+        for delta in [0.02, 0.05, 0.1, 0.2, 0.5] {
+            let [r1, r2] = root;
+            let starts = [
+                // both feet `delta` along the run
+                [
+                    Point2::new(r1.x, r1.y - delta),
+                    Point2::new(r2.x + delta, r2.y),
+                ],
+                // the foot on the round `delta` along its section, toward the top
+                [Point2::new(r1.x - delta, r1.y), r2],
+            ];
+            for seed in starts {
+                let sampled = b.feet_from(t, seed).unwrap();
+                let proved = b.station_from(t, seed).unwrap();
+                // at the rounding of the length rows, |e|^2 up to 4
+                assert!(
+                    sampled.residual <= 16.0 * f64::EPSILON,
+                    "{d1} {delta}: {}",
+                    sampled.residual
+                );
+                assert_eq!(proved.feet(), sampled.feet, "{d1} {delta}");
+                for (got, want) in sampled.feet.iter().zip(&from_rails.feet) {
+                    let off = (*got - *want).length();
+                    assert!(off <= 1e-12, "{d1} {delta}: {got:?} vs {want:?}");
+                }
+            }
+        }
+    }
+}
