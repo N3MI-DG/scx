@@ -429,8 +429,10 @@ fn exact_u(pcurve: &Curve2, t: f64) -> Option<(f64, f64)> {
 /// Where the plane `(o, n)` crosses `net`'s line `v = v0` (a piece's rail side, the boundary
 /// its rail lifts onto) near `u0` (the rail's end), within `over` (row PF5622, t2 1218zzA0:
 /// solved on the net itself, never read off a traced cut's end). The plane's distance along
-/// the line is `N(u) / W(u)`, `N`'s coefficients `w_i h(P_i)` over the line's own control
-/// points ([`NurbsSurface::iso`]), `W > 0`. The root is isolated before it is taken: the
+/// the line is `N(u) / W(u)`, `W > 0`, `N`'s coefficients along `u` the net's `w_ij h(P_ij)`
+/// ([`Coefficients::of`]) blended by the `v` basis at `v0`, each with an outward bound, and
+/// `N(u)` blended from them with its own (never from the line's evaluated point, whose
+/// cancellation hides the rounding: t2 1218zzAF). The root is isolated before it is taken: the
 /// knot spans from the one holding `u0`, grown one at a time toward the root, must carry
 /// coefficients strictly monotone past their rounding (so `N` is strictly monotone there, a
 /// convex-hull bound on its derivative) and opposite signs at the bracket's ends past their
@@ -448,52 +450,82 @@ pub(crate) fn boundary_root(
     u0: f64,
     over: Extent1d,
 ) -> Option<Extent1d> {
-    let line = net.iso(ParamAxis::V, v0).ok()?;
-    let p = line.degree();
-    let t = line.knots();
-    let pts = line.points();
-    let ws = line.weights();
-    // each control point's coefficient `w h` and its outward rounding bound, as
-    // [`Coefficients::of`] reads them
-    let mut co = Vec::with_capacity(pts.len());
-    for (i, q) in pts.iter().enumerate() {
-        let w = ws.map_or(Some(1.0), |x| x.get(i).copied())?;
-        if !(w > 0.0 && w.is_finite()) {
-            return None;
-        }
-        let (mut h, mut mag) = (0.0_f64, 0.0_f64);
-        for (qk, (ok, nk)) in q.iter().zip([(o.x, n.x), (o.y, n.y), (o.z, n.z)]) {
-            let d = qk - ok;
-            h += nk * d;
-            mag += (nk * d).abs();
-        }
-        let c = w * h;
-        let ec = w * 8.0 * EPS * mag * (1.0 + 4.0 * EPS) + EPS * c.abs();
-        if !(c.is_finite() && ec.is_finite()) {
-            return None;
-        }
-        co.push((c, ec));
+    // `N(., v0)`'s coefficients along `u`: the net's `c_ij = w_ij h(P_ij)`
+    // ([`Coefficients::of`]) blended by the `v` basis at `v0`, each with its outward bound
+    // (the coefficients' own rounding through the basis, the basis values' and the sum's).
+    // Never the iso line's points: at an interior `v0` they are blended already, and their
+    // own rounding is not bounded by anything read off them (t2 1218zzAF)
+    let all = Coefficients::of(net, (o, n))?;
+    let (vk, q) = (net.knot_vector(ParamAxis::V), net.degree(ParamAxis::V));
+    let tv = net.knots(ParamAxis::V);
+    let rows = net.points().nrows();
+    let (v_lo, v_hi) = (*tv.get(q)?, *tv.get(all.cols)?);
+    if !(v0 >= v_lo && v0 <= v_hi) {
+        return None;
     }
-    // the plane's distance at `u` with its rounding: the line's point (a convex combination,
-    // a few EPS of its magnitude per degree)
+    let side = if v0 < v_hi {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let bv = vk.basis(v0, side).ok()?;
+    #[allow(clippy::cast_precision_loss)]
+    let rv = 8.0 * (q as f64 + 2.0) * EPS;
+    let mut co = Vec::with_capacity(rows);
+    for i in 0..rows {
+        let (mut d, mut e) = (0.0_f64, 0.0_f64);
+        for (k, &b) in bv.values().iter().enumerate() {
+            if !(b.is_finite() && (-EPS..=1.0 + EPS).contains(&b)) {
+                return None;
+            }
+            let (c, ec) = all.at(i, bv.first() + k)?;
+            d += b * c;
+            e += b.abs() * ec + rv * c.abs();
+        }
+        if !(d.is_finite() && e.is_finite()) {
+            return None;
+        }
+        co.push((d, e));
+    }
+    let kv = net.knot_vector(ParamAxis::U);
+    let p = net.degree(ParamAxis::U);
+    let t = net.knots(ParamAxis::U);
+    // the homogeneous numerator `N(u) = sum B_i(u) c_i` with its outward bound, blended from
+    // the coefficients themselves (as [`Coefficients::at_u`] does), never from the line's
+    // already blended point: opposite control coordinates cancel there, and a bound read
+    // off the blended point's magnitude certifies a sign that is rounding residue (t2
+    // 1218zzAF: rows `(0,0,-a)`, `(1,0,b)` on `z = 0`, a,b = 3,7 and 5,105, each exact
+    // zero outside the returned enclosure). The bound is each coefficient's own rounding
+    // through its basis value, plus the basis values' rounding (Cox-de Boor, a few EPS per
+    // level) and the sum's, relative to `|c_i|`. `W > 0`, so `N`'s sign is the distance's
     #[allow(clippy::cast_precision_loss)]
     let r = 8.0 * (p as f64 + 2.0) * EPS;
+    let u_end = *t.get(rows)?;
     let h = |u: f64| -> Option<(f64, f64)> {
-        let q = line.point(u, Approach::Above).ok()?;
-        let (mut h, mut mag) = (0.0_f64, 0.0_f64);
-        for (qk, (ok, nk)) in q.iter().zip([(o.x, n.x), (o.y, n.y), (o.z, n.z)]) {
-            let d = qk - ok;
-            h += nk * d;
-            mag += (nk * d).abs() + (nk * qk).abs();
+        let side = if u < u_end {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let basis = kv.basis(u, side).ok()?;
+        let (first, vals) = (basis.first(), basis.values());
+        let (mut d, mut e) = (0.0_f64, 0.0_f64);
+        for (k, &b) in vals.iter().enumerate() {
+            if !(b.is_finite() && (-EPS..=1.0 + EPS).contains(&b)) {
+                return None;
+            }
+            let (c, ec) = *co.get(first + k)?;
+            d += b * c;
+            e += b.abs() * ec + r * c.abs();
         }
-        (h.is_finite() && mag.is_finite()).then_some((h, r * mag))
+        (d.is_finite() && e.is_finite()).then_some((d, e))
     };
     let (lo, hi) = (over.min(), over.max());
     if !(u0 >= lo && u0 <= hi && v0.is_finite()) {
         return None;
     }
     // the knot spans of positive length meeting `over`, and the one holding `u0`
-    let spans: Vec<usize> = (p..pts.len())
+    let spans: Vec<usize> = (p..rows)
         .filter(|&k| {
             matches!((t.get(k), t.get(k + 1)), (Some(&a), Some(&b)) if b > a && b > lo && a < hi)
         })
@@ -548,8 +580,7 @@ pub(crate) fn boundary_root(
             }
         }
     };
-    // the plane's zero lies strictly between the two: every `u` between reads its sign
-    // undecided or is the root itself
+    // a certified sign on each side: the plane's zero lies between the two
     let (x, y) = (last(ua, ub, sa)?, last(ub, ua, !sa)?);
     Extent1d::new(x.min(y), x.max(y))
 }
@@ -1156,9 +1187,54 @@ mod tests {
             ] {
                 let u = boundary_root(&net, v0, plane, u0, over).unwrap();
                 assert!(u.min() <= 0.3 && 0.3 <= u.max(), "{v0} {u0}: {u:?}");
-                // the zone the rounding leaves undecided: `h`'s bound, 8 (1 + 2) EPS of a
-                // magnitude under 1.3, each side of the root at unit slope
-                assert!(u.max() - u.min() <= 64.0 * EPS, "{v0} {u0}: {u:?}");
+                // the zone the rounding leaves undecided, each side of the root at unit
+                // slope: `N`'s bound. Coefficients -0.3 and 0.7: each own bound 9 EPS |c|
+                // ([`Coefficients::of`]), the `v` blend adds 24 EPS over both of its terms'
+                // |c| (degree 1: 2 x 24 EPS |c|), so at most 9 x 0.7 + 48 x 0.7 < 40 EPS;
+                // the `u` blend adds 24 EPS (0.3 + 0.7): under 64 EPS a side
+                assert!(u.max() - u.min() <= 128.0 * EPS, "{v0} {u0}: {u:?}");
+            }
+        }
+    }
+
+    /// Row PF5622 (t2 1218zzAF): the line `z = (a + b) u - a` from rows `(0, ., -a)` to
+    /// `(1, ., b)` on the plane `z = 0`, root `a / (a + b)`. The blended point cancels there,
+    /// and a bound read off its magnitude certified rounding residue as a sign: with a, b = 3,
+    /// 7 the evaluator gave +4.4e-16 at the float above 3/10 (true -1.1e-16), with 5, 105
+    /// -8.9e-16 at the float below 1/22 (true +1.4e-16), each exact zero outside the
+    /// enclosure. Now the enclosure holds the zero (the true height, `u (a + b) - a` with one
+    /// rounding, nonpositive at its lower end and nonnegative at its upper, both lines), and a
+    /// range ending at the binary64 quotient short of the zero (`[0, u0]` for 3/10, `[u0, 1]`
+    /// for 1/22) is no bracket: `None`.
+    #[test]
+    fn a_boundary_crossing_is_enclosed_where_its_line_cancels() {
+        let plane = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        for (a, b) in [(3.0_f64, 7.0_f64), (5.0, 105.0)] {
+            let net = sheet(
+                vec![[0.0, 0.0, -a], [0.0, 1.0, -a], [1.0, 0.0, b], [1.0, 1.0, b]],
+                None,
+            );
+            let u0 = a / (a + b);
+            let height = |u: f64| u.mul_add(a + b, -a);
+            for v0 in [0.0, 1.0, 0.5] {
+                let all = Extent1d::new(0.0, 1.0).unwrap();
+                let u = boundary_root(&net, v0, plane, u0, all).unwrap();
+                assert!(
+                    height(u.min()) <= 0.0 && height(u.max()) >= 0.0,
+                    "{a} {b} {v0}: {u:?}"
+                );
+                let short = if height(u0) > 0.0 {
+                    Extent1d::new(u0, 1.0)
+                } else {
+                    Extent1d::new(0.0, u0)
+                }
+                .unwrap();
+                assert!(height(u0) != 0.0, "{a} {b}");
+                assert_eq!(
+                    boundary_root(&net, v0, plane, u0, short),
+                    None,
+                    "{a} {b} {v0}"
+                );
             }
         }
     }
