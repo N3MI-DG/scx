@@ -5543,6 +5543,9 @@ pub(super) fn traced(
         let first = match &undivided {
             Some(g) => valley::piece(&uv, g, &wk, &margins(), None, budget, stop)
                 .map_err(|e| piece_error(Halt::Rule(e), ns, &uv))?
+                // A square the proofs find a crossing in (a floor vertex past the
+                // coincidence) is a proved crossing: the quotient off the pole traces it.
+                .filter(|f| f.crossings.is_empty())
                 .map(PieceOut::Floors),
             None => None,
         };
