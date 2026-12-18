@@ -137919,3 +137919,36 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   `radius` and the fit by `fits`, so the limit stands where the fit goes to zero.
 - Test: `ball_regular::a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius`
   now also asserts `below` = B^2/A = 3.6 at r 3.7, 4, 5 and builds 3.595.
+
+## PF5517 as built (12-18): a shell round a hair over the wall meets sharp inside (#33441)
+
+- The pin's `sharpen_inside_rounds` (#33441, issue #30027): in an inward shell with an
+  opening, a convex round of radius `r` whose walls move in by `t` leaves an inside round
+  `r - t`; above zero and below the smallest round the blend builds (eight zones, the pin's
+  `is_radius_supported`), the round is taken off the cavity's source and the walls meet sharp.
+  The outside keeps its round. scx kept the inside round of 1e-6 to 8e-5 mm, and refused the
+  crown (a loop of rounds over rounded uprights) at d = 1e-6, 2e-6, 5e-6 with
+  `TopologyChanges`, and built the tray at d = 5e-6 2.6e-3 mm^3 off its closed form.
+- Port: `scx_offset::sharpen` (`hair_rounds`, `hair_round`, `section_cosine`). The rounds go
+  into the shell's collapsed-face drop set (`crate::drop`, `hollow_dropped`): the cavity is the
+  offset of the body without them, one deletion with any collapsing round. Read up front from
+  the faces' closed forms; no retry. The smallest-round law is one function,
+  `scx_blend::radius_supported`, which the blend's `setback_below_resolution` now calls too.
+- Mapping: `offset_faces::sharpen_inside_rounds -> scx_offset::sharpen::hair_rounds` (whole:
+  the pin's gate, `grows_exactly` and the chain-join rule; the deletion is
+  `scx_local::delete_faces` through the drop); `small_inside_round -> sharpen::hair_round`
+  (whole for cylinder and torus rounds, read as fillets by `scx_local::blend::identify`);
+  `inside_round_turn_fits -> sharpen::section_cosine` (replaced: the cosine is the dot product
+  of the round's radial directions at its rails, not an interval read of its chart);
+  `round_generator_cosine` (not needed: scx's circle-spine rounds are analytic tori).
+- Tests (scx-offset `shell_hair_round`): the pin's three, ported:
+  `a_round_a_hair_over_the_wall_shells_to_its_closed_form`,
+  `the_outside_keeps_its_round_and_the_inside_sharpens_under_eight_zones`,
+  `corpus_parts_with_a_round_a_hair_over_the_wall_shell_to_their_closed_forms` (tray, cup,
+  cone cap, crown at 11 values of d, Full clean and within 1e-7 of the closed forms).
+- sampled: none. retries: none. slow-downs: every inward shell with an opening now reads each
+  face's kind once (cheap); a cylinder or torus within eight zones of the wall also runs
+  `identify` (its rails' tangency proofs). Not measured op-only: no corpus case reaches it.
+  pin-shape: the turn's cosine is read in floating point from the rails, not in intervals.
+  splits: the eight-zone line is the blend's own smallest-round law, not a new split.
+  forgone: none. solidcore bugs: none.
