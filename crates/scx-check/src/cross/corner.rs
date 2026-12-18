@@ -459,7 +459,7 @@
 //! search goes on as without the ball.
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -470,6 +470,7 @@ use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::{ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
@@ -6402,31 +6403,46 @@ fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent
     )
 }
 
-/// The units in the last place within which a parameter found by Newton (a vertex's foot) is
-/// had: a hull no wider about one value is that value's rounding ([`encloses_no_area`]).
-const ROUNDING_ULPS: f64 = 4.0;
-
 /// Whether `hull` is degenerate within the face's box `uv`: across an axis its width is lost
 /// when added to the box's own (zero at the face's scale), or it is no wider than the rounding
-/// of the one value it encloses ([`ROUNDING_ULPS`] units in the last place of its larger side),
-/// so it encloses no area of the face. A run along an iso line is enclosed so: a cylinder's
-/// arc at `v = 0`, its box `v` in +-2e-300; a G2 band's rail-wise iso line `u = 20` along a
-/// pocket's side wall, its box `u` in `[20 - ulp, 20 + ulp]`, the enclosure of the one value 20
-/// rounded outward (row PF5209: as a hole it cut the band's asks into a sliver that was that
-/// iso line, lying in the wall's plane, and the intersector refused it); the same line `u = 10`
-/// along the other wall with the vertex's foot on the rail two units in the last place below
-/// 10, its box `u` in `[10 - 2 ulp, 10 + ulp]` (row PF5365: the wall's edge ends on the rail,
-/// where the foot, found by Newton, is had to its rounding). Taken out of the asks it is not a
-/// hole, only borders on the run itself, along the shared edge where the faces meet, and the
-/// intersector refuses there (`faces_cross_shared`).
-fn encloses_no_area(hull: Extent2d, uv: Extent2d) -> bool {
+/// of an evaluated point of a degree-`p` pcurve at its own size ([`point_rounding`], the pin's
+/// `evaluation_rounding`), so it encloses no area of the face: it is one value, the run's
+/// pcurve's along an iso line and the vertex's foot found by Newton, each had only to its
+/// rounding. A run along an iso line is enclosed so: a cylinder's arc at `v = 0`, its box `v`
+/// in +-2e-300; a G2 band's rail-wise iso line `u = 20` along a pocket's side wall, its box `u`
+/// in `[20 - ulp, 20 + ulp]` (row PF5209: as a hole it cut the band's asks into a sliver that
+/// was that iso line, lying in the wall's plane, and the intersector refused it); the same
+/// line `u = 10` along the other wall, the vertex's foot two units in the last place below 10
+/// (row PF5365: the wall's edge ends on the rail, where the foot is had by Newton), and the
+/// cubic pcurve's control points from `10 - 2 ulp` to `10 + 3 ulp`, enclosed over the run to
+/// `10 + 4 ulp` (row PF5424: the knot removal that made the pcurve rounds its points so; a
+/// count of units in the last place, four, took that run as a hole). Taken out of the asks it
+/// is not a hole, only borders on the run itself, along the shared edge where the faces meet,
+/// and the intersector refuses there (`faces_cross_shared`).
+fn encloses_no_area(hull: Extent2d, uv: Extent2d, p: usize) -> bool {
     let lost = |lo: f64, hi: f64, box_lo: f64, box_hi: f64| {
         let span = box_hi - box_lo;
-        let ulp = |x: f64| x.abs().next_up() - x.abs();
-        span + (hi - lo) <= span || hi - lo <= ROUNDING_ULPS * ulp(lo.abs().max(hi.abs()))
+        span + (hi - lo) <= span || hi - lo <= point_rounding(p, lo.abs().max(hi.abs()))
     };
     lost(hull.x_min(), hull.x_max(), uv.x_min(), uv.x_max())
         || lost(hull.y_min(), hull.y_max(), uv.y_min(), uv.y_max())
+}
+
+/// The highest degree of face `f`'s pcurves at `vertex`, whose enclosures are the runs a hole
+/// there holds ([`encloses_no_area`]): a NURBS pcurve's degree, 1 for any other.
+fn run_degree(f: Face<'_>, vertex: VertexId) -> usize {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| u.start().id() == vertex || u.end().id() == vertex)
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(match curve {
+                Curve2::Nurbs(n) => n.degree(),
+                _ => 1,
+            }),
+            UseGeom::Point(_) => None,
+        })
+        .max()
+        .unwrap_or(1)
 }
 
 /// The least uv box holding the foot of `vertex` on face `f` and the dropped end runs
@@ -6455,7 +6471,7 @@ pub(super) fn run_hole(
     let ft = foot(f, vertex)?;
     let runs = runs_about(f, s, vertex, ft, toward);
     let hull = toward_hull(ft, &runs, seam_box(f, s, vertex, uv))?;
-    if encloses_no_area(hull, uv) {
+    if encloses_no_area(hull, uv, run_degree(f, vertex)) {
         return None;
     }
     within(s, hull, at, r).then_some(hull)
@@ -8092,8 +8108,9 @@ mod tests {
 
     /// The cylinder's run along its arc at `v = 0` against a plane (`faces_cross_shared`): the
     /// run's hull is `v` in +-2e-300 in the face's box `[0, 2.77] x [-1, 2]`, zero width at
-    /// the face's scale, so it encloses no area and is no hole; a hull as wide as one rounding
-    /// of the box's span, or more, does.
+    /// the face's scale, so it encloses no area and is no hole. The arc's pcurve is a line
+    /// (degree 1): a hull about `v = 0` no wider than a degree-1 point's rounding at size 0,
+    /// `gamma(48)` (5.3e-15), is no hole either; wider is a hole, as the 0.045-wide one is.
     #[test]
     fn a_cylinder_s_iso_line_run_encloses_no_area() {
         let uv = Extent2d::from_bounds(-4.662936703425658e-15, -1.0, 2.7742782929936918, 2.0)
@@ -8101,16 +8118,27 @@ mod tests {
         let hull = |w: f64| {
             Extent2d::from_bounds(0.0, -w, 0.13710995181985844, w).unwrap_or_else(|| unreachable!())
         };
-        assert!(encloses_no_area(hull(2.0000000000000004e-300), uv));
-        assert!(!encloses_no_area(hull(3.0 * f64::EPSILON), uv));
-        assert!(!encloses_no_area(hull(0.0224661335810558), uv));
+        assert!(encloses_no_area(hull(2.0000000000000004e-300), uv, 1));
+        let bar = point_rounding(1, 0.0);
+        assert!((bar - 5.33e-15).abs() < 1e-17, "{bar:e}");
+        assert!(encloses_no_area(hull(0.5 * bar), uv, 1));
+        // `2 w` past the rounding at size `w`
+        assert!(!encloses_no_area(
+            hull(0.5 * point_rounding(1, 1e-3)),
+            uv,
+            1
+        ));
+        assert!(!encloses_no_area(hull(0.0224661335810558), uv, 1));
     }
 
     /// Row PF5209 (user case `sharp_corner_in_fillet`, pocket variant): the G2 band's run along
     /// the pocket's side wall is its iso line `u = 20` (`x = 10`), enclosed as `u` in
     /// `[20 - ulp, 20 + ulp]` in the band's box `[0, 30] x [0, 1]`: one value rounded outward,
     /// no area, so no hole; so is `u = 10` with the vertex's foot two units in the last place
-    /// below it (row PF5365). Wider than four units in the last place is a hole.
+    /// below it (row PF5365), and with the cubic pcurve's run enclosed to `10 + 4 ulp` (row
+    /// PF5424, the merged GSL2 and CCK5 at r 6.25 under `Proofs::Sample`). The bar is a cubic
+    /// point's rounding at the hull's size, `gamma(80) (1 + size)`: 9.8e-14 at 10, 55 units in
+    /// the last place there; wider is a hole.
     #[test]
     fn an_iso_line_run_away_from_zero_encloses_no_area() {
         let uv = Extent2d::from_bounds(-1.8225217517116475e-14, 0.0, 30.000000000000174, 1.0)
@@ -8121,19 +8149,34 @@ mod tests {
         };
         let (lo, hi) = (20.0_f64.next_down(), 20.0_f64.next_up());
         assert_eq!((lo, hi), (19.999999999999996, 20.000000000000004));
-        assert!(encloses_no_area(hull(lo, hi), uv));
-        assert!(encloses_no_area(hull(20.0, 20.0_f64.next_up()), uv));
+        assert!(encloses_no_area(hull(lo, hi), uv, 3));
+        assert!(encloses_no_area(hull(20.0, 20.0_f64.next_up()), uv, 3));
         // row PF5365: the other wall's line `u = 10`, the vertex's foot 2 ulp below it
         let ten = 10.0_f64.next_down().next_down();
         assert_eq!(ten, 9.999999999999996);
-        assert!(encloses_no_area(hull(ten, 10.0_f64.next_up()), uv));
-        // four units in the last place about 20 are its rounding; more is a hole
-        let wide = hi.next_up().next_up().next_up();
-        assert!(encloses_no_area(hull(lo, hi.next_up().next_up()), uv));
-        assert!(!encloses_no_area(hull(lo, wide), uv));
+        assert!(encloses_no_area(hull(ten, 10.0_f64.next_up()), uv, 3));
+        // row PF5424: the run enclosed to 4 ulp above 10, 6 ulp wide in all
+        assert_eq!(
+            (10.000000000000007 - 10.0) / (10.0_f64.next_up() - 10.0),
+            4.0
+        );
+        assert!(encloses_no_area(hull(ten, 10.000000000000007), uv, 3));
+        let bar = point_rounding(3, 10.0);
+        assert!(
+            (bar / (10.0_f64.next_up() - 10.0) - 55.0).abs() < 1.0,
+            "{bar:e}"
+        );
+        assert!(encloses_no_area(hull(10.0, 10.0 + 0.9 * bar), uv, 3));
+        // past a cubic point's rounding at 20 (the bar at 21 exceeds it) is a hole
+        assert!(!encloses_no_area(
+            hull(20.0, 20.0 + point_rounding(3, 21.0)),
+            uv,
+            3
+        ));
         assert!(!encloses_no_area(
             hull(19.992947048791144, 20.007052951208856),
-            uv
+            uv,
+            3
         ));
     }
 
