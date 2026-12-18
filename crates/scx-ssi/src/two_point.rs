@@ -33,7 +33,9 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
+
+use crate::general::PIN_SPAN_TURN;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -123,6 +125,18 @@ pub trait Pair<const N: usize> {
     /// The sides'.
     fn lands(&self, prev: &Station<N>, next: &Station<N>) -> Result<Option<[f64; N]>, Self::Error> {
         let _ = (prev, next);
+        Ok(None)
+    }
+
+    /// Where the sides are parallel beside the step's point `x` from `prev`, taken as the
+    /// step's point (the pin's `compute_point_values` step 7); `None` where there is none or
+    /// the sides are not near tangent there.
+    ///
+    /// # Errors
+    ///
+    /// The sides'.
+    fn parallel(&self, prev: &Station<N>, x: [f64; N]) -> Result<Option<[f64; N]>, Self::Error> {
+        let _ = (prev, x);
         Ok(None)
     }
 }
@@ -267,6 +281,13 @@ pub fn trace<const N: usize, P: Pair<N>>(
         };
         let Some(x) = next else {
             return Ok(None);
+        };
+        // the pin's step 7: beside a near-tangent crossing the point is moved to where the
+        // sides are parallel, when there is such a point within the step
+        let x = if clipped {
+            x
+        } else {
+            pair.parallel(prev, x)?.unwrap_or(x)
         };
         let Some(mut n) = pair.station(x, prev.t)? else {
             return Ok(None);
@@ -462,10 +483,30 @@ impl Pair<4> for Surfaces<'_> {
         else {
             return Ok(None);
         };
-        let Some(t) = au.cross(av).cross(bu.cross(bv)).normalized() else {
+        let normals = au
+            .cross(av)
+            .cross(bu.cross(bv))
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec);
+        // at a tangent node end ([`Surfaces::node_end`]) the normals' line, where it keeps
+        // to the branch within the pin's span turn; beside the node it is rounding and turns
+        // off the branch, and the direction is the branch's own, `along` moved into the
+        // first surface's tangent plane (as `general::sampled` ends a branch at a tangent
+        // node, row PT13f)
+        let t = if self.node_end(x)
+            && normals
+                .is_none_or(|c| c.dot(along).abs() < along.length() * fmath::cos(PIN_SPAN_TURN))
+        {
+            let n = au.cross(av);
+            (along - n * (along.dot(n) / n.dot(n)))
+                .normalized()
+                .map(scx_num::math::UnitVec3::as_vec)
+        } else {
+            normals
+        };
+        let Some(t) = t else {
             return Ok(None);
         };
-        let t = t.as_vec();
         let t = if t.dot(along) < 0.0 { t * -1.0 } else { t };
         let (Some(ra), Some(rb)) = (rates(au, av, t), rates(bu, bv, t)) else {
             return Ok(None);
@@ -572,8 +613,122 @@ impl Pair<4> for Surfaces<'_> {
             return Ok(None);
         }
         let ang = self.normals_angle(prev.x).max(self.normals_angle(next.x));
-        Ok(on_span(prev, next, x, p, self.tol, ang).then_some(x))
+        Ok(on_span(prev, next, x, p, self.tol, ang, !self.node_end(x)).then_some(x))
     }
+
+    /// The pin's step 7 (`SurfaceIntersector::compute_point_values`,
+    /// `intersect/surface_intersector/p2.rs`): at a point whose normals are within three
+    /// degrees of parallel, the point where the surfaces are parallel
+    /// (`surface_local_surface_solve_normalize`, [`normalize`]) in the boxes from the
+    /// previous point's parameters to as far again beyond `x`'s, from their middles.
+    fn parallel(&self, prev: &Station<4>, x: [f64; 4]) -> Result<Option<[f64; 4]>, Self::Error> {
+        if self.normals_angle(x) >= NEAR_TANGENT {
+            return Ok(None);
+        }
+        let (from, at) = (Self::uv(prev.x), Self::uv(x));
+        let grown = |from: Point2, at: Point2, d: &Extent2d| {
+            Extent2d::spanning(from, d.clamp_point(at + (at - from)))
+        };
+        let [Some(a), Some(b)] = [
+            grown(from[0], at[0], self.d[0]),
+            grown(from[1], at[1], self.d[1]),
+        ] else {
+            return Ok(None);
+        };
+        Ok(normalize(self.s, [a, b]))
+    }
+}
+
+/// Normals within this of parallel make a crossing near tangent, where the pin seeks a
+/// parallel point beside it (`compute_point_values` step 7: three degrees).
+const NEAR_TANGENT: f64 = 3.0 * (core::f64::consts::PI / 180.0);
+
+/// The pin's `Surface::local_surface_solve` with `SM_SO_NORMALIZE` (`SsNormalizeEnfo`,
+/// `surface/surface/p4.rs`): the parameters in `boxes` where the gap between the two surface
+/// points is perpendicular to both tangent planes, so the normals are parallel, by Newton's
+/// method from the boxes' middles; the gap, where it is smaller than the equations' own bar
+/// (`1000 EFF_ZERO (1 + max |p_A|)`, squared), is the gap with `p_A` moved one unit off its
+/// surface. `None` where a step leaves the boxes (the pin's solve must end within them) or
+/// it does not settle (`EFF_ZERO_SQRT`, the pin's solve tolerance) in 32 steps. The
+/// Jacobian is the derivative of the four equations (the pin's has `S_Bv`'s unit dotted
+/// with `S_Bv` where `S_Bu` belongs in its last row: docs/12 `pin-normalize-jacobian`).
+fn normalize(s: [&Surface; 2], boxes: [Extent2d; 2]) -> Option<[f64; 4]> {
+    let mid = boxes.map(|b| b.mid());
+    let mut x = [mid[0].x, mid[0].y, mid[1].x, mid[1].y];
+    for _ in 0..32 {
+        let [a, b] = Surfaces::uv(x);
+        let [ja, jb] = [
+            s[0].jet::<2>(a, [Approach::Above; 2]),
+            s[1].jet::<2>(b, [Approach::Above; 2]),
+        ];
+        let (pa, au, av) = (ja.point().to_point(), ja.get(1, 0)?, ja.get(0, 1)?);
+        let (auu, auv, avv) = (ja.get(2, 0)?, ja.get(1, 1)?, ja.get(0, 2)?);
+        let (pb, bu, bv) = (jb.point().to_point(), jb.get(1, 0)?, jb.get(0, 1)?);
+        let (buu, buv, bvv) = (jb.get(2, 0)?, jb.get(1, 1)?, jb.get(0, 2)?);
+        let mut gap = pb - pa;
+        let bar = EFF_ZERO * 1000.0 * (1.0 + pa.x.abs().max(pa.y.abs()).max(pa.z.abs()));
+        if gap.length_squared() < bar {
+            let n = Vec3::from(au.cross(av).normalized()?);
+            gap = if n.dot(gap) > 0.0 { gap + n } else { gap - n };
+        }
+        // a unit tangent and its derivatives along the two parameters
+        let unit = |d: Vec3, du: Vec3, dv: Vec3| -> Option<(Vec3, Vec3, Vec3)> {
+            let len = d.length();
+            let t = Vec3::from(d.normalized()?);
+            let of = |e: Vec3| (e - t * t.dot(e)) / len;
+            Some((t, of(du), of(dv)))
+        };
+        let (tau, tau_u, tau_v) = unit(au, auu, auv)?;
+        let (tav, tav_u, tav_v) = unit(av, auv, avv)?;
+        let (tbu, tbu_u, tbu_v) = unit(bu, buu, buv)?;
+        let (tbv, tbv_u, tbv_v) = unit(bv, buv, bvv)?;
+        let f = [gap.dot(tau), gap.dot(tav), gap.dot(tbu), gap.dot(tbv)];
+        let m = [
+            [
+                tau_u.dot(gap) - tau.dot(au),
+                tau_v.dot(gap) - tau.dot(av),
+                tau.dot(bu),
+                tau.dot(bv),
+                f[0],
+            ],
+            [
+                tav_u.dot(gap) - tav.dot(au),
+                tav_v.dot(gap) - tav.dot(av),
+                tav.dot(bu),
+                tav.dot(bv),
+                f[1],
+            ],
+            [
+                -tbu.dot(au),
+                -tbu.dot(av),
+                tbu_u.dot(gap) + tbu.dot(bu),
+                tbu_v.dot(gap) + tbu.dot(bv),
+                f[2],
+            ],
+            [
+                -tbv.dot(au),
+                -tbv.dot(av),
+                tbv_u.dot(gap) + tbv.dot(bu),
+                tbv_v.dot(gap) + tbv.dot(bv),
+                f[3],
+            ],
+        ];
+        if f.iter().all(|v| v.abs() <= EFF_ZERO_SQRT) {
+            return Some(x);
+        }
+        let d = crate::general::solve4(m)?;
+        for (xi, di) in x.iter_mut().zip(d) {
+            *xi -= di;
+        }
+        let [a, b] = Surfaces::uv(x);
+        if x.iter().any(|v| !v.is_finite())
+            || !boxes[0].contains_point(a, 0.0)
+            || !boxes[1].contains_point(b, 0.0)
+        {
+            return None;
+        }
+    }
+    None
 }
 
 /// The cubic Hermite from `p0` (derivative `m0`) to `p1` (`m1`) over `[0, 1]`: its value and
@@ -631,7 +786,11 @@ fn hermite_range(p0: f64, m0: f64, p1: f64, m1: f64) -> [f64; 2] {
 /// arm also asks the point's own direction to oppose the span's; the point given here is the
 /// trace's end, whose direction the pin takes from the surfaces' normals as they are oriented
 /// (`ComputePointValues` with no previous point), which scx's surfaces need not share, so
-/// that check is not read.
+/// that check is not read. Without `params` the parameter boxes are not read: at a tangent
+/// node end ([`Surfaces::node_end`]) the surfaces' rounding splits the node into branches
+/// that pass it a little apart, so its parameters are those of no traced branch, and the
+/// end lands by the 3D tests alone (an scx rule beside the pin's, which ends its trace on the
+/// node by its step 7 and tangent point: PF5402).
 fn on_span(
     prev: &Station<4>,
     next: &Station<4>,
@@ -639,6 +798,7 @@ fn on_span(
     p: Point3,
     tol: f64,
     ang: f64,
+    params: bool,
 ) -> bool {
     let tol = if ang > 0.0 {
         // the pin's floor on the half angle's tangent
@@ -665,7 +825,7 @@ fn on_span(
             return false;
         }
     }
-    for side in 0..2 {
+    for side in (0..2).filter(|_| params) {
         let at = |s: &Station<4>, i: usize| -> Option<(f64, f64)> {
             let k = 2 * side + i;
             Some((*s.x.get(k)?, *s.rate.get(k)? * dt))
@@ -732,6 +892,18 @@ impl Surfaces<'_> {
     /// The angle between the two surfaces' normals at `x` (the pin's tsect point's
     /// `tangent_plane_angle_rad`, in `[0, pi/2]`: either orientation); `0` where a normal is
     /// missing.
+    /// Whether `x` is the trace's far end point and the surfaces' normals there are within
+    /// the pin's `start_parallel_tol_radians` (`EFF_ZERO_RAD`) of parallel: a tangent node,
+    /// which the pin makes a tangent point (`compute_point_values`). There `n_A x n_B` has
+    /// no direction, and where the two surfaces miss each other by their rounding the node
+    /// splits into branches whose parameters there are those of neither ([`Pair::lands`]).
+    fn node_end(&self, x: [f64; 4]) -> bool {
+        let (End::Point { x: end, .. } | End::Row(_, Some((end, _)))) = self.end else {
+            return false;
+        };
+        end == x && self.normals_angle(x) < EFF_ZERO_RAD
+    }
+
     fn normals_angle(&self, x: [f64; 4]) -> f64 {
         let [a, b] = Self::uv(x);
         let (Some((_, au, av)), Some((_, bu, bv))) =
@@ -1257,7 +1429,7 @@ mod tests {
             s,
         };
         let (a, b) = (station(0.0, 0.0), station(1.0, 1.0));
-        let on = |p: Point3, ang: f64| on_span(&a, &b, [p.x, 0.0, p.x, 0.0], p, 1e-6, ang);
+        let on = |p: Point3, ang: f64| on_span(&a, &b, [p.x, 0.0, p.x, 0.0], p, 1e-6, ang, true);
         // inside: within half the span's length
         assert!(on(Point3::new(0.5, 0.2, 0.0), 0.0));
         // outside the span's box grown by a quarter of its length

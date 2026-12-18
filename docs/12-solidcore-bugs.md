@@ -4614,3 +4614,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (before PF5420): refused r 12 to 16 (`the overflow is not built: the vertex is not a corner of three edges`). Now r 12, 15 and 16 build Full clean at the truth to 1e-6 (r 16 by scx's slab law).
 - Row: none for the pin's refusal (scx builds). The slab past its front's height is not a difference: the pin builds the slab (0,0,0)-(40,30,15) r 16 at 15821.662450735623 keeping the edge and 15802.894104338413 rolling past, scx the same in each mode (row `PF5425`, closed without a code change).
 - Evidence: scx-blend `tests/law.rs` `a_wedge_against_its_wall_is_rounded_into_the_wall`; a pin probe of `kernel-solidcore` `fillet` on the same bodies under each `fillet_overflow_scope`.
+
+### `pin-normalize-jacobian`
+
+**solidcore's surface-surface normalize equations (`SsNormalizeEnfo::evaluate`, `surface/surface/p4.rs`, the undirected case) put `S_Bv`'s unit dotted with `S_Bv` where the derivative of the fourth equation along `u_B` needs `S_Bu`: a wrong Jacobian entry, so Newton converges more slowly or not at all from farther guesses (the solution itself is unchanged).**
+
+- Input: any call of `Surface::local_surface_solve` with `SolverOperation::Normalize` (e.g. `compute_point_values` step 7 beside a near-tangent crossing).
+- Truth: `d/du_B (gap . unit(S_Bv)) = gap . d unit(S_Bv)/du_B + unit(S_Bv) . S_Bu`.
+- solidcore: `jac(3, 2) = s2v_unit_u . gap + s2v_unit . s2v`.
+- scx: `scx_ssi::two_point::normalize` (PF5402) uses the derivative above.
+- Row: none (scx right). Evidence: the derivation above; the pin source line (p4.rs, the `else` branch's `jac.set_at(3, 2, ...)`).
