@@ -425,6 +425,12 @@ fn moved_as_given(
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
     let carry = map.map(|map| Carry { map, faces: moved });
     let done = replace_carrying(body, &with, carry, cx)?;
+    // The replacement already read this body's records in Done::new.
+    // A clean report has exactly the work the move returns. For any
+    // other report rebuild the move's own warnings as before.
+    if done.report.is_clean() {
+        return Ok(done.kind());
+    }
     Ok(Done::new(
         done.body,
         done.changes,
