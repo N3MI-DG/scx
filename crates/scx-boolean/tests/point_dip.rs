@@ -343,6 +343,43 @@ fn a_cube_corner_on_a_blocks_top_builds_the_touch_and_records_a_dip() {
     }
 }
 
+/// A post crosses the top and bottom, while a second solid dips its corner
+/// into the top. The post's section ends lie outside the tip in either order.
+#[test]
+fn a_corner_dip_survives_sections_elsewhere_on_the_face() {
+    let slab = top_block();
+    let post = made_block(
+        &frame([2.0, 2.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [2.0, 2.0, 12.0],
+    );
+    let depth = 1e-6;
+    let corner = corner_down([13.0, 13.0, 10.0 - depth]);
+    let pair = boolean(
+        &post,
+        &corner,
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    // The overlap is just 2 x 2 x 10 once the sub-resolution tip is removed.
+    for (op, solids, volume) in [
+        (BooleanOp::Union, 2, 4000.0 + 8.0 + 125.0),
+        (BooleanOp::Intersect, 1, 40.0),
+    ] {
+        each_order(
+            &slab,
+            &pair,
+            op,
+            solids,
+            [volume; 2],
+            Some(tip(depth)),
+            false,
+            "corner and post",
+        );
+    }
+}
+
 /// PF3384: the cube's corner on the block's corner, under it by 1e-12 to 5e-6: the tip past
 /// the top is named and recorded (main: none). The union keeps the two solids sharing the one
 /// vertex (PF3050's recorded form).
