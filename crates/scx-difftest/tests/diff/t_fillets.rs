@@ -135,7 +135,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 11] = [
+const DIFFERS: [(&str, &str); 12] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -162,6 +162,10 @@ const DIFFERS: [(&str, &str); 11] = [
     ("pt-6a66dd49329cd077#0", "bug:chamfer-wedge-at-link-middle"),
     ("pt-86bf41bb3c2578d7#0", "bug:chamfer-wedge-at-link-middle"),
     ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
+    (
+        "4055-chamfer-bar-edge-over-joined-pin#3",
+        "bug:chamfer-cuts-under-a-wall-foot-by-default",
+    ),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -344,9 +348,18 @@ const DIFFERS: [(&str, &str); 11] = [
 /// the chamfers, 25534.148928714 by its own method, less one prism). The pin refuses both
 /// (status 1001); scx-blend `key_on_shoulder_chamfer`.
 ///
+/// `4055-chamfer-bar-edge-over-joined-pin` #3 (row `PF5612`, Brett D69 12-18: by default a
+/// chamfer stops on the walls beside its edge carried on through the face). The pin r 8 stands
+/// under the bar's floor and the floor edge's chamfer 3 runs 1 past the pin's foot (y -8 ..
+/// -7), so it stops on the pin's wall carried up into the bar and keeps
+/// `int_-8^-7 (3 - (y + 10)) 2 sqrt(64 - y^2) dy` = 2.104508819 (midpoints, 2e6 spans): the
+/// case's `pi 64 30 + 30000 - 450` = 35581.857894892 plus that, 35583.962403712. The case's
+/// own figure is the cut under ([`scx_blend::WallFoot::CutUnder`]), which the pin builds here
+/// (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 38] = [
+const TRUTHS: [(&str, usize, f64, f64); 39] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -498,6 +511,12 @@ const TRUTHS: [(&str, usize, f64, f64); 38] = [
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         13,
         25512.548928714,
+        ACCURACY,
+    ),
+    (
+        "4055-chamfer-bar-edge-over-joined-pin",
+        3,
+        35583.962403712,
         ACCURACY,
     ),
 ];
