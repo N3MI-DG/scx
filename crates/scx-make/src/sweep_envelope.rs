@@ -406,9 +406,20 @@ fn bulges_out(surface: &Surface, p: Point3, n: Vec3) -> bool {
 /// The pin's `edge_turn_constant`: whether two faces on `surfaces` meet at the same angle all
 /// along an edge on `curve`. A line on planes, on cylinders it runs along and on cones whose
 /// apex it passes through; a circle on planes square to its axis, and on spheres, cylinders
-/// and cones about that axis.
+/// and cones about that axis. A NURBS curve whose control points lie on the line through its
+/// ends and run one way along it is that line's segment (the pin's `straight_spline`, #34411:
+/// a loft's edges are degree-1 splines), so it turns its faces as the line does.
 fn edge_turn_constant(curve: &Curve, surfaces: [&Surface; 2]) -> bool {
     match curve {
+        Curve::Nurbs(n) => {
+            let over = n.domain();
+            // the pin's 1e-12 of the chord: on the line within rounding
+            let chord = (curve.point(over.max()) - curve.point(over.min())).length();
+            curve
+                .line_within(over, 1e-12 * chord)
+                .and_then(|(start, d)| Line::new(start, d).ok())
+                .is_some_and(|l| edge_turn_constant(&Curve::Line(l), surfaces))
+        }
         Curve::Line(l) => {
             let Some(d) = l.direction().normalized() else {
                 return false;
@@ -775,6 +786,42 @@ mod tests {
         assert!(!edge_convex(Vec3::Z, -Vec3::Y, -Vec3::X, true));
         // tangent faces are convex
         assert!(edge_convex(Vec3::Z, Vec3::Z, Vec3::X, true));
+    }
+
+    /// The pin's `a_straight_spline_turns_its_faces_as_its_line_does` (#34411): a degree-1
+    /// spline from (0, 0, 0) to (0, 0, 4) between two planes turns between them as the line
+    /// does (a lofted bar's edges are such splines); a spline whose middle point stands off
+    /// that line, or one that runs back along it, is no line.
+    #[test]
+    fn a_straight_spline_turns_its_faces_as_its_line_does() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let plane = |z: Vec3, x: Vec3| {
+            Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, z, x).unwrap()))
+        };
+        let (a, b) = (plane(Vec3::Y, Vec3::Z), plane(Vec3::X, Vec3::Y));
+        let spline = |points: Vec<[f64; 3]>| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots, points, None).unwrap(),
+            ))
+        };
+        let straight = spline(vec![[0.0; 3], [0.0, 0.0, 2.0], [0.0, 0.0, 4.0]]);
+        assert!(edge_turn_constant(&straight, [&a, &b]));
+        let bent = spline(vec![[0.0; 3], [0.1, 0.0, 2.0], [0.0, 0.0, 4.0]]);
+        assert!(!edge_turn_constant(&bent, [&a, &b]));
+        let back = spline(vec![[0.0; 3], [0.0, 0.0, 5.0], [0.0, 0.0, 4.0]]);
+        assert!(!edge_turn_constant(&back, [&a, &b]));
+        // a straight spline on a cylinder it runs across is no constant turn, as its line is not
+        let across = spline(vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        let cyl = Surface::Cylinder(
+            scx_surface::Cylinder::new(
+                Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+                scx_num::units::Length::from_mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        assert!(!edge_turn_constant(&across, [&a, &cyl]));
     }
 
     /// A cone's characteristic under a slide holds its silhouette: the plane through the
