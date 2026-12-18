@@ -5145,17 +5145,23 @@ fn faces_fit(
         .iter()
         .filter(|(_, s)| !matches!(scope, FitScope::OffKept) || rolls(s) || !any_rolled)
         .collect();
-    let surfaces: Vec<&Surface> = searched.iter().flat_map(|(_, s)| s.ball.surfaces).collect();
+    let balls: Vec<&crate::fit::Ball<'_>> = searched.iter().map(|(_, s)| &s.ball).collect();
     let zone = body.resolution().zone().mm();
     // the balls' feet through decision site FitFoot (row PF3745)
-    crate::fit::fit_feet(cx, &surfaces, zone, |feet, cx| {
+    crate::fit::fit_feet(cx, &balls, zone, |feet, cx| {
         let mut least = LeastFit::default();
         for (e, sizing) in &searched {
-            if let (Some((fit, own, site)), Some(edge)) = (
+            let (Some((sized, own)), Some(edge)) = (
                 sizing.fit(feet, body, *e, &mut budget, cx.stop)?,
                 body.edge(*e),
-            ) {
-                least.offer(*e, own, fit, crate::chain::accuracy(body, edge), site);
+            ) else {
+                continue;
+            };
+            match sized {
+                crate::fit::Sized::Fit(fit, site) => {
+                    least.offer(*e, own, fit, crate::chain::accuracy(body, edge), site);
+                }
+                crate::fit::Sized::Withheld(below) => least.withhold(below),
             }
         }
         Ok(least.refusal())
@@ -5205,7 +5211,12 @@ fn rolled_ends_unbuilt(
 /// The least fit named over the edges sized ([`faces_fit`], [`corners_fit`]): the one path
 /// that turns a bound into the refusal's size.
 #[derive(Default)]
-struct LeastFit(Option<(f64, EdgeId, FitSite)>);
+struct LeastFit {
+    /// The least fit named (less the margin), its bound, edge and site.
+    least: Option<(f64, f64, EdgeId, FitSite)>,
+    /// The least size below which a fit withheld lies no bound ([`crate::fit::Sized`]).
+    withheld: Option<f64>,
+}
 
 impl LeastFit {
     /// Edge `e` asked at `own` against its bound `fit` at `site`: past the bound by more than
@@ -5217,15 +5228,25 @@ impl LeastFit {
             return;
         }
         let named = (fit - crate::plan::FIT_MARGIN * accuracy).max(0.0);
-        if self.0.is_none_or(|(l, ..)| named < l) {
-            self.0 = Some((named, e, site));
+        if self.least.is_none_or(|(l, ..)| named < l) {
+            self.least = Some((named, fit, e, site));
         }
     }
 
-    /// The refusal [`InsertError::TooLarge`] naming the least fit, at its site.
+    /// An edge's fit withheld: no bound of it lies below `below` (row PF5557).
+    fn withhold(&mut self, below: f64) {
+        self.withheld = Some(self.withheld.map_or(below, |w| w.min(below)));
+    }
+
+    /// The refusal [`InsertError::TooLarge`] naming the least fit, at its site; `None` where
+    /// a fit withheld could lie below it (row PF5557: only a fit shown to bound explains a
+    /// refusal, and the size named is the least).
     fn refusal(self) -> Option<InsertError> {
-        self.0
-            .map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site)))
+        let (fits, fit, edge, site) = self.least?;
+        if self.withheld.is_some_and(|w| w < fit) {
+            return None;
+        }
+        Some(InsertError::too_large_at(edge, fits, Some(site)))
     }
 }
 
@@ -5287,7 +5308,7 @@ fn reaching_fit(
         return Ok(None);
     }
     // the balls' feet through decision site FitFoot (row PF3745)
-    let reaching = crate::fit::fit_feet(cx, &ball.surfaces, ball.zone, |feet, cx| {
+    let reaching = crate::fit::fit_feet(cx, &[&ball], ball.zone, |feet, cx| {
         crate::fit::largest_reaching_face(feet, body, edge, &ball, rail, own, &mut budget, cx.stop)
     })?;
     let Some((fit, site)) = reaching else {
@@ -5369,9 +5390,9 @@ fn corners_fit(
     }
     // the balls' feet through decision site FitFoot (row PF3745), the surfaces read
     // before the fit
-    let surfaces: Vec<&Surface> = rounds.iter().flat_map(|(r, ..)| r.ball.surfaces).collect();
+    let balls: Vec<&crate::fit::Ball<'_>> = rounds.iter().map(|(r, ..)| &r.ball).collect();
     let zone = body.resolution().zone().mm();
-    crate::fit::fit_feet(cx, &surfaces, zone, |feet, cx| {
+    crate::fit::fit_feet(cx, &balls, zone, |feet, cx| {
         let mut least = LeastFit::default();
         for (a, ends_a, own, accuracy) in &rounds {
             let mut bound: Option<(f64, FitSite)> = None;
@@ -5494,8 +5515,14 @@ pub(crate) fn room_on_asked_faces(
     stop: &Stop,
 ) -> Result<Option<(f64, FitSite)>, crate::TraceError> {
     let tolerance = body.resolution().approx();
+    // a fit withheld names no size (row PF5557). The asks sized here are on planes and
+    // cylinders (`two_distance_conic`), whose drops are their closed forms, so the fit
+    // owes nothing more and its owes are not noted (this has no `cx`)
     match edge_fit(body, e, ask, tolerance, FitScope::Asked, budget, stop) {
-        Ok(fit) => Ok(fit.map(|(fit, _, site)| (fit, site))),
+        Ok(fit) => Ok(fit.and_then(|(sized, _)| match sized {
+            crate::fit::Sized::Fit(fit, site) => Some((fit, site)),
+            crate::fit::Sized::Withheld(_) => None,
+        })),
         Err(InsertError::Exhausted(x)) => Err(crate::TraceError::Exhausted(x)),
         // the search's only other failure is a stop (`largest_size_on_its_faces`, `edge_ball`)
         Err(_) => Err(crate::TraceError::Stopped),
@@ -5515,7 +5542,7 @@ fn edge_fit(
     scope: FitScope,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
+) -> Result<Option<(crate::fit::Sized, f64)>, InsertError> {
     match edge_sizing(body, e, ask, tolerance, scope, budget, stop)? {
         Some(sizing) => sizing.fit(crate::fit::Feet::Proved, body, e, budget, stop),
         None => Ok(None),
@@ -5538,8 +5565,9 @@ struct EdgeSizing<'b> {
 }
 
 impl EdgeSizing<'_> {
-    /// The search ([`crate::fit::largest_size_on_its_faces`]): the bound and the ask's own
-    /// size, both in the ask's scale, and where the bound is; `None` where there is no bound.
+    /// The search ([`crate::fit::largest_size_on_its_faces`]): the bound (or the size
+    /// withheld) and the ask's own size, both in the ask's scale; `None` where there is no
+    /// bound.
     fn fit(
         &self,
         feet: crate::fit::Feet<'_, '_>,
@@ -5547,7 +5575,8 @@ impl EdgeSizing<'_> {
         e: EdgeId,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
+    ) -> Result<Option<(crate::fit::Sized, f64)>, InsertError> {
+        use crate::fit::Sized;
         Ok(crate::fit::largest_size_on_its_faces(
             feet,
             body,
@@ -5561,7 +5590,13 @@ impl EdgeSizing<'_> {
             budget,
             stop,
         )?
-        .map(|(fit, site)| (fit * self.named, self.own, site)))
+        .map(|sized| {
+            let sized = match sized {
+                Sized::Fit(fit, site) => Sized::Fit(fit * self.named, site),
+                Sized::Withheld(below) => Sized::Withheld(below * self.named),
+            };
+            (sized, self.own)
+        }))
     }
 }
 
@@ -5753,6 +5788,7 @@ pub(crate) fn edge_ball<'b>(
         sides,
         spine: (curve, interval, closed),
         zone: body.resolution().zone().mm(),
+        owes: std::cell::Cell::default(),
     };
     Ok(Some((ball, m)))
 }
@@ -24165,6 +24201,10 @@ mod tests {
                 &Stop::new(),
             )
             .unwrap()
+            .map(|(sized, own)| match sized {
+                crate::fit::Sized::Fit(fit, site) => (fit, own, site),
+                crate::fit::Sized::Withheld(below) => panic!("withheld below {below}"),
+            })
         };
         let mm = Length::from_mm;
         let (round, ..) = fit(Size::Radius(mm(38.0)), Section::Circle).unwrap();

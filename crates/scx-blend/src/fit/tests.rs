@@ -2,7 +2,7 @@
 //! Where the largest size on a blend's faces is bound (#24997).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::{Feet, FitKind, STEPS, largest_size_on_its_faces, least_meeting};
+use super::{Feet, FitKind, STEPS, Sized, Touch, largest_size_on_its_faces, least_meeting};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, extrude};
@@ -60,7 +60,7 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
     let (ball, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
         .unwrap()
         .unwrap();
-    let (fit, site) = largest_size_on_its_faces(
+    let Some(Sized::Fit(fit, site)) = largest_size_on_its_faces(
         Feet::Proved,
         &b,
         e,
@@ -73,8 +73,9 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
         &mut budget,
         &stop,
     )
-    .unwrap()
-    .unwrap();
+    .unwrap() else {
+        panic!("no fit");
+    };
     assert!((fit - 2.0).abs() < 1e-6, "{fit}");
     let top = b.edge(edge_at(&b, Point3::new(15.0, 0.0, 10.0))).unwrap();
     assert!(top.fins().any(|f| f.face == site.face));
@@ -119,7 +120,9 @@ fn only_one_face_sizes_only_the_rail_on_it() {
         )
         .unwrap()
     };
-    let (fit, site) = sized(top).unwrap();
+    let Some(Sized::Fit(fit, site)) = sized(top) else {
+        panic!("no fit");
+    };
     assert!((fit - 2.0).abs() < 1e-6, "{fit}");
     assert_eq!(site.face, top);
     assert!(sized(side).is_none());
@@ -190,7 +193,13 @@ fn a_seam_cut_by_a_hole_bounds_nothing() {
         &stop,
     )
     .unwrap();
-    assert!(fit.as_ref().is_none_or(|(f, _)| *f >= 0.3), "{fit:?}");
+    assert!(
+        match fit {
+            None => true,
+            Some(Sized::Fit(f, _) | Sized::Withheld(f)) => f >= 0.3,
+        },
+        "{fit:?}"
+    );
 }
 
 /// The face of `ball` whose surface holds `q`, and the other.
@@ -254,8 +263,10 @@ fn a_point_past_the_reach_of_every_ball_takes_one_drop() {
         &mut spent,
         &stop,
     )
-    .unwrap()
     .unwrap();
+    let Some(Touch::Ball(through)) = through else {
+        panic!("{through:?}");
+    };
     assert!((through.rho - 2.0).abs() < 1e-9, "{}", through.rho);
     assert!(
         spent.used() > 30 * one.used(),
@@ -265,47 +276,80 @@ fn a_point_past_the_reach_of_every_ball_takes_one_drop() {
     );
 }
 
-/// Row PF3745: a fit's feet run through decision site `FitFoot`. Under Sample with a NURBS
-/// surface among the balls' the fit gets the sampled feet and its answer is marked decided
-/// (`Owed::FitFoot`); under Prove and Defer, or with no NURBS surface, the certified feet
-/// and no mark.
+/// Rows PF3745 and PF5557: a fit's feet run through decision site `FitFoot`, and a ball's
+/// centre on a NURBS surface is dropped from its last foot in every mode. The round 3 on the
+/// wall's top back edge, its back face's plane as a NURBS surface: the ball through the top's
+/// far edge is 2 in every mode. Under Sample (a NURBS surface among the balls') the fit gets
+/// the sampled feet and is marked decided (`Owed::FitFoot`); under Prove and Defer the
+/// certified feet and no such mark. The centres' drops after the first follow the sheet from
+/// the last foot (`Owed::FitSheet`, pending: marked in every mode); with the back as its
+/// plane they are its closed form and owe nothing.
 #[test]
-fn a_fit_takes_sampled_feet_only_under_sample_on_a_nurbs_surface() {
+fn a_ball_s_centre_follows_its_sheet_in_every_mode() {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings, decided, settle};
     use scx_num::cert::{Owed, Proofs};
     use scx_num::extent2d::Extent2d;
     use scx_surface::Surface;
     let b = wall();
-    let face = b.faces().next().unwrap();
-    let plane = face.surface().clone();
-    let over = Extent2d::from_corners(Point2::new(-1.0, -1.0), Point2::new(1.0, 1.0)).unwrap();
-    let nurbs = Surface::Nurbs(plane.to_nurbs(&over).unwrap().into());
+    let e = edge_at(&b, Point3::new(15.0, 2.0, 10.0));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (plain, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
+        .unwrap()
+        .unwrap();
+    let near = Point3::new(15.0, 0.0, 10.0);
+    let (k, j) = rails_at(&plain, near);
+    let over =
+        Extent2d::from_corners(Point2::new(-1000.0, -1000.0), Point2::new(1000.0, 1000.0)).unwrap();
+    let Surface::Plane(back) = plain.surfaces[j] else {
+        panic!("the back is a plane");
+    };
+    let nurbs = Surface::Nurbs(back.to_nurbs(&over).unwrap().into());
     for (proofs, with_nurbs, sampled) in [
         (Proofs::Prove, true, false),
         (Proofs::Defer, true, false),
         (Proofs::Sample, false, false),
         (Proofs::Sample, true, true),
     ] {
+        let mut surfaces = plain.surfaces;
+        if with_nurbs {
+            surfaces[j] = &nurbs;
+        }
+        let ball = super::Ball {
+            surfaces,
+            owes: std::cell::Cell::default(),
+            ..plain
+        };
         let doc = Document::default();
         let settings = Settings::new().with_proofs(proofs);
-        let stop = Stop::default();
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mark = cx.scratch.owed_mark();
-        let surfaces = if with_nurbs {
-            vec![&plane, &nurbs]
-        } else {
-            vec![&plane]
-        };
-        let took = super::fit_feet(&mut cx, &surfaces, 1e-5, |feet, _| {
-            Ok(matches!(feet, Feet::Sampled(..)))
+        let (took, touch) = super::fit_feet(&mut cx, &[&ball], 1e-5, |feet, _| {
+            let mut budget = Budget::unlimited();
+            let touch =
+                super::ball_through(feet, &ball, k, near, 3.0, [1.0, 1.0], &mut budget, &stop)?;
+            Ok((matches!(feet, Feet::Sampled(..)), touch))
         })
         .unwrap();
         assert_eq!(took, sampled, "{proofs:?} {with_nurbs}");
+        let Some(Touch::Ball(through)) = touch else {
+            panic!("{proofs:?} {with_nurbs}: {touch:?}");
+        };
+        assert!(
+            (through.rho - 2.0).abs() < 1e-9,
+            "{proofs:?} {with_nurbs}: {}",
+            through.rho
+        );
         let mut out = b.clone();
         let _ = settle(&mut out, &mut scratch, mark);
-        let marked = decided(&out).iter().any(|(_, o)| *o == Owed::FitFoot);
-        assert_eq!(marked, sampled, "{proofs:?} {with_nurbs}");
+        let owed: Vec<Owed> = decided(&out).iter().map(|(_, o)| *o).collect();
+        let marked = |o: Owed| owed.contains(&o) || out.noted().iter().any(|n| n.owed() == Some(o));
+        assert_eq!(marked(Owed::FitFoot), sampled, "{proofs:?} {with_nurbs}");
+        assert_eq!(
+            marked(Owed::FitSheet),
+            with_nurbs,
+            "{proofs:?} {with_nurbs}"
+        );
     }
 }
 
@@ -353,4 +397,90 @@ fn a_bisection_meeting_a_point_that_does_not_read_is_no_meeting() {
         (s - 0.8).abs() < 1e-12 && (mean - 0.8).abs() < 1e-12,
         "{mean} {s}"
     );
+}
+
+/// Row PF5557: a boundary point sizes a ball only where the blend's own section shows it
+/// touches there. The round 3 on the wall's top back edge, confirmed on its section: bound
+/// at 2 where the rail reaches the far top edge. With no section ever settling (an accuracy
+/// no residual is within: the failed-section control) no point is shown to bound or not, so
+/// the size is withheld, no bound below 2, never named.
+#[test]
+fn a_fit_whose_sections_fail_names_no_size() {
+    let b = wall();
+    let e = edge_at(&b, Point3::new(15.0, 2.0, 10.0));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (ball, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
+        .unwrap()
+        .unwrap();
+    let mut sized = |accuracy: f64| {
+        let rolled = super::Rolled {
+            off: [None, None],
+            radius: 3.0,
+            tolerance: 1e-6,
+            accuracy,
+        };
+        largest_size_on_its_faces(
+            Feet::Proved,
+            &b,
+            e,
+            &ball,
+            FitKind::Radius,
+            3.0,
+            [1.0, 1.0],
+            Some(&rolled),
+            None,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+    };
+    let Some(Sized::Fit(fit, _)) = sized(1e-6) else {
+        panic!("no fit confirmed");
+    };
+    assert!((fit - 2.0).abs() < 1e-6, "{fit}");
+    let Some(Sized::Withheld(below)) = sized(f64::NAN) else {
+        panic!("a fit named on failed sections");
+    };
+    assert!((below - 2.0).abs() < 1e-6, "{below}");
+}
+
+/// Docs/12 `drop-verdict-takes-a-saddle` (t2's case, review 1218zz30): on `S = (u, u^2, v)`
+/// over `[-1, 1]^2`, `p = (0, 1, 0)` is square to the surface at `(0, 0)`, distance 1, a
+/// farthest point along u (the nearest are `(+-sqrt(1/2), 0)`, distance `sqrt(3/4)`): no
+/// foot, for the search. `p = (0, -1, 0)` there is the nearest: a foot. `p = (4, 1, 0)` from
+/// `(0.9, 0)` reaches the end u = 1 pointing out of it, moved from its guess: a candidate
+/// for the search (the pin's `MovedFoot`), not the answer.
+#[test]
+fn a_square_point_is_a_foot_only_where_nearest() {
+    use super::{Verdict, verdict};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let u = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [-1.0, 1.0, -1.0],
+        [-1.0, 1.0, 1.0],
+        [0.0, -1.0, -1.0],
+        [0.0, -1.0, 1.0],
+        [1.0, 1.0, -1.0],
+        [1.0, 1.0, 1.0],
+    ];
+    let s = Surface::Nurbs(
+        NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None)
+            .unwrap()
+            .into(),
+    );
+    let at = Point2::new(0.0, 0.0);
+    assert!((s.point(at) - Point3::ORIGIN).length() < 1e-12);
+    let up = Point3::new(0.0, 1.0, 0.0);
+    assert_eq!(verdict(&s, up, at, at), Verdict::Refused);
+    assert_eq!(
+        verdict(&s, Point3::new(0.0, -1.0, 0.0), at, at),
+        Verdict::Foot
+    );
+    let end = Point2::new(1.0, 0.0);
+    let p = Point3::new(4.0, 1.0, 0.0);
+    assert_eq!(verdict(&s, p, Point2::new(0.9, 0.0), end), Verdict::Moved);
+    assert_eq!(verdict(&s, p, end, end), Verdict::Foot);
 }

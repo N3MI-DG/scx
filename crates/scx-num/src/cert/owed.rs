@@ -134,6 +134,7 @@ owed_kinds! {
     CurveSurfaceSeeds = 200, "curve_surface_seeds", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
     SampledEdgeChord = 202, "sampled_edge_chord", "solidcore_tess::mesher::edges::bisect_at", bound(rerun);
     FitFoot = 208, "fit_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
+    FitSheet = 223, "fit_sheet", "solidcore::surface::surface::p5::Surface::drop_point_from", pending;
     SampledTrace = 199, "sampled_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     PointClass = 204, "point_class", "solidcore::query::brep::BrepQuery::point_3d_classify", decision;
     BandSectionSolve = 203, "band_section_solve", "solidcore::blend::fillet_executive::session::ball_regular::ball_section_at", decision;

@@ -76,7 +76,7 @@ struct Rolled {
 pub(crate) fn taken_whole(
     body: &Brep,
     asks: &[BlendAsk],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
     let sized = sized_edges(asks);
@@ -163,7 +163,7 @@ pub(crate) fn taken_whole(
             }
             let d_in = STEP_IN * length;
             let q = half + (x * ax + y * ay) * d_in;
-            let Some(through) = ball_through(
+            let touch = ball_through(
                 crate::fit::Feet::Proved,
                 &ball,
                 k,
@@ -172,8 +172,10 @@ pub(crate) fn taken_whole(
                 [1.0, 1.0],
                 &mut budget,
                 cx.stop,
-            )?
-            else {
+            );
+            // what the centres' drops owe (row PF5557), noted on the operation
+            ball.owes.take().noted(cx);
+            let Some(through) = touch?.map(crate::fit::Touch::through) else {
                 fits = false;
                 break;
             };
