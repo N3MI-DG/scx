@@ -138351,3 +138351,20 @@ t2 review 1218zz55 held three points; each is fixed here.
   PF5557's foot_from tests.
 - sampled: unchanged (FitSheet 223 pending; FitFoot prove+sample). retries: none new (RD106 unchanged). slow-downs: one
   domain read per fall-back, two point evaluations where a foot lies on a periodic seam. splits: none.
+## PF5624 as built (12-18)
+
+- **What.** scx-blend `trace.rs`: every TooTight refusal of a whole run names its size through one reading,
+  `TightZone::named` (the pin's `refuse_irregular_balls` naming, `fillet_executive/p3.rs` ~5110-5145): a partial
+  open zone below the radius that works caps it; otherwise the zone is read at that radius and, open, the fit margin
+  comes off the size named; the open bound (`below`, the pin's `fit_open_limit`) is that radius. The scan's NotEnclosed
+  refusal (row PF5595) moved into it unchanged; the first station's focal test (`first_reads`) and a face wider than the
+  ball where no station is found (`wider_than_a_face`, the pin's `ball_wider_than_a_face_along_the_edge`, which feeds
+  the same naming in the pin) now go through it via `TightZone::name` at their four call sites in `run`. Probes that
+  stop at their first station (`Reach::JUDGES` false) name nothing, as before.
+- **Effect.** No case found where the size named changes (the reachable cases have closed zones: bowl, ring trough,
+  blind bore, the still-ball corner); those refusals now keep the face's radius as their open bound, as the pin does
+  (pin ca90a33b45, blind bore r 2 at 2.5 and 4.5: bound 1.9999999999998).
+- **Not done.** `trace/roll_on.rs` (a rolled-on piece's focal test) still names `1 / k` raw: its piece has no edge zone.
+  Unequal offsets that the scan refuses keep the radius reading (the pin names a scale factor there, `note_open_fit`).
+- sampled: none new (TooTight keeps `Owed::BallNotEnclosed`). retries: none. slow-downs: on a whole run's TooTight
+  refusal from these sites, one Blend build and up to two zone reads (refusal path only). pin-shape: none. splits: none.
