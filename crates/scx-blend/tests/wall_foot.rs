@@ -28,7 +28,9 @@
 use core::f64::consts::PI;
 use scx_num::fmath;
 
-use crate::sc::{block, edge_at, frame, polygon, rel, revolve_in, round, sound, union, vol};
+use crate::sc::{
+    block, edge_at, frame, polygon, rel, revolve_in, round, round_cut_under, sound, union, vol,
+};
 
 /// The stepped profile turned about z (WR-631's bar's).
 const STEP: [[f64; 2]; 6] = [
@@ -150,5 +152,81 @@ fn an_off_axis_boss_on_a_rounded_rim_keeps_its_foot() {
         let v = vol(&got);
         assert!((v - want).abs() < 1e-8, "d {d}: volume {v} against {want}");
         assert_eq!(got.faces().count(), 5, "d {d}");
+    }
+}
+
+/// Row `PF5612` (Brett D69): the same rounds cut under the wall's foot
+/// ([`scx_blend::WallFoot::CutUnder`]): the boss astride the round of 8 stands whole over the
+/// round's whole cut, `24000 - 40 * 64 (1 - pi / 4) + 80` (23530.619298297, the prototype's
+/// figure, PF5590), wherever it stands.
+#[test]
+fn a_boss_astride_a_round_cut_under_stands_over_the_whole_round() {
+    let want = 24000.0 - 40.0 * (1.0 - PI / 4.0) * 64.0 + 80.0;
+    assert!(rel(want, 23_530.619_298_297) < 1e-12, "{want}");
+    let top = block([0.0; 3], [40.0, 30.0, 20.0]);
+    for x in [14.0, 18.0] {
+        let boss = union(&top, &block([x, 6.0, 20.0], [4.0, 4.0, 5.0]));
+        let e = edge_at(&boss, [2.0, 0.0, 20.0]);
+        let got = round_cut_under(&boss, &[e], 8.0).unwrap_or_else(|err| panic!("x {x}: {err:?}"));
+        sound(&format!("boss at {x} cut under"), &got);
+        let v = vol(&got);
+        assert!(rel(v, want) < 1e-9, "x {x}: volume {v} against {want}");
+    }
+}
+
+/// Row `PF5612`: the stepped cylinder's rim round of `d` past its annulus, cut under the
+/// boss's foot: the whole ring by Pappus, `int_{10-d}^10 2 pi rho (5 - z(rho)) drho` by the
+/// midpoint rule (2188.222927051 and 2144.021105411 left at 3.5 and 4, the prototype's
+/// figures); and the off-axis boss of t2's 1218zz7 over the rim's round of 4 the same
+/// 2144.021105411 at every offset.
+#[test]
+fn a_rim_round_cut_under_the_boss_takes_its_whole_ring() {
+    let ring = |d: f64| {
+        let n = 200_000;
+        let h = d / f64::from(n);
+        (0..n)
+            .map(|i| {
+                let rho = 10.0 - d + h * (f64::from(i) + 0.5);
+                let u = rho - 10.0 + d;
+                let z = 5.0 - d + (d * d - u * u).max(0.0).sqrt();
+                2.0 * PI * rho * (5.0 - z) * h
+            })
+            .sum::<f64>()
+    };
+    let cyl = revolve_in(
+        &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(&STEP),
+    );
+    let whole = PI * (100.0 + 49.0) * 5.0;
+    let e = edge_at(&cyl, [10.0, 0.0, 5.0]);
+    for (d, left) in [(3.5, 2_188.222_927_051), (4.0, 2_144.021_105_411)] {
+        let want = whole - ring(d);
+        assert!(rel(want, left) < 1e-9, "d {d}: {want} against {left}");
+        let got = round_cut_under(&cyl, &[e], d).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
+        sound(&format!("rim round {d} cut under"), &got);
+        let v = vol(&got);
+        assert!(rel(v, want) < 1e-9, "d {d}: volume {v} against {want}");
+    }
+    let side = |o: [f64; 3], pts: &[[f64; 2]]| {
+        revolve_in(&frame(o, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]), polygon(pts))
+    };
+    let base = side(
+        [0.0; 3],
+        &[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]],
+    );
+    for d in [0.0, 0.1, 0.5] {
+        let boss = side(
+            [d, 0.0, 0.0],
+            &[[0.0, 5.0], [7.0, 5.0], [7.0, 10.0], [0.0, 10.0]],
+        );
+        let body = union(&base, &boss);
+        let e = edge_at(&body, [10.0, 0.0, 5.0]);
+        let got = round_cut_under(&body, &[e], 4.0).unwrap_or_else(|err| panic!("d {d}: {err:?}"));
+        sound(&format!("off-axis boss d {d} cut under"), &got);
+        let v = vol(&got);
+        assert!(
+            (v - 2_144.021_105_411).abs() < 1e-8,
+            "d {d}: volume {v} against 2144.021105411"
+        );
     }
 }

@@ -444,7 +444,9 @@ fn swept(body: &Brep, x: f64, y: f64) -> EdgeId {
 /// The pin's WR-631 choice: a convex round over a cliff is built (the cliff overflow), a
 /// round of 2 fits, and a chamfer whose leg runs past the step's foot under the wall is built
 /// taking off its whole `d^2 / 2` (`chamfer_past_wall_foot_trimmed`). Each volume is the pin's
-/// closed form (`wr631_cliff_overflow_construction`).
+/// closed form (`wr631_cliff_overflow_construction`), but the chamfer's: by default it stops on
+/// the wall carried down (row PF5612, Brett D69), the pin's cut under the wall's foot being
+/// [`scx_blend::WallFoot::CutUnder`]'s.
 ///
 /// The round of 4 at (10, 5), whose rail on the 3 wide step runs on into the wall beyond the
 /// foot, the pin refuses (`RoundIntoMaterial`); here it is built, trimmed at the wall: the body
@@ -479,7 +481,10 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
             false,
             1700.0 - 20.0 * removed_area(4.0, 3.0, 5.0),
         ),
-        (10.0, 5.0, 4.0, true, 1700.0 - 20.0 * 8.0),
+        // stopped on the riser carried down (row PF5612, the default wall foot): the
+        // triangle past x = 7 under it kept, `20 (d - 3)^2 / 2`; the pin's 1540 cuts under it
+        // (`wall_foot_setting`)
+        (10.0, 5.0, 4.0, true, 1700.0 - 20.0 * 8.0 + 10.0),
     ] {
         let e = swept(&body, x, y);
         let got = if chamfered {

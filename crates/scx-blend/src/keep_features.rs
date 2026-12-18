@@ -263,6 +263,7 @@ pub(crate) struct Kept {
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
+    wall_foot: crate::WallFoot,
     cx: &Cx<'_>,
 ) -> Result<Retried<Option<Kept>>, InsertError> {
     let mut retried = None;
@@ -472,10 +473,21 @@ pub(crate) fn ahead(
                     // a constant round's strip also reads a footprint astride its contact line,
                     // its near side inside: a convex round keeps a boss as a law's band does
                     // (whole on its footprint's column: row PF5551, the pin's figure); a concave one only as a through
-                    // cut (PF2660); a convex chamfer takes it (ruling d7, as the pin)
-                    let round = matches!(ask.section, scx_surface::blend::Section::Circle);
+                    // cut (PF2660). Under [`crate::WallFoot::Stop`] an equal chamfer keeps it
+                    // the same way (row PF5612, Brett D69); under
+                    // [`crate::WallFoot::CutUnder`] a convex blend takes it (the chamfer's
+                    // ruling d7, as the pin's chamfer), cutting under the boss's foot
+                    let stops = wall_foot == crate::WallFoot::Stop
+                        && matches!(
+                            (&ask.size, ask.section),
+                            (_, scx_surface::blend::Section::Circle)
+                                | (
+                                    Size::Chamfer(crate::Chamfer::Equal(_)),
+                                    scx_surface::blend::Section::Chord,
+                                )
+                        );
                     let astride_band = match (along, normal) {
-                        (Along::Line(dir), Some(_)) if law.is_none() && (concave || round) => {
+                        (Along::Line(dir), Some(_)) if law.is_none() && (concave || stops) => {
                             Some(Band::strip(a, b, dir, foot, Across::Near(false)))
                         }
                         _ => None,

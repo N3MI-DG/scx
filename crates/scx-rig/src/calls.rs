@@ -181,6 +181,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", named_fit: Built"),
     ("opts", ", corner: Auto"),
     ("opts", ", corner_at: []"),
+    ("opts", ", wall_foot: Stop"),
 ];
 
 /// How a case's replay landed.

@@ -75,7 +75,7 @@ use crate::carry_on::{Kind, asked, concave_edge, own, stopped, stops, wedge};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_of, op, prism, then};
-use crate::{BlendAsk, BlendOptions, EdgeOverflow};
+use crate::{BlendAsk, BlendOptions, EdgeOverflow, WallFoot};
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
 /// it (the pin's `REACH`): the contact line on the face lies the size times the cotangent of
@@ -132,6 +132,48 @@ pub(crate) struct WallColumn {
     /// How near an edge of the part without the walls is to a picked edge's middle to be that
     /// edge found again: the larger of the body's tolerance and a millionth of the size.
     tolerance: f64,
+}
+
+/// Whether the face across `foot` from the flat face `face` is a wall [`blend_into_walls`]
+/// plans on `face` ([`wall_of`]): the walls an equal chamfer's band is judged against under
+/// [`WallFoot::Stop`] (row PF5612), so a judged chamfer always has its route. A foot on a face
+/// that is not a plane, or a wall not ruled along the face's normal (a cone's), is not.
+///
+/// Nor a foot whose run on `face` ends at a corner with another face a picked edge runs on (a
+/// pocket's rim chamfered all round, its floor the wall: the plan takes no run ending on a
+/// picked edge, and the walls' boxes of four sides would take the other sides' edges; row
+/// PF5612 leaves that case cut under, the pin's, until its construction is built).
+pub(crate) fn stands_on(body: &Brep, face: FaceId, foot: EdgeId, picked: &[EdgeId]) -> bool {
+    let Ok(plane) = scx_bodyq::outward_plane(body, face) else {
+        return false;
+    };
+    let Some(f) = body.face(face) else {
+        return false;
+    };
+    let uses: Vec<Vec<(EdgeId, bool)>> = f
+        .loops()
+        .map(|l| l.uses().map(|u| (u.edge().id(), false)).collect())
+        .collect();
+    for ahead in [false, true] {
+        let Some(g) = beside(&uses, foot, ahead) else {
+            continue;
+        };
+        let blended = faces_of(body, g)
+            .into_iter()
+            .filter(|&w| w != face)
+            .any(|w| picked.iter().any(|&p| faces_of(body, p).contains(&w)));
+        if !picked.contains(&g) && blended {
+            return false;
+        }
+    }
+    let others: Vec<FaceId> = faces_of(body, foot)
+        .into_iter()
+        .filter(|w| *w != face)
+        .collect();
+    let [w] = others.as_slice() else {
+        return false;
+    };
+    wall_of(body, *w, plane.outward).is_some()
 }
 
 /// How face `w` stands on a face of outward normal `up`, where it is ruled along `up`: a plane
@@ -890,6 +932,19 @@ fn runs_past_part(
     Ok(false)
 }
 
+/// How [`blend_into_walls`] is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// The pin's own retry after the blend's refusal (the pin's `blend_into_walls`, #3466):
+    /// each face made owes [`Owed::PinRetry`] (RD row of PF5313).
+    PinRetry,
+    /// The route chosen from the judgement before any overflow is built: an equal chamfer
+    /// whose band holds a wall's foot under [`WallFoot::Stop`] (row PF5612, Brett D69). The
+    /// pin does not judge chords so; it builds them by its cliff overflow, which is
+    /// [`WallFoot::CutUnder`]'s.
+    Chosen,
+}
+
 /// The convex blend `asks` (one size, an equal chamfer or a constant round, no setbacks or
 /// turn rules) refused as running into a wall standing on a face beside it, built as the
 /// module says (the pin's `blend_into_walls`). `None`, the refusal standing, where no wall is
@@ -903,6 +958,7 @@ pub(crate) fn blend_into_walls(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();
@@ -974,7 +1030,12 @@ pub(crate) fn blend_into_walls(
         else {
             return Ok(None);
         };
-        if let Some(over) = op(body, &above, BooleanOp::Intersect, cx)? {
+        // under [`WallFoot::CutUnder`] the part's material within the column below the face
+        // is not given back: the blend cuts under the wall's foot, the wall standing whole
+        // over it (row PF5612, Brett D69; PF5590's prototype)
+        if opts.wall_foot == WallFoot::Stop
+            && let Some(over) = op(body, &above, BooleanOp::Intersect, cx)?
+        {
             back.push(over.body);
         }
         aboves.push(above);
@@ -1040,6 +1101,19 @@ pub(crate) fn blend_into_walls(
     let mut out = done.body;
     let mut joins: Option<Changes> = None;
     for fill in filled {
+        // under [`WallFoot::CutUnder`] only what the fill added past the part is cut away
+        // again: within the part, the blend's cut stands (row PF5612)
+        let gap;
+        let fill = match opts.wall_foot {
+            WallFoot::Stop => fill,
+            WallFoot::CutUnder => {
+                let Some(g) = op(fill, body, BooleanOp::Subtract, cx)? else {
+                    return Ok(None);
+                };
+                gap = g.body;
+                &gap
+            }
+        };
         let Some(cut) = op(&out, fill, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
@@ -1085,9 +1159,12 @@ pub(crate) fn blend_into_walls(
     }
     changes = changes.then(joins, &out, |o| o);
     let changes = own(changes, &faces);
-    // the pin's round into a wall, tried after the blend's refusal (PF5313)
-    for m in &faces {
-        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    // the pin's round into a wall, tried after the blend's refusal (PF5313); a chamfer
+    // judged into the wall under [`WallFoot::Stop`] takes it as its route, owing nothing
+    if route == Route::PinRetry {
+        for m in &faces {
+            cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+        }
     }
     let warnings = settle(&mut out, cx.scratch, mark);
     let report = Report::new(warnings, Vec::new(), Vec::new(), work);
