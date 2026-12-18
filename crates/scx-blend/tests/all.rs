@@ -217,6 +217,7 @@ mod pin_move_pm1_8c;
 mod pinched_floor;
 mod pinched_wall;
 mod plan;
+mod plate_round_into_wall;
 mod pocket_corner;
 mod pocket_floor_corner_nets;
 mod pocket_rims;
