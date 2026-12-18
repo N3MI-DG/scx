@@ -4698,3 +4698,91 @@ fn a_traced_curve_beside_a_traced_edge_is_decided_from_its_feet() {
     // 72821 units before (each point's nearest narrowed to 6.25e-10), 629 now.
     assert!(budget.used() < 5_000, "{} units", budget.used());
 }
+
+/// `d(t) = 0.1 t` on `[0, 1]`, exact at every point but one, `open`, where the point's
+/// bracket has the lower end `open_lower` and no upper end (a pcurve enclosed past a net's
+/// box, row PF5558); each piece is bounded by its larger end plus its length.
+struct OpenAt {
+    open: f64,
+    open_lower: f64,
+}
+
+impl Field for OpenAt {
+    type Mark = ();
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let d = 0.1 * t;
+        let b = if t == self.open {
+            Bracket {
+                lower: self.open_lower,
+                upper: f64::INFINITY,
+            }
+        } else {
+            Bracket { lower: d, upper: d }
+        };
+        Ok((b, ()))
+    }
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(0.1 * b.0 + (b.0 - a.0))
+    }
+}
+
+/// A point with no upper end holds the bracket open for good: where no piece is bounded
+/// past the allowance (so no lower end could pass it), or the aim is a width, the search
+/// ends at once rather than on the budget (row PF5558: 9.7M units, ~235 s, on one use of
+/// a screw blade's round), undecided with the bracket it has.
+#[test]
+fn a_point_with_no_upper_end_ends_a_search_that_could_not_meet_its_aim() {
+    let stop = Stop::new();
+    let field = OpenAt {
+        open: 1.0,
+        open_lower: 0.1,
+    };
+    let cuts = [0.0, 0.25, 0.5, 0.75, 1.0];
+    for aim in [
+        Aim::Decide {
+            allowance: 1.0,
+            width: 1e-3,
+        },
+        Aim::Against(1.0),
+        Aim::Bound {
+            allowance: 1.0,
+            width: 1e-9,
+        },
+        Aim::Width(1e-6),
+    ] {
+        let mut budget = Budget::new(10_000_000);
+        let got = search(&field, &cuts, aim, &mut budget, &stop);
+        let Err(GapError::Undecided { reached, why }) = got else {
+            panic!("{aim:?}: {got:?}");
+        };
+        assert_eq!(why, Short::Precision, "{aim:?}");
+        assert_eq!(reached.upper, f64::INFINITY, "{aim:?}");
+        assert!((reached.lower - 0.1).abs() < 1e-15, "{aim:?}: {reached:?}");
+        // the five cuts alone: no piece is cut
+        assert_eq!(budget.used(), 5, "{aim:?}");
+    }
+}
+
+/// The same open point, where a lower end can still pass the allowance: the search goes on
+/// and decides the gap past it (a proved finding), as before row PF5558.
+#[test]
+fn a_point_with_no_upper_end_still_lets_a_lower_end_pass_the_allowance() {
+    let stop = Stop::new();
+    // every point below 0.05 at the cuts, the open one at 1 with no lower end to speak of
+    let field = OpenAt {
+        open: 1.0,
+        open_lower: 0.0,
+    };
+    let mut budget = Budget::new(10_000_000);
+    let (b, _) = search(
+        &field,
+        &[0.0, 0.5, 1.0],
+        Aim::Against(0.05),
+        &mut budget,
+        &stop,
+    )
+    .expect("a lower end past 0.05 is found between 0.5 and 1");
+    assert_eq!(b.exceeds(0.05), Some(true), "{b:?}");
+    assert!(budget.used() < 10, "{}", budget.used());
+}

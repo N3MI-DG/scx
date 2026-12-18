@@ -287,6 +287,19 @@ impl Aim {
         }
     }
 
+    /// The lower end a bracket whose upper end is not finite must pass to meet the aim: the
+    /// allowance of [`Aim::Against`], [`Aim::Decide`] and [`Aim::Bound`], which such a
+    /// bracket meets only by exceeding it ([`Bracket::exceeds`]); `None` for [`Aim::Width`],
+    /// which it never meets.
+    const fn unbounded_meets_past(self) -> Option<f64> {
+        match self {
+            Self::Width(_) => None,
+            Self::Against(a)
+            | Self::Decide { allowance: a, .. }
+            | Self::Bound { allowance: a, .. } => Some(a),
+        }
+    }
+
     /// The gap a point's own search may leave (the NURBS nearest point search's
     /// certified gap, through which the point's bracket is padded by about twice it): an
     /// eighth of the width the search ends at, so the points' brackets keep three quarters of
@@ -406,7 +419,9 @@ pub enum Short {
     Exhausted(Exhausted),
     /// The caller stopped it.
     Stopped,
-    /// The pieces that keep the bracket open cannot be cut finer in floating point.
+    /// The pieces that keep the bracket open cannot be cut finer in floating point, or a
+    /// point or such a piece holds its upper end unbounded where no cut could meet the aim
+    /// (row PF5558).
     Precision,
     /// A search inside the gap's (the nearest point of a NURBS surface) failed: the
     /// kernel's own fault.
@@ -857,6 +872,27 @@ impl<F: Field> Search<F> {
                 return Ok((now, lower.1));
             }
             let undecided = |why| GapError::Undecided { reached: now, why };
+            // A point whose bracket has no finite upper end, or a piece too narrow to cut
+            // that has none (a pcurve enclosed a rounding past a net's box, row PF5558),
+            // holds the bracket's upper end at infinity for good: no cut lowers either. The
+            // aim is then met only by a lower end past its allowance ([`Aim::met`]), and a
+            // lower end is a point's, at most the bound of the piece the point lies in. So
+            // where no piece left is bounded above the allowance, or the aim asks a width,
+            // nothing the search could still do meets it: it ends here, as it would on the
+            // budget, with the bracket it has. Exact: the answer is the same undecided gap
+            // (only its reached lower end, and the budget left for the questions after,
+            // may differ; SD157's rule, 12-07 (2)).
+            // perf: row PF5558 (a screw blade's round rail on its flank spent the check's
+            // whole budget, 9.7M units, ~235 s, on one use before this).
+            if upper_pts.max(*stuck) == f64::INFINITY {
+                let futile = match aim.unbounded_meets_past() {
+                    None => true,
+                    Some(a) => heap.peek().is_none_or(|p| p.upper <= a),
+                };
+                if futile {
+                    return Err(undecided(Short::Precision));
+                }
+            }
             if let Some(n) = narrowing
                 && budget.used() >= n.next
             {
