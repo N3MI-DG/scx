@@ -26,7 +26,10 @@
 //! **Certified**: each face is its net, within the net's bound of its blend; each shared
 //! section's edge is proved within the tolerance of the later piece's net at its pcurve
 //! ([`crate::geom::on_surfaces`], [`scx_surface::pcurve_edge_gap`]), which it records on
-//! that use. Nothing is sampled.
+//! that use. Sampled only where the blend is: a chamfer held along its faces' sections
+//! ([`crate::geom::held_along`], row `PF5366`) has no enclosure of its feet, so each of its
+//! pieces is the blend's sampled net ([`Blend::to_nurbs_sampled`]) in every mode, as a run's
+//! net of it is, and the trim's faces record [`Owed::ChamferAlong`].
 //!
 //! **Inside** ([`CreaseSheet::inside`], step 2): the pin splits each sheet face by the
 //! body's faces it crosses, leaving out the faces that hold one of its rails (`held`, by
@@ -74,6 +77,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, coincident};
@@ -104,6 +108,7 @@ pub struct SheetFace {
     faces: [FaceId; 2],
     over: [f64; 2],
     bound: f64,
+    owed: Option<Owed>,
 }
 
 impl SheetFace {
@@ -131,10 +136,18 @@ impl SheetFace {
         self.over
     }
 
-    /// The certified bound of the face's net from its blend.
+    /// The certified bound of the face's net from its blend; its largest sampled distance
+    /// where the net is sampled ([`Self::owed`]).
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
+    }
+
+    /// The proof the face's net owes where it is the blend's sampled net (row `PF5366`);
+    /// `None` for a certified net.
+    #[must_use]
+    pub const fn owed(&self) -> Option<Owed> {
+        self.owed
     }
 }
 
@@ -1124,7 +1137,67 @@ pub(crate) fn sheet_trim(
     if made.is_empty() {
         return Ok(None);
     }
+    let Some(done) = recorded_sampled(done, &sheet, &made, cx)? else {
+        return Ok(None);
+    };
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// `body` with every edge of the trim's faces `made` recorded sampled where a sheet face of
+/// theirs is the blend's sampled net ([`SheetFace::owed`], row `PF5366`): owed that proof, at
+/// the larger of the edge's own accuracy and the net's sampled distance (as a run's sampled
+/// net records its faces). `body` as it is where every net is certified; `None` where the
+/// edit is refused.
+fn recorded_sampled(
+    body: Brep,
+    sheet: &CreaseSheet,
+    made: &[MadeFace],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let mut owed = None;
+    let mut far = 0.0_f64;
+    for s in sheet
+        .faces
+        .iter()
+        .filter(|s| made.iter().any(|m| m.edge == s.edge))
+    {
+        if let Some(o) = s.owed {
+            owed = Some(o);
+            far = far.max(s.bound);
+        }
+    }
+    let Some(owed) = owed else {
+        return Ok(Some(body));
+    };
+    let Some(acc) = Accuracy::new(Length::from_mm(far.max(f64::EPSILON))) else {
+        return Ok(None);
+    };
+    let mut edges: Vec<EdgeId> = Vec::new();
+    for m in made {
+        cx.stop.check()?;
+        if let Some(face) = body.face(m.face) {
+            for lp in face.loops() {
+                edges.extend(lp.uses().map(|u| u.record().edge));
+            }
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let basis = Basis::Sampled { owed };
+    let mut draft = body.edit();
+    for e in &edges {
+        if let Some(g) = draft.edge_mut(*e) {
+            let acc = match g.accuracy.as_deref() {
+                Some(r) if r.acc.length().mm() > acc.length().mm() => r.acc,
+                _ => acc,
+            };
+            scx_brep::op::rewrite(&mut g.accuracy, Some(Arc::new(Recorded { acc, basis })));
+        }
+    }
+    let Ok((out, _)) = draft.finish(cx.doc) else {
+        return Ok(None);
+    };
+    Ok(Some(out))
 }
 
 /// The sheet of `asks`' one chain on `body`, traced past its face
@@ -1163,6 +1236,7 @@ struct Placed {
     faces: [FaceId; 2],
     over: [f64; 2],
     bound: f64,
+    owed: Option<Owed>,
     blend: Blend,
 }
 
@@ -1363,26 +1437,43 @@ fn place(
     };
     cx.stop.check()?;
     // the net's rows are the lamina's rails, which the imprint lays on their supports' faces
-    // only within the zone ([`scx_boolean::imprint_curves`]); a rail's foot stands off its
-    // support by up to `tol` (the station's own accuracy), so the net is fitted within half
-    // of what that leaves (row PF5366: the_toilet's rail on the round, 9.5e-6 off it with a
-    // net of 4.7e-6, was refused off the face)
+    // only within the zone ([`scx_boolean::imprint_curves`]); the net is fitted within half
+    // of what the zone leaves past the tolerance, so a rail stands within the zone of its
+    // feet with room for a sampled net's distance, read at samples and not bounded (row
+    // PF5366)
     // perf: a finer net than the tolerance asks, more spans on curved supports (PF5366)
     let zone = cx.doc.resolution().zone().mm();
     let fit = 0.5 * (zone - tol);
     if fit.is_nan() || fit <= 0.0 {
         return Ok(None);
     }
-    let net = match piece
-        .blend
-        .to_nurbs(along, fit, NetFit::Exact, budget, cx.stop)
-    {
+    // a chamfer held along its faces' sections is the blend's sampled net in every mode, as
+    // a run's net of it is (`Owed::ChamferAlong`): its feet's lengths are read by quadrature
+    // with no enclosure, and the certified net's series holds them still along the spine,
+    // so its rows leave the supports by more than its bound (row PF5366: the_toilet's rail
+    // on the round 1.006e-5 off it at d 9 under a bound of 2.1e-6)
+    let owed = crate::geom::held_along(&piece.blend).then_some(Owed::ChamferAlong);
+    let built = match owed {
+        Some(_) => {
+            piece
+                .blend
+                .to_nurbs_sampled(along, &[], &[], fit, NetFit::Exact, budget, cx.stop)
+        }
+        None => piece
+            .blend
+            .to_nurbs(along, fit, NetFit::Exact, budget, cx.stop),
+    };
+    let net = match built {
         Ok(n) => n,
         Err(scx_surface::blend::NetError::Stopped) => return Err(InsertError::Stopped),
         Err(_) => return Ok(None),
     };
     budget.charge(1)?;
-    let Some(bound) = net.bound().filter(|b| *b <= tol) else {
+    let bound = match owed {
+        Some(_) => net.sampled(),
+        None => net.bound(),
+    };
+    let Some(bound) = bound.filter(|b| *b <= tol) else {
         return Ok(None);
     };
     let leader = net.leader();
@@ -1418,6 +1509,7 @@ fn place(
         faces: piece.faces,
         over: piece.over,
         bound,
+        owed,
         blend: piece.blend.clone(),
     }))
 }
@@ -1604,7 +1696,7 @@ fn written(
         let Some(uses) = order else {
             return Ok(None);
         };
-        sheets.push((p.edge, p.faces, p.over, p.bound));
+        sheets.push((p.edge, p.faces, p.over, p.bound, p.owed));
         blends.push(p.blend);
         faces.push(RegionFace {
             surface: p.surface,
@@ -1617,12 +1709,13 @@ fn written(
     let faces = sheets
         .into_iter()
         .zip(ids)
-        .map(|((edge, faces, over, bound), face)| SheetFace {
+        .map(|((edge, faces, over, bound, owed), face)| SheetFace {
             face,
             edge,
             faces,
             over,
             bound,
+            owed,
         })
         .collect();
     Ok(Some(CreaseSheet {
@@ -1734,6 +1827,7 @@ mod tests {
             faces: [FaceId::from_raw(20), FaceId::from_raw(21)],
             over: [0.0, 1.0],
             bound: 0.0,
+            owed: None,
         };
         let sheet = CreaseSheet {
             body: empty.clone(),
