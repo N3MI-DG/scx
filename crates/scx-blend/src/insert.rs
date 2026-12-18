@@ -23742,6 +23742,27 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
 /// chain `chain`'s faces `got` are refused over the first edge with such a lune's
 /// change-overs (lowest and highest), the pin's Defect at a valley.
 fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertError> {
+    // s4e3: a lune a cap cuts in part has its cap-side piece built (`CapPiece`), but the
+    // clipped lune, that piece's face and the cap's chain through their cuts are not
+    // inserted yet
+    for f in got {
+        for e in f.ends() {
+            if let FaceEnd::Valley {
+                t, cap: Some(cap), ..
+            } = e
+            {
+                return Err(InsertError::Geom {
+                    chain,
+                    cause: GeomError::ValleyInCap {
+                        edge: f.edge(),
+                        t: *t,
+                        end: cap.end(),
+                        cause: crate::ValleyCap::Uninserted,
+                    },
+                });
+            }
+        }
+    }
     let lunes = |f: &BlendFace| -> Vec<f64> {
         f.ends()
             .iter()

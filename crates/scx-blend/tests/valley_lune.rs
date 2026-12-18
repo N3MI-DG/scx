@@ -190,10 +190,10 @@ fn one(b: &Brep, x: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError>
 /// left), which cuts its lune in part: on the left it keeps `w`, the left foot and part of
 /// the fallen piece's section and of the base (a four-sided patch), on the right the mirror
 /// (E7, though there the station 0.99904 is inside both rails, rail 0 ending at 0.99945).
-/// The clipped lune and the cap's chain through its cuts are not built yet (s4e3), so both
-/// are refused by name at their change-overs, at the fold's vertex's end (the left edge
-/// runs from it, the right edge to it). Before s4e2 the right edge's split far piece met
-/// `RibNeedsGeneral` at that end first.
+/// s4e3: geom builds the cap-side piece ([`scx_blend::CapPiece`], the next test); insert does
+/// not build it, the clipped lune and the cap's chain yet, so both are refused by name at
+/// their change-overs, at the fold's vertex's end (the left edge runs from it, the right
+/// edge to it), as not inserted.
 #[test]
 fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let theta = 0.36_f64.to_radians();
@@ -205,7 +205,7 @@ fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let within = 1e-9;
     for (x, end, at) in [(10.0, 0, near), (30.0, 1, far)] {
         let e = one(&b, x, Proofs::Sample).map(|_| ()).unwrap_err();
-        let t = in_cap_at(&e, end);
+        let t = in_cap_at(&e, end, "Uninserted");
         assert!(
             (t - at).abs() <= within,
             "x {x}: {t} for {at} within {within}"
@@ -214,12 +214,12 @@ fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
 }
 
 /// The `t` of a refusal of a valley whose lune the cap at `end` cuts in part
-/// (`GeomError::ValleyInCap`, s4e2).
-fn in_cap_at(e: &scx_blend::InsertError, end: usize) -> f64 {
+/// (`GeomError::ValleyInCap`, s4e2), for `cause`.
+fn in_cap_at(e: &scx_blend::InsertError, end: usize, cause: &str) -> f64 {
     let d = format!("{e:?}");
     assert!(d.contains("ValleyInCap { edge"), "{e} {d}");
     assert!(
-        d.contains(&format!(", end: {end}, cause: Partial }}")),
+        d.contains(&format!(", end: {end}, cause: {cause} }}")),
         "{e} {d}"
     );
     d.split(", t: ")
@@ -227,6 +227,110 @@ fn in_cap_at(e: &scx_blend::InsertError, end: usize) -> f64 {
         .and_then(|r| r.split(',').next())
         .and_then(|t| t.parse().ok())
         .unwrap_or_else(|| panic!("{e} {d}"))
+}
+
+/// Row PF5338 s4e3 (review-pf5338-capvalley-1218-response.md, construction steps 1-3): each
+/// front edge of the two-edge block alone, rounded 6.1 under `Proofs::Sample`. The cap at
+/// the fold's vertex cuts the lune's section of the piece between the cap and the
+/// change-over (the cap-side piece, on the fallen top on the left edge E10, on the left top
+/// on the right edge E7) and keeps the other piece's section whole. That piece's rail on the
+/// top lies wholly past the cap, so geom builds it with one rail, on the wall
+/// ([`scx_blend::CapPiece`]), carried on the other piece's valley end. Closed form: the
+/// ball's centre `c = (XK - a, r, H - r)`, `a = r tan(theta / 2)`, the apex `w = c - r y`.
+/// The left top's section is `c + r (-cos phi y + sin phi z)`, the fallen top's `c + r
+/// (-cos phi y + sin phi (sin theta, 0, cos theta))`. E10's cap `x = 20` cuts the fallen
+/// one where `r sin phi sin theta = a`; E7's, the plane through `(20, 0, 20)` square to `(cos
+/// theta, 0, -sin theta)`, cuts the left one where `r (1 - sin phi) sin theta = a cos
+/// theta`: both at `sin phi = 1 / (1 + cos theta)`, `r phi = 3.19398729` (t2's length).
+/// The piece's section runs from `w` to that cut `a`, its cap cut from its rail's end on the
+/// cap's plane to `a` on that plane, and its rail on the wall from the cap to `w`.
+#[test]
+fn a_folded_top_s_cap_side_piece_keeps_one_rail_to_the_cap_s_cut() {
+    let theta = 0.36_f64.to_radians();
+    let b = folded(0.36, false);
+    let a = R * fmath::tan(0.5 * theta);
+    let c = Point3::new(XK - a, R, H - R);
+    let w = Point3::new(XK - a, 0.0, H - R);
+    let phi = fmath::asin(1.0 / (1.0 + fmath::cos(theta)));
+    assert!((R * phi - 3.193_987_29).abs() <= 1e-8, "{}", R * phi);
+    let (s, co) = fmath::sin_cos(phi);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let fallen = Vec3::new(fmath::sin(theta), 0.0, fmath::cos(theta));
+    let d = Vec3::new(fmath::cos(theta), 0.0, -fmath::sin(theta));
+    let vertex = Point3::new(XK, 0.0, H);
+    let tol = Length::from_mm(5e-6);
+    let within = 2.0 * tol.mm();
+    let near = |p: Point3, q: Point3| p.distance(q) <= within;
+    // (pick, the cap's end, where the cap cuts the piece's section, the cap's plane normal)
+    let cases = [
+        (
+            10.0,
+            0,
+            c + (y * -co + fallen * s) * R,
+            Vec3::new(1.0, 0.0, 0.0),
+        ),
+        (30.0, 1, c + (y * -co + Vec3::new(0.0, 0.0, 1.0) * s) * R, d),
+    ];
+    for (x, end, cut_at, n) in cases {
+        let ask = BlendAsk {
+            edges: vec![edge_near(&b, Point3::new(x, 0.0, H))],
+            size: Size::Radius(Length::from_mm(R)),
+            section: Section::Circle,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+        let sample = Proofs::Sample;
+        let got = faces_under(&b, &p, 0, tol, NetFit::Exact, sample, &mut budget, &stop).unwrap();
+        // one face, the far piece, its valley end at the cap's side carrying the piece
+        assert_eq!(got.len(), 1, "x {x}: {got:?}");
+        let Some(FaceEnd::Valley {
+            cap: Some(piece), ..
+        }) = got[0].ends().get(end)
+        else {
+            panic!("x {x}: no capped valley end {:?}", got[0].ends());
+        };
+        assert_eq!(piece.end(), end);
+        assert!(near(piece.a(), cut_at), "x {x}: {:?} {cut_at:?}", piece.a());
+        let on_plane = |q: Point3| (q - vertex).dot(n).abs() <= within;
+        assert!(
+            on_plane(cut_at),
+            "x {x}: the closed form's cut off the plane"
+        );
+        // the section from w to a, on the ball
+        let ends = |o: Extent1d, f: &dyn Fn(f64) -> Point3| [f(o.min()), f(o.max())];
+        let sec = piece.section();
+        let [s0, s1] = ends(sec.over(), &|t| sec.curve().point(t));
+        assert!(
+            (near(s0, w) && near(s1, cut_at)) || (near(s1, w) && near(s0, cut_at)),
+            "x {x}: section {s0:?}..{s1:?}"
+        );
+        let mid = sec.curve().point(sec.over().mid());
+        assert!((mid.distance(c) - R).abs() <= within, "x {x}: {mid:?}");
+        // the rail on the wall from the cap to w
+        let rail = piece.rail();
+        let [r0, r1] = ends(rail.over(), &|t| rail.curve().point(t));
+        let [at_cap, at_w] = if end == 0 { [r0, r1] } else { [r1, r0] };
+        assert!(near(at_w, w), "x {x}: rail at the station {at_w:?}");
+        assert!(on_plane(at_cap), "x {x}: rail at the cap {at_cap:?}");
+        assert!(
+            r0.y.abs() <= within && r1.y.abs() <= within,
+            "x {x}: rail off the wall"
+        );
+        // the cap cut from the rail's end to a, on the plane
+        let cut = piece.cut();
+        let [c0, c1] = ends(cut.over(), &|t| cut.curve().point(t));
+        assert!(
+            (near(c0, at_cap) && near(c1, cut_at)) || (near(c1, at_cap) && near(c0, cut_at)),
+            "x {x}: cut {c0:?}..{c1:?}"
+        );
+        for i in 0..=8 {
+            let t = cut.over().min() + cut.over().length() * f64::from(i) / 8.0;
+            assert!(
+                on_plane(cut.curve().point(t)),
+                "x {x}: cut off the plane at {t}"
+            );
+        }
+    }
 }
 
 /// Row PF5338 s4c: the one-edge block's round, planned and built alone under
@@ -269,7 +373,7 @@ fn the_folded_top_s_round_is_split_at_the_change_over_one_face_per_piece() {
     // each face's one valley end: its station, the lune, and the section's two ends
     let valley = |f: &BlendFace| -> (usize, f64, [Point3; 3], [Point3; 2]) {
         let mut ends = f.ends().iter().enumerate().filter_map(|(k, e)| match e {
-            FaceEnd::Valley { lune, t, rib } => {
+            FaceEnd::Valley { lune, t, rib, .. } => {
                 let o = rib.over();
                 let ab = [rib.curve().point(o.min()), rib.curve().point(o.max())];
                 Some((k, *t, [lune.other, lune.feet[0], lune.feet[1]], ab))
