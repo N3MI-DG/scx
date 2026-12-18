@@ -137,6 +137,7 @@ mod sc_repin_c10_patch_thicken;
 mod sc_repin_c11;
 mod sc_repin_c12_far_ball;
 mod sc_repin_c12_inset;
+mod sc_repin_c15_torus;
 mod sc_two_sweeps_shell;
 mod screw_flank;
 mod shell_barrel_open_rim;

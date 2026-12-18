@@ -137981,3 +137981,17 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   R3.000079, Full clean, closed form within 1e-7).
 - sampled: none. retries: none. slow-downs: the opening check is one `kept` lookup per opening after a dropped-face
   deletion; the interval cosine replaces one float dot product; not measured.
+## PF5512 as built (12-18, area-chamfer-two-dist-1): two setbacks held per station (pin #34313)
+
+- Gate: the pin's `equal_chamfer` (`two_offsets::prepare_sized_offsets`) now also passes two setbacks that differ when both offsets are positive at every on-chain link's own wedge. scx: `scx_blend::wedge::unfold` sets `Measured::holds` (equal, or `positive_at`), and the varying-offsets check and the trace's held selection (`trace.rs`, was `first == second`) read it. A held link keeps its own wedge (skipped by the unfold loop), as the pin resets a varying chain's wedge.
+- Station offsets: the pin's `station_setbacks` / `station_offsets` and the solver's `stamp_station_ratio` / `station_ratio_of` are scx's `Size::Setbacks` in the station system (`SizeAt::Setbacks`, r1 = (d2 + q d1)/s, r2 = (d1 + q d2)/s) and the radii read off the solved feet: replaced / not needed.
+- Records: `EqualSetback` takes two positive setbacks (`scx_import_sc::record::validate::blend::definition`); db code 7 not needed (no SMLib db codes in scx).
+- SolidCraft `chamfer_two_distance_saved`: its rim is one closed edge, so neither kernel holds there; the pin's volume differs from 0.67.0's only by its widest-wedge bound running out of pieces (docs/12 `widest-wedge-bound-out-of-pieces`); scx matches 0.67.0. A test expectation for the peer (coord swap-time note).
+- A case #34313 changes (pin 0c0da31e54 NoRoom, 6ead6f50ca built): a tilted top's five-link rim with one round (`two_distance_rim::a_tilted_tops_rim_holds_two_distances_on_its_round`). scx refuses it, and the equal chamfers too, at a corner of two planar links (CornerSolve NotNet): split off.
+
+### PF5512 slice 1b (12-18, area-chamfer-two-dist-2): review 1218zz51
+
+- Gate restricted to the pin's `ChamferSize::Distances` (`two_offsets.rs`, `equal_chamfer`): `wedge::unfold` holds equal setbacks, or `Chamfer::Distances` whose offsets are positive at every link's wedge. A distance and angle and explicit offsets never hold: they keep the chain's unfolded wedge (the creased island's distance-and-angle loop is refused `AngleNotHeld` on edge 35 again, as before slice 1).
+- Offsets compared in the size's order: `wedge::first_offset` reads each link's offset on the face the size names first (the pin's `unanchored_chain_offsets_vary` reads `[r, _]` in requested order before the support swap), so links of reversed fin order do not read as varying.
+- Tests: `wedge::tests::the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive` (closed tangent rim of `closed_tangent_rim::holed(1.0, 1.66)`: 0.2/0.16 and 0.2/0.19 hold and vary; 0.2/0.02, a distance and angle and offsets keep one wedge), `wedge::tests::links_of_reversed_fins_compare_the_side_the_size_names_first`, `creased_island::a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station`.
+- sampled: none. retries: none. slow-downs: none added (one extra match per link in the gate).

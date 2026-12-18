@@ -281,6 +281,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
+- [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 
 **Suspected**
 
@@ -2630,6 +2631,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Evidence: scx-blend `setback_saddle::three_concave_rounds_meet_in_a_smooth_setback_corner`; scx-check `surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`; research 88, "PF5177 as built (12-17)"; coord picture PF5177/setback-options.
 - Seen: pin 0c0da31e54.
 
+### `widest-wedge-bound-out-of-pieces`
+
+**A chamfer of two distances on a rim whose wedge opens far enough to fold the smaller setback is measured past the fold by a bound on the rim's widest wedge (the pin's `unfolded_wedge`). On a leaning hole's rim the pin's bound stops at its piece cap, 6.4e-5 rad past the true widest wedge; scx's meets its gap, so the two measure the chamfer at slightly different wedges.**
+
+- Input: SolidCraft's `chamfer_two_distance_saved` design (row `PF5512`): a 40 x 40 x 10 plate, a hole of radius 5 leaning 30 degrees, its top rim (one closed edge, the wedge from 60 to 120 degrees) chamfered 1 on the top and 0.8 on the hole's wall.
+- Truth: the widest wedge is 120 degrees exactly (2.0943951 rad: the plane z = 0 against the cylinder leaning 30 degrees). With the setbacks 1 and 0.8 measured at 60 degrees the setback on the wall reaches 0 at 120 degrees, so the chamfer is measured at the least wedge whose setbacks keep 1000 edge tolerances (1e-2) there: 1.0637855 rad from the true widest wedge.
+- solidcore (6ead6f50ca and 0c0da31e54, release probe of `chamfer_sides_facing`): `widest_wedge_bound` returns 2.0944586 rad after 4097 pieces (its `MAX_WEDGE_PIECES` cap; the same at gaps 5.6e-6, 1e-7 and 1e-9), so the chamfer is measured at about 1.06385 rad: volume 15087.725625480 (5.374692402 removed). Equal chamfers agree with scx to 6e-7.
+- scx: `scx_blend::wedge::widest_wedge` meets its gap (2.0944015 rad, 6.4e-6 past the truth: the gap on the cosine over sin 120 degrees), measured at 1.0637920 rad: volume 15087.726497755 (5.373820128 removed), as SolidCraft 0.67.0 saved it (15087.72649724808: 5.07e-7 mm^3, 3.36e-11 relative, apart).
+- Neither holds the asked setbacks along the rim: it is one closed edge, so neither kernel holds them at every station (`equal-chamfer-distance-held-at-one-station`, row `PF1992`). The SolidCraft test `a_two_distance_rim_chamfer_saved_by_0_67_0_says_it_came_out_differently` expects the fresh build to differ from 0.67.0's by more than 1e-4 because "held at every station"; on the pin it differs only by this bound (8.7e-4), on scx by 3.5e-7. A test expectation for SolidCraft, not an scx change.
+- Row: `PF5512`. Evidence: scx-blend `tests/two_distance_rim.rs`.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -4775,3 +4787,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds d 2 to 7 Full clean (row `PF5365`). From d 7.5 to 8.6 it builds the signed sweep (d 8: 21701.8056, d 8.6: 21440.695), whose chamfer face folds: Full reports `Folds` (Prove) or `Crease` (Sample) on the face and `LoopsCross` on the bore's foot edge. At d 8 the sweep's 21701.8056 and the estimate 21701.8115 differ by about 0.0059 mm3, far more than the two fold corrections (2 x 3.1e-6) and the estimate's +- 0.0015: the discrepancy is open, unexplained. The union's boundary (the chamfer face trimmed at its double curve) is future work in row `PF5490`; its double curve is certified by `scx_nurbs_surface::ruled::double_curve`, not yet wired into the chamfer.
 - Row: `PF5490` (scx's folded face); none for the pin's refusal.
 - Evidence: coord pictures `PF5490/wall-foot-d8.png`; coord/notes/area-toilet-crease-1-handoff.md.
+
+### `bore-ring-blend-keeps-material-under-pocket-sides`
+
+**Since pin ca90a33b45, solidcore builds a chamfer or round of a bore's floor edge whose ring runs past the floor under a square pocket's sides, but keeps the material under the sides, so the volume is short of the whole ring. scx's chamfer builds the whole ring; its round builds the pin's figure (row PF5590).**
+
+- Input: blend-track `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7 (d 2) and `20515-fillet-bore-edge-under-a-square-pocket-r2` #7 (r 2): a 40 x 40 x 6 plate, an 8 x 8 x 2 pocket about (20, 20), a bore r 2.5 through its floor (z = 4); the floor is a ring 1.5 wide where the pocket's sides come closest.
+- Truth (ruling d7, D69 A, and the cases' own figures): the blend takes the whole ring about the bore's axis, the pocket's sides standing whole over it. Chamfer `9472 - 25 pi - 2 pi (R^3 / 6 - 3.125 R + 2.5^3 / 3)`, R = 4.5: 9353.666676715. Round (Pappus, section `(1 - pi / 4) r^2` at 2.946736 from the axis): 9377.566889.
+- solidcore (pin ca90a33b45; pin 6ead6f50ca refused both "too large"): chamfer 9354.766111138 (1.0994 more: the ring past the pocket's half width 4, kept), round 9377.645482995 (0.0786 more). The d 1.501..1.505 chamfers (#22, #25, #28, #31) differ from the whole ring by that ring part only, 1.1e-5 and less.
+- scx: chamfers 9353.666676715 and the four small sizes to their truths (PF5564); the round builds 9377.645483, the pin's figure, through the PF5313 into-wall route (owed PinRetry, sampled): the pin's bug carried.
+- Row: PF5590 (pin bug carried by port: the round to the whole ring, 9377.566889, as the chamfer is). Evidence: scx-difftest `fillets_bt_pin.txt` (re-recorded at ca90a33b45), t_fillets truth table (`20515` lines).
+- Seen: pin ca90a33b45.

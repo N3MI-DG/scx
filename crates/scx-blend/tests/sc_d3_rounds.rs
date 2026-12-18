@@ -637,6 +637,148 @@ fn chamfer_rim_crossing_flat_face_and_rounds_keeps_full_width() {
     );
 }
 
+/// #30528's block, rounded 1.5 on every edge with the ball of 5 cut about its top's middle,
+/// and the ball's rim on the top (the edges on the ball above z = 13).
+fn ball_rim_block() -> (Brep, Vec<EdgeId>) {
+    let (centre, r_sphere) = ([0.0_f64, 0.0, 15.0], 5.0_f64);
+    let blockish = block([-5.0, -10.0, -15.0], [10.0, 20.0, 30.0]);
+    let all: Vec<EdgeId> = blockish.edges().map(scx_brep::Edge::id).collect();
+    let rounded = round(&blockish, &all, 1.5).unwrap();
+    let ball = with_cx(|cx| {
+        let f = frame(centre, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sphere(&f, mm(r_sphere), cx).unwrap().body
+    });
+    let part = cut(&rounded, &ball);
+    let rim = edges_where(&part, 8, |q| q.iter().all(on_ball_rim));
+    (part, rim)
+}
+
+/// Whether `p` lies on #30528's ball (centre (0, 0, 15), radius 5) above z = 13.
+fn on_ball_rim(p: &Point3) -> bool {
+    let d = fmath::hypot(fmath::hypot(p.x, p.y), p.z - 15.0);
+    (d - 5.0).abs() < 1e-4 && p.z > 13.0
+}
+
+/// `edges` chamfered `d1` along the face of each that faces up more and `d2` along its other
+/// (the pin's `chamfer_sides_facing(.., [0, 0, 1])`), the sides kept along the tangent chains.
+fn chamfer_facing_up(b: &Brep, edges: &[EdgeId], d1: f64, d2: f64) -> Result<Brep, InsertError> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let leans: Vec<_> = edges
+        .iter()
+        .map(|&e| {
+            let pair =
+                scx_blend::edge_faces_along(b, e, up, &mut Budget::unlimited(), &Stop::new());
+            (e, pair.unwrap())
+        })
+        .collect();
+    let sides = scx_blend::sides_kept_along_chains(b, &leans).unwrap();
+    let asks: Vec<BlendAsk> = edges
+        .iter()
+        .zip(sides)
+        .map(|(&e, along)| BlendAsk {
+            edges: vec![e],
+            size: Size::Chamfer(scx_blend::Chamfer::Distances {
+                first: mm(d1),
+                second: mm(d2),
+                along,
+            }),
+            section: Section::Chord,
+        })
+        .collect();
+    with_cx(|cx| scx_blend::blend(b, &asks, cx).map(|d| d.done.body))
+}
+
+/// solidcore's `a_closed_rim_chamfered_by_two_distances_lies_between_its_equal_chamfers`
+/// (solidcore/crates/solidcore-ops/tests/blend.rs, #34313): #30528's rim chamfered 0.2 on the
+/// faces facing up more and 0.18 on the ball, held at every station as an equal chamfer on it
+/// is. By containment, as for #24995's notch: in each wedge the 0.2 x 0.18 triangle holds the
+/// 0.18 x 0.18 one and lies within the 0.2 x 0.2 one, so the body takes off strictly between
+/// the equal chamfers of 0.18 and 0.2 on the same rim (with one pair of offsets taken at one
+/// wedge the setbacks run with the wedge and the order breaks). Both distances keep both
+/// offsets positive all round: `0.18 > 0.2 cos(31.8 deg)`.
+#[test]
+#[ignore = "PF5103: the rim's chamfer is refused at a corner AtSmooth"]
+fn a_closed_rim_chamfered_by_two_distances_lies_between_its_equal_chamfers() {
+    let (part, rim) = ball_rim_block();
+    assert_eq!(rim.len(), 5, "{rim:?}");
+    let before = vol(&part);
+    let removed = |d1: f64, d2: f64| {
+        let b =
+            chamfer_facing_up(&part, &rim, d1, d2).unwrap_or_else(|e| panic!("{d1} / {d2}: {e:?}"));
+        sound(&format!("{d1} / {d2}"), &b);
+        before - vol(&b)
+    };
+    let (outer, inner, two) = (removed(0.2, 0.2), removed(0.18, 0.18), removed(0.2, 0.18));
+    assert!(inner < two && two < outer, "{inner} < {two} < {outer}");
+}
+
+/// solidcore's `a_closed_rim_chamfered_by_two_distances_holds_each_setback_on_its_face`
+/// (#34313): #30528's rim chamfered 0.2 on the faces facing up more and 0.18 on the ball
+/// holds both setbacks: from stations on the rim's two flat-top arcs (clear of their ends,
+/// where the rim runs onto the rounds), the chamfer's contact line on the top (z = 15) lies
+/// 0.2 off the rim and its contact line on the ball 0.18. The station solve holds them in the
+/// faces' tangent planes; the ball (radius 5) bends off its tangent plane by `d^2 / 2R` over
+/// the setback, 0.0032, and the line the tangent planes meet in moves off the rim by as much,
+/// so both are held to 0.01. (A band of 0.19 on both faces, which the containment test alone
+/// lets through, misses one or the other by 0.01.)
+#[test]
+#[ignore = "PF5103: the rim's chamfer is refused at a corner AtSmooth"]
+fn a_closed_rim_chamfered_by_two_distances_holds_each_setback_on_its_face() {
+    let (part, rim) = ball_rim_block();
+    assert_eq!(rim.len(), 5, "{rim:?}");
+    let top_arcs: Vec<EdgeId> = rim
+        .iter()
+        .copied()
+        .filter(|&e| {
+            samples(&part.edge(e).unwrap(), 8)
+                .iter()
+                .all(|p| (p.z - 15.0).abs() < 1e-9)
+        })
+        .collect();
+    assert_eq!(top_arcs.len(), 2, "{top_arcs:?}");
+    // stations on the flat-top arcs, clear of their ends
+    let stations: Vec<Point3> = top_arcs
+        .iter()
+        .flat_map(|&e| samples(&part.edge(e).unwrap(), 10)[2..=8].to_vec())
+        .collect();
+    let b = chamfer_facing_up(&part, &rim, 0.2, 0.18)
+        .unwrap_or_else(|e| panic!("the chamfer does not build: {e:?}"));
+    sound("0.2 / 0.18", &b);
+    let mid = |e: EdgeId| samples(&b.edge(e).unwrap(), 2)[1];
+    let on_top = edges_where(&b, 2, |q| q.iter().all(|p| (p.z - 15.0).abs() < 1e-7))
+        .into_iter()
+        .filter(|&e| mid(e).x.abs() < 4.9 && mid(e).y.abs() < 9.9)
+        .collect::<Vec<_>>();
+    let on_ball = edges_where(&b, 2, |q| {
+        q.iter().all(|p| {
+            let d = fmath::hypot(fmath::hypot(p.x, p.y), p.z - 15.0);
+            (d - 5.0).abs() < 1e-6
+        })
+    })
+    .into_iter()
+    .filter(|&e| mid(e).z < 15.0 - 1e-3 && mid(e).z > 13.0)
+    .collect::<Vec<_>>();
+    let nearest = |ids: &[EdgeId], p: Point3| -> f64 {
+        scx_bodyq::closest_to_point(&b, &[], ids, p, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+            .distance
+            .mm()
+    };
+    for p in &stations {
+        let top = nearest(&on_top, *p);
+        let ball = nearest(&on_ball, *p);
+        assert!(
+            (top - 0.2).abs() < 0.01,
+            "setback on the top {top} at {p:?}"
+        );
+        assert!(
+            (ball - 0.18).abs() < 0.01,
+            "setback on the ball {ball} at {p:?}"
+        );
+    }
+}
+
 /// solidcore's `a_ray_is_clear_of_a_blend_whose_net_it_passes`
 /// (solidcore/crates/solidcore-kernel/src/query/brep.rs): the ball of radius 2 rolled along
 /// x in the corner between the planes y = 0 and z = 0 (a quarter cylinder about y = z = 2).

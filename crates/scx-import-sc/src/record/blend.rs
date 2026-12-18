@@ -143,7 +143,8 @@ pub enum RadiusRecord {
     Law(NurbsCurveRecord),
     /// No ball: a chamfer whose setbacks hold at every station.
     Edge,
-    /// The rolling radius set by the chamfer's equal setbacks.
+    /// The ball's offsets set by the chamfer's setbacks at each pair of feet: equal ones, or
+    /// since pin #34313 two that differ.
     EqualSetback,
 }
 

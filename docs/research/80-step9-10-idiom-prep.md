@@ -18309,3 +18309,13 @@ The rest of the range's tests, ported to scx's calls; no kernel change was neede
 **Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 80 bodies changed (34 ported rows turn partial; 17 of them back to ported, the change already in scx), 75 new rows, 2 gone.
 
 **solidcore's tests.** 47 `#[test]` functions added and 8 changed under `solidcore/`; SolidCraft outside it 184 added and 128 changed, 10 of them kernel (coord sc-test-inventory, repin-c14 row).
+
+## repin-c15 as built (12-18)
+
+**What.** The comparison pin moves from 6ead6f50ca to ca90a33b45, SolidCraft's main on 12-18, whose `solidcore/` tree (5e8fa00109) is the public mirror tangency-labs/solidcore at 683567071c. The pin edits are repin-c13's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). `sync-pin-cases --pin` brings one case, #33671's `25836-round-tangent-chain-after-a-round-across-a-split-face` (the pin builds it).
+
+**What moved in scx.** #34411 is ported: in `scx_make::sweep_envelope::edge_turn_constant` a spline edge whose control points lie on the line through its ends, one way along it, turns its faces as that line does (`Curve::line_within`, the pin's 1e-12 of the chord), with the pin's unit test. The tests of #34708 (offset of a torus, `scx-offset sc_repin_c15_torus`) and #33630 (`scx-curve sc_repin_c15_deform`) are ported; scx already gave their answers. The pin's lofted creased-bar slide test is not portable: scx's lofts make line edges, not degree-1 splines, so no plain scx body reaches the fix.
+
+**Re-record.** Volumes and areas move by ulps in the boolean and fillet pin-test answers. Five blend-track calls the pin refused now build: the 20515 bore-edge chamfers d 2 #7, #22, #31 and round r 2 #7, and 20516's plate corner rounded at its thickness (#3, #34256). scx builds the three chamfers to their truths (PF5564; the pin's #7 keeps the material under the pocket's sides, docs/12 `bore-ring-blend-keeps-material-under-pocket-sides`); scx's round r 2 #7 builds the pin's 9377.645483 (owed PinRetry; truth 9377.566889, row PF5590) and the plate corner (truth and pin 343.423667765) refuses `blend_too_large` (row PF5591, P). The bless also writes main's own moves on four other calls (the count was stale, PF4557).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by repin-c6's walker: 22 bodies changed (8 ported rows turn partial), 16 new rows. #34411's `edge_turn_constant` and `straight_spline` are ported; the other 15 new rows stay `unmapped` until their PRs are decided.

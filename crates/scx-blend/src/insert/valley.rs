@@ -57,6 +57,8 @@ pub(super) struct ValleyMade {
     /// adds once made ([`Insert::valley_cap`]). The cut side's slot in `verts` holds the
     /// cap's cut `a` of that section, its foot being cut away.
     cap: Option<(Box<CapPiece>, Option<CapMade>)>,
+    /// Row PF5338 s4e3c-3: the far piece's end where the cap cuts both sections.
+    far: Option<FarMade>,
 }
 
 /// Row PF5338 s4e3b (review-pf5338-capvalley-1218-response.md, construction step 3): what
@@ -70,15 +72,43 @@ pub(super) struct ValleyMade {
 /// lines, on the cap (`bc` to `k`) and on the folded support (`k` to the kept foot).
 struct CapMade {
     e0: VertexId,
-    k: VertexId,
     rail: EdgeId,
     section: EdgeId,
     cut: EdgeId,
     arc: EdgeId,
-    base: EdgeId,
-    lines: [EdgeId; 2],
-    /// The rail's use on its support and the line's on the folded support, along the run.
-    uses: [EdgeUse; 2],
+    /// The rail's use on its support, along the run.
+    rail_use: EdgeUse,
+    /// What lies past the cap's arc: the base and the sliver (E10, E7), or the far piece's
+    /// cut section and cut (s4e3c-3, E134).
+    rest: CapRest,
+}
+
+/// Past a clipped lune's cap arc ([`CapMade`]).
+enum CapRest {
+    /// The cap keeps the far piece's section whole (E10, E7): the fold `k`, the base kept
+    /// (`bc` to the kept foot), the sliver's lines (on the cap, `bc` to `k`; on the folded
+    /// support, `k` to the kept foot) and the line's use on the folded support.
+    Sliver {
+        k: VertexId,
+        base: EdgeId,
+        lines: [EdgeId; 2],
+        line_use: EdgeUse,
+    },
+    /// Row PF5338 s4e3c-3: the cap cuts the far piece's section too ([`crate::FarCut`],
+    /// E134 on F21): its section from `w` to `b` and the cap's cut of its net from `b` to
+    /// its rail's end `e1` on the cap ([`FarMade`]); no base and no sliver.
+    Far(FarMade),
+}
+
+/// Row PF5338 s4e3c-3: the far piece's end where the cap cuts both sections of a lune
+/// ([`crate::FarCut`]): its rail's end on the cap `e1`, its section from `w` to `b` and the
+/// cap's cut of its net from `b` to `e1`. Made with the far piece's rails and ribs
+/// ([`Insert::far_made`]), before the cap's chain.
+#[derive(Clone, Copy)]
+struct FarMade {
+    e1: VertexId,
+    section: EdgeId,
+    cut: EdgeId,
 }
 
 /// The sliver between the arc and the folded support (ruling a2): the fold's vertex `k`,
@@ -169,6 +199,12 @@ impl Insert<'_> {
             if let Some(q) = corners.get_mut(slot) {
                 *q = c.a();
             }
+            // s4e3c-3: the cap cuts the far piece's section too, at `b`
+            if let Some(far) = c.far()
+                && let Some(q) = corners.get_mut(3 - slot)
+            {
+                *q = far.b();
+            }
         }
         let mut verts = Vec::with_capacity(3);
         for p in corners {
@@ -189,6 +225,7 @@ impl Insert<'_> {
             arc: None,
             sliver: None,
             cap: cap.map(|c| (c, None)),
+            far: None,
         });
         Ok(self.valleys.len() - 1)
     }
@@ -208,6 +245,23 @@ impl Insert<'_> {
             return Ok(None);
         };
         let i = self.valley_made(f, k)?;
+        // s4e3c-3: where the cap cuts both sections, the far piece's rail on the folded
+        // support starts on the cap (`e1`), its other rail at `w`
+        if let Some(m) = self.far_made(chain, f, k)? {
+            let v = self.valleys.get(i).ok_or(InsertError::Full)?;
+            let w = v.verts[0];
+            let gap = (p - lune.other).length();
+            if gap > self.reach {
+                return Ok(Some(m.e1));
+            }
+            if let Some(owed) = f.sampled().and_then(|b| b.owed()) {
+                self.owe(w, gap, owed);
+            }
+            if !self.joined_ends.contains(&w) {
+                self.joined_ends.push(w);
+            }
+            return Ok(Some(w));
+        }
         // the near piece ends on the valley (its end 1), the far one starts there; where a
         // cap cuts the lune, the one piece left keeps the foot the cap keeps, whichever
         // way the march ran (t2's boundary for s4e3b: march and spine order can reverse)
@@ -255,24 +309,34 @@ impl Insert<'_> {
     ) -> Result<EdgeId, InsertError> {
         let (_, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
         let i = self.valley_made(f, k)?;
-        let over = rib.over();
-        let [a, b] = [over.min(), over.max()].map(|s| rib.curve().point(s));
-        let ends = [
-            self.valley_vertex(chain, f, k, a)?,
-            self.valley_vertex(chain, f, k, b)?,
-        ];
-        let [Some(va), Some(vb)] = ends else {
-            return Err(InsertError::Full);
+        // s4e3c-3: the far piece's section cut at `b` where the cap cuts both sections
+        let far = valley_cap(f, k)
+            .and_then(CapPiece::far)
+            .map(|x| x.section().clone());
+        let (id, rib) = if let (Some(m), Some(section)) = (self.far_made(chain, f, k)?, far) {
+            (m.section, section)
+        } else {
+            let over = rib.over();
+            let [a, b] = [over.min(), over.max()].map(|s| rib.curve().point(s));
+            let ends = [
+                self.valley_vertex(chain, f, k, a)?,
+                self.valley_vertex(chain, f, k, b)?,
+            ];
+            let [Some(va), Some(vb)] = ends else {
+                return Err(InsertError::Full);
+            };
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: rib.curve().clone(),
+                    interval: over,
+                },
+                [va, vb],
+            ))?;
+            self.draft.derive(id, Origin::Edge(f.edge()))?;
+            self.sampled(id, rib);
+            (id, rib.clone())
         };
-        let id = self.draft.add_edge(EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: rib.curve().clone(),
-                interval: over,
-            },
-            [va, vb],
-        ))?;
-        self.draft.derive(id, Origin::Edge(f.edge()))?;
-        self.sampled(id, rib);
+        let over = rib.over();
         // whether the piece's normal agrees with the sphere's (outward) along the section
         let mid = over.mid();
         let here = f.surface().normal(rib.on_blend().point(mid), ABOVE);
@@ -290,6 +354,89 @@ impl Insert<'_> {
             v.agrees = Some(agrees);
         }
         Ok(id)
+    }
+
+    /// Row PF5338 s4e3c-3: where the cap that cuts face `f`'s valley end `k`'s lune cuts
+    /// the far piece's section too ([`crate::FarCut`]), the far piece's end there
+    /// ([`FarMade`]), made the first time: the vertex `e1` at its rail's end on the cap (on
+    /// the folded support, at the cap's vertex so its spoke starts there), its section from
+    /// `w` to `b` and the cap's cut of its net from `b` to `e1`. `None` at any other end.
+    /// D64's shared foot at the cap is refused by name ([`ValleyCap::Uninserted`]).
+    fn far_made(
+        &mut self,
+        chain: usize,
+        f: &BlendFace,
+        k: usize,
+    ) -> Result<Option<FarMade>, InsertError> {
+        let Some(piece) = valley_cap(f, k) else {
+            return Ok(None);
+        };
+        let Some(far) = piece.far() else {
+            return Ok(None);
+        };
+        let i = self.valley_made(f, k)?;
+        let v = self.valleys.get(i).ok_or(InsertError::Full)?;
+        if let Some(m) = v.far {
+            return Ok(Some(m));
+        }
+        let (lune, [w, va, vb], edge, t) = (v.lune, v.verts, v.edge, v.t);
+        let refuse = || InsertError::Geom {
+            chain,
+            cause: GeomError::ValleyInCap {
+                edge,
+                t,
+                end: piece.end(),
+                cause: ValleyCap::Uninserted,
+            },
+        };
+        if far.shared().is_some() {
+            return Err(refuse());
+        }
+        let b_v = if piece.side() == LuneSide::Near {
+            vb
+        } else {
+            va
+        };
+        let at = piece.vertex.ok_or_else(refuse)?;
+        let rail = f.rails().get(piece.support() ^ 1).ok_or_else(refuse)?;
+        let e1p = rail.end_point(piece.end());
+        let e1 = self.vertex_at(at, e1p, Some(rail.face()))?;
+        let pts = [(w, lune.other), (b_v, far.b()), (e1, e1p)];
+        let mut ids = Vec::with_capacity(2);
+        for r in [far.section(), far.cut()] {
+            let o = r.over();
+            let ends = [o.min(), o.max()].map(|x| {
+                let q = r.curve().point(x);
+                pts.iter()
+                    .min_by(|x, y| x.1.distance(q).total_cmp(&y.1.distance(q)))
+                    .filter(|n| n.1.distance(q) <= self.reach)
+                    .map(|n| n.0)
+            });
+            let [Some(p0), Some(p1)] = ends else {
+                return Err(refuse());
+            };
+            if p0 == p1 {
+                return Err(refuse());
+            }
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: r.curve().clone(),
+                    interval: o,
+                },
+                [p0, p1],
+            ))?;
+            self.draft.derive(id, Origin::Edge(edge))?;
+            self.sampled(id, r);
+            ids.push(id);
+        }
+        let [section, cut] = ids[..] else {
+            return Err(refuse());
+        };
+        let m = FarMade { e1, section, cut };
+        if let Some(v) = self.valleys.get_mut(i) {
+            v.far = Some(m);
+        }
+        Ok(Some(m))
     }
 
     /// Row PF5338 s4e3b: makes what the cap that cuts face `f`'s valley's lune in part adds
@@ -325,6 +472,15 @@ impl Insert<'_> {
                 cause: ValleyCap::Uninserted,
             },
         };
+        if piece.far().is_some() {
+            let made = self.far_cap(chain, f, i, budget)?;
+            if let Some(v) = self.valleys.get_mut(i)
+                && let Some((_, slot)) = &mut v.cap
+            {
+                *slot = Some(made);
+            }
+            return Ok(Some(i));
+        }
         let clip = piece.clip();
         let (s, o) = (piece.support(), piece.support() ^ 1);
         let cut_near = piece.side() == LuneSide::Near;
@@ -504,14 +660,17 @@ impl Insert<'_> {
         };
         let made = CapMade {
             e0,
-            k: kv,
             rail: rail_id,
             section: section_id,
             cut: cut_id,
             arc: arc_id,
-            base: base_id,
-            lines: [on_cap_id, line_id],
-            uses: [u_rail, u_line],
+            rail_use: u_rail,
+            rest: CapRest::Sliver {
+                k: kv,
+                base: base_id,
+                lines: [on_cap_id, line_id],
+                line_use: u_line,
+            },
         };
         if let Some(v) = self.valleys.get_mut(i)
             && let Some((_, slot)) = &mut v.cap
@@ -519,6 +678,160 @@ impl Insert<'_> {
             *slot = Some(made);
         }
         Ok(Some(i))
+    }
+
+    /// Row PF5338 s4e3c-3: what the cap adds where it cuts both sections of lune `i` from
+    /// its apex, the base gone ([`crate::FarCut`], E134 on F21): the cap-side piece's rail
+    /// (`e0` to `w`), section (`w` to `a`) and the cap's cut of its net (`e0` to `a`), and
+    /// the cap's arc on the sphere (`a` to `b`); the far piece's end ([`FarMade`]) is made
+    /// with its rails. geom proved each piece's net crosses the cap's plane once over its
+    /// trim (`plane_side::along_u`), so the cap-side rail need not be straight. Refused by
+    /// name ([`ValleyCap::Uninserted`]) outside that pattern: both sections kept in one piece
+    /// from `w`, the base cut away, one cap arc.
+    fn far_cap(
+        &mut self,
+        chain: usize,
+        f: &BlendFace,
+        i: usize,
+        budget: &mut Budget,
+    ) -> Result<CapMade, InsertError> {
+        let v = self.valleys.get(i).ok_or(InsertError::Full)?;
+        let (lune, [w, va, vb], edge, t, far) = (v.lune, v.verts, v.edge, v.t, v.far);
+        let Some((piece, None)) = &v.cap else {
+            return Err(InsertError::Full);
+        };
+        let piece = piece.clone();
+        let refuse = || InsertError::Geom {
+            chain,
+            cause: GeomError::ValleyInCap {
+                edge,
+                t,
+                end: piece.end(),
+                cause: ValleyCap::Uninserted,
+            },
+        };
+        // a further valley inside the same cap (s4e3c-2's chain) is not inserted yet
+        if piece.next().is_some() {
+            return Err(refuse());
+        }
+        let clip = piece.clip();
+        let [near, far_side, base] = &clip.sides;
+        let (&[[n0, _]], &[[f0, _]], true, &[[v0, v1]], Some(circle), Some(fm)) = (
+            &near[..],
+            &far_side[..],
+            base.is_empty(),
+            &clip.cap[..],
+            clip.circle,
+            far,
+        ) else {
+            return Err(refuse());
+        };
+        if !(n0 == 0.0 && f0 == 0.0) {
+            return Err(refuse());
+        }
+        let (a_v, b_v) = if piece.side() == LuneSide::Near {
+            (va, vb)
+        } else {
+            (vb, va)
+        };
+        let at = piece.vertex.ok_or_else(refuse)?;
+        let (_, normal) = piece.plane;
+        let n = normal.normalized().ok_or_else(refuse)?.as_vec();
+        let face_s = f
+            .rails()
+            .get(piece.support())
+            .map(crate::FaceRail::face)
+            .ok_or_else(refuse)?;
+        let e0p = piece.rail().end_point(piece.end());
+        let e0 = self.vertex_at(at, e0p, Some(face_s))?;
+        let b = self
+            .draft
+            .vertex(b_v)
+            .map(scx_brep::Vertex::point)
+            .ok_or_else(refuse)?;
+        let pts = [(w, lune.other), (a_v, piece.a()), (b_v, b), (e0, e0p)];
+        let reach = self.reach;
+        let add = |me: &mut Self, curve: Curve, over: Extent1d| -> Result<EdgeId, InsertError> {
+            let ends = [over.min(), over.max()].map(|x| {
+                let q = curve.point(x);
+                pts.iter()
+                    .min_by(|x, y| x.1.distance(q).total_cmp(&y.1.distance(q)))
+                    .filter(|p| p.1.distance(q) <= reach)
+                    .map(|p| p.0)
+            });
+            let [Some(p), Some(q)] = ends else {
+                return Err(refuse());
+            };
+            if p == q {
+                return Err(refuse());
+            }
+            let id = me.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve,
+                    interval: over,
+                },
+                [p, q],
+            ))?;
+            me.draft.derive(id, Origin::Edge(edge))?;
+            Ok(id)
+        };
+        let rail_id = add(self, piece.rail().curve().clone(), piece.rail().over())?;
+        let section = piece.section();
+        let section_id = add(self, section.curve().clone(), section.over())?;
+        self.sampled(section_id, section);
+        let cut = piece.cut();
+        let cut_id = add(self, cut.curve().clone(), cut.over())?;
+        self.sampled(cut_id, cut);
+        let circle_frame = Frame::new(circle.centre, n, circle.x).ok_or_else(refuse)?;
+        let arc = Circle::new(circle_frame, Length::from_mm(circle.radius), Sense::Forward)
+            .map_err(|_| refuse())?;
+        let arc_id = add(
+            self,
+            Curve::Circle(arc),
+            Extent1d::new(v0, v1).ok_or_else(refuse)?,
+        )?;
+        let surface = self
+            .draft
+            .face(face_s)
+            .ok_or(InsertError::Loop { face: face_s })?
+            .record()
+            .surface
+            .clone();
+        let (geom, bound) = on_net(
+            &surface,
+            piece.rail().curve(),
+            piece.rail().over(),
+            self.res,
+            self.tol,
+            budget,
+            self.stop,
+        )
+        .ok_or(InsertError::Loop { face: face_s })??;
+        let mut rail_use = EdgeUse::new(rail_id, Sense::Forward, geom);
+        rail_use.bound = bound;
+        Ok(CapMade {
+            e0,
+            rail: rail_id,
+            section: section_id,
+            cut: cut_id,
+            arc: arc_id,
+            rail_use,
+            rest: CapRest::Far(fm),
+        })
+    }
+
+    /// Row PF5338 s4e3c-3: face `f`'s end `k`, where the cap cuts both sections of its
+    /// valley's lune: its section's edge, the cap's cut's edge and the cut ([`FarMade`]),
+    /// the end's two ribs from `w` to the rail's end on the cap.
+    pub(super) fn far_step(&self, f: &BlendFace, k: usize) -> Option<(EdgeId, EdgeId, Rib)> {
+        let (t, _) = valley_end(f, k)?;
+        let cut = valley_cap(f, k)?.far()?.cut().clone();
+        let v = self
+            .valleys
+            .iter()
+            .find(|v| v.edge == f.edge() && v.t.to_bits() == t.to_bits())?;
+        let m = v.far?;
+        Some((m.section, m.cut, cut))
     }
 
     /// Row PF5338 s4e3b: the use face `f`'s rail `j` adds to its support beside the lune
@@ -546,10 +859,11 @@ impl Insert<'_> {
             v.verts.get(kept).copied().ok_or(InsertError::Full)?,
         );
         let before = piece.end() == 0;
-        let (u, [x, y]) = if j == piece.support() {
-            (&made.uses[0], [made.e0, w])
-        } else {
-            (&made.uses[1], [made.k, foot])
+        let (u, [x, y]) = match &made.rest {
+            _ if j == piece.support() => (&made.rail_use, [made.e0, w]),
+            CapRest::Sliver { k, line_use, .. } => (line_use, [*k, foot]),
+            // s4e3c-3: the far piece's rail on the folded support starts on the cap itself
+            CapRest::Far(_) => return Ok(None),
         };
         let ends = if before { [x, y] } else { [y, x] };
         Ok(Some((u.clone(), ends, before)))
@@ -567,13 +881,19 @@ impl Insert<'_> {
                 let (piece, Some(m)) = v.cap.as_ref()? else {
                     return None;
                 };
-                let (e0, k) = (point(m.e0)?, point(m.k)?);
+                // the chain's last rib and its foot: the sliver's line on the cap to the
+                // fold, or (s4e3c-3) the far piece's cut to its rail's end
+                let (last, end) = match &m.rest {
+                    CapRest::Sliver { k, lines, .. } => (lines[0], *k),
+                    CapRest::Far(far) => (far.cut, far.e1),
+                };
+                let (e0, k) = (point(m.e0)?, point(end)?);
                 let feet = if piece.support() == 0 {
                     [e0, k]
                 } else {
                     [k, e0]
                 };
-                Some((piece.vertex?, v.edge, [m.cut, m.arc, m.lines[0]], feet))
+                Some((piece.vertex?, v.edge, [m.cut, m.arc, last], feet))
             })
             .collect()
     }
@@ -870,10 +1190,15 @@ impl Insert<'_> {
             return Err(bad);
         };
         let (surface, ids) = (piece.surface().clone(), [m.rail, m.section, m.cut]);
-        let (lune_ids, sliver_ids) = (
-            [kept, m.base, m.arc, m.section],
-            [m.base, m.lines[0], m.lines[1]],
-        );
+        // the lune clipped: four-sided past a kept base, or (s4e3c-3) the sphere's triangle
+        // `w`, `a`, `b` where the cap cuts both sections
+        let (lune_ids, sliver_ids) = match &m.rest {
+            CapRest::Sliver { base, lines, .. } => (
+                vec![kept, *base, m.arc, m.section],
+                Some([*base, lines[0], lines[1]]),
+            ),
+            CapRest::Far(_) => (vec![kept, m.arc, m.section], None),
+        };
         let kept_face = self
             .draft
             .edge(kept)
@@ -922,6 +1247,9 @@ impl Insert<'_> {
             self.draft.derive(id, Origin::Edge(edge))?;
             made.push((id, edge));
         }
+        let Some(sliver_ids) = sliver_ids else {
+            return Ok(made);
+        };
         // the sliver: on the base's plane, its normal toward `w` (the lune's sides there)
         let mut n = lune.side_normal().ok_or_else(|| bad.clone())?;
         if (lune.other - lune.centre).dot(n) < 0.0 {

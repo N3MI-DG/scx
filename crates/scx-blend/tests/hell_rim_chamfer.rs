@@ -440,3 +440,43 @@ fn f20_under_sample_chamfers_the_rim_as_prove() {
         assert!((v - TRUTH_F20_VOLUME).abs() <= 2e-3, "{proofs:?}: {v}");
     }
 }
+
+/// The round of 134 alone (F21's middle pick) at 6.1 under `Proofs::Sample`.
+fn e134_alone(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
+    let ask = BlendAsk {
+        edges: vec![EdgeId::from_raw(134)],
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|r| r.done.body)
+}
+
+/// Row PF5338 s4e3c-3: the round of 134 alone. V89's cap at end 0 cuts both sections of the
+/// lune at t 13.95889 from its apex `w` (the base gone, [`scx_blend::FarCut`]): insert now
+/// makes the far piece's end there on two ribs (its section from `w` to `b`, then the cap's
+/// cut of its net to its chamfer rail's end on the cap, a vertex at the cap), the cap-side
+/// piece's rail, section and cut, and the cap's arc from `a` to `b` (the sphere's triangle
+/// `w`, `a`, `b`, no sliver). The op is then refused at end 1, where the cap cuts the lunes
+/// at 15.67923 and 15.81116 as one chain (s4e3c-2's `NextValley`, not inserted yet), not at
+/// end 0.
+#[test]
+fn e134_alone_inserts_end_0_s_far_cut_and_refuses_end_1_s_chain() {
+    let b = f20(&before_f20());
+    assert_eq!(edge_near(&b, F21_PICKS[0]), EdgeId::from_raw(134));
+    match e134_alone(&b) {
+        Ok(_) => panic!("E134 built"),
+        Err(e) => {
+            let d = format!("{e:?}");
+            assert!(
+                d.contains("ValleyInCap { edge: EdgeId(134), t: 15.67923")
+                    && d.contains("end: 1, cause: Uninserted"),
+                "{e} {d}"
+            );
+        }
+    }
+}
