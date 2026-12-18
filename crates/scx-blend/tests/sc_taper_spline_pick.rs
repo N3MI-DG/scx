@@ -5,9 +5,13 @@
 //! extrudes a profile of three lines and a spline through five points (four cubic pieces)
 //! 20 mm with a 0.3 degree taper, built fast (Certify geometry off), and rounds the edge picked
 //! at (30, 20, 20), where the second and third pieces meet. The walls are draft walls, which
-//! the edge-angle proof cannot read: the pick reads the seam between the two walls at
-//! stations, as the pin does, passes over it as smooth and takes a top edge. (The round of
-//! that edge, traced against a draft wall, is a later step of the same test.)
+//! the edge-angle proof cannot read: the pick reads the join between the two walls at
+//! stations, as the pin does. The pin's blend picks pass over a smooth join (G2: one tangent
+//! plane and one curvature across it), not a join only tangent (G1): the test's spline joins
+//! its pieces with no curvature on either side, so its join is passed over and a top edge
+//! taken; the same profile with the third piece's inner control point moved bends one side
+//! only, and its join is kept. (The round of the picked edge, traced against a draft wall, is a
+//! later step of the same test.)
 
 #![allow(
     clippy::unwrap_used,
@@ -16,12 +20,16 @@
     clippy::indexing_slicing
 )]
 
-use scx_bodyq::{PickRule, Tie, pick_by_points, proof_reads, tangent_sampled};
+use scx_bodyq::{
+    PickRule, Shown, Tangency, Tie, hidden_join, join_sampled, pick_by_points, proof_reads,
+    tangent_all_along, tangent_sampled,
+};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind};
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, Segment};
@@ -44,7 +52,8 @@ fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// The test's profile as SolidCraft hands it to scx: the spline's four cubic pieces (each
 /// piece's inner control points a sixth of the chord to its neighbours' through points along,
 /// the spline's Catmull-Rom form), then the three lines, extruded 20 with a 0.3 degree taper.
-fn tapered() -> Brep {
+/// `third` is the third piece's second control point, (20, 10) in the test.
+fn tapered(third: [f64; 2]) -> Brep {
     let c = |q: [[f64; 2]; 4]| {
         Segment::cubic(
             p2(q[0][0], q[0][1]),
@@ -56,7 +65,7 @@ fn tapered() -> Brep {
     let outline = vec![
         c([[60.0, 20.0], [55.0, 25.0], [50.0, 30.0], [45.0, 30.0]]),
         c([[45.0, 30.0], [40.0, 30.0], [35.0, 25.0], [30.0, 20.0]]),
-        c([[30.0, 20.0], [25.0, 15.0], [20.0, 10.0], [15.0, 10.0]]),
+        c([[30.0, 20.0], [25.0, 15.0], third, [15.0, 10.0]]),
         c([[15.0, 10.0], [10.0, 10.0], [5.0, 15.0], [0.0, 20.0]]),
         Segment::line(p2(0.0, 20.0), p2(0.0, 0.0)),
         Segment::line(p2(0.0, 0.0), p2(60.0, 0.0)),
@@ -92,11 +101,12 @@ fn seam_at(b: &Brep, p: Point3) -> EdgeId {
 
 #[test]
 fn a_pick_where_two_spline_pieces_meet_on_a_tapered_extrusion_takes_a_top_edge() {
-    let b = tapered();
+    let b = tapered(TEST);
     let at = Point3::new(30.0, 20.0, 20.0);
     let rule = PickRule {
         tie: Tie::First,
         smooth: Some(SMOOTH),
+        splits: &[],
     };
     let picked = pick_by_points(
         &b,
@@ -120,13 +130,186 @@ fn a_pick_where_two_spline_pieces_meet_on_a_tapered_extrusion_takes_a_top_edge()
         .count();
     assert_eq!(walls, 1, "{picked:?}");
     assert_eq!(picked.owed, Some(Owed::TangentSampled));
-    // The seam between the second and third pieces is smooth: both pieces leave (30, 20) along
+    // The join between the second and third pieces is smooth: both pieces leave (30, 20) along
     // (-1, -1) with no curvature (each's end second difference is zero), so the two draft walls
-    // share their normal along it. A top edge meets the cap at about a right angle.
+    // share their normal and their curvature across it. A top edge meets the cap at about a
+    // right angle.
     let seam = seam_at(&b, at);
     assert!(!proof_reads(&b, seam));
     let sampled =
         |e: EdgeId| tangent_sampled(&b, e, SMOOTH, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(sampled(seam), Some(true));
     assert_eq!(sampled(e), Some(false));
+    let join = join_sampled(&b, seam, SMOOTH, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(join.is_some_and(|j| j.tangent && j.smooth), "{join:?}");
+}
+
+/// The test's third control point, and the control with it moved to (18, 10).
+const TEST: [f64; 2] = [20.0, 10.0];
+const BENT: [f64; 2] = [18.0, 10.0];
+
+/// A point on the join between the spline's second and third walls `by` mm down from its top
+/// end, towards its other end.
+fn down_the_join(b: &Brep, by: f64) -> Point3 {
+    let join = b.edge(seam_at(b, Point3::new(30.0, 20.0, 20.0))).unwrap();
+    let [p, q] = join.ends().map(|v| b.vertex(v).unwrap().point());
+    let (top, foot) = if p.z > q.z { (p, q) } else { (q, p) };
+    top + (foot - top).normalized().unwrap().as_vec() * by
+}
+
+fn blend_pick(b: &Brep, at: Point3, splits: &[EdgeId]) -> (EdgeId, Option<Owed>) {
+    let rule = PickRule {
+        tie: Tie::First,
+        smooth: Some(SMOOTH),
+        splits,
+    };
+    let picked = pick_by_points(
+        b,
+        &[at],
+        EntityKind::Edge,
+        Length::from_mm(3.0),
+        rule,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let Some(Entity::Edge(e)) = picked.entity_of(0) else {
+        panic!("{picked:?}")
+    };
+    (e, picked.owed)
+}
+
+/// Review 1218zz57's control: a pick 1e-6 mm down the join from its top end is nearest the
+/// join, and as near a top edge (within their coincidence). On the test's profile the join is
+/// smooth (G2) and passed over: a top edge is the pick. With the third piece's control point at
+/// (18, 10) instead of (20, 10), the walls are still tangent across the join (both pieces leave
+/// (30, 20) along (-15, -15)) but the third piece's second derivative there is
+/// 6 ((30, 20) - 2 (25, 15) + (18, 10)) = (-12, 0) where the second's is zero: the profile's
+/// curvature jumps from 0 to |d x d''| / |d|^3 = 180 / (15 sqrt 2)^3 = 0.01886 /mm, and the
+/// walls' curvature across the join (the profile's, turned by the 0.3 degree draft) with it,
+/// far over the pin's allowance (half a degree times the larger of that and 1 / the join's
+/// 20 mm, 0.00044 /mm). The pin keeps such a join: it is the pick, the nearest.
+#[test]
+fn a_pick_down_a_tangent_join_keeps_it_unless_the_walls_bend_alike() {
+    for (third, keeps) in [(TEST, false), (BENT, true)] {
+        let b = tapered(third);
+        let seam = seam_at(&b, Point3::new(30.0, 20.0, 20.0));
+        let join = join_sampled(&b, seam, SMOOTH, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert!(join.tangent, "{third:?}");
+        assert_eq!(join.smooth, !keeps, "{third:?}");
+        let (e, owed) = blend_pick(&b, down_the_join(&b, 1e-6), &[]);
+        assert_eq!(owed, Some(Owed::TangentSampled), "{third:?}");
+        if keeps {
+            assert_eq!(e, seam, "{third:?}");
+        } else {
+            let walls = b
+                .edge(e)
+                .unwrap()
+                .fins()
+                .filter(|f| procedural(&b, f.face))
+                .count();
+            assert_eq!(walls, 1, "{third:?}: a top edge");
+        }
+        // clearly nearest, the join is the pick either way
+        assert_eq!(
+            blend_pick(&b, down_the_join(&b, 1.0), &[]).0,
+            seam,
+            "{third:?}"
+        );
+    }
+}
+
+/// An authored split (a line Split Face made, named by the caller) is never passed over: the
+/// test's smooth join named as one is the pick 1e-6 mm down it.
+#[test]
+fn a_smooth_join_named_as_an_authored_split_is_kept() {
+    let b = tapered(TEST);
+    let seam = seam_at(&b, Point3::new(30.0, 20.0, 20.0));
+    let (e, _) = blend_pick(&b, down_the_join(&b, 1e-6), &[seam]);
+    assert_eq!(e, seam);
+    let shown = hidden_join(
+        &b,
+        seam,
+        SMOOTH,
+        &[seam],
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert_eq!(
+        shown,
+        Ok(Shown {
+            hidden: false,
+            owed: None
+        })
+    );
+}
+
+/// A plane wall tangent to a cylinder wall (a stadium extruded): the join is tangent (G1,
+/// proved) but the plane is flat across it and the cylinder bends 1 / 5 mm: a feature line the
+/// pin's blend picks keep, so a pick at its top end, as near the join and the two top edges,
+/// takes the first of the three as with no smooth rule.
+#[test]
+fn a_plane_tangent_to_a_cylinder_is_no_smooth_join() {
+    let outline = vec![
+        Segment::line(p2(0.0, 0.0), p2(20.0, 0.0)),
+        Segment::arc(p2(20.0, 5.0), p2(20.0, 0.0), p2(20.0, 10.0), Sense::Forward),
+        Segment::line(p2(20.0, 10.0), p2(0.0, 10.0)),
+        Segment::arc(p2(0.0, 5.0), p2(0.0, 10.0), p2(0.0, 0.0), Sense::Forward),
+    ];
+    let b = with_proofs(Proofs::Sample, |cx| {
+        let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        scx_make::extrude(&region, &f, span, cx).unwrap().body
+    });
+    let top = Point3::new(20.0, 0.0, 10.0);
+    let foot = Point3::new(20.0, 0.0, 0.0);
+    let at = |e: &scx_brep::Edge<'_>, p: Point3| {
+        e.ends()
+            .iter()
+            .any(|v| b.vertex(*v).unwrap().point().distance(p) < 1e-9)
+    };
+    let join = b
+        .edges()
+        .find(|e| at(e, top) && at(e, foot))
+        .map(scx_brep::Edge::id)
+        .unwrap();
+    assert!(matches!(
+        tangent_all_along(&b, join, SMOOTH, &mut Budget::unlimited(), &Stop::new()),
+        Ok(Tangency::Tangent { .. })
+    ));
+    let shown = hidden_join(
+        &b,
+        join,
+        SMOOTH,
+        &[],
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert_eq!(
+        shown,
+        Ok(Shown {
+            hidden: false,
+            owed: Some(Owed::TangentSampled)
+        })
+    );
+    let (e, _) = blend_pick(&b, top, &[]);
+    let first = PickRule {
+        tie: Tie::First,
+        smooth: None,
+        splits: &[],
+    };
+    let plain = pick_by_points(
+        &b,
+        &[top],
+        EntityKind::Edge,
+        Length::from_mm(3.0),
+        first,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(plain.entity_of(0), Some(Entity::Edge(e)));
 }

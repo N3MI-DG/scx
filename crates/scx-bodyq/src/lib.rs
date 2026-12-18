@@ -139,6 +139,7 @@ mod face_pair;
 mod face_surface;
 mod flush;
 mod geom;
+mod hidden_join;
 mod iso_line;
 mod joint;
 mod measure;
@@ -235,6 +236,7 @@ pub use face_pair::{
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
+pub use hidden_join::{Shown, hidden_join};
 pub use iso_line::{IsoGridLine, IsoPiece, MAX_ISO_COUNT, iso_grid, iso_pieces, iso_through};
 pub use joint::{
     Convexity, FrameMoved, Leaving, Missing, PastCorner, Turn, convex_at, convex_at_param,
@@ -298,7 +300,9 @@ pub use straight::{
     inside, straight_candidates, straight_direction,
 };
 pub use tangent::{Tangency, tangent_all_along, tangent_between};
-pub use tangent_sampled::{STATIONS as TANGENT_STATIONS, proof_reads, tangent_sampled};
+pub use tangent_sampled::{
+    STATIONS as TANGENT_STATIONS, SampledJoin, join_sampled, proof_reads, tangent_sampled,
+};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{
     TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged, tight_boxes,

@@ -15,18 +15,15 @@
 //! **The caller's rule** ([`PickRule`]). [`Tie::Ambiguous`] is the pin's ops rule above.
 //! [`Tie::First`] takes the nearest and the lower id of two as near, as SolidCraft's blend picks
 //! (`blend_smlib::resolve`) and its trims' `nearest_within` took the first of equal ones.
-//! [`PickRule::smooth`] (edges only, SolidCraft's blend picks) passes over an edge proved
-//! smooth to within that angle ([`tangent_all_along`]; a seam is smooth) while an edge as near
-//! as it (within the two edges' coincidence) is not proved smooth: a pick at the vertex where a
-//! cylinder's seam meets its rim takes the rim. A smooth edge clearly nearest is still the pick.
-//! Only the edges as near as the nearest are asked, so the test costs nothing off a tie.
-//!
-//! **A face the proof cannot read** (row PF5574). Where a tied edge has a face with neither a
-//! closed-form normal field nor a NURBS net (a draft wall, a sweep, an offset), its smoothness is
-//! read at stations instead ([`tangent_sampled`], the pin's sampled test, the route chosen up
-//! front from the faces), and the pick is [`PointPicks::owed`]
-//! [`Owed::TangentSampled`]: a sample, not a proof. An edge read as unknown there is not smooth,
-//! as the pin keeps such an edge's presentation.
+//! [`PickRule::smooth`] (edges only, SolidCraft's blend picks) passes over a tied edge the
+//! pin's blend visibility rule hides ([`hidden_join`]: a seam of a curved surface, or a smooth
+//! join, G2 within that angle, and not one of [`PickRule::splits`]) while an edge as near as it
+//! (within the two edges' coincidence) is not hidden: a pick at the vertex where a cylinder's
+//! seam meets its rim takes the rim. A hidden edge clearly nearest is still the pick, and an
+//! edge only tangent (G1, a round's boundary) is not hidden. Only the edges as near as the
+//! nearest are asked, so the test costs nothing off a tie. Where the verdict read the faces at
+//! stations (a smooth join's curvatures always, a tangency the proof cannot read), the pick is
+//! [`PointPicks::owed`] [`Owed::TangentSampled`]: a sample, not a proof.
 //!
 //! **Each once, first point wins** (SolidCraft's `each_once` over the pin's per-point answer).
 //! An entity two points pick is listed once, in the order of the first point that picked it;
@@ -44,9 +41,9 @@ use scx_num::vector3d::Point3;
 
 use crate::edge_end::MAX_PICK_TOLERANCE;
 use crate::error::{BodyqError, BodyqRefusal};
+use crate::hidden_join::hidden_join;
 use crate::pick_at::{Picked, pick_at};
-use crate::tangent::{Tangency, tangent_all_along};
-use crate::tangent_sampled::{proof_reads, tangent_sampled};
+use scx_brep::EdgeId;
 use scx_num::cert::Owed;
 
 /// What a pick by points chose: the entities picked, each once in the order its first point
@@ -59,8 +56,8 @@ pub struct PointPicks {
     pub first: Vec<usize>,
     /// For each point, the index into [`entities`](Self::entities) of the entity it picked.
     pub place: Vec<usize>,
-    /// [`Owed::TangentSampled`] where a tie was decided by the sampled smooth test (the module
-    /// docs); `None` where every smooth test made was a proof, or none was made.
+    /// [`Owed::TangentSampled`] where a tie was decided by a verdict read at stations (the
+    /// module docs); `None` where every verdict was exact or proved, or none was asked.
     pub owed: Option<Owed>,
 }
 
@@ -98,13 +95,16 @@ pub enum Tie {
 
 /// The choice rule of a [`pick_by_points`] (the module docs). The default is the pin's ops rule.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct PickRule {
+pub struct PickRule<'a> {
     /// Two as near as each other.
     pub tie: Tie,
-    /// For an edge pick: pass over an edge proved smooth to within this angle (radians) while
-    /// an edge as near is not (SolidCraft's blend picks, at its half a degree); `None` takes
-    /// every edge alike.
+    /// For an edge pick: pass over an edge the blend visibility rule hides at this smooth angle
+    /// (radians; [`hidden_join`]) while an edge as near is not hidden (SolidCraft's blend picks,
+    /// at its half a degree); `None` takes every edge alike.
     pub smooth: Option<f64>,
+    /// With [`smooth`](Self::smooth): the authored splits (lines Split Face made, which the
+    /// body does not record), never hidden.
+    pub splits: &'a [EdgeId],
 }
 
 /// For each of `points` in order, the entity of kind `want` (a face, edge or vertex) of `body`
@@ -114,7 +114,7 @@ pub struct PickRule {
 /// No points pick nothing (an empty answer). Work is [`pick_at`]'s for each point up to the
 /// first miss: one window of the body's box tree per point, so a body's far entities are never
 /// measured (the pin measured every entity of the kind from every point), plus, with
-/// [`PickRule::smooth`], [`tangent_all_along`] on each edge tied with the nearest.
+/// [`PickRule::smooth`], [`hidden_join`] on each edge tied with the nearest.
 ///
 /// # Errors
 ///
@@ -124,14 +124,14 @@ pub struct PickRule {
 ///   ops `pick::MAX_TOLERANCE`), or a smooth angle not finite, positive and below pi
 ///   ([`Tolerance`](BodyqRefusal::Tolerance)); and those of [`pick_at`] (a coordinate not
 ///   finite, a kind with no place).
-/// - The rest of [`pick_at`]'s and, with [`PickRule::smooth`], of [`tangent_all_along`] on a
-///   tied edge (an edge of one face is never smooth).
+/// - The rest of [`pick_at`]'s and, with [`PickRule::smooth`], of [`hidden_join`] on a tied
+///   edge (an edge of one face is never hidden).
 pub fn pick_by_points(
     body: &Brep,
     points: &[Point3],
     want: EntityKind,
     tolerance: Length,
-    rule: PickRule,
+    rule: PickRule<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointPicks, BodyqError> {
@@ -164,7 +164,15 @@ pub fn pick_by_points(
         let row = near.first().map_or(&[][..], Vec::as_slice);
         let row = without_collapsed(body, row);
         let smooth = rule.smooth.filter(|_| want == EntityKind::Edge);
-        let row = sharp_first(body, &row, smooth, &mut picks.owed, budget, stop)?;
+        let row = sharp_first(
+            body,
+            &row,
+            smooth,
+            rule.splits,
+            &mut picks.owed,
+            budget,
+            stop,
+        )?;
         picks.push(i, chosen(body, &row, rule.tie, want, i)?);
     }
     Ok(picks)
@@ -186,13 +194,14 @@ fn without_collapsed(body: &Brep, row: &[Picked]) -> Vec<Picked> {
         .collect()
 }
 
-/// `row` with the edges tied with its nearest that are proved smooth to within `smooth`
-/// left out, when one tied with them is not (the module docs). `owed` is set where an edge's
-/// smoothness was sampled.
+/// `row` with the edges tied with its nearest that the blend visibility rule hides at the
+/// angle `smooth` left out, when one tied with them is not hidden (the module docs). `owed` is
+/// set where a verdict read stations.
 fn sharp_first(
     body: &Brep,
     row: &[Picked],
     smooth: Option<f64>,
+    splits: &[EdgeId],
     owed: &mut Option<Owed>,
     budget: &mut Budget,
     stop: &Stop,
@@ -207,33 +216,25 @@ fn sharp_first(
     if tied < 2 {
         return Ok(row.to_vec());
     }
-    let mut proved = Vec::with_capacity(tied);
+    let mut hidden = Vec::with_capacity(tied);
     for p in row.iter().take(tied) {
         let Entity::Edge(e) = p.entity else {
-            proved.push(false);
+            hidden.push(false);
             continue;
         };
-        // the route from the faces, up front: the proof where it reads both, else the pin's
-        // sampled stations (the Sample arm of Owed::TangentSampled; no Prove arm yet: pending)
-        let smooth = if proof_reads(body, e) {
-            match tangent_all_along(body, e, angle, budget, stop) {
-                Ok(Tangency::Tangent { .. }) => true,
-                Ok(_) | Err(BodyqError::Refused(BodyqRefusal::OneSided { .. })) => false,
-                Err(e) => return Err(e),
-            }
-        } else {
-            *owed = Some(Owed::TangentSampled);
-            tangent_sampled(body, e, angle, budget, stop)? == Some(true)
-        };
-        proved.push(smooth);
+        let shown = hidden_join(body, e, angle, splits, budget, stop)?;
+        if shown.owed.is_some() {
+            *owed = shown.owed;
+        }
+        hidden.push(shown.hidden);
     }
-    if proved.iter().all(|&s| s) {
+    if hidden.iter().all(|&s| s) {
         return Ok(row.to_vec());
     }
     Ok(row
         .iter()
         .enumerate()
-        .filter(|&(k, _)| !proved.get(k).copied().unwrap_or(false))
+        .filter(|&(k, _)| !hidden.get(k).copied().unwrap_or(false))
         .map(|(_, p)| *p)
         .collect())
 }

@@ -1002,9 +1002,9 @@ place leaves that table in the change that does.
 
 ### `TangentSampled`
 
-- Proof owed: a whole-edge enclosure of a procedural face's normal along its use, so `tangent_all_along` proves these edges as it does analytic and NURBS ones. No Prove arm yet: pending.
+- Proof owed: a whole-edge enclosure of the two faces' normals and normal curvatures along the edge (for a procedural face, of its normal along its use, so `tangent_all_along` proves these edges as it does analytic and NURBS ones). No Prove arm yet: pending.
 - Pin method: `crates/kernel-solidcore/src/smooth_edges.rs::join` (application code)
-- Sites: 1: `scx-bodyq/src/pick_points.rs (sharp_first)`
+- Sites: 1: `scx-bodyq/src/hidden_join.rs (smooth)`
 - Cases: none
 
 ## Deferred proofs and sample sites (research 99, 105)
