@@ -103,8 +103,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
-    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, RailError, Section, Spine, StationError,
-    Support, ValleyLune,
+    Blend, BlendNet, ExactRound, Leader, LuneClipError, NetError, NetFit, RailError, Section,
+    Spine, StationError, Support, ValleyLune,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -917,6 +917,22 @@ pub enum GeomError {
         /// The cause.
         cause: RailError,
     },
+    /// Row PF5338 s4e2: a valley's change-over inside the face whose lune an end's cap does
+    /// not settle (review-pf5338-capvalley-1218-response.md): the cap cuts the lune in part,
+    /// whose clipped lune, cap chain and one-rail pieces are not built yet, or nothing
+    /// decides it ([`ValleyCap`]). A lune the cap keeps whole splits the face as one inside
+    /// the run; one it removes whole leaves no face on its side of the change-over.
+    ValleyInCap {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The change-over's spine parameter.
+        t: f64,
+        /// The run's end whose cap it is inside (the nearer by the rails where no cap's plane
+        /// reached it).
+        end: usize,
+        /// Why.
+        cause: ValleyCap,
+    },
     /// The net's procedural surface is refused.
     Surface {
         /// The traced edge.
@@ -998,6 +1014,7 @@ impl GeomError {
             | Self::Surface { .. }
             | Self::Orient { .. }
             | Self::Station { .. }
+            | Self::ValleyInCap { .. }
             | Self::RailOff { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
             Self::RollOn { cause } => cause.kind(),
@@ -1040,6 +1057,7 @@ impl GeomError {
             Self::Surface { .. } => "geom_surface",
             Self::Orient { .. } => "geom_orient",
             Self::Station { .. } => "geom_station",
+            Self::ValleyInCap { .. } => "geom_valley_in_cap",
             Self::RailOff { .. } => "geom_rail_off",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::RollOn { cause } => cause.name(),
@@ -1179,6 +1197,10 @@ impl fmt::Display for GeomError {
             Self::Valley { cause, .. } => write!(
                 f,
                 "the round along the edge at a valley (its lune is not built): {cause}"
+            ),
+            Self::ValleyInCap { t, end, cause, .. } => write!(
+                f,
+                "the round along the edge at a valley at {t} inside the cap at end {end}: {cause}"
             ),
             Self::Surface { cause, .. } => {
                 write!(f, "the blend surface along the edge: {cause}")
@@ -3168,6 +3190,68 @@ pub(crate) const fn valley_refused(edge: EdgeId, lo: f64, hi: f64) -> GeomError 
     }
 }
 
+/// Why a valley inside an end's cap is refused ([`GeomError::ValleyInCap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ValleyCap {
+    /// The cap's plane cuts the lune in part: the clipped lune, the cap's chain through its
+    /// cuts and the pieces that keep one rail are not built yet (row PF5338 s4e3).
+    Partial,
+    /// The lune is kept whole, or no cap's plane reaches it, but a piece's station is outside
+    /// a rail's span: the end is not a plane (a curved end face's cut, whose bounded face the
+    /// lune is not clipped by), or the rails do not reach the change-over.
+    Unsettled,
+    /// The cap removes the lune whole, yet a rail's span reaches back past the far piece's
+    /// station: the removed piece is not wholly past the cap.
+    Reaches,
+    /// The lune has no width, or the cap's plane no normal ([`LuneClipError`]).
+    Unclipped,
+}
+
+impl fmt::Display for ValleyCap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Partial => "the cap cuts the valley's lune in part (not built yet)",
+            Self::Unsettled => "no plane cap settles the valley's lune and a rail misses it",
+            Self::Reaches => "the cap removes the valley's lune but a rail reaches back past it",
+            Self::Unclipped => "the valley's lune or the cap's plane has no width",
+        })
+    }
+}
+
+/// How an end's cap on a plane cuts a valley's lune (row PF5338 s4e2,
+/// review-pf5338-capvalley-1218-response.md step 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapCut {
+    /// The lune is wholly on the kept side.
+    Untouched,
+    /// The lune is wholly cut away: a proved empty sector, no face and no refusal.
+    Removed,
+    /// The plane cuts the lune in part.
+    Partial,
+}
+
+/// How the cap on the plane through `origin` square to `z` cuts `lune`: the side of the
+/// plane kept is the one `inner` (a point of the run inside its ends) is on, so the normal
+/// is oriented outward before the clip ([`ValleyLune::clip`], points within `on` of the
+/// plane on it).
+fn cap_cut(
+    lune: &ValleyLune,
+    (origin, z): (Point3, Vec3),
+    inner: Point3,
+    on: f64,
+) -> Result<CapCut, LuneClipError> {
+    let n = if z.dot(inner - origin) > 0.0 { -z } else { z };
+    let clip = lune.clip(origin, n, on)?;
+    Ok(if clip.is_whole() {
+        CapCut::Untouched
+    } else if clip.is_empty() {
+        CapCut::Removed
+    } else {
+        CapCut::Partial
+    })
+}
+
 /// A ready run's face built: a pole's, an exact round's, else a net.
 #[allow(clippy::too_many_arguments)]
 fn build_face(
@@ -3254,22 +3338,18 @@ fn build_face(
         blend: run_ahead.blend(),
         ..ctx
     };
-    // row PF5338: the valleys' change-overs inside the face and inside both rails (the caps
-    // cut off any past its ends) split it, one face per piece, each on its own net over the
-    // piece: the round is not one surface across a change-over, whose ball turns from one
-    // piece's foot to the other's ([`ValleyLune`]). One past a rail's end (inside an end's
-    // cap) stays inside the net, which refuses it ([`Ctx::closing_net`])
-    let inside = |t: f64, x: Extent1d| x.min() < t && t < x.max();
-    let valleys: Vec<_> = run_ahead
-        .valleys()
-        .iter()
-        .filter(|v| {
-            v.pieces
-                .iter()
-                .all(|&t| inside(t, keep) && overs.iter().all(|o| inside(t, *o)))
-        })
-        .copied()
-        .collect();
+    // row PF5338: the valleys' change-overs inside the face and inside both rails split it,
+    // one face per piece, each on its own net over the piece: the round is not one surface
+    // across a change-over, whose ball turns from one piece's foot to the other's
+    // ([`ValleyLune`]). s4e2, the cap rule (review-pf5338-capvalley-1218-response.md): each
+    // change-over the net reaches is first clipped by each end's cap on a plane, whichever
+    // rails' spans hold its stations (a cap can cut a lune both rails reach, E7 on the
+    // folded block): a lune kept whole splits the face as above; one removed whole leaves
+    // no face on the cap's side of it (a proved empty sector), the face kept from the far
+    // piece's station; one cut in part is refused by name, its clipped lune and cap chain not
+    // built yet ([`GeomError::ValleyInCap`])
+    let mut keep = keep;
+    let valleys = cap_rule(&on, &ends, overs, &mut wide, &mut keep)?;
     if valleys.is_empty() {
         return Ok(vec![on.on_net(wide, keep, overs, ends, budget, stop)?]);
     }
@@ -3335,6 +3415,89 @@ fn build_face(
         }
         out.push(face);
     }
+    Ok(out)
+}
+
+/// Row PF5338 s4e2: the cap rule over the valleys of `on`'s run the net over `wide` reaches
+/// ([`build_face`]): those to split the face at, up the spine, `wide` and `keep` cut back
+/// past each one whose lune an end's cap removes whole. A lune cut in part, or one no cap's
+/// plane settles whose stations a rail's span misses, is refused ([`GeomError::ValleyInCap`]).
+fn cap_rule(
+    on: &Ctx<'_>,
+    ends: &[EndAt; 2],
+    overs: [Extent1d; 2],
+    wide: &mut Extent1d,
+    keep: &mut Extent1d,
+) -> Result<Vec<crate::trace::Valley>, GeomError> {
+    let inside = |t: f64, x: Extent1d| x.min() < t && t < x.max();
+    let edge = on.run.edge();
+    // each end's cap on a plane: a smooth vertex's square to the edge, or an end face's
+    let plane = |end: &EndAt| match end {
+        EndAt::Square(_, _, frame) => Some((frame.origin(), frame.z().as_vec())),
+        EndAt::OnPlane(_, f) => match on.body.face(*f)?.surface() {
+            Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let planes = [plane(&ends[0]), plane(&ends[1])];
+    // the side each cap keeps is the run's, inside its ends
+    let inner = on.blend.spine().point(keep.mid());
+    let mut out = Vec::new();
+    for v in on.run.valleys() {
+        if !inside(v.t, *wide) {
+            continue;
+        }
+        let refuse = |end: usize, cause: ValleyCap| GeomError::ValleyInCap {
+            edge,
+            t: v.t,
+            end,
+            cause,
+        };
+        let mut removed = None;
+        for (end, p) in planes.iter().enumerate() {
+            let Some(p) = *p else { continue };
+            let cut = cap_cut(&v.lune, p, inner, on.tol);
+            match cut.map_err(|_| refuse(end, ValleyCap::Unclipped))? {
+                CapCut::Untouched => {}
+                CapCut::Partial => return Err(refuse(end, ValleyCap::Partial)),
+                CapCut::Removed => removed = Some(end),
+            }
+        }
+        if let Some(end) = removed {
+            // the piece on the cap's side is gone: every rail starts past the far piece's
+            // station, and the face keeps the net from there
+            let [lo, hi] = v.pieces;
+            let reaches = if end == 0 {
+                overs.iter().any(|o| o.min() < hi)
+            } else {
+                overs.iter().any(|o| o.max() > lo)
+            };
+            let cut = |x: Extent1d| {
+                if end == 0 {
+                    Extent1d::new(x.min().max(hi), x.max())
+                } else {
+                    Extent1d::new(x.min(), x.max().min(lo))
+                }
+            };
+            let (Some(w), Some(k), false) = (cut(*wide), cut(*keep), reaches) else {
+                return Err(refuse(end, ValleyCap::Reaches));
+            };
+            (*wide, *keep) = (w, k);
+            continue;
+        }
+        if v.pieces
+            .iter()
+            .all(|&t| inside(t, *keep) && overs.iter().all(|o| inside(t, *o)))
+        {
+            out.push(*v);
+        } else {
+            let end = usize::from(v.t - keep.min() > keep.max() - v.t);
+            return Err(refuse(end, ValleyCap::Unsettled));
+        }
+    }
+    // a lune removed at end 0 past one kept before it leaves that one outside the face
+    out.retain(|v| v.pieces.iter().all(|&t| inside(t, *keep)));
     Ok(out)
 }
 
@@ -9570,6 +9733,7 @@ impl scx_brep::Located for GeomError {
             | Self::Orient { edge }
             | Self::Station { edge, .. }
             | Self::Valley { edge, .. }
+            | Self::ValleyInCap { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }
@@ -9909,5 +10073,47 @@ mod tests {
             super::rail_breaks(&apart, over, place, same),
             [at(0.0), at(1.0), at(2.0), at(10.0)]
         );
+    }
+
+    /// Row PF5338 s4e2: the cap rule's three outcomes on the folded block's lune (fold at `x =
+    /// 20`, 0.36 degrees, radius 6.1: apex `w` and the left foot at `x = 20 - a`, the fallen
+    /// foot at `x = 20 - a + r sin theta`, past 20), the kept side the run's whichever way the
+    /// plane's normal points: `x = 20` keeping the left (E10's cap) cuts it in part, and
+    /// keeping the right (E7's mirror) too; `x = 20.1`, which still crosses the ball, removes
+    /// it whole from a run on the right; `x = 30`, which misses the ball, keeps it whole for a
+    /// run on the left and removes it for one on the right.
+    #[test]
+    fn a_cap_keeps_cuts_or_removes_a_valleys_lune_on_the_run_s_side() {
+        use super::{CapCut, cap_cut};
+        use scx_nurbs_surface::ParamAxis;
+        use scx_surface::blend::{KnotLine, ValleyLune};
+        let (r, theta) = (6.1, 0.36_f64.to_radians());
+        let (s, c) = scx_num::fmath::sin_cos(theta);
+        let a = r * scx_num::fmath::tan(0.5 * theta);
+        let pa = Point3::new(20.0 - a, r, 20.0);
+        let lune = ValleyLune {
+            centre: Point3::new(20.0 - a, r, 20.0 - r),
+            radius: r,
+            other: Point3::new(20.0 - a, 0.0, 20.0 - r),
+            feet: [pa, pa + Vec3::new(s, 0.0, c - 1.0) * r],
+            line: KnotLine {
+                support: 1,
+                axis: ParamAxis::U,
+                knot: 20.0,
+            },
+        };
+        let (left, right) = (Point3::new(10.0, 3.0, 17.0), Point3::new(35.0, 3.0, 17.0));
+        let plane = |x: f64, sign: f64| (Point3::new(x, 0.0, 0.0), Vec3::new(sign, 0.0, 0.0));
+        let at = |x: f64, inner: Point3| {
+            let got = [1.0, -1.0].map(|sign| cap_cut(&lune, plane(x, sign), inner, 5e-6).unwrap());
+            assert_eq!(got[0], got[1], "x {x}: the normal's sign decides nothing");
+            got[0]
+        };
+        assert_eq!(at(20.0, left), CapCut::Partial);
+        assert_eq!(at(20.0, right), CapCut::Partial);
+        assert_eq!(at(20.1, right), CapCut::Removed);
+        assert_eq!(at(20.1, left), CapCut::Untouched);
+        assert_eq!(at(30.0, left), CapCut::Untouched);
+        assert_eq!(at(30.0, right), CapCut::Removed);
     }
 }
