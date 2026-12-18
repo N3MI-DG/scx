@@ -23066,18 +23066,26 @@ pub(crate) fn crossing(
     // the kept root, its distance from the curve and its rank (the distance, or how far its
     // foot lies from `from` along the curve)
     let mut best: Option<(f64, f64, f64)> = None;
-    let Some(first) = side(at(0), budget)? else {
-        return Ok(None);
-    };
-    let mut prev = (at(0), first);
-    for k in 1..=CROSS_GRID {
+    let mut prev: Option<f64> = None;
+    for k in 0..=CROSS_GRID {
         let t = at(k);
-        let Some(here) = side(t, budget)? else {
+        let Some(g) = side(t, budget)? else {
             return Ok(None);
         };
-        let here = (t, here);
-        if prev.1 == 0.0 || prev.1.signum() != here.1.signum() {
-            let (mut lo, mut hi) = (prev, here);
+        // row PF5608 (as PF5563's `led_arc`): a sample on the curve is the crossing itself, a
+        // bracket of no width, and others bracket by their signs alone. Read by `signum`
+        // (`0.0`'s is `+`, `-0.0`'s `-`) the interval starting at a zero was bracketed too,
+        // and where the far sample has the zero's sign its bisection ran to that far end, a
+        // rail point off the curve kept as a second root (an edge crossed at a sample, cut a
+        // grid step off where `from` lies that way; one crossed at the run's start, cut a
+        // step inside it)
+        let root = if g == 0.0 {
+            Some(t)
+        } else if let Some(g0) = prev
+            && g0 != 0.0
+            && (g0 < 0.0) != (g < 0.0)
+        {
+            let (mut lo, mut hi) = ((at(k - 1), g0), (t, g));
             for _ in 0..CROSS_STEPS {
                 let mid = 0.5 * (lo.0 + hi.0);
                 if !(lo.0 < mid && mid < hi.0) {
@@ -23090,24 +23098,27 @@ pub(crate) fn crossing(
                     (lo, hi) = ((mid, m), (mid, m));
                     break;
                 }
-                if m.signum() == lo.1.signum() {
+                if (m < 0.0) == (lo.1 < 0.0) {
                     lo = (mid, m);
                 } else {
                     hi = (mid, m);
                 }
             }
-            let t = if lo.1.abs() <= hi.1.abs() { lo.0 } else { hi.0 };
-            if let Some(Inversion::Inside(foot)) =
+            Some(if lo.1.abs() <= hi.1.abs() { lo.0 } else { hi.0 })
+        } else {
+            None
+        };
+        if let Some(t) = root
+            && let Some(Inversion::Inside(foot)) =
                 invert_on(curve, interval, r.curve().point(t), budget, stop)?
-                && foot.distance <= reach
-            {
-                let rank = from.map_or(foot.distance, |a| (foot.at - a).abs());
-                if best.is_none_or(|b| rank < b.2) {
-                    best = Some((t, foot.distance, rank));
-                }
+            && foot.distance <= reach
+        {
+            let rank = from.map_or(foot.distance, |a| (foot.at - a).abs());
+            if best.is_none_or(|b| rank < b.2) {
+                best = Some((t, foot.distance, rank));
             }
         }
-        prev = here;
+        prev = Some(g);
     }
     Ok(best.map(|b| (b.0, b.1)))
 }
@@ -24189,6 +24200,74 @@ mod tests {
         // under the whole reach: the end's own reach, raised to the edge's accuracy
         assert_eq!(super::one_point_within(5e-6, 1e-5, whole), 1e-5);
         assert_eq!(super::one_point_within(1.5e-5, 1e-5, whole), 1.5e-5);
+    }
+
+    /// Row PF5608: a rail crossing an edge exactly at one of [`super::crossing`]'s samples
+    /// (its side of the edge `0.0` there) is cut at that sample, whichever end `from` names,
+    /// and one crossing it at the run's start is cut at the start. The edge is the y axis on
+    /// the plane `z = 0`, the rail the line `x = e (2t - 1)`, `y = 2t - 1` (`e = 2^-20`, a
+    /// rail grazing it): its side is `x`, exactly `0.0` at `t = 1/2`, grid sample 16 of 32,
+    /// and the only root. Bracketed by signs alone, the interval from that sample to the
+    /// next (both `+`) was bisected to its far end, `t = 17/32`, a rail point `e/16` off the
+    /// edge, within the reach, kept from the edge's end at `y = 2` as the nearer root. The
+    /// rail `x = 2et`, `y = 2t` meets the edge at its start alone, and was cut `1/32` along.
+    #[test]
+    fn a_rail_crossing_an_edge_at_a_sample_is_cut_there() {
+        use crate::geom::FaceRail;
+        use scx_brep::FaceId;
+        use scx_curve::{Curve, Curve2, Line, Line2};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Plane, Surface};
+        let e = 1.0 / 1_048_576.0; // 2^-20
+        let rail = |o: Point3, d: Vec3| {
+            // a plane's normal is the same everywhere, so any pcurve answers it
+            let flat =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            FaceRail {
+                face: FaceId::from_raw(0),
+                curve: Curve::Line(Line::new(o, d).unwrap()),
+                over: Extent1d::new(0.0, 1.0).unwrap(),
+                on_blend: flat.clone(),
+                on_support: flat,
+                closed_form: true,
+                bound: None,
+                pole: false,
+            }
+        };
+        let edge =
+            Curve::Line(Line::new(Point3::new(0.0, -2.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let interval = Extent1d::new(0.0, 4.0).unwrap();
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let reach = 1e-6;
+        let cut = |r: &FaceRail, from: Option<f64>| {
+            super::crossing(
+                &edge,
+                &interval,
+                r,
+                &plane,
+                reach,
+                from,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let across = rail(Point3::new(-e, -1.0, 0.0), Vec3::new(2.0 * e, 2.0, 0.0));
+        for from in [None, Some(0.0), Some(4.0)] {
+            let (t, gap) = cut(&across, from).unwrap();
+            assert_eq!(t, 0.5, "from {from:?}: gap {gap}");
+            assert!(gap <= 1e-15, "from {from:?}: gap {gap}");
+        }
+        let from_start = rail(Point3::new(0.0, 0.0, 0.0), Vec3::new(2.0 * e, 2.0, 0.0));
+        for from in [None, Some(0.0), Some(4.0)] {
+            let (t, gap) = cut(&from_start, from).unwrap();
+            assert_eq!(t, 0.0, "from {from:?}: gap {gap}");
+            assert!(gap <= 1e-15, "from {from:?}: gap {gap}");
+        }
     }
 }
 

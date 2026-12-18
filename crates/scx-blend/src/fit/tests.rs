@@ -2,7 +2,7 @@
 //! Where the largest size on a blend's faces is bound (#24997).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::{Feet, FitKind, largest_size_on_its_faces};
+use super::{Feet, FitKind, STEPS, largest_size_on_its_faces, least_meeting};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, extrude};
@@ -307,4 +307,21 @@ fn a_fit_takes_sampled_feet_only_under_sample_on_a_nurbs_surface() {
         let marked = decided(&out).iter().any(|(_, o)| *o == Owed::FitFoot);
         assert_eq!(marked, sampled, "{proofs:?} {with_nurbs}");
     }
+}
+
+/// Row PF5608: the two balls one exactly at a station (their radii's difference `0.0`
+/// there) meet there, and nowhere else. The difference `s - 1/2` is `0.0` at station 16
+/// of 32 and changes sign there alone; the mean `1 - s` is least past it. Bracketed by
+/// signs alone, the interval from that station to the next (both `+`) was bisected to its
+/// far end, `s = 17/32`, where the two balls are not one, and its mean kept as the least.
+#[test]
+fn two_balls_one_at_a_station_meet_there() {
+    assert_eq!(STEPS, 32);
+    let found = least_meeting(|s| Ok(Some((s - 0.5, 1.0 - s)))).unwrap();
+    assert_eq!(found, Some((0.5, 0.5)));
+    // the difference the other way, and one at the edge's start
+    let found = least_meeting(|s| Ok(Some((0.5 - s, s)))).unwrap();
+    assert_eq!(found, Some((0.5, 0.5)));
+    let found = least_meeting(|s| Ok(Some((s, 1.0 - s)))).unwrap();
+    assert_eq!(found, Some((1.0, 0.0)));
 }

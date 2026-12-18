@@ -4811,3 +4811,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 139.974875034 in both orders, Full clean (within 1e-9 of the closed form).
 - Row: none (scx right). Evidence: scx-blend `tests/hollow_roof.rs` `two_rounds_of_one_ask_read_each_step_on_its_own_input`; coord picture `PF5597/plate-two-edge-r4.png`.
 - Seen: pin 6ead6f50ca.
+
+### `fit-corner-zero-station-bracket`
+
+**The pin's corner fit (`fit_size.rs` `corner_leaves_face`, and `bands_meet_past_an_end` alike) brackets a change of sign between stations with `d0 == 0.0 || d0.signum() != d1.signum()`, then bisects by `signum`: where the two balls are one exactly at a station and the next station has the zero's sign bit (`-` to `+0.0` to `+`, or `+` to `-0.0` to `-`), the interval starting at the zero is bracketed too and its bisection runs to the far station, where the two balls are not one, and that station's mean radius is kept when it is the least.** The same shape as scx's own `led_arc` (PF5563) and `insert::crossing` (PF5608).
+- Input: the radii's difference `d(s) = s - 1/2` along the boundary edge (`0.0` at station 16 of 32), the mean `1 - s`; a difference `0.0` at the edge's start (`d(s) = s`) the same way.
+- Truth: the one meeting at `s = 1/2`, mean `0.5` (at the start: `s = 0`, mean `1`).
+- Pin (ca90a33b45, by its source, lines 1163-1185: the bisection and keep are scx's pre-PF5608 `corner_leaves_face` step for step; a whole body whose difference is exactly `0.0` at a station was not built): mean `0.46875` at `s = 17/32` (at the start: `0.96875` at `1/32`, the true meeting lost).
+- scx (PF5608): a station where the difference is zero is the meeting, a bracket of no width; others bracket by their signs alone. `0.5` at `1/2` (`1` at `0`).
+- Evidence: scx-blend `fit::tests::two_balls_one_at_a_station_meet_there` (failed before the fix with the pin's figure, passes after).
+- Seen: pin ca90a33b45.
