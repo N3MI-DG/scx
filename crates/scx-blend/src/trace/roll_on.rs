@@ -688,6 +688,7 @@ fn march_piece(
                 face: *face,
                 offset,
                 fits: 1.0 / kk,
+                below: None,
                 sampled: Some(Owed::BallNotEnclosed),
             });
         }

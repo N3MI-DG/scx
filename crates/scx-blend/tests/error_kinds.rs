@@ -69,6 +69,7 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
                 face: f,
                 offset: 3.0,
                 fits: 2.0,
+                below: None,
                 sampled: None,
             },
             ErrorKind::Refused,

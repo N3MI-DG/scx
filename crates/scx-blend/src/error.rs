@@ -111,6 +111,13 @@ pub enum TraceError {
         /// named: the blend was built at it and refused (`insert::blend_with`, the pin's
         /// #27797, row `PF3315`).
         fits: f64,
+        /// The open geometric bound on the ball's radius, millimetres, where the scan judged a
+        /// constant ball (the pin's `fit_open_limit`, kept by `refuse_irregular_balls` apart
+        /// from the fit, SolidCraft #27832): the radius that works, else the face's least
+        /// radius of curvature toward the ball. No radius at or past it fits; one below it may
+        /// still fail. Kept where the fit is built and refused, so a refusal naming no size
+        /// still names the geometry's limit (row `PF5566`).
+        below: Option<f64>,
         /// Where the face's curvature was read in `f64` at stations (the pin's focal test),
         /// what is owed ([`Owed::BallNotEnclosed`]); `None` where the face's radius is its
         /// definition's (a sphere, cylinder or torus).
@@ -613,6 +620,16 @@ impl fmt::Display for TraceError {
                 f,
                 "the face curves tighter than the offset {offset} off it at the edge: \
                  an offset below {fits} fits"
+            ),
+            Self::TooTight {
+                offset,
+                below: Some(below),
+                ..
+            } => write!(
+                f,
+                "the face curves tighter than the offset {offset} off it at the edge; no size \
+                 shown to build is named: the geometry limits the radius to {below} mm, and a \
+                 smaller size may still fail"
             ),
             Self::TooTight { offset, .. } => write!(
                 f,

@@ -1946,6 +1946,7 @@ fn unnamed_trace(cause: crate::TraceError) -> crate::TraceError {
             edge,
             face,
             offset,
+            below,
             sampled,
             ..
         } => T::TooTight {
@@ -1953,6 +1954,7 @@ fn unnamed_trace(cause: crate::TraceError) -> crate::TraceError {
             face,
             offset,
             fits: 0.0,
+            below,
             sampled,
         },
         T::BallFolds { edge, radius, .. } => T::BallFolds {
