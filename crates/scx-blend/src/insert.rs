@@ -4698,6 +4698,8 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod valley;
+
 mod sampled {
     use core::convert::Infallible;
 
@@ -10031,11 +10033,11 @@ fn once_routed(
         {
             cx.scratch.note_deferred();
         }
-        // row PF5338 (s4c): a chain split at a valley's change-over is refused over its lunes
-        // once every chain's faces are built ([`refuse_lunes`]); its pieces' faces no longer
-        // stand one per run, which the ends' checks read
+        // row PF5338: a chain split at a valley's change-over whose lune's base is within the
+        // resolution is refused over its lunes once every chain's faces are built
+        // ([`refuse_lunes`]); the rest are built (s4d)
         if lunes.is_none() {
-            lunes = refuse_lunes(chain, &got).err();
+            lunes = refuse_lunes(chain, &got, res.zone().mm()).err();
         }
         if lunes.is_none() {
             refuse_ends(
@@ -10362,6 +10364,7 @@ fn once_routed(
         bendable: Vec::new(),
         joined: Vec::new(),
         joined_ends: Vec::new(),
+        valleys: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
         met,
@@ -10879,7 +10882,12 @@ fn refuse_ends(
     got: &[BlendFace],
 ) -> Result<(), InsertError> {
     let route = |v: VertexId| routes.iter().find(|(x, _)| *x == v).map(|(_, r)| r);
-    for (run, f) in got.iter().enumerate() {
+    // row PF5338 s4d: a run split at a valley is one run over its pieces
+    let mut run = 0;
+    for (i, f) in got.iter().enumerate() {
+        if i > 0 && !matches!(f.ends().first(), Some(FaceEnd::Valley { .. })) {
+            run += 1;
+        }
         for end in f.ends() {
             match end {
                 FaceEnd::Corner { vertex } => {
@@ -11311,6 +11319,8 @@ struct Insert<'a> {
     /// The rail ends moved onto another link's Join section (row PF4403,
     /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
     joined_ends: Vec<VertexId>,
+    /// The valleys' lunes as made (row PF5338 s4d, [`valley::ValleyMade`]).
+    valleys: Vec<valley::ValleyMade>,
     /// The plain Joins' ribs of the faces of a planar group (row `PF2540`, [`BlendFace`]'s
     /// `plane_group`), each with its face's group: once per face that ends on it.
     planar: Vec<(EdgeId, (usize, usize))>,
@@ -12198,11 +12208,8 @@ impl Insert<'_> {
                                 kind: CornerKind::End(EndKind::OnEndFace),
                             });
                         }
-                        // refused before any face is inserted ([`refuse_lunes`])
-                        FaceEnd::Valley { t, .. } => {
-                            let cause = crate::geom::valley_refused(f.edge(), *t, *t);
-                            return Err(InsertError::Geom { chain: c, cause });
-                        }
+                        // row PF5338 s4d: the piece's own section, one side of the lune
+                        FaceEnd::Valley { rib, .. } => self.valley_rib(c, f, k, rib)?,
                     });
                 }
                 let [Some(a), Some(b)] = pair else {
@@ -12534,6 +12541,28 @@ impl Insert<'_> {
                 }
             }
             ids.push(chain_ids);
+        }
+        // each valley's lune (row PF5338 s4d), recorded with the near piece's blend
+        for (face, edge) in self.add_lunes(budget)? {
+            let near = all.iter().enumerate().find_map(|(chain, got)| {
+                let blends = blends_of.get(chain)?;
+                got.iter()
+                    .zip(blends)
+                    .find(|(f, _)| f.edge() == edge && valley::valley_end(f, 1).is_some())
+                    .map(|(_, b)| (chain, b))
+            });
+            let (chain, blend) = near.ok_or(InsertError::Full)?;
+            let planned = self.plan.chains().get(chain).ok_or(InsertError::Geom {
+                chain,
+                cause: GeomError::NoChain { chain },
+            })?;
+            made.push(MadeFace {
+                face,
+                edge,
+                chain,
+                ask: planned.ask(),
+                blend: MadeBlend::Rolled(blend.clone()),
+            });
         }
         // each lens past a chain's end (row PF997), its sides the run before's
         let mut lens_edges = Vec::with_capacity(lenses.len());
@@ -13039,6 +13068,7 @@ impl Insert<'_> {
         }
         let mut rails = Vec::with_capacity(got.len());
         let mut chained = Vec::new();
+        let mut held = Vec::new();
         for (i, (f, ends)) in got.iter().zip(olds).enumerate() {
             budget.charge(1)?;
             let mut pair = [Vec::new(), Vec::new()];
@@ -13072,7 +13102,11 @@ impl Insert<'_> {
                 let mut cuts = Vec::new();
                 let mut unproved = [false; 2];
                 let at_ends = if closed { &ends[..1] } else { &ends[..] };
-                for (v, unproved) in at_ends.iter().zip(&mut unproved) {
+                for (k, (v, unproved)) in at_ends.iter().zip(&mut unproved).enumerate() {
+                    // row PF5338 s4d: a valley's end is no old vertex's
+                    if valley::valley_end(f, k).is_some() {
+                        continue;
+                    }
                     let found = self.crossings(*v, r, closed, facing, budget)?;
                     cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v)));
                     *unproved = found.unproved;
@@ -13080,15 +13114,18 @@ impl Insert<'_> {
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
-                let first = self.rail_end_vertex(
-                    f,
-                    j,
-                    0,
-                    ends[0],
-                    r.curve().point(over.min()),
-                    self.end_reach(chain, f, r, over.min(), is_piece),
-                    None,
-                )?;
+                let first = match self.valley_vertex(chain, f, 0, r.curve().point(over.min()))? {
+                    Some(id) => id,
+                    None => self.rail_end_vertex(
+                        f,
+                        j,
+                        0,
+                        ends[0],
+                        r.curve().point(over.min()),
+                        self.end_reach(chain, f, r, over.min(), is_piece),
+                        None,
+                    )?,
+                };
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (Cut { t, gap, proved }, v) in cuts {
                     let id = self.vertex_within(
@@ -13148,15 +13185,18 @@ impl Insert<'_> {
                     (mid - o).length() <= self.reach
                 })
                 .then_some(first);
-                let last = self.rail_end_vertex(
-                    f,
-                    j,
-                    1,
-                    ends[1],
-                    r.curve().point(over.max()),
-                    self.end_reach(chain, f, r, over.max(), is_piece),
-                    apart,
-                )?;
+                let last = match self.valley_vertex(chain, f, 1, r.curve().point(over.max()))? {
+                    Some(id) => id,
+                    None => self.rail_end_vertex(
+                        f,
+                        j,
+                        1,
+                        ends[1],
+                        r.curve().point(over.max()),
+                        self.end_reach(chain, f, r, over.max(), is_piece),
+                        apart,
+                    )?,
+                };
                 knots.push((over.max(), last));
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
                     if unproved {
@@ -13420,11 +13460,24 @@ impl Insert<'_> {
                 }
                 let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
                 let against = against != f.against;
+                // row PF5338 s4d: a piece of a round split at a valley puts its rail in its
+                // support with the other pieces', and the lune's feet between them
+                if f.ends().iter().any(|e| matches!(e, FaceEnd::Valley { .. })) {
+                    held.push(valley::HeldUses {
+                        support: r.face(),
+                        old,
+                        against,
+                        news,
+                        ends: [first, last],
+                    });
+                    continue;
+                }
                 self.replace_use(r.face(), old, &news, against)?;
             }
             let [a, b] = pair;
             rails.push([a, b]);
         }
+        self.put_valley_uses(held, budget)?;
         // a chain's rail split where another edge crosses it: the run of the chain's rails
         // on that face starts at the cut, as a closed rail's does
         chained.sort_unstable();
@@ -20164,7 +20217,8 @@ impl Insert<'_> {
                         | FaceEnd::Rounded { rib, .. }
                         | FaceEnd::Seam { rib, .. }
                         | FaceEnd::Capped { rib, .. }
-                        | FaceEnd::Open { rib, .. },
+                        | FaceEnd::Open { rib, .. }
+                        | FaceEnd::Valley { rib, .. },
                     ),
                     None,
                 ) => {
@@ -23677,15 +23731,18 @@ fn same_circle(a: &Circle, b: &Circle) -> f64 {
 }
 
 /// Row PF5338 (s4c): a round split at a valley's change-over ends its pieces on the ball's
-/// lune ([`FaceEnd::Valley`]), which is not built yet (s4d): chain `chain`'s faces `got` are
-/// refused over the first such edge's change-overs (lowest and highest), the pin's Defect at
-/// a valley.
-fn refuse_lunes(chain: usize, got: &[BlendFace]) -> Result<(), InsertError> {
+/// lune ([`FaceEnd::Valley`]). s4d builds a lune whose feet stand more than `res` apart; one
+/// within it (E132's, whose base would be shorter than an edge may be) is not built yet:
+/// chain `chain`'s faces `got` are refused over the first edge with such a lune's
+/// change-overs (lowest and highest), the pin's Defect at a valley.
+fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertError> {
     let lunes = |f: &BlendFace| -> Vec<f64> {
         f.ends()
             .iter()
             .filter_map(|e| match e {
-                FaceEnd::Valley { t, .. } => Some(*t),
+                FaceEnd::Valley { t, lune, .. } if !(lune.feet[0].distance(lune.feet[1]) > res) => {
+                    Some(*t)
+                }
                 _ => None,
             })
             .collect()

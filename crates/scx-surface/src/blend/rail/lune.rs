@@ -21,7 +21,7 @@
 
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::RailJoint;
+use super::{KnotLine, RailJoint};
 
 /// The ball's sphere between two pieces' rounds at a valley's change-over (the module docs):
 /// the spherical triangle `other`, `feet[0]`, `feet[1]` on the sphere about `centre`.
@@ -36,6 +36,9 @@ pub struct ValleyLune {
     pub other: Point3,
     /// The feet on the folded support: the near piece's, then the far piece's.
     pub feet: [Point3; 2],
+    /// The folded support's knot line the pieces meet on (row PF5338 s4d: where it crosses
+    /// the plane of the arc between the feet, the sliver's corner).
+    pub line: KnotLine,
 }
 
 impl ValleyLune {
@@ -66,6 +69,7 @@ impl ValleyLune {
             radius,
             other: wa,
             feet: [pa, pb],
+            line: joint.net.line,
         })
     }
 

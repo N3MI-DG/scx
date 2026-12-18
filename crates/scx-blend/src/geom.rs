@@ -3287,7 +3287,39 @@ fn build_face(
         let (Some(e0), Some(e1)) = (at(below, &mut first), at(above, &mut last)) else {
             return Err(GeomError::Empty { edge: run.edge() });
         };
-        out.push(on.on_net(piece(wide)?, piece(keep)?, [o0, o1], [e0, e1], budget, stop)?);
+        let mut face = on.on_net(piece(wide)?, piece(keep)?, [o0, o1], [e0, e1], budget, stop)?;
+        // row PF5338 s4d: the trace's rail on a support runs through the change-over as one
+        // curve, its station there the near foot, so past it (on the far piece) it stands off
+        // the piece's rail until the next station (0.038 on the folded block). A piece's rail
+        // that has no closed form is dropped onto its support instead, as the pin drops its
+        // row (`SmSurface::DropCurve`, [`projected`]), its gap recorded
+        for (r, s) in face.rails.iter_mut().zip(on.blend.supports()) {
+            if r.closed_form || r.pole {
+                continue;
+            }
+            let first = r.bound.unwrap_or(on.tol).max(on.tol);
+            let ask = Projected {
+                res: on.res,
+                tol: on.tol,
+                reach: first + on.tol,
+            };
+            let (pc, gap) = match projected(&r.curve, s.surface(), r.over, ask, budget, stop) {
+                Ok(got) => got,
+                Err(Off::Gap(at_least)) => {
+                    return Err(GeomError::RailOff {
+                        edge: run.edge(),
+                        face: r.face,
+                        reach: ask.reach,
+                        at_least,
+                    });
+                }
+                Err(Off::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                Err(Off::Stopped) => return Err(GeomError::Stopped),
+            };
+            r.on_support = pc;
+            r.bound = Some(gap.max(first));
+        }
+        out.push(face);
     }
     Ok(out)
 }
