@@ -229,12 +229,13 @@ fn pin_torus(k: &Kernel, t: &Torus, q: [f64; 3]) -> Option<f64> {
     surface_closest(k, &Surface::from(pt), q)
 }
 
-/// Two spindle tori (`bug:spindle-torus-closest-point-local-minimum`) where the pin answers the nearest point of the query's own
-/// meridian half-plane, a local minimum, and misses the nearer one on the inner sheet across
+/// None since pin 6ead6f50ca (#33746). Until then two spindle tori
+/// (`bug:spindle-torus-closest-point-local-minimum`) where the pin answered the nearest point of the query's own
+/// meridian half-plane, a local minimum, and missed the nearer one on the inner sheet across
 /// the axis (a dense scan of the surface agrees with the truth to the scan's spacing):
 /// #5, `R = 1.3558`, `r = 2.4325`: the pin 1.40730, the truth 0.81314;
 /// #20, `R = 1.1456`, `r = 2.0119`: the pin 1.47287, the truth 0.45222.
-pub const KNOWN_TORUS: &[usize] = &[5, 20];
+pub const KNOWN_TORUS: &[usize] = &[];
 
 #[test]
 fn pin_torus_closest_point_against_t3() {

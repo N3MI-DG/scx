@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_algo::bernstein::{Bernstein2, Nonneg, binomial};
+use scx_algo::bernstein::{Bernstein2, Nonneg, RootLimits, bernstein_roots, binomial};
 
 /// A fixed-seed generator of coefficients in [-1, 1), with exact zeros (both signs)
 /// sprinkled in (the pin test's own).
@@ -513,4 +513,30 @@ fn splits_are_the_levels_built_anew_bit_for_bit() {
             same_bits(&b, &Bernstein2::new_wide(p, q, r).unwrap());
         }
     }
+}
+
+/// Pin #33577 (`a_bernstein_root_on_a_split_point_is_given_once`, issue 33570): a root on a
+/// point a piece is split at came back from each piece ending there; (s - 1/2)(s - 3/4) gave
+/// 0.5 three times and 0.75 twice. Each root is given once, in rising order, and so are roots
+/// on the ends of the range. The coefficients are exact in binary, so are the roots.
+#[test]
+fn a_bernstein_root_on_a_split_point_is_given_once() {
+    let find = |c: &[f64]| {
+        let r = bernstein_roots(c, 0.0, 1.0, RootLimits::DEFAULT);
+        (r.isolated, r.places)
+    };
+    // s^2 - (5/4) s + 3/8: 3/8, 3/8 - 5/8, 3/8 - 5/4 + 1
+    assert_eq!(find(&[0.375, -0.25, 0.125]), (true, vec![0.5, 0.75]));
+    // s (s - 1/2)(s - 1), roots on both ends and on the first split: 0, 1/6, -1/6, 0
+    assert_eq!(
+        find(&[0.0, 1.0 / 6.0, -1.0 / 6.0, 0.0]),
+        (true, vec![0.0, 0.5, 1.0])
+    );
+    // (s - 1/4)(s - 3/4): neither root on the first split
+    assert_eq!(
+        find(&[0.1875, 0.1875 - 0.5, 0.1875]),
+        (true, vec![0.25, 0.75])
+    );
+    // the double root at 1/2: once
+    assert_eq!(find(&[0.25, -0.25, 0.25]).1, vec![0.5]);
 }

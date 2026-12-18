@@ -10158,3 +10158,51 @@ fn a_ball_bounded_by_its_seam_and_a_point_it_touches_at() {
     }
     assert!(misses.is_empty(), "{misses:#?}");
 }
+
+/// Pin #33711 (`issue_33643_rectangular_trimmed_surface_honours_senses`, part 3): a closed
+/// cylinder r 5, h 10 whose side is written on `RECTANGULAR_TRIMMED_SURFACE(cylinder, .F., .T.)`
+/// with `same_sense` `.F.`: the senses differ, so the trimmed surface's normal is the basis's
+/// reversed (ISO 10303-42) and the face, written against it, points out of the cylinder. It
+/// is read as written (no note, no finding) and its volume is `pi r^2 h`. Each sense pair with
+/// the face's sense to match gives the same body.
+#[test]
+fn a_cylinder_side_on_a_trimmed_surface_with_unequal_senses_is_read_as_written() {
+    for (us, vs) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut w = W::default();
+        let c = cylinder(&mut w, [0.0, 0.0], 5.0, [0.0, 10.0]);
+        let trimmed = w.add(format!(
+            "RECTANGULAR_TRIMMED_SURFACE('',#{},0.,{},0.,10.,{},{})",
+            c.surface,
+            real(TAU),
+            b(us),
+            b(vs)
+        ));
+        let ring = [
+            (c.circles[0], true),
+            (c.seam, true),
+            (c.circles[1], false),
+            (c.seam, false),
+        ];
+        let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let side_bound = w.bound(&oes, true, true);
+        let side_face = w.face(&[side_bound], trimmed, us == vs);
+        let ob = w.oe(c.circles[0], false);
+        let bottom_bound = w.bound(&[ob], true, true);
+        let bottom_plane = w.plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let bottom = w.face(&[bottom_bound], bottom_plane, false);
+        let ot = w.oe(c.circles[1], true);
+        let top_bound = w.bound(&[ot], true, true);
+        let top_plane = w.plane([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let top = w.face(&[top_bound], top_plane, true);
+        let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('trimmed cyl',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        assert!(s.notes.is_empty(), "{us} {vs}: {:?}", s.notes);
+        let want = PI * 25.0 * 10.0;
+        assert!(
+            (vol(&s) - want).abs() < 1e-9 * want,
+            "{us} {vs}: {} against {want}",
+            vol(&s)
+        );
+    }
+}

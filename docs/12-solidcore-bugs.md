@@ -505,7 +505,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: builds 0.4, 0.5, 0.9 and 2 at the truth. At exactly 1, open at either side, it fails in `boolean::topology_intersector::p1::relate` with `RelateConflict` on an edge where the rib's offset walls meet in one plane. Why was not traced. No pin test shells this rib at 1.
 - scx: builds every wall, 1 included, at the truth (relative 1e-9).
 - Evidence: `crates/scx-offset/tests/pin_move_pm1_3b.rs`, `a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form`; research 88, "offset-loops port slice 2 as built".
-- Seen: current pin.
+- Seen: pin 3c52d2d4a3 and earlier. Open at x = 0, fixed in the pin at #34351 (pin 6ead6f50ca): an open face that is the opposing wall consumes the rib where the wall's inset lands on it (its tests `shell_rib_at_width.rs`, walls 0.5, 0.9, 1, 1.1, 2, are covered by the scx test above, 1.1 added). Open at x = 1 not run at the new pin.
 
 ### `distance-angle-chamfer-foot-on-tangent-plane`
 
@@ -1319,8 +1319,8 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: distances 0.81314 and 0.45222 (closed form).
 - solidcore: distances 1.40730 and 1.47287, each a local minimum.
 - scx: right.
-- Evidence: `KNOWN_TORUS` in `crates/scx-pin-record/tests/pin_project.rs`.
-- Seen: current pin.
+- Evidence: `KNOWN_TORUS` in `crates/scx-pin-record/tests/pin_project.rs` (now empty).
+- Seen: pin 3c52d2d4a3 and earlier. Fixed in the pin at #33746 (pin 6ead6f50ca): the drop also tries the far circle, the tube's part past the axis (`far_side_drop`); its test `spindle_torus_nearest_point_reaches_the_tube_past_the_axis` is covered by `pin_torus_closest_point_against_t3` (the closed-form truth there, both cases now right; scx refuses a spindle torus surface, `Torus::new` SelfIntersecting).
 
 ### `near-tangent-line-cone-crossing-error`
 
@@ -1408,7 +1408,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore: the gap is the largest signed distance, so points below the plane count for nothing. The same fit drives the pseudo-box built from points, whose box can then be far from tight.
 - scx: right.
 - Evidence: `pin_defects::gu_best_fit_plane`, `ps_set`, `ps_tight_about`, `ps_with_normal`.
-- Seen: current pin.
+- Seen: pin 3c52d2d4a3 and earlier. Fixed in the pin at #33700 (pin 6ead6f50ca): the gap is the absolute distance; its tests (issue 33608) are ported as scx-algo `geom_fit_truth::the_plane_gap_counts_a_bump_on_either_side` and `point_set_truth::a_point_set_sees_an_outlier_below_its_plane`.
 
 ### `profile-crossing-missed-when-nearly-parallel`
 
@@ -1441,7 +1441,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore: tests one face's centroid against the other's plane, and never asks whether the faces overlap.
 - scx: asks.
 - Evidence: `crates/scx-bodyq/tests/flush_contact.rs`.
-- Seen: earlier pin.
+- Seen: pin 3c52d2d4a3 and earlier. Fixed in the pin at #33702 (pin 6ead6f50ca): `flush_contact_points` asks for a positive-area overlap (a face point strictly in the other face, or an edge entering it); its test `issue_33609_flush_contact_requires_face_overlap` is ported as `faces_on_one_plane_are_flush_only_over_a_positive_area`. The pin still answers a face's centroid, scx the overlap's regions and area.
 
 ### `ray-along-box-never-leaves`
 
@@ -1961,7 +1961,7 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
 - solidcore: returns the box of the points at the interval's ends; `assert_valid_with` sizes its tolerances (tests 11, 12, 14) from that box's diagonal.
 - scx: sizes them from the control points' box (one span of degree 2 or 3: its two halves' control points, as the pin's non-line case), which holds the curve (`crates/scx-curve/src/shape_check.rs` `box_diagonal`, `crates/scx-curve/src/cubic.rs`). Equal to the pin's for every quadratic or cubic line and wherever a span's control points lie between its ends.
 - Evidence: by reading `nurbs/b_spline_curve/p2.rs` (`calculate_bounding_box_onto`, "if line then recompute from start,end"); the closed form above.
-- Seen: current pin, by reading.
+- Seen: pin 3c52d2d4a3 and earlier. Fixed in the pin at #33579 (pin 6ead6f50ca): a span of degree 4 or more (rational 3 or more) is taken for a line only when its control polygon is straight; its test is ported as scx-curve `hull::tests::the_hull_of_a_quartic_through_evenly_spaced_points_covers_its_overshoot`.
 
 ### `fill-point-foot-on-first-grid-patch`
 
@@ -2214,7 +2214,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: 3.9287849503636535e-12, wrong by 1.4e-8 relative, because 64 halvings stop too soon. The second gives `[0.5, 0.5, 1.0]`.
 - scx: right.
 - Evidence: `pin_defects::bern_roots`, `bern_roots_shapes`, `bern_roots_known`.
-- Seen: current pin.
+- Seen: current pin for the lost digits. The repeated root on a split point is fixed in the pin at #33577 (pin 6ead6f50ca), as scx does it; its test is ported as scx-algo `bernstein_algebra::a_bernstein_root_on_a_split_point_is_given_once`.
 
 ### `polynomial-roots-miscounted`
 
@@ -2816,7 +2816,8 @@ Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 sl
 - The pin (`topology::swept::map_surface_in` reads the basis and drops the senses) builds the block in all four sense pairs, but with (`.F.`, `.T.`) and (`.T.`, `.F.`) it reports `turned [0]` and "1 faces turned over: their loops disagree with their same_sense": a repair of a correct file, which rests on the loops deciding the side (a face whose loops do not bound a region, a band round a cylinder, has nothing to turn it back by).
 - scx (row `PF1476`) turns the face's sense by the senses (`geom::untrimmed`) and reads all four with no face turned and the block's volume and area exact (`scx-step write::a_face_on_a_rectangular_trimmed_surface_is_built_on_its_basis`).
 
-Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, "swap-audit2 slice 3 as built"). Current pin.
+Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, "swap-audit2 slice 3 as built").
+- Seen: pin 3c52d2d4a3 and earlier. Fixed in the pin at #33711 (pin 6ead6f50ca): `map_surface_in` and `Surface::normal` turn the normal where the senses differ; the closed-cylinder part of its test `issue_33643_rectangular_trimmed_surface_honours_senses` is ported as scx-step `tp_step::a_cylinder_side_on_a_trimmed_surface_with_unequal_senses_is_read_as_written`.
 
 ### `round-offset-corner-tube-short`
 

@@ -1,4 +1,4 @@
-# pin 3c52d2d4a397daf406d27df648416417adf64d81 driver 06d38ff744c22b0f
+# pin 6ead6f50ca6e20bff59874c6d047a8b4d7be798d driver 06d38ff744c22b0f
 chamfer-vanishes 971cce27544fa278 2 volume ok 404150c7f2cccab9 faces ok 4018000000000000
 cone-circle-apex a83e99c2dc4d6cac 2 volume ok 4020c152382d7367 faces ok 4000000000000000
 dumbbell-below-the-neck 6a1dc311bfc1b175 2 volume ok 4025ee402bb0cf8a faces ok 402c000000000000

@@ -206,3 +206,70 @@ fn a_continued_curve_keeps_every_derivative_across_its_joint() {
         }
     }
 }
+
+/// Pin #33669 (`elevation_keeps_the_curve_when_knots_are_ulps_apart`): a cubic with two
+/// interior knots three ulps apart, polynomial and rational, raised by 1 to 3 is the same
+/// curve: the same end points and, from either side, the same point at 399 parameters
+/// (the pin's A5.9 divided by that span and lost the curve before the fix).
+#[test]
+fn a_raised_degree_keeps_the_curve_when_two_knots_are_ulps_apart() {
+    let a = 0.5_f64;
+    let b = f64::from_bits(a.to_bits() + 3);
+    let pts = [
+        ([0.0, 0.0, 0.0], 1.0),
+        ([1.0, 2.0, 0.0], 1.0),
+        ([2.0, -1.0, 1.0], 2.0),
+        ([3.0, 2.0, 0.0], 0.5),
+        ([4.0, 0.0, 2.0], 1.0),
+        ([5.0, 1.0, 0.0], 3.0),
+        ([6.0, 0.0, 0.0], 1.0),
+    ];
+    let u = vec![0.0, 0.0, 0.0, 0.0, 0.3, a, b, 1.0, 1.0, 1.0, 1.0];
+    for rational in [false, true] {
+        let weights = rational.then(|| pts.iter().map(|p| p.1).collect());
+        let points = pts.iter().map(|p| p.0).collect();
+        let c = NurbsCurve::new(KnotVector::new(3, u.clone()).unwrap(), points, weights).unwrap();
+        for times in 1..=3 {
+            let e = c.elevate(times).unwrap();
+            assert_eq!(e.degree(), 3 + times);
+            assert_eq!(e.points().first(), c.points().first());
+            assert_eq!(e.points().last(), c.points().last());
+            for i in 1..400 {
+                let s = f64::from(i) / 400.0;
+                for side in [Approach::Below, Approach::Above] {
+                    let (p, q) = (c.point(s, side).unwrap(), e.point(s, side).unwrap());
+                    assert!(
+                        gap(p, q) < 1e-12,
+                        "x{times} rational {rational} at {s}: {p:?} {q:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Pin #33669 (`elevation_copies_the_points_at_full_multiplicity_knots`): a C0 joint (a knot
+/// of multiplicity p) gains `times` in multiplicity and its control point is copied exactly.
+#[test]
+fn a_raised_degree_copies_the_point_at_a_c0_joint() {
+    let points = (0..7)
+        .map(|i| {
+            [
+                0.1 * f64::from(i * i),
+                scx_num::fmath::sin(f64::from(i)),
+                0.0,
+            ]
+        })
+        .collect();
+    let u = vec![0.0, 0.0, 0.0, 0.0, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0];
+    let c = NurbsCurve::new(KnotVector::new(3, u).unwrap(), points, None).unwrap();
+    let e = c.elevate(2).unwrap();
+    assert_eq!(
+        e.knots(),
+        &[
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
+        ]
+    );
+    assert_eq!(e.points().get(5), c.points().get(3));
+    assert!(e.points().iter().all(|p| p[2] == 0.0) && e.weights().is_none());
+}

@@ -964,3 +964,43 @@ fn poles_all_the_way_leave_no_line_to_read() {
     assert_eq!(k.at, [(1.0, None)]);
     assert_eq!(k.min, None);
 }
+
+/// Pin #33669 (`elevate_keeps_the_surface_when_knots_are_ulps_apart`): a bicubic whose
+/// interior knots 0.5 and its third ulp above sit in both directions, raised by 1 to 3 in
+/// either direction, is the same surface at a 41 x 41 grid from either side.
+#[test]
+fn a_raised_degree_keeps_the_surface_when_two_knots_are_ulps_apart() {
+    use scx_nurbs::Approach;
+    let a = 0.5_f64;
+    let b = f64::from_bits(a.to_bits() + 3);
+    let u = vec![0.0, 0.0, 0.0, 0.0, 0.3, a, b, 1.0, 1.0, 1.0, 1.0];
+    let mut pts = Vec::new();
+    for i in 0..7 {
+        for j in 0..7 {
+            let (x, y) = (f64::from(i), f64::from(j));
+            pts.push([x, y, scx_num::fmath::sin(x * 1.3 - y * 0.7)]);
+        }
+    }
+    let kv = || KnotVector::new(3, u.clone()).unwrap();
+    let s = NurbsSurface::new(kv(), kv(), Net::new(7, 7, pts).unwrap(), None).unwrap();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        for times in 1..=3 {
+            let e = s.elevate(axis, times).unwrap();
+            for i in 0..=40 {
+                for j in 0..=40 {
+                    let uv = [f64::from(i) / 40.0, f64::from(j) / 40.0];
+                    for side in [Approach::Below, Approach::Above] {
+                        let (p, q) = (
+                            s.point(uv, [side; 2]).unwrap(),
+                            e.point(uv, [side; 2]).unwrap(),
+                        );
+                        let d =
+                            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2))
+                                .sqrt();
+                        assert!(d < 1e-12, "{axis:?} x{times} at {uv:?}: {d}");
+                    }
+                }
+            }
+        }
+    }
+}
