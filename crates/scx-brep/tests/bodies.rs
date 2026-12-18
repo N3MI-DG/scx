@@ -538,6 +538,16 @@ fn a_block_s_boxes_hold_it_closely() {
     for face in body.faces() {
         assert!(face.accuracy().is_none());
         let uv = face.uv_box().unwrap();
+        let hull = face.record().containment_box().unwrap();
+        assert_eq!(hull, uv);
+        for p in [
+            Point2::new(hull.min().x.next_down(), hull.min().y),
+            Point2::new(hull.max().x.next_up(), hull.mid().y),
+            Point2::new(hull.mid().x, hull.min().y.next_down()),
+            Point2::new(hull.mid().x, hull.max().y.next_up()),
+        ] {
+            assert_eq!(face.contains_uv(p), Some(UvSide::Outside));
+        }
         assert_eq!(face.contains_uv(uv.mid()), Some(UvSide::Inside));
     }
     // The faces near a corner are the three that meet there, in id order.
@@ -572,6 +582,7 @@ fn a_cylinder_s_boxes_hold_it() {
     }
     // Round the seam: every lift of a point of the wall is inside it.
     let p = Point2::new(1.0 + 2.0 * TAU, 1.0);
+    assert!(wall.record().containment_box().is_none());
     assert_eq!(wall.contains_uv(p), Some(UvSide::Inside));
     assert_eq!(
         wall.contains_uv(Point2::new(1.0, 2.5)),

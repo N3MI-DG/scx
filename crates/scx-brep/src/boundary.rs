@@ -377,6 +377,15 @@ impl Boundary {
         self.decided && self.tree.as_ref().is_some_and(|t| t.w_in == 1)
     }
 
+    /// For an outer region, the unclipped box the winding test uses. A point
+    /// strictly outside gives zero crossings on the first or second ray.
+    pub(crate) fn outer_hull(&self) -> Option<Extent2d> {
+        self.tree
+            .as_ref()
+            .filter(|t| self.decided && t.w_in == 1)?
+            .hull
+    }
+
     /// How many pieces, and how many bytes the cell holds on the heap.
     #[cfg(test)]
     pub(crate) fn footprint(&self) -> (usize, usize) {

@@ -43,6 +43,7 @@ use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::{Removal, Removed, Warning, WarningKind, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
@@ -2853,6 +2854,20 @@ impl Build<'_> {
                 holes.entry(i).or_default();
             }
         }
+        // Many holes in one face would test every hole against every piece.
+        // Index only for repeated searches. A periodic face or a missing box
+        // keeps the full scan, as does a hole with no finite first probe.
+        let index = if holes.len() > 1 && rings.len() - holes.len() > 1 {
+            let pieces: Vec<_> = holes.keys().copied().collect();
+            pieces
+                .iter()
+                .map(|&i| rings.get(i)?.2.containment_box())
+                .collect::<Option<Vec<_>>>()
+                .map(|boxes| (pieces, BoxTree::new(&boxes)))
+        } else {
+            None
+        };
+        let mut space = Overlaps::new();
         // Where `q`s, points on one loop, lie against `rec`'s region: the first they show.
         let side_of = |rec: &FaceRecord, qs: &[Point2]| {
             qs.iter().find_map(|&q| match rec.contains_uv(q) {
@@ -2867,14 +2882,28 @@ impl Build<'_> {
             let on = on_loop(lr.record());
             let edges: BTreeSet<EdgeId> = lr.record().uses.iter().map(|u| u.edge).collect();
             let mut around: Vec<usize> = Vec::new();
-            for (j, (piece, is_piece, rec)) in rings.iter().enumerate() {
+            let mut consider = |j: usize| -> Result<(), BooleanError> {
+                let (piece, _, rec) = rings.get(j).ok_or_else(trace_err)?;
                 // A piece along the hole's own edges (a cut's other side) lies beside it,
                 // never around it.
-                if !is_piece || piece.record().uses.iter().any(|u| edges.contains(&u.edge)) {
-                    continue;
+                if piece.record().uses.iter().any(|u| edges.contains(&u.edge)) {
+                    return Ok(());
                 }
                 if side_of(rec, &on).ok_or_else(trace_err)? == UvSide::Inside {
                     around.push(j);
+                }
+                Ok(())
+            };
+            // Strictly outside the box, the first point alone settles side_of.
+            // Keep touching boxes and test the candidates in the original order.
+            let probe = on.first().copied().and_then(Extent2d::from_point);
+            if let Some(((pieces, tree), p)) = index.as_ref().zip(probe) {
+                for &k in tree.overlapping_in(&p, 0.0, &mut space) {
+                    consider(*pieces.get(k).ok_or_else(trace_err)?)?;
+                }
+            } else {
+                for &j in holes.keys() {
+                    consider(j)?;
                 }
             }
             // Pieces around the hole nest one in another: the hole's is the innermost, the

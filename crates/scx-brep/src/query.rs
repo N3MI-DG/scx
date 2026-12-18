@@ -56,6 +56,18 @@ impl FaceRecord {
         Boundary::of(self).side(self, p)
     }
 
+    /// A box outside which [`Self::contains_uv`] answers [`UvSide::Outside`] for
+    /// every finite point. Only for a region bounded by its loops, without periodic
+    /// lifts. Use the same boxes as the ray test, before clipping to the domain.
+    #[must_use]
+    pub fn containment_box(&self) -> Option<Extent2d> {
+        let d = self.surface.domain();
+        if d.u.period().is_some() || d.v.period().is_some() {
+            return None;
+        }
+        Boundary::of(self).outer_hull()
+    }
+
     /// The extent the face's region actually reaches in uv, where its loops bound it from
     /// outside: the box of its loops' points and pcurves, each side a coordinate of a point
     /// on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at
