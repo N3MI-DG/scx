@@ -33,7 +33,7 @@ use scx_blend::{BlendAsk, BlendOptions, Breaker, EdgeOverflow, InsertError, Size
 use scx_brep::Brep;
 use scx_surface::blend::Section;
 
-use crate::probe3_support::{block, cut, edge_at, mm, round, sound, union, vol, with_cx};
+use crate::probe3_support::{block, cut, edge_at, inside, mm, round, sound, union, vol, with_cx};
 
 /// The block, with the closed hollow and the trench as asked.
 fn plate(hollow: bool, trench: bool) -> Brep {
@@ -210,6 +210,16 @@ fn a_round_inside_a_sealed_cavity_that_would_open_other_air_is_refused() {
 /// changes faces the first made (the first round's own); its opening check reads them on its
 /// own input. With no hollow both orders build, Full clean, the same; with the hollow both
 /// are refused.
+///
+/// Row `PF5597`: the removal with no hollow is the union of the two single rounds (their
+/// mitred meeting at the strip's corner `(0, 0, 15)`), derived, not read off a body. The front
+/// round rolled past takes `3 r - (F(r) - F(r - 3))` of the strip's section along 40; the side
+/// round `(1 - pi/4) r^2` along the strip's 3. Both take the corner box where, at height
+/// `h = z - (15 - r)`, `x < w` and `y < min(w, 3)`, `w = r - sqrt(r^2 - h^2)` (`w <= 3` up to
+/// `h = sqrt(6 r - 9)`): `I = 2 r^2 a - a^3/3 - 2 r F(a) + 3 (r (r - a) - (F(r) - F(a)))`,
+/// `a = sqrt(6 r - 9)`. R4: 135.662524 + 10.300888 - 5.988537 = 139.974875. The pin
+/// (6ead6f50ca) gives 135.662524 for both orders: the front round alone, the side edge left
+/// sharp (docs/12 `two-edge-round-drops-side-edge`).
 #[test]
 fn two_rounds_of_one_ask_read_each_step_on_its_own_input() {
     let opts = BlendOptions {
@@ -230,9 +240,23 @@ fn two_rounds_of_one_ask_read_each_step_on_its_own_input() {
     for picks in [[side, TOP], [TOP, side]] {
         let out = both(&b, picks).unwrap_or_else(|e| panic!("{picks:?}: {e}"));
         sound(&format!("{picks:?}"), &out);
+        // In the front round's kept material, past the side round's arc: air (the pin keeps it).
+        assert!(!inside(&out, [0.5, 2.5, 14.0]), "{picks:?}");
         taken.push(vol(&b) - vol(&out));
     }
     assert!((taken[0] - taken[1]).abs() < 1e-6, "{taken:?}");
+    let r: f64 = 4.0;
+    let f = |u: f64| u / 2.0 * (r * r - u * u).sqrt() + r * r / 2.0 * scx_num::fmath::asin(u / r);
+    let a = (6.0 * r - 9.0).sqrt();
+    let front = 40.0 * (3.0 * r - (f(r) - f(r - 3.0)));
+    let edge = 3.0 * (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
+    let corner =
+        2.0 * r * r * a - a * a * a / 3.0 - 2.0 * r * f(a) + 3.0 * (r * (r - a) - (f(r) - f(a)));
+    let want = front + edge - corner;
+    assert!((want - 139.974_875_034).abs() < 1e-8, "{want}");
+    for got in &taken {
+        assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+    }
     let b = plate(true, true);
     for picks in [[side, TOP], [TOP, side]] {
         let e = both(&b, picks).expect_err("built");
