@@ -4677,3 +4677,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 3c52d2d4a3 lineage, the peer's v0.64 runs): edge A (no seam on it) refused at r 0.1 to 1, `SMLib fillet ... Fillet Surface Computation Failure`; edge B (seam 0.56 below the top cap) builds r 0.1 and 0.25 (271.382987), refuses r 0.5 "larger than the faces allow" and r 1 to 2 by SMLib; the other blade's edges build r 0.1 and 0.25 only.
 - scx (after `PF5464` slice 1): edge A and edge B with the seam 1.86 below the cap build r 0.1 to 1 at the truth (Sample); edge B with SolidCraft's seam builds r 0.1 and 0.25, and r 0.5 and 1 are still refused (`blend_unrolled`, the top link wholly past the cap: row `PF5464`'s next slice).
 - Row: `PF5464` (scx's own case). Evidence: scx-blend `tests/screw_blade_runout.rs`; the peer's survey in the case's drop folder.  Same blade as `screw-blade-inner-helix-round-refused` (that entry: the -y edge, its survey; this one: each edge and seam placement on the peer's runs).
+
+### `clear-point-past-round-edge-not-nearest`
+
+**A pin bug, carried by scx for parity (PF5520): solidcore's `face_point_clear_of_edges` says a pick past a smoothly curved edge comes back at the nearest clear point, but past a round edge it comes back off the pick's normal to the edge, a clear point some way along the edge.**
+
+- Input: a cylinder r 5, height 10 (the pin's `make_cylinder`, scx's testkit `cylinder`); its top cap; a pick at radius 8 at angle 0.7 rad, z 12; reach 1 (margin 1: the cap's room is 5).
+- Truth: the cap's points at least 1 from its rim are the disk of radius 4, so the nearest to the pick's drop (radius 5 at angle 0.7) is radius 4 at angle 0.7: (3.059369, 2.576871, 10).
+- solidcore (pin 6ead6f50ca): (2.882871, 2.772914, 10), radius 4 at angle 0.766 rad, 0.26 from the truth. The way in is read at the coarse clear point on the way to the nearest interior sample (square to the rim there, not at the pick), and the stretch from the pick along it crosses radius 4 at another angle.
+- scx (row `PF5520`, the same route): (2.838906, 2.817910, 10), radius 4 at angle 0.782 rad, 0.33 from the truth: scx's interior samples (`FaceRecord::line_uvs`) are not the pin's, so the coarse clear point and its way in differ. Both answers are clear by exactly the margin, which is what a pick needs; neither is the nearest.
+- Row: `PF5520` (X, pin bug carried by port; fix: read the way in at the pick's own edge point). Evidence: scx-bodyq `tests/clear_point.rs` `a_pick_past_a_round_edge_comes_back_clear_by_the_margin`; the pin's answer from a probe on pin 6ead6f50ca.
