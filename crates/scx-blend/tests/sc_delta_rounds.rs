@@ -17,7 +17,7 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend, blend_with};
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -25,8 +25,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    SEAM_ANGLE, block, chamfer_chain, cut, cylinder, edge_at, extrude_in, extrude_xy, frame, mm,
-    polygon, rel, revolve_in, round, round_chain, sound, union, vol, with_cx,
+    SEAM_ANGLE, block, chain, chamfer_chain, cut, cylinder, edge_at, edges_at, extrude_in,
+    extrude_xy, frame, mm, polygon, rel, revolve_in, round, round_chain, sound, union, vol,
+    with_cx,
 };
 
 /// The area of the union of two discs of radii `r1` and `r2` whose centres are `d` apart
@@ -296,18 +297,24 @@ fn turned(v: Vec3, axis: Vec3, angle: f64) -> Vec3 {
 /// `crates/kernel-solidcore/src/tests.rs::round_past_a_thin_tilted_disc_side_builds` (#32370):
 /// a round of 2 on the top rim of a disc of radius 23, 1.5 thick, rolls past its side onto
 /// the bottom, taking the side whole, level and tilted off the world axes. Its centre lies
-/// 2 in from the side and 2 below the top, 0.5 below the bottom (`u = z + 0.5`); past the
-/// side's inner radius `a = 21` the body keeps `rho <= a + s(u)`, `s = sqrt(4 - u^2)`, u in
-/// [0.5, 2]: `V = pi a^2 h + pi (2 a S1 + S2)`, `S1 = int s du`, `S2 = int s^2 du`.
+/// 2 below the top, 0.5 below the bottom (`u = z + 0.5`); past the radius `a` of the ball's
+/// centre circle the body keeps `rho <= a + s(u)`, `s = sqrt(4 - u^2)`, u in [0.5, 2]:
+/// `V = pi a^2 h + pi (2 a S1 + S2)`, `S1 = int s du`, `S2 = int s^2 du`.
+///
+/// The pin test's kernel call holds no overflow, which in the pin rolls past (#30466): the
+/// ball is tangent to the side continued, `a = 21`, and the bottom face ends at
+/// `21 + sqrt(3.75)`. Keeping the edge (scx's default, the pin's for a new Fillet, PF3892) the
+/// ball passes through the bottom rim instead, `a = 23 - sqrt(4 - 0.5^2)`, and the bottom keeps
+/// its radius 23 (PF5093: the 2386.18 the test read was this, exact, not a tilt error).
 #[test]
-#[ignore = "PF5093: tilted-axis disc rim round 0.57% over the closed form"]
 fn round_past_a_thin_tilted_disc_side_builds() {
     let (r, h, rf) = (23.0, 1.5, 2.0);
-    let a = r - rf;
     let (u0, u1) = (rf - h, rf);
     let s1 = |u: f64| 0.5 * u * (rf * rf - u * u).sqrt() + 0.5 * rf * rf * fmath::asin(u / rf);
     let s2 = |u: f64| rf * rf * u - u * u * u / 3.0;
-    let want = PI * a * a * h + PI * (2.0 * a * (s1(u1) - s1(u0)) + (s2(u1) - s2(u0)));
+    let kept = |a: f64| PI * a * a * h + PI * (2.0 * a * (s1(u1) - s1(u0)) + (s2(u1) - s2(u0)));
+    let rolled_past = kept(r - rf);
+    let keeping = kept(r - (rf * rf - u0 * u0).sqrt());
     // tilted about the line square to where the side's circles start, by 0.5 rad, about y by
     // 44 degrees (the issue's design), and level
     let square_to_seam = Vec3::new(-fmath::sin(SEAM_ANGLE), fmath::cos(SEAM_ANGLE), 0.0);
@@ -322,12 +329,30 @@ fn round_past_a_thin_tilted_disc_side_builds() {
         let f = Frame::new(Point3::new(at.x, at.y, at.z), z, turned(seam, axis, angle)).unwrap();
         let disc = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body);
         let rim = at + turned(Vec3::new(r, 0.0, h), axis, angle);
-        let case = format!("{axis:?} {angle}");
-        let out = round_chain(&disc, &[[rim.x, rim.y, rim.z]], rf)
-            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-        sound(&case, &out);
-        let got = vol(&out);
-        assert!(rel(got, want) < 1e-6, "{case}: {got} vs {want}");
+        let edges = chain(&disc, &edges_at(&disc, &[[rim.x, rim.y, rim.z]]));
+        for (overflow, want) in [
+            (EdgeOverflow::RollPast, rolled_past),
+            (EdgeOverflow::KeepEdges, keeping),
+        ] {
+            let case = format!("{axis:?} {angle} {overflow:?}");
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size: Size::Radius(mm(rf)),
+                section: Section::Circle,
+            };
+            let opts = BlendOptions {
+                edge_overflow: overflow,
+                ..BlendOptions::default()
+            };
+            let out = with_cx(|cx| blend_with(&disc, &[ask], &opts, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .done
+                .body;
+            sound(&case, &out);
+            assert_eq!(out.faces().count(), 3, "{case}: top, round and bottom");
+            let got = vol(&out);
+            assert!(rel(got, want) < 1e-9, "{case}: {got} vs {want}");
+        }
     }
 }
 
