@@ -24,7 +24,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, Document, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_check::{Class, Scope};
 use scx_make::Turn;
 use scx_mass::{RelAccuracy, volume};
@@ -461,4 +461,92 @@ fn the_bottom_opens_under_three_rounds_meeting_in_a_ball() {
         })
         .collect();
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Whether `e` is an entity of `b`.
+fn has(b: &Brep, e: Entity) -> bool {
+    match e {
+        Entity::Region(r) => b.region(r).is_some(),
+        Entity::Shell(s) => b.shell(s).is_some(),
+        Entity::Face(f) => b.face(f).is_some(),
+        Entity::Edge(e) => b.edge(e).is_some(),
+        Entity::Vertex(v) => b.vertex(v).is_some(),
+    }
+}
+
+/// Every origin of a created face, edge or vertex in `changes` that names an entity of the
+/// edited body (`Origin::Offset`, and a part's `Face`, `Edge` or `Vertex`) and is not one of
+/// `b`'s, as `kind id: origin`; with the count of created lists holding an `Offset` beside
+/// another origin.
+fn dangling(b: &Brep, changes: &Changes) -> (Vec<String>, usize) {
+    let lists: Vec<(String, &Origins)> = (changes.faces.created.iter())
+        .map(|(f, o)| (format!("face {f:?}"), o))
+        .chain(
+            changes
+                .edges
+                .created
+                .iter()
+                .map(|(e, o)| (format!("edge {e:?}"), o)),
+        )
+        .chain(
+            changes
+                .vertices
+                .created
+                .iter()
+                .map(|(v, o)| (format!("vertex {v:?}"), o)),
+        )
+        .collect();
+    let mut bad = Vec::new();
+    let mut mixed = 0;
+    for (made, list) in &lists {
+        let offsets = list
+            .iter()
+            .filter(|o| matches!(o, Origin::Offset(_)))
+            .count();
+        if offsets > 0 && list.as_slice().len() > offsets {
+            mixed += 1;
+        }
+        for &o in list.as_slice() {
+            let named = match o {
+                Origin::Offset(e) => Some(e),
+                _ => o.part_of(),
+            };
+            if let Some(e) = named.filter(|&e| !has(b, e)) {
+                bad.push(format!("{made}: {o:?} ({e:?} not in the input)"));
+            }
+        }
+    }
+    (bad, mixed)
+}
+
+/// t2's hold 1218zz56: the corner's bottom-only shell names the input's entities. The cavity
+/// is the offset of the body with the hair rounds deleted; its changes run from that source,
+/// so before they were composed after the deletion's the created walls named the source's
+/// ids as the input's (R3.00002: edges 33, 34, 35 offsets of absent edges 25, 26, 29, vertex
+/// 22 of absent vertex 17). Every `Offset` and part origin of every created entity, in single
+/// and mixed lists alike, resolves in the rounded block.
+#[test]
+fn the_bottom_shell_s_origins_name_entities_of_the_input() {
+    let mut fails = Vec::new();
+    let mut offsets = 0;
+    for r in [3.000_02, 3.000_05, 3.000_079] {
+        let b = corner(r);
+        let open = [plane_at(&b, Point3::new(30.0, 20.0, 0.0))];
+        let done = with_cx(|cx| shell(&b, &open, mm(-3.0), Join::Extend, cx)).unwrap();
+        let (bad, mixed) = dangling(&b, &done.changes);
+        fails.extend(bad.into_iter().map(|x| format!("R{r} {x}")));
+        offsets += mixed;
+        let walls = (done.changes.faces.created.iter().map(|(_, o)| o))
+            .chain(done.changes.edges.created.iter().map(|(_, o)| o))
+            .chain(done.changes.vertices.created.iter().map(|(_, o)| o))
+            .flat_map(|o| o.iter())
+            .filter(|o| matches!(o, Origin::Offset(_)))
+            .count();
+        assert!(walls > 0, "R{r}: no created entity is an offset");
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+    assert!(
+        offsets > 0,
+        "no created list mixes an offset with another origin"
+    );
 }

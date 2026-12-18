@@ -421,8 +421,12 @@ pub(crate) fn hollow_dropped(
     ) {
         return answer;
     }
-    let (_, other) =
+    let (deleted, mut other) =
         offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?;
+    // The offset's changes run from the cavity's source; composed after the deletion's they
+    // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
+    // `offset_dropped`; review 1218zz56).
+    other.changes = deleted.then(other.changes, &other.body, |o| o);
     by_boolean(body, &other, opened, thickness.mm(), Report::empty(0), cx)
 }
 
