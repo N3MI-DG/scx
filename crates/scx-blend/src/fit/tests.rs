@@ -1217,3 +1217,195 @@ fn a_ball_whose_centre_leaves_where_c0_knot_lines_cross_touches_where_nearest() 
         }
     }
 }
+
+/// t2's smooth bilinear patch (review 1218zz94): `S = (x, -4 x z, z)`, `x = 2u/d - 1`, `z =
+/// 2v/d - 1`, degree 1 in both on the knots `[0, 0, d, d]`, its controls at x, z in {-1, 1}.
+/// One polynomial piece, its centre `(d/2, d/2)` the origin.
+fn saddle_patch(d: f64) -> scx_surface::Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, d, d]).unwrap();
+    let points = [-1.0, 1.0]
+        .iter()
+        .flat_map(|&x: &f64| [-1.0, 1.0].iter().map(move |&z: &f64| [x, -4.0 * x * z, z]))
+        .collect();
+    scx_surface::Surface::Nurbs(
+        NurbsSurface::new(knots(), knots(), Net::new(2, 2, points).unwrap(), None)
+            .unwrap()
+            .into(),
+    )
+}
+
+/// The domain lengths t2 read [`saddle_patch`] at: 1, and 2^-39 and 2^-40, where the centre
+/// lies within 1e-12 of both ends of each parameter.
+const SADDLE_SPANS: [f64; 3] = [1.0, 1.0 / (1u64 << 39) as f64, 1.0 / (1u64 << 40) as f64];
+
+/// [`saddle_patch`]'s centre from `p = (0, 1, 0)`: square to the surface, its Hessian `[[1,
+/// 4], [4, 1]]` (in x, z) falling along `x = -z = t` (squared distance `1 - 6 t^2 + 16 t^4`),
+/// so no foot at any domain length, and the drop from it finds the nearest, `sqrt(7)/4` at
+/// `t^2 = 3/16`. Before the ends were read by membership, a centre within 1e-12 of `0` in
+/// both parameters was an end in both, read on the (+, +) quadrant alone, and a foot at
+/// distance 1.
+#[test]
+fn a_saddle_inside_a_tiny_domain_is_read_both_ways() {
+    use super::{FitOwes, Verdict, foot_from, verdict};
+    let p = Point3::new(0.0, 1.0, 0.0);
+    let stop = Stop::new();
+    for d in SADDLE_SPANS {
+        let s = saddle_patch(d);
+        let at = Point2::new(0.5 * d, 0.5 * d);
+        assert!((s.point(at) - Point3::ORIGIN).length() < 1e-12, "{d}");
+        assert_eq!(verdict(&s, p, at, at), Verdict::Refused, "{d}");
+        let mut owes = FitOwes::default();
+        let foot = foot_from(
+            Feet::Proved,
+            &s,
+            p,
+            at,
+            &mut owes,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .unwrap();
+        let gap = p.distance(s.point(foot));
+        assert!((gap - 7f64.sqrt() / 4.0).abs() < 1e-9, "{d}: {gap}");
+        assert!(owes.retried, "{d}");
+    }
+}
+
+/// [`saddle_patch`]'s ball (t2's review 1218zz94): as
+/// `a_ball_whose_centre_leaves_where_c0_knot_lines_cross_touches_where_nearest`, the plane
+/// `y = 1/16` through `q = (0, 1/16, 0)` and the patch, meeting on `x z = -1/64` (t2's
+/// rational quadratic spine with y 1/16 and z scaled by 5/16), limit 1. The centre `(0, Y,
+/// 0)`, `Y = 1/16 + rho`, is nearest the patch at `x = -z = t`, `4 t^2 = Y - 1/4`, squared
+/// distance `Y / 2 - 1/16`, so the ball touches where `rho^2 = rho / 2 - 1/32`: `rho = 1/4 +
+/// sqrt(1/32) = 0.426776695296637`, by both drop routes at every domain length. Before the
+/// ends were read by membership the drop from the last foot kept the saddle as a foot at
+/// 2^-39 and 2^-40 and found no ball.
+#[test]
+fn a_ball_whose_centre_leaves_a_saddle_in_a_tiny_domain_touches_where_nearest() {
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::blend::Side;
+    use scx_surface::{Plane, Surface};
+    let truth = 0.25 + (1.0_f64 / 32.0).sqrt();
+    assert!((truth - 0.426_776_695_296_637).abs() < 1e-15);
+    let q = Point3::new(0.0, 1.0 / 16.0, 0.0);
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(
+            q,
+            scx_num::vector3d::Vec3::new(0.0, 1.0, 0.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let spine = scx_curve::Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap(),
+            [(-0.5, 0.1), (-1.0 / 6.0, 1.0 / 6.0), (-0.1, 0.5)]
+                .iter()
+                .map(|&(x, z)| [x, 1.0 / 16.0, z * 5.0 / 16.0])
+                .collect(),
+            Some(vec![0.1, 0.3, 0.5]),
+        )
+        .unwrap(),
+    ));
+    let w = wall();
+    let ids: Vec<_> = w.faces().map(scx_brep::Face::id).take(2).collect();
+    let stop = Stop::new();
+    for d in SADDLE_SPANS {
+        let patch = saddle_patch(d);
+        for sheets in [true, false] {
+            let ball = super::Ball {
+                faces: [ids[0], ids[1]],
+                surfaces: [&plane, &patch],
+                sides: [Side::Front, Side::Back],
+                spine: (&spine, Extent1d::new(-1.0, 1.0).unwrap(), false),
+                zone: w.resolution().zone().mm(),
+                owes: super::Owing::default(),
+                sheets,
+            };
+            let touch = super::ball_through(
+                Feet::Proved,
+                &ball,
+                0,
+                q,
+                1.0,
+                [1.0, 1.0],
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+            let Some(Touch::Ball(through)) = touch else {
+                panic!("{d} {sheets}: {touch:?}");
+            };
+            assert!(
+                (through.rho - truth).abs() < 1e-9,
+                "{d} {sheets}: {}",
+                through.rho
+            );
+        }
+    }
+}
+
+/// t2's cubic Bezier patch (review 1218zz94) on the unit square: `S = (u, u^2/2 + u^3 - 2 u
+/// v, v)`, degrees 3 and 1, x controls `[0, 1/3, 2/3, 1]`, y controls `[0, 0, 1/6, 3/2]` at
+/// v = 0 less `2 x` at v = 1.
+fn cubic_corner_patch() -> scx_surface::Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [
+        (0.0, 0.0),
+        (1.0 / 3.0, 0.0),
+        (2.0 / 3.0, 1.0 / 6.0),
+        (1.0, 1.5),
+    ]
+    .iter()
+    .flat_map(|&(x, y): &(f64, f64)| [[x, y, 0.0], [x, y - 2.0 * x, 1.0]])
+    .collect();
+    scx_surface::Surface::Nurbs(
+        NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None)
+            .unwrap()
+            .into(),
+    )
+}
+
+/// [`cubic_corner_patch`] from `p = (0, 1, 0)` at its corner `(0, 0)`: square to the surface,
+/// its Hessian over the corner's quadrant `[[0, 2], [2, 1]]`, rising on the quadrant to
+/// second order but zero along `v = 0`, where the squared distance `1 - 2 u^3 + (u^2/2 +
+/// u^3)^2` falls at third order: no foot (before, the positive mixed term let it be one, at
+/// distance 1). The drop from it finds the nearest, `u = 0.74494106359` on `v = 0` at
+/// distance `0.80653716406` (t2's search).
+#[test]
+fn a_corner_flat_along_an_axis_is_no_foot() {
+    use super::{FitOwes, Verdict, foot_from, verdict};
+    let s = cubic_corner_patch();
+    let p = Point3::new(0.0, 1.0, 0.0);
+    for (u, v) in [(0.25, 0.0), (0.5, 0.5), (0.75, 1.0)] {
+        let y: f64 = u * u / 2.0 + u * u * u - 2.0 * u * v;
+        let at = s.point(Point2::new(u, v));
+        assert!((at - Point3::new(u, y, v)).length() < 1e-12, "{u} {v}");
+    }
+    let at = Point2::new(0.0, 0.0);
+    assert_eq!(verdict(&s, p, at, at), Verdict::Refused);
+    let mut owes = FitOwes::default();
+    let foot = foot_from(
+        Feet::Proved,
+        &s,
+        p,
+        at,
+        &mut owes,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let gap = p.distance(s.point(foot));
+    assert!((gap - 0.806_537_164_06).abs() < 1e-9, "{gap} at {foot:?}");
+    assert!((foot.x - 0.744_941_063_59).abs() < 1e-8, "{foot:?}");
+    assert!(foot.y.abs() < 1e-9, "{foot:?}");
+    assert!(owes.retried);
+}

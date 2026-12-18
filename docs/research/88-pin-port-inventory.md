@@ -138303,3 +138303,22 @@ t2 review 1218zz55 held three points; each is fixed here.
   both mirrors).
 - sampled: unchanged (FitSheet 223 pending, FitFoot prove+sample). retries: none. slow-downs: the jet reads above,
   not measured (helper-level). splits: none.
+
+## PF5557 slice 6 (runout-size-6, 12-18): t2 1218zz94 holds
+
+- Domain ends by membership: `fit::verdict` takes a parameter at a bounded end only where it equals that end (slice 5:
+  within an absolute 1e-12, so the centre of a domain 2^-39 long was an end in both parameters, read on one quadrant;
+  t2's smooth bilinear `S = (x, -4xz, z)` from `(0, 1, 0)` was a foot at distance 1, the nearest `sqrt(7)/4`). A point
+  inside keeps both directions. `fit::foot_from` clamps Newton's foot into the domain (`in_domain`) and reads and
+  returns that point.
+- Quadrant second order: the mixed term settles a quadrant (`cross huv >= 0`) only where both diagonals are positive
+  past `EFF_ZERO` of their scale; otherwise the determinant decides, as before slice 5. A zero along an axis leaves the
+  higher orders undecided (t2's cubic `(u, u^2/2 + u^3 - 2uv, v)` at its corner: Hessian `[[0, 2], [2, 1]]`, falling at
+  third order along `v = 0`; now refused, the search finds u 0.74494106359 at 0.80653716406). Over a smooth piece's four
+  quadrants this is still the full Hessian test; a semidefinite Hessian stays a necessary condition only.
+- Kept: ruling A (`Lost(0.0)`), every quadrant's jet read, the corner ball 1/4 + sqrt(1/10).
+- Tests: `fit::tests::a_saddle_inside_a_tiny_domain_is_read_both_ways` (d 1, 2^-39, 2^-40: Refused; the drop finds
+  `sqrt(7)/4`), `a_ball_whose_centre_leaves_a_saddle_in_a_tiny_domain_touches_where_nearest` (plane y = 1/16, spine on
+  `xz = -1/64`, limit 1: Ball 1/4 + sqrt(1/32) = 0.426776695296637 at every d, both drop routes),
+  `a_corner_flat_along_an_axis_is_no_foot`.
+- sampled: unchanged. retries: none new. slow-downs: none. splits: none.

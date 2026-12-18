@@ -340,7 +340,11 @@ fn foot_from(
             None => None,
         },
     };
-    let moved = match local.map(|uv| (uv, verdict(surface, p, guess, uv))) {
+    // a foot Newton left past an end is snapped onto it, and read and returned there
+    let moved = match local.map(|uv| {
+        let uv = in_domain(surface, uv);
+        (uv, verdict(surface, p, guess, uv))
+    }) {
         Some((uv, Verdict::Foot)) => {
             owes.sheet = true;
             return Ok(Some(uv));
@@ -362,6 +366,18 @@ fn foot_from(
         }
         (found, _) => found,
     })
+}
+
+/// `uv` clamped into `surface`'s bounded parameter ranges: a foot Newton leaves past an end
+/// is that end's point, read ([`verdict`]) and returned there.
+fn in_domain(surface: &Surface, uv: Point2) -> Point2 {
+    use scx_num::domain::ParamDomain;
+    let domain = surface.domain();
+    let clamp = |d: &ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        _ => x,
+    };
+    Point2::new(clamp(&domain.u, uv.x), clamp(&domain.v, uv.y))
 }
 
 /// How a local foot was found ([`verdict`], the pin's `DropVerdict`).
@@ -397,6 +413,9 @@ enum Verdict {
 /// one way and fall the other (`S = (u, y(u), v)`, `y = u^2` below 0 and 0 above, `p = (0, 1,
 /// 0)` at `(0, 0)`: least to the right, `1 - u^2 + u^4` to the left), and a direction along
 /// which it falls refuses the foot and the moved candidate alike.
+///
+/// `uv` lies in the surface's domain ([`in_domain`]); it is at a bounded end in a parameter
+/// only where it equals that end.
 fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
     use scx_num::domain::ParamDomain;
     use scx_num::math::EFF_ZERO;
@@ -420,10 +439,13 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
     // only at a bounded end of the domain (where the gap pointing out of it holds the point to
     // first order), both ways inside, each on its own side of a knot line (row PF5557, t2's
     // C1 knot: the tangent can be continuous across it while the second derivative jumps)
+    // An end is one the point lies on (row PF5557, t2's review 1218zz94: an absolute strip
+    // made a point inside a domain 2^-39 long an end in both parameters, read on one quadrant
+    // only); a point inside keeps both directions.
     let dirs = |s: Option<(f64, f64)>, x: f64| -> &'static [(f64, Approach)] {
         match s {
-            Some((a, _)) if x < a + EFF_ZERO => &[(1.0, Approach::Above)],
-            Some((_, b)) if x > b - EFF_ZERO => &[(-1.0, Approach::Below)],
+            Some((a, _)) if x <= a => &[(1.0, Approach::Above)],
+            Some((_, b)) if x >= b => &[(-1.0, Approach::Below)],
             _ => &[(1.0, Approach::Above), (-1.0, Approach::Below)],
         }
     };
@@ -472,8 +494,10 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
 /// quadrant (`cross` the product of its two directions' signs): the Hessian of half the squared
 /// distance, `S_i . S_j - gap . S_ij`, not negative there along each free parameter (its
 /// diagonal) and, where both are free, over the quadrant's directions `(a, b)`, `a, b >= 0`
-/// (`huu a^2 + 2 cross huv a b + hvv b^2`: least where `cross huv` is not negative or the
-/// determinant is not), past `EFF_ZERO` of its scale. Over the four quadrants of one smooth
+/// (`huu a^2 + 2 cross huv a b + hvv b^2`: least where the determinant is not negative, or
+/// where `cross huv` is not negative and both diagonals are positive past `EFF_ZERO` of their
+/// scale; with a diagonal zero, the mixed term proves nothing, since along that axis the
+/// higher orders decide), past `EFF_ZERO` of its scale. Over the four quadrants of one smooth
 /// piece this is the Hessian not negative; on a quadrant alone, as where C0 knot lines cross
 /// (t2's review 1218zz86, row PF5557), its opposite quadrants' directions do not count. A jet
 /// without the second derivatives is taken as least (the pin's test alone).
@@ -499,8 +523,12 @@ fn least_along_free(
     let (uu, vv) = (su.dot(su), sv.dot(sv));
     let ok_u = !free[0] || huu >= -EFF_ZERO * uu;
     let ok_v = !free[1] || hvv >= -EFF_ZERO * vv;
+    // the mixed term may settle the quadrant only where both axes rise strictly: a zero along
+    // an axis leaves the higher orders undecided (row PF5557, t2's review 1218zz94: `(u, u^2/2
+    // + u^3 - 2 u v, v)` from `(0, 1, 0)` at its corner, Hessian `[[0, 2], [2, 1]]`, falls
+    // along `v = 0` at third order)
     let ok_both = !(free[0] && free[1])
-        || cross * huv >= -EFF_ZERO * (uu * vv).sqrt()
+        || (huu > EFF_ZERO * uu && hvv > EFF_ZERO * vv && cross * huv >= 0.0)
         || huu * hvv - huv * huv >= -EFF_ZERO * uu * vv;
     ok_u && ok_v && ok_both
 }
