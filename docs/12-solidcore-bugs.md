@@ -4648,3 +4648,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds 2.9 to 4.242 Full clean at the truth within 1e-8 of the added volume (4.242: 513.680168716 against 513.680164947, 7e-9), 9 faces, the sliver past the line taken off (rule of `PF4599`/`PF4822`); refuses 4.243 and up (`ChamferThroughFace`). A deliberate difference from the pin: its refusal of 3.01 to 4.24 is a solver failure, not a size rule, so scx builds those sizes as asked rather than refusing them; review t2 confirmed +517.168111233 at d 4 and +513.680164947 at 4.242 independently.
 - Row: none for the pin's refusal (scx right); `PF5476` added the test, `PF5488` the SolidCraft test change.
 - Evidence: scx-blend `tests/ring_and_boss_foot.rs` `a_chamfer_short_of_a_ring_s_top_builds_to_its_feet_and_past_it_is_refused` (4.243 and up asserted `ChamferThroughFace`); the pin probe of PF5476 (notes/area-outcome-check-1-handoff.md).
+
+### `screw-blade-inner-helix-round-refused`
+
+**solidcore refuses a round of a screw blade's inner helix edge from r 0.5 ("SMLib Fillet Surface Computation Failure") where a round of up to r 2.412371 fits.**
+
+- Input: an ellipse (semi-axes 5 and 10) swept 10 mm up Z with a 270 degree twist, bored by an r 6 cylinder about Z (two congruent blades); one inner edge (the bore against the helicoid flank, a helix of radius 6 rising 19.47 degrees) rounded alone, r 0.5 to 2 (SolidCraft user case; the blade at -y, both its inner edges).
+- Truth: the blade is screw-invariant, so the round takes 10 times the area of its z slice: the slice of the pipe of radius r about the centres' helix between the bore and the ellipse. r 1: 256.1687436, r 1.15: 251.3366256 (blade 272.6228735). A single edge's round fits until its bore rail reaches the other inner edge, at r 2.412371; the rounds of both inner edges together overlap past r* = 1.144767.
+- solidcore: refused from r 0.5 (the user case's survey on the pin).
+- scx: builds r 0.1 to 1.15 on the blade at -y at the truth (`screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet`, r 1.15 to 1e-9); r 1.5 and 2 are refused `geom_run_out` (the run-out's support is not carried past its domain, PF5464).
+- Row: none for the pin; scx's r 1.5 and 2 are PF5464's (C1). Evidence: the derivation above and the scx test.
