@@ -202,7 +202,7 @@ fn simpson(a: f64, b: f64, n: u32, f: impl Fn(f64) -> f64) -> f64 {
 /// flanks cross it, so it takes the spandrel under the tube, `6 <= rho <= 6 + r`, from every
 /// half-plane through Z the blade holds there: `rho span(rho)` over the spandrel, read at
 /// `rho = 6 + r - r cos t`, `z = r - r sin t`. The pin's volumes (272.482945, 272.068809,
-/// 270.449762 at r 0.25, 0.5, 1) are the blade's less these.
+/// 270.449762, 264.257194 at r 0.25, 0.5, 1, 2) are the blade's less these.
 fn taken(r: f64) -> f64 {
     simpson(0.0, FRAC_PI_2, 4000, |t| {
         let rho = 6.0 + r - r * fmath::cos(t);
@@ -214,7 +214,13 @@ fn taken(r: f64) -> f64 {
 /// r 0.25, 0.5 and 1 (row PF5466; scx refused all, the start in `loop 0 of face f23 is open
 /// in uv`, the end in `the fins ... name different shells`): each end of the round is cut
 /// by a helicoid flank, and at one end of each the marched rib ran three quarters of the
-/// way round the torus's tube. Each builds a solid, clean at the import check, at the truth, within 1e-6 mm^3:
+/// way round the torus's tube. And r 2 (row PF5487; scx refused `the overflow is not built:
+/// the face is not a plane`): the flanks turn 54 degrees up the bore by the rail's height, so
+/// the bore rail is off the bore at the edge's middle (by under 4 degrees) and the round is
+/// traced from a quarter in (its bore foot at the middle stands behind a flank, an end
+/// face), its rails leaving onto the flanks.
+///
+/// Each builds a solid, clean at the import check, at the truth, within 1e-6 mm^3:
 /// the marched ribs stand within the part's approximation tolerance (1e-7 mm here) of both
 /// surfaces, which moves each end face by no more than that over its area (under 4 mm^2).
 #[test]
@@ -231,7 +237,7 @@ fn inner_cap_arcs_round_at_the_truth() {
     for at in [Point3::new(0.0, 6.0, 0.0), Point3::new(6.0, 0.0, 10.0)] {
         let edges = edges_at(&b, at);
         assert_eq!(edges.len(), 1, "{at:?}");
-        for r in [0.25, 0.5, 1.0] {
+        for r in [0.25, 0.5, 1.0, 2.0] {
             let done = round(&b, edges.clone(), r).unwrap_or_else(|e| panic!("{at:?} r {r}: {e}"));
             let (got, want) = (vol(&done), whole - taken(r));
             assert!(
