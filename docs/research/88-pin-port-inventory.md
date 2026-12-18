@@ -138256,3 +138256,23 @@ t2 review 1218zz55 held three points; each is fixed here.
   trapezoid: plane back fit 2 at a front corner; NURBS back none).
 - Screw blade: `past_edge_a_no_size_is_named_while_the_bound_is_unresolved` asserts the typed
   `PlanError::Trace { cause: TraceError::Station }` refusal under Estimated and under Built.
+
+## PF5557 slice 4 (runout-size-4, 12-18): t2 1218zz69 holds
+
+- C1 knot: `fit::verdict` reads each feasible direction on its own piece, in both parameters (the jet from above
+  for an increasing parameter, from below for a decreasing one, each quadrant at a knot corner). A direction along
+  which the distance falls, to first or second order, refuses the foot and the moved candidate alike. Off knot
+  lines the jet read from below equals the one from above and the test is as before (one more jet read per
+  verdict: `// perf:`). The pin's `drop_result_verdict` reads one jet (docs/12 `drop-verdict-takes-a-saddle`).
+- Earliest reliable bound: `Touch::Unresolved` and `Touch::Lost` carry the radius up to which the touching
+  function was read above 0 with every drop the nearest point, before the first drop that followed a sheet from
+  its last foot (`fit::search`'s `sure`). A foot followed on its sheet is a local nearest only, so a radius read
+  past it does not bound a touching ball below. `largest_size_on_its_faces` withholds from that bound, not from
+  the radius the unresolved search ended on (t2's knot: unresolved at 0.99999999, true contact 0.7316624790).
+- Missing normal at q's foot: on the other surface, the side of `q` is not read, only that `q` lies off the surface
+  (beyond the zone). The search and its final touch check decide (t2's back `(30 u, 2, 10 - 10 v^2)`: Ball 2, as
+  on the linear back). On q's own surface, with no direction for the centre, the ball is `Touch::Lost(0.0)`.
+- Tests: `fit::tests::a_square_point_on_a_c1_knot_is_a_foot_only_where_nearest_on_both_sides`,
+  `a_ball_whose_centre_leaves_a_c1_knot_touches_where_nearest` (both bends, both drop routes, limits 0.9 and 1.5:
+  Ball 0.7316624790), `a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched` (quadratic and
+  linear backs: Ball 2).

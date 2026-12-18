@@ -285,9 +285,10 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
 /// confirmed on its section. At other points of B the search's steps lose the flank's sheet
 /// (the pin's drop falls back to its global solve and takes the foot nearest its guess; scx's
 /// search takes the nearest, on the blade's tip), so the ball found there is not shown to
-/// touch, and its size, a bound only from below (2.32 to 2.42), lies under 2.443232: it could
-/// be the bound, so no size is named, as an estimate or as built, and the station's refusal
-/// stands. Never the tip's ball, 1.99, nor the jump's, 2.288.
+/// touch (its search ends at 2.32 to 2.42, under 2.443232), and no bound below it is known
+/// past the radius read before its drops followed the flank's sheet (t2's review 1218zz69):
+/// it could be the bound, so no size is named, as an estimate or as built, and the station's
+/// refusal stands. Never the tip's ball, 1.99, nor the jump's, 2.288.
 #[test]
 fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);

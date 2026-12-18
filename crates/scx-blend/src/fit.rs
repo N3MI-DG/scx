@@ -429,7 +429,9 @@ fn verdict(surface: &Surface, p: Point3, guess: Point2, uv: Point2) -> Verdict {
     let (du, dv) = (dirs(su, uv.x), dirs(sv, uv.y));
     let above = surface.jet::<2>(uv, [Approach::Above, Approach::Above]);
     // one piece about `uv` unless the jet read from below differs: then each feasible
-    // quadrant on its own piece (perf: the four reads only at a knot line)
+    // quadrant on its own piece
+    // perf: one more jet read per verdict (from below) to find a knot line; the up to four
+    // quadrant reads only there, the same result as reading every quadrant
     let one = surface.jet::<2>(uv, [Approach::Below, Approach::Below]) == above;
     let mut square = true;
     for &(sign_u, side_u) in du {
