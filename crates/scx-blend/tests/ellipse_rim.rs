@@ -181,3 +181,47 @@ fn an_equal_chamfer_on_an_elliptic_rim_removes_the_pappus_volume() {
     ));
     close(got, want, 1e-6);
 }
+
+/// Row PF5633 (SolidCraft's `a_rounds_radius_is_its_definitions`, a 1 mm round along a closed
+/// spline's top edge whose smallest radius read `0.9999999020589976`): a 1 mm round on the
+/// elliptic rim reads its radius on its blend's definition, not on its net. A rolling ball's
+/// round bends across at the ball's radius everywhere, so at every point of each blend face the
+/// larger principal curvature is `1 / r` = 1 to rounding. Along the rim it bends less: the rim's
+/// tightest radius is `b² / a` = 3.6, so the round's own along the rim is at least 3.6 - 1.
+#[test]
+fn a_round_on_an_elliptic_rim_bends_across_at_its_radius() {
+    use scx_brep::UvSide;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::Approach;
+    use scx_surface::{Definition, Surface};
+    let body = built(&prism(), &Size::Radius(mm(1.0)), Section::Circle);
+    let mut read = 0;
+    for f in body.faces() {
+        let s = f.surface();
+        if !matches!(s, Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_))) {
+            continue;
+        }
+        let uv = f.uv_box().unwrap();
+        for i in 1..8 {
+            for j in 1..8 {
+                let q = Point2::new(
+                    uv.x_min() + (uv.x_max() - uv.x_min()) * f64::from(i) / 8.0,
+                    uv.y_min() + (uv.y_max() - uv.y_min()) * f64::from(j) / 8.0,
+                );
+                if f.contains_uv(q) != Some(UvSide::Inside) {
+                    continue;
+                }
+                let [k1, k2] = s.principal_curvatures(q, [Approach::Above; 2]).unwrap();
+                let (across, along) = (k1.abs().max(k2.abs()), k1.abs().min(k2.abs()));
+                assert!(
+                    (across - 1.0).abs() <= 1e-12,
+                    "radius {} at {q:?}",
+                    1.0 / across
+                );
+                assert!(along <= 1.0 / (B * B / A - 1.0), "{along} at {q:?}");
+                read += 1;
+            }
+        }
+    }
+    assert!(read >= 40, "{read} points read on the round");
+}

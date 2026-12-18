@@ -503,17 +503,46 @@ impl Surface {
         }
     }
 
+    /// The jet to second order a surface's bending is read from: a blend face's on its
+    /// blend's definition ([`BlendSurface::definition_jet`], row PF5633, the pin's
+    /// `face_evaluation::principal_curvatures`: the net is only within its bound of the
+    /// definition, which bounds no curvature), every other surface's own [`Surface::jet`].
+    /// Each partial is `NaN` where a blend's definition is not read there.
+    ///
+    /// [`BlendSurface::definition_jet`]: crate::BlendSurface::definition_jet
+    #[must_use]
+    pub fn curvature_jet(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, 2> {
+        if let Self::Procedural(p) = self
+            && let crate::Definition::Blend(b) = p.definition()
+        {
+            return b
+                .definition_jet(uv, side)
+                .unwrap_or_else(|| SurfaceJet::from_fn(|_, _| Vec3::splat(f64::NAN)));
+        }
+        self.jet::<2>(uv, side)
+    }
+
     /// The principal curvatures at `uv` about the normal [`Surface::normal`] gives, the larger
     /// first: positive where the surface bends toward that normal, so the surface moved along
-    /// it by `1 / k` folds there. From the jet, as [`Surface::normal_curvature`].
+    /// it by `1 / k` folds there. From [`Surface::curvature_jet`]: a blend face's are its
+    /// definition's (row PF5633), about the definition's own normal turned to the net's side.
     ///
     /// `None` where there is no normal or the partials are degenerate.
     #[must_use]
     pub fn principal_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<[f64; 2]> {
         let n = self.normal(uv, side)?.as_vec();
-        let jet = self.jet::<2>(uv, side);
+        let jet = self.curvature_jet(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
         let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
+        // a blend's definition's normal, on the net's side: within the net's bound of its
+        // normal, but the tangential parts of the second partials read a tilted normal's error
+        let n = match self {
+            Self::Procedural(p) if matches!(p.definition(), crate::Definition::Blend(_)) => {
+                let own = su.cross(sv).normalized()?.as_vec();
+                if own.dot(n) < 0.0 { -own } else { own }
+            }
+            _ => n,
+        };
         let (mean, gap) = principal_mean_and_gap(
             [su.dot(su), su.dot(sv), sv.dot(sv)],
             [suu.dot(n), suv.dot(n), svv.dot(n)],

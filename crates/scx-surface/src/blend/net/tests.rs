@@ -2663,3 +2663,129 @@ fn a_conic_rims_revolution_net_is_the_quarter_ellipse() {
             .is_none()
     );
 }
+
+/// The principal curvatures' magnitudes at each point of a grid over the face `face` of the net
+/// `n` (`each` points a side, the ends left out), the smaller first, with the point.
+fn curvature_grid(n: &BlendNet, face: &Surface, each: u32) -> Vec<([f64; 2], Point3)> {
+    let d = n.net().domain();
+    let (lo, hi) = (d.min(), d.max());
+    let mut out = Vec::new();
+    for i in 1..each {
+        for j in 1..each {
+            let (a, b) = (
+                f64::from(i) / f64::from(each),
+                f64::from(j) / f64::from(each),
+            );
+            let uv = Point2::new(lo.x + a * (hi.x - lo.x), lo.y + b * (hi.y - lo.y));
+            let [k1, k2] = face.principal_curvatures(uv, ABOVE).unwrap();
+            let (p, q) = (k1.abs(), k2.abs());
+            out.push(([p.min(q), p.max(q)], face.point(uv)));
+        }
+    }
+    out
+}
+
+fn blend_face(n: BlendNet) -> Surface {
+    use crate::procedural::{BlendSurface, Procedural};
+    Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap()))
+}
+
+/// Row PF5633 (the pin's `face_evaluation::principal_curvatures`): a round's face bends across
+/// at its ball's radius, read on the blend's definition, not on the net that is only within its
+/// bound of it. The round of the edge between two square planes is the cylinder of radius `r`
+/// about `(x, r, r)` whatever the spine (here a circle, so the stations' planes turn and the
+/// feet's series are not linear in `t`): its principal curvatures are `1 / r` and `0`.
+#[test]
+fn a_rounds_curvatures_are_its_definitions_on_a_turning_spine() {
+    for r in [1.0, 2.5] {
+        let n = net(&square(r, Section::Circle, bent(r)), run(1.4, 1.75), 1e-6);
+        for ([k0, k1], p) in curvature_grid(&n, &blend_face(n.clone()), 8) {
+            assert!(k0 <= 1e-9 / r, "{k0} at {p:?}");
+            assert!(
+                (k1 * r - 1.0).abs() <= 1e-12,
+                "r {r}: {} at {p:?}",
+                1.0 / k1
+            );
+        }
+    }
+}
+
+/// Row PF5633: the round on a bore's rim ([`rim`]) is the torus about the bore's axis of major
+/// radius `R = 5.3` and minor `r = 0.3`: at a point `rho` from the axis its principal curvatures
+/// are `1 / r` across and `|rho - R| / (r rho)` along the rim (the parallel's normal curvature).
+#[test]
+fn a_rim_rounds_curvatures_are_its_toruss() {
+    let n = net(&rim(), run(0.4, 2.2), 1e-6);
+    for ([k0, k1], p) in curvature_grid(&n, &blend_face(n.clone()), 8) {
+        let rho = fmath::hypot(p.x - 15.0, p.y - 15.0);
+        let along = (rho - 5.3).abs() / (0.3 * rho);
+        assert!((k1 * 0.3 - 1.0).abs() <= 1e-12, "{} at {p:?}", 1.0 / k1);
+        assert!((k0 - along).abs() <= 1e-12, "{k0} != {along} at {p:?}");
+    }
+}
+
+/// Row PF5633: a rolling ball of the linear radius law `r(t) = 1 + t / 20` between the
+/// square planes (its centres on the line `(t, r, r)`) sweeps a circular cone. The ball at `t`
+/// touches it along a characteristic circle, a line of curvature (Joachimsthal), where the
+/// surface bends as the ball does: `1 / r(t)` across; the cone's ruling does not bend, `0`.
+/// The section at `t` is that touch circle, so the point at `(t, tau)` is on ball `t`'s.
+#[test]
+fn a_variable_rounds_curvatures_are_its_balls() {
+    let n = net(&law_round(&[1.0, 2.0]), run(0.0, 20.0), 1e-6);
+    let d = n.net().domain();
+    let face = blend_face(n.clone());
+    for i in 1..8 {
+        for j in 1..8 {
+            let (u, v) = (
+                d.min().x + f64::from(i) / 8.0 * (d.max().x - d.min().x),
+                f64::from(j) / 8.0,
+            );
+            let [k1, k2] = face.principal_curvatures(Point2::new(u, v), ABOVE).unwrap();
+            let (a, b) = (k1.abs().min(k2.abs()), k1.abs().max(k2.abs()));
+            let r = 1.0 + u / 20.0;
+            assert!(a <= 1e-9, "{a} at {u} {v}");
+            assert!(
+                (b * r - 1.0).abs() <= 1e-12,
+                "{} != {r} at {u} {v}",
+                1.0 / b
+            );
+        }
+    }
+}
+
+/// Row PF5633: the curvatures are about the face's normal (its net's), signed as the net's
+/// own reading signs them, on a face flipped and moved as on one placed as made; the net's
+/// reading is within its bound's effect of the definition's.
+#[test]
+fn a_placed_rounds_curvatures_keep_the_nets_signs() {
+    use crate::procedural::{BlendSurface, Procedural};
+    let n = net(
+        &square(1.0, Section::Circle, bent(1.0)),
+        run(1.4, 1.75),
+        1e-6,
+    );
+    let place =
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.0), 0.7).unwrap();
+    for flip in [[false, false], [true, false], [false, true], [true, true]] {
+        let b = BlendSurface::placed(n.clone(), &place, flip).unwrap();
+        let mesh = Surface::Nurbs(Arc::new(b.net().clone()));
+        let d = b.net().domain();
+        let (lo, hi) = (d.min(), d.max());
+        let face = Surface::Procedural(Arc::new(Procedural::new(b).unwrap()));
+        for (a, c) in [(0.3, 0.2), (0.5, 0.5), (0.8, 0.9)] {
+            let uv = Point2::new(lo.x + a * (hi.x - lo.x), lo.y + c * (hi.y - lo.y));
+            let got = face.principal_curvatures(uv, ABOVE).unwrap();
+            let was = mesh.principal_curvatures(uv, ABOVE).unwrap();
+            for (g, w) in got.iter().zip(was) {
+                assert!(
+                    (g - w).abs() <= 1e-5,
+                    "{flip:?}: {got:?} against the net's {was:?}"
+                );
+            }
+            assert!(
+                (got[0].abs().max(got[1].abs()) - 1.0).abs() <= 1e-12,
+                "{got:?}"
+            );
+        }
+    }
+}

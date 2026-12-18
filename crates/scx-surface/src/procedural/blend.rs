@@ -351,6 +351,42 @@ impl BlendSurface {
         kept.transformed(&self.place).ok().map(|(s, _)| s)
     }
 
+    /// The face's jet to second order on the blend's definition, not on its net (row PF5633,
+    /// the pin's `surface::face_evaluation::principal_curvatures`, which reads a procedural
+    /// blend through its definition's partials): [`BlendNet::definition_jet`] at the base net's
+    /// `(±u, ±v)`, on the side of a spine knot `side` reads (turned where `u` is flipped), each
+    /// partial negated once per flipped direction it is taken in, and mapped by the placement
+    /// (the point by the map, the partials by its linear part). What the face's bending is read
+    /// from ([`crate::Surface::curvature_jet`]): a rolling ball's round then bends across at the
+    /// ball's radius to rounding, where its net, only within its bound of the definition, read
+    /// `0.9999999020589976` for a radius of 1.
+    ///
+    /// `None` where the definition is not read there ([`BlendNet::definition_jet`]).
+    #[must_use]
+    pub fn definition_jet(&self, uv: Point2, side: [Approach; 2]) -> Option<SurfaceJet<Vec3, 2>> {
+        let [fu, fv] = self.flip;
+        let (u, v) = (if fu { -uv.x } else { uv.x }, if fv { -uv.y } else { uv.y });
+        let along = match (fu, side[0]) {
+            (false, a) => a,
+            (true, Approach::Above) => Approach::Below,
+            (true, Approach::Below) => Approach::Above,
+        };
+        let d = self.base.definition_jet(u, v, along)?;
+        let sign = |f: bool, n: usize| if f && n % 2 == 1 { -1.0 } else { 1.0 };
+        Some(SurfaceJet::from_fn(|i, j| {
+            let p = d
+                .get(i)
+                .and_then(|r| r.get(j))
+                .copied()
+                .unwrap_or(Vec3::splat(f64::NAN));
+            if i == 0 && j == 0 {
+                self.place.apply(Point3::ORIGIN + p) - Point3::ORIGIN
+            } else {
+                self.place.apply_vec(p * (sign(fu, i) * sign(fv, j)))
+            }
+        }))
+    }
+
     pub(crate) fn eval<T: Trig>(&self, u: T, v: T) -> Point3<T> {
         let [x, y, z] = self.net.point_over([u, v], [Approach::Above; 2]);
         Point3::new(x, y, z)

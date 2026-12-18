@@ -138323,6 +138323,36 @@ t2 review 1218zz55 held three points; each is fixed here.
   `a_corner_flat_along_an_axis_is_no_foot`.
 - sampled: unchanged. retries: none new. slow-downs: none. splits: none.
 
+## PF5633 as built (12-18): a blend face's curvatures on its definition
+
+- **Case.** SolidCraft `a_rounds_radius_is_its_definitions` (#128 of PF5393): a 1 mm round along a closed spline's
+  top edge read a smallest radius of `0.9999999020589976`; the pin reads 1 (its test passes). scx read the face's
+  net, which is within its bound of the blend's definition but bounds no curvature; the pin's
+  `surface::face_evaluation::principal_curvatures` reads a procedural blend through `Surface::evaluate_geometric`,
+  whose evaluation is the definition's (`ProceduralBlend::evaluate` -> `evaluate_definition`, pin #32078 / eca34309b4).
+- **Ported.** `blend::fillet_section::definition::evaluate_definition` for `ls, lt <= 2` as
+  `scx_surface::blend::BlendNet::definition_jet` (net/definition.rs): the station by Newton at `t` (rails' seeds,
+  `station::sampled`), its series about the point (`point_over`, `station_solved_on` to order 4, the sides of a spine
+  knot as a sampled knot reads them), the section's control points over it (`exact_controls`, every layout incl.
+  touch circle and Gⁿ), the section's Bernstein form differentiated in `tau` and the rational partials by Leibniz;
+  a revolution net's `u` carried through its arcs' parameter. `BlendSurface::definition_jet` applies the flips and the
+  placement; `Surface::curvature_jet` is the one reader of a surface's bending (a blend face's definition, every other
+  surface's own jet), read by `Surface::principal_curvatures` (about the definition's normal turned to the net's side)
+  and `scx_bodyq::curvature::principal_curvatures`. `face_evaluation::principal_curvatures` -> ported.
+- **Readers that change** (blend faces only): `Surface::principal_curvatures` (SolidCraft `face_min_radius`; scx-offset
+  `moved_round` fold test; scx-brep `pcurve::turn_rounding`'s bend scale) and `scx_bodyq::principal_curvatures`
+  (SolidCraft `face_principal_curvatures_at`; bodyq `wall_scan`). Unchanged: `Surface::normal_curvature` and every
+  point, normal, box and intersection read (the face is its net; internal geometry stays on the surface it carries).
+- **Tests.** scx-surface `blend::net::tests::a_rounds_curvatures_are_its_definitions_on_a_turning_spine` (cylinder,
+  `1/r` and 0, r = 1 and 2.5, to 1e-12), `a_rim_rounds_curvatures_are_its_toruss` (torus `1/r` and `|rho-R|/(r rho)`),
+  `a_variable_rounds_curvatures_are_its_balls` (linear law: the cone, `1/r(t)` and 0), `a_placed_rounds_curvatures_keep_the_nets_signs`
+  (flips x placement, signs as the net's); scx-blend `ellipse_rim::a_round_on_an_elliptic_rim_bends_across_at_its_radius`
+  (the SolidCraft case reduced: R1 on the elliptic prism's rim, every inside grid point `max |k| = 1` to 1e-12).
+- pin-shape: the pin's bivariate `T2Of` series and its section functions `phi_ik(t)` in `dt`; here the section's
+  control points as the one-variable series the net's certificate builds and the section's form differentiated in
+  closed form in `tau` (same partials, no second series to port).
+- sampled: none (an `f64` evaluation of the definition at a point, as the pin's; no Basis is claimed by a curvature
+  read). retries: none (a definition not read gives `None` / bodyq `Singular`; no fall back to the net). splits: none.
 ## PF5599 as built (drop-select-1, 12-18): the pin's global drop selection
 
 - Pin route: `Surface::drop_point_from` (pin ca90a33b45 `surface/surface/p5.rs:1338-1420`) picks, among its global

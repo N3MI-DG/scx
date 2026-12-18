@@ -11,7 +11,8 @@
 //! outward normal; that is the drop's convention and is unchanged.)
 //!
 //! **Method.** The foot of the point on the surface (`face_uv`: closed form on every analytic
-//! kind) and the surface's jet to the second order there. In the orthonormal tangent frame
+//! kind) and the surface's jet to the second order there (a blend face's on its blend's
+//! definition, `Surface::curvature_jet`, row PF5633). In the orthonormal tangent frame
 //! `e1 = S_u / |S_u|`, `e2 = n x e1` the second form is the symmetric 2 x 2 matrix `-II(e_i,
 //! e_j)`; its eigenvalues are `k1`, `k2` and its eigenvectors the directions, with no
 //! generalised eigenproblem and no ordering of the two fundamental forms to get wrong. At an
@@ -93,7 +94,8 @@ pub fn principal_curvatures(
     }
     let sign = if front { -1.0 } else { 1.0 };
     let singular = BodyqError::Refused(BodyqRefusal::Singular { face });
-    let j = f.surface().jet::<2>(foot.uv, ABOVE);
+    // a blend face's on its definition, not its net (row PF5633)
+    let j = f.surface().curvature_jet(foot.uv, ABOVE);
     let at = |i, k| j.get(i, k).filter(|v| v.is_finite()).ok_or(singular);
     let (su, sv) = (at(1, 0)?, at(0, 1)?);
     let (suu, suv, svv) = (at(2, 0)?, at(1, 1)?, at(0, 2)?);
