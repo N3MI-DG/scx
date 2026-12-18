@@ -2272,3 +2272,40 @@ fn a_bent_side_of_straight_legs_is_mirrored_not_continued_along_its_last_leg() {
         assert!((p - to).length() < 1e-6, "{how:?}: {p:?}");
     }
 }
+
+/// Ported from the pin (#32926, `curvature_s_bound_does_not_grow_with_the_rows_across_the_side`,
+/// its distances): Curvature on a cubic-by-linear lofted strip of ten rows (SolidCraft #32920)
+/// meets every distance asked for. With the rows' rounding compounded across the side, its
+/// bound passed `1e-6 d` and most of these were refused.
+#[test]
+fn curvature_on_a_ten_row_lofted_strip_meets_every_distance() {
+    let n = 10;
+    let rows = [[0.0, 0.0], [30.0, 8.0], [60.0, -4.0], [100.0, 2.4]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, y]| (0..n).map(move |j| [x, y, 120.0 * j as f64 / (n - 1) as f64]))
+        .collect();
+    let mut v = vec![0.0];
+    v.extend((0..n).map(|j| j as f64 / (n - 1) as f64));
+    v.push(1.0);
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, v).unwrap(),
+            Net::new(4, n, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    for d in [1.0, 5.0, 10.0, 22.0, 40.0] {
+        let e = extend_by_distance(
+            &s,
+            boxed(0.0, 0.0, 1.0, 1.0),
+            Boundary::UMax,
+            d,
+            ContinueAs::Curvature,
+        )
+        .unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        meets(&e, d);
+    }
+}

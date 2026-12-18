@@ -598,7 +598,8 @@ fn refused_size(r: Result<impl core::fmt::Debug, MakeError>, dimension: Dimensio
 }
 
 /// `api_primitives`' size refusals: a radius or height not finite and above the resolution
-/// is refused naming it.
+/// is refused naming it. 5e-7 and 9.9e-7 are the pin's below-tolerance cone heights
+/// (`the_cones_below_tolerance_height_stay_refused`, #33614): refused, with no body.
 #[test]
 fn sizes_not_above_the_resolution_are_refused_by_name() {
     let f = at([0.0; 3]);
@@ -607,6 +608,8 @@ fn sizes_not_above_the_resolution_are_refused_by_name() {
         -3.0,
         -zone,
         0.0,
+        5e-7,
+        9.9e-7,
         zone,
         f64::NAN,
         f64::INFINITY,

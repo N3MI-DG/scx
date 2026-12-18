@@ -537,7 +537,9 @@ fn a_hole_on_an_opposite_frame_stays_straight() {
 /// The bore of [`a_hole_on_an_opposite_frame_stays_straight`] with the top circle's frame
 /// turned by other than a quarter turn (PF1720): no knot of its form lies where the bottom's
 /// start pairs, so it is begun again at its point nearest that start, and the bore stays
-/// straight for any turn, either normal and either sense.
+/// straight for any turn, either normal and either sense. The pin turns a circle after a circle
+/// the same way since #34340 (`a_loft_between_holed_squares_keeps_a_straight_bore_wherever_its_circles_start`,
+/// whose references are among these).
 #[test]
 fn a_hole_on_a_frame_turned_any_way_stays_straight() {
     let want = (1600.0 - 25.0 * PI) * 20.0;
@@ -550,7 +552,9 @@ fn a_hole_on_a_frame_turned_any_way_stays_straight() {
         )]
     };
     let bottom = on(0.0, Vec3::Z, Vec3::X, Sense::Reversed);
-    for degrees in [30.0_f64, 45.0, 137.0, 200.0, 311.5] {
+    // with the pin's #34340 references: +y, and (-0.6, 0.8) (126.87 degrees)
+    let pin = fmath::atan2(0.8, -0.6).to_degrees();
+    for degrees in [30.0_f64, 45.0, 90.0, pin, 137.0, 200.0, 311.5] {
         let a = degrees.to_radians();
         let x = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
         for (normal, sense) in [

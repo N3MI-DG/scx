@@ -457,16 +457,19 @@ fn a_triangle_prisms_wall_edited_after_its_top() {
 }
 
 /// A shallow dart (0, 0), (4, 0), (t, t), (0, 4) prism, 1 high (PF2987 review F3): for
-/// 1.6 < t < 2 its top's spline folds at the reflex corner (Jacobian `8 t - 16`), which the
-/// pin's sampled grid misses: the pin builds each corner's edit, a folded top (raising the
-/// reflex corner at t = 1.7 gives its body a volume of -7.73). Refused `Folds` from the
-/// net's corner, exact. At t = 2.2 (convex) each corner raised 1 builds: the bilinear top's
+/// t < 2 its top's spline folds at the reflex corner (Jacobian `8 t - 16`), which the pin's
+/// sampled grid missed before #33814 (it built a folded top: raising the reflex corner at
+/// t = 1.7 gave its body a volume of -7.73); the pin now reads the normal next to each corner
+/// too. Refused `Folds` from the net's corner, exact; t = 2.05, 2.5 and 3 (convex) give a
+/// net. At t = 2.2 (convex) each corner raised 1 builds: the bilinear top's
 /// volume is the area `4 t` plus a twelfth of the Jacobians at the raised corner and its two
 /// neighbours (16 at the origin, `4 t` at (4, 0) and (0, 4), `8 t - 16` at (t, t)), the
 /// pin's to 1e-9.
 #[test]
 fn a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds() {
-    for t in [1.7, 1.8, 1.95] {
+    // the pin's cases (#33814) with scx's own: the patch's Jacobian at the reflex corner is
+    // 8t - 16, negative for every t < 2
+    for t in [1.5, 1.7, 1.8, 1.95, 1.99] {
         let m = extrude(
             polygon(&[(0.0, 0.0), (4.0, 0.0), (t, t), (0.0, 4.0)]),
             vec![],
@@ -483,6 +486,16 @@ fn a_shallow_darts_folded_spline_is_refused_and_a_convex_one_builds() {
             matches!(&got, Err(LocalError::Unsupported(LocalCause::Net(n))) if *n == want),
             "t = {t}: {got:?}"
         );
+    }
+    for t in [2.05, 2.5, 3.0] {
+        let m = extrude(
+            polygon(&[(0.0, 0.0), (4.0, 0.0), (t, t), (0.0, 4.0)]),
+            vec![],
+            &plain(),
+            1.0,
+        );
+        let got = with_cx(|cx| face_net(&m.body, m.faces.end, cx)).map(|_| ());
+        assert!(got.is_ok(), "t = {t}: {got:?}");
     }
     let t = 2.2;
     let m = extrude(
