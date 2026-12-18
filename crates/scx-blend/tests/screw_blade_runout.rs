@@ -283,8 +283,9 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
 /// r 2.443232 (row PF5521's z-slice derivation, docs/12 `screw-blade-inner-helix-round-refused`),
 /// and the fit's ball through B there touches the flank where the round's own ball does,
 /// confirmed on its section. At other points of B the search's steps lose the flank's sheet
-/// (the pin's drop falls back to its global solve and takes the foot nearest its guess; scx's
-/// search takes the nearest, on the blade's tip), so the ball found there is not shown to
+/// (the local drop from the last foot is refused or moved, as the pin's verdict has it, and the
+/// global drop takes the nearest point, on the blade's tip, as the pin's does: its global solve
+/// answers with the nearest point and its seam copies only, row PF5599), so the ball found there is not shown to
 /// touch (its search ends at 2.32 to 2.42, under 2.443232), and no bound below it is known
 /// past the radius read before its drops followed the flank's sheet (t2's review 1218zz69):
 /// it could be the bound, so no size is named, as an estimate or as built, and the station's
