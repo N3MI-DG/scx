@@ -800,7 +800,7 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
             };
             let b = Blend::new(
                 [
-                    Support::new(Arc::new(Surface::Cylinder(cyl.clone())), Side::Front, rail())
+                    Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail())
                         .led_by(lead),
                     Support::new(Arc::new(side.clone()), Side::Front, rail()),
                 ],
@@ -818,8 +818,14 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
                 .unwrap_or_else(|e| panic!("{sense:?} {axis:?} {th}: {e:?}"));
             assert_eq!(proved.feet(), sampled.feet, "{sense:?} {axis:?} {th}");
             let [f1, f2] = sampled.feet;
-            assert!((f1 - want).length() <= 1e-6, "{sense:?} {axis:?} {th}: {f1:?}");
-            assert!(((f2 - c).length() - 0.5).abs() <= 1e-12, "{sense:?} {axis:?} {th}: {f2:?}");
+            assert!(
+                (f1 - want).length() <= 1e-6,
+                "{sense:?} {axis:?} {th}: {f1:?}"
+            );
+            assert!(
+                ((f2 - c).length() - 0.5).abs() <= 1e-12,
+                "{sense:?} {axis:?} {th}: {f2:?}"
+            );
         }
     }
 }

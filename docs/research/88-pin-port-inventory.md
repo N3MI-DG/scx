@@ -138431,3 +138431,41 @@ t2 review 1218zz55 held three points; each is fixed here.
   last bits either. Not fixed in this slice (see the handoff).
 - sampled: none new. retries: none. slow-downs: two first-order jets per led held foot per Newton iterate in place
   of one (not measured; the led arc's section solve dominates). pin-shape: none (no pin held law). splits: none.
+
+## PF5622 slice 2 as built (12-18, area-rim-march-2): one value for the cap-side rail's end; the led leg's sense
+
+On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option (b) approved with conditions).
+- **The led leg's sense** (scx-surface `blend/station.rs`, `led_slope`). Slice 1 sensed the foot's tangent `t_F` by
+  its dot with the seam's `t_X`; past a quarter turn that turns it back (t2: a plane rolled onto a unit cylinder
+  at 1.58 rad, the foot 1.8e-3 off its held length). Now `s`'s own section tangent `n x d` (its normal continuous on
+  `s`, so one sense along the section) is sensed once, at the seam's point on `s` (`point_near` from the foot's
+  `uv`), against the lead's forward tangent there; `t_F` is that field at the foot. An undetermined sense (0 or not
+  finite) is `None`. Test `a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense`: t2's case at 1.0,
+  1.56 and 1.58 rad, the cylinder's normal and its angle's sense each either way, from a seed 0.001 short; both
+  arms equal, the foot within 1e-6 of the circle (eight-node quadrature over 1.6 rad). It fails with slice 1's
+  sensing. The seam test of slice 1 (zero and 1e-14 seeds) is kept.
+- **The cap-side rail's end** (scx-blend `geom.rs` `Ctx::rail_on_cap`, `Ctx::meets_cap`; `geom/plane_side.rs`
+  `boundary_root`). The cap-side piece whose cut starts at its rail's end had that end solved twice (on the rail;
+  where the cut's trace met the net's boundary), apart by up to the rail's fit, and `bound_to_trim` refused the cut
+  6.0e-11 past its trim. Now the end is solved once, on the net: the cap's plane on the net's line `v = v0` (the
+  constant `v` of the rail's `on_blend`), isolated from the rail's end on the knot spans grown toward the root
+  (coefficients `w h(P)` strictly monotone past their rounding, ends of opposite sign past it); its enclosure is
+  halved in from both ends to the last `u` of certified sign, and its outer end (toward the cap) is the rail's end
+  and so the trim's, so the trim holds every `u` the zero may be at (E10 on the folded block: the root 0 exactly; a
+  single halved value landed at 3.2e-17 inside the rounding zone and the trace ending on 0 read as past it); set after `on_net` and before the rail is dropped onto
+  its support, so the dropped pcurve and its certified gap cover the new span. Once final, `meets_cap` checks the
+  pcurves are defined there and the end point lies within tol + fit of the cap's plane, the net's boundary point and
+  the support's point. A piece ending at the next valley (`from` its `b`) is unchanged. `along_u`, `trace_band`
+  and whole-pcurve containment run as before on the new trim; any failure is `Crosses`.
+  E134 under Sample: end 0's rail start 13.833358206831276 -> about 13.833358206771592 (-5.97e-11; the cut's traced
+  start), end 1's rail end 15.813217701206941 -> about 15.813217701131034 (-7.59e-11). Tests: `a_boundary_crossing_is_solved_on_the_net_from_either_side` (both boundary lines, rail end short
+  of and past the crossing, both ends' spans), `a_boundary_crossing_is_isolated_on_its_own_branch` (a boundary
+  crossing the plane twice: each root from its own span; a turning span refused).
+- **E136.** Diagnosed: past the last valley (15.555) the leg runs on a support's continuation past its domain, where
+  each knot's station is proved (row PF4119). Below about 15.0127 the station is `Undecided` (Newton's residual
+  0.058 at every halving), above it proved, so the sampled march halves into that frontier until its feet move less
+  than the tolerance (creeps) and stalls there. The frontier is Newton's, not the geometry's (its own row, with
+  PF5363). The test now asserts `Stalled` on edge 136 strictly between the last valley and the leg's limit (7.828).
+- sampled: none new. retries: none (the root's span growth is a bracket search, not a retry). slow-downs: one
+  `point_near` per led foot per Newton iterate (`led_slope`), one `iso` and a halving per cap-side piece; not measured.
+  pin-shape: none. splits: none.

@@ -6052,8 +6052,9 @@ impl Ctx<'_> {
     /// fit (6.0e-11 in `u` on E134's at 13.83336 under Sample, past the trim's rounding), so
     /// the cut was refused as leaving its trim. The root is solved once, on the net
     /// ([`plane_side::boundary_root`], isolated from the rail's end within the net's `u`
-    /// up to the piece's far station), and is both the rail's end and the trim's; the cut's
-    /// trace and its containment in the trim ([`bound_to_trim`]) stay independent of it.
+    /// up to the piece's far station), and its enclosure's outer end is both the rail's end
+    /// and the trim's, so the trim holds every `u` the zero may be at; the cut's trace and
+    /// its containment in the trim ([`bound_to_trim`]) stay independent of it.
     ///
     /// Called before a fitted rail is dropped onto its support, so its pcurve and certified
     /// bound are made over the span returned; the end is checked once the rail is final
@@ -6079,11 +6080,12 @@ impl Ctx<'_> {
         } else {
             (r.max(), Extent1d::new(r.min(), du.max())?)
         };
-        let u = plane_side::boundary_root(n, v0, (c.frame.origin(), c.normal), u0, span)?;
+        // the root's enclosure's outer end: the trim holds every `u` the plane's zero may be
+        let root = plane_side::boundary_root(n, v0, (c.frame.origin(), c.normal), u0, span)?;
         let over = if c.end == 0 {
-            Extent1d::new(u, r.max())?
+            Extent1d::new(root.min(), r.max())?
         } else {
-            Extent1d::new(r.min(), u)?
+            Extent1d::new(r.min(), root.max())?
         };
         let ParamDomain::Bounded(dc) = rail.curve.domain() else {
             return Some(over);

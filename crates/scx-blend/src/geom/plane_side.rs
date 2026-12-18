@@ -434,8 +434,11 @@ fn exact_u(pcurve: &Curve2, t: f64) -> Option<(f64, f64)> {
 /// knot spans from the one holding `u0`, grown one at a time toward the root, must carry
 /// coefficients strictly monotone past their rounding (so `N` is strictly monotone there, a
 /// convex-hull bound on its derivative) and opposite signs at the bracket's ends past their
-/// rounding, so the bracket holds one root and no other; then it is halved to adjacent
-/// floats, the end nearer the plane taken (the lower on a tie). `None` where `v0` is not in
+/// rounding, so the bracket holds one root and no other. Its enclosure is returned: from
+/// each end, the last `u` whose sign is still certified (halved to adjacent floats), so the
+/// zero, and every `u` where the rounding leaves the sign undecided, lies between (E10 on
+/// the folded block: the root 0 exactly, a value halved to 3.2e-17 inside that zone, a
+/// trace ending on 0 read as past it). `None` where `v0` is not in
 /// the net's domain, a value is not finite, `u0` is outside `over`, or no such bracket lies
 /// within `over`.
 pub(crate) fn boundary_root(
@@ -444,7 +447,7 @@ pub(crate) fn boundary_root(
     (o, n): (Point3, Vec3),
     u0: f64,
     over: Extent1d,
-) -> Option<f64> {
+) -> Option<Extent1d> {
     let line = net.iso(ParamAxis::V, v0).ok()?;
     let p = line.degree();
     let t = line.knots();
@@ -495,9 +498,9 @@ pub(crate) fn boundary_root(
             matches!((t.get(k), t.get(k + 1)), (Some(&a), Some(&b)) if b > a && b > lo && a < hi)
         })
         .collect();
-    let at = spans.iter().position(|&k| {
-        matches!((t.get(k), t.get(k + 1)), (Some(&a), Some(&b)) if a <= u0 && u0 <= b)
-    })?;
+    let at = spans.iter().position(
+        |&k| matches!((t.get(k), t.get(k + 1)), (Some(&a), Some(&b)) if a <= u0 && u0 <= b),
+    )?;
     let (mut a, mut b) = (at, at);
     let root_bracket = loop {
         let (ka, kb) = (*spans.get(a)?, *spans.get(b)?);
@@ -529,24 +532,26 @@ pub(crate) fn boundary_root(
             _ => return None,
         }
     };
-    let (mut ua, mut ub, sa) = root_bracket;
-    loop {
-        let m = 0.5 * (ua + ub);
-        if !(m > ua && m < ub) {
-            break;
+    let (ua, ub, sa) = root_bracket;
+    // the last `u` from `from` toward `to` whose sign is certified `want`: halved to adjacent
+    // floats, `from`'s sign certified `want`
+    let last = |mut from: f64, mut to: f64, want: bool| -> Option<f64> {
+        loop {
+            let m = 0.5 * (from + to);
+            if !(m > from.min(to) && m < from.max(to)) {
+                return Some(from);
+            }
+            if sign(h(m)?) == Some(want) {
+                from = m;
+            } else {
+                to = m;
+            }
         }
-        let (hm, _) = h(m)?;
-        if hm == 0.0 {
-            return Some(m);
-        }
-        if (hm > 0.0) == sa {
-            ua = m;
-        } else {
-            ub = m;
-        }
-    }
-    let (ha, hb) = (h(ua)?.0.abs(), h(ub)?.0.abs());
-    Some(if hb < ha { ub } else { ua })
+    };
+    // the plane's zero lies strictly between the two: every `u` between reads its sign
+    // undecided or is the root itself
+    let (x, y) = (last(ua, ub, sa)?, last(ub, ua, !sa)?);
+    Extent1d::new(x.min(y), x.max(y))
 }
 
 /// Whether `pcurve`'s first coordinate (the net's `u`) over `range` stays within `band`, the
@@ -1129,11 +1134,16 @@ mod tests {
     /// Row PF5622 (t2 1218zzA0): the cap's crossing of a piece's net boundary is solved on
     /// the net from the rail's end on either side of it (the rail's crossing short of or past
     /// the net's), on either boundary line, over either end's span: the strip `x = u` cut by
-    /// the plane `x = 0.3` at `u = 0.3` exactly, to the float.
+    /// the plane `x = 0.3` at `u = 0.3` exactly: its enclosure holds it, a few ulps wide.
     #[test]
     fn a_boundary_crossing_is_solved_on_the_net_from_either_side() {
         let net = sheet(
-            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
             None,
         );
         let plane = (Point3::new(0.3, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
@@ -1145,7 +1155,8 @@ mod tests {
                 (0.3 + 6e-11, Extent1d::new(0.1, 1.0).unwrap()),
             ] {
                 let u = boundary_root(&net, v0, plane, u0, over).unwrap();
-                assert!((u - 0.3).abs() <= 0.3 * EPS, "{v0} {u0}: {u}");
+                assert!(u.min() <= 0.3 && 0.3 <= u.max(), "{v0} {u0}: {u:?}");
+                assert!(u.max() - u.min() <= 4.0 * 0.3 * EPS, "{v0} {u0}: {u:?}");
             }
         }
     }
@@ -1162,9 +1173,9 @@ mod tests {
         let all = Extent1d::new(0.0, 1.0).unwrap();
         // `u` runs 0..2 over the points, the knots 0..1: x = 2u on the first span
         let near = boundary_root(&two, 0.0, plane, 0.16, all).unwrap();
-        assert!((near - 0.15).abs() <= 1e-15, "{near}");
+        assert!((near.mid() - 0.15).abs() <= 1e-15, "{near:?}");
         let far = boundary_root(&two, 0.0, plane, 0.84, all).unwrap();
-        assert!((far - 0.85).abs() <= 1e-15, "{far}");
+        assert!((far.mid() - 0.85).abs() <= 1e-15, "{far:?}");
         let one = sheet(
             vec![
                 [0.0, 0.0, 0.0],
