@@ -1128,6 +1128,11 @@ impl Cell {
         let (cut_u, cut_w) = match (graph_u, graph_w) {
             // a run of pieces is cut at its knots first
             _ if run_u || run_w => (run_u, run_w),
+            // a regular box whose fraction ends or meets are not proved needs its readings
+            // narrowed in both stations: cutting across its graph alone leaves the other
+            // station's width (a box one float wide in `u` and 0.04 in `w` on the d 8.6
+            // toilet net)
+            _ if why == Reason::Fractions => (wider_u, !wider_u),
             (true, false) => (true, false),
             (false, true) => (false, true),
             (true, true) => (wider_u, !wider_u),
@@ -1246,14 +1251,25 @@ impl Cover<'_> {
         if excludes_zero(along) {
             return Some(true);
         }
-        let g = match side {
-            Side::Left => self.rails.enclose(Ivl::from(cell.u.lo), cell.w).g,
-            Side::Right => self.rails.enclose(Ivl::from(cell.u.hi), cell.w).g,
-            Side::Bottom => self.rails.enclose(cell.u, Ivl::from(cell.w.lo)).g,
-            Side::Top => self.rails.enclose(cell.u, Ivl::from(cell.w.hi)).g,
-            Side::Diagonal => self.rails.torsal(cell.u),
+        let on = |u: Ivl, w: Ivl, vertical: bool| {
+            let e = self.rails.enclose(u, w);
+            (e.g, if vertical { e.g_w } else { e.g_u })
         };
-        excludes_zero(g).then_some(false)
+        // the side's own enclosure: `G` zero-free on it, or monotone along it (its partial
+        // over the side alone, not the box: a box wide across the side has a partial along
+        // it that holds 0 however short the side is)
+        let (g, own) = match side {
+            Side::Left => on(Ivl::from(cell.u.lo), cell.w, true),
+            Side::Right => on(Ivl::from(cell.u.hi), cell.w, true),
+            Side::Bottom => on(cell.u, Ivl::from(cell.w.lo), false),
+            Side::Top => on(cell.u, Ivl::from(cell.w.hi), false),
+            Side::Diagonal => (self.rails.torsal(cell.u), Ivl::whole()),
+        };
+        if excludes_zero(g) {
+            Some(false)
+        } else {
+            excludes_zero(own).then_some(true)
+        }
     }
 
     fn classify(&mut self, cell: &Cell) -> Split {
@@ -1296,7 +1312,8 @@ impl Cover<'_> {
         let inside = within(fr.l, unit) && within(fr.m, unit);
         // each end: a pinch, a station end or a crossing, and whether the arc is in range there
         let mut ends = [Pending::Cross(End::Event(0)), Pending::Cross(End::Event(0))];
-        let mut status = [true; 2];
+        // in range (`Some(true)`), out (`Some(false)`) or not decided from its side alone
+        let mut status = [Some(true); 2];
         for ((side, end), st) in sides.into_iter().zip(&mut ends).zip(&mut status) {
             if side == Side::Diagonal {
                 match self.pinch(cell.u) {
@@ -1325,13 +1342,13 @@ impl Cover<'_> {
             };
             let ef = rails.enclose(at.u, at.w).fractions();
             *st = if within(ef.l, unit) && within(ef.m, unit) {
-                true
+                Some(true)
             } else if ef.out {
-                false
+                Some(false)
             } else if inside {
-                true
+                Some(true)
             } else {
-                return Split::Again(Reason::Fractions);
+                None
             };
             let station =
                 (side == Side::Left && c == rails.lo) || (side == Side::Top && c == rails.hi);
@@ -1346,8 +1363,8 @@ impl Cover<'_> {
                 })
             };
         }
-        let meets = if inside {
-            None
+        let (meets, status) = if inside {
+            (None, status.map(|s| s.unwrap_or(true)))
         } else {
             match self.rail_meets(cell, &fr, status) {
                 Ok(e) => e,
@@ -1427,12 +1444,20 @@ impl Cover<'_> {
     /// The rail meets of an arc whose fractions reach a bound in `cell` (module docs):
     /// `Ok(Some)` with every reached bound proved, one crossing in range and one out;
     /// `Ok(None)` where every reached bound is proved absent and both crossings are in range.
+    ///
+    /// An end whose side alone leaves its range undecided (both rail meets of a rail's
+    /// near self-crossing within the rounding of its side) is decided by the meets proved in
+    /// the box: the box's zeros are one arc between its two crossings, and each meet is
+    /// unique and transversal there (Krawczyk), so a fraction crosses its bounds once at
+    /// each of its meets, and from an end in range the other end is in range iff each
+    /// fraction has an even number of meets. Where both ends are decided they must agree
+    /// with that count.
     fn rail_meets(
         &self,
         cell: &Cell,
         fr: &Fractions,
-        status: [bool; 2],
-    ) -> Result<Option<Event>, Reason> {
+        status: [Option<bool>; 2],
+    ) -> Result<(Option<Event>, [bool; 2]), Reason> {
         let rails = self.rails;
         if !(fr.l.is_finite() && fr.m.is_finite()) || cell.w.lo <= cell.u.hi {
             return Err(Reason::Fractions);
@@ -1501,12 +1526,30 @@ impl Cover<'_> {
                 Proof::Unknown => return Err(Reason::Fractions),
             }
         }
+        let odd = |first: bool| {
+            meets
+                .iter()
+                .filter(|m| matches!(m.bound, Bound::First(_)) == first)
+                .count()
+                % 2
+                == 1
+        };
+        let across = !(odd(true) || odd(false));
+        let status = match status {
+            [Some(a), Some(b)] if (a && b == across) || (b && a == across) => [a, b],
+            [Some(true), None] => [true, across],
+            [None, Some(true)] => [across, true],
+            _ => return Err(Reason::Fractions),
+        };
         match (meets.is_empty(), status) {
-            (true, [true, true]) => Ok(None),
-            (false, [true, false] | [false, true]) => Ok(Some(Event::RailMeets {
-                at: cell.at(),
-                meets,
-            })),
+            (true, [true, true]) => Ok((None, status)),
+            (false, [true, false] | [false, true]) => Ok((
+                Some(Event::RailMeets {
+                    at: cell.at(),
+                    meets,
+                }),
+                status,
+            )),
             _ => Err(Reason::Fractions),
         }
     }

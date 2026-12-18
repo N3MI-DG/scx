@@ -452,3 +452,45 @@ fn piece_scans_stay_linear_in_the_charged_work() {
         );
     }
 }
+
+/// `A = (u, 0, 0)`, `B = (-u, 1, u^3 - 3 u)`: `G = g[u, w] = u^2 + u w + w^2 - 3`.
+fn cubic_sheet() -> NurbsSurface<3> {
+    sheet(
+        &[[0.0; 3], [1.0, 0.0, 0.0], [0.0; 3], [0.0; 3]],
+        &[
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, -3.0],
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+        ],
+        -2.5,
+        2.5,
+    )
+}
+
+/// A side is monotone by its own partial along it. Over `u` in `[-2.5, 0.5]`, `w` in
+/// `[1.2, 1.5]` the box's `G_w = u + 2 w` holds 0, but on the side `u = 0.5` it is `0.5 + 2 w`
+/// in `[2.9, 3.5]`, and `G = w^2 + w / 2 - 2.75` crosses 0 once there (from -0.71 to 0.25). Reading the box's partial on every side
+/// left such a side undecided however short it was cut (the d 8 toilet net descended to the
+/// float floor in `w` along one).
+#[test]
+fn a_side_is_monotone_by_its_own_partial() {
+    let s = cubic_sheet();
+    let rails = Rails::of(&s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let cover = Cover {
+        rails: &rails,
+        points: std::collections::HashMap::new(),
+        leaves: Vec::new(),
+        events: Vec::new(),
+        unresolved: Vec::new(),
+    };
+    let cell = super::Cell {
+        u: Ivl::new(-2.5, 0.5),
+        w: Ivl::new(1.2, 1.5),
+        diag: false,
+        why: super::Reason::NotRegular,
+    };
+    let enc = rails.enclose(cell.u, cell.w);
+    assert!(holds(enc.g_w, 0.0), "{:?}", enc.g_w);
+    assert_eq!(cover.side_kind(&cell, super::Side::Right, &enc), Some(true));
+}
