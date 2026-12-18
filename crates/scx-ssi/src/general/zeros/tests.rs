@@ -79,6 +79,29 @@ fn a_pair_is_two_casteljaus() {
     }
 }
 
+/// The same buffers serve successive columns of different degrees. Cross
+/// the boundary of the last three levels in both directions, including zeros
+/// of both signs. The two rows need not reach those levels together.
+#[test]
+fn the_last_levels_read_only_the_live_coefficients() {
+    let (mut w, mut wd) = (Vec::new(), Vec::new());
+    for (n, m) in [(17, 16), (4, 3), (5, 4), (2, 1), (6, 5), (1, 0), (3, 5)] {
+        let c = coefficients(n, 113);
+        let mut d = coefficients(m, 89);
+        if let Some(first) = d.first_mut() {
+            *first = -0.0;
+        }
+        if let Some(second) = d.get_mut(1) {
+            *second = 0.0;
+        }
+        for t in PLACES {
+            let (f, g) = eval1_pair(&c, &d, t, &mut w, &mut wd);
+            assert_eq!(f.to_bits(), plain(&c, t).to_bits());
+            assert_eq!(g.to_bits(), plain(&d, t).to_bits());
+        }
+    }
+}
+
 /// A rational biquadratic sheet over `[0, 1]^2`: arched, twisted and unevenly weighted.
 fn sheet() -> NurbsSurface<3> {
     let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();

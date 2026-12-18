@@ -686,15 +686,32 @@ fn casteljau_level(w: &mut [f64], m: usize, r: f64, t: f64) {
 }
 
 /// [`eval1`] of `c` and of `d` at `t` together, with `w` and `wd` as their working rows:
-/// each sees [`eval1`]'s operations in its order (the same bits), level by level side by
-/// side so that the two chains overlap (research 74 §53e).
+/// each sees [`eval1`]'s operations in its order (the same bits). Reduce longer rows
+/// side by side (research 74 §53e), then finish each from its live prefix.
 fn eval1_pair(c: &[f64], d: &[f64], t: f64, w: &mut Vec<f64>, wd: &mut Vec<f64>) -> (f64, f64) {
+    let r = 1.0 - t;
+    // Finish the last three levels from the live coefficients. This is
+    // the whole evaluation for columns up to degree three.
+    let mix = |x: f64, y: f64| r * x + t * y;
+    let finish = |row: &[f64]| match *row {
+        [] => 0.0,
+        [a] => a,
+        [a, b] => mix(a, b),
+        [a, b, c] => mix(mix(a, b), mix(b, c)),
+        [a, b, c, e, ..] => {
+            let (ab, bc, ce) = (mix(a, b), mix(b, c), mix(c, e));
+            mix(mix(ab, bc), mix(bc, ce))
+        }
+    };
+    let n = c.len().max(d.len());
+    if n <= 4 {
+        return (finish(c), finish(d));
+    }
     w.clear();
     w.extend_from_slice(c);
     wd.clear();
     wd.extend_from_slice(d);
-    let r = 1.0 - t;
-    for m in (1..w.len().max(wd.len())).rev() {
+    for m in (4..n).rev() {
         if m < w.len() {
             casteljau_level(w, m, r, t);
         }
@@ -702,10 +719,7 @@ fn eval1_pair(c: &[f64], d: &[f64], t: f64, w: &mut Vec<f64>, wd: &mut Vec<f64>)
             casteljau_level(wd, m, r, t);
         }
     }
-    (
-        w.first().copied().unwrap_or(0.0),
-        wd.first().copied().unwrap_or(0.0),
-    )
+    (finish(w), finish(wd))
 }
 
 /// The two halves of the 1D polynomial `c` split at `t`, each on `[0, 1]`.
@@ -968,23 +982,33 @@ pub(super) fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
 fn at_first_in(b: &Bernstein2, s: f64, out: &mut Vec<f64>, w: &mut Vec<f64>) {
     let (du, dv) = b.degrees();
     let row = dv + 1;
-    w.clear();
-    w.extend_from_slice(b.coefficients());
     let r = 1.0 - s;
-    // Level by level, the first `m` rows become `r * row[k] + s * row[k + 1]`.
-    for m in (1..=du).rev() {
-        let mut level = w.chunks_exact_mut(row).take(m + 1);
-        if let Some(mut a) = level.next() {
-            for b in level {
-                for (x, y) in a.iter_mut().zip(b.iter()) {
-                    *x = r * *x + s * *y;
-                }
-                a = b;
-            }
-        }
+    // Pair each coefficient with the one a row below. The zip drops one row per level.
+    let level = |src: &[f64], dst: &mut Vec<f64>| {
+        dst.clear();
+        dst.extend(
+            src.iter()
+                .zip(src.iter().skip(row))
+                .map(|(&x, &y)| r * x + s * y),
+        );
+    };
+    if du == 0 {
+        out.clear();
+        out.extend_from_slice(b.coefficients());
+        return;
     }
-    out.clear();
-    out.extend(w.iter().take(row).copied());
+    // Read the first level straight from the net. Alternate buffers so the last
+    // level always lands in `out`.
+    let (mut prev, mut next) = if du.is_multiple_of(2) {
+        (w, out)
+    } else {
+        (out, w)
+    };
+    level(b.coefficients(), prev);
+    for _ in 1..du {
+        level(prev, next);
+        (prev, next) = (next, prev);
+    }
 }
 
 /// The buffers an arc's column roots reuse from vertex to vertex.
