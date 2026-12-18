@@ -1217,3 +1217,37 @@ fn a_wall_moved_rigidly_beside_its_round_follows_the_pins_local_operation() {
     let torn = refused(mv(&m.body, &[north], Motion::Offset(mm(1.0))));
     assert_eq!(torn, MoveRefusal::TouchesBlend { faces: vec![round] });
 }
+
+/// The two long sides border every tooth. Neither side closes when the tops
+/// come down. The risers close together and all the tops join the same plane.
+#[test]
+fn the_teeth_of_a_comb_land_together() {
+    let n = 12;
+    let width = 4.0 * f64::from(n);
+    let p = Point2::new;
+    let mut pts = vec![p(0.0, 0.0), p(width, 0.0), p(width, 5.0)];
+    for j in (0..n).rev() {
+        let x = 4.0 * f64::from(j) + 1.0;
+        pts.extend([p(x + 2.0, 5.0), p(x + 2.0, 6.0), p(x, 6.0), p(x, 5.0)]);
+    }
+    pts.push(p(0.0, 5.0));
+    let outer = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    let b = with_cx(|cx| scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(2.0)), cx))
+        .unwrap()
+        .body;
+    let tops: Vec<_> = b
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().y > 5.5)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(tops.len(), 12);
+    let short = moved(&b, &tops, Motion::Offset(mm(-0.75)), 10.25 * width);
+    assert_eq!(short.body.faces().len(), b.faces().len());
+    let flush = moved(&b, &tops, Motion::Offset(mm(-1.0)), 10.0 * width);
+    assert_eq!(flush.body.faces().len(), 6);
+}
