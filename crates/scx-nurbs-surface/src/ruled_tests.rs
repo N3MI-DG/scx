@@ -407,3 +407,48 @@ fn a_run_reads_the_hull_of_its_pieces() {
         assert_eq!(bits(rails.jet(t)), bits(each), "[{lo}, {hi}]");
     }
 }
+
+/// t2 1218zz46's net of one-float spans: degree 1, `u` knots `1 + i EPSILON`, row `i`
+/// `(i, 0, i)` and `(i - g, 1, -i - g)` with `g = 3 i - 2 (i mod 2)`.
+fn float_spans(n: u32) -> NurbsSurface<3> {
+    let k = |i: u32| 1.0 + f64::from(i) * f64::EPSILON;
+    let mut knots = vec![k(0)];
+    knots.extend((0..=n).map(k));
+    knots.push(k(n));
+    let u = KnotVector::new(1, knots).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = (0..=n)
+        .flat_map(|i| {
+            let x = f64::from(i);
+            let g = 3.0 * x - 2.0 * f64::from(i % 2);
+            [[x, 0.0, x], [x - g, 1.0, -x - g]]
+        })
+        .collect();
+    NurbsSurface::new(u, v, Net::new(n as usize + 1, 2, points).unwrap(), None).unwrap()
+}
+
+/// The pieces `holder` and `torsal` examine stay within a few a charged unit on a long
+/// net (t2 1218zz46: scanning a run's pieces, or every piece for a diagonal point, was
+/// 213,009 and 133,120 visits for 6,145 units at n = 512): the owners come from a binary
+/// search, and a box over a run has no holder without a scan.
+#[test]
+fn piece_scans_stay_linear_in_the_charged_work() {
+    use std::sync::atomic::Ordering;
+    for n in [128, 512] {
+        let s = float_spans(n);
+        let mut budget = Budget::new(12 * u64::from(n));
+        let rails = Rails::of(&s, &mut budget, &Stop::new()).unwrap();
+        let r = super::trace(&rails, &mut budget, &Stop::new());
+        let visits = rails.visits.load(Ordering::Relaxed);
+        assert!(
+            matches!(r, Err(RuledError::Exhausted(_))),
+            "{n}: {:?}",
+            r.ok()
+        );
+        assert!(
+            visits <= 2 * budget.used(),
+            "{n}: {visits} visits for {} units",
+            budget.used()
+        );
+    }
+}

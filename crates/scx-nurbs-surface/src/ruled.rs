@@ -347,8 +347,13 @@ pub fn double_curve(
     // a set stop is seen before any setup (t2 1218zz40)
     stop.check()?;
     let rails = Rails::of(surface, budget, stop)?;
+    trace(&rails, budget, stop)
+}
+
+/// [`double_curve`] on its rails.
+fn trace(rails: &Rails, budget: &mut Budget, stop: &Stop) -> Result<DoubleCurve, RuledError> {
     let mut cover = Cover {
-        rails: &rails,
+        rails,
         points: HashMap::new(),
         leaves: Vec::new(),
         events: Vec::new(),
@@ -375,7 +380,7 @@ pub fn double_curve(
                 let enc = rails.enclose(cell.u, cell.w);
                 // the cut whose new corners all have a sign: a corner within the rounding
                 // of `G` of the arc would stay undecided in every box that shares it
-                let mut kids = cell.children(why, &enc, &rails, 0.5);
+                let mut kids = cell.children(why, &enc, rails, 0.5);
                 for f in CUTS {
                     let signed = |k: &Vec<Cell>, cover: &mut Cover| {
                         k.iter().all(|c| {
@@ -387,7 +392,7 @@ pub fn double_curve(
                     };
                     match &kids {
                         Some(k) if !signed(k, &mut cover) => {
-                            if let Some(next) = cell.children(why, &enc, &rails, f)
+                            if let Some(next) = cell.children(why, &enc, rails, f)
                                 && signed(&next, &mut cover)
                             {
                                 kids = Some(next);
@@ -412,7 +417,7 @@ pub fn double_curve(
     }
     let mut curve = cover.stitch();
     rails.check()?;
-    triples(&rails, &mut curve, budget, stop)?;
+    triples(rails, &mut curve, budget, stop)?;
     rails.check()?;
     Ok(curve)
 }
@@ -445,6 +450,9 @@ struct Rails {
     /// The first box where two enclosures of one quantity were disjoint: the certificate
     /// failed there ([`RuledError::Inconsistent`]).
     clash: OnceLock<PairBox>,
+    /// The pieces `holder` and `torsal` examined, for the work-count regression.
+    #[cfg(test)]
+    visits: std::sync::atomic::AtomicU64,
 }
 
 /// `A` and `D = B - A` with their first two derivatives at a station, and `B`.
@@ -548,8 +556,10 @@ struct Enc {
 impl Rails {
     /// The rails and their piece tables. Each piece charges the budget for its two rails'
     /// readings before they are made (`ceil((p + 1)^2 / 16)` units a rail at degree `p`,
-    /// scx-num `budget.rs`'s piece enclosure, PF2125) and polls `stop`, so setup on a long
-    /// net stops within one piece; whether the rails are polynomial is decided once a rail.
+    /// scx-num `budget.rs`'s piece enclosure, PF2125) and polls `stop`, so filling the
+    /// tables stops within one piece; whether the rails are polynomial is decided once a
+    /// rail. The rail extraction, the weight scan and the tree's bottom-up build are linear
+    /// passes outside that loop, not polled.
     fn of(surface: &NurbsSurface<3>, budget: &mut Budget, stop: &Stop) -> Result<Self, RuledError> {
         let kv = surface.knot_vector(ParamAxis::V);
         let knots = kv.breakpoints().count();
@@ -593,6 +603,8 @@ impl Rails {
             lo,
             hi,
             clash: OnceLock::new(),
+            #[cfg(test)]
+            visits: std::sync::atomic::AtomicU64::new(0),
         };
         let unit = (p as u64 + 1).pow(2).div_ceil(16);
         let poly = polynomial(&rails.a) && polynomial(&rails.b);
@@ -706,12 +718,27 @@ impl Rails {
         self.pieces.get(i..j.max(i)).unwrap_or(&[])
     }
 
+    #[cfg(test)]
+    fn visit(&self) {
+        self.visits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    const fn visit(&self) {}
+
     /// The one piece holding all of `t`, if any.
+    /// A box of positive width owning several pieces has none: `None` at once, with no
+    /// scan of the run (t2 1218zz46); a point at a knot keeps the first piece holding it.
     fn holder(&self, t: Ivl) -> Option<Piece> {
-        self.owners(t)
-            .iter()
-            .copied()
-            .find(|p| p.lo <= t.lo && t.hi <= p.hi)
+        match self.owners(t) {
+            [_, _, ..] if t.lo < t.hi => None,
+            ps => ps.iter().copied().find(|p| {
+                self.visit();
+                p.lo <= t.lo && t.hi <= p.hi
+            }),
+        }
     }
 
     /// `t` halved: at the middle knot where it owns several pieces, else at its midpoint;
@@ -968,7 +995,16 @@ impl Rails {
     /// The torsal function `det[A', D, D']` over `x` on each piece that holds it, joined.
     fn torsal(&self, x: Ivl) -> Ivl {
         let mut out: Option<Ivl> = None;
-        for p in self.pieces.iter().filter(|p| p.lo <= x.lo && x.hi <= p.hi) {
+        // the owners only (a binary search, t2 1218zz46): a point at a knot reads both
+        // one-sided pieces, a box over a run none (the joined jet below)
+        let ps = match self.owners(x) {
+            [_, _, ..] if x.lo < x.hi => &[][..],
+            ps => ps,
+        };
+        for p in ps.iter().filter(|p| {
+            self.visit();
+            p.lo <= x.lo && x.hi <= p.hi
+        }) {
             let j = self.jet_on(Some(*p), x);
             let t = det(j.a[1], j.d[0], j.d[1]);
             out = Some(out.map_or(t, |o| o.hull(t)));
