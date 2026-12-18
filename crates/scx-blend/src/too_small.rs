@@ -38,8 +38,16 @@ const SUPPORTED_ZONES: f64 = 8.0;
 /// sliver.
 #[must_use]
 pub(crate) fn setback_below_resolution(setbacks: [f64; 2], zone: f64) -> Option<f64> {
-    let least = SUPPORTED_ZONES * zone * (1.0 - EFF_ZERO_SQRT);
-    setbacks.into_iter().find(|&s| s.is_nan() || s < least)
+    setbacks.into_iter().find(|&s| !radius_supported(s, zone))
+}
+
+/// Whether `size` (mm) is at least the smallest a round builds on a body of resolution `zone`
+/// (mm): [`SUPPORTED_ZONES`] zones, lowered by [`EFF_ZERO_SQRT`] of it; NaN is not (the pin's
+/// `is_radius_supported`). An inward shell reads its inside rounds against it (the pin's
+/// `sharpen_inside_rounds`, #33441).
+#[must_use]
+pub fn radius_supported(size: f64, zone: f64) -> bool {
+    size >= SUPPORTED_ZONES * zone * (1.0 - EFF_ZERO_SQRT)
 }
 
 /// Faces that turn by no more than this (radians) are tangent: the pin's

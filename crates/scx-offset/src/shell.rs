@@ -597,7 +597,13 @@ pub(crate) fn hollow(
     if t < 0.0 && join == Join::Extend {
         // A plane strip whose inset closes between its rails goes too (the pin's
         // `eliminated_strip`, PF1869: the `strip` module).
-        let dropped = dropped(body, &asks, cx)?;
+        let mut dropped = dropped(body, &asks, cx)?;
+        // A convex round a hair over the wall, its inside round below the smallest round,
+        // goes from the cavity's source too: its walls meet sharp there (the pin's
+        // `sharpen_inside_rounds`, #33441, `crate::sharpen`).
+        dropped
+            .faces
+            .extend(crate::sharpen::hair_rounds(body, &opened, -t, cx)?);
         if !dropped.is_empty() {
             return hollow_dropped(body, &opened, pair.region, &dropped, thickness, cx);
         }

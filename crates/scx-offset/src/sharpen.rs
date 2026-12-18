@@ -1,0 +1,252 @@
+// Written for solidcorex. Apache-2.0.
+//! An inside round below the smallest round, met sharp in an inward shell's cavity (the pin's
+//! `sharpen_inside_rounds`, `offset/offset_faces.rs`, #33441, issue #30027).
+//!
+//! In an inward shell with an opening, a convex round of radius `r` between two walls the
+//! shell moves in by `t` leaves an inside round of radius `r - t`. Where that is above zero but
+//! below the smallest round the blend builds ([`scx_blend::radius_supported`], eight zones:
+//! the pin's `is_radius_supported`), the round is taken off the cavity's source and the walls
+//! meet at its sharp edge: the cavity's round is not made, as a blend of that radius is not.
+//! The outside keeps its round of `r`. A round of `r <= t` is the collapsed-face drop's
+//! (`crate::drop`), and one of `r - t` of eight zones or more keeps its inside round.
+//!
+//! **Which rounds** ([`hair_round`], the pin's `small_inside_round`): a face that is a
+//! constant circular round with a straight or circular spine (a cylinder or a torus), read as
+//! a fillet ([`scx_local::blend::identify`], tangent to its supports along its rails), convex
+//! (the material on the spine's side), with one rail on each side to two distinct support
+//! faces neither of which is open. A straight spine needs plane supports; a circular one may
+//! also have a cylinder or cone (a revolved line), so that both supports are straight in the
+//! section. The section's turn `a` must satisfy `2 r cos(a) >= -zone`: each wall's continuation
+//! to the sharp edge is `(r - t) tan(a / 2)`, so this bounds it by the inside radius plus the
+//! zone (`tan(a / 2) <= 1 + zone / (2 r - zone)`; the pin's `inside_round_turn_fits`). The pin
+//! reads the cosine from the surface's chart in intervals (a cylinder's angular domain, the
+//! exact circle class's Bezier weights); here it is the dot product of the round's unit radial
+//! directions at its two rails in its section (the cylinder's about its axis, the torus's
+//! about its tube), which is the same cosine.
+//!
+//! **Which sets** ([`hair_rounds`], the pin's gate before `delete_fillet_faces`): every face
+//! across a round's edge that is not another such round must be one whose continuation is
+//! exact (a plane, a cylinder or cone, a sphere: the pin's `grows_exactly`); a round joined to
+//! others must have four edges and at most two joins (a section of a chain, the pin's chain
+//! edit). Any round failing this leaves every round in place, as in the pin. The set taken off
+//! is deleted from the cavity's source with the collapsed faces (`crate::drop`'s
+//! `hollow_dropped`): the cavity is the offset of the body without them.
+
+use std::collections::BTreeSet;
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeShape, FaceId, FaceSide};
+use scx_local::blend::{Recognised, RoundKind, identify};
+use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::error::OffsetError;
+
+/// The rounds of `body` an inward shell of wall `wall` (mm, above zero) open at `opened`
+/// takes off its cavity's source (module docs): empty where there are none, where nothing is
+/// open, or where any of them cannot be taken off exactly.
+///
+/// # Errors
+///
+/// [`OffsetError::Local`] from the fillet reading (a stop, a tangency proof refusing an edge of
+/// a valid body).
+pub(crate) fn hair_rounds(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    wall: f64,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut rounds = BTreeSet::new();
+    if opened.is_empty() {
+        return Ok(rounds);
+    }
+    for face in body.faces() {
+        let f = face.id();
+        if !opened.contains(&f) && hair_round(body, f, opened, wall, cx)? {
+            rounds.insert(f);
+        }
+    }
+    // Only the faces round the whole set grow. A section at the end of another goes with it.
+    for &f in &rounds {
+        let Some(face) = body.face(f) else {
+            return Ok(BTreeSet::new());
+        };
+        let (mut edges, mut joins) = (0_usize, 0_usize);
+        for u in face.uses() {
+            edges += 1;
+            let Some(edge) = body.edge(u.record().edge) else {
+                return Ok(BTreeSet::new());
+            };
+            let Some(other) = edge.fins().map(|x| x.face).find(|&g| g != f) else {
+                continue; // the round's own seam
+            };
+            if rounds.contains(&other) {
+                joins += 1;
+                continue;
+            }
+            let Some(across) = body.face(other) else {
+                return Ok(BTreeSet::new());
+            };
+            if !grows_exactly(across.surface()) {
+                return Ok(BTreeSet::new());
+            }
+        }
+        // The chain edit joins opposite ends of four-sided sections; a lone ring has no joins.
+        if joins > 0 && (edges != 4 || joins > 2) {
+            return Ok(BTreeSet::new());
+        }
+    }
+    Ok(rounds)
+}
+
+/// Whether a face's continuation past its edges is exact: a plane, a cylinder or cone, a
+/// sphere (the pin's `grows_exactly`).
+fn grows_exactly(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+    )
+}
+
+/// Whether face `f` of `body` is a round whose inside round, the shell's wall `wall` in, is
+/// above zero and below the smallest round (module docs; the pin's `small_inside_round`).
+fn hair_round(
+    body: &Brep,
+    f: FaceId,
+    opened: &BTreeSet<FaceId>,
+    wall: f64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let surface = face.surface();
+    let (radius, sense, straight) = match surface {
+        Surface::Cylinder(c) => (c.radius().mm(), c.sense(), true),
+        Surface::Torus(t) => (t.minor().mm(), t.sense(), false),
+        _ => return Ok(false),
+    };
+    let zone = body.resolution().zone().mm();
+    // The inside radius, enclosed: `r - t` is exact where they are within a factor two, but
+    // the interval says so for any pair.
+    let residual = Ivl::new(radius, radius).sub_ulp(Ivl::new(wall, wall));
+    let resolved = zone.is_finite()
+        && zone > 0.0
+        && wall >= 2.0 * zone
+        && residual.is_positive()
+        && residual.is_finite();
+    if !resolved || scx_blend::radius_supported(residual.hi, zone) {
+        return Ok(false);
+    }
+    // Convex: the face's outward normal points away from the spine, the surface's natural
+    // normal (outward for `Forward`) turned where the material is on the face's front.
+    let front_solid = face.shell(FaceSide::Front).region().is_solid();
+    let back_solid = face.shell(FaceSide::Back).region().is_solid();
+    if front_solid == back_solid || (sense == Sense::Forward) == front_solid {
+        return Ok(false);
+    }
+    let chain = match identify(body, f, cx).map_err(OffsetError::Local)? {
+        Recognised::Found(chain) => chain,
+        Recognised::NotRecognised { .. } => return Ok(false),
+    };
+    let Some(i) = chain.faces().iter().position(|&g| g == f) else {
+        return Ok(false);
+    };
+    let kind = if straight {
+        RoundKind::Cylinder
+    } else {
+        RoundKind::Torus
+    };
+    if chain.kinds().get(i) != Some(&kind)
+        || chain
+            .circles()
+            .get(i)
+            .copied()
+            .flatten()
+            .is_none_or(|c| (c - radius).abs() > zone)
+    {
+        return Ok(false);
+    }
+    let Some(supports) = chain.supports().get(i) else {
+        return Ok(false);
+    };
+    let [a, z] = supports.iter().copied().collect::<Vec<_>>()[..] else {
+        return Ok(false);
+    };
+    if opened.contains(&a) || opened.contains(&z) {
+        return Ok(false);
+    }
+    // One rail on each side: the face's edges to its supports.
+    let mut rails: Vec<(FaceId, Point3)> = Vec::new();
+    for u in face.uses() {
+        let Some(edge) = body.edge(u.record().edge) else {
+            return Ok(false);
+        };
+        let Some(g) = edge.fins().map(|x| x.face).find(|&g| g != f) else {
+            continue;
+        };
+        if g != a && g != z {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(false);
+        };
+        rails.push((g, curve.point(interval.mid())));
+    }
+    let [(ga, pa), (gz, pz)] = rails[..] else {
+        return Ok(false);
+    };
+    if ga == gz {
+        return Ok(false);
+    }
+    // Both supports straight in the section: planes on a straight spine; planes, cylinders
+    // or cones on a circular one (a revolved line).
+    for g in [a, z] {
+        let Some(support) = body.face(g) else {
+            return Ok(false);
+        };
+        match support.surface() {
+            Surface::Plane(_) => {}
+            Surface::Cylinder(_) | Surface::Cone(_) if !straight => {}
+            _ => return Ok(false),
+        }
+    }
+    let Some(cosine) = section_cosine(surface, pa, pz) else {
+        return Ok(false);
+    };
+    Ok(2.0 * radius * cosine >= -zone)
+}
+
+/// The cosine of the turn of the section between `p` and `q` on a cylinder (about its axis)
+/// or a torus (about its tube): the dot product of the unit radial directions there.
+fn section_cosine(surface: &Surface, p: Point3, q: Point3) -> Option<f64> {
+    let radial = |x: Point3| -> Option<Vec3> {
+        match surface {
+            Surface::Cylinder(c) => {
+                let fr = c.frame();
+                let d = x - fr.origin();
+                let along = fr.z().as_vec();
+                (d - along * d.dot(along))
+                    .normalized()
+                    .map(scx_num::math::UnitVec3::as_vec)
+            }
+            Surface::Torus(t) => {
+                let fr = t.frame();
+                let d = x - fr.origin();
+                let along = fr.z().as_vec();
+                let up = d.dot(along);
+                let out = (d - along * up).normalized()?.as_vec();
+                // The tube's angle, as a direction in the meridian: out from the core
+                // circle, then along the axis.
+                let tube = Vec3::new((d - out * t.major().mm()).dot(out), up, 0.0);
+                tube.normalized().map(scx_num::math::UnitVec3::as_vec)
+            }
+            _ => None,
+        }
+    };
+    let (u, v) = (radial(p)?, radial(q)?);
+    let c = u.dot(v);
+    c.is_finite().then_some(c)
+}
