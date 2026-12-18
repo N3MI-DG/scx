@@ -623,9 +623,12 @@ fn planar(
         let Some(it) = items.get(m.item) else {
             return Ok(None);
         };
-        let mut face = super::build(
+        // a member split at a valley's change-over (row PF5338) is refused: its net is the
+        // group's one plane, which no valley crosses
+        let built = super::build(
             body, &it.run, ready, tol, fit, it.net, it.proofs, res, budget, stop,
         )?;
+        let mut face = super::one_face(&it.run, built)?;
         face.plane_group = Some(key);
         if it.owes {
             owe_leaves(&mut face, it.leaves, false, false);

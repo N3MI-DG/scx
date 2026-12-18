@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, BlendFace, FaceEnd, Size, blend, faces_under, plan_under};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
@@ -24,7 +24,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{NetFit, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// The block's length along `x`, its depth along `y` and its height at the front-left.
@@ -184,6 +184,15 @@ fn one(b: &Brep, x: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError>
 /// secant on the two balls' separation (to `1e-12` in the ball's units), also where its knot
 /// had passed it (s4b: the last span is cut back to it), so `t` is the closed form's to
 /// rounding (both edges are 20 long, their parameters running from 0 to 1).
+///
+/// s4c: a run is split at a valley inside both its rails' spans, so where the station is
+/// inside the cap at the fold's vertex it is refused as before: on the left edge rail 0
+/// starts at t 0.00123, past the station (0.00096). On the right edge the station (0.99904)
+/// is inside both rails (rail 0 ends at 0.99945), the run is split there, and the short far
+/// piece's end at the fold's vertex is refused first: its cut by the end face there (the
+/// folded NURBS top) has no closed form (row `BL7n`, the same cut the whole run's net met
+/// past its refused valley before s4c). Its station is the closed form's on the one-edge
+/// block (the split test below).
 #[test]
 fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let theta = 0.36_f64.to_radians();
@@ -193,13 +202,17 @@ fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
     let far =
         (L - (XK + fmath::cos(theta) * (R * fmath::sin(theta) - a * fmath::cos(theta)))) / 20.0;
     let within = 1e-9;
-    for (x, want) in [(10.0, near), (30.0, far)] {
-        let t = refused_at(&one(&b, x, Proofs::Sample).map(|_| ()).unwrap_err());
-        assert!(
-            (t - want).abs() <= within,
-            "{x}: {t} for {want} within {within}"
-        );
-    }
+    let t = refused_at(&one(&b, 10.0, Proofs::Sample).map(|_| ()).unwrap_err());
+    assert!(
+        (t - near).abs() <= within,
+        "left: {t} for {near} within {within}"
+    );
+    let e = one(&b, 30.0, Proofs::Sample).map(|_| ()).unwrap_err();
+    let d = format!("{e:?}");
+    assert!(
+        d.contains("RibNeedsGeneral { edge"),
+        "{e} {d} (station {far})"
+    );
 }
 
 /// The `t` of a refusal's one-point `KnotLine { t: [t, t] }`, refused where the net is built
@@ -243,4 +256,79 @@ fn the_folded_top_s_front_as_one_edge_is_refused_over_its_lune_at_the_change_ove
     let x = curve.point(t).x;
     let want = XK - R * fmath::tan(0.5 * theta);
     assert!((x - want).abs() <= 1e-9, "{t}: x {x} for {want}");
+}
+
+/// Row PF5338 s4c: the one-edge block's round, planned and built alone under
+/// `Proofs::Sample` (the trace at the document's tolerance, the pin's sampled nets), is split at the valley's change-over into two
+/// faces, one per piece of the top, each on its own net and each ending there on its section:
+/// from the ball's foot `w` on the front wall to its foot on that piece. With `a = r tan(theta
+/// / 2)` the ball is centred at `(XK - a, r, H - r)`, so `w = (XK - a, 0, H - r)`, the left
+/// piece's foot `pa = (XK - a, r, H)` and the fallen piece's `pb = pa + r (sin theta, 0, cos
+/// theta - 1)`, `2 r sin(theta / 2)` from `pa`. The lune between the two sections is not
+/// built yet (s4d), so the blend is refused over it (the test above); each section's ends and
+/// each face's rails' ends there are the closed form's within the resolution (the trace's
+/// tolerance, twice).
+#[test]
+fn the_folded_top_s_round_is_split_at_the_change_over_one_face_per_piece() {
+    let theta = 0.36_f64.to_radians();
+    let b = folded(0.36, true);
+    let ask = BlendAsk {
+        edges: vec![edge_near(&b, Point3::new(10.0, 0.0, H))],
+        size: Size::Radius(Length::from_mm(R)),
+        section: Section::Circle,
+    };
+    let tol = Length::from_mm(5e-6);
+    let within = 2.0 * tol.mm();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let sample = Proofs::Sample;
+    let got = faces_under(&b, &p, 0, tol, NetFit::Exact, sample, &mut budget, &stop).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    let a = R * fmath::tan(0.5 * theta);
+    let w = Point3::new(XK - a, 0.0, H - R);
+    let pa = Point3::new(XK - a, R, H);
+    let pb = pa + Vec3::new(R * fmath::sin(theta), 0.0, R * (fmath::cos(theta) - 1.0));
+    let j = 2.0 * R * fmath::sin(0.5 * theta);
+    assert!(
+        (pa.distance(pb) - j).abs() <= 1e-12,
+        "{} {j}",
+        pa.distance(pb)
+    );
+    let near = |x: Point3, y: Point3| x.distance(y) <= within;
+    // each face's one valley end: its station, the lune, and the section's two ends
+    let valley = |f: &BlendFace| -> (usize, f64, [Point3; 3], [Point3; 2]) {
+        let mut ends = f.ends().iter().enumerate().filter_map(|(k, e)| match e {
+            FaceEnd::Valley { lune, t, rib } => {
+                let o = rib.over();
+                let ab = [rib.curve().point(o.min()), rib.curve().point(o.max())];
+                Some((k, *t, [lune.other, lune.feet[0], lune.feet[1]], ab))
+            }
+            _ => None,
+        });
+        let one = ends.next().unwrap_or_else(|| panic!("no valley end {f:?}"));
+        assert!(ends.next().is_none(), "two valley ends {f:?}");
+        one
+    };
+    let [(k0, t0, l0, s0), (k1, t1, l1, s1)] = [&got[0], &got[1]].map(valley);
+    // the first piece ends there and the second starts there, at one station, one lune
+    assert_eq!((k0, k1), (1, 0));
+    assert_eq!(t0.to_bits(), t1.to_bits());
+    assert_eq!(l0, l1);
+    let [other, fa, fb] = l0;
+    assert!(near(other, w), "{other:?} {w:?}");
+    let feet = if near(fa, pa) { [fa, fb] } else { [fb, fa] };
+    assert!(
+        near(feet[0], pa) && near(feet[1], pb),
+        "{l0:?} {pa:?} {pb:?}"
+    );
+    // each section runs from w to its own piece's foot, and each rail ends on it
+    for (f, s, k, foot) in [(&got[0], s0, k0, fa), (&got[1], s1, k1, fb)] {
+        let ok = (near(s[0], w) && near(s[1], foot)) || (near(s[1], w) && near(s[0], foot));
+        assert!(ok, "{s:?} {w:?} {foot:?}");
+        for r in f.rails() {
+            let o = r.over();
+            let end = r.curve().point(if k == 0 { o.min() } else { o.max() });
+            assert!(near(end, w) || near(end, foot), "{end:?} {s:?}");
+        }
+    }
 }

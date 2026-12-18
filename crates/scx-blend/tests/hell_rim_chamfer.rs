@@ -191,7 +191,10 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// (`trace::joins_within`, `ValleyLune`), carried on the run until its lune is built (row
 /// PF5338), and the net over it is refused, the pin's Defect at a valley, where it is built:
 /// after the chain's assembly and cap cuts. The first net so refused is the round of 134's,
-/// its two valleys at t 13.95889 and 14.08752 both kept by the caps.
+/// its two valleys at t 13.95889 and 14.08752 both kept by the caps. s4c splits a run at a
+/// valley inside both its rails' spans (14.08752), one face per piece; the one at 13.95889
+/// is inside the end's cap (rail 1 starts at 13.99280), so that piece's net is refused over
+/// it alone.
 #[test]
 fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
@@ -201,7 +204,7 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
             let d = format!("{e:?}");
             assert!(
                 d.contains("Valley { edge: EdgeId(134), cause: KnotLine { t: [13.95888")
-                    && d.contains(", 14.08751"),
+                    && d.contains(", 13.95888"),
                 "{e} {d}"
             );
         }

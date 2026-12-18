@@ -2426,7 +2426,7 @@ pub fn plan(
 /// # Errors
 ///
 /// As [`plan`].
-pub(crate) fn plan_under(
+pub fn plan_under(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,

@@ -270,9 +270,11 @@ pub(crate) struct Valley {
 }
 
 impl Run {
-    /// Row PF5338: the valleys' change-overs its march passed, up the spine. Each lune is
-    /// not built yet: the net over a run holding one is refused where it is built
-    /// ([`crate::geom`]'s `closing_net`), after chain assembly and cap cuts.
+    /// Row PF5338: the valleys' change-overs its march passed, up the spine. The face is
+    /// split at each inside both its rails' spans, one per piece (`geom::build_face`, s4c),
+    /// whose lunes are not built yet (insert refuses them, `refuse_lunes`); a net over one
+    /// (inside an end's cap) is refused where it is built (`geom`'s `closing_net`), after
+    /// chain assembly and cap cuts.
     #[must_use]
     pub(crate) fn valleys(&self) -> &[Valley] {
         &self.valleys
