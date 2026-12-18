@@ -4681,8 +4681,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: the NURBS patch S(u, v) = (u, u^2, v) over [-1, 1]^2 (quadratic in u, linear in v); p = (0, 1, 0) dropped from the guess (0, 0) (t2, review 1218zz30).
 - Truth: the nearest points are (+-sqrt(1/2), 0) at distance sqrt(3/4) = 0.866; at (0, 0) the distance is 1, and it falls along u either way (d^2 = 1 - u^2 + u^4).
 - solidcore: by its code, Newton from (0, 0) stays at the stationary point; the gradient there is 0, so the verdict is `Foot` and the drop answers (0, 0) at distance 1. Not run on the pin.
-- scx: `scx_blend::fit::verdict` takes a square point only where the distance's second derivatives along the free parameters are not negative (S_i . S_j - (p - S) . S_ij); the point is refused and the search answers. Test `fit::tests::a_square_point_is_a_foot_only_where_nearest`.
-- Row: none (scx right). Evidence: the closed form above and the scx test.
+- scx: `scx_blend::fit::verdict` takes a square point (or a point moved to a domain end) only where the distance's second derivatives are not negative along every parameter its first derivative vanishes along, at a domain end too (S_i . S_j - (p - S) . S_ij); the point is refused and the search answers. Test `fit::tests::a_square_point_is_a_foot_only_where_nearest`.
+- The same at a domain end (t2, review 1218zz55): the patch with u over [0, 1] only, p = (0, 1, 0) from (0, 0): moving inward is feasible and the distance falls (1 - u^2 + u^4), so (0, 0) is no foot; and on the full patch p = (0, 1, 1.5) from (0, 1), held at v = 1 to first order but free along u (second derivative 1 - 2 = -1). By its code the pin's verdict takes both (its end test reads only the first derivative). Test `fit::tests::a_square_point_at_a_domain_end_is_a_foot_only_where_nearest`.
+- Row: none (scx right). Evidence: the closed form above and the scx tests.
 ### `fit-unrolled-ball-not-confirmed`
 
 **solidcore's fit of a round on its faces (`largest_size_on_its_faces`) confirms the ball through a boundary point on the round's own section only where a rail rolled over (`rolls_through`, solidcore-native); an unrolled round's fit takes any ball that touches both faces' surfaces, including one the round never rolls, and can name a size below one that builds.**
@@ -4690,7 +4691,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: the screw blade of `screw-blade-inner-helix-round-refused`, edge A (no seam) rounded r 2.5, past its bound.
 - Truth: the round's bore rail reaches the far inner edge B at r 2.443232 (that entry's z-slice derivation); r 2.4 and 2.42 build at the closed form.
 - solidcore: no figure on this input (it refuses the edge from r 0.5). By its code, the unrolled fit sizes the ball through the flank's major tip that touches the bore beneath it, r 1.99, which is not the round's ball (scx with the pin's rule named exactly that, refusing r 2.5 as "builds up to 1.99" while 2.42 builds).
-- scx (row `PF5557`): every ball's radius fit is confirmed on the round's own section (`fit::rolls_through`), so the tip's ball bounds nothing; the fit is the ball through B, 2.443232, named less the fit margin (scx-blend `tests/screw_blade_runout.rs` `the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge`).
+- scx (row `PF5557`): an unrolled ball's fit on a NURBS or procedural face is confirmed on the round's own section (`fit::rolls_through`), so the tip's ball bounds nothing. The ball through B at 2.443230 is shown; balls through other points of B whose drops lose the flank's sheet are not shown to touch and lie below it, so no size is named and the station's refusal stands (scx-blend `tests/screw_blade_runout.rs` `past_edge_a_no_size_is_named_while_the_bound_is_unresolved`; the size waits on row `PF5599`).
 - Row: `PF5557`. Evidence: the test above; the derivation in `screw-blade-inner-helix-round-refused`.
 
 ### `side-cut-end-off-its-side-surface-refused`

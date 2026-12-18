@@ -138233,3 +138233,26 @@ t2's 1218zz30 hold on PF5557's first slice, three points:
   bounds, 2.32 to 2.42) lie under 2.443232, so the fit is withheld and the refusal stays `trace_station` (Estimated
   and Built). Follow-up: port the pin's global drop selection (every foot, the one nearest the guess,
   p5.rs:1338-1420). The steps should then stay on the sheet and name 2.433 as an estimate again.
+
+## PF5557 review fixes 2 as built (2026-12-18, runout-size-3)
+t2 review 1218zz55 held three points; each is fixed here.
+- Conic preflight: `two_distance_conic` reads the room on its faces (`insert::room_on_asked_faces`) before their
+  class, as the pin's `check_conic_room` does, so the faces may be NURBS. That call has no `cx` to note what a drop
+  from the last foot owes. `fit::Ball::sheets` is false there, so every drop is the nearest (the certified search)
+  and owes nothing. A ball whose last foot does not confirm its contact is unresolved, and its fit is withheld.
+  pin-shape: the pin drops from the last foot here too (`drop_point_from`). Test
+  `fit::tests::a_conic_preflight_on_nurbs_planes_owes_nothing_untracked` (t2's NURBS wall: 3,3 fit 2; 3,4 fit 8/3;
+  1,1 ConicNotStraight; the preflight's ball owes nothing).
+- Boundary saddle: `fit::verdict` applies the second-order test along every parameter whose first derivative
+  vanishes, at a domain end too, before it accepts a foot or a moved candidate (docs/12
+  `drop-verdict-takes-a-saddle`). Test `fit::tests::a_square_point_at_a_domain_end_is_a_foot_only_where_nearest`
+  and two new cases in `a_square_point_is_a_foot_only_where_nearest`.
+- Unknown contact: `fit::Touch::Lost` covers a drop that fails (q's own feet, a step or a bisection of the
+  search, or the centre not read square to the edge). It is no longer treated as no ball. `fit::search` returns
+  `Searched::{Root, Above, Lost}`. `Touch::through` is gone. `largest_size_on_its_faces` counts a lost ball as
+  unresolved: its radius is a lower bound, and its chord has none. `largest_reaching_face` and
+  `corner_leaves_face` name no size where any ball they read is not shown to touch. `taken_whole` judges a face
+  only on shown balls. Test `fit::tests::a_ball_reaching_a_face_not_shown_to_touch_names_no_size` (t2's
+  trapezoid: plane back fit 2 at a front corner; NURBS back none).
+- Screw blade: `past_edge_a_no_size_is_named_while_the_bound_is_unresolved` asserts the typed
+  `PlanError::Trace { cause: TraceError::Station }` refusal under Estimated and under Built.
