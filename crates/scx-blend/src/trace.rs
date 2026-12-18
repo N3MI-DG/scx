@@ -8003,7 +8003,11 @@ struct Centres {
 /// pass the end plane, and the end's centre is found in that plane from the last centre. Where
 /// the supports touch at the end (the round vanishes there) it is the ball touching both at
 /// the end point ([`touching_centre`], row PF1800); where they turn tangent there otherwise,
-/// the last centre, within a step of the plane. Without `past` it leaves and reaches those
+/// the last centre, within a step of the plane. Row PF5581, as the pin's `c3_trace_start`:
+/// where the supports touch at an end, the march starts there, on the touching ball, and
+/// steps first along the chord to the other end's centre (a vanishing last end reverses the
+/// march, its path put back in the edge's direction after), so the centres next to the
+/// vanishing end are corrected ones and the spine leaves the touching ball along that chord. Without `past` it leaves and reaches those
 /// centres square to the edge's own planes there. With `past` (a run started on the centre curve, row `PF1087`) the centre curve is
 /// marched on past each end by up to that end's arc length, at the same rate, and the spine
 /// leaves and reaches its first and last centres along the centre curve's own tangents: the
@@ -8097,24 +8101,20 @@ fn open_centre_spine(
         (None, _) => None,
     };
     let mut uv = uv_seed;
-    let (x0, mut tan) = match (from_feet, from_touch) {
-        // the pin's WR-603: a trace whose first through point is a tangent point starts toward
-        // the next through point, along the chord between them (here the `to` end's centre):
-        // the offsets touch there, so the centre curve has no corner to correct onto at it,
-        // and the edge's end tangent can be the line along which they touch to second order.
-        // A chord no longer than the tolerance, or none found, leaves the end's own tangent.
-        (Some(feet), Some(c)) => {
-            uv = feet;
-            let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
-            (c, chord.map_or_else(|| unit(from_dir), unit))
-        }
-        _ => {
-            let (x, t) = centre_on(
-                supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget,
-                stop,
-            )?;
-            (x, if t.dot(from_dir) < 0.0 { -t } else { t })
-        }
+    // the pin's WR-603: a trace whose first through point is a tangent point starts toward
+    // the next through point, along the chord between them (here the `to` end's centre): the
+    // offsets touch there, so the centre curve has no corner to correct onto at it, and the
+    // edge's end tangent can be the line along which they touch to second order. A chord no
+    // longer than the tolerance, or none found, leaves the end's own tangent.
+    let (x0, mut tan) = if let (Some(feet), Some(c)) = (from_feet, from_touch) {
+        uv = feet;
+        let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
+        (c, chord.map_or_else(|| unit(from_dir), unit))
+    } else {
+        let (x, t) = centre_on(
+            supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,
+        )?;
+        (x, if t.dot(from_dir) < 0.0 { -t } else { t })
     };
     let uv_from = uv;
     // row PF2076: a link between seam balls marches by its centre path's own length (the
@@ -12617,6 +12617,114 @@ mod tests {
         assert!(folds(Some(1.0)));
         assert!(!folds(Some(-1.0)));
         assert!(folds(None));
+    }
+
+    /// The plane z = 0 and the saddle z = x y (a bilinear patch over x in [-1, 2], y in
+    /// [-1, 1]) meet along the x axis, the saddle's normal there (0, -x, 1) turning from the
+    /// plane's by atan x: the two touch at the origin, where a round between them vanishes.
+    /// Both supports are taken from below: the ball under the plane and the saddle, its centre
+    /// on the y > 0 side.
+    fn plane_and_saddle() -> [Support; 2] {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        use scx_surface::Plane;
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Back, Curve2::Line(rail))
+        };
+        let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let z = |x: f64, y: f64| [x, y, x * y];
+        let net = Net::new(
+            2,
+            2,
+            vec![z(-1.0, -1.0), z(-1.0, 1.0), z(2.0, -1.0), z(2.0, 1.0)],
+        )
+        .unwrap();
+        let saddle = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        [
+            on(Surface::Plane(plane)),
+            on(Surface::Nurbs(Arc::new(saddle))),
+        ]
+    }
+
+    /// Row `PF5581`, the pin's `c3_trace_start`: an open link's centre march starts at the end
+    /// where its supports touch, on the ball touching both there, and steps first along the
+    /// chord to the other end's centre (WR-603), whichever end of the edge that is (a
+    /// vanishing last end reverses the march). The round of r 0.2 between the plane z = 0 and
+    /// the saddle z = x y along the x axis from 0 to 1 ([`plane_and_saddle`]) vanishes at the
+    /// origin: the spine starts on the touching ball's centre (0, 0, -0.2), leaves it along
+    /// the chord to the far centre, and every point of it from the tip on lies within the
+    /// trace's tolerance of 0.2 from both supports, as a ball's centre does. Before, a vanishing first end refused (no centre corrects onto
+    /// the touching ball), and a vanishing last end was reached from the last centre a step
+    /// short of it along the edge's own tangent there, unchecked over that step.
+    #[test]
+    fn a_centre_spine_starts_at_its_vanishing_end_along_the_chord() {
+        let supports = plane_and_saddle();
+        let r = 0.2;
+        let aim = 1e-6;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let off = |p: Point3, budget: &mut Budget| {
+            let mut gap = [0.0; 2];
+            for (s, g) in supports.iter().zip(&mut gap) {
+                let f = s.surface().invert(p, None, None, budget, &stop).unwrap();
+                *g = (s.surface().point(f.foot().at) - p).length() - r;
+            }
+            gap
+        };
+        for forward in [true, false] {
+            let (from, dir) = if forward {
+                (Point3::ORIGIN, Vec3::X)
+            } else {
+                (Point3::new(1.0, 0.0, 0.0), -Vec3::X)
+            };
+            let edge = Curve::Line(scx_curve::Line::new(from, dir).unwrap());
+            let seed = [Point2::new(0.5, 0.0), Point2::new(0.5, 0.5)];
+            let c = open_centre_spine(
+                &edge,
+                [0.0, 1.0],
+                &supports,
+                seed,
+                [r, r],
+                None,
+                [None, None],
+                false,
+                aim,
+                &mut budget,
+                &stop,
+            )
+            .unwrap_or_else(|| panic!("forward {forward}: no spine"));
+            let t_tip = if forward { 0.0 } else { 1.0 };
+            let tip = c.spine.point(t_tip);
+            let far = c.spine.point(1.0 - t_tip);
+            assert!(
+                (tip - Point3::new(0.0, 0.0, -r)).length() <= 1e-12,
+                "forward {forward}: {tip:?}"
+            );
+            // leaving the tip along the chord to the far end's centre
+            let d = c.spine.jet::<1>(t_tip, Approach::Above).d[0];
+            let d = if forward { d } else { -d };
+            let chord = far - tip;
+            assert!(
+                d.cross(chord).length() <= 1e-9 * d.length() * chord.length(),
+                "forward {forward}: {d:?} against {chord:?}"
+            );
+            // from the tip to within a twentieth of the far end, where the spine turns to
+            // reach the far centre square to the edge's own plane there (its neighbours'
+            // section), 2.2e-5 off the centre curve at x = 0.9975
+            for i in 0..=380 {
+                let s = f64::from(i) / 400.0;
+                let t = if forward { s } else { 1.0 - s };
+                let gap = off(c.spine.point(t), &mut budget);
+                assert!(
+                    gap.iter().all(|g| g.abs() <= aim),
+                    "forward {forward}, x {s}: {gap:?}"
+                );
+            }
+        }
     }
 
     /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the

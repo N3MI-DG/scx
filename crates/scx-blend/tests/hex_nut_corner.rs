@@ -251,7 +251,10 @@ fn one_corner_rounds_under_sample() {
 }
 
 /// Row PF5535: all 24 picks (SolidCraft's `hex_nut` Fillet1) under Sample: each of the 8
-/// corners as [`one_corner_rounds_under_sample`], the body Full clean.
+/// corners as [`one_corner_rounds_under_sample`], the body Full clean. Row PF5581: the seam
+/// 119 is a polyline too, on its centre curve; its closing piece at the vanishing end held
+/// once the centre march started there along the chord (the pin's `c3_trace_start`), where
+/// it refused (`TangentEnd` at t 1.42616) on a spine reaching the touching ball unchecked.
 #[test]
 #[ignore = "over 15 min in a debug build (the blend and its Full check): CI's slow tier"]
 fn the_corner_rounds_build_under_sample() {
