@@ -9,10 +9,12 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, OffsetError, offset_faces};
 use scx_surface::Surface;
 
-use crate::sc_b11::{block, cut, cylinder, face_at, inside, mm, rel, sound, vol, with_cx};
+use crate::sc_b11::{
+    block, cut, cylinder, face_at, inside, mm, rel, solid_shells, sound, vol, with_cx,
+};
 
 fn counts(b: &scx_brep::Brep) -> [usize; 3] {
     [b.faces().count(), b.edges().count(), b.vertices().count()]
@@ -25,6 +27,31 @@ fn assert_plane_at(b: &scx_brep::Brep, p: [f64; 3]) {
         matches!(b.face(f).unwrap().surface(), Surface::Plane(_)),
         "{p:?}"
     );
+}
+
+/// The face of `b` at `p` is a plane whose normal out of the material is +X.
+fn assert_plane_out_x_at(b: &scx_brep::Brep, p: [f64; 3]) {
+    assert_plane_at(b, p);
+    let out = scx_bodyq::outward_plane(b, face_at(b, p)).unwrap().outward;
+    assert!(
+        (out - scx_num::vector3d::Vec3::X).length() < 1e-12,
+        "{p:?}: {out:?}"
+    );
+}
+
+/// The thin-ring C of pin #32309 (radii 25 and 23, height 15, cut at x = 15), its end at
+/// y > 0 and the middle of the annulus at `x`.
+fn thin_ring_c() -> (scx_brep::Brep, impl Fn(f64) -> f64) {
+    let (outer, inner, height, at) = (25.0_f64, 23.0_f64, 15.0, 15.0);
+    let ring = cut(
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], outer, height),
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], inner, height),
+    );
+    // the pin splits the ring by the plane x = 15 and keeps the side x < 15: the same C as
+    // the ring less a block past the plane
+    let body = cut(&ring, &block([at, -30.0, -1.0], [20.0, 60.0, height + 2.0]));
+    let mid = move |x: f64| 0.5 * ((outer * outer - x * x).sqrt() + (inner * inner - x * x).sqrt());
+    (body, mid)
 }
 
 /// Pin #30961: a 30 x 0.008 x 20 plate, its end face x = 30 moved in 0.02 (more than the
@@ -100,14 +127,7 @@ fn disc_segment(r: f64, x: f64) -> f64 {
 #[test]
 fn probe3_planar_cut_moves_inward_along_a_thin_ring() {
     let (outer, inner, height, at) = (25.0_f64, 23.0_f64, 15.0, 15.0);
-    let ring = cut(
-        &cylinder([0.0; 3], [0.0, 0.0, 1.0], outer, height),
-        &cylinder([0.0; 3], [0.0, 0.0, 1.0], inner, height),
-    );
-    // the pin splits the ring by the plane x = 15 and keeps the side x < 15: the same C as
-    // the ring less a block past the plane
-    let body = cut(&ring, &block([at, -30.0, -1.0], [20.0, 60.0, height + 2.0]));
-    let mid = |x: f64| 0.5 * ((outer * outer - x * x).sqrt() + (inner * inner - x * x).sqrt());
+    let (body, mid) = thin_ring_c();
     let ring_segment = |x: f64| disc_segment(outer, x) - disc_segment(inner, x);
     for (distance, moved) in [(3.5, 11.5), (4.0, 11.0), (6.0, 9.0), (10.0, 5.0)] {
         let end = face_at(&body, [at, mid(at), height / 2.0]);
@@ -115,6 +135,7 @@ fn probe3_planar_cut_moves_inward_along_a_thin_ring() {
             .unwrap_or_else(|e| panic!("moved in {distance}: {e:?}"))
             .body;
         sound("thin ring", &out);
+        assert_eq!(solid_shells(&out), 1, "moved in {distance}");
         assert_eq!(counts(&out), [6, 12, 8], "moved in {distance}");
         let want = height
             * (std::f64::consts::PI * (outer * outer - inner * inner)
@@ -124,9 +145,56 @@ fn probe3_planar_cut_moves_inward_along_a_thin_ring() {
             "{distance}: {} vs {want}",
             vol(&out)
         );
-        assert_plane_at(&out, [moved, mid(moved), height / 2.0]);
-        assert_plane_at(&out, [at, -mid(at), height / 2.0]);
+        assert_plane_out_x_at(&out, [moved, mid(moved), height / 2.0]);
+        assert_plane_out_x_at(&out, [at, -mid(at), height / 2.0]);
         assert!(inside(&out, [moved - 0.01, mid(moved), height / 2.0]));
         assert!(!inside(&out, [moved + 0.01, mid(moved), height / 2.0]));
+    }
+}
+
+/// Row PF5561 (review 1218zx): the thin-ring C's end at y > 0 moved in by 26 and by 39. At 26
+/// scx builds the move directly (the end past the bore at x = -11; beyond the pin, which
+/// refuses `NoRoom`), [6, 12, 8], one shell, Full clean, the volume in closed form as above
+/// (`disc_segment` holds for x < 0), both ends planes with +X normals. At 39 the move is
+/// refused and the room search runs: `NoRoom`, its climb steered round the bore by the pin's
+/// `planar_climb_direction` (pin: deepest 26.445376). A straight inward climb meets the bore
+/// about 1.3 in (the annulus's inner circle at y = mid(15) is at x = 13.7) and stalled at
+/// 3.2 before the port; reaching past 20 in (x < -5) shows the climb went round the bore. The
+/// deepest is sampled progress, so only that and its staying short of the wall are asserted.
+#[test]
+fn probe3_thin_ring_builds_at_26_and_its_room_search_climbs_round_the_bore_at_39() {
+    let (outer, inner, height, at) = (25.0_f64, 23.0_f64, 15.0, 15.0);
+    let (body, mid) = thin_ring_c();
+    let end = face_at(&body, [at, mid(at), height / 2.0]);
+    let ring_segment = |x: f64| disc_segment(outer, x) - disc_segment(inner, x);
+    let (distance, moved) = (26.0, -11.0);
+    let out = with_cx(|cx| offset_faces(&body, &[(end, mm(-distance))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("moved in {distance}: {e:?}"))
+        .body;
+    sound("thin ring 26", &out);
+    assert_eq!(solid_shells(&out), 1);
+    assert_eq!(counts(&out), [6, 12, 8]);
+    let want = height
+        * (std::f64::consts::PI * (outer * outer - inner * inner)
+            - 0.5 * (ring_segment(at) + ring_segment(moved)));
+    assert!(rel(vol(&out), want) < 1e-9, "{} vs {want}", vol(&out));
+    assert_plane_out_x_at(&out, [moved, mid(moved), height / 2.0]);
+    assert_plane_out_x_at(&out, [at, -mid(at), height / 2.0]);
+    assert!(inside(&out, [moved - 0.01, mid(moved), height / 2.0]));
+    assert!(!inside(&out, [moved + 0.01, mid(moved), height / 2.0]));
+
+    let wall = 39.0;
+    match with_cx(|cx| offset_faces(&body, &[(end, mm(-wall))], Join::Extend, cx)) {
+        Err(OffsetError::NoRoom {
+            deepest: Some(deepest),
+            ..
+        }) => {
+            let deepest = deepest.mm();
+            assert!(deepest > 20.0 && deepest < wall, "{deepest}");
+        }
+        other => panic!(
+            "moved in {wall}: not NoRoom: {:?}",
+            other.map(|r| r.report.work)
+        ),
     }
 }

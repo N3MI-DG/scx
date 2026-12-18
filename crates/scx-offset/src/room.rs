@@ -22,6 +22,12 @@
 //! middles of the face's interior line runs (the pin's `sample_planar_trim`), and a climb whose
 //! first ball does not fit halves it down to the margin beyond the wall (the pin's planar seed
 //! halving), so a face moved along a wall thinner than the first ball still finds its room.
+//! Its climb gains depth along the face's inward normal rather than distance from the face,
+//! steering round the nearest boundary where a straight step would meet it first (the pin's
+//! `planar_climb_direction`, row `PF4583`: a cut across a thin ring, whose inward normal
+//! leads out through the bore), and its witness must lie deeper than the claim behind the
+//! face's plane on a certified bound ([`scx_surface::Plane::depth_floor`]) before the
+//! clearance certificate.
 
 use scx_bodyq::{BodyqError, closest_to_point};
 use scx_brep::{Brep, FaceId, FaceSide, UvSide};
@@ -77,7 +83,9 @@ pub(crate) enum WallRoom {
         /// half the thinnest cavity kept.
         needs: f64,
         /// The farthest from the offset faces any point the search reached inside the body
-        /// was, by the closest-point solves (not certified); `None` where it reached none.
+        /// was, by the closest-point solves (not certified), or for one planar face its depth
+        /// along the face's inward normal; `None` where it reached none. Sampled progress,
+        /// never a safe move.
         deepest: Option<f64>,
         /// A point at least `needs` in was reached but its certificate fell short: not a body
         /// shown too thin.
@@ -397,12 +405,41 @@ fn search(
             sample_planar_trim(body, f, sign, own, &mut samples);
         }
     }
+    // One planar face moved in: its plane and whether its material lies against the plane's
+    // normal (the pin's `planar_face_offset`, the face whose inward depth is certified).
+    let plane = match (kind, walls.faces.as_slice()) {
+        (Walls::PlanarFace, &[f]) => {
+            let Some(Surface::Plane(p)) = body.face(f).map(|face| face.surface().clone()) else {
+                return Ok(Some(not_shown(None, false)));
+            };
+            let Some(&(_, sign)) = inward.iter().find(|(g, _)| *g == f) else {
+                return Ok(Some(not_shown(None, false)));
+            };
+            Some((p, sign < 0.0))
+        }
+        _ => None,
+    };
     // A step of `h` inward from a sample ends at a ball's centre when no face is nearer to it
-    // than `h`.
+    // than `h`: the centre, its distance from the nearest face and the nearest point.
     let ball = |s: Point3, n: Vec3, h: f64, budget: &mut Budget| {
         let c = s + n * h;
-        let (r, _) = all.nearest(body, c, budget, stop)?;
-        Ok::<_, OffsetError>((r.is_finite() && r >= h * (1.0 - 1e-9), c, r))
+        let (r, nearest) = all.nearest(body, c, budget, stop)?;
+        Ok::<_, OffsetError>(
+            nearest
+                .filter(|_| r.is_finite() && r >= h * (1.0 - 1e-9))
+                .map(|at| (c, r, at)),
+        )
+    };
+    // A witness certified (the pin's `certify`): a planar face's witness must first lie
+    // deeper than the claim behind the face's plane, on a certified bound.
+    let certify = |s: Point3, chain: &[Point3]| {
+        if let Some((p, against)) = &plane {
+            let depth = chain.last().and_then(|&c| p.depth_floor(c, *against));
+            if depth.is_none_or(|d| d <= m.claim) {
+                return None;
+            }
+        }
+        certified(body, &all.faces, &walls.faces, s, chain, m)
     };
     let mut unproved = false;
     let mut deepest: Option<f64> = None;
@@ -426,34 +463,42 @@ fn search(
         let d = walls.nearest(body, c, budget, stop)?.0;
         reached(d);
         if d >= m.found {
-            let room = certified(body, &all.faces, &walls.faces, s, &[c], m);
+            let room = certify(s, &[c]);
             unproved |= room.is_none();
             if room.is_some() {
                 return Ok(room);
             }
         }
     }
-    // Then climbing, from a small ball at each sample: step away from the nearest offset face
-    // by most of the ball's radius while the distance from the offset faces grows; a step
-    // that does not make it grow is tried again at half the length. A step counts as deeper
-    // when it gains more than a billionth of the depth, but never more than a hundredth of
-    // the zone.
+    // Then climbing, from a small ball at each sample, by most of the ball's radius while the
+    // depth grows: the distance from the offset faces, or for one planar face the depth along
+    // its inward normal, which can grow while the climb goes round a boundary (the pin's
+    // `planar_climb_direction`). A step that does not make it grow is tried again at half the
+    // length. A step counts as deeper when it gains more than a billionth of the depth, but
+    // never more than a hundredth of the zone.
     let creep = |d: f64| (1e-9 * d).min(0.01 * zone);
     for &(s, n, _) in &samples {
+        let depth_at = |p: Point3, budget: &mut Budget| {
+            if plane.is_some() {
+                Ok(((p - s).dot(n), None))
+            } else {
+                walls.nearest(body, p, budget, stop)
+            }
+        };
         let mut seed = initial_seed;
-        let (mut inside, mut c, mut r) = ball(s, n, seed, budget)?;
+        let mut start = ball(s, n, seed, budget)?;
         // A planar face moved in along a part narrower than the first ball: the ball is
         // halved down to the margin beyond the wall until it fits (the pin's planar seed).
-        while kind == Walls::PlanarFace && !inside && seed > min_seed && min_seed > 0.0 {
+        while plane.is_some() && start.is_none() && seed > min_seed && min_seed > 0.0 {
             stop.check().map_err(|_| OffsetError::Stopped)?;
             seed = (0.5 * seed).max(min_seed);
-            (inside, c, r) = ball(s, n, seed, budget)?;
+            start = ball(s, n, seed, budget)?;
         }
-        if !inside {
+        let Some((mut c, mut r, mut boundary)) = start else {
             continue;
-        }
+        };
         let mut chain = vec![c];
-        let (mut d, mut q) = walls.nearest(body, c, budget, stop)?;
+        let (mut d, mut q) = depth_at(c, budget)?;
         let mut stride = 0.9;
         let (mut steps, mut halvings) = (0, 0);
         // the chain's length when it was last certified
@@ -462,25 +507,30 @@ fn search(
             reached(d);
             if d >= m.found && tried == 0 {
                 tried = chain.len();
-                let room = certified(body, &all.faces, &walls.faces, s, &chain, m);
+                let room = certify(s, &chain);
                 unproved |= room.is_none();
                 if room.is_some() {
                     return Ok(room);
                 }
             }
-            let Some(at) = q.filter(|_| d > 0.0 && d.is_finite()) else {
-                break;
-            };
+            // a step this short moves the point by less than the claim can tell
             if stride * r < 0.1 * zone {
                 break;
             }
             stop.check().map_err(|_| OffsetError::Stopped)?;
-            let next = c + (c - at) * (stride * r / d);
-            let (rn, _) = all.nearest(body, next, budget, stop)?;
-            if rn.is_nan() || rn <= 0.0 || !rn.is_finite() {
+            let next = if plane.is_some() {
+                c + planar_climb_direction(n, c - boundary, (m.found - d).max(0.0)) * (stride * r)
+            } else {
+                let Some(at) = q.filter(|_| d > 0.0 && d.is_finite()) else {
+                    break;
+                };
+                c + (c - at) * (stride * r / d)
+            };
+            let (rn, nearest) = all.nearest(body, next, budget, stop)?;
+            let Some(nearest) = nearest.filter(|_| rn > 0.0 && rn.is_finite()) else {
                 break;
-            }
-            let (dn, qn) = walls.nearest(body, next, budget, stop)?;
+            };
+            let (dn, qn) = depth_at(next, budget)?;
             if dn <= d + creep(d) {
                 halvings += 1;
                 if halvings > HALVINGS {
@@ -490,12 +540,12 @@ fn search(
                 continue;
             }
             steps += 1;
-            (c, r, d, q) = (next, rn, dn, qn);
+            (c, r, boundary, d, q) = (next, rn, nearest, dn, qn);
             chain.push(c);
         }
         reached(d);
         if d >= m.found && tried != chain.len() {
-            let room = certified(body, &all.faces, &walls.faces, s, &chain, m);
+            let room = certify(s, &chain);
             unproved |= room.is_none();
             if room.is_some() {
                 return Ok(room);
@@ -503,6 +553,25 @@ fn search(
         }
     }
     Ok(Some(not_shown(deepest, unproved)))
+}
+
+/// The direction of a planar climb's next step from a ball whose nearest boundary point lies
+/// `away` behind its centre, with `remaining` depth still wanted along the unit `inward`
+/// (the pin's `planar_climb_direction`): straight in where the plane through the boundary
+/// point across `away` leaves room for the rest of the depth, else the bisector of `inward`
+/// and the direction away from the boundary, along which both the depth and the clearance
+/// grow. It only steers the search: each step and the witness are checked on the faces.
+fn planar_climb_direction(inward: Vec3, away: Vec3, remaining: f64) -> Vec3 {
+    let Some((clearance, gradient)) = away.length_and_unit() else {
+        return inward;
+    };
+    let gradient = gradient.as_vec();
+    if -inward.dot(gradient) * remaining <= clearance {
+        return inward;
+    }
+    (inward + gradient)
+        .length_and_unit()
+        .map_or(inward, |(_, dir)| dir.as_vec())
 }
 
 /// Samples face `f` on a grid over its uv box, refining it while no point lands inside the
@@ -901,5 +970,42 @@ mod tests {
             room_of(&b, &open, wall),
             Some(WallRoom::NotShown { deepest: None, .. })
         ));
+    }
+
+    /// The pin's `planar_climb_direction` (#32309): straight in while the plane through the
+    /// nearest boundary point across `away` leaves room for the depth still wanted; else the
+    /// bisector, which gains both depth and clearance; straight in where the boundary is
+    /// beside the climb or the bisector has no direction.
+    #[test]
+    fn a_planar_climb_steers_round_a_boundary_ahead_only_when_it_is_nearer_than_the_depth() {
+        let inward = Vec3::new(-1.0, 0.0, 0.0);
+        // the nearest boundary point lies ahead and to the side, sqrt 2 away
+        let away = Vec3::new(1.0, 1.0, 0.0);
+        // ahead along the climb it is 1 off (its plane at x = c.x - 1): room for 0.5 more, not 4
+        assert_eq!(planar_climb_direction(inward, away, 0.5), inward);
+        let turned = planar_climb_direction(inward, away, 4.0);
+        let gradient = away / away.length();
+        assert!((turned.length() - 1.0).abs() < 1e-15);
+        assert!(
+            turned.dot(inward) > 0.0 && turned.dot(gradient) > 0.0,
+            "{turned:?}"
+        );
+        let bisector = inward + gradient;
+        assert!((turned - bisector / bisector.length()).length() < 1e-15);
+        // beside the climb, or straight behind: straight in
+        assert_eq!(
+            planar_climb_direction(inward, Vec3::new(0.0, 3.0, 0.0), 4.0),
+            inward
+        );
+        assert_eq!(
+            planar_climb_direction(inward, Vec3::new(-1.0, 0.0, 0.0), 4.0),
+            inward
+        );
+        // straight ahead and too near: the bisector has no direction
+        assert_eq!(
+            planar_climb_direction(inward, Vec3::new(1.0, 0.0, 0.0), 4.0),
+            inward
+        );
+        assert_eq!(planar_climb_direction(inward, Vec3::ZERO, 4.0), inward);
     }
 }

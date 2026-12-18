@@ -150,3 +150,22 @@ fn a_point_not_finite_has_no_floor() {
             .is_none()
     );
 }
+
+/// The pin's `plane_depth_ignores_a_distant_tangent_origin_and_keeps_its_side` (#32309): a
+/// plane z = 0 through an origin 2e15 away; the points 2 in front and 2 behind are proved
+/// within rounding of 2 deep on their own side and 0 on the other.
+#[test]
+fn plane_depth_ignores_a_distant_origin_and_keeps_its_side() {
+    let plane = Plane::new(Frame::new(Point3::new(2e15, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap());
+    let front = Point3::new(0.0, 0.0, 2.0);
+    let back = Point3::new(0.0, 0.0, -2.0);
+    for (point, against) in [(front, false), (back, true)] {
+        let depth = plane.depth_floor(point, against).unwrap();
+        assert!(depth > 1.999_999_999 && depth <= 2.0, "{depth}");
+        assert_eq!(plane.depth_floor(point, !against), Some(0.0));
+    }
+    assert_eq!(
+        plane.depth_floor(Point3::new(f64::NAN, 0.0, 0.0), false),
+        None
+    );
+}
