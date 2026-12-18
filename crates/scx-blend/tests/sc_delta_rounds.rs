@@ -489,6 +489,82 @@ fn a_corner_over_a_hole_and_a_corner_below_its_exit_add_each_alone() {
     }
 }
 
+/// t2's spherical exit (1218zz78): as [`a_corner_over_a_hole_and_a_corner_below_its_exit_add_each_alone`]
+/// on a shelf 12 deep, the lower window's ceiling the ball of radius 20 about (45.54, 40, 12),
+/// 24.1 high: the bore's walls end on the ball at z `12 - sqrt(20^2 - 3.4^2) = -7.709`, but
+/// deleting them heals the ball over the bore down to z -8 on its axis, and the lower round's
+/// fill reaches up to z -8.1. Upper alone `16^2 (1 - pi/4) 12` less the fill over the bore,
+/// lower alone the whole round, both the sum in one lump, and the healed plug's cap under
+/// the walls' rim (0.573 mm^3) is not left behind as a second lump in the bore.
+#[test]
+fn a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds() {
+    let h = 24.1;
+    let stock = block([0.0, 34.0, -60.0], [200.0, 12.0, 145.0]);
+    let upper = cut(&stock, &block([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]));
+    let stepped = cut(&upper, &block([130.0, -1.0, 4.0], [30.0, 82.0, 35.0]));
+    let ceiling = with_cx(|cx| {
+        scx_make::sphere(
+            &frame([45.54, 40.0, 12.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            mm(20.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let window = cut(&block([40.0, 33.0, -h], [20.0, 14.0, h]), &ceiling);
+    let lower = cut(&stepped, &window);
+    let body = cut(
+        &lower,
+        &cylinder([45.54, 40.0, 1.0 - h], [0.0, 0.0, 1.0], 3.4, 25.0 + h),
+    );
+    let whole = (1.0 - FRAC_PI_4) * 256.0 * 12.0;
+    let (top, bottom) = ([40.0, 35.0, 25.0], [40.0, 35.0, -h]);
+    let tol = 1e-6 * vol(&body);
+    let added = |picks: &[[f64; 3]], case: &str| -> (Brep, f64) {
+        let edges: Vec<_> = picks.iter().map(|&p| edge_at(&body, p)).collect();
+        let out = round(&body, &edges, 16.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        sound(case, &out);
+        assert_eq!(out.lumps().count(), 1, "{case}: lumps");
+        let d = vol(&out) - vol(&body);
+        (out, d)
+    };
+    let up = added(&[top], "upper").1;
+    let want_up = whole - fill_over_bore(16.0);
+    assert!(
+        (up - want_up).abs() < tol,
+        "upper: {up}, expected {want_up}"
+    );
+    let down = added(&[bottom], "lower").1;
+    assert!(
+        (down - whole).abs() < tol,
+        "lower: {down}, expected {whole}"
+    );
+    for (picks, case) in [
+        ([top, bottom], "both"),
+        ([bottom, top], "both, lower first"),
+    ] {
+        let (both, got) = added(&picks, case);
+        assert!(
+            (got - (want_up + whole)).abs() < tol,
+            "{case}: {got}, expected {want_up} + {whole}"
+        );
+        // in the bore, between the walls' rim on the ball and the healed ball's pole
+        let witness = [45.54, 40.0, -7.99];
+        let c = scx_bodyq::classify_point(
+            &both,
+            Point3::new(witness[0], witness[1], witness[2]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            c,
+            scx_bodyq::PointClass::In(scx_brep::RegionId::OUTSIDE),
+            "{case}: {witness:?}"
+        );
+    }
+}
+
 /// `crates/kernel-solidcore/src/fillet_hole_corner_tests.rs::corner_over_hole_with_far_outer_edge_builds_as_each_alone`:
 /// the corner over the bore picked with a far outer edge of the plate (a convex edge: the
 /// whole round takes `16^2 (1 - pi/4) 20`) changes the volume by the sum of each alone.

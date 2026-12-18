@@ -1993,8 +1993,29 @@ pub(crate) fn blend_kept(
         // ([`fill_heights`]), so the prism's end does not hang on how the part is turned. On
         // the body's side it ends past the cut's exit, short of any other round's fill there
         // (row PF5607: a bore through a shelf between two windows, both floor corners rounded).
-        let Heights { fill, inward, sign } =
-            fill_heights(body, &at, &made, f, reach, cx).map_err(|e| refuse(f.support)(e))?;
+        // the cut's healed exit: the faces its walls' neighbours other than the support (and
+        // any face made from a wall) went to in the blend; deleting the walls healed them
+        // over the cut, the plug's far side (row PF5607)
+        let mut exits: Vec<FaceId> = Vec::new();
+        for &w in &f.faces {
+            let Some(wall) = body.face(w) else { continue };
+            let near = wall
+                .loops()
+                .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                .filter_map(|e| body.edge(e))
+                .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+                .filter(|&n| n != f.support && !gone.contains(&n))
+                .chain([w]);
+            for n in near {
+                for g in changes.faces.kept(n) {
+                    if at.face(g).is_some() && !exits.contains(&g) {
+                        exits.push(g);
+                    }
+                }
+            }
+        }
+        let Heights { fill, inward, sign } = fill_heights(body, &at, &made, f, &exits, reach, cx)
+            .map_err(|e| refuse(f.support)(e))?;
         let span = if sign > 0.0 {
             Span::new(Length::from_mm(-inward), Length::from_mm(fill))
         } else {
@@ -2069,6 +2090,7 @@ fn fill_heights(
     at: &Brep,
     made: &[MadeFace],
     f: &Feature,
+    exits: &[FaceId],
     reach: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Heights, KeepError> {
@@ -2139,12 +2161,23 @@ fn fill_heights(
     if !(fill.is_finite() && fill > 0.0) {
         return Err(unbounded(None));
     }
-    // the cut's exit: its walls' furthest reach behind the plane
+    // the cut's exit: the furthest reach behind the plane of its walls and of the healed
+    // plug's far side, the faces the deletion grew over the cut (a ball's cap past the walls'
+    // rim, row PF5607); whole faces' certified boxes, so the plug lies within it
+    let behind = |b: Extent3d| if sign > 0.0 { -b.min().z } else { b.max().z };
     let mut exit = 0.0_f64;
     for &w in &f.faces {
         let b =
             scx_bodyq::tight_box(&body_in, Entity::Face(w), cx).map_err(|e| unbounded(Some(e)))?;
-        exit = exit.max(if sign > 0.0 { -b.min().z } else { b.max().z });
+        exit = exit.max(behind(b));
+    }
+    if exits.is_empty() {
+        return Err(unbounded(None));
+    }
+    for &g in exits {
+        let b =
+            scx_bodyq::tight_box(&at_in, Entity::Face(g), cx).map_err(|e| unbounded(Some(e)))?;
+        exit = exit.max(behind(b));
     }
     if !(exit.is_finite() && exit > 0.0 && exit < reach) {
         return Err(unbounded(None));
