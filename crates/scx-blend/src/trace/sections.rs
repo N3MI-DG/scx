@@ -151,7 +151,7 @@ pub(crate) fn chords_and_seams(
 /// run marched at `ts` as [`chords_and_seams`] does, split at each support swap's seam
 /// section, each piece on the blend the march rolls on there. `None` where a swap's seam
 /// section does not solve or bracket (where the piece would end is not known), or two swaps
-/// fall out of order.
+/// fall out of order (a piece of no length, a swap at the reach, is in order).
 ///
 /// # Errors
 ///
@@ -211,7 +211,9 @@ pub(crate) fn pieces(
             over: [s.at.0, end],
         });
     }
-    if out.iter().any(|p| !(p.over[0] < p.over[1])) {
+    // a swap at the run's reach itself leaves a piece of no length there, which the sheet
+    // drops (row PF5366: a closed rim's top rail rolls onto the round at the link's end)
+    if out.iter().any(|p| !(p.over[0] <= p.over[1])) {
         return Ok(None);
     }
     Ok(Some(out))

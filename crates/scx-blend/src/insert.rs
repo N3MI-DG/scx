@@ -6561,7 +6561,10 @@ fn off_not_line(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) ->
     let [one] = plan.chains() else {
         return false;
     };
-    one.bend() == Bend::Convex
+    // a closed chain has no end faces to cut the trim's region at: it is
+    // [`leaves_closed_not_line`]'s (row PF5366)
+    !one.chain().is_closed()
+        && one.bend() == Bend::Convex
         && chord_ask(asks, one.ask())
         && matches!(
             e,
@@ -6574,6 +6577,61 @@ fn off_not_line(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) ->
             Overflow::Off { face, .. } => along_every_link(body, one.chain(), *face),
             _ => false,
         })
+}
+
+/// Whether `e` is the crease's refusal of a closed convex chain whose rails leave their face
+/// partway (row `PF5366`, Brett's `the_toilet`: a hole's rim through a round, chamfered past the
+/// foot of the hole's wall), on a plan of that one chain whose every overflow is a
+/// [`Overflow::Leaves`] off a face of every link (the wall), across an edge of it. The
+/// pin's route for such a chain is its crease trim of the sheet traced past the face
+/// (`trim_at_creases`, [`crate::crease_sheet::sheet_trim`]): the sheet keeps the blend's
+/// definition and is cut where it leaves the material. Decided from the plan and the
+/// crease's typed refusal, as [`off_not_line`] is, before anything is built.
+fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
+    let [one] = plan.chains() else {
+        return false;
+    };
+    let chain = one.chain();
+    chain.is_closed()
+        && one.bend() == Bend::Convex
+        && matches!(
+            e,
+            InsertError::Unrolled {
+                why: RollWhy::NotLine { .. },
+                ..
+            }
+        )
+        && !plan.overflows().is_empty()
+        && plan.overflows().iter().all(|o| match o {
+            Overflow::Leaves { leave, .. } => body.edge(leave.edge).is_some_and(|x| {
+                x.fins()
+                    .any(|f| f.face != leave.onto && along_every_link(body, chain, f.face))
+            }),
+            Overflow::Off { face, .. } => along_every_link(body, chain, *face),
+            _ => false,
+        })
+}
+
+/// The face a [`leaves_closed_not_line`] chain's rails leave (row `PF5366`): the face of
+/// every link that holds the edge the first leave crosses, with the point where the rail
+/// leaves it and the face it leaves onto (`None` for a rail off the face from the start).
+/// `None` for any other plan.
+fn left_face(body: &Brep, plan: &Plan) -> Option<(FaceId, Option<Point3>, Option<FaceId>)> {
+    let [one] = plan.chains() else {
+        return None;
+    };
+    plan.overflows().iter().find_map(|o| match o {
+        Overflow::Leaves { leave, .. } => body
+            .edge(leave.edge)?
+            .fins()
+            .map(|f| f.face)
+            .find(|&f| f != leave.onto && along_every_link(body, one.chain(), f))
+            .map(|f| (f, Some(leave.point), Some(leave.onto))),
+        Overflow::Off { face, .. } => {
+            along_every_link(body, one.chain(), *face).then_some((*face, None, None))
+        }
+        _ => None,
+    })
 }
 
 /// Whether `face` is a face of every link of `chain`: the face the chain runs off, whose
@@ -8939,6 +8997,25 @@ fn passes(
                     None => return Err(e),
                 }
             }
+            // row PF5366: a closed convex chain whose rails leave a face of every link
+            // partway is the pin's crease trim of its sheet traced past that face; a plan the
+            // trim does not take is refused naming the face that runs out
+            Err(e) if leaves_closed_not_line(body, plan, &e) => {
+                match crate::crease_sheet::sheet_trim(body, asks, budget, cx)? {
+                    Some(made) => made,
+                    None => {
+                        return Err(match (left_face(body, plan), e) {
+                            (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
+                                InsertError::Unrolled {
+                                    overflow,
+                                    why: RollWhy::RunsOff { face, at, onto },
+                                }
+                            }
+                            (_, e) => e,
+                        });
+                    }
+                }
+            }
             Err(e) => {
                 // row BL63d: the same round with other chains apart from it: they are blended
                 // first, then the round is trimmed on that body
@@ -9526,7 +9603,15 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
 /// left the wall's foot hanging over the chamfer as over a round.
 /// The convexity is read at the crossing's edge parameter with no tangent band (the pin's zero
 /// angular tolerance); an edge it does not decide there is not judged into the material.
-fn into_material(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Result<(), InsertError> {
+fn into_material(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
+    off_into_material(body, plan, asks, budget, cx)?;
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
@@ -9587,6 +9672,137 @@ fn into_material(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Result<(), Inse
     Ok(())
 }
 
+/// [`into_material`] for a rail off its face ([`Overflow::Off`], no trace to leave from: the
+/// plan finds it off its face where the trace starts): the band a convex round of a straight
+/// edge between two planes lays on the face it is off (from the edge to its rail,
+/// `r / tan(half the faces' angle)` in, along the whole edge) holding, inside it, part of a
+/// straight edge of that face's outer loop sharp and concave there (a wall the face ends at).
+/// The rail then crosses that edge, or lies past it, inside the material the wall stands on
+/// (the pin's `leaves_into_material` and, for a rail nowhere on its face, `inside_material`,
+/// in `rails_fit_their_faces_with_crossings_with_ops`, both judged at its sampled stations;
+/// read here in closed form on the face's plane, as both arms decide it): the crease trim and
+/// the kept edge would build the round as if the wall were not there and cut the wall (row
+/// PF5527: a plate's top front edge rounded where its top narrows to a wall's foot); the round
+/// into the wall builds it stopped at the wall carried down. An edge of the face through an
+/// end of the asked edge is the end's (a face closing to a point, a side wall), not judged
+/// here. Not judged either, each kept as built before: a chamfer (the pin's chamfer past a
+/// step's foot takes off its whole `d^2 / 2`, WR-631) and a boss's foot inside the face (an
+/// inner loop: the boss stands whole over the round, PF1559).
+fn off_into_material(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    use scx_surface::blend::Section;
+    let tol = cx.doc.resolution().approx().mm();
+    for o in plan.overflows() {
+        let Overflow::Off { chain, edge, face } = *o else {
+            continue;
+        };
+        let Some(planned) = plan.chains().get(chain) else {
+            continue;
+        };
+        let Some(ask) = asks.get(planned.ask()) else {
+            continue;
+        };
+        if planned.bend() != Bend::Convex {
+            continue;
+        }
+        let (crate::Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
+            continue;
+        };
+        let size = r.mm();
+        let Some(w) = crate::carry_on::wedge(body, edge, size, budget, cx)? else {
+            continue;
+        };
+        if w.concave {
+            continue;
+        }
+        let Some(i) = w.faces.iter().position(|&f| f == face) else {
+            continue;
+        };
+        let Some(&into) = w.into.get(i) else {
+            continue;
+        };
+        let [a, b] = w.into;
+        let tan_h = scx_num::fmath::tan(0.5 * scx_num::fmath::acos(a.dot(b).clamp(-1.0, 1.0)));
+        if !(tan_h > 0.0 && tan_h.is_finite()) {
+            continue;
+        }
+        let back = size / tan_h;
+        let length = (w.end - w.start).dot(w.along);
+        let Some(f) = body.face(face) else {
+            continue;
+        };
+        let Some(outer) = f.loops().next() else {
+            continue;
+        };
+        for u in outer.uses() {
+            let g = u.edge();
+            // a sheet's boundary edge (one face) stands no wall
+            if g.id() == edge
+                || g.uses().len() != 2
+                || g.ends().iter().any(|v| w.vertices.contains(v))
+            {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = g.shape() else {
+                continue;
+            };
+            if crate::flat::line_of(curve, *interval, tol).is_none() {
+                continue;
+            }
+            // the edge's ends in the band's frame: along the asked edge from its start, and in
+            // along the face from the edge
+            let seen = |p: Point3| ((p - w.start).dot(w.along), (p - w.start).dot(into));
+            let (a, b) = (seen(g.start().point()), seen(g.end().point()));
+            if !crosses_band(a, b, length, back, tol) {
+                continue;
+            }
+            let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
+                .map_err(InsertError::Plan)?;
+            if character == crate::plan::Character::Sharp(Bend::Concave) {
+                return Err(InsertError::IntoMaterial {
+                    edge,
+                    across: g.id(),
+                    face,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the segment from `a` to `b` (each `(along, in)`) passes inside the band
+/// `0..length` along by `0..back` in, more than `tol` from each of its sides (Liang and
+/// Barsky's clip of the segment to the band shrunk by `tol`).
+fn crosses_band(a: (f64, f64), b: (f64, f64), length: f64, back: f64, tol: f64) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-dx, a.0 - tol),
+        (dx, length - tol - a.0),
+        (-dy, a.1 - tol),
+        (dy, back - tol - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+    }
+    t0 < t1
+}
+
 /// One pass of [`blend_with`]: `plan`'s chains inserted into one draft of `body`.
 ///
 /// A round ending on two end faces (row `BL14h`) is tried; where any step of the pass
@@ -9606,7 +9822,7 @@ fn once(
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
-    into_material(body, plan, asks)?;
+    into_material(body, plan, asks, budget, cx)?;
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
     // refused falls through to the routed path owing ScxRetry (RD72, `on_edge` module docs)
