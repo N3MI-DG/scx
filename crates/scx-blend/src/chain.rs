@@ -1140,6 +1140,24 @@ pub(crate) fn tangent(
     }
 }
 
+/// Whether `edge`'s two faces continue each other at its middle, a smooth seam with no
+/// crease (the knife-edge rule's [`TraceError::Smooth`], [`decide_sides`]); a cusp, its faces
+/// folded back onto each other, is not one.
+pub(crate) fn smooth_seam(
+    body: &Brep,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
+    match decide_sides(body, edge, &r, 1.0) {
+        Err(TraceError::Smooth { .. }) => Ok(true),
+        Ok(_) | Err(TraceError::Osculating { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Where [`fades`] reads the sides away from the edge's middle: the eighths of the edge's
 /// interval, its ends left out (the pin's `FADE_SAMPLES`).
 const FADE_SAMPLES: [f64; 6] = [0.125, 0.25, 0.375, 0.625, 0.75, 0.875];

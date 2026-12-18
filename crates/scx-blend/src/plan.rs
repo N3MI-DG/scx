@@ -642,12 +642,17 @@ impl Planned {
 }
 
 /// The edge at `vertex`, traced by no run of `runs`, that `edge` runs on into smoothly
-/// ([`runs_on`]), if any.
+/// ([`runs_on`]), if any: a crease the ball would run on along. A smooth seam (its faces
+/// continue each other, [`crate::chain::smooth_seam`]) is none, whatever its direction at
+/// `vertex`: it has no crease to run along (row `PF5626`, a setback patch's joins to the
+/// walls leaving the cusp where the sharp edge set back ends).
 fn unasked_run_on(
     body: &Brep,
     runs: &[Run],
     edge: EdgeId,
     vertex: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<EdgeId>, TraceError> {
     let Some(v) = body.vertex(vertex) else {
         return Ok(None);
@@ -657,7 +662,7 @@ fn unasked_run_on(
         if n == edge || runs.iter().any(|r| r.edge() == n) {
             continue;
         }
-        if runs_on(body, edge, n, vertex)? {
+        if runs_on(body, edge, n, vertex)? && !crate::chain::smooth_seam(body, n, budget, stop)? {
             return Ok(Some(n));
         }
     }
@@ -788,7 +793,14 @@ fn roll_on(
     }
     // a piece not built where the chain's edge runs on smoothly past the crossing's vertex
     // into an edge no run traces: the ball would run on along it, which no ask names (1207)
-    let unbuilt = |edge| match unasked_run_on(body, t.runs(), edge, vertex) {
+    let unbuilt = |edge, budget: &mut Budget| match unasked_run_on(
+        body,
+        t.runs(),
+        edge,
+        vertex,
+        budget,
+        stop,
+    ) {
         Ok(Some(next)) => TraceError::ContinuesTangentially {
             edge,
             boundary: l.edge(),
@@ -800,10 +812,10 @@ fn roll_on(
     // row PF2075: a closed chain's rail rolling over a slight crease mid-run rolls on round
     // the chain to the run's own end
     if !chain_on && !round_closed {
-        return Err(unbuilt(edge));
+        return Err(unbuilt(edge, budget));
     }
     *tried |= chain_on;
-    let (pieces, next) = roll_on_chained(
+    let Some((pieces, next)) = roll_on_chained(
         body,
         t.runs(),
         k,
@@ -816,7 +828,9 @@ fn roll_on(
         budget,
         stop,
     )?
-    .ok_or_else(|| unbuilt(edge))?;
+    else {
+        return Err(unbuilt(edge, budget));
+    };
     // row PF4478: at this site the link found is on the last piece's faces (or is the run
     // itself round a closed chain), except where the piece meets that link's own piece
     let meets = next != k
