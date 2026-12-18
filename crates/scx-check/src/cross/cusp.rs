@@ -464,6 +464,12 @@ impl Side<'_> {
 }
 
 impl<'s> Side<'s> {
+    /// The face's side of the pair, read at its pole side; `Ok(None)` where it is not enclosed,
+    /// or where the face's radial axis is periodic (review 1218zz9b): [`smooth_depth`] scans
+    /// the stored knots only, while [`Surface::jet_over`] wraps a shifted box to the base
+    /// domain, so a witness could read across a repeated crease. Every core is read through
+    /// a side (sizing, a face alone, the cores' product), so such a chart is declined before
+    /// either core is sized or taken and its product stays asked.
     fn new(
         s: &'s Surface,
         c: Chart,
@@ -472,6 +478,11 @@ impl<'s> Side<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, Open> {
+        if let Surface::Nurbs(n) = s
+            && n.period(c.radial).is_some()
+        {
+            return Ok(None);
+        }
         let mut side = Side {
             s,
             c,
@@ -1458,7 +1469,7 @@ mod tests {
     use scx_num::extent2d::Extent2d;
 
     use super::{
-        Chart, Open, Side, Taken, decided, exact_difference, frame, smooth_depth, transition,
+        Chart, Open, Side, Taken, decided, exact_difference, frame, sized, smooth_depth, transition,
     };
 
     /// `S(X, t) = (X + slope X t, X^2 Q(t))` over the unit square, `X` along `u` (degree
@@ -1808,5 +1819,58 @@ mod tests {
             ..chart(0.5, false)
         };
         assert!(!alone(&a, &a, [c, c], 1e-5));
+    }
+
+    /// The crease case closed (review 1218zz9b): radial knots
+    /// `[0, 0, 0, 1/2, 1/2, 1, 1, 2, 2, 2]`, seven rows (`X` coefficients
+    /// `[0, 1/4, 1/2, 3/4, 1, 1/2, 0]`, `Y` `[0, 0, 0, 1/4, 1/2, 1, 0]`, `Z` `2^-16`
+    /// `[0, 0, 1/4, 1/2, 1, 1, 0]` times `t`), `X` times `1 + 1.5 t (1 - t)`, periodic along
+    /// the radial axis. Charted from `s0 = 0, 4, 6, -2` (one width inward): the stored knots
+    /// give no crease past `s0 = 4, 6` and none short of 2 from `-2`, but the surface wraps
+    /// there and bends at `s0 + 1/2` as at 0, with points over 0.07 from the joint at depth
+    /// 7/16. A periodic radial axis is declined before sizing: every chart's product is left
+    /// asked (no core sized, alone or decided).
+    #[test]
+    fn a_periodic_radial_axis_is_declined() {
+        let ks =
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let kt = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let (sx, ym, s2) = (
+            [0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.0],
+            [0.0, 0.0, 0.0, 0.25, 0.5, 1.0, 0.0],
+            [0.0, 0.0, 0.25, 0.5, 1.0, 1.0, 0.0],
+        );
+        let (g, t) = ([1.0, 1.75, 1.0], [0.0, 0.5, 1.0]);
+        let z = scx_num::fmath::powi(2.0, -16);
+        let mut points = Vec::new();
+        for ((x, y), w) in sx.into_iter().zip(ym).zip(s2) {
+            for (gj, tj) in g.into_iter().zip(t) {
+                points.push([x * gj, y, z * w * tj]);
+            }
+        }
+        let n = NurbsSurface::new(ks, kt, Net::new(7, 3, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        let a = Surface::Nurbs(Arc::new(n.clone()));
+        for s0 in [0.0, 4.0, 6.0, -2.0] {
+            let smooth = smooth_depth(&n, ParamAxis::U, s0, 1.0);
+            let c = Chart {
+                s0,
+                depth: smooth.min(1.0),
+                smooth,
+                ..chart(1.0, false)
+            };
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let asked = match sized(Point3::ORIGIN, [&a, &a], [c, c], 1e-5, budget, stop) {
+                Ok(None) => true,
+                Ok(Some([da, db])) => {
+                    let cores = [c.to_depth(da), c.to_depth(db)];
+                    !alone(&a, &a, cores, 1e-5) && run(&a, &a, cores, 1e-5).is_err()
+                }
+                Err(e) => panic!("s0 {s0}: {e:?}"),
+            };
+            assert!(asked, "s0 {s0}: a core taken on a periodic radial axis");
+        }
     }
 }
