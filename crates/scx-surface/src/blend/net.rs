@@ -120,12 +120,14 @@ use super::{
 use crate::Surface;
 
 mod coarse;
+mod definition;
 mod revolve;
 mod ser;
 mod smooth;
 mod square;
 mod taylor;
 mod walled;
+pub use definition::DefinitionJet;
 pub use revolve::Leader;
 pub use square::ExtrusionRound;
 
