@@ -187,4 +187,5 @@ owed_kinds! {
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
     KeptSpan = 240, "kept_span", "none", pending;
+    TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
 }

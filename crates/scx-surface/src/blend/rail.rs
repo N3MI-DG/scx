@@ -818,47 +818,37 @@ impl Blend {
 }
 
 impl Blend {
-    /// The piece of `line`'s support a rail runs on where it runs along the line rather
-    /// than across it (row PF5537): `None` where it crosses, or where that is not read.
+    /// Whether a rail at `t` runs along `line` rather than across it, read before any
+    /// crossing is pinned (row PF5537): on each piece of the line's support (each continued
+    /// past the line) the station from `seed` has its foot on the line within the pin's
+    /// margin for a foot on a knot (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`, [`station::on_knot`])
+    /// and the crossed unknown's rate, enclosed from the piece's series, holds zero.
     ///
-    /// Decided before any crossing is pinned, from the geometry at `t`: the station from
-    /// `seed` on each piece of the support (each continued past the line), its foot on the
-    /// line within the pin's margin for a foot on a knot (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`,
-    /// [`station::on_knot`]) and the crossed unknown's rate, enclosed from each piece's
-    /// series, moving it no farther than that margin over `reach` of `t`. Both pieces must
-    /// read so: a rail crossing the line has the crossed unknown's rate of one strict sign
-    /// on both ([`Blend::rail_joint`]), and the pinned system that proves the crossing has
-    /// no root in `t` where the rail does not leave the line (it is singular there). The
-    /// rail is then read on the piece its foot's rate points into, the pin's side for a
-    /// foot on a knot (above where the rate is zero), past the line as a foot on a line is
-    /// read ([`breaks::leaves_piece_on`], row PF4559).
+    /// A crossing [`Blend::rail_joint`] proves has that rate of one strict sign on both
+    /// pieces, whatever the line's knot or the parameter's scale: the test reads no speed
+    /// against a distance, so a translated or compressed parameter leaves a transverse
+    /// crossing transverse. Where it says `true` no joint is provable at `t`: the pinned
+    /// system is singular in `t` (the rail does not leave the line to first order), and the
+    /// rail may stay on the line, leave it or cross it at a higher order. The caller then
+    /// traces the run as the pin does, its stations read across the line in `f64`
+    /// ([`Blend::rail_knot_sampled`]), and owes the proof.
     ///
     /// On a round's NURBS net whose `C0` knot lines are its sections (an L block's twin, its
     /// inner corner's round met by the floor's round), the floor round's rail runs along a
-    /// section for the whole of its edge: each piece of the net holds that section, and the
-    /// ball rolls on it.
+    /// section for the whole of its edge.
     #[must_use]
-    pub fn runs_along(
-        &self,
-        line: KnotLine,
-        t: f64,
-        seed: [Point2; 2],
-        reach: f64,
-    ) -> Option<Self> {
+    pub fn runs_along(&self, line: KnotLine, t: f64, seed: [Point2; 2]) -> bool {
         let i = line.index();
         let margin = station::on_knot(line.knot);
-        let read = |below: bool| -> Option<(Self, Ivl)> {
+        let along = |below: bool| -> Option<bool> {
             let piece = self.piece(line, below)?;
             let st = piece.station_from(t, seed).ok()?;
             let knot = piece.rail_knot(&st, Approach::Above).ok()?;
             let off = (at4(knot.x(), i) - line.knot).abs();
             let rate = at4i(knot.velocity_enclosure(), i);
-            let moves = (Ivl::from(rate.mag()) * Ivl::from(reach.abs())).hi;
-            (off <= margin && moves <= margin).then_some((piece, rate))
+            Some(off <= margin && rate.mig() == 0.0)
         };
-        let (below, rate) = read(true)?;
-        let (above, _) = read(false)?;
-        Some(if rate.mid() < 0.0 { below } else { above })
+        along(true) == Some(true) && along(false) == Some(true)
     }
 }
 
