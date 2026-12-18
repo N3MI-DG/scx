@@ -984,8 +984,7 @@ pub(crate) fn trim_exact_to(
         return Err(CornerError::Apart { gap: d });
     }
     trim(body, rail, k, in_run(rail, t), res, edge)?;
-    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res).map_err(CornerError::Pcurve)?;
-    Ok(())
+    rebuild_on_blend(rail, surface, res)
 }
 
 /// The rib of `curve` over `over` on net face `f` (row `PT12`): its pcurve on the net the
@@ -1207,8 +1206,7 @@ pub(crate) fn net_mitre(
             match &exact {
                 Some(surface) => {
                     trim(body, rail, at.2, in_run(rail, t), res, edge)?;
-                    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res)
-                        .map_err(CornerError::Pcurve)?;
+                    rebuild_on_blend(rail, surface, res)?;
                 }
                 None => trim(body, rail, at.2, t, res, edge)?,
             }
@@ -1733,8 +1731,7 @@ pub(crate) fn net_side_turn(
             match &exact {
                 Some(surface) => {
                     trim(body, rail, at.2, in_run(rail, t), res, edge)?;
-                    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res)
-                        .map_err(CornerError::Pcurve)?;
+                    rebuild_on_blend(rail, surface, res)?;
                 }
                 None => trim(body, rail, at.2, t, res, edge)?,
             }
@@ -3340,8 +3337,7 @@ fn end_exact(
             } else {
                 trim(body, rail, at.2, t, res, edge)?;
             }
-            rail.on_blend =
-                pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+            rebuild_on_blend(rail, &surface, res)?;
         }
         let rib = match marched {
             // the march's own pcurves, on the face's `uv`
@@ -3963,6 +3959,46 @@ fn tee_section(
         Ok([one]) => Ok(one),
         Err(_) => Err(CornerError::TeeRuns { runs }),
     }
+}
+
+/// The pcurve of an analytic round's rail `rail` on its `surface` rebuilt over its run
+/// (after a trim), on the rail's own turn (row PF5403): the closed form may read a periodic
+/// round on any turn, so the rebuilt pcurve is moved by whole periods to where the rail's
+/// pcurve stood at the run's middle. A rail moved a turn off its face's other rail gave the
+/// face's box ([`face_box`]) a turn or more too many, and the round's second turn mitre
+/// found its side point's foot on another turn, at that box's edge (PF5403's oneflat,
+/// radius 2.5).
+///
+/// # Errors
+///
+/// [`CornerError::Pcurve`] where the pcurve has no closed form, or no exact move by whole
+/// periods.
+pub(crate) fn rebuild_on_blend(
+    rail: &mut FaceRail,
+    surface: &Surface,
+    res: Resolution,
+) -> Result<(), CornerError> {
+    let built = pcurve_of(&rail.curve, surface, rail.over, res).map_err(CornerError::Pcurve)?;
+    let d = surface.domain();
+    let periods = [d.u.period(), d.v.period()];
+    let t = rail.over.mid();
+    let (was, now) = (rail.on_blend.point(t), built.point(t));
+    let turns = |p: Option<f64>, g: f64| p.map_or(0.0, |p| (g / p).round());
+    let m = [
+        turns(periods[0], was.x - now.x),
+        turns(periods[1], was.y - now.y),
+    ];
+    rail.on_blend = if m == [0.0, 0.0] {
+        built
+    } else {
+        scx_brep::pcurve::shifted(&built, m, periods).ok_or_else(|| {
+            CornerError::Pcurve(PcurveError::NoClosedForm {
+                curve: CurveKind::of(&rail.curve),
+                surface: SurfaceKind::of(surface),
+            })
+        })?
+    };
+    Ok(())
 }
 
 /// The box in face `f`'s `uv` its rails' ends span, widened by half its size each way: the
@@ -4927,8 +4963,7 @@ fn exact_side_turn(
             crate::corner::trim_rail_at(body, &surface, rail, shallow.2, t, res, edge)?;
         } else {
             trim(body, rail, shallow.2, t, res, edge)?;
-            rail.on_blend =
-                pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+            rebuild_on_blend(rail, &surface, res)?;
         }
     }
     let rib = Rib {
@@ -5420,8 +5455,7 @@ pub(crate) fn stepped_mitre(
     // a net's rail keeps its row on the net; an analytic face's is read again on it
     if f.exact.is_some() {
         let rail = f.rails.get_mut(i).ok_or(CornerError::Faces)?;
-        rail.on_blend =
-            pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+        rebuild_on_blend(rail, &surface, res)?;
     }
     let slot = f.ends.get_mut(at_e.2).ok_or(CornerError::Faces)?;
     *slot = FaceEnd::SideCut {
@@ -5597,8 +5631,7 @@ pub(crate) fn curved_apex(
             }
             let t = in_run(rail, t);
             trim(body, rail, x.2, t, res, edge)?;
-            rail.on_blend =
-                pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+            rebuild_on_blend(rail, &surface, res)?;
             let (curve, over, marched) = curves.get(n).ok_or(CornerError::Faces)?;
             let rib = match marched {
                 Some((on, rec)) => Rib {
