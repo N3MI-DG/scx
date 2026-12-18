@@ -735,7 +735,35 @@ pub(super) struct Chain {
 }
 
 impl Chain {
+    /// Section `section` of `sides`, given curve by curve as the caller matched them: a curve
+    /// that is one point within `zone`, in a section that is not, is
+    /// [`LoftRefusal::Degenerate`] (its column has no width).
     pub(super) fn new(section: usize, sides: &[PatchSide], zone: f64) -> Result<Self, LoftError> {
+        Self::read(section, sides, zone, false)
+    }
+
+    /// Section `section` of `sides` for a loft that matches the sections itself
+    /// ([`loft_open_space`](super::loft_open_space)): a curve that is one point within `zone`,
+    /// in a section that is not, is no curve and is left out. Its ends are one place, so the
+    /// section runs on from the curve before it to the one after, which meet within the
+    /// resolution as any two curves end to end do; it has no column of the sheet and no face.
+    /// The pin skins it as a strip of its own, narrower than the resolution (PF5494: a 3D
+    /// sketch section's piece 1e-6 long); scx has no such face, two vertices within the
+    /// resolution of each other being one.
+    pub(super) fn matched_later(
+        section: usize,
+        sides: &[PatchSide],
+        zone: f64,
+    ) -> Result<Self, LoftError> {
+        Self::read(section, sides, zone, true)
+    }
+
+    fn read(
+        section: usize,
+        sides: &[PatchSide],
+        zone: f64,
+        leave_points: bool,
+    ) -> Result<Self, LoftError> {
         let refused = |r| LoftError::Refused(r);
         let mut pieces = Vec::with_capacity(sides.len());
         for (curve, side) in sides.iter().enumerate() {
@@ -750,23 +778,38 @@ impl Chain {
             }
             pieces.push((unit(&form)?, SectionCurve { section, curve }));
         }
-        for w in pieces.windows(2) {
-            let [(a, at), (b, _)] = w else { continue };
-            if end(a, End::End).distance(end(b, End::Start)) > zone {
-                return Err(refused(LoftRefusal::Gap {
-                    section,
-                    curve: at.curve,
-                }));
-            }
+        // Each curve ends where the next starts, within the resolution.
+        let gap = |pieces: &[(NurbsCurve<3>, SectionCurve)]| {
+            pieces.windows(2).find_map(|w| match w {
+                [(a, at), (b, _)] if end(a, End::End).distance(end(b, End::Start)) > zone => {
+                    Some(refused(LoftRefusal::Gap {
+                        section,
+                        curve: at.curve,
+                    }))
+                }
+                _ => None,
+            })
+        };
+        if let Some(e) = gap(&pieces) {
+            return Err(e);
         }
         let all: Vec<Point3> = pieces.iter().flat_map(|(c, _)| points_of(c)).collect();
         let point = one_point(&all, zone).then(|| mean(&all));
-        let short = |(c, _): &&(NurbsCurve<3>, _)| one_point(&points_of(c), zone);
-        if let (None, Some((_, at))) = (point, pieces.iter().find(short)) {
-            return Err(refused(LoftRefusal::Degenerate {
-                section,
-                segment: at.curve,
-            }));
+        let short = |c: &NurbsCurve<3>| one_point(&points_of(c), zone);
+        if let (None, Some((_, at))) = (point, pieces.iter().find(|(c, _)| short(c))) {
+            let segment = at.curve;
+            if !leave_points {
+                return Err(refused(LoftRefusal::Degenerate { section, segment }));
+            }
+            // Left out ([`Chain::matched_later`]): the curves either side of each must then
+            // meet within the resolution too, and one must be left.
+            pieces.retain(|(c, _)| !short(c));
+            if pieces.is_empty() {
+                return Err(refused(LoftRefusal::Degenerate { section, segment }));
+            }
+            if let Some(e) = gap(&pieces) {
+                return Err(e);
+            }
         }
         let circle = match sides {
             [
