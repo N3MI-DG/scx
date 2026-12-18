@@ -781,7 +781,7 @@ fn a_tapered_circle_is_the_same_frustum_wherever_its_seam() {
     let (big, h) = (10.0, 20.0);
     let top = big - h * fmath::tan(5.0_f64.to_radians());
     let want = PI * h / 3.0 * (big * big + big * top + top * top);
-    close(want, 5247.894_567_706, 1e-12);
+    close(want, 5_247.894_567_706, 1e-12);
     for deg in [0.0, 45.0, 90.0, 180.0, 270.0] {
         let r = region(
             vec![seamed_circle(p(0.0, 0.0), big, deg, Sense::Forward)],
