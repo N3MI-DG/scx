@@ -1108,4 +1108,74 @@ mod tests {
         );
         assert_eq!(along_u(&s, unit(), plane_x(1.0), 1e-9), Some(Side::OneCut));
     }
+
+    /// A sheet linear in `v` over `u` knots `ku` (degree 1), its boundary `v = 0` along `x`
+    /// through the points `xs` (at `y = 0`), `v = 1` the same at `y = 1`.
+    fn ridge(xs: &[f64], ku: Vec<f64>) -> NurbsSurface<3> {
+        let mut pts = Vec::new();
+        for (i, x) in xs.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let u = i as f64;
+            for y in [0.0, 1.0] {
+                pts.push([u, y, *x]);
+            }
+        }
+        let net = Net::new(xs.len(), 2, pts).unwrap();
+        let u = KnotVector::new(1, ku).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(u, v, net, None).unwrap()
+    }
+
+    /// Row PF5622 (t2 1218zzA0): the cap's crossing of a piece's net boundary is solved on
+    /// the net from the rail's end on either side of it (the rail's crossing short of or past
+    /// the net's), on either boundary line, over either end's span: the strip `x = u` cut by
+    /// the plane `x = 0.3` at `u = 0.3` exactly, to the float.
+    #[test]
+    fn a_boundary_crossing_is_solved_on_the_net_from_either_side() {
+        let net = sheet(
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            None,
+        );
+        let plane = (Point3::new(0.3, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        for v0 in [0.0, 1.0] {
+            for (u0, over) in [
+                (0.3 - 6e-11, Extent1d::new(0.0, 0.9).unwrap()),
+                (0.3 + 6e-11, Extent1d::new(0.0, 0.9).unwrap()),
+                (0.3 - 6e-11, Extent1d::new(0.1, 1.0).unwrap()),
+                (0.3 + 6e-11, Extent1d::new(0.1, 1.0).unwrap()),
+            ] {
+                let u = boundary_root(&net, v0, plane, u0, over).unwrap();
+                assert!((u - 0.3).abs() <= 0.3 * EPS, "{v0} {u0}: {u}");
+            }
+        }
+    }
+
+    /// Row PF5622 (t2 1218zzA0, the disjoint-branch control): a boundary that comes back
+    /// across the plane (`x` through 0, 1, 0 over two spans: crossings at 0.15 and 0.85 of
+    /// `x = 0.3`) gives the crossing isolated on the monotone span holding the rail's end,
+    /// never the other branch's; a rail end on a span that turns (one Bezier span through 0,
+    /// 2, 0) is ambiguous and refused.
+    #[test]
+    fn a_boundary_crossing_is_isolated_on_its_own_branch() {
+        let plane = (Point3::new(0.0, 0.0, 0.3), Vec3::new(0.0, 0.0, 1.0));
+        let two = ridge(&[0.0, 1.0, 0.0], vec![0.0, 0.0, 0.5, 1.0, 1.0]);
+        let all = Extent1d::new(0.0, 1.0).unwrap();
+        // `u` runs 0..2 over the points, the knots 0..1: x = 2u on the first span
+        let near = boundary_root(&two, 0.0, plane, 0.16, all).unwrap();
+        assert!((near - 0.15).abs() <= 1e-15, "{near}");
+        let far = boundary_root(&two, 0.0, plane, 0.84, all).unwrap();
+        assert!((far - 0.85).abs() <= 1e-15, "{far}");
+        let one = sheet(
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.5, 0.0, 2.0],
+                [0.5, 1.0, 2.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            None,
+        );
+        assert_eq!(boundary_root(&one, 0.0, plane, 0.2, all), None);
+    }
 }
