@@ -179,7 +179,8 @@ type Read<T> = Result<T, InputError>;
 const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", edge_overflow: KeepEdges"),
     ("opts", ", named_fit: Built"),
-    ("opts", ", corner: Setback"),
+    ("opts", ", corner: Auto"),
+    ("opts", ", corner_at: []"),
 ];
 
 /// How a case's replay landed.

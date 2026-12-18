@@ -68,6 +68,15 @@ pub enum RollingBallWhy {
     Crease,
     /// The faces did not make a sheet ([`spline_body`]). `Refused`.
     Faces,
+    /// A sharp edge of the rounds' convexity enters the corner (a turn about it, or rounds
+    /// meeting beside it, the concave saddle among them): the ball cannot round it and would
+    /// carry it on into the corner as a crease (row `PF5508`, Brett D65 12-18). The setback
+    /// corner ([`crate::CornerChoice::Setback`]) ends it smoothly. `Unsupported`.
+    SharpEdge,
+    /// The rounds' radii differ where no single ball meets them all (not a suitcase,
+    /// `R >= 2 r` square to an equal pair): row `PF5508`, Brett D66 12-18; a variable ball
+    /// is row `PF5525`. The setback corner fills it. `Unsupported`.
+    UnequalRadii,
 }
 
 impl RollingBallWhy {
@@ -75,7 +84,7 @@ impl RollingBallWhy {
     #[must_use]
     pub const fn kind(self) -> ErrorKind {
         match self {
-            Self::Shape => ErrorKind::Unsupported,
+            Self::Shape | Self::SharpEdge | Self::UnequalRadii => ErrorKind::Unsupported,
             Self::Sheet | Self::Crease | Self::Faces => ErrorKind::Refused,
         }
     }
@@ -88,6 +97,8 @@ impl RollingBallWhy {
             Self::Sheet => "rolling_ball_sheet",
             Self::Crease => "rolling_ball_crease",
             Self::Faces => "rolling_ball_faces",
+            Self::SharpEdge => "rolling_ball_sharp_edge",
+            Self::UnequalRadii => "rolling_ball_unequal_radii",
         }
     }
 }
@@ -102,6 +113,14 @@ impl fmt::Display for RollingBallWhy {
             Self::Sheet => "a pipe sheet's surface is not certified within the tolerance",
             Self::Crease => "a crease's curve does not come within the tolerance",
             Self::Faces => "the corner's faces do not make a sheet",
+            Self::SharpEdge => {
+                "a sharp edge enters the corner, which the ball would carry on as a crease; \
+                 choose the setback corner"
+            }
+            Self::UnequalRadii => {
+                "the rounds' radii differ and no single ball meets them all; choose the setback \
+                 corner"
+            }
         })
     }
 }
