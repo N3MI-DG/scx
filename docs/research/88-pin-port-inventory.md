@@ -138513,3 +138513,33 @@ On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option 
 - Review fix (12-18, area-mixed-saddle-2a, t2 1218zzA2): the saddle passes' records. The first pass's made faces are carried through the second pass (`keep_features::carry_made`: a face the second pass takes away is dropped, a split one carried to its pieces; the pin's `take_first_pass_faces`), so every `MadeFace::face` is a face of the result (#20516 and the `10 x 10 x 3` corner named face 6, the eight-edge plate 6 to 9, all gone). Each second-pass face is named by the asked edge its piece (or the arc's pair edge) came from, that edge's own ask and its own plan chain (the pin's `origin_pick`), not by the chain the second pass joins pair and arc into (#20516's face 9 named ask 1 for ask 2). Tests: `mixed_saddle` `blended` checks every made face live, its edge in its ask, one chain per ask and each made cylinder along its edge, on the PF5591 cases plus `r = 2.999955` (saddle taken, a sliver of the upright's cylinder kept); `a_saddle_corner_does_not_carry_a_crowded_corner_beside_it` (a saddle corner at `5` beside a three-radius corner `3, 4, 6` taking its upright whole: refused, as the pin's `NoRoom`, alone and together). `taken_whole` r 6 again names exactly 5 less the margin (4.99), and builds there.
 - Review fix 2 (12-19, area-mixed-saddle-3, t2 1218zzAD): the first pass named its faces by the lead ask's first plan chain, so with the three edges of the `10 x 10 x 3` corner in one ask (pick order upright last) the surviving upright sliver at `2.999955` named the top edge's chain. Both passes now name a face through one lookup: the plan chain of the face's asked edge within its own ask (else that ask's first chain), never the pass's own chain number. Tests: `blended` checks each record against `scx_blend::plan` of the operand (the chain's ask is the record's, its links hold the record's edge) instead of one chain per ask; `a_corner_asked_as_one_names_each_face_by_its_own_chain` (one ask, all six orders, r 2, 2.9, 2.999955, 3: Full clean, closed-form volume, the upright named just below the thickness and not at it). The same first-chain lookup in the other passes of insert.rs (lines near 6352, 7650, 7816) is not touched.
 - Review fix 3 (12-19, area-mixed-saddle-4, t2 1218zzB3): fix 2 looked the chain up by ask and edge, but the plan joins tangent edges of different asks into one chain led by the first pick's ask (a split top edge's halves in two asks), so the face on the second half named an unrelated chain. Both passes now find the chain by link membership alone (as `corner::planned_of`, the pin's `origin_pick`), the ask from the pick, a bridge arc through its pair edge first; a miss is `Full`, never a guess. `mixed_saddle::blended` asserts the chain's ask only where every link is of one ask; `a_split_corner_edge_names_each_half_by_the_chain_holding_it` covers the review's three groupings plus one-ask and one-each controls at r 2.999955. The split block at r 3 refusing Unrolled/Section is PF5667, not touched.
+
+## PF5621 as built (12-18, area-rotate-delete-1): a deleted hole in a turned body is held along the body's faces
+
+- **Case (t2, 1218zz92).** The centred h 24.1 bore-through-ball input of sc_delta_rounds
+  `a_bore_exiting_through_a_ball_leaves_no_plug_between_two_rounds`, moved by `pi/4` about world x: the upper round
+  (whose cut is kept by deleting the bore's wall, `keep_features::blend_kept`) refused
+  `Kept { cause: Delete(PatchIntersectsFace { face: 1 }) }` alone and in both orders; unturned it builds.
+- **Cause.** `scx_local::delete::Held::of` holds the heal's boxes in one frame. A lone deleted round (the bore's
+  wall: no other deleted face turns its frame about the axis) took the world axes where its axis lay along a world
+  axis (PF1485), else its own frame as made, whose x is the bore's seam (turned `SEAM_ANGLE` about the axis from the
+  block's faces). Unturned the reach was held along the block; turned, 0.61 rad off it, so the plane faces' boxes
+  in that frame were loose and the gate named face 1. The choice read world coordinates; a rigid motion changed it.
+- **Now.** Such a round's axis is completed from the body itself (`held::body_square`): of the kept faces' directions
+  (plane normals, round axes) square to the axis, the frame about the axis most of them lie along, the first on a tie.
+  It comes before the world completion, which stays only for a body with no direction square to the axis (a body of
+  revolution). For a body built along the axes it is the world frame, so the boxes are bit for bit those of main; for
+  the same body moved rigidly it is that frame moved with it. Any frame is correct (each box holds what it bounds);
+  only tightness changed.
+- **Pin.** No pin function: the pin's defeature (`feature_executive.rs` quality test 2) intersects each patch face
+  with each body face behind a world box quick-reject, and has no frame choice. Pin (ca90a33b45, kernel-solidcore
+  `fillet_removing`, release probe) at 0, pi/4 about x and 0.7 about (1, 2, 3) through (10, -20, 30): upper
+  509.914856, lower 659.256842, both and both reversed 1169.171698, one shell each, in all three.
+- **Tests.** scx-blend sc_delta_rounds `a_bore_exiting_through_a_ball_adds_the_same_however_turned` (t2's case at
+  pi/4 about x and the generic turn: the as-built closed forms, one lump, the witness in the bore outside; the as-built
+  test now shares the body); scx-local tests/delete.rs `a_hole_beside_a_round_deleted_closes_however_the_block_is_turned`
+  (the minimal case: PF1485's block with a round and a hole, seam 35 degrees, turned both ways, the hole deleted closes
+  to `8000 - (9 - 9 pi / 4) 20`, counts [7, 15, 10]).
+- sampled: none. retries: none. splits: none. pin-shape: none. solidcore bugs: none (the pin builds every case).
+  slow-downs: not measured op-only; added work is one pass over the body's faces (a dot product each) per deleted
+  lone round with no square direction among the deleted faces.
