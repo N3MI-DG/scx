@@ -277,18 +277,19 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
         ),
         other => assert_eq!(other.name(), "trace_station", "{other}"),
     }
+}
 
-/// Edge A at r 2.5, past the bound (row PF5557): the fit on its faces is the ball through a
-/// point of edge B that touches the flank where the round's own ball does, r 2.443232 (row
-/// PF5521's z-slice derivation, docs/12 `screw-blade-inner-helix-round-refused`), named less
-/// the fit margin (1000 accuracies, 0.01 mm here). The ball's foot on the flank follows its
-/// sheet from radius to radius, as the pin's drop from a guess does: the nearest point jumped
-/// to the blade's tip at r 2.288 and named that. A ball through the flank's tip touching the
-/// bore beneath it, r 1.99, is not the round's and is not named. Asked to name the estimate
-/// unbuilt: the round at the fit is not built yet (a row of its own), so the refusal as built
-/// (the default) names none, which is asserted too.
+/// Edge A at r 2.5, past the bound (row PF5557): the round's bore rail reaches edge B at
+/// r 2.443232 (row PF5521's z-slice derivation, docs/12 `screw-blade-inner-helix-round-refused`),
+/// and the fit's ball through B there touches the flank where the round's own ball does,
+/// confirmed on its section. At other points of B the search's steps lose the flank's sheet
+/// (the pin's drop falls back to its global solve and takes the foot nearest its guess; scx's
+/// search takes the nearest, on the blade's tip), so the ball found there is not shown to
+/// touch, and its size, a bound only from below (2.32 to 2.42), lies under 2.443232: it could
+/// be the bound, so no size is named, as an estimate or as built, and the station's refusal
+/// stands. Never the tip's ball, 1.99, nor the jump's, 2.288.
 #[test]
-fn the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge() {
+fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
     let b = blades(0.0);
     let edges = chain(&b, edges_at(&b, a));
@@ -307,16 +308,9 @@ fn the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge() {
         ..BlendOptions::default()
     };
     let refused = format!("{}", blend_with(&b, &asks, &opts, &mut cx).unwrap_err());
-    let named: f64 = refused
-        .split_once("builds up to ")
-        .and_then(|(_, w)| w.split(' ').next()?.parse().ok())
-        .unwrap_or_else(|| panic!("no size named: {refused}"));
-    // the bound less the margin, within the fit's sampling (its golden-section search along
-    // B to 1e-6 of the bound)
-    let bound = 2.443_232 - 0.01;
-    assert!((named - bound).abs() <= 1e-5, "{named} against {bound}");
-    // as built (the default): the round at the estimate is refused (a row of its own), so
-    // no size is named, never one not shown to build
+    assert!(!refused.contains("builds up to"), "{refused}");
+    assert!(refused.contains("station"), "{refused}");
+    // as built (the default): none either, never one not shown to build
     let built = format!(
         "{}",
         blend_with(&b, &asks, &BlendOptions::default(), &mut cx).unwrap_err()

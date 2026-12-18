@@ -5704,21 +5704,22 @@ fn edge_sizing<'b>(
             *was = Some(side.off);
         }
     }
-    // a ball's radius is confirmed on the blend's own section whether or not a rail rolled
-    // over (row PF5557: a ball through a boundary point may touch the other face's surface
-    // on another sheet, as a blade's ball through its tip touches the bore beneath it, where
-    // the blend's ball never rolls); the pin confirms only a rolled rail's (docs/12
-    // `fit-unrolled-ball-not-confirmed`)
-    let rolled =
-        (kind == FitKind::Radius || off.iter().any(Option::is_some)).then(|| crate::fit::Rolled {
-            off,
-            // the ball's radius: a round's, or an equal chamfer's one offset
-            radius: if kind == FitKind::Radius { size } else { own },
-            tolerance: tolerance.mm(),
-            accuracy: body
-                .edge(e)
-                .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
-        });
+    // a ball's radius is confirmed on the blend's own section where a rail rolled over (the
+    // pin's), and on an unrolled ball whose faces' surfaces have sheets (row PF5557, chosen
+    // before the search from the surfaces, [`crate::fit::Ball::has_sheets`]): a ball through a
+    // boundary point may touch the other face's surface on another sheet, as a blade's ball
+    // through its tip touches the bore beneath it, where the blend's ball never rolls (docs/12
+    // `fit-unrolled-ball-not-confirmed`); on analytic surfaces alone the pin's unconfirmed fit
+    let confirmed = kind == FitKind::Radius && ball.has_sheets();
+    let rolled = (confirmed || off.iter().any(Option::is_some)).then(|| crate::fit::Rolled {
+        off,
+        // the ball's radius: a round's, or an equal chamfer's one offset
+        radius: if kind == FitKind::Radius { size } else { own },
+        tolerance: tolerance.mm(),
+        accuracy: body
+            .edge(e)
+            .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
+    });
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
         FitScope::All | FitScope::OffKept | FitScope::Asked => None,

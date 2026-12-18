@@ -138222,3 +138222,14 @@ t2's 1218zz30 hold on PF5557's first slice, three points:
   bound shown, the fit is `Sized::Withheld` and no size is named (`LeastFit::withhold`). The pin takes an unfound
   section as a bound. So a station refusal keeps its `Station` error unless a fit shown to bound explains it. Other
   `ball_through` callers (reaching face, corners, taken whole) read `Touch::through` as before (follow-up).
+- Where an unrolled ball is confirmed. With unresolved points kept apart, confirming every unrolled ball withheld
+  fits the pin names. On a knife edge's planes the section solve is undecided at every point (`knife_chamfer`
+  `a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound`, sc b5 knife). So an unrolled ball is now confirmed
+  only where one of its surfaces is NURBS or procedural (`Ball::has_sheets`, chosen before the search), which is where
+  a ball can touch on another sheet. Rolled rails are confirmed as the pin's are.
+- Screw blade (edge A, r 2.5). The point of B at s 0.375 is shown to bound at 2.443232 (touch and section). At most
+  other points of B, the search's steps lose the flank's sheet: the local drop from the last step's foot is not
+  taken, and scx's search takes the nearest, on the tip. Those balls are not shown to touch, and their sizes (lower
+  bounds, 2.32 to 2.42) lie under 2.443232, so the fit is withheld and the refusal stays `trace_station` (Estimated
+  and Built). Follow-up: port the pin's global drop selection (every foot, the one nearest the guess,
+  p5.rs:1338-1420). The steps should then stay on the sheet and name 2.433 as an estimate again.

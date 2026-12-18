@@ -92,6 +92,16 @@ pub(crate) struct Ball<'a> {
     pub(crate) owes: Owing,
 }
 
+impl Ball<'_> {
+    /// Whether either surface is NURBS or procedural, whose nearest points can lie on other
+    /// sheets ([`DropRoute::Sheet`], row PF5557).
+    pub(crate) fn has_sheets(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|s| DropRoute::of(s) == DropRoute::Sheet)
+    }
+}
+
 /// A ball through a point found by [`ball_through`]: one whose last drop confirms it touches
 /// the other face's surface, or one the search ended on that it does not (its bisection
 /// closed on a jump of the touching function, or the foot at a domain end lies off the ball):
