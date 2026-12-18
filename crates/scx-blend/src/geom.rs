@@ -10134,26 +10134,19 @@ pub(crate) fn facing(
     Ok(probe)
 }
 
+/// Row PF5338 s4e3c (t2 1218zu, 1218zz6): whether the traced cut `cut` on a piece's net is
+/// the arc [`plane_side::along_u`] proved on the trim `over` (the net's `u`): its pcurve's
+/// `u`, ends and every point between, stays within the trim
+/// ([`plane_side::within_trim`]). The trim is the proof's alone: a segment of the plane's
+/// cut elsewhere on the net, whose ends happen to lie within reach of the boundary hits, or
+/// a trace leaving the trim between valid ends, fails.
+fn bound_to_trim(cut: &Rib, over: Extent1d) -> bool {
+    plane_side::within_trim(&cut.on_blend, cut.over(), over)
+}
+
 /// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
 /// surface the intersectors read, over its domain: the same points at the same `uv`, so a
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
-/// Row PF5338 s4e3c (t2 1218zu): whether the traced cut `cut` on a piece's net is the arc
-/// [`plane_side::along_u`] proved on the trim `over` (the net's `u`): its pcurve's `u` stays
-/// within the trim, widened only to its own ends (each within the rib's reach of its
-/// boundary hit, [`Ctx::cut_through_on`]). A segment of the plane's cut elsewhere on the
-/// net, whose ends happen to lie within reach of the hits, fails.
-fn bound_to_trim(cut: &Rib, over: Extent1d) -> bool {
-    let o = cut.over();
-    let ends = [o.min(), o.max()].map(|t| cut.on_blend.point(t).x);
-    let lo = over.min().min(ends[0]).min(ends[1]);
-    let hi = over.max().max(ends[0]).max(ends[1]);
-    // the box's sides lie within `tol` of the true extremes
-    let tol = 1e-9 * (hi - lo).abs().max(f64::MIN_POSITIVE);
-    cut.on_blend
-        .extent_over(o.min(), o.max(), tol)
-        .is_some_and(|b| b.x_min() >= lo - tol && b.x_max() <= hi + tol)
-}
-
 pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
         return None;

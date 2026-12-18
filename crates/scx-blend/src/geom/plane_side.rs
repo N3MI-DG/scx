@@ -37,13 +37,22 @@
 //! bilinear nets (an outside miss, a kept miss within the allowance, a trim short of the
 //! net's cut, a contact at one corner) are not cuts.
 
+use scx_curve::Curve2;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 /// The unit roundoff.
 const EPS: f64 = f64::EPSILON;
+
+/// The rounding a traced cut's end may stand past the trim, in units of the trim's own scale
+/// ([`within_trim`]): fixed by the trim, never by the cut tested (t2 1218zz6).
+const END_ROUNDING: f64 = 64.0 * EPS;
+/// The most cells [`within_trim`] encloses, and the most halvings of one, before it gives up.
+const MAX_CELLS: u32 = 4096;
+const MAX_DEPTH: u32 = 60;
 
 /// How the plane meets a net's trim ([`along_u`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,11 +324,65 @@ pub(crate) fn along_u(
         .then_some(Side::OneCut)
 }
 
+/// Whether `pcurve`'s first coordinate (the net's `u`) over `range` stays within the trim
+/// `u` that [`along_u`] proved, so a traced cut is the arc proved there (t2 1218zz6). The
+/// trim is the proof's and nothing of the cut widens it: an end past it by more than the
+/// rounding ([`END_ROUNDING`] of the trim's largest `|u|` or its width) fails, and so does
+/// any point between valid ends that leaves it (a branch of the plane's cut elsewhere on the
+/// net, whose ends happen to lie within reach of the boundary hits, fails at its ends).
+///
+/// Certified on an outward enclosure, never on a point search's `tol`: a cell passes where
+/// its enclosure lies inside, or where its `u` derivative's enclosure excludes 0 and its two
+/// ends (each an outward point enclosure) lie inside; else it is halved. A cell left
+/// undecided after [`MAX_DEPTH`] halvings or [`MAX_CELLS`] cells fails (the caller refuses
+/// `Crosses`), as does anything not finite.
+pub(crate) fn within_trim(pcurve: &Curve2, range: Extent1d, u: Extent1d) -> bool {
+    let scale = u.min().abs().max(u.max().abs()).max(u.max() - u.min());
+    let allow = END_ROUNDING * scale;
+    let (lo, hi) = (u.min() - allow, u.max() + allow);
+    let inside = |x: Ivl| x.is_finite() && x.lo >= lo && x.hi <= hi;
+    let at = |t: f64| inside(pcurve.point_over(Ivl::new(t, t)).x);
+    let (a, b) = (range.min(), range.max());
+    if !(lo.is_finite() && hi.is_finite() && at(a) && at(b)) {
+        return false;
+    }
+    let mut cells = 0u32;
+    let mut stack = vec![(a, b, 0u32)];
+    while let Some((a, b, depth)) = stack.pop() {
+        if a == b {
+            continue;
+        }
+        cells += 1;
+        let j = pcurve.enclose_jet_over(a, b);
+        if inside(j.point.x) {
+            continue;
+        }
+        let d = j.d[0].x;
+        if d.is_finite() && (d.lo > 0.0 || d.hi < 0.0) {
+            // monotone in `u` over the cell: its extremes are its ends
+            if at(a) && at(b) {
+                continue;
+            }
+            return false;
+        }
+        let m = 0.5 * (a + b);
+        if !(depth < MAX_DEPTH && cells < MAX_CELLS && a < m && m < b && at(m)) {
+            return false;
+        }
+        stack.push((m, b, depth + 1));
+        stack.push((a, m, depth + 1));
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_nurbs::KnotVector;
+    use scx_curve::Line2;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::Net;
+    use std::sync::Arc;
 
     /// A Bezier sheet over `[0, 1]^2`, linear in `v`, its rows (two points each) the `u`
     /// control points.
@@ -482,6 +545,77 @@ mod tests {
         // and on a trim around the cut
         let mid = Extent1d::new(0.25, 0.75).unwrap();
         assert_eq!(along_u(&s, mid, up(), 1e-5), Some(Side::OneCut));
+    }
+
+    /// t2's disjoint-branch net (review 1218zz6): degree (1, 2), `u` knots `[0, 0, 1, 2, 2]`,
+    /// `S(u, v) = (u (e + v (1 - v)), v, h(u) - v)` with `h` 0, 2, 0 at `u` = 0, 1, 2 (linear
+    /// between) and `e` = 1e-6. Against `z = 0` its zeros are `u = v/2` on `[0, 1]` and
+    /// `u = 2 - v/2` on `[1.5, 2]`, whose ends lie within a few `e` of the first's in 3-D.
+    fn two_branches() -> NurbsSurface<3> {
+        let e = 1e-6;
+        let (us, hs) = ([0.0, 1.0, 2.0], [0.0, 2.0, 0.0]);
+        let (vs, bs) = ([0.0, 0.5, 1.0], [0.0, 0.5, 0.0]);
+        let mut pts = Vec::new();
+        for (u, h) in us.iter().zip(hs) {
+            for (v, b) in vs.iter().zip(bs) {
+                pts.push([u * (e + b), *v, h - v]);
+            }
+        }
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(ku, kv, Net::new(3, 3, pts).unwrap(), None).unwrap()
+    }
+
+    fn line(a: [f64; 2], b: [f64; 2]) -> Curve2 {
+        Curve2::Line(Line2::through(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])).unwrap())
+    }
+
+    /// The control: `along_u` proves one cut on the trim `u` in `[0, 1]`; the trace of the
+    /// other branch (pcurve `(2 - t/2, t)`, wholly in `[1.5, 2]`) is not that cut, though its
+    /// ends lie within reach of the proved cut's ends. The proved cut's own trace
+    /// `(t/2, t)` is.
+    #[test]
+    fn a_cut_on_the_nets_other_branch_is_not_the_trims() {
+        assert_eq!(
+            along_u(&two_branches(), unit(), up(), 1e-5),
+            Some(Side::OneCut)
+        );
+        let other = line([2.0, 0.0], [1.5, 1.0]);
+        assert!(!within_trim(&other, unit(), unit()));
+        let own = line([0.0, 0.0], [0.5, 1.0]);
+        assert!(within_trim(&own, unit(), unit()));
+    }
+
+    /// A quadratic trace from `(0.5, 0)` to `(0.5, 1)` through the pole `(1.6, 0.5)`: both
+    /// ends inside the trim `[0, 1]`, its middle at `u = 1.05` outside. Fails; the same trace
+    /// through the pole `(0.9, 0.5)` (largest `u` 0.7) passes.
+    #[test]
+    fn a_trace_leaving_the_trim_between_valid_ends_is_not_the_trims() {
+        let bow = |x: f64| {
+            let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let pts = vec![[0.5, 0.0], [x, 0.5], [0.5, 1.0]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+        };
+        assert!(!within_trim(&bow(1.6), unit(), unit()));
+        assert!(within_trim(&bow(0.9), unit(), unit()));
+    }
+
+    /// A trace ending on the trim's ends is within it (the boundary hits are not spent on a
+    /// search tolerance); one ending 1e-9 past it is not.
+    #[test]
+    fn a_trace_ending_on_the_trims_ends_is_within_it() {
+        assert!(within_trim(&line([0.0, 0.0], [1.0, 1.0]), unit(), unit()));
+        assert!(within_trim(&line([1.0, 0.0], [0.0, 1.0]), unit(), unit()));
+        assert!(!within_trim(
+            &line([0.0, 0.0], [1.0 + 1e-9, 1.0]),
+            unit(),
+            unit()
+        ));
+        assert!(!within_trim(
+            &line([-1e-9, 0.0], [1.0, 1.0]),
+            unit(),
+            unit()
+        ));
     }
 
     fn plane_x(at: f64) -> (Point3, Vec3) {
