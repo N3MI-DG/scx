@@ -137191,3 +137191,31 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   closed net, so the blade test holds the volumes but does not reach the seam path; the ray test does.
 - sampled: no new site (the PointClass Sample arm, Owed::PointClass, reads more of what it was meant to). retries: none.
   slow-downs: a second tree walk for a NURBS face box across a closed net's seam only (not measured). pin-shape: none.
+
+## PF5466 (cap-arc-1) as built (12-18)
+
+- scx-blend `rib_march`: the two-point march leaves its start along the chord unless the round's
+  section parameter would then run measurably away from the far end's; then it leaves the other
+  way (`heading`, over the round's box `re` passed by `geom::Ctx::marched_rib`; other callers pass
+  no box and keep the chord). A start along a rail (section rate about 0, as in torus_corner) keeps
+  the chord.
+- Cause: the screw blade (a SolidCraft user's design: ellipse 10 x 5 swept 10 up Z with a 270 degree
+  twist, less the r 6 bore) has an inner cap arc whose round, a torus about Z, is cut at each end by
+  a helicoid flank about 28 degrees off it. That cut is a loop on the tube whose tangent at the rail
+  end stands 77 to 103 degrees off the chord; at one end of each arc the chord's side is the loop's
+  long way round (on the start cap, section v 0.75 -> 1.5, length 6.47, against 0.75 -> 0.5, 2.43).
+  The face loop came out open in uv (start cap) or its fins named two shells (end cap).
+- Pin route: `calc_fillet_int_side_face_with_context_and_error_info` -> `srf_srf_intersection_with_context`
+  -> `two_pnts_intersection` -> `do_point_intersection_with`, which also flips the trace by the chord;
+  the pin's fillet surface is bounded across its section at the rails, so its trace cannot take the
+  long way. An analytic scx round is a whole torus, so the section side is chosen at the start instead
+  (one behaviour; no retry).
+- Truth: the blade maps to itself under the screw, so the round takes from every half-plane through Z
+  the spandrel under the tube times the blade's span at that radius,
+  `span(rho) = pi - 2 acos(sqrt((100 / rho^2 - 1) / 3))`. V = 272.482945 (r 0.25), 272.068809 (r 0.5),
+  270.449762 (r 1), 264.257194 (r 2) = the pin's four volumes.
+- Test: `inner_cap_arcs_round_at_the_truth` (scx-blend screw_blade_cap_arc): start and end caps, r 0.25,
+  0.5, 1, within 1e-6 of the truth, a solid clean at the import check (the full check leaves the swept flanks undecided, as on the unrounded blade).
+- Open: r 2 refuses `the overflow is not built: the face is not a plane (row BL16)` (the round overflows
+  the cap at the flank corner); pin 264.257194.
+- sampled: none. retries: none. slow-downs: none. pin-shape: none.

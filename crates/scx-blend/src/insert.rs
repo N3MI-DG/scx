@@ -19421,6 +19421,7 @@ impl Insert<'_> {
             ends,
             tol,
             self.reach.max(tol),
+            None,
             budget,
             self.stop,
         ) {

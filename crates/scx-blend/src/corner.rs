@@ -6679,7 +6679,17 @@ pub(crate) fn side_march(
         }
     }
     let tol = res.approx().mm();
-    match crate::rib_march::between(blend, side, [None, None], at, tol, reach, budget, stop) {
+    match crate::rib_march::between(
+        blend,
+        side,
+        [None, None],
+        at,
+        tol,
+        reach,
+        None,
+        budget,
+        stop,
+    ) {
         Ok(m) => Ok(Some(m)),
         Err(Miss::Exhausted(x)) => Err(CornerError::Exhausted(x)),
         Err(Miss::Stopped) => Err(CornerError::Stopped),
