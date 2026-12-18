@@ -173,8 +173,11 @@ pub(super) fn two_point_mitre(
     };
     let tol = res.approx().mm();
     let traced = if let Some((_, to)) = rail_x {
+        // X lies on both rounds' shared rails, where both nets are tangent to the shared
+        // face: a tangent node of the two, whatever angle the nets' fits read there (row
+        // PF5456)
         two_point::between_points(
-            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, tol, budget, stop,
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, true, tol, budget, stop,
         )
     } else {
         // else it ends where it reaches A's shared row, as the intersector's branch is cut
@@ -327,15 +330,16 @@ pub(super) fn side_cut(
     let (Some(be), Some(se)) = (held(0), held(1)) else {
         return Ok(lic.unproved(Err(CornerError::Shape)));
     };
-    let traced =
-        match two_point::between_points(lic, blend, &be, side, &se, from, to, tol, budget, stop) {
-            Ok(t) => t,
-            Err(BetweenMiss::Miss) => return Ok(lic.unproved(Ok(None))),
-            Err(BetweenMiss::Exhausted(x)) => {
-                return Ok(lic.unproved(Err(CornerError::Exhausted(x))));
-            }
-            Err(BetweenMiss::Stopped) => return Ok(lic.unproved(Err(CornerError::Stopped))),
-        };
+    let traced = match two_point::between_points(
+        lic, blend, &be, side, &se, from, to, false, tol, budget, stop,
+    ) {
+        Ok(t) => t,
+        Err(BetweenMiss::Miss) => return Ok(lic.unproved(Ok(None))),
+        Err(BetweenMiss::Exhausted(x)) => {
+            return Ok(lic.unproved(Err(CornerError::Exhausted(x))));
+        }
+        Err(BetweenMiss::Stopped) => return Ok(lic.unproved(Err(CornerError::Stopped))),
+    };
     Ok(traced.map(|t| {
         let over = t.curve.domain();
         let at = |u: f64, side: Approach| -> Result<Point3, CornerError> {

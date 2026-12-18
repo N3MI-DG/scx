@@ -416,8 +416,13 @@ enum End {
     /// ends on by `TestPoint` as on a given end point.
     Row(Row, Option<([f64; 4], Point3)>),
     /// At a given point, its parameters `x` on both surfaces (its feet), `p` the point there
-    /// ([`between_points`]).
-    Point { x: [f64; 4], p: Point3 },
+    /// ([`between_points`]); `tangent` where the caller's geometry makes the surfaces
+    /// tangent there ([`Surfaces::node_end`]).
+    Point {
+        x: [f64; 4],
+        p: Point3,
+        tangent: bool,
+    },
 }
 
 /// Two surfaces as a [`Pair`] of four parameters (`a`'s `u, v`, then `b`'s), each over its
@@ -606,7 +611,7 @@ impl Pair<4> for Surfaces<'_> {
     /// the tolerance widened by the larger angle between the surfaces' normals at the span's
     /// ends; a first span's end within `tol` of its start is a seam, not passed.
     fn lands(&self, prev: &Station<4>, next: &Station<4>) -> Result<Option<[f64; 4]>, Self::Error> {
-        let (End::Point { x, p } | End::Row(_, Some((x, p)))) = self.end else {
+        let (End::Point { x, p, .. } | End::Row(_, Some((x, p)))) = self.end else {
             return Ok(None);
         };
         if prev.s <= 0.0 && prev.p.distance(p) < self.tol {
@@ -889,21 +894,29 @@ fn on_span(
 }
 
 impl Surfaces<'_> {
+    /// Whether `x` is the trace's far end point and a tangent node there: the surfaces'
+    /// normals within the pin's `start_parallel_tol_radians` (`EFF_ZERO_RAD`) of parallel,
+    /// which the pin makes a tangent point (`compute_point_values`), or an end the caller's
+    /// geometry makes tangent ([`between_points`]'s `tangent`: the pin's X of a mitre, on both
+    /// rounds' rails, where both are tangent to the shared face). There `n_A x n_B` has no
+    /// direction, and where the two surfaces miss each other by their rounding the node
+    /// splits into branches whose parameters there are those of neither ([`Pair::lands`]).
+    /// Fitted surfaces' normals stand off by their fit's angle at such a node (`4.6e-6` rad
+    /// on the flat nut groove's nets at r 3.5, row PF5456), so the measured angle alone does
+    /// not find a node the geometry makes.
+    fn node_end(&self, x: [f64; 4]) -> bool {
+        match self.end {
+            End::Point {
+                x: end, tangent, ..
+            } => end == x && (tangent || self.normals_angle(x) < EFF_ZERO_RAD),
+            End::Row(_, Some((end, _))) => end == x && self.normals_angle(x) < EFF_ZERO_RAD,
+            End::Row(_, None) => false,
+        }
+    }
+
     /// The angle between the two surfaces' normals at `x` (the pin's tsect point's
     /// `tangent_plane_angle_rad`, in `[0, pi/2]`: either orientation); `0` where a normal is
     /// missing.
-    /// Whether `x` is the trace's far end point and the surfaces' normals there are within
-    /// the pin's `start_parallel_tol_radians` (`EFF_ZERO_RAD`) of parallel: a tangent node,
-    /// which the pin makes a tangent point (`compute_point_values`). There `n_A x n_B` has
-    /// no direction, and where the two surfaces miss each other by their rounding the node
-    /// splits into branches whose parameters there are those of neither ([`Pair::lands`]).
-    fn node_end(&self, x: [f64; 4]) -> bool {
-        let (End::Point { x: end, .. } | End::Row(_, Some((end, _)))) = self.end else {
-            return false;
-        };
-        end == x && self.normals_angle(x) < EFF_ZERO_RAD
-    }
-
     fn normals_angle(&self, x: [f64; 4]) -> f64 {
         let [a, b] = Self::uv(x);
         let (Some((_, au, av)), Some((_, bu, bv))) =
@@ -1101,8 +1114,10 @@ pub fn between(
 /// end point (`sm_TwoPntsIntersection` given `pEndV`, `fillet_geom/p1.rs`): the trace starts at
 /// the start's feet as they are, not solved onto the curve, and ends on the end's feet where a
 /// step that holds passes it ([`Pair::lands`], [`on_span`]), so the curve runs from given point to given point
-/// (each the middle of its feet), its spans between on both surfaces to `tol`. In the sampled
-/// arm of the decision site whose licence `lic` is; nothing is proved.
+/// (each the middle of its feet), its spans between on both surfaces to `tol`. `tangent`
+/// where the caller's geometry makes the surfaces tangent at `to` (a tangent node, landed on
+/// by the 3D tests alone: [`Surfaces::node_end`]). In the sampled arm of the decision site
+/// whose licence `lic` is; nothing is proved.
 ///
 /// # Errors
 ///
@@ -1116,6 +1131,7 @@ pub fn between_points(
     be: &Extent2d,
     from: [Point2; 2],
     to: [Point2; 2],
+    tangent: bool,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1125,7 +1141,7 @@ pub fn between_points(
     let pair = Surfaces {
         s: [a, b],
         d: [ae, be],
-        end: End::Point { x, p },
+        end: End::Point { x, p, tangent },
         tol,
     };
     trace_between(lic, &pair, from, p, budget, stop)
@@ -1384,6 +1400,7 @@ mod tests {
                             &we,
                             from,
                             to,
+                            false,
                             1e-5,
                             &mut Budget::unlimited(),
                             &Stop::new(),
