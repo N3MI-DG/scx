@@ -20,6 +20,7 @@ use crate::sc::b3::{
     SC_CHAIN, blend, block, edge_at, edges_at, extrude_on, faces, full_clean, g2_ask, on, p2, p3,
     plane_xy, plane_xz, polygon, vol,
 };
+use scx_blend::{InsertError, PlanError, TraceError};
 use scx_bodyq::tangent_edge_chain;
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
@@ -28,7 +29,7 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
-fn g2(b: &Brep, picks: &[Point3], r: f64) -> Result<Brep, scx_blend::InsertError> {
+fn g2(b: &Brep, picks: &[Point3], r: f64) -> Result<Brep, InsertError> {
     blend(b, &[g2_ask(edges_at(b, picks), r)])
 }
 
@@ -293,4 +294,53 @@ fn a_g2_rounded_boxs_bottom_edges_project_as_cubics_bounding_its_volume() {
         (v - rounded).abs() < rounded * 1e-6,
         "prism {v} vs rounded {rounded}"
     );
+}
+
+/// SolidCraft `fillet_connected_rounds_tests.rs::sequential_g2_box_rounds_name_a_bound_without_offering_a_fit`
+/// (row PF5566): a 60 x 30 x 20 box's four upright edges rounded G2 2, then the top loop's
+/// tangent chain (its four straight edges and the rounds' four top curves) rounded G2 2. The
+/// equal-area G2 section of a 2 mm round turns at its tightest with a radius of about
+/// 1.2072 mm, so the top loop's rolling ball of radius 2 does not fit round it: the refusal
+/// names that bound and no size as fitting.
+#[test]
+fn sequential_g2_box_rounds_name_a_bound_without_offering_a_fit() {
+    let b = block([-30.0, -15.0, 0.0], [30.0, 15.0, 20.0]);
+    let uprights = [
+        p3(-30.0, -15.0, 10.0),
+        p3(-30.0, 15.0, 10.0),
+        p3(30.0, -15.0, 10.0),
+        p3(30.0, 15.0, 10.0),
+    ];
+    let rounded = g2(&b, &uprights, 2.0).unwrap();
+    full_clean(&rounded, "uprights G2 2");
+    let want = 36000.0 - 320.0 * (1.0 - FRAC_PI_4);
+    let v = vol(&rounded);
+    assert!((v - want).abs() < 0.01, "{v} against {want}");
+    let top = crate::sc::b3::chain(&rounded, &[p3(0.0, -15.0, 20.0)]);
+    assert_eq!(top.len(), 8, "{top:?}");
+    let e = blend(&rounded, &[g2_ask(top, 2.0)]).unwrap_err();
+    let InsertError::Plan(PlanError::Trace {
+        cause: TraceError::TooTight { fits, below, .. },
+        ..
+    }) = &e
+    else {
+        panic!("{e:?}")
+    };
+    // no size offered as fitting, the geometry's limit kept: the pin's 1.2072
+    assert_eq!(*fits, 0.0, "{e}");
+    let below = below.unwrap_or_else(|| panic!("{e:?}"));
+    assert!((below - 1.2072).abs() < 1e-3, "{below}");
+    // SolidCraft reads the limit back from the words
+    let text = e.to_string();
+    let marker = "the geometry limits the radius to ";
+    let size: f64 = text
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("{text}"))
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(size, below, "{text}");
 }

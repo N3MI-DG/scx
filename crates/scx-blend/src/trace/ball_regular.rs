@@ -139,7 +139,15 @@ impl Judged {
 /// What the scan names where a station fails.
 pub(super) enum Irregular {
     /// A face curves tighter than the offset `offset` off it; an offset below `fits` fits.
-    NotEnclosed { face: usize, offset: f64, fits: f64 },
+    /// `bound`, for one constant ball: the face's least radius of curvature toward it there
+    /// (the pin's `BallStation::fits`), the geometric limit the pin keeps where no radius
+    /// that works is found (`refuse_irregular_balls`' `fit_open_limit`).
+    NotEnclosed {
+        face: usize,
+        offset: f64,
+        fits: f64,
+        bound: Option<f64>,
+    },
     /// The ball of radius `radius` folds over itself; a radius below `fits` fits (`None`:
     /// no smaller ball is regular there either).
     Folds { radius: f64, fits: Option<f64> },
@@ -491,7 +499,7 @@ fn scan(
         } else {
             return Ok(None);
         };
-        return Ok(Some(named(&at, works)));
+        return Ok(Some(named(&at, works, rolls)));
     }
     let [ta, tb] = tracer.edge_t;
     let ts: Vec<f64> = (0..STEPS)
@@ -629,11 +637,12 @@ fn scan(
     if rolls && works > 0.0 {
         works = works.min(refine(tracer, at.radius, t, seed, drops, budget, stop)?);
     }
-    Ok(Some(named(&at, works)))
+    Ok(Some(named(&at, works, rolls)))
 }
 
-/// The refusal of the failing station `at`, whose size `works` works.
-fn named(at: &Judged, works: f64) -> Irregular {
+/// The refusal of the failing station `at`, whose size `works` works; `rolls` for one
+/// constant ball, whose face's least radius of curvature is kept as its bound.
+fn named(at: &Judged, works: f64, rolls: bool) -> Irregular {
     match at.check {
         Check::Regressive => Irregular::Folds {
             radius: at.radius,
@@ -643,6 +652,11 @@ fn named(at: &Judged, works: f64) -> Irregular {
             face: at.face,
             offset: at.radius,
             fits: works,
+            bound: (rolls
+                && at.check == Check::NotEnclosed
+                && at.fits.is_finite()
+                && at.fits > 0.0)
+                .then_some(at.fits),
         },
     }
 }
@@ -1183,7 +1197,7 @@ fn dip_pass(
             .as_ref()
             .is_none_or(|got| works < got.works() * (1.0 - DIP_LESS))
         {
-            result = Some(named(&Judged { radius: r, ..above }, works));
+            result = Some(named(&Judged { radius: r, ..above }, works, true));
         }
     }
     Ok(result)

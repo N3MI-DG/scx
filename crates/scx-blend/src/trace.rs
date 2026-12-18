@@ -4889,6 +4889,7 @@ fn run<R: Reach>(
                 face,
                 offset,
                 mut fits,
+                bound,
             }) => {
                 // (#2652, the pin's `refuse_irregular_balls`) the station judged may lie off
                 // its plane, so its size bounds nothing alone: a face as wide as the ball along
@@ -4916,6 +4917,9 @@ fn run<R: Reach>(
                         fits = open.fits;
                     }
                 }
+                // the pin's open bound (`refuse_irregular_balls`' `fit_open_limit`): the
+                // radius that works, else the face's least radius of curvature, for one ball
+                let below = bound.map(|b| if fits > 0.0 { fits } else { b });
                 return Err(TraceError::TooTight {
                     edge: e,
                     face: {
@@ -4924,6 +4928,7 @@ fn run<R: Reach>(
                     },
                     offset,
                     fits,
+                    below,
                     sampled: Some(Owed::BallNotEnclosed),
                 });
             }
@@ -6475,6 +6480,7 @@ fn first_solved<S>(
                 face,
                 offset,
                 fits,
+                below: None,
                 sampled,
             },
             None => TraceError::Station { edge: e, cause },
@@ -6746,6 +6752,7 @@ fn first_reads(
                 face: *face,
                 offset,
                 fits: 1.0 / kk,
+                below: None,
                 sampled: Some(Owed::BallNotEnclosed),
             });
         }

@@ -137884,3 +137884,27 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   `probe3_chamfer_bar` checks the refusal's reason (`InsertError::Unrolled` with `RollWhy::Blocked`), not any error.
 - sampled: none new. retries: none. slow-downs: none (a run that starts through a vertex goes to the general trace, as
   such runs did before slice 1). pin-shape: none. splits: none.
+
+## PF5566 as built (2026-12-18, area-g2-bound-1)
+
+- SolidCraft c14 engine test `sequential_g2_box_rounds_name_a_bound_without_offering_a_fit`:
+  a 60 x 30 x 20 box's four upright edges rounded G2 2, then the top loop (8 edges) G2 2.
+  The ball of radius 2 does not fit the equal-area section, whose least radius of curvature
+  is 1.2072. The pin refuses naming no size as fitting but keeps the geometric bound
+  ("the geometry limits the radius to 1.2072"); scx refused with no size and no bound.
+- Ported: the pin's `refuse_irregular_balls` keeps `fit_open_limit` apart from the fit (the
+  radius that works, else the station's `BallStation::fits`, least `1 / k` over the faces, for
+  one constant ball), and solidcore-ops carries it as `TooLarge::below` through the build of
+  the named fit. scx: `Irregular::NotEnclosed.bound` (the judged station's `fits` for one
+  ball), `TraceError::TooTight.below` (the fit if one works, else the bound), kept by
+  `insert::unnamed_trace` when the fit is built and refused, and named in the words where no
+  fit is ("the geometry limits the radius to X mm, and a smaller size may still fail").
+  The march's own focal tests and `wider_than_a_face` keep `below: None` (their `fits` is the
+  bound already).
+- Test: scx-blend `sc_g2::sequential_g2_box_rounds_name_a_bound_without_offering_a_fit`
+  (uprights Full clean, volume 36000 - 320 (1 - pi/4) within 0.01; the top loop's refusal
+  names fit 0 and the bound 1.2072 within 1e-3, the pin's; the words carry it as SolidCraft
+  reads it).
+- sampled: no new site (the bound is read at the scan's stations, under the existing
+  `Owed::BallNotEnclosed`). retries: none. slow-downs: none added (no new work; a field
+  carried). pin-shape: none. splits: none. forgone: none.
