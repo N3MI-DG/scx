@@ -303,6 +303,31 @@ fn the_folded_top_s_round_is_split_at_the_change_over_one_face_per_piece() {
             assert!(near(end, w) || near(end, foot), "{end:?} {s:?}");
         }
     }
+    // s4d2: each section is the piece's own, through the centre: the left piece's in the
+    // plane x = XK - a, the fallen piece's square to its own run d = (cos theta, 0, -sin
+    // theta) (the front edge kinks at the fold, so the two are apart by r sin theta at the
+    // top; read at one station, the fallen piece's net ran on past the kink and folded)
+    let centre = Point3::new(XK - a, R, H - R);
+    let d = Vec3::new(fmath::cos(theta), 0.0, -fmath::sin(theta));
+    for f in [&got[0], &got[1]] {
+        let (_, _, _, s) = valley(f);
+        let rib = f
+            .ends()
+            .iter()
+            .find_map(|e| match e {
+                FaceEnd::Valley { rib, .. } => Some(rib),
+                _ => None,
+            })
+            .unwrap();
+        let o = rib.over();
+        let mid = rib.curve().point(0.5 * (o.min() + o.max()));
+        let off = if near(s[0], pb) || near(s[1], pb) {
+            (mid - centre).dot(d)
+        } else {
+            mid.x - centre.x
+        };
+        assert!(off.abs() <= within, "{off} {mid:?}");
+    }
 }
 
 /// The volume of `b`.
@@ -342,7 +367,6 @@ fn vol(b: &Brep) -> f64 {
 /// over its area (`pi r L / 2`, under `2 r L`), so the removal is the closed form's within
 /// `2 r L 5e-6` (2.4e-3; the lune's wedge alone is 0.238).
 #[test]
-#[ignore = "row PF5338 s4d: builds and the removal holds, but the fallen piece runs past its own section through C (spine 19.981) over the edge's kink at 20 to the far piece's station (20.019): its net folds there (Full: SurfaceFlaw Folds, CurveShape Speed at 19.9952)"]
 fn the_folded_top_s_round_builds_its_lune_between_the_pieces() {
     let theta = 0.36_f64.to_radians();
     let b = folded(0.36, true);
