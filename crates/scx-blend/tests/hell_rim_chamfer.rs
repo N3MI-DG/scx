@@ -195,8 +195,12 @@ fn f21_under(b: &Brep, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
 /// valley inside both its rails' spans (14.08752), one face per piece; the one at 13.95889
 /// is inside the end's cap (rail 1 starts at 13.99280). s4e2, the cap rule: V89's cap there
 /// cuts its lune in part (it keeps a sliver of sphere at `w`, the cap arc 2.2e-4 long between
-/// the two sections' cuts), whose clipped lune and cap chain are not built yet (s4e3), so it
-/// is refused by name at that end.
+/// the two sections' cuts). s4e3c: geom builds that valley's pieces (the cap-side piece's
+/// cut, the far piece's section kept from `w` to its cut and the cap's cut of its net to its
+/// rail on the chamfer, which starts on the cap at 13.99280, each piece's net proved to cross
+/// the cap's plane once). The run goes on to its other end, where the cap at end 1 cuts the
+/// lunes at t 15.67923 and 15.81116 both, and two valleys inside one cap are refused by
+/// name there.
 #[test]
 fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
     let b = f20(&before_f20());
@@ -205,8 +209,8 @@ fn f21_under_sample_refuses_a_rail_step_at_the_chamfers_knot_lines() {
         Err(e) => {
             let d = format!("{e:?}");
             assert!(
-                d.contains("ValleyInCap { edge: EdgeId(134), t: 13.95888")
-                    && d.contains("cause: Partial }"),
+                d.contains("ValleyInCap { edge: EdgeId(134), t: 15.67923")
+                    && d.contains("end: 1, cause: Partial }"),
                 "{e} {d}"
             );
         }

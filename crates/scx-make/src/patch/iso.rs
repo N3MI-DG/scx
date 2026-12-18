@@ -283,10 +283,11 @@ pub fn iso_fill(
     spec: &IsoSpec<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<IsoFaces>, PatchError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = iso_within(sides, stations, spec, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`iso_fill`] under the caller's `budget`.

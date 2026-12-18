@@ -137269,3 +137269,63 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   `a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass`.
 - sampled: none new. retries: none. slow-downs: none known (the run past a helix end is longer only where it was cut
   short). pin-shape: none. Prove: edge A r 0.25 took 872 s under Prove before this change (Sample 1.1 s), not re-measured.
+
+## PF5494 as built (12-18): space loft, a curve one point within the resolution, and the size refusal
+
+- Case: SolidCraft #32997 engine tests `surface_loft_through_3d_sketch_curves_without_rails_follows_them_exactly`
+  ("Stepped": a 3D section with a piece 1e-6 long, under the 1e-5 resolution) and
+  `a_surface_loft_through_3d_sketch_sections_too_large_to_follow_exactly_is_still_blended` (4491 pieces a section).
+- scx: `loft_open_space` (`Spaced::new` through `Chain::matched_later`) leaves out a curve of a section in space that is
+  one point within the resolution; the curves either side must meet within the resolution (else `Gap`), and a section
+  whose every curve is such a point (the section not) stays `Degenerate`. Joins carry across a left-out curve only where it
+  joined too. `loft_sheet` (`Chain::new`, curves matched by the caller) keeps its `Degenerate` refusal.
+- Pin: kernel-solidcore `open_space_sections` checks no piece length; its skin makes the 1e-6 piece a strip of its own
+  (3 skinned faces, Measure 1 plane, area 600 - 5e-6). scx cannot hold that strip (two vertices within the zone are one),
+  so the curve is left out: one plane, area 600 (within 5e-6, under zone x 10 / 2 = 5e-5 of the pin). Before: refused
+  `Degenerate`, and the app fell back to its sampled blend (one free-form face).
+- Size refusal: adapter side (SolidCraft fork), the pin's `MAX_SPACE_SECTION_PIECES` / `too_many_pieces` and `MAX_CURVES`
+  as `KernelError::TooLarge` naming the size.
+- Tests: scx-make `loft_open_space::a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out`.
+- sampled: none. retries: none. slow-downs: none (a retain over the section's curves when one is short). pin-shape: none.
+## PF5491 (kept-planes-3) as built (12-18)
+- The loft makers' sampled debts are the returned body's (as PF5455 for the rails' kept spans): `scx_make::owing` takes the
+  scratch's owed mark at each public loft entry (`loft`, `loft_piecewise`, `loft_to_point`, `loft_guided`,
+  `loft_centerline`, `loft_centerline_sheet`, `loft_to_point_tangent`, `loft_rails`, `loft_rails_to_point`, `loft_spirals`,
+  `loft_sheet_planar_g1`) and at `iso_fill`, and keeps every note made since on the made body (`scx_brep::op::note_owed`: a note of the whole body at body level, `Brep::noted`, on no edge; the rails' `owe_kept` too): the match's `Plan::owe`
+  (WallsFold, PinRetry, ...), the walls' knots read smooth (`Cuts::owed`, SurfaceHealth), scx's own back retry (ScxRetry),
+  the patch's test 4 (SurfaceHealth). Before, they were owed into the scratch alone, and a caller that drops its scratch
+  unsettled (SolidCraft's `with_cx`) got sampled results with no warning or `Basis::Sampled` note.
+- Not bodies, left in the scratch: `loft_end_frames`, `loft_connectors`, `matched_sections`, `loft_paired_points`
+  (their callers' operations settle them).
+- Tests: scx-make loft_owing (circle loft and dome carry SurfaceHealth, square loft owes nothing, Sample and Prove);
+  loft_walls_fold reads WallsFold + PinRetry off the result; loft_back's dish owes ScxRetry only when made the other way;
+  iso_fill's window owes SurfaceHealth.
+- Why on no edge: `record_owed` puts a whole-body note on the first edge owing nothing, giving an exact edge a record;
+  scx-blend's trace reads a NURBS edge with any record as a fit (PF1144 `fit_open_end`) and the round of the two-circle
+  loft's bottom loop (scx-blend loft_bottom_loop_bevel, r 0.05) refused Mitre Untraced. Reading a fit as accuracy > 0
+  instead loses the turned lobe's tip radius (dual_ellipse_mitre 9.99: 0.0069 against 0.0100, it rides the boolean's
+  note-only records), so the note stays off the edges; the trace's record-presence test is a follow-up.
+- sampled: no new site. retries: none new (ScxRetry now on the result). slow-downs: one `note_owed` per loft (not
+  measured; no work where nothing was owed). pin-shape: none.
+## PF5520 (clear-point-1) as built (12-18)
+
+- Port of solidcore #33410 `query::api_queries::face_point_clear_of_edges` (and its ops wrapper
+  `measure::Body::face_point_clear_of_edges`) as `scx_bodyq::face_point_clear_of_edges(body, face, near, reach,
+  budget, stop) -> Result<Option<Point3>, BodyqError>`: a pick point on a face at least a margin from every edge but
+  its seams (`reach`, capped at half the roomiest interior sample's clearance), on the exact surface and edges.
+  SolidCraft's name lookup places a found face's pick point with it (the c14 catch-up kept a mesh pick point until it
+  landed).
+- Route: the pin's, step for step. Seams are the edges the face uses twice (`is_seam_edge`); drops onto the face and
+  edge clearances are `closest_to_point` (the pin's `closest_to_members` point probe); the interior samples are
+  `FaceRecord::line_uvs` (the pin's `interior_line_samples` at 0.5); the halving search, `CLEAR_POINT_SHARE` (1/8 of
+  the margin), the way-in step past an edge and the corner step are as written. The pin leaves out a sample whose
+  clearance fails unless unported or cancelled; scx's edge clearance fails only as Unsupported, Exhausted or
+  Cancelled, which end the query on both sides, so nothing is skipped.
+- Typed refusals: a face the body does not have (NoEntity), a `near` not finite (NotFinite), a `reach` not finite and
+  positive (BadOption "reach"); the pin's ops answers `Error::Argument` for all three.
+- Tests: scx-bodyq `tests/clear_point.rs`: the pin's two ops tests ported with their closed-form answers (slab 40 x 30
+  x 0.5: clear pick, drop, past an edge, past a corner, partly in past a corner, the narrow end face's quarter margin,
+  bad input; cylinder wall: no margin from the seam, 64 picks round the middle stay, a pick by the rim on the seam),
+  plus a pick past a cylinder cap's round rim (5 - reach along the pick's radius).
+- sampled: none (the answer's clearance is read on the exact edges; the choice of clear point past a corner that is
+  not square is the pin's rule, not a bound). retries: none. slow-downs: none known. pin-shape: none.

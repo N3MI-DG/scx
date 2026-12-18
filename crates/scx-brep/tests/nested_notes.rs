@@ -11,7 +11,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_brep::op::{
-    Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind, decided, marked, settle,
+    Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind, decided, marked, note_owed,
+    settle,
 };
 use scx_brep::{Brep, Document, Draft, Entity, RegionId};
 use scx_num::budget::Stop;
@@ -281,4 +282,49 @@ fn a_body_read_for_the_tools_gives_its_notes() {
     assert_eq!(done.body.noted(), [DECIDED, RETRY]);
     let w = marks(&done.report.warnings);
     assert_eq!(w, [(OUTSIDE, BOTH[0]), (OUTSIDE, BOTH[1])]);
+}
+
+/// Row PF5491: a maker's notes of the whole body ([`note_owed`]) are kept at body level and
+/// recorded on no edge, so the operations run on the body after read every edge as before (a
+/// fitted edge is one recording an accuracy); they are warned of on the outside region, and an
+/// operation run on the result notes them once more. A note on an edge is recorded there as
+/// [`settle`] records it.
+#[test]
+fn a_makers_whole_body_note_is_on_no_edge() {
+    let b = body(Kind::Block);
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let records = |b: &Brep| -> Vec<_> { b.edges().map(|e| e.accuracy().copied()).collect() };
+    let before = records(&b);
+    let mark = cx.scratch.owed_mark();
+    cx.scratch.owe(Owed::PinRetry, None);
+    let mut made = b.clone();
+    let left = note_owed(&mut made, cx.scratch, mark).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(made.noted(), [RETRY]);
+    assert_eq!(
+        records(&made),
+        before,
+        "no edge records the whole body's note"
+    );
+    let warned = marked(Vec::new(), &made);
+    assert_eq!(
+        warned,
+        [Warning {
+            entity: OUTSIDE,
+            kind: WarningKind::Sampled {
+                owed: Owed::PinRetry
+            },
+        }]
+    );
+    // a note on an edge is that edge's
+    let e = made.edges().next().unwrap().id();
+    let mark = cx.scratch.owed_mark();
+    cx.scratch.owe(Owed::PinRetry, Some(Entity::Edge(e)));
+    let _ = note_owed(&mut made, cx.scratch, mark).unwrap();
+    assert_eq!(
+        made.edge(e).unwrap().accuracy().map(|r| r.basis),
+        Some(RETRY)
+    );
 }

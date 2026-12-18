@@ -366,10 +366,11 @@ pub fn loft(
     how: &Loft,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_within(sections, how, false, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// The loft through `sections` piece by piece: solidcore's own skinning of matched pieces (the
@@ -399,10 +400,11 @@ pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<Loft
     if let Some(section) = sections.iter().position(|s| s.joins.is_some()) {
         return Err(LoftError::Refused(LoftRefusal::JoinsOnPiecewise { section }).into());
     }
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_within(sections, &Loft::new(), true, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft`] under the caller's `budget`, or [`loft_piecewise`] where `piecewise`.
@@ -492,10 +494,11 @@ pub fn loft_to_point(
     start: LoftEnd,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_to_point_within(sections, apex, start, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_to_point`] under the caller's `budget`.

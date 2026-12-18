@@ -101,6 +101,20 @@ pub fn loft_sheet_planar_g1(
     faced: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<Vec<SheetFace>>, MakeError> {
+    let mark = cx.scratch.owed_mark();
+    let made = planar_g1(first, last, at, crown, faced, cx);
+    crate::owing(made, cx, mark)
+}
+
+/// [`loft_sheet_planar_g1`]'s body, its notes left in `cx`'s scratch.
+fn planar_g1(
+    first: &Section,
+    last: &Section,
+    at: End,
+    crown: f64,
+    faced: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Made<Vec<SheetFace>>, MakeError> {
     if !CROWN.contains(&crown) {
         return Err(LoftError::Refused(LoftRefusal::Crown { value: crown }).into());
     }

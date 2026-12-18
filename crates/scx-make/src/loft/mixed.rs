@@ -89,8 +89,10 @@ impl SpaceSection {
 /// As [`loft_open`](super::loft_open) for a planar section; for a section in space,
 /// [`LoftRefusal::Count`] for no curves, [`LoftRefusal::Form`] for a curve with no exact NURBS
 /// form, [`LoftRefusal::NotFinite`], [`LoftRefusal::Gap`], [`LoftRefusal::Degenerate`] for a
-/// curve of no extent and [`LoftRefusal::SectionClosed`] for a section whose end is at its
-/// start; and the sheet's, as [`loft_sheet`](super::loft_sheet)'s.
+/// section whose every curve is one point within the resolution, the section not (a curve that
+/// is one point within the resolution, in a section with others, is left out: PF5494), and
+/// [`LoftRefusal::SectionClosed`] for a section whose end is at its start; and the sheet's, as
+/// [`loft_sheet`](super::loft_sheet)'s.
 pub fn loft_open_space(
     sections: &[OpenSection],
     cx: &mut Cx<'_>,
@@ -146,7 +148,7 @@ impl Spaced {
         if s.sides.is_empty() {
             return refused(LoftRefusal::Count { section, count: 0 });
         }
-        let chain = Chain::new(section, &s.sides, zone)?;
+        let chain = Chain::matched_later(section, &s.sides, zone)?;
         let (Some((first, _)), Some((last, _))) = (chain.pieces.first(), chain.pieces.last())
         else {
             return refused(LoftRefusal::Count { section, count: 0 });
@@ -154,13 +156,28 @@ impl Spaced {
         if end(first, End::Start).distance(end(last, End::End)) <= zone {
             return refused(LoftRefusal::SectionClosed { section });
         }
-        let joins = (0..chain.pieces.len())
-            .map(|i| {
-                s.joins
-                    .as_ref()
-                    .and_then(|j| j.get(i))
-                    .copied()
-                    .unwrap_or(false)
+        // Each curve's join as given, by the curve it is. Past curves left out (each one
+        // point), a curve goes on the drawn curve of the one kept before it where it and every
+        // curve left out between them go on the curve before them.
+        let given = |k: usize| {
+            s.joins
+                .as_ref()
+                .and_then(|j| j.get(k))
+                .copied()
+                .unwrap_or(false)
+        };
+        let mut before: Option<usize> = None;
+        let joins = chain
+            .pieces
+            .iter()
+            .map(|(_, of)| {
+                let joined = match before {
+                    Some(b) => (b + 1..=of.curve).all(given),
+                    // The first kept: none goes before it but the first curve's own.
+                    None => of.curve == 0 && given(0),
+                };
+                before = Some(of.curve);
+                joined
             })
             .collect();
         Ok(Self {

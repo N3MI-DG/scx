@@ -56,7 +56,7 @@
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
 use scx_brep::Brep;
-use scx_brep::op::{Cx, record_owed};
+use scx_brep::op::{Cx, note_owed};
 use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
@@ -117,10 +117,11 @@ pub fn loft_rails(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_rails_within(sections, how, rails, fit, tolerance, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_rails`] under the caller's `budget`, for a loft that builds its rails first.
@@ -188,10 +189,11 @@ pub fn loft_rails_to_point(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_rails_to_point_within(section, apex, rails, fit, tolerance, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_rails_to_point`] under the caller's `budget`.
@@ -244,15 +246,15 @@ fn loft_rails_to_point_within(
 /// Records [`Owed::KeptSpan`] on `body`, a rail loft's finished result, when it was built
 /// with a station kept on the sampled decision (`kept`, [`Railed::kept`]): the result's
 /// [`Brep::noted`] carries the `Basis::Sampled` note and its warnings the matching
-/// `WarningKind::Sampled` (PF5455; owed in the scratch alone, a caller that never settles
+/// `WarningKind::Sampled`, on no edge ([`note_owed`], PF5491) (PF5455; owed in the scratch alone, a caller that never settles
 /// its scratch lost it).
 pub(super) fn owe_kept(kept: bool, body: &mut Brep, cx: &mut Cx<'_>) {
     if kept {
         let mark = cx.scratch.owed_mark();
         // Sampled: Owed::KeptSpan (the pin decides per station, side_planes::kept_map).
         cx.scratch.owe(Owed::KeptSpan, None);
-        // a body with edges records the note itself: nothing is left to warn of apart
-        let _ = record_owed(body, cx.scratch, mark);
+        // kept at body level (PF5491): the warnings read it off the body
+        let _ = note_owed(body, cx.scratch, mark);
     }
 }
 

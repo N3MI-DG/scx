@@ -878,6 +878,12 @@ fn a_crowned_window_creases_across_its_arcs_knots_and_is_refused_as_the_pins() {
     };
     let plain = fill(0.0, false).unwrap();
     sides_on(&plain);
+    // The knots were read smooth by test 4's samples: the returned patch owes it, though its
+    // scratch was dropped unsettled (PF5491).
+    assert_eq!(
+        crate::loft_owing::sampled_on(&plain),
+        [scx_num::cert::Owed::SurfaceHealth]
+    );
     let middle = foot_on(&plain, Point3::new(R, 0.0, 0.0)).to_vec().length();
     assert!((middle - R).abs() < 0.01, "{middle}");
     for inward in [false, true] {
