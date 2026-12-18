@@ -185,9 +185,30 @@ fn rounded_nut() -> Brep {
 const FILLET2_PIN: f64 = 4_750.822_541_812;
 
 /// Fillet1 (r0.8 on the 24 corner edges) on the pin probe: 47 faces, V 4750.612388017.
-/// A cross-check only: the truth is owed (row PF5535's hand-back; the vertical stretch of each
-/// corner round removes the closed-form section 0.002720836 per unit length).
+/// A cross-check only.
 const FILLET1_PIN: f64 = 4_750.612_388_017;
+
+/// What Fillet1 removes at one corner (row PF5535), derived from the rolling ball's definition:
+/// the round is the opening of the Fillet2 body by the r0.8 ball there, the body less the
+/// points farther than 0.8 from every centre the ball may take. Those centres are the body
+/// eroded by 0.8: inside the cylinder r9.2 and the plane y = -8.2, outside the torus tube 5.8,
+/// with the two r1 rounds' edges rounded r0.2 (each r1 round's own centres offset by 0.2).
+/// - the vertical stretch, z 4.95 to 15: the closed-form section of the r0.8 round between the
+///   cylinder r10 and the plane y = -9, 0.0027208363667 per unit length;
+/// - the cone end, z 15 to 17.5: that section cut by the cone's circle r(z) = 16 - 0.4 z,
+///   1.1119664e-4 (quadrature to 1e-13);
+/// - the end on the r1 rounds, z 4.95 to 6: the slices' areas less the section's, from exact
+///   membership of each point (its distance to the centres' crease, traced to 1e-12, and to
+///   their faces), -1.1888331e-3 (triangle areas at h 1e-3, 5e-4, 2.5e-4 extrapolated in
+///   h^1.5, the contact tangencies' order; the two extrapolations agree to 1.3e-7).
+///
+/// The pin probe removes 0.0262692 per corner (V 4750.612388017 for all 24 picks).
+const CORNER_TRUTH: f64 = 0.026_266_77;
+
+/// How far a corner's removed volume may read from [`CORNER_TRUTH`]: the derivation's 1.3e-7,
+/// and the corner's fitted round pieces (on the r1 rounds and across the join, under 1 mm^2)
+/// held to the body's resolution 1e-5 (the vertical stretch is the exact cylinder r0.8).
+const CORNER_TRUTH_BOUND: f64 = 1e-5;
 
 #[test]
 fn the_torus_edges_round_as_on_the_pin() {
@@ -195,22 +216,63 @@ fn the_torus_edges_round_as_on_the_pin() {
     assert!((vol(&b) - FILLET2_PIN).abs() < 1e-6, "{}", vol(&b));
 }
 
-/// Row PF5535 (open): the corner rounds are refused. Under Prove the certified march along
-/// the seam between the two r1 rounds stalls (`trace_stalled`) and, at the +x +y corner, the
-/// spine's knot on the short cylinder/round edge kinks (`trace_rail`); under Sample the
-/// roll-on piece at the join of that seam and the short edge is not built (`trace_roll_on`:
-/// the seam's station planes fold about the rolled ball's path there).
+/// Fillet1 under Sample on `picks` of [`CORNER_EDGES`]: its face count and what it removes at
+/// each of its `corners`, the body checked Full clean where `full`.
+fn removed_per_corner(picks: &[[f64; 3]], corners: f64, full: bool) -> (usize, f64) {
+    let b = rounded_nut();
+    let edges: Vec<EdgeId> = picks.iter().map(|&q| edge_at(&b, q)).collect();
+    let done = round_in(Proofs::Sample, &b, edges, 0.8)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .done
+        .body;
+    if full {
+        crate::sc::b5::full_clean_sampled(&done, "hex_nut's corner rounds");
+    }
+    (done.faces().count(), (vol(&b) - vol(&done)) / corners)
+}
+
+/// Row PF5535: under Sample (SolidCraft's default) one corner's three picks build, Full clean,
+/// and remove what the rolling ball removes there ([`CORNER_TRUTH`]). At the join of the seam
+/// between the two r1 rounds (121) and the short edge on the cylinder (122) the ball rolls on
+/// from the rounds onto the cylinder and then onto the box's plane, both seams before the
+/// join; those pieces run on their own supports' centre curves (the seam's station planes
+/// fold about the ball's path there). The two links' edges run opposite ways into that join.
+/// 26 faces, as on the pin probe. Its Full check is the slow tier's
+/// ([`the_corner_rounds_build_under_sample`]).
 #[test]
-#[ignore = "scx gap PF5535: hex_nut's corner rounds are refused (trace_stalled / trace_rail under Prove, trace_roll_on under Sample)"]
-fn the_corner_rounds_build_as_on_the_pin() {
+fn one_corner_rounds_under_sample() {
+    let (faces, removed) = removed_per_corner(&CORNER_EDGES[..3], 1.0, false);
+    assert_eq!(faces, 26);
+    assert!(
+        (removed - CORNER_TRUTH).abs() <= CORNER_TRUTH_BOUND,
+        "{removed}, truth {CORNER_TRUTH}"
+    );
+}
+
+/// Row PF5535: all 24 picks (SolidCraft's `hex_nut` Fillet1) under Sample: each of the 8
+/// corners as [`one_corner_rounds_under_sample`], the body Full clean.
+#[test]
+#[ignore = "over 15 min in a debug build (the blend and its Full check): CI's slow tier, row PF5535"]
+fn the_corner_rounds_build_under_sample() {
+    let (_, removed) = removed_per_corner(&CORNER_EDGES, 8.0, true);
+    assert!(
+        (removed - CORNER_TRUTH).abs() <= CORNER_TRUTH_BOUND,
+        "{removed} per corner, truth {CORNER_TRUTH}"
+    );
+}
+
+/// Rows PF5546, PF5547 (open): under Prove the certified march along the seam between the two
+/// r1 rounds stalls (`trace_stalled`) and, at the +x +y corner, the spine's knot on the short
+/// cylinder/round edge kinks (`trace_rail`).
+#[test]
+#[ignore = "scx gaps PF5546 (trace_stalled) and PF5547 (trace_rail): hex_nut's corner rounds under Prove"]
+fn the_corner_rounds_build_under_prove() {
     let b = rounded_nut();
     let edges: Vec<EdgeId> = CORNER_EDGES.iter().map(|&q| edge_at(&b, q)).collect();
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let done = round_in(proofs, &b, edges.clone(), 0.8)
-            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
-            .done
-            .body;
-        let v = vol(&done);
-        assert!((v - FILLET1_PIN).abs() < 1e-6, "{proofs:?}: {v}");
-    }
+    let done = round_in(Proofs::Prove, &b, edges, 0.8)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .done
+        .body;
+    let v = vol(&done);
+    assert!((v - FILLET1_PIN).abs() < 1e-4, "{v}");
 }

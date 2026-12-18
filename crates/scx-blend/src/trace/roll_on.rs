@@ -557,6 +557,21 @@ fn march_piece(
     } else {
         [round_s, kept_s]
     };
+    // row `PF5535`: a piece toward a join across both seams (row PF1929, `kept_may_leave`)
+    // runs on its own supports' centre curve, from the run's station plane at the crossing to
+    // the run's station plane at the join, the one holding the next link's ball (row PF1001):
+    // the pin retraces the new pair's intersection after a rollover (`Recovery::segments` ->
+    // `re_calc_fillet_geom`, from the start point in the original rail's direction). There the
+    // run's edge is the seam between the two faces that both end at the join, and the ball
+    // rolls off it onto the next link's faces, one seam after the other: the seam's station
+    // planes need not cross that ball's path once each. At hex_nut's corner the seam between
+    // two r 1 rounds runs almost along the ball's path past its crossing onto the cylinder, and
+    // those planes fold about it within 3e-4 of the crossing (the foot on the cylinder runs
+    // back off it). A chamfer held from the edge has no ball path: it keeps the run's spine
+    let refold = at.to == Toward::Join
+        && kept_may_leave
+        && at.beyond.is_none()
+        && !matches!(size, Size::Chords(_));
     // row `PF1568`: a piece to the End's plane off a run on a centre spine (not the edge's own
     // curve: the run's supports' centre curve, rows `PF1087`, `PF1144`) runs on its own
     // supports' centre curve, from the run's station plane at the crossing to the End's plane,
@@ -572,7 +587,8 @@ fn march_piece(
             return Ok(None);
         };
         Spine::from(scx_curve::Curve::Line(line))
-    } else if at.to == Toward::End && !free && own.spine().single() != Some(edge_curve) {
+    } else if refold || (at.to == Toward::End && !free && own.spine().single() != Some(edge_curve))
+    {
         // read on the run's side of the crossing where it is the run's own end (row PF2076)
         let side = if (dir > 0.0) == seam_end {
             Approach::Below
@@ -581,10 +597,20 @@ fn march_piece(
         };
         let from = own.spine().jet::<1>(at.t, side);
         let plane = Some((from.point, from.d[0]));
+        // toward the join, the run's station plane at its end there, read on the run's side
+        let far = refold.then(|| {
+            let end_side = if dir > 0.0 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let to = own.spine().jet::<1>(limit, end_side);
+            (to.point, to.d[0])
+        });
         let (span, planes) = if dir > 0.0 {
-            ([start, limit], [plane, None])
+            ([start, limit], [plane, far])
         } else {
-            ([limit, start], [None, plane])
+            ([limit, start], [far, plane])
         };
         match super::open_centre_spine(
             edge_curve,
@@ -913,10 +939,13 @@ pub(crate) fn chained(
         };
         if m.whole {
             let faces = m.run.faces();
+            let [f0, f1] = faces;
             let next = runs.iter().enumerate().position(|(i, r)| {
+                // row PF5535: either slot order, as the two links' edges may run either way
+                // into the join (the piece keeps the run's slots, the link has its own)
                 i != k
                     && r.edge() != first.edge()
-                    && r.faces() == faces
+                    && (r.faces() == faces || r.faces() == [f1, f0])
                     && body
                         .edge(r.edge())
                         .is_some_and(|x| x.ends().contains(&at.vertex))
