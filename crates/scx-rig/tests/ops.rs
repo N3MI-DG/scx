@@ -2500,3 +2500,102 @@ fn a_cones_rim_loop_picked_past_a_notch_beside_its_seam_rounds_the_top_s_arcs() 
     let v = volume(&b);
     assert!((7.411_700_1..=7.414_186_8).contains(&v), "{v}");
 }
+
+/// The rectangle sheet `[0, 10] x [0, 6]` at `z = 2` (a ring's top face, its hole taken away
+/// and copied out), and the edge pick placed from `a` to `b` with the point `p` (aperture
+/// 0.1) read on it: t2's controls for the run picker above (review 1218zo, row `PF5460`).
+fn rectangle_pick(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> (Brep, String) {
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        (0..4)
+            .map(|i| {
+                let (s, t) = (c[i], c[(i + 1) % 4]);
+                line([s[0], s[1], 0.0], [t[0], t[1], 0.0])
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut prof = rect(0.0, 0.0, 10.0, 6.0);
+    prof.extend(rect(3.0, 2.0, 5.0, 4.0));
+    let ring = go("extrude", &extrude(&prof, 2.0), &[]).unwrap();
+    let face = r#"{"face": {"kind": "face", "picked": [{"at": [], "index": 99}],
+        "points": [[1.0, 1.0, 2.0]], "tolerance": 0.1}, "holes": null, "in_place": false,
+        "outer": false}"#;
+    let sheet = go("untrim_face", face, &[&ring]).unwrap();
+    let edge = format!(
+        r#"{{"kind": "edge", "picked": [{{"at": [[{:?}, {:?}, 2.0], [{:?}, {:?}, 2.0]],
+        "index": 99}}], "points": [[{:?}, {:?}, 2.0]], "tolerance": 0.1}}"#,
+        a[0], a[1], b[0], b[1], p[0], p[1]
+    );
+    (sheet, edge)
+}
+
+/// What a rectangle pick names on the sheet: each run's edges by their two ends (x, y).
+fn rectangle_runs(sheet: &Brep, edge: &str) -> Result<Vec<Vec<[[f64; 2]; 2]>>, Land> {
+    let doc = Document::default();
+    let runs = scx_rig::pick::edge_runs(
+        &parse(edge).unwrap(),
+        Operand::built(sheet),
+        &PlainCx::new().cx(&doc),
+    )?;
+    Ok(runs
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|e| {
+                    let x = sheet.edge(*e).unwrap();
+                    let [s, t] = [x.start().point(), x.end().point()];
+                    [[s.x, s.y], [t.x, t.y]]
+                })
+                .collect()
+        })
+        .collect())
+}
+
+/// Whether the edge with ends `got` is the side from `a` to `b` (either way round).
+fn is_side(got: [[f64; 2]; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let at = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs().max((p[1] - q[1]).abs()) < 1e-9;
+    (at(got[0], a) && at(got[1], b)) || (at(got[0], b) && at(got[1], a))
+}
+
+/// A rectangle's side picked by its two corners is that one edge, whether the point is at its
+/// middle or on its end (where the other three sides, a detour from end to end, also meet):
+/// corners end every run, so the detour is no candidate.
+#[test]
+fn a_rectangle_sheets_side_picked_by_its_corners_is_that_one_edge() {
+    for p in [[5.0, 0.0], [0.0, 0.0]] {
+        let (sheet, edge) = rectangle_pick([0.0, 0.0], [10.0, 0.0], p);
+        let runs = rectangle_runs(&sheet, &edge).unwrap();
+        assert_eq!(runs.len(), 1, "{p:?}: {runs:?}");
+        assert_eq!(runs[0].len(), 1, "{p:?}: {runs:?}");
+        assert!(is_side(runs[0][0], [0.0, 0.0], [10.0, 0.0]), "{runs:?}");
+    }
+    // extended by 1 there, the sheet grows on that side alone: [0, 10] x [-1, 6]
+    let (sheet, edge) = rectangle_pick([0.0, 0.0], [10.0, 0.0], [5.0, 0.0]);
+    let call = format!(r#"{{"distance": 1.0, "edge": {edge}, "how": "natural"}}"#);
+    let b = go("extend_sheet", &call, &[&sheet]).unwrap();
+    let ys: Vec<f64> = b.edges().map(|e| e.start().point().y).collect();
+    let xs: Vec<f64> = b.edges().map(|e| e.start().point().x).collect();
+    close(ys.iter().copied().fold(f64::MAX, f64::min), -1.0);
+    close(ys.iter().copied().fold(f64::MIN, f64::max), 6.0);
+    close(xs.iter().copied().fold(f64::MIN, f64::max), 10.0);
+}
+
+/// A place no edge or seam-parted run joins names nothing, and the op refuses the pick rather
+/// than run on other edges: the diagonal (0, 0) to (10, 6) (the bottom and right sides join
+/// those corners, turning at (10, 0)) with its point 1.5 off every side, and a closed pick at
+/// a corner (the four sides go round from it).
+#[test]
+fn a_rectangle_sheets_diagonal_or_corner_loop_names_no_edge() {
+    for (b, p) in [([10.0, 6.0], [2.5, 1.5]), ([0.0, 0.0], [2.5, 0.0])] {
+        let (sheet, edge) = rectangle_pick([0.0, 0.0], b, p);
+        assert!(
+            matches!(rectangle_runs(&sheet, &edge), Err(Land::Input(_))),
+            "{b:?}"
+        );
+        let call = format!(r#"{{"distance": 1.0, "edge": {edge}, "how": "natural"}}"#);
+        assert!(
+            matches!(go("extend_sheet", &call, &[&sheet]), Err(Land::Input(_))),
+            "{b:?}"
+        );
+    }
+}

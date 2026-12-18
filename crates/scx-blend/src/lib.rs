@@ -184,7 +184,7 @@ pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
     rolled_off_other_face, slab_outline,
 };
-pub use chain::{Chain, Link, sides};
+pub use chain::{Chain, Link, seam_continuation, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerChoice, CornerError, CornerEvent, CornerRoute, EdgeOverflow,

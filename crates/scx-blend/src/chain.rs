@@ -1521,6 +1521,25 @@ pub(crate) fn across_seam_vertex(
     Ok(seam_step(body, e, v, false)?.map(|s| s.next))
 }
 
+/// The edge that continues edge `e` across its end `v` where `e`'s smooth curve is only parted
+/// there, not cornered: across a seam's vertex ([`across_seam_vertex`]), or across a bare
+/// vertex that holds only `e` and one open edge between `e`'s own two (distinct) faces running
+/// on from it (a seam turned off the curve, `seam::lift`, row `PF2218`). The same step the
+/// blend's chains take ([`side_chain`]), for a caller that names one smooth edge by its two
+/// ends where scx parts it in pieces (scx-rig's picks, row `PF5460`). `None` at a corner, a
+/// branch, a vertex of a closed `e`, and where `v` is not `e`'s end.
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`] for an edge `body` does not hold; the tangent test's own causes.
+pub fn seam_continuation(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<Option<EdgeId>, TraceError> {
+    Ok(seam_step(body, e, v, true)?.map(|s| s.next))
+}
+
 /// One step of a side edge continued across a seam's vertex ([`across_seam_vertex`]), or
 /// across a bare vertex a turned seam left ([`side_chain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

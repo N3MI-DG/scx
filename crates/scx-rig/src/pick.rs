@@ -118,17 +118,23 @@ pub fn edges(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<EdgeId>, Lan
 /// For each of `sel`'s picks the edges it names on `o`: on an opened body the one edge of its
 /// index; on a built body its run, the edges from one end of its place to the other.
 ///
-/// A run is one edge between the two ends, or pieces of one edge: edges between the same two
-/// faces, met end to end at vertices away from the two ends (where scx parts what the pin
-/// keeps whole: a seam's end on it, row `PF5460`). Where several runs join the two ends (a
-/// notch's arc on a cap and its wall's curve down into a cone), the pick's point
-/// (`points[i]` for pick `i`, where there is one point per pick) chooses: the run nearest
-/// it, a run no nearer than another naming several.
+/// A run is one edge whose ends are the place's two ends (as before row `PF5460`), or the
+/// pieces of one smooth edge that scx parts where the pin keeps it whole (a seam's end on it,
+/// row `PF5460`): edges stepped end to end, each across a vertex where only a seam parts the
+/// curve or a bare vertex where it runs on between the same two faces
+/// ([`scx_blend::seam_continuation`], the blend's own `seam_step`). A corner, a branch or a
+/// change of faces ends a run, so no walk crosses them.
+///
+/// One candidate (one edge or one run) is the pick. Where several join the two ends (a
+/// notch's arc on a cap and its wall's curve down into a cone, both from the arc's ends),
+/// the pick's point (`points[i]` for pick `i`, where there is one point per pick) chooses
+/// among those within the pick's aperture (`tolerance`): the strictly nearest. None within
+/// it, or two equally near, name several edges.
 ///
 /// # Errors
 ///
 /// [`Land::Input`] for a pick that names no edge, or (by place) several; a distance the
-/// body's query refuses as [`Land::Refused`].
+/// body's query refuses as [`Land::Refused`]; a seam step's refusal as [`Land::Refused`].
 pub fn edge_runs(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<Vec<EdgeId>>, Land> {
     if let Some(ix) = o.index {
         return Ok(by_index(&ix.edges, &indices(sel)?, "edge")?
@@ -137,91 +143,93 @@ pub fn edge_runs(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<Vec<Edge
             .collect());
     }
     let zone = o.body.resolution().zone().mm();
-    let at = places(sel)?;
+    let picks = places(sel)?;
     let pts: Vec<Point3> = get(sel, "points")
         .as_array()
         .map_or_else(Vec::new, |a| a.iter().filter_map(point).collect());
-    at.iter()
+    let aperture = num(get(sel, "tolerance"));
+    picks
+        .iter()
         .enumerate()
         .map(|(i, at)| {
             let [a, b] = at.as_slice() else {
                 return Err(Land::Input("an edge's place is its two ends".into()));
             };
-            let found = runs(o.body, *a, *b, zone);
-            match (found.as_slice(), pts.get(i)) {
-                ([one], _) => Ok(one.clone()),
-                ([], _) => Err(Land::Input("no edge at its place".into())),
-                (_, Some(&p)) if pts.len() == at_len(sel) => nearest(o.body, found, p, cx),
+            let found = runs(o.body, *a, *b, zone)?;
+            match (found.as_slice(), pts.get(i), aperture) {
+                ([one], _, _) => Ok(one.clone()),
+                ([], _, _) => Err(Land::Input("no edge at its place".into())),
+                (_, Some(&p), Some(r)) if pts.len() == picks.len() => {
+                    nearest(o.body, found, p, r, cx)
+                }
                 _ => Err(Land::Input("several edges at its place".into())),
             }
         })
         .collect()
 }
 
-fn at_len(sel: &Json) -> usize {
-    get(sel, "picked").as_array().map_or(0, <[Json]>::len)
-}
-
-/// The runs of `body`'s edges from `a` to `b` (each within `zone`; [`edge_runs`]).
-fn runs(body: &Brep, a: Point3, b: Point3, zone: f64) -> Vec<Vec<EdgeId>> {
+/// The candidates for a pick placed from `a` to `b` (each end within `zone`; [`edge_runs`]):
+/// each edge with those ends, then each run of two or more pieces of one smooth edge from
+/// `a` to `b`.
+fn runs(body: &Brep, a: Point3, b: Point3, zone: f64) -> Result<Vec<Vec<EdgeId>>, Land> {
     let near = |v: VertexId, p: Point3| {
         body.vertex(v)
             .is_some_and(|x| (x.point() - p).length() <= zone)
     };
-    let faces = |e: EdgeId| -> Vec<FaceId> {
-        let mut f: Vec<FaceId> = body
-            .edge(e)
-            .map_or_else(Vec::new, |x| x.fins().map(|fin| fin.face).collect());
-        f.sort_unstable();
-        f
-    };
-    let mut out: Vec<Vec<EdgeId>> = Vec::new();
+    let refused = |w: scx_blend::TraceError| Land::Refused(format!("seam_continuation: {w}"));
+    let mut out: Vec<Vec<EdgeId>> = body
+        .edges()
+        .filter(|e| {
+            let [s, t] = e.ends();
+            (near(s, a) && near(t, b)) || (near(s, b) && near(t, a))
+        })
+        .map(|e| vec![e.id()])
+        .collect();
+    let mut pieces: Vec<Vec<EdgeId>> = Vec::new();
     for e in body.edges() {
         let [s0, t0] = e.ends();
         for (s, t) in [(s0, t0), (t0, s0)] {
-            if !near(s, a) {
+            if !near(s, a) || near(t, b) {
                 continue;
             }
-            // the edge's pieces between its two faces, followed on to `b`
-            let pair = faces(e.id());
+            // `e` stepped on across the vertices where only a seam parts its curve
             let mut run = vec![e.id()];
-            let mut w = t;
-            while !near(w, b) && !near(w, a) {
-                let next: Vec<(EdgeId, VertexId)> = body.vertex(w).map_or_else(Vec::new, |x| {
-                    x.edges()
-                        .filter(|n| !run.contains(&n.id()) && faces(n.id()) == pair)
-                        .map(|n| {
-                            let [p, q] = n.ends();
-                            (n.id(), if p == w { q } else { p })
-                        })
-                        .collect()
-                });
-                let [(n, x)] = next.as_slice() else { break };
-                run.push(*n);
-                w = *x;
+            let (mut cur, mut w) = (e.id(), t);
+            while !near(w, b) {
+                let Some(n) = scx_blend::seam_continuation(body, cur, w).map_err(refused)? else {
+                    break;
+                };
+                let Some(x) = body.edge(n).filter(|_| !run.contains(&n)) else {
+                    break;
+                };
+                let [p, q] = x.ends();
+                run.push(n);
+                (cur, w) = (n, if p == w { q } else { p });
             }
             if near(w, b) {
                 let mut key = run.clone();
                 key.sort_unstable();
-                let seen = out.iter().any(|r| {
+                if !pieces.iter().any(|r| {
                     let mut k = r.clone();
                     k.sort_unstable();
                     k == key
-                });
-                if !seen {
-                    out.push(run);
+                }) {
+                    pieces.push(run);
                 }
             }
         }
     }
-    out
+    out.extend(pieces);
+    Ok(out)
 }
 
-/// The run of `found` nearest `p`; several equally near name several edges.
+/// The candidate of `found` strictly nearest `p` among those within `aperture` of it; none
+/// within, or several equally near, name several edges.
 fn nearest(
     body: &Brep,
     found: Vec<Vec<EdgeId>>,
     p: Point3,
+    aperture: f64,
     cx: &Cx<'_>,
 ) -> Result<Vec<EdgeId>, Land> {
     let mut best: Vec<(f64, Vec<EdgeId>)> = Vec::new();
@@ -233,7 +241,9 @@ fn nearest(
                 .mm();
             d = d.min(x);
         }
-        best.push((d, run));
+        if d <= aperture {
+            best.push((d, run));
+        }
     }
     best.sort_by(|x, y| x.0.total_cmp(&y.0));
     match best.as_slice() {
