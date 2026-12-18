@@ -101,7 +101,7 @@ use std::collections::BTreeSet;
 use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin, Origins};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
@@ -2036,16 +2036,22 @@ struct Heights {
 /// same heights as unturned (a world box's corners, projected, reach up to its whole run
 /// further). A constant round's fill lies between its made face and the edge it replaced (the
 /// section's arc and the two tangents from the edge), so the hull of the two boxes holds it.
-/// The fill's side is the side the rounds rolling on the support stand on: their faces' boxes
-/// must lie on one side of the support's plane. Every other round's fill whose box meets the
-/// cut's footprint must lie past that height, so one prism sections only the fills it is
-/// meant to; else [`KeepError::OtherRound`] (the pin sections only those rounds' sheets,
-/// which a prism cannot do there).
+/// The fill's side is the support's outside, read from the body (the region in front of the
+/// support's plane is not solid, the one behind it is): a round adding material there (a
+/// concave edge's) stands on that side, one removing it (a convex edge's, rolling on the same
+/// support) on the material's, and only the first holds fill the cut opens. The prism ends
+/// at the hull's furthest reach on the outside (row PF5094, t2's mixed floor and step: a
+/// round removing 18 beside one adding 16 must not turn the prism into the stock). Every
+/// other round's fill whose box meets the cut's footprint on that side must lie past that
+/// height, so one prism sections only the fills it is meant to; else
+/// [`KeepError::OtherRound`] (the pin sections only those rounds' sheets, which a prism
+/// cannot do there).
 ///
 /// # Errors
 ///
 /// [`KeepError::Unbounded`] where no round rolls on the support, a face or edge has no box,
-/// the move does not finish, or the rounds stand on both sides of the support; and
+/// the move does not finish, the support's two sides are both solid or both not (no outside
+/// to read), or no round reaches past the support's plane on its outside; and
 /// [`KeepError::OtherRound`] as above.
 fn fill_heights(
     body: &Brep,
@@ -2094,15 +2100,31 @@ fn fill_heights(
         own = Some(own.map_or(b, |o| o.union(b)));
     }
     let own = own.ok_or_else(|| unbounded(None))?;
-    // the support's plane is the frame's z = 0; the boxes are grown by their accuracy and
-    // the resolution, so the side the rounds stand on is the one their box reaches into,
-    // the other no further than that growth (the resolution's few multiples of the edge's
-    // own record are far below a round's height)
-    let (lo, hi) = (own.min().z, own.max().z);
-    let sign = if hi > -lo { 1.0 } else { -1.0 };
-    let fill = if sign > 0.0 { hi } else { -lo };
-    let back = if sign > 0.0 { -lo } else { hi };
-    if !(fill.is_finite() && fill > 0.0 && back < fill) {
+    // the support's plane is the frame's z = 0, its normal the plane's own one way or the
+    // other; the outside is the side whose region is not solid
+    let support = body.face(f.support).ok_or_else(|| unbounded(None))?;
+    let Surface::Plane(plane) = support.surface() else {
+        return Err(unbounded(None));
+    };
+    let solid = |side: FaceSide| support.shell(side).region().is_solid();
+    let front_out = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => true,
+        (true, false) => false,
+        _ => return Err(unbounded(None)),
+    };
+    let along = Vec3::from(frame.z()).dot(Vec3::from(plane.frame().z()));
+    let sign = match (along > 0.0, front_out) {
+        (true, true) | (false, false) => 1.0,
+        _ => -1.0,
+    };
+    // the adding rounds' furthest reach on the outside: the boxes are certified, so this
+    // bounds their fill; a removing round's box reaches no further out than its growth
+    let fill = if sign > 0.0 {
+        own.max().z
+    } else {
+        -own.min().z
+    };
+    if !(fill.is_finite() && fill > 0.0) {
         return Err(unbounded(None));
     }
     // every other round's fill over the footprint, on the fill's side, lies past the

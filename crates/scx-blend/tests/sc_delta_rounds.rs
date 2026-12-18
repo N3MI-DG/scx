@@ -19,6 +19,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend, blend_with};
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -330,6 +331,91 @@ fn a_corner_over_a_hole_and_the_corner_above_it_add_each_alone_however_turned() 
             (both - (f + c)).abs() < tol,
             "{case}: both {both}, expected {f} + {c}"
         );
+    }
+}
+
+/// Row PF5094, t2's mixed control: the deeper plate of the test above with a step cut down
+/// into the window's floor at its far end (x 130 to 160, down to z 4) before the bore. Rounds
+/// asked each at its own radius: the floor corner over the bore 16 (adding material over it),
+/// the ceiling corner above it 16 (adding), the step's top edge at x 130 on the same floor 18
+/// (convex: removing material). Each alone adds its closed form: the floor a whole round
+/// `16^2 (1 - pi/4) 80` less the fill over the bore, the ceiling a whole round, the step
+/// takes `18^2 (1 - pi/4) 80`; picked together, the sum. The bore stays open through the floor
+/// and the floor round's fill over it, and the ceiling round's fill is kept: the prism through
+/// the bore ends past the adding round's fill on the floor's outside, whatever a removing
+/// round on the same floor reaches into the stock.
+#[test]
+fn a_corner_over_a_hole_with_a_step_rounded_on_its_floor_adds_each_alone() {
+    let plate = block([0.0; 3], [200.0, 80.0, 85.0]);
+    let framed = cut(&plate, &block([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]));
+    let stepped = cut(&framed, &block([130.0, -1.0, 4.0], [30.0, 82.0, 35.0]));
+    let body = cut(
+        &stepped,
+        &cylinder([45.54, 40.0, -1.0], [0.0, 0.0, 1.0], 3.4, 27.0),
+    );
+    let quarter = 1.0 - FRAC_PI_4;
+    let (floor, ceiling, step) = ([40.0, 5.0, 25.0], [40.0, 5.0, 65.0], [130.0, 5.0, 25.0]);
+    let singles = [
+        (floor, 16.0, quarter * 256.0 * 80.0 - fill_over_bore(16.0)),
+        (ceiling, 16.0, quarter * 256.0 * 80.0),
+        (step, 18.0, -quarter * 324.0 * 80.0),
+    ];
+    let tol = 1e-6 * vol(&body);
+    let rounded = |picks: &[([f64; 3], f64)], case: &str| -> Brep {
+        let asks: Vec<BlendAsk> = picks
+            .iter()
+            .map(|&(p, r)| BlendAsk {
+                edges: vec![edge_at(&body, p)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let out = with_cx(|cx| blend(&body, &asks, cx))
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .done
+            .body;
+        sound(case, &out);
+        assert_eq!(out.lumps().count(), 1, "{case}");
+        out
+    };
+    for (i, &(p, r, want)) in singles.iter().enumerate() {
+        let got = vol(&rounded(&[(p, r)], &format!("single {i}"))) - vol(&body);
+        assert!(
+            (got - want).abs() < tol,
+            "single {i}: {got}, expected {want}"
+        );
+    }
+    let solid = |b: &Brep, p: [f64; 3]| {
+        let c = scx_bodyq::classify_point(
+            b,
+            Point3::new(p[0], p[1], p[2]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        matches!(c, scx_bodyq::PointClass::In(r) if r != scx_brep::RegionId::OUTSIDE)
+    };
+    for (case, picked) in [
+        ("floor and ceiling", &[0, 1][..]),
+        ("floor and step", &[0, 2][..]),
+        ("all three", &[0, 1, 2][..]),
+    ] {
+        let picks: Vec<_> = picked
+            .iter()
+            .map(|&i| (singles[i].0, singles[i].1))
+            .collect();
+        let out = rounded(&picks, case);
+        let want: f64 = picked.iter().map(|&i| singles[i].2).sum();
+        let got = vol(&out) - vol(&body);
+        assert!((got - want).abs() < tol, "{case}: {got}, expected {want}");
+        // the bore through the floor and through the floor round's fill is open
+        for p in [[45.54, 40.0, 3.0], [45.54, 40.0, 20.0], [45.54, 40.0, 26.0]] {
+            assert!(!solid(&out, p), "{case}: {p:?} plugged");
+        }
+        // the ceiling round's fill over the bore (its height there 3.89) is kept
+        if picked.contains(&1) {
+            assert!(solid(&out, [45.54, 40.0, 64.0]), "{case}: ceiling fill cut");
+        }
     }
 }
 
