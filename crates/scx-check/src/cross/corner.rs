@@ -6369,7 +6369,7 @@ pub(super) fn collapsed_at(f: Face<'_>, vertex: VertexId) -> bool {
 /// The parameter along the collapsed side face `f`'s loop passes `vertex` across (a pole of
 /// its uv): the axis along which the collapsed use's pcurve runs further. `None` where the
 /// loop passes no collapsed use there, or its use is a point.
-fn collapsed_along(f: Face<'_>, vertex: VertexId) -> Option<ParamAxis> {
+pub(super) fn collapsed_along(f: Face<'_>, vertex: VertexId) -> Option<ParamAxis> {
     f.loops()
         .flat_map(scx_brep::Loop::uses)
         .filter(|u| collapsed(u.edge().shape()) && u.start().id() == vertex)

@@ -247,6 +247,12 @@
 //! here too ("Blend faces"): the same points, so the ball is the face's. A pair asked as a procedural surface is refused at its first ask, so no ball
 //! is proved for it.
 //!
+//! Where both faces are pole charts collapsed to the vertex whose iso lines all leave it along
+//! one direction (a cusp: no tangent plane there, so no ball's pole route applies), their
+//! cores are decided on the blown-up reading `Q = eta / X^2`, and out past the tubes' dropped
+//! runs on the sign of the first partials' `J` (the `cusp` module doc, row `PF5556`): a core
+//! decided alone is taken out of its face's asks, a product proved out of that product only.
+//!
 //! **Asks apart** (row SD47). Cutting the boxes by bands and corner holes leaves many small
 //! asks (1207 after-boss round: 2,348 for the boss cylinder against the round), most of
 //! them over parts of the faces far from each other, where the intersector finds nothing
@@ -580,6 +586,7 @@ use self::corner::Local;
 mod band;
 mod conic_at;
 mod corner;
+mod cusp;
 mod fan;
 mod narrow;
 mod side;
@@ -2142,6 +2149,23 @@ fn pair<'n, 'b: 'n>(
                 }
                 runs
             });
+            // Two pole charts cusped at the vertex (row `PF5556`, [`cusp`] module doc): each
+            // core decided alone is taken out of its face's asks, and the products proved to
+            // meet only along the joint (the cores', the transition's out past the tubes'
+            // dropped runs there) out of those products only.
+            if poles()
+                && let Some(taken) = cusp::taken(
+                    [(a, ea, &towards[0]), (b, eb, &towards[1])],
+                    k,
+                    &shared,
+                    accs_mm,
+                    allowed,
+                    budget,
+                    stop,
+                )
+            {
+                asked = taken.cut(&asked);
+            }
             // The ball's reach is chosen once, from the geometry, before anything is asked:
             // at least the dropped runs' reach, and far enough that the certified image of
             // each face's uv hull of the foot and its dropped runs lies in it, so the hole
