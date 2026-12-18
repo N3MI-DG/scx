@@ -4651,7 +4651,9 @@ fn run<R: Reach>(
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
     // every station only in the pin's stationwise cases: the chain's planar wedges conflict, or
     // a closed chain with no planar link has links whose own wedges take different offsets
-    // (pin #30528), and the asked setbacks are equal (80 "BL54c as built", 88 "PF4066 as built").
+    // (pin #30528), and the chain may hold its setbacks (equal ones, or two that differ whose
+    // offsets are positive at every link's own wedge, pin #34313, row PF5512; 80 "BL54c as
+    // built", 88 "PF4066 as built").
     // In the varying case the pin holds every link not between planes, a link with a closed form
     // too (`stationwise = varying_chain && equal_chamfer && !planes(&index)`): its neighbours'
     // held rails meet it at the joints only where it is held as well (a creased island's line
@@ -4665,10 +4667,10 @@ fn run<R: Reach>(
     };
     if cusp.is_none()
         && curved.is_none()
-        && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
+        && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
         && (seed_blend.exact().is_none() || m.varies || held_chain)
         && (m.conflicting || m.varies || held_chain)
-        && first == second
+        && m.holds
     {
         // where a face of the chain bends in the section the setbacks are held from the edge,
         // not from where the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an

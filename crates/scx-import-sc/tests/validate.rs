@@ -783,6 +783,28 @@ fn blend_definitions_are_checked_for_structure() {
         })),
         None
     );
+    // two setbacks that differ are held in the local wedge too (pin #34313, its code 7): both
+    // positive, else refused
+    let local = |size: [f64; 2]| {
+        blend_why(proc(|d| {
+            d.radius = RadiusRecord::EqualSetback;
+            d.order = 0;
+            d.chamfer = Some(ChamferRecord {
+                size: ChamferSizeRecord::Distances(size),
+                wedge: 1.5,
+                kind: ChamferKindRecord::Offsets,
+            });
+        }))
+    };
+    assert_eq!(local([1.0, 2.0]), None);
+    assert_eq!(local([0.2, 0.3]), None);
+    for size in [[1.0, 0.0], [0.0, 1.0], [-1.0, 2.0]] {
+        assert_eq!(
+            local(size),
+            Some(("definition.radius", W::LocalWedge)),
+            "{size:?}"
+        );
+    }
 
     // Offsets.
     let offset_with = |f: OffsetEdit| {

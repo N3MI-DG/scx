@@ -433,6 +433,7 @@ mod twin_trace;
 mod twist_zero_blade;
 mod twisted_sweep;
 mod two_distance_conic;
+mod two_distance_rim;
 mod two_end_faces;
 mod two_pillars;
 mod u_rim_roll_on;

@@ -19,7 +19,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use scx_brep::record::UseGeom;
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -138,14 +138,39 @@ pub(crate) fn unfold(
             }
         }
     }
+    // a chain's sizes are held at every station only where it may hold them (the pin's
+    // `equal_chamfer`, #34313, `two_offsets.rs` `ChamferSize::Distances` only): equal
+    // setbacks, or two distances that differ whose offsets are both positive at every link's
+    // own wedge (a wedge sharper than `acos(smaller / larger)` puts one at or below zero, where
+    // no ball touches both feet, #31223: there the chain keeps its one pair of offsets). A
+    // distance and angle (its second setback follows the wedge) or explicit offsets never
+    // hold: they keep the chain's one wedge and its unfolding. Its links' wedges: each
+    // conflicting link's own, else the chain's (a held chain's links all conflict, or the
+    // chain's planar wedges were taken as one within the tolerance), or the closed chain's
+    // narrowest along each link (below)
+    let holds_at = |measured: &[Measured], own: &[Option<f64>]| {
+        equal(chamfer)
+            || (matches!(chamfer, Chamfer::Distances { .. })
+                && positive_at(chain, &sizes, section, measured, own))
+    };
+    let own: Vec<Option<f64>> = measured.iter().map(|m| m.wedge).collect();
+    let holds = holds_at(&measured, &own);
+    for m in &mut measured {
+        m.holds = holds;
+    }
     if chain.is_closed() && !planar {
         let own;
         (retried, own) = narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
-        // an equal chamfer of chords whose links' own wedges take offsets apart past the
-        // tolerance holds its setbacks at every station, each link at its own wedge (pin
-        // #30528, `two_offsets::prepare_sized_offsets`): one offset at the narrowest wedge
-        // would shrink the wider links' setbacks (hell.sc F20, row PF4066)
-        if section == Section::Chord && equal(chamfer) {
+        // a chamfer of chords whose links' own wedges take offsets apart past the tolerance
+        // holds its setbacks at every station, each link at its own wedge (pin #30528,
+        // `two_offsets::prepare_sized_offsets`): one offset at the narrowest wedge would
+        // shrink the wider links' setbacks (hell.sc F20, row PF4066); equal setbacks or two
+        // that differ (pin #34313, row PF5512)
+        let holds = holds_at(&measured, &own);
+        for m in &mut measured {
+            m.holds = holds;
+        }
+        if section == Section::Chord && holds {
             let offsets: Vec<f64> = links
                 .iter()
                 .zip(&measured)
@@ -158,7 +183,7 @@ pub(crate) fn unfold(
                     let at = asked
                         .at_wedge(link.edge(), reading.faces, w, section)
                         .ok()?;
-                    Some(at.offsets[0])
+                    Some(first_offset(asked, reading.faces, at.offsets))
                 })
                 .collect();
             if offsets_vary(&offsets, 0.5 * zone) {
@@ -182,7 +207,11 @@ pub(crate) fn unfold(
         let Some(m) = measured.get(k).copied() else {
             continue;
         };
-        let (Ok(reading), Some(wedge), false) = (m.reading, m.wedge, m.conflicting) else {
+        // a link held at every station keeps its own wedge (the pin sets a varying chain's
+        // wedge back to the edge's own after unfolding)
+        let (Ok(reading), Some(wedge), false, false) =
+            (m.reading, m.wedge, m.conflicting, m.varies)
+        else {
             continue;
         };
         let Some(asked) = sizes.get(k) else {
@@ -378,6 +407,46 @@ fn offsets_vary(offsets: &[f64], tol: f64) -> bool {
             (lo.min(r), hi.max(r))
         });
     lo.is_finite() && hi.is_finite() && hi - lo > tol
+}
+
+/// Whether `chain`'s sizes (`sizes`, one per link) take offsets that are both positive at
+/// every link's own wedge `own` (the pin's `equal_chamfer` for two setbacks that differ,
+/// #34313): links with no wedge (a cusp, a reading that failed) take no part, as the pin's
+/// knife edges; a size that does not convert at a link's wedge does not hold.
+fn positive_at(
+    chain: &Chain,
+    sizes: &[Size],
+    section: Section,
+    measured: &[Measured],
+    own: &[Option<f64>],
+) -> bool {
+    chain
+        .links()
+        .iter()
+        .zip(measured)
+        .zip(own)
+        .zip(sizes)
+        .all(|(((link, m), w), asked)| {
+            let (Ok(reading), Some(w)) = (&m.reading, *w) else {
+                return true;
+            };
+            asked
+                .at_wedge(link.edge(), reading.faces, w, section)
+                .is_ok_and(|at| at.offsets.iter().all(|r| *r > 0.0))
+        })
+}
+
+/// Of a link's `offsets` in its faces' order `faces`, the one on the face its size `asked`
+/// names first (the pin compares a chain's offsets in the requested size order, before a
+/// link's supports are swapped to its fins, `unanchored_chain_offsets_vary`): links whose
+/// fins run in opposite orders then compare the same side, so two setbacks that differ at
+/// one wedge never read as offsets that vary. Only equal setbacks (whose offsets are equal)
+/// and two distances reach the check ([`unfold`]); equal setbacks take the first.
+fn first_offset(asked: &Size, faces: [FaceId; 2], offsets: [f64; 2]) -> f64 {
+    match asked {
+        Size::Chamfer(Chamfer::Distances { along, .. }) if faces[1] == *along => offsets[1],
+        _ => offsets[0],
+    }
 }
 
 /// Whether `chamfer` asks the same setback along both faces.
@@ -1099,5 +1168,253 @@ mod tests {
         let rim = [right, right, 31.79_f64.to_radians()];
         assert!(super::offsets_vary(&offsets(&rim), tol));
         assert!(!super::offsets_vary(&[], tol));
+    }
+
+    /// Two links of one chain whose fins run in opposite orders, at one wedge, under two
+    /// distances that differ: their offsets in fin order differ, but read on the face the
+    /// size names first (as the pin compares them, in the requested size order before the
+    /// supports are swapped, `unanchored_chain_offsets_vary`) they are one offset, so the
+    /// chain's offsets do not vary (review 1218zz51).
+    #[test]
+    fn links_of_reversed_fins_compare_the_side_the_size_names_first() {
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        use crate::size::{Chamfer, Size};
+
+        let [a, b] = [FaceId::from_raw(0), FaceId::from_raw(1)];
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: Length::from_mm(0.2),
+            second: Length::from_mm(0.16),
+            along: a,
+        });
+        let w = 1.3_f64;
+        let read = |faces: [FaceId; 2]| {
+            let at = size
+                .at_wedge(EdgeId::from_raw(0), faces, w, Section::Chord)
+                .unwrap();
+            (at.offsets, super::first_offset(&size, faces, at.offsets))
+        };
+        let (forward, f) = read([a, b]);
+        let (reversed, r) = read([b, a]);
+        assert_eq!(forward, [reversed[1], reversed[0]]);
+        let tol = 0.5e-5;
+        assert!(super::offsets_vary(&[forward[0], reversed[0]], tol));
+        assert_eq!(f.to_bits(), r.to_bits());
+        assert!(!super::offsets_vary(&[f, r], tol));
+        // the offset on `a`, the face of the first distance: `(d2 - d1 cos w) / sin w`
+        let truth = (0.16 - 0.2 * cos(w)) / sin(w);
+        assert!((f - truth).abs() < 1e-12, "{f} {truth}");
+    }
+
+    /// The two-distance gate (the pin's `equal_chamfer`, #34313, row PF5512), read before
+    /// any corner is solved, on the closed tangent rim of `closed_tangent_rim::holed(1.0,
+    /// 1.66)`: five links tangent at each joint, along the bore, whose own wedges take a
+    /// chamfer's offsets apart. Distances 0.2 / 0.16 and 0.2 / 0.19 hold (both offsets
+    /// positive at every link's wedge): every link varies and keeps its own wedge. 0.2 / 0.02
+    /// puts an offset at or below zero at the sharpest link (`acos(0.02 / 0.2)` is 84.3
+    /// degrees), so the chain does not hold and all five keep one common unfolded wedge. A
+    /// distance and angle never holds (its second setback follows the wedge), nor do
+    /// explicit offsets: they keep the common wedge too (review 1218zz51).
+    #[test]
+    fn the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_brep::{Document, EdgeId, FaceId};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::fmath::hypot;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::blend::Section;
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+        use crate::chain::Chain;
+        use crate::size::{Chamfer, Size};
+        use crate::{BlendAsk, BlendOptions, blend_with};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        // closed_tangent_rim.rs `grooved`: a prism whose top slopes `z = y + 15`, a groove of
+        // radius 3 along the slope, its two rims rounded at 1
+        let p = Point2::new;
+        let profile = [
+            p(-10.0, 0.0),
+            p(10.0, 0.0),
+            p(10.0, 15.0),
+            p(0.0, 15.0),
+            p(-10.0, 5.0),
+        ];
+        let segs = profile
+            .iter()
+            .zip(profile.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let side = Frame::new(
+            Point3::new(-10.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let prism = made::extrude(&region, &side, Span::new(mm(0.0), mm(20.0)), &doc)
+            .unwrap()
+            .body;
+        let h = 0.5_f64.sqrt();
+        let o = Point3::new(0.0, -10.0 - 12.5 * h, 5.0 - 7.5 * h);
+        let groove_axis = Frame::new(o, Vec3::new(0.0, h, h), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let groove = made::cylinder(&groove_axis, mm(3.0), mm(40.0), &doc)
+            .unwrap()
+            .body;
+        let cut = boolean(
+            &prism,
+            &groove,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let x = (9.0_f64 - 6.25).sqrt();
+        let rims: Vec<EdgeId> = cut
+            .edges()
+            .filter(|e| {
+                let ends = [e.start().point(), e.end().point()];
+                (ends[0].x - ends[1].x).abs() < 1e-6
+                    && ends
+                        .iter()
+                        .all(|p| (p.x.abs() - x).abs() < 1e-6 && (p.z - p.y - 15.0).abs() < 1e-6)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(rims.len(), 2);
+        let ask = BlendAsk {
+            edges: rims,
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let part = blend_with(
+            &cut,
+            &[ask],
+            &BlendOptions::default(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .done
+        .body;
+        // `holed(1.0, 1.66)`: the hole of radius 1 straight down through (1.66, -5)
+        let (r, x0) = (1.0, 1.66);
+        let bore_axis = Frame::new(
+            Point3::new(x0, -5.0, -4.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let hole = made::cylinder(&bore_axis, mm(r), mm(28.0), &doc)
+            .unwrap()
+            .body;
+        let body = boolean(
+            &part,
+            &hole,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let off = |p: Point3| hypot(p.x - x0, p.y + 5.0);
+        let rim: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                [e.start().point(), e.end().point()]
+                    .iter()
+                    .all(|&p| p.z > 2.0 && (off(p) - r).abs() < 1e-4)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(rim.len(), 5, "the rim's links");
+        // the bore: the one face every link of the rim holds
+        let faces_of =
+            |e: EdgeId| -> Vec<FaceId> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
+        let bore = faces_of(rim[0])
+            .into_iter()
+            .find(|f| rim.iter().all(|&e| faces_of(e).contains(f)))
+            .unwrap();
+        // the rim in connected order, each link sharing a vertex with the one before
+        let ends = |e: EdgeId| {
+            let edge = body.edge(e).unwrap();
+            [edge.start().id(), edge.end().id()]
+        };
+        let mut ordered = vec![rim[0]];
+        let mut left: Vec<EdgeId> = rim[1..].to_vec();
+        let mut at = ends(rim[0])[1];
+        while let Some(k) = left.iter().position(|&e| ends(e).contains(&at)) {
+            let e = left.remove(k);
+            let [s, t] = ends(e);
+            at = if s == at { t } else { s };
+            ordered.push(e);
+        }
+        assert_eq!(ordered.len(), 5, "the rim is one loop");
+        let chain = Chain::new(&body, &ordered).unwrap();
+        let read = |size: Size| {
+            super::measured(
+                &body,
+                &chain,
+                &size,
+                Section::Chord,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        };
+        let distances = |first: f64, second: f64| {
+            Size::Chamfer(Chamfer::Distances {
+                first: mm(first),
+                second: mm(second),
+                along: bore,
+            })
+        };
+        let spread = |m: &[super::Measured]| {
+            let w: Vec<f64> = m.iter().map(|m| m.wedge.unwrap()).collect();
+            let lo = w.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            hi - lo
+        };
+        for second in [0.16, 0.19] {
+            let m = read(distances(0.2, second));
+            assert_eq!(m.len(), 5);
+            assert!(
+                m.iter().all(|m| m.holds && m.varies),
+                "0.2 / {second}: every link held"
+            );
+            // each link keeps its own wedge: the links' wedges differ
+            assert!(spread(&m) > 1e-3, "0.2 / {second}: {}", spread(&m));
+        }
+        let common = |m: &[super::Measured], what: &str| {
+            assert_eq!(m.len(), 5);
+            assert!(
+                m.iter().all(|m| !m.holds && !m.varies),
+                "{what}: no link held"
+            );
+            assert_eq!(spread(m), 0.0, "{what}: one common wedge");
+        };
+        common(&read(distances(0.2, 0.02)), "0.2 / 0.02");
+        common(
+            &read(Size::Chamfer(Chamfer::DistanceAngle {
+                distance: mm(0.2),
+                angle: 0.65,
+                along: bore,
+            })),
+            "0.2 at 0.65 rad",
+        );
+        common(
+            &read(Size::Chamfer(Chamfer::Offsets {
+                first: mm(0.2),
+                second: mm(0.16),
+                along: bore,
+            })),
+            "offsets 0.2 / 0.16",
+        );
     }
 }

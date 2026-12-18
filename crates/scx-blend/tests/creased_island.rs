@@ -21,7 +21,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend, sides};
+use scx_blend::{
+    BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend, sides,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
@@ -372,4 +374,52 @@ fn a_creased_chamfer_mitre_is_traced_between_two_points_under_sample_only() {
             "fold {fold} under Prove: {err:?}"
         );
     }
+}
+
+/// Review 1218zz51's control: a distance and angle round the creased island's floor loop,
+/// 0.3 mm along the rod's cylindrical floor at 0.65 rad, as chords under Sample. Its second
+/// setback follows the wedge, so it is never held at every station (the pin's
+/// `equal_chamfer` takes only two distances, `two_offsets.rs`, #34313): the loop keeps its
+/// one unfolded wedge, whose section bends on the floor, and the angle is refused where the
+/// bent section cannot hold it, on the floor edge 35, as before the two-distance gate.
+#[test]
+fn a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station() {
+    let part = part(0.0);
+    let edges = floor_loop(&part);
+    // the floor: the rod's face that every edge of the loop holds
+    let faces_of = |e: EdgeId| -> Vec<scx_brep::FaceId> {
+        part.edge(e).unwrap().fins().map(|f| f.face).collect()
+    };
+    let floor = faces_of(edges[0])
+        .into_iter()
+        .find(|f| edges.iter().all(|&e| faces_of(e).contains(f)))
+        .unwrap();
+    assert!(matches!(
+        part.face(floor).unwrap().surface(),
+        Surface::Cylinder(_)
+    ));
+    let ask = [BlendAsk {
+        edges: edges.clone(),
+        size: Size::Chamfer(Chamfer::DistanceAngle {
+            distance: Length::from_mm(0.3),
+            angle: 0.65,
+            along: floor,
+        }),
+        section: Section::Chord,
+    }];
+    let err = under(Proofs::Sample, |cx| blend(&part, &ask, cx)).unwrap_err();
+    let InsertError::Plan(PlanError::Trace {
+        cause:
+            TraceError::Size {
+                edge,
+                cause: SizeError::AngleNotHeld { edge: at },
+            },
+        ..
+    }) = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(edge, at);
+    assert_eq!(edge, EdgeId::from_raw(35));
+    assert!(edges.contains(&edge));
 }
