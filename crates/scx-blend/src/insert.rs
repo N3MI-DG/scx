@@ -20830,6 +20830,8 @@ impl Insert<'_> {
         };
         let res = self.res;
         let stepped = self.stepped.clone();
+        // row PF5338 s4e3c-3: a valley end whose cap cuts both sections ends on two ribs
+        let far_steps = [0, 1].map(|k| self.far_step(f, k));
         // end `k`'s uses, from `from` to `to`: its one rib, or its mitred chain walked
         let mut end_uses = |k: usize,
                             from: VertexId,
@@ -20911,6 +20913,33 @@ impl Insert<'_> {
                     None,
                 ) => {
                     let id = ribs.get(k).copied().ok_or_else(|| bad.clone())?;
+                    // row PF5338 s4e3c-3: the far piece's section from `w` to `b`, then the
+                    // cap's cut of its net on to its rail's end, each on its own pcurve
+                    if let Some(Some((section, cut, cut_rib))) = far_steps.get(k)
+                        && *section == id
+                    {
+                        let mut out = Vec::with_capacity(2);
+                        let mut at = from;
+                        let first = if edge_ends(id).is_some_and(|e| e.contains(&from)) {
+                            [(id, rib), (*cut, cut_rib)]
+                        } else {
+                            [(*cut, cut_rib), (id, rib)]
+                        };
+                        for (piece, on) in first {
+                            let [a, b] = edge_ends(piece).ok_or_else(|| bad.clone())?;
+                            let (sense, next) = if a == at {
+                                (Sense::Forward, b)
+                            } else if b == at {
+                                (Sense::Reversed, a)
+                            } else {
+                                return Err(bad);
+                            };
+                            let over = interval(piece).ok_or_else(|| bad.clone())?;
+                            out.push(EdgeUse::new(piece, sense, pc(on.on_blend(), over)));
+                            at = next;
+                        }
+                        return if at == to { Ok(out) } else { Err(bad) };
+                    }
                     // a smooth End's rib split at a step face's wall ([`Insert::stepped`]):
                     // its two pieces, walked from `from`, each the rib's own trim
                     if let Some(&(_, step)) = stepped.iter().find(|s| s.0 == id) {
