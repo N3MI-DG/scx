@@ -16,6 +16,7 @@ use scx_make::loft::{
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -110,11 +111,16 @@ fn quartered(one_curve: bool) -> Vec<Section> {
 fn a_dish_is_made_from_the_bottom_of_its_hollow() {
     let mut other_end = dish(1.0);
     other_end.reverse();
-    for sections in [dish(1.0), dish(-1.0), other_end] {
+    for (sections, back) in [(dish(1.0), true), (dish(-1.0), true), (other_end, false)] {
         let b = made(&sections, &Loft::new());
         assert_eq!(b.faces().count(), 3);
         near(vol(&b), DISH_VOLUME);
         assert!(found(&b).is_empty());
+        // Made the other way round is scx's own retry: the returned body owes it (PF5491).
+        let retried = Basis::Sampled {
+            owed: Owed::ScxRetry,
+        };
+        assert_eq!(b.noted().contains(&retried), back, "{:?}", b.noted());
     }
 }
 

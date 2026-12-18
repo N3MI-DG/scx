@@ -137287,3 +137287,18 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   as `KernelError::TooLarge` naming the size.
 - Tests: scx-make `loft_open_space::a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out`.
 - sampled: none. retries: none. slow-downs: none (a retain over the section's curves when one is short). pin-shape: none.
+## PF5491 (kept-planes-3) as built (12-18)
+- The loft makers' sampled debts are the returned body's (as PF5455 for the rails' kept spans): `scx_make::owing` takes the
+  scratch's owed mark at each public loft entry (`loft`, `loft_piecewise`, `loft_to_point`, `loft_guided`,
+  `loft_centerline`, `loft_centerline_sheet`, `loft_to_point_tangent`, `loft_rails`, `loft_rails_to_point`, `loft_spirals`,
+  `loft_sheet_planar_g1`) and at `iso_fill`, and records every note made since (`record_owed`) on the made body: the match's `Plan::owe`
+  (WallsFold, PinRetry, ...), the walls' knots read smooth (`Cuts::owed`, SurfaceHealth), scx's own back retry (ScxRetry),
+  the patch's test 4 (SurfaceHealth). Before, they were owed into the scratch alone, and a caller that drops its scratch
+  unsettled (SolidCraft's `with_cx`) got sampled results with no warning or `Basis::Sampled` note.
+- Not bodies, left in the scratch: `loft_end_frames`, `loft_connectors`, `matched_sections`, `loft_paired_points`
+  (their callers' operations settle them).
+- Tests: scx-make loft_owing (circle loft and dome carry SurfaceHealth, square loft owes nothing, Sample and Prove);
+  loft_walls_fold reads WallsFold + PinRetry off the result; loft_back's dish owes ScxRetry only when made the other way;
+  iso_fill's window owes SurfaceHealth.
+- sampled: no new site. retries: none new (ScxRetry now on the result). slow-downs: one `record_owed` per loft (not
+  measured; no work where nothing was owed). pin-shape: none.

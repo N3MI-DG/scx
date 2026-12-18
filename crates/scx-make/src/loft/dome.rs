@@ -97,6 +97,13 @@ pub fn loft_to_point_tangent(
     apex: Point3,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
+    let made = tangent(section, apex, cx);
+    crate::owing(made, cx, mark)
+}
+
+/// [`loft_to_point_tangent`]'s body, its notes left in `cx`'s scratch.
+fn tangent(section: &Section, apex: Point3, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
     let mut budget = cx.budget();
     let plan = Plan::to_apex(
         core::slice::from_ref(section),

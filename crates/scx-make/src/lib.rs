@@ -42,7 +42,7 @@ mod extrude;
 mod face;
 mod face_nurbs;
 // MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
-use scx_brep::op::{Outcome, Warning, WarningKind, marked};
+use scx_brep::op::{Cx, Outcome, OwedMark, Warning, WarningKind, marked, record_owed};
 use scx_brep::{Brep, Changes, Entity, RegionId};
 use scx_surface::frames;
 use std::borrow::Cow;
@@ -174,6 +174,24 @@ pub struct Made<R> {
     pub body: Brep,
     /// Its faces, by role.
     pub faces: R,
+}
+
+/// `made`, a maker's result, with the notes made on `cx`'s scratch since `mark` (each sampled
+/// step it ran, [`Scratch::owe`](scx_brep::op::Scratch::owe)) recorded on its body
+/// ([`record_owed`]): the returned body's [`Brep::noted`] carries their `Basis::Sampled` notes
+/// and its warnings the matching [`WarningKind::Sampled`], whether or not the caller settles
+/// its scratch (rows PF5455, PF5491: SolidCraft drops it). A refusal leaves the notes in the
+/// scratch.
+pub(crate) fn owing<R, E>(
+    made: Result<Made<R>, E>,
+    cx: &mut Cx<'_>,
+    mark: OwedMark,
+) -> Result<Made<R>, E> {
+    made.map(|mut m| {
+        // a body with edges records every note itself: nothing is left to warn of apart
+        let _ = record_owed(&mut m.body, cx.scratch, mark);
+        m
+    })
 }
 
 /// A maker's record of roles ([`Made::faces`]), and what it says of the body beside them

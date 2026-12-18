@@ -117,10 +117,11 @@ pub fn loft_rails(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_rails_within(sections, how, rails, fit, tolerance, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_rails`] under the caller's `budget`, for a loft that builds its rails first.
@@ -188,10 +189,11 @@ pub fn loft_rails_to_point(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_rails_to_point_within(section, apex, rails, fit, tolerance, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    made
+    crate::owing(made, cx, mark)
 }
 
 /// [`loft_rails_to_point`] under the caller's `budget`.
