@@ -47,6 +47,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -439,6 +440,8 @@ enum Kind {
     },
 }
 
+/// The kind of `s`, its axis the physical one: a cylinder's, cone's or torus's frame z times
+/// its sense, the direction its `v` (a cone's radius `r + k v`) runs along.
 fn kind_of(s: &Surface) -> Option<Kind> {
     Some(match s {
         Surface::Plane(p) => Kind::Plane {
@@ -447,13 +450,13 @@ fn kind_of(s: &Surface) -> Option<Kind> {
         },
         Surface::Cylinder(c) => Kind::Cone {
             origin: c.frame().origin(),
-            axis: c.frame().z().as_vec(),
+            axis: c.frame().z().as_vec() * c.sense().sign(),
             radius: c.radius().mm(),
             tan: 0.0,
         },
         Surface::Cone(c) => Kind::Cone {
             origin: c.frame().origin(),
-            axis: c.frame().z().as_vec(),
+            axis: c.frame().z().as_vec() * c.sense().sign(),
             radius: c.radius().mm(),
             tan: c.slope(),
         },
@@ -463,7 +466,7 @@ fn kind_of(s: &Surface) -> Option<Kind> {
         },
         Surface::Torus(t) => Kind::Torus {
             centre: t.frame().origin(),
-            axis: t.frame().z().as_vec(),
+            axis: t.frame().z().as_vec() * t.sense().sign(),
             major: t.major().mm(),
             minor: t.minor().mm(),
         },
@@ -495,7 +498,7 @@ impl Kind {
 #[must_use]
 pub fn analytic_thickness(a: &Surface, b: &Surface, near: &Near) -> Option<f64> {
     let at = kind_of(a)?.origin();
-    analytic_wall(a, b, near, at, 0.0).map(|(t, _)| t)
+    analytic_wall(a, b, near, at, 0.0, None).map(|(t, _)| t)
 }
 
 /// [`analytic_thickness`] read over the points within `within` of `at` (the wall's two
@@ -518,7 +521,13 @@ pub fn analytic_thickness(a: &Surface, b: &Surface, near: &Near) -> Option<f64> 
 ///   distance from `b`'s axis; once aligned, the radii at height `z` from `q` differ by
 ///   `Δ(z) = Δ(0) + δ z`, a point of either lies `|Δ(z)| / sqrt(1 + k^2)` from the other (`k`
 ///   the other's slope), and `|1 / sqrt(1 + k_a^2) - 1 / sqrt(1 + k_b^2)| <= δ`. Bound
-///   `e + (|a_a - σ a_b| + δ) D + δ t sqrt(1 + k_a^2)`.
+///   `e + (|a_a - σ a_b| + δ) D + δ t sqrt(1 + k_a^2)`. The axes are the physical ones (the
+///   frame's z times the sense, [`kind_of`]): a reversed cone's radius shrinks along its
+///   frame's z, so two slopes of one sign on opposite senses are not alike. The generator
+///   distance holds only while each point's foot on the other's generator is on its nappe:
+///   with `heights` (the two patches' `v` spans), every point of both patches must be
+///   ([`on_nappes`]), else `None`; past the apex the nearest point is the apex and the
+///   distance grows faster than the bound reads.
 /// - spheres: a point of `a` lies `| |x - c_b| - R_b |` from `b`, and `|x - c_b|` is within
 ///   `|c_a - c_b|` of `R_a`. Bound `|c_a - c_b|`, with no `D`.
 /// - tori: centres `c_a`, `c_b`, the anchor `c_a`, `D` the farthest point from it; once
@@ -534,6 +543,7 @@ fn analytic_wall(
     near: &Near,
     at: Point3,
     within: f64,
+    heights: Option<[Extent1d; 2]>,
 ) -> Option<(f64, f64)> {
     let (ka, kb) = (kind_of(a)?, kind_of(b)?);
     let zone = near.coincidence().mm();
@@ -584,12 +594,23 @@ fn analytic_wall(
             if e > zone || delta > sin_tol {
                 return None;
             }
-            // both radii at the anchor
-            let ra_q = ra + ta * (q - oa).dot(aa);
-            let rb_q = rb + tb * (q - ob).dot(ab);
+            // both radii at the anchor, and each `v` there
+            let (va_q, vb_q) = ((q - oa).dot(aa), (q - ob).dot(ab));
+            let ra_q = ra + ta * va_q;
+            let rb_q = rb + tb * vb_q;
             let lean = (1.0 + ta * ta).sqrt();
             let t = (rb_q - ra_q).abs() / lean;
             let d = reach_of(q);
+            if let Some([ha, hb]) = heights {
+                // once aligned, heights `z` from `q` along a's axis: a's `v` at `va_q + z`,
+                // b's at `vb_q + s z`
+                let za = [ha.min() - va_q, ha.max() - va_q];
+                let zb = [s * (hb.min() - vb_q), s * (hb.max() - vb_q)];
+                let motion = e + chord * d;
+                if !on_nappes((ra_q, ta), (rb_q, s * tb), za, zb, motion) {
+                    return None;
+                }
+            }
             (t, e + (chord + delta) * d + delta * t * lean)
         }
         (
@@ -625,6 +646,34 @@ fn analytic_wall(
         _ => return None,
     };
     (t.is_finite() && t > zone && bound.is_finite()).then_some((t, bound))
+}
+
+/// Whether every point of each of two coaxial cones' patches has its foot on the other's
+/// generator on the other's nappe, past the apex by more than `motion` can move it: the
+/// condition under which a point's distance from the other cone is its distance from that
+/// generator, `|R_a(z) - R_b(z)| / sqrt(1 + k^2)`, as [`analytic_wall`]'s bound reads it. Past
+/// it, the point's nearest on the other cone is the apex (scx-surface `Cone::closest`).
+///
+/// Each cone is `(R, k)`, its radius `R + k z` at height `z` along the common axis; `za`,
+/// `zb` the heights each patch spans. A point at height `z`, radius `rho`, has its foot on
+/// the other's generator at radius `(R(z) + k^2 rho) / (1 + k^2)` (the generator through
+/// the apex at angle `atan k` to the axis, the point dropped square onto it), which is on the
+/// nappe while positive. On a patch, `rho` is the patch cone's own radius, so the foot's
+/// radius is linear in `z`: its least is at an end of the patch's span. Moving the two cones
+/// onto one axis moves no point farther than `motion`, which changes `R(z)` by at most
+/// `|k| motion` and `rho` by at most `motion`: each end must clear `(|k| + k^2) motion`.
+/// A cylinder (`k = 0`) has no apex and always holds.
+fn on_nappes(a: (f64, f64), b: (f64, f64), za: [f64; 2], zb: [f64; 2], motion: f64) -> bool {
+    // the least foot radius (times 1 + k^2) on `to` of `from`'s patch over `span`
+    let clears = |to: (f64, f64), from: (f64, f64), span: [f64; 2]| {
+        let (r, k) = to;
+        let margin = (k.abs() + k * k) * motion;
+        span.iter().all(|&z| {
+            let foot = (r + k * z) + k * k * (from.0 + from.1 * z);
+            foot.is_finite() && foot > margin
+        })
+    };
+    clears(b, a, za) && clears(a, b, zb)
 }
 
 /// The certified box holding both sides' surfaces over their uv boxes: every point of the
@@ -669,8 +718,15 @@ pub fn offset_relation(
         return Ok(Relation::Unproved);
     }
     let near = Near::new(Length::from_mm(coincidence), Length::from_mm(diagonal))?;
-    let Some((t, bound)) = analytic_wall(a.surface, b.surface, &near, both.mid(), 0.5 * diagonal)
-    else {
+    let heights = [a.domain.y_interval(), b.domain.y_interval()];
+    let Some((t, bound)) = analytic_wall(
+        a.surface,
+        b.surface,
+        &near,
+        both.mid(),
+        0.5 * diagonal,
+        Some(heights),
+    ) else {
         return Ok(Relation::Unproved);
     };
     Ok(if (t - thickness).abs() <= budget && bound <= budget {

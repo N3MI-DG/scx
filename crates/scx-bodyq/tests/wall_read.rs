@@ -712,6 +712,96 @@ fn a_leaning_tube_far_up_its_axis_claims_no_tighter_bound_than_its_lean() {
     }
 }
 
+/// Two whole turns of cone, `outer` and `inner`, read over `v` spans, as the two sides of a
+/// wall (outward +1 and -1): the relation [`offset_relation`] gives at `thickness`.
+fn cone_relation(
+    outer: (&Surface, [f64; 2]),
+    inner: (&Surface, [f64; 2]),
+    thickness: f64,
+) -> Relation {
+    let (_, top, bottom) = slab([10.0, 10.0], 2.0, &[]);
+    let span = |v: [f64; 2]| {
+        scx_num::extent2d::Extent2d::from_corners(Point2::new(0.0, v[0]), Point2::new(1.0, v[1]))
+            .unwrap()
+    };
+    let (so, si) = (
+        Side {
+            face: top,
+            surface: outer.0,
+            domain: span(outer.1),
+            outward: 1.0,
+        },
+        Side {
+            face: bottom,
+            surface: inner.0,
+            domain: span(inner.1),
+            outward: -1.0,
+        },
+    );
+    offset_relation(&so, &si, thickness, 0.04, 1e-5).unwrap()
+}
+
+fn cone_on(frame_z: Vec3, r: f64, half: f64, sense: Sense) -> Surface {
+    let f = Frame::new(Point3::ORIGIN, frame_z, Vec3::X).unwrap();
+    Surface::Cone(Cone::new(f, mm(r), half, sense).unwrap())
+}
+
+/// t2's reversed cone (review 1218zz18): the outer cone 12 at z = 0 widening by `k` per mm
+/// up, the inner 10 there on a frame z up, reversed, its stored slope `k` too: physically it
+/// narrows going up, and the wall thickens by `2 k` per mm. Read along the frames' z the two
+/// looked parallel and gave Exact 2 with bound 0; along the physical axes they are not.
+/// The same inner cone on a frame z down is parallel to the outer, and is an offset wall.
+#[test]
+fn a_reversed_cone_is_read_along_its_physical_axis() {
+    let up = Vec3::Z;
+    for k in [0.001, 0.002, 0.003] {
+        let outer = cone_on(up, 12.0, k.atan(), Sense::Forward);
+        let inner = cone_on(up, 10.0, k.atan(), Sense::Reversed);
+        assert_eq!(
+            cone_relation((&outer, [0.0, 10.0]), (&inner, [-10.0, 0.0]), 2.0),
+            Relation::Unproved,
+            "{k}"
+        );
+    }
+    // the parallel pair: the inner's frame z down, so its physical axis is up
+    let k: f64 = 0.1;
+    let outer = cone_on(up, 12.0, k.atan(), Sense::Forward);
+    let inner = cone_on(-up, 10.0, k.atan(), Sense::Reversed);
+    let truth = 2.0 / (1.0 + k * k).sqrt();
+    let Relation::Exact { thickness, bound } =
+        cone_relation((&outer, [0.0, 10.0]), (&inner, [0.0, 10.0]), truth)
+    else {
+        panic!("not exact");
+    };
+    assert!((thickness - truth).abs() <= 1e-12, "{thickness}");
+    assert!(bound <= 1e-12, "{bound}");
+}
+
+/// t2's apex control (review 1218zz18): two cones at 45° about z, 3 and 1 at z = 0, the wall
+/// between them √2 thick. Read with the outer from z = -2.5, below the inner's apex at
+/// z = -1: at (0.5, 0, -2.5) the outer's nearest point on the inner cone is the apex, √2.5
+/// away, so the relation is not Exact. From z = -1.5 every point of the outer has its foot
+/// on the inner's nappe (at z = -1.5 on radius 0.5, the foot is at radius 0.5 on the inner)
+/// and the wall is √2 throughout: Exact.
+#[test]
+fn a_cone_read_past_the_others_apex_is_not_an_offset_wall() {
+    let quarter = core::f64::consts::FRAC_PI_4;
+    let outer = cone_on(Vec3::Z, 3.0, quarter, Sense::Forward);
+    let inner = cone_on(Vec3::Z, 1.0, quarter, Sense::Forward);
+    let root2 = 2f64.sqrt();
+    assert_eq!(
+        cone_relation((&outer, [-2.5, 3.0]), (&inner, [-0.99, 3.0]), root2),
+        Relation::Unproved
+    );
+    let Relation::Exact { thickness, bound } =
+        cone_relation((&outer, [-1.5, 3.0]), (&inner, [-0.99, 3.0]), root2)
+    else {
+        panic!("not exact");
+    };
+    assert!((thickness - root2).abs() <= 1e-12, "{thickness}");
+    assert!(bound <= 1e-12, "{bound}");
+}
+
 /// The 18/20 bowl about the origin (t2's pole controls, review 1218zz10): a point of the
 /// wall under the pole lies in it; a point over the missing upper hemisphere does not, and
 /// asking is no error though the sphere faces' edges include a collapsed one at the pole.
