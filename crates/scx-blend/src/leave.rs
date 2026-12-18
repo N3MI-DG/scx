@@ -624,8 +624,12 @@ fn leave_read(
     let mut kinked: Vec<usize> = Vec::new();
 
     // the analytic faces across, by the sign of their forms along the rail; and a NURBS face
-    // across proved flat from its net (row PF4778: a plane's twin), by its plane's form, as
-    // the plane it lies on is
+    // across proved flat from its net within the edge's accuracy (row PF4778: a plane's
+    // twin), by its plane's form, as the plane it lies on is ([`fence::flat`]). One reading
+    // for every consumer below (t2 1218y): a flat face skips its net's system, and the
+    // swept and ordinary fences below take it as they take a plane. Only the crossing's
+    // sign is read on the form: `offer` still holds the root to the edge's span and ends,
+    // and every other read of the face (continuation, normals) is on its own surface
     let mut owned: Vec<(usize, Implicit)> = Vec::new();
     let mut flat: Vec<usize> = Vec::new();
     for (k, c) in candidates.iter().enumerate() {
@@ -634,8 +638,8 @@ fn leave_read(
                 let form = Implicit::of(s).ok_or(TraceError::Procedural { face: c.onto })?;
                 owned.push((k, form));
             }
-            Across::Nurbs(s @ Surface::Nurbs(n)) => {
-                if let Some(form) = Implicit::planar(s, &n.domain()) {
+            Across::Nurbs(s) => {
+                if let Some(form) = fence::flat(s, c.accuracy) {
                     owned.push((k, form));
                     flat.push(k);
                 }
@@ -811,8 +815,11 @@ fn leave_read(
         .is_some_and(|x| matches!(x, TraceEnd::Join { .. }));
     if best.is_none() && seams && joins {
         for (k, c) in candidates.iter().enumerate() {
-            let Across::Analytic(across) = c.across else {
-                continue;
+            // a flat NURBS face across as its plane is, read on its own surface
+            let across = match c.across {
+                Across::Analytic(s) => s,
+                Across::Nurbs(s) if flat.contains(&k) => s,
+                _ => continue,
             };
             let Some(swept) = fence::swept(across, c) else {
                 continue;
@@ -847,7 +854,8 @@ fn leave_read(
     // support, a line or circle there, so its sign change is the foot crossing the edge
     if best.is_none() && (seams || plane) {
         for (k, c) in candidates.iter().enumerate() {
-            if !matches!(c.across, Across::Analytic(_)) {
+            // a flat NURBS face across as its plane is (row PF4778, t2 1218y)
+            if !(matches!(c.across, Across::Analytic(_)) || flat.contains(&k)) {
                 continue;
             }
             // a NURBS extrusion support's ruling has its fence too (row PF1602: the noisy raked
@@ -1583,9 +1591,8 @@ impl<'l> Leaver<'_, 'l> {
                 return Ok(d.is_finite().then_some((d, r)));
             }
         };
-        let Some(jet) =
-            Patch::at(self.surface, Point2::new(u.mid(), v.mid())).and_then(|p| p.jet1(u, v))
-        else {
+        // every piece of the support the sweep's box meets (t2 1218y)
+        let Some(jet) = Patch::jet1_over_pieces(self.surface, u, v, budget)? else {
             return Ok(None);
         };
         let dp = Vec3::new(

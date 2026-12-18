@@ -278,7 +278,7 @@ fn value(
         return Ok(None);
     };
     // the point's own piece: a NURBS point past the home's span is another span's
-    let Some(jet) = Patch::jet1_over_pieces(across, a, b) else {
+    let Some(jet) = Patch::jet1_over_pieces(across, a, b, budget)? else {
         return Ok(None);
     };
     let f = [foot.x - jet.p.x, foot.y - jet.p.y, foot.z - jet.p.z];
@@ -302,13 +302,14 @@ fn jacobian(
         return Ok(None);
     };
     let ([u, v], [du, dv]) = (sweep.uv(), sweep.slope());
-    let Some(sj) = Patch::at(lv.surface, Point2::new(u.mid(), v.mid())).and_then(|p| p.jet1(u, v))
-    else {
+    // the support's pieces over the sweep's box too, as the face across's below (t2 1218y:
+    // one piece picked at the middle need not hold a box across a knot line)
+    let Some(sj) = Patch::jet1_over_pieces(lv.surface, u, v, budget)? else {
         return Ok(None);
     };
     // row PF4778: a box across a knot line of the surface across (a root on it) is read
     // through both pieces, hulled
-    let Some(nj) = Patch::jet1_over_pieces(across, a, b) else {
+    let Some(nj) = Patch::jet1_over_pieces(across, a, b, budget)? else {
         return Ok(None);
     };
     let dx = [

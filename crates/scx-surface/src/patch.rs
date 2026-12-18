@@ -29,7 +29,8 @@ use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_num::budget::{Budget, Exhausted};
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{
     About, EnclosureCause, Expansion, NurbsSurface, NurbsSurfaceError, ParamAxis,
 };
@@ -145,6 +146,21 @@ enum Home {
     Span([usize; 2]),
 }
 
+/// The indices of the non-empty knot spans of `kv` that the interval `x` meets: from the
+/// span [`Approach::Above`] its low end to the span [`Approach::Below`] its high end (both
+/// sides of a knot for a one-point `x` on it; the end spans past the domain's ends), as
+/// [`Patch::jet1_over_pieces`] reads them. `None` where an end is not finite.
+fn spans_over(kv: &KnotVector, x: Ivl) -> Option<Vec<usize>> {
+    let lo = kv.span(x.lo, Approach::Above).ok()?;
+    let hi = kv.span(x.hi, Approach::Below).ok()?;
+    let knots = kv.knots();
+    Some(
+        (lo.min(hi)..=lo.max(hi))
+            .filter(|&i| matches!((knots.get(i), knots.get(i + 1)), (Some(a), Some(b)) if a < b))
+            .collect(),
+    )
+}
+
 /// A piece of a surface with its home formula (module docs).
 #[derive(Clone, Copy, Debug)]
 pub struct Patch<'s> {
@@ -209,50 +225,61 @@ impl<'s> Patch<'s> {
     /// meets (row `PF4778`): each NURBS knot span the box reaches, each enclosed over the
     /// whole box from its own home as [`Patch::jet1`] continues it, hulled (the two pieces
     /// of a knot line's straddle, as the blend station's crossing feet read them). The
-    /// surface is continuous and piecewise smooth, so at every point of the box its point
-    /// and partials (one-sided at a knot line) are those of the piece holding it, and the
-    /// hull holds them all: a mean-value enclosure over the box for a Krawczyk test, though
-    /// no one piece's formula holds the surface over the whole box. Only knots inside the
-    /// domain part pieces: past the domain's ends the end spans continue as [`Patch`]
-    /// continues them. Another kind is one piece, [`Patch::at`]'s at the box's middle.
-    /// `None` where a piece cannot be enclosed.
-    #[must_use]
-    pub fn jet1_over_pieces(surface: &Surface, u: Ivl, v: Ivl) -> Option<Jet1> {
-        let mid = Point2::new(u.mid(), v.mid());
+    /// surface is continuous and piecewise smooth, so along any segment in the box its
+    /// derivative is that of the piece the segment is in (one-sided at a knot line, the
+    /// common tangential one along it), and the hull holds them all: a mean-value enclosure
+    /// over the box for a Krawczyk test, though no one piece's formula holds the surface
+    /// over the whole box. Another kind is one piece, [`Patch::at`]'s at the box's middle.
+    ///
+    /// The pieces are picked by span index, never by a point inside each part (t2 1218y: the
+    /// middle of two adjacent `f64` knots rounds onto the upper one, so a part was read twice
+    /// and the span between them never): in each direction, from the span [`Approach::Above`]
+    /// the box's low end to the span [`Approach::Below`] its high end, every non-empty span
+    /// between. So an end exactly on a knot reads only the span the box lies in; a box one
+    /// point wide on a knot reads the spans both sides (both one-sided derivatives); and
+    /// past the domain's ends the end spans continue, as [`Patch`] continues them
+    /// ([`scx_nurbs::KnotVector::span`]).
+    ///
+    /// The work is a jet per piece, `pieces` in each direction multiplied, which `budget`
+    /// is charged for beyond the first (a box inside one span costs what [`Patch::jet1`]
+    /// does). `Ok(None)` where a piece cannot be enclosed.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where the pieces past the first exhaust `budget`, before any is read.
+    // perf: one jet per piece the box meets (row PF4778); a box inside one span reads one.
+    pub fn jet1_over_pieces(
+        surface: &Surface,
+        u: Ivl,
+        v: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Option<Jet1>, Exhausted> {
         let Surface::Nurbs(n) = surface else {
-            return Patch::at(surface, mid)?.jet1(u, v);
+            let mid = Point2::new(u.mid(), v.mid());
+            return Ok(Patch::at(surface, mid).and_then(|p| p.jet1(u, v)));
         };
-        // the middles of the parts of `x` between the domain's inner knots it holds
-        let parts = |axis: ParamAxis, x: Ivl| -> Vec<f64> {
-            let kv = n.knot_vector(axis);
-            let d = kv.domain();
-            let mut cuts: Vec<f64> = kv
-                .knots()
-                .iter()
-                .copied()
-                .filter(|&k| d.min() < k && k < d.max() && x.lo < k && k < x.hi)
-                .collect();
-            cuts.dedup();
-            let ends: Vec<f64> = core::iter::once(x.lo)
-                .chain(cuts)
-                .chain(core::iter::once(x.hi))
-                .collect();
-            ends.windows(2)
-                .filter_map(|w| match w {
-                    [a, b] => Some(0.5 * (a + b)),
-                    _ => None,
-                })
-                .collect()
+        let (Some(us), Some(vs)) = (
+            spans_over(n.knot_vector(ParamAxis::U), u),
+            spans_over(n.knot_vector(ParamAxis::V), v),
+        ) else {
+            return Ok(None);
         };
-        let (us, vs) = (parts(ParamAxis::U, u), parts(ParamAxis::V, v));
+        let pieces = (us.len() as u64).saturating_mul(vs.len() as u64);
+        budget.charge(pieces.saturating_sub(1))?;
         let mut hull: Option<Jet1> = None;
-        for &a in &us {
-            for &b in &vs {
-                let j = Patch::at(surface, Point2::new(a, b))?.jet1(u, v)?;
+        for &su in &us {
+            for &sv in &vs {
+                let patch = Self {
+                    surface,
+                    home: Home::Span([su, sv]),
+                };
+                let Some(j) = patch.jet1(u, v) else {
+                    return Ok(None);
+                };
                 hull = Some(hull.map_or(j, |h| h.hull(&j)));
             }
         }
-        hull
+        Ok(hull)
     }
 
     /// [`Patch::jet`], a NURBS piece's met with its Bernstein form
@@ -950,7 +977,9 @@ mod tests {
         let ex = Extent2d::from_bounds(0.3, 0.2, 0.9, 0.7).unwrap();
         let s = Surface::Nurbs(std::sync::Arc::new(sphere.to_nurbs(&ex).unwrap()));
         let (u, v) = (Ivl::new(0.45, 0.55), Ivl::new(0.3, 0.4));
-        let hull = Patch::jet1_over_pieces(&s, u, v).unwrap();
+        let hull = Patch::jet1_over_pieces(&s, u, v, &mut Budget::unlimited())
+            .unwrap()
+            .unwrap();
         let holds = |b: Vec3<Ivl>, t: Vec3| {
             let h = |i: Ivl, x: f64| i.lo - 1e-9 <= x && x <= i.hi + 1e-9;
             h(b.x, t.x) && h(b.y, t.y) && h(b.z, t.z)
@@ -970,11 +999,167 @@ mod tests {
             }
         }
         // one piece's own box is that piece's jet
-        let one = Patch::jet1_over_pieces(&s, Ivl::new(0.35, 0.45), v).unwrap();
+        let one = Patch::jet1_over_pieces(&s, Ivl::new(0.35, 0.45), v, &mut Budget::unlimited())
+            .unwrap()
+            .unwrap();
         let home = Patch::at(&s, Point2::new(0.4, 0.35))
             .unwrap()
             .jet1(Ivl::new(0.35, 0.45), v)
             .unwrap();
         assert_eq!(format!("{one:?}"), format!("{home:?}"));
+    }
+
+    /// The degree-one net through rows `(x, 0, z)`, `(x, 1, z)` for each `(x, z)` of `rows`
+    /// on the `u` knots `knots` (clamped, one row per knot): the surface `(x(u), v, z(u))`,
+    /// `x` and `z` piecewise linear between the rows (t2 1218y's reductions).
+    fn ramp(knots: &[f64], rows: &[(f64, f64)]) -> Surface {
+        let mut ku = vec![knots[0]];
+        ku.extend_from_slice(knots);
+        ku.push(knots[knots.len() - 1]);
+        let points: Vec<[f64; 3]> = rows
+            .iter()
+            .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(1, ku).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(rows.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n))
+    }
+
+    /// Krawczyk's test on `line(t) - S(u, v) = 0` in `(t, u, v)` about `mid`, with the
+    /// inverse `inv` (rows), `line`'s rate `dt`, and the surface read through
+    /// [`Patch::jet1_over_pieces`], as the blend's crossing of a face across reads it.
+    fn proved(
+        s: &Surface,
+        line: impl Fn(Ivl) -> [Ivl; 3],
+        dt: [f64; 3],
+        mid: [f64; 3],
+        inv: [[f64; 3]; 3],
+    ) -> Option<scx_algo::krawczyk::ProvedRoot<3>> {
+        let mut budget = Budget::unlimited();
+        let jet = |a: Ivl, b: Ivl, budget: &mut Budget| {
+            Patch::jet1_over_pieces(s, a, b, budget).unwrap()
+        };
+        let mut jb = Budget::unlimited();
+        scx_algo::krawczyk::krawczyk_region(
+            mid,
+            inv,
+            |[t, a, b]: [Ivl; 3]| -> Result<_, ()> {
+                let Some(j) = jet(a, b, &mut budget) else {
+                    return Ok(None);
+                };
+                let c = line(t);
+                Ok(Some([c[0] - j.p.x, c[1] - j.p.y, c[2] - j.p.z]))
+            },
+            |[_, a, b]: [Ivl; 3]| -> Result<_, ()> {
+                let Some(j) = jet(a, b, &mut jb) else {
+                    return Ok(None);
+                };
+                Ok(Some([
+                    dt.map(Ivl::from),
+                    [-j.su.x, -j.su.y, -j.su.z],
+                    [-j.sv.x, -j.sv.y, -j.sv.z],
+                ]))
+            },
+        )
+        .unwrap()
+    }
+
+    /// t2 1218y: across two adjacent `f64` knots `a < b = 0.5` the ramp climbs 1 in one
+    /// ulp (`z' = 2^54`); a box over `[a, b]` reads that span (the middle of `[a, b]` rounds
+    /// to `b`, and a pick by middles read the span above `b` twice and this one never).
+    #[test]
+    fn a_box_over_a_one_ulp_span_reads_that_span() {
+        let b = 0.5_f64;
+        let a = b.next_down();
+        let s = ramp(&[0.0, a, b, 1.0], &[(0.0, 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)]);
+        let v = Ivl::new(0.25, 0.75);
+        let mut budget = Budget::unlimited();
+        let j = Patch::jet1_over_pieces(&s, Ivl::new(a, b), v, &mut budget)
+            .unwrap()
+            .unwrap();
+        let slope = 2.0_f64.powi(54);
+        assert!(j.su.z.lo <= slope && slope <= j.su.z.hi, "{:?}", j.su.z);
+        // the box reaching from below `a` past `b` reads all three spans, charged two
+        let used = budget.used();
+        let j = Patch::jet1_over_pieces(&s, Ivl::new(0.25, 0.75), v, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!(j.su.z.lo <= 0.0 && slope <= j.su.z.hi, "{:?}", j.su.z);
+        assert_eq!(budget.used() - used, 2);
+        // a box with an end exactly on a knot reads only the span it lies in
+        for (x, z) in [(Ivl::new(0.0, a), 0.0), (Ivl::new(b, 1.0), 0.0)] {
+            let j = Patch::jet1_over_pieces(&s, x, v, &mut budget)
+                .unwrap()
+                .unwrap();
+            assert!(j.su.z.lo == z && j.su.z.hi == z, "{x:?}: {:?}", j.su.z);
+        }
+        // a point on a knot reads both sides' one-sided partials
+        let j = Patch::jet1_over_pieces(&s, Ivl::from(b), v, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!(j.su.z.lo <= 0.0 && slope <= j.su.z.hi, "{:?}", j.su.z);
+        assert!(j.p.z.lo <= 1.0 && 1.0 <= j.p.z.hi, "{:?}", j.p.z);
+        // past the domain's ends the end spans continue
+        let j = Patch::jet1_over_pieces(&s, Ivl::new(1.0, 1.5), v, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!(j.su.z.lo == 0.0 && j.su.z.hi == 0.0, "{:?}", j.su.z);
+        // a budget the extra pieces exhaust refuses before reading any
+        let mut tight = Budget::new(1);
+        assert!(Patch::jet1_over_pieces(&s, Ivl::new(0.25, 0.75), v, &mut tight).is_err());
+    }
+
+    /// t2 1218y: on the ramp above, `(r, 0.5, t) - S(u, v) = 0` with `r = 0.5 + 1e-13` has
+    /// its only root at `t = 1` (`u = r`, past the jump). Krawczyk's test about
+    /// `(0, 0.5 - 1e-13, 0.5)` (a box `|t| <= 1e-12`) proves no root there: before the pick by
+    /// span index it certified `|t| <= 2.44e-26`.
+    #[test]
+    fn no_root_is_proved_beside_a_one_ulp_jump() {
+        let b = 0.5_f64;
+        let a = b.next_down();
+        let s = ramp(&[0.0, a, b, 1.0], &[(0.0, 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)]);
+        let r = 0.5 + 1e-13;
+        let got = proved(
+            &s,
+            |t| [Ivl::from(r), Ivl::from(0.5), t],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.5 - 1e-13, 0.5],
+            [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+        );
+        if let Some(p) = got {
+            assert!(p.root[0].lo <= 1.0 && 1.0 <= p.root[0].hi, "{p:?}");
+        }
+    }
+
+    /// t2 1218y: at `b = 1e9` with `a` the `f64` below, the ramp `z = u - L` up to `a` and
+    /// `u - R` from `b` (`L, R = b -+ 0.0002`, the jump between of slope about -3355) meets
+    /// the line `(t - b, 0.5, 0)` three times: at `u = L`, `u = R` and inside `[a, b]`.
+    /// Started on the root at `L`, Krawczyk's first box (radius about `1e-3`) holds all three,
+    /// so no root is proved unique there: before the pick by span index it was.
+    #[test]
+    fn three_crossings_in_a_box_are_not_proved_one() {
+        let b = 1e9_f64;
+        let a = b.next_down();
+        let (l, r) = (b - 0.0002, b + 0.0002);
+        let s = ramp(
+            &[b - 1.0, a, b, b + 1.0],
+            &[(-1.0, b - 1.0 - l), (a - b, a - l), (0.0, b - r), (1.0, b + 1.0 - r)],
+        );
+        let got = proved(
+            &s,
+            |t| [t - Ivl::from(b), Ivl::from(0.5), Ivl::from(0.0)],
+            [1.0, 0.0, 0.0],
+            [l, l, 0.5],
+            [[1.0, 0.0, -1.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]],
+        );
+        if let Some(p) = got {
+            let [_, u, _] = p.region;
+            assert!(!(u.lo <= l && r <= u.hi), "three roots in {p:?}");
+        }
     }
 }

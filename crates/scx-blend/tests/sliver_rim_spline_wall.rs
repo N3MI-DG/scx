@@ -73,9 +73,28 @@ fn round() -> Result<scx_blend::Blended, InsertError> {
 /// vertex 34).
 #[test]
 fn the_rails_cross_both_spline_seams_and_join_at_the_crossings() {
+    rails_join_at_the_crossings(&body());
+}
+
+/// Row PF4778 (t2 1218y): the floor (face 11) on its NURBS twin, the rest as made. The twin is
+/// proved flat within the edges' accuracy, so it is read as the plane it lies in by every
+/// consumer: the lens's rail reaching the smooth seam onto it (edge 37, no sign change of the
+/// plane's form) is read across the spline swept along its normal, as on the plane, and the
+/// plan is the plane's (before, the flat twin was taken off the NURBS system but kept out of
+/// the swept and ordinary fences, and the plan stopped `NoCrossing` on edge 52, face 19).
+#[test]
+fn on_the_floors_nurbs_twin_the_rails_join_as_on_the_plane() {
+    let twin = scx_bodyq::nurbs_twin_of(&body(), &[scx_brep::FaceId::from_raw(11)])
+        .unwrap()
+        .body;
+    rails_join_at_the_crossings(&twin);
+}
+
+/// PF2631 and PF2639's plan assertions on `body` (the sliver rim, or a twin of it).
+fn rails_join_at_the_crossings(body: &Brep) {
     let tol = Document::default().resolution().approx();
     let p = plan(
-        &body(),
+        body,
         &asks(),
         tol,
         &mut Budget::new(1_073_741_824),

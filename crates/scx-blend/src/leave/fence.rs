@@ -171,22 +171,37 @@ pub(super) fn swept(plane: &Surface, c: &Candidate<'_>) -> Option<Surface> {
 }
 
 /// The plane `support` lies in, a point of it and its unit normal: a plane's own, or that of
-/// a NURBS surface proved to lie within `tol` of one plane ([`Implicit::planar`]: its weights
-/// positive and its control points all within that distance of the plane, so the whole
-/// surface is, by the convex hull; row `PF4778`, a plane's NURBS twin or a flat net). The
-/// bound is read on the net itself, not on its kind. `None` for any other surface.
+/// a NURBS surface proved to lie within `tol` of one plane ([`flat`]). `None` for any other
+/// surface.
 fn plane_of(support: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
     match support {
         Surface::Plane(p) => {
             let f = p.frame();
             Some((f.origin(), f.z().as_vec()))
         }
-        Surface::Nurbs(net) => {
-            let (o, n, within) = Implicit::planar(support, &net.domain())?.plane()?;
-            (within <= tol).then_some((o, n))
+        Surface::Nurbs(_) => {
+            let (o, n, _) = flat(support, tol)?.plane()?;
+            Some((o, n))
         }
         _ => None,
     }
+}
+
+/// The plane form of a NURBS surface proved to lie within `tol` of one plane over its whole
+/// net ([`Implicit::planar`]: its weights positive and its control points all within that
+/// distance of the plane, so the whole surface is, by the convex hull; row `PF4778`, a
+/// plane's NURBS twin or a flat net), its shift that distance. The bound is read on the net
+/// itself, not on its kind; `tol` is the local error budget (the edge's accuracy), so a net
+/// bent by more is not read as its plane (t2 1218y). The one reading of a flat face for the
+/// leave's every consumer: the crossing by the plane's form, its fence and its swept fence.
+/// `None` for any other surface, or a net bent by more than `tol`.
+pub(super) fn flat(s: &Surface, tol: f64) -> Option<Implicit> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let form = Implicit::planar(s, &net.domain())?;
+    let (_, _, within) = form.plane()?;
+    (within <= tol).then_some(form)
 }
 
 /// The fence of a torus support's circle about the torus's own axis (a parallel): the
@@ -460,5 +475,49 @@ mod tests {
             .unwrap(),
         );
         assert!(swept_of(&cylinder, &spline(None, [0.0; 4])).is_none());
+    }
+
+    /// t2 1218y: a large net bowed a little, crossed through a small trim at a shallow angle.
+    /// A net 1e5 across whose middle row stands `2h` (`h = 1e-7`) off its ends' plane passes
+    /// the field path's flatness proof (1e-11 times the net's size), but a flat face across
+    /// is read as its plane only within the local error budget, the edge's accuracy: under
+    /// it (1e-8) the net is no plane and keeps its own system; over it (1e-6) the plane's form
+    /// widened by its shift holds every point of the net in a small trim at the middle, so a
+    /// sign read there on the form is the net's, however shallow the rail (the shift widens
+    /// the window a shallow rail crosses in, never decides a false sign).
+    #[test]
+    fn a_large_bowed_net_is_flat_only_within_the_local_budget() {
+        let (l, h) = (5e4, 1e-7);
+        let points: Vec<[f64; 3]> = [(-l, 0.0), (0.0, 2.0 * h), (l, 0.0)]
+            .iter()
+            .flat_map(|&(x, z)| [[x, -l, z], [x, l, z]])
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(3, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        let Surface::Nurbs(net) = &s else {
+            unreachable!()
+        };
+        assert!(Implicit::planar(&s, &net.domain()).is_some());
+        assert!(flat(&s, 1e-8).is_none());
+        let form = flat(&s, 1e-6).unwrap();
+        let (_, normal, within) = form.plane().unwrap();
+        assert!(within <= 1e-6 && normal.z.abs() > 1.0 - 1e-9, "{within} {normal:?}");
+        let ivl = |x: f64| scx_num::interval::Ivl::from(x);
+        for k in 0..=10 {
+            // the trim: 1 mm square at the net's middle
+            let t = f64::from(k) / 10.0;
+            let uv = Point2::new(0.5 + 1e-5 * (t - 0.5), 0.5 + 1e-5 * (0.5 - t));
+            let q = s.point(uv);
+            let x = Vec3::new(ivl(q.x), ivl(q.y), ivl(q.z));
+            let d = form.grad(x).norm().hi * form.shift(0.0);
+            let g = form.value(x);
+            assert!(g.lo - d <= 0.0 && 0.0 <= g.hi + d, "{t}: {g:?} {d}");
+        }
     }
 }
