@@ -24,8 +24,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{
-    Join, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken, offset_sheet, shell,
-    thicken,
+    Join, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken, WallLimit,
+    offset_sheet, shell, thicken,
 };
 use scx_planar::{Region, Segment};
 
@@ -419,10 +419,17 @@ fn a_wall_with_no_room() {
     // its height from the bottom alone): 15 does not fit.
     let m = block(30.0, 20.0, 10.0);
     let e = shelled(&m.body, &[m.faces.top], -15.0).unwrap_err();
-    let OffsetError::WallTooThin { face, room, asked } = e else {
+    let OffsetError::WallTooThin {
+        face,
+        room,
+        asked,
+        limit,
+    } = e
+    else {
         panic!("{e:?}")
     };
     assert_eq!(face, None);
+    assert_eq!(limit, WallLimit::Room);
     close(room.mm(), 10.0);
     close(asked.mm(), 15.0);
     // A cylinder's wall names the wall face and its radius less two zones.

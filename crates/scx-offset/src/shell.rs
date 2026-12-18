@@ -110,7 +110,7 @@ use crate::consumed::shell_without_consumed;
 use crate::drop::{dropped, hollow_dropped};
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part,
-    ShellWhy,
+    ShellWhy, WallLimit,
 };
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
 use crate::pinch::Pinched;
@@ -1302,6 +1302,7 @@ pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetErro
             face: None,
             room: Length::from_mm((asked.mm() - short).max(0.0)),
             asked,
+            limit: WallLimit::Room,
         },
         OffsetError::Faces(OffsetFacesError::Face {
             face,
@@ -1316,6 +1317,11 @@ pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetErro
                 room(at.abs(), body)
             },
             asked,
+            limit: if matches!(part, Part::Fold { .. }) {
+                WallLimit::Fold
+            } else {
+                WallLimit::Room
+            },
         },
         OffsetError::Faces(OffsetFacesError::Face {
             face,
@@ -1393,12 +1399,14 @@ pub(crate) fn decided(
                 face: Some(face),
                 room: room(at, body),
                 asked: Length::from_mm(t.abs()),
+                limit: WallLimit::Room,
             }))
         }
         RodCavity::Room { face, at } => Err(OffsetError::WallTooThin {
             face,
             room: room(at, body),
             asked: Length::from_mm(t.abs()),
+            limit: WallLimit::Room,
         }),
     })
 }
