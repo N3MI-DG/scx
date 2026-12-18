@@ -7944,7 +7944,8 @@ impl Ctx<'_> {
     /// Where the net is the pin's sampled fit whatever its proof would give, the proof it
     /// owes: across a face's own seam (research 80 `SE1j`, [`Owed::TraceAtSeam`]), on a
     /// trace its box test held under the rails' steps (row `BB1b`,
-    /// [`Owed::TraceContraction`]), traced sampled because the caller samples (row PF3742,
+    /// [`Owed::TraceContraction`]), from a first station on a knot line its rails do not
+    /// cross to first order (row PF5537, [`Owed::TraceAlongKnot`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
     /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]). Each is read from the run and
@@ -7953,6 +7954,7 @@ impl Ctx<'_> {
         // each kind spelled out, so the sampled ledger finds its site
         match self.run.sampled() {
             Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
+            Some(Owed::TraceAlongKnot) => Some(Owed::TraceAlongKnot),
             // a decision site's kind (only the fork's sampled arm writes one on a run)
             Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),

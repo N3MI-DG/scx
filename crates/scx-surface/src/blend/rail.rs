@@ -818,6 +818,41 @@ impl Blend {
 }
 
 impl Blend {
+    /// Whether a rail at `t` runs along `line` rather than across it, read before any
+    /// crossing is pinned (row PF5537): on each piece of the line's support (each continued
+    /// past the line) the station from `seed` has its foot on the line within the pin's
+    /// margin for a foot on a knot (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`, [`station::on_knot`])
+    /// and the crossed unknown's rate, enclosed from the piece's series, holds zero.
+    ///
+    /// A crossing [`Blend::rail_joint`] proves has that rate of one strict sign on both
+    /// pieces, whatever the line's knot or the parameter's scale: the test reads no speed
+    /// against a distance, so a translated or compressed parameter leaves a transverse
+    /// crossing transverse. Where it says `true` no joint is provable at `t`: the pinned
+    /// system is singular in `t` (the rail does not leave the line to first order), and the
+    /// rail may stay on the line, leave it or cross it at a higher order. The caller then
+    /// traces the run as the pin does, its stations read across the line in `f64`
+    /// ([`Blend::rail_knot_sampled`]), and owes the proof.
+    ///
+    /// On a round's NURBS net whose `C0` knot lines are its sections (an L block's twin, its
+    /// inner corner's round met by the floor's round), the floor round's rail runs along a
+    /// section for the whole of its edge.
+    #[must_use]
+    pub fn runs_along(&self, line: KnotLine, t: f64, seed: [Point2; 2]) -> bool {
+        let i = line.index();
+        let margin = station::on_knot(line.knot);
+        let along = |below: bool| -> Option<bool> {
+            let piece = self.piece(line, below)?;
+            let st = piece.station_from(t, seed).ok()?;
+            let knot = piece.rail_knot(&st, Approach::Above).ok()?;
+            let off = (at4(knot.x(), i) - line.knot).abs();
+            let rate = at4i(knot.velocity_enclosure(), i);
+            Some(off <= margin && rate.mig() == 0.0)
+        };
+        along(true) == Some(true) && along(false) == Some(true)
+    }
+}
+
+impl Blend {
     /// The sampled trace's crossing of `line` on a step from `from` to `t1`, where the
     /// line's support turns across it ([`scx_nurbs_surface::NurbsSurface::turns_across`]):
     /// the pin's crossing station at a support's kink (`SmGnSectionFSG::Build`, #25322).

@@ -372,3 +372,102 @@ fn a_joint_met_at_the_spine_s_end_is_placed_on_it() {
         assert!(shortest > 1e-9, "{bend}: a sliver span {shortest}");
     }
 }
+
+/// The blend of [`blend`] on `plate` in place of the creased one.
+fn blend_on(plate: Surface) -> Blend {
+    let spine = Curve::Line(Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    Blend::new(
+        [
+            Support::new(Arc::new(plate), Side::Front, rail()),
+            Support::new(Arc::new(wall()), Side::Front, rail()),
+        ],
+        spine,
+        Size::Constant(Length::from_mm(R)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The flat plate `z = 0`, `y` in `[-1, 2]`, with columns at `x = 0, 1/2, 3/2` and `u`
+/// knots `k - s/2, k, k + s/2` (t2's 1218zz3 reproducer): `u` runs at `s` per unit of `x`
+/// below `k` and at `s / 2` above, the line `u = k` at `x = 1/2`.
+fn shifted_plate(k: f64, s: f64) -> Surface {
+    let mut pts = Vec::new();
+    for x in [0.0, 0.5, 1.5] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let (a, b) = (k - 0.5 * s, k + 0.5 * s);
+    let u = KnotVector::new(1, vec![a, a, k, b, b]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A rail that crosses its plate's knot line at `x = 1/2` crosses it whatever the line's
+/// knot and the parameter's scale (t2 1218zz3, row PF5537): translated to `k = 2e6`, or
+/// compressed to `s = 1e-6`, the crossed unknown's rate is `s` below and `s / 2` above, of
+/// one strict sign on both pieces, so the rail does not run along the line and the joint
+/// is proved there.
+#[test]
+fn a_translated_or_compressed_crossing_is_still_crossed() {
+    for (k, s) in [(0.5, 1.0), (2.0e6, 1.0), (0.5, 1.0e-6)] {
+        let b = blend_on(shifted_plate(k, s));
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: k,
+        };
+        let seed = [Point2::new(k, (1.0 + R) / 3.0), Point2::new(0.5, -R)];
+        assert!(!b.runs_along(line, 0.5, seed), "k {k} s {s}: along");
+        let j = b
+            .rail_joint(line, 0.5, seed, 1.0)
+            .unwrap_or_else(|e| panic!("k {k} s {s}: {e}"));
+        assert!((j.t - 0.5).abs() < 1e-6, "k {k} s {s}: {}", j.t);
+    }
+}
+
+/// The flat plate `z = 0`, `y` in `[-1, 2]`, degree two in `u = x` and one in `v`, whose
+/// knot line `v = 1/2` is the parabola `y = R + a (1 - 2x)^2`: the rail `y = R` touches it
+/// at `x = 1/2` and (for `a > 0`) leaves it below on both sides; `a = 0` lays the line along
+/// the rail.
+fn touched_plate(a: f64) -> Surface {
+    let mut pts = Vec::new();
+    for (x, mid) in [(0.0, R + a), (0.5, R - a), (1.0, R + a)] {
+        for y in [-1.0, mid, 2.0] {
+            pts.push([x, y, 0.0]);
+        }
+    }
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 3, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A rail on a knot line whose crossed unknown has no first-order rate runs along it as far
+/// as a first-order reading tells (row PF5537): no joint is provable there, whether the
+/// rail stays on the line (`a = 0`) or leaves it at second order (`a = 0.1`, the foot's `v`
+/// is `(1 + R) / (2 + 2 R + 2 a (1 - 2t)^2)` below, `1/2` only at `t = 1/2`). The trace
+/// takes such a run sampled (`Owed::TraceAlongKnot`) rather than reading one piece.
+#[test]
+fn a_rail_touching_a_knot_line_is_not_crossed_to_first_order() {
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::V,
+        knot: 0.5,
+    };
+    for a in [0.0, 0.1] {
+        let b = blend_on(touched_plate(a));
+        let seed = [Point2::new(0.5, 0.5), Point2::new(0.5, -R)];
+        assert!(b.runs_along(line, 0.5, seed), "a {a}");
+        assert!(b.rail_joint(line, 0.5, seed, 1.0).is_err(), "a {a}");
+        // off the touching point the departing rail crosses nothing: its foot is below
+        if a > 0.0 {
+            let s = b.station_from(0.3, seed).unwrap();
+            let v = s.uv()[0].y;
+            let want = (1.0 + R) / (2.0 + 2.0 * R + 2.0 * a * 0.16);
+            assert!((v - want).abs() < 1e-12, "{v} vs {want}");
+        }
+    }
+}

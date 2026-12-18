@@ -6864,6 +6864,32 @@ fn march_run<R: Reach>(
         }
         Err(cause) => return Err(TraceError::Rail { edge: e, cause }),
     };
+    // a first station on a knot line the rails do not cross to first order (row PF5537,
+    // [`Blend::runs_along`]): no joint is provable there, and the run is the pin's sampled
+    // trace on the whole supports from its first knot, its stations read across the line
+    // in `f64` as the pin's are; it owes the proof ([`Owed::TraceAlongKnot`])
+    let along = match start {
+        Some((line, tc, seed, _)) if !tracer.sampled() => {
+            budget.charge(4)?;
+            tracer.blend.runs_along(line, tc, seed)
+        }
+        _ => false,
+    };
+    let along_line;
+    let (tracer, k0, start) = if along {
+        along_line = Tracer {
+            blend: tracer.blend.clone(),
+            sampled: Some(Owed::TraceAlongKnot),
+            sides: tracer.sides.clone(),
+            ..*tracer
+        };
+        let k0 = along_line
+            .rail_knot(&first, Approach::Above)
+            .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+        (&along_line, Some(k0), None)
+    } else {
+        (tracer, k0, start)
+    };
     let joint = match start {
         Some((line, tc, seed, cause)) => {
             budget.charge(6)?;
