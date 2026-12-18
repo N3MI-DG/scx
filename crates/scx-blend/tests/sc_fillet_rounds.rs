@@ -303,11 +303,13 @@ fn three_rounds_at_one_box_corner_have_the_analytic_volume() {
     assert_eq!((cylinders, spheres), (3, 1));
 }
 
-/// PF5402 probe.
+/// Brett's hex nut (PF5402) reduced: a cylinder of radius 10 and height 20 on the z axis,
+/// cut to the square prisms `flats` (`[x0, y0, x1, y1]`, z 0 to 20), less a torus of major
+/// radius 10 and minor radius 5 about the z axis at the origin.
 fn nut(flats: &[[f64; 4]]) -> scx_brep::Brep {
     let mut b = cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 20.0);
     for &[x0, y0, x1, y1] in flats {
-        b = crate::sc::common(&b, &crate::sc::block([x0, y0, 0.0], [x1 - x0, y1 - y0, 20.0]));
+        b = crate::sc::common(&b, &block([x0, y0, 0.0], [x1 - x0, y1 - y0, 20.0]));
     }
     let torus = crate::sc::with_cx(|cx| {
         scx_make::torus(
@@ -322,48 +324,85 @@ fn nut(flats: &[[f64; 4]]) -> scx_brep::Brep {
     cut(&b, &torus)
 }
 
-#[test]
-fn pf5402_probe() {
+/// The round of radius `r` on `edges` of `b` under `proofs`.
+fn nut_round(
+    b: &scx_brep::Brep,
+    edges: &[scx_brep::EdgeId],
+    r: f64,
+    proofs: scx_brep::op::Proofs,
+) -> scx_brep::Brep {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    for (name, flats) in [
-        ("oneflat", vec![[-11.0, -11.0, 9.0, 11.0]]),
-        ("fourflat", vec![[-9.0, -9.0, 9.0, 9.0]]),
-    ] {
-        let b = nut(&flats);
-        eprintln!("{name}: body V {} faces {}", vol(&b), b.faces().count());
-        let h = core::f64::consts::FRAC_1_SQRT_2 * 10.0;
-        let picks = edges_at(&b, &[[9.0, 0.0, 24f64.sqrt()], [h, h, 5.0]]);
-        let edges = chain(&b, &picks);
-        for r in [0.5, 1.0, 1.5] {
-            for proofs in [scx_brep::op::Proofs::Prove, scx_brep::op::Proofs::Sample] {
-                let doc = scx_brep::Document::default();
-                let mut settings = Settings::new();
-                settings.proofs = proofs;
-                let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let ask = scx_blend::BlendAsk {
-                    edges: edges.clone(),
-                    size: scx_blend::Size::Radius(crate::sc::mm(r)),
-                    section: scx_surface::blend::Section::Circle,
-                };
-                match scx_blend::blend(&b, &[ask], &mut cx) {
-                    Ok(d) => {
-                        let out = d.done.body;
-                        let rep = crate::sc::with_cx(|cx| {
-                            scx_check::check(&out, cx, scx_check::Scope::Full).unwrap()
-                        });
-                        eprintln!(
-                            "{name} r{r} {proofs:?}: V {:.6} faces {} edges {} clean {} {:?}",
-                            vol(&out),
-                            out.faces().count(),
-                            edges.len(),
-                            rep.is_clean(),
-                            if rep.is_clean() { String::new() } else { format!("{rep:?}").chars().take(1500).collect() }
-                        );
-                    }
-                    Err(e) => eprintln!("{name} r{r} {proofs:?}: refused {e:?}"),
-                }
-            }
-        }
+    let doc = scx_brep::Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = scx_blend::BlendAsk {
+        edges: edges.to_vec(),
+        size: scx_blend::Size::Radius(crate::sc::mm(r)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let done = scx_blend::blend(b, &[ask], &mut cx);
+    done.unwrap_or_else(|e| panic!("r{r} {proofs:?}: refused {e:?}"))
+        .done
+        .body
+}
+
+/// The sampled round of `edges` of `b` builds, checks clean in full, and has the certified
+/// round's volume, which is the pin's where given (`pin`, recorded at 8bab5bcad1), to 1e-5.
+fn nut_round_matches(b: &scx_brep::Brep, edges: &[scx_brep::EdgeId], r: f64, pin: Option<f64>) {
+    use scx_brep::op::Proofs;
+    let proved = vol(&nut_round(b, edges, r, Proofs::Prove));
+    if let Some(pin) = pin {
+        assert!(
+            (proved - pin).abs() < 1e-5,
+            "r{r}: certified V {proved}, pin {pin}"
+        );
     }
+    let sampled = nut_round(b, edges, r, Proofs::Sample);
+    let rep =
+        crate::sc::with_cx(|cx| scx_check::check(&sampled, cx, scx_check::Scope::Full).unwrap());
+    assert!(rep.is_clean(), "r{r} sampled: {rep:?}");
+    let v = vol(&sampled);
+    assert!(
+        (v - proved).abs() < 1e-5,
+        "r{r}: sampled V {v}, certified {proved}"
+    );
+}
+
+/// PF5402 (the hex nut, one flat): the torus face's three edges (flat, cylinder, flat
+/// through the chain) rounded 0.5, 1 and 1.5. The two rounds over the torus cross at a point
+/// where both touch the torus, so their normals are parallel there: the sampled trace of
+/// their cross edge ends on that point along its own direction (no hook).
+#[test]
+fn a_round_over_a_torus_face_meets_at_its_tangent_node_one_flat() {
+    let b = nut(&[[-11.0, -11.0, 9.0, 11.0]]);
+    let picks = edges_at(&b, &[[9.0, 0.0, 24f64.sqrt()], [-10.0, 0.0, 5.0]]);
+    let edges = chain(&b, &picks);
+    assert_eq!(edges.len(), 3);
+    nut_round_matches(&b, &edges, 0.5, None);
+    nut_round_matches(&b, &edges, 1.0, Some(5213.370017661));
+    nut_round_matches(&b, &edges, 1.5, Some(5203.736793));
+}
+
+/// PF5402, the user's variant: an 18 x 18 square prism, four flats and four arcs, all
+/// eight torus edges rounded 1: eight such cross edges. Pin 4949.832480945818 (21 faces).
+#[test]
+fn a_round_over_a_torus_face_meets_at_its_tangent_node_four_flats() {
+    let b = nut(&[[-9.0, -9.0, 9.0, 9.0]]);
+    let (s, h) = (24f64.sqrt(), core::f64::consts::FRAC_1_SQRT_2 * 10.0);
+    let edges = edges_at(
+        &b,
+        &[
+            [9.0, 0.0, s],
+            [-9.0, 0.0, s],
+            [0.0, 9.0, s],
+            [0.0, -9.0, s],
+            [h, h, 5.0],
+            [h, -h, 5.0],
+            [-h, h, 5.0],
+            [-h, -h, 5.0],
+        ],
+    );
+    nut_round_matches(&b, &edges, 1.0, Some(4949.832480945818));
 }

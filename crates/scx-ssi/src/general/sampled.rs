@@ -385,7 +385,7 @@ pub struct Taken {
 /// The pin's bound on the turn of a traced span's 3D tangent (`test_span_accuracy`'s
 /// `this_ang_tol_rad`, 20 degrees by default), in radians: tested on every span longer than
 /// the tolerance, as the pin tests it (PF3111).
-pub(super) const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
+pub(crate) const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
 
 /// The angle within which the pin takes two surfaces' normals as nearly parallel
 /// (`local_surface_intersect_at`'s `three_degrees`, `surface/surface/p11.rs`; the tracer's
