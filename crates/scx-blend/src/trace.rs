@@ -7516,8 +7516,11 @@ const CENTRE_STEPS: f64 = 256.0;
 /// `4 * EPSILON * |xi|` of it (between four and nearly eight of that coordinate's spacings),
 /// the corner is read again: its own feet and normals, each foot moved out by its offset
 /// within `aim` (the caller's accuracy) of it, and the corner within `aim` of the station
-/// plane. Then it is returned with those feet and the tangent of those normals; else it is
-/// corrected again. After 32 corrections it is refused.
+/// plane. The feet are world points known only to that same rounding, `4 * EPSILON * |x|`,
+/// so it is counted against `aim`: where the coordinates are too coarse for the caller's
+/// accuracy the stop is not established (review 1218zz59). Then it is returned with those
+/// feet and the tangent of those normals; else it is corrected again. After 32 corrections
+/// it is refused.
 #[allow(clippy::too_many_arguments)]
 fn centre_on(
     supports: &[Support; 2],
@@ -7575,12 +7578,17 @@ fn centre_on(
             let mut fresh = *uv;
             let mut mx = [Vec3::ZERO; 2];
             let mut held = ((x - a).dot(n) / n.length()).abs() <= aim;
+            // the feet are world points, so known only to the coordinates' rounding the
+            // stop itself allows: the offsets are added to the gap from the corner (not to
+            // a far foot, where they can round away, review 1218zz59) and that rounding is
+            // counted against `aim`
+            let slack = 4.0 * f64::EPSILON * (x - Point3::ORIGIN).length();
             for k in 0..2 {
                 let slot = fresh.get_mut(k)?;
                 let (at, f, mk) = foot(k, x, *slot, budget)?;
                 *slot = at;
                 *mx.get_mut(k)? = mk;
-                held &= (f + mk * *o.get(k)? - x).length() <= aim;
+                held &= ((f - x) + mk * *o.get(k)?).length() + slack <= aim;
             }
             if held {
                 *uv = fresh;
@@ -12553,9 +12561,9 @@ mod tests {
     /// A ball of offset `o` between a plane through `axis` normal to `normal` (in front) and
     /// the outside of the cylinder of radius `r` along x through `axis`, solved by
     /// [`centre_on`] from `start` in the plane through `start` normal to `station`, at scale 1
-    /// and aim 1e-9. Returns the centre, its unit tangent, and the largest gap between it
-    /// and a returned foot moved out by `o` along its normal, in any coordinate past four
-    /// spacings of the centre's.
+    /// and accuracy `aim`. Returns the centre, its unit tangent, and the largest gap between
+    /// it and a returned foot moved out by `o` along its normal, in any coordinate past four
+    /// spacings of the centre's; None where the corrector refuses.
     fn plane_and_cylinder_centre(
         axis: Point3,
         normal: Vec3,
@@ -12563,7 +12571,8 @@ mod tests {
         o: f64,
         start: Point3,
         station: Vec3,
-    ) -> (Point3, Vec3, f64) {
+        aim: f64,
+    ) -> Option<(Point3, Vec3, f64)> {
         use scx_curve::{Curve2, Line2};
         use scx_num::frame::{Frame, Sense};
         use scx_num::vector2d::Vec2;
@@ -12600,11 +12609,10 @@ mod tests {
             start,
             station,
             1.0,
-            1e-9,
+            aim,
             &mut budget,
             &stop,
-        )
-        .unwrap_or_else(|| panic!("{axis:?}: no centre"));
+        )?;
         // past each coordinate's own rounding (four spacings of it)
         let gap = supports.iter().zip(uv).fold(0.0f64, |g, (s, foot)| {
             let m = s.surface().normal(foot, ABOVE).unwrap().as_vec() * s.side().sign();
@@ -12613,16 +12621,23 @@ mod tests {
                 g.max(d.abs() - 4.0 * f64::EPSILON * ci.abs())
             })
         });
-        (c, tan, gap)
+        Some((c, tan, gap))
     }
 
     /// [`plane_and_cylinder_centre`] with the plane y = 0 through the axis and the station
     /// normal to x: the centre (start.x, o, axis.z + sqrt((r + o)^2 - o^2)), its tangent x.
     /// Returns the centre's miss and the feet's gap.
-    fn floor_and_cylinder_centre(axis: Point3, r: f64, o: f64, start: Point3) -> (f64, f64) {
+    fn floor_and_cylinder_centre(
+        axis: Point3,
+        r: f64,
+        o: f64,
+        start: Point3,
+        aim: f64,
+    ) -> (f64, f64) {
         let x = Vec3::new(1.0, 0.0, 0.0);
         let y = Vec3::new(0.0, 1.0, 0.0);
-        let (c, tan, gap) = plane_and_cylinder_centre(axis, y, r, o, start, x);
+        let (c, tan, gap) = plane_and_cylinder_centre(axis, y, r, o, start, x, aim)
+            .unwrap_or_else(|| panic!("{axis:?}: no centre"));
         assert!(tan.dot(x).abs() > 1.0 - 1e-12, "{axis:?}: {tan:?}");
         let truth = Point3::new(start.x, o, axis.z + ((r + o) * (r + o) - o * o).sqrt());
         ((c - truth).length(), gap)
@@ -12639,7 +12654,7 @@ mod tests {
         for z0 in [0.0, 284.0, 514.0, 1e4] {
             let axis = Point3::new(0.0, 0.0, z0);
             let start = Point3::new(0.0, 1.1, z0 + 5.8);
-            let (miss, gap) = floor_and_cylinder_centre(axis, 5.0, 1.0, start);
+            let (miss, gap) = floor_and_cylinder_centre(axis, 5.0, 1.0, start, 1e-9);
             assert!(miss < 1e-9, "z0 {z0}: centre off by {miss:e}");
             assert!(gap < 1e-9, "z0 {z0}: feet {gap:e} from the centre");
         }
@@ -12654,7 +12669,7 @@ mod tests {
     fn a_centre_far_along_an_axis_it_does_not_lean_on_is_exact() {
         let (far, r) = (274_877_906_944.0, 0.0002); // 2^38
         let axis = Point3::new(far, 0.0, 0.0);
-        let (miss, gap) = floor_and_cylinder_centre(axis, r, r, Point3::new(far, r, r));
+        let (miss, gap) = floor_and_cylinder_centre(axis, r, r, Point3::new(far, r, r), 1e-9);
         assert!(miss < 1e-18, "centre off by {miss:e}");
         assert!(gap < 1e-18, "feet {gap:e} from the centre");
     }
@@ -12663,12 +12678,15 @@ mod tests {
     /// rounding comes with its own feet. The plane y = 0 and a cylinder r 2 along x at
     /// z = 2^38, both offsets 3, from four spacings of z (2^-14) above the centre
     /// (0, 3, 2^38 + 4): the correction lands on it, and the feet returned are its own, not
-    /// those of the start (whose cylinder foot, moved out by 3, missed it by 1.2e-4).
+    /// those of the start (whose cylinder foot, moved out by 3, missed it by 1.2e-4). The
+    /// caller's accuracy is one the coordinates there can hold, 1e-3 (four spacings of the
+    /// centre's distance from the origin are 2.4e-4).
     #[test]
     fn a_centre_stopped_at_its_rounding_has_its_own_feet() {
         let z = 274_877_906_944.0; // 2^38
         let start = Point3::new(0.0, 3.0, z + 4.0 + 4.0 / 16_384.0);
-        let (miss, gap) = floor_and_cylinder_centre(Point3::new(0.0, 0.0, z), 2.0, 3.0, start);
+        let axis = Point3::new(0.0, 0.0, z);
+        let (miss, gap) = floor_and_cylinder_centre(axis, 2.0, 3.0, start, 1e-3);
         assert!(miss == 0.0, "centre off by {miss:e}");
         assert!(gap <= 0.0, "feet {gap:e} from the centre");
     }
@@ -12677,7 +12695,8 @@ mod tests {
     /// through a cylinder's axis along x at z = 2^36, the station plane normal to y; with
     /// u = 1/1024, radius 2u and both offsets 3u, from four spacings of z (2^-16) above the
     /// centre (3u, 3u, 2^36 + 4u). Its tangent is plane's normal x the cylinder's, (0, -0.8,
-    /// 0.6); the start's normals, steps of the coarse z away, tilted it by 0.43 degrees.
+    /// 0.6); the start's normals, steps of the coarse z away, tilted it by 0.43 degrees. The
+    /// accuracy, 1e-4, is one the coordinates there can hold (four spacings are 6.1e-5).
     #[test]
     fn a_centre_stopped_at_its_rounding_has_its_own_tangent() {
         let (z, u) = (68_719_476_736.0, 1.0 / 1024.0); // 2^36
@@ -12689,12 +12708,49 @@ mod tests {
             3.0 * u,
             start,
             Vec3::new(0.0, 1.0, 0.0),
-        );
+            1e-4,
+        )
+        .expect("no centre");
         let miss = (c - Point3::new(3.0 * u, 3.0 * u, z + 4.0 * u)).length();
         assert!(miss == 0.0, "centre off by {miss:e}");
         assert!(gap <= 0.0, "feet {gap:e} from the centre");
         let off = (tan - Vec3::new(0.0, -0.8, 0.6)).length();
         assert!(off < 1e-15, "tangent {tan:?} off by {off:e}");
+    }
+
+    /// Row PF5535 (review 1218zz59): a centre stopped at its rounding is returned only where
+    /// its coordinates can hold the caller's accuracy. The plane y = Z through a cylinder of
+    /// radius `r` along x through (0, Z, Z), both offsets 3, the station normal to x, from
+    /// `k` spacings `h` of z above (0, Z + 3, Z + 4). Checked independently of the corrector
+    /// on the cylinder's own axis: the centre less the axis origin, across the axis, is
+    /// `r + 3` long within `aim`. Refusal is allowed. The corrector used to return a centre
+    /// 2.3e-5 (Z = 2^38) and 4.9e-9 (Z = 2^26) off at these accuracies, and at accuracy 0,
+    /// where its cylinder foot moved out by 3 rounded back to the centre.
+    #[test]
+    fn a_centre_stopped_at_its_rounding_holds_the_callers_accuracy_or_is_refused() {
+        // (Z, h, r, aim, k)
+        let cases = [
+            (274_877_906_944.0, 1.0 / 16_384.0, 2.001, 1e-5, 19.0), // 2^38
+            (67_108_864.0, 1.0 / 67_108_864.0, 2.009, 1e-9, 754_593.0), // 2^26
+        ];
+        for (z, h, r, aim, k) in cases {
+            for aim in [aim, 0.0] {
+                let axis = Point3::new(0.0, z, z);
+                let start = Point3::new(0.0, z + 3.0, z + 4.0 + k * h);
+                let x = Vec3::new(1.0, 0.0, 0.0);
+                let y = Vec3::new(0.0, 1.0, 0.0);
+                let Some((c, _, _)) = plane_and_cylinder_centre(axis, y, r, 3.0, start, x, aim)
+                else {
+                    continue;
+                };
+                let (dy, dz) = (c.y - z, c.z - z);
+                let miss = ((dy * dy + dz * dz).sqrt() - (r + 3.0)).abs();
+                assert!(
+                    miss <= aim,
+                    "Z {z} aim {aim:e}: {c:?} off the cylinder by {miss:e}"
+                );
+            }
+        }
     }
 
     /// A ball of 0.1 in the corner of the floor and a wall, its foot on the floor the first
