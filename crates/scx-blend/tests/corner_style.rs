@@ -34,7 +34,7 @@ use core::f64::consts::PI;
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, CornerPickWhy, FillError, InsertError,
-    SetBack, Size, TurnChoice, blend_with,
+    PlanError, SetBack, Size, TraceError, TurnChoice, blend_with,
 };
 use scx_bodyq::{ContinuityTolerances, Limit, Order, continuity, seam_stations};
 use scx_boolean::{BooleanOp, boolean};
@@ -1011,4 +1011,90 @@ fn a_rolling_ball_pick_refuses_unequal_radii_but_the_suitcase() {
         vol(&auto.done.body).to_bits(),
         vol(&ball.done.body).to_bits()
     );
+}
+
+/// Row `PF5626`: a later round on the sharp edge a turn's setback ends in a cusp at the patch.
+/// The cube's two top rounds (r 4) set back under `MitreFirst` leave the upright sharp from
+/// the floor to the cusp `V` at height `20 - 1.5 r` (the style's setback); the patch meets
+/// each wall along a join leaving `V` in the upright's direction. Those joins are smooth seams
+/// (the knife-edge rule reads them [`TraceError::Smooth`]; G1 to 1e-11 along them, no normal
+/// at the cusp), so neither is a member of the upright's chain nor a crease its ball runs on
+/// along: the upright alone is refused by the roll-on it needs past `V` (each rail crosses
+/// onto a patch face above `V`, which the insert does not build, row `BL16u`), not as running
+/// on tangentially into a join, and a join asked with it is refused as smooth. The rounds
+/// outside the setback cube are the straight rounds' closed form.
+#[test]
+fn a_later_round_into_a_setback_cusp_is_refused_by_its_roll_on() {
+    let r = 4.0;
+    let body = cube();
+    let opts = BlendOptions {
+        turn: TurnChoice::MitreFirst,
+        corner_at: vec![CornerAt {
+            vertex: vertex(&body, C),
+            corner: CornerChoice::Setback,
+        }],
+        ..BlendOptions::default()
+    };
+    let got = blended(&body, &three([r; 3])[..2], &opts).unwrap();
+    let b = &got.done.body;
+    assert_eq!(b.faces().count(), 13);
+    let outside = outside_corner(b, 1.5 * r);
+    assert!(
+        (outside - outside_closed(&[r; 2], 1.5 * r)).abs() < 1e-6,
+        "{outside}"
+    );
+    let cusp = p(20.0, 20.0, 20.0 - 1.5 * r);
+    let up = edge(b, p(20.0, 20.0, 0.0), cusp);
+    let joins: Vec<EdgeId> = b
+        .vertex(vertex(b, cusp))
+        .unwrap()
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&e| e != up)
+        .collect();
+    assert_eq!(joins.len(), 2);
+    let patch: Vec<_> = got
+        .fills
+        .iter()
+        .flat_map(|f| f.faces().iter().copied())
+        .collect();
+    for &j in &joins {
+        let read = scx_blend::sides(b, j, r, &mut Budget::new(50_000_000), &Stop::new());
+        assert!(
+            matches!(read, Err(TraceError::Smooth { .. })),
+            "{j}: {read:?}"
+        );
+    }
+    let ask = |edges: Vec<EdgeId>| {
+        vec![BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }]
+    };
+    let later = |edges| with_cx(|cx| blend_with(b, &ask(edges), &BlendOptions::default(), cx));
+    match later(vec![up]) {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::RollOn { edge, face, .. },
+            ..
+        })) => {
+            assert_eq!(edge, up);
+            assert!(patch.contains(&face), "{face}");
+        }
+        other => panic!("{:?}", other.map(|m| m.done.body.faces().count())),
+    }
+    for &j in &joins {
+        let refused = later(vec![up, j]);
+        assert!(
+            matches!(
+                refused,
+                Err(InsertError::Plan(PlanError::Read {
+                    cause: TraceError::Smooth { .. },
+                    ..
+                }))
+            ),
+            "{j}: {:?}",
+            refused.map(|m| m.done.body.faces().count())
+        );
+    }
 }
