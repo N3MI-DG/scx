@@ -165,11 +165,18 @@
 //!   zeros are. The quotient alone would read that second zero as a crossing (rig 1207's
 //!   corner fill beside F10's pole). Where the proofs do not certify the piece, it is traced
 //!   by the quotient as above, its ends proved or refused; the route is chosen once, by the
-//!   proofs, never after a trace. A square with another edge on the field side to its
-//!   rounding (a net side's rim or meridian lying in the field side, as a revolution cut by
-//!   a plane through its axis along a meridian) is not: that edge is a curve of both
-//!   surfaces, with length, which the rim run answers (row PF1859); the valley proofs would
-//!   read it as a strip along a rim, at the depth limit, collapsed into the pole.
+//!   proofs, never after a trace. Eligibility is [`zero_edge`], a conservative check of an
+//!   edge's row against the settled field's error, decided before tracing: the piece takes
+//!   this route only where its pole edges are the only edges zero to that error. A square
+//!   with another such edge (a net side's rim or meridian that may lie in the field side, as
+//!   a revolution cut by a plane through its axis along a meridian) is not eligible: a
+//!   collapsed pole row is one point in space, but such an edge may carry a curve of both
+//!   surfaces with length, which needs the ordinary boundary treatment and face clipping
+//!   (row PF1859); the valley proofs would read it as a strip along a rim, at the depth
+//!   limit, collapsed into the pole. The check does not prove that edge coincident, of
+//!   positive length or inside the other face: the square keeps the ordinary pole quotient
+//!   where it applies and then considers a rim quotient, so a second zero edge does not by
+//!   itself emit a rim curve.
 //!
 //! Every other square within the coincidence that is not a graph (the surfaces run tangent
 //! within it, or touch to a higher order) is [`SsiError::Unresolved`].
@@ -5455,8 +5462,9 @@ pub(super) fn traced(
         let settled = g.err.to_bits() != err.to_bits();
         // PF5474: a square on a net pole whose pole lies on the field side is classified on
         // the undivided field first (module docs, "Net pole"), where the pole is the only
-        // edge of the square on the field side: an edge with length there (a rim or meridian
-        // on both surfaces) is a curve the rim run answers, as before.
+        // edge of the square zero to g's error. `zero_edge` is a conservative eligibility
+        // check, not a proof of coincidence: a square with another such edge (one that may
+        // carry a curve of both surfaces with length) keeps the ordinary route, as before.
         let undivided = (at_poles(&uv).any(|k| zero_edge(&g, k))
             && (0..4).all(|k| at_poles(&uv).any(|p| p == k) || !zero_edge(&g, k)))
         .then(|| g.clone());

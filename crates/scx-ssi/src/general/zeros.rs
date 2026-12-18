@@ -787,9 +787,13 @@ fn quotient(g: &Bounded, k: usize) -> Option<(Vec<f64>, Bounded)> {
     Some((first.clone(), h))
 }
 
-/// Whether `g`'s row on its edge `k` is zero to its rounding: on a net pole, the pole lies on
-/// the field side (row PF5474), and the square's zeros beside it are decided on `g` itself
-/// before any quotient off the pole is traced (`field::traced`).
+/// Whether `g`'s row on its edge `k` is zero to its rounding: every Bernstein coefficient of
+/// the row is within the settled field's error. A conservative eligibility check, made before
+/// any trace (row PF5474, `field::traced`): on a net pole it says the pole may lie on the field
+/// side, so the square's zeros beside it may be decided on `g` itself; on another edge it says
+/// the edge may run in the field side, which keeps the square off that route. It certifies
+/// neither exact coincidence, nor that the edge has length in space, nor that it lies in the
+/// other surface's trimmed face; it only sorts squares between routes.
 pub(super) fn zero_edge(g: &Bounded, k: usize) -> bool {
     quotient(g, k).is_some_and(|(first, _)| first.iter().all(|x| x.abs() <= g.err))
 }

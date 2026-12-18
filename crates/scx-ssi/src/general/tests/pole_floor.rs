@@ -22,13 +22,15 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
-use super::super::{Traced, intersect};
+use super::super::{Branch, End, Ends, Rim, SharedRegion, Traced, intersect};
 use super::rims::res;
+use crate::error::SsiError;
 
 /// The fan with height `z(x, d)` (quadratic in `d`, zero at the pole), its pole at `v = 0`,
 /// or at `v = 1` when `flip`.
@@ -64,6 +66,11 @@ fn fan_over(z: impl Fn(f64, f64) -> f64, flip: bool, xs: [f64; 2]) -> Surface {
 }
 
 fn cut(ns: &Surface) -> Traced {
+    try_cut(ns).unwrap()
+}
+
+/// [`cut`], its refusal returned.
+fn try_cut(ns: &Surface) -> Result<Traced, SsiError> {
     let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     let fs = Surface::Plane(Plane::new(Frame::WORLD));
     let fe = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
@@ -79,7 +86,6 @@ fn cut(ns: &Surface) -> Traced {
         &mut Budget::new(1 << 26),
         &Stop::new(),
     )
-    .unwrap()
 }
 
 /// The `y` of every branch's points at eleven parameters.
@@ -147,20 +153,31 @@ fn a_crossing_through_a_pole_on_the_field_side_stays_a_crossing() {
 
 /// The points of every branch at 201 parameters.
 fn points(t: &Traced) -> Vec<[f64; 3]> {
-    t.branches
-        .iter()
-        .flat_map(|b| {
-            let (lo, hi) = b.curve.knot_vector().ends();
-            let over = Extent1d::new(lo, hi).unwrap();
-            (0..=200).map(move |i| {
-                let p = b
-                    .curve
-                    .point(over.evaluate(f64::from(i) / 200.0), Approach::Above)
-                    .unwrap();
-                [p[0], p[1], p[2]]
-            })
+    t.branches.iter().flat_map(branch_points).collect()
+}
+
+/// The points of a branch at 201 parameters.
+fn branch_points(b: &Branch) -> Vec<[f64; 3]> {
+    let (lo, hi) = b.curve.knot_vector().ends();
+    let over = Extent1d::new(lo, hi).unwrap();
+    (0..=200)
+        .map(|i| {
+            let p = b
+                .curve
+                .point(over.evaluate(f64::from(i) / 200.0), Approach::Above)
+                .unwrap();
+            [p[0], p[1], p[2]]
         })
         .collect()
+}
+
+/// The representative of `i`'s set in the union-find forest `c`.
+fn root(c: &mut [usize], mut i: usize) -> usize {
+    while c[i] != i {
+        c[i] = c[c[i]];
+        i = c[i];
+    }
+    i
 }
 
 /// The fan's point at `x` along its far segment and `d` from the pole.
@@ -270,12 +287,55 @@ fn a_meridian_on_a_cap_through_a_pole_is_not_refused() {
                 &Stop::new(),
             )
             .unwrap_or_else(|e| panic!("u to {u1}, {frame:?}: {e:?}"));
+            // The pole is on both faces (the cap's corner), so the answer holds it: a touch,
+            // a branch or a shared region, never nothing.
+            assert!(
+                !(t.branches.is_empty() && t.touches.is_empty() && t.coincident.is_empty()),
+                "u to {u1}: nothing answered: {t:?}"
+            );
             // Whatever is answered lies on the cap within the tolerance and on its face:
             // nothing past the pole, which the face holds only at its corner.
-            for p in points(&t) {
+            let on_cap = |p: [f64; 3]| {
                 let l = frame.to_local(Point3::new(p[0], p[1], p[2]));
                 assert!(l.z.abs() < 1e-6 && l.x > -1e-6, "u to {u1}: {p:?} in {t:?}");
                 assert!(dist(p, [0.0, 9.0, 0.0]) < 1e-5, "u to {u1}: {p:?} in {t:?}");
+            };
+            // A point given on both surfaces: each lift on the cap at the pole, the two lifts
+            // one point, each uv in its face (a collapsed piece, all at the pole's v = 1, is
+            // the pole itself).
+            let lifts = |[a, b]: [Point2; 2]| {
+                assert!(ne.contains_point(a, 1e-12), "u to {u1}: {a:?} in {t:?}");
+                assert!(fe.contains_point(b, 1e-9), "u to {u1}: {b:?} in {t:?}");
+                let (pa, pb) = (ns.point(a), fs.point(b));
+                let (pa, pb) = ([pa.x, pa.y, pa.z], [pb.x, pb.y, pb.z]);
+                on_cap(pa);
+                on_cap(pb);
+                assert!(dist(pa, pb) < 1e-6, "u to {u1}: {pa:?} {pb:?} in {t:?}");
+            };
+            for p in points(&t) {
+                on_cap(p);
+            }
+            for touch in &t.touches {
+                let p = touch.point;
+                on_cap([p.x, p.y, p.z]);
+                lifts(touch.uv);
+            }
+            for region in &t.coincident {
+                match region {
+                    SharedRegion::Polygon(o) => {
+                        assert_eq!(o.on_a.len(), o.on_b.len(), "u to {u1}: {t:?}");
+                        assert!(!o.on_a.is_empty(), "u to {u1}: {t:?}");
+                        for (a, b) in o.on_a.iter().zip(&o.on_b) {
+                            lifts([*a, *b]);
+                        }
+                    }
+                    SharedRegion::InBothFaces(ps) => {
+                        assert!(!ps.is_empty(), "u to {u1}: {t:?}");
+                        for p in ps {
+                            lifts(*p);
+                        }
+                    }
+                }
             }
         }
     }
@@ -288,34 +348,107 @@ fn a_meridian_on_a_cap_through_a_pole_is_not_refused() {
 /// pole; with x > 1/10 they hold a second zero `d* = 1 / (10 x)`, which leaves the far edge
 /// at x = 1/10 (the far-edge zero); between, the far edge is negative. Every column's least
 /// value is at least `-1.1 k = -5.5e-7` mm, inside the tolerance 1e-6 mm, so the zeros are a
-/// contact, while the far side rises to 4.95e-6 mm at x = 10. The fan builds, every point
-/// of its answer lies on the plane within the tolerance, the answer reaches the far-edge
-/// zero's corner (the join at the transition), and the band bound holds: each exact zero
-/// `(x, d*)` lies within its column's distance from the floor `d* / 2` (in space
-/// `d* / 2 |S_d|`, `|S_d| = sqrt(1 + x^2)`) of a point of the answer.
+/// contact, while the far side rises to 4.95e-6 mm at x = 10.
+///
+/// The fan is refused today, `Unresolved` at (1.078, 0.125, 6e-8), on main as on PF5474
+/// (row PF5530 builds it): the check takes that named refusal, and validates any answer.
+/// An answer lies on the plane within the tolerance; it JOINS the far edge: a branch leaves
+/// the net's face across its far edge (y = 1) where `g` there, `k (x - 1/10)`, is within the
+/// tolerance, and that branch is connected (through the answer's nodes) to the answer near
+/// every exact zero; and the band bound holds: each exact zero `(x, d*)` lies within its
+/// column's distance from the floor `d* / 2` (in space `d* / 2 |S_d|`,
+/// `|S_d| = sqrt(1 + x^2)`) of a point of the answer. The band alone does not show the join:
+/// at x = 1/10 a chain ending at the floor (0.05, 0.5, 0) is within it of (0.1, 1, 0).
 #[test]
-#[ignore = "refused Unresolved at (1.078, 0.125, 6e-8) on main and on this branch alike (PF5474 hand-back: row asked)"]
 fn a_contact_across_the_transition_beside_a_pole_keeps_its_band() {
     let k = 5e-7;
+    let tol = 1e-6;
     for flip in [false, true] {
-        let t = cut(&fan_over(|x, d| k * d * (d * x - 0.1), flip, [-1.0, 10.0]));
+        let t = match try_cut(&fan_over(|x, d| k * d * (d * x - 0.1), flip, [-1.0, 10.0])) {
+            Ok(t) => t,
+            // PF5530: the named refusal, near the pole row's transition.
+            Err(SsiError::Unresolved { at, .. }) => {
+                assert!(
+                    dist([at.x, at.y, at.z], [1.078_125, 0.125, 0.0]) < 1e-3,
+                    "flip {flip}: refused elsewhere: {at:?}"
+                );
+                continue;
+            }
+            Err(e) => panic!("flip {flip}: {e:?}"),
+        };
         let ps = points(&t);
         assert!(!ps.is_empty(), "flip {flip}: {t:?}");
         for p in &ps {
-            assert!(p[2].abs() < 1e-6, "flip {flip}: {p:?}");
+            assert!(p[2].abs() < tol, "flip {flip}: {p:?}");
         }
+        // The branches joined through their nodes (union by node).
+        let mut comp: Vec<usize> = (0..t.branches.len()).collect();
+        let mut at_node: Vec<Option<usize>> = vec![None; t.nodes.len()];
+        for (i, b) in t.branches.iter().enumerate() {
+            if let Ends::Open { start, end } = b.ends {
+                for e in [start, end] {
+                    if let End::Node(n) = e {
+                        match at_node[n] {
+                            Some(j) => {
+                                let (ri, rj) = (root(&mut comp, i), root(&mut comp, j));
+                                comp[ri] = rj;
+                            }
+                            None => at_node[n] = Some(i),
+                        }
+                    }
+                }
+            }
+        }
+        // The join: a branch end across the net face's far edge, inside that edge's zero band.
+        let ends = |b: &Branch| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            let Ends::Open { start, end } = b.ends else {
+                return vec![];
+            };
+            [(lo, start), (hi, end)]
+                .into_iter()
+                .filter(|(_, e)| matches!(e, End::Rim(Rim::A | Rim::Both)))
+                .map(|(s, _)| {
+                    let p = b.curve.point(s, Approach::Above).unwrap();
+                    [p[0], p[1], p[2]]
+                })
+                .collect()
+        };
+        let joined: Vec<usize> = (0..t.branches.len())
+            .filter(|&i| {
+                ends(&t.branches[i]).iter().any(|p| {
+                    (p[1] - 1.0).abs() < tol && p[2].abs() < tol && (p[0] - 0.1).abs() <= tol / k
+                })
+            })
+            .map(|i| root(&mut comp, i))
+            .collect();
+        assert!(
+            !joined.is_empty(),
+            "flip {flip}: no branch joins the far edge: {t:?}"
+        );
         for x in [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0] {
             let ds = 0.1 / x;
             let zero = at(x, ds);
             let band = 0.5 * ds * (1.0 + x * x).sqrt();
-            let near = ps
+            // The nearest point of the answer, and its branch.
+            let (near, i) = t
+                .branches
                 .iter()
-                .map(|&p| dist(p, zero))
-                .fold(f64::INFINITY, f64::min);
+                .enumerate()
+                .flat_map(|(i, b)| {
+                    branch_points(b)
+                        .into_iter()
+                        .map(move |p| (dist(p, zero), i))
+                })
+                .fold((f64::INFINITY, 0), |a, b| if b.0 < a.0 { b } else { a });
             // 201 points per branch: a spacing of slack along the answer.
             assert!(
                 near <= band + 0.06,
                 "flip {flip}: x {x}, {near} > {band}: {t:?}"
+            );
+            assert!(
+                joined.contains(&root(&mut comp, i)),
+                "flip {flip}: x {x}: the answer there is not joined to the far edge: {t:?}"
             );
         }
     }
