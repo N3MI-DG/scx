@@ -21,6 +21,13 @@
 //! cylinder's seam meets its rim takes the rim. A smooth edge clearly nearest is still the pick.
 //! Only the edges as near as the nearest are asked, so the test costs nothing off a tie.
 //!
+//! **A face the proof cannot read** (row PF5574). Where a tied edge has a face with neither a
+//! closed-form normal field nor a NURBS net (a draft wall, a sweep, an offset), its smoothness is
+//! read at stations instead ([`tangent_sampled`], the pin's sampled test, the route chosen up
+//! front from the faces), and the pick is [`PointPicks::owed`]
+//! [`Owed::TangentSampled`]: a sample, not a proof. An edge read as unknown there is not smooth,
+//! as the pin keeps such an edge's presentation.
+//!
 //! **Each once, first point wins** (SolidCraft's `each_once` over the pin's per-point answer).
 //! An entity two points pick is listed once, in the order of the first point that picked it;
 //! [`PointPicks::place`] gives each point's entity among them.
@@ -39,6 +46,8 @@ use crate::edge_end::MAX_PICK_TOLERANCE;
 use crate::error::{BodyqError, BodyqRefusal};
 use crate::pick_at::{Picked, pick_at};
 use crate::tangent::{Tangency, tangent_all_along};
+use crate::tangent_sampled::{proof_reads, tangent_sampled};
+use scx_num::cert::Owed;
 
 /// What a pick by points chose: the entities picked, each once in the order its first point
 /// picked it, and for each point its entity's place among them.
@@ -50,6 +59,9 @@ pub struct PointPicks {
     pub first: Vec<usize>,
     /// For each point, the index into [`entities`](Self::entities) of the entity it picked.
     pub place: Vec<usize>,
+    /// [`Owed::TangentSampled`] where a tie was decided by the sampled smooth test (the module
+    /// docs); `None` where every smooth test made was a proof, or none was made.
+    pub owed: Option<Owed>,
 }
 
 impl PointPicks {
@@ -152,7 +164,7 @@ pub fn pick_by_points(
         let row = near.first().map_or(&[][..], Vec::as_slice);
         let row = without_collapsed(body, row);
         let smooth = rule.smooth.filter(|_| want == EntityKind::Edge);
-        let row = sharp_first(body, &row, smooth, budget, stop)?;
+        let row = sharp_first(body, &row, smooth, &mut picks.owed, budget, stop)?;
         picks.push(i, chosen(body, &row, rule.tie, want, i)?);
     }
     Ok(picks)
@@ -175,11 +187,13 @@ fn without_collapsed(body: &Brep, row: &[Picked]) -> Vec<Picked> {
 }
 
 /// `row` with the edges tied with its nearest that are proved smooth to within `smooth`
-/// left out, when one tied with them is not (the module docs).
+/// left out, when one tied with them is not (the module docs). `owed` is set where an edge's
+/// smoothness was sampled.
 fn sharp_first(
     body: &Brep,
     row: &[Picked],
     smooth: Option<f64>,
+    owed: &mut Option<Owed>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Picked>, BodyqError> {
@@ -199,10 +213,17 @@ fn sharp_first(
             proved.push(false);
             continue;
         };
-        let smooth = match tangent_all_along(body, e, angle, budget, stop) {
-            Ok(Tangency::Tangent { .. }) => true,
-            Ok(_) | Err(BodyqError::Refused(BodyqRefusal::OneSided { .. })) => false,
-            Err(e) => return Err(e),
+        // the route from the faces, up front: the proof where it reads both, else the pin's
+        // sampled stations (the Sample arm of Owed::TangentSampled; no Prove arm yet: pending)
+        let smooth = if proof_reads(body, e) {
+            match tangent_all_along(body, e, angle, budget, stop) {
+                Ok(Tangency::Tangent { .. }) => true,
+                Ok(_) | Err(BodyqError::Refused(BodyqRefusal::OneSided { .. })) => false,
+                Err(e) => return Err(e),
+            }
+        } else {
+            *owed = Some(Owed::TangentSampled);
+            tangent_sampled(body, e, angle, budget, stop)? == Some(true)
         };
         proved.push(smooth);
     }

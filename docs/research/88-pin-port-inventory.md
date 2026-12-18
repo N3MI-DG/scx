@@ -138094,3 +138094,12 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   round).
 - sampled: none new (`ChamferAlong` pending, unchanged). retries: none. slow-downs: none (a zero test per sample).
   pin-shape: none. splits: none.
+
+## PF5574 as built (2026-12-18, area-nurbs-pick-1)
+
+- Case: SolidCraft `model_cache` test `a_fast_model_saved_without_the_face_list_marks_its_blends_and_certify_on_rebuilds_them` extrudes three lines and a five-point spline (four cubic pieces) 20 mm with a 0.3 degree taper, fast, and rounds the edge picked at (30, 20, 20). The spline's pieces are `scx_taper` draft walls (procedural, no net). At the pick two top edges and the seam between the second and third walls tie; `pick_by_points`' smooth test (`tangent_all_along`) cannot read a draft wall and refused "f1: NURBS geometry is not queried yet". The pin passes.
+- Pin route: SolidCraft's `blend_smlib::resolve` passes over seams and smooth joins flagged by its solidcore kernel's `smooth_edges::join` (`crates/kernel-solidcore/src/smooth_edges.rs`): normals at each use's pcurve point on the exact surface at 8 span middles and both ends; unknown is not smooth. That is a sample.
+- Ported: `scx_bodyq::tangent_sampled` (the G1 verdict of `join`, at the asked angle) as the Sample arm of `Owed::TangentSampled` (68). `pick_points::sharp_first` chooses up front from the faces (`proof_reads`): the proof where both faces have a closed-form field or a NURBS net, the sampled stations otherwise; `PointPicks::owed` is then `Some(TangentSampled)`. No Prove arm yet: pending (owed: a whole-edge enclosure of a procedural face's normal along its use).
+- Tests: `scx-blend` `sc_taper_spline_pick::a_pick_where_two_spline_pieces_meet_on_a_tapered_extrusion_takes_a_top_edge` (the test's profile as SolidCraft hands it over; the pick takes a top edge, owed TangentSampled; the seam reads tangent, derived: both pieces leave (30, 20) along (-1, -1) with zero second difference; the top edge not).
+- retries: none. slow-downs: a pick that refused now reads 10 stations (20 surface normals) per tied edge with a procedural face; not measured (the case refused before; no pin figure for SolidCraft's resolve).
+- Left: the round of the picked edge then refuses in scx (`trace_procedural`: no enclosure certifies a crossing with the draft wall); the pin builds it. A later row.

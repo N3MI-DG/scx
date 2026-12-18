@@ -174,6 +174,7 @@ mod spacing;
 mod still;
 mod straight;
 mod tangent;
+mod tangent_sampled;
 mod thin;
 mod tight;
 mod trimmed_face;
@@ -297,6 +298,7 @@ pub use straight::{
     inside, straight_candidates, straight_direction,
 };
 pub use tangent::{Tangency, tangent_all_along, tangent_between};
+pub use tangent_sampled::{STATIONS as TANGENT_STATIONS, proof_reads, tangent_sampled};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{
     TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged, tight_boxes,

@@ -346,6 +346,7 @@ mod sc_sides;
 mod sc_size;
 mod sc_smlib_blend;
 mod sc_step_round;
+mod sc_taper_spline_pick;
 mod sc_variable;
 mod sc_vertex_chamfer;
 mod screw_blade_cap_arc;
