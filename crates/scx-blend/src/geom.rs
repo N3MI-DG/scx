@@ -660,9 +660,12 @@ pub enum FaceEnd {
     Valley {
         /// The ball's lune at the change-over.
         lune: ValleyLune,
-        /// The station's spine parameter.
+        /// The change-over's spine parameter, the same at both pieces' ends: it names the
+        /// lune.
         t: f64,
-        /// The section there, on this piece's net.
+        /// The piece's section at its own station, where its sections pass through the
+        /// ball's centre (row PF5338 s4d2: apart from `t` where the spine kinks at the fold),
+        /// on this piece's net.
         rib: Rib,
     },
 }
@@ -1774,9 +1777,10 @@ enum EndAt {
     /// the link's run, its rails on their supports continued, with the chain's end vertex.
     Lens(VertexId, FaceId, Box<(Run, VertexId)>),
     /// Row PF5338: a valley's change-over inside the run ([`crate::trace::Valley`]): the
-    /// face is one piece of the run, and this end its section at the station's `t`, which
-    /// meets the ball's lune there.
-    Valley(f64, ValleyLune),
+    /// face is one piece of the run, and this end its section at the piece's own station
+    /// (the second value; s4d2), which meets the ball's lune there. The first is the
+    /// change-over's `t`, which names the lune for both pieces.
+    Valley(f64, f64, ValleyLune),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3259,7 +3263,11 @@ fn build_face(
     let valleys: Vec<_> = run_ahead
         .valleys()
         .iter()
-        .filter(|v| inside(v.t, keep) && overs.iter().all(|o| inside(v.t, *o)))
+        .filter(|v| {
+            v.pieces
+                .iter()
+                .all(|&t| inside(t, keep) && overs.iter().all(|o| inside(t, *o)))
+        })
         .copied()
         .collect();
     if valleys.is_empty() {
@@ -3271,8 +3279,9 @@ fn build_face(
     for k in 0..=n {
         let below = k.checked_sub(1).and_then(|i| valleys.get(i));
         let above = valleys.get(k);
-        let lo = |x: Extent1d| below.map_or_else(|| x.min(), |v| v.t);
-        let hi = |x: Extent1d| above.map_or_else(|| x.max(), |v| v.t);
+        // each piece from the station of its own sections through the ball's centre (s4d2)
+        let lo = |x: Extent1d| below.map_or_else(|| x.min(), |v| v.pieces[1]);
+        let hi = |x: Extent1d| above.map_or_else(|| x.max(), |v| v.pieces[0]);
         let piece = |x: Extent1d| {
             Extent1d::new(lo(x), hi(x)).ok_or_else(|| GeomError::Empty { edge: run.edge() })
         };
@@ -3280,14 +3289,51 @@ fn build_face(
         let [Ok(o0), Ok(o1)] = rails else {
             return Err(GeomError::Empty { edge: run.edge() });
         };
-        let at = |v: Option<&crate::trace::Valley>, end: &mut Option<EndAt>| match v {
-            Some(v) => Some(EndAt::Valley(v.t, v.lune)),
+        // the piece's own station: the valley below's upper one, the valley above's lower
+        let at = |v: Option<&crate::trace::Valley>, upper: bool, end: &mut Option<EndAt>| match v {
+            Some(v) => {
+                let [lo, hi] = v.pieces;
+                Some(EndAt::Valley(v.t, if upper { hi } else { lo }, v.lune))
+            }
             None => end.take(),
         };
-        let (Some(e0), Some(e1)) = (at(below, &mut first), at(above, &mut last)) else {
+        let (Some(e0), Some(e1)) = (at(below, true, &mut first), at(above, false, &mut last))
+        else {
             return Err(GeomError::Empty { edge: run.edge() });
         };
-        out.push(on.on_net(piece(wide)?, piece(keep)?, [o0, o1], [e0, e1], budget, stop)?);
+        let mut face = on.on_net(piece(wide)?, piece(keep)?, [o0, o1], [e0, e1], budget, stop)?;
+        // row PF5338 s4d: the trace's rail on a support runs through the change-over as one
+        // curve, its station there the near foot, so past it (on the far piece) it stands off
+        // the piece's rail until the next station (0.038 on the folded block). A piece's rail
+        // that has no closed form is dropped onto its support instead, as the pin drops its
+        // row (`SmSurface::DropCurve`, [`projected`]), its gap recorded
+        for (r, s) in face.rails.iter_mut().zip(on.blend.supports()) {
+            if r.closed_form || r.pole {
+                continue;
+            }
+            let first = r.bound.unwrap_or(on.tol).max(on.tol);
+            let ask = Projected {
+                res: on.res,
+                tol: on.tol,
+                reach: first + on.tol,
+            };
+            let (pc, gap) = match projected(&r.curve, s.surface(), r.over, ask, budget, stop) {
+                Ok(got) => got,
+                Err(Off::Gap(at_least)) => {
+                    return Err(GeomError::RailOff {
+                        edge: run.edge(),
+                        face: r.face,
+                        reach: ask.reach,
+                        at_least,
+                    });
+                }
+                Err(Off::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                Err(Off::Stopped) => return Err(GeomError::Stopped),
+            };
+            r.on_support = pc;
+            r.bound = Some(gap.max(first));
+        }
+        out.push(face);
     }
     Ok(out)
 }
@@ -4604,7 +4650,7 @@ impl Ctx<'_> {
                     });
                 }
                 // a run is split at a valley only on a net (row PF5338, `build_face`)
-                EndAt::Valley(t, _) => return Err(valley_refused(self.edge(), t, t)),
+                EndAt::Valley(t, ..) => return Err(valley_refused(self.edge(), t, t)),
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t, wall) => FaceEnd::Capped {
                     vertex,
@@ -4777,7 +4823,7 @@ impl Ctx<'_> {
                 | EndAt::Lens(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
                 }
-                EndAt::Valley(t, _) => return Err(valley_refused(e, t, t)),
+                EndAt::Valley(t, ..) => return Err(valley_refused(e, t, t)),
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
@@ -7651,10 +7697,10 @@ impl Ctx<'_> {
                     vertex,
                     rib: section(t, budget)?,
                 },
-                EndAt::Valley(t, lune) => FaceEnd::Valley {
+                EndAt::Valley(t, own, lune) => FaceEnd::Valley {
                     lune,
                     t,
-                    rib: section(t, budget)?,
+                    rib: section(own, budget)?,
                 },
                 EndAt::Cut(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };

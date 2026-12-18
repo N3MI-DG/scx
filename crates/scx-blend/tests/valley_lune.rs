@@ -230,34 +230,6 @@ fn refused_at(e: &scx_blend::InsertError) -> f64 {
     t
 }
 
-/// Row PF5338 s4b: the block's front edge as ONE edge, a degree-1 NURBS curve through the
-/// fold's vertex (its knot there), as E136 crosses its support's knot lines inside one edge.
-/// Rounded 6.1 under `Proofs::Sample` it is traced to the one valley and refused over its
-/// lune at the change-over, on the left piece's spine: the curve's point there is at `x = XK -
-/// r tan(theta / 2)`, the closed form's to rounding.
-#[test]
-fn the_folded_top_s_front_as_one_edge_is_refused_over_its_lune_at_the_change_over() {
-    let theta = 0.36_f64.to_radians();
-    let b = folded(0.36, true);
-    let e = edge_near(&b, Point3::new(10.0, 0.0, H));
-    let Some(g) = b.edge(e) else {
-        panic!("{e:?}");
-    };
-    let EdgeShape::Curve { curve, interval } = g.shape() else {
-        panic!("{e:?} collapsed");
-    };
-    // one edge from end to end of the front's top
-    let ends = [interval.min(), interval.max()].map(|t| curve.point(t).x);
-    assert!(
-        (ends[0].min(ends[1])).abs() <= 1e-9 && (ends[0].max(ends[1]) - L).abs() <= 1e-9,
-        "{ends:?}"
-    );
-    let t = refused_at(&one(&b, 10.0, Proofs::Sample).map(|_| ()).unwrap_err());
-    let x = curve.point(t).x;
-    let want = XK - R * fmath::tan(0.5 * theta);
-    assert!((x - want).abs() <= 1e-9, "{t}: x {x} for {want}");
-}
-
 /// Row PF5338 s4c: the one-edge block's round, planned and built alone under
 /// `Proofs::Sample` (the trace at the document's tolerance, the pin's sampled nets), is split at the valley's change-over into two
 /// faces, one per piece of the top, each on its own net and each ending there on its section:
@@ -331,4 +303,118 @@ fn the_folded_top_s_round_is_split_at_the_change_over_one_face_per_piece() {
             assert!(near(end, w) || near(end, foot), "{end:?} {s:?}");
         }
     }
+    // s4d2: each section is the piece's own, through the centre: the left piece's in the
+    // plane x = XK - a, the fallen piece's square to its own run d = (cos theta, 0, -sin
+    // theta) (the front edge kinks at the fold, so the two are apart by r sin theta at the
+    // top; read at one station, the fallen piece's net ran on past the kink and folded)
+    let centre = Point3::new(XK - a, R, H - R);
+    let d = Vec3::new(fmath::cos(theta), 0.0, -fmath::sin(theta));
+    for f in [&got[0], &got[1]] {
+        let (_, _, _, s) = valley(f);
+        let rib = f
+            .ends()
+            .iter()
+            .find_map(|e| match e {
+                FaceEnd::Valley { rib, .. } => Some(rib),
+                _ => None,
+            })
+            .unwrap();
+        let o = rib.over();
+        let mid = rib.curve().point(0.5 * (o.min() + o.max()));
+        let off = if near(s[0], pb) || near(s[1], pb) {
+            (mid - centre).dot(d)
+        } else {
+            mid.x - centre.x
+        };
+        assert!(off.abs() <= within, "{off} {mid:?}");
+    }
+}
+
+/// The volume of `b`.
+fn vol(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Row PF5338 s4d: the one-edge block's round under `Proofs::Sample` builds with the ball's
+/// lune between its two pieces. The fold turns about `y` (the top's normal stays square to
+/// the front wall), so each piece's section is the 90 degree corner less a quarter disc,
+/// area `A = r^2 (1 - pi / 4)`. With the ball's centre `C = (XK - a, r, H - r)`, `a = r
+/// tan(theta / 2)`, the removal is, in turn along the edge:
+/// - the left piece, from `x = 0` to the section plane `x = C.x`: `A (XK - a)`;
+/// - the lune's wedge, the sections' planes `theta` apart about the line through `C`
+///   along `y`: in polar `(rho, phi)` about it, the corner `s` in `[-r, 0]` (along `y` from
+///   `C`) and `rho` from the ball, `sqrt(r^2 - s^2)`, to the top, `r / cos phi` from 0 to
+///   `theta / 2` and `r / cos(theta - phi)` on to `theta`: `integral (r rho_top^2 / 2 - r^3
+///   / 3) d phi = r^3 (tan(theta / 2) - theta / 3)`;
+/// - the fallen piece, from the section plane square to `d = (cos theta, 0, -sin theta)`
+///   through `C` to the end face `x = L`: along `d` the section's point `q` out from the
+///   line along the top's normal runs `(L - C.x - q sin theta) / cos theta`, so `A (L - C.x)
+///   / cos theta - tan theta * r^3 / 6` (the section's first moment in `q` is `r^3 / 6`).
+///
+/// Its new faces: the two pieces, the lune on the ball's sphere (centre `C`, radius `r`) and
+/// the sliver on the plane `y = r` between the arc from foot to foot and the top's two lines
+/// to the fold (it stands `r (sec(theta / 2) - 1) = 3.0e-5` off the ball, over the
+/// resolution: ruling a2). Full clean. The volume is read to `1e-9` relative; the sampled
+/// nets stand within the trace's tolerance (`5e-6`, half the resolution) of the true round,
+/// over its area (`pi r L / 2`, under `2 r L`), so the removal is the closed form's within
+/// `2 r L 5e-6` (2.4e-3; the lune's wedge alone is 0.238).
+#[test]
+fn the_folded_top_s_round_builds_its_lune_between_the_pieces() {
+    let theta = 0.36_f64.to_radians();
+    let b = folded(0.36, true);
+    let body = one(&b, 10.0, Proofs::Sample).unwrap_or_else(|e| panic!("{e} {e:?}"));
+    let a = R * fmath::tan(0.5 * theta);
+    let area = R * R * (1.0 - core::f64::consts::FRAC_PI_4);
+    let cx_ = XK - a;
+    let r3 = R * R * R;
+    let want = area * cx_
+        + r3 * (fmath::tan(0.5 * theta) - theta / 3.0)
+        + area * (L - cx_) / fmath::cos(theta)
+        - fmath::tan(theta) * r3 / 6.0;
+    let removed = vol(&b) - vol(&body);
+    let within = 2.0 * R * L * 5e-6;
+    assert!((removed - want).abs() <= within, "{removed} for {want}");
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{found:?}");
+    assert_eq!(body.faces().count(), b.faces().count() + 4);
+    let centre = Point3::new(cx_, R, H - R);
+    let spheres: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Sphere(s) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spheres.len(), 1, "{spheres:?}");
+    let s = spheres[0];
+    assert!(
+        s.frame().origin().distance(centre) <= 1e-5 && (s.radius().mm() - R).abs() <= 1e-5,
+        "{s:?}"
+    );
+    let slivers = body
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let fr = p.frame();
+                fr.z().as_vec().cross(Vec3::new(0.0, 1.0, 0.0)).length() <= 1e-9
+                    && (fr.origin().y - R).abs() <= 1e-5
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(slivers, 1);
 }
