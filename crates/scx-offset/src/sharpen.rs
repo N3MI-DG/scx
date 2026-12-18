@@ -22,7 +22,8 @@
 //! reads the cosine from the surface's chart in intervals (a cylinder's angular domain, the
 //! exact circle class's Bezier weights); here it is the dot product of the round's unit radial
 //! directions at its two rails in its section (the cylinder's about its axis, the torus's
-//! about its tube), which is the same cosine.
+//! about its tube), which is the same cosine, enclosed in intervals as the pin's is: a turn
+//! whose enclosure straddles the limit is left in place.
 //!
 //! **Which sets** ([`hair_rounds`], the pin's gate before `delete_fillet_faces`): every face
 //! across a round's edge that is not another such round must be one whose continuation is
@@ -213,40 +214,79 @@ fn hair_round(
             _ => return Ok(false),
         }
     }
+    // The turn fits where the enclosure's low end does; a turn too near the limit to decide
+    // is left in place (its round kept, as the pin's `bound.lo >= -tol`).
     let Some(cosine) = section_cosine(surface, pa, pz) else {
         return Ok(false);
     };
-    Ok(2.0 * radius * cosine >= -zone)
+    let bound = cosine * Ivl::from(2.0 * radius);
+    Ok(bound.is_finite() && bound.lo >= -zone)
 }
 
 /// The cosine of the turn of the section between `p` and `q` on a cylinder (about its axis)
-/// or a torus (about its tube): the dot product of the unit radial directions there.
-fn section_cosine(surface: &Surface, p: Point3, q: Point3) -> Option<f64> {
-    let radial = |x: Point3| -> Option<Vec3> {
+/// or a torus (about its tube), enclosed: the dot product of the unit radial directions there,
+/// in interval arithmetic with the points and the surface's frame as exact data (the pin's
+/// `inside_round_turn_fits` bounds its chart's angle so). `None` for another surface or a
+/// point on the axis (or the torus's core circle).
+fn section_cosine(surface: &Surface, p: Point3, q: Point3) -> Option<Ivl> {
+    let radial = |x: Point3| -> Option<V> {
         match surface {
             Surface::Cylinder(c) => {
                 let fr = c.frame();
-                let d = x - fr.origin();
-                let along = fr.z().as_vec();
-                (d - along * d.dot(along))
-                    .normalized()
-                    .map(scx_num::math::UnitVec3::as_vec)
+                let along = exact(fr.z().as_vec());
+                let d = sub(
+                    exact(x - Point3::ORIGIN),
+                    exact(fr.origin() - Point3::ORIGIN),
+                );
+                let up = dot(d, along);
+                unit(sub(d, scale(along, up)))
             }
             Surface::Torus(t) => {
                 let fr = t.frame();
-                let d = x - fr.origin();
-                let along = fr.z().as_vec();
-                let up = d.dot(along);
-                let out = (d - along * up).normalized()?.as_vec();
+                let along = exact(fr.z().as_vec());
+                let d = sub(
+                    exact(x - Point3::ORIGIN),
+                    exact(fr.origin() - Point3::ORIGIN),
+                );
+                let up = dot(d, along);
+                let out = unit(sub(d, scale(along, up)))?;
                 // The tube's angle, as a direction in the meridian: out from the core
                 // circle, then along the axis.
-                let tube = Vec3::new((d - out * t.major().mm()).dot(out), up, 0.0);
-                tube.normalized().map(scx_num::math::UnitVec3::as_vec)
+                let across = dot(sub(d, scale(out, Ivl::from(t.major().mm()))), out);
+                unit([across, up, Ivl::from(0.0)])
             }
             _ => None,
         }
     };
-    let (u, v) = (radial(p)?, radial(q)?);
-    let c = u.dot(v);
+    let c = dot(radial(p)?, radial(q)?);
     c.is_finite().then_some(c)
+}
+
+/// A vector of intervals.
+type V = [Ivl; 3];
+
+/// `v`'s coordinates as exact intervals.
+fn exact(v: Vec3) -> V {
+    [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)]
+}
+
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: V, k: Ivl) -> V {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn dot(a: V, b: V) -> Ivl {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `a` over its length, `None` where the length may be zero.
+fn unit(a: V) -> Option<V> {
+    let len = dot(a, a).sqrt();
+    if !(len.lo > 0.0 && len.is_finite()) {
+        return None;
+    }
+    Some([a[0] / len, a[1] / len, a[2] / len])
 }

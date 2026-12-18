@@ -34,7 +34,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, ShellWhy, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -384,4 +384,81 @@ fn corpus_parts_with_a_round_a_hair_over_the_wall_shell_to_their_closed_forms() 
         fails.len(),
         4 * INSIDE_ROUNDS.len()
     );
+}
+
+/// The block's three edges at the corner (0, 0, 25) rounded `r` together: three cylinders
+/// meeting in a ball (t2's review 1218zz37).
+fn corner(r: f64) -> Brep {
+    let at = [
+        Point3::new(30.0, 0.0, 25.0),
+        Point3::new(0.0, 20.0, 25.0),
+        Point3::new(0.0, 0.0, 12.5),
+    ];
+    round(&block(), &at, r).unwrap()
+}
+
+/// The ball face of `b`.
+fn ball(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .expect("a ball")
+        .id()
+}
+
+/// [`corner`] shelled to walls of 3 open at the bottom, its inside corner sharp. By hand: an
+/// edge of length `l` rounded `r` takes `(1 - pi/4) r^2` per unit length off its `l - r` up to
+/// the ball, and the corner cube of side `r` less its eighth of the ball takes `(1 - pi/6)
+/// r^3`; the edges are 60, 40 and 25 long. The cavity is the 54 x 34 x 22 box (its inside
+/// round of `r - 3`, kept, would take under 1e-8 mm^3 more).
+fn corner_shelled(r: f64) -> f64 {
+    let rounds = (1.0 - 0.25 * PI) * r * r * (125.0 - 3.0 * r) + (1.0 - PI / 6.0) * r * r * r;
+    60_000.0 - rounds - 54.0 * 34.0 * 22.0
+}
+
+/// t2's reproducer (1218zz37): the corner's three rounds a hair over the wall sharpen inside,
+/// and deleting them from the cavity's source takes the ball where they meet. Asked open, the
+/// ball would be sealed (a Full-clean body of four shells with the cavity closed, 24879.085
+/// mm^3; with the bottom also asked, one opening of two lost at 19371.085), so the shell is
+/// refused naming the ball (the pin's check after `sharpen_inside_rounds`, #33441: "removed a
+/// selected opening"). The bottom alone keeps its opening and builds.
+#[test]
+fn an_opening_the_sharpening_deletes_is_refused_not_sealed() {
+    for r in [3.000_05, 3.000_079] {
+        let b = corner(r);
+        let (ball, bottom) = (ball(&b), plane_at(&b, Point3::new(30.0, 20.0, 0.0)));
+        for open in [vec![ball], vec![ball, bottom]] {
+            let got = with_cx(|cx| shell(&b, &open, mm(-3.0), Join::Extend, cx));
+            assert!(
+                matches!(
+                    got,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                        ShellWhy::OpeningLost { face }
+                    ))) if face == ball
+                ),
+                "R{r} open {open:?}: {:?}",
+                got.map(|d| (d.body.faces().count(), vol(&d.body)))
+            );
+        }
+    }
+}
+
+/// The corner's bottom-only shell builds Full clean to its closed form with the rounds
+/// sharpened inside, from a hair over the wall (R3.00002, PF5588's `Absent(Vertex)` defect
+/// before) to just under eight zones over it (R3.000079): the cavity's corner meets sharp, the
+/// outside keeps its three cylinders and ball.
+#[test]
+fn the_bottom_opens_under_three_rounds_meeting_in_a_ball() {
+    let fails: Vec<String> = [3.000_02, 3.000_05, 3.000_079]
+        .iter()
+        .filter_map(|&r| {
+            shelled(
+                &format!("corner R{r}"),
+                Ok(corner(r)),
+                Point3::new(30.0, 20.0, 0.0),
+                3.0,
+                corner_shelled(r),
+            )
+        })
+        .collect();
+    assert!(fails.is_empty(), "{fails:#?}");
 }
