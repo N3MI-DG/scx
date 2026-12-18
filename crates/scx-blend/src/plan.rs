@@ -1677,6 +1677,53 @@ fn capped_at_end(
     Ok(true)
 }
 
+/// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
+/// `v` where the chain ends (no other run's edge meets `v`), is cut by the end faces there:
+/// no edge continues the round's edge at `v` along a crease ([`unasked_run_on`]: only smooth
+/// seams leave `v` that way, which the pin's `continuing_edges` passes as tangential), so the
+/// End is on the end face, and the rail runs past its end face onto a face beyond that
+/// continues it smoothly ([`past_end_faces`]). The pin's End on the end face runs the round
+/// on straight past `v`, its rails on their supports continued, and the end faces cut it
+/// where it leaves the material; nothing rolls on (a later round of the upright a setback
+/// corner leaves sharp, whose rails cross the patch's smooth joins above its cusp).
+#[allow(clippy::too_many_arguments)]
+fn cut_by_end_faces(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    ls: &[Leave],
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let past =
+        ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead < -body.resolution().approx().mm());
+    if !past {
+        return Ok(false);
+    }
+    for other in runs {
+        if other.edge() != run.edge() && ends(body, other.edge())?.contains(&v) {
+            return Ok(false);
+        }
+    }
+    let trace = |cause: TraceError| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        TraceError::Stopped => PlanError::Stopped,
+        cause => PlanError::Read {
+            edge: run.edge(),
+            cause,
+        },
+    };
+    if unasked_run_on(body, runs, run.edge(), v, budget, stop)
+        .map_err(trace)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    past_end_faces(body, run, ls, l, v, budget, stop)
+}
+
 /// Whether edge `o`, run on into at `v`, runs on smoothly at its other end into an asked
 /// edge of `bend_of`: a link between two asked chains (row PF2410, BL32's wrapped arc).
 fn links_asked(body: &Brep, o: EdgeId, v: VertexId, bend_of: &BTreeMap<EdgeId, Bend>) -> bool {
@@ -3422,6 +3469,16 @@ fn plan_body(
                                 Some(&v) => {
                                     split_turn(body, asks, t.runs(), run, l, v)
                                         || capped_at_end(body, t.runs(), run, v, l, budget, stop)?
+                                        || cut_by_end_faces(
+                                            body,
+                                            t.runs(),
+                                            run,
+                                            &ls,
+                                            l,
+                                            v,
+                                            budget,
+                                            stop,
+                                        )?
                                         || section_end(
                                             body,
                                             run,

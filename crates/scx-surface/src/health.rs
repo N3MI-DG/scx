@@ -650,5 +650,5 @@ mod procedural;
 #[path = "health/tests.rs"]
 mod tests;
 
-pub use base::{crease, creased_at, flat_corners, partials_flat};
+pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
 pub use procedural::procedural_health;

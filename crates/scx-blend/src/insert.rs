@@ -1700,11 +1700,66 @@ pub fn blend_with(
     // the corner styles resolved on the body as given, before any pass splits it (row PF5508)
     corner_picks_checked(body, asks, opts)?;
     blend_given(body, asks, opts, cx)
+        .map(|mut made| {
+            made.done.body = cut_off_flat_corners(body, made.done.body, *cx.doc);
+            made
+        })
         .map_err(|refused| cap_refused_as_too_large(body, asks, refused, cx))
         .map_err(|refused| match opts.named_fit {
             crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
             crate::NamedFit::Estimated => refused,
         })
+}
+
+/// Row `PF5638`: `out` with the surface of each face the blend trimmed (its region in uv not
+/// the one it had in `body`) that now leaves out a flat corner of that surface (no normal
+/// there, [`scx_surface::flat_corners`]) restricted to the face's enclosure in uv: a setback
+/// fill's cusp face whose cusp a later round cut off keeps its corner on its surface, which the
+/// check reads whole (as the pin's `Surface::flat_corners` does), though no point of the face
+/// is there. The restriction is a split of the same surface, so the face, its pcurves and its
+/// points are unchanged. A face whose restriction keeps or makes a flat corner, or that the
+/// surface refuses, stays as it is.
+// perf: four first-order jets for each NURBS face the blend trimmed, every blend
+fn cut_off_flat_corners(body: &Brep, out: Brep, doc: scx_brep::Document) -> Brep {
+    let mut cut = Vec::new();
+    for f in out.faces() {
+        if !matches!(f.surface(), Surface::Nurbs(_))
+            || body
+                .face(f.id())
+                .is_some_and(|was| was.uv_extent() == f.uv_extent())
+        {
+            continue;
+        }
+        let corners = scx_surface::flat_corner_params(f.surface());
+        // the enclosure within the surface's domain (a NURBS surface's is its knots' box)
+        let dom = f.surface().domain();
+        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v), Some(enclosure)) =
+            (dom.u, dom.v, f.uv_enclosure())
+        else {
+            continue;
+        };
+        let Some(within) = enclosure.intersect(scx_num::extent2d::Extent2d::from_intervals(u, v))
+        else {
+            continue;
+        };
+        if corners.is_empty() || corners.iter().any(|&c| within.contains_point(c, 0.0)) {
+            continue;
+        }
+        let Ok(kept) = f.surface().restrict(within) else {
+            continue;
+        };
+        if scx_surface::flat_corner_params(&kept).is_empty() {
+            cut.push((f.id(), kept));
+        }
+    }
+    if cut.is_empty() {
+        return out;
+    }
+    let mut draft = out.edit();
+    for (id, kept) in cut {
+        draft.edit_face(id, |rec| rec.surface = kept);
+    }
+    draft.finish(&doc).map_or(out, |(b, _)| b)
 }
 
 /// A blend refused in the end as a rail off its face whose end face is not its cap (row
