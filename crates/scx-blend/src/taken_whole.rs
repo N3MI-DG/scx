@@ -175,7 +175,8 @@ pub(crate) fn taken_whole(
             );
             // what the centres' drops owe (row PF5557), noted on the operation
             ball.owes.take().noted(cx);
-            let Some(through) = touch?.map(crate::fit::Touch::through) else {
+            // only a ball shown to touch judges the face (row PF5557)
+            let Some(through) = touch?.and_then(crate::fit::Touch::shown) else {
                 fits = false;
                 break;
             };

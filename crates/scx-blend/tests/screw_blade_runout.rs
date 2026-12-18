@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -307,15 +307,24 @@ fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
         named_fit: scx_blend::NamedFit::Estimated,
         ..BlendOptions::default()
     };
-    let refused = format!("{}", blend_with(&b, &asks, &opts, &mut cx).unwrap_err());
-    assert!(!refused.contains("builds up to"), "{refused}");
-    assert!(refused.contains("station"), "{refused}");
-    // as built (the default): none either, never one not shown to build
-    let built = format!(
-        "{}",
-        blend_with(&b, &asks, &BlendOptions::default(), &mut cx).unwrap_err()
-    );
-    assert!(!built.contains("builds up to"), "{built}");
+    // the station's own refusal, typed, in both modes: as an estimate and as built (the
+    // default), never a size not shown to build nor another refusal
+    for opts in [opts, BlendOptions::default()] {
+        let refused = blend_with(&b, &asks, &opts, &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::Station { .. },
+                    ..
+                })
+            ),
+            "{:?}: {refused:?}",
+            opts.named_fit
+        );
+        let shown = format!("{refused}");
+        assert!(!shown.contains("builds up to"), "{shown}");
+    }
 }
 
 /// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1

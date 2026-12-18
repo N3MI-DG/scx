@@ -5515,9 +5515,11 @@ pub(crate) fn room_on_asked_faces(
     stop: &Stop,
 ) -> Result<Option<(f64, FitSite)>, crate::TraceError> {
     let tolerance = body.resolution().approx();
-    // a fit withheld names no size (row PF5557). The asks sized here are on planes and
-    // cylinders (`two_distance_conic`), whose drops are their closed forms, so the fit
-    // owes nothing more and its owes are not noted (this has no `cx`)
+    // a fit withheld names no size (row PF5557). The room is read before the faces' class
+    // (the pin's order), so the faces may be NURBS: with no `cx` to note what a drop from the
+    // last foot owes, every drop here is the nearest, the certified search
+    // ([`crate::fit::Ball::sheets`]), which owes nothing; a ball whose last foot does not
+    // confirm its contact (a jump to another sheet) is unresolved, and the fit withheld
     match edge_fit(body, e, ask, tolerance, FitScope::Asked, budget, stop) {
         Ok(fit) => Ok(fit.and_then(|(sized, _)| match sized {
             crate::fit::Sized::Fit(fit, site) => Some((fit, site)),
@@ -5618,6 +5620,9 @@ fn edge_sizing<'b>(
     let Some((mut ball, m)) = edge_ball(body, e, own, budget, stop)? else {
         return Ok(None);
     };
+    // the conic preflight has no `cx` to note what drops from the last foot owe: its drops
+    // are the nearest (row PF5557)
+    ball.sheets = !matches!(scope, FitScope::Asked);
     // what is sized, the blend's own size of that kind, its offsets' ratio, and the factor
     // that names a fit in the ask's own size
     let (kind, size, ratio, named) = match &ask.size {
@@ -5790,6 +5795,7 @@ pub(crate) fn edge_ball<'b>(
         spine: (curve, interval, closed),
         zone: body.resolution().zone().mm(),
         owes: crate::fit::Owing::default(),
+        sheets: true,
     };
     Ok(Some((ball, m)))
 }

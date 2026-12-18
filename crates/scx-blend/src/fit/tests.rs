@@ -321,6 +321,7 @@ fn a_ball_s_centre_follows_its_sheet_in_every_mode() {
             spine: plain.spine,
             zone: plain.zone,
             owes: super::Owing::default(),
+            sheets: true,
         };
         let doc = Document::default();
         let settings = Settings::new().with_proofs(proofs);
@@ -486,4 +487,244 @@ fn a_square_point_is_a_foot_only_where_nearest() {
     let p = Point3::new(4.0, 1.0, 0.0);
     assert_eq!(verdict(&s, p, Point2::new(0.9, 0.0), end), Verdict::Moved);
     assert_eq!(verdict(&s, p, end, end), Verdict::Foot);
+    // t2's boundary saddle (review 1218zz55): held at the end v = 1 by p = (0, 1, 1.5), free
+    // along u, where the distance falls both ways (second derivative 1 - 2 = -1): no foot
+    let top = Point2::new(0.0, 1.0);
+    assert_eq!(
+        verdict(&s, Point3::new(0.0, 1.0, 1.5), top, top),
+        Verdict::Refused
+    );
+    // held there with the distance rising along u (p below the parabola): a foot
+    assert_eq!(
+        verdict(&s, Point3::new(0.0, -1.0, 1.5), top, top),
+        Verdict::Foot
+    );
+}
+
+/// The parabola patch `S = (u, u^2, v)` with u over `[0, 1]` only, v over `[-1, 1]`.
+fn half_parabola() -> scx_surface::Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, 1.0],
+        [0.5, 0.0, -1.0],
+        [0.5, 0.0, 1.0],
+        [1.0, 1.0, -1.0],
+        [1.0, 1.0, 1.0],
+    ];
+    scx_surface::Surface::Nurbs(
+        NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None)
+            .unwrap()
+            .into(),
+    )
+}
+
+/// t2's boundary saddle (review 1218zz55): on `S = (u, u^2, v)` with u from 0, `p = (0, 1, 0)`
+/// is square to the surface at `(0, 0)`, the domain's end in u, where moving inward is
+/// feasible and the distance falls (`1 - u^2 + u^4`): no foot, for the search (the nearest,
+/// `(sqrt(1/2), 0)`, lies inside). Controls: `p = (0, -1, 0)` there, the distance rising
+/// inward (`1 + 3 u^2 + u^4`), and `p = (-1, 0, 0)`, pointing out of the end with v free:
+/// feet.
+#[test]
+fn a_square_point_at_a_domain_end_is_a_foot_only_where_nearest() {
+    use super::{Verdict, verdict};
+    let s = half_parabola();
+    let at = Point2::new(0.0, 0.0);
+    assert!((s.point(at) - Point3::ORIGIN).length() < 1e-12);
+    assert_eq!(
+        verdict(&s, Point3::new(0.0, 1.0, 0.0), at, at),
+        Verdict::Refused
+    );
+    assert_eq!(
+        verdict(&s, Point3::new(0.0, -1.0, 0.0), at, at),
+        Verdict::Foot
+    );
+    assert_eq!(
+        verdict(&s, Point3::new(-1.0, 0.0, 0.0), at, at),
+        Verdict::Foot
+    );
+}
+
+/// `body` with the planes of the faces `which` picks written as degree-one NURBS over their
+/// face's parameter box widened by `pad` (in the face's u and v as `pad_of` gives them for
+/// the box's size), the faces' pcurves refitted.
+fn planes_as_nurbs(
+    body: Brep,
+    which: impl Fn(&scx_brep::Face<'_>) -> bool,
+    pad_of: impl Fn(scx_num::extent2d::Extent2d) -> [f64; 2],
+) -> Brep {
+    use scx_num::cert::Proofs;
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let picked: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)) && which(f))
+        .map(|f| (f.id(), f.uv_box().unwrap()))
+        .collect();
+    assert!(!picked.is_empty());
+    let mut draft = body.into_draft();
+    for (id, uv) in &picked {
+        let [pu, pv] = pad_of(*uv);
+        let over = Extent2d::from_corners(
+            Point2::new(uv.min().x - pu, uv.min().y - pv),
+            Point2::new(uv.max().x + pu, uv.max().y + pv),
+        )
+        .unwrap();
+        let face = draft.face_mut(*id).unwrap();
+        let image = face.surface.to_nurbs(&over).unwrap();
+        face.surface = Surface::Nurbs(std::sync::Arc::new(image));
+        draft
+            .write_pcurves_fitting(
+                *id,
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// t2's conic preflight (review 1218zz55): the two-distance fillet of the wall's top back
+/// edge with both its faces written as NURBS planes reads the room on its faces before their
+/// class (the pin's order): no room for setbacks 3, 3 (fit 2) or 3, 4 (fit 8/3), as on the
+/// planes, and for 1, 1 the class refuses (`ConicNotStraight`). The drops of that read, which
+/// has no `cx` to note what a drop from the last foot owes, are the nearest: the ball through
+/// the far top edge's midpoint touches at radius 2 and owes nothing.
+#[test]
+fn a_conic_preflight_on_nurbs_planes_owes_nothing_untracked() {
+    use crate::{SizeError, TraceError, two_distance_conic};
+    let plain = wall();
+    let mid = Point3::new(15.0, 2.0, 10.0);
+    let e_plain = edge_at(&plain, mid);
+    let adjacent: Vec<_> = plain
+        .edge(e_plain)
+        .unwrap()
+        .fins()
+        .map(|fin| fin.face)
+        .collect();
+    let b = planes_as_nurbs(
+        plain.clone(),
+        |f| adjacent.contains(&f.id()),
+        |_| [20.0, 20.0],
+    );
+    let e = edge_at(&b, mid);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let refused = |body: &Brep, edge: EdgeId, [a, c]: [f64; 2], budget: &mut Budget| {
+        match two_distance_conic(body, &[edge], [mm(a), mm(c)], false, budget, &stop) {
+            Err(TraceError::Size { cause, .. }) => cause,
+            other => panic!("{a}, {c}: {other:?}"),
+        }
+    };
+    for (d, fits) in [([3.0, 3.0], 2.0), ([3.0, 4.0], 8.0 / 3.0)] {
+        for (body, edge) in [(&plain, e_plain), (&b, e)] {
+            let SizeError::ConicNoRoom { fits: got, .. } = refused(body, edge, d, &mut budget)
+            else {
+                panic!("{d:?}: no room not named");
+            };
+            assert!((got.mm() - fits).abs() < 1e-6, "{d:?}: {}", got.mm());
+        }
+    }
+    assert!(matches!(
+        refused(&b, e, [1.0, 1.0], &mut budget),
+        SizeError::ConicNotStraight { .. }
+    ));
+    // the preflight's ball: the nearest drops, nothing owed
+    let (mut ball, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
+        .unwrap()
+        .unwrap();
+    ball.sheets = false;
+    let near = Point3::new(15.0, 0.0, 10.0);
+    let (k, _) = rails_at(&ball, near);
+    let touch = super::ball_through(
+        Feet::Proved,
+        &ball,
+        k,
+        near,
+        3.0,
+        [1.0, 1.0],
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let Some(Touch::Ball(through)) = touch else {
+        panic!("{touch:?}");
+    };
+    assert!((through.rho - 2.0).abs() < 1e-9, "{}", through.rho);
+    assert_eq!(ball.owes.get(), super::FitOwes::default());
+}
+
+/// t2's trapezoid (review 1218zz55): the prism over (2, 0), (28, 0), (30, 2), (0, 2), z 0 to
+/// 1, its back face y = 2 written as a NURBS plane over x -1 to 31, z -0.1 to 1.1. The ball
+/// of a round 3 on the top back edge through either front top corner, touching the top, has
+/// its centre at z = -1, past the back patch's end: its last foot there lies
+/// sqrt(4 + 0.9^2) from it, not 2, so the ball is not shown to touch, and the largest ball
+/// reaching the top names no size (it could be any above). On the plane, unbounded, the
+/// ball touches at radius 2, at a front corner: the fit.
+#[test]
+fn a_ball_reaching_a_face_not_shown_to_touch_names_no_size() {
+    let doc = Document::default();
+    let c = [[2.0, 0.0], [28.0, 0.0], [30.0, 2.0], [0.0, 2.0]];
+    let segs = (0..4)
+        .map(|i| {
+            let (a, b) = (c[i], c[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let plain = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(1.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    // a face's middle point
+    let middle = |f: &scx_brep::Face<'_>| {
+        let uv = f.uv_box().unwrap();
+        f.surface().point(Point2::new(
+            0.5 * (uv.min().x + uv.max().x),
+            0.5 * (uv.min().y + uv.max().y),
+        ))
+    };
+    let back = |f: &scx_brep::Face<'_>| (middle(f).y - 2.0).abs() < 1e-9;
+    // the box's long side (30) is x: pad it 1, the short (1) z 0.1
+    let b = planes_as_nurbs(plain.clone(), back, |uv| {
+        if uv.max().x - uv.min().x > 10.0 {
+            [1.0, 0.1]
+        } else {
+            [0.1, 1.0]
+        }
+    });
+    let mid = Point3::new(15.0, 2.0, 1.0);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut reaching = |body: &Brep| {
+        let e = edge_at(body, mid);
+        let (ball, _) = crate::insert::edge_ball(body, e, 3.0, &mut budget, &stop)
+            .unwrap()
+            .unwrap();
+        let top = ball
+            .faces
+            .iter()
+            .position(|&f| {
+                body.face(f)
+                    .is_some_and(|f| (middle(&f).z - 1.0).abs() < 1e-9)
+            })
+            .unwrap();
+        super::largest_reaching_face(Feet::Proved, body, e, &ball, top, 3.0, &mut budget, &stop)
+            .unwrap()
+    };
+    let Some((fit, site)) = reaching(&plain) else {
+        panic!("no fit on the plane");
+    };
+    assert!((fit - 2.0).abs() < 1e-6, "{fit}");
+    let at = site.at.unwrap();
+    assert!(at.y.abs() < 1e-6 && (at.z - 1.0).abs() < 1e-6, "{at:?}");
+    assert!(reaching(&b).is_none());
 }
