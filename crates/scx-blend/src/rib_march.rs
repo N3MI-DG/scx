@@ -560,7 +560,9 @@ impl Rib {
 /// `a` then `b`. `dom` bounds the parameters on each surface (`None`: unbounded); `tol` is
 /// the most the polyline may stand from either surface; `reach` is how far a corrected end
 /// may stand from its given point; `round`, where `a` is the round, is its box, whose
-/// section parameter sets the way the march leaves its start ([`heading`]).
+/// section parameter names the band between the rails the rib leaves its start into and
+/// keeps to ([`heading`], [`Strip`]): a rib that leaves it, or ends on another turn of the
+/// far rail, declines.
 ///
 /// # Errors
 ///
@@ -607,8 +609,12 @@ pub(crate) fn between(
                 return Err(Miss::Declined);
             }
             let pair = pair.widened([&first, &last]);
-            let along = heading(a, round, &first, last.uv[0], chord).ok_or(Miss::Declined)?;
+            let (along, strip) =
+                heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
             let rib = march(&pair, first, last, along, false, len, budget, stop)?;
+            if strip.is_some_and(|s| !s.holds(a, &rib.states)) {
+                return Err(Miss::Declined);
+            }
             polyline(&rib, false).ok_or(Miss::Declined)
         }
         (Some(t0), None) => {
@@ -617,8 +623,12 @@ pub(crate) fn between(
             if (first.p - p0).length() > reach {
                 return Err(Miss::Declined);
             }
-            let along = heading(a, round, &first, last.uv[0], chord).ok_or(Miss::Declined)?;
+            let (along, strip) =
+                heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
             let rib = march(&pair, first, last, along, true, len, budget, stop)?;
+            if strip.is_some_and(|s| !s.holds(a, &rib.states)) {
+                return Err(Miss::Declined);
+            }
             polyline(&rib, true).ok_or(Miss::Declined)
         }
         (None, Some(t1)) => {
@@ -627,9 +637,12 @@ pub(crate) fn between(
             if (last.p - p1).length() > reach {
                 return Err(Miss::Declined);
             }
-            let back = chord * -1.0;
-            let along = heading(a, round, &last, first.uv[0], back).ok_or(Miss::Declined)?;
+            let (along, strip) =
+                heading(&pair, round, &last, &first, reach).ok_or(Miss::Declined)?;
             let rib = march(&pair, last, first, along, true, len, budget, stop)?;
+            if strip.is_some_and(|s| !s.holds(a, &rib.states)) {
+                return Err(Miss::Declined);
+            }
             polyline(&rib.reversed(), true).ok_or(Miss::Declined)
         }
         (None, None) => Err(Miss::Declined),
@@ -805,43 +818,148 @@ pub(crate) fn between_touching(
     })
 }
 
-/// The side of its tangent the rib leaves `from` on toward the end at `to` (its parameters on
-/// the round `a`): along `chord`, the straight line to that end, unless the round's section
-/// parameter ([`section_of`] over its box `round`) would then run measurably away from
-/// `to`'s (by more than a millionth of the box across the chord's length; a rib setting out
-/// along a rail keeps the chord). A rib crosses the band between the rails toward the far
-/// end's section. The pin's two-point trace (`two_pnts_intersection`) heads along the chord
-/// too, but over its fillet surface's domain, which ends at the rails; an analytic round
-/// here is a whole surface, and where the end face cuts its tube obliquely the cut is a loop
-/// whose tangent at a rail end stands nearly square to the chord, its chord side the loop's
-/// long way round, off the round (row PF5466: a bore's rim round ended by a screw blade's
-/// helicoid flank about 28 degrees off it, marched three quarters of the way round the
-/// tube). Decided at the start from the geometry; `None` where the surfaces touch there.
+/// The side of its tangent the rib leaves `from` on toward `to`, the other end, both
+/// corrected onto the two surfaces, and the strip of the round it must keep to (row PF5466,
+/// review CAA1). Decided once, at the start, from the geometry:
+///
+/// - without a round box, or where its section parameter is not read ([`section_of`]), the
+///   side of the displacement `to.p - from.p` (the pin's two-point trace,
+///   `two_pnts_intersection`, heads along the chord too), and no strip;
+/// - else the strip is the band of the round's section parameter between the ends, `from`'s
+///   rail and `to`'s ([`Strip`]), and the side is the one whose first step, the march's own
+///   (a 32nd of the chord's length), corrected onto both surfaces in the plane across it,
+///   lands inside its bounded domains and in the strip within the positional allowance
+///   `allow`. Where exactly one side does, that side: a rib leaves a rail into the band
+///   between the rails, never out of it (row PF5466: a bore's rim round ended by a screw
+///   blade's helicoid flank, whose cut leaves the rail nearly square to the chord, its
+///   chord side the tube's long way round). Where both sides do (the cut runs along the
+///   rail there and leaves it later) or neither does, the chord's side, as before.
+///
+/// The step decides by where the cut is a step on, not by its rate at the start, so a cut
+/// that follows a rail and turns into the band later keeps its side however small its first
+/// rate is. `None` where the surfaces touch at `from`.
 fn heading(
-    a: &Surface,
+    pair: &Pair<'_>,
     round: Option<&Extent2d>,
     from: &State,
-    to: Point2,
-    chord: Vec3,
-) -> Option<Vec3> {
+    to: &State,
+    allow: f64,
+) -> Option<(Vec3, Option<Strip>)> {
+    let chord = to.p - from.p;
     let t = from.tangent(chord)?;
-    let (Some(round), Some(&f0)) = (round, from.uv.first()) else {
-        return Some(t);
+    let (Some(round), Some(a)) = (round, pair.s.first().copied()) else {
+        return Some((t, None));
     };
-    let f1 = turned_to(a, f0, to);
-    let Some(k) = section_of(a, round, f0, f1) else {
-        return Some(t);
+    let Some(strip) = Strip::of(a, round, from, to, allow) else {
+        return Some((t, None));
     };
-    let Some(rate) = from.at.first().and_then(|e| e.rates(t)) else {
-        return Some(t);
+    let h = chord.length() / 32.0;
+    let lands = |d: Vec3| {
+        pair.correct(from.uv, from.p + d * h, d)
+            .is_some_and(|st| strip.within(a, &st))
     };
-    let (r, want, across) = if k == 0 {
-        (rate.x, f1.x - f0.x, round.x_max() - round.x_min())
+    let back = t * -1.0;
+    Some(if !lands(t) && lands(back) {
+        (back, Some(strip))
     } else {
-        (rate.y, f1.y - f0.y, round.y_max() - round.y_min())
-    };
-    let moves = r.abs() * t.length() * chord.length() > 1e-6 * across.abs();
-    Some(if moves && r * want < 0.0 { t * -1.0 } else { t })
+        (t, Some(strip))
+    })
+}
+
+/// The band a rib of a round keeps to (review CAA1): the round's section parameter `k`
+/// between the rails its two ends stand on, `lo` at the start's and `hi` at the far end's,
+/// unwrapped there, and the allowance across it, in parameter.
+///
+/// On a periodic section parameter the far end is read on the start's turn, the short way:
+/// that holds only for a section known to span less than half a turn, a cylinder's or a
+/// torus's circular round, whose section is the minor arc between its rails
+/// (`scx_surface::blend::section`'s `circle`). Any other periodic section parameter, or ends
+/// half a turn apart within the allowance (either way round is as short), reads no strip.
+#[derive(Debug, Clone, Copy)]
+struct Strip {
+    k: usize,
+    lo: f64,
+    hi: f64,
+    /// The allowance in parameter: the positional allowance over the section's speed at
+    /// the start.
+    slack: f64,
+}
+
+impl Strip {
+    fn of(a: &Surface, round: &Extent2d, from: &State, to: &State, allow: f64) -> Option<Self> {
+        let f0 = *from.uv.first()?;
+        let f1 = turned_to(a, f0, *to.uv.first()?);
+        let k = section_of(a, round, f0, f1)?;
+        let e = from.at.first()?;
+        let (lo, hi, speed) = if k == 0 {
+            (f0.x, f1.x, e.su.length())
+        } else {
+            (f0.y, f1.y, e.sv.length())
+        };
+        if speed.is_nan() || speed <= 0.0 {
+            return None;
+        }
+        let slack = allow / speed;
+        // both ends on one rail: no band between rails to keep to
+        if (hi - lo).abs() <= slack {
+            return None;
+        }
+        if let Some(p) = Self::period(a, k) {
+            let circular = matches!(a, Surface::Cylinder(_) | Surface::Torus(_));
+            if !circular || ((hi - lo).abs() - 0.5 * p).abs() <= slack {
+                return None;
+            }
+        }
+        Some(Self { k, lo, hi, slack })
+    }
+
+    fn period(a: &Surface, k: usize) -> Option<f64> {
+        let d = a.domain();
+        if k == 0 { d.u.period() } else { d.v.period() }
+    }
+
+    /// `x`, the section parameter of a point, on the turn nearest `near`.
+    fn unwrapped(&self, a: &Surface, x: f64, near: f64) -> f64 {
+        Self::period(a, self.k).map_or(x, |p| x + p * ((near - x) / p).round())
+    }
+
+    fn section(&self, st: &State) -> Option<f64> {
+        st.uv
+            .first()
+            .map(|uv| if self.k == 0 { uv.x } else { uv.y })
+    }
+
+    /// Whether `x` (unwrapped) lies in the band within the slack.
+    fn holds_at(&self, x: f64) -> bool {
+        let (lo, hi) = if self.lo <= self.hi {
+            (self.lo, self.hi)
+        } else {
+            (self.hi, self.lo)
+        };
+        x >= lo - self.slack && x <= hi + self.slack
+    }
+
+    /// Whether the point `st`, a step from the start, lies in the band.
+    fn within(&self, a: &Surface, st: &State) -> bool {
+        self.section(st)
+            .is_some_and(|x| self.holds_at(self.unwrapped(a, x, self.lo)))
+    }
+
+    /// Whether the marched `states`, their section parameter unwrapped step by step from
+    /// the start, stay in the band and end on the far rail's own copy, not on another turn.
+    fn holds(&self, a: &Surface, states: &[State]) -> bool {
+        let mut at = self.lo;
+        for st in states {
+            let Some(x) = self.section(st) else {
+                return false;
+            };
+            at = self.unwrapped(a, x, at);
+            if !self.holds_at(at) {
+                return false;
+            }
+        }
+        (at - self.hi).abs() <= self.slack
+    }
 }
 
 /// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
@@ -3696,6 +3814,102 @@ mod tests {
         for p in &pts {
             assert!((p.x + 1e-5 * p.y).abs() <= 0.1 * tol, "{p:?}");
             assert!((p.z - 0.1 * p.x * p.x).abs() <= 0.1 * tol, "{p:?}");
+        }
+    }
+
+    /// The points of a marched rib's polyline.
+    fn rib_points(m: &Marched) -> Vec<Point3> {
+        let Curve::Nurbs(c) = &m.curve else {
+            panic!("a polyline")
+        };
+        c.points()
+            .iter()
+            .map(|v| Point3::new(v[0], v[1], v[2]))
+            .collect()
+    }
+
+    /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`
+    /// to the quarter's other end, given 4e-7 off the cut (within the reach). The cut's
+    /// tangent at the start, `(0, 1, 1)`, stands square to the chord to within 2e-7, on one
+    /// side of the given chord and the other of the corrected one: the corrected ends' chord
+    /// names the side, and the rib is the first quadrant's arc, not its complement, with no
+    /// round box (the pin's two-point trace heads along the chord between its corrected
+    /// points). The reviewer's repro: `k` just under 2, the far end given just inside the
+    /// circle.
+    #[test]
+    fn a_rib_heads_along_its_corrected_ends_chord() {
+        let a = cylinder(1.0);
+        for (k, qy) in [(1.999_999_8, 1.0 - 4e-7)] {
+            let b = plane(Point3::ORIGIN, Vec3::new(-k, -1.0, 1.0));
+            let ends = [
+                feet(&a, &b, Point3::new(1.0, 0.0, k)),
+                feet(&a, &b, Point3::new(0.0, qy, 1.0)),
+            ];
+            let mut budget = Budget::unlimited();
+            let m = between(
+                &a,
+                &b,
+                [None, None],
+                ends,
+                1e-7,
+                1e-6,
+                None,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("k {k}: {e:?}"));
+            for p in rib_points(&m) {
+                assert!(
+                    p.x >= -1e-6 && p.y >= -1e-6,
+                    "k {k}: {p:?} off the first quadrant"
+                );
+            }
+        }
+    }
+
+    /// Review CAA1, item 2: the unit cylinder cut by a degree (1, 2) Bezier patch whose
+    /// section `y = (1/2 + e) z^2 - e z` follows the cylinder's rail `u = 0` from `(1, 0, 0)`
+    /// and turns off it into the band toward `(sqrt 0.75, 0.5, 1)`, its first rate across
+    /// the rail `-e` (it retreats about 2e-13 before turning). The side is the one whose
+    /// first step lands in the band (the other runs out of the patch through `z = 0`), so
+    /// the rib marches both ways for every small `e`, and whatever the round box's padding.
+    #[test]
+    fn a_rib_along_a_rail_keeps_its_side_whatever_its_first_rate() {
+        let a = cylinder(1.0);
+        let dom = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)).unwrap();
+        for e in [6.4e-7, 6.5e-7, 1e-6] {
+            let row = |x: f64| [[x, 0.0, 0.0], [x, -0.5 * e, 0.5], [x, 0.5, 1.0]];
+            let pts: Vec<[f64; 3]> = row(0.0).into_iter().chain(row(1.5)).collect();
+            let b = net(2, 3, pts, None);
+            for re in [
+                Extent2d::from_corners(Point2::new(-0.134, -1.0), Point2::new(0.670, 2.0)),
+                Extent2d::from_corners(Point2::new(-0.144, -1.0), Point2::new(0.680, 2.0)),
+            ] {
+                let re = re.unwrap();
+                let start = feet(&a, &b, Point3::new(1.0, 0.0, 0.0));
+                let end = feet(&a, &b, Point3::new(0.75_f64.sqrt(), 0.5, 1.0));
+                for ends in [[start, end], [end, start]] {
+                    let mut budget = Budget::unlimited();
+                    let m = between(
+                        &a,
+                        &b,
+                        [None, Some(dom)],
+                        ends,
+                        1e-7,
+                        1e-6,
+                        Some(&re),
+                        &mut budget,
+                        &Stop::new(),
+                    )
+                    .unwrap_or_else(|x| panic!("e {e:e}: {x:?}"));
+                    for p in rib_points(&m) {
+                        assert!(
+                            p.z >= -1e-6 && p.z <= 1.0 + 1e-6 && p.y >= -1e-6,
+                            "e {e:e}: {p:?} off the patch's cut"
+                        );
+                    }
+                }
+            }
         }
     }
 }
