@@ -361,19 +361,25 @@ pub(crate) fn trace_band(
     }
 }
 
-/// The range of `pcurve`'s `u` over `range` certified by its control hull: a NURBS curve
-/// with positive weights is a convex combination of its control points at every `t` of its
-/// domain, so its `u` lies between their least and greatest `u`, exactly (the stored
-/// values, no rounding). A fitted cut whose end control point sits on the domain's end is
-/// placed there though its enclosure spills (t2 1218zz24). `None` for another kind, a
-/// weight not positive or `range` not inside the curve's domain.
+/// `2^-969`: a product of magnitude above it has an exact residual (no underflow), so a
+/// zero residual there means the product is exact (`scx-num` `eft::two_prod`).
+const SAFE_PRODUCT: f64 = f64::from_bits(0x0360_0000_0000_0000);
+
+/// The range of `pcurve`'s `u` over `range` certified by its control hull: a polynomial
+/// NURBS curve is a convex combination of its control points at every `t` of its domain, so
+/// its `u` lies between their least and greatest `u`, exactly (the stored values, no
+/// rounding). A fitted cut whose end control point sits on the domain's end is placed there
+/// though its enclosure spills (t2 1218zz24). `None` for another kind, a rational curve or
+/// `range` not inside the curve's domain: a rational curve evaluates the ratio of its
+/// stored weighted points (each `fl(w p)`) to its weights, which can differ from the stored
+/// points `p` (t2 1218zz42: weights `[3, 3]` put `u` at `b + d/3`, past a hull at `b`), so
+/// it is enclosed instead.
 fn hull_u(pcurve: &Curve2, range: Extent1d) -> Option<(f64, f64)> {
     let Curve2::Nurbs(n) = pcurve else {
         return None;
     };
     let dom = n.domain();
-    let weights_ok = n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0));
-    if !(weights_ok && range.min() >= dom.min() && range.max() <= dom.max()) {
+    if !(n.weights().is_none() && range.min() >= dom.min() && range.max() <= dom.max()) {
         return None;
     }
     let xs = n.points().iter().map(|p| p[0]);
@@ -383,12 +389,19 @@ fn hull_u(pcurve: &Curve2, range: Extent1d) -> Option<(f64, f64)> {
 }
 
 /// `pcurve`'s `u` at `t` as an exact sum `s + e` of two floats, where its stored values give
-/// it exactly: a clamped NURBS curve at its domain's ends (its first and last control
-/// points), a line where `t` times its direction is exact (`origin + dir t`, the sum split
-/// by [`eft::two_sum`]). `None` otherwise (the caller encloses it).
+/// it exactly: a clamped polynomial NURBS curve at its domain's ends (its first and last
+/// control points; a rational one evaluates `fl(w p) / w` there, not `p`, t2 1218zz42), a
+/// line where `t` times its direction is exact (`origin + dir t`, the sum split by
+/// [`eft::two_sum`]). `None` otherwise (the caller encloses it).
+///
+/// The product is exact where [`eft::two_prod`]'s residual is 0 and cannot have underflowed:
+/// a zero factor, or `|dir t| > 2^-969` (`scx-num` `eft`); a residual below the subnormal
+/// range rounds to 0 though the product is not exact (t2 1218zz42: direction `-2^-1074`
+/// times `0.25` rounds to `-0.0`, a `u` strictly below 0 read as 0). Sum and residual are
+/// finite.
 fn exact_u(pcurve: &Curve2, t: f64) -> Option<(f64, f64)> {
     match pcurve {
-        Curve2::Nurbs(n) if n.knot_vector().is_clamped() => {
+        Curve2::Nurbs(n) if n.weights().is_none() && n.knot_vector().is_clamped() => {
             let dom = n.domain();
             let end = if t == dom.min() {
                 n.points().first()
@@ -402,7 +415,12 @@ fn exact_u(pcurve: &Curve2, t: f64) -> Option<(f64, f64)> {
         Curve2::Line(l) => {
             let (o, d) = (l.origin().x, l.direction().x);
             let (p, q) = eft::two_prod(d, t);
-            (p.is_finite() && q == 0.0).then(|| eft::two_sum(o, p))
+            let safe = d == 0.0 || t == 0.0 || p.abs() > SAFE_PRODUCT;
+            if !(p.is_finite() && q == 0.0 && safe) {
+                return None;
+            }
+            let (s, e) = eft::two_sum(o, p);
+            (s.is_finite() && e.is_finite()).then_some((s, e))
         }
         _ => None,
     }
@@ -745,6 +763,75 @@ mod tests {
         ));
         let past = 1.0 + d;
         assert!(!within_trim(&line([past, 0.0], [past, 1.0]), unit(), band));
+    }
+
+    /// t2's rational pcurve (review 1218zz42): the net's last span ends at `b = 0.1`, `a` two
+    /// floats below it (`d = b - a = 2^-55`); over it and its continuation `z = -(4w - 3)(3w -
+    /// 4)`, `w = (u - a)/d`, roots at `w = 3/4` (on the net) and `w = 4/3` (past `b`). The trace
+    /// `(b, t)` as a degree-1 NURBS with weights `[3, 3]` stores `fl(3b) = 3b + d` and so
+    /// evaluates `u = b + d/3`, exactly the continuation's root, 0.146 mm from the net's cut at
+    /// `v = 1/2`. Neither its clamped ends nor its control hull (stored points at `u = b`)
+    /// place it: over the full range and over `[1/4, 3/4]` (no ends) it fails. The same
+    /// trace unweighted (`u = b` exactly) passes on both: the polynomial shortcuts stay.
+    #[test]
+    fn a_rational_trace_is_placed_by_its_weighted_points_not_its_stored_ones() {
+        let b = 0.1_f64;
+        let a = b.next_down().next_down();
+        let d = b - a;
+        assert_eq!(d, f64::from_bits((1023 - 55_u64) << 52));
+        let mut pts = Vec::new();
+        for (x, z) in [
+            (-1.0, -12.0),
+            (-0.5, -12.0),
+            (0.0, -12.0),
+            (0.5, 0.5),
+            (1.0, 1.0),
+        ] {
+            for (v, c) in [(0.0, 0.0), (0.5, 0.5), (1.0, 0.0)] {
+                pts.push([x * (1e-6 + c), v, z]);
+            }
+        }
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, a, a, b, b, b]).unwrap();
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(5, 3, pts).unwrap(), None).unwrap();
+        let trim = Extent1d::new(0.0, b).unwrap();
+        assert_eq!(along_u(&net, trim, up(), 1e-5), Some(Side::OneCut));
+        let band = trace_band(&net, trim, up(), 1e-5).unwrap();
+        assert_eq!(band, trim);
+        let at_b = |weights: Option<Vec<f64>>| {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(k, vec![[b, 0.0], [b, 1.0]], weights).unwrap(),
+            ))
+        };
+        let inner = Extent1d::new(0.25, 0.75).unwrap();
+        let rational = at_b(Some(vec![3.0, 3.0]));
+        assert!(rational.point(0.5).x > b);
+        assert!(!within_trim(&rational, unit(), band));
+        assert!(!within_trim(&rational, inner, band));
+        let polynomial = at_b(None);
+        assert!(within_trim(&polynomial, unit(), band));
+        assert!(within_trim(&polynomial, inner, band));
+    }
+
+    /// t2's underflowing line (review 1218zz42): `(0, 0) + t (-2^-1074, 4)` on `t` in `[0,
+    /// 1/4]` has `u = -2^-1074 t < 0` for every `t > 0`, but `-2^-1074 * 0.25` rounds to `-0`
+    /// with a zero residual (the residual underflows too). Not exact: the line is enclosed
+    /// and fails the band `[0, 1]`. With direction `(0, 4)` the product is exact (a zero
+    /// factor) and `u = 0` is placed exactly; with direction `(1, 4)` (`u = t`, its ends exact,
+    /// its `u` derivative 1) the line passes.
+    #[test]
+    fn a_line_whose_product_underflows_is_not_placed_exactly() {
+        let tiny = f64::from_bits(1);
+        let range = Extent1d::new(0.0, 0.25).unwrap();
+        let below = line([0.0, 0.0], [-tiny, 4.0]);
+        assert!(exact_u(&below, 0.25).is_none());
+        assert!(!within_trim(&below, range, unit()));
+        let zero = line([0.0, 0.0], [0.0, 4.0]);
+        assert_eq!(exact_u(&zero, 0.25), Some((0.0, 0.0)));
+        let inside = line([0.0, 0.0], [1.0, 4.0]);
+        assert_eq!(exact_u(&inside, 0.25), Some((0.25, 0.0)));
+        assert!(within_trim(&inside, range, unit()));
     }
 
     /// The band widens a trim inside one proved span by the ends' rounding: `z = 2u - 1`
