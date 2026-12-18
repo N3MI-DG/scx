@@ -577,3 +577,255 @@ fn a_rail_touching_a_knot_line_is_not_crossed_to_first_order() {
         }
     }
 }
+
+/// A chamfer held from the edge ([`Size::Chords`], row `PF5145`) between the wall `y = 0` and
+/// the round top of the unit cylinder about `(x, 0, -1)`, meeting along the spine `(t, 0, 0)`:
+/// each foot stands its distance along its face's section by the plane `x = t`, so the foot on
+/// the round is at angle `d1` from the top, `(t, sin d1, cos d1 - 1)`, and the wall's `d2` below
+/// the edge, `(t, 0, -d2)`. Row `PF5609`: from a start `delta` along the run (each foot's root at
+/// `t + delta`, as a trace seeds from its last station), or along the round's section, Newton
+/// held the held distances fixed over each step and, on a section turned 2 rad or more, did not
+/// settle (residuals to 1.3, the proof `Undecided`); with their change in its Jacobian both arms
+/// settle at the root Newton reaches from the rails, to 1e-12.
+#[test]
+fn a_held_chamfer_on_a_round_settles_from_a_start_along_the_run() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use crate::Cylinder;
+
+    let x = Vec3::new(-1.0, 0.0, 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, -1.0), x, Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let spine = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let t = 0.3;
+    for (d1, d2, held_true) in [(1.0, 0.5, true), (2.0, 0.5, false), (2.5, 1.0, false)] {
+        // the rails near the feet: the round's u runs from (x, -1, -1), the top a quarter turn
+        // on (u is not its angle, but near it), its v along -x; the wall's v runs down
+        let on_round = Point2::new(FRAC_PI_2 + d1, 0.0);
+        let rail_round = Curve2::Line(Line2::new(on_round, Vec2::new(0.0, -1.0)).unwrap());
+        let rail_wall =
+            Curve2::Line(Line2::new(Point2::new(0.0, d2), Vec2::new(1.0, 0.0)).unwrap());
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(round.clone()), Side::Front, rail_round),
+                Support::new(Arc::new(wall()), Side::Front, rail_wall),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(d1), Length::from_mm(d2)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let truth = [
+            Point3::new(t, sin(d1), cos(d1) - 1.0),
+            Point3::new(t, 0.0, -d2),
+        ];
+        let rails = [
+            b.supports()[0].rail().point(t),
+            b.supports()[1].rail().point(t),
+        ];
+        let from_rails = b.feet_from(t, rails).unwrap();
+        let root = from_rails.uv;
+        // the length's quadrature (eight Gauss nodes over the chord, `section_arc`) holds a
+        // section turned 1 rad to 1e-10, one turned 2 rad to 3e-5 only: the truth is asserted
+        // at 1 rad, the root reached from the rails at each
+        if held_true {
+            for (got, want) in from_rails.feet.iter().zip(&truth) {
+                assert!((*got - *want).length() <= 1e-9, "{got:?} vs {want:?}");
+            }
+        }
+        for delta in [0.02, 0.05, 0.1, 0.2, 0.5] {
+            let [r1, r2] = root;
+            let starts = [
+                // both feet `delta` along the run
+                [
+                    Point2::new(r1.x, r1.y - delta),
+                    Point2::new(r2.x + delta, r2.y),
+                ],
+                // the foot on the round `delta` along its section, toward the top
+                [Point2::new(r1.x - delta, r1.y), r2],
+            ];
+            for seed in starts {
+                let sampled = b.feet_from(t, seed).unwrap();
+                let proved = b.station_from(t, seed).unwrap();
+                // at the rounding of the length rows, |e|^2 up to 4
+                assert!(
+                    sampled.residual <= 16.0 * f64::EPSILON,
+                    "{d1} {delta}: {}",
+                    sampled.residual
+                );
+                assert_eq!(proved.feet(), sampled.feet, "{d1} {delta}");
+                for (got, want) in sampled.feet.iter().zip(&from_rails.feet) {
+                    let off = (*got - *want).length();
+                    assert!(off <= 1e-12, "{d1} {delta}: {got:?} vs {want:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Row PF5622: a chamfer held from the edge rolled off a unit round onto the plane tangent to
+/// it along the seam 0.5 rad from the edge (F20 of hell.sc rolls off its wall onto the plane
+/// F2 so): the foot's distance runs 0.5 over the round to the seam and on along the plane.
+/// Held 0.5 the foot stands on the seam itself, a rolled-on piece's first station, where the
+/// second leg's chord is none: the station is proved from the foot there and from starts a
+/// few ulps off it along and across the seam, each at the same feet, both arms; held 1.0 the
+/// foot stands 0.5 along the plane, the truth.
+#[test]
+fn a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let x = Vec3::new(-1.0, 0.0, 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, -1.0), x, Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let th = 0.5_f64;
+    let (s, c) = (sin(th), cos(th));
+    let seam_at = Point3::new(0.0, s, c - 1.0);
+    // the plane tangent to the round along the seam, its u along x, its v on from the seam
+    let fp = Frame::new(seam_at, Vec3::new(0.0, s, c), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let plane = Surface::Plane(Plane::new(fp));
+    let seam = Curve::Line(Line::new(seam_at, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let spine = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let t = 0.3;
+    let d2 = 0.5;
+    let rail_wall = Curve2::Line(Line2::new(Point2::new(0.0, d2), Vec2::new(1.0, 0.0)).unwrap());
+    let held = |d1: f64| {
+        let along = d1 - th;
+        let rail_plane =
+            Curve2::Line(Line2::new(Point2::new(0.0, along), Vec2::new(1.0, 0.0)).unwrap());
+        let lead = RolledOff {
+            surface: Arc::new(round.clone()),
+            seam: seam.clone(),
+            span: [-10.0, 10.0],
+            seed: Point2::new(FRAC_PI_2 + th, -t),
+            past: None,
+        };
+        Blend::new(
+            [
+                Support::new(Arc::new(plane.clone()), Side::Front, rail_plane).led_by(lead),
+                Support::new(Arc::new(wall()), Side::Front, rail_wall.clone()),
+            ],
+            spine.clone(),
+            Size::Chords([Length::from_mm(d1), Length::from_mm(d2)]),
+            Section::Chord,
+        )
+        .unwrap()
+    };
+    let wall_foot = Point3::new(t, 0.0, -d2);
+    // held 1.0: 0.5 over the round and 0.5 on along the plane
+    let b = held(1.0);
+    let rails = [
+        b.supports()[0].rail().point(t),
+        b.supports()[1].rail().point(t),
+    ];
+    let got = b.station_from(t, rails).unwrap();
+    let truth = [
+        seam_at + Vec3::new(t, 0.0, 0.0) + Vec3::new(0.0, c, -s) * 0.5,
+        wall_foot,
+    ];
+    for (g, w) in got.feet().iter().zip(&truth) {
+        assert!((*g - *w).length() <= 1e-9, "{g:?} vs {w:?}");
+    }
+    // held 0.5: the foot on the seam, from the seam and a few ulps either side of it
+    let b = held(th);
+    let truth = [seam_at + Vec3::new(t, 0.0, 0.0), wall_foot];
+    let on = Point2::new(t, 0.0);
+    let ulps = 1e-14;
+    for off in [
+        Vec2::new(0.0, 0.0),
+        Vec2::new(0.0, ulps),
+        Vec2::new(0.0, -ulps),
+        Vec2::new(ulps, 0.0),
+        Vec2::new(-ulps, ulps),
+    ] {
+        let seed = [on + off, Point2::new(t, d2)];
+        let proved = b
+            .station_from(t, seed)
+            .unwrap_or_else(|e| panic!("{off:?}: {e:?}"));
+        let sampled = b.feet_from(t, seed).unwrap();
+        assert_eq!(proved.feet(), sampled.feet, "{off:?}");
+        for (g, w) in proved.feet().iter().zip(&truth) {
+            assert!((*g - *w).length() <= 1e-12, "{off:?}: {g:?} vs {w:?}");
+        }
+    }
+}
+
+/// Row PF5622 (t2 1218zzA0): a chamfer held from the edge rolled off a plane onto the unit
+/// cylinder tangent to it along the seam, its foot `th` round the cylinder past the seam. The
+/// second leg's slope reads both its end tangents along one traversal: sensed by their dot
+/// with each other, the foot's turned back past a quarter turn (1.58 rad: the foot 1.8e-3 off
+/// its held length). The foot is asserted on both sides of `pi/2`, with the cylinder's
+/// parameter sense either way, from a seed 0.001 short of it, both arms: within 1e-6 of the
+/// circle's point, the length's eight-node quadrature over a turn of 1.6 rad.
+#[test]
+fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let [x, y, z] = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let c = Point3::new(1.0, -0.5, 0.0);
+    let a = Point3::new(1.0, 0.0, 0.0);
+    let lead_plane = Surface::Plane(Plane::new(Frame::new(a, x, y).unwrap()));
+    let side = Surface::Plane(Plane::new(Frame::new(c, y, z).unwrap()));
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    // the cylinder's normal either way, and its angle run either way about its axis
+    for (sense, axis) in [
+        (Sense::Forward, z),
+        (Sense::Reversed, z),
+        (Sense::Forward, -z),
+        (Sense::Reversed, -z),
+    ] {
+        let f = Frame::new(Point3::ORIGIN, axis, x).unwrap();
+        let cyl = Cylinder::new(f, Length::from_mm(1.0), sense).unwrap();
+        for th in [1.0, 1.56, 1.58] {
+            let lead = RolledOff {
+                surface: Arc::new(lead_plane.clone()),
+                seam: Curve::Line(Line::new(a, z).unwrap()),
+                span: [-1.0, 1.0],
+                seed: Point2::new(0.0, 0.0),
+                past: None,
+            };
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail())
+                        .led_by(lead),
+                    Support::new(Arc::new(side.clone()), Side::Front, rail()),
+                ],
+                spine.clone(),
+                Size::Chords([Length::from_mm(0.5 + th), Length::from_mm(0.5)]),
+                Section::Chord,
+            )
+            .unwrap();
+            let want = Point3::new(cos(th), sin(th), 0.0);
+            let at = cyl.invert(want, None).foot().at;
+            let seed = [Point2::new(at.x - 0.001, at.y), Point2::new(0.0, -0.5)];
+            let sampled = b.feet_from(0.0, seed).unwrap();
+            let proved = b
+                .station_from(0.0, seed)
+                .unwrap_or_else(|e| panic!("{sense:?} {axis:?} {th}: {e:?}"));
+            assert_eq!(proved.feet(), sampled.feet, "{sense:?} {axis:?} {th}");
+            let [f1, f2] = sampled.feet;
+            assert!(
+                (f1 - want).length() <= 1e-6,
+                "{sense:?} {axis:?} {th}: {f1:?}"
+            );
+            assert!(
+                ((f2 - c).length() - 0.5).abs() <= 1e-12,
+                "{sense:?} {axis:?} {th}: {f2:?}"
+            );
+        }
+    }
+}

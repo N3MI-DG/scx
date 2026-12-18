@@ -3751,6 +3751,20 @@ fn build_face(
             ([o0, o1], [e0, e1], None)
         };
         let mut face = on.on_net(piece(wide)?, piece(keep)?, rails, ends, budget, stop)?;
+        // row PF5622: a cap-side piece whose cut starts at its rail's end runs that rail to
+        // the cap's crossing of the net's boundary ([`Ctx::rail_on_cap`]), before the rail is
+        // dropped onto its support below, so its pcurve and bound cover the span it keeps
+        if let Some((v, c, s, None)) = kept {
+            let refuse = GeomError::ValleyInCap {
+                edge: run.edge(),
+                t: v.t,
+                end: c.end,
+                cause: ValleyCap::Crosses,
+            };
+            let net = exact_net(&face.surface).ok_or(refuse)?.0;
+            let r = face.rails.get_mut(s).ok_or(refuse)?;
+            r.over = Ctx::rail_on_cap(r, &net, c).ok_or(refuse)?;
+        }
         // row PF5338 s4d: the trace's rail on a support runs through the change-over as one
         // curve, its station there the near foot, so past it (on the far piece) it stands off
         // the piece's rail until the next station (0.038 on the folded block). A piece's rail
@@ -5936,6 +5950,14 @@ impl Ctx<'_> {
             return Err(refuse(ValleyCap::Partial));
         };
         let res = self.res.zone().mm();
+        let (net, re) = exact_net(&surface).ok_or_else(|| refuse(ValleyCap::Partial))?;
+        // row PF5622: a piece whose cut starts at its rail's end has its rail run to the
+        // cap's crossing of its net's boundary ([`Self::rail_on_cap`]), its end checked here
+        // where the rail is final ([`Self::meets_cap`]); one ending at the next valley keeps
+        // its rail between the stations
+        if next.is_none() && !self.meets_cap(&rail, &net, c) {
+            return Err(refuse(ValleyCap::Crosses));
+        }
         let end_at_cap = rail.end_point(c.end);
         if !(gap <= self.rib_reach()) {
             return Err(refuse(ValleyCap::Partial));
@@ -6001,7 +6023,6 @@ impl Ctx<'_> {
                 })
             }
         };
-        let (net, re) = exact_net(&surface).ok_or_else(|| refuse(ValleyCap::Partial))?;
         let from = next.as_ref().map_or(end_at_cap, |n| n.b);
         let cut = self.square_cut_between(&net, Some(re), [from, a], (c.face, c.frame), budget)?;
         let piece = CapPiece {
@@ -6021,6 +6042,84 @@ impl Ctx<'_> {
             next: None,
         };
         Ok((piece, next))
+    }
+
+    /// Row PF5622 (coordinator ruling (b), t2 1218zzA0): the cap-side piece's `rail` run to
+    /// where the cap `c`'s plane crosses its net `net`'s boundary on the rail's side, the
+    /// line `v = v0` its rail lifts onto ([`FaceRail::on_blend`]). The cap's cut starts at
+    /// the rail's end there: one point, solved twice before (on the rail where it crosses the
+    /// plane and where the cut's trace meets the net's boundary), apart by up to the rail's
+    /// fit (6.0e-11 in `u` on E134's at 13.83336 under Sample, past the trim's rounding), so
+    /// the cut was refused as leaving its trim. The root is solved once, on the net
+    /// ([`plane_side::boundary_root`], isolated from the rail's end within the net's `u`
+    /// up to the piece's far station), and its enclosure's outer end is both the rail's end
+    /// and the trim's, so the trim holds every `u` the zero may be at; the cut's trace and
+    /// its containment in the trim ([`bound_to_trim`]) stay independent of it.
+    ///
+    /// Called before a fitted rail is dropped onto its support, so its pcurve and certified
+    /// bound are made over the span returned; the end is checked once the rail is final
+    /// ([`Self::meets_cap`]). The new span, `None` where the root is not isolated or the
+    /// rail's curve is not defined over it: the caller refuses ([`ValleyCap::Crosses`]).
+    fn rail_on_cap(rail: &FaceRail, net: &Surface, c: &Capping) -> Option<Extent1d> {
+        let Surface::Nurbs(n) = net else {
+            return None;
+        };
+        let Curve2::Line(l) = &rail.on_blend else {
+            return None;
+        };
+        if l.direction().y != 0.0 {
+            return None;
+        }
+        let v0 = l.origin().y;
+        let ParamDomain::Bounded(du) = net.domain().u else {
+            return None;
+        };
+        let r = rail.over;
+        let (u0, span) = if c.end == 0 {
+            (r.min(), Extent1d::new(du.min(), r.max())?)
+        } else {
+            (r.max(), Extent1d::new(r.min(), du.max())?)
+        };
+        // the root's enclosure's outer end: the trim holds every `u` the plane's zero may be
+        let root = plane_side::boundary_root(n, v0, (c.frame.origin(), c.normal), u0, span)?;
+        let over = if c.end == 0 {
+            Extent1d::new(root.min(), r.max())?
+        } else {
+            Extent1d::new(r.min(), root.max())?
+        };
+        let ParamDomain::Bounded(dc) = rail.curve.domain() else {
+            return Some(over);
+        };
+        (dc.min() <= over.min() && over.max() <= dc.max()).then_some(over)
+    }
+
+    /// Row PF5622 (t2 1218zzA0): whether the cap-side piece's final `rail` (dropped onto its
+    /// support where fitted) holds the end [`Self::rail_on_cap`] gave it, the vertex the cap's
+    /// chain starts at: its pcurves defined over its span, and its end's point within the
+    /// tolerance plus the rail's certified fit of the cap's plane, of the net `net`'s
+    /// boundary point at that `u` and of the support's point at its pcurve's.
+    fn meets_cap(&self, rail: &FaceRail, net: &Surface, c: &Capping) -> bool {
+        let over = rail.over;
+        let u = if c.end == 0 { over.min() } else { over.max() };
+        let defined = |d: ParamDomain| match d {
+            ParamDomain::Bounded(d) => d.min() <= over.min() && over.max() <= d.max(),
+            _ => true,
+        };
+        let Some(fit) = rail.bound else {
+            return false;
+        };
+        let Some(face) = self.body.face(rail.face) else {
+            return false;
+        };
+        let allow = self.tol + fit;
+        let q = rail.curve.point(u);
+        let on_net = net.point(rail.on_blend.point(u));
+        let on_support = face.surface().point(rail.on_support.point(u));
+        defined(rail.on_blend.domain())
+            && defined(rail.on_support.domain())
+            && (q - c.frame.origin()).dot(c.normal).abs() <= allow
+            && q.distance(on_net) <= allow
+            && q.distance(on_support) <= allow
     }
 
     /// Row PF5338 s4e3c-2: hangs the cap-side pieces `chain` of one end's cap (from the far

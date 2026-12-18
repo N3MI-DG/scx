@@ -276,20 +276,57 @@ fn held_at<T: Ring>(
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
+    let [(s1, _), (s2, _)] = held_lengths(blend, t, c, d, uv)?;
+    Ok(SizeAt::Chords(d1 - T::lift(s1), d2 - T::lift(s2)))
+}
+
+/// What [`held_at`] takes off each chord at the feet `uv`, `L_k - |F_k - c|`, with `L_k`'s
+/// gradient in the foot's point `F_k` ([`arc_slope`]): Newton's Jacobian holds the held
+/// distances' change with the feet (row `PF5609`), so a start well along the run, or well along
+/// a bending section, comes in at Newton's rate where a Jacobian holding them fixed diverged.
+fn held_lengths(
+    blend: &Blend,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+) -> Result<[(f64, Vec3); 2], usize> {
     let [s1, s2] = blend.supports();
-    let short = |k: usize, s: &super::Support, uv: Point2| -> Result<f64, usize> {
+    let short = |k: usize, s: &super::Support, uv: Point2| -> Result<(f64, Vec3), usize> {
         let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
         let length = match s.lead().filter(|lead| lead.holds(t)) {
-            None => section_arc(s.surface(), c, d, c, uv),
+            None => section_arc(s.surface(), c, d, c, uv).zip(arc_slope(s.surface(), d, c, uv)),
             Some(lead) => led_arc(lead, s.surface(), c, d, uv),
         };
-        length.map(|l| l - (f - c).length()).ok_or(k)
+        length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
     };
     let [k1, k2] = uv;
-    Ok(SizeAt::Chords(
-        d1 - T::lift(short(0, s1, k1)?),
-        d2 - T::lift(short(1, s2, k2)?),
-    ))
+    Ok([short(0, s1, k1)?, short(1, s2, k2)?])
+}
+
+/// The gradient in the foot's point `F` (at `uv` on `s`) of [`section_arc`]'s length from
+/// `from` in the plane square to `d`: the length grows by `t . dP` as the section's end `P`
+/// moves along it (`t` its unit tangent there, forward along the chord `e = F - from`), and
+/// `P`, held in the plane and at `(P - from) . e = |e|^2`, moves by `dP = t (e . dF) / (e . t)`
+/// where `P = F` (the root, where it is exact; off it the step's first order): `e / (e . t)`.
+/// A plane's length is its chord, whose gradient is `e / |e|`. `None` where a jet is missing or
+/// the section runs square to its chord (`e . t = 0`, as [`section_arc`]).
+fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
+    let j = s.jet::<1>(uv, ABOVE);
+    let (f, su, sv) = (j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?);
+    let e = f - from;
+    let ee = e.dot(e);
+    if ee == 0.0 {
+        return Some(Vec3::new(0.0, 0.0, 0.0));
+    }
+    if matches!(s, Surface::Plane(_)) {
+        return Some(e * (1.0 / ee.sqrt()));
+    }
+    // `t` up to its length and sense: `e . t` is `|e . tangent| / |tangent|`
+    let tangent = su.cross(sv).cross(d);
+    let et = e.dot(tangent).abs();
+    let g = e * (tangent.length() / et);
+    (et != 0.0 && vec_finite(g)).then_some(g)
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its
@@ -300,7 +337,13 @@ fn held_at<T: Ring>(
 /// it, the second signed: negative for a foot on `s` read back short of the seam (away from `c`'s
 /// side of `X` along the chord `X - c`). `None` where no sample changes sign or is zero, or a solve
 /// fails.
-fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -> Option<f64> {
+fn led_arc(
+    lead: &super::RolledOff,
+    s: &Surface,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<(f64, Vec3)> {
     let g = |t: f64| {
         let j = lead.seam.jet::<1>(t, Approach::Above);
         (
@@ -345,7 +388,7 @@ fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -
     // spine's point
     let Some((mut lo, mut hi, _)) = best else {
         return if lead.past.is_some() {
-            section_arc(s, c, d, c, uv)
+            section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv))
         } else {
             None
         };
@@ -379,18 +422,76 @@ fn led_arc(lead: &super::RolledOff, s: &Surface, c: Vec3, d: Vec3, uv: Point2) -
         .surface
         .point_near(x, lead.seed, &mut budget, &stop)
         .ok()??;
+    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
     let x = x - Point3::ORIGIN;
     let before = section_arc(&lead.surface, c, d, c, x_uv)?;
     let after = section_arc(s, c, d, x, uv)?;
+    // `before` reads only the spine's point and the seam's: the foot moves `after` alone
     // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
     // support is) shortens the length, so the length runs on through the seam with no fold
     // where the seam and the faces' boundary differ within the tolerance
     let ahead = (f - x).dot(x - c) >= 0.0;
     Some(if ahead {
-        before + after
+        (before + after, slope)
     } else {
-        before - after
+        (before - after, slope)
     })
+}
+
+/// The gradient in the foot's point `F` (at `uv` on `s`) of [`led_arc`]'s signed second leg,
+/// the section of `s` from the seam's point `X` (at `x_uv` on the surface rolled off, `lead`)
+/// to the foot (row PF5622). [`arc_slope`] from `X` reads it as `e / (e . t)` with `e = F - X`,
+/// `t` the section's unit tangent at the foot: the chord's own direction, which at a foot on or
+/// within the rounding of the seam (a rolled-on piece's first station is the run's at its
+/// crossing) is no direction at all: `e = 0` gave a zero slope and a singular Jacobian, and a
+/// chord of a few ulps one at random (F20 of hell.sc under `Proofs::Sample`: the piece rolled
+/// onto the plane F2 at t 13.9305 was refused as `Undecided` with this Jacobian, built with the
+/// one held fixed). The chord is read here from the section's two end tangents instead,
+/// `m = t_X + t_F`, `t_X` the section's unit tangent at the seam (the faces meet smoothly
+/// there, so the lead's tangent is `s`'s), forward away from the spine's point: the chord of a
+/// circular arc bisects its end tangents (exact for a circle and a line, so for a plane; else
+/// off by the change of the section's curvature over the leg), and the slope `m / (m . t_F)` is
+/// the signed leg's, forward on both sides of the seam, continuous through it. Both tangents
+/// must be read along one traversal (t2 1218zzA0: `t_F` sensed by its dot with `t_X` turned
+/// back past a quarter turn, a plane rolled onto a unit cylinder at 1.58 rad stood 1.8e-3 off
+/// its held length): `s`'s own section tangent `n x d` keeps its sense along the section (its
+/// normal is continuous on `s`), so it is sensed once, at the seam's point `X` on `s`, against
+/// the lead's forward tangent there, and `t_F` is that same field at the foot. `None` where a
+/// jet is missing, `X` has no point on `s` near the foot's `uv`, the sense at the seam is
+/// undetermined (`s`'s tangent there square to the lead's) or the section turns square to its
+/// leg.
+fn led_slope(
+    lead: &Surface,
+    x_uv: Point2,
+    s: &Surface,
+    uv: Point2,
+    d: Vec3,
+    (x, out): (Point3, Vec3),
+) -> Option<Vec3> {
+    // the section's unit tangent `n x d` on `surface` at `uv` (in the plane square to `d`), in
+    // the sense of the surface's own normal
+    let tangent = |surface: &Surface, uv: Point2| {
+        let j = surface.jet::<1>(uv, ABOVE);
+        let t = j.get(1, 0)?.cross(j.get(0, 1)?).cross(d);
+        let len = t.length();
+        let t = t * (1.0 / len);
+        (len > 0.0 && vec_finite(t)).then_some(t)
+    };
+    let at_x = tangent(lead, x_uv)?;
+    let at_x = if at_x.dot(out) < 0.0 { -at_x } else { at_x };
+    // `s`'s own sense at the seam, read once against the lead's forward tangent there
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let stop = scx_num::budget::Stop::new();
+    let x_on_s = s.point_near(x, uv, &mut budget, &stop).ok()??;
+    let sense = tangent(s, x_on_s)?.dot(at_x);
+    if !(sense != 0.0 && sense.is_finite()) {
+        return None;
+    }
+    let at_f = tangent(s, uv)? * sense.signum();
+    let m = at_x + at_f;
+    let mt = m.dot(at_f);
+    let g = m * (1.0 / mt);
+    (mt > 0.0 && vec_finite(g)).then_some(g)
 }
 
 /// [`held_at`] at the spine's parameter `t` (the middle of a series' span).
@@ -508,10 +609,10 @@ fn root_near(
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
-    // ([`held_at`]), so a step lags their change and the next can be the longer on the way in:
-    // its Newton settles at its residual, as the pin's plane solve iterates (row `PF3837`),
-    // not at the first step that does not shrink (a knot 1.3e-3 short of the root on the
-    // leaning wall's run on past its end)
+    // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
+    // `PF3837`), not at the first step that does not shrink (a knot 1.3e-3 short of the root on
+    // the leaning wall's run on past its end, when the Jacobian still held the distances fixed;
+    // row PF5609 put their change in it, [`held_columns`])
     let settle = if matches!(size, Size::Chords(_)) {
         Settle::Residual
     } else {
@@ -537,14 +638,21 @@ fn root_near(
         let [Some(a), Some(b)] = feet else {
             return Ok(None);
         };
-        let held = match held_at(blend, size_at(size, t), t, c, d, uvs(x)) {
+        let at = size_at(size, t);
+        let SizeAt::Chords(d1, d2) = at else {
+            let v = system(&a, &b, at, c, d);
+            return Ok(value_finite(&v).then_some((v.f, v.columns)));
+        };
+        let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x)) {
             Ok(held) => held,
             Err(k) => {
                 no_section = Some(k);
                 return Ok(None);
             }
         };
-        let v = system(&a, &b, held, c, d);
+        let (h1, h2) = (d1 - short1, d2 - short2);
+        let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
+        held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
         Ok(value_finite(&v).then_some((v.f, v.columns)))
     });
     if let Some(support) = no_foot {
@@ -554,6 +662,28 @@ fn root_near(
         return Err(StationError::NoSection { t, support });
     }
     root.ok_or(StationError::Undecided { t, residual: None })
+}
+
+/// The held distances' change with the feet in [`chords`]' Jacobian `columns` (row `PF5609`):
+/// for each foot (its jet, its held distance `h = d - L + |e|`, `L`'s gradient `g` in the foot's
+/// point and the foot's first unknown), the distance's row `(|e|^2 - h^2) / 2` gains
+/// `-h dh = h (g - e / |e|) . dF` with `e = F - c`. Without it Newton held the distances fixed
+/// over a step and diverged from starts 0.02 or more along the run.
+fn held_columns(columns: &mut [[f64; 4]; 4], feet: [(&Foot<f64>, f64, Vec3, usize); 2], c: Vec3) {
+    for (foot, h, g, k) in feet {
+        let e = foot.p - c;
+        let ee = e.dot(e);
+        if ee == 0.0 {
+            // the foot on the spine: `L` and `|e|` both start there, no change to add
+            continue;
+        }
+        let w = (g - e * (1.0 / ee.sqrt())) * h;
+        for (j, s) in [(k, foot.su), (k + 1, foot.sv)] {
+            if let Some(entry) = columns.get_mut(j).and_then(|col| col.get_mut(k + 1)) {
+                *entry += w.dot(s);
+            }
+        }
+    }
 }
 
 /// The feet, the ball's centre and the system's value at the feet's parameters `x`.

@@ -138398,3 +138398,104 @@ t2 review 1218zz55 held three points; each is fixed here.
   Unequal offsets that the scan refuses keep the radius reading (the pin names a scale factor there, `note_open_fit`).
 - sampled: none new (TooTight keeps `Owed::BallNotEnclosed`). retries: none. slow-downs: on a whole run's TooTight
   refusal from these sites, one Blend build and up to two zone reads (refusal path only). pin-shape: none. splits: none.
+## PF5609 as built (12-18, area-chord-newton-1): the held chamfer's Newton holds its held distances' change
+
+- **Cause.** A chamfer held from the edge (`Size::Chords`, PF5145) reads each held distance at Newton's iterate
+  (`held_at`: `h = d - (L - |F - c|)`, `L` the section's length to the foot) and solves `(|F - c|^2 - h^2) / 2 = 0`,
+  but the Jacobian (`chords`) held `h` fixed: its length row was `e . S_u` where the derivative is
+  `e . S_u + h (g - e / |e|) . S_u` (`g` the gradient of `L` in the foot's point). Checked against central
+  differences on a unit round (section turned 1 rad): the row read 0.882, the difference 1.007. The ratio grows with
+  the section's turn (`1 / cos` of half of it on a circle), so Newton ran at a linear rate and, past about 2 rad,
+  diverged or stopped unsettled: from a start 0.02 along the run, residuals 1e-6 (d 2) to 1.3 (d 2.5, start 0.2),
+  the proof `Undecided` from 0.05 on, both arms (they share `root_near`).
+- **Fix** (scx-surface `blend/station.rs`): `held_lengths` returns each support's `L - |F - c|` with `L`'s gradient
+  (`arc_slope`: `e / (e . t)`, `t` the section's unit tangent at the foot, `n x d`, forward along the chord
+  `e = F - from`; exact at the root, first order off it; a plane's `e / |e|`); `led_arc` returns the gradient of its
+  second leg, signed as its length. `root_near` adds `h (g - e / |e|) . S_u|v` to the length rows
+  (`held_columns`). After: the analytic column 1.00704 against the difference's 1.00704; every start (0.02 to 0.5
+  along the run, or along the round's section) settles at the root to 2e-16 in both arms. The pin has no held
+  law (docs/12 `chamfer-held-at-feet-short-on-a-round`), so there is no pin Jacobian to port. `held_at`, the proof's
+  frozen system and `point_root_on` are unchanged (their systems hold `h` fixed by design).
+- **Tests.** scx-surface `blend::station::tests::a_held_chamfer_on_a_round_settles_from_a_start_along_the_run`
+  (unit round and wall, d 1, 2, 2.5; starts 0.02..0.5 along the run and along the section; both arms settle at the
+  root reached from the rails, to 1e-12, the feet equal bit for bit; truth `(t, sin d, cos d - 1)` at 1 rad to 1e-9).
+  Failed before the fix (d 2, start 0.02: residual 1.07e-6). scx-blend `roll_on::a_held_chamfers_foot_rolled_off_...`
+  now also starts the led (rolled-off) stations from stations 2, 8 and 16 further along the run, both arms.
+- **Found, not fixed.** `section_arc`'s eight Gauss nodes over the chord hold a section turned 1 rad to 9e-11 but
+  one turned 2 rad only to 3.0e-5 (the foot 3e-5 off the truth on the unit round, d 2): a Q row is suggested.
+- sampled: none new (`ChamferAlong` pending, unchanged). retries: none. slow-downs: one first-order jet per support
+  per Newton iterate of a held chamfer (`arc_slope`), outweighed by fewer iterates: the two toilet-rim held chamfer
+  tests (`the_toilet_rim_chamfer_is_8_from_the_rim`, `a_held_chamfers_net_on_the_toilet_round_claims_no_bound`),
+  whole process, instructions:u on one core, best of 3, dev profile: main 3.3075e10, after 3.1233e10 (-5.6%). No pin
+  figure: the pin has no held law. pin-shape: none. splits: none.
+## PF5622 slice 1 as built (12-18, area-rim-march-1): the led leg's slope read from its end tangents
+
+- **Cause (not the sampled march).** With PF5609's Jacobian, F20 of hell.sc under `Proofs::Sample` ended
+  `NoCrossing { edge 125, face 6 }` because the chained roll-on back onto F6 (row PF4306, `plan::back_on`) was not
+  built: its first piece, rolled onto the plane F2 at t 13.9305019565, has its first station at the run's crossing,
+  the foot on the seam itself, and `station_from` there was refused `Undecided { residual: None }`. Newton's
+  Jacobian was singular: `led_arc` read its second leg's slope as `arc_slope` from the seam's point `X`,
+  `e / (e . t)` with `e = F - X`, and `F = X` to the bit gave `e = 0`, a zero slope, so the length row's
+  `h (g - e / |e|)` cancelled the plane foot's `v` column (traced: columns `[-0.381, 8.9e-16]`, `[-0.921, -2.2e-16]`).
+  A chord of a few ulps would give a slope in a random direction. The held distance's own `|F - X|` has a cone at
+  the seam; its signed leg (the sign `led_arc` gives it) is smooth there, its gradient the section's forward
+  tangent. Main's frozen Jacobian never read `g`, so it built. The handoff's reading (the sampled march's knots
+  carrying last bits to t 29.34) was a downstream symptom: the 1842nd call was on the piece past this one.
+- **Fix** (scx-surface `blend/station.rs`, `led_slope`): the second leg's slope is `m / (m . t_F)` with
+  `m = t_X + t_F`, the section's unit tangents at the seam (on the lead's surface; the faces meet smoothly) and at the
+  foot, both forward: the chord of a circular arc bisects its end tangents, so it is the exact `e / (e . t)` for a
+  line (a plane: `t`, exact at every foot on the section) and a circle, else off by the change of the section's
+  curvature over the leg; well defined on and through the seam, no `e` read. One slope for both signs of the leg.
+- **Test.** `blend::station::tests::a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it`: a unit
+  round and the plane tangent to it 0.5 rad from the edge; held 1.0 the foot stands 0.5 along the plane (truth to
+  1e-9); held 0.5 it stands on the seam, and `station_from` from the seam's foot and from starts 1e-14 off it along
+  and across the seam proves the same feet (to 1e-12, equal to the sampled arm's). Not run against the old slope (the F20 trace
+  showed its singular columns at such a foot).
+- **Left (4 of the 5 tests).** f21_under_sample, e134_alone and e134s_end_cap fail at `ValleyInCap { 134, t
+  13.95889, end 0, Crosses }`: in `far_cut`, `bound_to_trim` of the cap-side piece's cut. Its trim is
+  `[rail start, valley t]` widened by `END_ROUNDING` (64 ulp of 13.96, about 2e-13), but the cut traced on the net
+  starts 6.0e-11 before the rail's start (13.833358206771592 against 13.833358206831077); on main's F20 it started
+  4.7e-10 inside. The rail's end (rail crossing the cap's plane) and the cut's end (the net's `v = 0` edge crossing
+  it) are one point solved twice, apart by up to the rail's fit (bound 5e-6 here): main passed by luck. e136 stalls
+  at t 15.01273 (main 15.01303, PF5609 alone 15.01438): where a march creeps to a stall is not stable to the body's
+  last bits either. Not fixed in this slice (see the handoff).
+- sampled: none new. retries: none. slow-downs: two first-order jets per led held foot per Newton iterate in place
+  of one (not measured; the led arc's section solve dominates). pin-shape: none (no pin held law). splits: none.
+
+## PF5622 slice 2 as built (12-18, area-rim-march-2): one value for the cap-side rail's end; the led leg's sense
+
+On slice 1 (t2 1218zzA0: slice 1 held for its sense past a quarter turn; option (b) approved with conditions).
+- **The led leg's sense** (scx-surface `blend/station.rs`, `led_slope`). Slice 1 sensed the foot's tangent `t_F` by
+  its dot with the seam's `t_X`; past a quarter turn that turns it back (t2: a plane rolled onto a unit cylinder
+  at 1.58 rad, the foot 1.8e-3 off its held length). Now `s`'s own section tangent `n x d` (its normal continuous on
+  `s`, so one sense along the section) is sensed once, at the seam's point on `s` (`point_near` from the foot's
+  `uv`), against the lead's forward tangent there; `t_F` is that field at the foot. An undetermined sense (0 or not
+  finite) is `None`. Test `a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense`: t2's case at 1.0,
+  1.56 and 1.58 rad, the cylinder's normal and its angle's sense each either way, from a seed 0.001 short; both
+  arms equal, the foot within 1e-6 of the circle (eight-node quadrature over 1.6 rad). It fails with slice 1's
+  sensing. The seam test of slice 1 (zero and 1e-14 seeds) is kept.
+- **The cap-side rail's end** (scx-blend `geom.rs` `Ctx::rail_on_cap`, `Ctx::meets_cap`; `geom/plane_side.rs`
+  `boundary_root`). The cap-side piece whose cut starts at its rail's end had that end solved twice (on the rail;
+  where the cut's trace met the net's boundary), apart by up to the rail's fit, and `bound_to_trim` refused the cut
+  6.0e-11 past its trim. Now the end is solved once, on the net: the cap's plane on the net's line `v = v0` (the
+  constant `v` of the rail's `on_blend`), isolated from the rail's end on the knot spans grown toward the root
+  (coefficients `w h(P)` strictly monotone past their rounding, ends of opposite sign past it); its enclosure is
+  halved in from both ends to the last `u` of certified sign, and its outer end (toward the cap) is the rail's end
+  and so the trim's, so the trim holds every `u` the zero may be at (E10 on the folded block: the root 0 exactly; a
+  single halved value landed at 3.2e-17 inside the rounding zone and the trace ending on 0 read as past it); set after `on_net` and before the rail is dropped onto
+  its support, so the dropped pcurve and its certified gap cover the new span. Once final, `meets_cap` checks the
+  pcurves are defined there and the end point lies within tol + fit of the cap's plane, the net's boundary point and
+  the support's point. A piece ending at the next valley (`from` its `b`) is unchanged. `along_u`, `trace_band`
+  and whole-pcurve containment run as before on the new trim; any failure is `Crosses`.
+  E134 under Sample: end 0's rail start 13.833358206831276 -> about 13.833358206771592 (-5.97e-11; the cut's traced
+  start), end 1's rail end 15.813217701206941 -> about 15.813217701131034 (-7.59e-11). Tests: `a_boundary_crossing_is_solved_on_the_net_from_either_side` (both boundary lines, rail end short
+  of and past the crossing, both ends' spans), `a_boundary_crossing_is_isolated_on_its_own_branch` (a boundary
+  crossing the plane twice: each root from its own span; a turning span refused).
+- **E136.** Diagnosed: past the last valley (15.555) the leg runs on a support's continuation past its domain, where
+  each knot's station is proved (row PF4119). Below about 15.0127 the station is `Undecided` (Newton's residual
+  0.058 at every halving), above it proved, so the sampled march halves into that frontier until its feet move less
+  than the tolerance (creeps) and stalls there. The frontier is Newton's, not the geometry's (its own row, with
+  PF5363). The test now asserts `Stalled` on edge 136 strictly between the last valley and the leg's limit (7.828).
+- sampled: none new. retries: none (the root's span growth is a bracket search, not a retry). slow-downs: one
+  `point_near` per led foot per Newton iterate (`led_slope`), one `iso` and a halving per cap-side piece; not measured.
+  pin-shape: none. splits: none.
