@@ -63,6 +63,7 @@ mod rim_point;
 mod rims;
 mod ring_pair;
 mod sampled;
+pub(crate) use sampled::PIN_SPAN_TURN;
 mod shared;
 mod solve;
 mod tacnode;

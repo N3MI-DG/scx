@@ -2019,6 +2019,7 @@ impl At<'_> {
         let ends: [FaceEnd; 2] = ends
             .try_into()
             .map_err(|_| self.geom(GeomError::Empty { edge: e }))?;
+        let ball = crate::turn::circle_of(&blend);
         Ok(Ok(Roll {
             chain: self.chain,
             edge: e,
@@ -2039,6 +2040,7 @@ impl At<'_> {
                     edge: e,
                     surface,
                     exact: Some(round),
+                    ball,
                     proof: None,
                     sampled: None,
                     rails,
@@ -2342,6 +2344,7 @@ impl At<'_> {
             corner: None,
         };
         let far_reversed = turn(&c2).dot(turn(&c)) < 0.0;
+        let ball = crate::turn::circle_of(&blend);
         Ok(Ok(Roll {
             chain: self.chain,
             edge: e,
@@ -2362,6 +2365,7 @@ impl At<'_> {
                     edge: e,
                     surface,
                     exact: Some(round),
+                    ball,
                     proof: None,
                     sampled: None,
                     rails,

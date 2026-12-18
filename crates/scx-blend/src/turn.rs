@@ -2464,9 +2464,16 @@ fn blend_of(f: &BlendFace) -> Option<&Blend> {
     Some(b.base().blend())
 }
 
-/// The radius of a net round of constant radius and a circle section; `None` otherwise.
+/// The radius of a round of constant radius and a circle section, its surface a net or exact
+/// (row `PF5402`: a round between a cylinder and a torus about one axis is a torus, and the
+/// pin's crossing X of its turn with a net round is solved by the same ball); `None`
+/// otherwise.
 pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
-    let blend = blend_of(f)?;
+    f.ball.or_else(|| circle_of(blend_of(f)?))
+}
+
+/// The radius of `blend` where it is a round of constant radius and a circle section.
+pub(crate) fn circle_of(blend: &Blend) -> Option<f64> {
     match (blend.size(), blend.section()) {
         (Size::Constant(r), Section::Circle) if r.mm() > 0.0 => Some(r.mm()),
         _ => None,
@@ -6089,6 +6096,7 @@ mod tee_tests {
             edge: EdgeId::from_raw(0),
             surface: Surface::Cylinder(c),
             exact: Some(ExactRound::Cylinder(c)),
+            ball: None,
             proof: None,
             sampled: None,
             rails: [rail(0.0), rail(FRAC_PI_2)],
@@ -6459,6 +6467,7 @@ mod generator_tests {
             edge: EdgeId::from_raw(0),
             surface,
             exact: None,
+            ball: None,
             proof: None,
             sampled: None,
             rails: [shared.clone(), shared],
