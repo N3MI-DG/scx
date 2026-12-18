@@ -1538,6 +1538,12 @@ fn place_items(
 /// across the seam taken for the period: a use moves by whole lengths to meet the use before,
 /// a pole turns by one, and the loop is moved back onto the domain. The pin's closed surfaces
 /// are periodic (PR #19561's `is_closed`), so this is the placement it makes.
+///
+/// A procedural surface (a blend's face, an offset, a sweep) is its exact net
+/// ([`scx_surface::Procedural::net`], in the surface's own `uv`), so where that net closes
+/// with no period it has the same seams: a whole-turn round between a cylinder and a slanted
+/// top, rebuilt face by face (PF5393, SolidCraft's wrap of an emboss onto such a post). A
+/// seam use may come as a fitted pcurve on that end ([`seam_iso_at`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Seams {
     /// Per direction, `u` first, the domain's ends where the net closes with no period there
@@ -1550,8 +1556,10 @@ impl Seams {
     /// direction with no period where some use is an iso line on an end of the domain.
     fn of(surface: &Surface, items: &[Item], periods: [Option<f64>; 2]) -> Self {
         let none = Self { ends: [None, None] };
-        let Surface::Nurbs(net) = surface else {
-            return none;
+        let net = match surface {
+            Surface::Nurbs(net) => &**net,
+            Surface::Procedural(p) => p.net(),
+            _ => return none,
         };
         let box_ = net.domain();
         let sides = [
@@ -1562,7 +1570,7 @@ impl Seams {
         for (d, ((slot, (axis, a, b)), period)) in
             ends.iter_mut().zip(sides).zip(periods).enumerate()
         {
-            let on = |i: &Item| matches!(&i.kind, Kind::Curve { pc, .. } if iso_at(pc, d).is_some_and(|x| x == a || x == b));
+            let on = |i: &Item| matches!(&i.kind, Kind::Curve { pc, .. } if seam_iso_at(pc, d, a, b).is_some_and(|x| x == a || x == b));
             if period.is_none() && items.iter().any(on) && net.closes(axis) {
                 *slot = Some((a, b));
             }
@@ -1575,10 +1583,9 @@ impl Seams {
         let Kind::Curve { pc, .. } = &item.kind else {
             return false;
         };
-        self.ends
-            .iter()
-            .enumerate()
-            .any(|(d, e)| e.is_some_and(|(a, b)| iso_at(pc, d).is_some_and(|x| x == a || x == b)))
+        self.ends.iter().enumerate().any(|(d, e)| {
+            e.is_some_and(|(a, b)| seam_iso_at(pc, d, a, b).is_some_and(|x| x == a || x == b))
+        })
     }
 
     /// `domain` with each seam's direction periodic, its length the period.
@@ -2861,6 +2868,28 @@ fn iso_at(pc: &Curve2, d: usize) -> Option<f64> {
         }
         _ => None,
     }
+}
+
+/// Where `pc` is constant across `d` as [`Seams`] reads a seam use on a domain running from `a`
+/// to `b` across `d`: an iso line ([`iso_at`]), or a NURBS pcurve (a fitted one) whose first
+/// control point stands at `c` across `d` and whose every control point is within one
+/// rounding of it at the domain's scale (a unit in the last place of the larger of `|a|` and
+/// `|b|`: a point the fit put on that line, its coordinate rounded once among the domain's
+/// values). The control polygon bounds the curve, so the whole use is on the line to that
+/// rounding.
+fn seam_iso_at(pc: &Curve2, d: usize, a: f64, b: f64) -> Option<f64> {
+    if let Some(c) = iso_at(pc, d) {
+        return Some(c);
+    }
+    let Curve2::Nurbs(n) = pc else {
+        return None;
+    };
+    let scale = a.abs().max(b.abs());
+    let slack = scale.next_up() - scale;
+    let points = n.points();
+    let c = *points.first()?.get(d)?;
+    let on = |p: &[f64; 2]| p.get(d).is_some_and(|x| (x - c).abs() <= slack);
+    (c.is_finite() && slack.is_finite() && points.iter().all(on)).then_some(c)
 }
 
 /// The iso line `pc` ([`iso_at`] in `d`) put at `to` across `d`, the rest of it as it was.
