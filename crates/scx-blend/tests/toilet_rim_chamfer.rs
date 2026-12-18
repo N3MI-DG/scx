@@ -458,3 +458,109 @@ fn the_toilet_rim_chamfer_past_the_break_out_names_the_wall() {
     };
     assert!((c.radius().mm() - 5.0).abs() < 1e-9, "{c:?}");
 }
+
+/// The nets of the held chamfers (`Size::Chords`) on `body`'s faces.
+pub(crate) fn held_nets(body: &Brep) -> Vec<scx_surface::blend::BlendNet> {
+    body.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                scx_surface::Definition::Blend(b) => Some(b.base().clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|n| matches!(n.blend().size(), scx_surface::blend::Size::Chords(_)))
+        .collect()
+}
+
+/// The largest distance of `net`'s two end rows from its blend's feet at the same spine
+/// parameter (each station solved), read at 25 points of each span: what a span's bound
+/// claims of its rows (`SpanProof::Certified`, "within the bound of the blend's surface at
+/// the same `(t, tau)`").
+pub(crate) fn rows_off_feet(net: &scx_surface::blend::BlendNet) -> f64 {
+    let blend = net.blend();
+    let d = net.net().domain();
+    let (v0, v1) = (d.y_interval().min(), d.y_interval().max());
+    let row = |u: f64, v: f64| {
+        let q = net
+            .net()
+            .point([u, v], [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        Point3::new(q[0], q[1], q[2])
+    };
+    let mut off = 0.0_f64;
+    for span in net.spans() {
+        let run = span.along();
+        for k in 0..=24 {
+            let t = run.min() + run.length() * f64::from(k) / 24.0;
+            let u = net.leader().u(t);
+            let [a, b] = [row(u, v0), row(u, v1)];
+            let s = blend
+                .station_in(t, &mut scx_surface::blend::StationCache::new())
+                .unwrap();
+            let [f0, f1] = s.feet();
+            let here = ((a - f0).length().max((b - f1).length()))
+                .min((a - f1).length().max((b - f0).length()));
+            off = off.max(here);
+        }
+    }
+    off
+}
+
+/// Row `PF5550`: a chamfer held along its faces' sections has no certified net. On the
+/// toilet rim at 9 the round link's chamfer (both supports cylinders) certified by the
+/// station's series held each foot's length still along the spine: 155 of its 211 spans
+/// claimed bounds their rows missed, the rows up to 6.7e-4 from the feet under a net bound
+/// of 2.1e-6. Any certified net of it ([`scx_surface::blend::Blend::to_nurbs`]) is now the
+/// sampled fit, every span unproven and its rows within the tolerance of the feet; a record
+/// claiming a span of it certified is not a net a build gives.
+#[test]
+fn a_held_chamfers_net_on_the_toilet_round_claims_no_bound() {
+    let body = rim_chamfer(9.0).unwrap();
+    let nets = held_nets(&body);
+    let round = nets
+        .iter()
+        .find(|n| {
+            n.blend()
+                .supports()
+                .iter()
+                .all(|s| matches!(s.surface(), Surface::Cylinder(_)))
+        })
+        .unwrap();
+    let (along, tol) = (round.along(), round.tolerance());
+    let net = round
+        .blend()
+        .to_nurbs(
+            along,
+            tol,
+            scx_surface::blend::NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(
+        net.spans()
+            .iter()
+            .all(|s| !matches!(s.proof(), scx_surface::blend::SpanProof::Certified { .. })),
+        "{:?}",
+        net.bound()
+    );
+    let off = rows_off_feet(&net);
+    assert!(off <= tol, "rows {off} off the feet, over {tol}");
+    let parts = scx_surface::blend::NetParts {
+        blend: net.blend().clone(),
+        tolerance: tol,
+        fit: net.fit(),
+        joints: net.joints().to_vec(),
+        claims: vec![scx_surface::blend::SpanClaim::Certified; net.spans().len()],
+        net: net.hermite().clone(),
+        revolved: None,
+        reserve: None,
+    };
+    assert_eq!(
+        scx_surface::blend::BlendNet::from_parts(parts).err(),
+        Some(scx_surface::blend::NetError::Parts(
+            scx_surface::blend::PartsCause::Proof
+        ))
+    );
+}

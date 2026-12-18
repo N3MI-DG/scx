@@ -664,3 +664,32 @@ const LEANING_OUT_MEET: [(f64, [f64; 2]); 3] = [
     (-3.0, [17.167_870_379_270, 0.999_874_439_810]),
     (-5.0, [17.145_531_972_865, 0.999_267_878_230]),
 ];
+
+/// Row `PF5550`: the leaning wall's chamfer on the top (both supports planes) is held from the
+/// edge, and past its end its foot rolls off the round onto the top across their seam
+/// (leaning outward). Its section is no straight line there, so its feet's lengths are read
+/// by quadrature, and the net certified by the station's series held them still: at a lean
+/// of -3 under Prove its 196 certified spans claimed a bound of 1.7e-7 while its rows lay up
+/// to 2.0e-6 from the feet. Every held chamfer's net on the part is now the sampled fit, no
+/// span certified, its rows within the tolerance of the feet.
+#[test]
+fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
+    for lean in [-3.0, -1.5] {
+        let body = leaning(lean);
+        let ask = front(&body, &[0, 1, 2]);
+        let out = inserted_under(&body, &ask, Proofs::Prove).unwrap();
+        let nets = crate::toilet_rim_chamfer::held_nets(&out);
+        assert_eq!(nets.len(), 2, "{lean}");
+        for net in nets {
+            assert!(
+                net.spans()
+                    .iter()
+                    .all(|s| !matches!(s.proof(), scx_surface::blend::SpanProof::Certified { .. })),
+                "{lean}: {:?}",
+                net.bound()
+            );
+            let off = crate::toilet_rim_chamfer::rows_off_feet(&net);
+            assert!(off <= net.tolerance(), "{lean}: rows {off} off the feet");
+        }
+    }
+}
