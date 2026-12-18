@@ -33,6 +33,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::hull::{BezierPatch, Hull};
+use crate::plane::Plane;
 use crate::surface::Surface;
 
 /// The most Bézier pieces made for one bound (the pin's `distance_bound::MAX_PATCHES`).
@@ -135,6 +136,28 @@ impl Surface {
                 }
             }
         }
+    }
+}
+
+impl Plane {
+    /// A certified lower bound of how deep `p` lies on one side of this plane: along its
+    /// normal (the frame's z), or against it where `against` (the pin's
+    /// `distance_bound::plane_side_distance_lower_bound`). 0 where no depth on that side is
+    /// proved; `None` where the point or the bound is not finite.
+    #[must_use]
+    pub fn depth_floor(&self, p: Point3, against: bool) -> Option<f64> {
+        let f = self.frame();
+        let o = f.origin();
+        let v = [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(a, b)| Ivl::from(a) - Ivl::from(b));
+        let n = f.z().as_vec();
+        let along = dot(&v, n);
+        let len = length(n);
+        if !(along.is_finite() && len.is_finite() && len.hi > 0.0) {
+            return None;
+        }
+        let depth = if against { -along.hi } else { along.lo };
+        let lo = (Ivl::from(depth.max(0.0)) / Ivl::from(len.hi)).lo;
+        lo.is_finite().then_some(lo.max(0.0))
     }
 }
 

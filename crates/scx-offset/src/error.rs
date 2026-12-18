@@ -767,8 +767,9 @@ pub enum OffsetError {
         /// for a closed shell's wall, the pin's `Margin::cavity_width`).
         needs: Length,
         /// The farthest from the offset faces any point the search reached inside was, by
-        /// the closest-point solves (not certified, not a bound on the room); `None` where
-        /// it reached no point.
+        /// the closest-point solves, or for one planar face moved in its depth along the
+        /// face's inward normal (not certified, not a bound on the room, never a safe move);
+        /// `None` where it reached no point.
         deepest: Option<Length>,
     },
     /// A closed inward shell of two bosses whose cylinder sides cross along a reflex edge, where
