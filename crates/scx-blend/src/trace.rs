@@ -5037,16 +5037,64 @@ fn run<R: Reach>(
             }));
         }
     }
-    let at = match (cusp, law, curved) {
-        (Some(at), _, _) => at,
-        (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
-        (None, None, Some(c)) => crate::size::AtWedge {
+    // row PF1992 (D70 = B, t2 1218zz90): a chamfer of distances on the chord profile is held
+    // at every station, each foot the asked distance from the edge along its face's section
+    // ([`Size::held_law`]), chosen here, before any offsets of a wedge are read: `held` is
+    // its setbacks in the reading's face order. perf: a link whose sections are proved
+    // straight at one wedge over the whole edge and any run-on
+    // ([`crate::chamfer_section::sections_straight`]) keeps constant offsets at its own wedge,
+    // the same feet, and their closed forms
+    let at_held = match asked.held(e, reading.faces).map_err(size_err)? {
+        Some(held) if cusp.is_none() && asked.held_law(section) => {
+            let straight = |n: EdgeId, faces: [FaceId; 2]| {
+                crate::chamfer_section::sections_straight(body, n, faces)
+            };
+            let planes = |faces: [FaceId; 2]| {
+                faces.iter().all(|f| {
+                    body.face(*f)
+                        .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+                })
+            };
+            let beside_planes = |n: EdgeId| {
+                body.edge(n).is_some_and(|x| {
+                    let faces: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+                    <[FaceId; 2]>::try_from(faces).is_ok_and(planes)
+                })
+            };
+            let runs_on = ran_on.iter().flatten().count() > 0;
+            let shortcut = straight(e, reading.faces)
+                && reading.faces.iter().all(|f| rims.onto(e, *f).is_none())
+                && (!runs_on
+                    || (planes(reading.faces)
+                        && ran_on.iter().flatten().all(|n| beside_planes(*n))));
+            (!shortcut).then_some(held)
+        }
+        _ => None,
+    };
+    let at = match (cusp, law, curved, at_held) {
+        (Some(at), _, _, _) => at,
+        // the offsets are only the trace's reach here: the chord's point at the link's own
+        // wedge (crate::size::Size::at_wedge's), its section the feet held
+        (None, None, _, Some(d)) => {
+            let [d1, d2] = d.map(Length::mm);
+            let (s, c) = (fmath::sin(theta), fmath::cos(theta));
+            crate::size::AtWedge {
+                size: DefSize::Chords(d),
+                offsets: [(d2 - d1 * c) / s, (d1 - d2 * c) / s].map(|r| r.max(0.0)),
+                setbacks: [d1, d2],
+            }
+        }
+        (None, None, None, None) if asked.held_law(section) => asked
+            .at_wedge(e, reading.faces, theta, section)
+            .map_err(size_err)?,
+        (None, Some(l), _, _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
+        (None, None, Some(c), _) => crate::size::AtWedge {
             size: DefSize::Offsets(c.offsets.map(Length::from_mm)),
             offsets: c.offsets,
             setbacks: c.setbacks,
         },
         // a chamfer's sizes are turned into offsets once, at its chain's wedge (row BL54a)
-        (None, None, None) => asked
+        (None, None, None, None) => asked
             .at_wedge(e, reading.faces, m.wedge.unwrap_or(theta), section)
             .map_err(size_err)?,
     };
@@ -5337,12 +5385,17 @@ fn run<R: Reach>(
         crate::chain::ChainBend::Bends => m.varies,
         crate::chain::ChainBend::Straight => false,
     };
+    // row PF1992: a chamfer of distances on the chord profile is held, or not, as chosen
+    // above (`held`); the pin's station-wise cases below decide only a two-distance conic
+    let held_law = asked.held_law(section);
     if cusp.is_none()
         && curved.is_none()
         && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
-        && (seed_blend.exact().is_none() || m.varies || held_chain)
-        && (m.conflicting || m.varies || held_chain)
-        && m.holds
+        && if held_law {
+            at_held.is_some()
+        } else {
+            (m.varies || held_chain || (seed_blend.exact().is_none() && m.conflicting)) && m.holds
+        }
     {
         // where a face of the chain bends in the section the setbacks are held from the edge,
         // not from where the feet's tangent planes meet (rows PF4992, PF5145, ruling D50 b; an
@@ -5356,8 +5409,9 @@ fn run<R: Reach>(
         // joint with the top's arcs, its section there along the round's axis), and a law read
         // there would differ from the link's other runs' (row PF6215: a 9.8 rim chamfer's
         // round link held by setbacks, its foot on the round thrown to the round's far edge)
-        let from_edge = m.chain_bend != crate::chain::ChainBend::Straight
-            && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e));
+        let from_edge = held_law
+            || (m.chain_bend != crate::chain::ChainBend::Straight
+                && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e)));
         size = if from_edge {
             DefSize::Chords(held)
         } else {

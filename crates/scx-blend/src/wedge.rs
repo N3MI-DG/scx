@@ -124,6 +124,15 @@ pub(crate) fn unfold(
     let Size::Chamfer(chamfer) = asked else {
         return Ok(Retried::clean(measured));
     };
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station on every link ([`Size::held_law`]): no wedge of the chain's (its run's middle,
+    // planar anchor, closed chain's narrowest station or unfolding) decides its section
+    if asked.held_law(section) {
+        for m in &mut measured {
+            m.holds = true;
+        }
+        return Ok(Retried::clean(measured));
+    }
     let mut retried = None;
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, asked);

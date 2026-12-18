@@ -1077,6 +1077,40 @@ fn straight_along(faces: [&Surface; 2], curve: &Curve) -> bool {
         })
 }
 
+/// Row `PF1992` (D70 = B, t2 1218zz90): whether a chamfer of distances on edge `e` between
+/// `faces` keeps constant offsets at its own wedge, a performance shortcut giving the same
+/// feet as holding it at every station ([`Size::held_law`]). Proved from the faces' exact
+/// classes only: both sections square to the edge are straight lines meeting at the spine at
+/// one wedge over the whole edge. Two planes on their line; or an edge on a circle whose two
+/// faces are each a plane square to its axis or a coaxial cylinder or cone (straight
+/// meridians, [`crate::meridian::coaxial`]). Not a sphere or torus (curved meridians), and
+/// not a cylinder or cone along a generator: its section square to the edge is a circle or a
+/// conic, along which the asked distance is measured.
+pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> bool {
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let (Some(a), Some(b)) = (surface(faces[0]), surface(faces[1])) else {
+        return false;
+    };
+    if matches!((a, b), (Surface::Plane(_), Surface::Plane(_))) {
+        return true;
+    }
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let scx_brep::EdgeShape::Curve {
+        curve: scx_curve::Curve::Circle(c),
+        ..
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    let tol = crate::split_support::fine(body);
+    [a, b]
+        .iter()
+        .all(|s| crate::meridian::coaxial(s, o, z, tol))
+}
+
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
 fn swap_first(v: [f64; 2], first: usize) -> [f64; 2] {
     if first == 0 { v } else { [v[1], v[0]] }
@@ -1113,7 +1147,12 @@ pub(crate) fn on_chain(
     stop: &Stop,
 ) -> Result<Vec<scx_brep::op::Warning>, TraceError> {
     let mut notes = Vec::new();
-    if !matches!(section, Profile::Chord | Profile::Conic(_)) {
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station, each distance along its face's section ([`Size::held_law`]); the straight
+    // distances read here are not its law, and decide nothing for it
+    if !matches!(section, Profile::Chord | Profile::Conic(_))
+        || sizes.iter().all(|s| s.held_law(section))
+    {
         return Ok(notes);
     }
     let mut links = Vec::with_capacity(measured.len());
