@@ -4591,3 +4591,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (before PF5377): built the chamfer through the wall's foot, taking the whole ring (169.646003, Pappus) and leaving the wall's foot hanging over the chamfer (step 12 faces, pocket and boss 15); refused the round of 3 at the step and the pocket (fits 0.99). Now every case builds Full clean at the truth to 1e-7.
 - Row: none for the pin's refusal (scx right); scx's own wrong body was PF5377.
 - Evidence: scx-blend `tests/rim_blend_by_a_wall.rs`; the closed form above.
+
+### `offset-trim-along-a-side-kept-half`
+
+**solidcore refuses an offset of an offset B-spline sheet: the second offset's trim along one side of its face, extended past the face, strays outside the domain by fitting noise and keeps half its length, leaving a 15 mm gap; scx builds it exactly.**
+
+- Input: SolidCraft #33275 (row `PF5426`): the dome, one bicubic B-spline sheet over [0, 30]^2 (4 x 4 net, control point (i, j) at (10 i, 10 j, z), z 6 for i, j in {1, 2}, else 0, weights 1), offset by 2 (tolerance 0.01), then that sheet offset by 3.
+- Truth: the dome is z = 54 u (1 - u) v (1 - v); the offset by 5 has area the integral of (1 - 2 d H + d^2 K) dA = 1105.901455669 (Simpson, 300^2 and 600^2 steps agree within 2e-11 relative), every point 5 from the dome.
+- solidcore (pin 8bab5bcad1): refuses the second offset under Certify, "a gap in its offset's loops cannot be bridged", gap 15.15 mm (the peer's report). `find_uv_curve_ivl_in_domain` (surface/surface/p1.rs) joins a neighbouring piece of the extended trim only within the domain's `scaled_zero` (2e-12 on [0, 1]^2); the fitted trim along v = 1 strays about 1.5e-10 outside, so it keeps [0.5, 1] of [0, 1]. Fixed upstream after the pin (#33293: the kernel's UV point tolerance, `EFF_ZERO_SQRT * (1 + |uv|)`).
+- scx: builds both offsets under Prove and Sample, no warning: the offsets are exact (base and distance; the nested offset folds into one distance 5), one face and four edges, area 1105.901455667 (2e-12 from the truth), 5 from the dome within 1e-14. scx re-meets the moved edges by section and has no extended-trim interval step, so the mechanism case (#33293's UV curve test) has no scx counterpart.
+- Row: none for the pin's refusal (scx right); `PF5426` adds the test.
+- Evidence: scx-offset `tests/sc_b12/surface_offset.rs` `an_offset_of_an_offset_is_its_first_base_offset_by_the_total`; pin source at 8bab5bcad1 (`scaled_zero` in `find_uv_curve_ivl_in_domain`).
