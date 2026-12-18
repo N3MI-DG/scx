@@ -137287,3 +137287,25 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   as `KernelError::TooLarge` naming the size.
 - Tests: scx-make `loft_open_space::a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out`.
 - sampled: none. retries: none. slow-downs: none (a retain over the section's curves when one is short). pin-shape: none.
+## PF5520 (clear-point-1) as built (12-18)
+
+- Port of solidcore #33410 `query::api_queries::face_point_clear_of_edges` (and its ops wrapper
+  `measure::Body::face_point_clear_of_edges`) as `scx_bodyq::face_point_clear_of_edges(body, face, near, reach,
+  budget, stop) -> Result<Option<Point3>, BodyqError>`: a pick point on a face at least a margin from every edge but
+  its seams (`reach`, capped at half the roomiest interior sample's clearance), on the exact surface and edges.
+  SolidCraft's name lookup places a found face's pick point with it (the c14 catch-up kept a mesh pick point until it
+  landed).
+- Route: the pin's, step for step. Seams are the edges the face uses twice (`is_seam_edge`); drops onto the face and
+  edge clearances are `closest_to_point` (the pin's `closest_to_members` point probe); the interior samples are
+  `FaceRecord::line_uvs` (the pin's `interior_line_samples` at 0.5); the halving search, `CLEAR_POINT_SHARE` (1/8 of
+  the margin), the way-in step past an edge and the corner step are as written. The pin leaves out a sample whose
+  clearance fails unless unported or cancelled; scx's edge clearance fails only as Unsupported, Exhausted or
+  Cancelled, which end the query on both sides, so nothing is skipped.
+- Typed refusals: a face the body does not have (NoEntity), a `near` not finite (NotFinite), a `reach` not finite and
+  positive (BadOption "reach"); the pin's ops answers `Error::Argument` for all three.
+- Tests: scx-bodyq `tests/clear_point.rs`: the pin's two ops tests ported with their closed-form answers (slab 40 x 30
+  x 0.5: clear pick, drop, past an edge, past a corner, partly in past a corner, the narrow end face's quarter margin,
+  bad input; cylinder wall: no margin from the seam, 64 picks round the middle stay, a pick by the rim on the seam),
+  plus a pick past a cylinder cap's round rim (5 - reach along the pick's radius).
+- sampled: none (the answer's clearance is read on the exact edges; the choice of clear point past a corner that is
+  not square is the pin's rule, not a bound). retries: none. slow-downs: none known. pin-shape: none.

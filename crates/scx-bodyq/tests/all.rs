@@ -8,6 +8,7 @@ mod boundary_ends;
 mod cap;
 mod classify;
 mod classify_walls;
+mod clear_point;
 mod comb_pick;
 mod common;
 mod contact;

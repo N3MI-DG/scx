@@ -118,6 +118,7 @@ mod betti;
 mod boundary_ends;
 mod cap;
 mod classify;
+mod clear_point;
 mod comb;
 mod contact;
 mod continuity;
@@ -191,6 +192,7 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{PointClass, classify_point, classify_point_sampled, ray_region_sampled};
+pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
