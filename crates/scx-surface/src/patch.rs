@@ -23,13 +23,13 @@ use core::ops::{Add, Div, Mul, Sub};
 use crate::approximate::BoxJet;
 use crate::procedural::dual::D1;
 use crate::{Generator, Procedural, Surface};
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_num::budget::{Budget, Exhausted};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{
     About, EnclosureCause, Expansion, NurbsSurface, NurbsSurfaceError, ParamAxis,
@@ -269,7 +269,7 @@ impl<'s> Patch<'s> {
         let mut hull: Option<Jet1> = None;
         for &su in &us {
             for &sv in &vs {
-                let patch = Self {
+                let patch = Patch {
                     surface,
                     home: Home::Span([su, sv]),
                 };
@@ -1041,9 +1041,8 @@ mod tests {
         inv: [[f64; 3]; 3],
     ) -> Option<scx_algo::krawczyk::ProvedRoot<3>> {
         let mut budget = Budget::unlimited();
-        let jet = |a: Ivl, b: Ivl, budget: &mut Budget| {
-            Patch::jet1_over_pieces(s, a, b, budget).unwrap()
-        };
+        let jet =
+            |a: Ivl, b: Ivl, budget: &mut Budget| Patch::jet1_over_pieces(s, a, b, budget).unwrap();
         let mut jb = Budget::unlimited();
         scx_algo::krawczyk::krawczyk_region(
             mid,
@@ -1076,13 +1075,16 @@ mod tests {
     fn a_box_over_a_one_ulp_span_reads_that_span() {
         let b = 0.5_f64;
         let a = b.next_down();
-        let s = ramp(&[0.0, a, b, 1.0], &[(0.0, 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)]);
+        let s = ramp(
+            &[0.0, a, b, 1.0],
+            &[(0.0, 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)],
+        );
         let v = Ivl::new(0.25, 0.75);
         let mut budget = Budget::unlimited();
         let j = Patch::jet1_over_pieces(&s, Ivl::new(a, b), v, &mut budget)
             .unwrap()
             .unwrap();
-        let slope = 2.0_f64.powi(54);
+        let slope = 1.0 / (b - a); // 2^54, one ulp below 0.5
         assert!(j.su.z.lo <= slope && slope <= j.su.z.hi, "{:?}", j.su.z);
         // the box reaching from below `a` past `b` reads all three spans, charged two
         let used = budget.used();
@@ -1122,7 +1124,10 @@ mod tests {
     fn no_root_is_proved_beside_a_one_ulp_jump() {
         let b = 0.5_f64;
         let a = b.next_down();
-        let s = ramp(&[0.0, a, b, 1.0], &[(0.0, 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)]);
+        let s = ramp(
+            &[0.0, a, b, 1.0],
+            &[(0.0, 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)],
+        );
         let r = 0.5 + 1e-13;
         let got = proved(
             &s,
@@ -1148,7 +1153,12 @@ mod tests {
         let (l, r) = (b - 0.0002, b + 0.0002);
         let s = ramp(
             &[b - 1.0, a, b, b + 1.0],
-            &[(-1.0, b - 1.0 - l), (a - b, a - l), (0.0, b - r), (1.0, b + 1.0 - r)],
+            &[
+                (-1.0, b - 1.0 - l),
+                (a - b, a - l),
+                (0.0, b - r),
+                (1.0, b + 1.0 - r),
+            ],
         );
         let got = proved(
             &s,

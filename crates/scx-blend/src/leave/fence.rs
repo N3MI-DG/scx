@@ -507,7 +507,10 @@ mod tests {
         assert!(flat(&s, 1e-8).is_none());
         let form = flat(&s, 1e-6).unwrap();
         let (_, normal, within) = form.plane().unwrap();
-        assert!(within <= 1e-6 && normal.z.abs() > 1.0 - 1e-9, "{within} {normal:?}");
+        assert!(
+            within <= 1e-6 && normal.z.abs() > 1.0 - 1e-9,
+            "{within} {normal:?}"
+        );
         let ivl = |x: f64| scx_num::interval::Ivl::from(x);
         for k in 0..=10 {
             // the trim: 1 mm square at the net's middle
