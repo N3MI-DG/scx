@@ -818,6 +818,51 @@ impl Blend {
 }
 
 impl Blend {
+    /// The piece of `line`'s support a rail runs on where it runs along the line rather
+    /// than across it (row PF5537): `None` where it crosses, or where that is not read.
+    ///
+    /// Decided before any crossing is pinned, from the geometry at `t`: the station from
+    /// `seed` on each piece of the support (each continued past the line), its foot on the
+    /// line within the pin's margin for a foot on a knot (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`,
+    /// [`station::on_knot`]) and the crossed unknown's rate, enclosed from each piece's
+    /// series, moving it no farther than that margin over `reach` of `t`. Both pieces must
+    /// read so: a rail crossing the line has the crossed unknown's rate of one strict sign
+    /// on both ([`Blend::rail_joint`]), and the pinned system that proves the crossing has
+    /// no root in `t` where the rail does not leave the line (it is singular there). The
+    /// rail is then read on the piece its foot's rate points into, the pin's side for a
+    /// foot on a knot (above where the rate is zero), past the line as a foot on a line is
+    /// read ([`breaks::leaves_piece_on`], row PF4559).
+    ///
+    /// On a round's NURBS net whose `C0` knot lines are its sections (an L block's twin, its
+    /// inner corner's round met by the floor's round), the floor round's rail runs along a
+    /// section for the whole of its edge: each piece of the net holds that section, and the
+    /// ball rolls on it.
+    #[must_use]
+    pub fn runs_along(
+        &self,
+        line: KnotLine,
+        t: f64,
+        seed: [Point2; 2],
+        reach: f64,
+    ) -> Option<Self> {
+        let i = line.index();
+        let margin = station::on_knot(line.knot);
+        let read = |below: bool| -> Option<(Self, Ivl)> {
+            let piece = self.piece(line, below)?;
+            let st = piece.station_from(t, seed).ok()?;
+            let knot = piece.rail_knot(&st, Approach::Above).ok()?;
+            let off = (at4(knot.x(), i) - line.knot).abs();
+            let rate = at4i(knot.velocity_enclosure(), i);
+            let moves = (Ivl::from(rate.mag()) * Ivl::from(reach.abs())).hi;
+            (off <= margin && moves <= margin).then_some((piece, rate))
+        };
+        let (below, rate) = read(true)?;
+        let (above, _) = read(false)?;
+        Some(if rate.mid() < 0.0 { below } else { above })
+    }
+}
+
+impl Blend {
     /// The sampled trace's crossing of `line` on a step from `from` to `t1`, where the
     /// line's support turns across it ([`scx_nurbs_surface::NurbsSurface::turns_across`]):
     /// the pin's crossing station at a support's kink (`SmGnSectionFSG::Build`, #25322).

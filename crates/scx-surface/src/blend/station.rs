@@ -928,6 +928,12 @@ pub(super) fn homes_on(x: [f64; 4], lines: Lines) -> [Home; 2] {
     })
 }
 
+/// How near a foot's coordinate stands to the knot `k` to stand on its line: the pin's
+/// margin, `sm_FeetOnKnots`'s `1e-9 (1 + |k|)`.
+pub(super) fn on_knot(k: f64) -> f64 {
+    1.0e-9 * (1.0 + k.abs())
+}
+
 /// Which feet of the station `x` stand on a knot line of their support, and the side each is
 /// read on (the pin's `sm_FeetOnKnots`, c5b6bb7): a coordinate within the pin's margin
 /// `1e-9 (1 + |k|)` of an interior knot `k` where the support's partials to `order` differ on
@@ -955,10 +961,10 @@ pub(super) fn feet_on_lines(
             let kv = n.knot_vector(axis);
             let dom = kv.domain();
             let all = kv.knots();
-            // the pin's margin, `sm_FeetOnKnots`'s
-            let near = all.iter().copied().find(|&k| {
-                k > dom.min() && k < dom.max() && (xq - k).abs() <= 1.0e-9 * (1.0 + k.abs())
-            });
+            let near = all
+                .iter()
+                .copied()
+                .find(|&k| k > dom.min() && k < dom.max() && (xq - k).abs() <= on_knot(k));
             let Some(k) = near else {
                 continue;
             };

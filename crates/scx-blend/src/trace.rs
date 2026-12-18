@@ -6851,6 +6851,30 @@ fn march_run<R: Reach>(
         }
         Err(cause) => return Err(TraceError::Rail { edge: e, cause }),
     };
+    // a first station on a line the rails run along, not across (row PF5537): the march
+    // goes both ways on the piece its foot moves into, the line read on past, with no joint
+    let along = match start {
+        Some((line, tc, seed, _)) => {
+            budget.charge(4)?;
+            tracer.blend.runs_along(line, tc, seed, JOINT_REACH)
+        }
+        None => None,
+    };
+    let on_piece;
+    let (tracer, k0, start) = match along {
+        Some(piece) => {
+            on_piece = Tracer {
+                blend: piece,
+                sides: tracer.sides.clone(),
+                ..*tracer
+            };
+            let k0 = on_piece
+                .rail_knot(&first, Approach::Above)
+                .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+            (&on_piece, Some(k0), None)
+        }
+        None => (tracer, k0, start),
+    };
     let joint = match start {
         Some((line, tc, seed, cause)) => {
             budget.charge(6)?;
@@ -6994,6 +7018,14 @@ fn march_run<R: Reach>(
     }
     let [c0, c1] =
         <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+    // a run along a knot line from its first station (row PF5537) is the piece's, the line
+    // read on past by its net as by its spans; one that met a joint is the whole supports'
+    let [s0, s1] = if joints.is_empty() {
+        let [a, b] = tracer.blend.supports();
+        [a, b]
+    } else {
+        [s0, s1]
+    };
     let blend = Blend::new(
         [s0.with_rail(c0), s1.with_rail(c1)],
         tracer.blend.spine().clone(),

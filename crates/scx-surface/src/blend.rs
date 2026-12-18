@@ -505,7 +505,8 @@ impl Blend {
     /// the line is met again as a knot line. A march stays on the piece while its steps keep
     /// to the piece's side: there a step that starts beside the line it has just crossed is
     /// read on the piece's polynomial, which the whole surface's piece test would refuse for a
-    /// box that reaches over the line.
+    /// box that reaches over the line. Feet within the pin's margin of the line stand on it,
+    /// not across it ([`Blend::runs_along`]).
     #[must_use]
     pub fn turned_back(&self, to: [Point2; 2]) -> Option<Self> {
         let uncut = self.uncut.as_deref()?;
@@ -517,7 +518,14 @@ impl Blend {
                 ParamAxis::U => p.x,
                 ParamAxis::V => p.y,
             };
-            if below { x > line.knot } else { x < line.knot }
+            // a foot on the line (within the pin's margin, `sm_FeetOnKnots`) is on either
+            // piece: a rail running along the line stays on its piece (row PF5537)
+            let past = station::on_knot(line.knot);
+            if below {
+                x > line.knot + past
+            } else {
+                x < line.knot - past
+            }
         });
         back.then(|| Self {
             supports: uncut.supports.clone(),
