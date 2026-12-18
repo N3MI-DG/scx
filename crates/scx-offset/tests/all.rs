@@ -140,6 +140,7 @@ mod sc_repin_c12_inset;
 mod sc_repin_c15_torus;
 mod sc_two_sweeps_shell;
 mod screw_flank;
+mod seamed_circle_bodies;
 mod shell_barrel_open_rim;
 mod shell_by_shell;
 mod shell_cavity_certs;
