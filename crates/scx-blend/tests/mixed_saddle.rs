@@ -785,3 +785,75 @@ fn a_split_corner_edge_names_each_half_by_the_chain_holding_it() {
         );
     }
 }
+
+/// Row `PF5630` (the pin's `issue_34105_three_edges_at_thin_block_corner_round_past_thickness`,
+/// past the thickness): the three edges at a top corner of a `10 x 10 x 3` block rounded
+/// `r > 3` build in two passes. The second pass's arc (the foot the upright's round leaves on
+/// the top) is a turned round as wide as the upright's cylinder, its ball's centre on the
+/// axis: an eighth of a sphere, run on past the floor and cut there with the top rounds, as
+/// the pin's sheet is trimmed at its crease. Each is Full clean, named by its own asks
+/// ([`blended`]), `[7, 14, 9]` faces, edges and vertices as the pin's, and its volume the
+/// closed form [`plate_corner`] (the pin's figures at 3.5, 4 and 5, probe at pin `ca90a33b45`);
+/// so is `3.000001`, a millionth past. All four top and four upright edges at `3.5` build to
+/// the pin test's closed form.
+#[test]
+fn thin_block_corner_rounded_past_its_thickness() {
+    for (r, pin) in [
+        (3.000_001_f64, None),
+        (3.5, Some(246.823_735_774_199)),
+        (4.0, Some(232.506_993_213_157)),
+        (5.0, Some(202.358_512_023_676)),
+    ] {
+        let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+        let e = [
+            edge_at(&b, p(5.0, 0.0, 3.0)),
+            edge_at(&b, p(0.0, 5.0, 3.0)),
+            edge_at(&b, p(0.0, 0.0, 1.5)),
+        ];
+        let name = format!("r {r}");
+        let out = blended(&b, &[ask(e[0], r), ask(e[1], r), ask(e[2], r)], &name);
+        assert_clean(&out, &name);
+        assert_eq!(counts(&out), [7, 14, 9], "{name}");
+        let want = plate_corner(10.0, 10.0, 3.0, r);
+        if let Some(pin) = pin {
+            assert!(
+                rel(want, pin) < 1e-12,
+                "{name}: closed form {want} vs pin {pin}"
+            );
+        }
+        assert!(
+            rel(vol(&out), want) < 1e-9,
+            "{name}: {} vs {want}",
+            vol(&out)
+        );
+    }
+    let r = 3.5_f64;
+    let b = boxed([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+    let all: Vec<BlendAsk> = [
+        p(5.0, 0.0, 3.0),
+        p(10.0, 5.0, 3.0),
+        p(5.0, 10.0, 3.0),
+        p(0.0, 5.0, 3.0),
+        p(0.0, 0.0, 1.5),
+        p(10.0, 0.0, 1.5),
+        p(10.0, 10.0, 1.5),
+        p(0.0, 10.0, 1.5),
+    ]
+    .into_iter()
+    .map(|q| ask(edge_at(&b, q), r))
+    .collect();
+    let out = blended(&b, &all, "all four corners at 3.5");
+    assert_clean(&out, "all four corners at 3.5");
+    // the pin test's closed form, `a = r - h` past the thickness
+    let a = r - 3.0;
+    let int_r =
+        0.5 * (r * r * (PI / 2.0 - scx_num::fmath::asin(a / r)) - a * (r * r - a * a).sqrt());
+    let int_r2 = r * r * 3.0 - (r * r * r - a * a * a) / 3.0;
+    let side = 10.0 - 2.0 * r;
+    let want = 3.0 * side * side + 4.0 * side * int_r + PI * int_r2;
+    assert!(
+        rel(vol(&out), want) < 1e-9,
+        "all four at 3.5: {} vs {want}",
+        vol(&out)
+    );
+}

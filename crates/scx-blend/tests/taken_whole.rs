@@ -238,8 +238,9 @@ fn rounds_whose_corner_takes_their_edges_fit_at_the_edge_length() {
 /// A 20 x 20 x 5 plate's corner rounded at its three edges: at 5, the thickness, the
 /// corner's ball takes the 5 upright whole and the pin since #34256 (row `PF5591`) builds it in
 /// two passes, the upright first and the top pair with the arc it left second, an eighth of a
-/// sphere; to the edges' fillet sections and the ball's octant. Past it (6) scx's second pass
-/// is refused naming 5 less the margin (the pin builds it; row `PF5630`), which builds.
+/// sphere; to the edges' fillet sections and the ball's octant. Past it (6) it builds too (row
+/// `PF5630`): the top rounds and the octant run on past the floor and are cut there, to the
+/// closed form [`past_floor`] and the pin's `1689.547200849233` (probe at pin `ca90a33b45`).
 #[test]
 fn a_short_upright_its_corner_takes_builds_in_two_passes() {
     let plate = block([20.0, 20.0, 5.0]);
@@ -252,11 +253,27 @@ fn a_short_upright_its_corner_takes_builds_in_two_passes() {
         "{} vs {want}",
         vol(&five)
     );
-    let fit = assert_named(&plate, &es, &[round(&es, 6.0)], 5.0);
-    let built = run(&plate, &[round(&es, fit)]).unwrap();
-    let want = 2000.0 - corner_rounded_off([20.0, 20.0, 5.0], fit);
-    assert!((vol(&built) - want).abs() <= 1e-9 * want, "{}", vol(&built));
+    let six = run(&plate, &[round(&es, 6.0)]).unwrap();
+    let want = past_floor(20.0, 5.0, 6.0);
+    assert!(
+        (want - 1_689.547_200_849_233).abs() <= 1e-12 * want,
+        "{want}"
+    );
+    assert!((vol(&six) - want).abs() <= 1e-9 * want, "{}", vol(&six));
     run(&plate, &[round(&es, 4.0)]).unwrap();
+}
+
+/// The volume an `l x l x h` plate keeps with the three edges at a top corner rounded `r > h`
+/// (the pin test `issue_34105_three_edges_at_thin_block_corner_round_past_thickness`'s form):
+/// the top rounds' sections and the ball's octant cut at the floor, `a = r - h` below it,
+/// integrated over the height.
+fn past_floor(l: f64, h: f64, r: f64) -> f64 {
+    use std::f64::consts::PI;
+    let a = r - h;
+    let int_r =
+        0.5 * (r * r * (PI / 2.0 - scx_num::fmath::asin(a / r)) - a * (r * r - a * a).sqrt());
+    let int_r2 = r * r * h - (r * r * r - a * a * a) / 3.0;
+    h * (l - r) * (l - r) + 2.0 * (l - r) * int_r + (PI / 4.0) * int_r2
 }
 
 #[test]
