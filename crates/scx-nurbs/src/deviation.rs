@@ -460,85 +460,84 @@ impl<'a> Net<'a> {
         least_weight(&self.coords, self.dim)
     }
 
-    /// The Bezier control points of the piece over `[s, e]`, inside the span `k`: `degree + 1`
-    /// rows of [`Net::dim`] coordinates, in one buffer.
+    /// The Bezier control points of the piece over `[s, e]`, inside the span `k`.
+    /// Point i has p-i copies of s followed by i copies of e. Take the common
+    /// s levels only once. The live prefix of the output holds each e triangle
+    /// in turn, leaving the points already written to its right untouched.
     fn piece(&self, k: usize, s: f64, e: f64) -> Result<Vec<f64>> {
         let p = self.degree;
-        let mut out = Vec::with_capacity((p + 1) * self.dim);
-        let mut buf = Vec::with_capacity((p + 1) * self.dim);
-        let mut held = [0.0_f64; MAX_DEGREE];
-        let args = held
-            .get_mut(..p)
-            .ok_or(defect("a curve's degree is at most MAX_DEGREE"))?;
-        for i in 0..=p {
-            for (j, a) in args.iter_mut().enumerate() {
-                *a = if j < p - i { s } else { e };
+        let dim = self.dim;
+        let (first, rows) = self.span_rows(k)?;
+        let mut left = rows.to_vec();
+        let mut out = rows.to_vec();
+        for r in 0..p {
+            let i = p - r;
+            for level in r + 1..=p {
+                self.mix(first, level, e, &mut out)?;
             }
-            self.blossom_into(k, args, &mut buf)?;
-            out.extend_from_slice(&buf);
+            out.copy_within(..dim, i * dim);
+            self.mix(first, r + 1, s, &mut left)?;
+            // The next point starts from the i remaining rows after r+1 copies of s.
+            let live = i * dim;
+            let (Some(dst), Some(src)) = (out.get_mut(..live), left.get(..live)) else {
+                return Err(defect("a live prefix fits the span"));
+            };
+            dst.copy_from_slice(src);
         }
         Ok(out)
     }
 
     /// The curve's (homogeneous) point at `u`, inside the span `k`.
     fn point_at(&self, k: usize, u: f64) -> Result<Vec<f64>> {
-        let held = [u; MAX_DEGREE];
-        let args = held
-            .get(..self.degree)
-            .ok_or(defect("a curve's degree is at most MAX_DEGREE"))?;
-        let mut buf = Vec::with_capacity((self.degree + 1) * self.dim);
-        self.blossom_into(k, args, &mut buf)?;
+        let (first, rows) = self.span_rows(k)?;
+        let mut buf = rows.to_vec();
+        for r in 1..=self.degree {
+            self.mix(first, r, u, &mut buf)?;
+        }
+        buf.truncate(self.dim);
         Ok(buf)
     }
 
-    /// The blossom of the span `k`'s local polynomial at `args` (`degree` of them, each in
-    /// the span), written to `buf` (one row): de Boor's recurrence with the arguments in turn.
-    fn blossom_into(&self, k: usize, args: &[f64], buf: &mut Vec<f64>) -> Result<()> {
-        let p = self.degree;
-        let dim = self.dim;
-        let first = k.checked_sub(p).ok_or(defect(
+    fn span_rows(&self, k: usize) -> Result<(usize, &[f64])> {
+        if self.degree > MAX_DEGREE {
+            return Err(defect("a curve's degree is at most MAX_DEGREE"));
+        }
+        let first = k.checked_sub(self.degree).ok_or(defect(
             "a span of a curve has its degree of points before it",
         ))?;
         let rows = self
             .coords
-            .get(first * dim..(k + 1) * dim)
+            .get(first * self.dim..(k + 1) * self.dim)
             .ok_or(defect("a span's points are inside the net"))?;
+        Ok((first, rows))
+    }
+
+    /// Level r of de Boor's recurrence overwrites row t with the mix of rows
+    /// t and t+1, which this level has not touched yet.
+    fn mix(&self, first: usize, r: usize, x: f64, buf: &mut [f64]) -> Result<()> {
+        let (p, dim) = (self.degree, self.dim);
         let knot = |i: usize| {
             self.knots
                 .get(i)
                 .copied()
                 .ok_or(defect("a span's knots are inside the knot vector"))
         };
-        // The rows in one buffer, mixed in place: level `r` overwrites row `t` with the mix of
-        // rows `t` and `t + 1`, which this level has not touched yet. The same products in the
-        // same order as a fresh row per level, without the allocations (`BO40a`: they were
-        // most of a long refit's cost).
-        buf.clear();
-        buf.extend_from_slice(rows);
-        let mut live = p + 1;
-        for (r, &x) in (1..).zip(args) {
-            live = live.saturating_sub(1);
-            for t in 0..live {
-                let j = first + r + t;
-                let (lo, hi) = (knot(j)?, knot(j + p + 1 - r)?);
-                if hi <= lo {
-                    return Err(defect("a span of non-zero length has distinct end knots"));
-                }
-                let alpha = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-                let mid = ((t + 1) * dim).min(buf.len());
-                let (lower, upper) = buf.split_at_mut(mid);
-                let (Some(head), Some(next)) = (lower.get_mut(t * dim..), upper.get(..dim)) else {
-                    return Err(defect("a window holds two points"));
-                };
-                for (a, &b) in head.iter_mut().zip(next) {
-                    *a = (1.0 - alpha) * *a + alpha * b;
-                }
+        for t in 0..p + 1 - r {
+            let j = first + r + t;
+            let (lo, hi) = (knot(j)?, knot(j + p + 1 - r)?);
+            if hi <= lo {
+                return Err(defect("a span of non-zero length has distinct end knots"));
+            }
+            let alpha = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let mid = ((t + 1) * dim).min(buf.len());
+            let (lower, upper) = buf.split_at_mut(mid);
+            let (Some(head), Some(next)) = (lower.get_mut(t * dim..), upper.get(..dim)) else {
+                return Err(defect("a window holds two points"));
+            };
+            for (a, &b) in head.iter_mut().zip(next) {
+                *a = (1.0 - alpha) * *a + alpha * b;
             }
         }
-        if live == 0 {
-            return Err(defect("the recurrence leaves a point"));
-        }
-        buf.truncate(dim);
         Ok(())
     }
 }
