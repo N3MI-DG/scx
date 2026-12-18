@@ -4598,12 +4598,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 ### `rim-blend-under-a-wall-off-the-rim-refused`
 
-**solidcore refuses a chamfer or round of a hole's rim whose band runs under the foot of a wall standing just off the rim (a step's side, a pocket's side, a boss); scx builds the blend cut off by the wall carried on down into the plate.**
+**solidcore refuses a chamfer or round of a hole's rim whose band runs under the foot of a wall standing just off the rim (a step's side, a pocket's side, a boss); scx builds the round cut off by the wall carried on down into the plate, and the chamfer as if the wall went on below the plate's top (ruling d7, D69 A).**
 
 - Input: SolidCraft's `box_tangent_circle` shape (row `PF5377`): the plate (0, 0, -10)-(40, 30, 0), a wall whose foot is the line y = 20 (a step (0, 20, 0)-(40, 30, 10), the side of a pocket (2, 2, 0)-(38, 20, 10) cut in a block (0, 0, 0)-(40, 30, 10), or a boss (10, 20, 0)-(30, 26, 10)), a hole of radius 5 about (20, 14), 5 deep; an equal chamfer of 3 or a round of 3 on the hole's top rim (1 mm off the foot).
-- Truth: the blend's section about the hole's axis outside the wall's plane y = 20 carried down (the rule of PF5313, the pin's own `blend_into_walls` for a boss's foot): chamfer `54 pi - 2 I`, `I = F(8) acos(3/4) - 6 [4 s - (r s / 2 + 18 ln(r + s)) / 3]_6^8`, `F = 4 r^2 - r^3 / 3`, `s = sqrt(r^2 - 36)`: 158.361129034; round 66.5631964 (the section integral). Step 11 faces, pocket and boss 14.
+- Truth, chamfer (the owner's ruling d7, kept by D69 A, row PF5564): built as if the wall went on below the top, what it takes cut from the plate: the whole ring by Pappus, `2 pi int_5^8 (8 - rho) rho drho = 54 pi` = 169.646003, the wall's foot standing over the chamfer (step 12 faces, pocket and boss 15). PF5377 had taken the into-wall rule for the chamfer too (`54 pi - 2 I`, 158.361129034, step 11, pocket and boss 14; picture coord `PF5564/rim-chamfer-step-d3.png`); D69 is open, and option C would bring that figure back.
+- Truth, round: the blend's section about the hole's axis outside the wall's plane y = 20 carried down (the rule of PF5313, the pin's own `blend_into_walls` for a boss's foot): PF5377's chamfer form for reference `54 pi - 2 I`, `I = F(8) acos(3/4) - 6 [4 s - (r s / 2 + 18 ln(r + s)) / 3]_6^8`, `F = 4 r^2 - r^3 / 3`, `s = sqrt(r^2 - 36)`: 158.361129034; round 66.5631964 (the section integral). Step 11 faces, pocket and boss 14.
 - solidcore: refuses the chamfer as too large (largest 1.004, the peer's report on the row); its `blend_into_walls` plans only loops of feet alone (the step's foot is open; the pocket's sides hold the face).
-- scx (before PF5377): built the chamfer through the wall's foot, taking the whole ring (169.646003, Pappus) and leaving the wall's foot hanging over the chamfer (step 12 faces, pocket and boss 15); refused the round of 3 at the step and the pocket (fits 0.99). Now every case builds Full clean at the truth to 1e-7.
+- scx: before PF5377 built the chamfer as d7 does (169.646003) and refused the round of 3 at the step and the pocket (fits 0.99); PF5377 built both by the into-wall rule; since PF5564 the chamfer is d7's again and the round the into-wall rule's, every case Full clean at its truth to 1e-7.
 - Row: none for the pin's refusal (scx right); scx's own wrong body was PF5377.
 - Evidence: scx-blend `tests/rim_blend_by_a_wall.rs`; the closed form above.
 
@@ -4741,4 +4742,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6ead6f50ca, `surface::offset_wall::analytic_wall` and `offset_relation`, run in a pin probe): `Exact { thickness: 1.4142135623730951, bound: 0.0 }`. With the outer from z = -1.5 (every foot on the nappe): `Exact { thickness: 1.414..., bound: 3.9e-15 }`, which is right.
 - scx: `offset_relation` takes the generator distance only where every point of both patches has its foot on the other cone's nappe past the alignment motion (`on_nappes`), else `Unproved`: the outer from z = -2.5 is `Unproved`; from z = -1.5 `Exact √2`, bound under 1e-12.
 - Row: `PF4587` slice 2 (t2 1218zz18). Evidence: scx-bodyq `tests/wall_read.rs` `a_cone_read_past_the_others_apex_is_not_an_offset_wall`; scx-make `tests/wall_of_revolved_cones.rs` `a_wall_running_past_the_inner_cones_apex_is_not_an_offset_wall`.
+- Seen: pin 6ead6f50ca.
+
+### `chamfer-boss-flush-with-end-refused`
+
+**solidcore refuses an equal chamfer of a block's top edge whose band runs under a box boss standing on the top with a side flush with the block's end face; it builds the same chamfer with the boss anywhere else along the edge. scx builds it.**
+
+- Input: the PF1559 block `[0, 40] x [0, 30] x [0, 20]`, a box boss `[x, x + 4] x [6, 10] x [20, 25]` joined on its top, the front top edge (through (2, 0, 20)) chamfered 8 (band y 0..8, the boss astride the contact line y = 8).
+- Truth (ruling d7, D69 A: the chamfer as if the boss's walls went on below the top, the boss standing whole over it): `24000 - 40 * 8^2 / 2 + 80` = 22800 at every x; 13 faces, 12 where the boss's side and the block's end are one face (x 0 and 36).
+- solidcore (pin 6ead6f50ca, KeepEdges): 22800 with 13 faces at x 2 to 34; at x 0 and 36 refused, status 1001 "the end of a rail's run past a face's boundary lies on the lines of two of the face's side edges".
+- scx (since PF5564): 22800 at every x, Full clean (12 faces at 0 and 36).
+- Row: none (scx right). Evidence: scx-blend `tests/boss_chamfer_position.rs`; coord picture `PF5564/boss-chamfer-8.png`.
 - Seen: pin 6ead6f50ca.
