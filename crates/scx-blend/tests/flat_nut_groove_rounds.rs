@@ -88,21 +88,20 @@ fn a_flat_nut_groove_rounds_at_2_5_in_both_modes() {
     }
 }
 
-/// r 3 under Sample (the pin: 5165.879343010). Prove still refuses here (the certified
-/// intersector over the near-whole-turn round meets the nets' crossing on the flat's middle).
+/// r 3, 3.5 and 4 in both modes (the pin: 5165.879343010, 5151.593097, 5136.839211; row
+/// PF5486). The mitre ends on the rails' crossing X, where both rounds are tangent to the
+/// flat: a tangent node by construction, which the nets' fits split (their normals 2.9e-7 to
+/// 9.2e-6 rad apart there), so their cut passes X 2e-3 to 3.5e-3 mm to the side and runs on
+/// along the rails' crossing branch (row PF5456).
+/// - Sample: the pin's two-point trace lands on X by the 3D tests.
+/// - Prove: the certified intersector's branch misses X, so the march (RD48) follows the cut
+///   to within about 0.01 mm of X and closes on it (RD53), turning 0.03 to 0.08 rad there.
+///   That close is the nets' split, not a kink of the mitre: the body matches the pin.
 #[test]
-fn a_flat_nut_groove_rounds_at_3_under_sample() {
-    check(3.0, Proofs::Sample, 5_165.879_343_01);
-}
-
-/// r 3.5 and r 4 under Sample (the pin: 5151.593097, 5136.839211). The mitre's trace ends
-/// on the rails' crossing X, where both rounds are tangent to the flat: the nets' fits read
-/// their normals 4.6e-6 and 9.2e-6 rad apart there, past the pin's tangent-point angle, and
-/// meet a little apart, so the trace passed X 2.4e-3 to the side and ran on along the
-/// rails' crossing branch (row PF5456). X is a tangent node by construction and the trace
-/// lands on it by the 3D tests.
-#[test]
-fn a_flat_nut_groove_rounds_at_3_5_and_4_under_sample() {
-    check(3.5, Proofs::Sample, 5_151.593_097);
-    check(4.0, Proofs::Sample, 5_136.839_211);
+fn a_flat_nut_groove_rounds_at_3_to_4_in_both_modes() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        check(3.0, proofs, 5_165.879_343_01);
+        check(3.5, proofs, 5_151.593_097);
+        check(4.0, proofs, 5_136.839_211);
+    }
 }

@@ -120,10 +120,6 @@ pub(crate) struct Marched {
     /// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry) where the march closed on its
     /// tangent end after a step failed (RD53), for the caller's record.
     pub(crate) owed: Option<scx_num::cert::Owed>,
-    /// How far that close's chord turned from the marched rib, in radians: `None` where the
-    /// march did not close so. Past a step's [`TURN`] it is a kink the march would not step
-    /// ([`Self::kinked`]).
-    pub(crate) close_turn: Option<f64>,
     /// The end surface's standoff `lambda0` from the tangent end the rib was solved with
     /// ([`Standoff`]), `None` for the rib of the surfaces as they are. [`Self::gap`] then
     /// holds it: the pcurve on the end surface is up to `|lambda0|` from the curve.
@@ -131,16 +127,6 @@ pub(crate) struct Marched {
     /// Where the rib turns a corner, a knot of full multiplicity: a [`Touch`]'s rib's `M`
     /// ([`between_touching`]), which the caller makes two edges. `None` elsewhere.
     pub(crate) corner: Option<f64>,
-}
-
-impl Marched {
-    /// Whether the rib closed on its tangent end by a chord turned more than a step may
-    /// ([`TURN`]): a kink in the rib (row `PF2367`: the blend-track stand-in `20980` r4's side
-    /// turn closed at 0.0245 rad, where the pin finds no cut through both ends,
-    /// `SrfSrfNoCurveThroughEnds`; the turns' closes the corpus builds turn under 0.002).
-    pub(crate) fn kinked(&self) -> bool {
-        self.close_turn.is_some_and(|a| a > TURN)
-    }
 }
 
 /// The standoff of the end surface at a tangent end whose seam the model holds as a touch
@@ -528,8 +514,8 @@ struct Rib {
     states: Vec<State>,
     middles: Vec<[Point2; 2]>,
     gap: f64,
-    /// The march closed after a step failed (RD53): the close's turn from the rib, radians.
-    retried: Option<f64>,
+    /// The march closed after a step failed (RD53).
+    retried: bool,
 }
 
 impl Rib {
@@ -812,7 +798,6 @@ pub(crate) fn between_touching(
         gap: cut.gap.max(foot.3),
         tangent_end: true,
         owed: None,
-        close_turn: None,
         standoff: None,
         corner: Some(corner),
     })
@@ -1696,7 +1681,6 @@ fn from_tangent_end_at(
             gap: gap + lambda0.map_or(0.0, f64::abs),
             tangent_end: true,
             owed: None,
-            close_turn: None,
             standoff: lambda0,
             corner: None,
         });
@@ -2347,7 +2331,7 @@ fn march(
         states: vec![cur],
         middles: Vec::new(),
         gap: 0.0,
-        retried: None,
+        retried: false,
     };
     let mut run = 0.0;
     // the closes the march passed over, newest last: where it would refuse, it closes by the
@@ -2445,7 +2429,7 @@ fn march(
             let near = tangent && to_end.length() <= hmax;
             if near && let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
                 rib.close_with(cur, run);
-                rib.retried = Some(turn_of(&cur, &last, t));
+                rib.retried = true;
                 break;
             }
             if near {
@@ -2458,7 +2442,7 @@ fn march(
                     // each piece is charged as the step it stands for
                     budget.charge(run.len() as u64)?;
                     rib.close_with(cur, run);
-                    rib.retried = Some(turn_of(&cur, &last, t));
+                    rib.retried = true;
                     break;
                 }
                 return arc_rescue(pair, rib, &passed, &last, budget);
@@ -2519,7 +2503,7 @@ fn arc_rescue(
             rib.middles.truncate(p.states.saturating_sub(1));
             rib.gap = p.gap;
             rib.close_with(p.cur, run);
-            rib.retried = Some(turn_of(&p.cur, last, p.t));
+            rib.retried = true;
             return Ok(rib);
         }
     }
@@ -2577,8 +2561,7 @@ fn polyline(rib: &Rib, tangent_end: bool) -> Option<Marched> {
         on: [on(0)?, on(1)?],
         gap: rib.gap,
         tangent_end,
-        owed: rib.retried.map(|_| scx_num::cert::Owed::ScxRetry),
-        close_turn: rib.retried,
+        owed: rib.retried.then_some(scx_num::cert::Owed::ScxRetry),
         standoff: None,
         corner: None,
     })
@@ -2950,6 +2933,94 @@ mod tests {
                 let (da, db) = off(w[0].midpoint(w[1]));
                 assert!(da <= TOL && db <= TOL, "chord off: {da:e} {db:e}");
             }
+        }
+    }
+
+    /// The close onto a tangent end (RD53, row PF5486, which dropped the close-turn bound of
+    /// row PF2367) where its chord turns under a step's [`TURN`]: the straight close, kept
+    /// beside the arc that takes a chord turning past it (PF4046; the flat-nut groove's and
+    /// 20980's closes in `flat_nut_groove_rounds.rs` and scx-difftest). On
+    /// [`a_tangent_end_is_closed_on_by_a_chord`]'s cylinders, whose cut reaches `T`:
+    /// - from `z = 0.001` the chord holds as one piece, ending exactly on `T`;
+    /// - from `z = 0.005` it sags past the tolerance as one piece, so the last close
+    ///   ([`Pieces::Bound`]) cuts it into the pieces its sag bound asks, each within the
+    ///   tolerance of both cylinders and turning less than [`TURN`] from the last, ending
+    ///   exactly on `T`.
+    #[test]
+    fn a_close_on_a_tangent_end_under_a_step_s_turn_is_the_straight_chord() {
+        let a = cylinder(2.0);
+        let frame = Frame::new(
+            Point3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let b =
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let pair = Pair {
+            s: [&a, &b],
+            dom: [None, None],
+            tol: TOL,
+        };
+        let rib = |z: f64| {
+            let x = 1.0 + (1.0 - z * z).sqrt();
+            Point3::new(x, (4.0 - x * x).sqrt(), z)
+        };
+        // the cut's unit tangent at `rib(z)`, toward `T` (decreasing z)
+        let toward = |z: f64| {
+            let h = 1e-6;
+            let d = rib(z - h) - rib(z + h);
+            d * (1.0 / d.length())
+        };
+        let off = |q: Point3| {
+            let ra = (q.x * q.x + q.y * q.y).sqrt();
+            let rb = ((q.x - 1.0) * (q.x - 1.0) + q.z * q.z).sqrt();
+            (ra - 2.0).abs().max((rb - 1.0).abs())
+        };
+        let state = |p: Point3| pair.state(feet(&a, &b, p).1).unwrap();
+        let t_end = Point3::new(2.0, 0.0, 0.0);
+        let last = state(t_end);
+
+        let turns_under = |pts: &[Point3]| {
+            pts.windows(3).all(|w| {
+                let (u, v) = (w[1] - w[0], w[2] - w[1]);
+                u.dot(v) / (u.length() * v.length()) > fmath::cos(TURN)
+            })
+        };
+
+        let cur = state(rib(0.001));
+        let corner = turn_of(&cur, &last, toward(0.001));
+        assert!(corner > 0.0 && corner < TURN, "corner {corner}");
+        let run = close(&pair, &cur, &last, toward(0.001), Pieces::One).expect("the chord holds");
+        assert_eq!(run.len(), 1, "one straight piece");
+        let (st, gap) = run[0];
+        assert!(
+            st.p.distance(t_end) <= 1e-12 && gap <= TOL,
+            "{:?} {gap:e}",
+            st.p
+        );
+
+        let (cur, t) = (state(rib(0.005)), toward(0.005));
+        let corner = turn_of(&cur, &last, t);
+        assert!(corner > 0.0 && corner < TURN, "corner {corner}");
+        assert!(
+            close(&pair, &cur, &last, t, Pieces::One).is_none(),
+            "one piece sags"
+        );
+        let run =
+            close(&pair, &cur, &last, t, Pieces::Bound { left: 10_000 }).expect("the pieces hold");
+        assert!(run.len() > 1, "cut into pieces");
+        let pts: Vec<Point3> = core::iter::once(cur.p)
+            .chain(run.iter().map(|(s, _)| s.p))
+            .collect();
+        assert!(pts[pts.len() - 1].distance(t_end) <= 1e-12);
+        assert!(turns_under(&pts), "a piece turns past a step");
+        for (p, (_, gap)) in pts[1..].iter().zip(&run) {
+            assert!(
+                off(*p) <= TOL && *gap <= TOL,
+                "off {:e} gap {gap:e}",
+                off(*p)
+            );
         }
     }
 
