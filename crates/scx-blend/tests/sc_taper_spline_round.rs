@@ -66,15 +66,19 @@ fn a_round_along_a_tapered_spline_wall_crosses_the_smooth_seams_to_the_next_wall
             size: Size::Radius(Length::from_mm(2.0)),
             section: Section::Circle,
         };
-        let (out, class) = with_proofs(proofs, |cx| {
+        let (out, report) = with_proofs(proofs, |cx| {
             let out = blend_with(&b, &[ask], &BlendOptions::default(), cx)
                 .unwrap_or_else(|err| panic!("{proofs:?}: {err:?}"))
                 .done
                 .body;
-            let class = scx_check::check(&out, cx, Scope::Full).unwrap().class;
-            (out, class)
+            let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+            (out, report)
         });
-        assert_eq!(class, Class::Solid, "{proofs:?}");
+        assert_eq!(report.class, Class::Solid, "{proofs:?}");
+        assert!(report.is_clean(), "{proofs:?}: {report:?}");
+        if proofs == Proofs::Prove {
+            assert!(report.is_proved(), "{report:?}");
+        }
         // the walls, caps and corner cones, the round and its two ends at the seams
         assert_eq!(out.faces().count(), 16, "{proofs:?}");
         let v = mass(&out);
