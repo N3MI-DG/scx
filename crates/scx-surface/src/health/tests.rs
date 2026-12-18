@@ -560,3 +560,31 @@ fn sides_parting_slowly_from_a_shared_corner_do_not_overlap_but_coinciding_ones_
         Some(Flaw::SidesOverlap { axis: ParamAxis::U })
     );
 }
+
+/// The pin's #32401 (`small_square_planes_are_checked_for_point_size_in_model_units`): point
+/// size is measured in model units, `NET_TOL` = 1e-6 mm. A flat square 0.00005 mm across (the
+/// small cap a taper leaves) is no point; one 0.0000005 mm across, all of whose net lies within
+/// the tolerance, is.
+#[test]
+fn small_square_patches_are_checked_for_point_size_in_model_units() {
+    let square = |side: f64| {
+        surface(clamped(1, &[]), clamped(1, &[]), move |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64 * side, j as f64 * side);
+            [x, y, 0.0]
+        })
+    };
+    let wide = square(0.000_05);
+    let corner = |uv| wide.point(uv, [Approach::Above; 2]).unwrap();
+    assert!(
+        (corner([1.0, 1.0])[0] - 0.000_05).abs() < 1e-18,
+        "the square spans its side"
+    );
+    let flaws = nurbs_health(&wide).flaws;
+    assert!(
+        !flaws.contains(&Flaw::Point),
+        "a square 0.00005 mm across: {flaws:?}"
+    );
+    assert!(flaws.is_empty(), "a flat square is healthy: {flaws:?}");
+    assert_eq!(nurbs_health(&square(0.000_000_5)).flaws, vec![Flaw::Point]);
+}
