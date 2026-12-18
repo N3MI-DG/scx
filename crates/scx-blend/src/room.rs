@@ -199,48 +199,112 @@ impl BreaksThrough {
 ///
 /// The round's own air is the non-solid region on the far side of the picked edge's faces
 /// (the outside for an outer edge, the cavity for an edge inside one): the air `W` is added
-/// to. The faces opened are read off the Boolean: a face of `body` that `changes` changed
+/// to. The faces opened are read off the Boolean: a face of `at` that `changes` changed
 /// (replaced, split or removed) and that bounds a non-solid region other than the round's
 /// own. Faces of the round's own air change as rounding needs (the support and end faces, a
 /// lip's wall inside its own cavity) and open nothing. `None` where no other region is
-/// reached. `body` is the body the Boolean was applied to, so its regions are those left by
-/// every earlier step. (A region that reaches an open pocket or a face at the edge's ends is
-/// the overflow rows' own matter and is not judged here.)
+/// reached.
+///
+/// `at` is the body the Boolean was applied to (`changes` is its edit to `out`), and both the
+/// walls and the round's own air are read on it: after earlier steps (the crease's earlier
+/// rounds, its flattened faces) its faces are not `body`'s, and a wall made by an earlier step
+/// is a wall all the same (review 1218zz33). `edge` is the picked edge of `body`, the body the
+/// round was asked on, and the refusal names it; `so_far` is the edit from `body` to `at`
+/// (`None`: `at` is `body`). The round's own air is read off what the picked edge and its two
+/// faces went to in `at`. Where none of them is left (the lineage does not resolve), it is read
+/// off what the faces around the picked edge's air in `body` went to (that air is the
+/// outside, or a cavity no earlier step joined to other air, since such a step is refused
+/// here); where nothing at all is left, the outside.
 ///
 /// The refusal names the round of `edge` (ask `ask`) and a point of the opening (the vertex of
 /// an opened face's piece in `out` nearest the edge). For a circular round of constant radius
 /// `radius` along a line edge between two planes, the size at which the plain round's section
 /// reaches the faces opened ([`section_fit`]) is named where its feet at that size still lie
 /// on their faces (below it the round is the plain one, which keeps clear of them), less the
-/// pin's fit margin; otherwise no size is claimed. The Boolean proves the opening but measures
-/// no depth into the faces: none is claimed (zero).
+/// pin's fit margin; otherwise (or where the picked edge went to other than one edge of `at`)
+/// no size is claimed. The Boolean proves the opening but measures no depth into the faces:
+/// none is claimed (zero).
 pub(crate) fn opened(
     body: &Brep,
+    (at, so_far): (&Brep, Option<&Changes>),
     (edge, ask): (EdgeId, usize),
     radius: Option<f64>,
     out: &Brep,
     changes: &Changes,
 ) -> Option<InsertError> {
-    let e = body.edge(edge)?;
+    // the asks are checked against `body` before any step: its picked edge is there
+    let picked = body.edge(edge)?;
+    // what an entity of `body` went to in `at`
+    let faces_now = |f: FaceId| -> Vec<FaceId> {
+        so_far
+            .map_or_else(|| vec![f], |c| c.faces.kept(f))
+            .into_iter()
+            .filter(|g| at.face(*g).is_some())
+            .collect()
+    };
+    let edges_now: Vec<EdgeId> = so_far
+        .map_or_else(|| vec![edge], |c| c.edges.kept(edge))
+        .into_iter()
+        .filter(|e| at.edge(*e).is_some())
+        .collect();
+    // the non-solid regions of `at` on either side of `faces`
+    let airs = |faces: &mut dyn Iterator<Item = FaceId>| -> BTreeSet<RegionId> {
+        faces
+            .filter_map(|id| at.face(id))
+            .flat_map(|f| {
+                FaceSide::BOTH
+                    .into_iter()
+                    .map(move |side| f.shell(side).region())
+            })
+            .filter(|r| !r.is_solid())
+            .map(Region::id)
+            .collect()
+    };
+    let supports: Vec<FaceId> = picked.uses().map(|u| u.face().id()).collect();
+    let mut witnesses: BTreeSet<FaceId> = supports.iter().flat_map(|f| faces_now(*f)).collect();
+    witnesses.extend(
+        edges_now
+            .iter()
+            .filter_map(|e| at.edge(*e))
+            .flat_map(|e| e.uses().map(|u| u.face().id()).collect::<Vec<_>>()),
+    );
     // the round's own air: the non-solid side of the picked edge's faces (the outside when
     // the edge has none, as for an edge on a sheet)
-    let mut air: BTreeSet<RegionId> = e
-        .uses()
-        .flat_map(|u| {
-            let f = u.face();
-            FaceSide::BOTH
-                .into_iter()
-                .map(move |side| f.shell(side).region())
-        })
-        .filter(|r| !r.is_solid())
-        .map(Region::id)
-        .collect();
+    let mut air = if witnesses.is_empty() {
+        // unresolved lineage: the air around the picked edge in `body`, through its faces
+        let first: BTreeSet<RegionId> = supports
+            .iter()
+            .filter_map(|f| body.face(*f))
+            .flat_map(|f| FaceSide::BOTH.map(|side| f.shell(side).region()))
+            .filter(|r| !r.is_solid())
+            .map(Region::id)
+            .collect();
+        let mut air: BTreeSet<RegionId> = first
+            .iter()
+            .copied()
+            .filter(|r| *r == RegionId::OUTSIDE)
+            .collect();
+        let around: Vec<FaceId> = body
+            .faces()
+            .filter(|f| {
+                FaceSide::BOTH.into_iter().any(|side| {
+                    let r = f.shell(side).region().id();
+                    r != RegionId::OUTSIDE && first.contains(&r)
+                })
+            })
+            .map(Face::id)
+            .collect();
+        air.extend(airs(&mut around.iter().flat_map(|f| faces_now(*f))));
+        air
+    } else {
+        airs(&mut witnesses.iter().copied())
+    };
     if air.is_empty() {
         air.insert(RegionId::OUTSIDE);
     }
     // a wall of other air: one side bounds a non-solid region other than the round's own
     let walls_a_hollow = |id: FaceId| {
-        body.face(id).is_some_and(|f| {
+        at.face(id).is_some_and(|f| {
             FaceSide::BOTH.into_iter().any(|side| {
                 let r = f.shell(side).region();
                 !r.is_solid() && !air.contains(&r.id())
@@ -261,12 +325,12 @@ pub(crate) fn opened(
     if opened.is_empty() {
         return None;
     }
-    let (line, interval) = match e.shape() {
-        EdgeShape::Curve { curve, interval } => (curve, *interval),
-        EdgeShape::Collapsed => return None,
+    // a point of the opening: the vertex of an opened face's piece nearest the picked edge
+    // (its line; a collapsed edge, its point)
+    let (line, mid) = match picked.shape() {
+        EdgeShape::Curve { curve, interval } => (Some(curve), curve.point(interval.mid())),
+        EdgeShape::Collapsed => (None, picked.start().point()),
     };
-    let mid = line.point(interval.mid());
-    // a point of the opening: the vertex of an opened face's piece nearest the edge
     let pieces = out.faces().filter(|g| {
         opened.contains(&g.id())
             || changes.faces.origins(g.id()).is_some_and(|from| {
@@ -275,7 +339,7 @@ pub(crate) fn opened(
             })
     });
     let near_edge = |p: Point3| match line {
-        Curve::Line(l) => {
+        Some(Curve::Line(l)) => {
             let d = l.direction();
             let w = p - mid;
             let n = d.length();
@@ -287,20 +351,28 @@ pub(crate) fn opened(
         }
         _ => (p - mid).length(),
     };
-    let at = pieces
+    let point = pieces
         .flat_map(|g| g.uses().map(|u| u.start().point()).collect::<Vec<_>>())
         .min_by(|a, b| near_edge(*a).total_cmp(&near_edge(*b)))
         .unwrap_or(mid);
-    let fit = radius.and_then(|r| straight(body, edge, r)).and_then(|s| {
-        let x = section_fit(body, &s, &opened)?;
-        feet_on(body, edge, &s, x).then_some(x)
-    });
+    // read on `at`, where the opened faces are, along what the picked edge went to there
+    let now = match edges_now.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    };
+    let fit = radius
+        .zip(now)
+        .and_then(|(r, e)| Some((straight(at, e, r)?, e)))
+        .and_then(|(s, e)| {
+            let x = section_fit(at, &s, &opened)?;
+            feet_on(at, e, &s, x).then_some(x)
+        });
     // the pin's `fit_margin`: a thousand of the rounded edge's tolerances
-    let margin = crate::chain::accuracy(body, e).max(body.resolution().zone().mm())
+    let margin = crate::chain::accuracy(body, picked).max(body.resolution().zone().mm())
         * crate::plan::FIT_MARGIN;
     Some(InsertError::BreaksThrough(Box::new(BreaksThrough {
         by: Breaker::Round { edge, ask },
-        at,
+        at: point,
         depth: Length::ZERO,
         opens: fit.map(Length::from_mm),
         fit: fit.map(|o| Length::from_mm((o - margin).max(0.0))),
@@ -1000,6 +1072,172 @@ mod tests {
                 })
             })
             .unwrap_or_else(|| panic!("face at {at} along {axis}"))
+    }
+
+    /// A block of `size` with its least corner at `lo`.
+    fn cuboid(lo: [f64; 3], size: [f64; 3]) -> Brep {
+        let frame = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+        made::block(&frame, size.map(Length::from_mm), &Document::default())
+            .unwrap()
+            .body
+    }
+
+    /// `a` with `b` taken away, and the edit.
+    fn boolean(a: &Brep, b: &Brep, op: scx_boolean::BooleanOp) -> (Brep, Changes) {
+        let doc = Document::default();
+        let done =
+            scx_boolean::boolean(a, b, op, &mut scx_brep::op::PlainCx::new().cx(&doc)).unwrap();
+        (done.body, done.changes)
+    }
+
+    fn minus(a: &Brep, b: &Brep) -> (Brep, Changes) {
+        boolean(a, b, scx_boolean::BooleanOp::Subtract)
+    }
+
+    /// The edge of `body` whose middle is nearest `p`.
+    fn edge_near(body: &Brep, p: [f64; 3]) -> EdgeId {
+        let p = Point3::new(p[0], p[1], p[2]);
+        body.edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    Some(((curve.point(interval.mid()) - p).length(), e.id()))
+                }
+                EdgeShape::Collapsed => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
+    }
+
+    /// The faces an edit changed: replaced, split or removed.
+    fn changed(c: &Changes) -> Vec<FaceId> {
+        let f = &c.faces;
+        f.replaced
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(f.split.iter().map(|s| s.from))
+            .chain(f.removed.iter().copied())
+            .collect()
+    }
+
+    /// The point named by a round's break-through refusal, and its claimed size.
+    fn refusal(e: Option<InsertError>, edge: EdgeId) -> (Point3, Option<f64>) {
+        let Some(InsertError::BreaksThrough(t)) = e else {
+            panic!("{e:?}")
+        };
+        assert!(matches!(t.by(), Breaker::Round { edge: g, ask: 0 } if g == edge));
+        (t.at(), t.opens().map(Length::mm))
+    }
+
+    /// Row PF5554, review 1218zz33: a step after an earlier one. The block `40 x 30 x 15`;
+    /// the earlier step cuts a closed hollow `5 <= x <= 35`, `1 <= y <= 2.5`, `10 <= z <=
+    /// 14.5` behind the front `y = 0` under the top `z = 15` (all its walls new faces); this
+    /// step takes the box `10 <= x <= 30`, `y <= 2`, `z >= 14` off the top front edge, through
+    /// the hollow's roof. The faces it changed are faces of its input `at`, the hollow's walls
+    /// not faces of `body`: read on `at` the hollow is opened, only its new walls witnessing
+    /// it (read on `body` it was missed). The plain round of R4 reaches the hollow's corner at
+    /// R2.5 (the room check's closed form, `r^2 - 3 r + 1.25 = 0`), read on `at`.
+    #[test]
+    fn an_opening_only_an_earlier_steps_walls_witness_is_refused() {
+        let body = cuboid([0.0; 3], [40.0, 30.0, 15.0]);
+        let edge = edge_near(&body, [20.0, 0.0, 15.0]);
+        let (at, so_far) = minus(&body, &cuboid([5.0, 1.0, 10.0], [30.0, 1.5, 4.5]));
+        let reach = cuboid([10.0, -1.0, 14.0], [20.0, 3.0, 2.0]);
+        let (out, step) = minus(&at, &reach);
+        let sources = changed(&step);
+        assert!(sources.iter().all(|f| at.face(*f).is_some()), "{sources:?}");
+        let new: Vec<&FaceId> = sources
+            .iter()
+            .filter(|f| so_far.faces.origins(**f).is_some())
+            .collect();
+        // the hollow's walls (its shell joins the outside's): none of them a face of `body`
+        assert!(!new.is_empty(), "{sources:?}");
+        assert!(new.iter().all(|f| body.face(**f).is_none()), "{sources:?}");
+        let (p, opens) = refusal(
+            opened(
+                &body,
+                (&at, Some(&so_far)),
+                (edge, 0),
+                Some(4.0),
+                &out,
+                &step,
+            ),
+            edge,
+        );
+        assert!(p.y <= 2.0 + 1e-9 && p.z >= 14.0 - 1e-9, "{p:?}");
+        let opens = opens.unwrap();
+        assert!((opens - 2.5).abs() < 1e-12, "{opens}");
+        // read on `body`, as before the review: the opening was missed
+        assert!(opened(&body, (&body, None), (edge, 0), Some(4.0), &out, &step).is_none());
+        // with no hollow the same box opens nothing
+        let (out, step) = minus(&body, &reach);
+        assert!(opened(&body, (&body, None), (edge, 0), Some(4.0), &out, &step).is_none());
+    }
+
+    /// The same inside a sealed cavity (review 1218zz33's lip): a lip `0 <= x <= 40` under
+    /// `z = 15` in front of `y = 0`, in a cavity sealed in a stock block. The earlier step runs
+    /// a hollow behind the lip's roof out through the stock's side (to the outside); this step
+    /// takes the box off the lip's edge through the hollow's roof. The round's own air is the
+    /// cavity, resolved on `at`; the hollow is the outside, walled by the earlier step's faces
+    /// alone: refused. Without the earlier step the box changes only the cavity's own faces.
+    #[test]
+    fn an_opening_from_a_sealed_cavity_only_new_walls_witness_is_refused() {
+        let stock = cuboid([-10.0, -20.0, -10.0], [60.0, 60.0, 50.0]);
+        let blank = cuboid([0.0, -10.0, 0.0], [40.0, 35.0, 30.0]);
+        let ledge = cuboid([-1.0, 0.0, -1.0], [42.0, 30.0, 16.0]);
+        let (cavity, _) = minus(&blank, &ledge);
+        let (body, _) = minus(&stock, &cavity);
+        let edge = edge_near(&body, [20.0, 0.0, 15.0]);
+        let (at, so_far) = minus(&body, &cuboid([5.0, 1.0, 10.0], [60.0, 1.5, 4.5]));
+        let reach = cuboid([10.0, -1.0, 14.0], [20.0, 3.0, 2.0]);
+        let (out, step) = minus(&at, &reach);
+        assert!(changed(&step).iter().all(|f| at.face(*f).is_some()));
+        refusal(
+            opened(&body, (&at, Some(&so_far)), (edge, 0), None, &out, &step),
+            edge,
+        );
+        let (out, step) = minus(&body, &reach);
+        assert!(opened(&body, (&body, None), (edge, 0), None, &out, &step).is_none());
+    }
+
+    /// Unresolved lineage: the earlier step takes the picked edge and both its faces away
+    /// whole (`y <= 0.5` and `z >= 14.8` off the block with the hollow of
+    /// [`an_opening_only_an_earlier_steps_walls_witness_is_refused`]), so nothing in `at`
+    /// descends from them. The round's own air is then read off the picked edge's air in
+    /// `body`, the outside: the box through the hollow's roof opens the hollow, refused; on
+    /// the block with no hollow it opens nothing.
+    #[test]
+    fn an_opening_past_a_picked_edge_an_earlier_step_took_away_is_refused() {
+        let off = boolean(
+            &cuboid([-1.0, -1.0, -1.0], [42.0, 1.5, 17.0]),
+            &cuboid([-1.0, -1.0, 14.8], [42.0, 32.0, 2.0]),
+            scx_boolean::BooleanOp::Union,
+        )
+        .0;
+        let reach = cuboid([10.0, -1.0, 14.0], [20.0, 3.0, 2.0]);
+        for hollow in [true, false] {
+            let mut body = cuboid([0.0; 3], [40.0, 30.0, 15.0]);
+            if hollow {
+                body = minus(&body, &cuboid([5.0, 1.0, 10.0], [30.0, 1.5, 4.5])).0;
+            }
+            let edge = edge_near(&body, [20.0, 0.0, 15.0]);
+            let (at, so_far) = minus(&body, &off);
+            assert!(so_far.edges.kept(edge).is_empty());
+            let supports: Vec<FaceId> = body
+                .edge(edge)
+                .unwrap()
+                .uses()
+                .map(|u| u.face().id())
+                .collect();
+            assert!(supports.iter().all(|f| so_far.faces.kept(*f).is_empty()));
+            let (out, step) = minus(&at, &reach);
+            let got = opened(&body, (&at, Some(&so_far)), (edge, 0), None, &out, &step);
+            if hollow {
+                refusal(got, edge);
+            } else {
+                assert!(got.is_none(), "{got:?}");
+            }
+        }
     }
 
     /// PF2329 (research 98): a face's box is grown by its rim's records, so the box taken

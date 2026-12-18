@@ -204,3 +204,38 @@ fn a_round_inside_a_sealed_cavity_that_would_open_other_air_is_refused() {
         assert!((vol(&b) - vol(&out) - plain(2.0)).abs() < 1e-6, "{case}");
     }
 }
+
+/// Two rounds of one ask, built by successive Booleans (review 1218zz33): R4 on the strip's
+/// side top edge and the top front edge, rolled past, in either order. The second Boolean
+/// changes faces the first made (the first round's own); its opening check reads them on its
+/// own input. With no hollow both orders build, Full clean, the same; with the hollow both
+/// are refused.
+#[test]
+fn two_rounds_of_one_ask_read_each_step_on_its_own_input() {
+    let opts = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let both = |b: &Brep, picks: [[f64; 3]; 2]| {
+        let ask = BlendAsk {
+            edges: picks.iter().map(|p| edge_at(b, *p)).collect(),
+            size: Size::Radius(mm(4.0)),
+            section: Section::Circle,
+        };
+        with_cx(|cx| blend_with(b, &[ask], &opts, cx)).map(|d| d.done.body)
+    };
+    let side = [0.0, 1.0, 15.0];
+    let b = plate(false, true);
+    let mut taken = Vec::new();
+    for picks in [[side, TOP], [TOP, side]] {
+        let out = both(&b, picks).unwrap_or_else(|e| panic!("{picks:?}: {e}"));
+        sound(&format!("{picks:?}"), &out);
+        taken.push(vol(&b) - vol(&out));
+    }
+    assert!((taken[0] - taken[1]).abs() < 1e-6, "{taken:?}");
+    let b = plate(true, true);
+    for picks in [[side, TOP], [TOP, side]] {
+        let e = both(&b, picks).expect_err("built");
+        assert!(matches!(e, InsertError::BreaksThrough(_)), "{picks:?}: {e}");
+    }
+}

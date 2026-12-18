@@ -1851,11 +1851,14 @@ fn take(
             return Err(refuse(RollWhy::Blocked { face }));
         }
         // a convex region that opened other air (a closed hollow, or past a sealed cavity's
-        // walls): refused as the room check refuses a round built on its faces (row PF5554, [`crate::room::opened`])
+        // walls): refused as the room check refuses a round built on its faces (row PF5554, [`crate::room::opened`]);
+        // read on this step's input `at`, whose faces `done.changes` names (earlier steps'
+        // faces among them), the picked edge resolved there through the steps so far
         if !fill
             && r.turned.is_none()
             && let Some(refused) = crate::room::opened(
                 body,
+                (&at, changes.as_ref()),
                 (r.edge, r.ask),
                 constant_circle(r),
                 &done.body,
