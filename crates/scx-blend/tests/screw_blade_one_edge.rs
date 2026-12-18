@@ -168,8 +168,11 @@ fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
     })
 }
 
+/// The check run after each feature ([`Scope::Feature`], as SolidCraft runs it): the full
+/// scope cannot decide the face pairs on the helicoid (a procedural screw sweep: its crossings
+/// are refused, `SsiRefused`), and takes minutes reading them.
 fn clean(b: &Brep) {
-    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Feature)).unwrap();
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(found.class, Class::Solid);
 }
@@ -209,7 +212,7 @@ fn helix_edges(b: &Brep, deg0: f64) -> Vec<EdgeId> {
 /// the round takes from a z slice: the slice of the pipe of radius r about the centres' helix
 /// (radius 6 + r, the ball touching the helicoid at the nearest point to its centre), between
 /// the bore at A' and the ellipse, 2.128625 mm^2 here, read by a 16000-sided polygon and
-/// Richardson's step (the same reading gives r 1 at 256.1687436, the user case's 256.168741
+/// Richardson's step, checked clean as after a feature (the same reading gives r 1 at 256.1687436, the user case's 256.168741
 /// within its own 3e-6). The pin refuses from r 0.5 on this blade (SMLib).
 #[test]
 fn one_inner_edge_rounds_past_where_both_meet() {

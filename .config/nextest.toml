@@ -17,7 +17,7 @@ final-status-level = "slow"
 # A test that is renamed drops out of its band silently: re-read the CI log's slowest tests now and then.
 # over 300 s on the CI runner.
 [[profile.default.overrides]]
-filter = '(package(scx-boolean) & test(=interference::a_screw_cut_across_its_crevice_is_built_clear_of_its_ends_whatever_its_seam))'
+filter = '(package(scx-boolean) & test(=interference::a_screw_cut_across_its_crevice_is_built_clear_of_its_ends_whatever_its_seam)) | (package(scx-blend) & test(=screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet))'
 priority = 100
 
 # 150 to 300 s on the CI runner.
