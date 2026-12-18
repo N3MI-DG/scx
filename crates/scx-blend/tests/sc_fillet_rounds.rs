@@ -406,3 +406,54 @@ fn a_round_over_a_torus_face_meets_at_its_tangent_node_four_flats() {
     );
     nut_round_matches(&b, &edges, 1.0, Some(4949.832480945818));
 }
+
+/// PF5404 (the hex nut's square): an 18 x 18 x 20 box on z = 0 less the torus of `nut`, its
+/// four flat-torus edges rounded 1. At each box corner the two rounds over the torus meet
+/// beside the sharp vertical edge, mitred, as the four-flat nut's rounds cross. Pin (8bab5bcad1)
+/// 12 faces, V 5448.484708; certified builds the pin's body. The sampled body is Full clean
+/// and within its own recorded accuracy of the certified one: each face bounded by an edge
+/// of recorded accuracy lies at most the worst such accuracy `e` from its certified place,
+/// so the volumes differ by at most `e` times those faces' area.
+#[test]
+fn rounds_over_a_torus_meeting_at_a_box_corner_build() {
+    use scx_brep::op::Proofs;
+    let torus = crate::sc::with_cx(|cx| {
+        scx_make::torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            crate::sc::mm(10.0),
+            crate::sc::mm(5.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let b = cut(&block([-9.0, -9.0, 0.0], [18.0, 18.0, 20.0]), &torus);
+    let s = 24f64.sqrt();
+    let edges = edges_at(
+        &b,
+        &[[9.0, 0.0, s], [-9.0, 0.0, s], [0.0, 9.0, s], [0.0, -9.0, s]],
+    );
+    let proved = nut_round(&b, &edges, 1.0, Proofs::Prove);
+    let v = vol(&proved);
+    assert!((v - 5448.484708).abs() < 1e-6, "certified V {v}");
+    assert_eq!(proved.faces().len(), 12);
+    let sampled = nut_round(&b, &edges, 1.0, Proofs::Sample);
+    let rep =
+        crate::sc::with_cx(|cx| scx_check::check(&sampled, cx, scx_check::Scope::Full).unwrap());
+    assert!(rep.is_clean(), "sampled: {rep:?}");
+    assert_eq!(sampled.faces().len(), 12);
+    let e = sampled
+        .edges()
+        .filter_map(|x| x.accuracy().map(|r| r.acc.length().mm()))
+        .fold(0.0_f64, f64::max);
+    let near: f64 = sampled
+        .faces()
+        .filter(|f| f.uses().any(|u| u.edge().accuracy().is_some()))
+        .map(face_area)
+        .sum();
+    let w = vol(&sampled);
+    assert!(
+        (w - v).abs() <= e * near,
+        "sampled V {w}, certified {v}, bound {e} x {near}"
+    );
+}
