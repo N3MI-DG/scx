@@ -5287,16 +5287,36 @@ fn changed_on(step: (&Brep, Option<&Changes>), g: FaceId, changes: &Changes) -> 
 
 /// What face `f` of `body` went to in a step's input `at`, through `so_far` (the edit from
 /// `body` to `at`; `None`: `at` is `body`): its pieces, the face it merged into and the new
-/// faces naming it as origin, those live in `at` (row PF5598).
+/// faces naming it as origin, and the survivors whose `taken` names it (a piece of `f` made
+/// within `so_far` and merged on into a survivor, `f`'s own id gone: review 1218zz82), those
+/// live in `at`, each once (row PF5598). Only `f` as a face of `body` counts in `taken`, not an
+/// operand's face of the same number.
 fn now_in((at, so_far): (&Brep, Option<&Changes>), f: FaceId) -> Vec<FaceId> {
-    so_far
-        .map_or_else(|| vec![f], |c| c.faces.kept(f))
-        .into_iter()
-        .filter(|g| at.face(*g).is_some())
-        .collect()
+    let Some(c) = so_far else {
+        return if at.face(f).is_some() {
+            vec![f]
+        } else {
+            Vec::new()
+        };
+    };
+    let mut out: Vec<FaceId> = Vec::new();
+    let taken = c
+        .faces
+        .merged
+        .iter()
+        .filter(|m| m.taken.contains(&Origin::Face(f)))
+        .map(|m| m.survivor);
+    for g in c.faces.kept(f).into_iter().chain(taken) {
+        if at.face(g).is_some() && !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
 }
 
-/// The faces of a step's input that the step `changes` replaced, split or removed.
+/// The faces of a step's input that the step `changes` replaced, split, removed or merged
+/// into a survivor (`absorbed`, not listed as removed: losing a face to a merge changes it,
+/// review 1218zz82).
 fn touched(changes: &Changes) -> impl Iterator<Item = FaceId> + '_ {
     let f = &changes.faces;
     f.replaced
@@ -5304,6 +5324,7 @@ fn touched(changes: &Changes) -> impl Iterator<Item = FaceId> + '_ {
         .map(|(id, _)| *id)
         .chain(f.split.iter().map(|s| s.from))
         .chain(f.removed.iter().copied())
+        .chain(f.merged.iter().flat_map(|m| m.absorbed.iter().copied()))
 }
 
 /// Whether every edge at `v` other than `rounded` is convex, or smooth with neither face
@@ -7987,9 +8008,10 @@ mod tests {
     /// Review 1218zz72's merge: the block `30 x 20 x 15` (top `z = 0`, front `y = 0`) with
     /// chamfers of leg 1 on its front top edge over `0 <= x <= 10` and `20 <= x <= 30`, cut
     /// square: `body`, its left and right chamfer faces. The earlier step chamfers `10 <= x <=
-    /// 20`, joining both faces into one: `at`, the edit, the survivor and the absorbed face.
+    /// 20`, joining both faces into one: `at`, the edit, the survivor and the absorbed face;
+    /// last, that step's wedge (the solid it subtracts).
     #[allow(clippy::type_complexity)] // test fixture
-    fn chamfers_joined() -> (Brep, [FaceId; 2], (Brep, Changes), [FaceId; 2]) {
+    fn chamfers_joined() -> (Brep, [FaceId; 2], (Brep, Changes), [FaceId; 2], Brep) {
         let doc = scx_brep::Document::default();
         let (settings, mut scratch) = (Settings::new(), Scratch::new());
         let stop = Stop::new();
@@ -8037,7 +8059,7 @@ mod tests {
         assert_eq!(m.absorbed.len(), 1, "{m:?}");
         assert!(faces.contains(&joined[1]), "{m:?}");
         assert!(at.face(joined[0]).is_some() && at.face(joined[1]).is_none());
-        (body, faces, (at, so_far), joined)
+        (body, faces, (at, so_far), joined, w)
     }
 
     /// Review 1218zz72: after the earlier step joined the two chamfer faces, a notch into the
@@ -8048,7 +8070,7 @@ mod tests {
     /// orientation and the allowed one in the other.
     #[test]
     fn a_change_on_a_forbidden_part_of_a_joined_face_is_seen() {
-        let (body, [left, right], (at, so_far), [survivor, absorbed]) = chamfers_joined();
+        let (body, [left, right], (at, so_far), [survivor, absorbed], _) = chamfers_joined();
         let notch = |b: &Brep, x: f64| minus(b, &cuboid([x, 0.4, -0.6], [2.0, 0.2, 0.2])).1;
         let feet = [
             Vec3::new(0.0, 1.0, 0.0),
@@ -8102,5 +8124,78 @@ mod tests {
             changed_off(&body, (&at, Some(&so_far)), &[left, right], &step),
             None
         );
+    }
+
+    /// Review 1218zz82: a piece an earlier step cut off the left chamfer face, merged by a
+    /// later step into the right one, the left face's own remnant then cut away: the joined
+    /// face holds the left face only through its merge's `taken` (no id of it is left, so no
+    /// split or absorbed entry names it). On `chamfers_joined`'s body: a box at `3 <= x <= 4`
+    /// splits the left face, the middle chamfer joins its piece `4 <= x <= 10` into the right
+    /// face, a box over `x <= 3.5` removes the remnant. A notch at `x = 7`, on the old left
+    /// face, changes only the survivor; a round of the right chamfer's top edge (run through
+    /// its end `x = 30`) must name the left face, and `besides_of` see it changed.
+    #[test]
+    fn a_change_on_a_piece_taken_into_a_joined_face_is_seen() {
+        let (body, [left, right], _, _, middle) = chamfers_joined();
+        let (b1, c1) = minus(&body, &cuboid([3.0, -1.0, -2.0], [1.0, 3.0, 3.0]));
+        let (b2, c2) = minus(&b1, &middle);
+        let (at, c3) = minus(&b2, &cuboid([-1.0, -1.0, -2.0], [4.5, 3.0, 3.0]));
+        let so_far = c1.then(c2, &b2, |o| o).then(c3, &at, |o| o);
+        // the left face is gone with no id left: only the merge's `taken` names it
+        assert!(
+            so_far.faces.kept(left).is_empty(),
+            "{:?}",
+            so_far.faces.kept(left)
+        );
+        let m = so_far
+            .faces
+            .merged
+            .iter()
+            .find(|m| m.taken.contains(&Origin::Face(left)))
+            .unwrap();
+        assert!(at.face(m.survivor).is_some(), "{m:?}");
+        assert_eq!(now_in((&at, Some(&so_far)), left), vec![m.survivor]);
+        assert!(now_in((&at, Some(&so_far)), right).contains(&m.survivor));
+        let step = minus(&at, &cuboid([7.0, 0.4, -0.6], [1.0, 0.2, 0.2])).1;
+        assert_eq!(touched(&step).collect::<Vec<_>>(), vec![m.survivor]);
+        let feet = [
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(
+                0.0,
+                -std::f64::consts::FRAC_1_SQRT_2,
+                -std::f64::consts::FRAC_1_SQRT_2,
+            ),
+        ];
+        let (r, plan) = round_through(&body, Point3::new(25.0, 1.0, 0.0), feet);
+        let pasts = [Some(flat_at(&body, 0, 30.0)), None];
+        assert_eq!(
+            strayed(&body, (&at, Some(&so_far)), &plan, &r, &[], &step),
+            Some(left)
+        );
+        assert_eq!(
+            ran_past(&body, (&at, Some(&so_far)), &plan, &r, &pasts, &step),
+            Some(left)
+        );
+        assert!(changed_on((&at, Some(&so_far)), left, &step));
+    }
+
+    /// Review 1218zz82: a face lost to a merge in the step itself is changed, though a merge's
+    /// absorbed faces are not listed as removed. The middle chamfer on `chamfers_joined`'s body
+    /// as the step: with every face but the absorbed one allowed, the absorbed face is named,
+    /// and `besides_of` sees it changed.
+    #[test]
+    fn a_face_absorbed_by_the_step_itself_is_changed() {
+        let (body, _, (_, step), [_, absorbed], _) = chamfers_joined();
+        let ok: Vec<FaceId> = body
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| *f != absorbed)
+            .collect();
+        assert!(touched(&step).any(|f| f == absorbed));
+        assert_eq!(
+            changed_off(&body, (&body, None), &ok, &step),
+            Some(absorbed)
+        );
+        assert!(changed_on((&body, None), absorbed, &step));
     }
 }
