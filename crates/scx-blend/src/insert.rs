@@ -3412,7 +3412,7 @@ fn blend_uncut(
                 }
                 _ => refused.clone(),
             };
-            // an equal chamfer judged into a wall's foot under [`WallFoot::Stop`] (row PF5612,
+            // a chamfer (any kind) judged into a wall's foot under [`WallFoot::Stop`] (row PF5612,
             // Brett D69; the pin does not judge chords, so it has no refusal here to retry
             // after): the round into the walls is its route, chosen by the judgement; where
             // that route builds nothing the judgement's refusal is the answer, never a later
@@ -3499,9 +3499,9 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
     )
 }
 
-/// Whether a blend's refusal `e` is the judgement of an equal chamfer's band holding a wall's
-/// foot under [`WallFoot::Stop`] ([`wall_judged`], row PF5612): an
-/// [`InsertError::IntoMaterial`] on an edge only chords are asked on.
+/// Whether a blend's refusal `e` is the judgement of a chamfer's band holding a wall's foot
+/// under [`WallFoot::Stop`] ([`wall_judged`], row PF5612): an [`InsertError::IntoMaterial`] on
+/// an edge only chords (chamfers of any kind) are asked on, which the pin never judges so.
 fn wall_stopped(asks: &[BlendAsk], e: &InsertError, opts: &BlendOptions) -> bool {
     let InsertError::IntoMaterial { edge, .. } = *e else {
         return false;
@@ -4842,7 +4842,7 @@ fn blend_turned(
         // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
         // PF1375): refused naming the largest size whose rails stay on their faces, as the
         // pin's `note_fit_on_its_faces` names it, else as it is
-        // (an equal chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
+        // (a chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
         // judgement that routes it into the wall, row PF5612: kept as it is)
         Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts) => Err(e),
         Err(e @ InsertError::IntoMaterial { .. }) => {
@@ -10489,24 +10489,25 @@ fn crosses_band(a: (f64, f64), b: (f64, f64), length: f64, back: f64, tol: f64) 
 /// The size by which a convex ask's band is judged against a wall's foot on a face it rolls
 /// on ([`into_material`], [`off_into_material`]), where it is: a constant round's radius under
 /// either [`WallFoot`] (the pin's `RoundIntoMaterial`; under [`WallFoot::CutUnder`] the round
-/// into the wall then cuts under the foot), and an equal chamfer's distance under
-/// [`WallFoot::Stop`] (row PF5612, Brett D69). `None` for any other ask: a chamfer cut under
-/// the wall's foot is the pin's cliff overflow (the owner's ruling d7), and a section the round
-/// into the wall does not build is not judged so.
+/// into the wall then cuts under the foot), and under [`WallFoot::Stop`] every other convex
+/// section's largest length ([`crate::Size::scale`]: chamfers of every kind, chord-width and
+/// law rounds; rows PF5612, Brett D69: one behaviour for every blend kind). The largest length
+/// only bounds the reading: the band's own setback on each face decides contact
+/// ([`WallBand::of`]). `None` under [`WallFoot::CutUnder`] for any other ask: a chamfer cut
+/// under the wall's foot is the pin's cliff overflow (the owner's ruling d7), and the pin
+/// judges no other section on a rail off its face.
 fn wall_judged(ask: &BlendAsk, wall_foot: WallFoot) -> Option<f64> {
     use scx_surface::blend::Section;
     match (&ask.size, ask.section, wall_foot) {
         (crate::Size::Radius(r), Section::Circle, _) => Some(r.mm()),
-        (crate::Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord, WallFoot::Stop) => {
-            Some(d.mm())
-        }
+        (size, _, WallFoot::Stop) => Some(size.scale().mm()),
         _ => None,
     }
 }
 
 /// Whether a convex ask's rail leaving its face across a concave edge is judged into the
 /// material ([`into_material`]): every section but a chord (the pin's `RoundIntoMaterial`), and
-/// under [`WallFoot::Stop`] an equal chamfer too (row PF5612, [`wall_judged`]).
+/// under [`WallFoot::Stop`] every chamfer too (row PF5612, [`wall_judged`]).
 fn leaves_judged(ask: &BlendAsk, wall_foot: WallFoot) -> bool {
     ask.section != scx_surface::blend::Section::Chord || wall_judged(ask, wall_foot).is_some()
 }

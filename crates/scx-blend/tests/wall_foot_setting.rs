@@ -17,6 +17,12 @@
 //!   chamfered 5.5, the legs 0.5 past the floor: cut under, `21000 - (50 d^2 + 4 d^3 / 3)`
 //!   (19265.667); stopped (not built yet, see the test) `21000 - int_{0.5}^{5.5} (100 s + 4 s^2)
 //!   ds` (19278.333).
+//! - Slice 2 (row PF5612, t2's 1218zz91): every other convex section follows the setting the
+//!   same way, through the same round into the walls, each ask keeping its own section and
+//!   size. On the bar, a two-distance chamfer of `a` along the step's top and `b` down the side
+//!   stopped returns `20 b max(a - 3, 0)^2 / (2a)` (5 at a 4, b 2; 0 swapped); an angle chamfer
+//!   of the same setbacks the same; a chord-width round of the round's setbacks the round's
+//!   figures.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,13 +31,17 @@
 )]
 use core::f64::consts::PI;
 
+use scx_blend::{Chamfer, Size};
+use scx_brep::{Brep, EdgeId, FaceId};
+use scx_surface::blend::Section;
+
 use crate::sc::{
-    block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, polygon, rel, round_cut_under,
-    sound, vol,
+    blended, blended_cut_under, block, chamfer, chamfer_cut_under, cut, edge_at, extrude_xy, mm,
+    polygon, rel, round, round_cut_under, sound, union, vol,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
-fn stepped_bar() -> scx_brep::Brep {
+fn stepped_bar() -> Brep {
     extrude_xy(
         polygon(&[
             [0.0, 0.0],
@@ -122,5 +132,179 @@ fn a_pocket_s_rim_chamfer_past_its_floor_cuts_under_it() {
         sound(&format!("pocket rim {what}"), &got);
         let v = vol(&got);
         assert!(rel(v, under) < 1e-9, "{what}: volume {v} against {under}");
+    }
+}
+
+/// The bar's face through `e` whose outward normal is `n`.
+fn face_of(b: &Brep, e: EdgeId, n: [f64; 3]) -> FaceId {
+    let edge = b.edge(e).unwrap();
+    edge.fins()
+        .map(|f| f.face)
+        .find(|&f| {
+            scx_bodyq::outward_plane(b, f).is_ok_and(|p| {
+                (p.outward.x - n[0]).abs() + (p.outward.y - n[1]).abs() + (p.outward.z - n[2]).abs()
+                    < 1e-9
+            })
+        })
+        .unwrap()
+}
+
+/// A two-distance chamfer of the bar: `a` along the step's top, `b` down the side. Stopped,
+/// the riser keeps the triangle past x = 7, `20 b max(a - 3, 0)^2 / (2a)` (t2's figure); cut
+/// under, the whole wedge goes. Swapped (a 2, b 4) the top's leg ends short of the riser and
+/// both settings agree.
+#[test]
+fn the_stepped_bar_s_two_distance_chamfer_follows_the_setting() {
+    let bar = stepped_bar();
+    let e = edge_at(&bar, [10.0, 5.0, 10.0]);
+    let top = face_of(&bar, e, [0.0, 1.0, 0.0]);
+    for (a, b, stopped, under) in [(4.0, 2.0, 1625.0, 1620.0), (2.0, 4.0, 1620.0, 1620.0)] {
+        let back = 20.0 * b * scx_num::fmath::powi(f64::max(a - 3.0, 0.0), 2) / (2.0 * a);
+        assert!(rel(1700.0 - 10.0 * a * b + back, stopped) < 1e-15);
+        assert!(rel(1700.0 - 10.0 * a * b, under) < 1e-15);
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(a),
+            second: mm(b),
+            along: top,
+        });
+        for (what, got, want) in [
+            (
+                "stop",
+                blended(&bar, &[e], size.clone(), Section::Chord),
+                stopped,
+            ),
+            (
+                "cut under",
+                blended_cut_under(&bar, &[e], size.clone(), Section::Chord),
+                under,
+            ),
+        ] {
+            let got = got.unwrap_or_else(|err| panic!("a {a} b {b} {what}: {err:?}"));
+            sound(&format!("bar chamfer {a} x {b} {what}"), &got);
+            let v = vol(&got);
+            assert!(
+                rel(v, want) < 1e-9,
+                "a {a} b {b} {what}: volume {v} against {want}"
+            );
+        }
+    }
+}
+
+/// An angle chamfer of the bar, 2 down the side at atan 2 to it: the top's setback is 4, the
+/// two-distance chamfer's (4, 2) above, and it stops or cuts under the same way.
+#[test]
+fn the_stepped_bar_s_angle_chamfer_follows_the_setting() {
+    let bar = stepped_bar();
+    let e = edge_at(&bar, [10.0, 5.0, 10.0]);
+    let side = face_of(&bar, e, [1.0, 0.0, 0.0]);
+    let size = Size::Chamfer(Chamfer::DistanceAngle {
+        distance: mm(2.0),
+        angle: scx_num::fmath::atan(2.0),
+        along: side,
+    });
+    for (what, got, want) in [
+        (
+            "stop",
+            blended(&bar, &[e], size.clone(), Section::Chord),
+            1625.0,
+        ),
+        (
+            "cut under",
+            blended_cut_under(&bar, &[e], size.clone(), Section::Chord),
+            1620.0,
+        ),
+    ] {
+        let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        sound(&format!("bar angle chamfer {what}"), &got);
+        let v = vol(&got);
+        assert!(rel(v, want) < 1e-9, "{what}: volume {v} against {want}");
+    }
+}
+
+/// The lens a round of `r` on the bar's edge stopped on the riser keeps under it, per unit
+/// length: its circle about (10 - r, 5 - r) under the top for x in [10 - r, 7].
+fn kept_lens(r: f64) -> f64 {
+    let u = r - 3.0;
+    if u <= 0.0 {
+        return 0.0;
+    }
+    let primitive = 0.5 * u * (r * r - u * u).sqrt() + 0.5 * r * r * scx_num::fmath::asin(u / r);
+    r * u - primitive
+}
+
+/// A chord-width round of the bar of width `4 sqrt 2` across the right angle is the round of 4
+/// (setbacks 4): stopped it keeps the lens under the riser, cut under it takes the whole
+/// corner, as the round of 4 does.
+#[test]
+fn the_stepped_bar_s_chord_width_round_follows_the_setting() {
+    let bar = stepped_bar();
+    let e = edge_at(&bar, [10.0, 5.0, 10.0]);
+    let r = 4.0;
+    let corner = 20.0 * r * r * (1.0 - PI / 4.0);
+    let stopped = 1700.0 - corner + 20.0 * kept_lens(r);
+    let under = 1700.0 - corner;
+    let size = Size::ChordWidth(mm(r * 2.0_f64.sqrt()));
+    let radius = round(&bar, &[e], r).unwrap_or_else(|err| panic!("round: {err:?}"));
+    assert!(rel(vol(&radius), stopped) < 1e-9, "round {}", vol(&radius));
+    for (what, got, want) in [
+        (
+            "stop",
+            blended(&bar, &[e], size.clone(), Section::Circle),
+            stopped,
+        ),
+        (
+            "cut under",
+            blended_cut_under(&bar, &[e], size.clone(), Section::Circle),
+            under,
+        ),
+    ] {
+        let got = got.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        sound(&format!("bar chord-width round {what}"), &got);
+        let v = vol(&got);
+        assert!(rel(v, want) < 1e-9, "{what}: volume {v} against {want}");
+    }
+}
+
+/// t2's 1218zz91: one reached footprint whether the wall touches the band's edge, stands a
+/// little past it, or a boss crosses the edge's middle. On the bar, the chamfer of 3 meets the
+/// riser at its foot (x = 7) and the chamfer of 2.99 stops 0.01 short: neither cuts under, and
+/// both settings give the plain wedge. A boss 1.5 x 3 x 2 on the step (x 7.5 to 9), astride the
+/// chamfer of 2's contact line (x = 8), at z 8 to 10, 9 to 11 and 10 to 12 across the edge's
+/// middle: stopped it stands whole on its column, keeping the wedge's 1 under its foot
+/// (`2 int_8^9 (x - 8) dx`), 1670 every time; cut under it overhangs the full wedge, 1669.
+#[test]
+fn a_touching_wall_a_small_gap_and_a_boss_across_the_middle_reach_one_footprint() {
+    let bar = stepped_bar();
+    let e = edge_at(&bar, [10.0, 5.0, 10.0]);
+    for d in [3.0, 2.99] {
+        let want = 1700.0 - 10.0 * d * d;
+        for (what, got) in [
+            ("stop", chamfer(&bar, &[e], d)),
+            ("cut under", chamfer_cut_under(&bar, &[e], d)),
+        ] {
+            let got = got.unwrap_or_else(|err| panic!("d {d} {what}: {err:?}"));
+            sound(&format!("bar chamfer {d} {what}"), &got);
+            let v = vol(&got);
+            assert!(
+                rel(v, want) < 1e-9,
+                "d {d} {what}: volume {v} against {want}"
+            );
+        }
+    }
+    for z in [8.0, 9.0, 10.0] {
+        let part = union(&bar, &block([7.5, 5.0, z], [1.5, 3.0, 2.0]));
+        let e = edge_at(&part, [10.0, 5.0, 1.0]);
+        for (what, got, want) in [
+            ("stop", chamfer(&part, &[e], 2.0), 1670.0),
+            ("cut under", chamfer_cut_under(&part, &[e], 2.0), 1669.0),
+        ] {
+            let got = got.unwrap_or_else(|err| panic!("boss at z {z} {what}: {err:?}"));
+            sound(&format!("bar boss at z {z} {what}"), &got);
+            let v = vol(&got);
+            assert!(
+                rel(v, want) < 1e-9,
+                "boss at z {z} {what}: volume {v} against {want}"
+            );
+        }
     }
 }

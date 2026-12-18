@@ -71,11 +71,11 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Segment, nurbs_segments};
 use scx_surface::Surface;
 
-use crate::carry_on::{Kind, asked, concave_edge, own, stopped, stops, wedge};
+use crate::carry_on::{concave_edge, own, stopped, stops, wedge};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_of, op, prism, then};
-use crate::{BlendAsk, BlendOptions, EdgeOverflow, WallFoot};
+use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, SetBack, Size, WallFoot};
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
 /// it (the pin's `REACH`): the contact line on the face lies the size times the cotangent of
@@ -875,42 +875,87 @@ fn plan(
     Ok(columns)
 }
 
-/// Whether the contact line of the blend of `kind` and `size` on a picked edge's flat face runs,
-/// within the column `above` (the column's prism), past what the part `without` the walls'
-/// solid carries on of that face (row PF5459): a point of it in the column's region on the
-/// face's plane that is outside the part. Read on each picked edge that is straight between
-/// planes ([`crate::carry_on::wedge`]), at [`SAMPLES`] spans along it; `false` on any other.
+/// Whether the contact line of a picked edge's blend on its flat face runs, within the column
+/// `above` (the column's prism), past what the part `without` the walls' solid carries on of
+/// that face (row PF5459): a point of it in the column's region on the face's plane that is
+/// outside the part. Read on each picked edge that is straight between planes
+/// ([`crate::carry_on::wedge`]), at [`SAMPLES`] spans along it, each point at the blend's own
+/// setback on that face (row PF5612, t2's 1218zz91 audit: the reach bounds the search, the
+/// setback decides contact): an equal chamfer's distance on both faces, an unequal or angle
+/// chamfer's or a chord width's own setback on each ([`Size::setbacks`]), a round's radius over
+/// the tangent of half the faces' angle, a law's value at the point; `false` on any other.
+///
+/// pin-shape: the pin's own test of the run past the part, sampled at 17 points as the pin
+/// reads its loop; a notch of the part's face narrower than a span between them is passed
+/// over (the PF5612 audit; an exact test would clip the contact segment against the face's
+/// region in its plane).
 fn runs_past_part(
     without: &Brep,
     above: &Brep,
-    picked: &[EdgeId],
-    kind: Kind,
-    size: f64,
+    each: &[Pick],
+    asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
-    for &e in picked {
+    for p in each {
+        let Some(ask) = asks.get(p.ask) else {
+            continue;
+        };
+        let e = p.edge;
         let mut budget = cx.budget();
-        let w = wedge(without, e, size, &mut budget, cx);
+        let w = wedge(without, e, p.reach, &mut budget, cx);
         cx.scratch.note_charged(budget.used());
         let Some(w) = w? else {
             continue;
         };
-        // the contact line's distance from the edge on each face: the size along both faces
-        // for an equal chamfer, the size over the tangent of half the faces' angle for a round
-        let back = match kind {
-            Kind::Chamfer => size,
-            Kind::Round => {
-                let half = 0.5 * scx_num::fmath::acos(w.into[0].dot(w.into[1]).clamp(-1.0, 1.0));
-                let tan_h = scx_num::fmath::tan(half);
-                if !(tan_h > 0.0 && tan_h.is_finite()) {
+        let angle = scx_num::fmath::acos(w.into[0].dot(w.into[1]).clamp(-1.0, 1.0));
+        let tan_h = scx_num::fmath::tan(0.5 * angle);
+        if !(tan_h > 0.0 && tan_h.is_finite()) {
+            continue;
+        }
+        // the law on the edge, read at each point's share of it
+        let law = match &ask.size {
+            Size::Law(l) => {
+                let Some(edge) = without.edge(e) else {
                     continue;
-                }
-                size / tan_h
+                };
+                let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                    continue;
+                };
+                let ends = [edge.start().id(), edge.end().id()];
+                let Ok(on) = l.on(e, [interval.min(), interval.max()], ends) else {
+                    continue;
+                };
+                Some((on, l.measure(), [interval.min(), interval.max()]))
             }
+            _ => None,
         };
-        for into in w.into {
+        let fixed: Option<[f64; 2]> = match &ask.size {
+            Size::Radius(r) => Some([r.mm() / tan_h; 2]),
+            Size::Law(_) => None,
+            size => match size.setbacks(e, w.faces, angle) {
+                Ok(Some(b)) => Some(b),
+                _ => continue,
+            },
+        };
+        for (side, into) in w.into.into_iter().enumerate() {
             for i in 0..=SAMPLES {
                 let t = f64::from(i) / f64::from(SAMPLES);
+                let back = match (&fixed, &law) {
+                    (Some(b), _) => b.get(side).copied().unwrap_or(0.0),
+                    (None, Some((on, measure, [ta, tb]))) => {
+                        let v = on.at(ta + (tb - ta) * t);
+                        match measure {
+                            scx_surface::blend::Measure::Radius => v / tan_h,
+                            scx_surface::blend::Measure::ChordWidth => {
+                                v / (2.0 * scx_num::fmath::sin(0.5 * angle))
+                            }
+                        }
+                    }
+                    (None, None) => continue,
+                };
+                if !(back > 0.0 && back.is_finite()) {
+                    continue;
+                }
                 let p = w.start + (w.end - w.start) * t + into * back;
                 let mut budget = cx.budget();
                 let column = scx_bodyq::classify_point(above, p, &mut budget, cx.stop);
@@ -932,6 +977,194 @@ fn runs_past_part(
     Ok(false)
 }
 
+/// A picked edge of [`blend_into_walls`]: the edge, its ask's index, and its reach, the ask's
+/// largest length ([`Size::scale`]: a constant round's radius, an equal chamfer's distance, an
+/// unequal or angle chamfer's larger setback asked, a chord width, a law's top value), which
+/// bounds the walls' search; each blend's own section decides where it meets them.
+#[derive(Debug, Clone, Copy)]
+struct Pick {
+    edge: EdgeId,
+    ask: usize,
+    reach: f64,
+}
+
+/// Each asked edge as a [`Pick`], in ask order (row PF5612: every convex section, each ask its
+/// own size, t2's 1218zz91). `None` for an edge asked twice or a size that is not finite and
+/// above zero.
+fn picks(asks: &[BlendAsk]) -> Option<Vec<Pick>> {
+    let mut each: Vec<Pick> = Vec::new();
+    for (ask, a) in asks.iter().enumerate() {
+        let reach = a.size.scale().mm();
+        if !(reach.is_finite() && reach > 0.0) {
+            return None;
+        }
+        for &edge in &a.edges {
+            if each.iter().any(|p| p.edge == edge) {
+                return None;
+            }
+            each.push(Pick { edge, ask, reach });
+        }
+    }
+    Some(each)
+}
+
+/// The vertex of `body` at `p`, within `tol`: the nearest.
+fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
+    body.vertices()
+        .map(|v| (v.id(), (v.point() - p).length()))
+        .filter(|&(_, d)| d <= tol)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(v, _)| v)
+}
+
+/// The asks and options of [`blend_into_walls`] carried onto the part `without` the walls
+/// (row PF5612, t2's 1218zz91): each ask keeps its own section and size, its edges the edges
+/// found again through its own picks' middles (`found`, by pick), a chamfer's first face the
+/// piece of it the edit `before` kept beside the ask's edges, a law's first vertex the vertex
+/// at its place and its placed edges their images; each setback and corner style on the
+/// vertex at its place and the edges found again. `None` where any of them has no image.
+fn carried(
+    body: &Brep,
+    without: &Brep,
+    before: &Changes,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    each: &[Pick],
+    found: &[Vec<EdgeId>],
+    tolerance: f64,
+) -> Option<(Vec<BlendAsk>, BlendOptions)> {
+    // an edge's images: a pick's edges found again, else what the edit kept of it
+    let images = |old: EdgeId| -> Vec<EdgeId> {
+        match each.iter().position(|p| p.edge == old) {
+            Some(j) => found.get(j).cloned().unwrap_or_default(),
+            None => before
+                .edges
+                .kept(old)
+                .into_iter()
+                .filter(|&e| without.edge(e).is_some())
+                .collect(),
+        }
+    };
+    let vertex = |old: VertexId| -> Option<VertexId> {
+        vertex_near(without, body.vertex(old)?.point(), tolerance)
+    };
+    let mut out = Vec::with_capacity(asks.len());
+    let mut taken: Vec<EdgeId> = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let mut edges = Vec::new();
+        for (j, p) in each.iter().enumerate() {
+            if p.ask != i {
+                continue;
+            }
+            for &e in found.get(j)? {
+                if !taken.contains(&e) {
+                    taken.push(e);
+                    edges.push(e);
+                }
+            }
+        }
+        let size = match &a.size {
+            Size::Chamfer(c) => Size::Chamfer(c.with_along(|along| {
+                before
+                    .faces
+                    .kept(along)
+                    .into_iter()
+                    .find(|&f| {
+                        edges.iter().any(|&e| {
+                            without
+                                .edge(e)
+                                .is_some_and(|e| e.fins().any(|fin| fin.face == f))
+                        })
+                    })
+                    .unwrap_or(along)
+            })),
+            Size::Law(l) => {
+                let from = vertex(l.from())?;
+                let moved = (**l).clone().moved(from, |e| {
+                    let got = images(e);
+                    match got.as_slice() {
+                        [one] => Some(*one),
+                        _ => None,
+                    }
+                })?;
+                Size::Law(std::sync::Arc::new(moved))
+            }
+            size => size.clone(),
+        };
+        out.push(BlendAsk {
+            edges,
+            size,
+            section: a.section,
+        });
+    }
+    let mut setbacks = Vec::with_capacity(opts.setbacks.len());
+    for s in &opts.setbacks {
+        let at = match s.vertex {
+            Some(v) => Some(vertex(v)?),
+            None => None,
+        };
+        let mut any = false;
+        for e in images(s.edge) {
+            let ends = without.edge(e)?.ends();
+            if at.is_none_or(|v| ends.contains(&v)) {
+                any = true;
+                setbacks.push(SetBack {
+                    edge: e,
+                    vertex: at,
+                    distance: s.distance,
+                });
+            }
+        }
+        if !any {
+            return None;
+        }
+    }
+    let mut corner_at = Vec::with_capacity(opts.corner_at.len());
+    for c in &opts.corner_at {
+        corner_at.push(CornerAt {
+            vertex: vertex(c.vertex)?,
+            corner: c.corner,
+        });
+    }
+    let opts = BlendOptions {
+        setbacks,
+        corner_at,
+        ..opts.clone()
+    };
+    Some((out, opts))
+}
+
+/// What a given-back intersection of [`blend_into_walls`] gave.
+#[derive(Debug)]
+enum Gave {
+    /// The part holds something there, given back after the blend.
+    Kept(Brep),
+    /// The intersection is empty: the geometry holds nothing there.
+    Empty,
+    /// The Boolean refused: the route is not taken.
+    Refused,
+}
+
+/// What the part has within the tool, to give back after the blend, from the intersection's
+/// outcome `got` (row PF5612, t2's 1218zzAE): never a refusal read as nothing, so a part is
+/// never built without what lies there.
+fn given(got: Option<Done<scx_boolean::NoItems>>) -> Gave {
+    match got {
+        None => Gave::Refused,
+        Some(d) if d.body.faces().len() == 0 => Gave::Empty,
+        Some(d) => Gave::Kept(d.body),
+    }
+}
+
+/// [`given`] of `body` intersected with `tool`.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn given_back(body: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<Gave, InsertError> {
+    Ok(given(op(body, tool, BooleanOp::Intersect, cx)?))
+}
+
 /// How [`blend_into_walls`] is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -945,9 +1178,11 @@ pub(crate) enum Route {
     Chosen,
 }
 
-/// The convex blend `asks` (one size, an equal chamfer or a constant round, no setbacks or
-/// turn rules) refused as running into a wall standing on a face beside it, built as the
-/// module says (the pin's `blend_into_walls`). `None`, the refusal standing, where no wall is
+/// The convex blend `asks` (no turn rules; every section and size, each ask its own, row
+/// PF5612: the pin's takes one equal chamfer or constant round, without setbacks; each ask,
+/// setback and corner style is carried onto the part without the walls by [`carried`]) refused
+/// as running into a wall standing on a face beside it, or judged into it under
+/// [`WallFoot::Stop`], built as the module says (the pin's `blend_into_walls`). `None`, the refusal standing, where no wall is
 /// planned, a step gives nothing, the edges are not found again without the walls, or the
 /// blend there is refused.
 ///
@@ -965,20 +1200,20 @@ pub(crate) fn blend_into_walls(
     if !opts.edge_turns.is_empty() {
         return Ok(None);
     }
-    let Some((kind, each)) = asked(asks, opts) else {
+    // every convex section, each ask its own size (row PF5612): the largest reach bounds
+    // the walls' search
+    let Some(each) = picks(asks) else {
         return Ok(None);
     };
-    let Some(&(_, size)) = each.first() else {
-        return Ok(None);
-    };
-    if each.iter().any(|&(_, s)| s != size) || !(size.is_finite() && size > 0.0) {
+    let size = each.iter().map(|p| p.reach).fold(0.0_f64, f64::max);
+    if !(size.is_finite() && size > 0.0) {
         return Ok(None);
     }
-    let picked: Vec<EdgeId> = each.iter().map(|&(e, _)| e).collect();
+    let picked: Vec<EdgeId> = each.iter().map(|p| p.edge).collect();
     // convex edges only: a blend that adds material is the overflow's, not this
-    for &e in &picked {
+    for p in &each {
         let mut budget = cx.budget();
-        let concave = concave_edge(body, e, size, &mut budget, cx);
+        let concave = concave_edge(body, p.edge, p.reach, &mut budget, cx);
         cx.scratch.note_charged(budget.used());
         if concave? != Some(false) {
             return Ok(None);
@@ -1012,8 +1247,12 @@ pub(crate) fn blend_into_walls(
         let Some(boxed) = prism(&column.frame, rect, Vec::new(), [0.0, column.below], cx)? else {
             return Ok(None);
         };
-        if let Some(under) = op(body, &boxed, BooleanOp::Intersect, cx)? {
-            back.push(under.body);
+        // what the part has in the box below, given back after the blend: a refused
+        // intersection is the route not taken, never a part without it (t2's 1218zzAE)
+        match given_back(body, &boxed, cx)? {
+            Gave::Kept(under) => back.push(under),
+            Gave::Empty => {}
+            Gave::Refused => return Ok(None),
         }
         let Some(cut) = op(&without, &boxed, BooleanOp::Subtract, cx)? else {
             return Ok(None);
@@ -1033,10 +1272,12 @@ pub(crate) fn blend_into_walls(
         // under [`WallFoot::CutUnder`] the part's material within the column below the face
         // is not given back: the blend cuts under the wall's foot, the wall standing whole
         // over it (row PF5612, Brett D69; PF5590's prototype)
-        if opts.wall_foot == WallFoot::Stop
-            && let Some(over) = op(body, &above, BooleanOp::Intersect, cx)?
-        {
-            back.push(over.body);
+        if opts.wall_foot == WallFoot::Stop {
+            match given_back(body, &above, cx)? {
+                Gave::Kept(over) => back.push(over),
+                Gave::Empty => {}
+                Gave::Refused => return Ok(None),
+            }
         }
         aboves.push(above);
     }
@@ -1054,7 +1295,7 @@ pub(crate) fn blend_into_walls(
     let mut filled = Vec::new();
     if opts.edge_overflow == EdgeOverflow::KeepEdges {
         for above in &aboves {
-            if !runs_past_part(&without, above, &picked, kind, size, cx)? {
+            if !runs_past_part(&without, above, &each, asks, cx)? {
                 continue;
             }
             let Some(fill) = op(&without, above, BooleanOp::Union, cx)? else {
@@ -1068,7 +1309,7 @@ pub(crate) fn blend_into_walls(
     let before = cuts.unwrap_or_default();
     // the picked edges again, through their middles
     let tolerance = columns.iter().map(|c| c.tolerance).fold(0.0_f64, f64::max);
-    let mut at: Vec<EdgeId> = Vec::new();
+    let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
     for &m in &mids {
         let Some(through) = edges_through(&without, m, tolerance, cx)? else {
             return Ok(None);
@@ -1076,20 +1317,16 @@ pub(crate) fn blend_into_walls(
         if through.is_empty() {
             return Ok(None);
         }
-        for e in through {
-            if !at.contains(&e) {
-                at.push(e);
-            }
-        }
+        found.push(through);
     }
-    let Some(first) = asks.first() else {
+    // each pick's own ask carried on (t2's 1218zz91: never the first ask's section and size
+    // for every edge)
+    let Some((moved, moved_opts)) = carried(
+        body, &without, &before, asks, opts, &each, &found, tolerance,
+    ) else {
         return Ok(None);
     };
-    let ask = BlendAsk {
-        edges: at,
-        ..first.clone()
-    };
-    let blended = match crate::insert::blend_seams(&without, &[ask], opts, cx) {
+    let blended = match crate::insert::blend_seams(&without, &moved, &moved_opts, cx) {
         Ok(done) => done,
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
         Err(_) => return Ok(None),
@@ -1134,10 +1371,18 @@ pub(crate) fn blend_into_walls(
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
     let mut faces = Vec::new();
     for m in made {
-        let original = picked
+        // the pick whose middle found the made face's edge again, else the one the edit kept
+        let original = each
             .iter()
-            .copied()
-            .find(|&p| before.edges.kept(p).contains(&m.edge))
+            .zip(&found)
+            .find(|(_, f)| f.contains(&m.edge))
+            .map(|(p, _)| p.edge)
+            .or_else(|| {
+                picked
+                    .iter()
+                    .copied()
+                    .find(|&p| before.edges.kept(p).contains(&m.edge))
+            })
             .or_else(|| picked.first().copied());
         let Some(original) = original else {
             continue;
@@ -1173,4 +1418,17 @@ pub(crate) fn blend_into_walls(
         faces,
         Vec::new(),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Gave, given};
+
+    /// t2's 1218zzAE: a refused given-back intersection is the route not taken (the chosen
+    /// route's refusal then stands, `blend_uncut`), never read as an empty one, so no part is
+    /// built without what lies under the wall's foot.
+    #[test]
+    fn a_refused_intersection_given_back_is_no_empty_one() {
+        assert!(matches!(given(None), Gave::Refused));
+    }
 }
