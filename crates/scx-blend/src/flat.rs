@@ -42,7 +42,9 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
@@ -88,20 +90,34 @@ pub(crate) fn proved_plane(
     if !matches!(s, Surface::Nurbs(_)) {
         return Ok(None);
     }
+    let Some(over) = f.uv_box().and_then(|b| clipped(s, b)) else {
+        return Ok(None);
+    };
+    plane_over(s, &over, acc, budget, stop)
+}
+
+/// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left.
+fn clipped(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     let dom = s.domain();
     let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
         ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
         _ => (lo, hi),
     };
-    let over = f.uv_box().and_then(|b| {
-        let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
-        let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
-        Extent2d::from_bounds(u0, v0, u1, v1)
-    });
-    let Some(over) = over else {
-        return Ok(None);
-    };
-    match recognize(s, &over, acc, budget, stop) {
+    let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
+    let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
+    Extent2d::from_bounds(u0, v0, u1, v1)
+}
+
+/// The plane the NURBS surface `s` is within `acc` of over `over`, proved by
+/// [`scx_surface::recognize`]'s certificate; `None` where none is proved.
+fn plane_over(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Plane>, Halt> {
+    match recognize(s, over, acc, budget, stop) {
         Ok(Some(Recognized {
             surface: Surface::Plane(p),
             deviation,
@@ -111,6 +127,159 @@ pub(crate) fn proved_plane(
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),
     }
+}
+
+/// What a face's surface is proved to be over a region ([`flatness_reaching`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flatness {
+    /// Within the accuracy of a plane over the region: a plane as it is, or a NURBS surface
+    /// [`scx_surface::recognize`]'s certificate proves so (as [`proved_plane`]).
+    Plane,
+    /// Not within the accuracy of any plane over the region: four of its points there span a
+    /// tetrahedron wider than twice the accuracy ([`spans_beyond_a_plane`]).
+    Curved,
+    /// Neither proved: not read.
+    Unclassified,
+}
+
+/// Row PF5487: what `face`'s surface is over the region a decision at its uv point `at`
+/// relies on: the face's uv box grown to hold `at`, clipped to the surface's own domain. A
+/// plane certificate over the face alone does not reach a point off it, where a net may
+/// curve; one over this region does. A plane is [`Flatness::Plane`] as it is; a NURBS
+/// surface where the certificate proves it so; any surface ([`Surface::Plane`] aside)
+/// [`Flatness::Curved`] where four of its points over the region prove no plane holds it;
+/// else [`Flatness::Unclassified`], never read as either.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn flatness_reaching(
+    body: &Brep,
+    face: FaceId,
+    at: Point2,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Flatness, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(Flatness::Unclassified);
+    };
+    let s = f.surface();
+    if matches!(s, Surface::Plane(_)) {
+        return Ok(Flatness::Plane);
+    }
+    let reach = Extent2d::from_bounds(at.x, at.y, at.x, at.y);
+    let Some(over) = f
+        .uv_box()
+        .zip(reach)
+        .and_then(|(b, a)| clipped(s, b.union(a)))
+    else {
+        return Ok(Flatness::Unclassified);
+    };
+    if matches!(s, Surface::Nurbs(_)) && plane_over(s, &over, acc, budget, stop)?.is_some() {
+        return Ok(Flatness::Plane);
+    }
+    budget.charge(1).map_err(Halt::Exhausted)?;
+    if spans_beyond_a_plane(s, &over, acc) {
+        Ok(Flatness::Curved)
+    } else {
+        Ok(Flatness::Unclassified)
+    }
+}
+
+/// Whether `s` is proved not within `acc` of any plane over `over`: of its points at a 3 x 3
+/// grid over `over` (corners, edge middles and the middle), four span a tetrahedron wider
+/// than `2 acc`. A slab holding a tetrahedron is at least its width, the least of its four
+/// heights and its three opposite edges' line distances (the width of a polytope is reached
+/// at a face against a vertex or at two edges), each `6V` over a cross product's length (a
+/// face's normal, or two edges'), so the width is `6V` over the longest of the seven. A
+/// surface within `acc` of a plane lies in a slab `2 acc` wide.
+///
+/// Row PF5487 (t2 1218zf, 1218zr): the test is a bound, not a floating estimate. Each grid
+/// point is enclosed from the surface's own inputs ([`Surface::box_over`] at the point:
+/// interval arithmetic on the kind's formula, rounded outward, so a frame's origin, a
+/// radius, a height or a net's control points and weights enter before any cancellation),
+/// never from the returned coordinates; a point it cannot enclose is left out. `6V` and the
+/// seven cross products are enclosed from those boxes: a quartet is a witness only where the
+/// least `|6V|` in its enclosure is above the largest cross length times `2 acc`, rounded
+/// up. A quartet whose test is inconclusive is passed over and the next one tried; none
+/// proved, the surface is not proved curved. A curve between the grid's points is not seen
+/// either.
+fn spans_beyond_a_plane(s: &Surface, over: &Extent2d, acc: Accuracy) -> bool {
+    let ticks = |lo: f64, hi: f64| [lo, 0.5 * (lo + hi), hi];
+    let mut pts: Vec<[Ivl; 3]> = Vec::with_capacity(9);
+    for u in ticks(over.x_min(), over.x_max()) {
+        for v in ticks(over.y_min(), over.y_max()) {
+            if let Some(p) = enclosed_point(s, u, v) {
+                pts.push(p);
+            }
+        }
+    }
+    let slab = Ivl::from(2.0) * Ivl::from(acc.length().mm());
+    if !slab.is_finite() {
+        return false;
+    }
+    for (i, &a) in pts.iter().enumerate() {
+        for (j, &b) in pts.iter().enumerate().skip(i + 1) {
+            for (k, &c) in pts.iter().enumerate().skip(j + 1) {
+                for &d in pts.iter().skip(k + 1) {
+                    let (ab, ac, ad) = (minus(b, a), minus(c, a), minus(d, a));
+                    let (bc, bd, cd) = (minus(c, b), minus(d, b), minus(d, c));
+                    let six_v = dot(cross(ab, ac), ad).mig();
+                    let longest = [
+                        cross(ab, ac),
+                        cross(ab, ad),
+                        cross(ac, ad),
+                        cross(bc, bd),
+                        cross(ab, cd),
+                        cross(ac, bd),
+                        cross(ad, bc),
+                    ]
+                    .iter()
+                    .map(|&x| dot(x, x).sqrt().hi)
+                    .fold(0.0_f64, f64::max);
+                    let beyond = (slab * Ivl::from(longest)).hi;
+                    // NaN or an unbounded enclosure fails the test: inconclusive, try the next
+                    if six_v > beyond {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `s`'s exact point at `(u, v)` enclosed from its inputs ([`Surface::box_over`] over the
+/// point); `None` where it cannot be enclosed or the enclosure is not finite.
+fn enclosed_point(s: &Surface, u: f64, v: f64) -> Option<[Ivl; 3]> {
+    let b = s.box_over(Extent2d::from_bounds(u, v, u, v)?)?;
+    let (lo, hi) = (b.min(), b.max());
+    let p = [
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    ];
+    p.iter().all(|c| c.is_finite()).then_some(p)
+}
+
+/// `a - b` enclosed.
+fn minus(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `a x b` enclosed.
+fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// `a . b` enclosed.
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Faces to put on planes, each with its plane.
@@ -641,5 +810,63 @@ mod tests {
             assert!(kept(lift, None, [0.0; 2]).is_some());
             assert!(kept(lift, Some(1e-5), [0.0; 2]).is_none());
         }
+    }
+
+    /// t2 1218zf (PF5487): a strip of a cylinder of radius 100, U [0, 1e-4] by V [0, 1e4]. U
+    /// is the arc parameter (quarter arcs over `pi r / 2`, rational, `2 sqrt 2 / pi` radians
+    /// per unit of U over r at an arc's start), so the strip is about 9e-7 radians round and
+    /// sags `100 (1 - cos 4.5e-7)`, about 1e-11: the grid's nine points lie in a slab far
+    /// inside the `2e-5` of acc 1e-5. A floating triple product read a quartet of them 2.2e-5
+    /// wide (a false Curved witness); its bound does not. The positive control: the same
+    /// cylinder over U [0, 1], about 0.009 radians round, sags about 1e-3 and is proved
+    /// curved.
+    #[test]
+    fn a_thin_strip_of_a_long_cylinder_is_not_proved_curved() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let cyl = scx_surface::Cylinder::new(
+            frame,
+            Length::from_mm(100.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let s = Surface::Cylinder(cyl);
+        let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+        let strip = Extent2d::from_bounds(0.0, 0.0, 1e-4, 1e4).unwrap();
+        assert!(!spans_beyond_a_plane(&s, &strip, acc));
+        let wide = Extent2d::from_bounds(0.0, 0.0, 1.0, 1e4).unwrap();
+        assert!(spans_beyond_a_plane(&s, &wide, acc));
+    }
+
+    /// t2 1218zr (PF5487): a strip near the origin of a cylinder of radius 3e11 whose axis is
+    /// 3e11 away (frame origin (-1.8e11, -2.4e11, 0), x (0.6, 0.8, 0), so U = 0 is the origin),
+    /// U [0, 2] by V [0, 20], acc 1e-5. Its second derivative in U is below 1.12 / r, so the
+    /// strip is within `(1.12 / r) 2^2 / 8`, under 1.9e-12, of one plane. Its points evaluated
+    /// in floating point have lost some 1e-5 to the cancellation of the origin against `r D(u)`:
+    /// read from the returned coordinates, a quartet of them was 3.36e-5 wide against a slab
+    /// of 2.0e-5 (a false Curved witness). Enclosed from the cylinder's own inputs, no quartet
+    /// is proved wider: not Curved.
+    #[test]
+    fn a_strip_of_a_cylinder_far_from_its_axis_is_not_proved_curved() {
+        let frame = Frame::new(
+            Point3::new(-1.8e11, -2.4e11, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(3.0, 4.0, 0.0),
+        )
+        .unwrap();
+        let cyl = scx_surface::Cylinder::new(
+            frame,
+            Length::from_mm(3e11),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let s = Surface::Cylinder(cyl);
+        let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+        let strip = Extent2d::from_bounds(0.0, 0.0, 2.0, 20.0).unwrap();
+        assert!(!spans_beyond_a_plane(&s, &strip, acc));
     }
 }

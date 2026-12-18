@@ -3003,12 +3003,12 @@ fn plan_body(
             )
         };
         // row PF2602: a lone edge traced from a quarter in (its middle's foot off its face)
-        // keeps that trace only where each rail leaves onto a plane end face at its end (the
+        // keeps that trace only where each rail leaves onto an end face at its end (the
         // end face cuts the round there, as the pin's trace from the end sections does);
         // any other leave stays off its face, for the roll, the crease
         // trim and the traces past the face, as before
-        // perf: on a lone edge at a corner that stays off, the quarter's run is traced, then
-        // dropped
+        // perf: on a lone edge at a corner, or behind a curved end face (row PF5487),
+        // that stays off, the quarter's run is traced, then dropped
         let traced = match traced {
             Ok(t)
                 if let Some((edge, face)) = t.lone_off()
@@ -6550,9 +6550,10 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
     s.feet().into_iter().all(on) && (matches!(blend.section(), Section::Chord) || on(s.centre()))
 }
 
-/// Row `PF2602`: whether every rail of a lone edge's run leaves onto a plane face holding the
-/// vertex at that end (an end face, which cuts the round there). A leave not settled is the
-/// plan's [`Overflow::Unsettled`] as on any run.
+/// Row `PF2602`: whether every rail of a lone edge's run leaves onto a face holding the
+/// vertex at that end (an end face, which cuts the round there), plane or not (row PF5487: a
+/// screw blade's helicoid flanks). A leave not settled is the plan's [`Overflow::Unsettled`]
+/// as on any run.
 ///
 /// # Errors
 ///
@@ -6577,9 +6578,6 @@ fn lone_on_end_faces(
     Ok(got.read.iter().all(|l| {
         ev.get(l.end())
             .is_some_and(|&v| face_holds(body, l.onto(), v))
-            && body
-                .face(l.onto())
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     }))
 }
 

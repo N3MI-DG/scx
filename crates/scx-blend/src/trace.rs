@@ -20,7 +20,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -37,6 +37,7 @@ use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
+use crate::flat::{Flatness, Halt};
 use crate::retried::Retried;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
@@ -2780,10 +2781,12 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
 ) -> Result<Begun<R::Out>, TraceError> {
     let middle = ask.run::<R>(None, [None; 2], budget);
     // row PF2664: a lone edge starts a quarter in only where its middle's foot is off its
-    // face by more than the tolerance
+    // face by more than the tolerance; row PF5487: at a corner of the blend, or where the
+    // foot is behind a curved end face at one of its ends ([`off_past_an_end`])
     let lone_off = match &middle {
-        Err(TraceError::StartsOutside { face, .. }) if ask.cornered && lone(n, ask.joins) => {
-            !middle_on_boundary(ask, *face, budget)?
+        Err(TraceError::StartsOutside { face, .. }) if lone(n, ask.joins) => {
+            (ask.cornered || off_past_an_end(ask, *face, budget)?)
+                && !middle_on_boundary(ask, *face, budget)?
         }
         _ => false,
     };
@@ -3436,6 +3439,121 @@ fn split_on_its_faces(body: &Brep, e: EdgeId, v: VertexId) -> Result<bool, Trace
     Ok(false)
 }
 
+/// Row PF5487: whether the foot on `face` of a lone link's first station (its middle), off
+/// the face, is off it across a curved end face of the link and stands behind that face,
+/// past its surface away from the material by more than the tolerance: an end face at one
+/// of the edge's ends (a face there that is not one of the edge's own), across the edge of
+/// `face` nearest the foot, leans over the middle and cuts the round short of it, while a
+/// quarter in the round stands on both faces (a screw blade's bore rim round at r 2, its
+/// bore foot behind the helicoid flank by under 4 degrees). The overflow
+/// ([`crate::Overflow::Off`]) rolls a round over onto a plane only (row BL16), and takes the
+/// rounds whose foot is off past a plane end face (#851's arc round at the wall's full
+/// height, its top foot past the back face, where a quarter start refuses the round as
+/// passing over the front face), or past another edge (a round wider than its strip).
+///
+/// Curved is read from the geometry, not the surface's form (t2 1218zd): an end face is
+/// curved where [`crate::flat::flatness_reaching`] proves no plane within the document's
+/// approximation holds it over the region read (its face and the foot's point on it); one
+/// proved a plane there (a plane, or a NURBS net its certificate proves one: #851's back
+/// face written as its own net builds by the overflow as the plane does) and one proved
+/// neither are not. The certificate only picks the start: the face's surface is used as
+/// it is. A first station that does not solve, or an end face whose surface does not invert
+/// the foot, is not read as behind it.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from solving the station,
+/// inverting the foot or reading the end face's flatness.
+fn off_past_an_end(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    let contact = match ask.run::<AtFirst>(None, [None; 2], budget) {
+        Ok(Some(c)) => c,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Ok(None) | Err(_) => return Ok(false),
+    };
+    let Some(foot) = contact
+        .faces
+        .iter()
+        .position(|f| *f == face)
+        .and_then(|k| contact.station.feet().get(k).copied())
+    else {
+        return Ok(false);
+    };
+    let Some(edge) = ask.body.edge(ask.e) else {
+        return Ok(false);
+    };
+    let own: Vec<FaceId> = edge.fins().map(|x| x.face).collect();
+    let mut ends: Vec<FaceId> = Vec::new();
+    for v in [edge.start(), edge.end()] {
+        for o in v.edges() {
+            for g in o.fins().map(|x| x.face) {
+                if !own.contains(&g) && !ends.contains(&g) {
+                    ends.push(g);
+                }
+            }
+        }
+    }
+    // the end faces across the edge of `face` the foot is off past
+    let Some(near) = edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)? else {
+        return Ok(false);
+    };
+    let Some(near) = ask.body.edge(near) else {
+        return Ok(false);
+    };
+    ends.retain(|g| near.fins().any(|x| x.face == *g));
+    let Some(acc) = Accuracy::new(ask.body.resolution().approx()) else {
+        return Ok(false);
+    };
+    for g in ends {
+        let Some(gf) = ask.body.face(g) else {
+            continue;
+        };
+        let s = gf.surface();
+        // perf: a plane end face is the overflow's (row BL16) with no inversion, the
+        // verdict `flatness_reaching` gives it below
+        if matches!(s, Surface::Plane(_)) {
+            continue;
+        }
+        budget.charge(1)?;
+        let at = match s.invert(foot, None, None, budget, ask.stop) {
+            Ok(i) => i.foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            // an inversion not read: not read as behind
+            Err(_) => continue,
+        };
+        let j = s.jet::<1>(at, [Approach::Above; 2]);
+        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+            continue;
+        };
+        let Some(n) = su.cross(sv).normalized().map(|n| *n) else {
+            continue;
+        };
+        let out = if gf.shell(FaceSide::Front).region().is_solid() {
+            n * -1.0
+        } else {
+            n
+        };
+        if (foot - j.point().to_point()).dot(out) <= ask.tol {
+            continue;
+        }
+        // behind it: a face proved a plane over the face and the foot's point on it is the
+        // overflow's, rolled over onto (row BL16), whatever its form (a plane, or a NURBS
+        // net proved one); one proved curved there turns the start a quarter in; one proved
+        // neither is not read as curved (row PF5487, t2 1218zd)
+        match crate::flat::flatness_reaching(ask.body, g, at, acc, budget, ask.stop) {
+            Ok(Flatness::Curved) => return Ok(true),
+            Ok(Flatness::Plane | Flatness::Unclassified) => {}
+            Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(Halt::Stopped) => return Err(TraceError::Stopped),
+        }
+    }
+    Ok(false)
+}
+
 /// Row `PF2664`: whether the foot on `face` of `ask`'s first station at its middle, told
 /// outside the face ([`TraceError::StartsOutside`]), lies within the tolerance of the face's
 /// boundary ([`foot_on_boundary`]): a round as wide as its face, its rail on the face's far
@@ -3483,8 +3601,9 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 /// ([`crate::Overflow::Leaves`]), not refused as off its face all across. A round off its face
 /// at both quarters stays off ([`crate::Overflow::Off`]); the ends themselves are not tried,
 /// as at an open end of a longer chain (`starts`). Only a lone edge ending at a corner of the
-/// blend ([`Chain::is_cornered`]) starts so: a lone edge whose two ends run out keeps the
-/// plan past the face, which builds the #851 arc round alone at the wall's full height (r
+/// blend ([`Chain::is_cornered`]), or whose middle's foot is behind a curved end face at one
+/// of its ends (row PF5487, [`off_past_an_end`]), starts so: a lone edge whose two ends run
+/// out keeps the plan past the face, which builds the #851 arc round alone at the wall's full height (r
 /// 10, `851-fillet-arc-top-edge-full-wall-height`) where the quarter's run-out end refuses
 /// it, and refuses the rounds too large for the cone wall and the open seam's boss at main's
 /// cost.
@@ -6458,8 +6577,8 @@ fn rolls_across(
     });
     let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
         Ok(n) => n,
-        Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-        Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
+        Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(Halt::Stopped) => return Err(TraceError::Stopped),
     };
     // an edge of the face with no foot is not passed over: the seam is not known (PF1507)
     if nearest.skipped {
@@ -6536,8 +6655,8 @@ pub(crate) fn edge_within(
     });
     let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
         Ok(n) => n,
-        Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-        Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
+        Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(Halt::Stopped) => return Err(TraceError::Stopped),
     };
     Ok(nearest.nearest.filter(|(d, _)| *d <= tol).map(|(_, x)| x))
 }
