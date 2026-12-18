@@ -92,6 +92,14 @@
 //! Each triple point names the three arcs through its pairs: each pair's root box must meet
 //! the boxes of exactly one arc and no undecided box, else the point is [`Unresolved`].
 //!
+//! The test proves isolated, transversal triple points only. Where three sheets cross along
+//! a whole line (every ruling through one line `L`, three rulings through each of its
+//! points: `A = (u, 0, 0)`, `B = (-u, 1, u^3 - 3u)` puts every meet at `x = 0`, `l = m =
+//! 1/2`, and `u^3 - 3u = c` has three roots for each `|c| < 2`), the third equation holds
+//! along the whole curve `G(u1, u2) = G(u2, u3) = 0`, the Jacobian is singular there, and
+//! no box along it is proved or dropped: the search cuts along the line to the float floor
+//! and the [`Budget`] runs out (row `PF5603`). The cover and its arcs are not affected.
+//!
 //! No step samples, retries or compares against a tolerance: every decision is an interval
 //! sign or Krawczyk's inclusion, and the only limit is the float floor and the [`Budget`].
 
@@ -350,8 +358,16 @@ pub fn double_curve(
     trace(&rails, budget, stop)
 }
 
-/// [`double_curve`] on its rails.
+/// [`double_curve`] on its rails: the cover, then the triple points on its arcs.
 fn trace(rails: &Rails, budget: &mut Budget, stop: &Stop) -> Result<DoubleCurve, RuledError> {
+    let mut curve = arcs(rails, budget, stop)?;
+    triples(rails, &mut curve, budget, stop)?;
+    rails.check()?;
+    Ok(curve)
+}
+
+/// The cover and its stitched arcs (conditions 2 and 3), before the triple points.
+fn arcs(rails: &Rails, budget: &mut Budget, stop: &Stop) -> Result<DoubleCurve, RuledError> {
     let mut cover = Cover {
         rails,
         points: HashMap::new(),
@@ -415,9 +431,7 @@ fn trace(rails: &Rails, budget: &mut Budget, stop: &Stop) -> Result<DoubleCurve,
             }
         }
     }
-    let mut curve = cover.stitch();
-    rails.check()?;
-    triples(rails, &mut curve, budget, stop)?;
+    let curve = cover.stitch();
     rails.check()?;
     Ok(curve)
 }

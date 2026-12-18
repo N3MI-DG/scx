@@ -16,7 +16,7 @@ use scx_num::fmath::{acos, cos, powi};
 use scx_num::interval::Ivl;
 use scx_nurbs::KnotVector;
 
-use super::{ArcEnd, Cover, DoubleCurve, Event, Rails, RuledError, Split, double_curve};
+use super::{ArcEnd, Cover, DoubleCurve, Event, Rails, RuledError, Split, arcs, double_curve};
 use crate::{Net, NurbsSurface};
 
 /// The Bézier control points on `[a, b]` of the polynomial with power coefficients `c`
@@ -493,4 +493,59 @@ fn a_side_is_monotone_by_its_own_partial() {
     let enc = rails.enclose(cell.u, cell.w);
     assert!(holds(enc.g_w, 0.0), "{:?}", enc.g_w);
     assert_eq!(cover.side_kind(&cell, super::Side::Right, &enc), Some(true));
+}
+
+/// The cover of the cubic sheet completes and certifies (row PF5603). `A = (u, 0, 0)`,
+/// `B = (-u, 1, g)` with `g = u^3 - 3u` over `[-2.5, 2.5]`: `G = g[u, w] = u^2 + u w + w^2 -
+/// 3`, an ellipse, with `l = m = 1 / (1 - f[u, w]) = 1/2` (`f = -u`, `f[u, w] = -1`). Its part
+/// `u <= w` is one arc from the pinch at `u = w = -1` to the pinch at `u = w = 1` (the
+/// torsal `det[A', D, D'] = g' = 3 u^2 - 3`, with `l = 1 / (1 - f') = 1/2`), through the turns
+/// `(-2, 1)` (`G_w = u + 2 w = 0`) and `(-1, 2)` (`G_u = 2 u + w = 0`). Every box of the arc
+/// holds a point of the ellipse and the fraction 1/2, and the turns lie in its boxes.
+///
+/// The work is small: 62 units measured, capped here at 1,000. The whole [`double_curve`] on
+/// this sheet still runs out of budget, in the triple points, not the cover: every meet is on
+/// the line `x = 0`, `y = 1/2`, and the three roots of `g = c`, `|c| < 2`, put three rulings
+/// through each of its points, a triple line the isolated-point test cannot decide (module
+/// docs).
+#[test]
+fn the_cubic_sheets_cover_completes_through_both_turns() {
+    let s = cubic_sheet();
+    let stop = Stop::new();
+    let rails = Rails::of(&s, &mut Budget::unlimited(), &stop).unwrap();
+    let mut budget = Budget::new(1_000);
+    let dc = arcs(&rails, &mut budget, &stop).unwrap();
+    assert!(dc.is_complete(), "{:?}", dc.unresolved);
+    assert_eq!(dc.arcs.len(), 1);
+    let arc = &dc.arcs[0];
+    for p in &arc.pieces {
+        let (u, w) = (p.at.u, p.at.w);
+        assert!(holds(u * u + u * w + w * w, 3.0), "{p:?}");
+        assert!(holds(p.l, 0.5) && holds(p.m, 0.5), "{p:?}");
+    }
+    for (tu, tw) in [(-2.0, 1.0), (-1.0, 2.0)] {
+        assert!(
+            arc.pieces
+                .iter()
+                .any(|p| holds(p.at.u, tu) && holds(p.at.w, tw)),
+            "turn ({tu}, {tw})"
+        );
+    }
+    let mut pinches: Vec<f64> = arc
+        .ends
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let ArcEnd::Event(i) = e else { panic!("{e:?}") };
+            let Event::Pinch { u, l, .. } = &dc.events[*i] else {
+                panic!("{:?}", dc.events[*i])
+            };
+            assert!(holds(*l, 0.5), "{l:?}");
+            let us = if holds(*u, 1.0) { 1.0 } else { -1.0 };
+            assert!(holds(*u, us), "{u:?}");
+            us
+        })
+        .collect();
+    pinches.sort_by(f64::total_cmp);
+    assert_eq!(pinches, vec![-1.0, 1.0]);
 }
