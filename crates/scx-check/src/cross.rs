@@ -2153,8 +2153,9 @@ fn pair<'n, 'b: 'n>(
             // core decided alone is taken out of its face's asks, and the products proved to
             // meet only along the joint (the cores', the transition's out past the tubes'
             // dropped runs there) out of those products only.
-            if poles()
-                && let Some(taken) = cusp::taken(
+            // The budget's exhaustion or the check's stop there ends the pair as anywhere else.
+            if poles() {
+                match cusp::taken(
                     [(a, ea, &towards[0]), (b, eb, &towards[1])],
                     k,
                     &shared,
@@ -2162,9 +2163,12 @@ fn pair<'n, 'b: 'n>(
                     allowed,
                     budget,
                     stop,
-                )
-            {
-                asked = taken.cut(&asked);
+                ) {
+                    Ok(Some(taken)) => asked = taken.cut(&asked),
+                    Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
+                    Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
+                    Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
+                }
             }
             // The ball's reach is chosen once, from the geometry, before anything is asked:
             // at least the dropped runs' reach, and far enough that the certified image of

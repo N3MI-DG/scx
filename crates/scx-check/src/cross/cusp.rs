@@ -70,13 +70,18 @@
 //! `t`, by an inner depth (its line's `X` at most `x_lo`) and, piece by piece along `t`, a far
 //! one (at least `x_hi`),
 //! the sign proved over all of it, so each point's fixed-`X` path runs to the joint within
-//! it; (2) the two joint lines are one curve exactly (the iso lines' controls, weights and
-//! knots read inward equal), so at one `X` the joints' `Y` agree; and (3) the faces lie on
+//! it; (2) the two joint lines are one curve exactly: each a row the net holds (the joint at
+//! a clamped end of the knot vector across it, no knot inserted), its homogeneous controls
+//! (`w P`, `w`) and its knots' depths (each offset from the collapsed side exact) equal, so at
+//! one `X` the joints' `Y` agree (review 1218zz93: quotients equal once rounded say nothing);
+//! and (3) the faces lie on
 //! opposite sides. A common point then lies on the joint. The cores are cut from their own
 //! asks; every other product (a region against the rest of the other face, a remote return)
 //! stays asked. An exact crossing question only: monotone `Y` gives no clearance.
-// perf: one jet enclosure per cell (two per cell reaching the joint), only at a vertex both
-// faces of a pair are collapsed to with their charts cusped there.
+// perf: two jet enclosures per cell read (four more where it is read against the joint),
+// each charged one unit with the stop checked, as are the frame's, the sizing sweeps' and the
+// transition's chord reads; only at a vertex both faces of a pair are collapsed to with their
+// charts cusped there.
 
 use scx_brep::{EdgeId, Face, UseGeom, VertexId};
 use scx_curve::Curve2;
@@ -107,6 +112,10 @@ pub(super) struct Chart {
     joint: f64,
     /// How far the joint's pcurve runs from the collapsed side: its witnesses' stretch.
     reach: f64,
+    /// How far the surface runs from the collapsed side short of a radial break of continuity
+    /// of its first partials ([`smooth_depth`]): kept through [`Chart::to_depth`], so no
+    /// witness reads a hull of second partials across the break.
+    smooth: f64,
 }
 
 impl Chart {
@@ -209,16 +218,7 @@ pub(super) fn chart(
         joint = Some((p.1, (far - s0) * inward));
     }
     let (joint, reach) = joint?;
-    // Short of a radial break of continuity of the first partials: a knot of multiplicity at
-    // the degree.
-    let kv = n.knot_vector(radial);
-    let degree = n.degree(radial);
-    let smooth = kv
-        .knots()
-        .iter()
-        .map(|&k| (k - s0) * inward)
-        .filter(|&d| d > 0.0 && kv.multiplicity(s0 + inward * d) >= degree)
-        .fold(f64::INFINITY, f64::min);
+    let smooth = smooth_depth(n, radial, s0, inward);
     let depth = reach.min(smooth).min(hi_s - lo_s);
     (depth.is_finite() && depth > 0.0).then_some(Chart {
         radial,
@@ -228,7 +228,35 @@ pub(super) fn chart(
         along: t_range,
         joint,
         reach,
+        smooth,
     })
+}
+
+/// The radial depth from the collapsed side `s0` (inward `inward`) of the first break of
+/// continuity of `n`'s first partials across `radial`: a knot of multiplicity at least the
+/// degree, its multiplicity read at the knot's own value. The depth is the knot's offset,
+/// lowered where it rounds so that the box it gives back (`s0 + inward * depth`, as
+/// [`Chart::uv`] forms it) would reach past the knot; infinite where there is none.
+fn smooth_depth(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    radial: ParamAxis,
+    s0: f64,
+    inward: f64,
+) -> f64 {
+    let kv = n.knot_vector(radial);
+    let degree = n.degree(radial);
+    kv.knots()
+        .iter()
+        .filter(|&&k| (k - s0) * inward > 0.0 && kv.multiplicity(k) >= degree)
+        .map(|&k| {
+            let mut d = (k - s0) * inward;
+            while d > 0.0 && (s0 + inward * d - k) * inward > 0.0 {
+                d = d.next_down();
+            }
+            d
+        })
+        .filter(|&d| d > 0.0)
+        .fold(f64::INFINITY, f64::min)
 }
 
 impl Chart {
@@ -256,18 +284,41 @@ struct Frame {
     stretch: f64,
 }
 
+/// One enclosure's charge: the stop checked, one unit of the budget spent.
+fn tick(budget: &mut Budget, stop: &Stop) -> Result<(), Open> {
+    stop.check().map_err(|_| Open::Cancelled)?;
+    budget.charge(1).map_err(|_| Open::Exhausted)
+}
+
 /// The frame of the cusp at `at`, `e` the first face's radial direction at its pole's middle,
-/// where both faces' radial partials there lie along `e`, the same way.
-fn frame(at: Point3, s: [&Surface; 2], c: [&Chart; 2]) -> Option<Frame> {
-    let dir = |s: &Surface, c: &Chart| {
+/// where both faces' radial partials there lie along `e`, the same way. `Ok(None)` where
+/// there is none; each enclosure charged.
+fn frame(
+    at: Point3,
+    s: [&Surface; 2],
+    c: [&Chart; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Frame>, Open> {
+    let mut dir = |s: &Surface, c: &Chart| -> Result<Option<[f64; 3]>, Open> {
+        tick(budget, stop)?;
         let mid = 0.5 * (c.along.0 + c.along.1);
-        let j = s.jet_over(c.uv((0.0, 0.0), (mid, mid))?)?;
+        let Some(j) = c.uv((0.0, 0.0), (mid, mid)).and_then(|uv| s.jet_over(uv)) else {
+            return Ok(None);
+        };
         let (d, _) = c.radial_of(&j);
-        Some([d[0].mid(), d[1].mid(), d[2].mid()])
+        Ok(Some([d[0].mid(), d[1].mid(), d[2].mid()]))
     };
     let [sa, sb] = s;
     let [ca, cb] = c;
-    let (da, db) = (dir(sa, ca)?, dir(sb, cb)?);
+    let (Some(da), Some(db)) = (dir(sa, ca)?, dir(sb, cb)?) else {
+        return Ok(None);
+    };
+    Ok(frame_of(at, da, db))
+}
+
+/// The frame of [`frame`] from the two faces' radial directions `da` and `db` at the vertex.
+fn frame_of(at: Point3, da: [f64; 3], db: [f64; 3]) -> Option<Frame> {
     let len = scx_num::fmath::hypot(scx_num::fmath::hypot(da[0], da[1]), da[2]);
     if !(len.is_finite() && len > 0.0) {
         return None;
@@ -382,52 +433,83 @@ impl Side<'_> {
     /// The jet over the chart's box of `s x t`, in the frame (its rows applied to each
     /// vector; the point not yet less the origin). Enclosed in space and mapped, so a box
     /// of no width (the pole side, the joint's line) is read as any other.
-    fn jet(&self, f: &Frame, s: (f64, f64), t: (f64, f64)) -> Option<Jet> {
-        let j = self.s.jet_over(self.c.uv(s, t)?)?;
+    /// Each enclosure charged ([`tick`]); `Ok(None)` where it is not enclosed.
+    fn jet(
+        &self,
+        f: &Frame,
+        s: (f64, f64),
+        t: (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Jet>, Open> {
+        tick(budget, stop)?;
+        let Some(j) = self.c.uv(s, t).and_then(|uv| self.s.jet_over(uv)) else {
+            return Ok(None);
+        };
         let map = |v: Vec3<Ivl>| {
             let [x, y, z] = f.rows.map(|[a, b, c]| {
                 Ivl::new(a, a) * v.x + Ivl::new(b, b) * v.y + Ivl::new(c, c) * v.z
             });
             Vec3::new(x, y, z)
         };
-        Some(Jet {
+        Ok(Some(Jet {
             p: map(j.p),
             su: map(j.su),
             sv: map(j.sv),
             suu: map(j.suu),
             suv: map(j.suv),
             svv: map(j.svv),
-        })
+        }))
     }
 }
 
 impl<'s> Side<'s> {
-    fn new(s: &'s Surface, c: Chart, f: &Frame, acc: f64) -> Option<Self> {
+    fn new(
+        s: &'s Surface,
+        c: Chart,
+        f: &Frame,
+        acc: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, Open> {
         let mut side = Side {
             s,
             c,
             pole: [Ivl::new(0.0, 0.0); 5],
             acc,
         };
-        let j = side.jet(f, (0.0, 0.0), c.along)?;
+        let Some(j) = side.jet(f, (0.0, 0.0), c.along, budget, stop)? else {
+            return Ok(None);
+        };
         let (d1, _) = c.radial_of(&j);
         let [o0, o1, o2] = f.origin;
         side.pole = [j.p.x - o0, j.p.y - o1, j.p.z - o2, d1[1], d1[2]];
-        Some(side)
+        Ok(Some(side))
     }
 }
 
 impl Side<'_> {
     /// The cell's `X` range and `Q` box.
-    fn read(&self, f: &Frame, cell: Cell) -> Option<Read> {
+    /// Each enclosure charged; `Ok(None)` where the cell is not enclosed.
+    fn read(
+        &self,
+        f: &Frame,
+        cell: Cell,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Read>, Open> {
         let (s0, s1) = cell.s;
-        let whole = self.jet(f, (0.0, s1), cell.t)?;
+        let Some(whole) = self.jet(f, (0.0, s1), cell.t, budget, stop)? else {
+            return Ok(None);
+        };
         let (d1, d2) = self.c.radial_of(&whole);
         let xs = d1[0];
         if xs.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-            return None;
+            return Ok(None);
         }
-        let here = self.jet(f, cell.s, cell.t)?;
+        let Some(here) = self.jet(f, cell.s, cell.t, budget, stop)? else {
+            return Ok(None);
+        };
         let [o0, o1, o2] = f.origin;
         let (x, y, z) = (here.p.x - o0, here.p.y - o1, here.p.z - o2);
         let far = round_up(
@@ -440,7 +522,7 @@ impl Side<'_> {
         let half = Ivl::new(0.5, 0.5);
         let q = if s0 == 0.0 {
             if ![x0, e0y, e0z, e1y, e1z].into_iter().all(zero) {
-                return x.is_finite().then_some(Read { x, q: None, far });
+                return Ok(x.is_finite().then_some(Read { x, q: None, far }));
             }
             let den = sq(xs);
             [d2[1] * half / den, d2[2] * half / den]
@@ -454,7 +536,7 @@ impl Side<'_> {
             ]
         };
         let q = q.iter().all(|v| v.is_finite()).then_some(q);
-        x.is_finite().then_some(Read { x, q, far })
+        Ok(x.is_finite().then_some(Read { x, q, far }))
     }
 
     /// How far `cell`'s points (read `r`) at an `X` in `over` may lie from the joint's iso
@@ -462,61 +544,82 @@ impl Side<'_> {
     /// least gap of the two `Q` readings (a cell whose points at the overlap's top lie past
     /// the room on it cannot be proved near by halving it along). `None` where the line gives
     /// no witness over `over`.
-    fn joint_gap(&self, f: &Frame, r: &Read, over: Ivl) -> Option<(f64, f64)> {
+    fn joint_gap(
+        &self,
+        f: &Frame,
+        r: &Read,
+        over: Ivl,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, f64)>, Open> {
         let c = &self.c;
         let [x0, ..] = self.pole;
         if over.lo < x0.hi {
-            return None;
+            return Ok(None);
         }
         let line = (c.joint, c.joint);
-        // The line out past the chart's depth (twice it, within the joint's reach), where
-        // the line's X runs on past the cells'.
-        let far_end = c.reach.min(2.0 * c.depth);
-        let whole = self.jet(f, (0.0, far_end), line)?;
+        // The line out past the chart's depth (twice it, within the joint's reach and short of
+        // a radial break: the hull of second partials across one misses the jump of the
+        // first), where the line's X runs on past the cells'.
+        let far_end = c.reach.min(c.smooth).min(2.0 * c.depth);
+        let Some(whole) = self.jet(f, (0.0, far_end), line, budget, stop)? else {
+            return Ok(None);
+        };
         let (d1, _) = c.radial_of(&whole);
         let xs = d1[0];
         if xs.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-            return None;
+            return Ok(None);
         }
         // the line reaches past the overlap's top: its X at its far end
-        let end = self.jet(f, (far_end, far_end), line)?;
+        let Some(end) = self.jet(f, (far_end, far_end), line, budget, stop)? else {
+            return Ok(None);
+        };
         if (end.p.x - f.origin[0])
             .lo
             .partial_cmp(&over.hi)
             .is_none_or(core::cmp::Ordering::is_lt)
         {
-            return None;
+            return Ok(None);
         }
         // the radial stretch where the line's X can be in `over`
         let lo = ((Ivl::new(over.lo, over.lo) - x0) / xs).lo.max(0.0);
         let hi = ((Ivl::new(over.hi, over.hi) - x0) / xs).hi.min(far_end);
         if lo.partial_cmp(&hi).is_none_or(core::cmp::Ordering::is_gt) {
-            return None;
+            return Ok(None);
         }
-        let e = self
-            .read(
-                f,
-                Cell {
-                    s: (lo, hi),
-                    t: line,
-                },
-            )?
-            .q?;
-        let rq = r.q?;
+        let Some(rq) = r.q else {
+            return Ok(None);
+        };
+        let cell = Cell {
+            s: (lo, hi),
+            t: line,
+        };
+        let Some(e) = self.read(f, cell, budget, stop)?.and_then(|r| r.q) else {
+            return Ok(None);
+        };
         let x2 = sq(over).hi;
         let gap = |a: Ivl, b: Ivl| (a - b).mag();
         let apart = |a: Ivl, b: Ivl| (a.lo - b.hi).max(b.lo - a.hi).max(0.0);
         let g = scx_num::fmath::hypot(gap(rq[0], e[0]), gap(rq[1], e[1]));
         let least = scx_num::fmath::hypot(apart(rq[0], e[0]), apart(rq[1], e[1]));
         let bound = round_up(round_up(round_up(x2 * round_up(g)) * f.stretch) + self.acc);
-        Some((bound, least))
+        Ok(Some((bound, least)))
     }
 
     /// Whether every point of `cell` (read `r`) at an `X` in `over` lies within the room
     /// `room` of the joint's iso line's point at the same `X` (module doc, "Cells", (3)).
-    fn near_joint(&self, f: &Frame, r: &Read, over: Ivl, room: f64) -> bool {
-        self.joint_gap(f, r, over)
-            .is_some_and(|(bound, _)| bound <= room)
+    fn near_joint(
+        &self,
+        f: &Frame,
+        r: &Read,
+        over: Ivl,
+        room: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Open> {
+        Ok(self
+            .joint_gap(f, r, over, budget, stop)?
+            .is_some_and(|(bound, _)| bound <= room))
     }
 
     /// Whether every point of the chart lies within the allowance of the vertex or within the
@@ -547,9 +650,7 @@ impl Side<'_> {
             if read > CELLS {
                 return Ok(false);
             }
-            stop.check().map_err(|_| Open::Cancelled)?;
-            budget.charge(1).map_err(|_| Open::Exhausted)?;
-            let Some(r) = self.read(f, cell) else {
+            let Some(r) = self.read(f, cell, budget, stop)? else {
                 return Ok(false);
             };
             // (0) within the allowance of the vertex
@@ -557,7 +658,10 @@ impl Side<'_> {
                 continue;
             }
             let over = Ivl::new(r.x.lo.max(0.0), r.x.hi);
-            let gap = r.q.and_then(|_| self.joint_gap(f, &r, over));
+            let gap = match r.q {
+                Some(_) => self.joint_gap(f, &r, over, budget, stop)?,
+                None => None,
+            };
             if gap.is_some_and(|(bound, _)| bound <= room) {
                 continue;
             }
@@ -639,12 +743,12 @@ pub(super) fn decided(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), Open> {
-    let f = frame(at, s, [&c[0], &c[1]]).ok_or(Open::Unread)?;
+    let f = frame(at, s, [&c[0], &c[1]], budget, stop)?.ok_or(Open::Unread)?;
     let [sa, sb] = s;
     let [ca, cb] = c;
     let sides = [
-        Side::new(sa, ca, &f, accs[0]).ok_or(Open::Unread)?,
-        Side::new(sb, cb, &f, accs[1]).ok_or(Open::Unread)?,
+        Side::new(sa, ca, &f, accs[0], budget, stop)?.ok_or(Open::Unread)?,
+        Side::new(sb, cb, &f, accs[1], budget, stop)?.ok_or(Open::Unread)?,
     ];
     let whole = |c: &Chart| Cell {
         s: (0.0, c.depth),
@@ -657,9 +761,10 @@ pub(super) fn decided(
         if read > CELLS {
             return Err(Open::Cells);
         }
-        stop.check().map_err(|_| Open::Cancelled)?;
-        budget.charge(2).map_err(|_| Open::Exhausted)?;
-        let reads = [sides[0].read(&f, a), sides[1].read(&f, b)];
+        let reads = [
+            sides[0].read(&f, a, budget, stop)?,
+            sides[1].read(&f, b, budget, stop)?,
+        ];
         let mut bounded = false;
         if let [Some(ra), Some(rb)] = &reads {
             // (0) one face's cell within the allowance of the vertex, on the joint
@@ -679,13 +784,13 @@ pub(super) fn decided(
             }
             // (3) one face's cell within the room of the joint at the same X
             let over = Ivl::new(ra.x.lo.max(rb.x.lo).max(0.0), ra.x.hi.min(rb.x.hi));
-            let near = |k: usize, r: &Read| {
-                sides
-                    .get(k)
-                    .is_some_and(|sd| sd.near_joint(&f, r, over, allowed - sd.acc))
-            };
-            if bounded && (near(0, ra) || near(1, rb)) {
-                continue;
+            if bounded {
+                let [sd0, sd1] = &sides;
+                if sd0.near_joint(&f, ra, over, allowed - sd0.acc, budget, stop)?
+                    || sd1.near_joint(&f, rb, over, allowed - sd1.acc, budget, stop)?
+                {
+                    continue;
+                }
             }
         }
         if level >= DEPTH {
@@ -757,33 +862,47 @@ fn less_product(
 /// chart's `Q` hull over its whole sweep (its core, `(hull eta_ss / 2) / (hull X_s)^2`),
 /// each face's depth where its `X` is at most `X_d`. Sizing only, chosen from the geometry
 /// before anything is asked: the proof ([`decided`]) holds at any depth it decides.
-fn sized(at: Point3, s: [&Surface; 2], c: [Chart; 2], room: f64) -> Option<[f64; 2]> {
-    let f = frame(at, s, [&c[0], &c[1]])?;
-    let [sa, sb] = s;
-    let [ca, cb] = c;
-    let core_over = |side: &Side<'_>, f: &Frame, c: Chart| {
-        let j = side.jet(f, (0.0, c.depth), c.along)?;
-        let (d1, d2) = c.radial_of(&j);
-        let xs = d1[0];
-        if xs.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-            return None;
-        }
-        let den = sq(xs);
-        let half = Ivl::new(0.5, 0.5);
-        let (qy, qz) = (d2[1] * half / den, d2[2] * half / den);
-        let w = scx_num::fmath::hypot(qy.hi - qy.lo, qz.hi - qz.lo);
-        Some((w, xs.hi, c.depth))
+// perf: up to 32 sweeps per face (the whole sweep halved from the vertex), each charged.
+fn sized(
+    at: Point3,
+    s: [&Surface; 2],
+    c: [Chart; 2],
+    room: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, Open> {
+    let Some(f) = frame(at, s, [&c[0], &c[1]], budget, stop)? else {
+        return Ok(None);
     };
     // Over the whole sweep, or the least halving of it from the vertex where `X_s` is
     // bounded away from 0 (sizing only).
-    let core = |s: &Surface, c: Chart| {
-        let side = Side::new(s, c, &f, 0.0)?;
-        (0..32).find_map(|k| {
+    let mut core = |s: &Surface, c: Chart| -> Result<Option<(f64, f64, f64)>, Open> {
+        let Some(side) = Side::new(s, c, &f, 0.0, budget, stop)? else {
+            return Ok(None);
+        };
+        for k in 0..32 {
             let d = c.depth * scx_num::fmath::powi(0.5, k);
-            core_over(&side, &f, Chart { depth: d, ..c })
-        })
+            let Some(j) = side.jet(&f, (0.0, d), c.along, budget, stop)? else {
+                continue;
+            };
+            let (d1, d2) = c.radial_of(&j);
+            let xs = d1[0];
+            if xs.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                continue;
+            }
+            let den = sq(xs);
+            let half = Ivl::new(0.5, 0.5);
+            let (qy, qz) = (d2[1] * half / den, d2[2] * half / den);
+            let w = scx_num::fmath::hypot(qy.hi - qy.lo, qz.hi - qz.lo);
+            return Ok(Some((w, xs.hi, d)));
+        }
+        Ok(None)
     };
-    let ((wa, xa, ka), (wb, xb, kb)) = (core(sa, ca)?, core(sb, cb)?);
+    let [sa, sb] = s;
+    let [ca, cb] = c;
+    let (Some((wa, xa, ka)), Some((wb, xb, kb))) = (core(sa, ca)?, core(sb, cb)?) else {
+        return Ok(None);
+    };
     let w = wa.max(wb);
     let x_d = if w > 0.0 {
         (room / w).sqrt()
@@ -791,7 +910,7 @@ fn sized(at: Point3, s: [&Surface; 2], c: [Chart; 2], room: f64) -> Option<[f64;
         f64::INFINITY
     };
     let out = [(x_d / xa).min(ka), (x_d / xb).min(kb)];
-    out.iter().all(|v| v.is_finite() && *v > 0.0).then_some(out)
+    Ok(out.iter().all(|v| v.is_finite() && *v > 0.0).then_some(out))
 }
 
 /// How many cells of one face's transition its sign proof reads at most.
@@ -848,42 +967,79 @@ impl Chart {
         }
     }
 
-    /// The joint's iso line on `n`, its controls (and weights) in order of depth from the
-    /// collapsed side, with its knots as depths: the curve exactly as stored, read inward.
+    /// The joint's iso line on `n`, read inward: its knots as depths from the collapsed side
+    /// and its homogeneous controls (`w P` and `w`, `w = 1` for a polynomial net) in order of
+    /// depth, exactly as stored (review 1218zz93). Only a copied row of the net: the joint at
+    /// a clamped end of the knot vector across it (no knot inserted, nothing rounded), on a
+    /// net with no period; and only where every knot's offset from the collapsed side is
+    /// exact (its rounding error, `two_sum`'s, zero), so equal depths are equal parameters.
+    /// `None` otherwise: the product stays asked.
     fn joint_line(&self, n: &scx_nurbs_surface::NurbsSurface<3>) -> Option<JointLine> {
+        if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
+            return None;
+        }
         let across = match self.radial {
             ParamAxis::U => ParamAxis::V,
             ParamAxis::V => ParamAxis::U,
         };
-        let line = n.iso(across, self.joint).ok()?;
-        let mut knots: Vec<f64> = line
+        let kv = n.knot_vector(across);
+        let ends = kv.degree() + 1;
+        let ks = kv.knots();
+        let at = |k: &f64| *k == self.joint;
+        let count = ks.len().checked_sub(ends)?;
+        let index = if ks.iter().take(ends).all(at) {
+            0
+        } else if ks.iter().rev().take(ends).all(at) {
+            count.checked_sub(1)?
+        } else {
+            return None;
+        };
+        let net = n.points();
+        let homogeneous = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
+            match (n.weighted_points(), n.weights()) {
+                (Some(wp), Some(w)) => Some((*wp.get(i, j)?, *w.get(i, j)?)),
+                (None, None) => Some((*net.get(i, j)?, 1.0)),
+                _ => None,
+            }
+        };
+        let radial = n.knot_vector(self.radial);
+        let along = radial.knots().len().checked_sub(radial.degree() + 1)?;
+        let mut controls = (0..along)
+            .map(|r| match self.radial {
+                ParamAxis::U => homogeneous(r, index),
+                ParamAxis::V => homogeneous(index, r),
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut knots = radial
             .knots()
             .iter()
-            .map(|k| (k - self.s0) * self.inward)
-            .collect();
-        let mut points = line.points().to_vec();
-        let mut weights = line.weights().map(<[f64]>::to_vec);
+            .map(|&k| exact_difference(k, self.s0).map(|d| d * self.inward))
+            .collect::<Option<Vec<f64>>>()?;
         if self.inward < 0.0 {
             knots.reverse();
-            points.reverse();
-            if let Some(w) = weights.as_mut() {
-                w.reverse();
-            }
+            controls.reverse();
         }
-        Some(JointLine {
-            knots,
-            points,
-            weights,
-        })
+        Some(JointLine { knots, controls })
     }
 }
 
-/// A joint's iso line read inward (`Chart::joint_line`).
+/// `a - b` where it is exact in `f64` (the error of Knuth's `two_sum` zero); `None` where it
+/// rounds or is not finite.
+fn exact_difference(a: f64, b: f64) -> Option<f64> {
+    let nb = -b;
+    let s = a + nb;
+    let bp = s - a;
+    let ap = s - bp;
+    let err = (a - ap) + (nb - bp);
+    (s.is_finite() && err == 0.0).then_some(s)
+}
+
+/// A joint's iso line read inward (`Chart::joint_line`): knots as depths, homogeneous
+/// controls.
 #[derive(PartialEq)]
 struct JointLine {
     knots: Vec<f64>,
-    points: Vec<[f64; 3]>,
-    weights: Option<Vec<f64>>,
+    controls: Vec<([f64; 3], f64)>,
 }
 
 /// One face of the transition: its surface and chart.
@@ -1047,7 +1203,9 @@ fn transition(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[Extent2d; 2]>, Open> {
-    let f = frame(at, s, [&c[0], &c[1]]).ok_or(Open::Unread)?;
+    let Some(f) = frame(at, s, [&c[0], &c[1]], budget, stop)? else {
+        return Ok(None);
+    };
     let [sa, sb] = s;
     let [ca, cb] = c;
     // (2) one image of the joint: the two iso lines the same curve, exactly.
@@ -1063,26 +1221,30 @@ fn transition(
     // second's, each read blown up (`(P - V) / X^2`, less its part along `e`) at its core's
     // depth, so that `Y` runs across both faces as their `Q` readings do.
     let e = f.rows[0];
-    let blown = |leg: &Leg<'_>, d: f64| {
+    let mut blown = |leg: &Leg<'_>, d: f64| -> Result<Option<[f64; 3]>, Open> {
+        tick(budget, stop)?;
         let far = if leg.c.joint == leg.c.along.0 {
             leg.c.along.1
         } else {
             leg.c.along.0
         };
-        let j = leg
+        let Some(j) = leg
             .c
             .uv((d, d), (far, far))
-            .and_then(|uv| leg.s.jet1_over(uv))?;
+            .and_then(|uv| leg.s.jet1_over(uv))
+        else {
+            return Ok(None);
+        };
         let v = [j.p.x.mid() - at.x, j.p.y.mid() - at.y, j.p.z.mid() - at.z];
         let x = v[0] * e[0] + v[1] * e[1] + v[2] * e[2];
-        (x > 0.0).then(|| {
+        Ok((x > 0.0).then(|| {
             let x2 = x * x;
             let [v0, v1, v2] = v;
             let [e0, e1, e2] = e;
             [(v0 - x * e0) / x2, (v1 - x * e1) / x2, (v2 - x * e2) / x2]
-        })
+        }))
     };
-    let (Some(qa), Some(qb)) = (blown(&legs[0], core[0]), blown(&legs[1], core[1])) else {
+    let (Some(qa), Some(qb)) = (blown(&legs[0], core[0])?, blown(&legs[1], core[1])?) else {
         return Ok(None);
     };
     let y = {
@@ -1222,38 +1384,52 @@ pub(super) fn taken(
     allowed: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Taken> {
+) -> Result<Option<Taken>, Open> {
     let [(fa, ea, ta), (fb, eb, tb)] = faces;
     let read = |f: Face<'_>, uv: Extent2d| chart(f, f.surface(), uv, k.vertex, shared);
-    let (ca, cb) = (read(fa, ea)?, read(fb, eb)?);
+    let (Some(ca), Some(cb)) = (read(fa, ea), read(fb, eb)) else {
+        return Ok(None);
+    };
     // Each face's run's depth, read on its own chart.
     let reach =
         |c: &Chart, runs: &[Extent2d]| runs.iter().map(|r| c.depth_of(*r)).fold(0.0_f64, f64::max);
     let room = (allowed - accs[0].max(accs[1])).max(0.0);
     let surfaces = [fa.surface(), fb.surface()];
-    let core = sized(k.at, surfaces, [ca, cb], room)?;
-    if !core.iter().all(|d| *d > 0.0) {
-        return None;
-    }
+    let Some(core) = sized(k.at, surfaces, [ca, cb], room, budget, stop)? else {
+        return Ok(None);
+    };
     let runs = [reach(&ca, ta), reach(&cb, tb)];
     let cores = [ca.to_depth(core[0]), cb.to_depth(core[1])];
-    let f = frame(k.at, surfaces, [&cores[0], &cores[1]])?;
+    let Some(f) = frame(k.at, surfaces, [&cores[0], &cores[1]], budget, stop)? else {
+        return Ok(None);
+    };
     let mut taken = Taken {
         alone: [None, None],
         products: Vec::new(),
     };
     for (j, (s, c)) in surfaces.iter().zip(cores).enumerate() {
-        let side = Side::new(s, c, &f, accs.get(j).copied()?)?;
-        if side.alone(&f, allowed, budget, stop).ok()? {
-            *taken.alone.get_mut(j)? = Some(c.region()?);
+        let Some(acc) = accs.get(j).copied() else {
+            return Ok(None);
+        };
+        let Some(side) = Side::new(s, c, &f, acc, budget, stop)? else {
+            return Ok(None);
+        };
+        if side.alone(&f, allowed, budget, stop)?
+            && let (Some(slot), Some(region)) = (taken.alone.get_mut(j), c.region())
+        {
+            *slot = Some(region);
         }
     }
-    if taken.alone.iter().all(Option::is_none)
-        && decided(k.at, surfaces, cores, accs, allowed, budget, stop).is_ok()
-    {
-        taken
-            .products
-            .push([cores[0].region()?, cores[1].region()?]);
+    if taken.alone.iter().all(Option::is_none) {
+        match decided(k.at, surfaces, cores, accs, allowed, budget, stop) {
+            Ok(()) => {
+                if let (Some(ra), Some(rb)) = (cores[0].region(), cores[1].region()) {
+                    taken.products.push([ra, rb]);
+                }
+            }
+            Err(Open::Unread | Open::Cells) => {}
+            Err(e @ (Open::Exhausted | Open::Cancelled)) => return Err(e),
+        }
     }
     let depths = [cores[0].depth, cores[1].depth];
     if runs.iter().zip(&depths).any(|(r, d)| r > d) {
@@ -1261,10 +1437,10 @@ pub(super) fn taken(
         match transition(k.at, surfaces, [ca, cb], depths, runs, budget, stop) {
             Ok(Some(product)) => taken.products.push(product),
             Ok(None) | Err(Open::Unread | Open::Cells) => {}
-            Err(Open::Exhausted | Open::Cancelled) => return None,
+            Err(e @ (Open::Exhausted | Open::Cancelled)) => return Err(e),
         }
     }
-    (taken.alone.iter().any(Option::is_some) || !taken.products.is_empty()).then_some(taken)
+    Ok((taken.alone.iter().any(Option::is_some) || !taken.products.is_empty()).then_some(taken))
 }
 
 #[cfg(test)]
@@ -1281,7 +1457,9 @@ mod tests {
 
     use scx_num::extent2d::Extent2d;
 
-    use super::{Chart, Open, Side, Taken, decided, frame, transition};
+    use super::{
+        Chart, Open, Side, Taken, decided, exact_difference, frame, smooth_depth, transition,
+    };
 
     /// `S(X, t) = (X + slope X t, X^2 Q(t))` over the unit square, `X` along `u` (degree
     /// 2), `t` along `v` (degree 3), `Q`'s two components given by their cubic Bernstein
@@ -1327,6 +1505,7 @@ mod tests {
             along: (0.0, 1.0),
             joint: 0.0,
             reach: 1.0,
+            smooth: 1.0,
         }
     }
 
@@ -1390,10 +1569,12 @@ mod tests {
 
     /// Whether `a`'s chart is decided alone at the vertex, against `b`'s for the frame.
     fn alone(a: &Surface, b: &Surface, c: [Chart; 2], allowed: f64) -> bool {
-        let f = frame(Point3::ORIGIN, [a, b], [&c[0], &c[1]]).unwrap();
-        let side = Side::new(a, c[0], &f, 0.0).unwrap();
-        side.alone(&f, allowed, &mut Budget::unlimited(), &Stop::new())
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let f = frame(Point3::ORIGIN, [a, b], [&c[0], &c[1]], budget, stop)
             .unwrap()
+            .unwrap();
+        let side = Side::new(a, c[0], &f, 0.0, budget, stop).unwrap().unwrap();
+        side.alone(&f, allowed, budget, stop).unwrap()
     }
 
     /// A chart alone: `Q_A = (t, 0)` lies within `X^2` of its joint `t = 0`, so out to
@@ -1517,5 +1698,115 @@ mod tests {
         assert!(!has(0.05, 0.9) && !has(0.3, 0.3));
         // a region against the rest of the other face, both ways; the rest of both
         assert!(has(0.3, 0.9) && has(0.9, 0.3) && has(0.9, 0.9));
+    }
+
+    /// A clamped biquadratic on the unit square, all weights 3, collapsed at `u = 0`
+    /// (review 1218zz93): homogeneous `X = 1.5 i` in row `i`, `Y` and `Z` zero but on row 2,
+    /// where they are `y` and `z`.
+    fn weighted(y: [f64; 3], z: [f64; 3]) -> Surface {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for (i, x) in [0.0, 1.5, 3.0].into_iter().enumerate() {
+            for (&yy, &zz) in y.iter().zip(&z) {
+                let row = i == 2;
+                points.push([x, if row { yy } else { 0.0 }, if row { zz } else { 0.0 }]);
+            }
+        }
+        let n = NurbsSurface::from_homogeneous(
+            k(),
+            k(),
+            Net::new(3, 3, points).unwrap(),
+            Net::new(3, 3, vec![3.0; 9]).unwrap(),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    const A0: f64 = 3.000_000_000_000_000_4;
+    const B0: f64 = 3.000_000_000_000_001;
+
+    /// Review 1218zz93's counterexample: the joints' homogeneous `Y` numerators differ
+    /// (`A0` against `B0`), their quotients by the weight 3 both round to 1.0000000000000002.
+    /// The faces' `Y` at equal `t` differ by `s^2 / 3 (-2^-51 (1 - t)^2 + 6 t)`, which changes
+    /// sign inside `[1/512, 1/8] x [0, 1]`: they meet off the joint. The product stays asked.
+    #[test]
+    fn joints_equal_only_once_divided_are_left_open() {
+        assert_eq!(A0 / 3.0, B0 / 3.0);
+        let a = weighted([A0, 4.5, 6.0], [0.0, 0.0, 3.0]);
+        let b = weighted([B0, 1.5, 0.0], [0.0, 0.0, 3.0]);
+        assert_eq!(across(&a, &b, 1.0, false), None);
+    }
+
+    /// Its ill-conditioned variant (review 1218zz93): `Y` numerators `A0 + j 2^-34` and
+    /// `B0 - j 2^-34`, the last `Z` numerator `3 2^38`. The faces coincide at `t = 2^-19`
+    /// with `Z = s^2`, at `s = 1/16` 0.0039 from both joints: a small numerator error does
+    /// not bound the overlap. The product stays asked.
+    #[test]
+    fn an_ill_conditioned_joint_pair_is_left_open() {
+        let h = scx_num::fmath::powi(2.0, -34);
+        let z = [0.0, 0.0, 3.0 * scx_num::fmath::powi(2.0, 38)];
+        let a = weighted([A0, A0 + h, A0 + 2.0 * h], z);
+        let b = weighted([B0, B0 - h, B0 - 2.0 * h], z);
+        assert_eq!(across(&a, &b, 1.0, false), None);
+    }
+
+    /// A joint read off a row the net does not hold (a trim box's end inside the surface's
+    /// domain, where an iso line inserts knots with rounding) is no joint line: the product
+    /// stays asked, even between a face and itself.
+    #[test]
+    fn a_joint_inside_the_domain_is_not_read() {
+        let a = graph(QA, 0.0, false);
+        let Surface::Nurbs(n) = &a else { panic!() };
+        let inside = Chart {
+            joint: 0.25,
+            along: (0.25, 1.0),
+            ..chart(1.0, false)
+        };
+        assert!(inside.joint_line(n).is_none());
+        assert!(chart(1.0, false).joint_line(n).is_some());
+    }
+
+    /// Knot offsets from the collapsed side are read only where exact: from `s0 = -1` the
+    /// knots 0 and `2^-55` would both lie at depth 1.
+    #[test]
+    fn an_offset_that_rounds_is_not_a_depth() {
+        let tiny = scx_num::fmath::powi(2.0, -55);
+        assert_eq!(exact_difference(0.0, -1.0), Some(1.0));
+        assert_eq!(exact_difference(tiny, -1.0), None);
+        assert_eq!(exact_difference(0.75, 0.25), Some(0.5));
+    }
+
+    /// Review 1218zz93's crease: `X = s (1 + 1.5 t (1 - t))`, `Y = max(s - 1/2, 0)`,
+    /// `Z = 2^-20 s^2 t`, radial knots `[0, 0, 0, 1/2, 1/2, 1, 1, 1]`. Its joint `t = 0`
+    /// bends at `X = 1/2`; at `s = 7/16`, `t = 1/2` the face lies over 0.07 from it. The
+    /// chart to its break (1/2) is not decided alone: no witness reads across the crease.
+    #[test]
+    fn a_core_does_not_look_past_a_crease() {
+        let ks = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let kt = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // B-spline coefficients of s, max(s - 1/2, 0) and s^2 along s; of 1 + 1.5 t (1 - t)
+        // and t along t.
+        let (sx, ym, s2) = (
+            [0.0, 0.25, 0.5, 0.75, 1.0],
+            [0.0, 0.0, 0.0, 0.25, 0.5],
+            [0.0, 0.0, 0.25, 0.5, 1.0],
+        );
+        let (g, t) = ([1.0, 1.75, 1.0], [0.0, 0.5, 1.0]);
+        let z = scx_num::fmath::powi(2.0, -20);
+        let mut points = Vec::new();
+        for ((x, y), w) in sx.into_iter().zip(ym).zip(s2) {
+            for (gj, tj) in g.into_iter().zip(t) {
+                points.push([x * gj, y, z * w * tj]);
+            }
+        }
+        let n = NurbsSurface::new(ks, kt, Net::new(5, 3, points).unwrap(), None).unwrap();
+        let smooth = smooth_depth(&n, ParamAxis::U, 0.0, 1.0);
+        assert_eq!(smooth, 0.5);
+        let a = Surface::Nurbs(Arc::new(n));
+        let c = Chart {
+            smooth,
+            ..chart(0.5, false)
+        };
+        assert!(!alone(&a, &a, [c, c], 1e-5));
     }
 }

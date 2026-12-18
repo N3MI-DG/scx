@@ -393,10 +393,10 @@ fn domain_box(s: &NurbsSurface<3>) -> [[f64; 2]; 4] {
 /// `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad` and
 /// `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`): each takes
 /// exact pole charts (no added error) on the source ([`on_source`]), its rim the source's own,
-/// with no finding (Full clean where `clean`: their cusped pole charts decided by the check's
-/// cusp proof, row PF5556); `count` of them are singular. Every singular corner of these fits has its
-/// two tangents parallel and of equal length; the pin's cut gave a dissolved-cube chart a
-/// point-sized first row (`DegenerateRow`), this cut gives none (row PF2551).
+/// with no finding (Full clean where `clean`); `count` of them are singular. Every singular
+/// corner of these fits has its two tangents parallel and of equal length; the pin's cut gave
+/// a dissolved-cube chart a point-sized first row (`DegenerateRow`), this cut gives none (row
+/// PF2551).
 #[track_caller]
 fn singular_patches_take_pole_charts(
     name: &str,
