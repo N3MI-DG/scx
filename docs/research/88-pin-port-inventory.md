@@ -137252,8 +137252,9 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   tangents pass nearest (`closing_extension`, the pin's `trace_reach.rs` test, there applied to support domains). A helix
   of 270 degrees has its end tangents pass 12.7 mm apart: they never meet and the continued helix holds no point twice,
   but the run stopped 2.09 mm past the top end, short of the bore rail's crossing of the cap (2.35 mm past the end at r 0.5).
-  Now a meeting counts only where the tangent lines pass within twice the trace's reach (`2 d + r`, the round's own
-  extent past an end), so a planar arc is unchanged. Beyond the pin (the pin refuses edge A at every radius, SMLib).
+  Now a meeting counts only where the tangent lines pass within twice the trace's reach, `2 (2 d + r)` (one reach
+  `2 d + r` per end, the round's own extent past it), so a planar arc is unchanged. (Corrected 12-18 after review: the
+  text read `2 d + r`.) Beyond the pin (the pin refuses edge A at every radius, SMLib).
 - Cause 2 (edge B cut by the bore's seam near a cap, `geom_rail_past_end_face`): `rail_past_end_face` read the rail at
   the ending link's middle; a seam 0.56 (SolidCraft's bore) or 1.86 mm below the cap puts that middle by the cap, where
   an oblique run-out carries the bore rail past it. It now reads, of the chain's links on the same two faces (the edge
@@ -137264,7 +137265,9 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - Left (next slice): edge B with SolidCraft's seam at r 0.5 and 1, `blend_unrolled` "the edge is not a line": the top
   link (0.56 mm of rise) has its bore rail past the cap at every station, so it starts outside (`Overflow::Off`); a
   link split on its own faces starts at its join in closed form only (`started`, PF1906), which a twisted flank has
-  not. r 1.5 and 2 refuse `geom_run_out` rather than too large naming 1.1448 (C3).
+  not. r 1.5 and 2 refuse `geom_run_out` (BL35); the single-edge bound is 2.443232 (re-derived in PF5521; 1.1448 is the paired-edge
+  limit, C3). Review 1218zc: the closing limit switches back on at r ~ 1.37910 (the 12.739443 mm between the end
+  tangents equals `2 (2 d + r)` = 9.237475 r there), so r 1.375 to 1.5 also stop 2.09 mm past each end.
 - Tests: scx-blend `tests/screw_blade_runout.rs` (three cases at the closed form), trace.rs unit
   `a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass`.
 - sampled: none new. retries: none. slow-downs: none known (the run past a helix end is longer only where it was cut
@@ -137996,6 +137999,61 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - Tests: `wedge::tests::the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive` (closed tangent rim of `closed_tangent_rim::holed(1.0, 1.66)`: 0.2/0.16 and 0.2/0.19 hold and vary; 0.2/0.02, a distance and angle and offsets keep one wedge), `wedge::tests::links_of_reversed_fins_compare_the_side_the_size_names_first`, `creased_island::a_distance_and_angle_round_the_creased_island_is_not_held_at_every_station`.
 - sampled: none. retries: none. slow-downs: none added (one extra match per link in the gate).
 
+## PF5521 as built (12-18): a path-sweep face carried past its domain, its own net kept
+
+- Slice 1: `PathMotion::spanned_to` runs a path sweep's first and last legs on past its ends as its definition reads
+  them; the trace carries a procedural sweep support past its domain along the run-on (`defined_past`, the pin's
+  `reaching_extension`). The screw blade's edge A builds at r 1.5 / 2 / 2.4 / 2.42 at the closed form (237.787631,
+  212.453878, 185.603767, 184.026714); its bound is 2.443232 (r 2.5 refused `trace_station`, no size named: PF5557).
+- Slice 3, the CI failure (scx-blend `twisted_sweep` rim rounds refused `RailOff`, 132-200 s against 0.8 s): those
+  flanks are screw sweeps, carried past their turn since slice 1 (`Screw::turned_to`). The added spans were cut to the
+  ask's end, narrower than the screw's own, so the carried screw was no longer one smooth formula across its stations
+  (`smooth_across_stations`): a rail's gap was read through its net, a bracket never narrower than twice the net's bound
+  (6.19e-6 against the 5e-6 ask), undecided, and the projection's fit was refused. `turned_to` now adds spans of the
+  screw's own width (the turn may run past the ask by less than a span); the carried screw stays smooth.
+- Slice 3, set aside (side branch area-runout-oblique-4-strips): keeping a carried path sweep's own net and fitting
+  only the added strips, joined with the old boundary line kept. It cut edge A's round (r 1.5 16.49 s -> 10.04 s,
+  r 2 19.50 s -> 10.23 s, dev profile, the round alone; volumes equal to 1e-13), but the joint line's move was added
+  to the strips' bound (up to about three times the fit's), and scx-blend
+  `screw_blade_one_edge::one_inner_edge_rounds_past_where_both_meet` then checked an edge off the flank undecided
+  (1.27e-5 against 1e-5). Wants the moved strip's bound certified against the definition, not summed. Not the CI
+  failure's cause (a one-piece path sweep's gap is read by its formula, not its net).
+- Tests: scx-surface `a_screw_carried_past_its_turn_stays_smooth` (a 30-degree screw carried past both ends: its
+  stations kept, the added spans of its width, still smooth, the ask covered by less than a span).
+- sampled: none. retries: none. slow-downs: the path-sweep extension refits the whole net (r 1.5 round 16.5 s, where
+  main refuses in 1-3 s); the twisted rim rounds 1.3-15 s (were failing at ~190 s). pin-shape: none. splits: none.
+- Slice 4 (review 1218zz38): a screw **with a radial law** carried past its turn by spans of its width could put a
+  span across a law angle; `Screw::span` reads a span's stretch at its middle, so the stretch past the angle was
+  extrapolated back to the old end: a screw of turn [0, 0.0001], law (0.00012, 0) -> (0.00022, 0.001), carried to
+  0.00011 moved its point at radius 5 to 4.9998 on its own turn and its net left the definition by 1.996e-4 against
+  its bound 1.227e-7. `Screw::turned_by_law` now cuts each added range at every law angle inside it, as `Screw::new` cuts its
+  turn, and each stretch into equal spans no wider than the screw's widest, ending at the ask; its stations kept;
+  the gap bounded again over all spans (a steeper stretch raises it honestly: 2.6e-15 -> 1.2e-7 in the test, under
+  the resolution's goal). Not sized against a goal as `Screw::new` is: the screw keeps its bound, not the
+  resolution's goal, and its bound is no goal for narrower spans (tried: a tiny turn's bound is its gap's rounding,
+  narrower spans do not lower it, `TooFine` 12001). Without a law the equal-width route stays (smooth across
+  stations).
+  Tests: scx-surface `a_screw_with_a_law_carried_past_its_turn_keeps_its_law` (angles beyond and inside the ask at
+  both ends: old stations, the ends, the old turn to the bit, the radius `5 + offset(theta)`, path within the
+  bound), `a_path_sweep_carried_past_its_ends_and_reversed_is_its_definition_run_on`,
+  `a_carry_past_its_ends_is_refused_where_its_laws_do_not_run_on` (scale through zero `EndScale`, upright along a
+  helix `Law`); scx-record `a_sweep_carried_past_its_domain_round_trips_or_is_refused` (a carried screw round-trips;
+  a carried path sweep is `NoRecord`: its record holds the path, not the widened range, so it is never written as
+  the narrower surface); scx-blend r 2.5 matched typed (`trace_station`, or `blend_too_large` naming at most the
+  contact 2.44323008 within the document's approximation).
+- sampled: none. retries: none. slow-downs: none added (a law screw's carry adds no more spans than the step route
+  plus one per law angle crossed; not measured: no corpus case carries a law screw). splits: none (the law/no-law choice is
+  made up front from the definition; both are the screw's definition exactly).
+- Slice 6 (review 1218zz63): a span is read on the law stretch after its lower station (`RadialLaw::segment_after`),
+  which holds only where every law angle inside the turn is a station. `Screw::new` and `turned_by_law` station them,
+  but a stored screw is read through `Screw::stationed` with its stations as written: stations
+  `[0.125.next_down(), 0.126]` under a law rising 0.001 over [0.125, 0.126] read the endpoint at radius 5 where the
+  law gives 5.001. `Unstationed::stationed` now refuses a law angle strictly inside the turn that no station equals
+  (`ProceduralError::UnstationedBreak { angle }`, `procedural_unstationed_break`, `Refused`): one walk over the two
+  sorted lists, exact equality (`-0.0` holds `0.0`), angles at or outside the turn's ends free; never inserted (that
+  would change a stored turn's parameterization). Tests: scx-surface `stored_stations_missing_a_law_break_are_refused`,
+  scx-record `a_stored_screw_missing_a_law_break_is_refused` (the record refused; `[lo, 0.125, 0.126]` reads in text
+  and binary with the endpoint at `5 + offset(0.126)`, lo one float below 0.125 or 0.12499999).
 ## PF5596 as built (12-18, area-chamfer-corner-1): a held chamfer's net meeting a plane chamfer at a sharp corner
 
 - Case: the tilted-top rim of PF5512 (block 20 x 20 x 10, upright edge at (20, 20) rounded 5, top cut by z = 10 - y tan 20 deg, five rim edges chamfered `d1` on the top, `d2` on the sides). scx refused 1 / 0.8, 1 / 1 and 0.8 / 0.8 at (20, 0, 10) `CornerSolve` `NotNet`; pin 6ead6f50ca builds all three.

@@ -316,6 +316,22 @@ impl RadialLaw {
         }
     }
 
+    /// The stretch a span starting at `t0` lies on: the one immediately right of `t0` (at a
+    /// law point, the segment that starts there; at or past the last, held). A span's
+    /// middle can round onto the law angle that ends it (review 1218zz48: `[b.next_down(),
+    /// b]`), and [`RadialLaw::segment`] at the last angle gives the segment that ends there,
+    /// so a span is read here from its lower station, never from its middle.
+    pub(crate) fn segment_after(&self, t0: f64) -> Segment {
+        let (Some(&first), Some(&last)) = (self.offsets.first(), self.offsets.last()) else {
+            return Segment::Held(0.0);
+        };
+        match self.angles.partition_point(|&a| a <= t0) {
+            0 => Segment::Held(first),
+            k if k >= self.angles.len() => Segment::Held(last),
+            k => Segment::Linear(k - 1),
+        }
+    }
+
     /// The ends of segment `i`: `(a0, o0, a1, o1)`.
     fn ends(&self, i: usize) -> Option<(f64, f64, f64, f64)> {
         let (&a0, &a1) = (self.angles.get(i)?, self.angles.get(i + 1)?);
@@ -510,6 +526,28 @@ struct Unstationed {
     radial: Vec3,
 }
 
+/// The first of the law's ascending `angles` strictly inside the ascending `stations`' turn
+/// that no station equals (exactly, so `-0.0` holds `0.0`): a span over it would read the
+/// law's two stretches as one ([`RadialLaw::segment_after`]). Angles outside the turn are
+/// free. One walk over both lists.
+fn unstationed_break(angles: &[f64], stations: &[f64]) -> Option<f64> {
+    let (&lo, &hi) = (stations.first()?, stations.last()?);
+    let mut at = stations.iter().copied().peekable();
+    for &a in angles {
+        if a <= lo {
+            continue;
+        }
+        if a >= hi {
+            break;
+        }
+        while at.next_if(|&t| t < a).is_some() {}
+        if at.peek() != Some(&a) {
+            return Some(a);
+        }
+    }
+    None
+}
+
 impl Unstationed {
     /// The checked motion.
     fn new(
@@ -582,6 +620,11 @@ impl Unstationed {
                 spans: stations.len() - 1,
             });
         }
+        if let Some(angle) =
+            (self.law.as_ref()).and_then(|l| unstationed_break(l.angles(), &stations))
+        {
+            return Err(ProceduralError::UnstationedBreak { angle });
+        }
         let gap = self.gap(&stations);
         if !gap.total.is_finite() {
             return Err(ProceduralError::NotFinite);
@@ -644,7 +687,7 @@ impl Unstationed {
             let seg = self
                 .law
                 .as_ref()
-                .map_or(Segment::Held(0.0), |l| l.segment(0.5 * (t0 + t1)));
+                .map_or(Segment::Held(0.0), |l| l.segment_after(t0));
             let flat = self.law.as_ref().is_none_or(|l| l.slope(seg).0 == 0.0);
             let key = match seg {
                 Segment::Linear(i) if !flat => Some(i),
@@ -1116,8 +1159,12 @@ impl Screw {
     }
 
     /// The same screw over a turn that covers `to`: stations added past each end the turn does
-    /// not reach, as far apart as its widest span (at most `pi / 4`), so its own stations, and
-    /// with them the parameter on its turn, are kept. `None` where the turn covers `to`.
+    /// not reach, its own stations, and with them the parameter on its turn, kept. Without a
+    /// law they are as far apart as its widest span (at most `pi / 4`), so a screw smooth
+    /// across its stations stays so, and the turn may run past `to` by less than a span. With
+    /// a law ([`Screw::turned_by_law`]) each added range ends at `to`, cut at the law's angles
+    /// inside it as [`Screw::new`] cuts its turn, each stretch into equal spans no wider than
+    /// its widest. `None` where the turn covers `to`.
     ///
     /// # Errors
     ///
@@ -1137,6 +1184,9 @@ impl Screw {
             .map(|&[a, b]| b - a)
             .fold(0.0_f64, f64::max);
         let most = most_spans(to.max().max(hi) - to.min().min(lo));
+        if let Some(law) = &self.law {
+            return self.turned_by_law(law, to, step, most).map(Some);
+        }
         let past = |gap: f64| {
             let n = (gap.max(0.0) / step).ceil();
             if n <= most as f64 {
@@ -1146,23 +1196,88 @@ impl Screw {
             }
         };
         // perf: one span per `step` of the extension, under the screw's cap.
-        let (before, after) = (past(lo - to.min())?, past(to.max() - hi)?);
+        let (mut before, mut after) = (past(lo - to.min())?, past(to.max() - hi)?);
+        // `n` spans of `step` reach the end of `to`, whatever the quotient's rounding
+        if before > 0 && lo - step * before as f64 > to.min() {
+            before += 1;
+        }
+        if after > 0 && hi + step * (after as f64) < to.max() {
+            after += 1;
+        }
         if self.spans() + before + after > most {
             return Err(ProceduralError::TooFine {
                 spans: self.spans() + before + after,
             });
         }
-        let gap_lo = lo - to.min();
-        let gap_hi = to.max() - hi;
-        let mut stations: Vec<f64> = (1..=before)
-            .rev()
-            .map(|i| lo - gap_lo * i as f64 / before as f64)
-            .collect();
+        // Each added span is `step` wide (row PF5521): a screw of spans of one width is one
+        // smooth formula across its stations ([`Screw::smooth_across_stations`]), and so is
+        // it carried on; spans cut to the ask's end were narrower, and a twisted sweep's rail
+        // was then read through its net, its bracket never narrower than twice the net's bound.
+        let mut stations: Vec<f64> = (1..=before).rev().map(|i| lo - step * i as f64).collect();
         stations.extend_from_slice(&self.stations);
-        stations.extend((1..=after).map(|i| hi + gap_hi * i as f64 / after as f64));
+        stations.extend((1..=after).map(|i| hi + step * i as f64));
         Unstationed::unit(self.origin, self.axis, self.pitch, self.law.clone())?
             .stationed(stations)
             .map(Some)
+    }
+
+    /// [`Screw::turned_to`] for a screw with a law (review 1218zz38): spans of the widest
+    /// width run past a law angle would put a span across it, read on the segment of its
+    /// middle and so on the wrong stretch at the old end, moving the screw on its own turn.
+    /// Each added range, `[to.min(), lo]` and `[hi, to.max()]`, is cut at every law angle
+    /// inside it, as [`Screw::new`] cuts its turn, and each stretch into equal spans no wider
+    /// than the screw's widest (`step`), so each span is on one stretch and the old stations
+    /// are kept; the gap is bounded again over all of them ([`Unstationed::stationed`]). The
+    /// spans are not chosen against a goal as [`Screw::new`]'s are: the screw keeps its
+    /// bound, not the resolution's goal, and its bound is no goal for narrower spans (a tiny
+    /// turn's bound is its gap's rounding, which narrower spans do not lower). A screw with a
+    /// law is never smooth across its stations ([`smooth_across`]). Each span is read on the
+    /// stretch right of its lower station ([`RadialLaw::segment_after`]), so a span one
+    /// float short of a law angle stays on its own stretch (review 1218zz48), and the spans
+    /// added are counted against the cap before any is made.
+    fn turned_by_law(
+        &self,
+        law: &RadialLaw,
+        to: Extent1d,
+        step: f64,
+        most: usize,
+    ) -> Result<Self, ProceduralError> {
+        let (lo, hi) = (self.turn.min(), self.turn.max());
+        let s = Unstationed::unit(self.origin, self.axis, self.pitch, self.law.clone())?;
+        // the spans left under the cap, debited by each stretch before it is generated and
+        // shared by both ends (review 1218zz48: many narrow stretches were each under the cap
+        // and all materialised before the total was checked)
+        let mut left = most.saturating_sub(self.spans());
+        // the stations past `b0` up to `b1`, the law's angles between among them
+        let mut cut = |b0: f64, b1: f64| {
+            let mut breaks = vec![b0];
+            breaks.extend(law.angles().iter().copied().filter(|&a| b0 < a && a < b1));
+            breaks.push(b1);
+            let mut out = Vec::new();
+            for &[a, b] in breaks.array_windows::<2>() {
+                // perf: at most the screw's own number of spans per `step` of the extension
+                let n = ((b - a) / step).ceil().max(1.0);
+                if n > left as f64 {
+                    return Err(ProceduralError::TooFine { spans: most + 1 });
+                }
+                let n = n as usize;
+                left -= n;
+                out.extend(split(a, b, n).skip(1));
+            }
+            Ok(out)
+        };
+        let mut stations = Vec::new();
+        if to.min() < lo {
+            stations.push(to.min());
+            let mut before = cut(to.min(), lo)?;
+            before.pop();
+            stations.extend(before);
+        }
+        stations.extend_from_slice(&self.stations);
+        if to.max() > hi {
+            stations.extend(cut(hi, to.max())?);
+        }
+        s.stationed(stations)
     }
 
     /// The number of spans.
@@ -1187,7 +1302,7 @@ impl Screw {
         let seg = self
             .law
             .as_ref()
-            .map_or(Segment::Held(0.0), |l| l.segment(0.5 * (t0 + t1)));
+            .map_or(Segment::Held(0.0), |l| l.segment_after(t0));
         Span { t0, t1, seg }
     }
 
@@ -1605,6 +1720,269 @@ mod tests {
                 "{half}: {bound} loose over {most}"
             );
         }
+    }
+
+    /// Row `PF5521`: a screw of spans of one width carried past both ends of its turn keeps
+    /// its stations and adds spans of that width, so it stays one smooth formula across them
+    /// (a twisted sweep's rail on it is read by its formula, not through its net) and covers
+    /// the ask, past it by less than a span.
+    #[test]
+    fn a_screw_carried_past_its_turn_stays_smooth() {
+        let even = Screw::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            2.0,
+            Extent1d::new(0.0, 0.523_598_775_598_298_8).unwrap(),
+            None,
+            Resolution::DEFAULT,
+        )
+        .unwrap();
+        assert!(even.smooth_across_stations());
+        let to = Extent1d::new(-0.142_517_479_801_569_37, 0.666_116_255_399_868_2).unwrap();
+        let x = even.turned_to(to).unwrap().unwrap();
+        assert!(x.smooth_across_stations());
+        let (old, new) = (even.stations(), x.stations());
+        let w = old[1] - old[0];
+        let at = new.iter().position(|&t| t == old[0]).unwrap();
+        assert_eq!(&new[at..at + old.len()], old);
+        let (lo, hi) = (new[0], new[new.len() - 1]);
+        assert!(lo <= to.min() && to.min() < lo + w, "{lo} {w}");
+        assert!(hi >= to.max() && to.max() > hi - w, "{hi} {w}");
+        assert!(
+            even.turned_to(Extent1d::new(0.1, 0.2).unwrap())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// Review 1218zz38 (row PF5521): a screw with a law carried past its turn keeps its own
+    /// stations and its law, a law angle beyond the ask and one inside it, at both ends. The
+    /// law holds 0.001 mm beyond `[-0.00012, 0.00022]`, rises from 0 over 0.0001 rad to each
+    /// side of `[-0.00002, 0.00012]` and is 0 between; the turn is `[0, 0.0001]`, under the
+    /// held stretch. Spans of the screw's width run past 0.00012 put a span across the angle,
+    /// read on the rising segment back to the old end: the point at radius 5 moved to
+    /// 4.9998 there, and the net left the definition by 2e-4 against its bound of 1.2e-7.
+    /// Carried on, every span lies on one stretch, the old stations are kept, the ends are
+    /// the ask's, the old turn is the same surface to the bit, the radius of `(5, 0, 0)` is
+    /// `5 + offset(theta)` along the whole turn, and its path holds the carried screw's bound.
+    #[test]
+    fn a_screw_with_a_law_carried_past_its_turn_keeps_its_law() {
+        let law = RadialLaw::new(
+            Vec3::X,
+            vec![-0.000_12, -0.000_02, 0.000_12, 0.000_22],
+            vec![0.001, 0.0, 0.0, 0.001],
+        )
+        .unwrap();
+        let s = Screw::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            2.0,
+            Extent1d::new(0.0, 0.000_1).unwrap(),
+            Some(law.clone()),
+            Resolution::DEFAULT,
+        )
+        .unwrap();
+        let p = Point3::new(5.0, 0.0, 0.0);
+        let radius = |q: Point3| fmath::hypot(q.x, q.y);
+        // beyond the ask (the review's case, both ends), then across both angles each end
+        for (a, b) in [(-0.000_01, 0.000_11), (-0.000_2, 0.000_3)] {
+            let to = Extent1d::new(a, b).unwrap();
+            let x = s.turned_to(to).unwrap().unwrap();
+            let (old, new) = (s.stations(), x.stations());
+            let at = new.iter().position(|&t| t == old[0]).unwrap();
+            assert_eq!(&new[at..at + old.len()], old, "{to:?}");
+            assert_eq!((new[0], new[new.len() - 1]), (a, b));
+            for w in new.windows(2) {
+                assert!(
+                    law.angles().iter().all(|&g| g <= w[0] || g >= w[1]),
+                    "{to:?}: a span across a law angle {w:?}"
+                );
+            }
+            // the gap is bounded again over the new spans (a stretch with a slope adds its
+            // offset's gap, 1.2e-7 here), within the resolution's goal as `Screw::new`'s
+            assert!(
+                x.approx() <= Resolution::DEFAULT.net_goal().mm(),
+                "{}",
+                x.approx()
+            );
+            let path = x.path(p).unwrap();
+            for i in 0..=2000 {
+                let u = a + (b - a) * f64::from(i) / 2000.0;
+                let q = x.eval(u, p);
+                let want = 5.0 + law.offset(x.turn_at(u));
+                assert!(
+                    (radius(q) - want).abs() <= 1e-12,
+                    "{u}: {} vs {want}",
+                    radius(q)
+                );
+                if 0.0 < u && u < 0.000_1 {
+                    assert_eq!(q, s.eval(u, p), "{u}");
+                }
+                let side = if u < b {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                let got = Point3::from_array(path.point(u, side).unwrap());
+                assert!(
+                    (got - q).length() <= x.approx() + 1e-12,
+                    "{u}: {got:?} vs {q:?}"
+                );
+            }
+        }
+    }
+
+    /// Review 1218zz48: a law angle one float past the old end. The added span
+    /// `[b.next_down(), b]` has its middle round onto `b`, where the law rises; read there,
+    /// the shared row at the old end moved the old turn (radius 4.9995, path 4.99e-4 off
+    /// its definition inside the old span against a bound of 1.22e-7). Read from its lower
+    /// station, the span is held: the old end stays at radius 5, the old turn's points are
+    /// the old screw's, and the path holds its bound inside the old span. A second angle
+    /// `2^-46` above `b` (512 spacings) is the variant that left 9.7e-7.
+    #[test]
+    fn a_law_angle_one_float_past_the_old_end_leaves_the_old_turn_alone() {
+        let b = 0.125_f64;
+        let (hi, p) = (b.next_down(), Point3::new(5.0, 0.0, 0.0));
+        let lo = hi - 0.000_1;
+        let radius = |q: Point3| fmath::hypot(q.x, q.y);
+        for second in [b.next_up(), b + 1.0 / 70_368_744_177_664.0] {
+            let law = RadialLaw::new(Vec3::X, vec![b, second], vec![0.0, 0.001]).unwrap();
+            let s = Screw::new(
+                Point3::ORIGIN,
+                Vec3::Z,
+                2.0,
+                Extent1d::new(lo, hi).unwrap(),
+                Some(law),
+                Resolution::DEFAULT,
+            )
+            .unwrap();
+            let x = s
+                .turned_to(Extent1d::new(lo, 0.125_01).unwrap())
+                .unwrap()
+                .unwrap();
+            assert!(x.stations().contains(&b) && x.stations().contains(&second));
+            // the added span ending at `b` is held, as is the last, from `second` on
+            let first_new = x.span(x.span_of(hi, Approach::Above));
+            assert_eq!(first_new.t0, hi);
+            assert_eq!(first_new.seg, Segment::Held(0.0), "{second}");
+            assert_eq!(x.span(x.spans() - 1).seg, Segment::Held(0.001), "{second}");
+            let path = x.path(p).unwrap();
+            for side in [Approach::Above, Approach::Below] {
+                let q = Point3::from_array(path.point(hi, side).unwrap());
+                assert!((radius(q) - 5.0).abs() <= 1e-12, "{second}: {}", radius(q));
+            }
+            assert!((radius(x.eval(hi, p)) - 5.0).abs() <= 1e-12, "{second}");
+            for i in 0..=1000 {
+                let u = if i == 1000 {
+                    hi - 1e-7
+                } else {
+                    lo + (hi - lo) * f64::from(i) / 1000.0
+                };
+                let q = x.eval(u, p);
+                assert_eq!(q, s.eval(u, p), "{second}: {u}");
+                let got = Point3::from_array(path.point(u, Approach::Above).unwrap());
+                assert!(
+                    (got - q).length() <= x.approx() + 1e-12,
+                    "{second}: {u}: {} against {}",
+                    (got - q).length(),
+                    x.approx()
+                );
+            }
+        }
+    }
+
+    /// Review 1218zz63: stored stations `[0.125.next_down(), 0.126]` leave out the law's
+    /// break at 0.125, where its rise of 0.001 over `[0.125, 0.126]` starts; the one span
+    /// read from its lower station was held, so the endpoint's radius was 5, not the law's
+    /// 5.001. `Screw::stationed` refuses such stations, naming the angle (a law angle in the
+    /// turn compared exactly, `-0.0` holding `0.0`; angles at or outside the turn's ends are
+    /// free). With the break stationed (`[lo, 0.125, 0.126]`, `lo` one float below or
+    /// `0.12499999`) the endpoint's radius is `5 + law.offset(0.126)`.
+    #[test]
+    fn stored_stations_missing_a_law_break_are_refused() {
+        let b = 0.125_f64;
+        let law = RadialLaw::new(Vec3::X, vec![b, 0.126], vec![0.0, 0.001]).unwrap();
+        let at = |law: &RadialLaw, stations: Vec<f64>| {
+            Screw::stationed(
+                Point3::ORIGIN,
+                UnitVec3::Z,
+                2.0,
+                Some(law.clone()),
+                stations,
+            )
+        };
+        assert_eq!(
+            at(&law, vec![b.next_down(), 0.126]).unwrap_err(),
+            ProceduralError::UnstationedBreak { angle: b }
+        );
+        let e = at(&law, vec![0.124_999_99, 0.126]).unwrap_err();
+        assert_eq!(
+            (e.name(), e.kind()),
+            (
+                "procedural_unstationed_break",
+                scx_num::error::ErrorKind::Refused
+            )
+        );
+        let p = Point3::new(5.0, 0.0, 0.0);
+        let want = 5.0 + law.offset(0.126);
+        assert!((want - 5.001).abs() <= 1e-12, "{want}");
+        for lo in [b.next_down(), 0.124_999_99] {
+            let s = at(&law, vec![lo, b, 0.126]).unwrap();
+            let q = s.eval(0.126, p);
+            let r = fmath::hypot(q.x, q.y);
+            assert!((r - want).abs() <= 1e-12, "{lo}: {r} against {want}");
+            let q = s.eval(b, p);
+            assert!((fmath::hypot(q.x, q.y) - 5.0).abs() <= 1e-12, "{lo}");
+        }
+        // angles at or outside the turn's ends are free; a negative zero holds a zero angle
+        let wide = RadialLaw::new(Vec3::X, vec![-1.0, 0.0, 0.5, 1.0], vec![0.0; 4]).unwrap();
+        for ok in [
+            vec![-0.0, 0.25, 0.5],
+            vec![0.0, 0.5, 0.75],
+            vec![-0.5, -0.0, 0.5],
+        ] {
+            assert!(at(&wide, ok.clone()).is_ok(), "{ok:?}");
+        }
+        assert_eq!(
+            at(&wide, vec![-0.5, -0.25, 0.25]).unwrap_err(),
+            ProceduralError::UnstationedBreak { angle: 0.0 }
+        );
+        assert_eq!(
+            at(&wide, vec![-0.0, 0.25, 0.75]).unwrap_err(),
+            ProceduralError::UnstationedBreak { angle: 0.5 }
+        );
+    }
+
+    /// Review 1218zz48: the cap holds across every stretch of both ends before any span is
+    /// made. A turn of `2^-20` (one span that wide) carried a quarter turn on past 33 law
+    /// angles `1/128` apart needs 8192 spans a stretch, 262144 in all; the cap of one turn
+    /// begun is 12000, so the second stretch is refused, `TooFine` at the cap, before the
+    /// rest are built. Each end alone fits; both together share the cap and do not.
+    #[test]
+    fn a_law_screw_carried_past_many_breaks_is_refused_at_the_cap() {
+        let w = 1.0 / 1_048_576.0;
+        let angles: Vec<f64> = (0..=32).map(|i| w + f64::from(i) / 128.0).collect();
+        let law = RadialLaw::new(Vec3::X, angles, vec![0.0; 33]).unwrap();
+        let s = Screw::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            2.0,
+            Extent1d::new(0.0, w).unwrap(),
+            Some(law),
+            Resolution::DEFAULT,
+        )
+        .unwrap();
+        assert_eq!(s.spans(), 1);
+        let too_fine = ProceduralError::TooFine {
+            spans: MAX_SPANS_PER_TURN + 1,
+        };
+        let to = Extent1d::new(0.0, w + 0.25).unwrap();
+        assert_eq!(s.turned_to(to).unwrap_err(), too_fine);
+        let (after, before) = (w + 6000.0 * w, -6000.0 * w);
+        assert!(s.turned_to(Extent1d::new(0.0, after).unwrap()).is_ok());
+        assert!(s.turned_to(Extent1d::new(before, w).unwrap()).is_ok());
+        let both = Extent1d::new(before, after).unwrap();
+        assert_eq!(s.turned_to(both).unwrap_err(), too_fine);
     }
 
     /// The jump of `theta'` at a station (row PF1756): `2 sin(w / 2) / w` at either end of a

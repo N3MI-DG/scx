@@ -9706,7 +9706,7 @@ fn passes_over_stopped(
 /// #10876 ledge's convex chain after its concave round): for a convex round, at each [`EndKind::OnEndFace`] end
 /// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the edge
 /// lies on (read at the middle of the link, among `runs`, whose middle lies farthest from
-/// `E` of those on the same two faces as `run`'s, the edge split at seams' vertices; for a lone edge whose middle's feet are off their faces, at its first station,
+/// `E` of those on the same two faces as `run`'s joined to it through vertices, the edge split at seams' vertices; for a lone edge whose middle's feet are off their faces, at its first station,
 /// `lone`, where they are on: row `PF2602`). The rail's stored point at the span end nearest
 /// that middle (or `lone`), more than the span's certified bound and `tol` on `E`'s far side,
 /// is a rail that runs past the end face before the cut ends it, where the span's uv cell on
@@ -9754,9 +9754,33 @@ fn rail_past_end_face(
         f
     };
     let own = faces(e);
+    // only the links joined to `e` through vertices by links on the same two faces (review
+    // 1218zc): a chain that leaves the pair and comes back to it holds a link of another
+    // stretch, whose middle says nothing of this end
+    let ends = |x: EdgeId| body.edge(x).map(|y| [y.start().id(), y.end().id()]);
+    let mut split = vec![e];
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for r in runs {
+            let x = r.edge();
+            if split.contains(&x) || faces(x) != own {
+                continue;
+            }
+            let Some(xe) = ends(x) else { continue };
+            if split
+                .iter()
+                .filter_map(|&y| ends(y))
+                .any(|ye| ye.iter().any(|v| xe.contains(v)))
+            {
+                split.push(x);
+                grew = true;
+            }
+        }
+    }
     let middles: Vec<(&Run, f64, Point3)> = runs
         .iter()
-        .filter(|r| r.edge() == e || faces(r.edge()) == own)
+        .filter(|r| split.contains(&r.edge()))
         .filter_map(|r| {
             let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(r.edge())?.shape()
             else {

@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -152,6 +152,10 @@ fn edges_at(b: &Brep, at: Point3) -> Vec<EdgeId> {
 
 /// `edges` of `b` rounded `r`, under [`Proofs::Sample`] (the pin's sampled route).
 fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
+    round_typed(b, edges, r).map_err(|e| format!("{e}"))
+}
+
+fn round_typed(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let mut settings = Settings::new();
     settings.proofs = Proofs::Sample;
@@ -162,9 +166,7 @@ fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     }];
-    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
-        .map(|d| d.done.body)
-        .map_err(|e| format!("{e}"))
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx).map(|d| d.done.body)
 }
 
 fn solid(b: &Brep) -> bool {
@@ -185,6 +187,14 @@ fn truth(r: f64) -> f64 {
         0.25 => 271.382_950,
         0.5 => 268.050_466,
         1.0 => 256.168_741,
+        // area-sharp-spiral-c2-1's independent z-slice derivation (PF5463)
+        1.5 => 237.787_574,
+        2.0 => 212.453_775,
+        // row PF5521's re-derivation by the same method (it gives r 1.5 and 2 within 5e-6;
+        // review 1218zz38's independent section integral gives 237.787577, 212.453780,
+        // 185.603769, 184.026716): the bore rail reaches the far helical edge at r CONTACT
+        2.4 => 185.603_769,
+        2.42 => 184.026_716,
         _ => unreachable!("no closed form for r {r}"),
     }
 }
@@ -224,6 +234,49 @@ fn a_helical_edge_rounds_past_half_a_turn_through_its_oblique_end_caps() {
     let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
     rounds_at_truth(0.0, a, 0.5);
     rounds_at_truth(0.0, a, 1.0);
+}
+
+/// Edge A at r 1.5 and 2 (row PF5521): the flank, a twisted path sweep, ended at its domain,
+/// so the centres run on past the top end stalled where its foot's Newton steps stop, short
+/// of the bore rail's crossing of the cap, and the run past each end was cut at 2.09 mm
+/// from r 1.3791 on by the closing limit (twice the reach, not twice the feet's distance):
+/// refused `geom_run_out` (BL35) before. The flank is now carried past its domain by its
+/// definition.
+#[test]
+fn a_helical_edge_rounds_through_its_oblique_caps_on_its_flank_carried_past_its_domain() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    rounds_at_truth(0.0, a, 1.5);
+    rounds_at_truth(0.0, a, 2.0);
+}
+
+/// Where the bore rail reaches edge B: 2.443232 by row PF5521's re-derivation, 2.44323008 by
+/// review 1218zz38's independent solve for the centre; approximate in its last digits.
+const CONTACT: f64 = 2.443_230_08;
+
+/// Edge A at r 2.4 and 2.42 (row PF5521): the bore rail lies 1.72 and 0.93 degrees short of
+/// edge B, so the bore face keeps a strip and the round builds at the closed form; past
+/// [`CONTACT`] the rail lies past B and the ball touches no part of the bore face: r 2.5 is
+/// refused. Today the trace refuses it at a station (`trace_station`), naming no size (row
+/// PF5557 owes the size); a size it names (`blend_too_large`) must be one that builds, at
+/// least 2.42 and no more than the contact, read within the document's approximation (the
+/// contact is known to that, not to its last digit); the ball through the flank's major tip,
+/// r 1.99, is not the blend's and must not be named.
+#[test]
+fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    rounds_at_truth(0.0, a, 2.4);
+    rounds_at_truth(0.0, a, 2.42);
+    let b = blades(0.0);
+    let edges = chain(&b, edges_at(&b, a));
+    let refused = round_typed(&b, edges, 2.5).unwrap_err();
+    let slack = Document::default().resolution().approx().mm();
+    match refused {
+        InsertError::TooLarge { fits, .. } => assert!(
+            fits == 0.0 || (2.42..=CONTACT + slack).contains(&fits),
+            "a false bound: {fits}"
+        ),
+        other => assert_eq!(other.name(), "trace_station", "{other}"),
+    }
 }
 
 /// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1

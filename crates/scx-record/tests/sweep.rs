@@ -35,7 +35,10 @@ use scx_record::{
     ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer, encode,
     write_text,
 };
-use scx_surface::{Definition, Motion, NetProof, Procedural, RadialLaw, Screw, Surface, Sweep};
+use scx_surface::{
+    Definition, Motion, NetProof, Procedural, ProceduralError, RadialLaw, Screw, Surface,
+    SurfaceError, Sweep,
+};
 use scx_testkit::bodies::Kind;
 
 fn bin<T: Record>(v: &T) -> Vec<u8> {
@@ -274,6 +277,58 @@ fn a_definition_that_does_not_build_is_refused() {
             e.cause
         );
         assert_eq!(e.kind(), ErrorKind::Refused, "{what}");
+    }
+}
+
+/// Review 1218zz63's record: the line sweep on a screw whose law rises 0.001 over
+/// `[0.125, 0.126]`, its stations `0.125.next_down()` and 0.126 leaving out the break at
+/// 0.125. It read back with the endpoint's radius 5, where the law gives 5.001; it is
+/// refused, naming the angle. The same record with the break stationed (`lo` one float
+/// below it, or 0.12499999) reads, in text and binary, with the endpoint at the law's radius.
+#[test]
+fn a_stored_screw_missing_a_law_break_is_refused() {
+    let (g, range) = line();
+    let law = RadialLaw::new(Vec3::X, vec![0.125, 0.126], vec![0.0, 0.001]).unwrap();
+    let want = 5.0 + law.offset(0.126);
+    assert!((want - 5.001).abs() <= 1e-12, "{want}");
+    for lo in [0.125_f64.next_down(), 0.124_999_99] {
+        let stationed = Screw::stationed(
+            Point3::ORIGIN,
+            scx_num::vector3d::UnitVec3::Z,
+            2.0,
+            Some(law.clone()),
+            vec![lo, 0.125, 0.126],
+        )
+        .unwrap();
+        let s = surface(&g, range, stationed);
+        let text = txt(&s);
+        let (head, last) = text.trim_end().rsplit_once('\n').unwrap();
+        assert_eq!(last, format!("3 {lo:?} 0.125 0.126"), "{lo}");
+        let missing = format!("{head}\n2 {lo:?} 0.126\n");
+        let e = from_txt::<Surface>(&missing).unwrap_err();
+        assert!(
+            matches!(
+                &e.cause,
+                ReadCause::Surface(b) if **b == SurfaceError::Procedural(
+                    ProceduralError::UnstationedBreak { angle: 0.125 }
+                )
+            ),
+            "{lo}: {:?}",
+            e.cause
+        );
+        assert_eq!(e.kind(), ErrorKind::Refused, "{lo}");
+        for read in [
+            from_txt::<Surface>(&text).unwrap(),
+            from_bin::<Surface>(&bin(&s)).unwrap(),
+        ] {
+            let Surface::Procedural(p) = read else {
+                unreachable!()
+            };
+            // `theta(t_i) = t_i`: the net's parameter at the last station is its angle
+            let q = p.point(Point2::new(0.126, 0.0));
+            let r = scx_num::fmath::hypot(q.x, q.y);
+            assert!((r - want).abs() <= 1e-12, "{lo}: {r} against {want}");
+        }
     }
 }
 
@@ -688,4 +743,39 @@ fn a_net_form_bound_below_its_distance_is_refused() {
     let e = from_txt::<Surface>(&format!("{head} 0 {ended}\n")).unwrap_err();
     assert!(matches!(e.cause, ReadCause::Surface(_)), "{:?}", e.cause);
     assert_eq!(e.kind(), ErrorKind::Refused);
+}
+
+/// Row PF5521 (review 1218zz38): a sweep carried past its domain by its definition
+/// (`scx_surface::extend`, a round's trace support) is stored only where its record reads it
+/// back. A screw carried past its turn, with and without a law, round-trips to the bit (its
+/// record holds its stations). A path sweep carried past its path does not: its record holds
+/// the path, not the widened range of `u`, so writing it is refused, typed, never written as
+/// the narrower surface.
+#[test]
+fn a_sweep_carried_past_its_domain_round_trips_or_is_refused() {
+    use scx_num::extent2d::Extent2d;
+    use scx_record::WriteCause;
+    let (g, range) = circle();
+    for (name, motion) in [
+        ("plain", screw(Point3::ORIGIN, Vec3::Z, 2.0, 0.5, None)),
+        ("law", screw(Point3::ORIGIN, Vec3::Z, 2.0, 0.5, Some(law()))),
+    ] {
+        let s = surface(&g, range, motion);
+        let Surface::Procedural(p) = &s else { panic!() };
+        let (lo, hi) = (p.net().domain().min(), p.net().domain().max());
+        let to = Extent2d::from_bounds(lo.x - 0.3, lo.y, hi.x + 0.3, hi.y).unwrap();
+        let x = scx_surface::extend(&s, to).unwrap().surface;
+        round_trip(&x, &format!("{name} carried past its turn"));
+    }
+    let s = path_sweep(scx_surface::Carry::Minimising, 0.0, 1.0);
+    let Surface::Procedural(p) = &s else { panic!() };
+    let e = p.net().domain();
+    let (lo, hi) = (e.min(), e.max());
+    let to = Extent2d::from_bounds(lo.x - 1.0, lo.y, hi.x + 1.0, hi.y).unwrap();
+    let x = scx_surface::extend(&s, to).unwrap().surface;
+    let e = x.put(&mut Writer::new()).unwrap_err();
+    assert!(
+        matches!(e.cause, WriteCause::NoRecord { record: "sweep" }),
+        "{e:?}"
+    );
 }

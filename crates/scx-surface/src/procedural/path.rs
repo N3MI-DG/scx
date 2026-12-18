@@ -344,6 +344,65 @@ impl PathMotion {
         self.span
     }
 
+    /// The same motion over a range of `u` that covers `to` (row PF5521): the first and last
+    /// legs run on past the path's ends as the definition already reads them (module docs: the
+    /// line or helix carried on, the twist and the scale still in proportion to the arc length,
+    /// over the path's own length `L`), so the surface on its old range is unchanged. `None`
+    /// where the range covers `to`.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for an end of `to` not finite;
+    /// [`ProceduralError::EndScale`] where the scale `k(a)` is not positive somewhere on the new
+    /// range (the profile would shrink through a point); [`ProceduralError::Law`] for an upright
+    /// carry run on along a helix leg (its tangent turns on past the path, and the frame its
+    /// direction fixes is not proved defined there).
+    pub(crate) fn spanned_to(&self, to: Extent1d) -> Result<Option<Self>, ProceduralError> {
+        let (lo, hi) = (self.span.min(), self.span.max());
+        if to.min() >= lo && to.max() <= hi {
+            return Ok(None);
+        }
+        if !(to.min().is_finite() && to.max().is_finite()) {
+            return Err(ProceduralError::NotFinite);
+        }
+        let span = self.span.union(to);
+        // in arc length along the path: `a = u`, or `-u` once reversed
+        let a = |u: f64| if self.flip { -u } else { u };
+        let total = self.path.length();
+        for u in [span.min(), span.max()] {
+            let k = 1.0 + (self.end_scale - 1.0) * a(u) / total;
+            if k.is_nan() || k <= 0.0 {
+                return Err(ProceduralError::EndScale { scale: k });
+            }
+        }
+        if let Carry::Upright { .. } = self.carry {
+            let (first, last) = if self.flip {
+                (span.max() > hi, span.min() < lo)
+            } else {
+                (span.min() < lo, span.max() > hi)
+            };
+            let screw = |l: Option<&Leg>| l.is_some_and(|l| matches!(l.form, Form::Screw { .. }));
+            if (first && screw(self.legs.first())) || (last && screw(self.legs.last())) {
+                return Err(ProceduralError::Law);
+            }
+        }
+        Ok(Some(Self {
+            span,
+            ..self.clone()
+        }))
+    }
+
+    /// Whether the range of `u` is the path's own (not run on past it, [`Self::spanned_to`]).
+    fn on_path(&self) -> bool {
+        let total = self.path.length();
+        let own = if self.flip {
+            [-total, 0.0]
+        } else {
+            [0.0, total]
+        };
+        [self.span.min(), self.span.max()] == own
+    }
+
     /// The joints between pieces, in `u`, increasing.
     pub(crate) fn joints(&self) -> Vec<f64> {
         let mut out: Vec<f64> = self.legs.iter().skip(1).map(|l| l.start).collect();
@@ -377,7 +436,9 @@ impl PathMotion {
     /// ([`PathMotion::aim`]), these within rounding.
     #[must_use]
     pub fn rail(&self, g: Point3) -> Option<Vec<RailPiece>> {
-        let rigid = self.twist == 0.0
+        // the pieces cover the path only: a motion run on past it has no such form here
+        let rigid = self.on_path()
+            && self.twist == 0.0
             && self.end_scale == 1.0
             && !self.flip
             && self.place == Affine::IDENTITY;
