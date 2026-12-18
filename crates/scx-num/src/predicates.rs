@@ -130,6 +130,15 @@ pub fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> Ordering {
             return Ordering::Less;
         }
     }
+    // If both axes pair up exactly, the four rows are either the
+    // corners of an axis-aligned rectangle or include a repeated point.
+    // In both cases the determinant vanishes, in any vertex order.
+    let paired = |w: f64, x: f64, y: f64, z: f64| {
+        (w == x && y == z) || (w == y && x == z) || (w == z && x == y)
+    };
+    if paired(a.x, b.x, c.x, d.x) && paired(a.y, b.y, c.y, d.y) {
+        return Ordering::Equal;
+    }
     if in_range(&[a, b, c, d])
         && let Some(s) = incircle_adapt(a, b, c, d, permanent)
     {
@@ -591,6 +600,30 @@ mod tests {
             orient2d(p(-big, 0.0), p(big, 0.0), p(0.0, -tiny)),
             Ordering::Less
         );
+    }
+
+    #[test]
+    fn grid_cells_and_near_misses_agree_with_the_exact_determinant() {
+        for (lo, hi) in [
+            (-0.0, 3.25),
+            (1.0, 1.0_f64.next_up()),
+            (-f64::MAX, f64::MAX),
+            (0.0, f64::from_bits(1)),
+        ] {
+            let corners = [p(lo, -2.), p(hi, -2.), p(hi, 5.), p(lo, 5.)];
+            for a in corners {
+                for b in corners {
+                    for c in corners {
+                        for d in corners {
+                            // Every permutation and repeated corners too.
+                            assert_eq!(incircle(a, b, c, d), Ordering::Equal);
+                            let moved = p(d.x, d.y.next_up());
+                            assert_eq!(incircle(a, b, c, moved), incircle_exact(a, b, c, moved));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
