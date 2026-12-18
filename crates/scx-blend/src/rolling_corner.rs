@@ -72,8 +72,8 @@ pub enum RollingCornerError {
     Radius,
 }
 
-impl core::fmt::Display for RollingCornerError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for RollingCornerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotSquare => "the corner's convex edges are not square to each other",
             Self::Radius => "the rounds' radius is not positive",

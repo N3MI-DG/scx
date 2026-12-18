@@ -20272,8 +20272,7 @@ impl Insert<'_> {
             on.sort_unstable();
             on.dedup();
             // only the sheet's vertices on the hole (its sides' ends): a vertex inside the
-            // sheet on such an edge's line (a rolling-ball corner's sharp edge running on into
-            // the fill to the sphere's touch, row PF5190) is not where the edge ends
+            // sheet on such an edge's line is not where the edge ends
             let rim: Vec<EdgeId> = sc.fill.rims.iter().flatten().copied().collect();
             let on_rim = |x: VertexId| {
                 sheet
