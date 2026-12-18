@@ -137329,3 +137329,35 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
   plus a pick past a cylinder cap's round rim (5 - reach along the pick's radius).
 - sampled: none (the answer's clearance is read on the exact edges; the choice of clear point past a corner that is
   not square is the pin's rule, not a bound). retries: none. slow-downs: none known. pin-shape: none.
+
+## PF5527 as built (12-18)
+
+- Case: SolidCraft's `tapering_plate(2, wall)` top front edge, plain fillet: R 20 took off more than R 22 (37408.437 vs
+  37436.894; base 40800). Both were wrong: the plate's section was right but the wall lost 539 (R 20) and 582 (R 22).
+- Cause: from R 12 (the radius past the top's depth at the edge's middle) the plan finds the rail off the top where its
+  trace starts (`Overflow::Off`); no check read the wall's foot (the concave edge the top meets the wall in) for an Off
+  rail (`into_material` read only a trace's `Leaves` between the edge's ends; the sampled `off_judge` only a rail
+  nowhere on its face, and only under Sample). The kept edge (`outline::keep`, KeepEdges) or the crease trim then built
+  the round on the top continued under the wall, cutting the wall. Below R 12 the blend refused it and the round into
+  the wall (PF5313/PF5378) built it right.
+- Fix (`insert::off_into_material`, called by `into_material` before any overflow is built, both proof modes): for an Off
+  rail of a convex round of a straight edge between planes, the band the round lays on the face (edge to rail,
+  `r / tan(half angle)`) holding part of a sharp concave straight edge of the face's outer loop (not through the asked
+  edge's ends) is `IntoMaterial`; the round into the wall then builds it with the wall whole. Left as built before: a
+  chamfer (the pin's WR-631 chamfer past the step's foot takes off its whole `d^2 / 2`, under the wall) and a boss's foot
+  in an inner loop (PF1559, the boss whole over the round, the round under it). Both remove material under a wall's foot
+  that the round into the wall keeps: a question for review, not changed here. This is the pin's
+  `leaves_into_material` / `inside_material` judgement of `rails_fit_their_faces_with_crossings_with_ops`, read in closed
+  form for lines between planes (the pin samples stations); the pin itself then refuses (`RunsIntoMaterial`), scx builds
+  (docs/12 `plate-top-round-onto-wall-foot-refused`).
+- Results (Prove and Sample, KeepEdges and RollPast): tip 2 R 11, 12, 20, 22, 24.5, 25 and tip 0 R 16 at the section
+  integral within 1e-7, wall whole, monotone in R. RollPast R 25, refused before ("the overflow is not built: the new
+  boundary on the face is blocked"), builds (PF5528's taper refusal at R 25).
+- PF5528: the plain/taper difference at tip 0 R 16 is the overflow setting, not two scx entries (SolidCraft's taper runs
+  RollPast, a new plain fillet KeepEdges; both reach `blend_with` through the same `blend_dropping`). Each now meets its
+  truth; R 25 rolled past builds, so the taper's first constant attempt builds as plain roll_past does.
+- Tests: scx-blend `tests/plate_round_into_wall.rs` (2 tests, 28 blends against the section integral).
+- sampled: none new (the check is closed form, in both modes). retries: none new (the round into the wall is the existing
+  PinRetry of PF5313, now reached on these cases). slow-downs: on these cases the crease trim / kept edge is replaced by the
+  round into the wall (two prisms and three Booleans); op cost not measured (the pin refuses every case, no pin figure).
+  pin-shape: none. splits: none.
