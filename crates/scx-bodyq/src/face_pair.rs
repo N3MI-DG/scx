@@ -348,7 +348,7 @@ pub fn facing_cylinders(
 
 /// Which way face `face`'s material lies, as `(outward sign, surface)`: the sign to give its
 /// natural normal to point out of the material.
-fn outward_of(body: &Brep, face: FaceId) -> Result<(f64, &Surface), BodyqError> {
+pub(crate) fn outward_of(body: &Brep, face: FaceId) -> Result<(f64, &Surface), BodyqError> {
     let f = body
         .face(face)
         .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {

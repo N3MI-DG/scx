@@ -40,6 +40,7 @@ mod measure;
 mod normal_angle;
 mod nurbs_cast;
 mod nurbs_pick;
+mod offset_wall;
 mod one_surface;
 mod outline_cuts;
 mod pencil;

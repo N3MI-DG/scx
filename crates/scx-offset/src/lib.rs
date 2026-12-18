@@ -38,6 +38,7 @@ mod lens;
 mod margin;
 mod meeting;
 mod meets;
+mod mid_surface;
 mod moved_round;
 mod net;
 mod open_lens;
@@ -84,6 +85,7 @@ pub use error::{
 };
 pub use faces::{FaceOffset, offset_surfaces};
 pub use join::{Join, Offset, offset_faces};
+pub use mid_surface::{MidSurface, MidSurfaceError, mid_surface};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
 pub use outline::{OutlineTouch, outline_touch};
 pub use sheets::{

@@ -137466,6 +137466,31 @@ halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each)
   round into the wall (two prisms and three Booleans); op cost not measured (the pin refuses every case, no pin figure).
   pin-shape: none. splits: none.
 
+## PF4587 slice 1 as built (12-18): the mid-surface of an analytic wall (sphere, cone, cylinder, torus)
+
+- Pin #32295 (`ae7bf2d6f7` "make an analytic wall's mid-surface in solidcore"): the surface halfway through a wall of
+  concentric spheres, coaxial cones of one half-angle or tori of one ring, made by turning its profile once about the axis.
+  scx had no mid-surface of walls before this slice (planes and coaxial cylinders as pairs only, `scx_bodyq::face_pair`).
+- Mapping:
+  - `surface::offset_wall::mid_revolution` -> `scx_bodyq::offset_wall::mid_revolution` (whole). The profile is a planar
+    `scx_planar::Segment` in the frame `scx_make::revolve_open` reads (x toward the profile's half-plane, y the axis), not
+    a 3D line or arc converted later; a cylinder is its own kind (the pin: a cone of tangent 0). The sphere's axis is
+    world z through its centre and its half circle lies in the -y half-plane, as the pin's.
+  - `query::offset_wall::wall_mid_revolution` -> `scx_bodyq::offset_wall::wall_mid_revolution` (whole). The outward
+    sense is the material side (`face_pair::outward_of`), so a face with material on both sides or neither is refused
+    `NoMaterialSide` (the pin reads its face use's normal); the foot of `inside` is the surface's closed-form inversion
+    over the whole surface; a cone's span is the loose face boxes of the face and its rims, one thickness past each way.
+  - `query::offset_wall::wall_face` -> partial: `face_pair::outward_of` (the definition-keeping copy is for `read_wall`).
+  - `solidcore_ops::offset_wall::mid_surface` -> `scx_offset::mid_surface::mid_surface` (whole): `FaceId`s, a whole-turn
+    `revolve_open` (the pin's `sweep::revolve` with `cap` false), `MidSurface { sheet, mid }`, `MidSurfaceError`.
+- Tests: scx-bodyq `tests/offset_wall.rs` (the pin's four `mid_revolution` tests ported, plus a cylinder); scx-offset
+  `tests/mid_surface.rs` (#24341's hollow sphere and torus from a shell, read from both faces, areas `4 pi 19^2` and
+  `4 pi^2 30 7`; the shelled frustum at walls 2 and 4 with its rims as the span, each vertex on the closed-form mid cone and
+  its area `pi (r0 + r1) L`; a planar face `None`, a thickness not above zero refused).
+- sampled: none (closed form throughout). retries: none. slow-downs: none (new operation). pin-shape: none. splits: none.
+- Left for later slices of PF4587: `offset_walls` (`wall_candidates`, `read_wall`, `medial_ball`, the wall reading),
+  `offset_wall_holds`, `offset_sheet_bound`, `offset_relation` / `analytic_thickness` and the coincidence-map certificate
+  (`certify_nurbs_full_coincidence_map`).
 ## PF4583 as built (12-18): the thin-ring planar cut already builds; the pin's test ported
 - Pin #32309 (`a_planar_cut_moves_inward_along_a_thin_ring`): a ring (radii 25, 23, height 15) cut at x = 15, one end moved
   in by 3.5, 4, 6 and 10. The pin needed `planar_climb_direction` and `plane_side_distance_lower_bound` because its room test
