@@ -137242,3 +137242,30 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - Results: nut r3 / r3.5 / r4 build under Prove at the Sample bodies (5165.879339, 5151.593089, 5136.839216; pin 5165.879343, 5151.593097, 5136.839211). 20980 r4 #8 builds in both modes, 9 faces, Full solid clean, 866563.2987866; derived without a kernel 866563.29869 +- 5e-5 (body before rounding exactly, less the two rounds' union by quadrature in sweep coordinates). The pin refuses it: docs/12 `side-cut-end-off-its-side-surface-refused`.
 - Tests: scx-blend `flat_nut_groove_rounds` r3 to r4 in both modes; `rib_march` `a_close_on_a_tangent_end_under_a_step_s_turn_is_the_straight_chord`; scx-difftest `a_dimple_rim_round_across_a_crease_builds_both_side_turns` (both modes: faces, Full, derived volume, each corner's side cut and mitre owned by the right faces with ends at the derived points, no edge across the corners, mirror symmetry of the dimple's vertices); 20980 dropped from `bt_wrong_bodies_the_pin_refuses_are_refused`.
 - sampled: none new (the march's rib keeps `Basis::Sampled { owed: ScxRetry }` as before). retries: none new (RD48, RD53 unchanged; their use widens to the corners the bound refused). slow-downs: none added (a case that refused now builds; not measured).
+
+## PF5464 (runout-oblique-1) as built (12-18)
+
+- Case: Brett's sharp_spiral (SolidCraft user design, via the peer): an ellipse swept 10 up Z with a 270 degree twist, bored
+  by an r 6 cylinder; the helical inner edges (r 6, pitch 40/3) run out obliquely through both flat caps. Truth
+  V = 272.6228735 - 10 A(r) (screw invariance): r 0.25 271.382950, r 0.5 268.050466, r 1 256.168741.
+- Cause 1 (edge A, `geom_run_out` at r 0.5 and 1): the trace runs on past an open end no further than where the spine's end
+  tangents pass nearest (`closing_extension`, the pin's `trace_reach.rs` test, there applied to support domains). A helix
+  of 270 degrees has its end tangents pass 12.7 mm apart: they never meet and the continued helix holds no point twice,
+  but the run stopped 2.09 mm past the top end, short of the bore rail's crossing of the cap (2.35 mm past the end at r 0.5).
+  Now a meeting counts only where the tangent lines pass within twice the trace's reach (`2 d + r`, the round's own
+  extent past an end), so a planar arc is unchanged. Beyond the pin (the pin refuses edge A at every radius, SMLib).
+- Cause 2 (edge B cut by the bore's seam near a cap, `geom_rail_past_end_face`): `rail_past_end_face` read the rail at
+  the ending link's middle; a seam 0.56 (SolidCraft's bore) or 1.86 mm below the cap puts that middle by the cap, where
+  an oblique run-out carries the bore rail past it. It now reads, of the chain's links on the same two faces (the edge
+  split at the seam), the one whose middle lies farthest from the end face (a lone edge as before). Links on other
+  faces (the #10876 ledge's arc) are still judged at their own middle.
+- Built now (Sample): edge A r 0.1-1; edge B (seam on +x) r 0.1-1; the other blade's edges r 0.1-1; edge B with
+  SolidCraft's seam r 0.1, 0.25. All Full clean, within 4e-5 of the truth.
+- Left (next slice): edge B with SolidCraft's seam at r 0.5 and 1, `blend_unrolled` "the edge is not a line": the top
+  link (0.56 mm of rise) has its bore rail past the cap at every station, so it starts outside (`Overflow::Off`); a
+  link split on its own faces starts at its join in closed form only (`started`, PF1906), which a twisted flank has
+  not. r 1.5 and 2 refuse `geom_run_out` rather than too large naming 1.1448 (C3).
+- Tests: scx-blend `tests/screw_blade_runout.rs` (three cases at the closed form), trace.rs unit
+  `a_helix_past_half_a_turn_meets_only_within_the_distance_its_tangents_pass`.
+- sampled: none new. retries: none. slow-downs: none known (the run past a helix end is longer only where it was cut
+  short). pin-shape: none. Prove: edge A r 0.25 took 872 s under Prove before this change (Sample 1.1 s), not re-measured.

@@ -1,0 +1,277 @@
+// Written for solidcorex. Apache-2.0.
+//! Rounds on the helical inner edges of a screw blade (row PF5464, a SolidCraft user's design):
+//! an ellipse (semi-axes 10 along y and 5 along x) swept 10 mm up Z with a 270 degree twist,
+//! bored by an r 6 cylinder about Z, which leaves two congruent blades. Each blade has two
+//! helical edges between the bore and a helicoid flank (r 6, pitch 40/3); each runs out
+//! obliquely through both flat caps.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Path, PathFrame, Piece, Shape, cylinder, sweep};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// The ellipse about the origin, major semi-axis 10 along y, minor 5, in two halves meeting
+/// at the major tips.
+fn profile() -> Region {
+    let doc = Document::default();
+    let (top, bottom) = (Point2::new(0.0, 10.0), Point2::new(0.0, -10.0));
+    let half = |from: Point2, to: Point2| {
+        Segment::ellipse(
+            Point2::new(0.0, 0.0),
+            Vec2::new(0.0, 10.0),
+            0.5,
+            [from, to],
+            Sense::Forward,
+        )
+    };
+    Region::new(
+        vec![half(top, bottom), half(bottom, top)],
+        Vec::new(),
+        doc.resolution(),
+    )
+    .unwrap()
+}
+
+/// The two blades: the ellipse swept 10 up Z turning 270 degrees, less the r 6 bore, its seam
+/// at `seam` degrees from +x.
+fn blades(seam: f64) -> Brep {
+    let doc = Document::default();
+    let path = Path::new(
+        &[Piece::Line {
+            from: Point3::new(0.0, 0.0, 0.0),
+            to: Point3::new(0.0, 0.0, 10.0),
+        }],
+        doc.resolution(),
+    )
+    .unwrap();
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let frame = PathFrame::Shaped(Shape {
+        twist: 270.0_f64.to_radians(),
+        ..Shape::PLAIN
+    });
+    let swept = sweep(
+        &profile(),
+        &plane,
+        &path,
+        &frame,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (sin, cos) = scx_num::fmath::sin_cos(seam.to_radians());
+    let x = Vec3::new(cos, sin, 0.0);
+    let at = Frame::new(Point3::new(0.0, 0.0, -5.0), Vec3::Z, x).unwrap();
+    let bore = cylinder(
+        &at,
+        Length::from_mm(6.0),
+        Length::from_mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| {
+        boolean(&swept, &bore, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The edges passing within 1e-6 of `at`.
+fn edges_at(b: &Brep, at: Point3) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let near = |t: f64| (curve.point(t) - at).length();
+            let (mut lo, mut hi) = (interval.min(), interval.max());
+            let n = 4096;
+            let (mut best, mut bt) = (f64::INFINITY, lo);
+            for i in 0..=n {
+                let t = lo + (hi - lo) * f64::from(i) / f64::from(n);
+                if near(t) < best {
+                    (best, bt) = (near(t), t);
+                }
+            }
+            let step = (hi - lo) / f64::from(n);
+            (lo, hi) = (
+                (bt - step).max(interval.min()),
+                (bt + step).min(interval.max()),
+            );
+            for _ in 0..80 {
+                let (a, c) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                if near(a) < near(c) {
+                    hi = c;
+                } else {
+                    lo = a;
+                }
+            }
+            near(0.5 * (lo + hi)) < 1e-6
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// `edges` of `b` rounded `r`, under [`Proofs::Sample`] (the pin's sampled route).
+fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Brep, String> {
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }];
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx)
+        .map(|d| d.done.body)
+        .map_err(|e| format!("{e}"))
+}
+
+fn solid(b: &Brep) -> bool {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class) == Class::Solid
+}
+
+/// One blade's volume, the bore taken: the pin's and the closed form's (the user case's
+/// `V0`, 272.6228735).
+const BLADE: f64 = 272.622_873_5;
+
+/// The closed form of one blade rounded on one helical inner edge (the user case's derivation,
+/// cross-checked against every congruent edge below): the bore leaves the blade
+/// screw-invariant (a screw motion of 27 degrees per mm about Z carries it to itself), so the
+/// round is a helical sweep of one section, cut square by the flat caps, and it takes the same
+/// area `A(r)` from every z-slice: `V = 272.6228735 - 10 A(r)`.
+fn truth(r: f64) -> f64 {
+    match r {
+        0.25 => 271.382_950,
+        0.5 => 268.050_466,
+        1.0 => 256.168_741,
+        _ => unreachable!("no closed form for r {r}"),
+    }
+}
+
+/// The volume error a round of radius `r` along a 30 mm helix may carry: its face, at most
+/// 30 mm long and `r (pi - theta)` across (theta the 57.86 degree dihedral, so under `2.2 r`),
+/// within twice the document's approximation of its definition, plus the closed form's last
+/// digit.
+fn tolerance(r: f64) -> f64 {
+    let approx = Document::default().resolution().approx().mm();
+    2.0 * 30.0 * 2.2 * r * approx + 1e-6
+}
+
+/// Each helical edge `at` (its tangent chain, as SolidCraft picks it) of the blades with the
+/// bore's seam at `seam` degrees, rounded `r`: a solid blade at the closed form.
+fn rounds_at_truth(seam: f64, at: Point3, r: f64) {
+    let b = blades(seam);
+    let whole = vol(&b);
+    let edges = chain(&b, edges_at(&b, at));
+    let done = round(&b, edges, r).unwrap();
+    let v = vol(&done) - whole + BLADE;
+    assert!(
+        (v - truth(r)).abs() <= tolerance(r),
+        "r {r}: {v} against {}",
+        truth(r)
+    );
+    assert!(solid(&done));
+}
+
+/// Edge A, no seam on it (the user's Body1 A): the rail on the bore at the top cap crosses the
+/// cap 2.4 mm past the edge's end along the spine at r 0.5. The trace stopped 2.09 mm past
+/// it, where the tangents at the helix's two ends pass nearest (the pin's closing
+/// extension), though those tangents pass 12.7 mm apart and the helix holds no point twice
+/// however far it runs on: refused `geom_run_out` (BL35) before row PF5464.
+#[test]
+fn a_helical_edge_rounds_past_half_a_turn_through_its_oblique_end_caps() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    rounds_at_truth(0.0, a, 0.5);
+    rounds_at_truth(0.0, a, 1.0);
+}
+
+/// Edge B, cut by the bore's seam 1.86 mm below the top cap (the bore's seam on +x): at r 1
+/// the top link's middle lies 0.93 mm under the cap, and the rail on the bore there, carried
+/// up past the cap as at every station near an oblique run-out, was read as the round running
+/// past its end face (`geom_rail_past_end_face`) before row PF5464; read at the chain's
+/// longer link it lies under the cap. The same edge with the seam elsewhere built.
+#[test]
+fn a_helical_edge_cut_short_by_a_seam_near_its_cap_is_judged_on_its_chain() {
+    rounds_at_truth(0.0, Point3::new(0.557_973_522, -5.973_999_125, 5.0), 1.0);
+}
+
+/// Edge B with the seam 0.56 mm below the top cap, as SolidCraft's bore puts it (the user's
+/// Body1 B; the pin builds 271.382987 here): refused `geom_rail_past_end_face` before row
+/// PF5464, as above.
+#[test]
+fn a_helical_edge_split_as_solidcraft_splits_it_rounds_at_the_closed_form() {
+    rounds_at_truth(35.2, Point3::new(0.557_973_522, -5.973_999_125, 5.0), 0.25);
+}
+
+/// `out` and the edges joined to it across vertices on the same two faces (the cylinder's
+/// seam vertex cuts a helical edge in two): SolidCraft's tangent chain.
+fn chain(b: &Brep, mut out: Vec<EdgeId>) -> Vec<EdgeId> {
+    let faces = |e: EdgeId| {
+        let mut f: Vec<_> = b.edge(e).unwrap().fins().map(|x| x.face).collect();
+        f.sort_unstable();
+        f
+    };
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for e in b.edges() {
+            if out.contains(&e.id()) {
+                continue;
+            }
+            let ends = [e.start().id(), e.end().id()];
+            let joined = out.iter().any(|&o| {
+                let oe = b.edge(o).unwrap();
+                faces(o) == faces(e.id())
+                    && [oe.start().id(), oe.end().id()]
+                        .iter()
+                        .any(|v| ends.contains(v))
+            });
+            if joined {
+                out.push(e.id());
+                grew = true;
+            }
+        }
+    }
+    out
+}
