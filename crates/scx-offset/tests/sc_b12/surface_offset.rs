@@ -5,6 +5,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_bodyq::closest_to_point;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -114,4 +115,96 @@ fn a_bspline_patch_is_offset_within_the_tolerance() {
         }
     }
     assert!(worst < 0.01, "{worst}");
+}
+
+/// The dome: one bicubic B-spline sheet over [0, 30]^2 (control point (i, j) at (10 i, 10 j, z),
+/// z 6 for i, j in {1, 2}, else 0), so z = 54 u (1 - u) v (1 - v), normal up.
+fn dome() -> scx_brep::Brep {
+    let mut points = Vec::new();
+    for i in 0..4u8 {
+        for j in 0..4u8 {
+            let z = if (1..=2).contains(&i) && (1..=2).contains(&j) {
+                6.0
+            } else {
+                0.0
+            };
+            points.push([10.0 * f64::from(i), 10.0 * f64::from(j), z]);
+        }
+    }
+    let kv = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(kv(), kv(), Net::new(4, 4, points).unwrap(), None).unwrap();
+    with_cx(|cx| scx_make::nurbs_sheet(s, None, cx).unwrap().body)
+}
+
+/// The worst |distance to `base` - `d`| over a 13 x 13 grid of each face of `out`.
+fn worst_off(out: &scx_brep::Brep, base: &scx_brep::Brep, d: f64) -> f64 {
+    let faces = all_faces(base);
+    let mut worst: f64 = 0.0;
+    for f in out.faces() {
+        let b = f.uv_box().unwrap();
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let (u, v) = (f64::from(i) / 12.0, f64::from(j) / 12.0);
+                let uv = Point2::new(
+                    b.min().x + u * (b.max().x - b.min().x),
+                    b.min().y + v * (b.max().y - b.min().y),
+                );
+                let p: Point3 = f.surface().point(uv);
+                let near =
+                    closest_to_point(base, &faces, &[], p, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap()
+                        .unwrap();
+                worst = worst.max((near.distance.mm() - d).abs());
+            }
+        }
+    }
+    worst
+}
+
+/// `an_offset_of_an_offset_is_its_first_base_offset_by_the_total` (SolidCraft #33275, PF5426):
+/// the dome offset by 2 (aim 0.01), then that sheet offset by 3, lies 5 from the dome
+/// everywhere and has the area of the dome offset by 5, under both rigors, with no warning.
+/// The pin refused the second offset under Certify ("a gap in its offset's loops cannot be
+/// bridged", 15.15 mm at a corner): its trim along v = 1, extended past the face, strayed
+/// 1.5e-10 outside the domain and kept half its length (fixed upstream in
+/// `find_uv_curve_ivl_in_domain`, #33293). scx re-meets the moved edges by section and has no
+/// such step. Truth: the dome is z = 54 u (1 - u) v (1 - v) over [0, 30]^2; its offset by d
+/// up has area the integral of (1 - 2 d H + d^2 K) dA: 931.641041275 at 0, 1001.345207032
+/// at 2, 1105.901455669 at 5 (Simpson over 300^2 and 600^2 steps, agreeing within 2e-11
+/// relative). The offsets are exact (the base and a distance, a nested offset folded into
+/// one distance), so the area and the distance hold to the measure's accuracy, not the aim.
+/// SolidCraft asserts 1105.9016 within its mesh measure.
+#[test]
+fn an_offset_of_an_offset_is_its_first_base_offset_by_the_total() {
+    let base = dome();
+    near("dome", area(&base), 931.641_041_275, 1e-10);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let off = |b: &scx_brep::Brep, d: f64| {
+            let asks: Vec<(FaceId, Length)> = all_faces(b).iter().map(|&f| (f, mm(d))).collect();
+            let doc = scx_brep::Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = offset_sheets(b, &asks, 0.01, &mut cx)
+                .unwrap_or_else(|e| panic!("{proofs:?} by {d}: {e:?}"));
+            assert!(
+                out.done.report.warnings.is_empty(),
+                "{proofs:?} by {d}: {:?}",
+                out.done.report.warnings
+            );
+            assert!(!out.closed);
+            out.done.body
+        };
+        let first = off(&base, 2.0);
+        let second = off(&first, 3.0);
+        let at_once = off(&base, 5.0);
+        let case = |what: &str| format!("{proofs:?} {what}");
+        near(&case("first"), area(&first), 1_001.345_207_032, 1e-10);
+        near(&case("second"), area(&second), 1_105.901_455_669, 1e-10);
+        near(&case("at once"), area(&at_once), 1_105.901_455_669, 1e-10);
+        assert_eq!(second.faces().count(), 1, "{proofs:?}");
+        assert_eq!(second.edges().len(), 4, "{proofs:?}");
+        let worst = worst_off(&second, &base, 5.0);
+        assert!(worst < 1e-9, "{proofs:?}: {worst}");
+    }
 }
