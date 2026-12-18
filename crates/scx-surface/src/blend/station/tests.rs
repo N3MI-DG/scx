@@ -755,3 +755,65 @@ fn a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it() {
         }
     }
 }
+
+/// Row PF5622 (t2 1218zzA0): a chamfer held from the edge rolled off a plane onto the unit
+/// cylinder tangent to it along the seam, its foot `th` round the cylinder past the seam. The
+/// second leg's slope reads both its end tangents along one traversal: sensed by their dot
+/// with each other, the foot's turned back past a quarter turn (1.58 rad: the foot 1.8e-3 off
+/// its held length). The foot is asserted on both sides of `pi/2`, with the cylinder's
+/// parameter sense either way, from a seed 0.001 short of it, both arms: within 1e-6 of the
+/// circle's point, the length's eight-node quadrature over a turn of 1.6 rad.
+#[test]
+fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let [x, y, z] = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let c = Point3::new(1.0, -0.5, 0.0);
+    let a = Point3::new(1.0, 0.0, 0.0);
+    let lead_plane = Surface::Plane(Plane::new(Frame::new(a, x, y).unwrap()));
+    let side = Surface::Plane(Plane::new(Frame::new(c, y, z).unwrap()));
+    let spine = Curve::Line(Line::new(c, z).unwrap());
+    for sense in [Sense::Forward, Sense::Reverse] {
+        let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let cyl = Cylinder::new(f, Length::from_mm(1.0), sense).unwrap();
+        for th in [1.0, 1.56, 1.58] {
+            let lead = RolledOff {
+                surface: Arc::new(lead_plane.clone()),
+                seam: Curve::Line(Line::new(a, z).unwrap()),
+                span: [-1.0, 1.0],
+                seed: Point2::new(0.0, 0.0),
+                past: None,
+            };
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(Surface::Cylinder(cyl.clone())), Side::Front, rail())
+                        .led_by(lead),
+                    Support::new(Arc::new(side.clone()), Side::Front, rail()),
+                ],
+                spine.clone(),
+                Size::Chords([Length::from_mm(0.5 + th), Length::from_mm(0.5)]),
+                Section::Chord,
+            )
+            .unwrap();
+            let want = Point3::new(cos(th), sin(th), 0.0);
+            let at = cyl.invert(want, None).foot().at;
+            let seed = [Point2::new(at.x - 0.001, at.y), Point2::new(0.0, -0.5)];
+            let sampled = b.feet_from(0.0, seed).unwrap();
+            let proved = b
+                .station_from(0.0, seed)
+                .unwrap_or_else(|e| panic!("{sense:?} {th}: {e:?}"));
+            assert_eq!(proved.feet(), sampled.feet, "{sense:?} {th}");
+            let [f1, f2] = sampled.feet;
+            assert!((f1 - want).length() <= 1e-6, "{sense:?} {th}: {f1:?}");
+            assert!(((f2 - c).length() - 0.5).abs() <= 1e-12, "{sense:?} {th}: {f2:?}");
+        }
+    }
+}

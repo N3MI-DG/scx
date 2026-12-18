@@ -422,11 +422,11 @@ fn led_arc(
         .surface
         .point_near(x, lead.seed, &mut budget, &stop)
         .ok()??;
+    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
     let x = x - Point3::ORIGIN;
     let before = section_arc(&lead.surface, c, d, c, x_uv)?;
     let after = section_arc(s, c, d, x, uv)?;
     // `before` reads only the spine's point and the seam's: the foot moves `after` alone
-    let slope = led_slope(&lead.surface, x_uv, s, uv, d, x - c)?;
     // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
     // support is) shortens the length, so the length runs on through the seam with no fold
     // where the seam and the faces' boundary differ within the tolerance
@@ -451,27 +451,43 @@ fn led_arc(
 /// there, so the lead's tangent is `s`'s), forward away from the spine's point: the chord of a
 /// circular arc bisects its end tangents (exact for a circle and a line, so for a plane; else
 /// off by the change of the section's curvature over the leg), and the slope `m / (m . t_F)` is
-/// the signed leg's, forward on both sides of the seam, continuous through it. `None` where a
-/// jet is missing or the section turns square to its leg.
+/// the signed leg's, forward on both sides of the seam, continuous through it. Both tangents
+/// must be read along one traversal (t2 1218zzA0: `t_F` sensed by its dot with `t_X` turned
+/// back past a quarter turn, a plane rolled onto a unit cylinder at 1.58 rad stood 1.8e-3 off
+/// its held length): `s`'s own section tangent `n x d` keeps its sense along the section (its
+/// normal is continuous on `s`), so it is sensed once, at the seam's point `X` on `s`, against
+/// the lead's forward tangent there, and `t_F` is that same field at the foot. `None` where a
+/// jet is missing, `X` has no point on `s` near the foot's `uv`, the sense at the seam is
+/// undetermined (`s`'s tangent there square to the lead's) or the section turns square to its
+/// leg.
 fn led_slope(
     lead: &Surface,
     x_uv: Point2,
     s: &Surface,
     uv: Point2,
     d: Vec3,
-    out: Vec3,
+    (x, out): (Point3, Vec3),
 ) -> Option<Vec3> {
-    // the section's unit tangent on `surface` at `uv` (in the plane square to `d`), sensed along
-    // `along`
-    let tangent = |surface: &Surface, uv: Point2, along: Vec3| {
+    // the section's unit tangent `n x d` on `surface` at `uv` (in the plane square to `d`), in
+    // the sense of the surface's own normal
+    let tangent = |surface: &Surface, uv: Point2| {
         let j = surface.jet::<1>(uv, ABOVE);
         let t = j.get(1, 0)?.cross(j.get(0, 1)?).cross(d);
         let len = t.length();
         let t = t * (1.0 / len);
-        (len > 0.0 && vec_finite(t)).then(|| if t.dot(along) < 0.0 { -t } else { t })
+        (len > 0.0 && vec_finite(t)).then_some(t)
     };
-    let at_x = tangent(lead, x_uv, out)?;
-    let at_f = tangent(s, uv, at_x)?;
+    let at_x = tangent(lead, x_uv)?;
+    let at_x = if at_x.dot(out) < 0.0 { -at_x } else { at_x };
+    // `s`'s own sense at the seam, read once against the lead's forward tangent there
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let stop = scx_num::budget::Stop::new();
+    let x_on_s = s.point_near(x, uv, &mut budget, &stop).ok()??;
+    let sense = tangent(s, x_on_s)?.dot(at_x);
+    if !(sense != 0.0 && sense.is_finite()) {
+        return None;
+    }
+    let at_f = tangent(s, uv)? * sense.signum();
     let m = at_x + at_f;
     let mt = m.dot(at_f);
     let g = m * (1.0 / mt);
