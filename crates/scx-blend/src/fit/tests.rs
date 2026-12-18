@@ -820,7 +820,7 @@ fn a_ball_whose_centre_leaves_a_c1_knot_touches_where_nearest() {
     ));
     // faces and zone of a body, unread but the zone
     let w = wall();
-    let ids: Vec<_> = w.faces().map(|f| f.id()).take(2).collect();
+    let ids: Vec<_> = w.faces().map(scx_brep::Face::id).take(2).collect();
     let stop = Stop::new();
     for bend in [1.0, -1.0] {
         let (patch, spine) = knot_patch(bend);

@@ -120,8 +120,9 @@ impl Ball<'_> {
 pub(crate) enum Touch {
     /// A touching ball.
     Ball(Through),
-    /// Not shown to touch, and the earliest reliable bound below any touching ball's radius.
-    Unresolved(Through, f64),
+    /// A ball found but not shown to touch: the earliest reliable bound below any touching
+    /// ball's radius.
+    Unresolved(f64),
     /// A drop failed (no foot, or none with a normal) before a ball was found: the earliest
     /// reliable bound below any touching ball's radius.
     Lost(f64),
@@ -133,7 +134,7 @@ impl Touch {
     pub(crate) const fn shown(self) -> Option<Through> {
         match self {
             Self::Ball(t) => Some(t),
-            Self::Unresolved(..) | Self::Lost(_) => None,
+            Self::Unresolved(_) | Self::Lost(_) => None,
         }
     }
 }
@@ -668,18 +669,17 @@ pub(crate) fn ball_through(
     if !inside {
         return Ok(None);
     }
-    let through = Through {
-        rho,
-        chord: (q - f).length(),
-        t,
-    };
     // its last foot its offset from the centre: the distance, not along the normal, which
     // at a domain end is no distance (row PF5557)
     let touches = (centre.distance(f) - rho * ratio_j).abs() <= ball.zone;
     Ok(Some(if touches {
-        Touch::Ball(through)
+        Touch::Ball(Through {
+            rho,
+            chord: (q - f).length(),
+            t,
+        })
     } else {
-        Touch::Unresolved(through, sure)
+        Touch::Unresolved(sure)
     }))
 }
 
@@ -981,7 +981,7 @@ pub(crate) fn largest_size_on_its_faces(
                     // not shown: withheld from the earliest reliable bound (t2's review
                     // 1218zz69: the radius an unresolved search ends on can lie above the
                     // touching ball's); a radius bounds it below, a chord nothing
-                    Touch::Unresolved(_, below) | Touch::Lost(below) => {
+                    Touch::Unresolved(below) | Touch::Lost(below) => {
                         let below = if kind == FitKind::Chord { 0.0 } else { below };
                         unresolved = unresolved.min(below);
                         return Ok(f64::INFINITY);
@@ -1135,7 +1135,7 @@ pub(crate) fn largest_reaching_face(
             Ok(
                 match ball_through(feet, ball, rail, at(s), max, [1.0, 1.0], budget, stop)? {
                     Some(Touch::Ball(t)) => -t.rho,
-                    Some(Touch::Unresolved(..) | Touch::Lost(_)) => {
+                    Some(Touch::Unresolved(_) | Touch::Lost(_)) => {
                         unknown = true;
                         f64::INFINITY
                     }
@@ -1230,7 +1230,7 @@ pub(crate) fn corner_leaves_face(
             let q = at(s);
             let mut shown = |t: Option<Touch>| match t {
                 Some(Touch::Ball(t)) => Some(t),
-                Some(Touch::Unresolved(..) | Touch::Lost(_)) => {
+                Some(Touch::Unresolved(_) | Touch::Lost(_)) => {
                     unknown = true;
                     None
                 }
