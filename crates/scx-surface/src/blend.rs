@@ -560,6 +560,26 @@ impl Blend {
         self.size
     }
 
+    /// Whether it is a chamfer held from the edge ([`Size::Chords`], row `PF5145`, ruling
+    /// D59) whose section is no one straight line: a support that is no plane, or a foot
+    /// rolled off another face across a seam ([`Support::lead`]). Each foot stands its
+    /// distance along the section, a length read by quadrature with no enclosure, and the
+    /// station's series holds those lengths still along the spine, so a certified net's
+    /// rows leave the feet by more than its bound (row `PF5550`: 30 times it on the toilet
+    /// rim's round link, 12 times on a leaning wall's top link between two planes whose
+    /// foot rolls off the round). Every net of it is the sampled fit
+    /// ([`Blend::to_nurbs`]); between two planes, with no seam, each foot's distance is
+    /// a straight line's and the series is exact.
+    #[must_use]
+    pub fn held_along(&self) -> bool {
+        let plane = |s: &Surface| matches!(s, Surface::Plane(_));
+        matches!(self.size, Size::Chords(_))
+            && self
+                .supports
+                .iter()
+                .any(|s| !plane(s.surface()) || s.lead().is_some())
+    }
+
     /// Whether its size is a law that is zero at an end ([`Law::zero_end`]): the section
     /// there is one point.
     fn vanishes(&self) -> bool {

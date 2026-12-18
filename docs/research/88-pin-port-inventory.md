@@ -137560,3 +137560,104 @@ halves_along_a_span_are_not_built_by_the_toes_yet (closed forms derived in each)
 - Picture: coord `pictures/PF2551/rational-cut.png`, `cusp.png`.
 - sampled: none. retries: none. slow-downs: a singular cell composes two triangles and reads their first rows; where a pin
   row is point sized it composes two more (four compositions instead of two; not measured). pin-shape: none. splits: none.
+
+## PF5550 slice 1 (held-bound-1) as built (12-18): false bounds of held chamfers' nets
+
+Audit of every site that builds a certified net of a chamfer held from the edge (`Size::Chords`,
+D59; equal setbacks on a bending chain become it in `trace.rs`) and claims a bound.
+
+- **Sites.** The certified builders are `Blend::to_nurbs` and `Blend::to_nurbs_across`
+  (`How::Certified`), and `BlendNet::from_parts` proves a record's certified claims again by the
+  same series. Their callers: `geom::Ctx::open_net` (run nets; sampled when `held_along`),
+  `NetAsk::certified` (the turn mitre's fork; reached only when `open_net` found no debt, so never
+  for a held run), `crease_sheet::place` (sampled since PF5366), `crease_net::net_region` (a
+  curved-law round between planes: never `Chords`), `scx-make` sheet fillet (`Constant` /
+  `ChordWidth` only), `scx-offset` moved blend (`Chords` refused `NoIdentity`), `scx-record`
+  `take_rebuilt` (format 1/2 faces: any blend read) and `from_parts` (format 3+).
+- **Measured** (rows of each net against the blend's station feet at the same spine parameter, 25
+  points a span; and against the supports): the certified net of the toilet rim's round link
+  (cylinder, cylinder) at 8 / 8.7 / 9: 145-155 of about 210 spans claim bounds their rows miss,
+  rows up to 6.4e-4 / 6.0e-4 / 6.7e-4 from the feet (1.0e-5 off the round) under net bounds of
+  4.0e-6 / 1.9e-6 / 2.1e-6. Closed tangent rim chamfers (r 1, 1.5, 2): every link's certified
+  net has spans whose rows miss their bound (5 to 420 spans a link, feet up to 1.1e-6 off).
+  Leaning wall chamfers
+  (lean +-1.5, +-3): the round link's certified net 22 of 111 spans over at 3 (Prove). All those
+  nets were already the sampled fit where built (`Ctx::held_along`), but one built net was
+  certified: the top link between two planes whose foot rolls off the round past its end
+  (`Support::lead`, leaning outward, Prove): 196 certified spans claiming 1.66e-7 with rows
+  1.98e-6 from the feet at lean -3 (2.5e-7 under 2.0e-7 at -1.5). `held_along` asked only
+  whether a support was a plane; the rolled-off face makes the section a curve too.
+- **Fix, one behaviour.** `Blend::held_along` (scx-surface) is the one test: `Chords` and a
+  support that is no plane or a foot rolled off another face (`Support::lead`). Every net of such
+  a blend is the sampled fit: `to_nurbs` / `to_nurbs_across` build it (`Blend::certified`), so no
+  caller can get a certified held net; `Ctx::held_along` and `crease_sheet::place` read the same
+  test and record `Owed::ChamferAlong`; `from_parts` refuses a held net's span claimed certified
+  (`PartsCause::Proof`, not a net a build gives). After: all 39 held faces of the three fixtures
+  are sampled nets whose rows lie within their sampled distance of the feet (leaning -3's top
+  link 6.0e-7; toilet 9 round 2.1e-6, tolerance 2.5e-6).
+- **Proving instead** (not done): the series would have to carry each held length's change
+  with the feet (an enclosure of the section's arc length over a box of feet and spine
+  parameters), the proof `Owed::ChamferAlong` already owes (tier L). PF5366 slice 2 tried
+  differencing the held knots in the certified net: its span certificates still read the
+  held-still series and the round link's net stopped certifying.
+- **Seen, not fixed** (leaning +1.5 / +3 under Prove, the round link whose foot rolls off the top
+  past its end): the proved station (`station::solve`) puts the foot on the round 0.038 / 0.13
+  further along than the sampled one (`station::sampled`) and the net at the same spine
+  parameter (y 1.038 against 1.000 at t -1.60, lean 1.5, where the section is the round's
+  near-straight arc, length 1: the sampled foot is right). Under Sample they agree. Row asked.
+- tests: `toilet_rim_chamfer::a_held_chamfers_net_on_the_toilet_round_claims_no_bound` (any
+  certified net of the round link is sampled, rows within the tolerance of the feet, a record
+  claiming it certified refused), `roll_on::a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound`
+  (leans -3, -1.5 under Prove: no certified span on a held face, rows within the tolerance).
+  sampled: `Blend::certified` (scx-surface, the held net's fit, no kind of its own: its callers
+  record `ChamferAlong`), `Ctx::held_along` and `crease_sheet::place` (`ChamferAlong`, pending),
+  widened to rolled-off feet. retries: none. slow-downs: none expected (sampled fit replaces span
+  certificates; not measured).
+
+## PF5550 slice 2 (held-bound-2) as built (12-18): a held chamfer's record, and no certified held net read
+
+Review 1218zz4 held slice 1 for two paths back to certification. Both closed here.
+
+- (a) A support's lead in its record (scx-record, format version 21). `Support::lead` (the face
+  a chamfer held from the edge rolled off, row `PF5145`) is an input of its stations and of
+  `Blend::held_along`, but the support record wrote only surface, side and rail, and its reader
+  built `Support::new` (no lead): the leaning wall's top link (two planes, foot rolled off the
+  round) read back as a straight chamfer, at -3 its rows 3.1e-5 off the read definition's feet
+  (6.0e-7 before writing) and a net built again from it certified 1.66e-7. Now a led support
+  writes the side tag 2 or 3 (`front_led`, `back_led`) and, after its rail, the lead: its
+  surface, the seam's curve, the seam's interval (inverted refused, `BadInterval`), the seed's
+  uv, then whether it is rolled off only past a joint and that joint and direction. A lead
+  whose surface or seam has no record refuses the write with `NoRecord` (the interim review
+  named, by construction). `Size::Chords` is written as the size tag 7 (`chords_led`).
+- Version 20's `chords` (tag 6) wrote no lead, and its bytes cannot tell a led support from a
+  plain one, so a v20 held chamfer is refused on read (`ReadCause::UnledChords`, Refused),
+  its blend and any face of it, whether the net was certified or sampled: a sampled net read
+  would keep its points but an edit or a rebuild would read the other definition. Caches
+  replay. The two-plane straight case is not established from the bytes (the stored net is
+  within a re-proof's bound of either definition: -1.5 re-proved 2.27e-6), so it is refused
+  too; chords exists only since v20 (12-17), so only caches written since are touched.
+- (b) `BlendNet::from_parts` refuses a held chamfer's net decided as certified (`how_of` gives
+  `How::Certified` for a span claimed certified and for every span unproven by budget, floor,
+  no series or a break), `PartsCause::Proof`, where slice 1 caught only a span claimed
+  certified. Every other constructor already builds a held net sampled (`Blend::certified`),
+  so with reconstruction closed no held net is certified and `edited` / `held_at` never cut
+  certified spans on one. Genuine sampled and deferred spans read as before.
+- Tests: scx-record `a_held_chamfers_lead_round_trips_and_the_plain_one_stays_certified` (a
+  led support on the square's chamfer, past a joint and not, back to the bit in both
+  encodings, still held along; the plain two-plane chamfer, the control, round-trips its
+  certified net), `a_held_chamfer_of_version_20_is_refused` (blend, certified face and sampled
+  face with the tag spelled `chords`); scx-blend
+  `a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead` (the leaning bodies at -3 and
+  -1.5 under Prove through `encode`/`decode`: same bytes again, same supports leads included,
+  held along, no certified span, rows off the feet unchanged and within the tolerance, a net
+  built again from the read blend sampled) and
+  `a_held_chamfers_net_decided_certified_is_refused_and_a_sampled_one_edits_sampled` (the
+  review's edit regression on the toilet rim's round link at 9: claims unproven by budget,
+  floor, no series, break refused; sampled claims read and the middle 80% of span 2 edits to
+  no certified span, rows within the tolerance).
+- sampled: no new site. retries: none. slow-downs: a led support's record is longer by its
+  lead (one surface, one curve, 6-8 numbers); no op changed; not measured. pin-shape: none (the
+  pin has no held-from-edge chamfer or lead record). splits: none. forgone: none.
+- Not changed, seen on the way: `Support::analytic` (`standing_for`) is not recorded either;
+  a support read stands for no quadric. It decides `Blend::exact`'s class, not the stations:
+  a question for its own row.

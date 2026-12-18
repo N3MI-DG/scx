@@ -664,3 +664,85 @@ const LEANING_OUT_MEET: [(f64, [f64; 2]); 3] = [
     (-3.0, [17.167_870_379_270, 0.999_874_439_810]),
     (-5.0, [17.145_531_972_865, 0.999_267_878_230]),
 ];
+
+/// Row `PF5550`: the leaning wall's chamfer on the top (both supports planes) is held from the
+/// edge, and past its end its foot rolls off the round onto the top across their seam
+/// (leaning outward). Its section is no straight line there, so its feet's lengths are read
+/// by quadrature, and the net certified by the station's series held them still: at a lean
+/// of -3 under Prove its 196 certified spans claimed a bound of 1.7e-7 while its rows lay up
+/// to 2.0e-6 from the feet. Every held chamfer's net on the part is now the sampled fit, no
+/// span certified, its rows within the tolerance of the feet.
+#[test]
+fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
+    for lean in [-3.0, -1.5] {
+        let body = leaning(lean);
+        let ask = front(&body, &[0, 1, 2]);
+        let out = inserted_under(&body, &ask, Proofs::Prove).unwrap();
+        let nets = crate::toilet_rim_chamfer::held_nets(&out);
+        assert_eq!(nets.len(), 2, "{lean}");
+        for net in nets {
+            assert!(
+                net.spans()
+                    .iter()
+                    .all(|s| !matches!(s.proof(), scx_surface::blend::SpanProof::Certified { .. })),
+                "{lean}: {:?}",
+                net.bound()
+            );
+            let off = crate::toilet_rim_chamfer::rows_off_feet(&net);
+            assert!(off <= net.tolerance(), "{lean}: rows {off} off the feet");
+        }
+    }
+}
+
+/// Row `PF5550` (review 1218zz4): the leaning wall's bodies of the test above, written and
+/// read back as records. A support's lead (the round its top link's foot rolls off) was
+/// dropped on write, so the top link read back as a straight chamfer between two planes:
+/// at -3 its rows went from 6.0e-7 to 3.1e-5 off the feet of the definition read, and that
+/// definition's net certified 1.66e-7. Now each held net reads back with its supports, leads
+/// included, so its blend is still held along, its spans still unproven, its rows as far
+/// from the feet as before, and a net built again from it is the sampled fit.
+#[test]
+fn a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead() {
+    use crate::toilet_rim_chamfer::{held_nets, rows_off_feet};
+    use scx_surface::blend::SpanProof;
+    let uncertified = |n: &scx_surface::blend::BlendNet| {
+        n.spans()
+            .iter()
+            .all(|s| !matches!(s.proof(), SpanProof::Certified { .. }))
+    };
+    for lean in [-3.0, -1.5] {
+        let body = leaning(lean);
+        let out = inserted_under(&body, &front(&body, &[0, 1, 2]), Proofs::Prove).unwrap();
+        let bytes = scx_record::encode(&out).unwrap();
+        let back = scx_record::decode(&bytes, &Document::default(), scx_record::Limits::default())
+            .unwrap();
+        assert_eq!(scx_record::encode(&back).unwrap(), bytes, "{lean}");
+        let (nets, read) = (held_nets(&out), held_nets(&back));
+        assert_eq!(nets.len(), read.len(), "{lean}");
+        assert!(
+            read.iter()
+                .any(|n| n.blend().supports().iter().any(|s| s.lead().is_some())),
+            "{lean}: no led support read"
+        );
+        for (net, read) in nets.iter().zip(&read) {
+            assert_eq!(net.blend().supports(), read.blend().supports(), "{lean}");
+            assert!(read.blend().held_along() && uncertified(read), "{lean}");
+            let (off, now) = (rows_off_feet(net), rows_off_feet(read));
+            assert!(
+                now == off && now <= read.tolerance(),
+                "{lean}: {off} -> {now}"
+            );
+            let again = read
+                .blend()
+                .to_nurbs(
+                    read.along(),
+                    read.tolerance(),
+                    NetFit::Exact,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+            assert!(uncertified(&again), "{lean}: {:?}", again.bound());
+        }
+    }
+}

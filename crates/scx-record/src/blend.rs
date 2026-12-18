@@ -6,7 +6,10 @@
 //! spine is its own curve: a joined spine's pieces ([`Spine`], row `PF2406`) are written by
 //! the face kind that holds it (`blend_spined`, format version 14, [`put_pieces`]), and a
 //! joined blend alone has no record.
-//! A support is its surface, its side and its rail. Nothing derived is stored: the exact
+//! A support is its surface, its side and its rail, then, where a chamfer held from the edge
+//! rolled on past a seam ([`Support::lead`], format version 21), the face it rolled off
+//! ([`RolledOff`]): an input of its stations, so a support read without it would be another
+//! definition (row `PF5550`). Nothing derived is stored: the exact
 //! class ([`Blend::exact`]), the offset and the stations are all computed from the
 //! definition, so none can disagree with it.
 //!
@@ -31,12 +34,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
     Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit,
-    NetJoint, NetParts, PartsCause, Piece, Rho, Section, Side, Size, SmoothOrder, SpanClaim, Spine,
-    Support, Undecided,
+    NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, Section, Side, Size, SmoothOrder,
+    SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -47,10 +51,13 @@ use crate::tags;
 use crate::wire::{Sink, Source};
 
 tags! {
-    /// A [`Side`] on the wire.
+    /// A [`Side`] on the wire, and whether the support is led ([`Support::lead`]): a led
+    /// support's face rolled off follows its rail (tags 2 and 3, format version 21).
     pub(crate) enum SideTag: "blend_side" {
         Front = 0, "front";
         Back = 1, "back";
+        FrontLed = 2, "front_led";
+        BackLed = 3, "back_led";
     }
 }
 
@@ -63,7 +70,11 @@ tags! {
         Law = 3, "law";
         Setbacks = 4, "setbacks";
         BallLaw = 5, "ball_law";
-        Chords = 6, "chords";
+        /// Format version 20's [`Size::Chords`], written before supports recorded their
+        /// leads: refused on read ([`ReadCause::UnledChords`]).
+        UnledChords = 6, "chords";
+        /// [`Size::Chords`] since format version 21, its supports' leads recorded.
+        Chords = 7, "chords_led";
     }
 }
 
@@ -106,26 +117,82 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), crate::error::WriteCause::NoRecord { record })
 }
 
-/// The surface, the side's tag, then the rail.
+/// The surface, the side's tag, then the rail; on a led support ([`SideTag::FrontLed`],
+/// [`SideTag::BackLed`]) the face rolled off after it ([`put_lead`]). A lead whose surface
+/// or seam has no record refuses with [`crate::error::WriteCause::NoRecord`], so a cache
+/// replays the operation rather than store a support without it (row `PF5550`).
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
-        w.tag(match self.side() {
-            Side::Front => SideTag::Front,
-            Side::Back => SideTag::Back,
+        w.tag(match (self.side(), self.lead().is_some()) {
+            (Side::Front, false) => SideTag::Front,
+            (Side::Back, false) => SideTag::Back,
+            (Side::Front, true) => SideTag::FrontLed,
+            (Side::Back, true) => SideTag::BackLed,
         });
-        self.rail().put(w)
+        self.rail().put(w)?;
+        self.lead().map_or(Ok(()), |lead| put_lead(w, lead))
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
         let surface = Surface::take(r)?;
-        let side = match r.tag()? {
-            SideTag::Front => Side::Front,
-            SideTag::Back => Side::Back,
+        let (side, led) = match r.tag()? {
+            SideTag::Front => (Side::Front, false),
+            SideTag::Back => (Side::Back, false),
+            SideTag::FrontLed => (Side::Front, true),
+            SideTag::BackLed => (Side::Back, true),
         };
         let rail = Curve2::take(r)?;
-        Ok(Self::new(Arc::new(surface), side, rail))
+        let support = Self::new(Arc::new(surface), side, rail);
+        Ok(if led {
+            support.led_by(take_lead(r)?)
+        } else {
+            support
+        })
     }
+}
+
+/// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
+/// the seam's parameter interval, the seed's `uv`, then whether it is rolled off only past a
+/// joint and, if so, the joint's spine parameter and whether past means after it.
+fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+    lead.surface.put(w)?;
+    lead.seam.put(w)?;
+    w.f64(lead.span[0])?;
+    w.f64(lead.span[1])?;
+    w.f64(lead.seed.x)?;
+    w.f64(lead.seed.y)?;
+    w.bool(lead.past.is_some());
+    if let Some((joint, after)) = lead.past {
+        w.f64(joint)?;
+        w.bool(after);
+    }
+    Ok(())
+}
+
+/// The face rolled off [`put_lead`] wrote; an inverted seam interval is refused
+/// ([`ReadCause::BadInterval`]).
+fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let surface = Surface::take(r)?;
+    let seam = Curve::take(r)?;
+    let at = r.at();
+    let span = [r.f64()?, r.f64()?];
+    if span[0] > span[1] {
+        return Err(ReadError::new(at, ReadCause::BadInterval));
+    }
+    let seed = Point2::new(r.f64()?, r.f64()?);
+    let past = if r.bool()? {
+        Some((r.f64()?, r.bool()?))
+    } else {
+        None
+    };
+    Ok(RolledOff {
+        surface: Arc::new(surface),
+        seam,
+        span,
+        seed,
+        past,
+    })
 }
 
 /// The size's tag and its length in millimetres (two for [`Size::Offsets`],
@@ -180,6 +247,7 @@ impl Record for Size {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
+        let at = r.at();
         let kind: SizeTag = r.tag()?;
         let mm = Length::from_mm;
         Ok(match kind {
@@ -197,6 +265,9 @@ impl Record for Size {
                 let a = mm(r.f64()?);
                 Self::Chords([a, mm(r.f64()?)])
             }
+            // format version 20 wrote no support's lead, so its supports may stand for
+            // another definition than the one built (row PF5550): refused, not guessed
+            SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
             SizeTag::Law => Self::Law(take_law(r, LawRound::CrossSection)?),
             SizeTag::BallLaw => Self::Law(take_law(r, LawRound::RollingBall)?),
         })
