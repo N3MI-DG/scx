@@ -28,6 +28,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 type P = [f64; 3];
 
@@ -311,6 +312,69 @@ fn closed_empty_or_lone_sections_are_refused() {
         LoftRefusal::Gap {
             section: 1,
             curve: 0
+        }
+    );
+}
+
+/// A curve of a section in space that is one point within the resolution is left out (PF5494,
+/// SolidCraft's Surface Loft test `..._without_rails_follows_them_exactly`, "Stepped"): a line
+/// in y = 100 along x from 0 to 10, a piece 1e-6 long rising at x = 10, and a line falling back
+/// to z = 0 at x = 20, lofted to the line 30 higher drawn the other way. The piece's ends are
+/// one place at the resolution (1e-5), so the section runs on from the first line to the last
+/// as two lines meeting within it do, and the loft is the one through those two lines: two flat
+/// walls, both planes in y = 100, of the 20 · 30 rectangle less what the fall leaves under it
+/// (at most the triangle 10 · 1e-6 / 2). Before, the piece was refused as degenerate (the
+/// pin skins it as a strip of its own, narrower than the resolution).
+#[test]
+fn a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out() {
+    let step = [
+        [0.0, 100.0, 0.0],
+        [10.0, 100.0, 0.0],
+        [10.0, 100.0, 1e-6],
+        [20.0, 100.0, 0.0],
+    ];
+    let back = [[20.0, 100.0, 30.0], [0.0, 100.0, 30.0]];
+    let m = made(&[space(&step), space(&back)]);
+    // Two walls, each a plane in y = 100; the piece (curve 1) has none.
+    assert_eq!(counts(&m.body).0[0], 2);
+    for f in m.body.faces() {
+        let Surface::Plane(p) = f.surface() else {
+            panic!("not a plane: {:?}", f.surface());
+        };
+        let n: Vec3 = *p.frame().z();
+        assert!(n.y.abs() > 1.0 - 1e-12, "{n:?}");
+        assert!((p.frame().origin().y - 100.0).abs() < 1e-9);
+    }
+    assert_eq!(sources(&m), [vec![(0, 0), (1, 0)], vec![(0, 2), (1, 0)]]);
+    // The same sheet as the section given without the piece: the lines meet within 1e-6.
+    let without = OpenSection::Space(SpaceSection::new(vec![
+        line(step[0], step[1]),
+        line(step[2], step[3]),
+    ]));
+    let want = made(&[without, space(&back)]);
+    near(area_of(&m.body), area_of(&want.body), 1e-12);
+    // The rectangle 20 · 30 less at most the triangle under the fall, 10 · 1e-6 / 2.
+    let a = area_of(&m.body);
+    assert!(
+        a <= 600.0 * (1.0 + 1e-12) && a >= 600.0 - 5e-6 * (1.0 + 1e-6),
+        "{a}"
+    );
+
+    // Every curve one point, the section not: nothing is left to loft.
+    let dust = OpenSection::Space(SpaceSection::new(
+        (0..4)
+            .map(|i| {
+                let x = f64::from(i) * 8e-6;
+                line([x, 0.0, 5.0], [x + 8e-6, 0.0, 5.0])
+            })
+            .collect(),
+    ));
+    let flat = OpenSection::Flat(level(0.0, &[[0.0, 0.0], [10.0, 0.0]]));
+    assert_eq!(
+        refused(&[flat, dust]),
+        LoftRefusal::Degenerate {
+            section: 1,
+            segment: 0
         }
     );
 }
