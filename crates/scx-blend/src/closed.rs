@@ -771,10 +771,18 @@ pub(crate) fn run(
         else {
             return Ok(None);
         };
-        if ask.from.is_some() && hits.iter().any(|h| (h.t - ask.tm).abs() <= 2.0 * h.delta) {
-            // the rail crosses an edge where it starts: which way it leaves is not decided
-            return Ok(None);
-        }
+        let at_start = hits.iter().find(|h| (h.t - ask.tm).abs() <= 2.0 * h.delta);
+        // the rail crosses an edge where it starts: at a join, which way it leaves is not
+        // decided here; elsewhere it leaves there the way it is off its face past the
+        // crossing ([`start_leaves`], row PF5564)
+        let leaves_at_start = match at_start {
+            Some(_) if ask.from.is_some() => return Ok(None),
+            Some(h) => match start_leaves(ask, &side, j, face, rail, &hits, h, budget, stop)? {
+                Some(ways) => ways,
+                None => return Ok(None),
+            },
+            None => [false; 2],
+        };
         let edge_ends = ask
             .body
             .edge(ask.edge)
@@ -785,7 +793,12 @@ pub(crate) fn run(
             let onto = |h: &Crossing| cands.get(h.k).map(|c| c.onto);
             let first = hits
                 .iter()
-                .filter(|h| dir * (h.t - ask.tm) > 0.0)
+                .filter(|h| match at_start {
+                    // a crossing at the start leaves this way, or is passed
+                    Some(s) if core::ptr::eq(*h, s) => leaves_at_start.get(end) == Some(&true),
+                    Some(s) => dir * (h.t - ask.tm) > s.delta + h.delta,
+                    None => dir * (h.t - ask.tm) > 0.0,
+                })
                 .min_by(|a, b| match (onto(a), onto(b)) {
                     // through a vertex: which edge comes first is not decided by the bounds
                     (Some(fa), Some(fb))
@@ -1669,8 +1682,13 @@ fn chord(
         if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
             return Ok(None);
         }
-        if side(j, foot.0)? != UvSide::Inside {
-            return Ok(None);
+        // a foot on its face's boundary at the start (a wall's foot through the edge's middle,
+        // row PF5564) is on the face: the run reads which way the rail leaves there from its
+        // crossings ([`start_leaves`]). Not at a join, where the next link decides
+        match side(j, foot.0)? {
+            UvSide::Inside => {}
+            UvSide::Near if ask.from.is_none() => {}
+            UvSide::Near | UvSide::Outside => return Ok(None),
         }
         let copy = match (spine, axis) {
             (Curve::Nurbs(_), Some((o, z, _))) => {
@@ -1975,6 +1993,55 @@ fn every_lap(rail: &Curve, reach: &Extent1d, hits: Vec<CurveSurfaceHit>) -> Vec<
         }
     }
     out
+}
+
+/// Row PF5564: which ways (toward the edge's start, toward its end) rail `j` (on `face`) leaves
+/// its face at `h`, a crossing of its face's boundary where the run starts (the first foot on
+/// that boundary: a wall's foot through the edge's middle). Each way is read at the rail's
+/// point halfway from `h` to the next crossing that way (or to the run's limit): off the face
+/// there, it leaves at `h` that way. The rail is on its face on one side of a crossing and off
+/// it on the other; `None` (the general trace decides) where that is not what is read: off
+/// or on both ways, or a point not decided.
+#[allow(clippy::too_many_arguments)]
+fn start_leaves(
+    ask: &Ask<'_, '_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    j: usize,
+    face: FaceId,
+    rail: &Curve,
+    hits: &[Crossing],
+    h: &Crossing,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[bool; 2]>, TraceError> {
+    let Some(f) = ask.body.face(face) else {
+        return Ok(None);
+    };
+    let mut off = [false; 2];
+    for ((lim, dir), off) in ask.lims.iter().zip([-1.0, 1.0]).zip(&mut off) {
+        let next = hits
+            .iter()
+            .filter(|x| dir * (x.t - h.t) > x.delta + h.delta)
+            .map(|x| x.t)
+            .min_by(|a, b| (dir * a).total_cmp(&(dir * b)))
+            .unwrap_or(*lim);
+        let Some(g) = foot_on(
+            f.surface(),
+            rail.point(0.5 * (h.t + next)),
+            None,
+            budget,
+            stop,
+        )?
+        else {
+            return Ok(None);
+        };
+        match side(j, g.0)? {
+            UvSide::Inside => {}
+            UvSide::Outside => *off = true,
+            UvSide::Near => return Ok(None),
+        }
+    }
+    Ok((off[0] != off[1]).then_some(off))
 }
 
 /// The rail's crossings of its face's boundary edges over `reach` (step 4), passing over

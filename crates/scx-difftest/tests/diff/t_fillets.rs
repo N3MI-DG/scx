@@ -311,20 +311,6 @@ const DIFFERS: [(&str, &str); 11] = [
 /// The convex case is the concave one's complement at the vertex: the same corner, taken off.
 /// So `256000 +- (95.283215 + 5.932985)`.
 ///
-/// `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7, #22, #25, #28, #31 (row `PF5377`,
-/// ruling D-WU1 (a) 12-17: a rim chamfer running under a wall's foot is cut off by the wall
-/// carried on down, as a round is, rows `PF5313`/`PF5378`). The 40 x 40 x 6 plate less the
-/// 8 x 8 x 2 pocket about (20, 20) and the bore r 2.5 through its floor (z = 4), the bore's
-/// floor edge chamfered `d`: the cone takes `R - rho` (`R = 2.5 + d`) above each point of the
-/// floor at `2.5 <= rho <= R` within the pocket's square `|x - 20|, |y - 20| <= 4`; the material
-/// under the pocket's sides stays. The case's own 9353.6667 (for d = 2) is the whole ring,
-/// `2 pi int_2.5^R rho (R - rho) drho`, which leaves the sides' feet hanging over the chamfer.
-/// So `9393.460183 - ring + lost`, `lost = 8 int_4^R (R - rho) rho acos(4 / rho) drho` (what
-/// the ring takes outside the square, four sides, no corner reached; Simpson's rule in
-/// `rho = 4 + t^2`, 2e5 steps): d = 2 9354.766111138 (lost 1.0994344); the sizes just past
-/// the floor's width 1.5 (1.505, 1.501, 1.503, 1.504) lose 1.1e-5 .. 1.9e-7, scx's and the
-/// pin's builds (#25, #28) to 1e-9.
-///
 /// `20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4` #8 (row
 /// `PF5486`): derived without a kernel, [`DIMPLE_R4_VOLUME`] within [`DIMPLE_R4_BOUND`] (the
 /// case gives no volume; the pin refuses the call, docs/12
@@ -332,7 +318,7 @@ const DIFFERS: [(&str, &str); 11] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 36] = [
+const TRUTHS: [(&str, usize, f64, f64); 31] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -436,36 +422,6 @@ const TRUTHS: [(&str, usize, f64, f64); 36] = [
         "3295-fillet-three-convex-edges-of-a-tripod-corner-r2",
         9,
         255898.7837991565,
-        ACCURACY,
-    ),
-    (
-        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
-        7,
-        9354.766111138,
-        ACCURACY,
-    ),
-    (
-        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
-        22,
-        9372.100976986,
-        ACCURACY,
-    ),
-    (
-        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
-        25,
-        9372.223790344,
-        ACCURACY,
-    ),
-    (
-        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
-        28,
-        9372.162431513,
-        ACCURACY,
-    ),
-    (
-        "20515-chamfer-bore-edge-under-a-square-pocket-d2",
-        31,
-        9372.131716114,
         ACCURACY,
     ),
     (

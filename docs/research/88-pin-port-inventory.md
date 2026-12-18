@@ -137820,3 +137820,39 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - tests: scx-bodyq `a_reversed_cone_is_read_along_its_physical_axis` (slopes 0.001-0.003 Unproved, the reversed-sense
   parallel pair Exact), `a_cone_read_past_the_others_apex_is_not_an_offset_wall` (from z -2.5 Unproved, from -1.5
   Exact); scx-make `tests/wall_of_revolved_cones.rs` (t2's tapered solids, the apex solid, a parallel revolved wall).
+
+## PF5564 as built (12-18, area-boss-chamfer-1): one chamfer volume wherever a boss stands
+
+- **Case.** The PF1559 block 40 x 30 x 20, a 4 x 4 x 5 box boss at (x, 6, 20) astride the contact line y = 8 of the front
+  top edge's equal chamfer of 8. Truth under the owner's ruling d7 (kept by D69 A): the chamfer as if the boss's walls
+  went on below the top, the boss whole over it, 24000 - 1280 + 80 = 22800, 13 faces. Pin 6ead6f50ca (KeepEdges):
+  22800, 13 faces at x 2 to 34; x 0 and 36 (the boss flush with the block's end) refused, status 1001 (docs/12
+  `chamfer-boss-flush-with-end-refused`).
+- **Cause (two).** (1) For 16 < x < 20 the edge's middle station is under the boss: the plan reads `Overflow::Off`,
+  `off_judge` passes a chord over (as the pin), and the crease trim builds 22800. At every other x the rail leaves the top
+  partway (`Overflow::Leaves`), and `insert::into_material` judged a chord into the material as a round (PF5377), so
+  the into-wall route kept the column under the boss's foot: 22808, 12 faces. The pin's `choose_cliff_overflow` sets
+  `round_into_material` only for a generator that is not linear. (2) At x 16 and 20 the middle foot lies on the boss's
+  foot edge: `closed::chord` sent a start foot not strictly inside its face to the general trace, which read no leave
+  there; the build's crossing check (PF4241) refused `LeavesFace`, renamed too large, and the into-wall route built 22808.
+- **Fix.** (1) `insert::into_material` judges no chord (the pin's `!geometry_generator_is_linear`). (2) `closed::chord`
+  takes a start foot `Near` its face's boundary (not at a join), and `closed::run` reads a crossing at the start with
+  `closed::start_leaves`: the rail's point halfway to the next crossing each way (or to the run's limit), told against
+  the face; the rail leaves at the start the way it is off. Off or on both ways, or not decided: the general trace, as
+  before.
+- **Consequences (D69 A, coordinator 12-18: take the pin's rule; D-WU1 (a) withdrawn for chamfers).** PF5377's rim
+  chamfer of 3 under a wall's foot (step, pocket, boss) takes the whole ring again, `54 pi` = 169.646003 (12/15/15
+  faces), the wall's foot over the chamfer; was 158.361129034 (picture coord `PF5564/rim-chamfer-step-d3.png`; the pin
+  refuses it, largest 1.004). The tube's chamfer as wide as its wall under the joined bar (#29384) is refused again, as
+  the pin refuses it. difftest `20515-chamfer-bore-edge-under-a-square-pocket-d2` #7/#22/#25/#28/#31: PF5377's
+  re-truth reverted (the case's own whole-ring truth). Rounds are unchanged (PF5551's rule).
+- **Mapping.** pin `FilletExecutive::choose_cliff_overflow` (`round_into_material` only for a non-linear generator) ->
+  `scx_blend::insert::into_material` (whole for the chord test). Pin `rails_fit_their_faces_with_crossings_with_ops`
+  (intervals split at the boundary crossings, each judged by its midpoint) -> `scx_blend::closed::start_leaves` (partial:
+  a crossing at the start, read by the midpoint each way).
+- **Tests.** scx-blend `boss_chamfer_position::a_boss_astride_a_chamfer_s_contact_line_takes_one_volume_wherever_it_stands`
+  (15 positions, 22800 to 1e-12, Full clean, 13 faces / 12 flush); `rim_blend_by_a_wall::a_rim_chamfer_under_a_wall_takes_the_whole_ring`
+  (re-derived, Pappus); `probe3_chamfer_bar` back to its pre-PF5377 form (1 and 1.2 refused).
+- sampled: none new. retries: none new (fewer chamfers reach the PF5313 PinRetry route). slow-downs: one foot and one
+  point-in-face test each way per closed-form run starting on a boundary crossing (not measured; such runs fell to the
+  general trace before). pin-shape: none. splits: none added.

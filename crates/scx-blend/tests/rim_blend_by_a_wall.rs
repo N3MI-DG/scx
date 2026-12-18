@@ -5,6 +5,8 @@
 //! cut off by the wall carried on down into the plate (the rule of row `PF5313`, the pin's
 //! `blend_into_walls`): the wall stays whole and nothing hangs over the blend. The same for a
 //! wall that is one side of a step, the side of a pocket the hole is in, or the side of a boss.
+//! That is the round's rule. A chamfer keeps the owner's ruling d7 (D69 A, row PF5564): built as
+//! if the wall went on below the face, the whole ring taken, the wall's foot standing over it.
 //!
 //! The plate is (0, 0, -10)-(40, 30, 0); the hole of radius [`HOLE`] about (20, 14) is 5 deep;
 //! the wall's foot is the line y = 20, [`GAP`] off the rim.
@@ -101,15 +103,15 @@ fn chamfer_taken_closed(d: f64) -> f64 {
     ring - 2.0 * (f(big) * fmath::acos(a / big) - a * (g(big) - g(a)))
 }
 
-/// The rim's blend on [`part`]: built, one sound solid with `faces + 1` faces (the blend's
-/// face; the wall's face grows down to the blend with no new face), and what it takes off within
-/// 1e-7 relative of `expect`.
-fn rim_blend_takes(wall: Wall, rounded: bool, size: f64, expect: f64) {
+/// The rim's blend on [`part`]: built, one sound solid with `faces + made` faces, and what it
+/// takes off within 1e-7 relative of `expect`.
+fn rim_blend_takes(wall: Wall, rounded: bool, size: f64, expect: f64, made: usize) {
     let at = format!("{wall:?} round {rounded} {size}");
     let (b, faces) = part(wall);
     assert_eq!(b.faces().count(), faces, "{at}: the part");
     let before = vol(&b);
     let rim = edge_at(&b, [CX - HOLE, CY, 0.0]);
+    let made_faces = made;
     let made = if rounded {
         round(&b, &[rim], size)
     } else {
@@ -120,9 +122,9 @@ fn rim_blend_takes(wall: Wall, rounded: bool, size: f64, expect: f64) {
     let got = before - vol(&made);
     assert!(
         rel(got, expect) < 1e-7,
-        "{at}: took {got}, the blend cut off by the wall {expect}"
+        "{at}: took {got}, expected {expect}"
     );
-    assert_eq!(made.faces().count(), faces + 1, "{at}: faces");
+    assert_eq!(made.faces().count(), faces + made_faces, "{at}: faces");
 }
 
 #[test]
@@ -133,18 +135,24 @@ fn the_closed_form_is_the_section_integral() {
     assert!(rel(taken(d, |rho| HOLE + d - rho), closed) < 1e-8);
 }
 
-/// Row `PF5377`: the chamfer of 3 runs 2 mm under the wall's foot; it took the whole ring
-/// (Pappus, 169.646) and left the wall's foot hanging over the chamfer.
+/// The chamfer of 3 runs 2 mm under the wall's foot. A chamfer is built as if the wall went on
+/// below the face, what it takes cut from the plate (the owner's ruling d7, kept by D69 A; row
+/// PF5564, as the pin's cliff overflow treats a chamfer, never judged into the material): the
+/// whole ring by Pappus, `2 pi int_5^8 (8 - rho) rho drho = 54 pi` (169.646), the wall's foot
+/// left standing over the chamfer, its face under the foot a new face (two made). Row PF5377
+/// had cut it off by the wall (158.361); the pin refuses it (largest 1.004).
 #[test]
-fn a_rim_chamfer_under_a_wall_is_cut_off_by_the_wall() {
+fn a_rim_chamfer_under_a_wall_takes_the_whole_ring() {
     let d = 3.0;
+    let ring = TAU * (HOLE + d) * d * d / 2.0 - TAU * d * d * d / 3.0;
+    assert!(rel(ring, 54.0 * core::f64::consts::PI) < 1e-15, "{ring}");
     for wall in [Wall::Step, Wall::Pocket, Wall::Boss] {
-        rim_blend_takes(wall, false, d, chamfer_taken_closed(d));
+        rim_blend_takes(wall, false, d, ring, 2);
     }
 }
 
-/// Row `PF5377`: the round of 3 at the same place, refused as too large; built as the chamfer
-/// is, so a chamfer and a round at the same place agree. Its section is the corner's square
+/// Row `PF5377`: the round of 3 at the same place, refused as too large; built stopped on the
+/// wall carried down (rounds stop on a wall, PF5551; chamfers keep d7, above). Its section is the corner's square
 /// less the ball's quarter disc about `(HOLE + r, -r)`.
 #[test]
 fn a_rim_round_under_a_wall_is_cut_off_by_the_wall() {
@@ -154,6 +162,6 @@ fn a_rim_round_under_a_wall_is_cut_off_by_the_wall() {
         r - (r * r - u * u).max(0.0).sqrt()
     };
     for wall in [Wall::Step, Wall::Pocket, Wall::Boss] {
-        rim_blend_takes(wall, true, r, taken(r, height));
+        rim_blend_takes(wall, true, r, taken(r, height), 1);
     }
 }
