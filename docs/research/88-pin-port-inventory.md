@@ -137159,3 +137159,13 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - Cause of the 3 reds on 7e9fa630a6: the bar is out of reach on some plain creases, so the search proved every count to 2048 and the asks over the finest tubes spent the pair's share. tilted_thread (moved cap; the stationary-cap test is the same pair): F4/F11 (cap against the flank), E12 256 -> 1024 pieces and E14 32 -> 1024 (start run stuck at 0.72 against a capped ball 0.306), pair spend 59.6e3 (main) -> 220e3 against the reopened check's share 200.5e3: undecided 1. rig_26766: F3/F5 E10 (ball cut to 2.7e-3 at V2, run 0.46 at 32 pieces, 0.014 at 2048) 32/256 -> 2048 pieces, pair spend 4.8e3/44e3 -> 744e3/795e3 (share 795.5e3): Exhausted. Now both take 512: F4/F11 123.8e3, F3/F5 71e3/99.9e3; all three tests pass (one debug-print run each).
 - Tests: `a_creases_runs_are_brought_within_its_corner_ball_on_the_edges_share` (unit, band): a frustum's base rim (radius 10 to 10 - h over height h, wall 45 degrees off the base; tube on the cap, runs dropped at the seam vertex), h = 5 (run 0.98 within the bar 1.77) and h = 0.01 (bar 7.1e-3 out of reach: run 0.123 at 512 pieces; at three quarters of the whole search's spend the band is still proved, run 0.49, without running out). A 90-degree crease reads no ball (`meet_reach`: the cap is no graph over the wall's tangent plane), so the test's crease is slanted.
 - sampled: none. retries: none. slow-downs: finer counts up to 512 on creases whose run is past the bar (wall times in a debug-print build, three runs in parallel: rig_26766 test 2.2 s main -> 15.4 s, tilted moved cap 9.8 s -> 22.2 s; instruction counts not measured).
+
+## PF5404 (hexnut-square-1) as built (12-18)
+
+- No code change: the square (box 18 x 18 x 20 on z = 0 less the torus of major 10, minor 5 about z; r1 on the four flat-torus
+  edges) refuses on g1041's scx (blend_rib at a box corner vertex) and on main before XH2 (blend_mitre Untraced at (9, 9, 5.64));
+  XH2 (PF5402: BlendFace.ball for exact and net circle rounds, the tangent node landing in two_point) builds it. Prove V
+  5448.484707885 = pin 5448.484708, 12 faces = pin; Sample 5448.484741147, 12 faces, Full clean, 3.3e-5 from Prove, within
+  its derived bound (worst recorded edge accuracy 4.39e-6 times the 1443 mm2 of faces such edges bound).
+- Test: `rounds_over_a_torus_meeting_at_a_box_corner_build` (scx-blend sc_fillet_rounds).
+- sampled: none new. retries: none. slow-downs: none (no code change). pin-shape: none.
