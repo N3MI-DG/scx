@@ -428,6 +428,38 @@ fn a_translated_or_compressed_crossing_is_still_crossed() {
     }
 }
 
+/// A rail read a little off its crossing, within the pin's on-knot margin of the line, so
+/// that one piece's station stands past the line on that piece's polynomial continued (row
+/// PF5562): at `t = 1/2 + d` the piece below has its foot at `k + s d`, past the line, and
+/// the piece above at `k + s d / 2`; at `t = 1/2 - d` the piece above is the one past it.
+/// Each piece's rate is read on its own side of the line (the foot past it moved onto the
+/// line, the piece's end): `s` below and `s / 2` above, of one strict sign, so the rail still
+/// crosses and the joint is proved at `x = 1/2`.
+#[test]
+fn a_crossing_read_with_one_piece_past_the_line_is_still_crossed() {
+    for (k, s) in [(0.5, 1.0), (2.0e6, 1.0), (0.5, 1.0e-3)] {
+        let b = blend_on(shifted_plate(k, s));
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: k,
+        };
+        // within the margin `1e-9 (1 + |k|)` in `u`
+        let d = 0.25e-9 * (1.0 + k.abs()) / s;
+        for t in [0.5 + d, 0.5 - d] {
+            let seed = [
+                Point2::new(k + s * (t - 0.5), (1.0 + R) / 3.0),
+                Point2::new(t, -R),
+            ];
+            assert!(!b.runs_along(line, t, seed), "k {k} s {s} t {t}: along");
+            let j = b
+                .rail_joint(line, t, seed, 1.0)
+                .unwrap_or_else(|e| panic!("k {k} s {s} t {t}: {e}"));
+            assert!((j.t - 0.5).abs() < 1e-6, "k {k} s {s} t {t}: {}", j.t);
+        }
+    }
+}
+
 /// The flat plate `z = 0`, `y` in `[-1, 2]`, degree two in `u = x` and one in `v`, whose
 /// knot line `v = 1/2` is the parabola `y = R + a (1 - 2x)^2`: the rail `y = R` touches it
 /// at `x = 1/2` and (for `a > 0`) leaves it below on both sides; `a = 0` lays the line along

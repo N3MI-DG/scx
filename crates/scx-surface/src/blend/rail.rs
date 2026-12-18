@@ -819,10 +819,19 @@ impl Blend {
 
 impl Blend {
     /// Whether a rail at `t` runs along `line` rather than across it, read before any
-    /// crossing is pinned (row PF5537): on each piece of the line's support (each continued
-    /// past the line) the station from `seed` has its foot on the line within the pin's
-    /// margin for a foot on a knot (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`, [`station::on_knot`])
-    /// and the crossed unknown's rate, enclosed from the piece's series, holds zero.
+    /// crossing is pinned (row PF5537): on each piece of the line's support the station from
+    /// `seed` has its foot on the line within the pin's margin for a foot on a knot
+    /// (`sm_FeetOnKnots`, `1e-9 (1 + |k|)`, [`station::on_knot`]) and the crossed unknown's
+    /// rate there, enclosed from the piece's jets, holds zero.
+    ///
+    /// Each piece is read on its own side of the line only (row PF5562): a piece's station
+    /// may stand past the line on its polynomial continued, within the margin, and there the
+    /// rate is read with that foot on the line, the piece's own end, never past it (the
+    /// level set of the station's system through that point, [`station::at_point`]). Read
+    /// at the station instead, the rates differ by at most the margin times the rate's
+    /// derivative across the line, so only a rate that close to zero could read otherwise;
+    /// on the L block's twin and the plates of the tests the two readings agree to
+    /// `1e-13`.
     ///
     /// A crossing [`Blend::rail_joint`] proves has that rate of one strict sign on both
     /// pieces, whatever the line's knot or the parameter's scale: the test reads no speed
@@ -843,10 +852,25 @@ impl Blend {
         let along = |below: bool| -> Option<bool> {
             let piece = self.piece(line, below)?;
             let st = piece.station_from(t, seed).ok()?;
-            let knot = piece.rail_knot(&st, Approach::Above).ok()?;
-            let off = (at4(knot.x(), i) - line.knot).abs();
-            let rate = at4i(knot.velocity_enclosure(), i);
-            Some(off <= margin && rate.mig() == 0.0)
+            let mut x = station_x(&st);
+            let foot = at4(x, i);
+            if (foot - line.knot).abs() > margin {
+                return Some(false);
+            }
+            // the rate on the piece's own side of the line: a foot the piece's station
+            // places past it (within the margin) is read on the line, the piece's end
+            let past = if below {
+                foot > line.knot
+            } else {
+                foot < line.knot
+            };
+            if past && let Some(slot) = x.get_mut(i) {
+                *slot = line.knot;
+            }
+            let ts = Ivl::from(t);
+            let ov = station::at_point(&piece, ts, x)?;
+            let c = feet_coefficients(&piece, ts, x, &ov, Approach::Above, 2).ok()?;
+            Some(c.get(i)?.get(1)?.mig() == 0.0)
         };
         along(true) == Some(true) && along(false) == Some(true)
     }

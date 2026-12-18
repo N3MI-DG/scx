@@ -138103,3 +138103,24 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
 - The held run (review 1218zz67): x = 20 line, arc, y = 20 line held from the edge, derived as two plane-chamfer prisms (closed form) and the arc's held sweep: 14.970346223, 18.714963610, 12.009604059 at 1 / 0.8, 1 / 1, 0.8 / 0.8. scx's runs are 3.4e-6 to 4.2e-6 over (fitted held nets); asserted to 1e-5, which parts D59 (along the face) from the chord held straight (2.7e-5 apart on the arc at 1 / 0.8) and from the pin's law (9.3e-3).
 - Tests: `two_distance_rim::a_tilted_tops_rim_holds_two_distances_on_its_round` checks every rim and run `Scope::Full` clean (the `solid` helper reads the import scope's class only) and the run against its derivation (the pin comparison it replaces was the closed-form check over again); new `the_arc_alone_takes_its_offsets_at_its_middle_wedge_each_size_on_its_face` (three sizes, both orders, derived to 1e-7, Full clean).
 - sampled: none new. retries: none. slow-downs: none (tests only). pin-shape: none. splits: none added (the one-station law for an open link beside the held law for a conflicting or varying chain is PF1992's, listed in the split survey's B list).
+## PF5562 as built (12-18, area-knot-span-1): runs_along reads each piece on its own side of the line
+
+- **What.** `Blend::runs_along` (scx-surface rail.rs) read each piece's crossed rate from the piece's station and its
+  full knot series; a piece's station may stand past the knot line within the pin's on-knot margin, so the rate was
+  read on that piece's polynomial continued past the line. Now a foot past the line is moved onto it (the piece's own
+  end) and the rate is read there from the piece's jets alone: `station::at_point` (the system's box test about a
+  point that need not be its root) and `feet_coefficients` to order 2 (the level set's first-order rate).
+- **Differ?** The two readings differ by at most the margin `1e-9 (1 + |k|)` times the rate's derivative across the
+  line, so a classification could change only for a rate that close to zero. Measured (probe prints, not committed):
+  the L block's twin (edges 20, 21; feet 2.2e-16 / 5e-16 off, two pieces past) along both ways, rates within
+  +-2.4e-12 both ways; the touched plates along, +-3.6e-15 both ways; the shifted plates (k 0.5, 2e6; s 1, 1e-6, 1e-3)
+  crossed, the same enclosures to 1e-14. No input with a different answer was found or can be built short of a rate
+  within that band; the knot-crossing case is tested directly instead.
+- **Test.** scx-surface `station::tests::a_crossing_read_with_one_piece_past_the_line_is_still_crossed`: the shifted
+  plate read at `t = 1/2 +- d`, `d` a quarter of the margin, so the piece below (then above) has its station past the
+  line; not along, and the joint proved at `x = 1/2`.
+- **Not done.** The row's second half (a rail meeting a knot line mid-march and running along it, today sent to the
+  joint) has no case; left open.
+- sampled: none new (TraceAlongKnot unchanged). retries: none. slow-downs: none (the order-2 point series replaces the
+  order-5 knot series and its contraction probe per piece: less work). pin-shape: none (the pin has no runs_along;
+  it samples). splits: none.
