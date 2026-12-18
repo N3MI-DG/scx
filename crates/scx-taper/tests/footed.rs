@@ -10,9 +10,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Corner, Region, Segment};
 use scx_surface::Surface;
@@ -105,4 +105,42 @@ fn a_foot_reaching_the_end_is_refused() {
     )
     .unwrap_err();
     assert!(matches!(err, FootedError::Foot { .. }), "{err:?}");
+}
+
+/// PF5640: the disc of radius 5 seamed off angle 0, tapered 5 degrees inward over 10 with its
+/// first 2 straight: the cylinder `25 pi x 2` under the frustum from radius 5 at the knee to
+/// `5 - 10 tan 5deg` (the taper over the whole span), over 8, `pi h / 3 (R^2 + R r + r^2)`,
+/// wherever the seam; the Full check finds nothing.
+#[test]
+fn a_footed_disc_seamed_anywhere_is_a_cylinder_under_a_frustum() {
+    let angle = 5.0_f64.to_radians();
+    let (big, top) = (5.0, 5.0 - 10.0 * fmath::tan(angle));
+    let want = 25.0 * core::f64::consts::PI * 2.0
+        + core::f64::consts::PI * 8.0 / 3.0 * (big * big + big * top + top * top);
+    for deg in [0.0_f64, 45.0, 90.0, 180.0, 270.0] {
+        let seam = UnitVec2::from_angle(deg.to_radians()).unwrap();
+        let disc = Segment::circle_from(Point2::ORIGIN, big, seam, Sense::Forward);
+        let r = Region::new(vec![disc], Vec::new(), doc().resolution()).unwrap();
+        let made = extrude_footed(
+            &r,
+            &frame(),
+            span(0.0, 10.0),
+            Taper::new(angle, Corner::Extend),
+            Length::from_mm(2.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("seam {deg}: {e:?}"));
+        let got = volume(&made.body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "seam {deg}: {got} vs {want}"
+        );
+        let report = scx_check::check(
+            &made.body,
+            &mut PlainCx::new().cx(&doc()),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        assert!(report.is_clean(), "seam {deg}: {report:?}");
+    }
 }

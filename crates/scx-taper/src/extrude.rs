@@ -977,8 +977,10 @@ impl Build<'_> {
                     if let [p] = r.pieces
                         && p.end.is_none()
                     {
+                        // at the circle's own seam, as its base vertex and both rims
                         let (c, rho) = moved_circle(p, self.slope * h)?;
-                        ids.push(self.top_vertex(Point2::new(c.x + rho, c.y), h, event)?);
+                        let at = scx_planar::circle_point(c, whole_seam(p), rho, 0.0);
+                        ids.push(self.top_vertex(at, h, event)?);
                     }
                     for &q in r.tops {
                         ids.push(self.top_vertex(q, h, event)?);
