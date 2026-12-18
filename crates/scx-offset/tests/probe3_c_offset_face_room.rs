@@ -12,7 +12,7 @@
 use scx_offset::{Join, offset_faces};
 use scx_surface::Surface;
 
-use crate::sc_b11::{block, cut, face_at, inside, mm, rel, sound, vol, with_cx};
+use crate::sc_b11::{block, cut, cylinder, face_at, inside, mm, rel, sound, vol, with_cx};
 
 fn counts(b: &scx_brep::Brep) -> [usize; 3] {
     [b.faces().count(), b.edges().count(), b.vertices().count()]
@@ -80,4 +80,53 @@ fn probe3_planar_cap_with_narrow_arms_moves_inward() {
     let want = (100.0 * 100.0 - 99.0 * 99.0) * 9.98;
     assert!(rel(vol(&moved), want) < 1e-9, "{} vs {want}", vol(&moved));
     assert_plane_at(&moved, [0.5, 50.0, 9.98]);
+}
+
+/// The area of the disc of radius `r` beyond the chord at `x` (0 <= x <= r).
+fn disc_segment(r: f64, x: f64) -> f64 {
+    r * r * scx_num::fmath::acos(x / r) - x * (r * r - x * x).sqrt()
+}
+
+/// Pin #32309 (solidcore#3711), `a_planar_cut_moves_inward_along_a_thin_ring`: a ring (radii 25
+/// and 23, height 15) cut by the plane x = 15 keeps a C whose two ends are planes x = 15, each
+/// across a 2.56 mm strip of the annulus. The end at y > 0 moved in by 3.5 to 10 goes along the
+/// ring: a straight inward ray from it leaves through the bore before the depth asked, so the
+/// pin's room climb steers round the bore (its `planar_climb_direction`; scx builds the move
+/// directly, its room search running only on a move already refused). Pin: [6, 12, 8], the
+/// moved end the plane x = 15 - d, the other end unchanged, and the volume in closed form: the
+/// annulus less half the annular segment beyond each end's chord,
+/// `H (pi (R^2 - r^2) - (seg(15) + seg(15 - d)) / 2)`, `seg(x) = disc_segment(R, x) -
+/// disc_segment(r, x)`.
+#[test]
+fn probe3_planar_cut_moves_inward_along_a_thin_ring() {
+    let (outer, inner, height, at) = (25.0_f64, 23.0_f64, 15.0, 15.0);
+    let ring = cut(
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], outer, height),
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], inner, height),
+    );
+    // the pin splits the ring by the plane x = 15 and keeps the side x < 15: the same C as
+    // the ring less a block past the plane
+    let body = cut(&ring, &block([at, -30.0, -1.0], [20.0, 60.0, height + 2.0]));
+    let mid = |x: f64| 0.5 * ((outer * outer - x * x).sqrt() + (inner * inner - x * x).sqrt());
+    let ring_segment = |x: f64| disc_segment(outer, x) - disc_segment(inner, x);
+    for (distance, moved) in [(3.5, 11.5), (4.0, 11.0), (6.0, 9.0), (10.0, 5.0)] {
+        let end = face_at(&body, [at, mid(at), height / 2.0]);
+        let out = with_cx(|cx| offset_faces(&body, &[(end, mm(-distance))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("moved in {distance}: {e:?}"))
+            .body;
+        sound("thin ring", &out);
+        assert_eq!(counts(&out), [6, 12, 8], "moved in {distance}");
+        let want = height
+            * (std::f64::consts::PI * (outer * outer - inner * inner)
+                - 0.5 * (ring_segment(at) + ring_segment(moved)));
+        assert!(
+            rel(vol(&out), want) < 1e-9,
+            "{distance}: {} vs {want}",
+            vol(&out)
+        );
+        assert_plane_at(&out, [moved, mid(moved), height / 2.0]);
+        assert_plane_at(&out, [at, -mid(at), height / 2.0]);
+        assert!(inside(&out, [moved - 0.01, mid(moved), height / 2.0]));
+        assert!(!inside(&out, [moved + 0.01, mid(moved), height / 2.0]));
+    }
 }
