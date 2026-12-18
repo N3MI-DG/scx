@@ -137330,6 +137330,92 @@ tolerance; `ContainsCoincidentTopology` is not run). scx's own band proof is sha
 - sampled: none (the answer's clearance is read on the exact edges; the choice of clear point past a corner that is
   not square is the pin's rule, not a bound). retries: none. slow-downs: none known. pin-shape: none.
 
+## PF5366 (toilet-overflow-1) as built (12-18)
+
+- Case (Brett's `the_toilet`): plate `[0,50]^2 x [0,10]`, top edge at x = 0 rounded r 10, through hole r 5
+  about the vertical at (10, 25), equal chamfer d (Chord, D59 along) on the hole's top rim (closed tangent
+  chain of three edges). Under the round the wall is `sqrt(100 - (x - 10)^2)` tall, least sqrt(75) = 8.660
+  at (5, 25). Past that the wall's rail leaves the wall partway (`Overflow::Leaves` onto the bottom face);
+  from about 10 it is off the wall along the whole round link (`Overflow::Off`). Main refused both
+  "the overflow is not built: the edge is not a line (row BL16)". The pin builds to 8.05 only.
+- Route: the pin's crease trim of the sheet traced past the face (`fillet_executive::session::trim_at_creases`,
+  `trim_sheet_into`), already ported for open chains as `crease_sheet::sheet_trim` (PF2558), taken here
+  round a closed chain: `insert::leaves_closed_not_line` (one closed convex chain, the crease's typed
+  `NotLine` refusal, every overflow a Leaves or Off of a face of every link) sends the plan there, as
+  `off_not_line` sends open chains to `crease_trim`; `off_not_line` no longer takes closed chains (no end
+  faces). The sheet of a closed chain is a ring (`crease_sheet::written`, `closed`): the last piece ends on
+  the first piece's start section; no end faces are cut.
+- Fixes on the way: a run's piece of no length (a support swap at the run's reach) is in order
+  (`trace::pieces`) and dropped by the sheet as before; a piece's middle station is seeded at both
+  supports' rails (`crease_sheet::place`), not both at the first; each piece's net is fitted within
+  `(zone - tol) / 2`, so its rails lie on their supports within the zone the imprint needs (a rail foot
+  stands up to `tol` off its support; at 8.7 the round's rail was 9.5e-6 off with a net of 4.7e-6 and was
+  refused off the face).
+- Built: d 8.7 = 21392.036619, Full check Solid clean, 11 faces, the crease on the bottom face outside
+  the hole near (5, 25, 0). Truth 21392.036492 (body 23154.281761 less the wedge by the toilet's section
+  integrator with each section's polygon clipped to z >= 0: 1762.170037 / 1762.226461 at 20/32 and 40/64,
+  Richardson 1762.245269); 1.3e-4 off.
+- Refused, naming the wall: d 9 (the sheet's rail on the round is laid 1.005e-5 off the round by the
+  station's own foot, past the zone: the imprint refuses it), d 10 (the split of the sheet by the body's
+  faces refuses an edge-NURBS-surface meeting), d 10.6 (no trace past the wall: the hole breaks out at
+  10*pi/3 = 10.472, a refusal is right). New `RollWhy::RunsOff { face, at, onto }`: "a rail runs off the
+  face of every edge of the chain at (x, y, z) onto the face beyond, and the trim there is not built".
+- Tests (scx-blend toilet_rim_chamfer): `the_toilet_rim_chamfer_past_the_wall_foot_is_trimmed_by_the_bottom`
+  (8.7: Full clean, V within 2e-3 of the truth, a crease edge on the bottom outside the hole),
+  `the_toilet_rim_chamfer_off_the_wall_names_the_wall` (9: RunsOff at a point of the bottom circle).
+- sampled: none new (the sheet's nets are certified). retries: none; the route is chosen from the crease's
+  typed refusal and the plan, as BL63c's. slow-downs: nets of every sheet trim fitted to (zone - tol)/2
+  (half the tolerance at the default resolution): more spans, not measured. pin-shape: none.
+
+## PF5366 slice 2 (toilet-overflow-2) as built (12-18)
+
+Branch area-toilet-overflow-2 on area-toilet-overflow-1 (bea64b6575, its CI's one failure folded in).
+
+- **The d 9 imprint refusal, at the root.** The rail on the round was laid 1.006e-5 off the round
+  cylinder (largest near the wall's foot leaving the wall, t 5.0 of the round link's 15.99) while
+  the piece's certified net claimed 2.1e-6, and the imprint refused it off the face. The station's
+  feet are exact (their uv on the supports, 0 off); the net's rows were not: for a chamfer held
+  along its faces' sections (`Size::Chords`, D59) the certified net's series holds the feet's
+  lengths still along the spine (net.rs `knot`, row PF5247's follow-up), so its knots' derivatives
+  and the span certificates are of a slightly different surface. A run's net of such a chamfer is
+  already the sampled fit in every mode (`Ctx::held_along`, `Owed::ChamferAlong`); the crease
+  sheet's `place` built the certified one. Now `geom::held_along(blend)` is shared and the sheet's
+  piece is `to_nurbs_sampled` where it holds; `sheet_trim` records every edge of the trim's faces
+  `Basis::Sampled { ChamferAlong }` at the larger of its accuracy and the net's sampled distance
+  (`recorded_sampled`). The round's rail lies within 6.4e-7 of the round (8.7: 5.5e-7, was 8.8e-6
+  under a claimed 1.9e-6, a false bound). Differencing the held knots in the certified net instead
+  (tried) leaves the span certificates on the held-still series: the round link's net no longer
+  certifies at all, and 8.7 refuses.
+- **Sizes** (Prove, default settings): 8.7 21392.036464 (truth .036492), 9 21250.603176 (truth
+  .603204, 11 faces), 9.5 21004.912416 (truth not computed), 9.99 20754.626499 (truth .626525),
+  10.01 20744.248918 (truth .248944), 10.2 20645.426380 (truth .426405, 9 faces: the crease all
+  round, the wall left under the round only), 10.6 refused `RunsOff` naming the wall (the hole
+  breaks out at 10.472: right). Truths by the slice 1 integrator (n 20/40, nr 32/64, Richardson).
+- **Still refused**: exactly 10: the wall's rail on the two plane links lies on the bottom circle
+  (wall 10 tall, foot 10 down) and leaves it tangent at `(10, 20, 0)` / `(10, 30, 0)` under the
+  round; `split_faces` refuses the circle against the round link's piece as `Undecided` (t
+  4.7123867 vs 3 pi / 2), `Unsupported(Nurbs { EdgeSurface })`. 9.8 and 9.9: the plan finds a
+  second `Leaves`, the round's rail at the round's bottom edge `(0, 39.7, 0)` at t 0.15 of the round
+  link, a wrong root of the held foot (the truth's foot there is `(9.99, 39.9, 10)`); the route's
+  gate (every leave off a face of every link) does not take it, so the crease's `NotLine` stays.
+- **#22150 (bt_fillets_progress, slice 1's CI failure)**: the slot rim in a bore beside a 0.5 strip
+  r1 now takes the route and is refused `RunsOff` (was `NotLine`): the chain's four links all lie on
+  the bore (FaceId 5, cylinder r 19), the plan's one overflow is `Off` on the slot's side by the
+  strip (EdgeId 16), so the face named is the face the R1 rail runs off. Count line blessed.
+- **Ring section and dropped pieces** (review 1218zc): a zero-length piece is dropped in
+  `sheet_of` before `written`, so the ring is written from the kept pieces; its first section is
+  the last kept piece's end, and the first kept piece's use of it is proved within the tolerance of
+  its own net (`geom::on_surfaces`) as every shared section is, so a gap left by a dropped piece at
+  the ring's seam refuses rather than leaving a hole.
+- tests: `the_toilet_rim_chamfer_of_9_past_the_wall_foot_is_built`,
+  `the_toilet_rim_chamfer_of_10_2_past_the_wall_height_is_built` (Full clean, truth within 1e-3,
+  faces, an edge recorded `ChamferAlong`), `the_toilet_rim_chamfer_past_the_break_out_names_the_wall`
+  (10.6; replaces slice 1's d 9 refusal test). sampled: crease_sheet.rs `place` (`ChamferAlong`,
+  pending, the same site class as `Ctx::held_along`; Prove runs the sampled net). retries: none.
+  slow-downs: held chamfers' sheet pieces use the sampled fit instead of the certified one (cost
+  not measured). pin-shape: none. solidcore bugs: `rim-chamfer-past-the-wall-foot-refused`.
+- Pictures: coord pictures `PF5366/toilet-d9.png`, `PF5366/toilet-d10.2.png` (top, zoom at the wall
+  foot, side; red edges on the bottom, blue edges reaching it).
 ## PF4929 slice 1 as built (12-18, blend-burndown-1)
 
 Two-half weld bead faces (pin #29353) on the planar section: `scx_weld::Crown::Halves([Length; 2])`

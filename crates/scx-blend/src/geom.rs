@@ -7962,12 +7962,7 @@ impl Ctx<'_> {
     /// mode whatever its march proved of the stations (each proved with the length read at
     /// Newton's feet). The march itself is the run's own route: the mark is not a route.
     fn held_along(&self) -> bool {
-        matches!(self.blend.size(), scx_surface::blend::Size::Chords(_))
-            && self
-                .blend
-                .supports()
-                .iter()
-                .any(|s| !matches!(s.surface(), Surface::Plane(_)))
+        held_along(self.blend)
     }
 
     /// Whether the run ends in a closing piece (research 80 `BL52d`), crosses no rail joint,
@@ -10403,6 +10398,19 @@ impl scx_brep::Located for GeomError {
             | Self::Foot(..) => Vec::new(),
         }
     }
+}
+
+/// Whether `blend` is a chamfer held from the edge ([`scx_surface::blend::Size::Chords`]) on a
+/// support that is no plane (row `PF5145`, ruling D59): each foot stands its distance along
+/// its face's section, a length read by quadrature with no enclosure, so any net of it is the
+/// sampled fit in every mode ([`Owed::ChamferAlong`]): a run's net ([`Ctx::held_along`]) and a
+/// crease sheet's piece ([`crate::crease_sheet`], row `PF5366`).
+pub(crate) fn held_along(blend: &Blend) -> bool {
+    matches!(blend.size(), scx_surface::blend::Size::Chords(_))
+        && blend
+            .supports()
+            .iter()
+            .any(|s| !matches!(s.surface(), Surface::Plane(_)))
 }
 
 #[cfg(test)]
