@@ -669,8 +669,9 @@ pub enum FaceEnd {
         rib: Rib,
         /// Row PF5338 s4e3: where an end's cap on a plane cuts the lune in part, the piece
         /// on the cap's side of the change-over, which keeps one rail (on the face beside
-        /// this one in the run, its other rail wholly past the cap). Insert does not build it
-        /// yet ([`ValleyCap::Uninserted`]).
+        /// this one in the run, its other rail wholly past the cap). Insert builds it, the lune
+        /// and the sliver clipped and the cap's chain (s4e3b), or refuses by name outside that
+        /// family ([`ValleyCap::Uninserted`]).
         cap: Option<Box<CapPiece>>,
     },
 }
@@ -3310,9 +3311,10 @@ pub enum ValleyCap {
     /// but where it cuts the cap-side piece's section lies within the resolution of the apex
     /// or of the piece's rail's end ([`CapPiece`]): the piece is thinner than an edge may be.
     Thin,
-    /// The pieces of a lune the cap cuts in part are built ([`CapPiece`]) but insert does not
-    /// build the clipped lune, the cap-side piece and the cap's chain through their cuts yet
-    /// (row PF5338 s4e3b).
+    /// The pieces of a lune the cap cuts in part are built ([`CapPiece`]) but the cut is
+    /// outside the family insert builds (row PF5338 s4e3b, t2's boundary): one section kept
+    /// whole, the other cut once from the apex, the base once, one cap arc, a straight
+    /// cap-side piece whose absent rail's foot lies past the cap, the fold on the cap.
     Uninserted,
 }
 
@@ -3324,7 +3326,7 @@ impl fmt::Display for ValleyCap {
             Self::Reaches => "the cap removes the valley's lune but a rail reaches back past it",
             Self::Unclipped => "the valley's lune or the cap's plane has no width",
             Self::Thin => "the cap cuts the valley's piece within the resolution of its corner",
-            Self::Uninserted => "the cap-side piece of the valley's lune is not inserted yet",
+            Self::Uninserted => "the cap cuts the valley's lune outside the family insert builds",
         })
     }
 }

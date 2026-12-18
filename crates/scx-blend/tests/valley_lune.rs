@@ -174,59 +174,101 @@ fn one(b: &Brep, x: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError>
     blend(b, &[ask], &mut cx).map(|r| r.done.body)
 }
 
-/// Row PF5338 (s3 as built): each front edge alone, rounded 6.1 under `Proofs::Sample`, is
-/// traced to its valley and refused over its one lune, at the change-over station. With
-/// `a = r tan(theta / 2)` the ball touches the wall, the top and the fallen plane at once
-/// with its centre at `x = XK - a`: on the left edge (`x` from `XK` down to 0) the section
-/// there is the plane `x = XK - a`; on the right edge (from `L` to `XK`, along `d = (cos
-/// theta, 0, -sin theta)`) the plane square to `d` through that centre meets the edge at
-/// `x = XK + cos theta (r sin theta - a cos theta)`. The march places the change-over by the
-/// secant on the two balls' separation (to `1e-12` in the ball's units), also where its knot
-/// had passed it (s4b: the last span is cut back to it), so `t` is the closed form's to
-/// rounding (both edges are 20 long, their parameters running from 0 to 1).
+/// Simpson's rule for `f` over `[a, b]` in `n` (even) steps.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    (f(a) + f(b) + inner) * h / 3.0
+}
+
+/// Row PF5338 s4e3b (review-pf5338-capvalley-1218-response.md): each front edge of the
+/// two-edge block alone, rounded 6.1 under `Proofs::Sample`, builds Full clean through the
+/// valley inside its cap at the fold's vertex. The cap (`x = 20` on the left edge E10, the
+/// plane through `(20, 0, 20)` square to `d = (cos theta, 0, -sin theta)` on the right edge
+/// E7) cuts the ball's lune at `C = (XK - a, r, H - r)`, `a = r tan(theta / 2)`: its new
+/// faces are the kept piece, the cap-side piece (one rail, on the wall), the lune clipped
+/// (four-sided), the sliver clipped (three-sided, its corner the fold `k = (20, r, 20)` on
+/// the cap) and the cap, five in all.
 ///
-/// s4e2, the cap rule (review-pf5338-capvalley-1218-response.md): each edge's station is
-/// inside the cap at the fold's vertex, the plane square to the edge there (`x = 20` on the
-/// left), which cuts its lune in part: on the left it keeps `w`, the left foot and part of
-/// the fallen piece's section and of the base (a four-sided patch), on the right the mirror
-/// (E7, though there the station 0.99904 is inside both rails, rail 0 ending at 0.99945).
-/// s4e3: geom builds the cap-side piece ([`scx_blend::CapPiece`], the next test); insert does
-/// not build it, the clipped lune and the cap's chain yet, so both are refused by name at
-/// their change-overs, at the fold's vertex's end (the left edge runs from it, the right
-/// edge to it), as not inserted.
+/// The removal, in polar `(rho, phi)` about the line through `C` along `y` (`phi` from the
+/// left top's normal toward `+x`) and `s` along `y` from `C` (the corner, `s` in `[-r, 0]`),
+/// is the mirror of itself across the fold's bisector, which holds `C`: the two edges share
+/// the cap-side part `V`, and on E10 (the mirror on E7):
+/// - the lune's wedge from `phi = 0` to `theta / 2`, under the left top `rho = r / cos phi`:
+///   `r^3 (tan(theta / 2) / 2 - theta / 6)`;
+/// - on to `phi = theta`, under the cap `rho = a / sin phi` (below the fallen top there): over
+///   `s` the part outside the ball's slice `rho = sqrt(r^2 - s^2)`: `(rho^2 - r^2) r / 2 + r^3
+///   / 6` where the cap stands off the ball's whole slice (`rho >= r`), else `(r - q)^2 (r + 2
+///   q) / 6` with `q = sqrt(r^2 - rho^2)` (the cap cuts the section from `w`);
+/// - the cap-side piece past the fallen piece's section plane (square to `d` through `C`):
+///   its corner section `A` at height `h` along the fallen top's normal spans `r - sqrt(r^2 -
+///   h^2)` across and reaches `(a - h sin theta) / cos theta` along `d` to the cap, for `h` up
+///   to `a / sin theta`.
+///
+/// So E10 removes `A (XK - a) + V`, E7 `V + A (L - C.x) / cos theta - tan theta r^3 / 6` (the
+/// fallen piece to the end face, as in the one-edge block's test), `A = r^2 (1 - pi / 4)`.
+/// The two integrals are read by Simpson's rule (to `1e-12`). Each run is straight here, so
+/// the pieces' nets are the true rounds to rounding: the removal is read to `1e-6` (the
+/// volume's `1e-9` relative is 1.6e-7; measured 5.8e-11 on both), well under the clipped
+/// lune's own part (`V` less the piece's, about 0.1), so a lost sector shows.
 #[test]
-fn a_folded_top_s_front_edge_is_refused_over_its_lune_at_the_change_over() {
+fn a_folded_top_s_front_edge_builds_its_lune_clipped_by_the_cap() {
     let theta = 0.36_f64.to_radians();
     let b = folded(0.36, false);
     let a = R * fmath::tan(0.5 * theta);
-    let near = (XK - (XK - a)) / 20.0;
-    let far =
-        (L - (XK + fmath::cos(theta) * (R * fmath::sin(theta) - a * fmath::cos(theta)))) / 20.0;
-    let within = 1e-9;
-    for (x, end, at) in [(10.0, 0, near), (30.0, 1, far)] {
-        let e = one(&b, x, Proofs::Sample).map(|_| ()).unwrap_err();
-        let t = in_cap_at(&e, end, "Uninserted");
-        assert!(
-            (t - at).abs() <= within,
-            "x {x}: {t} for {at} within {within}"
-        );
-    }
-}
-
-/// The `t` of a refusal of a valley whose lune the cap at `end` cuts in part
-/// (`GeomError::ValleyInCap`, s4e2), for `cause`.
-fn in_cap_at(e: &scx_blend::InsertError, end: usize, cause: &str) -> f64 {
-    let d = format!("{e:?}");
-    assert!(d.contains("ValleyInCap { edge"), "{e} {d}");
-    assert!(
-        d.contains(&format!(", end: {end}, cause: {cause} }}")),
-        "{e} {d}"
+    let area = R * R * (1.0 - core::f64::consts::FRAC_PI_4);
+    let r3 = R * R * R;
+    let (st, ct) = fmath::sin_cos(theta);
+    let wedge = r3 * (0.5 * fmath::tan(0.5 * theta) - theta / 6.0);
+    let under_cap = simpson(
+        |phi| {
+            let rho = a / fmath::sin(phi);
+            if rho >= R {
+                (rho * rho - R * R) * R / 2.0 + r3 / 6.0
+            } else {
+                let q = (R * R - rho * rho).sqrt();
+                (R - q) * (R - q) * (R + 2.0 * q) / 6.0
+            }
+        },
+        0.5 * theta,
+        theta,
+        2000,
     );
-    d.split(", t: ")
-        .nth(1)
-        .and_then(|r| r.split(',').next())
-        .and_then(|t| t.parse().ok())
-        .unwrap_or_else(|| panic!("{e} {d}"))
+    let piece = simpson(
+        |h| (a - h * st) * (R - (R * R - h * h).sqrt()),
+        0.0,
+        a / st,
+        2000,
+    ) / ct;
+    let v = wedge + under_cap + piece;
+    let cx_ = XK - a;
+    let left = area * cx_ + v;
+    let right = v + area * (L - cx_) / ct - fmath::tan(theta) * r3 / 6.0;
+    let within = 1e-6;
+    for (x, want) in [(10.0, left), (30.0, right)] {
+        let body = one(&b, x, Proofs::Sample).unwrap_or_else(|e| panic!("x {x}: {e} {e:?}"));
+        let removed = vol(&b) - vol(&body);
+        assert!(
+            (removed - want).abs() <= within,
+            "x {x}: {removed} for {want}"
+        );
+        let doc = Document::default();
+        let mut settings = Settings::new();
+        settings.proofs = Proofs::Sample;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "x {x}: {found:?}");
+        assert!(found.undecided.is_empty(), "x {x}: {found:?}");
+        assert_eq!(body.faces().count(), b.faces().count() + 5, "x {x}");
+        let spheres = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .count();
+        assert_eq!(spheres, 1, "x {x}");
+    }
 }
 
 /// Row PF5338 s4e3 (review-pf5338-capvalley-1218-response.md, construction steps 1-3): each
@@ -235,7 +277,8 @@ fn in_cap_at(e: &scx_blend::InsertError, end: usize, cause: &str) -> f64 {
 /// change-over (the cap-side piece, on the fallen top on the left edge E10, on the left top
 /// on the right edge E7) and keeps the other piece's section whole. That piece's rail on the
 /// top lies wholly past the cap, so geom builds it with one rail, on the wall
-/// ([`scx_blend::CapPiece`]), carried on the other piece's valley end. Closed form: the
+/// ([`scx_blend::CapPiece`]), carried on the other piece's valley end (insert builds it,
+/// s4e3b, the test above). Closed form: the
 /// ball's centre `c = (XK - a, r, H - r)`, `a = r tan(theta / 2)`, the apex `w = c - r y`.
 /// The left top's section is `c + r (-cos phi y + sin phi z)`, the fallen top's `c + r
 /// (-cos phi y + sin phi (sin theta, 0, cos theta))`. E10's cap `x = 20` cuts the fallen
