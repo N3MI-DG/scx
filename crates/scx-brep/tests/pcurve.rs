@@ -2605,3 +2605,128 @@ fn half_a_cone_round_its_apex_closes_with_a_half_turn_pole_pass() {
         }
     }
 }
+
+/// t2 1218zzA6's reproducer (PF5531): a seam use within one rounding of a closed net's end in
+/// uv is placed across the seam only where its image stays on its edge. The net is degree
+/// (1, 1), closed across `u` with no period, its first knot span `k = 2^-36` long, so `u`
+/// near 0 is stretched: `X = 1024 u / k` there. The third edge runs up the seam, its middle
+/// control at `X = 1024 h / k`, and its given pcurve `(0,0), (h,0.5), (0,1)` lies exactly on it
+/// (at the middle `u = h / 2`, `X = 512 h / k`). Moved one turn, `1 + h` rounds to 1 and the
+/// image is the line `X = 0`: 1/256 mm off the edge for `h = 2^-53` and 1/128 mm for `h = 2^-52`
+/// (the zone is 1e-5 mm), so those refuse; `h = 0` is the exact seam, placed. Whatever is
+/// written lifts onto its edges within each use's reach at dense samples.
+#[test]
+fn a_seam_use_moved_across_a_stretched_closed_net_stays_on_its_edge() {
+    let k = 1.0 / 68_719_476_736.0; // 2^-36
+    let u = KnotVector::new(1, vec![0.0, 0.0, k, 0.5, 0.75, 1.0, 1.0]).unwrap();
+    let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let square = [
+        [0.0, 0.0],
+        [1024.0, 0.0],
+        [1024.0, 1024.0],
+        [0.0, 1024.0],
+        [0.0, 0.0],
+    ];
+    let net: Vec<[f64; 3]> = square
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let s = Surface::Nurbs(
+        NurbsSurface::new(u.clone(), lin(), Net::new(5, 2, net).unwrap(), None)
+            .unwrap()
+            .into(),
+    );
+    let rim = |z: f64| {
+        let pts = square.iter().map(|&[x, y]| [x, y, z]).collect();
+        Curve::Nurbs(NurbsCurve::new(u.clone(), pts, None).unwrap().into())
+    };
+    let uv_line = |v: f64| {
+        Curve2::Nurbs(
+            NurbsCurve::new(lin(), vec![[0.0, v], [1.0, v]], None)
+                .unwrap()
+                .into(),
+        )
+    };
+    let quad = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let zone = doc().resolution().zone().mm();
+    for (name, h, placed) in [
+        ("h = 0", 0.0, true),
+        ("h = 2^-53", 0.5 * f64::EPSILON, false),
+        ("h = 2^-52", f64::EPSILON, false),
+    ] {
+        let (mut d, _) = solid();
+        let low = vertex(&mut d, Point3::new(0.0, 0.0, 0.0));
+        let high = vertex(&mut d, Point3::new(0.0, 0.0, 1.0));
+        let all = span(0.0, 1.0);
+        let bottom = edge(&mut d, rim(0.0), all, [low, low]);
+        let top = edge(&mut d, rim(1.0), all, [high, high]);
+        let up = Curve::Nurbs(
+            NurbsCurve::new(
+                quad(),
+                vec![[0.0, 0.0, 0.0], [1024.0 * h / k, 0.0, 0.5], [0.0, 0.0, 1.0]],
+                None,
+            )
+            .unwrap()
+            .into(),
+        );
+        let third = edge(&mut d, up.clone(), all, [low, high]);
+        let seam = Curve2::Nurbs(
+            NurbsCurve::new(quad(), vec![[0.0, 0.0], [h, 0.5], [0.0, 1.0]], None)
+                .unwrap()
+                .into(),
+        );
+        let given = |edge, sense, pcurve| Given {
+            edge,
+            sense,
+            pcurve,
+            interval: all,
+            bound: None,
+        };
+        let gifts = [
+            given(bottom, FWD, uv_line(0.0)),
+            given(third, FWD, seam.clone()),
+            given(top, REV, uv_line(1.0)),
+            given(third, REV, seam.clone()),
+        ];
+        let lp = vec![(bottom, FWD), (third, FWD), (top, REV), (third, REV)];
+        let got = d.fitted_loops(
+            &s,
+            &[lp],
+            &gifts,
+            &doc(),
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let recs = match (got, placed) {
+            (Ok((recs, _)), true) => recs,
+            (Err(PcurveWriteError::PastReach { edge, .. }), false) if edge == third => continue,
+            (got, _) => panic!("{name}: {got:?}"),
+        };
+        for u in &recs[0].uses {
+            let UseGeom::Pcurve {
+                curve: pc,
+                interval,
+            } = &u.geom
+            else {
+                panic!("{name}: {u:?}");
+            };
+            let c = if u.edge == bottom {
+                rim(0.0)
+            } else if u.edge == top {
+                rim(1.0)
+            } else {
+                up.clone()
+            };
+            let reach = u
+                .bound
+                .as_ref()
+                .map_or(zone, |r| r.acc.length().mm().max(zone));
+            for i in 0..=1000 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 1000.0;
+                let off = s.point(pc.point(t)).distance(c.point(t));
+                assert!(off <= reach, "{name}: edge {:?} at {t}: {off}", u.edge);
+            }
+        }
+    }
+}

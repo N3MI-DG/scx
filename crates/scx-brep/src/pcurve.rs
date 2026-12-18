@@ -534,7 +534,7 @@ impl Draft {
                     items.push(i);
                 }
             }
-            out.push(place_items(surface, lp, &items, res)?);
+            out.push(place_items(self, surface, lp, &items, res)?);
         }
         placed(surface, out)
     }
@@ -1000,7 +1000,7 @@ impl Draft {
         for &(edge, sense) in uses {
             items.push(self.item(surface, edge, sense, res, mode)?);
         }
-        place_items(surface, lp, &items, res)
+        place_items(self, surface, lp, &items, res)
     }
 
     /// One use's edge, resolved: its raw pcurve or its pole, and its ends' budgets.
@@ -1308,6 +1308,7 @@ fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
 /// [`Draft::loop_uses`]' placing: the uses `items` of loop `lp` placed in uv, each pcurve
 /// shifted by whole periods to start where the one before ends.
 fn place_items(
+    draft: &Draft,
     surface: &Surface,
     lp: usize,
     items: &[Item],
@@ -1477,7 +1478,9 @@ fn place_items(
         let b = items.get(first).map_or(zone, |i| i.start_budget);
         joint(surface, end, start, budget + b, lp, first).map_err(|e| off_pole(e, after_point))?;
     }
-    if matches!(surface, Surface::Nurbs(_)) && periods != [None, None] {
+    // A NURBS loop, or one across an inferred seam of a procedural face's exact net, is put
+    // back onto the base box of the domain ([`Seams::off`] holds it there).
+    if periods != [None, None] && (matches!(surface, Surface::Nurbs(_)) || seams.any()) {
         let ends: Vec<Point2> = placed.iter().flatten().flat_map(|(_, e)| *e).collect();
         let m = seams.kept(onto_own_copy(&domain, &ends), &ends);
         if m != [0.0, 0.0] {
@@ -1503,9 +1506,21 @@ fn place_items(
     for (item, p) in items.iter().zip(placed) {
         let Some((geom, [s, _])) = p else { continue };
         sum += Vec2::new(s.x, s.y);
+        // A pcurve the placing moved (by a period, or onto the base box) is not the one the
+        // writer bounded and proved: each shift is rounded, so its image is not the edge's to
+        // the same gap.
+        let moved = match (&item.kind, &geom) {
+            (Kind::Curve { pc, .. }, UseGeom::Pcurve { curve, .. }) => curve != pc,
+            _ => false,
+        };
         let mut u = EdgeUse::new(item.edge, item.sense, geom);
         if let Kind::Curve { bound, .. } = &item.kind {
             u.bound.clone_from(bound);
+        }
+        // One moved across a seam inferred from the net's closure (no period of the surface's
+        // own) is proved against its edge over its whole interval ([`seam_moved_bound`]).
+        if moved && seams.any() {
+            u.bound = seam_moved_bound(draft, surface, &u, zone)?;
         }
         out.push(u);
         projected.push(matches!(
@@ -1515,9 +1530,11 @@ fn place_items(
                 ..
             }
         ));
+        // The writer's proof binds the gap of the pcurve it wrote; a moved one has none, so
+        // the check proves it ([`Draft::fitted_loops_proved`]).
         proofs.push(match item.kind {
-            Kind::Curve { proof, .. } => proof,
-            Kind::Collapsed { .. } => None,
+            Kind::Curve { proof, .. } if !moved => proof,
+            Kind::Curve { .. } | Kind::Collapsed { .. } => None,
         });
     }
     let centre = Point2::new(sum.x / n as f64, sum.y / n as f64);
@@ -1558,7 +1575,13 @@ impl Seams {
         let none = Self { ends: [None, None] };
         let net = match surface {
             Surface::Nurbs(net) => &**net,
-            Surface::Procedural(p) => p.net(),
+            // Only a surface whose points are its net's ([`scx_surface::Procedural::exact_net`],
+            // a blend's): any other definition's net is a fit within its bound, so the net's
+            // closure says nothing of where the surface's two ends meet.
+            Surface::Procedural(p) => match p.exact_net() {
+                Some(net) => net,
+                None => return none,
+            },
             _ => return none,
         };
         let box_ = net.domain();
@@ -1576,6 +1599,11 @@ impl Seams {
             }
         }
         Self { ends }
+    }
+
+    /// Whether any direction has a seam: a period inferred from the net's closure.
+    fn any(&self) -> bool {
+        self.ends.iter().any(Option::is_some)
     }
 
     /// Whether `item` stands on a seam.
@@ -1634,6 +1662,61 @@ impl Seams {
             })
         })
     }
+}
+
+/// The bound of `u`, a use [`place_items`] moved across a seam that [`Seams`] inferred from
+/// the net's closure: its pcurve's gap from its edge's curve proved over the whole interval
+/// ([`standing_off`]), its record kept where that gap is within the use's reach (its bound, or
+/// the zone where it has none), the proved gap recorded where it is past that but within the
+/// edge's reach, and refused past that ([`PcurveWriteError::PastReach`]). A seam is read from
+/// the uv of the uses and the closure of the net's two end curves; neither bounds where an
+/// interior point of a moved use lands in 3-D: on a net stretched hard near its end (a knot
+/// span of 2^-36) a seam use within one rounding of the end in uv stands 1/256 mm off its edge
+/// once moved, the rounding of the shift dropping the offset (t2 1218zzA6). So the moved use
+/// is placed only where its image is proved on its edge.
+///
+/// perf: one certified gap search per use the placing moves, only on a face with an inferred
+/// seam (a closed net with no period).
+///
+/// # Errors
+///
+/// [`PcurveWriteError::PastReach`] past the edge's reach, [`PcurveWriteError::Gap`] with no
+/// bound, and [`Absent`] or [`PcurveWriteError::Pending`] for an edge the draft lacks.
+fn seam_moved_bound(
+    draft: &Draft,
+    surface: &Surface,
+    u: &EdgeUse,
+    zone: f64,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    let UseGeom::Pcurve {
+        curve: pc,
+        interval,
+    } = &u.geom
+    else {
+        return Ok(u.bound.clone());
+    };
+    let view = draft.edge(u.edge).ok_or_else(|| Absent {
+        entity: u.edge.into(),
+    })?;
+    let Some(EdgeShape::Curve { curve, .. }) = view.shape() else {
+        return Err(PcurveWriteError::Pending { edge: u.edge });
+    };
+    let own = reach(u.bound.as_deref(), zone);
+    let re = reach(off_surfaces(view.accuracy()), zone).max(own);
+    let gap = standing_off(u.edge, surface, pc, curve, *interval, zone, re)?;
+    if gap.mm() <= own {
+        return Ok(u.bound.clone());
+    }
+    if gap.mm() <= re {
+        return Ok(certified(gap));
+    }
+    // a finite gap is a bracket of itself; one that is not leaves no use to place
+    let edge = u.edge;
+    Err(
+        Bracket::new(gap.mm(), gap.mm()).map_or(PcurveWriteError::NeedsFit { edge }, |gap| {
+            PcurveWriteError::PastReach { edge, gap }
+        }),
+    )
 }
 
 /// PF801 (Option B): where two uses of a loop meet at a vertex that records an accuracy and
