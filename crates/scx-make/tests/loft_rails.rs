@@ -16,6 +16,7 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
+use scx_brep::op::{Cx, NoTrace, Outcome, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
     Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
@@ -25,6 +26,7 @@ use scx_make::{Made, MakeError};
 use scx_make::{RailFault, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -738,6 +740,40 @@ fn a_half_nose_along_two_rails_keeps_its_symmetry_plane_and_its_flat_bottom() {
         );
         assert!(volume(&m.body) > 0.0);
     }
+    // PF5455: every span keeps its planes, decided once per span (sampled): the returned
+    // result carries the debt, warned and noted, in both modes, and keeps it through the
+    // binary and the text record.
+    let (m, owed) = railed_owing(&sections, &rails, 1e-3);
+    assert!(owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
+    let kept = Basis::Sampled {
+        owed: scx_num::cert::Owed::KeptSpan,
+    };
+    let doc = fine();
+    let limits = scx_record::Limits::default();
+    let bytes = scx_record::encode(&m.body).unwrap();
+    let back = scx_record::decode(&bytes, &doc, limits).unwrap();
+    assert!(back.noted().contains(&kept), "binary: {:?}", back.noted());
+    let text = scx_record::write_text(&m.body).unwrap();
+    assert!(text.contains("sampled kept_span"), "text record");
+    let back = scx_record::read_text(&text, &doc, limits).unwrap();
+    assert!(back.noted().contains(&kept), "text: {:?}", back.noted());
+}
+
+/// PF5455's plain control: a square lofted up two straight rails along two of its corners
+/// keeps its sides in their planes with no kept station on a sampled decision, so the result
+/// owes nothing for it.
+#[test]
+fn a_square_up_straight_corner_rails_owes_no_kept_span() {
+    let sections = [
+        Section::new(level(0.0), square(1.0)),
+        Section::new(level(10.0), square(1.0)),
+    ];
+    let a = bezier(vec![[1.0, 1.0, 0.0], [1.0, 1.0, 10.0]]);
+    let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
+    let (m, owed) = railed_owing(&sections, &[a, b], 1e-3);
+    assert!(!owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
+    let v = volume_of(&m.body);
+    assert!((v - 40.0).abs() <= 1e-6 * 40.0, "{v} vs 40");
 }
 
 /// The half disc of radius `r` on the plane y = `y`, its flat side on x = 0: the half circle
@@ -899,7 +935,7 @@ fn rails_that_cross_on_to_the_apex_refuse_the_folded_station() {
 // middle stations inside out: refused by name. Rails whose places move round the sections
 // are another matter: two diagonals of the front wall cross on it, and the box is the loft
 // they guide (built, its volume 16000, as main); opposite corners' straight rails through
-// the axis stay main's RailsInLine (the middle station's guided points meet).
+// the axis are each half a loop on, the turn undecided (PF5446).
 #[test]
 fn rails_that_cross_between_sections_refuse_the_folded_station() {
     let sections = [
@@ -951,7 +987,13 @@ fn rails_that_cross_between_sections_refuse_the_folded_station() {
         1e-3,
     )
     .unwrap_err();
-    assert_eq!(e, LoftError::Refused(LoftRefusal::RailsInLine { span: 0 }));
+    // Opposite corners swapping through the axis are each half a loop round the sections from
+    // where they left: neither way round is the shorter, refused by name before any station
+    // (main refused them later, RailsInLine, at the middle station's guided points in line).
+    assert_eq!(
+        e,
+        LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 })
+    );
 }
 
 // `PF3317`'s built side (helix-review-1's probes): rails that do not cross keep building, the
@@ -1385,4 +1427,653 @@ fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     assert!((v - pin).abs() <= tolerance * walls, "{v} vs {pin}");
     // 2 887 units at PF4820 (the 58 506 pieces bounded before it alone are 20 times that).
     assert!(cx.charged() <= 6_000, "{}", cx.charged());
+}
+
+// SolidCraft `loft_rails_tests.rs`
+// `a_fuselage_of_one_curve_a_section_along_four_rails_does_not_crease` (#25084, scx PF5416),
+// from plain values: the fuselage above, each section one drawn curve given as its pieces
+// joined (`Section::with_joins`), an ellipse of four quarter conics or a closed fit point
+// spline through 8, 12 and 16 of its points, along four rails each a fit point spline sampled
+// to a polyline within 1e-3 mm. Along all four rails the loft has as many walls as along the
+// top and bottom two, each rail is on the skin (certified per span and sampled), and it is a
+// clean solid. The splines' seams are matched apart (8, 12 and 16 spans), so the third section's
+// seam leaves a narrow second wall, and the side rail on the seams crosses it between the last
+// two sections: half the loop away in walls either way, it goes the way that passes no other
+// rail, not through them (scx PF5416; the pin goes that way by its rounding).
+fn fuselage_sections(splines: bool) -> Vec<Section> {
+    let shapes: [(f64, f64, f64, f64, u32); 3] = [
+        (30.0, 0.0, 22.0, 20.0, 8),
+        (150.0, 5.0, 40.0, 40.0, 12),
+        (380.0, 5.0, 10.0, 10.0, 16),
+    ];
+    shapes
+        .iter()
+        .map(|&(x, z, a, b, n)| {
+            let plane = Frame::new(
+                Point3::new(x, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap();
+            let segments: Vec<Segment> = if splines {
+                let side = fmath::asin(-z / b);
+                let pi = std::f64::consts::PI;
+                let marks = [side, 0.5 * pi, pi - side, 1.5 * pi, side + 2.0 * pi];
+                let m = n / 4;
+                let mut points: Vec<Point2> = marks
+                    .windows(2)
+                    .flat_map(|w| {
+                        (0..m).map(move |j| w[0] + (w[1] - w[0]) * f64::from(j) / f64::from(m))
+                    })
+                    .map(|t| Point2::new(a * fmath::cos(t), z + b * fmath::sin(t)))
+                    .collect();
+                points.push(points[0]);
+                scx_planar::spline::fit_beziers(&points, scx_planar::spline::Closure::Closed)
+                    .unwrap()
+                    .iter()
+                    .map(|&[a, b, c, d]| Segment::cubic(a, b, c, d))
+                    .collect()
+            } else {
+                let at = |sx: f64, sy: f64| Point2::new(sx * a, z + sy * b);
+                let w = std::f64::consts::FRAC_1_SQRT_2;
+                [
+                    ((1.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
+                    ((0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)),
+                    ((-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0)),
+                    ((0.0, -1.0), (1.0, -1.0), (1.0, 0.0)),
+                ]
+                .iter()
+                .map(|&(s, k, e)| {
+                    Segment::conic(at(s.0, s.1), at(k.0, k.1), at(e.0, e.1), w).unwrap()
+                })
+                .collect()
+            };
+            let joins = (0..segments.len()).map(|i| i > 0).collect();
+            Section::new(plane, segments).with_joins(joins)
+        })
+        .collect()
+}
+
+/// The open fit point spline through `points` in the plane y = 0 (`xz`) or z = 0, sampled to
+/// a polyline whose chords are within 1e-3 mm of it, its knots at the chord lengths.
+fn fuselage_rail(points: &[[f64; 2]], xz: bool) -> NurbsCurve<3> {
+    let p: Vec<Point2> = points.iter().map(|q| Point2::new(q[0], q[1])).collect();
+    let lift = |q: Point2| {
+        if xz {
+            Point3::new(q.x, 0.0, q.y)
+        } else {
+            Point3::new(q.x, q.y, 0.0)
+        }
+    };
+    let mut out = vec![lift(p[0]).to_array()];
+    for piece in scx_planar::spline::fit_beziers(&p, scx_planar::spline::Closure::Open).unwrap() {
+        let [a, b, c, d] = piece.map(|q| lift(q).to_array());
+        // The second difference of the control polygon bounds the chord error.
+        let second = |u: [f64; 3], v: [f64; 3], w: [f64; 3]| {
+            let e = [0, 1, 2].map(|k| u[k] - 2.0 * v[k] + w[k]);
+            (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt()
+        };
+        let bend = second(a, b, c).max(second(b, c, d));
+        let n = (0.75 * 6.0 * bend / 1e-3)
+            .sqrt()
+            .ceil()
+            .clamp(1.0, 20_000.0) as usize;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            let s = 1.0 - t;
+            out.push([0, 1, 2].map(|k| {
+                a[k] * (s * s * s)
+                    + b[k] * (3.0 * s * s * t)
+                    + c[k] * (3.0 * s * t * t)
+                    + d[k] * (t * t * t)
+            }));
+        }
+    }
+    let out: Vec<Point3> = out.into_iter().map(Point3::from_array).collect();
+    let mut at = vec![0.0];
+    for w in out.windows(2) {
+        at.push(at.last().unwrap() + w[0].distance(w[1]));
+    }
+    let total = *at.last().unwrap();
+    let mut knots = vec![0.0];
+    knots.extend(at.iter().map(|t| t / total));
+    knots.push(1.0);
+    NurbsCurve::new(
+        KnotVector::new(1, knots).unwrap(),
+        out.iter().map(|q| q.to_array()).collect(),
+        None,
+    )
+    .unwrap()
+}
+
+/// SolidCraft's #25084 fuselage's four rails: top, bottom and the two sides.
+fn fuselage_rails() -> [NurbsCurve<3>; 4] {
+    let side = 1575f64.sqrt();
+    let stern = 75f64.sqrt();
+    [
+        fuselage_rail(
+            &[
+                [30.0, 20.0],
+                [80.0, 42.0],
+                [150.0, 45.0],
+                [260.0, 35.0],
+                [380.0, 15.0],
+            ],
+            true,
+        ),
+        fuselage_rail(
+            &[
+                [30.0, -20.0],
+                [90.0, -38.0],
+                [150.0, -35.0],
+                [270.0, -15.0],
+                [380.0, -5.0],
+            ],
+            true,
+        ),
+        fuselage_rail(
+            &[
+                [30.0, 22.0],
+                [90.0, 40.0],
+                [150.0, side],
+                [260.0, 26.0],
+                [380.0, stern],
+            ],
+            false,
+        ),
+        fuselage_rail(
+            &[
+                [30.0, -22.0],
+                [90.0, -40.0],
+                [150.0, -side],
+                [260.0, -26.0],
+                [380.0, -stern],
+            ],
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn a_fuselage_of_one_curve_a_section_along_four_rails_has_a_wall_per_curve() {
+    let rails = fuselage_rails();
+    // SolidCraft's rail tolerance: 1e-4 of the diagonal of the sections' control points.
+    let tol = 1e-4 * (350.0f64 * 350.0 + 80.0 * 80.0 + 80.0 * 80.0).sqrt();
+    for splines in [false, true] {
+        let sections = fuselage_sections(splines);
+        let two = railed(&sections, &rails[..2], tol).unwrap();
+        let four =
+            railed(&sections, &rails, tol).unwrap_or_else(|e| panic!("splines {splines}: {e}"));
+        assert_eq!(
+            four.faces.walls.len(),
+            two.faces.walls.len(),
+            "splines {splines}"
+        );
+        assert_valid(&four.body);
+        // Each rail on the skin: certified per guided span, and sampled within the tolerance.
+        assert_certified(&four, 4, tol);
+        for rail in &rails {
+            let off = sampled_off(&four, rail, 50);
+            assert!(off <= tol, "splines {splines}: {off}");
+        }
+        let d = fine();
+        let report = scx_check::check(
+            &four.body,
+            &mut PlainCx::new().cx(&d),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert!(report.is_clean(), "splines {splines}: {report:?}");
+        assert_eq!(report.class, scx_check::Class::Solid);
+    }
+}
+
+/// The least and greatest `x`, `y` and `z` of the walls, read at a grid of their own points
+/// (not their control hull, PF5446 review), and the other faces' corners.
+fn extent(b: &Brep) -> [[f64; 2]; 3] {
+    let mut out = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    let mut take = |p: [f64; 3]| {
+        for (o, x) in out.iter_mut().zip(p) {
+            *o = [o[0].min(x), o[1].max(x)];
+        }
+    };
+    for f in b.faces() {
+        match f.surface() {
+            Surface::Nurbs(s) => {
+                let d = s.domain();
+                for i in 0..=GRID {
+                    for j in 0..=GRID {
+                        let (a, c) = (i as f64 / GRID as f64, j as f64 / GRID as f64);
+                        let uv = [
+                            d.x_min() + a * (d.x_max() - d.x_min()),
+                            d.y_min() + c * (d.y_max() - d.y_min()),
+                        ];
+                        take(s.point(uv, [Approach::Above; 2]).unwrap());
+                    }
+                }
+            }
+            _ => f.uses().for_each(|u| take(u.start().point().to_array())),
+        }
+    }
+    out
+}
+
+/// How finely [`extent`] samples a surface each way.
+const GRID: usize = 32;
+
+/// The body is Full clean, nothing undecided, a solid.
+fn full_clean(body: &Brep, what: &str) {
+    assert_valid(body);
+    let report = scx_check::check(
+        body,
+        &mut PlainCx::new().cx(&fine()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    assert!(report.is_clean(), "{what}: {report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+}
+
+/// `a` and `b` are one solid: each valid and Full clean, with the same faces, volume and
+/// extent (to `size * 1e-9`).
+fn same_solid(a: &Brep, b: &Brep, size: f64, what: &str) {
+    for body in [a, b] {
+        full_clean(body, what);
+    }
+    assert_eq!(a.faces().count(), b.faces().count(), "{what}");
+    let (va, vb) = (volume(a), volume(b));
+    assert!((va - vb).abs() <= 1e-9 * va.abs(), "{what}: {va} vs {vb}");
+    for (x, y) in extent(a).iter().flatten().zip(extent(b).iter().flatten()) {
+        assert!(
+            (x - y).abs() <= 1e-9 * size,
+            "{what}: {:?} vs {:?}",
+            extent(a),
+            extent(b)
+        );
+    }
+}
+
+/// The square of half-side `h`, its seam `k` corners on counter-clockwise from the lowest.
+fn square_from(h: f64, k: usize) -> Vec<Segment> {
+    let mut s = square(h);
+    s.rotate_left(k % 4);
+    s
+}
+
+// PF5446 (the reviewer's objection to PF5416's greedy turns): two rails on a square loft, A
+// from (-1, -1, 0) to (1, 0, 10) and B straight up the corner (1, -1). A's shorter way round
+// passes B's corner; one order of the rails sent A the long way, the other sent B a whole
+// turn round (a different six-face solid). All the rails' turns are now chosen together: A
+// goes the long way, B stays, in either order; the same with A leaving (-0.2, -1), and with
+// the far section's seam at each of its corners.
+//
+// The oracle (t2's PF5446 review): the station turned to the rails at height 10 f is the
+// square moved by the similarity in the station's plane taking A's guided point to A and B's
+// to B (RailFit::Scale, no lean: both rails' points at one height), so its corners leave the
+// square (at z = 5 with A from -1, the corner (0.2, -1.4)). Checked: Full clean in either
+// order, the wall corners at z = 2.5, 5 and 7.5 against that map, and the volume against the
+// continuous turned rows' (t2's integral: 15.58081258 from -1, 9.96676242 from -0.2; fitted
+// at 1e-3, 15.58399537 and 9.96755057, within 2.1e-4 of them).
+//
+// PF5455: the kept side planes (PF3014; x = 1 and y = -1, B's corner) cannot be kept across
+// the span (near its ends A's guided chord has no part along a side its rails' chord has), so
+// the span is turned throughout, decided once before any station is built; a station switching
+// from kept to turned part-way folded the skin.
+#[test]
+fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
+    let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
+    for (start, continuous) in [(-1.0, 15.580_812_58), (-0.2, 9.966_762_42)] {
+        let a = bezier(vec![[start, -1.0, 0.0], [1.0, 0.0, 10.0]]);
+        for k in 0..4 {
+            let sections = [
+                Section::new(level(0.0), square(1.0)),
+                Section::new(level(10.0), square_from(1.0, k)),
+            ];
+            let what = format!("A from x {start}, far seam {k}");
+            let ab = railed(&sections, &[a.clone(), b.clone()], 1e-3);
+            let ba = railed(&sections, &[b.clone(), a.clone()], 1e-3);
+            let (ab, ba) = match (ab, ba) {
+                (Ok(ab), Ok(ba)) => (ab, ba),
+                // A seam moved round twists the plain loft; refused, then alike.
+                (Err(x), Err(y)) if k > 0 => {
+                    assert_eq!(x.name(), y.name(), "{what}");
+                    continue;
+                }
+                (x, y) => panic!("{what}: {:?} vs {:?}", x.err(), y.err()),
+            };
+            same_solid(&ab.body, &ba.body, 10.0, &what);
+            if k > 0 {
+                continue;
+            }
+            // turned throughout: nothing rests on the sampled kept decision
+            let (_, owed) = railed_owing(&sections, &[a.clone(), b.clone()], 1e-3);
+            assert!(
+                !owed.contains(&scx_num::cert::Owed::KeptSpan),
+                "{what}: {owed:?}"
+            );
+            let v = volume_of(&ab.body);
+            assert!(
+                (v - continuous).abs() <= 2.5e-4 * continuous,
+                "{what}: {v} vs {continuous}"
+            );
+            for f in [0.25, 0.5, 0.75] {
+                let got = corners_at(&ab.body, 10.0 * f);
+                assert_eq!(got.len(), 4, "{what} at {f}: {got:?}");
+                for want in turned_square(start, f) {
+                    let near = got
+                        .iter()
+                        .map(|p| p.distance(want))
+                        .fold(f64::INFINITY, f64::min);
+                    // Ten times the rails' tolerance: the skin is fitted to its stations, and
+                    // a corner is no rail (PF5455 tightens this with the fit's bound).
+                    assert!(near <= 1e-2, "{what} at {f}: {want:?} vs {got:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The loft `railed` makes, Scale, at `tolerance`, with the kinds of Sampled debt its
+/// returned result carries ([`sampled_on`]), alike under Sample and Prove.
+fn railed_owing(
+    sections: &[Section],
+    rails: &[NurbsCurve<3>],
+    tolerance: f64,
+) -> (Made<LoftFaces>, Vec<scx_num::cert::Owed>) {
+    let doc = fine();
+    let made = [Proofs::Sample, Proofs::Prove].map(|proofs| {
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let m = loft_rails(
+            sections,
+            &Loft::new(),
+            rails,
+            RailFit::Scale,
+            tol(tolerance),
+            &mut cx,
+        )
+        .unwrap();
+        // PF5455: read off the result as returned, before anything settles the scratch
+        let owed = sampled_on(&m);
+        (m, owed)
+    });
+    let [(m, sample), (_, prove)] = made;
+    assert_eq!(sample, prove, "Sample and Prove owe alike");
+    (m, sample)
+}
+
+/// The debts the returned result `m` carries: its warnings' Sampled debts, each matched by
+/// a `Basis::Sampled` note on its body and every such note warned of (PF5455).
+fn sampled_on(m: &Made<LoftFaces>) -> Vec<scx_num::cert::Owed> {
+    let mut warned: Vec<_> = m
+        .warnings()
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect();
+    let mut noted: Vec<_> = m
+        .body
+        .noted()
+        .iter()
+        .filter_map(|b| match *b {
+            Basis::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect();
+    warned.sort_unstable();
+    warned.dedup();
+    noted.sort_unstable();
+    noted.dedup();
+    assert_eq!(warned, noted, "warnings and body notes");
+    warned
+}
+
+// PF5455: kept and turned spans meeting at a shared section. Three unit squares at z = 0, 10
+// and 20, B straight up the corner (1, -1) (so the sides x = 1 and y = -1 are kept planes), A a
+// polyline that stays on the side x = 1 across the first span, bowed off the plain loft's
+// guided point ((1, 0) -> (1, 0.6, 5) -> (1, 0.5, 10)), then leaves it for the top side at
+// (0, 1, 20) round the corner (1, 1). The first span keeps its planes throughout (A's chord to
+// B runs along y only, the rails' too, sizes 1.6 / 1.25 and the like, positive); the second
+// cannot (past the corner A's guided chord has no x part while the rails' has), so it is
+// turned throughout. Either order of the rails gives one Full-clean solid; a station of the
+// first span is built kept (the debt `kept_span` is recorded), and the first span's side
+// x = 1 stays in its plane at its middle.
+#[test]
+fn a_kept_span_and_a_turned_span_meet_at_a_section_in_either_order() {
+    let sections = [
+        Section::new(level(0.0), square(1.0)),
+        Section::new(level(10.0), square(1.0)),
+        Section::new(level(20.0), square(1.0)),
+    ];
+    let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 20.0]]);
+    let a = polyline(&[
+        [1.0, 0.0, 0.0],
+        [1.0, 0.6, 5.0],
+        [1.0, 0.5, 10.0],
+        [0.0, 1.0, 20.0],
+    ]);
+    let (ab, owed_ab) = railed_owing(&sections, &[a.clone(), b.clone()], 1e-3);
+    let (ba, owed_ba) = railed_owing(&sections, &[b, a], 1e-3);
+    same_solid(&ab.body, &ba.body, 20.0, "kept then turned");
+    for owed in [&owed_ab, &owed_ba] {
+        assert!(owed.contains(&scx_num::cert::Owed::KeptSpan), "{owed:?}");
+    }
+    let got = corners_at(&ab.body, 5.0);
+    assert_eq!(got.len(), 4, "{got:?}");
+    let on_side = got.iter().filter(|p| (p.x - 1.0).abs() <= 1e-9).count();
+    assert_eq!(
+        on_side, 2,
+        "the side x = 1 left its plane at z = 5: {got:?}"
+    );
+}
+
+/// The corners of the square loft turned to its two rails at height `10 f` (A leaving
+/// `(start, -1)` for `(1, 0)` the long way round, B up the corner `(1, -1)`): the square's
+/// corners moved by the similarity of the plane taking A's guided point to A's point and B's
+/// corner to itself.
+fn turned_square(start: f64, f: f64) -> [Point3; 4] {
+    let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let on = |u: f64| {
+        let u = u.rem_euclid(4.0);
+        let j = (u.floor() as usize).min(3);
+        let (p, q) = (c[j], c[(j + 1) % 4]);
+        let t = u - j as f64;
+        (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+    };
+    // A leaves u = (start + 1) / 2 on the first side for u = 1.5, the long way (past B's 1).
+    let u0 = 0.5 * (start + 1.0);
+    let guided = on(u0 + f * (1.5 - u0 - 4.0));
+    let rail = (start + (1.0 - start) * f, -1.0 + f);
+    let fixed = (1.0, -1.0);
+    // The complex ratio (rail - fixed) / (guided - fixed): the similarity's turn and size.
+    let (gx, gy) = (guided.0 - fixed.0, guided.1 - fixed.1);
+    let (rx, ry) = (rail.0 - fixed.0, rail.1 - fixed.1);
+    let n = gx * gx + gy * gy;
+    let (re, im) = ((rx * gx + ry * gy) / n, (ry * gx - rx * gy) / n);
+    c.map(|(x, y)| {
+        let (dx, dy) = (x - fixed.0, y - fixed.1);
+        Point3::new(
+            fixed.0 + re * dx - im * dy,
+            fixed.1 + im * dx + re * dy,
+            10.0 * f,
+        )
+    })
+}
+
+/// The corners of `b`'s section at height `z`: on each wall, the point of its first side (its
+/// least parameter across the loft) at that height, found by halving the parameter along it.
+fn corners_at(b: &Brep, z: f64) -> Vec<Point3> {
+    let mut out = Vec::new();
+    for face in b.faces() {
+        let Surface::Nurbs(s) = face.surface() else {
+            continue;
+        };
+        let d = s.domain();
+        let at = |uv: [f64; 2]| Point3::from_array(s.point(uv, [Approach::Above; 2]).unwrap());
+        // Which parameter runs along the loft: the one `z` changes with.
+        let along_v = (at([d.x_min(), d.y_max()]).z - at([d.x_min(), d.y_min()]).z).abs()
+            > (at([d.x_max(), d.y_min()]).z - at([d.x_min(), d.y_min()]).z).abs();
+        let point = |t: f64| {
+            if along_v {
+                at([d.x_min(), t])
+            } else {
+                at([t, d.y_min()])
+            }
+        };
+        let (mut lo, mut hi) = if along_v {
+            (d.y_min(), d.y_max())
+        } else {
+            (d.x_min(), d.x_max())
+        };
+        let (z_lo, z_hi) = (point(lo).z, point(hi).z);
+        if (z_lo - z) * (z_hi - z) > 0.0 || (z_lo - z_hi).abs() < 1e-9 {
+            continue;
+        }
+        let up = z_hi > z_lo;
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if (point(mid).z < z) == up {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        out.push(point(0.5 * (lo + hi)));
+    }
+    out
+}
+
+// PF5446: rails that swap places between the sections (the front wall's diagonals, crossing
+// on it) come round the far section in another order: each goes the shorter way, as the pin,
+// and the box they guide (volume 16000) is built whatever order the four rails are given in.
+#[test]
+fn rails_swapping_places_build_the_box_in_every_order() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let up = |x: f64, y: f64| bezier(vec![[10.0 * x, 10.0 * y, 0.0], [10.0 * x, 10.0 * y, 40.0]]);
+    let swap = |x: f64| bezier(vec![[10.0 * x, -10.0, 0.0], [-10.0 * x, -10.0, 40.0]]);
+    let rails = [swap(-1.0), swap(1.0), up(1.0, 1.0), up(-1.0, 1.0)];
+    for order in orders(4) {
+        let given: Vec<NurbsCurve<3>> = order.iter().map(|&r| rails[r].clone()).collect();
+        let m = railed(&sections, &given, 1e-3).unwrap_or_else(|e| panic!("{order:?}: {e}"));
+        assert_valid(&m.body);
+        let v = volume_of(&m.body);
+        assert!((v - 16000.0).abs() <= 1e-6 * 16000.0, "{order:?}: {v}");
+    }
+}
+
+// PF5446 D1's positive control (t2's review): the box's front diagonals cross on the front
+// wall, and the back rails bow the back out, `y = 10 + 8 f (1 - f)` (the quadratics through
+// `(x, 10, 0)`, `(x, 14, 20)`, `(x, 10, 40)`, x = +-10), so the plain loft misses them and the
+// guide builds a station: the rails' crossing is met there, the front ones asking for one
+// point. The volume is `20 x 40 x (20 + 8 / 6)`, Full clean, three wires, in either order of
+// the rails; the same with the front rails crossing at three eighths of the way up (`x`
+// from -10 to 10 and from 2 to -10), away from the middle.
+#[test]
+fn rails_swapping_places_on_a_bowed_box_meet_on_its_front_wall() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let back = |x: f64| bezier(vec![[x, 10.0, 0.0], [x, 14.0, 20.0], [x, 10.0, 40.0]]);
+    let front = |x0: f64, x1: f64| bezier(vec![[x0, -10.0, 0.0], [x1, -10.0, 40.0]]);
+    let truth = 20.0 * 40.0 * (20.0 + 8.0 / 6.0);
+    for (a, b) in [
+        ((-10.0, 10.0), (10.0, -10.0)),
+        ((-10.0, 10.0), (2.0, -10.0)),
+    ] {
+        let rails = [front(a.0, a.1), front(b.0, b.1), back(10.0), back(-10.0)];
+        let reversed: Vec<NurbsCurve<3>> = rails.iter().rev().cloned().collect();
+        let mut bodies = Vec::new();
+        for given in [rails.to_vec(), reversed] {
+            let what = format!("{a:?} {b:?} {}", bodies.len());
+            let m = railed(&sections, &given, 1e-3).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(m.faces.certificate.wires, 3, "{what}");
+            assert_certified(&m, 4, 1e-3);
+            let v = volume_of(&m.body);
+            assert!((v - truth).abs() <= 1e-6 * truth, "{what}: {v} vs {truth}");
+            full_clean(&m.body, &what);
+            bodies.push(m.body);
+        }
+    }
+}
+
+// PF5446 D1's conflicting control: rails swapping places meet where their `u` round the
+// sections agree, but there they must ask for one point. A front rail bowed out of the wall
+// (through `(0, -14, 20)` where the straight one is at `(0, -10, 20)`) asks for a point 4 off
+// the other's: refused by name, the span, where across it and which rails, in either order.
+#[test]
+fn rails_swapping_places_but_apart_where_they_meet_are_refused_by_name() {
+    let sections = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(40.0), square(10.0)),
+    ];
+    let up = |x: f64, y: f64| bezier(vec![[10.0 * x, 10.0 * y, 0.0], [10.0 * x, 10.0 * y, 40.0]]);
+    let straight = bezier(vec![[-10.0, -10.0, 0.0], [10.0, -10.0, 40.0]]);
+    let bowed = bezier(vec![
+        [10.0, -10.0, 0.0],
+        [0.0, -18.0, 20.0],
+        [-10.0, -10.0, 40.0],
+    ]);
+    let rails = [straight, bowed, up(1.0, 1.0), up(-1.0, 1.0)];
+    for (given, pair) in [
+        (rails.to_vec(), [0, 1]),
+        (rails.iter().rev().cloned().collect::<Vec<_>>(), [2, 3]),
+    ] {
+        match railed(&sections, &given, 1e-3).unwrap_err() {
+            LoftError::Refused(LoftRefusal::RailsMeetApart { span, at, rails }) => {
+                assert_eq!(span, 0);
+                assert!((at - 0.5).abs() < 1e-9, "{at}");
+                assert!(rails == pair || rails == [pair[1], pair[0]], "{rails:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Every order of `0..n`.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for o in orders(n - 1) {
+        for at in 0..=o.len() {
+            let mut p = o.clone();
+            p.insert(at, n - 1);
+            out.push(p);
+        }
+    }
+    out
+}
+
+// PF5446: SolidCraft's #25084 fuselage (PF5416) is one solid whatever order its four rails are
+// given in: reversed, each cyclic shift and two swaps (each loft takes about 10 s in a debug
+// build; the turns' order-independence over all 24 orders is the unit tests' in rails.rs).
+#[test]
+fn a_fuselage_along_four_rails_is_one_solid_in_every_order_of_them() {
+    let rails = fuselage_rails();
+    let tol = 1e-4 * (350.0f64 * 350.0 + 80.0 * 80.0 + 80.0 * 80.0).sqrt();
+    let sections = fuselage_sections(true);
+    let given = railed(&sections, &rails, tol).unwrap();
+    for order in [
+        [3, 2, 1, 0],
+        [1, 2, 3, 0],
+        [2, 3, 0, 1],
+        [3, 0, 1, 2],
+        [1, 0, 2, 3],
+        [0, 2, 1, 3],
+    ] {
+        let r: Vec<NurbsCurve<3>> = order.iter().map(|&k| rails[k].clone()).collect();
+        let m = railed(&sections, &r, tol).unwrap_or_else(|e| panic!("{order:?}: {e}"));
+        same_solid(&given.body, &m.body, 400.0, &format!("{order:?}"));
+    }
 }

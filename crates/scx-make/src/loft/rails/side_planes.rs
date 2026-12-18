@@ -221,11 +221,13 @@ struct Sizing {
     lean: Vec3,
 }
 
-/// The station move that keeps `planes` ([module](self) docs), or `None` where the geometry
-/// has the station turned instead, decided from the sizes the rails ask and the planes before
+/// The station move that keeps `planes` ([module](self) docs), or `None` where the sizes the
+/// rails ask cannot keep them at this station, decided from those sizes and the planes before
 /// the move is built: `pairs` each guided point with its rail's point, `middle` the station's
-/// middle, `dir` the loft's unit direction there, `size` the loft's size. The caller has made
-/// the turn first, so the turn's refusals come before this.
+/// middle, `dir` the loft's unit direction there, `size` the loft's size, and with two rails
+/// `carry` the one the station is carried with (fixed for a whole span by the caller,
+/// [`carried`]). Whether a span keeps its planes at all is the caller's, decided once for
+/// the span (PF5455); this answers for one station.
 pub(super) fn kept_map(
     pairs: &[(Point3, Point3)],
     planes: &[SidePlane],
@@ -233,6 +235,7 @@ pub(super) fn kept_map(
     dir: Vec3,
     fit: RailFit,
     size: f64,
+    carry: usize,
 ) -> Option<Affine> {
     let (p, q) = directions(planes)?;
     // the longest a move carries: the station (within the loft's size) and the rails' chord
@@ -290,14 +293,8 @@ pub(super) fn kept_map(
             (g, r, k1, k2, Vec3::ZERO)
         }
         [(g1, r1), (g2, r2)] => {
-            // carried with the guided point whose rail point is nearest a kept plane
-            let off = |x: Point3| {
-                planes
-                    .iter()
-                    .map(|pl| pl.height(x).abs())
-                    .fold(f64::INFINITY, f64::min)
-            };
-            let (from, to, a, r) = if off(r2) < off(r1) {
+            // carried with the rail the caller chose for the span
+            let (from, to, a, r) = if carry == 1 {
                 (g2, r2, g1 - g2, r1 - r2)
             } else {
                 (g1, r1, g2 - g1, r2 - r1)
@@ -366,6 +363,42 @@ pub(super) fn kept_map(
     })
 }
 
+/// How far `x` is from the nearest of `planes`.
+pub(super) fn off(planes: &[SidePlane], x: Point3) -> f64 {
+    planes
+        .iter()
+        .map(|pl| pl.height(x).abs())
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Which of two rails a span's stations are carried with: the one whose points `targets` (per
+/// rail, its points at the span's stations) stay nearest a kept plane, the farthest of each
+/// taken (a rail in a kept plane is 0 throughout). On a tie, the rail whose first point is
+/// least by its coordinates in turn, so the choice does not depend on the order the rails are
+/// given in (both land by construction either way).
+pub(super) fn carried(planes: &[SidePlane], targets: &[Vec<Point3>]) -> usize {
+    let worst = |r: &[Point3]| r.iter().map(|&x| off(planes, x)).fold(0.0_f64, f64::max);
+    let first = |r: &[Point3]| r.first().map_or([0.0; 3], |p| p.to_array());
+    match targets {
+        [a, b] => {
+            let by_first = || {
+                first(b)
+                    .iter()
+                    .zip(first(a))
+                    .map(|(x, y)| x.total_cmp(&y))
+                    .find(|o| o.is_ne())
+                    .is_some_and(std::cmp::Ordering::is_lt)
+            };
+            match worst(b).total_cmp(&worst(a)) {
+                std::cmp::Ordering::Less => 1,
+                std::cmp::Ordering::Equal if by_first() => 1,
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// Whether the sizes `s` keep the plane `pl`, carried from `moved.0` to `moved.1` (`first` is
 /// the first kept plane's normal), decided before any move is built. The move sizes a plane's
 /// heights by the size of the way across its direction (`k2` across the first plane's
@@ -428,8 +461,8 @@ mod tests {
     // PR #29456's unit tests of `side_planes.rs`, each checked against hand-computed images.
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::super::{Affine, station_map, turn_map};
-    use super::{SidePlane, kept_map, side_planes};
+    use super::super::{Affine, turn_map};
+    use super::{SidePlane, carried, kept_map, side_planes};
     use crate::sweep::RailFit;
 
     const SIZE: f64 = 10.0;
@@ -460,7 +493,23 @@ mod tests {
         dir: Vec3,
         fit: RailFit,
     ) -> Affine {
-        station_map(pairs, planes, middle, dir, fit, SIZE, 0).unwrap()
+        let turned = turn(pairs, middle, dir, fit);
+        kept(pairs, planes, middle, dir, fit).unwrap_or(turned)
+    }
+
+    /// The kept move of one station, carried with the rail whose point is nearest a kept
+    /// plane ([`carried`] on this station alone): these tests read a station's kept move or,
+    /// where it has none, its turn, as a span of such stations would be decided.
+    fn kept(
+        pairs: &[(Point3, Point3)],
+        planes: &[SidePlane],
+        middle: Point3,
+        dir: Vec3,
+        fit: RailFit,
+    ) -> Option<Affine> {
+        let targets: Vec<Vec<Point3>> = pairs.iter().map(|&(_, r)| vec![r]).collect();
+        let carry = carried(planes, &targets);
+        kept_map(pairs, planes, middle, dir, fit, SIZE, carry)
     }
 
     fn turn(pairs: &[(Point3, Point3)], middle: Point3, dir: Vec3, fit: RailFit) -> Affine {
@@ -597,24 +646,20 @@ mod tests {
         }
     }
 
-    /// The turn's refusals come first: rails coming together are refused as shrinking.
+    /// Rails coming together along the loft's direction: no kept move (the chord has no part
+    /// across the line the plane runs along), so the span turns and the turn refuses it as
+    /// shrinking.
     #[test]
-    fn the_turns_refusals_come_first() {
+    fn rails_coming_together_have_no_kept_move_and_the_turn_refuses() {
         use crate::loft::{LoftError, LoftRefusal};
         let x0 = [plane(p(0.0, 0.0, 0.0), Vec3::X)];
         let pairs = [
             (p(0.0, 0.0, 1.0), p(0.0, 3.0, 1.0)),
             (p(0.0, 1.0, 1.0), p(0.0, 4.0, 1.0)),
         ];
-        let got = station_map(
-            &pairs,
-            &x0,
-            p(1.0, 0.0, 0.0),
-            Vec3::Y,
-            RailFit::Scale,
-            SIZE,
-            3,
-        );
+        let middle = p(1.0, 0.0, 0.0);
+        assert!(kept(&pairs, &x0, middle, Vec3::Y, RailFit::Scale).is_none());
+        let got = turn_map(&pairs, middle, Vec3::Y, RailFit::Scale, SIZE, 3);
         assert!(
             matches!(
                 got,
@@ -721,22 +766,14 @@ mod tests {
             (p(0.0, 10.0, 5.0), p(0.0, 15.0, 5.0)),
         ];
         let middle = p(0.0, 0.0, 5.0);
-        let first_only = kept_map(
-            &pairs,
-            &planes[..1],
-            middle,
-            Vec3::Z,
-            RailFit::Stretch,
-            SIZE,
-        )
-        .unwrap();
+        let first_only = kept(&pairs, &planes[..1], middle, Vec3::Z, RailFit::Stretch).unwrap();
         assert!(
             off(&first_only, side) > 9e-7,
             "{:?}",
             first_only.apply(side)
         );
         assert!(
-            kept_map(&pairs, &planes, middle, Vec3::Z, RailFit::Stretch, SIZE).is_none(),
+            kept(&pairs, &planes, middle, Vec3::Z, RailFit::Stretch).is_none(),
             "sizes tilting the second side 1e-6 off its plane kept it"
         );
         let m = map(&pairs, &planes, middle, Vec3::Z, RailFit::Stretch);
@@ -794,7 +831,7 @@ mod tests {
                         let miss = m.apply(g).distance(r);
                         assert!(miss <= 1e-9 * SIZE, "delta {delta} {to:?} {fit:?}: {miss}");
                     }
-                    let Some(kept) = kept_map(&pairs, &planes, o, dir, fit, SIZE) else {
+                    let Some(kept) = kept(&pairs, &planes, o, dir, fit) else {
                         continue;
                     };
                     for pl in planes {
