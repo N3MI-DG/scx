@@ -1,4 +1,4 @@
-# pin 6ead6f50ca6e20bff59874c6d047a8b4d7be798d driver d7323f3f575e5a1f
+# pin ca90a33b4567b24a9c5dea8242fe9ebd8146a310 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -91,11 +91,11 @@
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2313 bed828a9496e9ce2 built ok 40c24e43b940154b ok
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2316 9ad49c5cf64ba678 built ok 40c24e3bef02f609 ok
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2319 ca6b6a1691d89b7c built ok 40c24e2c50aac72f ok
-20515-chamfer-bore-edge-under-a-square-pocket-d2%2322 baf83e40dd550a4b refused too%20large:%20it%20builds%20at%20a%20Distance%20of%201.4899999999999987
+20515-chamfer-bore-edge-under-a-square-pocket-d2%2322 baf83e40dd550a4b built ok 40c24e0cecd05b50 ok
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2325 16b6240d9a608a27 built ok 40c24e1ca527dd93 ok
 20515-chamfer-bore-edge-under-a-square-pocket-d2%2328 97e3a0e5089b3a05 built ok 40c24e14ca7554e4 ok
-20515-chamfer-bore-edge-under-a-square-pocket-d2%2331 3366909428086889 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%201.4899999999999978
-20515-chamfer-bore-edge-under-a-square-pocket-d2%237 2ca278a93341372f refused too%20large:%20it%20builds%20at%20a%20Distance%20of%201.4900000000000002
+20515-chamfer-bore-edge-under-a-square-pocket-d2%2331 3366909428086889 built ok 40c24e10dc12d80c ok
+20515-chamfer-bore-edge-under-a-square-pocket-d2%237 2ca278a93341372f built ok 40c245620fee04dc ok
 20515-chamfer-cube-top-edge-d2-then-two-edges-at-its-corner-d4%233 c2016c2499d64eaf built ok 40bf180000000000 ok
 20515-chamfer-cube-top-edge-d2-then-two-edges-at-its-corner-d4%236 c834cbc80c7ecb8c built ok 40bdf4aaaaaaaaac ok
 20515-chamfer-plate-end-four-edges-at-half-thickness-d5%2312 6acb2fd6c28a4d98 built ok 40bbf29f55555555 ok
@@ -128,7 +128,7 @@
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3%233 6421aaa82414915c built ok 40c75ed4f452aa6f ok
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3%236 fd59f18cad4a0518 built ok 40c63943f6a88857 ok
 20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3%239 1495d98ebfa0c628 built ok 40c6da744b3693b6 ok
-20515-fillet-bore-edge-under-a-square-pocket-r2%237 7fae302ddc9f9709 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%201.499
+20515-fillet-bore-edge-under-a-square-pocket-r2%237 7fae302ddc9f9709 built ok 40c250d29f2fd055 ok
 20515-fillet-plate-end-four-edges-at-half-thickness-r5%233 1ef20ed764a0c7ce refused too%20large:%20it%20builds%20at%20a%20Radius%20of%204.999
 20515-fillet-step-riser-concave-and-convex-edges-r1%235 49df76f0bda6d2a7 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.7499999999997726
 20515-fillet-wall-back-round-r4-5-then-front-round-r6%233 cd3df2350a1b3904 built ok 40ae922c29c4fdb5 ok
@@ -138,7 +138,7 @@
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2%2313 e3c0f3a17f9dedac refused too%20large:%20it%20builds%20at%20a%20Distance%20of%201.0841191002093378
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2%235 93acb5239ef8e1fd built ok 40d8acb214baeeeb ok
 20516-fillet-boss-foot-tangent-to-a-block-end-r1%235 e331fa9e5cfe18fc built ok 40c12bebc7a8401b ok
-20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5%233 d26ee9c1162d54c5 refused the%20blend%20failed%20%28status%201001%29:%20not_found:%20the%20fillet%20edge%20matches%20none%20of%20the%2015%20edges%20of%20the%20fillet%20B-rep:%20Unable%20to%20map%20new%20Fillet%20Edge%20back%20to%20Edge%20in%20Target%20Brep
+20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5%233 d26ee9c1162d54c5 built ok 407576c757d99657 ok
 20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5%233 8e70577ef07bae1e refused the%20blend%20of%20edge%2010%20cannot%20end%20where%20it%20runs%20on%20into%20edge%2012
 20516-fillet-edge-beside-a-boss-foot-round-r2%235 f98fde33b0bed2f6 built ok 40f359abf487f48f ok
 20516-fillet-edge-beside-a-boss-foot-round-r2%238 6682ae7b33e0ab9e refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.999
