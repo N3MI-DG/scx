@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -276,6 +276,55 @@ fn a_helical_edge_rounds_up_to_where_its_bore_rail_reaches_the_far_edge() {
             "a false bound: {fits}"
         ),
         other => assert_eq!(other.name(), "trace_station", "{other}"),
+    }
+}
+
+/// Edge A at r 2.5, past the bound (row PF5557): the round's bore rail reaches edge B at
+/// r 2.443232 (row PF5521's z-slice derivation, docs/12 `screw-blade-inner-helix-round-refused`),
+/// and the fit's ball through B there touches the flank where the round's own ball does,
+/// confirmed on its section. At other points of B the search's steps lose the flank's sheet
+/// (the pin's drop falls back to its global solve and takes the foot nearest its guess; scx's
+/// search takes the nearest, on the blade's tip), so the ball found there is not shown to
+/// touch (its search ends at 2.32 to 2.42, under 2.443232), and no bound below it is known
+/// past the radius read before its drops followed the flank's sheet (t2's review 1218zz69):
+/// it could be the bound, so no size is named, as an estimate or as built, and the station's
+/// refusal stands. Never the tip's ball, 1.99, nor the jump's, 2.288.
+#[test]
+fn past_edge_a_no_size_is_named_while_the_bound_is_unresolved() {
+    let a = Point3::new(-5.973_999_125, 0.557_973_522, 5.0);
+    let b = blades(0.0);
+    let edges = chain(&b, edges_at(&b, a));
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(2.5)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        named_fit: scx_blend::NamedFit::Estimated,
+        ..BlendOptions::default()
+    };
+    // the station's own refusal, typed, in both modes: as an estimate and as built (the
+    // default), never a size not shown to build nor another refusal
+    for opts in [opts, BlendOptions::default()] {
+        let refused = blend_with(&b, &asks, &opts, &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::Station { .. },
+                    ..
+                })
+            ),
+            "{:?}: {refused:?}",
+            opts.named_fit
+        );
+        let shown = format!("{refused}");
+        assert!(!shown.contains("builds up to"), "{shown}");
     }
 }
 

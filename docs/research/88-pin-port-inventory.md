@@ -138175,3 +138175,150 @@ Review 1218zz68 held slice 2: a seam was "the same `Surface` value" and was aske
 - sampled: none new (TraceAlongKnot unchanged). retries: none. slow-downs: none measured; per piece the order-2 series
   over a box replaces the order-5 knot series and its contraction probe (less work). pin-shape: none (the pin has no
   runs_along; it samples). splits: none.
+## PF5557 as built (2026-12-18)
+
+- Pin route: `fit_size.rs` `ball_touching` drops the ball's centre on the other face's surface with the last foot as its
+  guess (`Surface::drop_point` with `guess_uv`, `drop_point_from`: a local solve first, kept where
+  `drop_result_verdict` calls it a foot, else the global solve). scx's `fit::ball_through` took the global nearest
+  each time, which on the screw blade jumped from the flank by edge A to the blade's tip at r 2.288 (h steps from
+  +0.21 to -0.57 there: no touching ball), named that. Ported: `fit::foot_from` (Newton from the guess,
+  `Surface::point_near`) and `fit::is_foot` (the verdict), on NURBS and procedural surfaces; every other kind's foot
+  is its closed form. The fit now finds the ball through edge B at 2.443232, the derived bound.
+- Not the pin's: every ball's radius fit is confirmed on the blend's own section (`fit::rolls_through`), not only a
+  rolled rail's (docs/12 `fit-unrolled-ball-not-confirmed`): the ball through the flank's tip touching the bore
+  beneath it, r 1.99, is not the round's.
+- A round refused along the edge at a station (`trace_station`) is refused as too large where its fit on its faces
+  names a size, as a rail rolling on partway is (`insert::blend_turned`).
+- Left: the round at the fit, 2.4332 (2.443232 less the margin), is refused `trace_station` at t 14.995 (the top
+  end; residual 5.7), 2.43 builds; so the refusal as built (`NamedFit::Built`) names no size. Follow-up row.
+- Tests: scx-blend `screw_blade_runout::the_fit_past_edge_a_is_where_its_bore_rail_reaches_the_far_edge`.
+- sampled: no new site (fits are sampled already, `FIT_BASIS`, `Owed::FitSize`). retries: `fit::foot_from`'s local
+  foot then the search is the pin's drop with a guess, declared. slow-downs: a section solve per boundary point of
+  every unrolled ball's fit (not measured on the corpora).
+
+## PF5557 review fixes as built (2026-12-18, runout-size-2)
+
+t2's 1218zz30 hold on PF5557's first slice, three points:
+- Foot proof status. The route of a fit ball's centre drop is chosen before the search from the other surface's kind
+  (`fit::DropRoute`): from the last foot on a NURBS or procedural surface (`fit::foot_from`), the nearest otherwise.
+  It runs in every mode (requiring the global nearest under Prove would bring back the sheet jump), and each drop so
+  taken owes `Owed::FitSheet` (223, pending: the contact on the continuing sheet is not bounded yet). The owes gather
+  on the fit's `Ball` (`FitOwes`) and are noted on the operation by every caller holding `cx`: `fit_feet` (faces,
+  reaching face and corners fits) and `taken_whole`. `room_on_asked_faces` has no `cx`; its asks
+  (`two_distance_conic`) are on planes and cylinders, whose drops are closed forms, so it owes nothing more.
+  `fit::verdict` is the pin's `drop_result_verdict` with its three answers (Foot, MovedFoot, Refused). A square point
+  is a foot only where the distance's second derivatives along the free parameters are not negative (beyond the pin,
+  docs/12 `drop-verdict-takes-a-saddle`).
+- Retry. A local drop that is refused or moved falls back to the search. This is the pin's `drop_point_from`
+  (6ead6f50ca p5.rs:1217-1305), tagged `Owed::PinRetry` (RD106). The pin's MovedFoot handling is ported: a moved
+  foot is a candidate, and the search's answer is kept unless the search finds none or the candidate is nearer
+  (`keep_moved`). Deviation, for review: the pin's global solve returns every foot and takes the one nearest the
+  guess in parameters, while scx's search returns the nearest only.
+- Positive confirmation. `ball_through` returns `Touch::Ball` only where the centre lies its offset from its last
+  foot within the zone. The check uses the distance, not the normal component, so it covers a foot at a domain end.
+  A failed check is `Touch::Unresolved`. In `largest_size_on_its_faces` a point bounds only where shown: the ball
+  touches and, with a confirming section, the section is found and touches. A section that is found and does not
+  touch bounds nothing. Every other point is unresolved, and where the least unresolved size lies below the least
+  bound shown, the fit is `Sized::Withheld` and no size is named (`LeastFit::withhold`). The pin takes an unfound
+  section as a bound. So a station refusal keeps its `Station` error unless a fit shown to bound explains it. Other
+  `ball_through` callers (reaching face, corners, taken whole) read `Touch::through` as before (follow-up).
+- Where an unrolled ball is confirmed. With unresolved points kept apart, confirming every unrolled ball withheld
+  fits the pin names. On a knife edge's planes the section solve is undecided at every point (`knife_chamfer`
+  `a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound`, sc b5 knife). So an unrolled ball is now confirmed
+  only where one of its surfaces is NURBS or procedural (`Ball::has_sheets`, chosen before the search), which is where
+  a ball can touch on another sheet. Rolled rails are confirmed as the pin's are.
+- Screw blade (edge A, r 2.5). The point of B at s 0.375 is shown to bound at 2.443232 (touch and section). At most
+  other points of B, the search's steps lose the flank's sheet: the local drop from the last step's foot is not
+  taken, and scx's search takes the nearest, on the tip. Those balls are not shown to touch, and their sizes (lower
+  bounds, 2.32 to 2.42) lie under 2.443232, so the fit is withheld and the refusal stays `trace_station` (Estimated
+  and Built). Follow-up: port the pin's global drop selection (every foot, the one nearest the guess,
+  p5.rs:1338-1420). The steps should then stay on the sheet and name 2.433 as an estimate again.
+
+## PF5557 review fixes 2 as built (2026-12-18, runout-size-3)
+t2 review 1218zz55 held three points; each is fixed here.
+- Conic preflight: `two_distance_conic` reads the room on its faces (`insert::room_on_asked_faces`) before their
+  class, as the pin's `check_conic_room` does, so the faces may be NURBS. That call has no `cx` to note what a drop
+  from the last foot owes. `fit::Ball::sheets` is false there, so every drop is the nearest (the certified search)
+  and owes nothing. A ball whose last foot does not confirm its contact is unresolved, and its fit is withheld.
+  pin-shape: the pin drops from the last foot here too (`drop_point_from`). Test
+  `fit::tests::a_conic_preflight_on_nurbs_planes_owes_nothing_untracked` (t2's NURBS wall: 3,3 fit 2; 3,4 fit 8/3;
+  1,1 ConicNotStraight; the preflight's ball owes nothing).
+- Boundary saddle: `fit::verdict` applies the second-order test along every parameter whose first derivative
+  vanishes, at a domain end too, before it accepts a foot or a moved candidate (docs/12
+  `drop-verdict-takes-a-saddle`). Test `fit::tests::a_square_point_at_a_domain_end_is_a_foot_only_where_nearest`
+  and two new cases in `a_square_point_is_a_foot_only_where_nearest`.
+- Unknown contact: `fit::Touch::Lost` covers a drop that fails (q's own feet, a step or a bisection of the
+  search, or the centre not read square to the edge). It is no longer treated as no ball. `fit::search` returns
+  `Searched::{Root, Above, Lost}`. `Touch::through` is gone. `largest_size_on_its_faces` counts a lost ball as
+  unresolved: its radius is a lower bound, and its chord has none. `largest_reaching_face` and
+  `corner_leaves_face` name no size where any ball they read is not shown to touch. `taken_whole` judges a face
+  only on shown balls. Test `fit::tests::a_ball_reaching_a_face_not_shown_to_touch_names_no_size` (t2's
+  trapezoid: plane back fit 2 at a front corner; NURBS back none).
+- Screw blade: `past_edge_a_no_size_is_named_while_the_bound_is_unresolved` asserts the typed
+  `PlanError::Trace { cause: TraceError::Station }` refusal under Estimated and under Built.
+
+## PF5557 slice 4 (runout-size-4, 12-18): t2 1218zz69 holds
+
+- C1 knot: `fit::verdict` reads each feasible direction on its own piece, in both parameters (the jet from above
+  for an increasing parameter, from below for a decreasing one, each quadrant at a knot corner). A direction along
+  which the distance falls, to first or second order, refuses the foot and the moved candidate alike. Off knot
+  lines the jet read from below equals the one from above and the test is as before (one more jet read per
+  verdict: `// perf:`). The pin's `drop_result_verdict` reads one jet (docs/12 `drop-verdict-takes-a-saddle`).
+- Earliest reliable bound: `Touch::Unresolved` and `Touch::Lost` carry the radius up to which the touching
+  function was read above 0 with every drop the nearest point, before the first drop that followed a sheet from
+  its last foot (`fit::search`'s `sure`). A foot followed on its sheet is a local nearest only, so a radius read
+  past it does not bound a touching ball below. `largest_size_on_its_faces` withholds from that bound, not from
+  the radius the unresolved search ended on (t2's knot: unresolved at 0.99999999, true contact 0.7316624790).
+- Missing normal at q's foot: on the other surface, the side of `q` is not read, only that `q` lies off the surface
+  (beyond the zone). The search and its final touch check decide (t2's back `(30 u, 2, 10 - 10 v^2)`: Ball 2, as
+  on the linear back). On q's own surface, with no direction for the centre, the ball is `Touch::Lost(0.0)`.
+- Tests: `fit::tests::a_square_point_on_a_c1_knot_is_a_foot_only_where_nearest_on_both_sides`,
+  `a_ball_whose_centre_leaves_a_c1_knot_touches_where_nearest` (both bends, both drop routes, limits 0.9 and 1.5:
+  Ball 0.7316624790), `a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_searched` (quadratic and
+  linear backs: Ball 2).
+
+## PF5557 slice 5 (runout-size-5, 12-18): t2 1218zz86 holds
+
+- Missing normal at q's foot on the other surface (ruling A): q's side is unknown, so a `q` off the surface (beyond
+  the zone) loses the ball from radius 0, `Touch::Lost(0.0)`; a `q` on it is still touched only by the empty ball
+  (none). Slice 4 searched instead; t2's `z = -v|v|` wall (offsets in ratio 2 : 1, `q` past the surface by 1/1024)
+  showed the search finding a later contact from the wrong side, a ball at 0.4882099864744842 where the same surface
+  written regularly has none. The quadratic back `(30 u, 2, 10 - 10 v^2)` is now lost; the same back written
+  regularly (quadratic z controls 10, 6, 0, and linear) is the Ball 2 control. A proved limiting normal could later
+  read the side there (no row asked: no case needs it).
+- Knot corners: `fit::verdict` reads every feasible quadrant's jet on its own piece (slice 4 read one jet where the
+  two diagonal jets agreed, which misses a bilinear patch raised at one corner: docs/12 `drop-verdict-takes-a-saddle`).
+  `// perf:` up to four jet reads per verdict inside the domain (slice 4: two off knot lines), where the pin reads one.
+  Each quadrant's second order is read over that quadrant's own directions (`least_along_free`: the cross term's sign
+  taken from the quadrant; least where it is not negative or the determinant is not). Over the four quadrants of a
+  smooth piece this is the Hessian test as before; on one quadrant alone it no longer refuses a true foot because the
+  piece's Hessian falls into the opposite quadrants (the bilinear corner's `p = (0, -1, 0)`, nearest on every piece).
+  At a bounded end in one parameter (two quadrants, a half-plane) it is the exact test where slice 4's full-Hessian
+  test could refuse a foot.
+- Kept as submitted: the `sure` tracking (earliest reliable bound before the first drop that followed a sheet).
+- Tests: `fit::tests::a_ball_whose_point_drops_where_the_other_surface_has_no_normal_is_lost` (was `..._is_searched`:
+  bent back Lost(0.0); regular quadratic and linear backs Ball 2), `a_ball_from_past_a_surface_with_no_normal_at_its_foot_is_lost`
+  (t2's wall: regular none, `z = -v|v|` Lost(0.0), both drop routes), `a_square_point_where_c0_knot_lines_cross_is_read_on_every_quadrant`,
+  `a_ball_whose_centre_leaves_where_c0_knot_lines_cross_touches_where_nearest` (Ball 1/4 + sqrt(1/10), both routes,
+  both mirrors).
+- sampled: unchanged (FitSheet 223 pending, FitFoot prove+sample). retries: none. slow-downs: the jet reads above,
+  not measured (helper-level). splits: none.
+
+## PF5557 slice 6 (runout-size-6, 12-18): t2 1218zz94 holds
+
+- Domain ends by membership: `fit::verdict` takes a parameter at a bounded end only where it equals that end (slice 5:
+  within an absolute 1e-12, so the centre of a domain 2^-39 long was an end in both parameters, read on one quadrant;
+  t2's smooth bilinear `S = (x, -4xz, z)` from `(0, 1, 0)` was a foot at distance 1, the nearest `sqrt(7)/4`). A point
+  inside keeps both directions. `fit::foot_from` clamps Newton's foot into the domain (`in_domain`) and reads and
+  returns that point.
+- Quadrant second order: the mixed term settles a quadrant (`cross huv >= 0`) only where both diagonals are positive
+  past `EFF_ZERO` of their scale; otherwise the determinant decides, as before slice 5. A zero along an axis leaves the
+  higher orders undecided (t2's cubic `(u, u^2/2 + u^3 - 2uv, v)` at its corner: Hessian `[[0, 2], [2, 1]]`, falling at
+  third order along `v = 0`; now refused, the search finds u 0.74494106359 at 0.80653716406). Over a smooth piece's four
+  quadrants this is still the full Hessian test; a semidefinite Hessian stays a necessary condition only.
+- Kept: ruling A (`Lost(0.0)`), every quadrant's jet read, the corner ball 1/4 + sqrt(1/10).
+- Tests: `fit::tests::a_saddle_inside_a_tiny_domain_is_read_both_ways` (d 1, 2^-39, 2^-40: Refused; the drop finds
+  `sqrt(7)/4`), `a_ball_whose_centre_leaves_a_saddle_in_a_tiny_domain_touches_where_nearest` (plane y = 1/16, spine on
+  `xz = -1/64`, limit 1: Ball 1/4 + sqrt(1/32) = 0.426776695296637 at every d, both drop routes),
+  `a_corner_flat_along_an_axis_is_no_foot`.
+- sampled: unchanged. retries: none new. slow-downs: none. splits: none.
