@@ -154,7 +154,7 @@
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#3 built - pin=built -
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 built sampled pin=built owed=SideFaceTurn
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#3 built - pin=built -
-20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 unsupported - pin=refused blend_mitre
+20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 built sampled pin=refused owed=SideFaceTurn
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5#5 built truth pin=built -
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1#5 built truth pin=built -
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5#5 built truth pin=built -

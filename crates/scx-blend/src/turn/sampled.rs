@@ -363,7 +363,6 @@ pub(super) fn side_cut(
                 gap: t.gap,
                 tangent_end: false,
                 owed: None,
-                close_turn: None,
                 standoff: None,
                 corner: None,
             },

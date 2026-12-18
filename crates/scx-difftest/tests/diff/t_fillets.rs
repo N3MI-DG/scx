@@ -325,9 +325,14 @@ const DIFFERS: [(&str, &str); 11] = [
 /// the floor's width 1.5 (1.505, 1.501, 1.503, 1.504) lose 1.1e-5 .. 1.9e-7, scx's and the
 /// pin's builds (#25, #28) to 1e-9.
 ///
+/// `20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4` #8 (row
+/// `PF5486`): derived without a kernel, [`DIMPLE_R4_VOLUME`] within [`DIMPLE_R4_BOUND`] (the
+/// case gives no volume; the pin refuses the call, docs/12
+/// `side-cut-end-off-its-side-surface-refused`).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 35] = [
+const TRUTHS: [(&str, usize, f64, f64); 36] = [
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -462,6 +467,12 @@ const TRUTHS: [(&str, usize, f64, f64); 35] = [
         31,
         9372.131716114,
         ACCURACY,
+    ),
+    (
+        "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4",
+        8,
+        DIMPLE_R4_VOLUME,
+        DIMPLE_R4_BOUND / DIMPLE_R4_VOLUME,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
@@ -3868,23 +3879,14 @@ fn a_slanted_side_beside_a_provable_one_is_tubed() {
 
 /// Blend-track stand-ins (credit @dudedagger42) where scx built a wrong body and the pin
 /// refuses: each now refuses too. 20516 #3 (row `PF2366`): the 3x2 corner's crossing lies past
-/// the side face's 7.5r extension (the pin's `IntersectionEndsOffFace`); 20980 r4 #8 (row
-/// `PF2367`): the side turn's mitre closed on its tangent end by a kinked chord (the pin's
-/// `SrfSrfNoCurveThroughEnds`).
+/// the side face's 7.5r extension (the pin's `IntersectionEndsOffFace`).
 #[test]
 fn bt_wrong_bodies_the_pin_refuses_are_refused() {
-    for (case, call, why) in [
-        (
-            "20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5",
-            3,
-            "blend_corner_solve",
-        ),
-        (
-            "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4",
-            8,
-            "",
-        ),
-    ] {
+    for (case, call, why) in [(
+        "20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5",
+        3,
+        "blend_corner_solve",
+    )] {
         let cs: Vec<Call> = calls_in(&bt_corpus(), |n| n == case)
             .into_iter()
             .filter(|c| c.index == call)
@@ -3902,6 +3904,145 @@ fn bt_wrong_bodies_the_pin_refuses_are_refused() {
         }
     }
 }
+
+/// Blend-track stand-in 20980 r4 call #8 (credit @dudedagger42; rows PF2367, PF5486): the
+/// sphere dimple's four rim edges across the flat bottom and the cone, rounded r 4. At each
+/// crease point the plane/sphere round A and the cone/sphere round B meet at a side turn: their
+/// mitre runs from X, where both are tangent to the flat, to x on A's rail on the flat, and B
+/// is cut by the flat from x to the crease (the side cut). Derived independently (review
+/// 1218n, +y; -y by reflection), with `rho = hypot(x, y)`, the cone `54 (rho - 33) = 59 z`,
+/// the sphere of radius 20 about (38, 0, -6) and `L = hypot(54, 59)`: B's ball centre at
+/// height h is `(u, v, h)`, `r = 33 + (59 h - 4 L) / 54`, `u = (r^2 + 38^2 + (h + 6)^2 -
+/// 24^2) / 76`, `v = sqrt(r^2 - u^2)`; its section on `z = 0` from the cone's foot
+/// (`h = 4 * 59 / L`) to A's rail (`hypot(x - 38, y) = sqrt(476)`) runs from the crease
+/// point `low` to `x`, 0.55535426 long, and A and B meet from x up to X.
+///
+/// The pin refuses this call (docs/12 `side-cut-end-off-its-side-surface-refused`): it asks
+/// the side cut for a curve on the cone from the -y corner's start to the +y corner's x,
+/// which lies 0.0341 off the cone. scx builds both corners in both modes. Each corner is
+/// checked for the faces owning its edges (the side cut on the flat and B, not on A; the
+/// mitre on A and B), its edges' ends at the derived points, and the two corners for
+/// mirror symmetry; a check of the +y corner alone would pass a body joining the wrong pair.
+#[test]
+fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
+    let case = "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4";
+    let cs: Vec<Call> = calls_in(&bt_corpus(), |n| n == case)
+        .into_iter()
+        .filter(|c| c.index == 8)
+        .collect();
+    assert_eq!(cs.len(), 1, "{case}#8");
+    // the derived points on the +y side: the crease point, x and X
+    let low = Point3::new(26.743_434_86, 19.333_615_60, 0.0);
+    let x = Point3::new(27.021_952_67, 18.854_242_94, 0.0);
+    let big_x = Point3::new(27.789_917_15, 15.043_595_44, 2.333_333_33);
+    // the derived points are rounded to 1e-8; the vertices sit on them to the march's gap
+    let near = 1e-5;
+    let mirror = |p: Point3| Point3::new(p.x, -p.y, p.z);
+    for proofs in [scx_brep::op::Proofs::Prove, scx_brep::op::Proofs::Sample] {
+        let got = scx_built_under(&cs[0], proofs, |b, _, _, _, cx, _| {
+            let full = scx_check::check(&b, cx, scx_check::Scope::Full)
+                .map(|f| (f.class.name().to_owned(), f.list.len(), f.undecided.len()));
+            // each edge's ends with the surfaces of the faces using it
+            let mut edges: Vec<([Point3; 2], Vec<bool>)> = Vec::new();
+            for e in b.edges() {
+                let ends = [e.start().point(), e.end().point()];
+                let planes = b
+                    .faces()
+                    .filter(|f| f.loops().any(|l| l.uses().any(|u| u.edge().id() == e.id())))
+                    .map(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+                    .collect();
+                edges.push((ends, planes));
+            }
+            // the dimple's vertices but a seam's: a periodic face's seam edge (one face on both
+            // sides) splits the rim where it crosses, on one side only (the cone's at 35 degrees)
+            let seams: Vec<Point3> = b
+                .edges()
+                .filter(|e| {
+                    let mut owners: Vec<_> = b
+                        .faces()
+                        .filter(|f| f.loops().any(|l| l.uses().any(|u| u.edge().id() == e.id())))
+                        .map(|f| f.id())
+                        .collect();
+                    owners.dedup();
+                    owners.len() == 1
+                })
+                .flat_map(|e| [e.start().point(), e.end().point()])
+                .collect();
+            let points: Vec<Point3> = b
+                .vertices()
+                .map(|v| v.point())
+                .filter(|p| p.distance(Point3::new(38.0, 0.0, 0.0)) <= 30.0)
+                .filter(|p| seams.iter().all(|q| q.distance(*p) > near))
+                .collect();
+            (b.faces().count(), scx_volume(&b), full, edges, points)
+        });
+        let (faces, volume, full, edges, points) = match got {
+            Ok(v) => v,
+            Err(l) => panic!("{proofs:?}: {} {}", l.category(), l.why()),
+        };
+        assert_eq!(faces, 9, "{proofs:?}: faces");
+        let full = full.unwrap_or_else(|e| panic!("{proofs:?}: Full check: {e:?}"));
+        assert_eq!(full, ("solid".to_owned(), 0, 0), "{proofs:?}: Full check");
+        let volume = volume.unwrap();
+        assert!(
+            (volume - DIMPLE_R4_VOLUME).abs() <= DIMPLE_R4_BOUND,
+            "{proofs:?}: volume {volume}, independent {DIMPLE_R4_VOLUME} +- {DIMPLE_R4_BOUND}"
+        );
+        let joins = |p: Point3, q: Point3| {
+            edges.iter().filter(move |(ends, _)| {
+                (ends[0].distance(p) <= near && ends[1].distance(q) <= near)
+                    || (ends[0].distance(q) <= near && ends[1].distance(p) <= near)
+            })
+        };
+        for side in [false, true] {
+            let at = |p: Point3| if side { mirror(p) } else { p };
+            let (low, x, big_x) = (at(low), at(x), at(big_x));
+            // the side cut, x to the crease point: B's (a round) and the flat's, one edge
+            let cut: Vec<_> = joins(x, low).collect();
+            assert_eq!(cut.len(), 1, "{proofs:?} {side}: side cut x-low");
+            let mut owners = cut[0].1.clone();
+            owners.sort_unstable();
+            assert_eq!(
+                owners,
+                [false, true],
+                "{proofs:?} {side}: side cut on the flat and B"
+            );
+            // the mitre, X to x: both rounds', neither the flat's
+            let mitre: Vec<_> = joins(big_x, x).collect();
+            assert_eq!(mitre.len(), 1, "{proofs:?} {side}: mitre X-x");
+            assert_eq!(
+                mitre[0].1,
+                [false, false],
+                "{proofs:?} {side}: mitre on A and B"
+            );
+            // no edge joins this corner's x to the other corner's points
+            let (ox, olow) = (mirror(x), mirror(low));
+            assert_eq!(
+                joins(x, olow).count() + joins(low, ox).count(),
+                0,
+                "{proofs:?}: across"
+            );
+        }
+        assert!(points.len() >= 8, "{proofs:?}: the dimple's vertices");
+        for p in &points {
+            assert!(
+                points.iter().any(|q| q.distance(mirror(*p)) <= near),
+                "{proofs:?}: vertex {p:?} has no mirror image"
+            );
+        }
+    }
+}
+
+/// [`a_dimple_rim_round_across_a_crease_builds_both_side_turns`]'s volume, derived without
+/// the kernel (row PF5486): the body before rounding exactly, 866695.809350464 (the disc and
+/// cone 871433.819808658 less the dimple 4738.010458194, the overlap of two circles
+/// integrated over z), less what the two rounds take, each extended past the crease and the
+/// pair's union taken (A 53.6517476 + B 83.7133931 - both 4.8544814 = 132.5106593, by
+/// quadrature in each round's sweep coordinates, converged at three resolutions; a 6.4e7-point
+/// Monte Carlo agrees within one sigma). The bound is the quadrature's 5e-5 plus the rounds'
+/// fit: their faces' area (under 300 mm^2) times the resolution's approximation tolerance.
+const DIMPLE_R4_VOLUME: f64 = 866_563.298_69;
+const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 
 /// The 0.4 chamfer on the slot wall's edge running on into the round and the groove (case
 /// 18823, row PF2489): the three faces of the tangent chain, on the wall and the slope's
