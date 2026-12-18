@@ -320,6 +320,9 @@ pub enum SetbackWhy {
     /// (the pin refuses it as `CornerRefused`, its argument check after #3145; a chamfer's
     /// setback there is refused as unsupported).
     AtEnd,
+    /// The setback corner was asked at the vertex ([`CornerChoice::Setback`], row `PF5508`)
+    /// where a closed form would take it otherwise.
+    SetbackStyle,
 }
 
 impl fmt::Display for SetbackWhy {
@@ -336,6 +339,7 @@ impl fmt::Display for SetbackWhy {
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
             Self::AtEnd => "a setback was asked where its round ends, not at a corner",
             Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
+            Self::SetbackStyle => "the setback corner was asked",
         })
     }
 }
@@ -411,6 +415,10 @@ pub enum CornerRoute {
         /// The row that builds it.
         row: &'static str,
     },
+    /// The rolling ball's corner was asked ([`CornerChoice::RollingBall`]) where no rolling
+    /// ball builds it (rows `PF5508`, Brett D65, D66): refused as
+    /// [`FillError::RollingBall`](crate::FillError::RollingBall), naming the vertex and why.
+    RollingBallRefused(crate::rolling_corner::RollingBallWhy),
 }
 
 /// A setback asked along one round.
@@ -458,24 +466,59 @@ pub struct BlendOptions {
     /// (the default) or names the kernel's estimate unbuilt, for a caller that searches the
     /// sizes itself (row `PF4351`, [`crate::fit_search`]).
     pub named_fit: NamedFit,
-    /// How three or more selected rounds close where they meet at a vertex (row `PF5190`,
-    /// Brett D62 12-17): the setback corner (the default) or the rolling ball's.
+    /// How selected rounds close where two or more meet at a vertex (rows `PF5190`, `PF5508`,
+    /// Brett 12-17, 12-18): as each corner's kind builds it today (the default), set back
+    /// with one patch, or the rolling ball's. [`BlendOptions::corner_at`] overrides it per
+    /// vertex.
+    pub corner: CornerChoice,
+    /// Per-vertex corner styles (row `PF5508`): a corner at a listed vertex takes its style
+    /// there, else [`BlendOptions::corner`]. Each vertex is listed at most once: blend input
+    /// with a vertex listed twice is refused before anything is built
+    /// ([`crate::InsertError::CornerPick`], [`crate::CornerPickWhy::Twice`]), as is a vertex
+    /// not in the body or where no blended edge ends.
+    pub corner_at: Vec<CornerAt>,
+}
+
+/// A corner style asked at one vertex ([`BlendOptions::corner_at`], row `PF5508`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CornerAt {
+    /// The corner's vertex on the body blended.
+    pub vertex: VertexId,
+    /// Its style.
     pub corner: CornerChoice,
 }
 
-/// How selected rounds close at a vertex where three or more meet (row `PF5190`, Brett 12-17:
-/// a user parameter of the blend, beyond the pin, which refuses the rolling ball's corner).
+/// How selected rounds close at a vertex where two or more meet (rows `PF5190`, `PF5508`,
+/// Brett 12-17, 12-18: a user parameter of the blend, read by [`classify`] before anything is
+/// built; beyond the pin, which has no setback corner by choice and refuses the rolling
+/// ball's). Each style has one construction per corner kind, or a typed refusal naming it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CornerChoice {
-    /// Each round stops at its setback and a smooth patch fills the hole between them (row
-    /// `PF5177`; [`crate::fill`]).
+    /// The corner each kind builds by default, as before the choice existed: a ball's sphere,
+    /// a suitcase's torus, a turn's mitre or swept torus, the two passes of mixed rounds;
+    /// rounds that no closed form takes set back and filled ([`crate::fill`]). Saved designs
+    /// keep their results.
     #[default]
+    Auto,
+    /// Every corner of two or more rounds set back: each round stops at its setback and one
+    /// smooth patch, tangent to every round and face, fills the hole between them (row
+    /// `PF5177`; [`crate::fill`]); a sharp edge entering the corner is set back too and ends
+    /// in a cusp at the patch. Setbacks not asked take the corner's default distances
+    /// ([`setbacks`]). Corners of chords and chamfers alone, of rounds of both convexities,
+    /// and an explicitly asked turn ([`TurnChoice::Mitre`], [`TurnChoice::Swept`]) are built
+    /// as under `Auto`.
     Setback,
-    /// The corner a ball of the rounds' radius leaves where it rolls everywhere it fits
-    /// ([`crate::rolling_corner`]): built where three concave rounds of one radius meet at
-    /// a square saddle vertex with the three convex edges between them left sharp; any other
-    /// corner asked it is refused ([`crate::FillError::RollingBall`]).
+    /// The corner a ball of the rounds' radius leaves where it rolls through it, built where
+    /// the corner's own construction is the ball's (rows `PF5508`, Brett D65, D66 12-18):
+    /// the sphere of equal rounds (the ridge apex's two spheres and ridge among them), the
+    /// suitcase's torus (an equal pair beside a round at least twice their radius, or of the
+    /// other convexity), the swept turn's horn torus, and mixed rounds' passes, each as
+    /// under `Auto`. Elsewhere it is refused by name before anything is built
+    /// ([`crate::FillError::RollingBall`]): a sharp edge of the rounds' convexity entering the
+    /// corner (a turn about it, the concave saddle with its convex edges sharp:
+    /// `rolling_ball_sharp_edge`), other unequal radii (`rolling_ball_unequal_radii`), and any
+    /// other corner (`rolling_ball_shape`). The setback corner takes each of them.
     RollingBall,
 }
 
@@ -551,6 +594,17 @@ pub enum Order2Fill {
 }
 
 impl BlendOptions {
+    /// The corner style at `v` (row `PF5508`): the [`BlendOptions::corner_at`] there, else
+    /// [`BlendOptions::corner`].
+    #[must_use]
+    pub fn corner_style(&self, v: VertexId) -> CornerChoice {
+        self.corner_at
+            .iter()
+            .rev()
+            .find(|c| c.vertex == v)
+            .map_or(self.corner, |c| c.corner)
+    }
+
     /// The turn choice at a turn at `v` whose blended edges are `blended`: the rule of the
     /// edge in the highest group that holds at `v`, ties by [`TurnChoice::rank`], else
     /// [`BlendOptions::turn`] (the pin's `resolve_turn_choice`).
@@ -664,8 +718,192 @@ pub(crate) fn all_lines(body: &Brep, blended: &[EdgeId]) -> bool {
 
 /// Routes `corner` of `plan` (planned from `asks` on `body`) to the builder that takes it.
 /// Total: every corner gets a route, read from the plan and the body.
+///
+/// The corner style at its vertex ([`BlendOptions::corner_style`], row `PF5508`) is read
+/// here, before anything is built:
+/// - [`CornerChoice::Auto`]: the fixed table of the corner kinds (`auto_route`).
+/// - [`CornerChoice::RollingBall`]: the table's route where it is the ball's own corner,
+///   else a refusal by name ([`CornerRoute::RollingBallRefused`], `rolling_ball_route`),
+///   never the setback fill.
+/// - [`CornerChoice::Setback`]: a corner of two or more blended edges of one convexity, not
+///   all chords or chamfers, where they meet ([`CornerKind::Meet`]) or turn under
+///   [`TurnChoice::Auto`] ([`CornerKind::Turn`]), goes to the setback fill
+///   ([`SetbackWhy::SetbackStyle`]) whatever closed form the table names; where the table
+///   sends it there itself, with its own why. A route the table refuses (the rails crossing,
+///   a row's) stays refused. The fill builds it or refuses it by name; nothing else is tried.
 #[must_use]
 pub fn classify(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> CornerRoute {
+    let route = auto_route(body, plan, asks, corner, opts);
+    match opts.corner_style(corner.vertex()) {
+        CornerChoice::Auto => return route,
+        CornerChoice::RollingBall => return rolling_ball_route(body, plan, asks, corner, route),
+        CornerChoice::Setback if !setback_style_takes(plan, asks, corner, opts) => return route,
+        CornerChoice::Setback => {}
+    }
+    let event = match route {
+        CornerRoute::Built(event) => event,
+        CornerRoute::ThreeTwo { .. } | CornerRoute::ConcaveNxN => CornerEvent::Mixed,
+        CornerRoute::ConvexNxN => CornerEvent::Ball,
+        CornerRoute::ViaSetback { .. }
+        | CornerRoute::RailsCross { .. }
+        | CornerRoute::TurnRefused(_)
+        | CornerRoute::Unsupported { .. }
+        | CornerRoute::RollingBallRefused(_) => return route,
+    };
+    CornerRoute::ViaSetback {
+        event,
+        why: SetbackWhy::SetbackStyle,
+        fallback: None,
+    }
+}
+
+/// The rolling ball's route at `corner` (row `PF5508`, [`CornerChoice::RollingBall`]; Brett
+/// D65, D66 12-18; t2 1218zq), decided from the corner as planned on the body given, before any
+/// pass of the blend takes it apart ([`crate::blend_with`] reads it there first), and from the
+/// fixed table's `route` only for which construction builds it. For two or more rounds (not
+/// chords alone), in this order:
+/// - a sharp edge of the rounds' convexity entering the corner: a turn the table does not
+///   sweep, or rounds of one convexity meeting with a sharp edge among them (the concave
+///   saddle with its three convex edges; three of four rounds at an apex): refused,
+///   [`RollingBallWhy::SharpEdge`] (D65; the mitre stays under Auto);
+/// - rounds of unequal radii, unless they are the suitcase ([`suitcase_rolls`]): refused,
+///   [`RollingBallWhy::UnequalRadii`] (D66; a variable ball is row `PF5525`), whatever cause
+///   the table would set the corner back for, or none;
+/// - the ball's own corners, recognised by the table's route: the sphere of equal rounds (a
+///   quadric ball, the ridge apex's two spheres and ridge, a law ball) or the suitcase's
+///   torus ([`CornerEvent::Ball`]), the swept turn's horn torus, mixed rounds' passes (the
+///   ball rolling round the odd round), the concave and convex `N x N` corners, ends, joins
+///   and bridges (no corner of rounds meeting); a refusal the table gives stands;
+/// - a mitre the table gives where no turn is (a cliff crossed by its sharp edges): refused
+///   [`RollingBallWhy::SharpEdge`];
+/// - any other route (the setback fill): no rolling ball builds it, refused
+///   [`RollingBallWhy::Shape`].
+///
+/// [`RollingBallWhy::SharpEdge`]: crate::rolling_corner::RollingBallWhy::SharpEdge
+/// [`RollingBallWhy::UnequalRadii`]: crate::rolling_corner::RollingBallWhy::UnequalRadii
+/// [`RollingBallWhy::Shape`]: crate::rolling_corner::RollingBallWhy::Shape
+fn rolling_ball_route(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    route: CornerRoute,
+) -> CornerRoute {
+    use crate::rolling_corner::RollingBallWhy;
+    let blended = corner.blended();
+    if blended.len() < 2 || all_chords(plan, asks, blended) {
+        return route;
+    }
+    let refused = CornerRoute::RollingBallRefused;
+    let swept = route == CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept));
+    match (corner.kind(), &route) {
+        (CornerKind::Turn, CornerRoute::TurnRefused(_) | CornerRoute::Unsupported { .. }) => {
+            return route;
+        }
+        (CornerKind::Turn, _) if !swept => return refused(RollingBallWhy::SharpEdge),
+        (CornerKind::Meet { bend: Some(_) }, _) if !corner.others().is_empty() => {
+            return refused(RollingBallWhy::SharpEdge);
+        }
+        _ => {}
+    }
+    // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
+    // sizes along the edges (t2 1218zz); laws ending on different balls are not
+    // (`law_coons` shares the Ball route and stays refused)
+    if !equal_sizes(plan, asks, blended)
+        && !crate::law_ball::takes(body, plan, asks, corner)
+        && !suitcase_rolls(body, plan, asks, corner)
+    {
+        return refused(RollingBallWhy::UnequalRadii);
+    }
+    match route {
+        CornerRoute::Built(
+            CornerEvent::Ball
+            | CornerEvent::Turn(TurnKind::Swept)
+            | CornerEvent::Mixed
+            | CornerEvent::End(_)
+            | CornerEvent::Join(_)
+            | CornerEvent::Bridge,
+        )
+        | CornerRoute::ThreeTwo { .. }
+        | CornerRoute::ConcaveNxN
+        | CornerRoute::ConvexNxN
+        | CornerRoute::RailsCross { .. }
+        | CornerRoute::TurnRefused(_)
+        | CornerRoute::Unsupported { .. }
+        | CornerRoute::RollingBallRefused(_) => route,
+        // a mitre where no turn is (a cliff crossed by its two sharp edges, row `BL12`)
+        CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre | TurnKind::Apart)) => {
+            refused(RollingBallWhy::SharpEdge)
+        }
+        CornerRoute::Built(CornerEvent::Facet | CornerEvent::Apex | CornerEvent::Setback)
+        | CornerRoute::ViaSetback { .. } => refused(RollingBallWhy::Shape),
+    }
+}
+
+/// Whether the rounds at `corner`, their radii unequal, are the suitcase the rolling ball
+/// builds (row `PF5508`, Brett D66; the saddle passes' `rolls`, [`saddle`]): three circle
+/// rounds, two of one convexity and one radius (the pair) and the third (the odd round)
+/// either of the other convexity, the ball rolling round its cylinder (built in one pass, or
+/// in the saddle passes past the fold), or of the pair's convexity, at least twice the pair's
+/// radius and square to both: the torus the small ball sweeps about its axis
+/// ([`suitcase`]). Three distinct radii have no pair, so no single ball.
+fn suitcase_rolls(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let &[a, b, c] = corner.blended() else {
+        return false;
+    };
+    if ![a, b, c].iter().all(|&e| ball_round(plan, asks, e)) {
+        return false;
+    }
+    let bends = [a, b, c].map(|e| bend_of(plan, e));
+    if bends.contains(&None) {
+        return false;
+    }
+    let [ba, bb, bc] = bends;
+    if ba == bb && bb == bc {
+        return suitcase(body, plan, asks, corner).is_ok();
+    }
+    // both convexities: the pair is the two of one convexity
+    let pair = if ba == bb {
+        [a, b]
+    } else if ba == bc {
+        [a, c]
+    } else {
+        [b, c]
+    };
+    equal_sizes(plan, asks, &pair)
+}
+
+/// Whether the setback style takes `corner` (row `PF5508`, [`CornerChoice::Setback`]): two
+/// or more blended edges, not chords or chamfers alone, of one convexity meeting at the
+/// vertex, or turning there under [`TurnChoice::Auto`] (an explicitly asked mitre or swept
+/// turn is built as asked). Rounds of both convexities keep their corner (the two passes of
+/// row `BL11`, tangent torus pieces; the Gⁿ ones' order-2 fill): the setback fill of circle
+/// rounds bends one way only (`PlanarFillRefusal::MixedConvexity`), so it is not asked.
+fn setback_style_takes(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
+    let blended = corner.blended();
+    let kind = match corner.kind() {
+        CornerKind::Meet { bend } => bend.is_some(),
+        CornerKind::Turn => opts.turn_at(blended, corner.vertex()) == TurnChoice::Auto,
+        CornerKind::Mixed | CornerKind::End(_) | CornerKind::Join(_) | CornerKind::Bridge => false,
+    };
+    kind && blended.len() >= 2 && !all_chords(plan, asks, blended)
+}
+
+/// The fixed table of corner routes by kind and input geometry ([`CornerChoice::Auto`], the
+/// routes before the corner style existed): [`classify`]'s for every style but the
+/// setback's corners.
+fn auto_route(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],

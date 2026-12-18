@@ -9,7 +9,11 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, EdgeLaw, InsertError, Size, blend};
+use scx_blend::rolling_corner::RollingBallWhy;
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, EdgeLaw, FillError, InsertError, Size,
+    blend, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_check::{Class, Contacts, Scope};
@@ -658,6 +662,88 @@ fn law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill() {
                 "{laws:?} {}: {c:?}",
                 e.id()
             );
+        }
+    }
+}
+
+/// `rounded` under the corner style `opts`.
+fn rounded_with(laws: &[[f64; 2]], opts: &BlendOptions) -> (Brep, Result<Blended, InsertError>) {
+    let body = block();
+    let (v0, edges) = corner(&body);
+    let asks: Vec<BlendAsk> = laws
+        .iter()
+        .zip(edges)
+        .map(|(&l, e)| BlendAsk {
+            edges: vec![e],
+            size: sized(l, v0, LawRound::RollingBall),
+            section: Section::Circle,
+        })
+        .collect();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_with(&body, &asks, opts, &mut cx);
+    (body, out)
+}
+
+/// The rolling ball asked of the whole blend, and picked at the corner's vertex under Auto.
+fn rolling_both(body: &Brep) -> [BlendOptions; 2] {
+    let (v0, _) = corner(body);
+    [
+        BlendOptions {
+            corner: CornerChoice::RollingBall,
+            ..BlendOptions::default()
+        },
+        BlendOptions {
+            corner_at: vec![CornerAt {
+                vertex: v0,
+                corner: CornerChoice::RollingBall,
+            }],
+            ..BlendOptions::default()
+        },
+    ]
+}
+
+/// t2 1218zz (row `PF5553`): three rolling-ball laws ending on one common ball are that
+/// ball's sphere, so the rolling ball asked of the corner builds Auto's corner (10 faces, no
+/// fill, the one sphere), though the laws' sizes differ along the edges. Laws ending on
+/// different balls (Auto's Coons patch, and its n-sided fill) are refused by name, unequal
+/// radii.
+#[test]
+fn the_rolling_ball_takes_laws_ending_on_one_ball() {
+    for (laws, big) in [
+        ([[1.0, 2.0]; 3], 10.0 / 9.0),
+        ([[2.0, 1.0]; 3], 20.0 / 11.0),
+        ([[1.0, 6.0], [1.0, 6.0], [2.0, 2.0]], 2.0),
+    ] {
+        let body = block();
+        for (i, opts) in rolling_both(&body).iter().enumerate() {
+            let (_, out) = rounded_with(&laws, opts);
+            let out = out.unwrap_or_else(|e| panic!("{laws:?} {i}: {e:?}"));
+            assert!(out.fills.is_empty(), "{laws:?} {i}");
+            let out = out.done.body;
+            assert_eq!(class(&out), Class::Solid, "{laws:?} {i}");
+            assert_eq!(out.faces().count(), 10, "{laws:?} {i}");
+            let spheres = out
+                .faces()
+                .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(s) if (s.radius().mm() - big).abs() < 1e-9))
+                .count();
+            assert_eq!(spheres, 1, "{laws:?} {i}");
+        }
+    }
+    for laws in [
+        [[1.0, 2.0], [1.0, 2.0], [2.0, 3.0]],
+        [[1.0, 2.0], [2.0, 1.0], [1.5, 1.5]],
+    ] {
+        let body = block();
+        for (i, opts) in rolling_both(&body).iter().enumerate() {
+            match rounded_with(&laws, opts).1 {
+                Err(InsertError::Fill {
+                    cause: FillError::RollingBall { why, .. },
+                    ..
+                }) => assert_eq!(why, RollingBallWhy::UnequalRadii, "{laws:?} {i}"),
+                other => panic!("{laws:?} {i}: {other:?}"),
+            }
         }
     }
 }

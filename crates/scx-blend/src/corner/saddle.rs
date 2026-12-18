@@ -85,8 +85,16 @@ struct Candidate {
 }
 
 /// The saddle passes of `asks` planned as `plan` on `body` (module docs); `None` where no
-/// corner is one.
-pub(crate) fn saddle(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Saddle> {
+/// corner is one. A corner whose style is the setback's ([`crate::CornerChoice::Setback`],
+/// row `PF5508`) is none: it is set back and filled in the one pass. One whose style is the
+/// rolling ball's reaches here only where the ball rolls there, the suitcase
+/// (`crate::insert`'s `rolling_ball_checked` refuses the others first).
+pub(crate) fn saddle(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &crate::BlendOptions,
+) -> Option<Saddle> {
     let tol = body.resolution().approx().mm();
     let asked = |e: EdgeId| {
         plan.chains()
@@ -97,6 +105,7 @@ pub(crate) fn saddle(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Sadd
     for c in plan.corners() {
         if !matches!(c.kind(), CornerKind::Meet { .. } | CornerKind::Mixed)
             || !c.others().is_empty()
+            || opts.corner_style(c.vertex()) == crate::CornerChoice::Setback
         {
             continue;
         }
@@ -358,7 +367,7 @@ mod tests {
             &Stop::new(),
         )
         .unwrap();
-        saddle(body, &plan, asks)
+        saddle(body, &plan, asks, &crate::BlendOptions::default())
     }
 
     /// The three edges at the block's corner at the origin.
