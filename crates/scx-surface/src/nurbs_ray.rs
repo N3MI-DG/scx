@@ -129,13 +129,16 @@ pub(crate) fn ray_hits_sampled(
     let parts = crate::nurbs_hits::seam_parts(n, se);
     let tree = n.patch_tree();
     let mut hits: Vec<Hit> = Vec::new();
-    for part in parts.as_deref().unwrap_or(core::slice::from_ref(se)) {
+    for part in parts
+        .as_deref()
+        .unwrap_or_else(|| core::slice::from_ref(se))
+    {
         let Some(within) = part.intersect(n.domain()) else {
             continue;
         };
         let ray = Ray {
             surface: n,
-            line: Curve::Line(line.clone()),
+            line: Curve::Line(line),
             o,
             d,
             len,
