@@ -1512,6 +1512,80 @@ fn a_hole_beside_a_round_deleted_closes_whatever_its_seam() {
     }
 }
 
+/// Row PF5621 (t2's ball exit, 1218zz92): a plate (x 0 to 200, y 34 to 46, z -60 to 85) with a
+/// window over z 25 and a lower window (x 40 to 60, z -24.1 to 0) whose ceiling is the ball of
+/// radius 20 about (45.54, 40, 12), and a bore of radius 3.4 (its seam 0.6131 rad off x) from
+/// the window's floor down into the ball's air, all moved by `turn` when given. Deleting the
+/// bore's wall heals the floor and the ball over it: it adds, over the bore's disc, the plate
+/// from the ball `12 - sqrt(400 - rho^2)` up to the floor at 25,
+/// `13 pi 3.4^2 + (2 pi / 3) (400^(3/2) - (400 - 3.4^2)^(3/2))`, however the body is turned.
+fn ball_exit_bore_deleted(turn: Option<&scx_num::math::Affine>) {
+    let h = 24.1;
+    let plate = block_at([0.0, 34.0, -60.0], [200.0, 12.0, 145.0]);
+    let upper = combine(
+        &plate,
+        &block_at([40.0, -1.0, 25.0], [130.0, 82.0, 40.0]),
+        BooleanOp::Subtract,
+    );
+    let ball = with_cx(|cx| {
+        let f = Frame::new(Point3::new(45.54, 40.0, 12.0), Vec3::Z, Vec3::X).unwrap();
+        scx_make::sphere(&f, mm(20.0), cx).unwrap().body
+    });
+    let window = combine(
+        &block_at([40.0, 33.0, -h], [20.0, 14.0, h]),
+        &ball,
+        BooleanOp::Subtract,
+    );
+    let lower = combine(&upper, &window, BooleanOp::Subtract);
+    let seam = 0.6131_f64;
+    let f = Frame::new(
+        Point3::new(45.54, 40.0, 1.0 - h),
+        Vec3::Z,
+        Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0),
+    )
+    .unwrap();
+    let bore = scx_make::cylinder(&f, mm(3.4), mm(25.0 + h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let built = combine(&lower, &bore, BooleanOp::Subtract);
+    let body = turn.map_or(built.clone(), |a| {
+        with_cx(|cx| {
+            let mut draft = built.edit();
+            draft.transform(a, cx.doc).unwrap();
+            draft.finish(cx.doc).unwrap().0
+        })
+    });
+    let walls: Vec<FaceId> = body
+        .faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 3.4).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!walls.is_empty());
+    let (pi, r2) = (std::f64::consts::PI, 3.4_f64 * 3.4);
+    let plug = 13.0 * pi * r2 + 2.0 * pi / 3.0 * (8000.0 - (400.0 - r2).powf(1.5));
+    healed(&body, &walls, vol(&body) + plug);
+}
+
+/// Row PF5621: [`ball_exit_bore_deleted`] as built, turned `pi/4` about world x (t2's turn,
+/// which refused `PatchIntersectsFace` on the plate's face when the reach was held in the
+/// bore's own seam frame) and 0.7 about the generic axis (1, 2, 3) through (10, -20, 30).
+#[test]
+fn a_bore_into_a_ball_deleted_closes_however_the_plate_is_turned() {
+    ball_exit_bore_deleted(None);
+    for a in [
+        scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::X, std::f64::consts::FRAC_PI_4),
+        scx_num::math::Affine::rotation(
+            Point3::new(10.0, -20.0, 30.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        ),
+    ] {
+        ball_exit_bore_deleted(Some(&a.unwrap()));
+    }
+}
+
 /// Row PF5621: the block of [`a_hole_beside_a_round_deleted_closes_whatever_its_seam`], its hole's
 /// seam turned 35 degrees, moved rigidly (`pi/4` about world x, and 0.7 about the generic axis
 /// (1, 2, 3) through (10, -20, 30)). A rigid motion changes nothing the deletion reads: the
