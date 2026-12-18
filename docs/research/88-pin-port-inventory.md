@@ -137961,3 +137961,25 @@ Review 1218zz4 held slice 1 for two paths back to certification. Both closed her
   stations kept, the added spans of its width, still smooth, the ask covered by less than a span).
 - sampled: none. retries: none. slow-downs: the path-sweep extension refits the whole net (r 1.5 round 16.5 s, where
   main refuses in 1-3 s); the twisted rim rounds 1.3-15 s (were failing at ~190 s). pin-shape: none. splits: none.
+- Slice 4 (review 1218zz38): a screw **with a radial law** carried past its turn by spans of its width could put a
+  span across a law angle; `Screw::span` reads a span's stretch at its middle, so the stretch past the angle was
+  extrapolated back to the old end: a screw of turn [0, 0.0001], law (0.00012, 0) -> (0.00022, 0.001), carried to
+  0.00011 moved its point at radius 5 to 4.9998 on its own turn and its net left the definition by 1.996e-4 against
+  its bound 1.227e-7. `Screw::turned_by_law` now cuts each added range at every law angle inside it, as `Screw::new` cuts its
+  turn, and each stretch into equal spans no wider than the screw's widest, ending at the ask; its stations kept;
+  the gap bounded again over all spans (a steeper stretch raises it honestly: 2.6e-15 -> 1.2e-7 in the test, under
+  the resolution's goal). Not sized against a goal as `Screw::new` is: the screw keeps its bound, not the
+  resolution's goal, and its bound is no goal for narrower spans (tried: a tiny turn's bound is its gap's rounding,
+  narrower spans do not lower it, `TooFine` 12001). Without a law the equal-width route stays (smooth across
+  stations).
+  Tests: scx-surface `a_screw_with_a_law_carried_past_its_turn_keeps_its_law` (angles beyond and inside the ask at
+  both ends: old stations, the ends, the old turn to the bit, the radius `5 + offset(theta)`, path within the
+  bound), `a_path_sweep_carried_past_its_ends_and_reversed_is_its_definition_run_on`,
+  `a_carry_past_its_ends_is_refused_where_its_laws_do_not_run_on` (scale through zero `EndScale`, upright along a
+  helix `Law`); scx-record `a_sweep_carried_past_its_domain_round_trips_or_is_refused` (a carried screw round-trips;
+  a carried path sweep is `NoRecord`: its record holds the path, not the widened range, so it is never written as
+  the narrower surface); scx-blend r 2.5 matched typed (`trace_station`, or `blend_too_large` naming at most the
+  contact 2.44323008 within the document's approximation).
+- sampled: none. retries: none. slow-downs: none added (a law screw's carry adds no more spans than the step route
+  plus one per law angle crossed; not measured: no corpus case carries a law screw). splits: none (the law/no-law choice is
+  made up front from the definition; both are the screw's definition exactly).

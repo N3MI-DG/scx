@@ -689,3 +689,38 @@ fn a_net_form_bound_below_its_distance_is_refused() {
     assert!(matches!(e.cause, ReadCause::Surface(_)), "{:?}", e.cause);
     assert_eq!(e.kind(), ErrorKind::Refused);
 }
+
+/// Row PF5521 (review 1218zz38): a sweep carried past its domain by its definition
+/// (`scx_surface::extend`, a round's trace support) is stored only where its record reads it
+/// back. A screw carried past its turn, with and without a law, round-trips to the bit (its
+/// record holds its stations). A path sweep carried past its path does not: its record holds
+/// the path, not the widened range of `u`, so writing it is refused, typed, never written as
+/// the narrower surface.
+#[test]
+fn a_sweep_carried_past_its_domain_round_trips_or_is_refused() {
+    use scx_num::extent2d::Extent2d;
+    use scx_record::WriteCause;
+    let (g, range) = circle();
+    for (name, motion) in [
+        ("plain", screw(Point3::ORIGIN, Vec3::Z, 2.0, 0.5, None)),
+        ("law", screw(Point3::ORIGIN, Vec3::Z, 2.0, 0.5, Some(law()))),
+    ] {
+        let s = surface(&g, range, motion);
+        let Surface::Procedural(p) = &s else { panic!() };
+        let (lo, hi) = (p.net().domain().min(), p.net().domain().max());
+        let to = Extent2d::from_bounds(lo.x - 0.3, lo.y, hi.x + 0.3, hi.y).unwrap();
+        let x = scx_surface::extend(&s, to).unwrap().surface;
+        round_trip(&x, &format!("{name} carried past its turn"));
+    }
+    let s = path_sweep(scx_surface::Carry::Minimising, 0.0, 1.0);
+    let Surface::Procedural(p) = &s else { panic!() };
+    let e = p.net().domain();
+    let (lo, hi) = (e.min(), e.max());
+    let to = Extent2d::from_bounds(lo.x - 1.0, lo.y, hi.x + 1.0, hi.y).unwrap();
+    let x = scx_surface::extend(&s, to).unwrap().surface;
+    let e = x.put(&mut Writer::new()).unwrap_err();
+    assert!(
+        matches!(e.cause, WriteCause::NoRecord { record: "sweep" }),
+        "{e:?}"
+    );
+}

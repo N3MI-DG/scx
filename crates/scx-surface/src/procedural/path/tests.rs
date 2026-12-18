@@ -851,3 +851,84 @@ fn a_known_rebuild_answers_as_a_fresh_build() {
     assert_eq!(forgotten(&t), t);
     assert_eq!(format!("{:?}", forgotten(&t)), format!("{t:?}"));
 }
+
+/// `s` carried over `[u0, u1]` in `u` (its profile within its own range, a whole turn), by
+/// [`Procedural::extended`].
+fn carried(s: &Procedural, u0: f64, u1: f64) -> Result<Procedural, SurfaceError> {
+    let to = scx_num::extent2d::Extent2d::from_bounds(u0, 1.0, u1, 2.0).unwrap();
+    s.extended(to).map(|x| x.unwrap().0)
+}
+
+/// Row PF5521's controls (review 1218zz38): a path sweep carried past its path is the same
+/// surface on the path's range, and its first leg, a line, runs on as the line: with no twist
+/// and no scale, the profile at `u = -1` is the profile at the start moved back along the
+/// line's tangent by 1. Reversed in `u`, the sweep carried over the reversed range is the
+/// carried sweep reversed, point for point, past both ends.
+#[test]
+fn a_path_sweep_carried_past_its_ends_and_reversed_is_its_definition_run_on() {
+    let s = tube(&coil());
+    let l = motion(&s).path().length();
+    let x = carried(&s, -1.0, l + 1.0).unwrap();
+    let tol = 1e-12 * size(&x);
+    for uv in grid(&s, 9, 7) {
+        assert!((x.point(uv) - s.point(uv)).length() <= tol, "{uv:?}");
+    }
+    let (a, b) = (3.0, 0.4);
+    let t = Vec3::new(0.0, a, b) / hypot(a, b);
+    for j in 0..8 {
+        let v = TAU * (f64::from(j) + 0.3) / 8.0;
+        let want = profile_at(&s, v) - t;
+        let got = x.point(Point2::new(-1.0, v));
+        assert!((got - want).length() <= tol, "{v}: {got:?} vs {want:?}");
+    }
+    let twisted = sweep_of(path(&coil()), &ring(&path(&coil())), 0.5, 1.2);
+    let r = twisted.reversed(ParamAxis::U).0;
+    let xt = carried(&twisted, -1.0, l + 1.0).unwrap();
+    let xr = carried(&r, -l - 1.0, 1.0).unwrap();
+    let tol = 1e-12 * size(&xt);
+    for i in 0..=12 {
+        let u = -1.0 + (l + 2.0) * f64::from(i) / 12.0;
+        for j in 0..5 {
+            let v = TAU * (f64::from(j) + 0.3) / 5.0;
+            let (q, w) = (xt.point(Point2::new(u, v)), xr.point(Point2::new(-u, v)));
+            assert!((q - w).length() <= tol, "{u} {v}: {q:?} vs {w:?}");
+        }
+    }
+}
+
+/// Row PF5521's controls: the end scale's law `k(a) = 1 + (k_end - 1) a / L` run on past the
+/// end reaches nought at `a = L / (1 - k_end)`, `1.25 L` for `k_end = 0.2`: carried to
+/// `1.1 L` the profile is scaled by `k = 0.12`, carried to `1.3 L` it would shrink through a
+/// point and is refused, typed. An upright carry run on along a helix leg is refused (its
+/// frame is not proved defined there), along its first leg, a line, it carries on.
+#[test]
+fn a_carry_past_its_ends_is_refused_where_its_laws_do_not_run_on() {
+    let pa = path(&coil());
+    let l = pa.length();
+    let shrinking = sweep_of(pa.clone(), &ring(&pa), 0.0, 0.2);
+    let x = carried(&shrinking, 0.0, 1.1 * l).unwrap();
+    assert!(x.bound().is_finite());
+    let e = carried(&shrinking, 0.0, 1.3 * l).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SurfaceError::Procedural(ProceduralError::EndScale { scale }) if scale < 0.0
+        ),
+        "{e:?}"
+    );
+    let up = PathMotion::carried(
+        pa.clone(),
+        Carry::Upright { along: UnitVec3::Z },
+        0.0,
+        1.0,
+        res(),
+    )
+    .unwrap();
+    let s = Procedural::new(Sweep::new(&ring(&pa), Extent1d::new(0.0, TAU).unwrap(), up).unwrap())
+        .unwrap();
+    assert!(carried(&s, -1.0, l).is_ok());
+    assert_eq!(
+        carried(&s, 0.0, l + 1.0).unwrap_err(),
+        SurfaceError::Procedural(ProceduralError::Law)
+    );
+}
