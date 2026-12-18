@@ -138140,3 +138140,38 @@ Review 1218zz68 held slice 2: a seam was "the same `Surface` value" and was aske
 - The held run (review 1218zz67): x = 20 line, arc, y = 20 line held from the edge, derived as two plane-chamfer prisms (closed form) and the arc's held sweep: 14.970346223, 18.714963610, 12.009604059 at 1 / 0.8, 1 / 1, 0.8 / 0.8. scx's runs are 3.4e-6 to 4.2e-6 over (fitted held nets); asserted to 1e-5, which parts D59 (along the face) from the chord held straight (2.7e-5 apart on the arc at 1 / 0.8) and from the pin's law (9.3e-3).
 - Tests: `two_distance_rim::a_tilted_tops_rim_holds_two_distances_on_its_round` checks every rim and run `Scope::Full` clean (the `solid` helper reads the import scope's class only) and the run against its derivation (the pin comparison it replaces was the closed-form check over again); new `the_arc_alone_takes_its_offsets_at_its_middle_wedge_each_size_on_its_face` (three sizes, both orders, derived to 1e-7, Full clean).
 - sampled: none new. retries: none. slow-downs: none (tests only). pin-shape: none. splits: none added (the one-station law for an open link beside the held law for a conflicting or varying chain is PF1992's, listed in the split survey's B list).
+## PF5562 as built (12-18, area-knot-span-1 and -2): runs_along reads each piece on its own side, over the proved box
+
+- **What.** `Blend::runs_along` (scx-surface rail.rs) read each piece's crossed rate from the piece's station and its
+  full knot series; a piece's station may stand past the knot line within the pin's on-knot margin, so the rate was
+  read on that piece's polynomial continued past the line. Slice 1 moved a foot past the line onto it and read the
+  rate at that point in `f64`. Review 1218zz89 held it: collapsing the station to a point throws away the other three
+  enclosures, and on a translated parameter an exact touch's rate then excluded its true zero (below). Slice 2 (t2's
+  tested fix): start from the station's proved box (`Station::proved`), project both ends of the crossed interval onto
+  the piece's half-line (min with the knot below, max above), keep the other three intervals, home the patch at the
+  station's point so clamped, and enclose the Jacobian and the order-2 feet series over that projected box
+  (`station::at_box`, replacing slice 1's `at_point`). A box wholly past the piece's end is read on the line. No rate
+  tolerance and no second route.
+- **Why the point reading was wrong.** A margin times the rate's derivative across the line accounts only for moving
+  the crossed coordinate; it says nothing about the other three coordinates' enclosures the point reading drops. An
+  enclosure holding zero leaves the rate's sign unresolved: it does not prove the pinned system singular, but no joint
+  is provable from it, and the run is the sampled trace's (`Owed::TraceAlongKnot`, unchanged).
+- **Reproducer (t2).** Planar 3 x 3 net, degree 2 in `u` on knots `[K,K,K,K+1,K+1,K+1]`, degree 1 in `v` on
+  `[0,0,0.5,1,1]`, columns `x = 0, 0.75, 1.5` with middle rows `R + 1/32, R - 1/16, R + 1/8` (R = 0.1, exact offsets):
+  the knot line `v = 1/2` is `y = R + (1 - 3s)^2 / 32` (`s = u - K`) and the rail `y = R` touches it at `x = 1/2` for
+  every `K`. From the first station's feet: slice 1 true at `K = 0`, false at `K = 1000, 1e4, 1e5, 2e6` (at 2e6 rates
+  `[1.32256, 1.32325] 1e-11` below, `[7.65688, 7.66093] 1e-12` above, neither holding the true zero; the march then
+  takes `rail_joint`'s `KnotLine` error); slice 2 true at all five. Checked here: the new test fails on 665379b0e3 and
+  passes on slice 2.
+- **Parallel rail (t2).** A bilinear plate, `x = 0, 1`, rows `y = -1 - x, R - 1e-12, 2` at `v = 0, 1/2, 1`: the rail
+  runs parallel just above the line. The point reading continued past the line gave about `-1.95e-13` on the piece
+  below; both slice 1 and the projected box answer along (the sampled run), as intended.
+- **Tests.** scx-surface `station::tests::a_crossing_read_with_one_piece_past_the_line_is_still_crossed` (slice 1: the
+  shifted plate at `t = 1/2 +- d`, a piece's station past the line; not along, joint proved at `x = 1/2`);
+  `a_translated_touch_is_not_crossed_to_first_order` (the reproducer, K = 0, 1000, 1e4, 1e5, 2e6, beside the translated
+  crossings of `a_translated_or_compressed_crossing_is_still_crossed`); `a_rail_parallel_to_a_knot_line_takes_the_sampled_run`.
+- **Not done.** A rail meeting a knot line mid-march and running along it (today sent to the joint) has no case; it
+  stays a separate question.
+- sampled: none new (TraceAlongKnot unchanged). retries: none. slow-downs: none measured; per piece the order-2 series
+  over a box replaces the order-5 knot series and its contraction probe (less work). pin-shape: none (the pin has no
+  runs_along; it samples). splits: none.
